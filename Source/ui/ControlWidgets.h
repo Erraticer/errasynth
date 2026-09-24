@@ -201,11 +201,14 @@ namespace osui
             auto shown = toDisplayed (raw, *details_);
 
             // A "%" unit means the engine stores 0..1 and the user thinks 0..100.
+            // One decimal place for all of them, so a row of readouts does not
+            // mix "50.00%" with "0%".
+            if (units == "%")
+                return juce::String (shown, 1) + "%";
+
             juce::String text = formatNumber (shown);
             if (units.isEmpty())
                 return text;
-            if (units == "%")
-                return text + "%";
             return text + " " + units;
         }
 
@@ -289,6 +292,17 @@ namespace osui
             const float raw = engineRawValue (proc_, name_);
             const int index = juce::jlimit (0, labelCount (*details_) - 1,
                                             juce::roundToInt (raw - details_->min));
+
+            // A narrow cell can only show part of a word like "Inharmonic", so
+            // the tooltip is where the value is always readable. ComboBox already
+            // derives from SettableTooltipClient, so nothing extra is needed.
+            const juce::String label = (details_->string_lookup != nullptr)
+                                     ? juce::String (details_->string_lookup[index])
+                                     : juce::String (index);
+            const juce::String full = juce::String (details_->display_name) + ":  " + label;
+            if (getTooltip() != full)
+                setTooltip (full);
+
             if (getSelectedId() == index + 1)
                 return;
 

@@ -94,8 +94,8 @@ namespace osui
 
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
-            caption_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.85f));
-            caption_.setFont (osui::labelFont (9.5f));
+            caption_.setColour (juce::Label::textColourId, osui::kBodyText);
+            caption_.setFont (osui::labelFont (10.0f));
             caption_.setMinimumHorizontalScale (0.5f);
             caption_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (caption_);
@@ -132,8 +132,8 @@ namespace osui
             addAndMakeVisible (choice_);
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centredLeft);
-            caption_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.85f));
-            caption_.setFont (osui::labelFont (9.5f));
+            caption_.setColour (juce::Label::textColourId, osui::kBodyText);
+            caption_.setFont (osui::labelFont (10.0f));
             caption_.setMinimumHorizontalScale (0.5f);
             caption_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (caption_);
@@ -163,8 +163,8 @@ namespace osui
             addAndMakeVisible (sw_);
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
-            caption_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.85f));
-            caption_.setFont (osui::labelFont (9.5f));
+            caption_.setColour (juce::Label::textColourId, osui::kBodyText);
+            caption_.setFont (osui::labelFont (10.0f));
             caption_.setMinimumHorizontalScale (0.5f);
             caption_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (caption_);

@@ -8,6 +8,7 @@
 #include "ControlCells.h"
 #include "OpenSynthTheme.h"
 #include "PanelLayouts.h"
+#include "Visualisers.h"
 
 // ============================================================================
 //  ParamPanel - a titled module box whose contents are generated.
@@ -102,8 +103,8 @@ namespace osui
                 {
                     row.label = new juce::Label();
                     row.label->setText (row.title, juce::dontSendNotification);
-                    row.label->setFont (osui::labelFont (9.5f));
-                    row.label->setColour (juce::Label::textColourId, accent.base.withAlpha (0.75f));
+                    row.label->setFont (osui::labelFont (10.0f));
+                    row.label->setColour (juce::Label::textColourId, accent.base.withAlpha (0.88f));
                     row.label->setJustificationType (juce::Justification::centredLeft);
                     row.label->setInterceptsMouseClicks (false, false);
                     addAndMakeVisible (*row.label);
@@ -116,10 +117,29 @@ namespace osui
             moduleOn_ = onSwitch_ == nullptr || onSwitch_->getToggleState();
         }
 
+        // A panel can carry one picture above its controls - the wavetable
+        // waveform, an envelope curve, an LFO's shape. It takes the top of the
+        // content area but is never allowed to squeeze the controls out, and if
+        // what is left is too thin to read it is hidden rather than drawn as a
+        // sliver.
+        void setHeaderView (std::unique_ptr<EngineView> view, int height)
+        {
+            headerView_ = std::move (view);
+            headerHeight_ = height;
+
+            if (headerView_ != nullptr)
+                addAndMakeVisible (*headerView_);
+
+            resized();
+        }
+
         // Re-reads every control from the engine. Driven by the editor's timer,
         // which is also how a preset load or an external edit reaches the UI.
         void syncFromEngine()
         {
+            if (headerView_ != nullptr)
+                headerView_->syncFromEngine();
+
             // The module switch is a plain ControlSwitch rather than a SyncCell,
             // so it is not in rows_. It needs polling here because its state is
             // set during construction, before the component is on screen, and a
@@ -156,6 +176,21 @@ namespace osui
             }
 
             auto content = r.reduced (osui::metrics::kCellPad, 2);
+
+            if (headerView_ != nullptr)
+            {
+                // Leave the controls at least 48px; a thinner picture than that
+                // is not worth reading, so hide it instead.
+                const int room = juce::jmax (0, content.getHeight() - 48);
+                const int h = juce::jmin (headerHeight_, room);
+                headerView_->setVisible (h > 12);
+                if (h > 12)
+                {
+                    headerView_->setBounds (content.removeFromTop (h));
+                    content.removeFromTop (3);
+                }
+            }
+
             if (rows_.empty() || content.getWidth() <= 0 || content.getHeight() <= 0)
                 return;
 
@@ -299,6 +334,8 @@ namespace osui
         juce::OwnedArray<juce::Label> labels_;
         std::set<std::string> claimed_;
         std::unique_ptr<ControlSwitch> onSwitch_;
+        std::unique_ptr<EngineView> headerView_;
+        int headerHeight_ = 0;
         bool moduleOn_ = true;
     };
 }

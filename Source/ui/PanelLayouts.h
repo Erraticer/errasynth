@@ -113,11 +113,14 @@ namespace osui
     inline Layout lfoLayout (int index)
     {
         const std::string p = "lfo_" + std::to_string (index) + "_";
+        // Three groups, not four: a panel is only ~300px tall once its tab has
+        // two rows of them, and every extra group costs a caption row that the
+        // knobs then have to give up. Grouping is still by function.
         return {
-            { "RATE",      withPrefix (p, { "sync_type", "sync", "tempo", "frequency" }), 4 },
-            { "SHAPE",     withPrefix (p, { "phase", "smooth_mode", "smooth_time", "stereo" }), 4 },
-            { "FADE",      withPrefix (p, { "delay_time", "fade_time" }), 2 },
-            { "KEYTRACK",  withPrefix (p, { "keytrack_transpose", "keytrack_tune" }), 2 },
+            { "RATE",  withPrefix (p, { "sync_type", "sync", "tempo", "frequency" }), 4 },
+            { "SHAPE", withPrefix (p, { "phase", "smooth_mode", "smooth_time", "stereo" }), 4 },
+            { "FADE / KEYTRACK", withPrefix (p, { "delay_time", "fade_time",
+                                                  "keytrack_transpose", "keytrack_tune" }), 4 },
         };
     }
 

@@ -22,9 +22,12 @@ from PIL import Image
 
 EXE = r"C:\osb\OpenSynth_artefacts\Release\Standalone\OpenSynth.exe"
 
-# client-area coordinates of the middle of each tab
-TAB_X = {"OSC": 24, "FILTER": 68, "ENV": 110, "LFO": 155,
-         "MATRIX": 207, "FX": 248, "VOICE": 291}
+# Client-area x of the middle of each tab. Tab widths follow their label, so
+# these move whenever a tab is added or renamed - they are estimates, and
+# OPEN_SYNTH_TAB (which the app reads at startup) is the reliable way to reach a
+# page. Clicking stays useful for anything that has to happen after startup.
+TAB_X = {"OSC": 25, "FILTER": 81, "ENV": 135, "LFO": 185,
+         "RANDOM": 241, "MATRIX": 303, "FX": 358, "VOICE": 411}
 TAB_Y = 36
 
 u32 = ctypes.windll.user32

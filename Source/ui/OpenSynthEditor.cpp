@@ -348,14 +348,15 @@ void OpenSynthEditor::buildPages()
     // group at the end can find whatever nothing else claimed.
     auto addPanel = [&claimed] (osui::ParamPage& page, const juce::String& title,
                                 const osui::Layout& layout, osui::Accent accent,
-                                const std::string& onParam = std::string())
+                                const std::string& onParam = std::string()) -> osui::ParamPanel&
     {
-        page.addPanel (title, layout, accent, onParam);
+        auto& panel = page.addPanel (title, layout, accent, onParam);
         for (const auto& group : layout)
             for (const auto& name : group.params)
                 claimed.insert (name);
         if (! onParam.empty())
             claimed.insert (onParam);
+        return panel;
     };
 
     auto addPage = [this] (const juce::String& name, osui::ParamPage* page, int gridColumns)
@@ -371,8 +372,13 @@ void OpenSynthEditor::buildPages()
         for (int i = 1; i <= 3; ++i)
         {
             const auto n = std::to_string (i);
-            addPanel (*page, "OSC " + juce::String (i), osui::oscLayout (i),
-                      osui::kAccentOsc, "osc_" + n + "_on");
+            auto& panel = addPanel (*page, "OSC " + juce::String (i), osui::oscLayout (i),
+                                    osui::kAccentOsc, "osc_" + n + "_on");
+            // Serum and Vital both let you scrub the frame on the waveform, so
+            // the picture doubles as the wave-frame control. It is deliberately
+            // short: an OSC panel holds 29 parameters in ~200px of height, and
+            // every pixel the picture takes comes off the knobs.
+            panel.setHeaderView (std::make_unique<osui::WaveView> (proc_, i), 42);
         }
         addPanel (*page, "SAMPLE", osui::sampleLayout(), osui::kAccentOsc, "sample_on");
         addPage ("OSC", page, 2);
@@ -397,18 +403,39 @@ void OpenSynthEditor::buildPages()
     {
         auto* page = new osui::ParamPage (proc_);
         for (int i = 1; i <= 6; ++i)
-            addPanel (*page, "ENV " + juce::String (i), osui::envLayout (i), osui::kAccentEnv);
+        {
+            auto& panel = addPanel (*page, "ENV " + juce::String (i), osui::envLayout (i),
+                                    osui::kAccentEnv);
+            panel.setHeaderView (std::make_unique<osui::EnvCurveView> (proc_, i), 54);
+        }
         addPage ("ENV", page, 3);
     }
 
-    // ---- LFO + RANDOM ------------------------------------------------------
+    // ---- LFO ---------------------------------------------------------------
     {
         auto* page = new osui::ParamPage (proc_);
         for (int i = 1; i <= 8; ++i)
-            addPanel (*page, "LFO " + juce::String (i), osui::lfoLayout (i), osui::kAccentLfo);
-        for (int i = 1; i <= 4; ++i)
-            addPanel (*page, "RANDOM " + juce::String (i), osui::randomLayout (i), osui::kAccentRandom);
+        {
+            auto& panel = addPanel (*page, "LFO " + juce::String (i), osui::lfoLayout (i),
+                                    osui::kAccentLfo);
+            // The shape is engine state, not a parameter, so the picture is the
+            // only place it is visible at all.
+            panel.setHeaderView (std::make_unique<osui::LfoShapeView> (proc_, i), 46);
+        }
         addPage ("LFO", page, 4);
+    }
+
+    // ---- RANDOM ------------------------------------------------------------
+    //  Its own tab rather than sharing LFO's. Eight LFOs already fill two rows
+    //  of four on a 762px window; adding the four random sources made it three
+    //  rows, and the rows got so short that the knobs were not drawn at all -
+    //  the panels degenerated into captions and readouts.
+    {
+        auto* page = new osui::ParamPage (proc_);
+        for (int i = 1; i <= 4; ++i)
+            addPanel (*page, "RANDOM " + juce::String (i), osui::randomLayout (i),
+                      osui::kAccentRandom);
+        addPage ("RANDOM", page, 2);
     }
 
     // ---- MODULATION MATRIX -------------------------------------------------

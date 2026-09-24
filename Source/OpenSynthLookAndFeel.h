@@ -176,6 +176,17 @@ public:
         return label;
     }
 
+    // A dropdown sits in the same narrow cell as a knob readout, and a
+    // parameter's values are words ("Unison", "Positive", "Analog"), so the
+    // default size clips them. Smaller face, and allow it to compress.
+    juce::Label* createComboBoxTextBox (juce::ComboBox& box) override
+    {
+        auto* label = juce::LookAndFeel_V4::createComboBoxTextBox (box);
+        label->setFont (juce::FontOptions (10.0f));
+        label->setMinimumHorizontalScale (0.62f);
+        return label;
+    }
+
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override
     {
         return juce::FontOptions (juce::jmin (12.5f, (float) buttonHeight * 0.52f), juce::Font::bold);

@@ -102,13 +102,17 @@ namespace osui
         constexpr int kCellPad       = 4;
 
         constexpr int kKnobSize      = 54;   // preferred knob diameter
-        constexpr int kKnobLabel     = 13;   // caption under a knob
-        constexpr int kKnobValue     = 15;   // editable value field
+        // Fixed cost of a knob cell. Every pixel here is a pixel the knob itself
+        // does not get, and the densest pages have only ~35px per row to share.
+        constexpr int kKnobLabel     = 12;   // caption under a knob
+        constexpr int kKnobValue     = 13;   // editable value field
 
-        // Total editor size. Tall enough for a 6-row knob grid on every page
-        // without scrolling, narrow enough to sit on a 1400-wide 150% display.
-        constexpr int kWidth         = 1020;
-        constexpr int kHeight        = 690;
+        // Total editor size. The height grew by the height of one engine view so
+        // the wavetable/envelope/LFO pictures sit above the controls instead of
+        // fighting them for room; a 150%-scaled 1402x882 desktop still has
+        // margin left over.
+        constexpr int kWidth         = 1060;
+        constexpr int kHeight        = 762;
     }
 
     inline juce::Font labelFont (float size = 10.5f)
