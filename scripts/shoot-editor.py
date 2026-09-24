@@ -13,6 +13,7 @@ end up in the picture.
 """
 import ctypes
 import ctypes.wintypes as wt
+import os
 import subprocess
 import sys
 import time
@@ -122,7 +123,9 @@ def main():
         return 1
 
     prefix = sys.argv[1]
-    tabs = sys.argv[2:] or ["OSC"]
+    # If the app was told which tab to open on (OPEN_SYNTH_TAB), clicking would
+    # only get in the way.
+    tabs = sys.argv[2:] or ([] if os.environ.get("OPEN_SYNTH_TAB") else ["OSC"])
 
     proc = launch()
     hwnd = None
@@ -139,13 +142,21 @@ def main():
         u32.ShowWindow(hwnd, 4)          # SW_SHOWNOACTIVATE: restore, keep focus
         time.sleep(1.0)
 
-    for tab in tabs:
-        if tab in TAB_X:
-            click(hwnd, TAB_X[tab], TAB_Y)
-        shoot(hwnd, "%s_%s.png" % (prefix, tab))
+    if not tabs:
+        shoot(hwnd, "%s.png" % prefix)
+    else:
+        for tab in tabs:
+            if tab in TAB_X:
+                click(hwnd, TAB_X[tab], TAB_Y)
+            shoot(hwnd, "%s_%s.png" % (prefix, tab))
 
     with open("_ui_pid.txt", "w") as fh:
         fh.write("%d %d" % (proc.pid, hwnd))
+
+    if os.environ.get("SHOOT_EXIT"):
+        proc.terminate()          # a normal close, so the discovery card is removed
+        print("closed pid %d" % proc.pid)
+
     print("pid=%d hwnd=%d" % (proc.pid, hwnd))
     return 0
 

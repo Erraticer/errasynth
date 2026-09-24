@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <string>
@@ -62,12 +63,11 @@ namespace osui
     public:
         explicit ParamPage (OpenSynthAudioProcessor& proc) : proc_ (proc) {}
 
-        // Takes the parameter names explicitly so the caller can record which
-        // ones it has placed; anything left over gets a home on the last tab.
+        // The caller passes a Layout (see PanelLayouts.h) and records which
+        // parameters it placed; anything left over gets a home on the last tab.
         ParamPanel& addPanel (const juce::String& title,
-                              const std::vector<std::string>& names,
+                              const Layout& layout,
                               Accent accent,
-                              int columns,
                               const std::string& onParam = std::string());
 
         // Panels sit in a grid this many across. 1 stacks them vertically, which

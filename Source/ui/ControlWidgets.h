@@ -98,6 +98,19 @@ namespace osui
         return juce::String ("0");     // too small to matter, and it fits
     }
 
+    // A readout cell is about 46px wide, so "80.00 semitones" has to become
+    // "80.00 st" or it turns into an ellipsis and stops being a readout.
+    inline juce::String shortenUnits (const juce::String& units)
+    {
+        const auto trimmed = units.trim();
+        if (trimmed == "semitones") return "st";
+        if (trimmed == "secs")      return "s";
+        if (trimmed == "voices")    return "v";
+        if (trimmed == "cents")     return "ct";
+        if (trimmed == "degrees")   return "deg";
+        return trimmed;
+    }
+
     // ---- control classification --------------------------------------------
     //  ValueDetails has no "kind" field - Vital decides per control when it
     //  builds each section by hand. These two rules cover all 772 of ours:
@@ -184,7 +197,7 @@ namespace osui
             if (details_ == nullptr)
                 return formatNumber (raw);
 
-            const juce::String units = juce::String (details_->display_units);
+            const juce::String units = shortenUnits (juce::String (details_->display_units));
             auto shown = toDisplayed (raw, *details_);
 
             // A "%" unit means the engine stores 0..1 and the user thinks 0..100.
@@ -193,7 +206,7 @@ namespace osui
                 return text;
             if (units == "%")
                 return text + "%";
-            return text + units;
+            return text + " " + units;
         }
 
         // Accepts plain numbers, and percentages for 0..1 parameters.

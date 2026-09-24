@@ -72,22 +72,24 @@ namespace osui
     //  ParamPage
     // ========================================================================
     ParamPanel& ParamPage::addPanel (const juce::String& title,
-                                     const std::vector<std::string>& names,
+                                     const Layout& layout,
                                      Accent accent,
-                                     int columns,
                                      const std::string& onParam)
     {
-        auto* panel = new ParamPanel (proc_, title, names, accent, columns, onParam);
+        auto* panel = new ParamPanel (proc_, title, layout, accent, onParam);
         panels_.add (panel);
         addAndMakeVisible (*panel);
 
+        // Weight the panel by how much it actually holds, so a filter with
+        // fifteen live controls does not get the same slice of the page as a
+        // two-knob global box.
         int useful = 0;
-        for (const auto& n : names)
-            if (n != onParam && hasEngineControl (proc_, n) && detailsFor (n) != nullptr)
-                ++useful;
+        for (const auto& group : layout)
+            for (const auto& name : group.params)
+                if (name != onParam && hasEngineControl (proc_, name) && detailsFor (name) != nullptr)
+                    ++useful;
 
-        const int cols = juce::jmax (1, columns);
-        entries_.push_back ({ panel, juce::jmax (1, (useful + cols - 1) / cols) });
+        entries_.push_back ({ panel, juce::jmax (1, useful) });
         return *panel;
     }
 
@@ -318,6 +320,16 @@ OpenSynthEditor::OpenSynthEditor (OpenSynthAudioProcessor& proc)
 
     buildPages();
 
+    // OPEN_SYNTH_TAB=ENV opens straight to that page. Useful when checking a
+    // layout, and for anyone who always wants to land on the same tab.
+    if (const char* wanted = std::getenv ("OPEN_SYNTH_TAB"))
+    {
+        const auto names = tabs_.getTabbedButtonBar().getTabNames();
+        for (int i = 0; i < names.size(); ++i)
+            if (names[i].equalsIgnoreCase (wanted))
+                tabs_.setCurrentTabIndex (i);
+    }
+
     setSize (osui::metrics::kWidth, osui::metrics::kHeight);
     startTimerHz (20);
 }
@@ -332,16 +344,18 @@ void OpenSynthEditor::buildPages()
 {
     std::set<std::string> claimed;
 
-    // Runs the caller's name list through the panel and remembers it, so the
-    // catch-all tab at the end can find whatever nothing else took.
+    // Adds a panel and remembers which parameters it took, so the catch-all
+    // group at the end can find whatever nothing else claimed.
     auto addPanel = [&claimed] (osui::ParamPage& page, const juce::String& title,
-                                const std::vector<std::string>& names,
-                                osui::Accent accent, int columns,
+                                const osui::Layout& layout, osui::Accent accent,
                                 const std::string& onParam = std::string())
     {
-        page.addPanel (title, names, accent, columns, onParam);
-        for (const auto& n : names)
-            claimed.insert (n);
+        page.addPanel (title, layout, accent, onParam);
+        for (const auto& group : layout)
+            for (const auto& name : group.params)
+                claimed.insert (name);
+        if (! onParam.empty())
+            claimed.insert (onParam);
     };
 
     auto addPage = [this] (const juce::String& name, osui::ParamPage* page, int gridColumns)
@@ -357,12 +371,10 @@ void OpenSynthEditor::buildPages()
         for (int i = 1; i <= 3; ++i)
         {
             const auto n = std::to_string (i);
-            addPanel (*page, "OSC " + juce::String (i),
-                      osui::namesWithPrefix (proc_, "osc_" + n + "_"),
-                      osui::kAccentOsc, 7, "osc_" + n + "_on");
+            addPanel (*page, "OSC " + juce::String (i), osui::oscLayout (i),
+                      osui::kAccentOsc, "osc_" + n + "_on");
         }
-        addPanel (*page, "SAMPLE", osui::namesWithPrefix (proc_, "sample_"),
-                  osui::kAccentOsc, 6, "sample_on");
+        addPanel (*page, "SAMPLE", osui::sampleLayout(), osui::kAccentOsc, "sample_on");
         addPage ("OSC", page, 2);
     }
 
@@ -373,11 +385,11 @@ void OpenSynthEditor::buildPages()
         {
             const auto n = std::to_string (i);
             addPanel (*page, "FILTER " + juce::String (i),
-                      osui::namesWithPrefix (proc_, "filter_" + n + "_"),
-                      osui::kAccentFilter, 8, "filter_" + n + "_on");
+                      osui::filterLayout ("filter_" + n + "_"),
+                      osui::kAccentFilter, "filter_" + n + "_on");
         }
-        addPanel (*page, "FILTER FX", osui::namesWithPrefix (proc_, "filter_fx_"),
-                  osui::kAccentFilter, 8, "filter_fx_on");
+        addPanel (*page, "FILTER FX", osui::filterLayout ("filter_fx_"),
+                  osui::kAccentFilter, "filter_fx_on");
         addPage ("FILTER", page, 3);
     }
 
@@ -385,12 +397,7 @@ void OpenSynthEditor::buildPages()
     {
         auto* page = new osui::ParamPage (proc_);
         for (int i = 1; i <= 6; ++i)
-        {
-            const auto n = std::to_string (i);
-            addPanel (*page, "ENV " + juce::String (i),
-                      osui::namesWithPrefix (proc_, "env_" + n + "_"),
-                      osui::kAccentEnv, 5);
-        }
+            addPanel (*page, "ENV " + juce::String (i), osui::envLayout (i), osui::kAccentEnv);
         addPage ("ENV", page, 3);
     }
 
@@ -398,19 +405,9 @@ void OpenSynthEditor::buildPages()
     {
         auto* page = new osui::ParamPage (proc_);
         for (int i = 1; i <= 8; ++i)
-        {
-            const auto n = std::to_string (i);
-            addPanel (*page, "LFO " + juce::String (i),
-                      osui::namesWithPrefix (proc_, "lfo_" + n + "_"),
-                      osui::kAccentLfo, 6);
-        }
+            addPanel (*page, "LFO " + juce::String (i), osui::lfoLayout (i), osui::kAccentLfo);
         for (int i = 1; i <= 4; ++i)
-        {
-            const auto n = std::to_string (i);
-            addPanel (*page, "RANDOM " + juce::String (i),
-                      osui::namesWithPrefix (proc_, "random_" + n + "_"),
-                      osui::kAccentRandom, 6);
-        }
+            addPanel (*page, "RANDOM " + juce::String (i), osui::randomLayout (i), osui::kAccentRandom);
         addPage ("LFO", page, 4);
     }
 
@@ -418,7 +415,7 @@ void OpenSynthEditor::buildPages()
     {
         matrixPage_ = new osui::MatrixPage (proc_);
         tabs_.addTab ("MATRIX", osui::kPageBg, matrixPage_, true);
-        for (auto& kv : proc_.engine().getControls())
+        for (const auto& kv : proc_.engine().getControls())
             if (kv.first.compare (0, 11, "modulation_") == 0)
                 claimed.insert (kv.first);
     }
@@ -426,48 +423,44 @@ void OpenSynthEditor::buildPages()
     // ---- FX ----------------------------------------------------------------
     {
         auto* page = new osui::ParamPage (proc_);
-        struct Fx { const char* prefix; const char* title; osui::Accent accent; int cols; };
-        const Fx fx[] = {
-            { "distortion_", "DISTORTION", osui::kAccentDistort, 6 },
-            { "chorus_",     "CHORUS",     osui::kAccentFx,      6 },
-            { "flanger_",    "FLANGER",    osui::kAccentFx,      6 },
-            { "phaser_",     "PHASER",     osui::kAccentFx,      6 },
-            { "compressor_", "COMPRESSOR", osui::kAccentComp,    6 },
-            { "eq_",         "EQUALIZER",  osui::kAccentEq,      6 },
-            { "delay_",      "DELAY",      osui::kAccentDelay,   6 },
-            { "reverb_",     "REVERB",     osui::kAccentReverb,  6 },
+        struct Fx { const char* title; const char* prefix; osui::Layout layout; osui::Accent accent; };
+        const Fx effects[] = {
+            { "DISTORTION", "distortion_", osui::distortionLayout(), osui::kAccentDistort },
+            { "CHORUS",     "chorus_",     osui::chorusLayout(),     osui::kAccentFx      },
+            { "FLANGER",    "flanger_",    osui::flangerLayout(),    osui::kAccentFx      },
+            { "PHASER",     "phaser_",     osui::phaserLayout(),     osui::kAccentFx      },
+            { "COMPRESSOR", "compressor_", osui::compressorLayout(), osui::kAccentComp    },
+            { "EQUALIZER",  "eq_",         osui::equalizerLayout(),  osui::kAccentEq      },
+            { "DELAY",      "delay_",      osui::delayLayout(),      osui::kAccentDelay   },
+            { "REVERB",     "reverb_",     osui::reverbLayout(),     osui::kAccentReverb  },
         };
-        for (const auto& f : fx)
-        {
-            auto names = osui::namesWithPrefix (proc_, f.prefix);
-            if (names.empty())
-                continue;
-            addPanel (*page, f.title, names, f.accent, f.cols,
-                      std::string (f.prefix) + "on");
-        }
+        for (const auto& fx : effects)
+            addPanel (*page, fx.title, fx.layout, fx.accent, std::string (fx.prefix) + "on");
         addPage ("FX", page, 4);
     }
 
     // ---- VOICE + everything else -------------------------------------------
     {
         auto* page = new osui::ParamPage (proc_);
-        addPanel (*page, "VOICE", osui::namesWithPrefix (proc_, "voice_"),
-                  osui::kAccentVoice, 6);
-        addPanel (*page, "PORTAMENTO", osui::namesWithPrefix (proc_, "portamento_"),
-                  osui::kAccentVoice, 6);
-        addPanel (*page, "MACROS", osui::namesWithPrefix (proc_, "macro_"),
-                  osui::kAccentVoice, 6);
-        addPanel (*page, "STEREO", osui::namesWithPrefix (proc_, "stereo_"),
-                  osui::kAccentVoice, 6);
+        addPanel (*page, "VOICE",      osui::voiceLayout(),      osui::kAccentVoice);
+        addPanel (*page, "PORTAMENTO", osui::portamentoLayout(), osui::kAccentVoice);
+        addPanel (*page, "MACROS",     osui::macroLayout(),      osui::kAccentVoice);
+        addPanel (*page, "WHEELS",     osui::wheelsLayout(),     osui::kAccentVoice);
+        addPanel (*page, "GLOBAL",     osui::globalLayout(),     osui::kAccentVoice);
 
-        // Everything the tabs above did not place. This is what guarantees the
+        // Anything the layouts above did not name. This is what guarantees the
         // editor cannot silently lose a parameter when the engine gains one.
         std::vector<std::string> leftover;
         for (const auto& kv : proc_.engine().getControls())
             if (claimed.count (kv.first) == 0)
                 leftover.push_back (kv.first);
+
         if (! leftover.empty())
-            addPanel (*page, "GLOBAL / OTHER", leftover, osui::kAccentVoice, 8);
+        {
+            osui::Layout more;
+            more.push_back ({ "MORE", leftover, 0 });
+            addPanel (*page, "MORE", more, osui::kAccentVoice);
+        }
 
         addPage ("VOICE", page, 3);
     }
