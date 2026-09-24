@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""MCP server for OpenSynth - lets an AI agent drive the synth with real tools.
+
+Speaks the Model Context Protocol over stdio, so any MCP-capable client (Claude
+Desktop / Claude Code / Cursor / ...) can call the tools below directly instead of
+shelling out and parsing JSON.
+
+Deliberately dependency-free: the MCP stdio transport is line-delimited JSON-RPC
+2.0, so implementing it here means this works on any Python 3.8+ without pip.
+
+Tools
+-----
+  get_status                 which instance we are talking to
+  list_parameters            the whole control surface: names, ranges, units,
+                             enum labels and current values
+  get_parameter              read one
+  set_parameter              write one (clamped; enum labels accepted by name)
+  set_parameters             write many at once
+  reset_parameters           back to defaults
+  list_modulation_sources    what can drive a modulation
+  list_modulation_destinations what can be modulated
+  list_modulation_connections what is currently wired
+  connect_modulation         wire source -> destination with an amount
+  set_modulation             change amount / bipolar / stereo / bypass
+  disconnect_modulation      unwire
+  import_preset              load a .fxp / .SerumPreset / .vital
+  get_preset_name            current preset
+  play_note                  audition: hold a note for N seconds
+  all_notes_off              panic
+
+Client configuration (Claude Desktop style):
+
+    {
+      "mcpServers": {
+        "opensynth": {
+          "command": "python",
+          "args": ["C:/.../opensynth/tools/opensynth_mcp.py"]
+        }
+      }
+    }
+
+If several instances run, pin one with OPEN_SYNTH_PORT or OPEN_SYNTH_PID in the
+env block of that config.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import opensynth_client as osx  # noqa: E402
+
+SERVER_NAME = "opensynth"
+SERVER_VERSION = "1.0.0"
+
+# Most recent first; we echo back whatever the client asks for when we know it.
+SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
+DEFAULT_PROTOCOL_VERSION = "2024-11-05"
+
+
+def log(*parts):
+    """Anything that is not protocol traffic must go to stderr."""
+    print("[opensynth-mcp]", *parts, file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------- connection
+def get_client() -> osx.Client:
+    port = os.environ.get("OPEN_SYNTH_PORT")
+    pid = os.environ.get("OPEN_SYNTH_PID")
+    try:
+        if port:
+            return osx.Client(int(port))
+        if pid:
+            return osx.connect(pid=int(pid))
+        return osx.connect()
+    except osx.NotFound as e:
+        raise osx.OpenSynthError(str(e))
+
+
+def _as_text(value) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=1, sort_keys=False)
+
+
+# ---------------------------------------------------------------- tools
+def tool_get_status(_args: dict) -> str:
+    client = get_client()
+    info = client.hello()
+    info["instanceDir"] = osx.instance_dir()
+    live = osx.discover()
+    info["otherInstances"] = [{"pid": i.pid, "port": i.port} for i in live if i.port != client.port]
+    return _as_text(info)
+
+
+def tool_list_parameters(args: dict) -> str:
+    client = get_client()
+    prefix = args.get("prefix") or None
+    params = client.schema(prefix)
+    if args.get("names_only"):
+        return _as_text([p["name"] for p in params])
+    # Default to the compact form: an agent rarely needs all 772 values up front,
+    # and dumping them all wastes the context window.
+    if args.get("values", True) is False:
+        for p in params:
+            p.pop("value", None)
+    return _as_text({"count": len(params), "parameters": params})
+
+
+def tool_get_parameter(args: dict) -> str:
+    client = get_client()
+    names = args.get("names")
+    if names:
+        return _as_text(client.get_many(names))
+    return _as_text(client.call(cmd="get", name=_require(args, "name")))
+
+
+def tool_set_parameter(args: dict) -> str:
+    client = get_client()
+    name = _require(args, "name")
+    if "label" in args:
+        return _as_text({"name": name, "value": client.set_label(name, args["label"])})
+    value = _require(args, "value")
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        pass                       # a label; the synth resolves it
+    return _as_text({"name": name, "value": client.set(name, value)})
+
+
+def tool_set_parameters(args: dict) -> str:
+    client = get_client()
+    values = _require(args, "values")
+    if not isinstance(values, dict):
+        raise osx.OpenSynthError("'values' must be an object of name -> value")
+    return _as_text(client.set_many(values))
+
+
+def tool_reset_parameters(args: dict) -> str:
+    client = get_client()
+    return _as_text({"reset": client.reset(args.get("name"), args.get("prefix"))})
+
+
+def tool_list_modulation_sources(_args: dict) -> str:
+    return _as_text(get_client().mod_sources())
+
+
+def tool_list_modulation_destinations(_args: dict) -> str:
+    return _as_text(get_client().mod_destinations())
+
+
+def tool_list_modulation_connections(_args: dict) -> str:
+    return _as_text(get_client().mod_list())
+
+
+def tool_connect_modulation(args: dict) -> str:
+    client = get_client()
+    return _as_text(client.mod_connect(
+        _require(args, "source"), _require(args, "destination"),
+        args.get("amount"), args.get("bipolar"), args.get("stereo")))
+
+
+def tool_set_modulation(args: dict) -> str:
+    client = get_client()
+    fields = {k: args[k] for k in ("amount", "power", "bipolar", "stereo", "bypass") if k in args}
+    if not fields:
+        raise osx.OpenSynthError("give at least one of amount / power / bipolar / stereo / bypass")
+    return _as_text(client.mod_set(_require(args, "source"), _require(args, "destination"), **fields))
+
+
+def tool_disconnect_modulation(args: dict) -> str:
+    return _as_text(get_client().mod_disconnect(_require(args, "source"), _require(args, "destination")))
+
+
+def tool_import_preset(args: dict) -> str:
+    client = get_client()
+    path = _require(args, "path")
+    if not os.path.isfile(path):
+        raise osx.OpenSynthError("no such file: %s" % path)
+    reply = client.import_preset(path)
+    if not reply.get("ok"):
+        raise osx.OpenSynthError(reply.get("message") or reply.get("error") or "import failed")
+    return _as_text(reply)
+
+
+def tool_get_preset_name(_args: dict) -> str:
+    return _as_text({"preset": get_client().preset()})
+
+
+def tool_play_note(args: dict) -> str:
+    client = get_client()
+    note = int(_require(args, "note"))
+    velocity = float(args.get("velocity", 0.8))
+    duration = float(args.get("duration", 1.0))
+    channel = int(args.get("channel", 1))
+
+    client.note_on(note, velocity, channel)
+    if duration > 0:
+        time.sleep(duration)
+        client.note_off(note, channel)
+    return _as_text({"note": note, "velocity": velocity, "heldSeconds": duration})
+
+
+def tool_all_notes_off(_args: dict) -> str:
+    return _as_text(get_client().all_notes_off())
+
+
+def _require(args: dict, key: str):
+    if key not in args or args[key] is None:
+        raise osx.OpenSynthError("missing required argument '%s'" % key)
+    return args[key]
+
+
+PARAM_NAME = {
+    "type": "string",
+    "description": "Control name, e.g. 'filter_1_cutoff'. The human label works too "
+                   "('Filter 1 Cutoff'). Enum controls also accept their labels.",
+}
+
+TOOLS = [
+    {
+        "name": "get_status",
+        "description": "Which OpenSynth instance this session drives: pid, port, version, "
+                       "current preset, number of controls, and any other live instances.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "handler": tool_get_status,
+    },
+    {
+        "name": "list_parameters",
+        "description": "The control surface. Every parameter comes with min/max, units and - for "
+                       "enum controls - the list of allowed labels, so you can pick meaningful "
+                       "values instead of guessing numbers. Use 'prefix' to narrow (e.g. 'filter_1', "
+                       "'osc_2', 'env_3', 'lfo_1', 'reverb', 'delay').",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prefix": {"type": "string", "description": "only names starting with this"},
+                "names_only": {"type": "boolean", "description": "just the names, no metadata"},
+                "values": {"type": "boolean", "description": "include current values (default true)"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_list_parameters,
+    },
+    {
+        "name": "get_parameter",
+        "description": "Read one parameter's full description, or several values at once by passing "
+                       "'names'.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": PARAM_NAME,
+                "names": {"type": "array", "items": {"type": "string"},
+                          "description": "read several at once"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_get_parameter,
+    },
+    {
+        "name": "set_parameter",
+        "description": "Write one parameter. The value is clamped to the parameter's range and the "
+                       "change is reported back. For enum controls send the label (e.g. "
+                       "set_parameter('filter_1_model', 'Ladder')) or the index.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": PARAM_NAME,
+                "value": {"description": "number, or a label string for enum controls"},
+            },
+            "required": ["name", "value"],
+            "additionalProperties": False,
+        },
+        "handler": tool_set_parameter,
+    },
+    {
+        "name": "set_parameters",
+        "description": "Write several parameters in one call - much better than a burst of "
+                       "set_parameter calls when shaping a sound.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "values": {"type": "object", "description": "object of control name -> value"},
+            },
+            "required": ["values"],
+            "additionalProperties": False,
+        },
+        "handler": tool_set_parameters,
+    },
+    {
+        "name": "reset_parameters",
+        "description": "Restore factory defaults - everything, or one parameter ('name'), or a "
+                       "whole section ('prefix', e.g. 'reverb').",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}, "prefix": {"type": "string"}},
+            "additionalProperties": False,
+        },
+        "handler": tool_reset_parameters,
+    },
+    {
+        "name": "list_modulation_sources",
+        "description": "Everything that can drive a modulation slot: envelopes, LFOs, random "
+                       "sources, macros, MIDI.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "handler": tool_list_modulation_sources,
+    },
+    {
+        "name": "list_modulation_destinations",
+        "description": "Everything that can be modulated, split into mono and poly destinations.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "handler": tool_list_modulation_destinations,
+    },
+    {
+        "name": "list_modulation_connections",
+        "description": "The modulation matrix as it stands: source, destination, amount, and the "
+                       "bipolar / stereo / bypass flags.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "handler": tool_list_modulation_connections,
+    },
+    {
+        "name": "connect_modulation",
+        "description": "Wire a source to a destination. This is how you make the patch move - a "
+                       "static parameter value is usually the boring answer.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "e.g. 'lfo_1', 'env_2', 'macro_control_1'"},
+                "destination": {"type": "string", "description": "e.g. 'filter_1_cutoff'"},
+                "amount": {"type": "number", "description": "-1..1, how deep"},
+                "bipolar": {"type": "boolean"},
+                "stereo": {"type": "boolean"},
+            },
+            "required": ["source", "destination"],
+            "additionalProperties": False,
+        },
+        "handler": tool_connect_modulation,
+    },
+    {
+        "name": "set_modulation",
+        "description": "Change an existing connection's depth or flags. Amount 0 makes it inert "
+                       "without losing the routing.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string"},
+                "destination": {"type": "string"},
+                "amount": {"type": "number"},
+                "power": {"type": "number"},
+                "bipolar": {"type": "boolean"},
+                "stereo": {"type": "boolean"},
+                "bypass": {"type": "boolean"},
+            },
+            "required": ["source", "destination"],
+            "additionalProperties": False,
+        },
+        "handler": tool_set_modulation,
+    },
+    {
+        "name": "disconnect_modulation",
+        "description": "Remove a modulation routing.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"source": {"type": "string"}, "destination": {"type": "string"}},
+            "required": ["source", "destination"],
+            "additionalProperties": False,
+        },
+        "handler": tool_disconnect_modulation,
+    },
+    {
+        "name": "import_preset",
+        "description": "Load a preset file: Serum 1 (.fxp), Serum 2 (.SerumPreset) or Vital "
+                       "(.vital). Good starting point before tweaking - then adjust with "
+                       "set_parameter / connect_modulation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "absolute path to the preset"}},
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+        "handler": tool_import_preset,
+    },
+    {
+        "name": "get_preset_name",
+        "description": "Name of the currently loaded preset.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "handler": tool_get_preset_name,
+    },
+    {
+        "name": "play_note",
+        "description": "Hold a note for a moment so the sound can be heard or captured. Use it to "
+                       "audition what you just changed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "note": {"type": "integer", "description": "MIDI note 0-127, 60 = middle C"},
+                "velocity": {"type": "number"},
+                "duration": {"type": "number", "description": "seconds to hold; 0 leaves it on"},
+                "channel": {"type": "integer"},
+            },
+            "required": ["note"],
+            "additionalProperties": False,
+        },
+        "handler": tool_play_note,
+    },
+    {
+        "name": "all_notes_off",
+        "description": "Stop everything that is sounding.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "handler": tool_all_notes_off,
+    },
+]
+
+TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
+
+
+def tools_list_payload():
+    return [{"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]}
+            for t in TOOLS]
+
+
+# ---------------------------------------------------------------- JSON-RPC
+def send(message: dict):
+    sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def reply(msg_id, result):
+    send({"jsonrpc": "2.0", "id": msg_id, "result": result})
+
+
+def fail(msg_id, code: int, message: str, data=None):
+    error = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    send({"jsonrpc": "2.0", "id": msg_id, "error": error})
+
+
+def handle(message: dict):
+    method = message.get("method")
+    msg_id = message.get("id")
+    params = message.get("params") or {}
+    is_notification = msg_id is None
+
+    try:
+        if method == "initialize":
+            asked = params.get("protocolVersion")
+            version = asked if asked in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
+            reply(msg_id, {
+                "protocolVersion": version,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                "instructions": (
+                    "Controls a running OpenSynth synthesiser. Start with get_status, then "
+                    "list_parameters (narrow it with a prefix) to see what the patch exposes. "
+                    "Enum parameters report their allowed labels, so prefer a label over a "
+                    "number. To make a sound move, wire a modulation source to a destination "
+                    "with connect_modulation rather than just setting a static value, and use "
+                    "play_note to audition the result."
+                ),
+            })
+            return
+
+        if method in ("notifications/initialized", "initialized"):
+            return                                   # notification, no reply
+
+        if method == "ping":
+            if not is_notification:
+                reply(msg_id, {})
+            return
+
+        if method == "tools/list":
+            reply(msg_id, {"tools": tools_list_payload()})
+            return
+
+        if method == "tools/call":
+            name = params.get("name")
+            arguments = params.get("arguments") or {}
+            tool = TOOLS_BY_NAME.get(name)
+            if tool is None:
+                fail(msg_id, -32602, "unknown tool: %s" % name)
+                return
+            try:
+                text = tool["handler"](arguments)
+                reply(msg_id, {"content": [{"type": "text", "text": text}], "isError": False})
+            except osx.OpenSynthError as e:
+                # a normal, expected failure (bad name, no instance) - tell the model
+                reply(msg_id, {"content": [{"type": "text", "text": str(e)}], "isError": True})
+            except Exception as e:                   # noqa: BLE001
+                log("tool %s raised:" % name, traceback.format_exc())
+                reply(msg_id, {"content": [{"type": "text", "text": "%s: %s" % (type(e).__name__, e)}],
+                               "isError": True})
+            return
+
+        if method in ("resources/list", "prompts/list"):
+            if not is_notification:
+                reply(msg_id, {"resources": []} if method.startswith("resources") else {"prompts": []})
+            return
+
+        if is_notification:
+            return
+
+        fail(msg_id, -32601, "method not found: %s" % method)
+
+    except Exception as e:                            # noqa: BLE001
+        log("handler blew up:", traceback.format_exc())
+        if not is_notification:
+            fail(msg_id, -32603, "internal error: %s" % e)
+
+
+def main() -> int:
+    log("ready; instances in", osx.instance_dir())
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as e:
+            log("ignoring malformed line:", e)
+            continue
+        handle(message)
+    log("stdin closed, exiting")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

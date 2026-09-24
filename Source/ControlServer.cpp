@@ -1,0 +1,887 @@
+#include "ControlServer.h"
+#include "PluginProcessor.h"
+
+#include "synth_parameters.h"
+#include "synth_types.h"
+#include "sound_engine.h"
+#include "synth_gui_interface.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+using Json = nlohmann::json;
+
+// JUCE 8 dropped Process::getCurrentProcessId(), and pulling <windows.h> in here
+// risks clashing with the pile of headers vital brings along, so declare the one
+// Win32 entry point we need instead.
+#if JUCE_WINDOWS
+extern "C" __declspec (dllimport) unsigned long __stdcall GetCurrentProcessId();
+#endif
+
+namespace
+{
+    int currentProcessId()
+    {
+    #if JUCE_WINDOWS
+        return (int) GetCurrentProcessId();
+    #else
+        return 0;
+    #endif
+    }
+
+// ================== helpers ==================
+    constexpr int kMaxEnumLabels = 128;
+    constexpr double kTickSeconds = 0.02;      // 50 Hz service loop
+
+    vital::control_map& controlsOf (OpenSynthAudioProcessor& p)
+    {
+        return p.engine().getControls();
+    }
+
+    bool hasControl (OpenSynthAudioProcessor& p, const std::string& name)
+    {
+        auto& controls = controlsOf (p);
+        auto it = controls.find (name);
+        return it != controls.end() && it->second != nullptr;
+    }
+
+    std::string resolveControlName (OpenSynthAudioProcessor& p, const juce::String& input)
+    {
+        const std::string wanted = input.trim().toStdString();
+        if (hasControl (p, wanted))
+            return wanted;
+
+        const juce::String lower = input.trim().toLowerCase();
+        const int count = vital::Parameters::getNumParameters();
+        for (int i = 0; i < count; ++i)
+        {
+            const vital::ValueDetails* d = vital::Parameters::getDetails (i);
+            if (d == nullptr || d->display_name.empty())
+                continue;
+            if (! hasControl (p, d->name))
+                continue;
+            if (juce::String (d->display_name).toLowerCase() == lower)
+                return d->name;
+        }
+        return {};
+    }
+
+    const vital::ValueDetails* detailsFor (const std::string& name)
+    {
+        if (vital::Parameters::isParameter (name))
+            return &vital::Parameters::getDetails (name);
+        return nullptr;
+    }
+
+    Json enumLabels (const vital::ValueDetails& d)
+    {
+        if (d.string_lookup == nullptr || d.value_scale != vital::ValueDetails::kIndexed)
+            return Json();
+
+        const int top = (int) std::lround (d.max);
+        if (top < 0 || top >= kMaxEnumLabels)
+            return Json();
+
+        Json labels = Json::array();
+        for (int i = 0; i <= top; ++i)
+            labels.push_back (d.string_lookup[i]);
+        return labels;
+    }
+
+    // A caller may name an enum value instead of numbering it.
+    bool valueFromLabel (const vital::ValueDetails& d, const juce::String& label, float& out)
+    {
+        Json labels = enumLabels (d);
+        if (! labels.is_array())
+            return false;
+
+        const juce::String wanted = label.trim();
+        int index = 0;
+        for (auto& l : labels)
+        {
+            if (! l.is_string())
+                continue;
+            if (juce::String (l.get<std::string>()).trim().equalsIgnoreCase (wanted))
+            {
+                out = (float) index;
+                return true;
+            }
+            ++index;
+        }
+        return false;
+    }
+
+    Json describe (OpenSynthAudioProcessor& p, const std::string& name)
+    {
+        Json j;
+        j["name"] = name;
+
+        if (const vital::ValueDetails* d = detailsFor (name))
+        {
+            if (! d->display_name.empty()) j["display"] = d->display_name;
+            j["min"] = d->min;
+            j["max"] = d->max;
+            j["default"] = d->default_value;
+            if (! d->display_units.empty()) j["units"] = d->display_units;
+            if (! d->local_description.empty()) j["description"] = d->local_description;
+            Json labels = enumLabels (*d);
+            if (labels.is_array()) j["labels"] = labels;
+        }
+
+        auto& controls = controlsOf (p);
+        auto it = controls.find (name);
+        if (it != controls.end() && it->second != nullptr)
+            j["value"] = it->second->value();
+
+        return j;
+    }
+
+    // Clamp to the parameter's declared range (when it has one), write it into the
+    // engine, refresh the GUI and let the host know - all on the right thread.
+    bool writeControl (OpenSynthAudioProcessor& p, const std::string& name, float value, float& applied)
+    {
+        auto& controls = controlsOf (p);
+        auto it = controls.find (name);
+        if (it == controls.end() || it->second == nullptr)
+            return false;
+
+        if (const vital::ValueDetails* d = detailsFor (name))
+            value = juce::jlimit (d->min, d->max, value);
+
+        applied = value;
+        p.engine().valueChangedExternal (name, value);   // engine + GUI
+        p.queueHostNotification (name, value);           // host, on the message thread
+        return true;
+    }
+
+    Json modulationSummary (const std::string& source, const std::string& destination, int index)
+    {
+        Json j;
+        j["index"] = index;
+        j["source"] = source;
+        j["destination"] = destination;
+        return j;
+    }
+}
+
+// ================== lifecycle ==================
+ControlServer::ControlServer (OpenSynthAudioProcessor& p)
+    : juce::Thread ("OpenSynth control"), processor (p)
+{
+}
+
+ControlServer::~ControlServer()
+{
+    signalThreadShouldExit();
+    listener.close();                 // unblocks waitUntilReady
+    stopThread (2000);
+
+    clients.clear();
+    if (discoveryFile.existsAsFile())
+        discoveryFile.deleteFile();
+}
+
+juce::File ControlServer::instanceDir()
+{
+    auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                    .getChildFile ("OpenSynth").getChildFile ("instances");
+    base.createDirectory();
+    return base;
+}
+
+juce::File ControlServer::instanceFileFor (int pid)
+{
+    return instanceDir().getChildFile (juce::String (pid) + ".json");
+}
+
+int ControlServer::basePortFromEnvironment()
+{
+    if (auto* env = std::getenv ("OPEN_SYNTH_PORT"))
+    {
+        const int p = juce::String (env).getIntValue();
+        if (p > 1024 && p < 65535)
+            return p;
+    }
+    return kDefaultPort;
+}
+
+bool ControlServer::start()
+{
+    const int base = basePortFromEnvironment();
+
+    for (int i = 0; i < kPortAttempts; ++i)
+    {
+        const int candidate = base + i;
+        if (listener.createListener (candidate, "127.0.0.1"))
+        {
+            port = candidate;
+            break;
+        }
+    }
+
+    if (port == 0)
+        return false;
+
+    discoveryFile = instanceFileFor (currentProcessId());
+    Json info;
+    info["app"] = "OpenSynth";
+    info["pid"] = currentProcessId();
+    info["port"] = port;
+    discoveryFile.replaceWithText (juce::String (info.dump (2)));
+
+    startThread();
+    return true;
+}
+
+// ================== thread ==================
+void ControlServer::run()
+{
+    while (! threadShouldExit())
+    {
+        acceptNewClients();
+
+        for (auto& client : clients)
+            serviceClient (*client);
+
+        clients.erase (std::remove_if (clients.begin(), clients.end(),
+                                       [] (const std::unique_ptr<Client>& c) { return c->socket == nullptr; }),
+                       clients.end());
+
+        pushChanges (juce::Time::getMillisecondCounterHiRes() * 0.001);
+
+        wait ((int) (kTickSeconds * 1000.0));
+    }
+}
+
+void ControlServer::acceptNewClients()
+{
+    if (listener.waitUntilReady (true, 0) <= 0)
+        return;
+
+    while ((int) clients.size() < kMaxClients)
+    {
+        std::unique_ptr<juce::StreamingSocket> accepted (listener.waitForNextConnection());
+        if (accepted == nullptr || ! accepted->isConnected())
+            break;
+
+        auto client = std::make_unique<Client>();
+        client->socket = std::move (accepted);
+        clients.push_back (std::move (client));
+
+        if (listener.waitUntilReady (true, 0) <= 0)
+            break;
+    }
+}
+
+void ControlServer::closeClient (Client& client)
+{
+    if (client.socket != nullptr)
+    {
+        client.socket->close();
+        client.socket.reset();
+    }
+}
+
+void ControlServer::send (Client& client, const juce::String& line)
+{
+    if (client.socket == nullptr || ! client.socket->isConnected())
+        return;
+
+    const juce::String out = line + "\n";
+    const char* bytes = out.toRawUTF8();
+    const int total = (int) std::strlen (bytes);
+    int written = 0;
+
+    while (written < total)
+    {
+        const int n = client.socket->write (bytes + written, total - written);
+        if (n <= 0)
+        {
+            closeClient (client);
+            return;
+        }
+        written += n;
+    }
+}
+
+void ControlServer::serviceClient (Client& client)
+{
+    if (client.socket == nullptr)
+        return;
+
+    if (! client.socket->isConnected())
+    {
+        closeClient (client);
+        return;
+    }
+
+    if (client.socket->waitUntilReady (true, 0) <= 0)
+        return;
+
+    char buffer[4096];
+    const int n = client.socket->read (buffer, (int) sizeof (buffer), false);
+    if (n <= 0)
+    {
+        closeClient (client);
+        return;
+    }
+
+    client.pending += juce::String::fromUTF8 (buffer, n);
+
+    // a client that never sends a newline is not speaking our protocol
+    if (client.pending.length() > 4 * 1024 * 1024)
+    {
+        closeClient (client);
+        return;
+    }
+
+    while (client.socket != nullptr)
+    {
+        const int newline = client.pending.indexOfChar ('\n');
+        if (newline < 0)
+            break;
+
+        const juce::String line = client.pending.substring (0, newline).trim();
+        client.pending = client.pending.substring (newline + 1);
+
+        if (line.isNotEmpty())
+            send (client, dispatch (line, client));
+    }
+}
+
+// ================== watch ==================
+void ControlServer::pushChanges (double now)
+{
+    bool anyWatching = false;
+    for (auto& client : clients)
+        if (client->socket != nullptr && client->watching)
+            anyWatching = true;
+
+    if (! anyWatching)
+        return;
+
+    auto& controls = controlsOf (processor);
+    if (watchNames.size() != controls.size())
+    {
+        watchNames.clear();
+        watchValues.clear();
+        for (auto& c : controls)
+        {
+            watchNames.push_back (c.first);
+            watchValues.push_back (c.second != nullptr ? c.second->value() : 0.0f);
+        }
+        watchPresetName = processor.engine().getPresetName();
+        return;
+    }
+
+    Json changed = Json::object();
+    size_t i = 0;
+    for (auto& c : controls)
+    {
+        const float v = c.second != nullptr ? c.second->value() : 0.0f;
+        if (std::abs (v - watchValues[i]) > 1.0e-9f)
+        {
+            changed[c.first] = v;
+            watchValues[i] = v;
+        }
+        ++i;
+    }
+
+    const juce::String preset = processor.engine().getPresetName();
+    const bool presetChanged = preset != watchPresetName;
+    if (changed.empty() && ! presetChanged)
+        return;
+
+    watchPresetName = preset;
+
+    for (auto& client : clients)
+    {
+        if (client->socket == nullptr || ! client->watching)
+            continue;
+
+        const double interval = 1.0 / juce::jmax (1.0, client->watchHz);
+        if (now - client->lastPush < interval)
+            continue;
+        client->lastPush = now;
+
+        Json event;
+        event["event"] = "changed";
+        if (presetChanged) event["preset"] = preset.toStdString();
+        if (! changed.empty())
+        {
+            if (client->watchPrefix.isEmpty())
+                event["values"] = changed;
+            else
+            {
+                Json filtered = Json::object();
+                const juce::String prefix = client->watchPrefix;
+                for (auto it = changed.begin(); it != changed.end(); ++it)
+                    if (juce::String (it.key()).startsWith (prefix))
+                        filtered[it.key()] = it.value();
+                if (! filtered.empty())
+                    event["values"] = filtered;
+            }
+        }
+        send (*client, juce::String (event.dump()));
+    }
+}
+
+// ================== responses ==================
+juce::String ControlServer::ok (Json body) const
+{
+    body["ok"] = true;
+    return juce::String (body.dump());
+}
+
+juce::String ControlServer::fail (const juce::String& message) const
+{
+    Json body;
+    body["ok"] = false;
+    body["error"] = message.toStdString();
+    return juce::String (body.dump());
+}
+
+// ================== commands ==================
+juce::String ControlServer::dispatch (const juce::String& line, Client& client)
+{
+    Json request;
+    try
+    {
+        request = Json::parse (line.toStdString());
+    }
+    catch (const std::exception& e)
+    {
+        return fail (juce::String ("malformed JSON: ") + e.what());
+    }
+
+    if (! request.is_object())
+        return fail ("expected a JSON object");
+
+    const std::string cmd = request.value ("cmd", std::string());
+    Json body;
+    if (request.count ("id"))
+        body["id"] = request["id"];
+
+    auto finish = [&] (Json b) { for (auto it = body.begin(); it != body.end(); ++it) b[it.key()] = it.value(); return ok (b); };
+
+    // ---- introspection ----
+    if (cmd == "ping")
+        return finish (Json::object());
+
+    if (cmd == "hello" || cmd == "info")
+    {
+        Json b;
+        b["app"] = "OpenSynth";
+        b["version"] = "0.4.0";
+        b["pid"] = currentProcessId();
+        b["port"] = port;
+        b["preset"] = processor.engine().getPresetName().toStdString();
+        auto& controls = controlsOf (processor);
+        b["controls"] = (int) controls.size();
+        b["engineParams"] = vital::Parameters::getNumParameters();
+        b["protocol"] = 1;
+        b["hint"] = "send {\"cmd\":\"help\"} for the command list";
+        return finish (b);
+    }
+
+    if (cmd == "help")
+    {
+        Json b;
+        b["commands"] = Json::array({
+            Json{{"cmd", "hello|info"}, {"does", "identity, port, preset, control count"}},
+            Json{{"cmd", "list"}, {"args", "prefix?, names?"}, {"does", "every control with range/units/enum labels/current value"}},
+            Json{{"cmd", "get"}, {"args", "name | names[]"}, {"does", "read one or more"}},
+            Json{{"cmd", "set"}, {"args", "name, value|label"}, {"does", "write one (clamped to its range)"}},
+            Json{{"cmd", "setMany"}, {"args", "values{} | pairs[][name,value]"}, {"does", "write many"}},
+            Json{{"cmd", "reset"}, {"args", "name? | prefix?"}, {"does", "back to the parameter default"}},
+            Json{{"cmd", "mod"}, {"args", "action=sources|destinations|list|connect|disconnect|set"}, {"does", "the modulation matrix"}},
+            Json{{"cmd", "import"}, {"args", "path"}, {"does", "load .fxp / .SerumPreset / .vital"}},
+            Json{{"cmd", "preset"}, {"does", "current preset name"}},
+            Json{{"cmd", "note"}, {"args", "action=on|off|allOff, note, velocity, channel?"}, {"does", "play the built-in keyboard so you can audition"}},
+            Json{{"cmd", "watch"}, {"args", "on, hz?, prefix?"}, {"does", "push {\"event\":\"changed\"} lines as values move"}},
+            Json{{"cmd", "ping"}, {"does", "liveness"}}
+        });
+        return finish (b);
+    }
+
+    if (cmd == "list" || cmd == "schema")
+    {
+        const juce::String prefix = juce::String (request.value ("prefix", std::string()));
+        Json params = Json::array();
+        for (auto& c : controlsOf (processor))
+        {
+            if (prefix.isNotEmpty() && ! juce::String (c.first).startsWith (prefix))
+                continue;
+            params.push_back (describe (processor, c.first));
+        }
+        Json b;
+        b["count"] = (int) params.size();
+        b["params"] = params;
+        return finish (b);
+    }
+
+    // ---- reads ----
+    if (cmd == "get")
+    {
+        Json values = Json::object();
+        if (request.count ("names") && request["names"].is_array())
+        {
+            for (auto& n : request["names"])
+            {
+                const std::string resolved = resolveControlName (processor, juce::String (n.get<std::string>()));
+                if (resolved.empty())
+                    return fail ("unknown control: " + juce::String (n.get<std::string>()));
+                values[resolved] = describe (processor, resolved)["value"];
+            }
+        }
+        else
+        {
+            const juce::String asked = juce::String (request.value ("name", std::string()));
+            const std::string resolved = resolveControlName (processor, asked);
+            if (resolved.empty())
+                return fail ("unknown control: " + asked);
+            return finish (describe (processor, resolved));
+        }
+
+        Json b;
+        b["values"] = values;
+        return finish (b);
+    }
+
+    // ---- writes ----
+    if (cmd == "set")
+    {
+        const juce::String asked = juce::String (request.value ("name", std::string()));
+        const std::string name = resolveControlName (processor, asked);
+        if (name.empty())
+            return fail ("unknown control: " + asked);
+
+        float value = 0.0f;
+        if (request.count ("label"))
+        {
+            const vital::ValueDetails* d = detailsFor (name);
+            if (d == nullptr || ! valueFromLabel (*d, juce::String (request["label"].get<std::string>()), value))
+                return fail ("no such value label for " + juce::String (name));
+        }
+        else if (request.count ("value"))
+        {
+            const Json& v = request["value"];
+            if (v.is_number())
+                value = v.get<float>();
+            else if (v.is_string())
+            {
+                // accept a number in a string, or an enum label
+                const juce::String text (v.get<std::string>());
+                const vital::ValueDetails* d = detailsFor (name);
+                if (d != nullptr && valueFromLabel (*d, text, value))
+                { }
+                else if (text.containsOnly ("0123456789+-.eE"))
+                    value = text.getFloatValue();
+                else
+                    return fail ("value must be a number or a known label");
+            }
+            else if (v.is_boolean())
+                value = v.get<bool>() ? 1.0f : 0.0f;
+            else
+                return fail ("value must be a number, string or boolean");
+        }
+        else
+            return fail ("missing 'value'");
+
+        float applied = 0.0f;
+        if (! writeControl (processor, name, value, applied))
+            return fail ("could not write " + juce::String (name));
+
+        Json b;
+        b["name"] = name;
+        b["value"] = applied;
+        return finish (b);
+    }
+
+    if (cmd == "setMany")
+    {
+        Json applied = Json::object();
+        Json errors = Json::array();
+
+        auto one = [&] (const juce::String& askedName, const Json& v)
+        {
+            const std::string name = resolveControlName (processor, askedName);
+            if (name.empty())
+            {
+                errors.push_back ((juce::String ("unknown control: ") + askedName).toStdString());
+                return;
+            }
+            float value = v.is_number() ? v.get<float>() : juce::String (v.is_string() ? v.get<std::string>() : "").getFloatValue();
+            float out = 0.0f;
+            if (! writeControl (processor, name, value, out))
+                errors.push_back ((juce::String ("could not write ") + askedName).toStdString());
+            else
+                applied[name] = out;
+        };
+
+        if (request.count ("values") && request["values"].is_object())
+            for (auto it = request["values"].begin(); it != request["values"].end(); ++it)
+                one (juce::String (it.key()), it.value());
+        else if (request.count ("pairs") && request["pairs"].is_array())
+            for (auto& pair : request["pairs"])
+                if (pair.is_array() && pair.size() == 2)
+                    one (juce::String (pair[0].get<std::string>()), pair[1]);
+        else
+            return fail ("setMany needs 'values' or 'pairs'");
+
+        Json b;
+        b["applied"] = applied;
+        if (! errors.empty()) b["errors"] = errors;
+        return finish (b);
+    }
+
+    if (cmd == "reset")
+    {
+        const juce::String prefix = juce::String (request.value ("prefix", std::string()));
+        const juce::String single = juce::String (request.value ("name", std::string()));
+        int count = 0;
+
+        for (auto& c : controlsOf (processor))
+        {
+            const vital::ValueDetails* d = detailsFor (c.first);
+            if (d == nullptr)
+                continue;
+            if (single.isNotEmpty() && c.first != resolveControlName (processor, single))
+                continue;
+            if (single.isEmpty() && prefix.isNotEmpty() && ! juce::String (c.first).startsWith (prefix))
+                continue;
+
+            float out = 0.0f;
+            if (writeControl (processor, c.first, d->default_value, out))
+                ++count;
+        }
+
+        Json b;
+        b["reset"] = count;
+        return finish (b);
+    }
+
+    // ---- modulation matrix ----
+    if (cmd == "mod")
+    {
+        const std::string action = request.value ("action", std::string ("list"));
+
+        if (action == "sources")
+        {
+            Json list = Json::array();
+            for (auto& s : processor.engine().getEngine()->getModulationSources())
+                list.push_back (s.first);
+            Json b;
+            b["sources"] = list;
+            return finish (b);
+        }
+
+        if (action == "destinations")
+        {
+            Json mono = Json::array(), poly = Json::array();
+            for (auto& s : processor.engine().getEngine()->getMonoModulations())
+                mono.push_back (s.first);
+            for (auto& s : processor.engine().getEngine()->getPolyModulations())
+                poly.push_back (s.first);
+            Json b;
+            b["mono"] = mono;
+            b["poly"] = poly;
+            return finish (b);
+        }
+
+        if (action == "list")
+        {
+            Json list = Json::array();
+            auto& bank = processor.engine().getModulationBank();
+            for (size_t i = 0; i < bank.numConnections(); ++i)
+            {
+                auto* conn = bank.atIndex ((int) i);
+                if (conn == nullptr || conn->source_name.empty() || conn->destination_name.empty())
+                    continue;
+
+                const std::string number = std::to_string (i + 1);
+                Json entry = modulationSummary (conn->source_name, conn->destination_name, (int) i);
+                auto read = [&] (const char* field) -> float
+                {
+                    auto it = controlsOf (processor).find ("modulation_" + number + "_" + field);
+                    return it != controlsOf (processor).end() && it->second != nullptr ? it->second->value() : 0.0f;
+                };
+                entry["amount"] = read ("amount");
+                entry["bipolar"] = read ("bipolar") > 0.5f;
+                entry["stereo"] = read ("stereo") > 0.5f;
+                entry["bypass"] = read ("bypass") > 0.5f;
+                entry["active"] = std::abs (entry["amount"].get<float>()) > 1.0e-6f;
+                list.push_back (entry);
+            }
+            Json b;
+            b["connections"] = list;
+            b["max"] = (int) vital::kMaxModulationConnections;
+            return finish (b);
+        }
+
+        const juce::String source = juce::String (request.value ("source", std::string()));
+        const juce::String dest = juce::String (request.value ("destination", std::string()));
+        if (source.isEmpty() || dest.isEmpty())
+            return fail ("mod needs 'source' and 'destination'");
+
+        if (action == "connect")
+        {
+            const bool created = processor.engine().connectModulation (source.toStdString(), dest.toStdString());
+            int index = processor.engine().getConnectionIndex (source.toStdString(), dest.toStdString());
+            if (index >= 0 && request.count ("amount"))
+            {
+                const std::string number = std::to_string (index + 1);
+                float out = 0.0f;
+                writeControl (processor, "modulation_" + number + "_amount", request["amount"].get<float>(), out);
+                if (request.count ("bipolar"))
+                    writeControl (processor, "modulation_" + number + "_bipolar",
+                                  request["bipolar"].get<bool>() ? 1.0f : 0.0f, out);
+                if (request.count ("stereo"))
+                    writeControl (processor, "modulation_" + number + "_stereo",
+                                  request["stereo"].get<bool>() ? 1.0f : 0.0f, out);
+            }
+            Json b;
+            b["created"] = created;
+            b["index"] = index;
+            b["source"] = source.toStdString();
+            b["destination"] = dest.toStdString();
+            return finish (b);
+        }
+
+        if (action == "disconnect")
+        {
+            processor.engine().disconnectModulation (source.toStdString(), dest.toStdString());
+            Json b;
+            b["disconnected"] = true;
+            b["source"] = source.toStdString();
+            b["destination"] = dest.toStdString();
+            return finish (b);
+        }
+
+        if (action == "set")
+        {
+            const int index = processor.engine().getConnectionIndex (source.toStdString(), dest.toStdString());
+            if (index < 0)
+                return fail ("no such connection");
+
+            const std::string number = std::to_string (index + 1);
+            Json changed = Json::object();
+            auto put = [&] (const char* field, float v)
+            {
+                float out = 0.0f;
+                if (writeControl (processor, "modulation_" + number + "_" + field, v, out))
+                    changed[field] = out;
+            };
+            if (request.count ("amount"))  put ("amount", request["amount"].get<float>());
+            if (request.count ("power"))   put ("power", request["power"].get<float>());
+            if (request.count ("bipolar")) put ("bipolar", request["bipolar"].get<bool>() ? 1.0f : 0.0f);
+            if (request.count ("stereo"))  put ("stereo", request["stereo"].get<bool>() ? 1.0f : 0.0f);
+            if (request.count ("bypass"))  put ("bypass", request["bypass"].get<bool>() ? 1.0f : 0.0f);
+
+            Json b;
+            b["index"] = index;
+            b["changed"] = changed;
+            return finish (b);
+        }
+
+        return fail ("unknown mod action: " + juce::String (action));
+    }
+
+    // ---- preset ----
+    if (cmd == "import")
+    {
+        const juce::String path (request.value ("path", std::string()));
+        if (path.isEmpty())
+            return fail ("missing 'path'");
+
+        const juce::File file (path);
+        if (! file.existsAsFile())
+            return fail ("no such file: " + path);
+
+        const bool okImport = processor.importPreset (file);
+        Json b;
+        b["imported"] = okImport;
+        b["file"] = file.getFileName().toStdString();
+        b["message"] = processor.lastImportMessage.toStdString();
+        if (! okImport) b["ok"] = false;
+        return finish (b);
+    }
+
+    if (cmd == "preset")
+    {
+        Json b;
+        b["preset"] = processor.engine().getPresetName().toStdString();
+        return finish (b);
+    }
+
+    // ---- keyboard (so an agent can hear what it just changed) ----
+    if (cmd == "note")
+    {
+        const std::string action = request.value ("action", std::string ("on"));
+        const int channel = juce::jlimit (1, 16, request.value ("channel", 1));
+        auto* keyboard = processor.engine().getKeyboardState();
+        if (keyboard == nullptr)
+            return fail ("no keyboard state");
+
+        if (action == "allOff")
+        {
+            keyboard->allNotesOff (channel);
+            return finish (Json::object());
+        }
+
+        const int note = juce::jlimit (0, 127, request.value ("note", 60));
+        const float velocity = juce::jlimit (0.0f, 1.0f, request.value ("velocity", 0.8f));
+
+        if (action == "on")
+        {
+            keyboard->noteOn (channel, note, velocity);
+            Json b;
+            b["note"] = note;
+            b["velocity"] = velocity;
+            return finish (b);
+        }
+        if (action == "off")
+        {
+            keyboard->noteOff (channel, note, velocity);
+            Json b;
+            b["note"] = note;
+            return finish (b);
+        }
+        if (action == "chord")
+        {
+            if (! request.count ("notes") || ! request["notes"].is_array())
+                return fail ("chord needs 'notes'");
+            Json played = Json::array();
+            for (auto& n : request["notes"])
+            {
+                const int value = juce::jlimit (0, 127, n.get<int>());
+                keyboard->noteOn (channel, value, velocity);
+                played.push_back (value);
+            }
+            Json b;
+            b["notes"] = played;
+            return finish (b);
+        }
+        return fail ("unknown note action: " + juce::String (action));
+    }
+
+    // ---- subscriptions ----
+    if (cmd == "watch")
+    {
+        client.watching = request.value ("on", true);
+        client.watchHz = juce::jlimit (0.5, 60.0, request.value ("hz", 30.0));
+        client.watchPrefix = juce::String (request.value ("prefix", std::string()));
+        client.lastPush = 0.0;
+        watchNames.clear();               // force a fresh baseline
+        watchValues.clear();
+
+        Json b;
+        b["watching"] = client.watching;
+        b["hz"] = client.watchHz;
+        return finish (b);
+    }
+
+    return fail ("unknown cmd: " + juce::String (cmd));
+}

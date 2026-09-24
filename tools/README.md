@@ -1,0 +1,141 @@
+# OpenSynth external control
+
+OpenSynth opens a loopback TCP port so a script — or an AI agent — can read and
+write every control by name, wire up the modulation matrix, load presets and play
+notes. This is the hook for "let something outside the synth drive it".
+
+```
+[ your script / AI agent ]  ->  opensynth.py  or  MCP tools  ->  socket  ->  [ OpenSynth ]
+```
+
+The server lives **inside the plugin process**, because that is where the
+parameters are. It binds `127.0.0.1` only, so nothing outside this machine can
+reach it, and it starts lazily (on first audio or when the editor opens) — never in
+the constructor, where host scanners would trip over it.
+
+## Something to talk to
+
+Start OpenSynth. The Standalone works, and so does a plugin instance inside a DAW.
+The port is shown in the toolbar next to the preset name (`control :9765`).
+
+Several instances can run at once. The first takes port 9765, the next 9766, and so
+on; each writes a card to
+
+```
+%APPDATA%\OpenSynth\instances\<pid>.json          Windows (Roaming, not Local)
+~/Library/OpenSynth/instances                      macOS
+$XDG_CONFIG_HOME/OpenSynth/instances               Linux
+```
+
+so clients never have to scan. Set `OPEN_SYNTH_PORT=9800` in the environment to move
+the base port.
+
+## The command line
+
+No install, no dependencies — just Python 3.8+.
+
+```bash
+python opensynth/tools/opensynth.py instances          # who is running, on which port
+python opensynth/tools/opensynth.py info
+python opensynth/tools/opensynth.py list --prefix filter_1
+python opensynth/tools/opensynth.py get filter_1_cutoff
+python opensynth/tools/opensynth.py set filter_1_cutoff 60
+python opensynth/tools/opensynth.py set filter_1_model "Ladder"
+python opensynth/tools/opensynth.py setmany filter_1_cutoff=60 filter_1_resonance=0.4
+python opensynth/tools/opensynth.py mod connect lfo_1 filter_1_cutoff --amount 0.5
+python opensynth/tools/opensynth.py mod list
+python opensynth/tools/opensynth.py import "C:/.../Rezz 3.fxp"
+python opensynth/tools/opensynth.py note 60 --duration 1.5
+python opensynth/tools/opensynth.py watch --hz 20 --seconds 5
+```
+
+Output is one JSON object per line so a script can parse it without flags; add
+`--human` for something readable. `--port` / `--pid` / `--index` pick an instance
+and may be given before or after the subcommand.
+
+## The MCP server
+
+`opensynth_mcp.py` exposes the same thing as 16 native tools, so an MCP-capable
+agent can call them directly instead of shelling out:
+
+| tool | what it does |
+|---|---|
+| `get_status` | pid, port, preset, control count, other instances |
+| `list_parameters` | the control surface with ranges, units, enum labels and values |
+| `get_parameter` / `set_parameter` / `set_parameters` | read and write |
+| `reset_parameters` | defaults, all or by prefix |
+| `list_modulation_sources` / `list_modulation_destinations` / `list_modulation_connections` | the matrix |
+| `connect_modulation` / `set_modulation` / `disconnect_modulation` | make the patch move |
+| `import_preset` / `get_preset_name` | `.fxp` (Serum 1), `.SerumPreset` (Serum 2), `.vital` |
+| `play_note` / `all_notes_off` | audition what you changed |
+
+Claude Desktop / Claude Code style config:
+
+```json
+{
+  "mcpServers": {
+    "opensynth": {
+      "command": "python",
+      "args": ["C:/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/opensynth/tools/opensynth_mcp.py"]
+    }
+  }
+}
+```
+
+Pin one instance by adding `"env": {"OPEN_SYNTH_PORT": "9766"}`.
+
+## Why an agent can use this without a manual
+
+Everything is self-describing. `list_parameters` returns each control's range,
+units and — for the 322 enum controls — the allowed labels:
+
+```json
+{ "name": "filter_1_model", "display": "Filter 1 Model",
+  "min": 0, "max": 7, "value": 0,
+  "labels": ["Analog","Dirty","Ladder","Digital","Diode","Formant","Comb","Phaser"] }
+```
+
+So it can send `{"name":"filter_1_model","value":"Ladder"}` rather than guessing
+that 2 means ladder. Both the raw control id (`filter_1_cutoff`) and the human label
+(`Filter 1 Cutoff`) resolve.
+
+## Wire format
+
+One JSON object per line, in both directions. Every request gets exactly one reply.
+
+```jsonc
+-> {"cmd":"set","name":"filter_1_cutoff","value":60}
+<- {"ok":true,"name":"filter_1_cutoff","value":60}
+
+-> {"cmd":"list","prefix":"delay"}
+<- {"ok":true,"count":13,"params":[ ... ]}
+
+-> {"cmd":"watch","on":true,"hz":30,"prefix":"filter_1"}
+<- {"ok":true,"watching":true,"hz":30}
+<- {"event":"changed","values":{"filter_1_cutoff":72}}
+```
+
+Send `{"cmd":"help"}` for the full command list. Any request may carry an `"id"`,
+which is echoed back.
+
+Commands: `hello` `info` `help` `list` `schema` `get` `set` `setMany` `reset`
+`mod` `import` `preset` `note` `watch` `ping`.
+
+`watch` pushes changes as they happen, including changes made by the GUI or by a
+different client — so a tool can react to a human turning a knob.
+
+## Poking at it by hand
+
+The protocol is plain text, so nothing is needed to debug it:
+
+```bash
+printf '{"cmd":"list","prefix":"filter_1_cutoff"}\n' | nc 127.0.0.1 9765
+```
+
+## Notes
+
+- `import` can read any file path. That is fine for a loopback-only, single-user
+  tool; it would need locking down before this were ever exposed beyond localhost.
+- Control writes are per-value, so this drives parameters at UI rates (~tens to
+  hundreds of Hz). Audio-rate movement is what the LFOs and the modulation matrix
+  are for — use `connect_modulation` to make the engine do that work.

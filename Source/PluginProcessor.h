@@ -1,0 +1,131 @@
+#pragma once
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <map>
+#include <string>
+
+// ================= Vital engine (GPLv3, (c) Matt Tytel) =================
+#include "synth_base.h"
+#include "value_bridge.h"
+
+class OpenSynthAudioProcessor;
+
+class ControlServer;
+
+// VitalEngine exposes SynthBase's protected process methods and routes the
+// callbacks Vital fires for host-visible changes back into the AudioProcessor,
+// which owns the parameter list the host sees.
+//
+// Same division of labour Vital's own plugin uses (src/plugin/synth_plugin.{h,cpp}),
+// except there the AudioProcessor *is* the SynthBase. We keep them separate so
+// OpenSynth stays free to layer preset import on top.
+class VitalEngine : public HeadlessSynth
+{
+public:
+    using SynthBase::processAudio;
+    using SynthBase::processMidi;
+    using SynthBase::processKeyboardEvents;
+    using SynthBase::processModulationChanges;
+    using SynthBase::loadFromJson;
+
+    explicit VitalEngine (OpenSynthAudioProcessor& owner);
+    ~VitalEngine() override;
+
+    // SynthBase hooks: without these the on-screen keyboard, the modulation matrix
+    // and host automation all silently do nothing.
+    void setValueNotifyHost (const std::string& name, vital::mono_float value) override;
+    void beginChangeGesture (const std::string& name) override;
+    void endChangeGesture (const std::string& name) override;
+    const juce::CriticalSection& getCriticalSection() override;
+    void pauseProcessing (bool pause) override;
+
+    // whole engine state: all controls, modulations, wavetables, LFOs, sample
+    juce::String stateToString();
+    bool loadStateFromString (const juce::String&);
+
+private:
+    SynthGuiInterface* getGuiInterface() override;
+    OpenSynthAudioProcessor& owner_;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VitalEngine)
+};
+
+// ================= plugin =================
+class OpenSynthAudioProcessor : public juce::AudioProcessor,
+                                public ValueBridge::Listener,
+                                private juce::AsyncUpdater
+{
+public:
+    OpenSynthAudioProcessor();
+    ~OpenSynthAudioProcessor() override;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    const juce::String getName() const override { return "OpenSynth"; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool supportsMPE() const override { return true; }
+    double getTailLengthSeconds() const override { return 3.0; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override;
+    void changeProgramName (int, const juce::String&) override {}
+    juce::AudioProcessorParameter* getBypassParameter() const override { return bypassParameter; }
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    // a control was edited in the GUI or written by the host
+    void parameterChanged (std::string name, vital::mono_float value) override;
+
+    // ---- preset import ----
+    bool importFxp (const juce::File&);        // Serum 1, VST2 .fxp (zlib)
+    bool importSerum2 (const juce::File&);     // Serum 2, .SerumPreset (zstd + cbor)
+    bool importVital (const juce::File&);      // .vital
+    bool importPreset (const juce::File&);     // dispatch on content, not extension
+    void ensureDefaultPreset();
+
+    juce::String lastImportMessage { "Init" };
+    bool lastImportOk = true;
+    juce::File lastPresetDir { "C:/Users/weixi/Documents/Xfer/Serum Presets/Presets" };
+
+    VitalEngine& engine() { return *vital; }
+    ValueBridge* findBridge (const std::string& name) const;
+    SynthGuiInterface* guiInterface();
+    void refreshGui();                         // rebuild the interface from engine state
+
+    // ---- external control (see ControlServer.h) ----
+    // Called from the control server thread after it writes a control, so the host's
+    // copy of the parameter follows. Deferred to the message thread because
+    // setValueNotifyingHost is not safe from an arbitrary thread.
+    void queueHostNotification (const std::string& name, float value);
+    int getControlPort() const;                // 0 when the server is off
+    ControlServer* getControlServer() const { return controlServer.get(); }
+
+private:
+    void setUpHostParameters();                // one ValueBridge per engine control
+    void ensureVitalReady (double sampleRate = 0.0);
+    void ensureControlServer();
+    bool failImport (const juce::String& why);
+    bool succeedImport (const juce::String& what);
+    static const juce::File& serumTablesDir();
+
+    void handleAsyncUpdate() override;         // flush pending host notifications
+
+    std::unique_ptr<VitalEngine> vital;
+    bool vitalInitialised = false;
+    bool inPresetLoad = false;                 // suppress host writes while loading
+    double lastRate = 0.0;
+    double lastSecondsTime = 0.0;
+
+    ValueBridge* bypassParameter = nullptr;
+    std::map<std::string, ValueBridge*> bridgeLookup;
+
+    std::unique_ptr<ControlServer> controlServer;
+    juce::SpinLock hostNotifyLock;
+    std::map<std::string, float> pendingHostNotifications;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OpenSynthAudioProcessor)
+};

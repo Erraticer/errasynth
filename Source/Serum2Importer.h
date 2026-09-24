@@ -1,0 +1,232 @@
+#pragma once
+#include <juce_core/juce_core.h>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+#include "json/json.h"
+#include "zstd.h"
+
+// Reader for Xfer Serum 2 presets (.SerumPreset).
+//
+// Container (little-endian throughout):
+//     "XferJson\0"   9 bytes
+//     uint64         length of the JSON metadata header
+//     bytes          JSON metadata (presetName, presetAuthor, tags, ...)
+//     uint32         size of the payload once decompressed
+//     uint32         payload encoding (2 == zstd)
+//     bytes          zstd frame wrapping a CBOR document
+//
+// The CBOR document is a flat map of module name -> module state, e.g.
+// "Env0", "LFO3", "Oscillator1", "VoiceFilter0", "ModSlot17", "FXRack0".
+// Every module carries a `plainParams` entry which is either the string
+// "default" or a map holding only the parameters that differ from their
+// default -- absence therefore means "default", and the converter has to
+// supply Serum's own defaults itself.
+//
+// Unlike Serum 1 the values here are already in real units (Hz, dB, seconds),
+// so this path needs no denormalisation table.
+//
+// CBOR is decoded with the nlohmann json already vendored with vital
+// (third_party/json/json.h, v3.1.2).  Note that 3.1.2 predates `contains()`;
+// use `count()` as elsewhere in this codebase.
+
+namespace serum2
+{
+    using json = nlohmann::json;
+
+    constexpr const char* kMagic = "XferJson";
+    constexpr size_t      kMagicSize = 9;            // incl. the trailing NUL
+    constexpr uint32_t    kEncodingZstd = 2;
+
+    struct Patch
+    {
+        json meta;              // the JSON metadata header
+        json state;             // CBOR document: module name -> module state
+        bool ok = false;
+        juce::String error;
+
+        // ---- module accessors --------------------------------------------------
+
+        // A module's state, or a shared empty object when the preset has none.
+        const json& module(const std::string& name) const
+        {
+            static const json empty = json::object();
+            auto it = state.find(name);
+            return (it != state.end() && it->is_object()) ? *it : empty;
+        }
+
+        bool hasModule(const std::string& name) const
+        {
+            auto it = state.find(name);
+            return it != state.end() && it->is_object();
+        }
+
+        // Only the parameters that differ from their defaults.  `plainParams`
+        // is either the string "default" (nothing to report) or a map.
+        json plainParams(const std::string& name) const
+        {
+            const json& m = module(name);
+            auto it = m.find("plainParams");
+            return (it != m.end() && it->is_object()) ? *it : json::object();
+        }
+
+        // Serum 2 records which engine an oscillator slot uses.
+        std::string oscType(int index) const
+        {
+            const json& m = module("Oscillator" + std::to_string(index));
+            auto it = m.find("oscType");
+            return (it != m.end() && it->is_string()) ? it->get<std::string>() : std::string();
+        }
+
+        juce::String presetName() const
+        {
+            auto it = meta.find("presetName");
+            return (it != meta.end() && it->is_string()) ? juce::String(it->get<std::string>())
+                                                         : juce::String();
+        }
+    };
+
+    // ---- parameter helpers -----------------------------------------------------
+
+    // A numeric plainParams entry, or `def` when the parameter is at its default.
+    inline float param(const json& pp, const char* key, float def)
+    {
+        auto it = pp.find(key);
+        return (it != pp.end() && it->is_number()) ? it->get<float>() : def;
+    }
+
+    // Same, for entries that may be a bool or a number.
+    inline bool flag(const json& pp, const char* key, bool def)
+    {
+        auto it = pp.find(key);
+        if (it == pp.end()) return def;
+        if (it->is_boolean()) return it->get<bool>();
+        if (it->is_number())  return it->get<float>() > 0.5f;
+        return def;
+    }
+
+    // Same, for entries that are strings (unison stack, warp menu, ...).
+    inline std::string text(const json& pp, const char* key)
+    {
+        auto it = pp.find(key);
+        return (it != pp.end() && it->is_string()) ? it->get<std::string>() : std::string();
+    }
+
+    // ---- parsing ---------------------------------------------------------------
+
+    inline bool parseBytes(const void* data, size_t size, Patch& out)
+    {
+        out.ok = false;
+        const uint8_t* p = static_cast<const uint8_t*>(data);
+        if (p == nullptr || size < kMagicSize + 16)
+        {
+            out.error = "file too small";
+            return false;
+        }
+        if (std::memcmp(p, kMagic, kMagicSize) != 0)     // kMagicSize includes the NUL
+        {
+            out.error = "not a Serum 2 preset (no XferJson header)";
+            return false;
+        }
+
+        size_t o = kMagicSize;
+        uint64_t jsonLen = 0;
+        std::memcpy(&jsonLen, p + o, 8); o += 8;
+        if (o + jsonLen + 8 > size)
+        {
+            out.error = "metadata length out of range";
+            return false;
+        }
+
+        try
+        {
+            out.meta = json::parse(std::string(reinterpret_cast<const char*>(p + o), (size_t)jsonLen));
+        }
+        catch (...)
+        {
+            out.error = "metadata is not valid JSON";
+            return false;
+        }
+        o += (size_t)jsonLen;
+
+        uint32_t declaredSize = 0, encoding = 0;
+        std::memcpy(&declaredSize, p + o, 4); o += 4;
+        std::memcpy(&encoding,     p + o, 4); o += 4;
+        if (encoding != kEncodingZstd)
+        {
+            out.error = "payload encoding " + juce::String((int)encoding) + " is not zstd";
+            return false;
+        }
+
+        const size_t frameLen = size - o;
+        if (frameLen == 0)
+        {
+            out.error = "empty payload";
+            return false;
+        }
+
+        // Prefer the frame's own content size; fall back to the container header.
+        unsigned long long rawSize = ZSTD_getFrameContentSize(p + o, frameLen);
+        if (rawSize == ZSTD_CONTENTSIZE_ERROR)
+        {
+            out.error = "not a valid zstd frame";
+            return false;
+        }
+        if (rawSize == ZSTD_CONTENTSIZE_UNKNOWN || rawSize == 0)
+            rawSize = declaredSize;
+        if (rawSize == 0 || rawSize > (1ull << 30))
+        {
+            out.error = "implausible payload size";
+            return false;
+        }
+
+        std::vector<uint8_t> plain((size_t)rawSize);
+        const size_t got = ZSTD_decompress(plain.data(), plain.size(), p + o, frameLen);
+        if (ZSTD_isError(got))
+        {
+            out.error = juce::String("zstd: ") + ZSTD_getErrorName(got);
+            return false;
+        }
+        plain.resize(got);
+
+        try
+        {
+            out.state = json::from_cbor(plain);
+        }
+        catch (...)
+        {
+            out.error = "payload is not valid CBOR";
+            return false;
+        }
+        if (!out.state.is_object())
+        {
+            out.error = "CBOR payload is not a module map";
+            return false;
+        }
+
+        out.ok = true;
+        return true;
+    }
+
+    inline bool parse(const juce::File& file, Patch& out)
+    {
+        juce::MemoryBlock raw;
+        if (!file.loadFileAsData(raw))
+        {
+            out.error = "cannot read file";
+            return false;
+        }
+        return parseBytes(raw.getData(), raw.getSize(), out);
+    }
+
+    // Cheap routing check: does this file claim to be a Serum 2 preset?
+    inline bool looksLikeSerum2(const juce::File& file)
+    {
+        juce::FileInputStream in(file);
+        if (!in.openedOk()) return false;
+        char head[kMagicSize] = {};
+        return in.read(head, (int)kMagicSize) == (int)kMagicSize
+               && std::memcmp(head, kMagic, kMagicSize) == 0;
+    }
+}

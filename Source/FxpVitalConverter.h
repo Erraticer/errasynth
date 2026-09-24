@@ -1,0 +1,515 @@
+#pragma once
+// FxpVitalConverter: converts a parsed Serum .fxp into a Vital engine JSON state,
+// directly loadable via SynthBase::loadFromJson. Option A of the roadmap:
+// "import Serum presets inside the plugin".
+//
+// Conversion formulas ported from serum2vital (GPLv3, Ben Tesser) - env_time,
+// cutoff_hz and sub-level calibration are their measured values.
+// Coverage v1: osc A/B (wavetable embedded, level/transpose/tune/pan/unison/
+// wave_frame/on), amp envelope, sub -> osc 3, filter 1, master routing.
+// Not yet: FX mapping, LFO shapes, warp modes, mod matrix (phase 2).
+
+#include "FxpImporter.h"
+#include "SerumTables.h"
+#include "FxpVitalFilter.h"
+#include "FxpVitalFx.h"
+#include "json/json.h"
+#include <juce_core/juce_core.h>
+#include <cmath>
+#include <cstdlib>
+#include <string>
+#include <vector>
+#include <map>
+
+namespace fxp2vital
+{
+    using json = nlohmann::json;
+
+    inline float p(const std::map<int, float>& m, int idx, float def = 0.0f)
+    {
+        auto it = m.find(idx);
+        return it == m.end() ? def : it->second;
+    }
+
+    // ---- name lookups over the generated serum tables ----------------------
+    template <size_t N>
+    inline std::string tableGet(const char* const (&t)[N][2], const std::string& key)
+    {
+        for (size_t i = 0; i < N; ++i)
+            if (key == t[i][0]) return t[i][1];
+        return std::string();
+    }
+
+    // normalised 0..1 value of a named Serum parameter (factory default if absent)
+    inline float raw(const std::map<int, float>& P, const char* name)
+    {
+        const int i = serum_tables::paramIndex(name);
+        if (i < 0) return 0.0f;
+        auto it = P.find(i);
+        return it == P.end() ? serum::normalisedDefault(i) : it->second;
+    }
+
+    // same value in the units Serum displays (matches serum_params.denormalise)
+    inline float disp(const std::map<int, float>& P, const char* name)
+    {
+        const int i = serum_tables::paramIndex(name);
+        if (i < 0) return 0.0f;
+        const auto& r = serum_tables::kParamRanges[i];
+        return r.lo + (r.hi - r.lo) * raw(P, name);
+    }
+
+    // std::string overloads (parameter names are built at run time for LFOs/envs)
+    inline float raw(const std::map<int, float>& P, const std::string& name)
+    {
+        return raw(P, name.c_str());
+    }
+    inline float disp(const std::map<int, float>& P, const std::string& name)
+    {
+        return disp(P, name.c_str());
+    }
+
+    // ---- LFO ---------------------------------------------------------------
+    constexpr int kMaxLfoPoints = 100;   // vital's LineGenerator::kMaxPoints
+
+    inline int rateStep(float normalised)
+    {
+        const float n = juce::jlimit(0.0f, 1.0f, normalised);
+        return (int)std::lround(n * 228.0f);
+    }
+
+    inline std::string lfoDivision(int step)
+    {
+        const size_t n = sizeof(serum_tables::kLfoBpmRuns) / sizeof(serum_tables::kLfoBpmRuns[0]);
+        for (size_t i = 0; i < n; ++i)
+            if (step >= serum_tables::kLfoBpmRuns[i].lo && step <= serum_tables::kLfoBpmRuns[i].hi)
+                return serum_tables::kLfoBpmRuns[i].text;
+        return n ? serum_tables::kLfoBpmRuns[n - 1].text : std::string("1/4");
+    }
+
+    inline int divisionToTempo(const std::string& division)
+    {
+        const std::string s = tableGet(serum_tables::kVitalTempo, division);
+        return s.empty() ? 8 : std::atoi(s.c_str());
+    }
+
+    inline float log2Hz(float hz, float lo)
+    {
+        return std::log2(std::max(hz, lo));
+    }
+
+    // Serum LFO shape -> vital LineGenerator object.  Vital stores points as a
+    // flat [x0,y0,x1,y1,...] list with y = 0 at the top and one power per point
+    // (0 = straight segment).  `invertY` flips the stored y for a format whose
+    // axis points the other way, `closeLoop` replaces the last point's value
+    // with the first, `powerSign` flips the segment curvature.
+    //
+    // Serum 1: no inversion and the loop closes (settled by rendering
+    // LFO-to-level routings through the plugin).  Serum 2 passes the reference's
+    // own defaults, which *do* invert and do *not* close the loop.
+    inline json lfoToVital(const serum::LfoRaw& s, const std::string& name,
+                           bool invertY = false, bool closeLoop = true, float powerSign = 1.0f)
+    {
+        json lfo;
+        if (!s.valid())
+        {
+            // vital's own default triangle, named the way its writer names it
+            lfo["name"] = "Triangle";
+            lfo["num_points"] = 3;
+            lfo["points"] = json::array({ 0.0, 1.0, 0.5, 0.0, 1.0, 1.0 });
+            lfo["powers"] = json::array({ 0.0, 0.0, 0.0 });
+            lfo["smooth"] = false;
+            return lfo;
+        }
+        lfo["name"] = name;
+
+        size_t n = s.xs.size();
+        bool truncated = false;
+        if (n > (size_t)kMaxLfoPoints) { n = (size_t)kMaxLfoPoints; truncated = true; }
+
+        std::vector<double> xs(s.xs.begin(), s.xs.begin() + (ptrdiff_t)n);
+        std::vector<double> ys(s.ys.begin(), s.ys.begin() + (ptrdiff_t)n);
+        if (truncated) xs[n - 1] = 1.0;   // keep the cycle spanning the full phase
+
+        // an editor that ties the two ends together
+        if (closeLoop && n >= 3)
+        {
+            std::vector<double> closed(ys.begin(), ys.end() - 1);
+            closed.push_back(ys[0]);
+            double lo = closed[0], hi = closed[0];
+            for (double v : closed) { lo = std::min(lo, v); hi = std::max(hi, v); }
+            // a flat curve collapses vital's voice, so never produce one
+            if (hi - lo > 1e-3) ys = closed;
+        }
+
+        json points = json::array();
+        for (size_t i = 0; i < n; ++i)
+        {
+            points.push_back(juce::jlimit(0.0, 1.0, xs[i]));
+            points.push_back(juce::jlimit(0.0, 1.0, invertY ? (1.0 - ys[i]) : ys[i]));
+        }
+        json powers = json::array();
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double curve = i < s.curves.size() ? s.curves[i] : 0.5;
+            powers.push_back(juce::jlimit(-20.0, 20.0,
+                (double)powerSign * (curve - 0.5) * 2.0 * (double)serum_tables::kLfoPowerScale));
+        }
+
+        lfo["num_points"] = (int)n;
+        lfo["points"] = points;
+        lfo["powers"] = powers;
+        lfo["smooth"] = false;
+        return lfo;
+    }
+
+    // serum2vital measured formulas -------------------------------------------------
+    inline float envTime(float normalised, float maximum = 2.37842f)
+    {
+        float n = juce::jlimit(0.0f, 1.0f, normalised);
+        return juce::jlimit(0.0f, maximum, 2.37842f * std::pow(n, 1.25f));
+    }
+    inline float cutoffHz(float n) { return 8.0f * std::pow(22050.0f / 8.0f, n); }
+    inline float hzToNote(float hz) { return 69.0f + 12.0f * std::log2(juce::jmax(hz, 1e-6f) / 440.0f); }
+    inline float serumCutoffToNote(float n) { return hzToNote(cutoffHz(n)); }
+
+    inline std::string b64(const float* data, int numFloats)
+    {
+        juce::String s = juce::Base64::toBase64(data, (int)(numFloats * sizeof(float)));
+        return s.toStdString();
+    }
+
+    // Build a vital wavetable JSON object from a .wav file (2048-sample frames).
+    inline bool wavetableToJson(const juce::File& wav, const juce::String& name, json& out)
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> r(fm.createReaderFor(wav));
+        if (r == nullptr) return false;
+
+        constexpr int kFrame = 2048;
+        juce::int64 total = r->lengthInSamples;
+        if (total < kFrame) return false;
+        int frames = (int)juce::jmin<juce::int64>(total / kFrame, 256);
+
+        json keyframes = json::array();
+        std::vector<float> frame(kFrame);
+        for (int i = 0; i < frames; ++i)
+        {
+            float* ch[1] = { frame.data() };
+            r->read(&ch[0], 1, (juce::int64)i * kFrame, kFrame);
+            json kf;
+            kf["position"] = frames > 1 ? (int)std::round(i * 255.0 / (frames - 1)) : 0;
+            kf["wave_data"] = b64(frame.data(), kFrame);
+            kf["interpolation"] = 1;
+            keyframes.push_back(kf);
+        }
+
+        json component;
+        component["type"] = "Wave Source";
+        component["keyframes"] = keyframes;
+        component["interpolation"] = 1;
+        component["interpolation_style"] = 1;
+
+        json groups = json::array();
+        groups.push_back(json{ { "components", json::array({ component }) } });
+
+        out["name"] = name.toStdString();
+        out["author"] = "";
+        out["version"] = 1;
+        out["full_normalize"] = false;
+        out["remove_all_dc"] = false;
+        out["groups"] = groups;
+        return true;
+    }
+
+    // Sink over the converter's own settings object, for the filter catalog:
+    // writes take the clamping path, reads fall back to Vital's factory default
+    // (that is what the reference's Conversion.get does).
+    struct SettingsCtx
+    {
+        json& settings;
+        std::vector<std::string>* dropped;
+        void set(const std::string& k, float v) { writeVitalSetting(settings, k, v, dropped); }
+        float get(const std::string& k) const
+        {
+            auto it = settings.find(k);
+            return it != settings.end() ? it->get<float>() : serum_tables::vitalDefault(k.c_str());
+        }
+    };
+
+    // Main conversion: serum preset -> vital json state
+    // `dropped` (optional) collects setting names Vital does not know about; the
+    // converter skips them, exactly like serum2vital's Conversion.set() does.
+    inline json convert(const serum::Preset& sp,
+                        const juce::File& tablesRoot,
+                        std::vector<std::string>* dropped = nullptr)
+    {
+        const auto& P = sp.p;
+        json state;
+        state["synth_version"] = "99999.9.9";
+        json settings;
+
+        SettingsCtx ctx{ settings, dropped };
+        auto set = [&](const std::string& name, float v) { ctx.set(name, v); };
+
+        auto resolve = [&](const juce::String& ref) -> juce::File
+        {
+            if (ref.isEmpty()) return {};
+            juce::String r = ref;
+            int slash = r.indexOfChar('/');
+            if (slash > 0) r = r.fromFirstOccurrenceOf("/", true, false);
+            return tablesRoot.getChildFile(r);
+        };
+
+        // ---- wavetables (osc A/B) ----
+        json wavetables = json::array();
+        auto addWavetable = [&](const juce::String& ref, const char* wtName)
+        {
+            auto f = resolve(ref);
+            if (!f.existsAsFile()) return false;
+            json wt;
+            if (!wavetableToJson(f, f.getFileNameWithoutExtension(), wt))
+                return false;
+            wavetables.push_back(wt);
+            set(wtName, (float)(wavetables.size() - 1));
+            return true;
+        };
+        bool aWt = sp.wtRefs.size() > 0 && addWavetable(sp.wtRefs[0], "osc_1_wavetable");
+        if (sp.wtRefs.size() > 1) addWavetable(sp.wtRefs[1], "osc_2_wavetable");
+
+        // ---- oscillators ----
+        struct OscMap { int on, vol, pan, oct, semi, fine, uni, det, wtpos; const char* prefix; };
+        auto mapOsc = [&](const OscMap& m, bool wtLoaded)
+        {
+            std::string pfx = m.prefix;
+            set(pfx + "_on", p(P, m.on) > 0.25f ? 1.0f : 0.0f);
+            set(pfx + "_level", p(P, m.vol));
+            float oct  = std::round(p(P, m.oct) * 6.0f - 3.0f);
+            float semi = std::round(p(P, m.semi) * 24.0f - 12.0f);
+            set(pfx + "_transpose", 12.0f * oct + semi);
+            set(pfx + "_tune", (p(P, m.fine, 0.5f) - 0.5f) * 200.0f);
+            set(pfx + "_pan", p(P, m.pan, 0.5f) * 2.0f - 1.0f);
+            set(pfx + "_unison_voices", 1.0f + std::round(juce::jlimit(0.0f, 1.0f, p(P, m.uni)) * 15.0f));
+            set(pfx + "_unison_detune", p(P, m.det) * 0.5f);
+            set(pfx + "_wave_frame", p(P, m.wtpos, 0.35f));
+            set(pfx + "_random_phase", 1.0f);
+            if (wtLoaded)
+                set(pfx + "_wavetable_index", 0.0f);
+        };
+        mapOsc({ serum::OscAOn, serum::AVol, serum::APan, serum::AOct, serum::ASemi,
+                 serum::AFine, serum::AUni, serum::AUniDet, serum::AWtPos, "osc_1" }, aWt);
+        mapOsc({ serum::OscBOn, serum::BVol, serum::BPan, serum::BOct, serum::BSemi,
+                 serum::BFine, serum::BUni, serum::BUniDet, serum::BWtPos, "osc_2" }, sp.wtRefs.size() > 1);
+
+        // osc routing: 1 = into filter 1, else direct (vital destination 0 = filter, 3 = direct)
+        set("osc_1_destination", p(P, serum::OscAFil) == 1.0f ? 0.0f : 3.0f);
+        set("osc_2_destination", p(P, serum::OscBFil) == 1.0f ? 0.0f : 3.0f);
+
+        // ---- envelopes 1..3 (serum2vital measured time formula) ----
+        {
+            struct EnvMap { int slot; const char* atk; const char* hold; const char* dec;
+                            const char* sus; const char* rel; const char* curve; };
+            const EnvMap envs[] = {
+                { 1, "Env1 Atk", "Env1 Hold", "Env1 Dec", "Env1 Sus", "Env1 Rel", "curve1" },
+                { 2, "Env2 Atk", "Env2 Hld",  "Env2 Dec", "Env2 Sus", "Env2 Rel", "curve2" },
+                { 3, "Env3 Atk", "Env3 Hld",  "Env3 Dec", "Env3 Sus", "Env3 Rel", "curve3" },
+            };
+            for (const auto& e : envs)
+            {
+                const std::string pfx = "env_" + std::to_string(e.slot);
+                set(pfx + "_attack",  envTime(raw(P, e.atk)));
+                set(pfx + "_hold",    envTime(raw(P, e.hold), 1.4142135624f));   // vital's hold tops out at 4 s
+                set(pfx + "_decay",   envTime(raw(P, e.dec)));
+                set(pfx + "_release", envTime(raw(P, e.rel)));
+                // env 1 sustain is quadratic in amplitude and so is vital's amp envelope;
+                // envs 2/3 are plain percentages.
+                set(pfx + "_sustain", e.slot == 1 ? raw(P, e.sus) : disp(P, e.sus) / 100.0f);
+
+                const bool amplitude = e.slot == 1;
+                const char* stages[3] = { "A", "D", "R" };
+                const char* powers[3] = { "attack_power", "decay_power", "release_power" };
+                for (int st = 0; st < 3; ++st)
+                {
+                    const float curve = disp(P, std::string(stages[st]) + " " + e.curve) / 100.0f;
+                    float base = -17.5f * (curve - 0.5f);
+                    if (amplitude) base += (st == 0) ? 3.0f : 2.0f;
+                    set(pfx + "_" + powers[st], juce::jlimit(-20.0f, 20.0f, base));
+                }
+            }
+        }
+
+        // ---- sub oscillator -> vital osc 3 (sine default, calibrated level) ----
+        bool subOn = p(P, serum::SubOn) > 0.25f;
+        set("osc_3_on", subOn ? 1.0f : 0.0f);
+        if (subOn)
+        {
+            float lvl = p(P, serum::SubLevel);
+            set("osc_3_level", std::sqrt(lvl) * std::pow(10.0f, -3.7f / 40.0f));
+            set("osc_3_transpose", 12.0f * std::round(p(P, serum::SubOct, 0.4f) * 2.0f - 1.0f));
+            set("osc_3_pan", 0.0f);
+            set("osc_3_phase", 0.5f);
+            set("osc_3_random_phase", 0.0f);
+            set("osc_3_destination", p(P, 171) > 0.5f ? 0.0f : 3.0f);   // OscS>Fil
+        }
+
+        // ---- filter 1 (serum2vital _filter_from_serum1) ----
+        const bool filOn = raw(P, "Filter On") > 0.5f;
+        set("filter_1_on", filOn ? 1.0f : 0.0f);
+        if (filOn)
+        {
+            const float cutoff = serumCutoffToNote(raw(P, "Fil Cutoff"));
+            set("filter_1_cutoff", cutoff);
+            // these three are 0..100 percent, so disp/100 == the stored value
+            set("filter_1_resonance", raw(P, "Fil Reso"));
+            set("filter_1_drive",  20.0f * raw(P, "Fil Driv"));
+            set("filter_1_mix",     raw(P, "Fil Mix"));
+            set("filter_1_filter_input", 0.0f);
+            set("filter_1_keytrack", sp.filterKeytrack ? 1.0f : 0.0f);
+
+            const int index = flt::serumFilterIndex(raw(P, "Fil Type"));
+            if (index < 0)
+            {
+                // the stored menu value did not decode: analog 12 dB low-pass substitute
+                set("filter_1_model", 0.0f);
+                set("filter_1_style", 0.0f);
+            }
+            else
+            {
+                flt::applyFilterTarget(ctx, "filter_1", index, raw(P, "Fil Var"), cutoff);
+            }
+        }
+
+        // ---- LFOs: shape + rate/sync/trigger/smooth ----
+        json lfoArray = json::array();
+        for (int slot = 1; slot <= 8; ++slot)
+        {
+            const serum::LfoRaw empty;
+            const serum::LfoRaw& s = (size_t)(slot - 1) < sp.lfos.size() ? sp.lfos[slot - 1] : empty;
+            lfoArray.push_back(lfoToVital(s, "Serum LFO " + std::to_string(slot)));
+
+            const std::string lpfx = "lfo_" + std::to_string(slot);
+            const std::string rateName = "LFO" + std::to_string(slot) + "Rate";
+            const float rate = raw(P, rateName);
+            if (s.hzMode)
+            {
+                set(lpfx + "_sync", 0.0f);                                  // SYNC_SECONDS
+                set(lpfx + "_frequency", log2Hz(100.0f * std::pow(rate, 4.0f), std::pow(2.0f, -7.0f)));
+            }
+            else
+            {
+                set(lpfx + "_tempo", (float)divisionToTempo(lfoDivision(rateStep(rate))));
+                set(lpfx + "_sync", s.dotted ? 2.0f : (s.triplet ? 3.0f : 1.0f));   // dotted / triplet / tempo
+            }
+            set(lpfx + "_sync_type", (float)s.mode);                        // 0 trig, 1 off, 2 env
+
+            // Serum's smooth knob is nearly inert until its top (measured): 0.5*s^6
+            // seconds reproduces the plugin, where a linear 0.5*s smeared step sequences.
+            const float smooth = raw(P, "LFO" + std::to_string(slot) + " smooth");
+            const float smoothSeconds = 0.5f * std::pow(smooth, 6.0f);
+            set(lpfx + "_smooth_mode", smoothSeconds > 0.003f ? 1.0f : 0.0f);
+            if (smoothSeconds > 0.003f)
+                set(lpfx + "_smooth_time", std::log2(smoothSeconds));
+            set(lpfx + "_fade_time",  4.0f * raw(P, "LFO" + std::to_string(slot) + " Rise"));
+            set(lpfx + "_delay_time", 4.0f * raw(P, "LFO" + std::to_string(slot) + " Delay"));
+        }
+
+        // ---- FX rack (serum2vital order: envelopes -> lfos -> effects -> modulations) ----
+        {
+            fx::Ctx ctx{ settings, P, false, dropped };
+            fx::applyEffects(ctx, sp);
+        }
+
+        // ---- modulation matrix: Serum's 32 slots -> vital routings ----
+        json modulations = json::array();
+        auto addModulation = [&](const std::string& source, const std::string& dest,
+                                 float amount, bool bipolar) -> int
+        {
+            if (modulations.size() >= 64) return -1;
+            const int index = (int)modulations.size() + 1;
+            json m;
+            m["source"] = source;
+            m["destination"] = dest;
+            modulations.push_back(m);
+            set("modulation_" + std::to_string(index) + "_amount", amount);
+            set("modulation_" + std::to_string(index) + "_bipolar", bipolar ? 1.0f : 0.0f);
+            return index;
+        };
+
+        for (const auto& slot : sp.modSlots)
+        {
+            if (!slot.active()) continue;
+
+            const std::string destName = (slot.dest >= 0 && slot.dest < serum_tables::kNumParams)
+                                       ? std::string(serum_tables::kParamNames[slot.dest]) : std::string();
+            if (destName.empty()) continue;
+
+            std::string vitalDest = tableGet(serum_tables::kDestToVital, destName);
+            if (vitalDest == "<dynamic>")
+            {
+                // LFO{n}Rate lands on frequency or tempo depending on that LFO's own mode
+                const int n = std::atoi(destName.c_str() + 3);
+                const bool hz = (n >= 1 && n <= 8 && (size_t)(n - 1) < sp.lfos.size()) ? sp.lfos[n - 1].hzMode : false;
+                vitalDest = "lfo_" + std::to_string(n) + (hz ? "_frequency" : "_tempo");
+            }
+            if (vitalDest.empty()) continue;      // no vital counterpart
+
+            const std::string srcName = (slot.source > 0 && slot.source < serum_tables::kNumModSources)
+                                      ? std::string(serum_tables::kModSourceNames[slot.source]) : std::string();
+            const std::string vitalSrc = tableGet(serum_tables::kSourceToVital, srcName);
+            if (vitalSrc.empty()) continue;       // no vital counterpart
+
+            // A Serum amount is a fraction of Serum's range, a vital amount a fraction
+            // of vital's; rescale where the two ranges differ (pitch parameters).
+            float amount = slot.amount * juce::jlimit(0.0f, 1.0f, slot.outRange);
+            const std::string scale = tableGet(serum_tables::kDestAmountScale, destName);
+            if (!scale.empty()) amount *= std::strtof(scale.c_str(), nullptr);
+
+            bool bipolar = slot.bipolar;
+            for (const auto& b : serum_tables::kBipolarSources)
+                if (vitalSrc == b) bipolar = true;
+
+            const std::string auxName = (slot.auxSource > 0 && slot.auxSource < serum_tables::kNumModSources)
+                                      ? std::string(serum_tables::kModSourceNames[slot.auxSource]) : std::string();
+            const std::string vitalAux = auxName.empty() ? std::string()
+                                                         : tableGet(serum_tables::kSourceToVital, auxName);
+            if (!vitalAux.empty())
+            {
+                // Serum multiplies source by aux. Vital can modulate a routing's own
+                // amount, so the primary amount starts at zero and the aux drives it;
+                // an amount parameter spans -1..1, so halve to make a full aux yield `amount`.
+                const int index = addModulation(vitalSrc, vitalDest, 0.0f, bipolar);
+                if (index > 0)
+                    addModulation(vitalAux, "modulation_" + std::to_string(index) + "_amount",
+                                  amount / 2.0f, false);
+            }
+            else
+            {
+                addModulation(vitalSrc, vitalDest, amount, bipolar);
+            }
+        }
+
+        // vital's loadModulations reads ["source"]/["destination"] off every entry,
+        // so the array must always hold 64 well-formed objects with both keys.
+        while (modulations.size() < 64)
+        {
+            json m;
+            m["source"] = "";
+            m["destination"] = "";
+            modulations.push_back(m);
+        }
+
+        // vital's jsonToState iterates these unconditionally - they must exist
+        settings["modulations"] = modulations;
+        settings["lfos"] = lfoArray;
+        // must be a *valid* empty sample: Sample::jsonToState reads length unconditionally
+        settings["sample"] = { {"name", ""}, {"length", 0}, {"sample_rate", 44100}, {"samples", ""} };
+        if (!wavetables.empty())
+            settings["wavetables"] = wavetables;
+        state["settings"] = settings;
+        state["preset_name"] = sp.name.toStdString();
+        state["author"] = "";
+        state["comments"] = "";
+        state["preset_style"] = "";
+        return state;
+    }
+}

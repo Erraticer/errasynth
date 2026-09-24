@@ -1,0 +1,339 @@
+# OpenSynth fork patches for vital (mtytel/vital)
+# apply from a vital source root:   patch -p1 < vital-opensynth.patch
+
+--- a/src/interface/editor_components/equalizer_response.cpp
++++ b/src/interface/editor_components/equalizer_response.cpp
+@@ -162,7 +162,7 @@
+   open_gl.context.extensions.glVertexAttribPointer(position_attribute_->attributeID, 1, GL_FLOAT, GL_FALSE,
+                                                   sizeof(float), nullptr);
+   open_gl.context.extensions.glEnableVertexAttribArray(position_attribute_->attributeID);
+-  open_gl.context.extensions.glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, response_buffer_);
++  juce::gl::glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, response_buffer_);
+ 
+   midi_cutoff_uniform_->set(low_filter_.getMidiCutoff()[index],
+                             band_filter_.getMidiCutoff()[index],
+@@ -181,11 +181,11 @@
+                             band_filter_.getHighAmount()[index],
+                             high_filter_.getHighAmount()[index]);
+ 
+-  open_gl.context.extensions.glBeginTransformFeedback(GL_POINTS);
++  juce::gl::glBeginTransformFeedback(GL_POINTS);
+   glDrawArrays(GL_POINTS, 0, kResolution);
+-  open_gl.context.extensions.glEndTransformFeedback();
++  juce::gl::glEndTransformFeedback();
+ 
+-  void* buffer = open_gl.context.extensions.glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
++  void* buffer = juce::gl::glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
+                                                              kResolution * sizeof(float), GL_MAP_READ_BIT);
+ 
+   float* response_data = (float*)buffer;
+@@ -197,7 +197,7 @@
+     setYAt(i, (max_db_ - response_data[i]) * y_mult);
+   }
+ 
+-  open_gl.context.extensions.glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
++  juce::gl::glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
+ 
+   OpenGlLineRenderer::render(open_gl, animate_);
+ }
+@@ -211,7 +211,7 @@
+ 
+   open_gl.context.extensions.glDisableVertexAttribArray(position_attribute_->attributeID);
+   open_gl.context.extensions.glBindBuffer(GL_ARRAY_BUFFER, 0);
+-  open_gl.context.extensions.glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
++  juce::gl::glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+ 
+   checkGlError();
+ 
+--- a/src/interface/editor_components/filter_response.cpp
++++ b/src/interface/editor_components/filter_response.cpp
+@@ -549,14 +549,14 @@
+                                                   GL_FALSE, 2 * sizeof(float), nullptr);
+   open_gl_context.extensions.glEnableVertexAttribArray(position->attributeID);
+ 
+-  open_gl_context.extensions.glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, response_buffer_);
++  juce::gl::glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, response_buffer_);
+ }
+ 
+ void FilterResponse::unbind(FilterShader shader, OpenGLContext& open_gl_context) {
+   OpenGLShaderProgram::Attribute* position = shaders_[shader].position.get();
+   open_gl_context.extensions.glDisableVertexAttribArray(position->attributeID);
+   open_gl_context.extensions.glBindBuffer(GL_ARRAY_BUFFER, 0);
+-  open_gl_context.extensions.glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
++  juce::gl::glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+ }
+ 
+ void FilterResponse::drawFilterResponse(OpenGlWrapper& open_gl) {
+@@ -615,11 +615,11 @@
+ 
+ void FilterResponse::renderLineResponse(OpenGlWrapper& open_gl) {
+   glEnable(GL_BLEND);
+-  open_gl.context.extensions.glBeginTransformFeedback(GL_POINTS);
++  juce::gl::glBeginTransformFeedback(GL_POINTS);
+   glDrawArrays(GL_POINTS, 0, kResolution);
+-  open_gl.context.extensions.glEndTransformFeedback();
++  juce::gl::glEndTransformFeedback();
+ 
+-  void* buffer = open_gl.context.extensions.glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
++  void* buffer = juce::gl::glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
+                                                              kResolution * sizeof(float), GL_MAP_READ_BIT);
+ 
+   float* response_data = (float*)buffer;
+@@ -630,6 +630,6 @@
+     setYAt(i, y_adjust * (1.0f - response_data[i]));
+   }
+ 
+-  open_gl.context.extensions.glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
++  juce::gl::glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
+   glDisable(GL_BLEND);
+ }
+--- a/src/interface/editor_sections/distortion_section.cpp
++++ b/src/interface/editor_sections/distortion_section.cpp
+@@ -250,22 +250,22 @@
+                                                    GL_FALSE, 2 * sizeof(float), nullptr);
+   open_gl_context.extensions.glEnableVertexAttribArray(position->attributeID);
+ 
+-  open_gl_context.extensions.glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, response_buffer_);
++  juce::gl::glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, response_buffer_);
+ }
+ 
+ void DistortionFilterResponse::unbind(OpenGLContext& open_gl_context) {
+   OpenGLShaderProgram::Attribute* position = response_shader_.position.get();
+   open_gl_context.extensions.glDisableVertexAttribArray(position->attributeID);
+   open_gl_context.extensions.glBindBuffer(GL_ARRAY_BUFFER, 0);
+-  open_gl_context.extensions.glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
++  juce::gl::glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+ }
+ 
+ void DistortionFilterResponse::renderLineResponse(OpenGlWrapper& open_gl) {
+-  open_gl.context.extensions.glBeginTransformFeedback(GL_POINTS);
++  juce::gl::glBeginTransformFeedback(GL_POINTS);
+   glDrawArrays(GL_POINTS, 0, kResolution);
+-  open_gl.context.extensions.glEndTransformFeedback();
++  juce::gl::glEndTransformFeedback();
+ 
+-  void* buffer = open_gl.context.extensions.glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
++  void* buffer = juce::gl::glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
+                                                              kResolution * sizeof(float), GL_MAP_READ_BIT);
+ 
+   float* response_data = (float*)buffer;
+@@ -276,7 +276,7 @@
+     setYAt(i, y_adjust * (1.0 - response_data[i]));
+   }
+ 
+-  open_gl.context.extensions.glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
++  juce::gl::glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
+ }
+ 
+ void DistortionFilterResponse::drawFilterResponse(OpenGlWrapper& open_gl, bool animate) {
+--- a/src/interface/editor_sections/flanger_section.cpp
++++ b/src/interface/editor_sections/flanger_section.cpp
+@@ -159,24 +159,24 @@
+                                                    GL_FALSE, 2 * sizeof(float), nullptr);
+   open_gl_context.extensions.glEnableVertexAttribArray(position->attributeID);
+ 
+-  open_gl_context.extensions.glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, response_buffer_);
++  juce::gl::glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, response_buffer_);
+ }
+ 
+ void FlangerResponse::unbind(OpenGLContext& open_gl_context) {
+   OpenGLShaderProgram::Attribute* position = response_shader_.position.get();
+   open_gl_context.extensions.glDisableVertexAttribArray(position->attributeID);
+   open_gl_context.extensions.glBindBuffer(GL_ARRAY_BUFFER, 0);
+-  open_gl_context.extensions.glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
++  juce::gl::glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+ }
+ 
+ void FlangerResponse::renderLineResponse(OpenGlWrapper& open_gl, int index) {
+   static constexpr float kMaxMidi = 128.0f;
+ 
+-  open_gl.context.extensions.glBeginTransformFeedback(GL_POINTS);
++  juce::gl::glBeginTransformFeedback(GL_POINTS);
+   glDrawArrays(GL_POINTS, 0, kResolution);
+-  open_gl.context.extensions.glEndTransformFeedback();
++  juce::gl::glEndTransformFeedback();
+ 
+-  void* buffer = open_gl.context.extensions.glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
++  void* buffer = juce::gl::glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
+                                                              kResolution * sizeof(float), GL_MAP_READ_BIT);
+   vital::poly_float midi = vital::utils::frequencyToMidiNote(flanger_frequency_->value());
+   float offset = midi[index] * (getWidth() / kMaxMidi) - getWidth() * 1.5f;
+@@ -188,7 +188,7 @@
+     setYAt(i, y_adjust * (1.0 - response_data[i]));
+   }
+ 
+-  open_gl.context.extensions.glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
++  juce::gl::glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
+ }
+ 
+ void FlangerResponse::drawFilterResponse(OpenGlWrapper& open_gl, bool animate) {
+--- a/src/interface/editor_sections/full_interface.h
++++ b/src/interface/editor_sections/full_interface.h
+@@ -153,8 +153,8 @@
+     }
+ 
+     float getResizingScale() const { return width_ * 1.0f / resized_width_; }
+-    float getPixelScaling() const override { return display_scale_; }
+-    int getPixelMultiple() const override { return pixel_multiple_; }
++    float getPixelScaling() const { return display_scale_; }
++    int getPixelMultiple() const { return pixel_multiple_; }
+     void toggleOscillatorZoom(int index);
+     void toggleFilter1Zoom();
+     void toggleFilter2Zoom();
+--- a/src/interface/editor_sections/phaser_section.cpp
++++ b/src/interface/editor_sections/phaser_section.cpp
+@@ -164,22 +164,22 @@
+                                                    GL_FALSE, 2 * sizeof(float), nullptr);
+   open_gl_context.extensions.glEnableVertexAttribArray(position->attributeID);
+ 
+-  open_gl_context.extensions.glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, response_buffer_);
++  juce::gl::glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, response_buffer_);
+ }
+ 
+ void PhaserResponse::unbind(OpenGLContext& open_gl_context) {
+   OpenGLShaderProgram::Attribute* position = response_shader_.position.get();
+   open_gl_context.extensions.glDisableVertexAttribArray(position->attributeID);
+   open_gl_context.extensions.glBindBuffer(GL_ARRAY_BUFFER, 0);
+-  open_gl_context.extensions.glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
++  juce::gl::glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+ }
+ 
+ void PhaserResponse::renderLineResponse(OpenGlWrapper& open_gl) {
+-  open_gl.context.extensions.glBeginTransformFeedback(GL_POINTS);
++  juce::gl::glBeginTransformFeedback(GL_POINTS);
+   glDrawArrays(GL_POINTS, 0, kResolution);
+-  open_gl.context.extensions.glEndTransformFeedback();
++  juce::gl::glEndTransformFeedback();
+ 
+-  void* buffer = open_gl.context.extensions.glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
++  void* buffer = juce::gl::glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
+                                                              kResolution * sizeof(float), GL_MAP_READ_BIT);
+ 
+   float* response_data = (float*)buffer;
+@@ -190,7 +190,7 @@
+     setYAt(i, y_adjust * (1.0 - response_data[i]));
+   }
+ 
+-  open_gl.context.extensions.glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
++  juce::gl::glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
+ }
+ 
+ void PhaserResponse::drawFilterResponse(OpenGlWrapper& open_gl, bool animate) {
+--- a/src/interface/look_and_feel/fonts.cpp
++++ b/src/interface/look_and_feel/fonts.cpp
+@@ -28,10 +28,13 @@
+     monospace_(Typeface::createSystemTypefaceFor(
+         BinaryData::DroidSansMono_ttf, BinaryData::DroidSansMono_ttfSize)) {
+ 
+-  Array<int> glyphs;
+-  Array<float> x_offsets;
+-  proportional_regular_.getGlyphPositions("test", glyphs, x_offsets);
+-  proportional_light_.getGlyphPositions("test", glyphs, x_offsets);
+-  proportional_title_.getGlyphPositions("test", glyphs, x_offsets);
+-  monospace_.getGlyphPositions("test", glyphs, x_offsets);
++  // OpenSynth patch: JUCE 8 removed Font::getGlyphPositions (it now lives on
++  // Typeface, and needs a TypefaceMetricsKind argument). The original code below
++  // only pre-warmed the glyph cache and threw the results away, so dropping it
++  // costs nothing but a marginally slower first paint.
++  //
++  //   Array<int> glyphs;
++  //   Array<float> x_offsets;
++  //   proportional_regular_.getGlyphPositions("test", glyphs, x_offsets);
++  //   ...
+ }
+--- a/src/interface/look_and_feel/shaders.cpp
++++ b/src/interface/look_and_feel/shaders.cpp
+@@ -978,7 +978,7 @@
+   open_gl_context_->extensions.glAttachShader(program_id, getVertexShaderId(vertex_shader));
+   open_gl_context_->extensions.glAttachShader(program_id, getFragmentShaderId(fragment_shader));
+   if (varyings)
+-    open_gl_context_->extensions.glTransformFeedbackVaryings(program_id, 1, varyings, GL_INTERLEAVED_ATTRIBS);
++    juce::gl::glTransformFeedbackVaryings(program_id, 1, varyings, GL_INTERLEAVED_ATTRIBS);
+ 
+   result->link();
+   return result;
+--- a/src/synthesis/effects/reverb.h
++++ b/src/synthesis/effects/reverb.h
+@@ -18,10 +18,10 @@
+ 
+ #include "processor.h"
+ #include "one_pole_filter.h"
++#include "memory.h" // OpenSynth fork patch: Reverb has implicit inline dtor, needs complete type
+ 
+ namespace vital {
+ 
+-  class StereoMemory;
+ 
+   class Reverb : public Processor {
+     public:
+--- a/src/synthesis/effects_engine/sound_engine.cpp
++++ b/src/synthesis/effects_engine/sound_engine.cpp
+@@ -16,6 +16,10 @@
+ 
+ #include "sound_engine.h"
+ 
++// OpenSynth fork patch: unity-build-hidden includes made explicit for per-file builds
++#include "upsampler.h"
++#include "chorus_module.h"
++
+ #include "compressor_module.h"
+ #include "flanger_module.h"
+ #include "phaser_module.h"
+--- a/src/synthesis/modulators/synth_lfo.cpp
++++ b/src/synthesis/modulators/synth_lfo.cpp
+@@ -16,6 +16,9 @@
+ 
+ #include "synth_lfo.h"
+ 
++// OpenSynth fork patch: futils.h include missing for per-file builds
++#include "futils.h"
++
+ #include "common.h"
+ #include "line_generator.h"
+ #include "synth_constants.h"
+--- a/src/synthesis/modules/envelope_module.h
++++ b/src/synthesis/modules/envelope_module.h
+@@ -17,6 +17,7 @@
+ #pragma once
+ 
+ #include "synth_module.h"
++#include "envelope.h" // OpenSynth fork patch
+ 
+ namespace vital {
+   class Envelope;
+--- a/src/synthesis/modules/equalizer_module.h
++++ b/src/synthesis/modules/equalizer_module.h
+@@ -17,6 +17,7 @@
+ #pragma once
+ 
+ #include "synth_module.h"
++#include "memory.h" // OpenSynth fork patch: unity-build-hidden include
+ 
+ namespace vital {
+   class DigitalSvf;
+--- a/src/synthesis/synth_engine/sound_engine.cpp
++++ b/src/synthesis/synth_engine/sound_engine.cpp
+@@ -16,6 +16,9 @@
+ 
+ #include "sound_engine.h"
+ 
++#include "chorus_module.h"
++#include "upsampler.h"
++// OpenSynth fork patch: unity-build-hidden includes
+ #include "compressor_module.h"
+ #include "flanger_module.h"
+ #include "phaser_module.h"
+@@ -241,6 +244,13 @@
+ 
+   void SoundEngine::process(int num_samples) {
+     VITAL_ASSERT(num_samples <= output()->buffer_size);
++    // OpenSynth debug bisect
++    { static int dbg_cnt = 0; if (dbg_cnt++ < 6) {
++        if (FILE* f = fopen("C:/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/osynth_debug.log", "a")) {
++          fprintf(f, "SE::process n=%d bufsize=%d\n", num_samples, output()->buffer_size);
++          fclose(f);
++        }
++    } }
+ 
+     FloatVectorOperations::disableDenormalisedNumberSupport();
+     voice_handler_->setLegato(legato_->value());

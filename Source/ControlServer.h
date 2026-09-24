@@ -1,0 +1,83 @@
+#pragma once
+#include <juce_core/juce_core.h>
+#include "json/json.h"          // the nlohmann json already vendored with vital
+#include <memory>
+#include <string>
+#include <vector>
+
+class OpenSynthAudioProcessor;
+
+// A loopback TCP server that lets an external program - or an AI agent - read and
+// write every engine control by name.
+//
+// Wire format is one JSON object per line, in both directions. The client sends a
+// request line and gets exactly one response line back, except when it has asked
+// for `watch`, in which case the server may also push {"event":"changed",...}.
+//
+//   -> {"cmd":"set","name":"filter_1_cutoff","value":60}
+//   <- {"ok":true,"name":"filter_1_cutoff","value":60,"display":"60"}
+//
+// Bound to 127.0.0.1 only, so nothing outside this machine can reach it, and the
+// port is picked at startup (see kDefaultPort) because several instances may run
+// at once - each one writes its port to a discovery file so clients can find it.
+class ControlServer : private juce::Thread
+{
+public:
+    ControlServer (OpenSynthAudioProcessor& processor);
+    ~ControlServer() override;
+
+    // Binds the first free port from kDefaultPort upwards and writes the discovery
+    // file. Returns false (and getPort() == 0) if none could be bound.
+    bool start();
+
+    int getPort() const noexcept { return port; }
+
+    static constexpr int kDefaultPort = 9765;
+    static constexpr int kPortAttempts = 10;
+    static constexpr int kMaxClients = 8;
+
+    // <LOCALAPPDATA>/OpenSynth/instances/<pid>.json - one per running instance
+    static juce::File instanceDir();
+    static juce::File instanceFileFor (int pid);
+
+    // Env var override for the base port, so a second copy of the synth can be
+    // told to stay out of the way.
+    static int basePortFromEnvironment();
+
+private:
+    struct Client
+    {
+        std::unique_ptr<juce::StreamingSocket> socket;
+        juce::String pending;
+        bool watching = false;
+        double watchHz = 30.0;
+        double lastPush = 0.0;
+        juce::String watchPrefix;
+    };
+
+    void run() override;
+
+    void acceptNewClients();
+    void serviceClient (Client& client);
+    void pushChanges (double now);
+
+    juce::String dispatch (const juce::String& line, Client& client);
+    juce::String ok (nlohmann::json body) const;
+    juce::String fail (const juce::String& message) const;
+
+    void send (Client& client, const juce::String& line);
+    void closeClient (Client& client);
+
+    OpenSynthAudioProcessor& processor;
+    juce::StreamingSocket listener;
+    std::vector<std::unique_ptr<Client>> clients;
+    int port = 0;
+    juce::File discoveryFile;
+
+    // `watch` support: the previous value of every control, so a tick can diff
+    std::vector<std::string> watchNames;
+    std::vector<float> watchValues;
+    juce::String watchPresetName;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ControlServer)
+};

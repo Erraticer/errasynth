@@ -1,0 +1,18 @@
+# Everything in this repo is LF -- in the object store *and* in the working tree.
+#
+# This machine has core.autocrlf=true set globally, which is right for most
+# Windows projects but actively harmful here:
+#   - the shell scripts (sync-build.sh, scripts/setup-vital.sh) stop running
+#     with the classic  $'\r': command not found
+#   - patches/vital-opensynth.patch stops being byte-identical, and diffing a
+#     patched tree against D:/vital then reports every single line as changed
+#   - setup-vital.sh feeds that patch to `patch -p1`, so drift breaks the build
+* text=auto eol=lf
+
+# Fonts and bitmaps: never touch these.
+*.ttf binary
+*.otf binary
+*.png binary
+
+# The fork patch has to survive a round trip through git unchanged.
+patches/*.patch -text

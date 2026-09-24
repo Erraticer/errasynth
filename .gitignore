@@ -1,0 +1,28 @@
+# ---- build outputs ----
+build/
+build-ninja/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# ---- third-party code that must not be redistributed ----
+# Steinberg's VST2 SDK headers (aeffect.h / aeffectx.h / vstfxstore.h).
+# Steinberg no longer grants VST2 licences, so these cannot ship in a GPLv3
+# repo. Only the compiled .dll may be distributed.
+# Get them with scripts/... or see third_party/vst2sdk/README.md.
+third_party/vst2sdk/pluginterfaces/
+
+# ---- python scratch from the control tools ----
+__pycache__/
+*.pyc
+tools/mcp_in.txt
+tools/mcp_out.txt
+tools/mcp_err.txt
+
+# ---- editor / OS cruft ----
+.DS_Store
+Thumbs.db
+*.swp
+*~
