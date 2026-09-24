@@ -4,6 +4,7 @@
 #include "SerumTables.h"
 #include "FxpVitalFilter.h"
 #include "FxpVitalFx2.h"
+#include "FxpVitalConverter.h"   // RefResolver + wavetableToJson: the table loading both paths share
 #include "json/json.h"
 #include <algorithm>
 #include <cmath>
@@ -58,8 +59,26 @@ namespace serum2
         return v > 0.0f ? v * v : 0.0f;
     }
 
-    /// Master knob (0..1) -> dB, cubic amplitude: 100% = 0 dB, 70% = -9.3 dB.
-    inline float masterDb(float n) { return n <= 0.0f ? -200.0f : 60.0f * std::log10(n); }
+    /// Serum 2's master knob (0..1) -> dB.
+    ///
+    /// The reference implementation reads the stored value as a *cubic* taper
+    /// (60*log10), and its Init-level calibration cannot tell one curve from
+    /// another at the 0.7 default.  Across the factory library it can: 568 of
+    /// 626 presets store a master value at all, the median is 0.227, and a cubic
+    /// curve sends that to 31 dB below Init - 152 presets land below -40 dB,
+    /// which is the "almost silent" a Serum 2 import sounds like.  Plain
+    /// amplitude (20*log10) puts the median at 12 dB below Init, an ordinary
+    /// per-preset trim.
+    ///
+    /// Unverified against Serum 2 itself - nothing on this machine can render a
+    /// reference - so this is deliberately one constant, easy to flip back.
+    constexpr float kMasterTaperDbPerDecade = 20.0f;
+
+    /// Master knob (0..1) -> dB, relative to the engine's own full scale.
+    inline float masterDb(float n)
+    {
+        return n <= 0.0f ? -200.0f : kMasterTaperDbPerDecade * std::log10(n);
+    }
 
     // ---- LFO ----------------------------------------------------------------
 
@@ -675,9 +694,30 @@ namespace serum2
         c.settings["modulations"] = modulations;
     }
 
+    /// Serum 2 names its tables exactly the way Serum 1 does: a path to a .wav
+    /// that lives outside the preset.  The newer S2 tables sit in a "S2 Tables"
+    /// folder inside the same Tables root, while the reference still leads with
+    /// the Serum 1 layout ("/Analog/Basic Mg.wav"), so that prefix goes back on.
+    /// Measured over the library: 1313 references in 626 presets, every one of
+    /// them present on disk.
+    ///
+    /// Without this the oscillator names a table and gets none - Vital keeps
+    /// whatever the previous preset left in the creators the array never reaches,
+    /// so a Serum 2 preset sounded like whichever preset came before it.
+    inline void convertWavetables(Ctx& c, const juce::File& tablesRoot,
+                                  std::vector<std::string>* missing)
+    {
+        const fxp2vital::RefResolver refs(tablesRoot, {}, { "S2 Tables/" });
+        c.settings["wavetables"] = fxp2vital::threeSlotWavetables(
+            refs, c.wavetableRefs[0].c_str(), c.wavetableRefs[1].c_str(),
+            c.wavetableRefs[2].c_str(), missing);
+    }
+
     /// Whole preset: module order mirrors the reference (oscillators, sub and
     /// noise, envelopes, filters, LFOs, macros and global, FX, modulations).
-    inline Ctx convert(const Patch& patch)
+    inline Ctx convert(const Patch& patch,
+                       const juce::File& tablesRoot = {},
+                       std::vector<std::string>* missing = nullptr)
     {
         Ctx c;
 
@@ -694,6 +734,7 @@ namespace serum2
         }
 
         convertOscillators(c, patch);
+        convertWavetables(c, tablesRoot, missing);
         convertSubAndNoise(c, patch);
         convertEnvelopes(c, patch);
         convertFilter(c, patch, 0, 1);

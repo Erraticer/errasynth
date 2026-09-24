@@ -120,7 +120,9 @@ private:
     bool succeedImport (const juce::String& what);
     // Serum's external wavetable / noise library (".../Serum Presets"). A preset
     // only stores a reference into it, so the folder has to be located at import.
+    // Serum 2 has its own library, laid out the same way.
     static const juce::File& serumPresetsDir();
+    static const juce::File& serum2PresetsDir();
 
     void handleAsyncUpdate() override;         // flush pending host notifications
 

@@ -295,6 +295,30 @@ const juce::File& OpenSynthAudioProcessor::serumPresetsDir()
     return dir;
 }
 
+// Serum 2 has its own library of the same shape ("Tables", with the newer tables
+// in a "S2 Tables" folder inside it). Its presets reference tables the same way.
+const juce::File& OpenSynthAudioProcessor::serum2PresetsDir()
+{
+    static const juce::File dir = []
+    {
+        juce::StringArray candidates;
+        if (const char* env = std::getenv("OPEN_SYNTH_SERUM2_DIR"))
+            if (*env != 0)
+                candidates.add(juce::String::fromUTF8(env));
+        candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                           .getChildFile("Xfer").getChildFile("Serum 2 Presets").getFullPathName());
+
+        for (const auto& c : candidates)
+        {
+            const juce::File f(c);
+            if (f.getChildFile("Tables").isDirectory())
+                return f;
+        }
+        return juce::File();
+    }();
+    return dir;
+}
+
 // append-only breadcrumb trail for preset loads, so a crash that takes the
 // process down still tells us which stage it reached
 static void traceImport (const juce::String& what)
@@ -304,6 +328,39 @@ static void traceImport (const juce::String& what)
     log.getParentDirectory().createDirectory();
     log.appendText (juce::Time::getCurrentTime().toString (true, true, true, true)
                     + " [" + osui::threadLabel() + "] " + what + juce::newLine);
+}
+
+// Which wavetable each oscillator actually ended up with. The panel shows this,
+// but a preset load can only be checked after the fact from the log, and "the
+// oscillator kept the previous preset's table" is otherwise invisible.
+static juce::String wavetableSummary (const nlohmann::json& settings)
+{
+    const auto it = settings.find ("wavetables");
+    if (it == settings.end() || ! it->is_array()) return "none";
+
+    juce::StringArray slots;
+    for (const auto& wt : *it)
+    {
+        int frames = 0;
+        const auto groups = wt.find ("groups");
+        if (groups != wt.end() && groups->is_array() && ! groups->empty())
+        {
+            const auto& group = groups->at (0);
+            const auto comps = group.find ("components");
+            if (comps != group.end() && comps->is_array() && ! comps->empty())
+            {
+                const auto& comp = comps->at (0);
+                const auto keyframes = comp.find ("keyframes");
+                if (keyframes != comp.end() && keyframes->is_array())
+                    frames = (int) keyframes->size();
+            }
+        }
+        const auto name = wt.find ("name");
+        slots.add ((name != wt.end() && name->is_string() ? juce::String (name->get<std::string>())
+                                                          : juce::String ("?"))
+                   + "/" + juce::String (frames) + "f");
+    }
+    return slots.joinIntoString (", ");
 }
 
 // Serum 1 .fxp: VST2 preset with a zlib parameter block.
@@ -321,6 +378,7 @@ bool OpenSynthAudioProcessor::importFxp (const juce::File& f)
     std::vector<std::string> missing;
     auto state = fxp2vital::convert (sp, root.getChildFile ("Tables"),
                                      root.getChildFile ("Noises"), nullptr, &missing);
+    traceImport ("  tables " + wavetableSummary (state["settings"]));
 
     // SynthBase::loadFromJson only *asks* for a pause - the processBlock already
     // running keeps reading the wavetable we are about to replace. With a large
@@ -371,7 +429,11 @@ bool OpenSynthAudioProcessor::importSerum2 (const juce::File& f)
     if (! serum2::parse (f, patch))
         return failImport (patch.error.isNotEmpty() ? patch.error : juce::String ("not a readable .SerumPreset"));
 
-    serum2::Ctx ctx = serum2::convert (patch);
+    // a preset names its wavetables; they live in Serum 2's own library
+    const juce::File& s2root = serum2PresetsDir();
+    std::vector<std::string> missing;
+    serum2::Ctx ctx = serum2::convert (patch, s2root.getChildFile ("Tables"), &missing);
+    traceImport ("  tables " + wavetableSummary (ctx.settings));
 
     // serum2::convert produces the control values only, but LoadSave::jsonToState
     // wants the same envelope a .vital file has: a synth_version plus the settings
@@ -417,9 +479,12 @@ bool OpenSynthAudioProcessor::importSerum2 (const juce::File& f)
     vital->setPresetName (f.getFileNameWithoutExtension());
     lastPresetDir = f.getParentDirectory();
 
+    missingWavetables = (int) missing.size();
     juce::String msg = "Serum 2  " + f.getFileNameWithoutExtension();
     if (! ctx.notes.empty())
         msg += "   (" + juce::String ((int) ctx.notes.size()) + " unsupported)";
+    if (! missing.empty())
+        msg << "   [" << (int) missing.size() << " wavetable ref(s) not found]";
     refreshGui();
     return succeedImport (msg);
 }

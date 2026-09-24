@@ -310,11 +310,17 @@ namespace fxp2vital
     //   4. the bare file name anywhere below the expected library
     //   5. the bare file name in the *other* library, in case the reference points
     //      at the wrong one (users drop tables into Noises and vice versa)
+    //
+    // `subfolders` is tried between 1 and 2. Serum 2 keeps its newer tables in a
+    // "S2 Tables" folder inside the same Tables root, but writes the reference
+    // without that prefix ("/Analog/Basic Mg.wav"), so the prefix has to be put
+    // back before the rest of the ladder applies.
     class RefResolver
     {
     public:
-        RefResolver(const juce::File& tablesRoot, const juce::File& noisesRoot)
-            : tables(tablesRoot), noises(noisesRoot)
+        RefResolver(const juce::File& tablesRoot, const juce::File& noisesRoot,
+                    juce::StringArray subfolders = {})
+            : tables(tablesRoot), noises(noisesRoot), prefixes(std::move(subfolders))
         {
             index(tables, tablesByName);
             index(noises, noisesByName);
@@ -328,6 +334,12 @@ namespace fxp2vital
 
             juce::File f = root.getChildFile(rel);
             if (f.existsAsFile()) return f;
+
+            for (const auto& pfx : prefixes)
+            {
+                f = root.getChildFile(pfx + rel);
+                if (f.existsAsFile()) return f;
+            }
 
             const juce::String marker = wantNoise ? "noises/" : "tables/";
             const int mk = rel.toLowerCase().indexOf(marker);
@@ -381,8 +393,51 @@ namespace fxp2vital
         }
 
         juce::File tables, noises;
+        juce::StringArray prefixes;
         std::map<juce::String, juce::File> tablesByName, noisesByName;
     };
+
+    // The three wavetable slots Vital expects, in the order it wires them: entry
+    // n goes to WavetableCreator n, which is the creator oscillator n reads, so
+    // every slot has to be present. A creator the array never reaches keeps
+    // whatever the previously loaded preset left in it, which is how a preset
+    // with no tables of its own used to inherit the last one's sound. Missing or
+    // unreadable references fall back to a single-frame sine and are reported
+    // through `missing` instead of silently dropped.
+    inline json threeSlotWavetables(const RefResolver& refs,
+                                    const juce::String& refA,
+                                    const juce::String& refB,
+                                    const juce::String& refC,
+                                    std::vector<std::string>* missing = nullptr)
+    {
+        json wavetables = json::array();
+        auto add = [&](const juce::String& ref, const char* fallbackName)
+        {
+            if (ref.isNotEmpty())
+            {
+                auto f = refs.find(ref, false);
+                if (f.existsAsFile())
+                {
+                    json wt;
+                    if (wavetableToJson(f, f.getFileNameWithoutExtension(), wt))
+                    {
+                        wavetables.push_back(wt);
+                        return true;
+                    }
+                }
+                else if (missing != nullptr)
+                {
+                    missing->push_back(ref.toStdString());
+                }
+            }
+            wavetables.push_back(defaultWavetable(fallbackName));
+            return false;
+        };
+        add(refA, "Init");
+        add(refB, "Init");
+        add(refC, "Sine");            // entry 2 is osc 3, the sub oscillator
+        return wavetables;
+    }
 
     // Sink over the converter's own settings object, for the filter catalog:
     // writes take the clamping path, reads fall back to Vital's factory default
@@ -430,32 +485,7 @@ namespace fxp2vital
         // WavetableCreator n, which is the creator oscillator n reads. So the
         // *order* is the wiring, and every slot has to be filled: a creator the
         // array never reaches keeps whatever the previous preset left in it.
-        json wavetables = json::array();
-        auto addWavetable = [&](const juce::String& ref, const char* fallbackName)
-        {
-            if (ref.isNotEmpty())
-            {
-                auto f = refs.find(ref, false);
-                if (f.existsAsFile())
-                {
-                    json wt;
-                    if (wavetableToJson(f, f.getFileNameWithoutExtension(), wt))
-                    {
-                        wavetables.push_back(wt);
-                        return true;
-                    }
-                }
-                else
-                {
-                    noteMissing(ref);
-                }
-            }
-            wavetables.push_back(defaultWavetable(fallbackName));
-            return false;
-        };
-        addWavetable(sp.wtPathA, "Init");
-        addWavetable(sp.wtPathB, "Init");
-        addWavetable({}, "Sine");            // entry 2 = osc 3, the sub oscillator
+        json wavetables = threeSlotWavetables(refs, sp.wtPathA, sp.wtPathB, {}, missing);
 
         // ---- oscillators ----
         struct OscMap { int on, vol, pan, oct, semi, fine, uni, det, wtpos; const char* prefix; };
