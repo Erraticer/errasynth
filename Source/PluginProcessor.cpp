@@ -295,6 +295,17 @@ const juce::File& OpenSynthAudioProcessor::serumPresetsDir()
     return dir;
 }
 
+// append-only breadcrumb trail for preset loads, so a crash that takes the
+// process down still tells us which stage it reached
+static void traceImport (const juce::String& what)
+{
+    static const juce::File log (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                     .getChildFile ("OpenSynth").getChildFile ("import_trace.log"));
+    log.getParentDirectory().createDirectory();
+    log.appendText (juce::Time::getCurrentTime().toString (true, true, true, true)
+                    + " [" + osui::threadLabel() + "] " + what + juce::newLine);
+}
+
 // Serum 1 .fxp: VST2 preset with a zlib parameter block.
 bool OpenSynthAudioProcessor::importFxp (const juce::File& f)
 {
@@ -311,12 +322,22 @@ bool OpenSynthAudioProcessor::importFxp (const juce::File& f)
     auto state = fxp2vital::convert (sp, root.getChildFile ("Tables"),
                                      root.getChildFile ("Noises"), nullptr, &missing);
 
-    // loadFromJson pauses processing itself, so do not wrap it
+    // SynthBase::loadFromJson only *asks* for a pause - the processBlock already
+    // running keeps reading the wavetable we are about to replace. With a large
+    // table (a .vital with 200+ frames) and another preset straight after, that
+    // race took the plugin down. The host holds this lock around processBlock, so
+    // taking it here waits for the running block and keeps the swap to ourselves.
+    // No extra lock belongs here. loadFromJson pauses the audio thread, and both
+    // Sample::loadSample and Wavetable::setNumFrames keep the old table alive and
+    // spin until the audio thread has let go of it - taking the host's callback
+    // lock would block that thread and deadlock the very wait that makes this safe.
     bool ok = false;
     juce::String why;
+    traceImport ("  engine load begin");
     try { ok = vital->loadFromJson (state); }
     catch (const std::exception& e) { why = e.what(); ok = false; }
     catch (...) { why = "unknown exception"; ok = false; }
+    traceImport ("  engine load end ok=" + juce::String (ok ? 1 : 0));
 
     if (! ok)
         return failImport ("engine rejected the converted preset"
@@ -372,12 +393,22 @@ bool OpenSynthAudioProcessor::importSerum2 (const juce::File& f)
     if (! state["settings"].count ("lfos"))
         state["settings"]["lfos"] = nlohmann::json::array();
 
-    // loadFromJson pauses processing itself, so do not wrap it
+    // SynthBase::loadFromJson only *asks* for a pause - the processBlock already
+    // running keeps reading the wavetable we are about to replace. With a large
+    // table (a .vital with 200+ frames) and another preset straight after, that
+    // race took the plugin down. The host holds this lock around processBlock, so
+    // taking it here waits for the running block and keeps the swap to ourselves.
+    // No extra lock belongs here. loadFromJson pauses the audio thread, and both
+    // Sample::loadSample and Wavetable::setNumFrames keep the old table alive and
+    // spin until the audio thread has let go of it - taking the host's callback
+    // lock would block that thread and deadlock the very wait that makes this safe.
     bool ok = false;
     juce::String why;
+    traceImport ("  engine load begin");
     try { ok = vital->loadFromJson (state); }
     catch (const std::exception& e) { why = e.what(); ok = false; }
     catch (...) { why = "unknown exception"; ok = false; }
+    traceImport ("  engine load end ok=" + juce::String (ok ? 1 : 0));
 
     if (! ok)
         return failImport ("engine rejected the converted preset"
@@ -401,7 +432,10 @@ bool OpenSynthAudioProcessor::importVital (const juce::File& f)
         return failImport ("engine not ready");
 
     std::string error;
-    if (! vital->loadFromFile (f, error))
+    traceImport ("  engine loadFile begin");
+    const bool loaded = vital->loadFromFile (f, error);   // same threading note as importFxp
+    traceImport ("  engine loadFile end ok=" + juce::String (loaded ? 1 : 0));
+    if (! loaded)
         return failImport (error.empty() ? juce::String ("could not load .vital") : juce::String (error));
 
     lastPresetDir = f.getParentDirectory();
@@ -415,13 +449,18 @@ bool OpenSynthAudioProcessor::importPreset (const juce::File& f)
     if (! f.existsAsFile())
         return failImport ("file not found");
 
+    traceImport ("start  " + f.getFileName());
+
+    bool result = false;
     if (serum2::looksLikeSerum2 (f))
-        return importSerum2 (f);
+        result = importSerum2 (f);
+    else if (f.hasFileExtension ("vital"))
+        result = importVital (f);
+    else
+        result = importFxp (f);
 
-    if (f.hasFileExtension ("vital"))
-        return importVital (f);
-
-    return importFxp (f);
+    traceImport ("done   " + f.getFileName() + "  ok=" + juce::String (result ? 1 : 0));
+    return result;
 }
 
 void OpenSynthAudioProcessor::ensureDefaultPreset()

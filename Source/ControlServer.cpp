@@ -798,7 +798,23 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
         if (! file.existsAsFile())
             return fail ("no such file: " + path);
 
-        const bool okImport = processor.importPreset (file);
+        // Swap the engine's tables on the message thread. Doing it here on the
+        // socket thread meant a preset load could replace - and free - a
+        // wavetable while the editor's 20 Hz poll was reading the old one, which
+        // is a use-after-free and takes the whole plugin down. The editor polls
+        // from the message thread, so running the load there serialises them.
+        bool okImport = false;
+        {
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([this, &file, &okImport, &done]
+            {
+                okImport = processor.importPreset (file);
+                done.signal();
+            });
+            if (! done.wait (30000))
+                return fail ("preset import timed out");
+        }
+
         Json b;
         b["imported"] = okImport;
         b["file"] = file.getFileName().toStdString();

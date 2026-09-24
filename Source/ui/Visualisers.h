@@ -31,6 +31,24 @@
 // ============================================================================
 namespace osui
 {
+    // Escape hatch for bisecting engine-read crashes: setting OPEN_SYNTH_NO_VIEWS
+    // makes the editor skip every header view, so engine-only faults can be told
+    // apart from ones the views provoke. Read once, at first use.
+    inline bool viewsDisabled()
+    {
+        static const bool disabled =
+            juce::SystemStats::getEnvironmentVariable ("OPEN_SYNTH_NO_VIEWS", "").isNotEmpty();
+        return disabled;
+    }
+
+    // Used by the preset-load trace in PluginProcessor to say which thread a load
+    // ran on - a crash there leaves no other evidence behind.
+    inline juce::String threadLabel()
+    {
+        auto* thread = juce::Thread::getCurrentThread();
+        return thread != nullptr ? thread->getThreadName() : juce::String ("non-juce thread");
+    }
+
     // SettableTooltipClient is what provides setTooltip() - a bare Component
     // has no tooltip support of its own.
     class EngineView : public juce::Component,
@@ -474,9 +492,13 @@ namespace osui
             shownName_ = name;
 
             peaks_.clear();
-            // The engine keeps the sample at its oversampled length; peak-pick
-            // that one so the picture is of the data the oscillator reads.
-            const int drawLength = sample->upsampleLength();
+            // Sample::buffer() points at the *original-rate* entry of the band-limited
+            // table, offset by one sample of leading padding - every entry is a
+            // separate allocation of a different size. Reading upsampleLength() from
+            // it (the length of the *larger* entry) ran far past the end of that
+            // allocation and took the process down; originalLength() is the length
+            // that belongs to this pointer, and is what vital's own sample viewer uses.
+            const int drawLength = length;
             const float* src = drawLength > 0 ? sample->buffer() : nullptr;
             if (src != nullptr)
             {

@@ -301,19 +301,23 @@ namespace fxp2vital
     // authoring machine saw it: "/Analog/4088.wav", "\Analog\Basic Shapes.wav",
     // "Organics/AC hum1.wav", or a full "C:\Users\someone\...\Noises\X.wav" left
     // over from another box. Wavetable slots resolve under Tables/, the noise slot
-    // under Noises/. Normalise the string, then walk down a fallback ladder:
+    // under Noises/. Normalise the string, then walk down a fallback ladder - the
+    // point being that Serum behaves the same way, looking the file up rather than
+    // requiring the reference to be exactly right:
     //   1. the reference as written
     //   2. the tail after the library's own name, for foreign absolute paths
     //   3. the trailing "category/name.wav", dropping any folder chain before it
-    //   4. the bare file name anywhere below the library
+    //   4. the bare file name anywhere below the expected library
+    //   5. the bare file name in the *other* library, in case the reference points
+    //      at the wrong one (users drop tables into Noises and vice versa)
     class RefResolver
     {
     public:
         RefResolver(const juce::File& tablesRoot, const juce::File& noisesRoot)
             : tables(tablesRoot), noises(noisesRoot)
         {
-            index(tables);
-            index(noises);
+            index(tables, tablesByName);
+            index(noises, noisesByName);
         }
 
         juce::File find(const juce::String& ref, bool wantNoise) const
@@ -341,28 +345,43 @@ namespace fxp2vital
                 if (f.existsAsFile()) return f;
             }
 
-            auto it = byName.find(rel.fromLastOccurrenceOf("/", false, false).toLowerCase());
-            return it != byName.end() ? it->second : juce::File();
+            const juce::String base = rel.fromLastOccurrenceOf("/", false, false).toLowerCase();
+            const auto& own = wantNoise ? noisesByName : tablesByName;
+            auto it = own.find(base);
+            if (it != own.end()) return it->second;
+
+            const auto& other = wantNoise ? tablesByName : noisesByName;
+            it = other.find(base);
+            return it != other.end() ? it->second : juce::File();
         }
 
         static juce::String normalise(const juce::String& ref)
         {
             juce::String r = ref.replaceCharacter('\\', '/').trim();
             if (r.length() > 1 && r[1] == ':') r = r.substring(2);        // strip "C:"
-            return r.trimCharactersAtStart("/ ");
+
+            // drop "" / "." / ".." segments, so a hand-made reference cannot walk
+            // out of the library folder
+            juce::StringArray parts;
+            parts.addTokens(r.trimCharactersAtStart("/ "), "/", "");
+            parts.removeEmptyStrings();
+            for (int i = parts.size(); --i >= 0;)
+                if (parts[i] == "." || parts[i] == "..")
+                    parts.remove(i);
+            return parts.joinIntoString("/");
         }
 
     private:
-        void index(const juce::File& root)
+        static void index(const juce::File& root, std::map<juce::String, juce::File>& into)
         {
             if (!root.isDirectory()) return;
             for (const auto& e : juce::RangedDirectoryIterator(root, true, "*.wav",
                                                               juce::File::findFiles))
-                byName.emplace(e.getFile().getFileName().toLowerCase(), e.getFile());
+                into.emplace(e.getFile().getFileName().toLowerCase(), e.getFile());
         }
 
         juce::File tables, noises;
-        std::map<juce::String, juce::File> byName;
+        std::map<juce::String, juce::File> tablesByName, noisesByName;
     };
 
     // Sink over the converter's own settings object, for the filter catalog:
@@ -406,8 +425,13 @@ namespace fxp2vital
         };
 
         // ---- wavetables (osc A, osc B, sub) ----
+        // Vital does not pick a wavetable by index - there is no such control.
+        // LoadSave::loadWavetables walks this array and hands entry n to
+        // WavetableCreator n, which is the creator oscillator n reads. So the
+        // *order* is the wiring, and every slot has to be filled: a creator the
+        // array never reaches keeps whatever the previous preset left in it.
         json wavetables = json::array();
-        auto addWavetable = [&](const juce::String& ref, const char* wtName, const char* fallbackName)
+        auto addWavetable = [&](const juce::String& ref, const char* fallbackName)
         {
             if (ref.isNotEmpty())
             {
@@ -418,7 +442,6 @@ namespace fxp2vital
                     if (wavetableToJson(f, f.getFileNameWithoutExtension(), wt))
                     {
                         wavetables.push_back(wt);
-                        set(wtName, (float)(wavetables.size() - 1));
                         return true;
                     }
                 }
@@ -428,19 +451,15 @@ namespace fxp2vital
                 }
             }
             wavetables.push_back(defaultWavetable(fallbackName));
-            set(wtName, (float)(wavetables.size() - 1));
             return false;
         };
-        const bool aWt = addWavetable(sp.wtPathA, "osc_1_wavetable", "Init");
-        const bool bWt = addWavetable(sp.wtPathB, "osc_2_wavetable", "Init");
-        // osc 3 carries the sub oscillator, so it must own a sine table rather
-        // than defaulting to index 0 and borrowing osc 1's waveform.
-        wavetables.push_back(defaultWavetable("Sine"));
-        set("osc_3_wavetable", (float)(wavetables.size() - 1));
+        addWavetable(sp.wtPathA, "Init");
+        addWavetable(sp.wtPathB, "Init");
+        addWavetable({}, "Sine");            // entry 2 = osc 3, the sub oscillator
 
         // ---- oscillators ----
         struct OscMap { int on, vol, pan, oct, semi, fine, uni, det, wtpos; const char* prefix; };
-        auto mapOsc = [&](const OscMap& m, bool wtLoaded)
+        auto mapOsc = [&](const OscMap& m)
         {
             std::string pfx = m.prefix;
             set(pfx + "_on", p(P, m.on) > 0.25f ? 1.0f : 0.0f);
@@ -454,13 +473,11 @@ namespace fxp2vital
             set(pfx + "_unison_detune", p(P, m.det) * 0.5f);
             set(pfx + "_wave_frame", p(P, m.wtpos, 0.35f));
             set(pfx + "_random_phase", 1.0f);
-            if (wtLoaded)
-                set(pfx + "_wavetable_index", 0.0f);
         };
         mapOsc({ serum::OscAOn, serum::AVol, serum::APan, serum::AOct, serum::ASemi,
-                 serum::AFine, serum::AUni, serum::AUniDet, serum::AWtPos, "osc_1" }, aWt);
+                 serum::AFine, serum::AUni, serum::AUniDet, serum::AWtPos, "osc_1" });
         mapOsc({ serum::OscBOn, serum::BVol, serum::BPan, serum::BOct, serum::BSemi,
-                 serum::BFine, serum::BUni, serum::BUniDet, serum::BWtPos, "osc_2" }, bWt);
+                 serum::BFine, serum::BUni, serum::BUniDet, serum::BWtPos, "osc_2" });
 
         // osc routing: 1 = into filter 1, else direct (vital destination 0 = filter, 3 = direct)
         set("osc_1_destination", p(P, serum::OscAFil) == 1.0f ? 0.0f : 3.0f);

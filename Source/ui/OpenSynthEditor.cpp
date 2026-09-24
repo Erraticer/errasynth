@@ -378,13 +378,15 @@ void OpenSynthEditor::buildPages()
             // the picture doubles as the wave-frame control. It is deliberately
             // short: an OSC panel holds 29 parameters in ~200px of height, and
             // every pixel the picture takes comes off the knobs.
-            panel.setHeaderView (std::make_unique<osui::WaveView> (proc_, i), 42);
+            if (! osui::viewsDisabled())
+                panel.setHeaderView (std::make_unique<osui::WaveView> (proc_, i), 42);
         }
         // The noise layer names an external sample, so show which one loaded and
         // its shape - otherwise a missing reference is silent with no explanation.
         auto& samplePanel = addPanel (*page, "SAMPLE", osui::sampleLayout(),
                                       osui::kAccentOsc, "sample_on");
-        samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_), 42);
+        if (! osui::viewsDisabled())
+            samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_), 42);
         addPage ("OSC", page, 2);
     }
 
@@ -410,7 +412,8 @@ void OpenSynthEditor::buildPages()
         {
             auto& panel = addPanel (*page, "ENV " + juce::String (i), osui::envLayout (i),
                                     osui::kAccentEnv);
-            panel.setHeaderView (std::make_unique<osui::EnvCurveView> (proc_, i), 54);
+            if (! osui::viewsDisabled())
+                panel.setHeaderView (std::make_unique<osui::EnvCurveView> (proc_, i), 54);
         }
         addPage ("ENV", page, 3);
     }
@@ -424,7 +427,8 @@ void OpenSynthEditor::buildPages()
                                     osui::kAccentLfo);
             // The shape is engine state, not a parameter, so the picture is the
             // only place it is visible at all.
-            panel.setHeaderView (std::make_unique<osui::LfoShapeView> (proc_, i), 46);
+            if (! osui::viewsDisabled())
+                panel.setHeaderView (std::make_unique<osui::LfoShapeView> (proc_, i), 46);
         }
         addPage ("LFO", page, 4);
     }
