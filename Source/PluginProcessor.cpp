@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "ui/OpenSynthEditor.h"
 #include "ControlServer.h"
 #include "FxpImporter.h"
 #include "FxpVitalConverter.h"
@@ -134,8 +135,31 @@ SynthGuiInterface* OpenSynthAudioProcessor::guiInterface()
 
 void OpenSynthAudioProcessor::refreshGui()
 {
+    // Only the official editor needs telling; the OpenSynth editor polls the
+    // engine on a timer so it picks the change up on its own.
     if (auto* gui = guiInterface())
         gui->updateFullGui();
+}
+
+bool OpenSynthAudioProcessor::setControlValue (const std::string& name, vital::mono_float value)
+{
+    if (vital == nullptr)
+        return false;
+
+    auto& controls = vital->getControls();
+    auto it = controls.find (name);
+    if (it == controls.end() || it->second == nullptr)
+        return false;
+
+    if (vital::Parameters::isParameter (name))
+    {
+        const auto& d = vital::Parameters::getDetails (name);
+        value = juce::jlimit (d.min, d.max, value);
+    }
+
+    vital->valueChangedExternal (name, value);   // engine (and the official UI, if built)
+    queueHostNotification (name, value);         // the host, on the message thread
+    return true;
 }
 
 // ================= external control =================
@@ -469,7 +493,12 @@ juce::AudioProcessorEditor* OpenSynthAudioProcessor::createEditor()
 {
     ensureVitalReady();
     ensureControlServer();
+
+#if OPEN_SYNTH_OFFICIAL_UI
     return new OpenSynthAudioProcessorEditor (*this);
+#else
+    return new OpenSynthEditor (*this);
+#endif
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new OpenSynthAudioProcessor(); }

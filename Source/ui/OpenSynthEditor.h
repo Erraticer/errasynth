@@ -1,0 +1,168 @@
+#pragma once
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+#include "PluginProcessor.h"
+#include "OpenSynthLookAndFeel.h"
+#include "OpenSynthTheme.h"
+#include "ParamPanel.h"
+
+// ============================================================================
+//  The OpenSynth editor.
+//
+//  Layout: a preset bar, seven tabs, and the engine's own MIDI keyboard along
+//  the bottom. Every control on every tab is generated from the engine's
+//  parameter table, so the plugin cannot end up with a parameter that has no
+//  way to reach it.
+//
+//  Synchronisation runs one way: a timer polls the engine and pushes values
+//  into the controls. Edits travel the other way through
+//  OpenSynthAudioProcessor::setControlValue(). Nothing here holds state of its
+//  own, which is why a preset load or an edit made by an external AI agent
+//  appears in the UI without any notification plumbing.
+// ============================================================================
+namespace osui
+{
+    // ---- collect the parameter names belonging to a module ------------------
+    inline std::vector<std::string> namesWithPrefix (OpenSynthAudioProcessor& proc,
+                                                     const std::string& prefix)
+    {
+        std::vector<std::string> out;
+        for (const auto& kv : proc.engine().getControls())
+            if (kv.first.compare (0, prefix.size(), prefix) == 0)
+                out.push_back (kv.first);
+        return out;                      // getControls() is a std::map, so sorted
+    }
+
+    // ---- top bar ------------------------------------------------------------
+    class PresetBar : public juce::Component
+    {
+    public:
+        explicit PresetBar (OpenSynthAudioProcessor& proc);
+        void paint (juce::Graphics&) override;
+        void resized() override;
+        void refresh();
+
+        std::function<void()> onImport;
+
+    private:
+        OpenSynthAudioProcessor& proc_;
+        juce::TextButton import_ { "IMPORT" };
+        juce::Label preset_, status_, port_;
+    };
+
+    // ---- a tab page: a stack of module panels -------------------------------
+    //  Panels share the page height in proportion to how many rows they need,
+    //  so a page with four fat modules and a page with two thin ones both fill
+    //  the window without scrolling.
+    class ParamPage : public juce::Component
+    {
+    public:
+        explicit ParamPage (OpenSynthAudioProcessor& proc) : proc_ (proc) {}
+
+        // Takes the parameter names explicitly so the caller can record which
+        // ones it has placed; anything left over gets a home on the last tab.
+        ParamPanel& addPanel (const juce::String& title,
+                              const std::vector<std::string>& names,
+                              Accent accent,
+                              int columns,
+                              const std::string& onParam = std::string());
+
+        // Panels sit in a grid this many across. 1 stacks them vertically, which
+        // only makes sense for a page holding a single panel.
+        void setGridColumns (int n) { gridCols_ = juce::jmax (1, n); }
+
+        void syncFromEngine();
+        void resized() override;
+        void paint (juce::Graphics&) override;
+
+    private:
+        struct Entry { ParamPanel* panel; int weight; };
+        OpenSynthAudioProcessor& proc_;
+        juce::OwnedArray<ParamPanel> panels_;
+        std::vector<Entry> entries_;
+        int gridCols_ = 1;
+    };
+
+    // ---- the modulation matrix ---------------------------------------------
+    //  64 slots, one row each: which source drives which destination, and the
+    //  five parameters that shape it. The source/destination pair is not itself
+    //  a parameter - it lives in the engine's connection list - so it is shown
+    //  read-only here and edited with the `mod connect` command or in the second
+    //  pass of the editor work.
+    class MatrixPage : public juce::Component,
+                       private juce::Timer
+    {
+    public:
+        explicit MatrixPage (OpenSynthAudioProcessor& proc);
+        ~MatrixPage() override;
+
+        void syncFromEngine();
+        void resized() override;
+        void paint (juce::Graphics&) override;
+
+    private:
+        struct Row
+        {
+            juce::Label cap;
+            ControlKnob* amount = nullptr;
+            ControlKnob* power = nullptr;
+            ControlSwitch* bipolar = nullptr;
+            ControlSwitch* stereo = nullptr;
+            ControlSwitch* bypass = nullptr;
+        };
+
+        void timerCallback() override;
+        void refreshCaptions();
+
+        OpenSynthAudioProcessor& proc_;
+        juce::Viewport viewport_;
+        juce::Component content_;
+        // Controls are put into content_ for display but owned here, so the
+        // teardown order is explicit instead of relying on parent ownership.
+        // Rows are held by pointer because juce::Label cannot be copied.
+        juce::OwnedArray<juce::Component> controls_;
+        std::vector<std::unique_ptr<Row>> rows_;
+        juce::String lastCaptionText_;
+    };
+}
+
+// ============================================================================
+class OpenSynthEditor : public juce::AudioProcessorEditor,
+                        private juce::Timer,
+                        public juce::FileDragAndDropTarget
+{
+public:
+    explicit OpenSynthEditor (OpenSynthAudioProcessor&);
+    ~OpenSynthEditor() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+    // dropping a preset anywhere on the window loads it
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray& files, int x, int y) override;
+    void fileDragExit (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+
+private:
+    void timerCallback() override;
+    void buildPages();
+    void chooseAndImport();
+    void showStatus();
+
+    OpenSynthAudioProcessor& proc_;
+    OpenSynthLookAndFeel laf_;
+    juce::TooltipWindow tooltips_ { this, 700 };
+    osui::PresetBar bar_;
+    juce::TabbedComponent tabs_ { juce::TabbedButtonBar::TabsAtTop };
+    juce::MidiKeyboardComponent keyboard_;
+    std::vector<osui::ParamPage*> pages_;      // owned by the tabs
+    osui::MatrixPage* matrixPage_ = nullptr;   // owned by the tabs
+    std::unique_ptr<juce::FileChooser> chooser_;
+    bool draggingOver_ = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OpenSynthEditor)
+};

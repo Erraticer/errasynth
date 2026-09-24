@@ -138,21 +138,19 @@ namespace
         return j;
     }
 
-    // Clamp to the parameter's declared range (when it has one), write it into the
-    // engine, refresh the GUI and let the host know - all on the right thread.
+    // One write path, shared with the editor: the processor owns clamping and
+    // host notification, so there is no second copy of that logic to drift.
+    // We report back the value that actually landed, post-clamp.
     bool writeControl (OpenSynthAudioProcessor& p, const std::string& name, float value, float& applied)
     {
-        auto& controls = controlsOf (p);
-        auto it = controls.find (name);
-        if (it == controls.end() || it->second == nullptr)
+        applied = value;
+        if (! p.setControlValue (name, value))
             return false;
 
-        if (const vital::ValueDetails* d = detailsFor (name))
-            value = juce::jlimit (d->min, d->max, value);
-
-        applied = value;
-        p.engine().valueChangedExternal (name, value);   // engine + GUI
-        p.queueHostNotification (name, value);           // host, on the message thread
+        auto& controls = controlsOf (p);
+        auto it = controls.find (name);
+        if (it != controls.end() && it->second != nullptr)
+            applied = it->second->value();
         return true;
     }
 

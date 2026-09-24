@@ -169,7 +169,10 @@ public:
     juce::Label* createSliderTextBox (juce::Slider& slider) override
     {
         auto* label = juce::LookAndFeel_V4::createSliderTextBox (slider);
-        label->setFont (juce::FontOptions (11.5f, juce::Font::bold));
+        label->setFont (juce::FontOptions (10.5f, juce::Font::bold));
+        // Squeeze the text rather than letting it turn into an ellipsis; the
+        // readout is the only place the exact value is visible.
+        label->setMinimumHorizontalScale (0.62f);
         return label;
     }
 

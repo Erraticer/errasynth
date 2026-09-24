@@ -1,0 +1,369 @@
+#pragma once
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <cmath>
+#include <string>
+#include "PluginProcessor.h"
+#include "OpenSynthTheme.h"
+
+// ============================================================================
+//  Parameter controls for the OpenSynth editor.
+//
+//  Every control reads and writes the engine directly through
+//  OpenSynthAudioProcessor::setControlValue(), so a control added here works
+//  even if the parameter was never registered with the host.
+//
+//  The value shown to the user is generally NOT the value the engine stores:
+//  filter_1_cutoff is in semitones (8..136), volume is a linear amplitude
+//  (0..7399 "dB") and reverb_decay_time is a signed exponent. Vital expresses
+//  those mappings in ValueDetails (value_scale / post_offset / display_multiply
+//  / display_invert) and applies them in SynthSlider::getAdjustedValue; the
+//  same maths is reproduced below so the numbers here match Vital's to the
+//  digit. Skipping it would leave half the panel unreadable.
+// ============================================================================
+namespace osui
+{
+    // ---- engine access ------------------------------------------------------
+
+    // Raw value the engine holds - the number setControlValue() expects.
+    inline float engineRawValue (OpenSynthAudioProcessor& p, const std::string& name)
+    {
+        if (p.engine().getControls().count (name) == 0)
+            return 0.0f;
+        return p.engine().getControls().at (name)->value();
+    }
+
+    inline const vital::ValueDetails* detailsFor (const std::string& name)
+    {
+        if (! vital::Parameters::isParameter (name))
+            return nullptr;
+        return &vital::Parameters::getDetails (name);
+    }
+
+    // ---- value <-> display, mirroring SynthSlider --------------------------
+
+    inline double toDisplayed (double raw, const vital::ValueDetails& d)
+    {
+        double v = raw;
+        switch (d.value_scale)
+        {
+            case vital::ValueDetails::kQuadratic:  v *= v;                break;
+            case vital::ValueDetails::kCubic:      v *= v * v;            break;
+            case vital::ValueDetails::kQuartic:    v *= v; v *= v;        break;
+            case vital::ValueDetails::kExponential: v = std::pow (2.0, v); break;
+            case vital::ValueDetails::kSquareRoot: v = std::sqrt (juce::jmax (v, 0.0)); break;
+            default: break;
+        }
+
+        v += d.post_offset;
+        if (d.display_invert)
+            v = 1.0 / v;
+        v *= d.display_multiply;
+        return v;
+    }
+
+    inline double fromDisplayed (double shown, const vital::ValueDetails& d)
+    {
+        double v = shown;
+        v /= d.display_multiply;
+        if (d.display_invert)
+            v = 1.0 / v;
+        v -= d.post_offset;
+
+        switch (d.value_scale)
+        {
+            case vital::ValueDetails::kQuadratic:  return std::sqrt (juce::jmax (v, 0.0));
+            case vital::ValueDetails::kCubic:      return std::pow (juce::jmax (v, 0.0), 1.0 / 3.0);
+            case vital::ValueDetails::kQuartic:    return std::sqrt (std::sqrt (juce::jmax (v, 0.0)));
+            case vital::ValueDetails::kExponential: return std::log (v) / std::log (2.0);
+            case vital::ValueDetails::kSquareRoot: return v * v;
+            default: return v;
+        }
+    }
+
+    // Compact readout. Control cells are narrow, so the text has to stay short:
+    // two decimals is as much as fits, and very small values (modulation
+    // amounts, phase offsets) get a fourth place rather than rounding to zero.
+    inline juce::String formatNumber (double v)
+    {
+        if (! std::isfinite (v))
+            return "-";
+
+        const double a = std::abs (v);
+        if (a >= 10000.0) return juce::String (juce::roundToInt (v));
+        if (a >= 1000.0)  return juce::String (v, 0);
+        if (a >= 100.0)   return juce::String (v, 1);
+        if (a >= 1.0)     return juce::String (v, 2);
+        if (a >= 0.01)    return juce::String (v, 3);
+        if (a >= 0.0005)  return juce::String (v, 4);
+        return juce::String ("0");     // too small to matter, and it fits
+    }
+
+    // ---- control classification --------------------------------------------
+    //  ValueDetails has no "kind" field - Vital decides per control when it
+    //  builds each section by hand. These two rules cover all 772 of ours:
+    //  anything with a label table is discrete, and a 2-entry table is a switch.
+
+    inline bool isSwitch (const vital::ValueDetails& d)
+    {
+        return d.string_lookup != nullptr && (d.max - d.min) <= 1.0f;
+    }
+
+    inline bool isChoice (const vital::ValueDetails& d)
+    {
+        return d.string_lookup != nullptr && (d.max - d.min) > 1.0f;
+    }
+
+    inline int labelCount (const vital::ValueDetails& d)
+    {
+        return (int) std::round (d.max - d.min) + 1;
+    }
+
+    // ---- knob ---------------------------------------------------------------
+
+    class ControlKnob : public juce::Slider
+    {
+    public:
+        ControlKnob (OpenSynthAudioProcessor& p, const std::string& name, juce::Colour accent, juce::Colour accentTip)
+            : proc_ (p), name_ (name)
+        {
+            details_ = detailsFor (name);
+            accent_ = accent;
+
+            setSliderStyle (juce::Slider::RotaryVerticalDrag);
+            setTextBoxStyle (juce::Slider::TextBoxBelow, false, 62, osui::metrics::kKnobValue);
+            setDoubleClickReturnValue (true, details_ ? details_->default_value : 0.0);
+            setColour (juce::Slider::rotarySliderFillColourId, accent);
+            setColour (juce::Slider::thumbColourId, accentTip);
+            setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+            setColour (juce::Slider::textBoxTextColourId, osui::kHeadingText);
+            setColour (juce::Slider::textBoxHighlightColourId, accent.withAlpha (0.35f));
+            setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+
+            if (details_ != nullptr)
+                setRange ((double) details_->min, (double) details_->max, 0.0);
+
+            textFromValueFunction = [this] (double raw) { return displayText (raw); };
+            valueFromTextFunction = [this] (const juce::String& t) { return parseText (t); };
+
+            onValueChange = [this]
+            {
+                if (syncing_ || details_ == nullptr)
+                    return;
+                proc_.setControlValue (name_, (vital::mono_float) getValue());
+            };
+
+            syncFromEngine();
+
+            // setTextBoxStyle() builds the readout while textFromValueFunction is
+            // still null, so the label starts out in JUCE's default format (seven
+            // decimals). Refresh it once now that the formatter is in place -
+            // syncFromEngine() will not have done it, because the engine value
+            // usually already equals the slider's.
+            updateText();
+        }
+
+        const std::string& paramName() const { return name_; }
+
+        void syncFromEngine()
+        {
+            const float raw = engineRawValue (proc_, name_);
+            if (std::abs ((double) raw - getValue()) < 1.0e-5)
+                return;
+            syncing_ = true;
+            setValue ((double) raw, juce::dontSendNotification);
+            syncing_ = false;
+            // the readout has to follow even when the value rounds to the same text
+            updateText();
+        }
+
+        juce::Colour accent() const { return accent_; }
+
+    private:
+        juce::String displayText (double raw) const
+        {
+            if (details_ == nullptr)
+                return formatNumber (raw);
+
+            const juce::String units = juce::String (details_->display_units);
+            auto shown = toDisplayed (raw, *details_);
+
+            // A "%" unit means the engine stores 0..1 and the user thinks 0..100.
+            juce::String text = formatNumber (shown);
+            if (units.isEmpty())
+                return text;
+            if (units == "%")
+                return text + "%";
+            return text + units;
+        }
+
+        // Accepts plain numbers, and percentages for 0..1 parameters.
+        double parseText (const juce::String& t) const
+        {
+            auto cleaned = t.trim();
+            if (details_ == nullptr)
+                return cleaned.getDoubleValue();
+
+            bool percent = cleaned.endsWithChar ('%');
+            auto numeric = cleaned.retainCharacters ("0123456789.eE+-");
+            const double input = numeric.getDoubleValue();
+
+            if (percent && details_->display_units != "%")
+            {
+                const double span = details_->max - details_->min;
+                return details_->min + span * input * 0.01;
+            }
+
+            if (details_->display_units == "%" && ! percent)
+                return input * 0.01;
+
+            return fromDisplayed (input, *details_);
+        }
+
+        OpenSynthAudioProcessor& proc_;
+        std::string name_;
+        const vital::ValueDetails* details_ = nullptr;
+        juce::Colour accent_;
+        bool syncing_ = false;
+    };
+
+    // ---- dropdown -----------------------------------------------------------
+
+    class ControlChoice : public juce::ComboBox
+    {
+    public:
+        ControlChoice (OpenSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
+            : proc_ (p), name_ (name), accent_ (accent)
+        {
+            details_ = detailsFor (name);
+
+            const int count = details_ ? labelCount (*details_) : 0;
+            for (int i = 0; i < count; ++i)
+            {
+                const juce::String label = (details_->string_lookup != nullptr)
+                                         ? juce::String (details_->string_lookup[i])
+                                         : juce::String (i);
+                addItem (label, i + 1);          // ComboBox ids are 1-based
+            }
+
+            setColour (juce::ComboBox::backgroundColourId, osui::kTextBg);
+            setColour (juce::ComboBox::outlineColourId, accent.withAlpha (0.55f));
+            setColour (juce::ComboBox::textColourId, osui::kBodyText);
+            setColour (juce::ComboBox::arrowColourId, accent);
+
+            onChange = [this]
+            {
+                if (syncing_ || details_ == nullptr)
+                    return;
+                const int index = getSelectedId() - 1;
+                if (index < 0)
+                    return;
+                proc_.setControlValue (name_, (vital::mono_float) (details_->min + index));
+            };
+
+            if (details_ != nullptr)
+                accent_ = accent;
+
+            syncFromEngine();
+        }
+
+        const std::string& paramName() const { return name_; }
+
+        void syncFromEngine()
+        {
+            if (details_ == nullptr)
+                return;
+
+            const float raw = engineRawValue (proc_, name_);
+            const int index = juce::jlimit (0, labelCount (*details_) - 1,
+                                            juce::roundToInt (raw - details_->min));
+            if (getSelectedId() == index + 1)
+                return;
+
+            syncing_ = true;
+            setSelectedId (index + 1, juce::dontSendNotification);
+            syncing_ = false;
+        }
+
+        juce::Colour accent() const { return accent_; }
+
+    private:
+        OpenSynthAudioProcessor& proc_;
+        std::string name_;
+        const vital::ValueDetails* details_ = nullptr;
+        juce::Colour accent_;
+        bool syncing_ = false;
+    };
+
+    // ---- switch -------------------------------------------------------------
+
+    class ControlSwitch : public juce::Button
+    {
+    public:
+        ControlSwitch (OpenSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
+            : juce::Button (name), proc_ (p), name_ (name), accent_ (accent)
+        {
+            details_ = detailsFor (name);
+            setClickingTogglesState (true);
+            setTooltip (details_ ? juce::String (details_->display_name) : juce::String (name));
+
+            onClick = [this]
+            {
+                if (syncing_ || details_ == nullptr)
+                    return;
+                proc_.setControlValue (name_, getToggleState() ? 1.0f : 0.0f);
+            };
+
+            syncFromEngine();
+        }
+
+        const std::string& paramName() const { return name_; }
+
+        void syncFromEngine()
+        {
+            const bool on = engineRawValue (proc_, name_) >= 0.5f;
+            if (on == getToggleState())
+                return;
+            syncing_ = true;
+            setToggleState (on, juce::dontSendNotification);
+            syncing_ = false;
+            repaint();
+        }
+
+        // A small rounded pill: dim when off, module-coloured when on. This is
+        // the LED that Vital draws next to a module title.
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            const bool on = getToggleState();
+            auto r = getLocalBounds().toFloat().reduced (1.0f);
+
+            const float radius = juce::jmin (r.getHeight(), r.getWidth()) * 0.5f;
+            juce::Rectangle<float> pill (r.getCentreX() - radius, r.getCentreY() - radius,
+                                         radius * 2.0f, radius * 2.0f);
+
+            juce::Colour fill = on ? accent_ : osui::kArcUnselect;
+            if (over || down)
+                fill = fill.brighter (0.25f);
+
+            g.setColour (fill.withAlpha (on ? 1.0f : 0.75f));
+            g.fillEllipse (pill);
+
+            g.setColour (on ? accent_.brighter (0.6f) : osui::kBody);
+            g.drawEllipse (pill, 1.2f);
+
+            if (on)
+            {
+                g.setColour (accent_.withAlpha (0.35f));
+                g.drawEllipse (pill.expanded (2.5f), 2.0f);
+            }
+        }
+
+        juce::Colour accent() const { return accent_; }
+
+    private:
+        OpenSynthAudioProcessor& proc_;
+        std::string name_;
+        const vital::ValueDetails* details_ = nullptr;
+        juce::Colour accent_;
+        bool syncing_ = false;
+    };
+}

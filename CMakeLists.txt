@@ -43,7 +43,10 @@ target_sources(OpenSynth PRIVATE
     Source/PluginEditor.cpp
     # loopback TCP interface so an external program / AI agent can drive every
     # engine control by name (see ControlServer.h for the wire format)
-    Source/ControlServer.cpp)
+    Source/ControlServer.cpp
+    # the OpenSynth editor: every control on it is generated from the engine's
+    # parameter table, so no parameter can be left without one
+    Source/ui/OpenSynthEditor.cpp)
 
 # ---- Vital's own editor (GPLv3, (c) Matt Tytel) ----
 # Reused verbatim instead of hand-rolling a GUI: it already covers all 794 engine
@@ -128,6 +131,15 @@ target_compile_definitions(OpenSynth PRIVATE __SSE2__=1)
 # no-op stub branch in the #else, which is how we compile the interface without
 # firebase. Only the OpenSynth target compiles vital sources, so PRIVATE is enough.
 target_compile_definitions(OpenSynth PRIVATE NO_AUTH=1)
+
+# Which editor to instantiate. OFF (the default) uses Source/ui/OpenSynthEditor;
+# ON goes back to vital's own FullInterface. Both are kept compiled, so this is a
+# one-line rebuild rather than a re-port if the new editor ever needs to be
+# taken out of the picture.
+option(OPEN_SYNTH_OFFICIAL_UI "Build vital's stock editor instead of the OpenSynth editor" OFF)
+if(OPEN_SYNTH_OFFICIAL_UI)
+    target_compile_definitions(OpenSynth PRIVATE OPEN_SYNTH_OFFICIAL_UI=1)
+endif()
 
 target_compile_definitions(OpenSynth PUBLIC
     JUCE_WEB_BROWSER=0

@@ -96,6 +96,13 @@ public:
     SynthGuiInterface* guiInterface();
     void refreshGui();                         // rebuild the interface from engine state
 
+    // ---- the single write path for a control ----
+    // Clamps to the range the engine declares for the name, applies it to the
+    // engine and hands a copy to the host. Both the editor and the control
+    // server go through here, so clamping and host notification cannot drift
+    // apart between the two. Returns false for an unknown name.
+    bool setControlValue (const std::string& name, vital::mono_float value);
+
     // ---- external control (see ControlServer.h) ----
     // Called from the control server thread after it writes a control, so the host's
     // copy of the parameter follows. Deferred to the message thread because
