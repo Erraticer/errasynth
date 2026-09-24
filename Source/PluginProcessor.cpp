@@ -10,6 +10,7 @@
 #include "synth_gui_interface.h"
 #include "load_save.h"
 #include <algorithm>
+#include <cstdlib>
 
 // ================= VitalEngine =================
 VitalEngine::VitalEngine (OpenSynthAudioProcessor& owner) : owner_ (owner) {}
@@ -266,9 +267,31 @@ bool OpenSynthAudioProcessor::succeedImport (const juce::String& what)
     return true;
 }
 
-const juce::File& OpenSynthAudioProcessor::serumTablesDir()
+// Serum keeps wavetables and noise samples in an external library ("Tables" and
+// "Noises" under the "Serum Presets" folder) - a preset stores a path, never the
+// audio. Find that folder once, preferring an explicit override, then the usual
+// install locations. Returning a missing folder is fine: every reference is then
+// reported as unresolved and the preset still loads, just without that layer.
+const juce::File& OpenSynthAudioProcessor::serumPresetsDir()
 {
-    static const juce::File dir ("C:/Users/weixi/Documents/Xfer/Serum Presets/Tables");
+    static const juce::File dir = []
+    {
+        juce::StringArray candidates;
+        if (const char* env = std::getenv("OPEN_SYNTH_SERUM_DIR"))
+            if (*env != 0)
+                candidates.add(juce::String::fromUTF8(env));
+        candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                           .getChildFile("Xfer").getChildFile("Serum Presets").getFullPathName());
+        candidates.add("D:/BaiduNetdiskDownload/Serum Presets/Serum Presets");
+
+        for (const auto& c : candidates)
+        {
+            const juce::File f(c);
+            if (f.getChildFile("Tables").isDirectory() || f.getChildFile("Noises").isDirectory())
+                return f;
+        }
+        return juce::File();
+    }();
     return dir;
 }
 
@@ -283,20 +306,37 @@ bool OpenSynthAudioProcessor::importFxp (const juce::File& f)
     if (! serum::parse (f, sp))
         return failImport ("not a readable .fxp");
 
-    auto state = fxp2vital::convert (sp, serumTablesDir());
+    const juce::File& root = serumPresetsDir();
+    std::vector<std::string> missing;
+    auto state = fxp2vital::convert (sp, root.getChildFile ("Tables"),
+                                     root.getChildFile ("Noises"), nullptr, &missing);
 
     // loadFromJson pauses processing itself, so do not wrap it
     bool ok = false;
+    juce::String why;
     try { ok = vital->loadFromJson (state); }
-    catch (...) { ok = false; }            // a state the engine rejects must not take the host down
+    catch (const std::exception& e) { why = e.what(); ok = false; }
+    catch (...) { why = "unknown exception"; ok = false; }
 
     if (! ok)
-        return failImport ("engine rejected the converted preset");
+        return failImport ("engine rejected the converted preset"
+                           + (why.isNotEmpty() ? ": " + why : juce::String()));
 
     vital->setPresetName (sp.name.isNotEmpty() ? sp.name : f.getFileNameWithoutExtension());
     lastPresetDir = f.getParentDirectory();
     refreshGui();
-    return succeedImport ("Serum 1  " + f.getFileNameWithoutExtension());
+
+    // a preset names wavetables that ship outside it, so some may be absent here
+    missingWavetables = (int)missing.size();
+    juce::String msg = "Serum 1  " + f.getFileNameWithoutExtension();
+    if (! missing.empty())
+    {
+        msg << "  [" << (int)missing.size() << " wavetable/sample ref(s) not found";
+        if (root.getChildFile ("Tables").isDirectory())
+            msg << ", closest: " << juce::String (missing.front());
+        msg << "]";
+    }
+    return succeedImport (msg);
 }
 
 // Serum 2 .SerumPreset: XferJson container, zstd frame, CBOR body.
@@ -334,11 +374,14 @@ bool OpenSynthAudioProcessor::importSerum2 (const juce::File& f)
 
     // loadFromJson pauses processing itself, so do not wrap it
     bool ok = false;
+    juce::String why;
     try { ok = vital->loadFromJson (state); }
-    catch (...) { ok = false; }
+    catch (const std::exception& e) { why = e.what(); ok = false; }
+    catch (...) { why = "unknown exception"; ok = false; }
 
     if (! ok)
-        return failImport ("engine rejected the converted preset");
+        return failImport ("engine rejected the converted preset"
+                           + (why.isNotEmpty() ? ": " + why : juce::String()));
 
     vital->setPresetName (f.getFileNameWithoutExtension());
     lastPresetDir = f.getParentDirectory();

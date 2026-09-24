@@ -89,6 +89,7 @@ public:
 
     juce::String lastImportMessage { "Init" };
     bool lastImportOk = true;
+    int missingWavetables = 0;                 // external refs the last import could not find
     juce::File lastPresetDir { "C:/Users/weixi/Documents/Xfer/Serum Presets/Presets" };
 
     VitalEngine& engine() { return *vital; }
@@ -117,7 +118,9 @@ private:
     void ensureControlServer();
     bool failImport (const juce::String& why);
     bool succeedImport (const juce::String& what);
-    static const juce::File& serumTablesDir();
+    // Serum's external wavetable / noise library (".../Serum Presets"). A preset
+    // only stores a reference into it, so the folder has to be located at import.
+    static const juce::File& serumPresetsDir();
 
     void handleAsyncUpdate() override;         // flush pending host notifications
 

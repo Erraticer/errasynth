@@ -380,7 +380,11 @@ void OpenSynthEditor::buildPages()
             // every pixel the picture takes comes off the knobs.
             panel.setHeaderView (std::make_unique<osui::WaveView> (proc_, i), 42);
         }
-        addPanel (*page, "SAMPLE", osui::sampleLayout(), osui::kAccentOsc, "sample_on");
+        // The noise layer names an external sample, so show which one loaded and
+        // its shape - otherwise a missing reference is silent with no explanation.
+        auto& samplePanel = addPanel (*page, "SAMPLE", osui::sampleLayout(),
+                                      osui::kAccentOsc, "sample_on");
+        samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_), 42);
         addPage ("OSC", page, 2);
     }
 

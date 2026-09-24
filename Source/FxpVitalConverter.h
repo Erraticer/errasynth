@@ -215,12 +215,155 @@ namespace fxp2vital
 
         out["name"] = name.toStdString();
         out["author"] = "";
-        out["version"] = 1;
+        // A *string* at least "0.7.7", or WavetableCreator::updateJson walks its
+        // migration path: below 0.3.3 it reads `type` as an integer index, which
+        // throws on our "Wave Source" string and makes the whole preset fail to
+        // load. Numeric versions throw too, one step earlier.
+        out["version"] = "99999.9.9";
         out["full_normalize"] = false;
         out["remove_all_dc"] = false;
         out["groups"] = groups;
         return true;
     }
+
+    // A single-frame sine, used for any slot with no usable external reference.
+    // Vital's loadWavetables only overwrites the creators it is handed, so a
+    // preset that ships no tables at all would otherwise inherit whatever the
+    // previously loaded preset left behind. Filling all slots keeps the indices
+    // meaningful and the result reproducible.
+    inline json defaultWavetable(const char* name)
+    {
+        constexpr int kFrame = 2048;
+        std::vector<float> frame((size_t)kFrame);
+        for (int i = 0; i < kFrame; ++i)
+            frame[(size_t)i] = (float)std::sin(2.0 * juce::MathConstants<double>::pi * i / kFrame);
+
+        json keyframe;
+        keyframe["position"] = 0;
+        keyframe["wave_data"] = b64(frame.data(), kFrame);
+        keyframe["interpolation"] = 1;
+
+        json component;
+        component["type"] = "Wave Source";
+        component["keyframes"] = json::array({ keyframe });
+        component["interpolation"] = 1;
+
+        json group;
+        group["components"] = json::array({ component });
+
+        json out;
+        out["name"] = name;
+        out["author"] = "";
+        out["version"] = "99999.9.9";
+        out["full_normalize"] = false;
+        out["remove_all_dc"] = false;
+        out["groups"] = json::array({ group });
+        return out;
+    }
+
+    // Vital's Sample::jsonToState reads name/length/sample_rate/samples and decodes
+    // `samples` as base64 *int16* PCM (mono, with an optional samples_stereo half).
+    inline bool sampleToJson(const juce::File& wav, const juce::String& name, json& out)
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> r(fm.createReaderFor(wav));
+        if (r == nullptr) return false;
+
+        // samples are inlined as PCM, so a huge file would bloat the state
+        const int total = (int)juce::jmin<juce::int64>(r->lengthInSamples, 1 << 22);
+        if (total <= 0) return false;
+
+        juce::AudioBuffer<float> buf(juce::jmax(1, (int)r->numChannels), total);
+        if (!r->read(&buf, 0, total, 0, true, true)) return false;
+
+        auto encode = [&](int channel)
+        {
+            const float* src = buf.getReadPointer(juce::jmin(channel, buf.getNumChannels() - 1));
+            std::vector<juce::int16> pcm((size_t)total);
+            for (int i = 0; i < total; ++i)
+                pcm[(size_t)i] = (juce::int16)juce::jlimit(-32767, 32767,
+                                      (int)std::lround((double)src[i] * 32767.0));
+            return juce::Base64::toBase64(pcm.data(),
+                                          (int)(pcm.size() * sizeof(juce::int16))).toStdString();
+        };
+
+        out["name"] = name.toStdString();
+        out["length"] = total;
+        out["sample_rate"] = (int)r->sampleRate;
+        out["samples"] = encode(0);
+        if (buf.getNumChannels() > 1)
+            out["samples_stereo"] = encode(1);
+        return true;
+    }
+
+    // A preset stores a *reference* to an external .wav, and writes it the way the
+    // authoring machine saw it: "/Analog/4088.wav", "\Analog\Basic Shapes.wav",
+    // "Organics/AC hum1.wav", or a full "C:\Users\someone\...\Noises\X.wav" left
+    // over from another box. Wavetable slots resolve under Tables/, the noise slot
+    // under Noises/. Normalise the string, then walk down a fallback ladder:
+    //   1. the reference as written
+    //   2. the tail after the library's own name, for foreign absolute paths
+    //   3. the trailing "category/name.wav", dropping any folder chain before it
+    //   4. the bare file name anywhere below the library
+    class RefResolver
+    {
+    public:
+        RefResolver(const juce::File& tablesRoot, const juce::File& noisesRoot)
+            : tables(tablesRoot), noises(noisesRoot)
+        {
+            index(tables);
+            index(noises);
+        }
+
+        juce::File find(const juce::String& ref, bool wantNoise) const
+        {
+            const juce::File& root = wantNoise ? noises : tables;
+            const juce::String rel = normalise(ref);
+            if (rel.isEmpty() || !root.isDirectory()) return {};
+
+            juce::File f = root.getChildFile(rel);
+            if (f.existsAsFile()) return f;
+
+            const juce::String marker = wantNoise ? "noises/" : "tables/";
+            const int mk = rel.toLowerCase().indexOf(marker);
+            if (mk >= 0)
+            {
+                f = root.getChildFile(rel.substring(mk + marker.length()));
+                if (f.existsAsFile()) return f;
+            }
+
+            const int slash = rel.lastIndexOfChar('/');
+            if (slash > 0)
+            {
+                const int prev = rel.substring(0, slash).lastIndexOfChar('/');
+                f = root.getChildFile(rel.substring(prev + 1));
+                if (f.existsAsFile()) return f;
+            }
+
+            auto it = byName.find(rel.fromLastOccurrenceOf("/", false, false).toLowerCase());
+            return it != byName.end() ? it->second : juce::File();
+        }
+
+        static juce::String normalise(const juce::String& ref)
+        {
+            juce::String r = ref.replaceCharacter('\\', '/').trim();
+            if (r.length() > 1 && r[1] == ':') r = r.substring(2);        // strip "C:"
+            return r.trimCharactersAtStart("/ ");
+        }
+
+    private:
+        void index(const juce::File& root)
+        {
+            if (!root.isDirectory()) return;
+            for (const auto& e : juce::RangedDirectoryIterator(root, true, "*.wav",
+                                                              juce::File::findFiles))
+                byName.emplace(e.getFile().getFileName().toLowerCase(), e.getFile());
+        }
+
+        juce::File tables, noises;
+        std::map<juce::String, juce::File> byName;
+    };
 
     // Sink over the converter's own settings object, for the filter catalog:
     // writes take the clamping path, reads fall back to Vital's factory default
@@ -240,9 +383,13 @@ namespace fxp2vital
     // Main conversion: serum preset -> vital json state
     // `dropped` (optional) collects setting names Vital does not know about; the
     // converter skips them, exactly like serum2vital's Conversion.set() does.
+    // `missing` (optional) collects references that no external library could
+    // satisfy, so the caller can report which wavetables a preset is short of.
     inline json convert(const serum::Preset& sp,
                         const juce::File& tablesRoot,
-                        std::vector<std::string>* dropped = nullptr)
+                        const juce::File& noisesRoot = {},
+                        std::vector<std::string>* dropped = nullptr,
+                        std::vector<std::string>* missing = nullptr)
     {
         const auto& P = sp.p;
         json state;
@@ -252,30 +399,44 @@ namespace fxp2vital
         SettingsCtx ctx{ settings, dropped };
         auto set = [&](const std::string& name, float v) { ctx.set(name, v); };
 
-        auto resolve = [&](const juce::String& ref) -> juce::File
+        const RefResolver refs(tablesRoot, noisesRoot);
+        auto noteMissing = [&](const juce::String& ref)
         {
-            if (ref.isEmpty()) return {};
-            juce::String r = ref;
-            int slash = r.indexOfChar('/');
-            if (slash > 0) r = r.fromFirstOccurrenceOf("/", true, false);
-            return tablesRoot.getChildFile(r);
+            if (missing != nullptr) missing->push_back(ref.toStdString());
         };
 
-        // ---- wavetables (osc A/B) ----
+        // ---- wavetables (osc A, osc B, sub) ----
         json wavetables = json::array();
-        auto addWavetable = [&](const juce::String& ref, const char* wtName)
+        auto addWavetable = [&](const juce::String& ref, const char* wtName, const char* fallbackName)
         {
-            auto f = resolve(ref);
-            if (!f.existsAsFile()) return false;
-            json wt;
-            if (!wavetableToJson(f, f.getFileNameWithoutExtension(), wt))
-                return false;
-            wavetables.push_back(wt);
+            if (ref.isNotEmpty())
+            {
+                auto f = refs.find(ref, false);
+                if (f.existsAsFile())
+                {
+                    json wt;
+                    if (wavetableToJson(f, f.getFileNameWithoutExtension(), wt))
+                    {
+                        wavetables.push_back(wt);
+                        set(wtName, (float)(wavetables.size() - 1));
+                        return true;
+                    }
+                }
+                else
+                {
+                    noteMissing(ref);
+                }
+            }
+            wavetables.push_back(defaultWavetable(fallbackName));
             set(wtName, (float)(wavetables.size() - 1));
-            return true;
+            return false;
         };
-        bool aWt = sp.wtRefs.size() > 0 && addWavetable(sp.wtRefs[0], "osc_1_wavetable");
-        if (sp.wtRefs.size() > 1) addWavetable(sp.wtRefs[1], "osc_2_wavetable");
+        const bool aWt = addWavetable(sp.wtPathA, "osc_1_wavetable", "Init");
+        const bool bWt = addWavetable(sp.wtPathB, "osc_2_wavetable", "Init");
+        // osc 3 carries the sub oscillator, so it must own a sine table rather
+        // than defaulting to index 0 and borrowing osc 1's waveform.
+        wavetables.push_back(defaultWavetable("Sine"));
+        set("osc_3_wavetable", (float)(wavetables.size() - 1));
 
         // ---- oscillators ----
         struct OscMap { int on, vol, pan, oct, semi, fine, uni, det, wtpos; const char* prefix; };
@@ -299,7 +460,7 @@ namespace fxp2vital
         mapOsc({ serum::OscAOn, serum::AVol, serum::APan, serum::AOct, serum::ASemi,
                  serum::AFine, serum::AUni, serum::AUniDet, serum::AWtPos, "osc_1" }, aWt);
         mapOsc({ serum::OscBOn, serum::BVol, serum::BPan, serum::BOct, serum::BSemi,
-                 serum::BFine, serum::BUni, serum::BUniDet, serum::BWtPos, "osc_2" }, sp.wtRefs.size() > 1);
+                 serum::BFine, serum::BUni, serum::BUniDet, serum::BWtPos, "osc_2" }, bWt);
 
         // osc routing: 1 = into filter 1, else direct (vital destination 0 = filter, 3 = direct)
         set("osc_1_destination", p(P, serum::OscAFil) == 1.0f ? 0.0f : 3.0f);
@@ -350,6 +511,30 @@ namespace fxp2vital
             set("osc_3_phase", 0.5f);
             set("osc_3_random_phase", 0.0f);
             set("osc_3_destination", p(P, 171) > 0.5f ? 0.0f : 3.0f);   // OscS>Fil
+        }
+
+        // ---- noise layer -> vital's sample (serum's noise is a loaded sample) ----
+        // The waveform is an external file too, so an unloadable reference leaves
+        // the layer silent rather than failing the whole preset.
+        json sample = { { "name", "" }, { "length", 0 }, { "sample_rate", 44100 }, { "samples", "" } };
+        bool noiseLoaded = false;
+        if (sp.noiseRef.isNotEmpty())
+        {
+            auto f = refs.find(sp.noiseRef, true);
+            if (f.existsAsFile())
+                noiseLoaded = sampleToJson(f, f.getFileNameWithoutExtension(), sample);
+            else
+                noteMissing(sp.noiseRef);
+        }
+        set("sample_on", (noiseLoaded && p(P, serum::NoiseOn) > 0.25f) ? 1.0f : 0.0f);
+        if (noiseLoaded)
+        {
+            set("sample_level", raw(P, "Noise Level"));
+            set("sample_pan",    disp(P, "Noise Pan") / 50.0f);              // serum shows -50..50 %
+            set("sample_transpose", (raw(P, "Noise Pitch") - 0.5f) * 96.0f); // centre 0, +/-48 semitones
+            set("sample_tune",   disp(P, "Noise Fine") / 100.0f);            // serum shows -100..100 cents
+            set("sample_random_phase", raw(P, "Noise RandPhase"));
+            set("sample_destination", p(P, 171) > 0.5f ? 0.0f : 3.0f);       // serum "Noise>Fil"
         }
 
         // ---- filter 1 (serum2vital _filter_from_serum1) ----
@@ -501,10 +686,11 @@ namespace fxp2vital
         // vital's jsonToState iterates these unconditionally - they must exist
         settings["modulations"] = modulations;
         settings["lfos"] = lfoArray;
-        // must be a *valid* empty sample: Sample::jsonToState reads length unconditionally
-        settings["sample"] = { {"name", ""}, {"length", 0}, {"sample_rate", 44100}, {"samples", ""} };
-        if (!wavetables.empty())
-            settings["wavetables"] = wavetables;
+        // must always be present: Sample::jsonToState reads length unconditionally
+        settings["sample"] = sample;
+        // always present, and always at least the three slots above, so no
+        // oscillator can fall through to a table from a previously loaded preset
+        settings["wavetables"] = wavetables;
         state["settings"] = settings;
         state["preset_name"] = sp.name.toStdString();
         state["author"] = "";

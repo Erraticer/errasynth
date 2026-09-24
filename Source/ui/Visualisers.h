@@ -9,6 +9,7 @@
 #include "futils.h"
 #include "line_generator.h"
 #include "wavetable.h"
+#include "sample_source.h"
 
 // ============================================================================
 //  Engine views.
@@ -124,9 +125,13 @@ namespace osui
 
             // The frame number alone is not enough: loading a preset can put
             // different waveform data behind the same frame and frame count.
-            // The engine bumps a version whenever the table is rebuilt.
+            // The engine bumps a version whenever the table is rebuilt - and the
+            // name is compared too, because one 256-frame table swapping for
+            // another would otherwise leave the caption naming the old file.
             const int version = table->getVersion();
-            if (frame == shownFrame_ && frames == shownFrames_ && version == shownVersion_)
+            const juce::String tableName = juce::String (table->getName()).trim();
+            if (frame == shownFrame_ && frames == shownFrames_ && version == shownVersion_
+                && tableName == shownName_)
                 return;
 
             const vital::mono_float* buffer = table->getBuffer (frame);
@@ -137,12 +142,16 @@ namespace osui
             shownFrame_ = frame;
             shownFrames_ = frames;
             shownVersion_ = version;
+            shownName_ = tableName;
 
             // A one-frame table is the engine's default, not a broken one, so
             // say so rather than showing "FRAME 1 / 1" and inviting the question.
-            setCaption (frames > 1
-                        ? "FRAME " + juce::String (frame + 1) + " / " + juce::String (frames)
-                        : juce::String ("SINGLE FRAME"));
+            // The name leads: the wavetable lives outside the preset, so seeing
+            // which one loaded is how a missing or wrong reference shows up.
+            const juce::String position = frames > 1
+                ? "FRAME " + juce::String (frame + 1) + " / " + juce::String (frames)
+                : juce::String ("SINGLE FRAME");
+            setCaption (tableName.isEmpty() ? position : tableName + "   " + position);
             repaint();
         }
 
@@ -205,6 +214,7 @@ namespace osui
         int shownFrame_ = -1;
         int shownFrames_ = -1;
         int shownVersion_ = -1;
+        juce::String shownName_;
     };
 
     // ========================================================================
@@ -429,5 +439,111 @@ namespace osui
     private:
         int lfo_;
         std::vector<float> shape_;
+    };
+
+    // ========================================================================
+    //  Loaded noise sample.
+    //  The noise layer is a sample, not a wavetable, and a preset only names the
+    //  file - so the useful facts are which file actually loaded, how long it is
+    //  and its envelope. A reference that could not be resolved leaves the
+    //  engine's empty sample, and the caption says so instead of drawing nothing.
+    // ========================================================================
+    class SampleView : public EngineView
+    {
+    public:
+        explicit SampleView (OpenSynthAudioProcessor& p) : EngineView (p, kAccentOsc)
+        {
+            setTooltip ("The noise layer's sample, loaded from outside the preset");
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            auto* sample = proc_.engine().getSample();
+            if (sample == nullptr)
+                return;
+
+            const int length = sample->originalLength();
+            const int rate = sample->sampleRate();
+            const juce::String name = juce::String (sample->getName()).trim();
+            if (length == shownLength_ && rate == shownRate_ && name == shownName_)
+                return;
+
+            shownLength_ = length;
+            shownRate_ = rate;
+            shownName_ = name;
+
+            peaks_.clear();
+            // The engine keeps the sample at its oversampled length; peak-pick
+            // that one so the picture is of the data the oscillator reads.
+            const int drawLength = sample->upsampleLength();
+            const float* src = drawLength > 0 ? sample->buffer() : nullptr;
+            if (src != nullptr)
+            {
+                constexpr int kPoints = 320;         // one peak per drawn column
+                peaks_.resize ((size_t) kPoints);
+                for (int i = 0; i < kPoints; ++i)
+                {
+                    const int from = (int) ((juce::int64) i * drawLength / kPoints);
+                    const int to = juce::jmax (from + 1,
+                                               (int) ((juce::int64) (i + 1) * drawLength / kPoints));
+                    float peak = 0.0f;
+                    for (int j = from; j < to && j < drawLength; ++j)
+                        peak = juce::jmax (peak, std::abs (src[j]));
+                    peaks_[(size_t) i] = peak;
+                }
+            }
+
+            if (name.isEmpty() && length <= 0)
+            {
+                setCaption ("NO SAMPLE");
+            }
+            else
+            {
+                const juce::String ms (rate > 0 ? 1000.0 * length / rate : 0.0, 0);
+                setCaption ((name.isEmpty() ? juce::String ("SAMPLE") : name)
+                            + "   " + juce::String (length) + " @ "
+                            + juce::String (rate / 1000.0, 1) + "k   " + ms + " ms");
+            }
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (peaks_.empty() || r.getWidth() < 4.0f || r.getHeight() < 6.0f)
+                return;
+
+            const int n = (int) peaks_.size();
+            const float midY = r.getCentreY();
+            const float halfH = r.getHeight() * 0.46f;
+            auto ampAt = [&](int i) { return juce::jlimit (0.0f, 1.0f, peaks_[(size_t) i]); };
+            auto xAt = [&](int i)
+            {
+                return r.getX() + r.getWidth() * (float) i / (float) juce::jmax (1, n - 1);
+            };
+
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) midY, r.getX(), r.getRight());
+
+            juce::Path p;
+            p.startNewSubPath (xAt (0), midY - ampAt (0) * halfH);
+            for (int i = 1; i < n; ++i)
+                p.lineTo (xAt (i), midY - ampAt (i) * halfH);
+            for (int i = n - 1; i >= 0; --i)
+                p.lineTo (xAt (i), midY + ampAt (i) * halfH);
+            p.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (0.30f));
+            g.fillPath (p);
+            g.setColour (accent_.base);
+            g.strokePath (p, juce::PathStrokeType (1.0f));
+        }
+
+    private:
+        std::vector<float> peaks_;
+        int shownLength_ = -1;
+        int shownRate_ = -1;
+        juce::String shownName_;
     };
 }

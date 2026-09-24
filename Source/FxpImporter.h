@@ -79,8 +79,15 @@ namespace serum
     {
         std::map<int, float> p;          // raw param values (all 287 automatable)
         juce::String name;               // fallback: file name
-        juce::StringArray wtRefs;        // all wavetable/sample path refs, file order
-        juce::String wtPathA, wtPathB;   // convenience: refs[0], refs[1]
+        // A preset stores a *reference* to an external .wav, never the audio. Each
+        // source owns a fixed 512-byte plaintext slot, so the path belongs to the
+        // slot and not to the order it happens to appear in the file:
+        //   0x3C08 osc A -> Tables/...,  0x3E08 osc B -> Tables/...,
+        //   0x4008 noise -> Noises/...
+        juce::String wtPathA;            // osc A wavetable ref
+        juce::String wtPathB;            // osc B wavetable ref
+        juce::String noiseRef;           // noise sample ref (not a wavetable)
+        juce::StringArray wtRefs;        // the non-empty ones above, for list callers
         bool ok = false;
 
         // phase 2
@@ -400,29 +407,29 @@ namespace serum
         out.filterKeytrack = setBase != (size_t)-1
                           && rdF32(blob, blobSize, setBase + kSetFilterKeytrack) > 0.5f;
 
-        // wavetable refs: plaintext "/Category/Name.wav" strings
+        // wavetable/sample refs live in three fixed 512-byte plaintext slots; the
+        // path is whatever the authoring machine had, so it is not normalised here
         const char* s = (const char*)inflated.getData();
         const size_t len = inflated.getSize();
-        juce::StringArray refs;
-        for (size_t i = 0; i + 6 < len; )
+        auto slotRef = [&](size_t off) -> juce::String
         {
-            if (s[i] == '/')
-            {
-                size_t j = i;
-                while (j < len && (unsigned char)s[j] >= 0x20 && (unsigned char)s[j] < 0x7f) ++j;
-                if (j > i + 5 && j <= i + 260)
-                {
-                    juce::String ref = juce::String::fromUTF8(s + i, (int)(j - i));
-                    if (ref.endsWithIgnoreCase(".wav") && !refs.contains(ref))
-                        refs.add(ref);
-                }
-                i = j + 1;
-            }
-            else ++i;
-        }
-        out.wtRefs = refs;
-        if (refs.size() > 0) out.wtPathA = refs[0];
-        if (refs.size() > 1) out.wtPathB = refs[1];
+            if (off + 8 >= len) return {};
+            size_t end = off;
+            while (end < len && end < off + 512 && s[end] != 0) ++end;
+            if (end <= off) return {};
+            for (size_t k = off; k < end; ++k)
+                if ((unsigned char)s[k] < 0x20 || (unsigned char)s[k] > 0x7e)
+                    return {};                              // not a path, slot unused
+            juce::String ref = juce::String::fromUTF8(s + off, (int)(end - off)).trim();
+            return ref.endsWithIgnoreCase(".wav") ? ref : juce::String();
+        };
+        out.wtPathA = slotRef(0x3C08);
+        out.wtPathB = slotRef(0x3E08);
+        out.noiseRef = slotRef(0x4008);
+        if (out.wtPathA.isNotEmpty()) out.wtRefs.add(out.wtPathA);
+        if (out.wtPathB.isNotEmpty() && out.wtPathB != out.wtPathA) out.wtRefs.add(out.wtPathB);
+        if (out.noiseRef.isNotEmpty() && out.noiseRef != out.wtPathA
+            && out.noiseRef != out.wtPathB) out.wtRefs.add(out.noiseRef);
         out.name = file.getFileNameWithoutExtension();
         out.ok = true;
         return true;
