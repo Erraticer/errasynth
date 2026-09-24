@@ -74,7 +74,8 @@ namespace osui
     ParamPanel& ParamPage::addPanel (const juce::String& title,
                                      const Layout& layout,
                                      Accent accent,
-                                     const std::string& onParam)
+                                     const std::string& onParam,
+                                     int weight)
     {
         auto* panel = new ParamPanel (proc_, title, layout, accent, onParam);
         panels_.add (panel);
@@ -82,14 +83,15 @@ namespace osui
 
         // Weight the panel by how much it actually holds, so a filter with
         // fifteen live controls does not get the same slice of the page as a
-        // two-knob global box.
+        // two-knob global box. The caller can override that for the panels a
+        // page wants to keep small.
         int useful = 0;
         for (const auto& group : layout)
             for (const auto& name : group.params)
                 if (name != onParam && hasEngineControl (proc_, name) && detailsFor (name) != nullptr)
                     ++useful;
 
-        entries_.push_back ({ panel, juce::jmax (1, useful) });
+        entries_.push_back ({ panel, weight > 0 ? weight : juce::jmax (1, useful) });
         return *panel;
     }
 
@@ -112,13 +114,41 @@ namespace osui
         const int gap = osui::metrics::kPanelGap;
         const int cols = juce::jmin (gridCols_, n);
         const int rows = (n + cols - 1) / cols;
-        const int cw = (r.getWidth()  - (cols - 1) * gap) / cols;
-        const int ch = (r.getHeight() - (rows - 1) * gap) / rows;
+        const int cw = (r.getWidth() - (cols - 1) * gap) / cols;
 
+        // A row takes height in proportion to the heaviest panel on it, so a page
+        // can mix full modules with slim strips - the LFOs you reach for first and
+        // the rest underneath - and still fill the window exactly. Without this a
+        // page of twelve panels split evenly and the knobs stopped being drawn.
+        std::vector<int> rowWeight ((size_t) rows, 1);
         for (int i = 0; i < n; ++i)
-            entries_[(size_t) i].panel->setBounds (r.getX() + (i % cols) * (cw + gap),
-                                                   r.getY() + (i / cols) * (ch + gap),
-                                                   cw, ch);
+        {
+            const size_t row = (size_t) (i / cols);
+            rowWeight[row] = juce::jmax (rowWeight[row], entries_[(size_t) i].weight);
+        }
+
+        int totalWeight = 0;
+        for (int w : rowWeight)
+            totalWeight += w;
+
+        const int freeH = r.getHeight() - (rows - 1) * gap;
+        int y = r.getY();
+        for (int row = 0; row < rows; ++row)
+        {
+            // the last row absorbs the rounding left over from the others
+            const int h = (row == rows - 1)
+                        ? r.getBottom() - y
+                        : juce::roundToInt ((double) freeH * rowWeight[(size_t) row] / totalWeight);
+
+            for (int col = 0; col < cols; ++col)
+            {
+                const int i = row * cols + col;
+                if (i >= n)
+                    break;
+                entries_[(size_t) i].panel->setBounds (r.getX() + col * (cw + gap), y, cw, h);
+            }
+            y += h + gap;
+        }
     }
 
     void ParamPage::paint (juce::Graphics& g)
@@ -348,9 +378,10 @@ void OpenSynthEditor::buildPages()
     // group at the end can find whatever nothing else claimed.
     auto addPanel = [&claimed] (osui::ParamPage& page, const juce::String& title,
                                 const osui::Layout& layout, osui::Accent accent,
-                                const std::string& onParam = std::string()) -> osui::ParamPanel&
+                                const std::string& onParam = std::string(),
+                                int weight = 0) -> osui::ParamPanel&
     {
-        auto& panel = page.addPanel (title, layout, accent, onParam);
+        auto& panel = page.addPanel (title, layout, accent, onParam, weight);
         for (const auto& group : layout)
             for (const auto& name : group.params)
                 claimed.insert (name);
@@ -418,32 +449,30 @@ void OpenSynthEditor::buildPages()
         addPage ("ENV", page, 3);
     }
 
-    // ---- LFO ---------------------------------------------------------------
-    {
-        auto* page = new osui::ParamPage (proc_);
-        for (int i = 1; i <= 8; ++i)
-        {
-            auto& panel = addPanel (*page, "LFO " + juce::String (i), osui::lfoLayout (i),
-                                    osui::kAccentLfo);
-            // The shape is engine state, not a parameter, so the picture is the
-            // only place it is visible at all.
-            if (! osui::viewsDisabled())
-                panel.setHeaderView (std::make_unique<osui::LfoShapeView> (proc_, i), 46);
-        }
-        addPage ("LFO", page, 4);
-    }
-
-    // ---- RANDOM ------------------------------------------------------------
-    //  Its own tab rather than sharing LFO's. Eight LFOs already fill two rows
-    //  of four on a 762px window; adding the four random sources made it three
-    //  rows, and the rows got so short that the knobs were not drawn at all -
-    //  the panels degenerated into captions and readouts.
+    // ---- MODULATION SOURCES (LFOs + random) --------------------------------
+    //  One tab, not two. Twelve panels fit because the page sizes rows by weight:
+    //  LFO 1-4 keep full height and their shape views, 5-8 sit below with a little
+    //  less, and the random sources - which hold the fewest controls - take the
+    //  smallest slice. Splitting them evenly is what made the knobs disappear
+    //  when this was first tried, and why random used to have its own tab.
     {
         auto* page = new osui::ParamPage (proc_);
         for (int i = 1; i <= 4; ++i)
+        {
+            auto& panel = addPanel (*page, "LFO " + juce::String (i), osui::lfoLayout (i),
+                                    osui::kAccentLfo, std::string(), 16);
+            // The shape is engine state, not a parameter, so the picture is the
+            // only place it is visible at all.
+            if (! osui::viewsDisabled())
+                panel.setHeaderView (std::make_unique<osui::LfoShapeView> (proc_, i), 40);
+        }
+        for (int i = 5; i <= 8; ++i)
+            addPanel (*page, "LFO " + juce::String (i), osui::lfoLayout (i),
+                      osui::kAccentLfo, std::string(), 13);
+        for (int i = 1; i <= 4; ++i)
             addPanel (*page, "RANDOM " + juce::String (i), osui::randomLayout (i),
-                      osui::kAccentRandom);
-        addPage ("RANDOM", page, 2);
+                      osui::kAccentRandom, std::string(), 10);
+        addPage ("MOD", page, 4);
     }
 
     // ---- MODULATION MATRIX -------------------------------------------------
@@ -482,6 +511,8 @@ void OpenSynthEditor::buildPages()
         addPanel (*page, "MACROS",     osui::macroLayout(),      osui::kAccentVoice);
         addPanel (*page, "WHEELS",     osui::wheelsLayout(),     osui::kAccentVoice);
         addPanel (*page, "GLOBAL",     osui::globalLayout(),     osui::kAccentVoice);
+        // the wavetable view switches, moved off the oscillator panels
+        addPanel (*page, "DISPLAY",    osui::displayLayout(),    osui::kAccentVoice);
 
         // Anything the layouts above did not name. This is what guarantees the
         // editor cannot silently lose a parameter when the engine gains one.
@@ -497,7 +528,7 @@ void OpenSynthEditor::buildPages()
             addPanel (*page, "MORE", more, osui::kAccentVoice);
         }
 
-        addPage ("VOICE", page, 3);
+        addPage ("VOICE", page, 4);
     }
 }
 

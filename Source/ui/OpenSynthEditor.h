@@ -65,10 +65,14 @@ namespace osui
 
         // The caller passes a Layout (see PanelLayouts.h) and records which
         // parameters it placed; anything left over gets a home on the last tab.
+        // `weight` overrides the automatic weight (which counts live controls)
+        // when it is > 0: a secondary panel - a fifth LFO, the sub oscillator -
+        // can be given a smaller slice than its contents alone would ask for.
         ParamPanel& addPanel (const juce::String& title,
                               const Layout& layout,
                               Accent accent,
-                              const std::string& onParam = std::string());
+                              const std::string& onParam = std::string(),
+                              int weight = 0);
 
         // Panels sit in a grid this many across. 1 stacks them vertically, which
         // only makes sense for a page holding a single panel.

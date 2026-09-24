@@ -51,8 +51,7 @@ namespace osui
               withPrefix (p, { "transpose", "tune", "transpose_quantize", "midi_track",
                                "level", "pan" }), 6 },
             { "WAVETABLE",
-              withPrefix (p, { "wave_frame", "frame_spread", "view_2d",
-                               "smooth_interpolation" }), 4 },
+              withPrefix (p, { "wave_frame", "frame_spread" }), 2 },
             { "UNISON",
               withPrefix (p, { "unison_voices", "unison_detune", "detune_power", "detune_range",
                                "stack_style", "unison_blend", "stereo_spread",
@@ -64,6 +63,21 @@ namespace osui
             { "PHASE / ROUTING",
               withPrefix (p, { "phase", "random_phase", "destination" }), 3 },
         };
+    }
+
+    // The wavetable view options change what the editor draws, not what the
+    // engine plays, so they live on the global page instead of taking a row on
+    // every oscillator panel - three panels' worth of room for two switches.
+    inline Layout displayLayout()
+    {
+        Layout out;
+        for (int i = 1; i <= 3; ++i)
+        {
+            const std::string p = "osc_" + std::to_string (i) + "_";
+            out.push_back ({ "OSC " + std::to_string (i),
+                             withPrefix (p, { "view_2d", "smooth_interpolation" }), 2 });
+        }
+        return out;
     }
 
     inline Layout sampleLayout()
