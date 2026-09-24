@@ -74,6 +74,15 @@ namespace osui
         // shows up in the UI.
         void syncFromEngine()
         {
+            // The module switch is a plain ControlSwitch rather than a SyncCell,
+            // so it is not in syncers_. It needs polling here because its state
+            // is set during construction, before the component is on screen,
+            // and a repaint at that point does nothing - which leaves an
+            // already-enabled module looking switched off until something
+            // else happens to touch it.
+            if (onSwitch_ != nullptr)
+                onSwitch_->syncFromEngine();
+
             for (auto* s : syncers_)
                 s->syncFromEngine();
 
