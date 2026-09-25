@@ -52,6 +52,25 @@ namespace serum2
             return std::max(lo, std::min(hi, 4));      // 4 bars and beyond
         }
 
+        /// Serum's reverb WIDTH (percent) -> Vital's reverb_stereo_width.
+        ///
+        /// The manual is explicit that this control runs from collapsed to
+        /// maximum: "WIDTH - Expand or collapse the stereo width of the reverb.
+        /// 100% means maximum width."  Vital's control spans the same idea, 0 for
+        /// mono up to kMaxWidth for wider than the network reaches on its own, so
+        /// the two endpoints are what line up.  That puts Serum's maximum at 2.0.
+        /// Mapping 100% onto 1.0 instead - the reverb's natural field - would
+        /// treat the top of Serum's range as the middle of Vital's and leave every
+        /// preset narrower than it asked for.
+        constexpr float kSerumReverbWidthMax = 100.0f;
+        constexpr float kVitalReverbWidthMax = 2.0f;
+
+        inline float serumReverbWidthToVital(float percent)
+        {
+            float value = percent * (kVitalReverbWidthMax / kSerumReverbWidthMax);
+            return std::max(0.0f, std::min(kVitalReverbWidthMax, value));
+        }
+
         // ---- one rack entry, with defaults filled in ------------------------
 
         struct Module
@@ -565,11 +584,11 @@ namespace serum2
                        " rendered with Vital's single reverb algorithm");
             if (kind == "kSpace")
                 c.note("approximation: Space reverb could not be measured; Hall decay law used");
-            // Serum's width is a percentage where 100 is the field the reverb
-            // built; Vital's control is 1.0 at that same point, 0 mono and 2
-            // wider than the network reaches on its own.
+            // Serum's width is a percentage from collapsed to maximum and Vital's
+            // control spans the same range, so the two endpoints are aligned -
+            // see serumReverbWidthToVital.
             if (m.has("kParamWidth"))
-                c.set("reverb_stereo_width", clamp01(m.get("kParamWidth") / 100.0f));
+                c.set("reverb_stereo_width", serumReverbWidthToVital(m.get("kParamWidth")));
             if (m.has("kParamFeedback") && m.get("kParamFeedback") > 0.0f)
                 c.note("unsupported: " + kind.substr(1) + " reverb FEEDBACK dropped");
             const char* extras[3] = { "kParamMode", "kParamVintageScale", "kParamVintageScaleB" };
