@@ -93,6 +93,112 @@ namespace osui
         };
     }
 
+    // ---- the source train (page ①) ------------------------------------------
+    //
+    //  The OSC page is seven vertical columns - OSC 1..3, SAMPLE, FILTER 1..2
+    //  and FILTER FX - all visible at once, Serum-style. A column is not a
+    //  ParamPanel: it is one fixed row of primary knobs, a chip-selected row of
+    //  secondary knobs, and a picture above both. These specs describe that; the
+    //  widget that consumes them lives in ModuleTrain.h.
+    struct ColumnSpec
+    {
+        juce::String title;                 // the name-strip chip and the column
+        std::string onParam;                // module enable switch; may be empty
+        std::vector<std::string> primary;   // the fixed knob row under the picture
+        // The secondary row is one group at a time; the column draws a chip per
+        // entry and shows the selected group's knobs.
+        std::vector<std::pair<juce::String, std::vector<std::string>>> secondary;
+    };
+
+    inline ColumnSpec oscColumn (int index)
+    {
+        const std::string p = "osc_" + std::to_string (index) + "_";
+        return { "OSC " + juce::String (index), p + "on",
+            withPrefix (p, { "transpose", "tune", "pan", "level",
+                             "unison_voices", "unison_detune" }),
+            {
+                { "WAVETABLE", withPrefix (p, { "wave_frame", "frame_spread", "phase",
+                                                "random_phase", "transpose_quantize",
+                                                "midi_track" }) },
+                { "UNISON",    withPrefix (p, { "detune_power", "detune_range", "stack_style",
+                                                "unison_blend", "stereo_spread",
+                                                "spectral_unison" }) },
+                { "MORPH",     withPrefix (p, { "spectral_morph_amount", "spectral_morph_type",
+                                                "spectral_morph_spread", "distortion_amount",
+                                                "distortion_type", "distortion_spread",
+                                                "distortion_phase" }) },
+            } };
+    }
+
+    inline ColumnSpec sampleColumn()
+    {
+        const std::string p = "sample_";
+        return { "SAMPLE", p + "on",
+            withPrefix (p, { "level", "pan" }),
+            {
+                { "SAMPLE", withPrefix (p, { "transpose", "tune", "transpose_quantize" }) },
+                { "LOOP",   withPrefix (p, { "keytrack", "loop", "bounce", "random_phase" }) },
+            } };
+    }
+
+    inline ColumnSpec filterColumn (int index)
+    {
+        const std::string p = "filter_" + std::to_string (index) + "_";
+        // The serial input is a knob like the rest on filters 1 and 2; the fx
+        // module has no such control, and naming it there is silent - see the
+        // note on filterLayout below.
+        return { "FILTER " + juce::String (index), p + "on",
+            withPrefix (p, { "cutoff", "resonance", "mix", "blend", "drive", "filter_input" }),
+            {
+                { "TYPE",    withPrefix (p, { "style", "model", "blend_transpose" }) },
+                { "FORMANT", withPrefix (p, { "keytrack", "formant_x", "formant_y",
+                                              "formant_transpose", "formant_resonance",
+                                              "formant_spread" }) },
+            } };
+    }
+
+    inline ColumnSpec filterFxColumn()
+    {
+        const std::string p = "filter_fx_";
+        return { "FILTER FX", p + "on",
+            withPrefix (p, { "blend", "mix", "drive" }),
+            {
+                { "TYPE",    withPrefix (p, { "style", "model", "blend_transpose" }) },
+                { "TONE",    withPrefix (p, { "cutoff", "resonance", "keytrack", "formant_x",
+                                              "formant_y", "formant_transpose",
+                                              "formant_resonance", "formant_spread" }) },
+            } };
+    }
+
+    // The seven columns of the train, in signal-flow order. The widths are the
+    // sketch's: three oscillators get the most, the sample is narrow, the two
+    // filters match, and the fx module gets the least.
+    inline std::vector<ColumnSpec> sourceColumns()
+    {
+        return { oscColumn (1), oscColumn (2), oscColumn (3), sampleColumn(),
+                 filterColumn (1), filterColumn (2), filterFxColumn() };
+    }
+
+    inline std::vector<int> sourceColumnWidths()
+    {
+        return { 167, 167, 167, 110, 162, 162, 88 };
+    }
+
+    // The MIX page is where the routing controls live once the train takes the
+    // columns over: which output each oscillator and the sample feed. It is
+    // deliberately NOT given `filter_fx_filter_input` - that name is in the
+    // parameter table but the engine never creates the control (one of the
+    // twenty-two, see the note on filterLayout), and naming it here would draw
+    // a silent gap exactly like the one the old FILTER FX panel avoided.
+    inline Layout mixLayout()
+    {
+        return {
+            { "OSC ROUTING", { "osc_1_destination", "osc_2_destination",
+                               "osc_3_destination" }, 3 },
+            { "SAMPLE",      { "sample_destination" }, 1 },
+        };
+    }
+
     // ---- filters ------------------------------------------------------------
 
     inline Layout filterLayout (const std::string& prefix, bool hasSerialInput = true)

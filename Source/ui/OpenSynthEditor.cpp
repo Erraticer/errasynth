@@ -1331,73 +1331,44 @@ void OpenSynthEditor::buildPages()
         claim (osui::dockLayoutFor (source));
 
     // ---- OSC ---------------------------------------------------------------
-    //  All four pictures stay on screen; the knobs take turns underneath them.
-    //  The alternative was tried and measured: four panels of twenty-nine
-    //  parameters each, sharing one page, put 25px in a knob cell - and a knob
-    //  cell spends that much on its caption and readout before the dial gets
-    //  anything, which is why the old oscillator page drew no dials at all.
+    //  The train: seven columns - OSC 1..3, SAMPLE, FILTER 1..2, FILTER FX -
+    //  all on screen at once, each with its own picture, a fixed row of primary
+    //  knobs and a chip-selected row of secondary ones. The old shape kept four
+    //  pictures pinned and switched the knobs behind a tab strip, which worked
+    //  only because every module's knobs got the page's full width; the column
+    //  layout buys the filters into the same glance as the oscillators, and the
+    //  fixed-n row arithmetic in ModuleColumn is what makes 27px cells legible.
+    //  The routing controls (`*_destination`) moved to the MIX page.
     {
-        auto* page = new osui::ModulePage (proc_);
+        auto* page = new osui::ModuleTrainPage (proc_);
+        tabs_.addTab ("OSC", osui::kPageBg, page, true);
+        trainPages_.push_back (page);
 
-        for (int i = 1; i <= 3; ++i)
+        // Same bookkeeping the panel pages do: the catch-all on the last page
+        // must not offer a second copy of anything the train already placed.
+        for (const auto& spec : osui::sourceColumns())
         {
-            const auto n = std::to_string (i);
-            auto layout = osui::oscLayout (i);
-            std::unique_ptr<osui::EngineView> view;
-            if (! osui::viewsDisabled())
-                view = std::make_unique<osui::WaveView> (proc_, i);
-
-            // Scrubbing the picture is how Serum and Vital move the wave frame,
-            // so the visible wavetable doubles as the wave-frame control.
-            page->addModule ("OSC " + juce::String (i), layout, osui::kAccentOsc,
-                             "osc_" + n + "_on", std::move (view));
-            claim (layout);
+            if (! spec.onParam.empty())
+                claimed.insert (spec.onParam);
+            for (const auto& name : spec.primary)
+                claimed.insert (name);
+            for (const auto& group : spec.secondary)
+                for (const auto& name : group.second)
+                    claimed.insert (name);
         }
-
-        {
-            // The noise layer names an external sample, so show which one loaded
-            // and its shape - otherwise a missing reference is silent with no
-            // explanation.
-            auto layout = osui::sampleLayout();
-            std::unique_ptr<osui::EngineView> view;
-            if (! osui::viewsDisabled())
-                view = std::make_unique<osui::SampleView> (proc_);
-            page->addModule ("SAMPLE", layout, osui::kAccentOsc, "sample_on", std::move (view));
-            claim (layout);
-        }
-
-        addModulePage ("OSC", page);
     }
 
-    // ---- FILTER ------------------------------------------------------------
+    // ---- MIX ---------------------------------------------------------------
+    //  New page for what the train's columns do not show: where each sound
+    //  source goes. This is also the honest answer to `filter_fx_filter_input`
+    //  - the name is in the parameter table but the engine never creates the
+    //  control (one of the twenty-two), so the MIX page does not name it and
+    //  `param_coverage.py --live` stays the check that would catch anyone who
+    //  does.
     {
-        auto* page = new osui::ModulePage (proc_);
-
-        for (int i = 1; i <= 2; ++i)
-        {
-            const auto n = std::to_string (i);
-            auto layout = osui::filterLayout ("filter_" + n + "_");
-            std::unique_ptr<osui::EngineView> view;
-            if (! osui::viewsDisabled())
-                view = std::make_unique<osui::FilterResponseView> (proc_, i);
-
-            page->addModule ("FILTER " + juce::String (i), layout, osui::kAccentFilter,
-                             "filter_" + n + "_on", std::move (view));
-            claim (layout);
-        }
-
-        {
-            // The post-filter effect has no response of its own to draw: it is
-            // the two filters above it, chained, with an extra control or two.
-            // It also has no serial input - only filters 1 and 2 can be fed from
-            // each other - so it asks for the shorter layout rather than naming
-            // a control this build never creates.
-            auto layout = osui::filterLayout ("filter_fx_", false);
-            page->addModule ("FILTER FX", layout, osui::kAccentFilter, "filter_fx_on", nullptr);
-            claim (layout);
-        }
-
-        addModulePage ("FILTER", page);
+        auto* page = new osui::ParamPage (proc_);
+        addPanel (*page, "ROUTING", osui::mixLayout(), osui::kAccentVoice);
+        addPage ("MIX", page, 1);
     }
 
     // ---- FX ----------------------------------------------------------------
@@ -1478,6 +1449,9 @@ void OpenSynthEditor::timerCallback()
     for (auto* p : modulePages_)
         p->syncFromEngine();
 
+    for (auto* p : trainPages_)
+        p->syncFromEngine();
+
     dock_.syncFromEngine();
 
     if (matrixPage_ != nullptr)
@@ -1545,6 +1519,9 @@ void OpenSynthEditor::setDropHintVisible (bool on)
     for (auto* page : modulePages_)
         page->setDropHintVisible (on);
 
+    for (auto* page : trainPages_)
+        page->setDropHintVisible (on);
+
     // The dock's own knobs take drops too, and it is the one place where the
     // source and the destination are on screen together.
     dock_.setDropHintVisible (on);
@@ -1556,6 +1533,9 @@ void OpenSynthEditor::setShowInMatrixHandler (std::function<void()> fn)
         page->setShowInMatrixHandler (fn);
 
     for (auto* page : modulePages_)
+        page->setShowInMatrixHandler (fn);
+
+    for (auto* page : trainPages_)
         page->setShowInMatrixHandler (fn);
 
     dock_.setShowInMatrixHandler (fn);

@@ -10,6 +10,7 @@
 #include "OpenSynthTheme.h"
 #include "ImportReportPanel.h"
 #include "ModDock.h"
+#include "ModuleTrain.h"
 #include "ParamPanel.h"
 #include "SubTabs.h"
 
@@ -396,6 +397,7 @@ private:
     juce::MidiKeyboardComponent keyboard_;
     std::vector<osui::ParamPage*> pages_;      // owned by the tabs
     std::vector<osui::ModulePage*> modulePages_;   // owned by the tabs
+    std::vector<osui::ModuleTrainPage*> trainPages_;   // owned by the tabs
     osui::MatrixPage* matrixPage_ = nullptr;   // owned by the tabs
     // The mapping report is an overlay inside the editor's own bounds rather
     // than a window of its own - see the note in ImportReportPanel.h.
