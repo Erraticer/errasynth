@@ -160,6 +160,38 @@ Two traps this code already handles:
   empty image" — so the frame is polled, and a window that still reports nothing
   is restored and retried once.
 
+## Measuring what a conversion loses
+
+Three scripts answer "what does a Serum preset lose on the way in", each from a
+different angle. Run them against a started OpenSynth; they write to `reports/`.
+
+```bash
+python tools/missing_wavetables.py      # which referenced assets do not resolve
+python tools/scan_conversion_gaps.py    # import the whole library, count the notes
+python tools/scan_dead_slots.py D:/vital  # engine slots declared but never wired
+```
+
+`scan_conversion_gaps.py` is the one to read first: it imports every preset and
+tallies the converter's own notes, so a gap is reported by the code that hit it
+rather than guessed at. Its output separates gaps by cause, which matters because
+the causes need very different work:
+
+- **parameter not exposed** — the DSP is already there, only a control is
+  missing. Cheapest by far: `stateToJson` writes every control by name, so save
+  and load come free, and `setUpHostParameters()` builds one host parameter per
+  engine control, so the plugin side comes free too. `reverb.h` declares a
+  `kStereoWidth` input that nothing reads — that is the shape of this category.
+- **module absent** — nothing in Vital does this, but it is self-contained DSP.
+- **capacity or architecture** — the count of macros, LFOs or effect slots is not
+  what this preset needs. `utils.h`'s `kMaxOrderLength = 10` is a hard ceiling on
+  effect slots: the chain order is Lehmer-coded into one float, and 11 factorial
+  already exceeds a float's 24-bit mantissa. Nine are in use, so one slot is free.
+
+`scan_dead_slots.py` finds the first category automatically. It reads each
+processor's input enum and counts how often each slot is named anywhere in the
+tree; two or fewer uses means the DSP never reads it, and a parameter for it can
+be added without writing any DSP at all.
+
 ## Notes
 
 - `import` can read any file path. That is fine for a loopback-only, single-user
