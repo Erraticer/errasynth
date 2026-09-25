@@ -347,20 +347,27 @@ namespace fxpedals
             if (content == 0)
                 return;
 
+            // A row that took the full card gave each dial 100px and change -
+            // enormous next to the 44px dials every page uses. The cell height
+            // is capped at what a page calls a readable knob and the block is
+            // centred in the air that is left, so the card reads as the same
+            // instrument as the rest of the panel, just wider.
             const int gap = 6;
-            const int rowH = (r.getHeight() - gap * ((int) rows_.size() - 1))
-                             / (int) rows_.size();
+            const int rowH = juce::jmin ((r.getHeight() - gap * ((int) rows_.size() - 1))
+                                             / (int) rows_.size(),
+                                         osui::metrics::kGoodCellH + 4);
+            const int blockH = rowH * (int) rows_.size() + gap * ((int) rows_.size() - 1);
+            int y = r.getY() + juce::jmax (0, (r.getHeight() - blockH) / 2);
             for (auto& row : rows_)
             {
-                auto area = r.removeFromTop (rowH);
-                r.removeFromTop (gap);
                 const int n = (int) row.cells.size();
                 if (n == 0)
                     continue;
-                const int w = area.getWidth() / n;
+                const int w = r.getWidth() / n;
                 for (int i = 0; i < n; ++i)
                     row.cells[(size_t) i].comp->setBounds (
-                        area.getX() + i * w, area.getY(), w, area.getHeight());
+                        r.getX() + i * w, y, w, rowH);
+                y += rowH + gap;
             }
         }
 

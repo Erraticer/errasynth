@@ -119,8 +119,9 @@ namespace osui
 
             // A dial knows where it is sitting, so a source dropped on it takes
             // the travel that is left rather than a fixed amount. See
-            // moddrag::defaultAmount.
-            setAnchor ([this] { return positionOfValue(); });
+            // moddrag::defaultAmount. The base position, not the live one: the
+            // readout a modulator is swinging is no place to measure from.
+            setAnchor ([this] { return basePosition(); });
 
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
@@ -181,7 +182,11 @@ namespace osui
         {
             if (! pending_.empty())
             {
-                const double anchor = positionOfValue();
+                // The anchor is the *base* position, not where the dial is this
+                // instant: once the live readout landed (see ControlKnob) the
+                // dial itself moves with the modulator, and a band drawn from
+                // the moving value would chase it around the collar.
+                const double anchor = basePosition();
 
                 std::vector<moddrag::ModRing> rings;
                 rings.reserve (pending_.size());
@@ -205,6 +210,7 @@ namespace osui
                                               rings);
             }
 
+            paintBaseTick (g);
             moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
         }
 
@@ -238,19 +244,57 @@ namespace osui
             bool operator!= (const Pending& o) const { return ! (*this == o); }
         };
 
-        // 0..1 where the dial sits - the same measure defaultAmount() takes, and
-        // the one the band is drawn against.
+        // 0..1 where the dial's *base* value sits - the same measure
+        // defaultAmount() takes, and the one the band is drawn against.
         //
         // Not Slider::getPositionOfValue(): that one is about a linear track and
         // asserts and returns zero on a rotary slider, which reads here as a knob
         // pinned at the bottom - and produces an amount of exactly 1.0 on every
         // drop. Every range in this plugin is linear (setRange with an interval
         // and no skew), so the plain proportion is both correct and honest.
-        double positionOfValue() const
+        //
+        // The base value, not the live one: once the readout follows the
+        // modulators (see ControlKnob) the swinging value is no place to
+        // measure a drop or a band from.
+        double basePosition() const
         {
             const double lo = knob_.getMinimum();
             const double hi = knob_.getMaximum();
-            return hi > lo ? juce::jlimit (0.0, 1.0, (knob_.getValue() - lo) / (hi - lo)) : 0.0;
+            return hi > lo ? juce::jlimit (0.0, 1.0, (knob_.baseValue() - lo) / (hi - lo)) : 0.0;
+        }
+
+        // While a modulator owns the dial, a small tick marks the base value it
+        // swings around - the position the readout returns to when the
+        // modulator lets go. Mirrors the geometry paintModulationRing resolves
+        // from the same slider layout, so the tick sits inside the same collar.
+        void paintBaseTick (juce::Graphics& g)
+        {
+            if (! knob_.modulated())
+                return;
+
+            const auto dial = knob_.getLookAndFeel().getSliderLayout (knob_).sliderBounds
+                            + knob_.getPosition();
+            const float size = juce::jmin ((float) dial.getWidth(), (float) dial.getHeight(), 94.0f);
+            if (size < 14.0f)
+                return;
+
+            const auto sweep = knob_.getRotaryParameters();
+            const float span = sweep.endAngleRadians - sweep.startAngleRadians;
+            const float angle = sweep.startAngleRadians + (float) basePosition() * span;
+            const auto dir = juce::Point<float> (std::cos (angle), std::sin (angle));
+
+            const float thickness = juce::jmax (2.0f, size * 0.052f);
+            const float arcRadius = size * 0.5f - thickness * 0.5f;
+            const auto centre = dial.getCentre().toFloat();
+            const float r0 = arcRadius - thickness * 1.4f;
+            const float r1 = arcRadius + thickness * 0.4f;
+
+            juce::Path tick;
+            tick.startNewSubPath (centre + dir * r0);
+            tick.lineTo (centre + dir * r1);
+            g.setColour (juce::Colours::white.withAlpha (0.85f));
+            g.strokePath (tick, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                            juce::PathStrokeType::rounded));
         }
 
         ControlKnob knob_;

@@ -1428,7 +1428,11 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 
     setSize (osui::metrics::kWidth, osui::metrics::kHeight);
     autoReport_ = std::getenv ("ERRA_SYNTH_REPORT") != nullptr;
-    startTimerHz (20);
+    // 30 Hz, not 20: the sync pass is diff-guarded, so the cost of the extra
+    // polls is a few comparisons - and the playheads on the curves (LFO phase,
+    // envelope stage, the wave display's sweep) need better than 20 to read as
+    // movement rather than as a stutter.
+    startTimerHz (30);
 }
 
 ErraSynthEditor::~ErraSynthEditor()

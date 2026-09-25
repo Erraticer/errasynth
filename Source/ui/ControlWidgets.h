@@ -192,14 +192,35 @@ namespace osui
         void syncFromEngine()
         {
             const float raw = engineRawValue (proc_, name_);
-            if (std::abs ((double) raw - getValue()) < 1.0e-5)
-                return;
-            syncing_ = true;
-            setValue ((double) raw, juce::dontSendNotification);
-            syncing_ = false;
-            // the readout has to follow even when the value rounds to the same text
-            updateText();
+            baseValue_ = raw;
+
+            // What the modulators have made it worth *right now*. While a hand
+            // is on the dial the base value is shown - the user is setting it,
+            // not watching it - and the tick after release hands the display
+            // back to the engine. This is the whole of the "modulation feedback"
+            // ask: the dial and its readout follow what the sound does, and the
+            // base tick painted by KnobCell says where they will settle.
+            float shown = raw;
+            if (! isMouseButtonDown())
+                shown = engineDrivenValue (proc_, name_, raw);
+            const bool live = std::abs (shown - raw) > 1.0e-5f;
+
+            if (std::abs ((double) shown - getValue()) >= 1.0e-5 || live != live_)
+            {
+                syncing_ = true;
+                setValue ((double) shown, juce::dontSendNotification);
+                syncing_ = false;
+                // the readout has to follow even when the value rounds to the same text
+                updateText();
+                repaint();
+            }
+            live_ = live;
         }
+
+        // The un-modulated value the engine holds - where the dial settles when
+        // the modulators let go, and what a modulation band is measured against.
+        float baseValue() const { return baseValue_; }
+        bool modulated() const { return live_; }
 
         juce::Colour accent() const { return accent_; }
 
@@ -282,6 +303,8 @@ namespace osui
         juce::Colour accent_;
         bool syncing_ = false;
         bool compact_ = false;
+        float baseValue_ = 0.0f;     // the engine's own value, modulation excluded
+        bool live_ = false;          // a modulator is currently moving the readout
     };
 
     // ---- dropdown -----------------------------------------------------------

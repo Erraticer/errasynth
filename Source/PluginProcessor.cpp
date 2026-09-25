@@ -320,6 +320,66 @@ float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, floa
     return poly == polyModulationReadouts.end() ? mono : mono + read (poly->second, 0);
 }
 
+// ================= real-time playhead data =================
+float ErraSynthAudioProcessor::lfoPhase (int index)
+{
+    if (vital == nullptr)
+        return -1.0f;
+    auto* engine = vital->getEngine();
+    if (engine == nullptr)
+        return -1.0f;
+    const auto* status = engine->getStatusOutput ("lfo_" + std::to_string (index) + "_phase");
+    if (status == nullptr)
+        return -1.0f;
+
+    const float encoded = status->value()[0];
+    if (status->isClearValue (encoded))
+        return -1.0f;
+
+    // encodePhaseAndVoice packs the playing voice into the integer part and the
+    // cycle position times 0.9 into the fraction; undo exactly that. The floor
+    // also strips the voice, so the same decode works with and without a note.
+    const float fraction = encoded - std::floor (encoded);
+    return juce::jlimit (0.0f, 1.0f, fraction / 0.9f);
+}
+
+float ErraSynthAudioProcessor::envPhase (int index)
+{
+    if (vital == nullptr)
+        return -1.0f;
+    auto* engine = vital->getEngine();
+    if (engine == nullptr)
+        return -1.0f;
+    const auto* status = engine->getStatusOutput ("env_" + std::to_string (index) + "_phase");
+    if (status == nullptr)
+        return -1.0f;
+
+    const float phase = status->value()[0];
+    if (status->isClearValue (phase))
+        return -1.0f;
+
+    // The integer part is a vital::VoiceState: 1 attack, 2 hold, 3 decay,
+    // 4 release, with 0 idle and 5 kill on either side of what a shape can
+    // show. Same window vital's EnvelopeEditor draws in.
+    if (phase < 1.0f || phase >= 5.0f)
+        return -1.0f;
+    return phase;
+}
+
+bool ErraSynthAudioProcessor::voicesActive()
+{
+    if (vital == nullptr)
+        return false;
+    auto* engine = vital->getEngine();
+    if (engine == nullptr)
+        return false;
+    const auto* status = engine->getStatusOutput ("num_voices");
+    if (status == nullptr)
+        return false;
+    const float voices = status->value()[0];
+    return ! status->isClearValue (voices) && voices > 0.5f;
+}
+
 // ================= external control =================
 void ErraSynthAudioProcessor::ensureControlServer()
 {

@@ -177,6 +177,23 @@ public:
     //  Returns `fallback` for a name the engine does not have a readout for.
     float drivenControlValue (const std::string& name, float fallback);
 
+    // ---- real-time playhead data (the engine's status outputs) ----
+    //  The same readouts vital's own LFO and envelope editors animate from,
+    //  published by the audio thread as it runs. -1 means "nothing to show":
+    //  no voice is playing, or the modulator has nothing moving.
+    //
+    //  lfoPhase decodes the packed word the engine writes ("lfo_N_phase":
+    //  integer voice part plus cycle position times 0.9, see
+    //  vital::utils::encodePhaseAndVoice) back into a plain 0..1 phase.
+    //
+    //  envPhase returns the raw stage encoding ("env_N_phase"): the integer
+    //  part is a vital::VoiceState (1 attack, 2 hold, 3 decay, 4 release) and
+    //  the fraction is the position inside that stage. The view maps it onto
+    //  the timeline it draws, exactly like vital's EnvelopeEditor does.
+    float lfoPhase (int index);
+    float envPhase (int index);
+    bool voicesActive();       // at least one voice is sounding
+
     // ---- external control (see ControlServer.h) ----
     // Called from the control server thread after it writes a control, so the host's
     // copy of the parameter follows. Deferred to the message thread because

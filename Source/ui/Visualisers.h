@@ -51,6 +51,25 @@ namespace osui
         return thread != nullptr ? thread->getThreadName() : juce::String ("non-juce thread");
     }
 
+    // The time cursor: the thin vertical line that sweeps a curve or a
+    // waveform while the engine plays. Vital's real-time displays live or die
+    // by this line - without it a picture of a modulator is a poster, with it
+    // the picture is the modulator. `x` is already in local coordinates;
+    // negative means "nothing playing", which draws nothing.
+    inline void drawTimeCursor (juce::Graphics& g, juce::Rectangle<float> r, float x,
+                                juce::Colour accent)
+    {
+        if (x < r.getX() || x > r.getRight() || r.getWidth() < 4.0f)
+            return;
+
+        // A soft accent halo reads on any accent colour, and the bright core
+        // on top is what the eye tracks.
+        g.setColour (accent.withAlpha (0.30f));
+        g.drawVerticalLine ((int) x, r.getY(), r.getBottom());
+        g.setColour (juce::Colours::white.withAlpha (0.80f));
+        g.drawVerticalLine ((int) x, r.getY() + 0.5f, r.getBottom() - 0.5f);
+    }
+
     // SettableTooltipClient is what provides setTooltip() - a bare Component
     // has no tooltip support of its own.
     class EngineView : public juce::Component,
@@ -146,6 +165,25 @@ namespace osui
 
         void syncFromEngine() override
         {
+            // The play sweep is checked before any early return: the cursor has
+            // to keep moving (or stop) even on a tick where nothing about the
+            // wavetable changed. One sweep every 1.6 s - a wavetable has no time
+            // axis of its own, so this is a "the display is live and the engine
+            // is sounding" pointer, not a measurement.
+            const bool playing = proc_.voicesActive();
+            float sweep = -1.0f;
+            if (playing && plot_.getWidth() > 4.0f)
+            {
+                const double period = 1600.0;
+                const double phase = std::fmod (juce::Time::getMillisecondCounterHiRes(), period) / period;
+                sweep = plot_.getX() + plot_.getWidth() * (float) phase;
+            }
+            if (sweep != sweepX_)
+            {
+                sweepX_ = sweep;
+                repaint();
+            }
+
             auto* table = proc_.engine().getWavetable (osc_ - 1);
             if (table == nullptr)
                 return;
@@ -256,6 +294,8 @@ namespace osui
             g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved));
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
+
+            drawTimeCursor (g, r, sweepX_, accent_.base);
         }
 
     private:
@@ -283,6 +323,7 @@ namespace osui
         int tracedFrame_ = -1;
         float tracedValue_ = -1.0e9f;
         juce::String shownName_;
+        float sweepX_ = -1.0f;
     };
 
     // ========================================================================
@@ -295,7 +336,8 @@ namespace osui
     public:
         EnvCurveView (ErraSynthAudioProcessor& p, int envNumber)
             : EngineView (p, kAccentEnv),
-              prefix_ ("env_" + std::to_string (envNumber) + "_")
+              prefix_ ("env_" + std::to_string (envNumber) + "_"),
+              envNumber_ (envNumber)
         {
             syncFromEngine();
         }
@@ -312,6 +354,21 @@ namespace osui
             s.attackPower  = engineRawValue (proc_, prefix_ + "attack_power");
             s.decayPower   = engineRawValue (proc_, prefix_ + "decay_power");
             s.releasePower = engineRawValue (proc_, prefix_ + "release_power");
+
+            // The envelope's own playhead, from the stage readout the audio
+            // thread publishes - the same source and the same stage mapping
+            // vital's EnvelopeEditor animates from. Checked before the shape
+            // early return: the cursor moves on ticks where the shape does not.
+            const float stage = proc_.envPhase (envNumber_);
+            float t = -1.0f;
+            const float span = s.delay + s.attack + s.hold + s.decay + s.release;
+            if (stage >= 1.0f && span > 1.0e-5f)
+                t = stageTime (s, (int) stage, stage - std::floor (stage)) / span;
+            if (t != cursorT_)
+            {
+                cursorT_ = t;
+                repaint();
+            }
 
             if (s.sameAs (shape_))
                 return;
@@ -401,6 +458,10 @@ namespace osui
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                          juce::PathStrokeType::rounded));
+
+            // The playhead rides on top, in the same fraction of the timeline
+            // this drawing lays its stages out with.
+            drawTimeCursor (g, r, r.getX() + r.getWidth() * cursorT_, accent_.base);
         }
 
     private:
@@ -421,6 +482,19 @@ namespace osui
             }
         };
 
+        // Where stage `stage` (vital::VoiceState: 1 attack .. 4 release) sits at
+        // fraction `f` of its own duration, in seconds along the drawn timeline.
+        static float stageTime (const Shape& s, int stage, float f)
+        {
+            switch (stage)
+            {
+                case 1: return s.delay + f * s.attack;
+                case 2: return s.delay + s.attack + f * s.hold;
+                case 3: return s.delay + s.attack + s.hold + f * s.decay;
+                default: return s.delay + s.attack + s.hold + s.decay + f * s.release;
+            }
+        }
+
         // Time parameters are stored as a compressed value and shown in seconds,
         // so the drawing has to ask for the displayed form or the segments come
         // out wildly the wrong length.
@@ -440,7 +514,9 @@ namespace osui
         }
 
         std::string prefix_;
+        int envNumber_ = 0;
         Shape shape_;
+        float cursorT_ = -1.0f;      // playhead position as a fraction of the timeline
     };
 
     // ========================================================================
@@ -467,6 +543,17 @@ namespace osui
             const vital::mono_float* buffer = generator->getBuffer();
             if (resolution <= 1 || buffer == nullptr)
                 return;
+
+            // The engine's own cycle position, decoded from the same packed
+            // phase word vital's LFO editor animates from. Checked before the
+            // shape early return: the cursor sweeps on ticks where the shape
+            // has not changed.
+            const float phase = proc_.lfoPhase (lfo_);
+            if (phase != phase_)
+            {
+                phase_ = phase;
+                repaint();
+            }
 
             if ((int) shape_.size() == resolution
                 && std::equal (shape_.begin(), shape_.end(), buffer))
@@ -502,11 +589,14 @@ namespace osui
             g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved));
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
+
+            drawTimeCursor (g, r, r.getX() + r.getWidth() * phase_, accent_.base);
         }
 
     private:
         int lfo_;
         std::vector<float> shape_;
+        float phase_ = -1.0f;        // the engine's cycle position, -1 when idle
     };
 
     // ========================================================================
@@ -554,6 +644,16 @@ namespace osui
             {
                 setCaption ("no LFO source");
                 return;
+            }
+
+            // The engine's cycle position. Checked before the render-count
+            // early return: the cursor sweeps on ticks where the shape has not
+            // changed, which is the whole point of a time cursor.
+            const float phase = proc_.lfoPhase (lfo_);
+            if (phase != phase_)
+            {
+                phase_ = phase;
+                repaint();
             }
 
             // The render count is the engine's own edit counter, so this redraws
@@ -665,6 +765,11 @@ namespace osui
             g.strokePath (p, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved));
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+
+            // The playhead under the handles: it says which part of the shape
+            // is sounding now, and a drag that lands on it still grabs the
+            // handle that lives there.
+            drawTimeCursor (g, r, r.getX() + r.getWidth() * phase_, accent_.base);
 
             // Segment power handles: one per gap, at the gap's midpoint. They are
             // part of the curve rather than a second row of widgets, which is what
@@ -1041,6 +1146,7 @@ namespace osui
         std::vector<std::pair<float, float>> points_;
         std::vector<float> curve_;
         int shownRender_ = -1;
+        float phase_ = -1.0f;        // the engine's cycle position, -1 when idle
         // Where the gesture said it was, in screen coordinates. An edit that
         // lands at the wrong place and an edit that never arrived look identical
         // from the shape alone; the position is the part a test that posts mouse
