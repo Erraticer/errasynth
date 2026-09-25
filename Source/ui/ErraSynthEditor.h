@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <memory>
@@ -59,6 +60,9 @@ namespace osui
         void resized() override;
         void refresh();
 
+        // Clicking the preset name opens the library browser (see showBrowser).
+        void mouseDown (const juce::MouseEvent&) override;
+
         std::function<void()> onImport;
         // Opens the mapping report. The button is always here; the preference
         // only decides whether it flags itself when there is something to say,
@@ -72,11 +76,23 @@ namespace osui
 
     private:
         void updateReportButton();
+        void showSaveMenu();
+        void startSave (int formatChoice);
+
+        // Every loadable preset in lastPresetDir, name order. The browser and
+        // the prev/next arrows walk the same list.
+        std::vector<juce::File> scanPresets() const;
+        void showBrowser();
+        void stepPreset (int delta);
 
         ErraSynthAudioProcessor& proc_;
         juce::TextButton import_ { "IMPORT" };
+        juce::TextButton save_ { "SAVE" };
+        juce::TextButton prev_ { "<" };
+        juce::TextButton next_ { ">" };
         juce::TextButton report_ { "REPORT" };
         juce::Label preset_, status_, port_;
+        std::unique_ptr<juce::FileChooser> saveChooser_;
         juce::String badgeKey_;              // cheap fingerprint, see updateReportButton
         int reportTotal_ = 0;
     };

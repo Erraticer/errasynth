@@ -95,7 +95,7 @@ namespace osui
     namespace metrics
     {
         constexpr int kBarHeight     = 34;   // top toolbar
-        constexpr int kTabHeight     = 30;
+        constexpr int kTabHeight     = 24;   // main tab strip (matches the sub strips)
         constexpr int kKeyboardHeight = 76;
         constexpr int kPanelHeader   = 22;   // module title strip
         constexpr int kPanelGap      = 6;
@@ -212,8 +212,8 @@ namespace osui
         // shape. The height is bar + tabs + page + dock + keyboard.
         //
         // Arithmetic, so a change here can be checked rather than tried:
-        //   height = bar 34 + tabs 30 + page 390 + dock 270 + keyboard 76 = 800
-        //   page   = view row 84 + gap 5 + sub tabs 22 + panels 279
+        //   height = bar 34 + tabs 24 + page 396 + dock 270 + keyboard 76 = 800
+        //   page   = view row 84 + gap 5 + sub tabs 22 + panels 285
         //   dock   = pad 4 + header 14 + block 218 + gap 4 + chips 26 + pad 4
         //   block  = pad 4 + title 15 + tabs 18 + gap 3 + curve 78 + gap 4
         //            + main 56 + gap 2 + dim 34 + pad 4 = 218

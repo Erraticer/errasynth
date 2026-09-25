@@ -16,6 +16,26 @@ namespace osui
         import_.onClick = [this] { if (onImport != nullptr) onImport(); };
         addAndMakeVisible (import_);
 
+        // SAVE writes the live state; the popup picks the format. See
+        // ErraSynthAudioProcessor::savePreset for why Serum is not on the list.
+        save_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        save_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        save_.onClick = [this] { showSaveMenu(); };
+        addAndMakeVisible (save_);
+
+        // prev/next walk the same list the browser shows, the way a hardware
+        // unit's patch buttons behave: next from the last patch wraps to the
+        // first, and an unknown current patch starts the walk at an end.
+        for (auto* b : { &prev_, &next_ })
+        {
+            b->setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+            b->setColour (juce::TextButton::textColourOffId,
+                          osui::kBodyText.withAlpha (0.85f));
+            addAndMakeVisible (*b);
+        }
+        prev_.onClick = [this] { stepPreset (-1); };
+        next_.onClick = [this] { stepPreset (1); };
+
         // Sits next to IMPORT because it is about the last import, and it is on
         // the bar rather than on a tab because a preset that lost half its
         // modulation should be able to say so wherever you happen to be.
@@ -28,6 +48,10 @@ namespace osui
         preset_.setFont (osui::valueFont (13.0f));
         preset_.setColour (juce::Label::textColourId, osui::kHeadingText);
         preset_.setMinimumHorizontalScale (0.6f);
+        // The name is the browser's handle, so it takes the click. A button
+        // would fight the label look; a listener keeps the text style.
+        preset_.setInterceptsMouseClicks (true, false);
+        preset_.addMouseListener (this, false);
         addAndMakeVisible (preset_);
 
         status_.setFont (osui::labelFont (11.5f));
@@ -40,6 +64,123 @@ namespace osui
         addAndMakeVisible (port_);
 
         refresh();
+    }
+
+    void PresetBar::showSaveMenu()
+    {
+        juce::PopupMenu menu;
+        menu.addItem (1, "Vital preset  (.vital)");
+        menu.addItem (2, "ErraSynth preset  (.errasynth, plain JSON)");
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&save_),
+                            [safe = juce::Component::SafePointer (this)] (int choice)
+        {
+            if (safe != nullptr)
+                safe->startSave (choice);
+        });
+    }
+
+    void PresetBar::startSave (int choice)
+    {
+        if (choice == 0)
+            return;
+
+        const juce::String name = proc_.engine().getPresetName();
+        const juce::File start = proc_.lastPresetDir.getChildFile (
+            name.isEmpty() || name == "Init" ? juce::String ("patch") : name);
+        saveChooser_ = std::make_unique<juce::FileChooser> (
+            "Save preset", start, choice == 1 ? "*.vital" : "*.errasynth");
+
+        const auto flags = juce::FileBrowserComponent::saveMode
+                         | juce::FileBrowserComponent::canSelectFiles
+                         | juce::FileBrowserComponent::warnAboutOverwriting;
+        saveChooser_->launchAsync (flags, [safe = juce::Component::SafePointer (this)]
+                                        (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr)
+                return;
+            const auto file = fc.getResult();
+            if (file == juce::File())
+                return;
+            safe->proc_.savePreset (file);
+            safe->refresh();
+        });
+    }
+
+    void PresetBar::mouseDown (const juce::MouseEvent& e)
+    {
+        if (e.eventComponent == &preset_)
+            showBrowser();
+    }
+
+    std::vector<juce::File> PresetBar::scanPresets() const
+    {
+        juce::Array<juce::File> found;
+        proc_.lastPresetDir.findChildFiles (found, juce::File::findFiles, false,
+                                            "*.fxp;*.SerumPreset;*.vital;*.errasynth");
+
+        std::vector<juce::File> out;
+        out.reserve ((size_t) found.size());
+        for (const auto& f : found)
+            out.push_back (f);
+        std::sort (out.begin(), out.end(),
+                   [] (const juce::File& a, const juce::File& b)
+                   { return a.getFileName().compareNatural (b.getFileName()) < 0; });
+        return out;
+    }
+
+    static int presetIndexOf (const std::vector<juce::File>& list, const juce::String& name)
+    {
+        for (int i = 0; i < (int) list.size(); ++i)
+            if (list[(size_t) i].getFileNameWithoutExtension() == name)
+                return i;
+        return -1;
+    }
+
+    void PresetBar::stepPreset (int delta)
+    {
+        const auto list = scanPresets();
+        if (list.empty())
+            return;
+
+        const int idx = presetIndexOf (list, proc_.engine().getPresetName());
+        const int count = (int) list.size();
+        const int next = idx < 0
+            ? (delta > 0 ? 0 : count - 1)
+            : (idx + delta + count) % count;
+        proc_.importPreset (list[(size_t) next]);
+        refresh();
+    }
+
+    void PresetBar::showBrowser()
+    {
+        // A copy per invocation: the popup outlives this click and the scan is
+        // cheap (one directory, no recursion).
+        const auto list = scanPresets();
+        if (list.empty())
+        {
+            status_.setText ("no presets in " + proc_.lastPresetDir.getFullPathName(),
+                             juce::dontSendNotification);
+            return;
+        }
+
+        const juce::String current = proc_.engine().getPresetName();
+        juce::PopupMenu menu;
+        for (int i = 0; i < (int) list.size(); ++i)
+        {
+            const juce::String name = list[(size_t) i].getFileNameWithoutExtension();
+            menu.addItem (i + 1, name, true, name == current);
+            if (i % 20 == 19)
+                menu.addColumnBreak();
+        }
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&preset_),
+                            [safe = juce::Component::SafePointer (this), list] (int id)
+        {
+            if (safe == nullptr || id <= 0 || id > (int) list.size())
+                return;
+            safe->proc_.importPreset (list[(size_t) (id - 1)]);
+            safe->refresh();
+        });
     }
 
     void PresetBar::refresh()
@@ -105,13 +246,19 @@ namespace osui
     void PresetBar::resized()
     {
         auto r = getLocalBounds().reduced (7, 5);
-        import_.setBounds (r.removeFromLeft (86));
+        import_.setBounds (r.removeFromLeft (80));
+        r.removeFromLeft (8);
+        save_.setBounds (r.removeFromLeft (64));
         r.removeFromLeft (12);
         port_.setBounds (r.removeFromRight (112));
         r.removeFromRight (10);
         report_.setBounds (r.removeFromRight (74));
         r.removeFromRight (10);
-        preset_.setBounds (r.removeFromLeft (juce::jmin (200, r.getWidth() / 2)));
+        next_.setBounds (r.removeFromRight (20));
+        r.removeFromRight (2);
+        prev_.setBounds (r.removeFromRight (20));
+        r.removeFromRight (6);
+        preset_.setBounds (r.removeFromLeft (juce::jmin (220, r.getWidth() / 2)));
         r.removeFromLeft (12);
         status_.setBounds (r);
     }
@@ -224,7 +371,7 @@ namespace osui
             auto row = std::make_unique<Row>();
             const std::string base = "modulation_" + std::to_string (i + 1) + "_";
 
-            row->cap.setFont (osui::labelFont (11.0f));
+            row->cap.setFont (osui::labelFont (10.0f));
             row->cap.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.9f));
             row->cap.setMinimumHorizontalScale (0.6f);
             content_.addAndMakeVisible (row->cap);
@@ -331,29 +478,33 @@ namespace osui
     {
         viewport_.setBounds (getLocalBounds());
 
-        constexpr int rowHeight = 52;
+        // One line per connection, the way the rest of the editor reads: the
+        // caption names the pair, the five shaping controls follow it in the
+        // same 34px band a compact knob row takes elsewhere. 52px rows read as
+        // stripes because every slot - connected or not - drew the same air.
+        constexpr int rowHeight = 34;
         const int width = juce::jmax (420, viewport_.getMaximumVisibleWidth() - 2);
         content_.setSize (width, (int) rows_.size() * rowHeight + 8);
 
         int y = 4;
         for (auto& row : rows_)
         {
-            auto r = juce::Rectangle<int> (4, y, content_.getWidth() - 8, rowHeight - 6);
+            auto r = juce::Rectangle<int> (4, y, content_.getWidth() - 8, rowHeight - 4);
 
-            row->cap.setBounds (r.removeFromLeft (juce::jmin (330, r.getWidth() / 2)));
+            row->cap.setBounds (r.removeFromLeft (juce::jmin (300, r.getWidth() / 2)));
 
             auto place = [&r] (juce::Component* c, int w)
             {
                 auto cell = r.removeFromLeft (w);
                 if (c != nullptr)
-                    c->setBounds (cell.reduced (2));
+                    c->setBounds (cell.reduced (1));
             };
 
-            place (row->amount,  76);
-            place (row->power,   76);
-            place (row->bipolar, 46);
-            place (row->stereo,  46);
-            place (row->bypass,  46);
+            place (row->amount,  56);
+            place (row->power,   56);
+            place (row->bipolar, 40);
+            place (row->stereo,  40);
+            place (row->bypass,  40);
 
             y += rowHeight;
         }

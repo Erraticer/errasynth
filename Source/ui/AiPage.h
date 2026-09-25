@@ -38,7 +38,7 @@ public:
         buildTools();
 
         addAndMakeVisible (status_);
-        status_.setFont (labelFont (10.0f));
+        status_.setFont (labelFont (10.5f));
         status_.setColour (juce::Label::textColourId, kOffText);
         status_.setText ("idle", juce::dontSendNotification);
 
@@ -48,7 +48,7 @@ public:
         log_.setScrollbarsShown (true);
         log_.setCaretVisible (false);
         log_.setReturnKeyStartsNewLine (false);
-        log_.setFont (labelFont (11.5f));
+        log_.setFont (labelFont (14.0f));
         log_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
         log_.setColour (juce::TextEditor::textColourId, kBodyText);
         log_.setColour (juce::TextEditor::outlineColourId, kBorder);
@@ -56,7 +56,7 @@ public:
         addAndMakeVisible (input_);
         input_.setMultiLine (false, false);
         input_.setReturnKeyStartsNewLine (false);
-        input_.setFont (labelFont (12.0f));
+        input_.setFont (labelFont (14.5f));
         input_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
         input_.setColour (juce::TextEditor::textColourId, kBodyText);
         input_.setColour (juce::TextEditor::outlineColourId, kBorder);
@@ -73,7 +73,7 @@ public:
         {
             addAndMakeVisible (ed);
             ed->setMultiLine (false, false);
-            ed->setFont (labelFont (10.5f));
+            ed->setFont (labelFont (12.0f));
             ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
             ed->setColour (juce::TextEditor::textColourId, kBodyText);
             ed->setColour (juce::TextEditor::outlineColourId, kBorder);
@@ -130,17 +130,17 @@ public:
     {
         auto r = getLocalBounds().reduced (8);
 
-        auto settings = r.removeFromTop (22);
-        keyEditor_.setBounds (settings.removeFromRight (150));
-        modelEditor_.setBounds (settings.removeFromRight (170));
+        auto settings = r.removeFromTop (24);
+        keyEditor_.setBounds (settings.removeFromRight (160));
+        modelEditor_.setBounds (settings.removeFromRight (180));
         settings.removeFromRight (6);
         endpointEditor_.setBounds (settings);
 
         r.removeFromTop (4);
-        status_.setBounds (r.removeFromBottom (14));
+        status_.setBounds (r.removeFromBottom (16));
         r.removeFromBottom (3);
 
-        auto inputRow = r.removeFromBottom (26);
+        auto inputRow = r.removeFromBottom (30);
         send_.setBounds (inputRow.removeFromRight (64));
         inputRow.removeFromRight (6);
         input_.setBounds (inputRow);
@@ -153,7 +153,7 @@ private:
     using Json = nlohmann::json;
 
     static constexpr int kMaxRounds = 12;   // tool rounds per user message
-    static constexpr int kMaxToolChars = 4000;
+    static constexpr int kMaxToolChars = 16000;
     static constexpr size_t kKeepMessages = 48;
 
     // ---- tool schema -------------------------------------------------------
@@ -234,6 +234,11 @@ private:
                                  "resetting what you change.",
                   Json { { "name", pStr ("file name from preset_list, e.g. 'Heavy Bass.fxp'") } },
                   Json { "name" }),
+            tool ("preset_scan", "Fingerprint several presets at once: load each, record "
+                                 "the parameters that differ from default, then restore "
+                                 "the current state. The way to learn what a whole "
+                                 "library of presets has in common.",
+                  Json { { "count", pNum ("how many to scan, default 10, max 25") } }),
         });
     }
 
@@ -478,6 +483,12 @@ private:
         else if (name == "preset_load")
         {
             req = { { "cmd", "preset" }, { "action", "load" }, { "name", args["name"] } };
+        }
+        else if (name == "preset_scan")
+        {
+            req = { { "cmd", "preset" }, { "action", "scan" } };
+            if (hasKey (args, "count"))
+                req["count"] = args["count"].get<double>();
         }
         else if (name == "preset")
         {

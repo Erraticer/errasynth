@@ -88,6 +88,14 @@ public:
     bool importPreset (const juce::File&);     // dispatch on content, not extension
     void ensureDefaultPreset();
 
+    // ---- preset save ----
+    //  Writes the live state out as a Vital preset (.vital, the engine's own
+    //  writer) or as the native .errasynth file - the same state document in
+    //  plain readable JSON, so a patch can be diffed and versioned like code.
+    //  Serum formats stay import-only: their writer side is a whole converter
+    //  of its own, and a hand-built .fxp risks being rejected by real Serum.
+    bool savePreset (const juce::File&);
+
     // ---- offline analysis: the audio regression channel ----
     // Renders the loaded preset offline with the audio thread parked, and returns
     // a JSON fingerprint of what came out: level, peak, crest factor, zero

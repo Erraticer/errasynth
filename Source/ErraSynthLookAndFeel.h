@@ -223,6 +223,49 @@ public:
         g.drawRoundedRectangle (r, 5.0f, 1.0f);
     }
 
+    // ------------------------------------------------------------------
+    //  The main tab bar. The stock V4 drawing is a row of fat rounded
+    //  buttons that reads nothing like the custom-drawn strip every page
+    //  uses under it, so the two levels of tabs disagree about what a tab
+    //  looks like. This mirrors osui::SubTabStrip instead: flat widget
+    //  background on the selected tab, an accent bar along its bottom
+    //  edge, quiet text everywhere else.
+    void drawTabButton (juce::TabBarButton& button, juce::Graphics& g,
+                        bool isMouseOver, bool isMouseDown) override
+    {
+        auto r = button.getLocalBounds().toFloat().reduced (0.5f);
+        const bool selected = button.getToggleState();
+
+        if (selected)
+        {
+            g.setColour (oslaf::kWidgetBg);
+            g.fillRoundedRectangle (r, 4.0f);
+            g.setColour (oslaf::kOsc);
+            g.fillRoundedRectangle (r.removeFromBottom (2.5f), 1.0f);
+        }
+        else if (isMouseOver || isMouseDown)
+        {
+            g.setColour (oslaf::kWidgetBg.withAlpha (0.5f));
+            g.fillRoundedRectangle (r, 4.0f);
+        }
+
+        g.setColour (selected ? oslaf::kHeadingText
+                              : oslaf::kBodyText.withAlpha (isMouseOver ? 0.95f : 0.62f));
+        g.setFont (getTabButtonFont (button, (float) button.getHeight()));
+        g.drawText (button.getButtonText().toUpperCase(),
+                    r.reduced (6, 0).toNearestInt(), juce::Justification::centred);
+    }
+
+    juce::Font getTabButtonFont (juce::TabBarButton&, float height) override
+    {
+        return juce::FontOptions (juce::jmin (11.5f, height * 0.52f), juce::Font::bold);
+    }
+
+    int getTabButtonBestWidth (juce::TabBarButton&, int tabDepth) override
+    {
+        return juce::jmax (64, tabDepth * 3);   // the stock padding is chunkier
+    }
+
     void drawComboBox (juce::Graphics& g, int width, int height, bool,
                        int, int, int, int, juce::ComboBox& box) override
     {

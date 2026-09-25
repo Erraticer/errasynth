@@ -710,7 +710,7 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
     bool result = false;
     if (serum2::looksLikeSerum2 (f))
         result = importSerum2 (f);
-    else if (f.hasFileExtension ("vital"))
+    else if (f.hasFileExtension ("vital;errasynth"))   // .errasynth is the same state document, plainly written
         result = importVital (f);
     else
         result = importFxp (f);
@@ -725,6 +725,43 @@ void ErraSynthAudioProcessor::ensureDefaultPreset()
     // it exists so the plugin has something musical loaded during development
     ensureVitalReady();
     lastImportMessage = vital != nullptr ? vital->getPresetName() : juce::String ("Init");
+}
+
+bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
+{
+    if (vital == nullptr)
+        return failImport ("engine not ready");
+    if (f == juce::File())
+        return false;
+
+    // .vital goes through the engine's own writer, which also sets the preset
+    // name and remembers the file so a later save can go back to it. .errasynth
+    // is the same state document written plainly: a patch you can read, diff
+    // and commit, which is the whole reason it exists alongside .vital.
+    juce::File out = f.hasFileExtension ("errasynth") ? f : f.withFileExtension ("vital");
+
+    bool ok = false;
+    if (out.hasFileExtension ("errasynth"))
+    {
+        if (! out.getParentDirectory().exists())
+            out.getParentDirectory().createDirectory();
+        ok = out.replaceWithText (vital->stateToString());
+        if (ok)
+            vital->setPresetName (out.getFileNameWithoutExtension());
+    }
+    else
+    {
+        ok = vital->saveToFile (out);
+    }
+
+    if (! ok)
+        return failImport ("could not write " + out.getFileName());
+
+    lastPresetDir = out.getParentDirectory();
+    lastImportOk = true;
+    lastImportMessage = "saved  " + out.getFileName();
+    refreshGui();
+    return true;
 }
 
 // ================= offline analysis =================
