@@ -252,6 +252,22 @@ class Client:
     def import_preset(self, path: str) -> dict:
         return self.call(cmd="import", path=path)
 
+    def analyze(self, path: str | None = None, seconds: float = 2.0, note: int = 60,
+                velocity: float = 0.8) -> dict:
+        """Offline-render the loaded preset and return its acoustic fingerprint.
+
+        Keys: rmsDb, peakDb, crest, zcr, attackMs, centroidHz, bandwidthHz,
+        bandsDb (8 log bands) and fingerprint (a short id of all of them).
+        `path` imports first, so one call covers "load this and tell me what it
+        sounds like".  Level plus spectral shape separates the failures the
+        parameter dump cannot see: right level + wrong shape means the wavetable
+        did not load, right shape + wrong level means the master trim is off.
+        """
+        request = {"cmd": "analyze", "seconds": seconds, "note": note, "velocity": velocity}
+        if path:
+            request["path"] = path
+        return self.call(**request)
+
     def note_on(self, note: int, velocity: float = 0.8, channel: int = 1) -> dict:
         return self.call(cmd="note", action="on", note=note, velocity=velocity, channel=channel)
 

@@ -10,7 +10,11 @@
 #include "synth_gui_interface.h"
 #include "load_save.h"
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdlib>
+
+#include <juce_dsp/juce_dsp.h>
 
 // ================= VitalEngine =================
 VitalEngine::VitalEngine (OpenSynthAudioProcessor& owner) : owner_ (owner) {}
@@ -534,6 +538,284 @@ void OpenSynthAudioProcessor::ensureDefaultPreset()
     // it exists so the plugin has something musical loaded during development
     ensureVitalReady();
     lastImportMessage = vital != nullptr ? vital->getPresetName() : juce::String ("Init");
+}
+
+// ================= offline analysis =================
+namespace
+{
+    // 2048 points is 46 ms at 44.1 kHz: long enough to tell a low note's harmonics
+    // apart, short enough to sit inside a note rather than across its decay.
+    constexpr int kAnalysisFftOrder = 11;
+    constexpr int kAnalysisFftSize = 1 << kAnalysisFftOrder;
+    constexpr int kAnalysisBands = 8;
+
+    // Eight log-spaced bands from 40 Hz to Nyquist.  This is the part that sees a
+    // wrong wavetable: a sine, a saw and a two-frame "Default Shapes" table land in
+    // visibly different bands at the same level.
+    void analysisBandEdges (double sampleRate, double (&edges)[kAnalysisBands + 1])
+    {
+        const double low = 40.0;
+        const double high = juce::jmax (low * 2.0, sampleRate * 0.5);
+        for (int i = 0; i <= kAnalysisBands; ++i)
+            edges[i] = low * std::pow (high / low, (double) i / kAnalysisBands);
+    }
+
+    double analysisDb (double amplitude)
+    {
+        return amplitude > 1.0e-9 ? 20.0 * std::log10 (amplitude) : -200.0;
+    }
+
+    juce::String analysisToJson (const juce::AudioBuffer<float>& buffer, double sampleRate,
+                                 double seconds, int note, float velocity)
+    {
+        using Json = nlohmann::json;
+        Json out = Json::object();
+
+        const int numSamples = buffer.getNumSamples();
+        const int numChannels = buffer.getNumChannels();
+        out["samples"] = numSamples;
+        out["sampleRate"] = sampleRate;
+        out["note"] = note;
+        out["velocity"] = velocity;
+        out["requestedSeconds"] = seconds;
+
+        if (numSamples <= 0 || numChannels <= 0)
+        {
+            out["silent"] = true;
+            out["empty"] = true;
+            return juce::String (Json (out).dump());
+        }
+
+        // the two channels are averaged: a stereo-spread preset should not look
+        // louder than the same patch in mono
+        std::vector<float> mono ((size_t) numSamples, 0.0f);
+        double sumSquares = 0.0;
+        float peak = 0.0f;
+        int crossings = 0;
+        float previous = 0.0f;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            float mixed = 0.0f;
+            for (int ch = 0; ch < numChannels; ++ch)
+                mixed += buffer.getSample (ch, i);
+            mixed /= (float) numChannels;
+            mono[(size_t) i] = mixed;
+
+            sumSquares += (double) mixed * mixed;
+            peak = juce::jmax (peak, std::abs (mixed));
+            if (i > 0 && ((previous < 0.0f) != (mixed < 0.0f)))
+                ++crossings;
+            previous = mixed;
+        }
+
+        const double rms = std::sqrt (sumSquares / juce::jmax (1, numSamples));
+        out["rms"] = rms;
+        out["rmsDb"] = analysisDb (rms);
+        out["peak"] = (double) peak;
+        out["peakDb"] = analysisDb ((double) peak);
+        out["crest"] = rms > 1.0e-9 ? (double) peak / rms : 0.0;
+        out["zcr"] = numSamples > 1 ? crossings * sampleRate / (double) (numSamples - 1) : 0.0;
+        out["silent"] = peak < 1.0e-5f;
+
+        // ---- envelope: how long the note takes to reach half its loudest 1 ms ----
+        {
+            const int hop = juce::jmax (1, (int) std::lround (sampleRate * 0.001));
+            std::vector<double> envelope;
+            envelope.reserve ((size_t) (numSamples / hop + 1));
+            double loudestHop = 0.0;
+            for (int start = 0; start + hop <= numSamples; start += hop)
+            {
+                double sum = 0.0;
+                for (int i = start; i < start + hop; ++i)
+                    sum += (double) mono[(size_t) i] * mono[(size_t) i];
+                const double value = std::sqrt (sum / hop);
+                envelope.push_back (value);
+                loudestHop = juce::jmax (loudestHop, value);
+            }
+
+            double attackSeconds = 0.0;
+            if (loudestHop > 1.0e-9)
+                for (size_t i = 0; i < envelope.size(); ++i)
+                    if (envelope[i] >= loudestHop * 0.5)
+                    {
+                        attackSeconds = (double) i * hop / sampleRate;
+                        break;
+                    }
+            out["attackMs"] = attackSeconds * 1000.0;
+        }
+
+        // ---- spectrum of the loudest window ----
+        Json bands = Json::array();
+        double centroid = 0.0;
+        double bandwidth = 0.0;
+        {
+            const int size = juce::jmin (kAnalysisFftSize, numSamples);
+            int best = 0;
+            double bestEnergy = -1.0;
+            const int stride = juce::jmax (1, size / 4);
+            for (int start = 0; start + size <= numSamples; start += stride)
+            {
+                double energy = 0.0;
+                for (int i = start; i < start + size; ++i)
+                    energy += (double) mono[(size_t) i] * mono[(size_t) i];
+                if (energy > bestEnergy)
+                {
+                    bestEnergy = energy;
+                    best = start;
+                }
+            }
+
+            std::vector<float> fftData ((size_t) kAnalysisFftSize * 2, 0.0f);
+            const double windowScale = juce::MathConstants<double>::twoPi / juce::jmax (1, size - 1);
+            for (int i = 0; i < size; ++i)
+                fftData[(size_t) i] = mono[(size_t) (best + i)]
+                                    * (float) (0.5 - 0.5 * std::cos (windowScale * i));
+
+            juce::dsp::FFT fft (kAnalysisFftOrder);
+            fft.performFrequencyOnlyForwardTransform (fftData.data(), true);
+
+            const int bins = kAnalysisFftSize / 2 + 1;
+            const double binHz = sampleRate / (double) kAnalysisFftSize;
+            std::vector<double> power ((size_t) bins, 0.0);
+            double total = 0.0;
+            for (int b = 0; b < bins; ++b)
+            {
+                const double value = (double) fftData[(size_t) b];
+                power[(size_t) b] = value * value;
+                total += power[(size_t) b];
+            }
+
+            if (total > 1.0e-12)
+            {
+                for (int b = 0; b < bins; ++b)
+                    centroid += (b * binHz) * power[(size_t) b];
+                centroid /= total;
+                for (int b = 0; b < bins; ++b)
+                {
+                    const double delta = b * binHz - centroid;
+                    bandwidth += delta * delta * power[(size_t) b];
+                }
+                bandwidth = std::sqrt (bandwidth / total);
+            }
+
+            double edges[kAnalysisBands + 1];
+            analysisBandEdges (sampleRate, edges);
+            for (int i = 0; i < kAnalysisBands; ++i)
+            {
+                double band = 0.0;
+                for (int b = 0; b < bins; ++b)
+                {
+                    const double hz = b * binHz;
+                    // half-open so the shared edge is not counted twice
+                    const bool inside = hz >= edges[i]
+                                     && (i == kAnalysisBands - 1 ? hz <= edges[i + 1] : hz < edges[i + 1]);
+                    if (inside)
+                        band += power[(size_t) b];
+                }
+                bands.push_back (total > 1.0e-12
+                                     ? 10.0 * std::log10 (juce::jmax (band, 1.0e-12) / total)
+                                     : -200.0);
+            }
+        }
+        out["centroidHz"] = centroid;
+        out["bandwidthHz"] = bandwidth;
+        out["bandsDb"] = bands;
+
+        // ---- short id: the numbers above, quantised and hashed ----
+        // Deliberately coarse.  It answers "did anything move", not "is this
+        // bit-identical" - two runs of the same build still differ in the last
+        // decimal because an effect tail carries over from the previous block.
+        {
+            juce::String material;
+            material << juce::String (analysisDb (rms), 1)
+                     << juce::String (centroid / 10.0, 0)
+                     << juce::String (bandwidth / 10.0, 0);
+            for (auto& band : bands)
+                material << juce::String (band.get<double>(), 1);
+
+            juce::uint32 hash = 2166136261u;
+            for (auto* p = material.toRawUTF8(); *p != 0; ++p)
+            {
+                hash ^= (juce::uint32) (juce::uint8) *p;
+                hash *= 16777619u;
+            }
+            out["fingerprint"] = juce::String::toHexString ((juce::int64) hash)
+                                     .paddedLeft ('0', 8).toStdString();
+        }
+
+        return juce::String (Json (out).dump());
+    }
+}
+
+juce::String OpenSynthAudioProcessor::analyseLoadedPreset (double seconds, int note, float velocity)
+{
+    using Json = nlohmann::json;
+    Json failure = Json::object();
+    failure["ok"] = false;
+
+    if (vital == nullptr || ! vitalInitialised)
+    {
+        failure["error"] = "engine not ready";
+        return juce::String (Json (failure).dump());
+    }
+
+    const double rate = getSampleRate() > 0.0 ? getSampleRate() : 44100.0;
+    const int wanted = juce::jlimit (1, (int) (rate * 30.0),
+                                     (int) std::lround (juce::jlimit (0.05, 30.0, seconds) * rate));
+
+    // Park the audio thread, then take the same lock the host holds around
+    // processBlock.  Together they give this render the engine to itself:
+    // AudioProcessorPlayer skips processBlock once suspended, and locks around
+    // the call it may already be inside, so taking that lock waits for it.
+    //
+    // Unlike a preset load this touches no wavetables, so holding the callback
+    // lock cannot deadlock on the engine's "wait for the audio thread to let go
+    // of the old table" spins - there is nothing to let go of.
+    const bool wasSuspended = isSuspended();
+    suspendProcessing (true);
+
+    juce::String result;
+    {
+        const juce::ScopedLock lock (getCallbackLock());
+
+        juce::AudioBuffer<float> scratch (juce::jmax (1, getTotalNumOutputChannels()), wanted);
+        scratch.clear();
+
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, juce::jlimit (0, 127, note),
+                                                  juce::jlimit (0.0f, 1.0f, velocity)), 0);
+
+        // Start the clock at zero: a free-running LFO would otherwise sit at a
+        // different phase on every call, and the fingerprint has to repeat.
+        lastSecondsTime = 0.0;
+        vital->getEngine()->correctToTime (0.0);
+        vital->processModulationChanges();
+
+        const int numChannels = scratch.getNumChannels();
+        const double sampleTime = 1.0 / juce::jmax (1.0, rate);
+        for (int offset = 0; offset < wanted; )
+        {
+            const int numSamples = juce::jmin (wanted - offset, (int) vital::kMaxBufferSize);
+            vital->getEngine()->correctToTime (lastSecondsTime);
+            vital->processMidi (midi, offset, offset + numSamples);
+            vital->processAudio (&scratch, numChannels, numSamples, offset);
+            lastSecondsTime += numSamples * sampleTime;
+            offset += numSamples;
+        }
+
+        // The rendered note never got a note-off (it would eat the very tail the
+        // measurement wants), so silence it here or it keeps sounding in the host.
+        vital->getEngine()->allNotesOff (wanted);
+
+        result = analysisToJson (scratch, rate, seconds, note, velocity);
+    }
+
+    suspendProcessing (wasSuspended);
+
+    Json out = Json::parse (result.toStdString());
+    out["ok"] = true;
+    out["preset"] = vital->getPresetName().toStdString();
+    return juce::String (Json (out).dump());
 }
 
 // ================= audio =================

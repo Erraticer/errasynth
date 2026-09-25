@@ -87,6 +87,18 @@ public:
     bool importPreset (const juce::File&);     // dispatch on content, not extension
     void ensureDefaultPreset();
 
+    // ---- offline analysis: the audio regression channel ----
+    // Renders the loaded preset offline with the audio thread parked, and returns
+    // a JSON fingerprint of what came out: level, peak, crest factor, zero
+    // crossing rate, attack time, spectral centroid and eight log-spaced band
+    // levels.  Level plus spectral shape is enough to tell "the wavetable did not
+    // load" (right level, wrong shape), "the master trim is wrong" (right shape,
+    // wrong level) and "the preset inherited the previous one's table" apart -
+    // none of which the parameter dump can see.  Same build + same preset + same
+    // arguments always give the same numbers, so a converter change that alters
+    // the sound is caught by diffing numbers instead of by ear.
+    juce::String analyseLoadedPreset (double seconds, int note, float velocity);
+
     juce::String lastImportMessage { "Init" };
     bool lastImportOk = true;
     int missingWavetables = 0;                 // external refs the last import could not find

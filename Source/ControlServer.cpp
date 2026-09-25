@@ -496,6 +496,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
             Json{{"cmd", "reset"}, {"args", "name? | prefix?"}, {"does", "back to the parameter default"}},
             Json{{"cmd", "mod"}, {"args", "action=sources|destinations|list|connect|disconnect|set"}, {"does", "the modulation matrix"}},
             Json{{"cmd", "import"}, {"args", "path"}, {"does", "load .fxp / .SerumPreset / .vital"}},
+            Json{{"cmd", "analyze"}, {"args", "path?, seconds?, note?, velocity?"}, {"does", "render offline and return a level+spectrum fingerprint of what the preset actually sounds like"}},
             Json{{"cmd", "preset"}, {"does", "current preset name"}},
             Json{{"cmd", "note"}, {"args", "action=on|off|allOff, note, velocity, channel?"}, {"does", "play the built-in keyboard so you can audition"}},
             Json{{"cmd", "watch"}, {"args", "on, hz?, prefix?"}, {"does", "push {\"event\":\"changed\"} lines as values move"}},
@@ -828,6 +829,79 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
         Json b;
         b["preset"] = processor.engine().getPresetName().toStdString();
         return finish (b);
+    }
+
+    // ---- offline render + acoustic fingerprint ----
+    // The parameter dump says what was written; this says what came out.  It is
+    // how a converter change gets judged without a host and without ears: run the
+    // same preset on the old and the new build and diff the numbers.
+    //
+    // Both steps run on the message thread - the engine is not thread safe, and
+    // the editor polls from there too, so serialising on it is the rule the
+    // import path already follows.
+    if (cmd == "analyze" || cmd == "render")
+    {
+        const juce::String path (request.value ("path", std::string()));
+        bool imported = false;
+
+        if (path.isNotEmpty())
+        {
+            const juce::File file (path);
+            if (! file.existsAsFile())
+                return fail ("no such file: " + path);
+
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([this, &file, &imported, &done]
+            {
+                imported = processor.importPreset (file);
+                done.signal();
+            });
+            if (! done.wait (30000))
+                return fail ("preset import timed out");
+
+            if (! imported)
+            {
+                Json b;
+                b["imported"] = false;
+                b["ok"] = false;
+                b["file"] = file.getFileName().toStdString();
+                b["error"] = processor.lastImportMessage.toStdString();
+                return juce::String (b.dump());
+            }
+        }
+
+        const double seconds = juce::jlimit (0.05, 30.0, request.value ("seconds", 2.0));
+        const int note = juce::jlimit (0, 127, request.value ("note", 60));
+        const float velocity = juce::jlimit (0.0f, 1.0f, request.value ("velocity", 0.8f));
+
+        juce::String payload;
+        {
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([this, seconds, note, velocity, &payload, &done]
+            {
+                payload = processor.analyseLoadedPreset (seconds, note, velocity);
+                done.signal();
+            });
+            if (! done.wait (60000))
+                return fail ("analysis timed out");
+        }
+
+        Json analysis;
+        try
+        {
+            analysis = Json::parse (payload.toStdString());
+        }
+        catch (const std::exception& e)
+        {
+            return fail (juce::String ("analysis failed: ") + e.what());
+        }
+
+        analysis["imported"] = imported;
+        if (path.isNotEmpty())
+            analysis["file"] = juce::File (path).getFileName().toStdString();
+        if (imported)
+            analysis["message"] = processor.lastImportMessage.toStdString();
+        return finish (analysis);
     }
 
     // ---- keyboard (so an agent can hear what it just changed) ----
