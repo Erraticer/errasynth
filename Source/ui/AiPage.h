@@ -1,0 +1,652 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include "../ControlServer.h"
+#include "OpenSynthTheme.h"
+#include "UiSettings.h"
+
+#include <array>
+#include <deque>
+#include <stdexcept>
+
+namespace osui
+{
+
+// The AI page: a chat that can drive the synth.
+//
+// The model never touches the engine directly. Every tool call it makes is
+// translated into the same flat JSON line an external TCP client would send,
+// and handed to ControlServer::dispatchLocal - so the range clamping, the
+// audible guards and the 785-name parameter table all apply to the model
+// exactly as they apply to the scripts. Writes are automatic (that was the
+// user's choice), but everything the model did is echoed in the log, one
+// line per tool call, so a bad change is never a mystery.
+//
+// The endpoint is an OpenAI-compatible /chat/completions URL. A local
+// llama.cpp server and a cloud provider are therefore the same three fields
+// - endpoint, model, key - with different values, and the key is only sent
+// when the user typed one.
+class AiPage : public juce::Component,
+               private juce::Thread,
+               private juce::Timer
+{
+public:
+    AiPage (OpenSynthAudioProcessor& processorIn, ControlServer& serverIn)
+        : juce::Thread ("opensynth-ai"), processor_ (processorIn), server_ (serverIn)
+    {
+        buildTools();
+
+        addAndMakeVisible (status_);
+        status_.setFont (labelFont (10.0f));
+        status_.setColour (juce::Label::textColourId, kOffText);
+        status_.setText ("idle", juce::dontSendNotification);
+
+        addAndMakeVisible (log_);
+        log_.setMultiLine (true);
+        log_.setReadOnly (true);
+        log_.setScrollbarsShown (true);
+        log_.setCaretVisible (false);
+        log_.setReturnKeyStartsNewLine (false);
+        log_.setFont (labelFont (11.5f));
+        log_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+        log_.setColour (juce::TextEditor::textColourId, kBodyText);
+        log_.setColour (juce::TextEditor::outlineColourId, kBorder);
+
+        addAndMakeVisible (input_);
+        input_.setMultiLine (false, false);
+        input_.setReturnKeyStartsNewLine (false);
+        input_.setFont (labelFont (12.0f));
+        input_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+        input_.setColour (juce::TextEditor::textColourId, kBodyText);
+        input_.setColour (juce::TextEditor::outlineColourId, kBorder);
+        input_.setTextToShowWhenEmpty ("ask the synth something...", kOffText);
+        input_.onReturnKey = [this] { send(); };
+
+        addAndMakeVisible (send_);
+        send_.setButtonText ("SEND");
+        send_.onClick = [this] { send(); };
+
+        // The three connection fields. The endpoint may be a base URL (the
+        // /v1/chat/completions suffix is added for you) or the full path.
+        for (auto* ed : { &endpointEditor_, &modelEditor_, &keyEditor_ })
+        {
+            addAndMakeVisible (ed);
+            ed->setMultiLine (false, false);
+            ed->setFont (labelFont (10.5f));
+            ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+            ed->setColour (juce::TextEditor::textColourId, kBodyText);
+            ed->setColour (juce::TextEditor::outlineColourId, kBorder);
+        }
+        endpointEditor_.setTextToShowWhenEmpty ("http://127.0.0.1:8080  (local / OpenAI-compatible)",
+                                                kOffText);
+        modelEditor_.setTextToShowWhenEmpty ("model name", kOffText);
+        keyEditor_.setTextToShowWhenEmpty ("api key (cloud only)", kOffText);
+        keyEditor_.setPasswordCharacter (L'*');
+
+        endpointEditor_.setText (UiSettings::get().aiEndpoint(), juce::dontSendNotification);
+        modelEditor_.setText (UiSettings::get().aiModel(), juce::dontSendNotification);
+        keyEditor_.setText (UiSettings::get().aiKey(), juce::dontSendNotification);
+        endpointEditor_.onTextChange = [this]
+        { UiSettings::get().setAiEndpoint (endpointEditor_.getText()); };
+        modelEditor_.onTextChange = [this]
+        { UiSettings::get().setAiModel (modelEditor_.getText()); };
+        keyEditor_.onTextChange = [this] { UiSettings::get().setAiKey (keyEditor_.getText()); };
+
+        push ("ai: ready. I can read and change any parameter, wire the modulation "
+              "matrix, and render a note to hear the result.");
+
+        // OPEN_SYNTH_AI_SEND puts the first message straight into the loop, the
+        // same way OPEN_SYNTH_TAB lands on a page: a state a test cannot
+        // reliably type its way into is a state it should be able to ask for.
+        // Synthetic clicks open the chat and focus the editor fine, but posted
+        // WM_CHAR text is at the mercy of the key hook, and a flaky inject is
+        // worse than an honest hook.
+        if (const char* seeded = std::getenv ("OPEN_SYNTH_AI_SEND"))
+        {
+            input_.setText (juce::String (seeded), juce::dontSendNotification);
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer (this)]
+            {
+                if (safe != nullptr)
+                    safe->send();
+            });
+        }
+
+        startTimerHz (15);
+    }
+
+    ~AiPage() override
+    {
+        stopThread (9000);
+        stopTimer();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (kPageBg);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8);
+
+        auto settings = r.removeFromTop (22);
+        keyEditor_.setBounds (settings.removeFromRight (150));
+        modelEditor_.setBounds (settings.removeFromRight (170));
+        settings.removeFromRight (6);
+        endpointEditor_.setBounds (settings);
+
+        r.removeFromTop (4);
+        status_.setBounds (r.removeFromBottom (14));
+        r.removeFromBottom (3);
+
+        auto inputRow = r.removeFromBottom (26);
+        send_.setBounds (inputRow.removeFromRight (64));
+        inputRow.removeFromRight (6);
+        input_.setBounds (inputRow);
+
+        r.removeFromBottom (4);
+        log_.setBounds (r);
+    }
+
+private:
+    using Json = nlohmann::json;
+
+    static constexpr int kMaxRounds = 6;    // tool rounds per user message
+    static constexpr int kMaxToolChars = 4000;
+    static constexpr size_t kKeepMessages = 48;
+
+    // ---- tool schema -------------------------------------------------------
+
+    // nlohmann here is the 3.1.2 vital vendors, which predates contains():
+    // membership is asked with count() (see the pitfalls file).
+    static bool hasKey (const Json& object, const char* key) { return object.count (key) != 0; }
+
+    static Json pStr (const char* desc) { return { {"type", "string"}, {"description", desc} }; }
+    static Json pNum (const char* desc) { return { {"type", "number"}, {"description", desc} }; }
+    static Json pArr (const char* desc)
+    {
+        return { {"type", "array"}, {"items", Json { {"type", "string"} }}, {"description", desc} };
+    }
+
+    static Json tool (const char* name, const char* desc, Json props, Json required = Json::array())
+    {
+        return {
+            { "type", "function" },
+            { "function",
+              { { "name", name },
+                { "description", desc },
+                { "parameters",
+                  { { "type", "object" }, { "properties", props }, { "required", required } } } } }
+        };
+    }
+
+    void buildTools()
+    {
+        tools_ = Json::array ({
+            tool ("list", "List controls matching a prefix, with min/max, units, enum labels "
+                          "and the current value. An empty prefix lists everything.",
+                  Json { { "prefix", pStr ("e.g. osc_1_, filter, reverb; empty = all") } }),
+            tool ("get", "Read one or more current values.",
+                  Json { { "names", pArr ("parameter names") } }, Json { "names" }),
+            tool ("set", "Write one control. Give value (a number inside the range from "
+                         "list) or label (an enum name); the engine clamps either way.",
+                  Json { { "name", pStr ("parameter name") },
+                         { "value", pNum ("target value") },
+                         { "label", pStr ("enum label alternative") } },
+                  Json { "name" }),
+            tool ("set_many", "Write several controls at once (name -> value).",
+                  Json { { "values", { { "type", "object" },
+                                       { "description", "map of parameter name to number" } } } },
+                  Json { "values" }),
+            tool ("reset", "Return controls to their default.",
+                  Json { { "name", pStr ("one parameter") }, { "prefix", pStr ("or a prefix") } }),
+            tool ("mod_list", "List the modulation matrix: source -> destination, amount, slot.",
+                  Json::object()),
+            tool ("mod_connect", "Wire a modulation source to a destination.",
+                  Json { { "source", pStr ("e.g. env_1, lfo_3, macro_control_2, key_pressure") },
+                         { "destination", pStr ("parameter name") },
+                         { "amount", pNum ("optional depth, default 0.25") } },
+                  Json { "source", "destination" }),
+            tool ("mod_disconnect", "Remove a modulation connection.",
+                  Json { { "source", pStr ("source name") },
+                         { "destination", pStr ("parameter name") } },
+                  Json { "source", "destination" }),
+            tool ("analyze", "Render a note offline and return level + spectrum. The only "
+                             "way to hear what a change did. Always call this after a sound "
+                             "change you want to judge.",
+                  Json { { "seconds", pNum ("length, default 1.5") },
+                         { "note", pNum ("midi note, default 48") },
+                         { "velocity", pNum ("0..1, default 0.8") } }),
+            tool ("note_on", "Play the built-in keyboard so the user hears it live.",
+                  Json { { "note", pNum ("midi note") }, { "velocity", pNum ("0..1") } },
+                  Json { "note" }),
+            tool ("note_off", "Release a held note.",
+                  Json { { "note", pNum ("midi note") } }, Json { "note" }),
+            tool ("sound_off", "Silence everything (all notes off).", Json::object()),
+            tool ("preset", "Name of the currently loaded preset.", Json::object()),
+        });
+    }
+
+    // ---- conversation ------------------------------------------------------
+
+    void send()
+    {
+        if (isThreadRunning())
+        {
+            push ("ai: still working on the previous request...");
+            return;
+        }
+
+        const juce::String text = input_.getText().trim();
+        if (text.isEmpty())
+            return;
+        input_.clear();
+
+        // Published for the worker: it reads these and nothing else from the
+        // UI, and send() does not return until they are set.
+        endpointBase_ = endpointEditor_.getText().trim();
+        model_ = modelEditor_.getText().trim();
+        key_ = keyEditor_.getText().trim();
+
+        appendConvo (Json { { "role", "user" }, { "content", text.toStdString() } });
+        push ("you: " + text);
+        setStatus ("thinking...");
+        startThread();
+    }
+
+    void run() override
+    {
+        try
+        {
+            for (int round = 0; round < kMaxRounds && ! threadShouldExit(); ++round)
+            {
+                Json response = postChat();
+
+                if (! response.count ("choices") || response["choices"].empty())
+                    throw std::runtime_error ("no choices in the response");
+
+                const Json& message = response["choices"][0]["message"];
+
+                if (message.count ("tool_calls") != 0 && message["tool_calls"].is_array()
+                    && ! message["tool_calls"].empty())
+                {
+                    appendConvo (message);
+                    runToolCalls (message["tool_calls"]);
+                    continue;
+                }
+
+                const std::string content = message.value ("content", std::string());
+                appendConvo (Json { { "role", "assistant" }, { "content", content } });
+                push ("ai: " + juce::String (content));
+                setStatus ("idle");
+                return;
+            }
+
+            appendConvo (Json { { "role", "assistant" },
+                                { "content", "(stopped after the tool round limit)" } });
+            push ("ai: (stopped after " + juce::String (kMaxRounds) + " tool rounds)");
+            setStatus ("idle");
+        }
+        catch (const std::exception& e)
+        {
+            push ("error: " + juce::String (e.what()));
+            setStatus ("error");
+        }
+    }
+
+    void runToolCalls (const Json& calls)
+    {
+        for (const auto& call : calls)
+        {
+            if (threadShouldExit())
+                return;
+
+            const std::string id = call.value ("id", std::string());
+            const Json& fn = call.count ("function") != 0 ? call["function"] : Json::object();
+            const std::string name = fn.value ("name", std::string());
+
+            Json args = Json::object();
+            try
+            {
+                if (fn.count ("arguments") != 0)
+                    args = Json::parse (fn.value ("arguments", std::string()));
+            }
+            catch (const std::exception&)
+            {
+                args = Json::object();
+            }
+
+            Json result;
+            juce::String brief;
+            try
+            {
+                result = Json::parse (executeTool (name, args).toStdString());
+                brief = describeResult (result);
+            }
+            catch (const std::exception& e)
+            {
+                result = Json { { "error", e.what() } };
+                brief = juce::String ("error: ") + e.what();
+            }
+
+            push ("  . " + juce::String (name) + " -> " + brief);
+
+            std::string content = result.dump();
+            if (content.size() > (size_t) kMaxToolChars)
+                content = content.substr (0, (size_t) kMaxToolChars) + "...(truncated)";
+            appendConvo (Json { { "role", "tool" },
+                                { "tool_call_id", id },
+                                { "content", content } });
+        }
+    }
+
+    juce::String describeResult (const Json& result) const
+    {
+        if (hasKey (result, "error"))
+            return "error";
+        if (hasKey (result, "value"))
+            return juce::String (result["value"].get<double>(), 3);
+        if (hasKey (result, "applied"))
+            return juce::String (result["applied"].get<int>()) + " applied";
+        if (hasKey (result, "reset"))
+            return juce::String (result["reset"].get<int>()) + " reset";
+        if (hasKey (result, "index"))
+            return "slot " + juce::String (result["index"].get<int>());
+        if (hasKey (result, "count"))
+            return juce::String (result["count"].get<int>()) + " entries";
+        if (hasKey (result, "preset"))
+            return juce::String (result["preset"].get<std::string>());
+        return "ok";
+    }
+
+    // ---- tool execution through the control dispatcher ---------------------
+
+    juce::String executeTool (const std::string& name, const Json& args)
+    {
+        Json req;
+        auto opt = [&] (const char* key)
+        { return args.count (key) != 0 && ! args[key].is_null(); };
+
+        if (name == "list")
+        {
+            req = { { "cmd", "list" } };
+            if (opt ("prefix"))
+                req["prefix"] = args["prefix"].get<std::string>();
+        }
+        else if (name == "get")
+        {
+            req = { { "cmd", "get" }, { "names", args["names"] } };
+        }
+        else if (name == "set")
+        {
+            req = { { "cmd", "set" }, { "name", args["name"] } };
+            if (opt ("label"))
+                req["label"] = args["label"].get<std::string>();
+            else if (opt ("value"))
+                req["value"] = args["value"].get<double>();
+            else
+                throw std::runtime_error ("set needs a value or a label");
+        }
+        else if (name == "set_many")
+        {
+            req = { { "cmd", "setMany" }, { "values", args["values"] } };
+        }
+        else if (name == "reset")
+        {
+            req = { { "cmd", "reset" } };
+            if (opt ("name"))
+                req["name"] = args["name"].get<std::string>();
+            if (opt ("prefix"))
+                req["prefix"] = args["prefix"].get<std::string>();
+        }
+        else if (name == "mod_list")
+        {
+            req = { { "cmd", "mod" }, { "action", "list" } };
+        }
+        else if (name == "mod_connect")
+        {
+            req = { { "cmd", "mod" },
+                    { "action", "connect" },
+                    { "source", args["source"] },
+                    { "destination", args["destination"] } };
+            if (opt ("amount"))
+                req["amount"] = args["amount"].get<double>();
+        }
+        else if (name == "mod_disconnect")
+        {
+            req = { { "cmd", "mod" },
+                    { "action", "disconnect" },
+                    { "source", args["source"] },
+                    { "destination", args["destination"] } };
+        }
+        else if (name == "analyze")
+        {
+            req = { { "cmd", "analyze" } };
+            if (opt ("seconds"))
+                req["seconds"] = args["seconds"].get<double>();
+            if (opt ("note"))
+                req["note"] = args["note"].get<double>();
+            if (opt ("velocity"))
+                req["velocity"] = args["velocity"].get<double>();
+        }
+        else if (name == "note_on")
+        {
+            req = { { "cmd", "note" },
+                    { "action", "on" },
+                    { "note", args["note"].get<double>() } };
+            if (opt ("velocity"))
+                req["velocity"] = args["velocity"].get<double>();
+        }
+        else if (name == "note_off")
+        {
+            req = { { "cmd", "note" },
+                    { "action", "off" },
+                    { "note", args["note"].get<double>() } };
+        }
+        else if (name == "sound_off")
+        {
+            req = { { "cmd", "note" }, { "action", "allOff" } };
+        }
+        else if (name == "preset")
+        {
+            req = { { "cmd", "preset" } };
+        }
+        else
+        {
+            throw std::runtime_error ("unknown tool " + name);
+        }
+
+        return server_.dispatchLocal (Json (req).dump());
+    }
+
+    // ---- HTTP --------------------------------------------------------------
+
+    Json postChat()
+    {
+        trimConvo();
+
+        Json messages = Json::array();
+        messages.push_back (Json { { "role", "system" }, { "content", systemPrompt().toStdString() } });
+        for (size_t i = 0; i < convoIdx_; ++i)
+            messages.push_back (convo_[i]);
+
+        const std::string model = model_.isEmpty() ? std::string ("local") : model_.toStdString();
+        Json body = { { "model", model },
+                      { "messages", messages },
+                      { "tools", tools_ },
+                      { "tool_choice", "auto" },
+                      { "temperature", 0.4 } };
+
+        juce::String headers = "Content-Type: application/json\r\nAccept: application/json\r\n";
+        if (key_.isNotEmpty())
+            headers += "Authorization: Bearer " + key_ + "\r\n";
+
+        setStatus ("waiting for the model...");
+        int status = 0;
+        juce::URL url = endpointUrl().withPOSTData (juce::String (body.dump()));
+
+        std::unique_ptr<juce::InputStream> stream (
+            url.createInputStream (juce::URL::InputStreamOptions (
+                                       juce::URL::ParameterHandling::inPostData)
+                                       .withExtraHeaders (headers)
+                                       .withConnectionTimeoutMs (10000)
+                                       .withStatusCode (&status)));
+
+        if (stream == nullptr)
+            throw std::runtime_error ("could not reach " + endpointBase_.toStdString());
+
+        const juce::String text = stream->readEntireStreamAsString();
+        if (status >= 400)
+        {
+            // The body of an error carries the useful half - the server's own
+            // message about what was wrong with the request.
+            juce::String hint = text.length() > 300 ? text.substring (0, 300) : text;
+            throw std::runtime_error ("HTTP " + std::to_string (status) + ": "
+                                      + hint.toStdString());
+        }
+
+        return Json::parse (text.toStdString());
+    }
+
+    juce::URL endpointUrl() const
+    {
+        juce::String e = endpointBase_;
+        while (e.endsWithChar ('/'))
+            e = e.dropLastCharacters (1);
+        if (! e.endsWith ("/chat/completions"))
+        {
+            if (e.endsWith ("/v1"))
+                e += "/chat/completions";
+            else
+                e += "/v1/chat/completions";
+        }
+        return juce::URL (e);
+    }
+
+    juce::String systemPrompt() const
+    {
+        // Keep it small: the tools let the model fetch whatever it needs, so
+        // the fixed context only carries what it cannot ask for in one call.
+        juce::String mods = "none";
+        try
+        {
+            Json list = Json::parse (
+                server_.dispatchLocal (Json { { "cmd", "mod" }, { "action", "list" } }.dump())
+                    .toStdString());
+            if (list.count ("connections") != 0 && list["connections"].is_array()
+                && ! list["connections"].empty())
+                mods = juce::String ((int) list["connections"].size()) + " active";
+        }
+        catch (...)
+        {
+        }
+
+        juce::String presetName = "untitled";
+        try
+        {
+            Json preset = Json::parse (
+                server_.dispatchLocal (Json { { "cmd", "preset" } }.dump()).toStdString());
+            presetName = juce::String (preset.value ("preset", std::string ("untitled")));
+        }
+        catch (...)
+        {
+        }
+
+        return juce::String (
+                   "You are the AI assistant inside OpenSynth, a subtractive synthesizer "
+                   "with 3 oscillators, a sample player, 2 filters, filter FX, 9 effects, "
+                   "envelopes, LFOs, random generators, macros and a modulation matrix. "
+                   "You control it entirely through tools; every set/mod_connect is applied "
+                   "immediately and echoed to the user.\n"
+                   "Always read before writing: use list (a prefix narrows it) to see "
+                   "ranges, units and enum labels - a numeric value must fit the range, "
+                   "enum choices are written as label, not value. Levels are in dB. Use "
+                   "analyze to hear a change before describing it. Keep prose short.\n"
+                   "Current preset: ")
+             + presetName + ". Modulation: " + mods + ".";
+    }
+
+    // ---- conversation storage ----------------------------------------------
+
+    void appendConvo (Json message)
+    {
+        if (convoIdx_ >= convo_.size())
+            trimConvo();
+        convo_[convoIdx_++] = std::move (message);
+    }
+
+    void trimConvo()
+    {
+        // The system prompt is not stored here (it is rebuilt fresh each call
+        // so the preset and modulation summary stay current), so trimming only
+        // has to protect the recent rounds.
+        if (convoIdx_ <= kKeepMessages)
+            return;
+        const size_t drop = convoIdx_ - kKeepMessages;
+        for (size_t i = 0; i + drop < convoIdx_; ++i)
+            convo_[i] = std::move (convo_[i + drop]);
+        convoIdx_ -= drop;
+    }
+
+    // ---- UI plumbing -------------------------------------------------------
+
+    void timerCallback() override
+    {
+        juce::StringArray lines;
+        juce::String status;
+        {
+            const juce::ScopedLock sl (queueLock_);
+            while (! queue_.empty())
+            {
+                lines.add (queue_.front());
+                queue_.pop_front();
+            }
+            status.swapWith (statusLine_);
+        }
+        for (const auto& line : lines)
+        {
+            log_.moveCaretToEnd();
+            log_.insertTextAtCaret (line + "\r\n");
+        }
+        if (status.isNotEmpty())
+            status_.setText (status, juce::dontSendNotification);
+    }
+
+    void push (const juce::String& line)
+    {
+        const juce::ScopedLock sl (queueLock_);
+        queue_.push_back (line);
+    }
+
+    void setStatus (const juce::String& s)
+    {
+        const juce::ScopedLock sl (queueLock_);
+        statusLine_ = s;
+    }
+
+    OpenSynthAudioProcessor& processor_;
+    ControlServer& server_;
+
+    juce::Label status_;
+    juce::TextEditor log_;
+    juce::TextEditor input_;
+    juce::TextButton send_ { "SEND" };
+    juce::TextEditor endpointEditor_, modelEditor_, keyEditor_;
+
+    juce::CriticalSection queueLock_;
+    std::deque<juce::String> queue_;
+    juce::String statusLine_;
+
+    // Per-request copies: send() writes them before starting the worker, and
+    // only the worker reads them afterwards.
+    juce::String endpointBase_, model_, key_;
+    Json tools_ = Json::array();
+
+    // The conversation, without the system prompt (rebuilt fresh each call so
+    // the preset and modulation summary stay current).
+    std::array<Json, 128> convo_ {};
+    size_t convoIdx_ = 0;
+};
+
+} // namespace osui

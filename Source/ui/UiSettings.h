@@ -47,6 +47,30 @@ namespace osui
                        .getChildFile ("settings.json");
         }
 
+        // The AI page's connection. The endpoint is an OpenAI-compatible
+        // /chat/completions URL, so a local llama.cpp server and a cloud
+        // provider are the same three fields with different values; the key
+        // is only sent when non-empty.
+        const juce::String& aiEndpoint() const { return aiEndpoint_; }
+        const juce::String& aiModel() const { return aiModel_; }
+        const juce::String& aiKey() const { return aiKey_; }
+
+        void setAiEndpoint (const juce::String& s)
+        {
+            if (s == aiEndpoint_) return;
+            aiEndpoint_ = s; save();
+        }
+        void setAiModel (const juce::String& s)
+        {
+            if (s == aiModel_) return;
+            aiModel_ = s; save();
+        }
+        void setAiKey (const juce::String& s)
+        {
+            if (s == aiKey_) return;
+            aiKey_ = s; save();
+        }
+
     private:
         UiSettings() { load(); }
 
@@ -66,12 +90,24 @@ namespace osui
             // default that is ON into OFF for every existing user.
             if (obj->hasProperty ("flagImportGaps"))
                 flagImportGaps_ = (bool) obj->getProperty ("flagImportGaps");
+
+            // hasProperty first here too: an absent key and an empty key both
+            // mean "not configured", but only one of them converts to "".
+            if (obj->hasProperty ("aiEndpoint"))
+                aiEndpoint_ = obj->getProperty ("aiEndpoint").toString();
+            if (obj->hasProperty ("aiModel"))
+                aiModel_ = obj->getProperty ("aiModel").toString();
+            if (obj->hasProperty ("aiKey"))
+                aiKey_ = obj->getProperty ("aiKey").toString();
         }
 
         void save() const
         {
             auto* obj = new juce::DynamicObject();
             obj->setProperty ("flagImportGaps", flagImportGaps_);
+            obj->setProperty ("aiEndpoint", aiEndpoint_);
+            obj->setProperty ("aiModel", aiModel_);
+            obj->setProperty ("aiKey", aiKey_);
 
             const juce::File f = file();
             f.getParentDirectory().createDirectory();
@@ -79,5 +115,9 @@ namespace osui
         }
 
         bool flagImportGaps_ = true;
+
+        juce::String aiEndpoint_ { "http://127.0.0.1:8080" };
+        juce::String aiModel_ { "local" };
+        juce::String aiKey_;
     };
 }

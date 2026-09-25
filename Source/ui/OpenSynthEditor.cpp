@@ -1,4 +1,5 @@
 #include "OpenSynthEditor.h"
+#include "AiPage.h"
 #include "ImportReport.h"
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
@@ -1438,6 +1439,18 @@ void OpenSynthEditor::buildPages()
         }
 
         addPage ("VOICE", page, 3);
+    }
+
+    // ---- AI -----------------------------------------------------------------
+    //  A chat that can drive the synth. The model's tool calls go through the
+    //  same dispatcher the TCP clients use, so every guard that applies to a
+    //  script applies to it too; the page talks to the server object the
+    //  processor already owns, so without it there is nothing to offer and
+    //  the tab is simply absent.
+    if (auto* server = proc_.getControlServer())
+    {
+        aiPage_ = new osui::AiPage (proc_, *server);
+        tabs_.addTab ("AI", osui::kPageBg, aiPage_, true);
     }
 }
 

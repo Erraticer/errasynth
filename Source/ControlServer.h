@@ -32,6 +32,17 @@ public:
 
     int getPort() const noexcept { return port; }
 
+    // Runs one request line through the same dispatcher the socket clients
+    // use, from whatever thread called this. The AI page drives the model's
+    // tool calls through here so that they take exactly the path an external
+    // client's would - clamping, the audible guards and the parameter table
+    // all included - without the page opening a socket to itself.
+    juce::String dispatchLocal (const juce::String& line)
+    {
+        Client local;
+        return dispatch (line, local);
+    }
+
     static constexpr int kDefaultPort = 9765;
     static constexpr int kPortAttempts = 10;
     static constexpr int kMaxClients = 8;
