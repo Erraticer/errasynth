@@ -905,6 +905,114 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
                 return finish (b);
             }
 
+            if (action == "scan")
+            {
+                // Batch study: fingerprint many presets without leaving the
+                // user's current sound wrecked. The whole loop runs on the
+                // message thread (same wavetable rule as import), behind one
+                // snapshot of the live state taken with the JUCE calls.
+                int limit = 10;
+                if (request.count ("count") && request["count"].is_number())
+                    limit = std::clamp (request["count"].get<int>(), 1, 25);
+
+                const juce::File dir = processor.lastPresetDir;
+                if (! dir.isDirectory())
+                    return fail ("preset dir does not exist: " + dir.getFullPathName());
+
+                static const char* kExts[] = { ".fxp", ".vital", ".json" };
+                std::vector<juce::File> files;
+                for (const auto& ext : kExts)
+                {
+                    juce::Array<juce::File> found;
+                    dir.findChildFiles (found, juce::File::findFiles, false,
+                                        "*" + juce::String (ext));
+                    for (auto& f : found)
+                        files.push_back (f);
+                }
+                std::sort (files.begin(), files.end(),
+                           [] (const juce::File& a, const juce::File& b)
+                           { return a.getFileName().compareNatural (b.getFileName()) < 0; });
+                if ((int) files.size() > limit)
+                    files.resize ((size_t) limit);
+
+                // Only parameters that differ from their default teach the
+                // model anything, and keeping just those keeps the reply small.
+                static const char* kPrint[] = {
+                    "osc_1_on", "osc_1_level", "osc_1_transpose", "osc_1_destination",
+                    "osc_2_on", "osc_2_level", "osc_2_destination",
+                    "osc_3_on", "osc_3_level", "osc_3_destination",
+                    "sample_on", "sample_level", "sample_destination",
+                    "filter_1_on", "filter_1_model", "filter_1_cutoff", "filter_1_mix",
+                    "filter_2_on", "filter_2_cutoff",
+                    "distortion_on", "distortion_type", "distortion_drive", "distortion_mix",
+                    "chorus_on", "chorus_dry_wet",
+                    "phaser_on", "flanger_on",
+                    "eq_on", "eq_low_gain", "eq_high_gain",
+                    "compressor_on",
+                    "delay_on", "delay_feedback", "delay_dry_wet",
+                    "reverb_on", "reverb_size", "reverb_decay_time", "reverb_dry_wet",
+                    "env_1_attack", "env_1_decay", "env_1_sustain", "env_1_release",
+                    "lfo_1_frequency", "macro_control_1", "macro_control_2",
+                    "macro_control_3", "macro_control_4",
+                };
+
+                Json scanned = Json::array();
+                {
+                    juce::WaitableEvent done;
+                    juce::MessageManager::callAsync ([this, &files, &scanned, &done]
+                    {
+                        juce::MemoryBlock snapshot;
+                        processor.getStateInformation (snapshot);
+
+                        for (auto& f : files)
+                        {
+                            if (! processor.importPreset (f))
+                                continue;
+                            Json entry;
+                            entry["file"] = f.getFileName().toStdString();
+                            entry["preset"] = processor.engine().getPresetName().toStdString();
+                            Json diff = Json::object();
+                            for (const char* n : kPrint)
+                            {
+                                const std::string resolved =
+                                    resolveControlName (processor, juce::String (n));
+                                if (resolved.empty())
+                                    continue;
+                                Json d = describe (processor, resolved);
+                                if (! d.count ("value") || ! d.count ("default"))
+                                    continue;
+                                double v = d["value"].get<double>();
+                                double def = d["default"].get<double>();
+                                if (std::abs (v - def) > 1.0e-3)
+                                    diff[n] = std::round (v * 1000.0) / 1000.0;
+                            }
+                            entry["diff"] = diff;
+                            Client local;
+                            Json mods = Json::parse (dispatch (
+                                Json { { "cmd", "mod" }, { "action", "list" } }.dump(),
+                                local).toStdString());
+                            entry["mods"] = (mods.count ("connections") != 0
+                                                 && mods["connections"].is_array())
+                                                ? (int) mods["connections"].size() : 0;
+                            scanned.push_back (entry);
+                        }
+
+                        if ((int) snapshot.getSize() > 0)
+                            processor.setStateInformation (snapshot.getData(),
+                                                           (int) snapshot.getSize());
+                        done.signal();
+                    });
+                    if (! done.wait (60000))
+                        return fail ("preset scan timed out");
+                }
+
+                Json b;
+                b["dir"] = dir.getFullPathName().toStdString();
+                b["scanned"] = scanned;
+                b["restored"] = true;
+                return finish (b);
+            }
+
             return fail ("unknown preset action: " + juce::String (action));
         }
 
