@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <string>
 #include <vector>
 #include "ControlCells.h"
@@ -65,7 +66,8 @@ namespace osui
         void resized() override
         {
             plot_ = getLocalBounds().toFloat().reduced (3.0f);
-            plot_.removeFromTop (kCaptionH);
+            if (captionVisible_)
+                plot_.removeFromTop (kCaptionH);
         }
 
         void paint (juce::Graphics& g) override
@@ -77,7 +79,7 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.55f));
             g.drawRoundedRectangle (full, 4.0f, 1.0f);
 
-            if (caption_.isNotEmpty())
+            if (captionVisible_ && caption_.isNotEmpty())
             {
                 g.setColour (accent_.base.withAlpha (0.9f));
                 g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
@@ -86,6 +88,19 @@ namespace osui
             }
 
             drawPlot (g, plot_);
+        }
+
+        // A view dropped into a dock tile brings its title with it, and a tile is
+        // about 120px wide - the caption would be an ellipsis over the curve. The
+        // tile draws its own name instead, so the view's is turned off. Default
+        // on: every other home for a view has the room for it.
+        void setCaptionVisible (bool on)
+        {
+            if (on == captionVisible_)
+                return;
+            captionVisible_ = on;
+            resized();
+            repaint();
         }
 
     protected:
@@ -105,6 +120,7 @@ namespace osui
         Accent accent_;
         juce::Rectangle<float> plot_;
         juce::String caption_;
+        bool captionVisible_ = true;
     };
 
     // ========================================================================
@@ -460,6 +476,386 @@ namespace osui
     };
 
     // ========================================================================
+    //  LFO shape, editable - the one picture in this editor that writes.
+    //
+    //  An LFO's shape is not a parameter. It is a LineGenerator the engine owns,
+    //  renders into its own buffer and serialises by hand, so no
+    //  setControlValue() reaches it: the pointer getLfoSource() hands out is the
+    //  only way in. That same pointer is why this is a live display rather than a
+    //  legend - the array drawn here is the array the next block reads, so a drag
+    //  is audible while it happens and a preset saved afterwards keeps it.
+    //  LfoShapeView next door draws the same data and cannot change it, which is
+    //  the right split: a 110px tile is a preview, this is the editor.
+    //
+    //  Vital's LFO panel is the model, minus its freehand paint mode and its
+    //  import/export, both of which need a toolbar and this is a strip:
+    //    drag a handle        move that corner
+    //    drag a mid handle    bend that segment (the engine's power curve)
+    //    double-click         add a corner where you clicked
+    //    right-click          remove a corner, or flip the whole shape
+    //
+    //  The curve itself is not re-derived from the points. It is read straight
+    //  out of the buffer LineGenerator::render() fills, flipped back into point
+    //  space, because drawing an interpolation that looks like the engine's but
+    //  is not is how a curve editor ends up disagreeing with what you hear.
+    // ========================================================================
+    class LfoCurveEditor : public EngineView
+    {
+    public:
+        LfoCurveEditor (OpenSynthAudioProcessor& p, int lfoNumber)
+            : EngineView (p, kAccentLfo),
+              line_ (p.engine().getLfoSource (lfoNumber - 1)),
+              lfo_ (lfoNumber)
+        {
+            setInterceptsMouseClicks (true, false);
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            setTooltip ("Drag a handle to reshape this LFO - double-click the line to add "
+                        "one, right-click a handle to remove it or flip the shape");
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            if (line_ == nullptr)
+            {
+                setCaption ("no LFO source");
+                return;
+            }
+
+            // The render count is the engine's own edit counter, so this redraws
+            // when a preset load or another window changes the shape, and not
+            // otherwise - the buffer is 2048 floats and copying it per frame
+            // would be the expensive part of a 60Hz repaint.
+            const int renderCount = line_->getRenderCount();
+            if (renderCount == shownRender_ && ! points_.empty())
+                return;
+
+            shownRender_ = renderCount;
+            readCurve();
+            setCaption (juce::String (points_.size()) + " PT"
+                        + (line_->smooth() ? "  SMOOTH" : ""));
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (curve_.size() < 2 || r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            // Grid at quarters, so the shape has an axis to be read against and a
+            // dropped handle shows how far it moved.
+            g.setColour (osui::kBody.withAlpha (0.16f));
+            for (int i = 1; i < 4; ++i)
+                g.drawVerticalLine ((int) (r.getX() + r.getWidth() * i / 4.0f),
+                                    r.getY(), r.getBottom());
+            g.setColour (osui::kBody.withAlpha (0.3f));
+            g.drawHorizontalLine ((int) r.getCentreY(), r.getX(), r.getRight());
+
+            const int n = (int) curve_.size();
+            auto xAt = [&] (int i) { return r.getX() + r.getWidth() * (float) i / (float) (n - 1); };
+            auto yAt = [&] (float v) { return r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, v); };
+
+            juce::Path p;
+            p.startNewSubPath (xAt (0), yAt (curve_[0]));
+            for (int i = 1; i < n; ++i)
+                p.lineTo (xAt (i), yAt (curve_[(size_t) i]));
+
+            g.setColour (accent_.base.withAlpha (0.2f));
+            g.strokePath (p, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved));
+            g.setColour (accent_.base);
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+
+            // Segment power handles: one per gap, at the gap's midpoint. They are
+            // part of the curve rather than a second row of widgets, which is what
+            // makes them reachable in a strip this short.
+            for (size_t i = 0; i + 1 < points_.size(); ++i)
+            {
+                const auto c = segmentCentre ((int) i, r);
+                g.setColour (accent_.base.withAlpha (activePower_ == (int) i ? 0.95f : 0.4f));
+                g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (c));
+            }
+
+            for (size_t i = 0; i < points_.size(); ++i)
+            {
+                const auto c = pointCentre ((int) i, r);
+                const bool active = activePoint_ == (int) i;
+                g.setColour (osui::kTextBg);
+                g.fillEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre (c));
+                g.setColour (active ? juce::Colours::white : accent_.base);
+                g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (c));
+            }
+        }
+
+    public:
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (line_ == nullptr || points_.empty())
+                return;
+
+            const auto pos = e.position;
+            activePoint_ = hitPoint (pos);
+            activePower_ = activePoint_ >= 0 ? -1 : hitPower (pos);
+
+            // A power drag is relative to where it started, not absolute: the
+            // handle sits on the curve, and an absolute mapping would make a
+            // segment jump the moment you touched it.
+            if (activePower_ >= 0)
+            {
+                powerDragStart_ = pos;
+                powerDragStartPower_ = line_->getPower (activePower_);
+            }
+
+            if (e.mods.isPopupMenu())
+            {
+                showMenu (activePoint_);
+                activePoint_ = activePower_ = -1;
+                repaint();
+                return;
+            }
+
+            repaint();
+        }
+
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            if (line_ == nullptr || points_.empty() || plot_.getWidth() <= 1.0f)
+                return;
+
+            // Where you clicked, not where the curve is: the useful gesture is
+            // "put a corner here", and the new point is then draggable.
+            const auto pos = e.position;
+            const float x = juce::jlimit (0.0f, 1.0f, (pos.x - plot_.getX()) / plot_.getWidth());
+            const float y = juce::jlimit (0.0f, 1.0f,
+                                          (plot_.getBottom() - pos.y) / plot_.getHeight());
+
+            // addPoint wants the index the new point takes, which is the first
+            // existing point to its right. The first and last are the ends of the
+            // LFO and cannot be pushed aside, so a click outside them is ignored.
+            int index = (int) points_.size() - 1;
+            for (size_t i = 0; i < points_.size(); ++i)
+                if (points_[i].first > x)
+                {
+                    index = (int) i;
+                    break;
+                }
+
+            if (index <= 0 || index >= (int) points_.size() - 1)
+                return;
+
+            line_->addPoint (index, { x, y });
+            commit();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (line_ == nullptr || points_.empty() || plot_.getWidth() <= 1.0f)
+                return;
+
+            const auto pos = e.position;
+
+            if (activePower_ >= 0)
+            {
+                // Vital scales a power drag by 9 so the full -1..1 range is a
+                // ninth of the height; the same feel is kept, because a power
+                // that needs the whole box to reach the end is unusable.
+                const float dy = (pos.y - powerDragStart_.y) / plot_.getHeight();
+                line_->setPower (activePower_,
+                                 juce::jlimit (-1.0f, 1.0f, powerDragStartPower_ - dy * 9.0f));
+                commit();
+                return;
+            }
+
+            if (activePoint_ < 0)
+                return;
+
+            const int last = (int) points_.size() - 1;
+            float x = juce::jlimit (0.0f, 1.0f, (pos.x - plot_.getX()) / plot_.getWidth());
+            const float y = juce::jlimit (0.0f, 1.0f,
+                                          (plot_.getBottom() - pos.y) / plot_.getHeight());
+
+            // The two ends stay on their edges and no point passes its
+            // neighbour: the engine indexes points by order and reads them in
+            // that order, so an out-of-order pair is a segment that runs backwards
+            // and a curve with nothing drawn between its corners.
+            if (activePoint_ == 0)
+                x = 0.0f;
+            else if (activePoint_ == last)
+                x = 1.0f;
+            else
+                x = juce::jlimit (points_[(size_t) activePoint_ - 1].first + 0.005f,
+                                  points_[(size_t) activePoint_ + 1].first - 0.005f, x);
+
+            line_->setPoint (activePoint_, { x, y });
+            commit();
+        }
+
+        void mouseUp (const juce::MouseEvent&) override
+        {
+            activePoint_ = activePower_ = -1;
+            repaint();
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            if (line_ == nullptr || points_.empty())
+                return;
+
+            const int hover = hitPoint (e.position) >= 0 || hitPower (e.position) >= 0 ? 1 : 0;
+            if (hover != hover_)
+            {
+                hover_ = hover;
+                setMouseCursor (hover ? juce::MouseCursor::DraggingHandCursor
+                                      : juce::MouseCursor::PointingHandCursor);
+            }
+        }
+
+    private:
+        // Points come from the engine in point space: x along the cycle, y up.
+        void readCurve()
+        {
+            points_.clear();
+            curve_.clear();
+
+            const int count = line_->getNumPoints();
+            points_.reserve ((size_t) juce::jmax (0, count));
+            for (int i = 0; i < count; ++i)
+                points_.push_back (line_->getPoint (i));
+
+            // getBuffer() is buffer_ + 1, and render() writes 1 - y into
+            // buffer_[i + 1], so the buffer is the curve upside down - which is
+            // right for a GL renderer with y up and wrong for a JUCE canvas.
+            // Flipping it back here means everything above works in point space.
+            const vital::mono_float* buffer = line_->getBuffer();
+            const int resolution = line_->resolution();
+            if (buffer != nullptr && resolution > 1)
+            {
+                curve_.reserve ((size_t) resolution);
+                for (int i = 0; i < resolution; ++i)
+                    curve_.push_back (juce::jlimit (0.0f, 1.0f, 1.0f - buffer[i]));
+            }
+        }
+
+        void commit()
+        {
+            if (line_ == nullptr)
+                return;
+
+            // render() is what the audio thread reads next block, so this is the
+            // edit landing rather than a cache being refreshed.
+            line_->render();
+            readCurve();
+            shownRender_ = line_->getRenderCount();
+            setCaption (juce::String (points_.size()) + " PT"
+                        + (line_->smooth() ? "  SMOOTH" : ""));
+            repaint();
+        }
+
+        juce::Point<float> pointCentre (int i, juce::Rectangle<float> r) const
+        {
+            const auto& pt = points_[(size_t) i];
+            return { r.getX() + r.getWidth() * pt.first,
+                     r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, pt.second) };
+        }
+
+        juce::Point<float> segmentCentre (int i, juce::Rectangle<float> r) const
+        {
+            const float x = 0.5f * (points_[(size_t) i].first + points_[(size_t) i + 1].first);
+            const int n = (int) curve_.size();
+            if (n <= 0)
+                return { r.getX() + r.getWidth() * x, r.getCentreY() };
+
+            const size_t k = (size_t) juce::jlimit (0, n - 1, juce::roundToInt (x * (float) (n - 1)));
+            return { r.getX() + r.getWidth() * x,
+                     r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, curve_[k]) };
+        }
+
+        int hitPoint (juce::Point<float> pos) const
+        {
+            if (curve_.empty())
+                return -1;
+
+            constexpr float kGrab = 9.0f;
+            int best = -1;
+            float bestDistance = kGrab;
+            for (size_t i = 0; i < points_.size(); ++i)
+            {
+                const float d = pointCentre ((int) i, plot_).getDistanceFrom (pos);
+                if (d < bestDistance)
+                {
+                    bestDistance = d;
+                    best = (int) i;
+                }
+            }
+            return best;
+        }
+
+        int hitPower (juce::Point<float> pos) const
+        {
+            if (curve_.empty())
+                return -1;
+
+            constexpr float kGrab = 8.0f;
+            int best = -1;
+            float bestDistance = kGrab;
+            for (size_t i = 0; i + 1 < points_.size(); ++i)
+            {
+                const float d = segmentCentre ((int) i, plot_).getDistanceFrom (pos);
+                if (d < bestDistance)
+                {
+                    bestDistance = d;
+                    best = (int) i;
+                }
+            }
+            return best;
+        }
+
+        void showMenu (int point)
+        {
+            juce::PopupMenu menu;
+            if (point > 0 && point < (int) points_.size() - 1)
+            {
+                menu.addItem (1, "Remove this point");
+                menu.addSeparator();
+            }
+            menu.addItem (2, "Flip horizontal");
+            menu.addItem (3, "Flip vertical");
+            menu.addSeparator();
+            menu.addItem (4, "Reset every power");
+
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                                [this, point] (int result)
+                                {
+                                    if (result == 0 || line_ == nullptr)
+                                        return;
+
+                                    if (result == 1)
+                                        line_->removePoint (point);
+                                    else if (result == 2)
+                                        line_->flipHorizontal();
+                                    else if (result == 3)
+                                        line_->flipVertical();
+                                    else if (result == 4)
+                                        for (int i = 0; i < line_->getNumPoints(); ++i)
+                                            line_->setPower (i, 0.0f);
+
+                                    commit();
+                                });
+        }
+
+        LineGenerator* line_ = nullptr;
+        int lfo_ = 0;
+        std::vector<std::pair<float, float>> points_;
+        std::vector<float> curve_;
+        int shownRender_ = -1;
+        int activePoint_ = -1;
+        int activePower_ = -1;
+        int hover_ = 0;
+        juce::Point<float> powerDragStart_;
+        float powerDragStartPower_ = 0.0f;
+    };
+
+    // ========================================================================
     //  Loaded noise sample.
     //  The noise layer is a sample, not a wavetable, and a preset only names the
     //  file - so the useful facts are which file actually loaded, how long it is
@@ -567,5 +963,551 @@ namespace osui
         int shownLength_ = -1;
         int shownRate_ = -1;
         juce::String shownName_;
+    };
+
+    // ========================================================================
+    //  Random source.
+    //  A random source is the one modulator with nothing to read: the engine
+    //  keeps no buffer for it, so there is no curve to draw - only the shape
+    //  the chosen style produces. What is drawn here is that shape, from a
+    //  fixed sequence, so it is a legend for the dropdown and not a picture of
+    //  the current output. It is captioned with the style name for that reason.
+    // ========================================================================
+    class RandomShapeView : public EngineView
+    {
+    public:
+        RandomShapeView (OpenSynthAudioProcessor& p, int randomNumber)
+            : EngineView (p, kAccentRandom),
+              param_ ("random_" + std::to_string (randomNumber) + "_style")
+        {
+            setTooltip ("The shape this random style produces - not its output");
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const int style = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, param_)));
+            if (style == style_ && ! values_.empty())
+                return;
+
+            style_ = style;
+            values_ = build (style);
+
+            if (const auto* d = detailsFor (param_))
+                if (d->string_lookup != nullptr && style <= juce::roundToInt (d->max - d->min))
+                    setCaption (juce::String (d->string_lookup[style]));
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (values_.size() < 2 || r.getWidth() < 4.0f || r.getHeight() < 6.0f)
+                return;
+
+            const int n = (int) values_.size();
+            auto xAt = [&] (int i) { return r.getX() + r.getWidth() * (float) i / (float) (n - 1); };
+            auto yAt = [&] (float v) { return r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, v); };
+
+            juce::Path p;
+            p.startNewSubPath (xAt (0), yAt (values_[0]));
+            for (int i = 1; i < n; ++i)
+                p.lineTo (xAt (i), yAt (values_[(size_t) i]));
+
+            g.setColour (accent_.base.withAlpha (0.22f));
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved));
+            g.setColour (accent_.base);
+            g.strokePath (p, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
+        }
+
+    private:
+        // Deterministic, so the legend does not flicker between frames, and
+        // driven by the same style index the engine reads.
+        static std::vector<float> build (int style)
+        {
+            constexpr int kPoints = 96;
+            std::vector<float> out ((size_t) kPoints, 0.5f);
+            std::uint32_t seed = 0x9e3779b9u;
+            auto next = [&seed]
+            {
+                seed = seed * 1664525u + 1013904223u;
+                return (float) ((seed >> 8) & 0xffff) / 65535.0f;
+            };
+
+            float value = next();
+            for (int i = 0; i < kPoints; ++i)
+            {
+                const float t = (float) i / (float) (kPoints - 1);
+                switch (style)
+                {
+                    case 0:                                   // Perlin: a slow wander
+                        value = juce::jlimit (0.0f, 1.0f, value + (next() - 0.5f) * 0.16f);
+                        out[(size_t) i] = value;
+                        break;
+                    case 1:                                   // Sample & hold: steps
+                        if (i % 12 == 0)
+                            value = next();
+                        out[(size_t) i] = value;
+                        break;
+                    case 2:                                   // Sine interpolate
+                    {
+                        if (i % 12 == 0)
+                            value = next();
+                        const float phase = (float) (i % 12) / 12.0f;
+                        const float eased = 0.5f - 0.5f * std::cos (phase * juce::MathConstants<float>::pi);
+                        const float previous = (i / 12 > 0) ? out[(size_t) juce::jmax (0, i - i % 12)] : value;
+                        out[(size_t) i] = previous + (value - previous) * eased;
+                        break;
+                    }
+                    default:                                  // Lorenz: chaotic
+                    {
+                        static const float lorenz[8] = { 0.18f, 0.74f, 0.35f, 0.92f,
+                                                         0.46f, 0.12f, 0.66f, 0.28f };
+                        const float a = lorenz[(i / 6) % 8];
+                        const float b = lorenz[(i / 6 + 3) % 8];
+                        const float blend = (float) (i % 6) / 6.0f;
+                        out[(size_t) i] = a + (b - a) * blend;
+                        break;
+                    }
+                }
+                juce::ignoreUnused (t);
+            }
+            return out;
+        }
+
+        std::string param_;
+        int style_ = -1;
+        std::vector<float> values_;
+    };
+
+    // ========================================================================
+    //  Macro.
+    //  A macro has no shape and no curve: its whole content is one value. So
+    //  the picture is that value, which is also the one piece of live feedback
+    //  worth having on a macro - a macro that is at 100% and driving six things
+    //  is a fact you want to see without selecting it.
+    // ========================================================================
+    class MacroBarView : public EngineView
+    {
+    public:
+        MacroBarView (OpenSynthAudioProcessor& p, int macroNumber)
+            : EngineView (p, kAccentVoice),
+              param_ ("macro_control_" + std::to_string (macroNumber)),
+              number_ (macroNumber)
+        {
+            setTooltip ("Turn it below; drag the tile to connect it");
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const float value = juce::jlimit (0.0f, 1.0f, engineRawValue (proc_, param_));
+            if (std::abs (value - value_) < 0.002f)
+                return;
+            value_ = value;
+            setCaption ("MACRO " + juce::String (number_) + "   "
+                        + juce::String (juce::roundToInt (value * 100.0f)) + "%");
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getHeight() < 6.0f)
+                return;
+
+            auto bar = r.reduced (r.getWidth() * 0.28f, 2.0f);
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.fillRoundedRectangle (bar, 3.0f);
+
+            auto filled = bar.withHeight (bar.getHeight() * value_).withY (bar.getBottom()
+                                                                    - bar.getHeight() * value_);
+            g.setColour (accent_.base.withAlpha (0.85f));
+            g.fillRoundedRectangle (filled, 3.0f);
+            g.setColour (accent_.base.withAlpha (0.6f));
+            g.drawRoundedRectangle (bar, 3.0f, 1.0f);
+        }
+
+    private:
+        std::string param_;
+        int number_;
+        float value_ = -1.0f;
+    };
+
+    // ========================================================================
+    //  Performance source.
+    //  Pitch wheel, mod wheel, velocity and friends have no parameters and no
+    //  shape - they are whatever the player is doing. Where the engine also
+    //  exposes the same name as a control the current position is drawn; where
+    //  it does not, the tile says so rather than pretending to a value.
+    // ========================================================================
+    class PerfGlyphView : public EngineView
+    {
+    public:
+        PerfGlyphView (OpenSynthAudioProcessor& p, std::string source, juce::String label)
+            : EngineView (p, Accent { juce::Colour (0xff7fb6cc), juce::Colour (0xff5a92aa) }),
+              source_ (std::move (source)), label_ (std::move (label))
+        {
+            live_ = detailsFor (source_) != nullptr;
+            setCaption (live_ ? label_ : label_ + "   (live)");
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            if (! live_)
+                return;
+            const float value = juce::jlimit (0.0f, 1.0f, engineRawValue (proc_, source_));
+            if (std::abs (value - value_) < 0.002f)
+                return;
+            value_ = value;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getHeight() < 6.0f)
+                return;
+
+            if (live_)
+            {
+                auto bar = r.reduced (r.getWidth() * 0.28f, 2.0f);
+                g.setColour (osui::kBody.withAlpha (0.35f));
+                g.fillRoundedRectangle (bar, 3.0f);
+                auto filled = bar.withTop (bar.getBottom() - bar.getHeight() * value_);
+                g.setColour (accent_.base.withAlpha (0.85f));
+                g.fillRoundedRectangle (filled, 3.0f);
+                return;
+            }
+
+            // No control behind it: a source that only exists while a key is
+            // held. An arrow into a line is what that is.
+            const auto c = r.getCentre();
+            const float h = juce::jmin (r.getWidth(), r.getHeight()) * 0.34f;
+            juce::Path arrow;
+            arrow.startNewSubPath (c.x - h * 0.55f, c.y + h * 0.55f);
+            arrow.lineTo (c.x + h * 0.55f, c.y - h * 0.55f);
+            arrow.lineTo (c.x + h * 0.55f, c.y + h * 0.05f);
+            arrow.lineTo (c.x + h * 0.05f, c.y - h * 0.55f);
+            arrow.lineTo (c.x - h * 0.55f, c.y + h * 0.05f);
+            arrow.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (0.30f));
+            g.fillPath (arrow);
+            g.setColour (accent_.base);
+            g.strokePath (arrow, juce::PathStrokeType (1.0f));
+        }
+
+    private:
+        std::string source_;
+        juce::String label_;
+        bool live_ = false;
+        float value_ = 0.0f;
+    };
+
+    // ========================================================================
+    //  Filter response.
+    //
+    //  The one picture the FILTER page needs and did not have: which way the
+    //  filter is pointing, where it is pointing and how much it is ringing.
+    //
+    //  Read from the parameters rather than from the audio, because the engine
+    //  has no per-voice response to hand out and the parameters are what the
+    //  user is turning anyway. That makes this a drawing OF the settings, at
+    //  the resolution the poles give - an idealised curve, not a measurement.
+    //  It moves the moment a knob moves, which is what it is for.
+    //
+    //  The style list is model-dependent in the engine (analog has five styles,
+    //  diode two, comb six), so the caption names the model and this view
+    //  picks the shape from the pair. filter_N_style is validated against a
+    //  loose 0..9 range in ValueDetails, so the index is clamped here.
+    // ========================================================================
+    namespace filterdraw
+    {
+        enum class Kind { low, high, band, notch, peak, comb, formant, phaser };
+
+        inline int numStyles (int model)
+        {
+            switch (model)
+            {
+                case 4:  return 2;      // diode:   low shelf / low cut
+                case 5:  return 3;      // formant: the mouth / AIUO / AOIE
+                case 6:  return 6;      // comb:    six comb and flange variants
+                case 7:  return 2;      // phaser:  positive / negative
+                default: return 5;      // analog, dirty, ladder, digital
+            }
+        }
+
+        inline juce::String styleName (int model, int style)
+        {
+            static const char* const analog[] = { "12dB", "24dB", "Notch Blend",
+                                                  "Notch Spread", "B/P/N" };
+            static const char* const diode[]  = { "Low Shelf", "Low Cut" };
+            static const char* const formant[] = { "The Mouth", "AIUO", "AOIE" };
+            static const char* const comb[]   = { "Low High Comb", "Low High Flange+",
+                                                  "Low High Flange-", "Band Spread Comb",
+                                                  "Band Spread Flange+", "Band Spread Flange-" };
+            static const char* const phaser[] = { "Positive", "Negative" };
+
+            switch (model)
+            {
+                case 4:  return style < 2 ? juce::String (diode[style]) : juce::String ("Low Cut");
+                case 5:  return formant[juce::jlimit (0, 2, style)];
+                case 6:  return comb[juce::jlimit (0, 5, style)];
+                case 7:  return phaser[style != 0 ? 1 : 0];
+                default: return analog[juce::jlimit (0, 4, style)];
+            }
+        }
+
+        // Where the style pair points. Only the three plain styles are read as
+        // blend-dependent; the modelled ones get the shape the model implies.
+        inline Kind kindFor (int model, int style, float blend)
+        {
+            const int b = juce::jlimit (0, 2, juce::roundToInt (blend));
+            switch (model)
+            {
+                case 5: return Kind::formant;
+                case 6: return Kind::comb;
+                case 7: return Kind::phaser;
+                case 4: return style == 0 ? Kind::low : Kind::high;
+                default: break;
+            }
+
+            if (style <= 1)                       // 12dB / 24dB
+                return b == 0 ? Kind::low : (b == 2 ? Kind::high : Kind::band);
+            if (style == 2)                       // notch blend
+                return b == 1 ? Kind::notch : (b == 2 ? Kind::high : Kind::low);
+            if (style == 3)                       // notch spread
+                return Kind::notch;
+            if (style == 4)                       // band / peak / notch
+                return b == 0 ? Kind::band : (b == 1 ? Kind::peak : Kind::notch);
+            return Kind::low;
+        }
+
+        // Magnitude of the idealised second-order section, in dB. `w` is the
+        // frequency as a fraction of the corner.
+        inline double magnitudeDb (Kind kind, double w, double q, int order)
+        {
+            const double w2 = w * w;
+            const double real = 1.0 - w2;
+            const double imag = w / juce::jmax (0.05, q);
+            const double denom = std::sqrt (real * real + imag * imag);
+
+            double num = 1.0;
+            switch (kind)
+            {
+                case Kind::low:    num = 1.0;        break;
+                case Kind::high:   num = w2;         break;
+                case Kind::band:   num = imag;       break;
+                case Kind::notch:  num = std::abs (real); break;
+                case Kind::peak:   num = denom;      break;      // flat, drawn by hand below
+                case Kind::comb:   num = std::abs (std::sin (juce::MathConstants<double>::pi * w * 0.5)); break;
+                default:           num = 1.0;        break;
+            }
+
+            double db = 20.0 * std::log10 (juce::jmax (1.0e-6, num / juce::jmax (1.0e-6, denom)));
+            if (order >= 2 && (kind == Kind::low || kind == Kind::high))
+                db *= 2.0;                       // 24dB is two of the same section
+            return db;
+        }
+    }
+
+    class FilterResponseView : public EngineView
+    {
+    public:
+        FilterResponseView (OpenSynthAudioProcessor& p, int filterNumber)
+            : EngineView (p, kAccentFilter),
+              prefix_ ("filter_" + std::to_string (filterNumber) + "_")
+        {
+            setTooltip ("Which way the filter points, from its own settings");
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            Settings s;
+            s.hz      = hzFor (prefix_ + "cutoff");
+            s.reso    = juce::jlimit (0.0f, 1.0f, engineRawValue (proc_, prefix_ + "resonance"));
+            s.blend   = engineRawValue (proc_, prefix_ + "blend");
+            s.on      = engineRawValue (proc_, prefix_ + "on") >= 0.5f;
+            s.model   = juce::roundToInt (engineRawValue (proc_, prefix_ + "model"));
+            s.style   = juce::roundToInt (engineRawValue (proc_, prefix_ + "style"));
+            s.spread  = engineRawValue (proc_, prefix_ + "formant_spread");
+
+            const int count = filterdraw::numStyles (s.model);
+            if (s.style < 0 || s.style >= count)
+                s.style = juce::jlimit (0, count - 1, s.style);
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+
+            const juce::String model = modelName (s.model);
+            setCaption (model + "  " + filterdraw::styleName (s.model, s.style) + "   "
+                        + hzText (s.hz) + "   Q "
+                        + juce::String (juce::roundToInt (s.reso * 100.0f)) + "%"
+                        + (s.on ? juce::String() : juce::String ("   OFF")));
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            constexpr double kFMin = 20.0, kFMax = 20000.0;
+            constexpr double kDbTop = 24.0, kDbBottom = -48.0;
+
+            auto xFor = [&] (double hz)
+            {
+                const double t = (std::log10 (juce::jlimit (kFMin, kFMax, hz)) - std::log10 (kFMin))
+                               / (std::log10 (kFMax) - std::log10 (kFMin));
+                return r.getX() + r.getWidth() * (float) t;
+            };
+            auto yFor = [&] (double db)
+            {
+                const double t = (kDbTop - juce::jlimit (kDbBottom, kDbTop, db)) / (kDbTop - kDbBottom);
+                return r.getY() + r.getHeight() * (float) t;
+            };
+
+            // Decade grid, and the 0dB line it is read against.
+            g.setColour (osui::kBody.withAlpha (0.18f));
+            for (double hz = 100.0; hz < kFMax; hz *= 10.0)
+                g.drawVerticalLine ((int) xFor (hz), r.getY(), r.getBottom());
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) yFor (0.0), r.getX(), r.getRight());
+
+            const auto kind = filterdraw::kindFor (shown_.model, shown_.style, shown_.blend);
+            const int order = (shown_.style == 1 || shown_.model == 2) ? 2 : 1;
+            const double q = 0.5 + (double) shown_.reso * 9.5;
+
+            juce::Path p;
+            const int steps = juce::jmax (32, (int) r.getWidth());
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = (double) i / (double) steps;
+                const double hz = kFMin * std::pow (kFMax / kFMin, t);
+                const double w = hz / juce::jmax (1.0, (double) shown_.hz);
+
+                double db = 0.0;
+                switch (kind)
+                {
+                    case filterdraw::Kind::formant:
+                    {
+                        // Three resonant bumps, spread by the formant control.
+                        const double spacing = 1.0 + std::abs ((double) shown_.spread) * 1.6;
+                        db = -30.0;
+                        for (int band = 0; band < 3; ++band)
+                        {
+                            const double centre = std::pow (spacing, band - 1);
+                            const double x = std::log (w / centre) * 3.0;
+                            db = juce::jmax (db, 18.0 * (double) shown_.reso - 6.0 - x * x * 12.0);
+                        }
+                        break;
+                    }
+                    case filterdraw::Kind::phaser:
+                    {
+                        db = 0.0;
+                        for (int notch = 0; notch < 4; ++notch)
+                        {
+                            const double x = std::log (w / std::pow (1.8, notch)) * 2.4;
+                            db -= 16.0 * std::exp (-x * x);
+                        }
+                        break;
+                    }
+                    case filterdraw::Kind::peak:
+                        db = juce::jlimit (-12.0, 18.0, 18.0 * (double) shown_.reso - 6.0)
+                           * std::exp (-std::pow (std::log (w) * 2.2, 2.0));
+                        break;
+                    default:
+                        db = filterdraw::magnitudeDb (kind, w, q, order);
+                        break;
+                }
+
+                const float x = xFor (hz);
+                const float y = yFor (db);
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+
+            if (! shown_.on)
+            {
+                g.setColour (osui::kOffText.withAlpha (0.55f));
+                g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+                g.strokePath (p, juce::PathStrokeType (1.0f, juce::PathStrokeType::curved,
+                                                            juce::PathStrokeType::rounded));
+                return;
+            }
+
+            auto filled = juce::Path (p);
+            filled.lineTo (r.getRight(), yFor (kDbBottom));
+            filled.lineTo (r.getX(), yFor (kDbBottom));
+            filled.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (0.14f));
+            g.fillPath (filled);
+            g.setColour (accent_.base.withAlpha (0.28f));
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+            g.setColour (accent_.base);
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+
+            // The corner, so the number in the caption has somewhere to be.
+            const float cx = xFor ((double) shown_.hz);
+            if (cx > r.getX() && cx < r.getRight())
+            {
+                g.setColour (accent_.tip.withAlpha (0.8f));
+                g.drawVerticalLine ((int) cx, r.getY(), r.getBottom());
+            }
+        }
+
+    private:
+        struct Settings
+        {
+            float hz = 440.0f, reso = 0.0f, blend = 0.0f, spread = 0.0f;
+            int model = 0, style = 0;
+            bool on = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (hz, o.hz) && near (reso, o.reso) && near (blend, o.blend)
+                    && near (spread, o.spread) && model == o.model && style == o.style
+                    && on == o.on;
+            }
+        };
+
+        // Cutoff is a MIDI note number (8..136), which is how the engine hands
+        // it to the filters - vital's utils::midiNoteToFrequency, kMidi0Frequency
+        // * 2 ^ (note / 12), written out here rather than included so this view
+        // depends on the parameter and not on the framework header.
+        float hzFor (const std::string& name) const
+        {
+            const float note = engineRawValue (proc_, name);
+            return 8.175798915643707f * std::pow (2.0f, juce::jlimit (0.0f, 136.0f, note) / 12.0f);
+        }
+
+        static juce::String hzText (float hz)
+        {
+            if (hz >= 1000.0f)
+                return juce::String (hz / 1000.0f, 2) + " kHz";
+            return juce::String (hz, 0) + " Hz";
+        }
+
+        static juce::String modelName (int model)
+        {
+            if (const auto* d = detailsFor ("filter_1_model"))
+                if (d->string_lookup != nullptr && model >= 0 && model <= juce::roundToInt (d->max))
+                    return juce::String (d->string_lookup[model]);
+            return "FILTER";
+        }
+
+        std::string prefix_;
+        Settings shown_;
     };
 }

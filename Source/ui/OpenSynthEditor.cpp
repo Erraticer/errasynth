@@ -122,147 +122,6 @@ namespace osui
     }
 
     // ========================================================================
-    //  FxRackStrip
-    // ========================================================================
-    //  Height of a cell's title row. The name and the on/off LED share it.
-    static constexpr int kTitleRow = 16;
-
-    FxRackStrip::FxRackStrip (OpenSynthAudioProcessor& proc) : proc_ (proc)
-    {
-        // Every name here is checked against the engine's own control list, so a
-        // rename shows up as a missing cell instead of a dead switch.
-        struct Spec { const char* title; const char* on; const char* mix; Accent accent; };
-        const Spec specs[] = {
-            { "DIST",   "distortion_on", "distortion_mix",  kAccentDistort },
-            { "CHORUS", "chorus_on",     "chorus_dry_wet",  kAccentFx      },
-            { "FLANGE", "flanger_on",    "flanger_dry_wet", kAccentFx      },
-            { "PHASER", "phaser_on",     "phaser_dry_wet",  kAccentFx      },
-            { "COMP",   "compressor_on", "compressor_mix",  kAccentComp    },
-            { "EQ",     "eq_on",         nullptr,           kAccentEq      },
-            { "DELAY",  "delay_on",      "delay_dry_wet",   kAccentDelay   },
-            { "REVERB", "reverb_on",     "reverb_dry_wet",  kAccentReverb  },
-            { "FILTER", "filter_fx_on",  "filter_fx_mix",   kAccentFilter  },
-            // The tenth slot.  Appended rather than inserted so no existing cell
-            // moves.  Ten cells in the strip's ~980px leaves each one ~94px, which
-            // still fits a title, a 14px LED and a 44px mix bar - but it is the
-            // tightest this row can go, so an eleventh effect needs a rethink of
-            // the strip rather than another spec line.
-            { "SHIFT",  "frequency_shifter_on", "frequency_shifter_dry_wet", kAccentFx },
-        };
-
-        for (const auto& spec : specs)
-        {
-            if (detailsFor (std::string (spec.on)) == nullptr)
-                continue;                       // the engine does not have this effect
-
-            Cell cell;
-            cell.title = spec.title;
-
-            auto* sw = new ControlSwitch (proc_, std::string (spec.on), spec.accent.base);
-            controls_.add (sw);
-            addAndMakeVisible (*sw);
-            cell.on = sw;
-
-            if (spec.mix != nullptr && detailsFor (std::string (spec.mix)) != nullptr)
-            {
-                // A knob reused as a horizontal bar: the strip gives the bar a
-                // 20px row, which is enough to see and drag a mix but not to
-                // draw a dial in. The track colours have to be set explicitly -
-                // ControlKnob only sets the rotary ids, and JUCE's linear track
-                // then falls back to a skin default that vanishes against this
-                // background.
-                auto* knob = new ControlKnob (proc_, std::string (spec.mix),
-                                              spec.accent.base, spec.accent.tip);
-                knob->setSliderStyle (juce::Slider::LinearHorizontal);
-                // 50px is the width of the widest readout these parameters
-                // produce ("100.0%"); narrower and the value arrives clipped to
-                // "100.", which is worse than not showing it at all.
-                knob->setTextBoxStyle (juce::Slider::TextBoxRight, false, 50,
-                                       osui::metrics::kKnobValue);
-                knob->setColour (juce::Slider::backgroundColourId,
-                                 osui::kHeadingBg.brighter (0.18f));
-                knob->setColour (juce::Slider::trackColourId,
-                                 spec.accent.base.withAlpha (0.9f));
-                knob->setColour (juce::Slider::thumbColourId, spec.accent.tip);
-                knob->syncFromEngine();
-                knob->updateText();       // setTextBoxStyle() rebuilt the readout
-                controls_.add (knob);
-                addAndMakeVisible (*knob);
-                cell.mix = knob;
-            }
-
-            cells_.push_back (cell);
-        }
-
-        open_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
-        open_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
-        open_.onClick = [this] { if (onOpenFx != nullptr) onOpenFx(); };
-        addAndMakeVisible (open_);
-
-        refresh();
-    }
-
-    void FxRackStrip::refresh()
-    {
-        for (auto& cell : cells_)
-        {
-            if (cell.on != nullptr)  cell.on->syncFromEngine();
-            if (cell.mix != nullptr) cell.mix->syncFromEngine();
-        }
-    }
-
-    void FxRackStrip::resized()
-    {
-        auto r = getLocalBounds().reduced (7, 5);
-        open_.setBounds (r.removeFromRight (58).reduced (0, 5));
-        r.removeFromRight (8);
-
-        const int n = (int) cells_.size();
-        if (n == 0)
-            return;
-
-        const int gap = 4;
-        const int cw = (r.getWidth() - (n - 1) * gap) / n;
-        for (auto& cell : cells_)
-        {
-            cell.area = r.removeFromLeft (cw);
-            r.removeFromLeft (gap);
-
-            auto inner = cell.area;
-            // The LED rides the title row, so the full cell width below it
-            // belongs to the dry/wet bar and its readout.
-            auto titleRow = inner.removeFromTop (kTitleRow);
-            if (cell.on != nullptr)
-                cell.on->setBounds (titleRow.removeFromRight (16)
-                                            .withSizeKeepingCentre (14, 14));
-            inner.removeFromTop (3);
-            if (cell.mix != nullptr)
-                cell.mix->setBounds (inner.removeFromTop (20));
-        }
-    }
-
-    void FxRackStrip::paint (juce::Graphics& g)
-    {
-        g.fillAll (osui::kWidgetBg);
-        g.setColour (osui::kBody.withAlpha (0.5f));
-        g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
-
-        g.setFont (osui::labelFont (10.5f));
-        for (const auto& cell : cells_)
-        {
-            if (cell.area.isEmpty())
-                continue;
-
-            const bool on = cell.on != nullptr && cell.on->getToggleState();
-            g.setColour (on ? osui::kHeadingText : osui::kOffText);
-            // A module that is off keeps its name dim rather than disappearing:
-            // the strip is also how you find an effect you have not switched on.
-            g.drawText (cell.title, cell.area.withHeight (kTitleRow),
-                        juce::Justification::centredLeft, false);
-        }
-    }
-
-    // ========================================================================
     //  ParamPage
     // ========================================================================
     ParamPanel& ParamPage::addPanel (const juce::String& title,
@@ -281,6 +140,18 @@ namespace osui
     {
         for (auto* p : panels_)
             p->syncFromEngine();
+    }
+
+    void ParamPage::setDropHintVisible (bool on)
+    {
+        for (auto* p : panels_)
+            p->setDropHintVisible (on);
+    }
+
+    void ParamPage::setShowInMatrixHandler (std::function<void()> fn)
+    {
+        for (auto* p : panels_)
+            p->setShowInMatrixHandler (fn);
     }
 
     void ParamPage::resized()
@@ -490,6 +361,484 @@ namespace osui
     {
         g.fillAll (osui::kPageBg);
     }
+
+    // ========================================================================
+    //  ModSourceDock
+    // ========================================================================
+    namespace
+    {
+        constexpr int kDockTileGap = 4;
+        constexpr int kDockRailH = 26;
+        constexpr int kDockRailGap = 3;
+        constexpr int kDockDetailGap = 4;
+
+        // "lfo_3" -> 3, "macro_control_2" -> 2, "random" -> 0. The engine names
+        // its own sources, so this is how a source finds the module layout that
+        // describes it: envLayout(3) is what env_3's knobs come from.
+        int indexFromSource (const std::string& source)
+        {
+            const auto lastUnderscore = source.rfind ('_');
+            if (lastUnderscore == std::string::npos || lastUnderscore + 1 >= source.size())
+                return 0;
+            return juce::String (source.substr (lastUnderscore + 1)).getIntValue();
+        }
+
+        // The families, the colours and the short names all live in ModDrag.h:
+        // a tile, the band it draws across a control, the menu that edits the
+        // connection and the matrix row that lists it should agree on what a
+        // source is called, and four copies would not.
+        const char* const kFamilyOrder[] = { "ENV", "LFO", "RND", "MACRO", "PERF" };
+    }
+
+    ModSourceDock::ModSourceDock (OpenSynthAudioProcessor& proc) : proc_ (proc)
+    {
+        addAndMakeVisible (detail_);
+        buildFamilies();
+        refreshBadges();
+        startTimerHz (4);              // slow poll: only the connection badges move
+    }
+
+    ModSourceDock::~ModSourceDock()
+    {
+        stopTimer();
+    }
+
+    void ModSourceDock::timerCallback()
+    {
+        refreshBadges();
+
+        // Once, on the first tick after the window is on screen: the tiles are
+        // laid out before they have a screen position, and this is the earliest
+        // point at which their real rectangles are known. A test that has to
+        // click one can then read them instead of re-deriving the layout - which
+        // is how the first attempt at this managed to miss every time.
+        if (! dumpedLayout_ && moddrag::traceEnabled() && isShowing() && ! tiles_.isEmpty())
+        {
+            dumpedLayout_ = true;
+            moddrag::trace ("dock        screen " + getScreenBounds().toString()
+                            + "  families " + juce::String ((int) families_.size())
+                            + "  showing " + juce::String (family_));
+            for (int i = 0; i < rail_.size(); ++i)
+                moddrag::trace ("rail " + rail_[i]->getButtonText() + "  screen "
+                                + rail_[i]->getScreenBounds().toString()
+                                + (i == family_ ? "  SELECTED" : ""));
+            for (auto* tile : tiles_)
+                moddrag::trace ("tile        " + tile->label() + "  screen "
+                                + tile->getScreenBounds().toString()
+                                + "  src " + juce::String (tile->source())
+                                + (tile->source() == member_ ? "  SELECTED" : ""));
+            for (int i = 0; i < detailPanels_.size(); ++i)
+                moddrag::trace ("detail      group " + juce::String (i) + "  screen "
+                                + detailPanels_[i]->getScreenBounds().toString());
+        }
+    }
+
+    void ModSourceDock::syncFromEngine()
+    {
+        for (auto* tile : tiles_)
+            tile->syncView();
+
+        if (detailView_ != nullptr)
+            detailView_->syncFromEngine();
+
+        for (auto* panel : detailPanels_)
+            panel->syncFromEngine();
+    }
+
+    void ModSourceDock::setDropHintVisible (bool on)
+    {
+        for (auto* panel : detailPanels_)
+            panel->setDropHintVisible (on);
+    }
+
+    void ModSourceDock::setShowInMatrixHandler (std::function<void()> fn)
+    {
+        matrixHandler_ = fn;
+        for (auto* panel : detailPanels_)
+            panel->setShowInMatrixHandler (fn);
+    }
+
+    void ModSourceDock::buildFamilies()
+    {
+        auto names = proc_.modulationSources();
+        if (names == builtFrom_)
+            return;
+
+        builtFrom_ = names;
+
+        // The engine hands these back alphabetically, which would interleave the
+        // LFOs with "lift" and put every performance control above the
+        // envelopes. Group first, then emit in the order a player reaches for.
+        std::vector<Family> found;
+        for (const auto& name : names)
+        {
+            const juce::String title (moddrag::familyOf (name));
+            Family* family = nullptr;
+            for (auto& candidate : found)
+                if (candidate.title == title)
+                {
+                    family = &candidate;
+                    break;
+                }
+
+            if (family == nullptr)
+            {
+                found.push_back ({ title, moddrag::colourForSource (name), {} });
+                family = &found.back();
+            }
+
+            family->members.push_back (name);
+        }
+
+        families_.clear();
+        for (const char* wanted : kFamilyOrder)
+            for (const auto& family : found)
+                if (family.title == juce::String (wanted))
+                    families_.push_back (family);
+
+        // Anything the engine grew that this file has never heard of still gets
+        // a rail button rather than being dropped on the floor.
+        for (const auto& family : found)
+        {
+            bool known = false;
+            for (const char* wanted : kFamilyOrder)
+                if (family.title == juce::String (wanted))
+                    known = true;
+            if (! known)
+                families_.push_back (family);
+        }
+
+        rail_.clear();
+        for (int i = 0; i < (int) families_.size(); ++i)
+        {
+            auto* button = new RailButton (families_[(size_t) i].title,
+                                           families_[(size_t) i].colour);
+            button->onClick = [this, i] { showFamily (i); };
+            addAndMakeVisible (*button);
+            rail_.add (button);
+        }
+
+        showFamily (0);
+    }
+
+    void ModSourceDock::showFamily (int index)
+    {
+        if (families_.empty())
+            return;
+
+        family_ = juce::jlimit (0, (int) families_.size() - 1, index);
+        for (int i = 0; i < rail_.size(); ++i)
+            rail_[i]->setToggleState (i == family_, juce::dontSendNotification);
+
+        // The selected source is not carried across families: "ENV 3" and
+        // "LFO 3" are different things and a dock that opened on the wrong one
+        // would look like it had ignored the click.
+        member_.clear();
+        rebuildTiles();
+        refreshBadges();
+
+        // Re-dump for the new family. The dump exists so a test can aim at a
+        // tile by reading where it is; one dump per family is what that needs,
+        // and it only happens when tracing is on.
+        dumpedLayout_ = false;
+
+        resized();
+        repaint();
+    }
+
+    void ModSourceDock::rebuildTiles()
+    {
+        tiles_.clear();
+
+        if (families_.empty())
+            return;
+
+        const Family& family = families_[(size_t) family_];
+
+        for (const auto& name : family.members)
+        {
+            std::unique_ptr<EngineView> view;
+            const int index = indexFromSource (name);
+            const juce::String kind (moddrag::familyOf (name));
+
+            if (! osui::viewsDisabled())
+            {
+                if (kind == "ENV" && index > 0)
+                    view = std::make_unique<EnvCurveView> (proc_, index);
+                else if (kind == "LFO" && index > 0)
+                    view = std::make_unique<LfoShapeView> (proc_, index);
+                else if (kind == "RND" && index > 0)
+                    view = std::make_unique<RandomShapeView> (proc_, index);
+                else if (kind == "MACRO" && index > 0)
+                    view = std::make_unique<MacroBarView> (proc_, index);
+                else
+                    view = std::make_unique<PerfGlyphView> (proc_, name, moddrag::sourceLabel (name));
+            }
+
+            auto* tile = new Tile (name, moddrag::sourceLabel (name), family.colour, std::move (view),
+                                   [this] (const std::string& source)
+                                   {
+                                       if (onDragSource != nullptr)
+                                           onDragSource (source);
+                                   });
+
+            tile->onPick_ = [this] (const std::string& source)
+            {
+                const Family& current = families_[(size_t) family_];
+                for (int i = 0; i < (int) current.members.size(); ++i)
+                    if (current.members[(size_t) i] == source)
+                    {
+                        selectMember (current, i);
+                        return;
+                    }
+            };
+
+            addAndMakeVisible (*tile);
+            tiles_.add (tile);
+        }
+
+        if (member_.empty() && ! family.members.empty())
+            member_ = family.members.front();
+
+        for (auto* tile : tiles_)
+            tile->setSelected (tile->source() == member_);
+
+        rebuildDetail();
+    }
+
+    void ModSourceDock::selectMember (const Family& family, int index)
+    {
+        if (index < 0 || index >= (int) family.members.size())
+            return;
+
+        const std::string& source = family.members[(size_t) index];
+        if (source == member_)
+            return;
+
+        member_ = source;
+        for (auto* tile : tiles_)
+            tile->setSelected (tile->source() == member_);
+
+        rebuildDetail();
+        resized();
+        repaint();
+    }
+
+    std::unique_ptr<EngineView> ModSourceDock::makeEditor (OpenSynthAudioProcessor& proc,
+                                                           const std::string& source)
+    {
+        if (osui::viewsDisabled())
+            return nullptr;
+
+        const int index = indexFromSource (source);
+        const juce::String kind (moddrag::familyOf (source));
+
+        // Only the LFO's shape is editable, and only the LFO's editor is worth
+        // 268px. An envelope's shape is its six times and three powers, all of
+        // which are already knobs to the right - vital draws no curve in its own
+        // envelope panel for that reason - so the curve here is a readout of
+        // what those knobs add up to. A random source has a style, not a curve;
+        // its legend belongs in the tile where it is a comparison, not here
+        // where it would be one picture of four possibilities.
+        if (kind == "LFO" && index > 0)
+            return std::make_unique<LfoCurveEditor> (proc, index);
+        if (kind == "ENV" && index > 0)
+            return std::make_unique<EnvCurveView> (proc, index);
+
+        return nullptr;
+    }
+
+    void ModSourceDock::rebuildDetail()
+    {
+        if (member_ == detailFor_)
+            return;
+
+        detailFor_ = member_;
+        detailPanels_.clear();
+        detailCols_.clear();
+        detailView_ = makeEditor (proc_, member_);
+        if (detailView_ != nullptr)
+        {
+            detailView_->setCaptionVisible (true);
+            detail_.addAndMakeVisible (*detailView_);
+        }
+
+        const Layout layout = dockLayoutFor (member_);
+        const Accent accent = osui::accentForName (member_);
+
+        for (const auto& group : layout)
+        {
+            if (group.params.empty())
+                continue;
+
+            // One group per panel, no title bar, and the panels sit side by
+            // side. Stacking them the way a page does would need a row of
+            // height for each, and the dock has one row to give.
+            //
+            // fitColumns: a page gives "LFO RATE" enough width for four
+            // dropdowns; a third of the dock's width does not, and four 60px
+            // dropdowns show the first letter of "Trigger". The band is 96px
+            // tall, which is two rows of short cells, so the group wraps
+            // instead - the panel is the only thing that knows both numbers.
+            auto* panel = new ParamPanel (proc_, group.title, Layout { group }, accent,
+                                          std::string(), 8, false, true);
+            panel->setShowInMatrixHandler (matrixHandler_);
+            detail_.addAndMakeVisible (*panel);
+            detailPanels_.add (panel);
+
+            const int count = (int) group.params.size();
+            detailCols_.push_back (group.columns > 0 ? juce::jmin (count, group.columns) : count);
+        }
+
+        // A source with no parameters (a wheel, a note number) has nothing to
+        // put here, and an empty band would cost 100px of a page for nothing.
+        jassert (detailPanels_.isEmpty() || ! detailCols_.empty());
+    }
+
+    void ModSourceDock::layoutTiles (juce::Rectangle<int> area)
+    {
+        const int n = tiles_.size();
+        if (n <= 0)
+            return;
+
+        // Capped and centred. Four macros sharing the full width are four 250px
+        // cards holding a 40px bar, and a family with two members would be worse:
+        // the same mistake as a dropdown given 500px to hold the word "Analog".
+        // A cap keeps a card the size of its content, and centring keeps the row
+        // from looking like it fell over to the left.
+        constexpr int kMaxTileW = 208;
+        const int gaps = kDockTileGap * (n - 1);
+        const int share = juce::jmax (40, (area.getWidth() - gaps) / n);
+        const int width = juce::jmin (share, kMaxTileW);
+        int x = area.getX() + juce::jmax (0, (area.getWidth() - (width * n + gaps)) / 2);
+
+        for (int i = 0; i < n; ++i)
+        {
+            tiles_[i]->setBounds (x, area.getY(), width, area.getHeight());
+            x += width + kDockTileGap;
+        }
+    }
+
+    void ModSourceDock::layoutDetail()
+    {
+        if (detailView_ != nullptr)
+        {
+            // The curve takes a fixed width rather than a share, so it does not
+            // change size when the selected source changes from LFO 1 to LFO 4 -
+            // a picture that resizes between one click and the next reads as a
+            // different picture.
+            const int w = juce::jmin (osui::metrics::kDockEditorW,
+                                      juce::jmax (0, detail_.getWidth() - 240));
+            detailView_->setBounds (0, 0, w, detail_.getHeight());
+            detailViewOffset_ = w + kDockDetailGap;
+        }
+        else
+        {
+            detailViewOffset_ = 0;
+        }
+
+        const int n = detailPanels_.size();
+        if (n <= 0)
+            return;
+
+        int totalCols = 0;
+        for (int cols : detailCols_)
+            totalCols += cols;
+        if (totalCols <= 0)
+            totalCols = 1;
+
+        const int avail = juce::jmax (1, detail_.getWidth() - detailViewOffset_);
+        const int gaps = kDockDetailGap * (n - 1);
+        const int usable = juce::jmax (1, avail - gaps);
+
+        // Per column, for the same reason the tiles are capped: a macro has one
+        // group of one control, and stretched across the row it was a 900px box
+        // holding a single knob. Nine columns of an envelope still get their
+        // share, because nine columns is wider than the cap.
+        constexpr int kMaxColW = 104;
+        std::vector<int> widths ((size_t) n, 0);
+        int total = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            widths[(size_t) i] = juce::jmin (
+                juce::roundToInt ((double) usable * (double) detailCols_[(size_t) i] / (double) totalCols),
+                detailCols_[(size_t) i] * kMaxColW);
+            total += widths[(size_t) i];
+        }
+
+        int x = detailViewOffset_ + juce::jmax (0, (avail - total - gaps) / 2);
+        for (int i = 0; i < n; ++i)
+        {
+            detailPanels_[i]->setBounds (x, 0, juce::jmax (30, widths[(size_t) i]), detail_.getHeight());
+            x += widths[(size_t) i] + kDockDetailGap;
+        }
+    }
+
+    void ModSourceDock::refreshBadges()
+    {
+        std::map<std::string, int> counts;
+        for (const auto& link : proc_.modulationLinks())
+            if (! link.bypassed)
+                ++counts[link.source];
+
+        for (auto* tile : tiles_)
+        {
+            const auto it = counts.find (tile->source());
+            tile->setCount (it == counts.end() ? 0 : it->second);
+        }
+    }
+
+    void ModSourceDock::resized()
+    {
+        auto r = getLocalBounds().reduced (osui::metrics::kDockPad);
+        r.removeFromTop (osui::metrics::kDockHeaderH);
+
+        auto rail = r.removeFromLeft (osui::metrics::kDockRailW);
+        r.removeFromLeft (osui::metrics::kDockGap);
+
+        const int railTotal = rail_.size() * (kDockRailH + kDockRailGap) - kDockRailGap;
+        int y = rail.getY() + juce::jmax (0, (rail.getHeight() - railTotal) / 2);
+        for (auto* button : rail_)
+        {
+            button->setBounds (rail.getX(), y, rail.getWidth(), kDockRailH);
+            y += kDockRailH + kDockRailGap;
+        }
+
+        // No parameters to show means no detail band, and the tiles grow into
+        // the space instead of leaving a hole above the keyboard.
+        const bool hasDetail = ! detailPanels_.isEmpty();
+        detail_.setVisible (hasDetail);
+
+        auto tilesArea = hasDetail ? r.removeFromTop (osui::metrics::kDockTileH) : r;
+        layoutTiles (tilesArea);
+
+        if (hasDetail)
+        {
+            r.removeFromTop (osui::metrics::kDockGap);
+            detail_.setBounds (r);
+            layoutDetail();
+        }
+    }
+
+    void ModSourceDock::paint (juce::Graphics& g)
+    {
+        g.fillAll (osui::kWidgetBg.darker (0.35f));
+
+        // A hairline along the top, so the dock reads as a rail the pages sit
+        // on rather than as the last band of the page above it.
+        g.setColour (osui::kBody.withAlpha (0.4f));
+        g.fillRect (0, 0, getWidth(), 1);
+
+        auto header = getLocalBounds().reduced (osui::metrics::kDockPad, 0)
+                                     .removeFromTop (osui::metrics::kDockHeaderH);
+        g.setColour (osui::kBodyText.withAlpha (0.7f));
+        g.setFont (osui::labelFont (9.0f));
+        g.drawText ("MOD SOURCES", header, juce::Justification::centredLeft, false);
+
+        g.setColour (osui::kBodyText.withAlpha (0.45f));
+        g.drawText ("drag a tile onto any control   -   click a tile to edit it",
+                    header, juce::Justification::centredRight, false);
+    }
 }
 
 // ============================================================================
@@ -499,7 +848,7 @@ OpenSynthEditor::OpenSynthEditor (OpenSynthAudioProcessor& proc)
     : juce::AudioProcessorEditor (&proc),
       proc_ (proc),
       bar_ (proc),
-      rack_ (proc),
+      dock_ (proc),
       keyboard_ (*proc.engine().getKeyboardState(),
                  juce::MidiKeyboardComponent::horizontalKeyboard)
 {
@@ -520,19 +869,31 @@ OpenSynthEditor::OpenSynthEditor (OpenSynthAudioProcessor& proc)
     reportPanel_->onSettingsChanged = [this] { bar_.refresh(); };
     addChildComponent (*reportPanel_);
 
-    // The rack lets you switch an effect on, or ride its dry/wet, without
-    // leaving the tab you are on; its button jumps to the full FX page.
-    addAndMakeVisible (rack_);
-    rack_.onOpenFx = [this]
+    // The dock sits along the bottom of the window, outside the tabs, not above
+    // the pages. Dragging a source onto a control is the gesture the whole
+    // editor is arranged around, so the things you drag have to stay reachable
+    // while the thing you drag onto goes past on one of the four pages.
+    //
+    // It is a dock and not a strip down the side because a modulator has two
+    // useful facts - the curve it produces and the numbers that shape it - and
+    // 88px of width could hold neither. Across the bottom there is room for
+    // both, and the pages lose height instead of width; a page can scroll,
+    // and a wavetable that is 200px narrower cannot be read at all.
+    //
+    // There is still no standing strip for the effects. There used to be - nine
+    // cells of on/off and dry/wet under the toolbar - and it was the wrong shape
+    // for the job: every one of those controls already sits on the FX page in
+    // its own panel header and MIX group.
+    addAndMakeVisible (dock_);
+    dock_.onDragSource = [this] (const std::string& source)
     {
-        const auto names = tabs_.getTabbedButtonBar().getTabNames();
-        for (int i = 0; i < names.size(); ++i)
-            if (names[i].equalsIgnoreCase ("FX"))
-                tabs_.setCurrentTabIndex (i);
+        if (source.empty())
+            setDropHintVisible (false);
+        else
+            setDropHintVisible (true);
     };
 
-    tabs_.setTabBarDepth (osui::metrics::kTabHeight);
-    tabs_.setOutline (0);
+    tabs_.setTabBarDepth (osui::metrics::kTabHeight);    tabs_.setOutline (0);
     tabs_.setColour (juce::TabbedComponent::backgroundColourId, osui::kPageBg);
     tabs_.setColour (juce::TabbedComponent::outlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible (tabs_);
@@ -552,6 +913,11 @@ OpenSynthEditor::OpenSynthEditor (OpenSynthAudioProcessor& proc)
     addAndMakeVisible (keyboard_);
 
     buildPages();
+
+    // Installed once the pages exist, because it is applied to the cells that
+    // are already there. The matrix is a tab like any other, so the callback
+    // names it rather than indexing it.
+    setShowInMatrixHandler ([this] { showPage ("MATRIX"); });
 
     // OPEN_SYNTH_TAB=ENV opens straight to that page. Useful when checking a
     // layout, and for anyone who always wants to land on the same tab.
@@ -600,108 +966,103 @@ void OpenSynthEditor::buildPages()
         pages_.push_back (page);
     };
 
-    // ---- OSC ---------------------------------------------------------------
+    auto addModulePage = [this] (const juce::String& name, osui::ModulePage* page)
     {
-        auto* page = new osui::ParamPage (proc_);
+        tabs_.addTab (name, osui::kPageBg, page, true);
+        modulePages_.push_back (page);
+    };
+
+    auto claim = [&claimed] (const osui::Layout& layout)
+    {
+        for (const auto& group : layout)
+            for (const auto& name : group.params)
+                claimed.insert (name);
+    };
+
+    // The dock owns every modulator's parameters, and one of them is on screen
+    // at a time. They are reachable - the dock has a tile for each, and clicking
+    // it brings its knobs up - so the catch-all group on the last page must not
+    // offer a second, always-visible copy of all seventy of them.
+    for (const auto& source : proc_.modulationSources())
+        claim (osui::dockLayoutFor (source));
+
+    // ---- OSC ---------------------------------------------------------------
+    //  All four pictures stay on screen; the knobs take turns underneath them.
+    //  The alternative was tried and measured: four panels of twenty-nine
+    //  parameters each, sharing one page, put 25px in a knob cell - and a knob
+    //  cell spends that much on its caption and readout before the dial gets
+    //  anything, which is why the old oscillator page drew no dials at all.
+    {
+        auto* page = new osui::ModulePage (proc_);
+
         for (int i = 1; i <= 3; ++i)
         {
             const auto n = std::to_string (i);
-            auto& panel = addPanel (*page, "OSC " + juce::String (i), osui::oscLayout (i),
-                                    osui::kAccentOsc, "osc_" + n + "_on");
-            // Serum and Vital both let you scrub the frame on the waveform, so
-            // the picture doubles as the wave-frame control. It no longer has to
-            // be short to protect the knobs: the panel asks for the height its
-            // 29 parameters need and the picture is added on top of that.
+            auto layout = osui::oscLayout (i);
+            std::unique_ptr<osui::EngineView> view;
             if (! osui::viewsDisabled())
-                panel.setHeaderView (std::make_unique<osui::WaveView> (proc_, i),
-                                     osui::metrics::kWaveView);
+                view = std::make_unique<osui::WaveView> (proc_, i);
+
+            // Scrubbing the picture is how Serum and Vital move the wave frame,
+            // so the visible wavetable doubles as the wave-frame control.
+            page->addModule ("OSC " + juce::String (i), layout, osui::kAccentOsc,
+                             "osc_" + n + "_on", std::move (view));
+            claim (layout);
         }
-        // The noise layer names an external sample, so show which one loaded and
-        // its shape - otherwise a missing reference is silent with no explanation.
-        auto& samplePanel = addPanel (*page, "SAMPLE", osui::sampleLayout(),
-                                      osui::kAccentOsc, "sample_on");
-        if (! osui::viewsDisabled())
-            samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_),
-                                       osui::metrics::kSampleView);
-        addPage ("OSC", page, 2);
+
+        {
+            // The noise layer names an external sample, so show which one loaded
+            // and its shape - otherwise a missing reference is silent with no
+            // explanation.
+            auto layout = osui::sampleLayout();
+            std::unique_ptr<osui::EngineView> view;
+            if (! osui::viewsDisabled())
+                view = std::make_unique<osui::SampleView> (proc_);
+            page->addModule ("SAMPLE", layout, osui::kAccentOsc, "sample_on", std::move (view));
+            claim (layout);
+        }
+
+        addModulePage ("OSC", page);
     }
 
     // ---- FILTER ------------------------------------------------------------
     {
-        auto* page = new osui::ParamPage (proc_);
+        auto* page = new osui::ModulePage (proc_);
+
         for (int i = 1; i <= 2; ++i)
         {
             const auto n = std::to_string (i);
-            addPanel (*page, "FILTER " + juce::String (i),
-                      osui::filterLayout ("filter_" + n + "_"),
-                      osui::kAccentFilter, "filter_" + n + "_on");
-        }
-        addPanel (*page, "FILTER FX", osui::filterLayout ("filter_fx_"),
-                  osui::kAccentFilter, "filter_fx_on");
-        addPage ("FILTER", page, 3);
-    }
-
-    // ---- ENVELOPES ---------------------------------------------------------
-    {
-        auto* page = new osui::ParamPage (proc_);
-        for (int i = 1; i <= 6; ++i)
-        {
-            auto& panel = addPanel (*page, "ENV " + juce::String (i), osui::envLayout (i),
-                                    osui::kAccentEnv);
+            auto layout = osui::filterLayout ("filter_" + n + "_");
+            std::unique_ptr<osui::EngineView> view;
             if (! osui::viewsDisabled())
-                panel.setHeaderView (std::make_unique<osui::EnvCurveView> (proc_, i),
-                                     osui::metrics::kShapeView);
-        }
-        addPage ("ENV", page, 3);
-    }
+                view = std::make_unique<osui::FilterResponseView> (proc_, i);
 
-    // ---- MODULATION SOURCES (LFOs + random) --------------------------------
-    //  One tab, not two. Twelve panels fit because the page scrolls and each
-    //  panel asks for its own height: the LFOs that carry a shape view are taller
-    //  than the random sources, which hold fewer controls and draw no picture.
-    //  Neither number is chosen per panel any more - before there was somewhere
-    //  to put the overflow, the only way past twelve panels on a fixed page was
-    //  to hand out height by hand, and getting it wrong is what made the knobs
-    //  disappear when this was first tried.
-    {
-        auto* page = new osui::ParamPage (proc_);
-        for (int i = 1; i <= 4; ++i)
+            page->addModule ("FILTER " + juce::String (i), layout, osui::kAccentFilter,
+                             "filter_" + n + "_on", std::move (view));
+            claim (layout);
+        }
+
         {
-            auto& panel = addPanel (*page, "LFO " + juce::String (i), osui::lfoLayout (i),
-                                    osui::kAccentLfo, std::string());
-            // The shape is engine state, not a parameter, so the picture is the
-            // only place it is visible at all.
-            if (! osui::viewsDisabled())
-                panel.setHeaderView (std::make_unique<osui::LfoShapeView> (proc_, i),
-                                     osui::metrics::kShapeView);
+            // The post-filter effect has no response of its own to draw: it is
+            // the two filters above it, chained, with an extra control or two.
+            // It also has no serial input - only filters 1 and 2 can be fed from
+            // each other - so it asks for the shorter layout rather than naming
+            // a control this build never creates.
+            auto layout = osui::filterLayout ("filter_fx_", false);
+            page->addModule ("FILTER FX", layout, osui::kAccentFilter, "filter_fx_on", nullptr);
+            claim (layout);
         }
-        for (int i = 5; i <= 8; ++i)
-            addPanel (*page, "LFO " + juce::String (i), osui::lfoLayout (i),
-                      osui::kAccentLfo, std::string());
-        for (int i = 1; i <= 4; ++i)
-            addPanel (*page, "RANDOM " + juce::String (i), osui::randomLayout (i),
-                      osui::kAccentRandom, std::string());
-        addPage ("MOD", page, 4);
-    }
 
-    // ---- MODULATION MATRIX -------------------------------------------------
-    {
-        matrixPage_ = new osui::MatrixPage (proc_);
-        tabs_.addTab ("MATRIX", osui::kPageBg, matrixPage_, true);
-        for (const auto& kv : proc_.engine().getControls())
-            if (kv.first.compare (0, 11, "modulation_") == 0)
-                claimed.insert (kv.first);
+        addModulePage ("FILTER", page);
     }
 
     // ---- FX ----------------------------------------------------------------
-    //  Nine panels, five wide. A row is as tall as the tallest panel on it, and
-    //  each panel asks for the height its own groups need, so the reverb's six
-    //  groups and the distortion's three no longer have to be reconciled by hand:
-    //  the row grows to fit the reverb and the distortion simply has more air.
-    //  The trade is that each panel is narrow, so the groups that want five cells
-    //  across have less width per cell than they would on a page of four.
+    //  Nine effects behind one small tab strip, so each gets the page's full
+    //  width. Five across was the old shape and it made every panel narrow
+    //  enough that the groups wanting five cells had less width per cell than
+    //  a knob needs.
     {
-        auto* page = new osui::ParamPage (proc_);
+        auto* page = new osui::ModulePage (proc_);
         struct Fx { const char* title; const char* prefix; osui::Layout layout;
                     osui::Accent accent; };
         const Fx effects[] = {
@@ -716,25 +1077,39 @@ void OpenSynthEditor::buildPages()
             { "SHIFT",      "frequency_shifter_", osui::frequencyShifterLayout(),
               osui::kAccentFx },
         };
+
         for (const auto& fx : effects)
-            addPanel (*page, fx.title, fx.layout, fx.accent,
-                      std::string (fx.prefix) + "on");
-        addPage ("FX", page, 5);
+        {
+            page->addModule (fx.title, fx.layout, fx.accent, std::string (fx.prefix) + "on", nullptr);
+            claim (fx.layout);
+        }
+
+        addModulePage ("FX", page);
+    }
+
+    // ---- MODULATION MATRIX -------------------------------------------------
+    {
+        matrixPage_ = new osui::MatrixPage (proc_);
+        tabs_.addTab ("MATRIX", osui::kPageBg, matrixPage_, true);
+        for (const auto& kv : proc_.engine().getControls())
+            if (kv.first.compare (0, 11, "modulation_") == 0)
+                claimed.insert (kv.first);
     }
 
     // ---- VOICE + everything else -------------------------------------------
+    //  The macros are the dock's now, so they are not repeated here. Everything
+    //  else that is not a source or an effect lives on this page, including the
+    //  catch-all group that guarantees the editor cannot silently lose a
+    //  parameter when the engine gains one.
     {
         auto* page = new osui::ParamPage (proc_);
         addPanel (*page, "VOICE",      osui::voiceLayout(),      osui::kAccentVoice);
         addPanel (*page, "PORTAMENTO", osui::portamentoLayout(), osui::kAccentVoice);
-        addPanel (*page, "MACROS",     osui::macroLayout(),      osui::kAccentVoice);
         addPanel (*page, "WHEELS",     osui::wheelsLayout(),     osui::kAccentVoice);
         addPanel (*page, "GLOBAL",     osui::globalLayout(),     osui::kAccentVoice);
         // the wavetable view switches, moved off the oscillator panels
         addPanel (*page, "DISPLAY",    osui::displayLayout(),    osui::kAccentVoice);
 
-        // Anything the layouts above did not name. This is what guarantees the
-        // editor cannot silently lose a parameter when the engine gains one.
         std::vector<std::string> leftover;
         for (const auto& kv : proc_.engine().getControls())
             if (claimed.count (kv.first) == 0)
@@ -747,7 +1122,7 @@ void OpenSynthEditor::buildPages()
             addPanel (*page, "MORE", more, osui::kAccentVoice);
         }
 
-        addPage ("VOICE", page, 4);
+        addPage ("VOICE", page, 3);
     }
 }
 
@@ -756,10 +1131,14 @@ void OpenSynthEditor::timerCallback()
     for (auto* p : pages_)
         p->syncFromEngine();
 
+    for (auto* p : modulePages_)
+        p->syncFromEngine();
+
+    dock_.syncFromEngine();
+
     if (matrixPage_ != nullptr)
         matrixPage_->syncFromEngine();
 
-    rack_.refresh();
     bar_.refresh();
 
     // The import that wrote the report may have come from anywhere - the
@@ -776,8 +1155,14 @@ void OpenSynthEditor::resized()
 {
     auto r = getLocalBounds();
     bar_.setBounds (r.removeFromTop (osui::metrics::kBarHeight));
-    rack_.setBounds (r.removeFromTop (osui::metrics::kRackHeight));
     keyboard_.setBounds (r.removeFromBottom (osui::metrics::kKeyboardHeight));
+
+    // The dock sits between the pages and the keyboard. Above the keyboard
+    // rather than below it because it is part of the instrument, not part of
+    // the input: everything that is edited is above the keys, and the keys are
+    // the one strip that never has anything under it.
+    dock_.setBounds (r.removeFromBottom (osui::metrics::kDockHeight));
+
     tabs_.setBounds (r);
 
     // Full window, including the bar and the keyboard: the report is about this
@@ -785,6 +1170,64 @@ void OpenSynthEditor::resized()
     // patch the user is being told is incomplete.
     if (reportPanel_ != nullptr)
         reportPanel_->setBounds (getLocalBounds());
+}
+
+// ---- modulation drag, seen from the container ------------------------------
+// These two brackets are what makes the drop targets legible before the user has
+// picked one: for the length of a drag, every control that could take the source
+// wears an outline. Doing it here rather than in the source chip means it also
+// covers a drag that ends outside the window, which is where a dropped gesture
+// most often dies.
+void OpenSynthEditor::dragOperationStarted (const juce::DragAndDropTarget::SourceDetails& details)
+{
+    osui::moddrag::trace ("dragStart   " + osui::moddrag::sourceIn (details.description));
+
+    if (osui::moddrag::sourceIn (details.description).isNotEmpty())
+        setDropHintVisible (true);
+}
+
+void OpenSynthEditor::dragOperationEnded (const juce::DragAndDropTarget::SourceDetails& details)
+{
+    osui::moddrag::trace ("dragEnd     " + osui::moddrag::sourceIn (details.description));
+    juce::ignoreUnused (details);
+    setDropHintVisible (false);
+}
+
+void OpenSynthEditor::setDropHintVisible (bool on)
+{
+    for (auto* page : pages_)
+        page->setDropHintVisible (on);
+
+    for (auto* page : modulePages_)
+        page->setDropHintVisible (on);
+
+    // The dock's own knobs take drops too, and it is the one place where the
+    // source and the destination are on screen together.
+    dock_.setDropHintVisible (on);
+}
+
+void OpenSynthEditor::setShowInMatrixHandler (std::function<void()> fn)
+{
+    for (auto* page : pages_)
+        page->setShowInMatrixHandler (fn);
+
+    for (auto* page : modulePages_)
+        page->setShowInMatrixHandler (fn);
+
+    dock_.setShowInMatrixHandler (fn);
+}
+
+void OpenSynthEditor::showPage (const juce::String& name)
+{
+    const auto names = tabs_.getTabbedButtonBar().getTabNames();
+    for (int i = 0; i < names.size(); ++i)
+    {
+        if (names[i].equalsIgnoreCase (name))
+        {
+            tabs_.setCurrentTabIndex (i);
+            return;
+        }
+    }
 }
 
 void OpenSynthEditor::openReport()

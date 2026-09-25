@@ -38,9 +38,12 @@ namespace osui
                     const Layout& layout,
                     Accent accent,
                     const std::string& onParam = std::string(),
-                    int maxColumnsPerGroup = 8)
+                    int maxColumnsPerGroup = 8,
+                    bool showHeader = true,
+                    bool fitColumns = false)
             : proc_ (proc), title_ (std::move (title)), accent_ (accent),
-              maxColumns_ (juce::jmax (1, maxColumnsPerGroup))
+              maxColumns_ (juce::jmax (1, maxColumnsPerGroup)), showHeader_ (showHeader),
+              fitColumns_ (fitColumns)
         {
             if (! onParam.empty() && hasEngineControl (proc, onParam))
             {
@@ -166,14 +169,48 @@ namespace osui
                     c->setAlpha (moduleOn_ ? 1.0f : 0.42f);
                 repaint();
             }
+
+            // Once, after the panel is on screen, so a test can find a drop
+            // target by reading its rectangle rather than by deriving the layout
+            // from three levels of arithmetic and getting it wrong.
+            if (! dumpedLayout_ && moddrag::traceEnabled() && isShowing())
+            {
+                dumpedLayout_ = true;
+                for (auto* c : cells_)
+                    if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (c))
+                        if (target->acceptsDrop())
+                            moddrag::trace ("dest        " + juce::String (target->destination())
+                                            + "  screen " + c->getScreenBounds().toString());
+            }
+        }
+
+        // While a source is being dragged, every control that could take it
+        // wears a quiet outline. Without that the drag is a guess: the engine
+        // knows which controls have a modulation input and the user does not.
+        void setDropHintVisible (bool on)
+        {
+            for (auto* c : cells_)
+                if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (c))
+                    on ? target->beginDragHint() : target->endDragHint();
+        }
+
+        // Where a cell's "Show in matrix" goes. Applied to the cells that exist
+        // now, which is why the editor calls it after the pages are built - the
+        // alternative is threading the callback through every cell constructor,
+        // and every layout function that makes one.
+        void setShowInMatrixHandler (std::function<void()> fn)
+        {
+            for (auto* c : cells_)
+                if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (c))
+                    target->setShowInMatrixHandler (fn);
         }
 
         void resized() override
         {
             auto r = getLocalBounds();
-            auto header = r.removeFromTop (osui::metrics::kPanelHeader);
-
-            if (onSwitch_ != nullptr)
+            auto header = showHeader_ ? r.removeFromTop (osui::metrics::kPanelHeader)
+                                      : juce::Rectangle<int> (r.getX(), r.getY(), r.getWidth(), 0);
+            if (onSwitch_ != nullptr && showHeader_)
             {
                 const int d = juce::jmin (header.getHeight() - 6, 15);
                 onSwitch_->setBounds (juce::Rectangle<int> (d, d)
@@ -221,7 +258,12 @@ namespace osui
 
             for (size_t i = 0; i < rows_.size(); ++i)
             {
-                cols[i] = columnsFor (rows_[i], content.getWidth());
+                // The caption is not the group's, so it is not in its budget:
+                // handing the whole band to a group that also has a title line
+                // would let it pick a column count one row too tall.
+                const int groupBudget = content.getHeight()
+                                      - (rows_[i].label != nullptr ? osui::metrics::kGroupCaption : 0);
+                cols[i] = columnsFor (rows_[i], content.getWidth(), groupBudget);
                 gridRows_[i] = gridRows (rows_[i], cols[i]);
                 groupH[i] = groupHeight (rows_[i], cols[i]);
 
@@ -242,8 +284,46 @@ namespace osui
             // under-sized panel is a clipped knob rather than an invisible one.
             const double factor = (double) avail / (double) idealTotal;
 
+            // A group never grows past the size this project calls a readable
+            // knob. A page that hands this panel more room than it asked for is
+            // matching a taller panel beside it, and letting the difference run
+            // all the way in would put a 94px dial in the short panel on the
+            // same row as a 41px dial in the tall one.
+            auto blocksFor = [&] (size_t i)
+            {
+                const int captionH = rows_[i].label != nullptr ? osui::metrics::kGroupCaption : 0;
+                const int naturalH = captionH + juce::roundToInt (groupH[i] * factor);
+                const int capH = captionH + gridRows_[i] * osui::metrics::kGoodCellH;
+
+                // The floor is kMinCellH only where there is a dial to lose. A
+                // group of dropdowns is happy at kShortCellH, and demanding the
+                // knob floor for it was not merely wasteful: in the dock's 96px
+                // band, a two-row group of dropdowns asked for 12 + 2*48 = 108px
+                // and got 92, so the cap pushed the second row off the bottom.
+                const int perRow = juce::jmin (osui::metrics::kMinCellH,
+                                               juce::jmax (1, groupH[i] / juce::jmax (1, gridRows_[i])));
+                const int minH = captionH + gridRows_[i] * perRow;
+                return juce::jlimit (minH, capH, naturalH);
+            };
+
+            int planned = 0;
+            for (size_t i = 0; i < rows_.size(); ++i)
+                planned += blocksFor (i);
+
             dividers_.clear();
-            int y = content.getY();
+            // What is left over after the cap normally becomes air, split above
+            // and below, which is the difference between a panel that looks
+            // centred and one that looks unfinished. Only up to a point: a big
+            // leftover means this panel was stretched to a taller neighbour's
+            // height, and centring content that short inside a box that tall
+            // pushes its first group past the fold. That is how the GLOBAL panel
+            // came to draw nothing at all - it shared a row with a seven-row
+            // MORE, its two groups landed 380px down, and the page only ever
+            // showed its title bar. So a small leftover is centred and a large
+            // one gets one caption of air at the top, with the rest falling
+            // under the last group where scrolling already reaches it.
+            const int air = juce::jmax (0, content.getHeight() - planned);
+            int y = content.getY() + juce::jmin (air / 2, osui::metrics::kGroupCaption);
             for (size_t i = 0; i < rows_.size(); ++i)
             {
                 auto& row = rows_[i];
@@ -252,8 +332,7 @@ namespace osui
                     row.label->setVisible (true);
 
                 auto block = juce::Rectangle<int> (content.getX(), y, content.getWidth(),
-                                                   juce::jmax (gridRows_[i] * osui::metrics::kMinCellH,
-                                                               juce::roundToInt (groupH[i] * factor)));
+                                                   blocksFor (i));
                 if (row.label != nullptr)
                     row.label->setBounds (block.removeFromTop (captionH).reduced (6, 0));
 
@@ -273,23 +352,30 @@ namespace osui
         void paint (juce::Graphics& g) override
         {
             auto full = getLocalBounds().toFloat().reduced (0.5f);
-            auto header = full.removeFromTop ((float) osui::metrics::kPanelHeader);
 
             g.setColour (osui::kWidgetBg);
             g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 5.0f);
 
-            g.setColour (osui::kHeadingBg.withAlpha (moduleOn_ ? 1.0f : 0.6f));
-            g.fillRoundedRectangle (header, 5.0f);
-            g.setColour (osui::kWidgetBg);
-            g.fillRect (header.withTop (header.getBottom() - 5.0f));
+            // No header: the caller is a tab strip or a dock row that already
+            // names this module, and 22px of title bar on top of a 96px row of
+            // knobs is 22px the knobs do not get.
+            if (showHeader_)
+            {
+                auto header = full.removeFromTop ((float) osui::metrics::kPanelHeader);
 
-            g.setColour (accent_.base.withAlpha (moduleOn_ ? 1.0f : 0.4f));
-            g.fillRoundedRectangle (header.withWidth (3.0f), 1.5f);
+                g.setColour (osui::kHeadingBg.withAlpha (moduleOn_ ? 1.0f : 0.6f));
+                g.fillRoundedRectangle (header, 5.0f);
+                g.setColour (osui::kWidgetBg);
+                g.fillRect (header.withTop (header.getBottom() - 5.0f));
 
-            g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
-            g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
-            g.drawText (title_, header.withTrimmedLeft (8).withTrimmedRight (22),
-                        juce::Justification::centredLeft, false);
+                g.setColour (accent_.base.withAlpha (moduleOn_ ? 1.0f : 0.4f));
+                g.fillRoundedRectangle (header.withWidth (3.0f), 1.5f);
+
+                g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
+                g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+                g.drawText (title_, header.withTrimmedLeft (8).withTrimmedRight (22),
+                            juce::Justification::centredLeft, false);
+            }
 
             g.setColour (accent_.base.withAlpha (moduleOn_ ? 0.35f : 0.12f));
             g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 5.0f, 1.0f);
@@ -324,14 +410,17 @@ namespace osui
             {
                 if (row.label != nullptr)
                     content += osui::metrics::kGroupCaption;
-                content += groupHeight (row, columnsFor (row, contentWidth));
+                // No height to fit, so the column count is chosen on width
+                // alone - naturalHeight is what a page asks before deciding how
+                // much to give, and a page scrolls rather than wrapping groups.
+                content += groupHeight (row, columnsFor (row, contentWidth, kNoHeightLimit));
             }
 
             if (content == 0)
                 content = osui::metrics::kGroupCaption + osui::metrics::kGoodCellH;
 
             // 4 = the two pixels resized() takes off the top and the bottom
-            return osui::metrics::kPanelHeader + content + 4;
+            return (showHeader_ ? osui::metrics::kPanelHeader : 0) + content + 4;
         }
 
     private:
@@ -344,6 +433,10 @@ namespace osui
             std::vector<int> ideal;                   // per cell, what it needs vertically
             int columns = 0;
         };
+
+        // "Do not care how tall you have to be" for a caller that is measuring
+        // rather than placing.
+        static constexpr int kNoHeightLimit = 1 << 20;
 
         static int gridRows (const Row& row, int cols)
         {
@@ -374,35 +467,68 @@ namespace osui
         // The layout's column count wins when it has one; otherwise pick the one
         // that leaves the biggest knob, with a floor on the cell size so the
         // readout and dropdowns do not collapse into ellipses.
-        int columnsFor (const Row& row, int availableWidth) const
+        //
+        // `fitColumns_` overrides even an explicit count, and only the dock sets
+        // it. A page group is sized for a page; the dock hands the same groups
+        // less height and a third of the width, where "LFO RATE" in four columns
+        // is four dropdowns 60px wide - and 60px of dropdown shows the first
+        // letter of "Trigger". So the count is chosen from both budgets: rows
+        // must fit `availableHeight`, and each column must be wide enough to
+        // read. When those two disagree the height wins, because a cell that is
+        // narrow is legible-ish and a cell that is off the bottom is gone.
+        int columnsFor (const Row& row, int availableWidth, int availableHeight) const
         {
             const int n = (int) row.comps.size();
             if (n <= 0)
                 return 1;
 
             const int cap = juce::jmin (n, juce::jmax (row.columns, maxColumns_));
-            if (row.columns > 0)
+            if (row.columns > 0 && ! fitColumns_)
                 return juce::jmin (n, row.columns);
 
             constexpr double minCellW = 46.0;
-            int best = juce::jmin (n, maxColumns_);
-            double bestScore = -1.0e9;
-            for (int c = 1; c <= cap; ++c)
+            if (! fitColumns_)
             {
-                const int rows = (n + c - 1) / c;
-                const double cellW = availableWidth / (double) c;
-                const double cellH = 64.0;             // the panel divides the height later
-                const double knob = juce::jmin (cellW, cellH - 28.0);
-                double score = knob;
-                if (cellW < minCellW)
-                    score -= (minCellW - cellW) * 1.2;
-                if (score > bestScore)
+                int best = juce::jmin (n, maxColumns_);
+                double bestScore = -1.0e9;
+                for (int c = 1; c <= cap; ++c)
                 {
-                    bestScore = score;
-                    best = c;
+                    const int rows = (n + c - 1) / c;
+                    const double cellW = availableWidth / (double) c;
+                    const double cellH = 64.0;         // the panel divides the height later
+                    const double knob = juce::jmin (cellW, cellH - 28.0);
+                    double score = knob;
+                    if (cellW < minCellW)
+                        score -= (minCellW - cellW) * 1.2;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        best = c;
+                    }
                 }
+                return juce::jmax (1, best);
             }
-            return juce::jmax (1, best);
+
+            constexpr double readableCellW = 64.0;
+
+            // The fewest rows that fit the height means the most columns that
+            // fit the height: the loop counts up and takes the first that does.
+            // If nothing fits, the whole group is laid out in one column and the
+            // panel will scroll or clip on its own terms.
+            int tallestFitting = 0;
+            for (int c = 1; c <= cap; ++c)
+                if (groupHeight (row, c) <= availableHeight)
+                {
+                    tallestFitting = c;
+                    break;
+                }
+
+            for (int c = cap; c >= 1; --c)
+                if (groupHeight (row, c) <= availableHeight
+                    && availableWidth / (double) c >= readableCellW)
+                    return c;
+
+            return juce::jmax (1, tallestFitting);
         }
 
         OpenSynthAudioProcessor& proc_;
@@ -418,5 +544,8 @@ namespace osui
         std::unique_ptr<EngineView> headerView_;
         int headerHeight_ = 0;
         bool moduleOn_ = true;
+        bool dumpedLayout_ = false;
+        bool showHeader_ = true;
+        bool fitColumns_ = false;
     };
 }

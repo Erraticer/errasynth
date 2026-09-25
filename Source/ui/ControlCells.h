@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 #include "ControlWidgets.h"
+#include "ModDrag.h"
 #include "OpenSynthTheme.h"
 
 // ============================================================================
@@ -98,14 +99,28 @@ namespace osui
     //  no tooltip support of its own.
     class KnobCell : public juce::Component,
                      public SyncCell,
+                     public moddrag::ModDropTarget,
                      public juce::SettableTooltipClient
     {
     public:
         KnobCell (OpenSynthAudioProcessor& proc, const std::string& name,
                   juce::Colour accent, juce::Colour accentTip)
-            : knob_ (proc, name, accent, accentTip)
+            : moddrag::ModDropTarget (proc, *this, name, accent),
+              knob_ (proc, name, accent, accentTip)
         {
             addAndMakeVisible (knob_);
+
+            // Right-clicking the dial is how a connection is read back, retuned
+            // and taken off; the whole cell answers, not just the knob, because
+            // the padding around a dial is exactly where a hand lands when it is
+            // aiming at the knob.
+            knob_.addMouseListener (this, false);
+            setChangeHandler ([this] { syncFromEngine(); repaint(); });
+
+            // A dial knows where it is sitting, so a source dropped on it takes
+            // the travel that is left rather than a fixed amount. See
+            // moddrag::defaultAmount.
+            setAnchor ([this] { return positionOfValue(); });
 
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
@@ -128,23 +143,124 @@ namespace osui
             knob_.setBounds (r);
         }
 
-        void syncFromEngine() { knob_.syncFromEngine(); }
+        void syncFromEngine()
+        {
+            knob_.syncFromEngine();
+
+            // Only the connections themselves are cached. Where each band
+            // starts is worked out at paint time, from where the dial is at that
+            // instant - a band that waited for this 20Hz tick would visibly trail
+            // the knob through a drag, and the whole point of the band is that it
+            // says what the modulation is doing to the value you can see.
+            std::vector<Pending> pending;
+            const auto links = processor().modulationLinks();
+            for (const auto& link : links)
+            {
+                if (link.destination != destination())
+                    continue;
+                pending.push_back ({ moddrag::colourForSource (link.source), link.amount,
+                                     link.bipolar, link.bypassed });
+            }
+
+            if (pending != pending_)
+            {
+                pending_ = std::move (pending);
+                repaint();
+            }
+        }
+
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            if (! pending_.empty())
+            {
+                const double anchor = positionOfValue();
+
+                std::vector<moddrag::ModRing> rings;
+                rings.reserve (pending_.size());
+                for (const auto& p : pending_)
+                    rings.push_back (moddrag::makeModRing (p.colour, anchor, p.amount,
+                                                           p.bipolar, p.bypassed));
+
+                // The rectangle drawRotarySlider() was actually given, not the
+                // dial component's own bounds. A slider reserves room for its
+                // readout before painting, so the two differ by the height of
+                // the text box - and computing the collar from the larger
+                // rectangle put the bands at a radius intended for a dial that
+                // was never drawn, which lands them outside the body. Same call
+                // the slider makes, so the two can only agree.
+                const auto dial = knob_.getLookAndFeel().getSliderLayout (knob_).sliderBounds
+                                + knob_.getPosition();
+
+                const auto sweep = knob_.getRotaryParameters();
+                moddrag::paintModulationRing (g, dial,
+                                              sweep.startAngleRadians, sweep.endAngleRadians,
+                                              rings);
+            }
+
+            moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
+        }
+
+        // Component is already a MouseListener, so registering the cell on its
+        // own dial (above) routes the dial's clicks straight here. The dial keeps
+        // its own events - a left drag still turns it - and a menu takes the
+        // mouse before any drag could reach the slider.
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu())
+                showMenu (this);
+        }
 
         ControlKnob& knob() { return knob_; }
 
     private:
+        // One connection on this knob, minus the part that only the paint can
+        // know.
+        struct Pending
+        {
+            juce::Colour colour;
+            double amount = 0.0;
+            bool bipolar = false;
+            bool bypassed = false;
+
+            bool operator== (const Pending& o) const
+            {
+                return colour == o.colour && amount == o.amount
+                    && bipolar == o.bipolar && bypassed == o.bypassed;
+            }
+            bool operator!= (const Pending& o) const { return ! (*this == o); }
+        };
+
+        // 0..1 where the dial sits - the same measure defaultAmount() takes, and
+        // the one the band is drawn against.
+        //
+        // Not Slider::getPositionOfValue(): that one is about a linear track and
+        // asserts and returns zero on a rotary slider, which reads here as a knob
+        // pinned at the bottom - and produces an amount of exactly 1.0 on every
+        // drop. Every range in this plugin is linear (setRange with an interval
+        // and no skew), so the plain proportion is both correct and honest.
+        double positionOfValue() const
+        {
+            const double lo = knob_.getMinimum();
+            const double hi = knob_.getMaximum();
+            return hi > lo ? juce::jlimit (0.0, 1.0, (knob_.getValue() - lo) / (hi - lo)) : 0.0;
+        }
+
         ControlKnob knob_;
         juce::Label caption_;
+        std::vector<Pending> pending_;
     };
 
     // ---- one dropdown with a caption ---------------------------------------
-    class ChoiceCell : public juce::Component, public SyncCell
+    class ChoiceCell : public juce::Component, public SyncCell, public moddrag::ModDropTarget
     {
     public:
         ChoiceCell (OpenSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
-            : choice_ (proc, name, accent)
+            : moddrag::ModDropTarget (proc, *this, name, accent),
+              choice_ (proc, name, accent)
         {
             addAndMakeVisible (choice_);
+            choice_.addMouseListener (this, false);
+            setChangeHandler ([this] { syncFromEngine(); repaint(); });
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centredLeft);
             caption_.setColour (juce::Label::textColourId, osui::kBodyText);
@@ -158,10 +274,29 @@ namespace osui
         {
             auto r = getLocalBounds();
             caption_.setBounds (r.removeFromTop (osui::metrics::kKnobLabel));
-            choice_.setBounds (r.reduced (2, 0).withHeight (juce::jmin (22, r.getHeight())));
+
+            // Capped rather than filled. A group of two dropdowns on a page
+            // that is now a full width wide would otherwise give each one 500px
+            // of box to hold the word "Analog", and the pair would read as two
+            // empty bars instead of two choices.
+            constexpr int kChoiceMaxW = 240;
+            choice_.setBounds (r.reduced (2, 0)
+                                .withHeight (juce::jmin (22, r.getHeight()))
+                                .withWidth (juce::jmin (kChoiceMaxW, r.getWidth() - 4)));
         }
 
         void syncFromEngine() { choice_.syncFromEngine(); }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu())
+                showMenu (this);
+        }
+
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
+        }
 
     private:
         ControlChoice choice_;
@@ -169,13 +304,16 @@ namespace osui
     };
 
     // ---- one switch with a caption -----------------------------------------
-    class SwitchCell : public juce::Component, public SyncCell
+    class SwitchCell : public juce::Component, public SyncCell, public moddrag::ModDropTarget
     {
     public:
         SwitchCell (OpenSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
-            : sw_ (proc, name, accent)
+            : moddrag::ModDropTarget (proc, *this, name, accent),
+              sw_ (proc, name, accent)
         {
             addAndMakeVisible (sw_);
+            sw_.addMouseListener (this, false);
+            setChangeHandler ([this] { syncFromEngine(); repaint(); });
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
             caption_.setColour (juce::Label::textColourId, osui::kBodyText);
@@ -194,6 +332,17 @@ namespace osui
         }
 
         void syncFromEngine() { sw_.syncFromEngine(); }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu())
+                showMenu (this);
+        }
+
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
+        }
 
     private:
         ControlSwitch sw_;

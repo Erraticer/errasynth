@@ -167,6 +167,106 @@ bool OpenSynthAudioProcessor::setControlValue (const std::string& name, vital::m
     return true;
 }
 
+// ================= the modulation matrix =================
+// The connection list itself is the engine's, so these are thin. What they buy
+// is that no UI file has to include vital's synthesis headers just to ask
+// whether a knob can be modulated.
+std::vector<std::string> OpenSynthAudioProcessor::modulationSources()
+{
+    std::vector<std::string> out;
+    if (vital == nullptr || vital->getEngine() == nullptr)
+        return out;
+
+    // A std::map, so this comes out sorted and the source bar's order is stable
+    // across runs without the UI having to sort anything.
+    for (const auto& entry : vital->getEngine()->getModulationSources())
+        out.push_back (entry.first);
+
+    return out;
+}
+
+bool OpenSynthAudioProcessor::isModulationDestination (const std::string& name)
+{
+    if (vital == nullptr || vital->getEngine() == nullptr)
+        return false;
+
+    auto* synth = vital->getEngine();
+    return synth->getMonoModulations().count (name) > 0
+        || synth->getPolyModulations().count (name) > 0;
+}
+
+int OpenSynthAudioProcessor::connectModulation (const std::string& source,
+                                                const std::string& destination)
+{
+    if (vital == nullptr || vital->getEngine() == nullptr)
+        return 0;
+
+    // Returns whether the connection is new rather than whether it worked, so
+    // the result is not the thing to test - the slot is. Connecting a pair that
+    // is already connected is how a second drop on the same control behaves, and
+    // it has to leave the existing connection alone rather than fail.
+    vital->connectModulation (source, destination);
+
+    const int index = vital->getConnectionIndex (source, destination);
+    return index < 0 ? 0 : index + 1;
+}
+
+bool OpenSynthAudioProcessor::disconnectModulation (const std::string& source,
+                                                    const std::string& destination)
+{
+    if (vital == nullptr || vital->getEngine() == nullptr)
+        return false;
+
+    // Whether anything was there is worth knowing: a menu item that removes a
+    // connection and one that quietly does nothing are indistinguishable from
+    // the outside otherwise.
+    const bool existed = vital->getConnectionIndex (source, destination) >= 0;
+    vital->disconnectModulation (source, destination);
+    return existed;
+}
+
+std::vector<OpenSynthAudioProcessor::ModulationLink> OpenSynthAudioProcessor::modulationLinks()
+{
+    std::vector<ModulationLink> out;
+    if (vital == nullptr)
+        return out;
+
+    auto& bank = vital->getModulationBank();
+    auto& controls = vital->getControls();
+
+    auto read = [&controls] (const std::string& name) -> float
+    {
+        auto it = controls.find (name);
+        return it != controls.end() && it->second != nullptr ? it->second->value() : 0.0f;
+    };
+
+    for (size_t i = 0; i < bank.numConnections(); ++i)
+    {
+        auto* conn = bank.atIndex ((int) i);
+        if (conn == nullptr || conn->source_name.empty() || conn->destination_name.empty())
+            continue;
+
+        ModulationLink link;
+        link.slot = (int) i + 1;
+        link.source = conn->source_name;
+        link.destination = conn->destination_name;
+
+        const std::string number = std::to_string (link.slot);
+        link.amount = read ("modulation_" + number + "_amount");
+        link.bipolar = read ("modulation_" + number + "_bipolar") > 0.5f;
+        link.stereo = read ("modulation_" + number + "_stereo") > 0.5f;
+        link.bypassed = read ("modulation_" + number + "_bypass") > 0.5f;
+        out.push_back (std::move (link));
+    }
+
+    return out;
+}
+
+int OpenSynthAudioProcessor::modulationSlotCount()
+{
+    return (int) vital::kMaxModulationConnections;
+}
+
 // ================= external control =================
 void OpenSynthAudioProcessor::ensureControlServer()
 {

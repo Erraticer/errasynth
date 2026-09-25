@@ -9,15 +9,20 @@
 #include "OpenSynthLookAndFeel.h"
 #include "OpenSynthTheme.h"
 #include "ImportReportPanel.h"
+#include "ModDock.h"
 #include "ParamPanel.h"
+#include "SubTabs.h"
 
 // ============================================================================
 //  The OpenSynth editor.
 //
-//  Layout: a preset bar, seven tabs, and the engine's own MIDI keyboard along
-//  the bottom. Every control on every tab is generated from the engine's
-//  parameter table, so the plugin cannot end up with a parameter that has no
-//  way to reach it.
+//  Top to bottom: a preset bar, the tabs, the standing source dock, and the
+//  engine's own MIDI keyboard. The tabs hold the things that get modulated;
+//  the dock holds the things that do the modulating, because those are what
+//  you drag and they have to be reachable from every page.
+//
+//  Every control on every page is generated from the engine's parameter table,
+//  so the plugin cannot end up with a parameter that has no way to reach it.
 //
 //  Synchronisation runs one way: a timer polls the engine and pushes values
 //  into the controls. Edits travel the other way through
@@ -69,40 +74,6 @@ namespace osui
         int reportTotal_ = 0;
     };
 
-    // ---- the effect rack, visible from every tab ----------------------------
-    //  The nine engine effects live on one page, so switching one on or riding
-    //  its dry/wet used to mean leaving whatever you were editing and finding
-    //  your way back. This strip sits under the toolbar and stays put: one cell
-    //  per effect with its on/off LED and its dry/wet, plus a button to the FX
-    //  page for the rest of its controls. It drives the same parameter names the
-    //  FX page drives, so the two views cannot disagree.
-    class FxRackStrip : public juce::Component
-    {
-    public:
-        explicit FxRackStrip (OpenSynthAudioProcessor& proc);
-        void refresh();
-        void resized() override;
-        void paint (juce::Graphics&) override;
-
-        std::function<void()> onOpenFx;
-
-    private:
-        struct Cell
-        {
-            juce::String title;
-            ControlSwitch* on = nullptr;
-            ControlKnob* mix = nullptr;       // null for effects that have no dry/wet
-            juce::Rectangle<int> area;
-        };
-
-        OpenSynthAudioProcessor& proc_;
-        // Controls are owned here but parented to this component, so teardown
-        // order is explicit rather than relying on child ownership.
-        juce::OwnedArray<juce::Component> controls_;
-        std::vector<Cell> cells_;
-        juce::TextButton open_ { "FX  >" };
-    };
-
     // ---- a tab page: a scrolling column of module panels --------------------
     //  A page no longer divides a fixed height between its panels. Each panel
     //  asks for the height its own contents need (ParamPanel::naturalHeight) and
@@ -139,6 +110,14 @@ namespace osui
         void resized() override;
         void paint (juce::Graphics&) override;
 
+        // A source is being dragged, so mark every control here that could take
+        // it. Forwarded to the panels because they are the ones holding the
+        // cells; the page itself has nothing to remember.
+        void setDropHintVisible (bool on);
+
+        // Same forward, same reason. See ParamPanel::setShowInMatrixHandler.
+        void setShowInMatrixHandler (std::function<void()> fn);
+
     private:
         OpenSynthAudioProcessor& proc_;
         // Declared in this order on purpose. Members are destroyed in reverse, so
@@ -149,6 +128,171 @@ namespace osui
         juce::OwnedArray<ParamPanel> panels_;
         std::vector<ParamPanel*> entries_;
         int gridCols_ = 1;
+    };
+
+    // ---- a page that keeps its pictures and switches its knobs --------------
+    //  The oscillator page has four things worth looking at - three wavetables
+    //  and the sample - and room for one set of knobs underneath them. Twenty-
+    //  nine knobs times four modules does not fit, so the pictures stay on
+    //  screen and the knobs take turns behind a small tab strip.
+    //
+    //  The page owns both halves, because only the page knows whether the
+    //  pictures are there at all: a page whose modules have no view (the FX
+    //  page, for now) spends the whole height on knobs instead of reserving a
+    //  row of empty boxes.
+    class ModulePage : public juce::Component
+    {
+    public:
+        explicit ModulePage (OpenSynthAudioProcessor& proc) : proc_ (proc)
+        {
+            addAndMakeVisible (tabs_);
+            tabs_.onChange = [this] (int index) { showModule (index); };
+
+            viewport_.setViewedComponent (&content_, false);
+            viewport_.setScrollBarsShown (true, false);
+            viewport_.setScrollBarThickness (10);
+            addAndMakeVisible (viewport_);
+        }
+
+        // `view` is optional and may be null; a module without one simply does
+        // not take a share of the picture row.
+        ParamPanel& addModule (const juce::String& title,
+                               const Layout& layout,
+                               Accent accent,
+                               const std::string& onParam,
+                               std::unique_ptr<EngineView> view)
+        {
+            auto* panel = new ParamPanel (proc_, title, layout, accent, onParam);
+            panels_.add (panel);
+            content_.addChildComponent (*panel);
+
+            views_.push_back (view.get());
+            if (view != nullptr)
+            {
+                views_.back()->addMouseListener (this, false);
+                addAndMakeVisible (*view);
+                pinned_.add (view.release());
+            }
+
+            tabs_.addTab (title, accent.base);
+            if (panels_.size() == 1)
+                panel->setVisible (true);
+            return *panel;
+        }
+
+        void syncFromEngine()
+        {
+            for (auto* view : pinned_)
+                view->syncFromEngine();
+
+            if (auto* panel = currentPanel())
+                panel->syncFromEngine();
+        }
+
+        void setDropHintVisible (bool on)
+        {
+            if (auto* panel = currentPanel())
+                panel->setDropHintVisible (on);
+        }
+
+        void setShowInMatrixHandler (std::function<void()> fn)
+        {
+            // Installed on every panel, not just the visible one: the pages are
+            // built once and the tabs move afterwards, so a panel that was in
+            // the background when this was called would never get it.
+            for (auto* panel : panels_)
+                panel->setShowInMatrixHandler (fn);
+        }
+
+        void showModule (int index)
+        {
+            const int clamped = juce::jlimit (0, juce::jmax (0, panels_.size() - 1), index);
+            for (int i = 0; i < panels_.size(); ++i)
+                panels_[i]->setVisible (i == clamped);
+            tabs_.setCurrentIndex (clamped, false);
+            resized();
+            repaint();
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds();
+
+            if (! pinned_.isEmpty())
+            {
+                auto row = r.removeFromTop (osui::metrics::kModuleViewH);
+                const int n = pinned_.size();
+                const int gap = 4;
+                const int w = juce::jmax (40, (row.getWidth() - gap * (n - 1)) / n);
+                for (int i = 0; i < n; ++i)
+                    pinned_[i]->setBounds (row.getX() + i * (w + gap), row.getY(), w, row.getHeight());
+                r.removeFromTop (osui::metrics::kSubTabGap);
+            }
+
+            tabs_.setBounds (r.removeFromTop (osui::metrics::kSubTabHeight));
+            viewport_.setBounds (r);
+
+            if (auto* panel = currentPanel())
+            {
+                const int width = juce::jmax (200, viewport_.getMaximumVisibleWidth());
+                const int height = juce::jmax (viewport_.getHeight(),
+                                               panel->naturalHeight (width));
+                content_.setSize (width, height);
+                panel->setBounds (0, 0, width, height);
+            }
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (osui::kPageBg);
+        }
+
+        // Clicking a picture selects the module it belongs to. The pictures are
+        // the largest targets on the page and they already name their owner, so
+        // making the tab strip the only way across would be a wasted gesture.
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            for (int i = 0; i < pinned_.size(); ++i)
+            {
+                auto* view = pinned_[i];
+                auto screenPos = e.getEventRelativeTo (view).getPosition();
+                if (view->getLocalBounds().contains (screenPos))
+                {
+                    showModule (indexOfView (view));
+                    return;
+                }
+            }
+        }
+
+    private:
+        ParamPanel* currentPanel() const
+        {
+            for (auto* panel : panels_)
+                if (panel->isVisible())
+                    return panel;
+            return panels_.isEmpty() ? nullptr : panels_.getFirst();
+        }
+
+        int indexOfView (const EngineView* view) const
+        {
+            for (int i = 0; i < (int) views_.size(); ++i)
+                if (views_[(size_t) i] == view)
+                    return i;
+            return 0;
+        }
+
+        OpenSynthAudioProcessor& proc_;
+        // Declared in this order on purpose. Members are destroyed in reverse,
+        // so panels_ goes first (detaching from content_), then the views, then
+        // viewport_ (clearing the component it views), and only then content_.
+        juce::Component content_;
+        juce::Viewport viewport_;
+        SubTabStrip tabs_;
+        // Panel index -> its picture, so a click on a picture can find its
+        // module. Held by pointer because the views are owned by pinned_.
+        std::vector<EngineView*> views_;
+        juce::OwnedArray<EngineView> pinned_;
+        juce::OwnedArray<ParamPanel> panels_;
     };
 
     // ---- the modulation matrix ---------------------------------------------
@@ -197,7 +341,13 @@ namespace osui
 // ============================================================================
 class OpenSynthEditor : public juce::AudioProcessorEditor,
                         private juce::Timer,
-                        public juce::FileDragAndDropTarget
+                        public juce::FileDragAndDropTarget,
+                        // Everything on screen is one drag surface: the source
+                        // strip starts the modulation drags and the control cells
+                        // take them, and those two are not siblings, so their
+                        // common ancestor has to be the container. This is the
+                        // whole reason the editor derives from it.
+                        public juce::DragAndDropContainer
 {
 public:
     explicit OpenSynthEditor (OpenSynthAudioProcessor&);
@@ -219,15 +369,33 @@ private:
     void showStatus();
     void openReport();
     void closeReport();
+    void setDropHintVisible (bool on);
+
+    // Opens a page by the name on its tab. A connection's menu offers to take
+    // you to the matrix row for it, and that menu should not have to know which
+    // tab index the matrix happens to be.
+    void showPage (const juce::String& name);
+
+    // Installed on every page so a cell can offer "Show in matrix".
+    void setShowInMatrixHandler (std::function<void()> fn);
+
+    // ---- DragAndDropContainer ----
+    void dragOperationStarted (const juce::DragAndDropTarget::SourceDetails&) override;
+    void dragOperationEnded (const juce::DragAndDropTarget::SourceDetails&) override;
 
     OpenSynthAudioProcessor& proc_;
     OpenSynthLookAndFeel laf_;
     juce::TooltipWindow tooltips_ { this, 700 };
     osui::PresetBar bar_;
-    osui::FxRackStrip rack_;
+    // The source dock sits above the keyboard, outside the tabs: dragging a
+    // source onto a control is the gesture the whole editor is arranged
+    // around, so the things you drag have to stay reachable while the thing
+    // you drag onto goes past on a page.
+    osui::ModSourceDock dock_;
     juce::TabbedComponent tabs_ { juce::TabbedButtonBar::TabsAtTop };
     juce::MidiKeyboardComponent keyboard_;
     std::vector<osui::ParamPage*> pages_;      // owned by the tabs
+    std::vector<osui::ModulePage*> modulePages_;   // owned by the tabs
     osui::MatrixPage* matrixPage_ = nullptr;   // owned by the tabs
     // The mapping report is an overlay inside the editor's own bounds rather
     // than a window of its own - see the note in ImportReportPanel.h.

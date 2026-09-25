@@ -2,6 +2,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <map>
 #include <string>
+#include <vector>
 
 // ================= Vital engine (GPLv3, (c) Matt Tytel) =================
 #include "synth_base.h"
@@ -120,6 +121,34 @@ public:
     // server go through here, so clamping and host notification cannot drift
     // apart between the two. Returns false for an unknown name.
     bool setControlValue (const std::string& name, vital::mono_float value);
+
+    // ---- the modulation matrix ----
+    //  A source and a destination are not parameters, so unlike everything else
+    //  on screen a connection cannot be read or written through setControlValue:
+    //  it lives in the engine's own connection list. These calls are the whole of
+    //  what the editor needs from it, and they keep the engine's types out of the
+    //  UI files.
+    //
+    //  A slot is numbered from 1 in the parameter names (modulation_7_amount)
+    //  and from 0 in the engine's bank. That off-by-one is kept here so nothing
+    //  else has to know about it; 0 means "no such connection".
+    struct ModulationLink
+    {
+        int slot = 0;                      // 1-based, as the parameter names number it
+        std::string source;
+        std::string destination;
+        float amount = 0.0f;
+        bool bipolar = false;
+        bool stereo = false;
+        bool bypassed = false;
+    };
+
+    std::vector<std::string> modulationSources();               // everything that can drive
+    bool isModulationDestination (const std::string& name);      // can this be driven
+    int connectModulation (const std::string& source, const std::string& destination);
+    bool disconnectModulation (const std::string& source, const std::string& destination);
+    std::vector<ModulationLink> modulationLinks();               // what is driving what
+    int modulationSlotCount();                                   // the engine's ceiling
 
     // ---- external control (see ControlServer.h) ----
     // Called from the control server thread after it writes a control, so the host's

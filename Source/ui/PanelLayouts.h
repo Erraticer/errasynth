@@ -94,9 +94,9 @@ namespace osui
 
     // ---- filters ------------------------------------------------------------
 
-    inline Layout filterLayout (const std::string& prefix)
+    inline Layout filterLayout (const std::string& prefix, bool hasSerialInput = true)
     {
-        return {
+        Layout out {
             // The model and style pair is what vital puts on the two < > browser
             // buttons in its own filter panel; as dropdowns they need room.
             { "TYPE",    withPrefix (prefix, { "style", "model" }), 2 },
@@ -105,8 +105,26 @@ namespace osui
             { "DRIVE / KEYTRACK", withPrefix (prefix, { "drive", "keytrack" }), 2 },
             { "FORMANT", withPrefix (prefix, { "formant_x", "formant_y", "formant_transpose",
                                                "formant_resonance", "formant_spread" }), 5 },
-            { "ROUTING", withPrefix (prefix, { "filter_input" }), 1 },
         };
+
+        // The "route the other filter into this one" button - vital's FIL2/FIL3.
+        //
+        // Only filters 1 and 2 have it. Nothing here is a typo: the engine's
+        // parameter *table* lists 807 names but only 785 of them are created as
+        // controls, and a module the engine does not instantiate is exactly what
+        // the difference is. Three of the twenty-two are filter routing:
+        // `filter_fx_filter_input`, and the twelve legacy `filter_N_oscM_input` /
+        // `filter_N_sample_input` pairs that only `load_save.cpp` still reads when
+        // migrating an old file. Naming one of those in a layout is silent - the
+        // group comes up empty and the panel just looks poor - so the twelve are
+        // deliberately not named anywhere, and this one is asked for only where
+        // it exists. `tools/param_coverage.py --live` is the check that catches
+        // a layout naming a table-only parameter; the offline report cannot,
+        // because it parses the table.
+        if (hasSerialInput)
+            out.push_back ({ "SERIAL", withPrefix (prefix, { "filter_input" }), 1 });
+
+        return out;
     }
 
     // ---- modulators ---------------------------------------------------------

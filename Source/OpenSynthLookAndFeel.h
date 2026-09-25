@@ -152,9 +152,17 @@ public:
 
         // 4. hand (0 rad points up, positive turns clockwise - same convention
         //    as the angles JUCE hands us)
+        //
+        //    It stops short of the rim on purpose. The ring between the tip and
+        //    the border is where a modulation connection draws its band, and it
+        //    has to be a stretch of body that the hand does not claim: a dial
+        //    with a band on it otherwise turns its own pointer into one more arc
+        //    to tell apart. Shortening the hand costs nothing - what it points at
+        //    is still unambiguous at 0.68 of the radius - and buys the bands a
+        //    collar of their own. See osui::moddrag::paintModulationRing.
         {
-            const float inner = bodyRadius * 0.20f;
-            const float outer = bodyRadius * 0.78f;
+            const float inner = bodyRadius * 0.22f;
+            const float outer = bodyRadius * 0.68f;
             juce::Path hand;
             hand.startNewSubPath (centreX + inner * std::sin (angle), centreY - inner * std::cos (angle));
             hand.lineTo          (centreX + outer * std::sin (angle), centreY - outer * std::cos (angle));

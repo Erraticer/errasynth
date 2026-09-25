@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Which engine parameters does the editor's layout actually name?
+
+The editor generates every control from the engine's parameter table, and
+`PanelLayouts.h` supplies the half the table lacks - the grouping. Anything the
+layouts do not name still gets a cell, in a trailing "MORE" group, so a layout
+change can never lose a control. That safety net is also a blind spot: nobody
+notices what lands in it, because it is drawn at the bottom of the VOICE page
+where the only sign is a very long row of knobs.
+
+This reads both sides and prints the difference. Run it with no arguments:
+
+    python tools/param_coverage.py
+
+Three things it can tell you that the running plugin cannot:
+
+  * what is in MORE right now, by name - so "move X to its own panel" starts from
+    a list rather than from squinting at a screenshot;
+  * which names a layout asks for that the engine does not have - a typo in a
+    group is silent at runtime, and the cell it should have produced simply is
+    not there;
+  * a per-panel census, which is what a layout change has to be checked against.
+
+It parses the engine rather than asking it, so it runs without a build and
+without the plugin being open. When the engine gains a parameter the parser does
+not recognise, it says so (see `--verbose`) instead of quietly reporting a
+smaller total.
+
+THE ONE THING IT GETS WRONG OFFLINE, and why `--live` exists. The engine's
+parameter *table* is not its *control map*. Measured on 0.4.0: the table holds
+807 names and a running engine has 785 controls, because the map is filled by
+the modules the engine actually constructs - a table entry whose module this
+build never instantiates is a name that exists on paper and nowhere else. Three
+quarters of what this tool reports as "DRAWN IN MORE" is in that gap: twenty of
+the twenty-one names below are never created, so the group they would land in is
+empty on screen and the report says otherwise. Worse, a layout naming one of
+them looks fine here - the name is in the table - while producing an empty group
+at runtime, which is the exact failure this tool claims to catch.
+
+`--live` connects to a running instance (see tools/opensynth_client.py) and does
+the whole report against its control set instead, which is the only honest
+denominator. Run it as
+
+    python tools/param_coverage.py --live
+
+It needs the plugin open and nothing else; expect the MORE count to drop by
+about twenty when you add the flag, because that is the size of the gap.
+"""
+
+import argparse
+import io
+import os
+import re
+import sys
+
+# The engine, not the fork: this is the table the parameter names come from.
+VITAL = os.environ.get("VITAL_SRC", "D:/vital")
+PARAMS_CPP = os.path.join(VITAL, "src", "common", "synth_parameters.cpp")
+LAYOUTS   = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "..", "Source", "ui", "PanelLayouts.h")
+EDITOR    = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "..", "Source", "ui", "OpenSynthEditor.cpp")
+
+# The indexed groups' sizes, from synth_constants.h. Named here rather than
+# parsed because they are also the numbers the panels are built from, and a
+# mismatch shows up as a wrong census rather than as a crash.
+ENVELOPES, LFOS, RANDOM_LFOS, OSCILLATORS, FILTERS = 6, 8, 4, 3, 2
+MAX_MODULATIONS = 64
+
+ARRAYS = ["parameter_list", "env_parameter_list", "lfo_parameter_list",
+          "random_lfo_parameter_list", "filter_parameter_list",
+          "osc_parameter_list", "mod_parameter_list"]
+
+
+def read(path):
+    return io.open(path, encoding="utf-8", newline="").read()
+
+
+def array_body(text, name):
+    """The initialiser of `const ValueDetails ...::<name>[] = { ... };`."""
+    start = text.index("%s[] = {" % name)
+    start = text.index("{", start)
+    depth, i = 0, start
+    while i < len(text):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+        i += 1
+    raise ValueError("unterminated initialiser for %s" % name)
+
+
+ENTRY = re.compile(r"\{\s*\"([a-z0-9_]+)\"")
+
+
+def engine_names():
+    """Every control name the engine registers, as a set.
+
+    Not a regex for `getControls()`: the map is filled from the ValueDetails
+    tables, and the indexed ones are stamped out by addParameterGroup() with the
+    index prepended, so the names have to be reconstructed the same way.
+    """
+    text = read(PARAMS_CPP)
+    names = set()
+
+    def bodies(name):
+        return ENTRY.findall(array_body(text, name))
+
+    names |= set(bodies("parameter_list"))
+
+    for n in range(1, ENVELOPES + 1):
+        names |= {"env_%d_%s" % (n, t) for t in bodies("env_parameter_list")}
+    for n in range(1, LFOS + 1):
+        names |= {"lfo_%d_%s" % (n, t) for t in bodies("lfo_parameter_list")}
+    for n in range(1, RANDOM_LFOS + 1):
+        names |= {"random_%d_%s" % (n, t) for t in bodies("random_lfo_parameter_list")}
+    for n in range(1, OSCILLATORS + 1):
+        names |= {"osc_%d_%s" % (n, t) for t in bodies("osc_parameter_list")}
+    for n in range(1, FILTERS + 1):
+        names |= {"filter_%d_%s" % (n, t) for t in bodies("filter_parameter_list")}
+    names |= {"filter_fx_%s" % t for t in bodies("filter_parameter_list")}
+    for n in range(1, MAX_MODULATIONS + 1):
+        names |= {"modulation_%d_%s" % (n, t) for t in bodies("mod_parameter_list")}
+
+    return names
+
+
+FUNC = re.compile(r"inline Layout\s+(\w+)\s*\([^)]*\)\s*\n?\s*\{")
+WITH_PREFIX = re.compile(r"withPrefix\s*\(\s*([A-Za-z_]\w*|\"[^\"]*\")\s*,\s*\{([^}]*)\}",
+                         re.S)
+QUOTED = re.compile(r'"([a-z0-9_]+)"')
+LOCAL_P = re.compile(r'const std::string p = "([a-z_]+)"\s*;')
+COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+
+
+def uncommented(text):
+    """The file without its prose.
+
+    Not cosmetic: the header comment explains the problem by quoting real
+    parameter names - "it lists \"destination\" next to \"detune power\"" - and a
+    parser that reads those as claims reports three permanent ghosts and hides
+    the fact that the file is otherwise fine.
+    """
+    return COMMENT.sub(lambda m: " " * (m.end() - m.start()), text)
+
+
+def bodies_of(text):
+    """(name, body) for each layout function, brace-matched."""
+    out = []
+    for m in FUNC.finditer(text):
+        start = text.index("{", m.end() - 1)
+        depth, i = 0, start
+        while i < len(text):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    out.append((m.group(1), text[start:i + 1]))
+                    break
+            i += 1
+    return out
+
+
+# What the local `p` (or the `prefix` argument) expands to. The effect layouts
+# all hold a literal; the indexed ones build it from their index argument.
+def prefixes_for(func, arg, local_p):
+    if arg == "prefix":
+        return ["filter_1_", "filter_2_", "filter_fx_"]
+    if arg.startswith('"'):
+        return [arg.strip('"')]
+    if arg != "p":
+        return []
+
+    if func in ("oscLayout", "displayLayout"):
+        return ["osc_%d_" % n for n in range(1, OSCILLATORS + 1)]
+    if func == "sampleLayout":
+        return ["sample_"]
+    if func == "envLayout":
+        return ["env_%d_" % n for n in range(1, ENVELOPES + 1)]
+    if func == "lfoLayout":
+        return ["lfo_%d_" % n for n in range(1, LFOS + 1)]
+    if func == "randomLayout":
+        return ["random_%d_" % n for n in range(1, RANDOM_LFOS + 1)]
+    if local_p:
+        return [local_p]
+    return []
+
+
+# Tails that filterLayout's `prefix` expansion must not apply to `filter_fx_`.
+# The group is behind a flag the parser does not evaluate, and the reason the
+# flag exists is a fact about the engine rather than about the layout file: only
+# filters 1 and 2 can be fed from each other, so `filter_fx_filter_input` is one
+# of the twenty-two names the parameter table has and the control map does not.
+# Declared here the same way the group sizes are - a constant that a wrong value
+# shows up as a wrong census, not as a crash.
+NOT_FOR_FX = {"filter_input"}
+
+
+def layout_claim():
+    """(name -> the layout functions that name it) for the layout file."""
+    text = uncommented(read(LAYOUTS))
+    claimed = {}
+    unknown = set()
+
+    for func, body in bodies_of(text):
+        local_p = LOCAL_P.search(body)
+        local_p = local_p.group(1) if local_p else None
+
+        for m in WITH_PREFIX.finditer(body):
+            pres = prefixes_for(func, m.group(1), local_p)
+            if not pres:
+                unknown.add("%s(%s)" % (func, m.group(1)))
+                continue
+            for pre in pres:
+                for tail in QUOTED.findall(m.group(2)):
+                    if func == "filterLayout" and pre == "filter_fx_" and tail in NOT_FOR_FX:
+                        continue
+                    claimed.setdefault(pre + tail, set()).add(func)
+
+        # Names written out in full, outside any withPrefix() call. A trailing
+        # underscore means a prefix rather than a parameter - the `p` locals
+        # themselves end up here otherwise, and `osc_` is not a control.
+        rest = WITH_PREFIX.sub("", body)
+        for name in QUOTED.findall(rest):
+            if not name.endswith("_"):
+                claimed.setdefault(name, set()).add(func)
+
+    return claimed, unknown
+
+
+def on_params():
+    """The per-panel power switches, named by the editor at addPanel()."""
+    return {
+        "osc_%d_on" % n for n in range(1, OSCILLATORS + 1)
+    } | {
+        "sample_on", "filter_fx_on",
+        "distortion_on", "chorus_on", "flanger_on", "phaser_on",
+        "compressor_on", "eq_on", "delay_on", "reverb_on",
+        "frequency_shifter_on",
+    } | {
+        "filter_%d_on" % n for n in range(1, FILTERS + 1)
+    }
+
+
+def runtime_names(port=None, pid=None):
+    """The control names a running instance actually has.
+
+    The second half of the offline report's blind spot. Worth the round trip:
+    the difference between "the layout forgot a control" and "the layout named a
+    control that does not exist" is invisible in the source, because both come
+    out of the same 807-name table.
+    """
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import opensynth_client as client
+
+    with client.connect(port=port, pid=pid) as c:
+        info = c.hello()
+        return {p["name"] for p in c.schema()}, info
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--verbose", "-v", action="store_true",
+                    help="also list the engine names, grouped by family")
+    ap.add_argument("--live", action="store_true",
+                    help="report against the control set of a running instance "
+                         "instead of the parameter table (needs the plugin open)")
+    ap.add_argument("--port", type=int, help="with --live: talk to this port")
+    ap.add_argument("--pid", type=int, help="with --live: talk to this pid")
+    args = ap.parse_args()
+
+    engine = engine_names()
+    live = None
+    if args.live:
+        try:
+            live, info = runtime_names(port=args.port, pid=args.pid)
+        except Exception as e:                      # noqa: BLE001 - report, never trace
+            print("--live: no instance answered (%s)" % e)
+            print("        start the standalone, or drop --live for the offline "
+                  "report - which counts %d names of which about twenty do not "
+                  "exist at runtime." % len(engine))
+            return 2
+
+        # Everything downstream is measured against what the engine builds, so
+        # the report and the screen agree.
+        engine = live
+
+    claimed, unknown = layout_claim()
+    switches = on_params()
+
+    # The matrix page claims these, so they are drawn - just nowhere near the
+    # panel they drive. Counting them as unfiled would bury the answer under
+    # three hundred lines of bookkeeping.
+    matrix = {n for n in engine if n.startswith("modulation_")}
+
+    leftover = sorted(n for n in engine
+                      if n not in claimed and n not in switches and n not in matrix)
+
+    print("engine control set     %4d%s" % (len(engine),
+                                            "   (running instance)" if live else ""))
+    print("named by layouts       %4d" % len(set(claimed) & engine))
+    print("panel on/off switches  %4d" % len(switches & engine))
+    print("modulation matrix      %4d" % len(matrix))
+    print("----")
+    print("DRAWN IN 'MORE'        %4d" % len(leftover))
+
+    if unknown:
+        print("\nlayouts the parser does not follow (their names are missing "
+              "from the count above):")
+        for u in sorted(unknown):
+            print("   ", u)
+
+    # A name the table has and the running engine does not. Only computable with
+    # --live, and the reason the offline MORE figure cannot be trusted.
+    if live is not None:
+        table_only = sorted(engine_names() - live)
+        if table_only:
+            print("\nin the parameter table, never created by this build (%d) - "
+                  "a layout naming one of these draws an empty group:"
+                  % len(table_only))
+            for n in table_only:
+                named = "  <-- NAMED BY A LAYOUT" if n in claimed else ""
+                print("    %-34s%s" % (n, named))
+
+    ghost = sorted(n for n in claimed if n not in engine)
+    if ghost:
+        print("\nnamed by a layout, absent from the control set - these cells "
+              "are silently missing at runtime:")
+        for n in ghost:
+            print("    %-34s (%s)" % (n, ", ".join(sorted(claimed[n]))))
+
+    if leftover:
+        print("\nwhat lands in MORE:")
+        families = {}
+        for n in leftover:
+            families.setdefault(n.split("_")[0], []).append(n)
+        for fam in sorted(families):
+            names = families[fam]
+            print("  %-14s %2d   %s" % (fam, len(names), ", ".join(names)))
+    else:
+        print("\nnothing lands in MORE - every control this build has is named "
+              "by a layout or a page.")
+
+    if args.verbose:
+        print("\nall engine names:")
+        for n in sorted(engine):
+            print("   ", n)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
