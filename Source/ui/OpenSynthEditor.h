@@ -103,25 +103,33 @@ namespace osui
         juce::TextButton open_ { "FX  >" };
     };
 
-    // ---- a tab page: a stack of module panels -------------------------------
-    //  Panels share the page height in proportion to how many rows they need,
-    //  so a page with four fat modules and a page with two thin ones both fill
-    //  the window without scrolling.
+    // ---- a tab page: a scrolling column of module panels --------------------
+    //  A page no longer divides a fixed height between its panels. Each panel
+    //  asks for the height its own contents need (ParamPanel::naturalHeight) and
+    //  the page scrolls when they do not all fit.
+    //
+    //  This is the difference between a page that reads and one that does not:
+    //  the OSC page holds four panels and 570px, so dividing that height put 25px
+    //  in each cell - and a knob cell spends 12 on its caption and 13 on its
+    //  readout before the dial gets anything, which is why that page drew no
+    //  knobs at all. Growing downwards removes the trade rather than moving it.
     class ParamPage : public juce::Component
     {
     public:
-        explicit ParamPage (OpenSynthAudioProcessor& proc) : proc_ (proc) {}
+        explicit ParamPage (OpenSynthAudioProcessor& proc) : proc_ (proc)
+        {
+            viewport_.setViewedComponent (&content_, false);
+            viewport_.setScrollBarsShown (true, false);
+            viewport_.setScrollBarThickness (10);
+            addAndMakeVisible (viewport_);
+        }
 
         // The caller passes a Layout (see PanelLayouts.h) and records which
         // parameters it placed; anything left over gets a home on the last tab.
-        // `weight` overrides the automatic weight (which counts live controls)
-        // when it is > 0: a secondary panel - a fifth LFO, the sub oscillator -
-        // can be given a smaller slice than its contents alone would ask for.
         ParamPanel& addPanel (const juce::String& title,
                               const Layout& layout,
                               Accent accent,
-                              const std::string& onParam = std::string(),
-                              int weight = 0);
+                              const std::string& onParam = std::string());
 
         // Panels sit in a grid this many across. 1 stacks them vertically, which
         // only makes sense for a page holding a single panel.
@@ -132,10 +140,14 @@ namespace osui
         void paint (juce::Graphics&) override;
 
     private:
-        struct Entry { ParamPanel* panel; int weight; };
         OpenSynthAudioProcessor& proc_;
+        // Declared in this order on purpose. Members are destroyed in reverse, so
+        // panels_ goes first (detaching from content_), then viewport_ (clearing
+        // the component it views), and only then content_ itself.
+        juce::Component content_;
+        juce::Viewport viewport_;
         juce::OwnedArray<ParamPanel> panels_;
-        std::vector<Entry> entries_;
+        std::vector<ParamPanel*> entries_;
         int gridCols_ = 1;
     };
 

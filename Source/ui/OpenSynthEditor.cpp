@@ -268,24 +268,12 @@ namespace osui
     ParamPanel& ParamPage::addPanel (const juce::String& title,
                                      const Layout& layout,
                                      Accent accent,
-                                     const std::string& onParam,
-                                     int weight)
+                                     const std::string& onParam)
     {
         auto* panel = new ParamPanel (proc_, title, layout, accent, onParam);
         panels_.add (panel);
-        addAndMakeVisible (*panel);
-
-        // Weight the panel by how much it actually holds, so a filter with
-        // fifteen live controls does not get the same slice of the page as a
-        // two-knob global box. The caller can override that for the panels a
-        // page wants to keep small.
-        int useful = 0;
-        for (const auto& group : layout)
-            for (const auto& name : group.params)
-                if (name != onParam && hasEngineControl (proc_, name) && detailsFor (name) != nullptr)
-                    ++useful;
-
-        entries_.push_back ({ panel, weight > 0 ? weight : juce::jmax (1, useful) });
+        content_.addAndMakeVisible (*panel);
+        entries_.push_back (panel);
         return *panel;
     }
 
@@ -297,51 +285,49 @@ namespace osui
 
     void ParamPage::resized()
     {
+        viewport_.setBounds (getLocalBounds());
+
         const int n = (int) entries_.size();
         if (n == 0)
             return;
 
-        auto r = getLocalBounds().reduced (osui::metrics::kPanelGap);
-        if (r.getWidth() <= 0 || r.getHeight() <= 0)
-            return;
-
         const int gap = osui::metrics::kPanelGap;
+        // The visible width rather than the content width: content_ is sized from
+        // this, so asking content_ how wide it is would be circular - and once a
+        // vertical scrollbar appears it takes 10px, which is how a horizontal one
+        // appears at the same time if the maths ignores it.
+        const int visibleW = juce::jmax (200, viewport_.getMaximumVisibleWidth());
         const int cols = juce::jmin (gridCols_, n);
         const int rows = (n + cols - 1) / cols;
-        const int cw = (r.getWidth() - (cols - 1) * gap) / cols;
+        const int cw = juce::jmax (60, (visibleW - (cols + 1) * gap) / cols);
 
-        // A row takes height in proportion to the heaviest panel on it, so a page
-        // can mix full modules with slim strips - the LFOs you reach for first and
-        // the rest underneath - and still fill the window exactly. Without this a
-        // page of twelve panels split evenly and the knobs stopped being drawn.
-        std::vector<int> rowWeight ((size_t) rows, 1);
+        // A row is as tall as the tallest panel on it, and every panel on that row
+        // is given that height. Panels of the same kind land on the same number,
+        // so the row stays even without anything being stretched to fill a page.
+        std::vector<int> rowH ((size_t) rows, 1);
         for (int i = 0; i < n; ++i)
         {
             const size_t row = (size_t) (i / cols);
-            rowWeight[row] = juce::jmax (rowWeight[row], entries_[(size_t) i].weight);
+            rowH[row] = juce::jmax (rowH[row], entries_[(size_t) i]->naturalHeight (cw));
         }
 
-        int totalWeight = 0;
-        for (int w : rowWeight)
-            totalWeight += w;
+        int totalH = gap;
+        for (int h : rowH)
+            totalH += h + gap;
 
-        const int freeH = r.getHeight() - (rows - 1) * gap;
-        int y = r.getY();
+        content_.setSize (visibleW, totalH);
+
+        int y = gap;
         for (int row = 0; row < rows; ++row)
         {
-            // the last row absorbs the rounding left over from the others
-            const int h = (row == rows - 1)
-                        ? r.getBottom() - y
-                        : juce::roundToInt ((double) freeH * rowWeight[(size_t) row] / totalWeight);
-
             for (int col = 0; col < cols; ++col)
             {
                 const int i = row * cols + col;
                 if (i >= n)
                     break;
-                entries_[(size_t) i].panel->setBounds (r.getX() + col * (cw + gap), y, cw, h);
+                entries_[(size_t) i]->setBounds (gap + col * (cw + gap), y, cw, rowH[(size_t) row]);
             }
-            y += h + gap;
+            y += rowH[(size_t) row] + gap;
         }
     }
 
@@ -596,10 +582,9 @@ void OpenSynthEditor::buildPages()
     // group at the end can find whatever nothing else claimed.
     auto addPanel = [&claimed] (osui::ParamPage& page, const juce::String& title,
                                 const osui::Layout& layout, osui::Accent accent,
-                                const std::string& onParam = std::string(),
-                                int weight = 0) -> osui::ParamPanel&
+                                const std::string& onParam = std::string()) -> osui::ParamPanel&
     {
-        auto& panel = page.addPanel (title, layout, accent, onParam, weight);
+        auto& panel = page.addPanel (title, layout, accent, onParam);
         for (const auto& group : layout)
             for (const auto& name : group.params)
                 claimed.insert (name);
@@ -624,9 +609,9 @@ void OpenSynthEditor::buildPages()
             auto& panel = addPanel (*page, "OSC " + juce::String (i), osui::oscLayout (i),
                                     osui::kAccentOsc, "osc_" + n + "_on");
             // Serum and Vital both let you scrub the frame on the waveform, so
-            // the picture doubles as the wave-frame control. It is deliberately
-            // short: an OSC panel holds 29 parameters in ~200px of height, and
-            // every pixel the picture takes comes off the knobs.
+            // the picture doubles as the wave-frame control. It no longer has to
+            // be short to protect the knobs: the panel asks for the height its
+            // 29 parameters need and the picture is added on top of that.
             if (! osui::viewsDisabled())
                 panel.setHeaderView (std::make_unique<osui::WaveView> (proc_, i),
                                      osui::metrics::kWaveView);
@@ -671,17 +656,19 @@ void OpenSynthEditor::buildPages()
     }
 
     // ---- MODULATION SOURCES (LFOs + random) --------------------------------
-    //  One tab, not two. Twelve panels fit because the page sizes rows by weight:
-    //  LFO 1-4 keep full height and their shape views, 5-8 sit below with a little
-    //  less, and the random sources - which hold the fewest controls - take the
-    //  smallest slice. Splitting them evenly is what made the knobs disappear
-    //  when this was first tried, and why random used to have its own tab.
+    //  One tab, not two. Twelve panels fit because the page scrolls and each
+    //  panel asks for its own height: the LFOs that carry a shape view are taller
+    //  than the random sources, which hold fewer controls and draw no picture.
+    //  Neither number is chosen per panel any more - before there was somewhere
+    //  to put the overflow, the only way past twelve panels on a fixed page was
+    //  to hand out height by hand, and getting it wrong is what made the knobs
+    //  disappear when this was first tried.
     {
         auto* page = new osui::ParamPage (proc_);
         for (int i = 1; i <= 4; ++i)
         {
             auto& panel = addPanel (*page, "LFO " + juce::String (i), osui::lfoLayout (i),
-                                    osui::kAccentLfo, std::string(), 16);
+                                    osui::kAccentLfo, std::string());
             // The shape is engine state, not a parameter, so the picture is the
             // only place it is visible at all.
             if (! osui::viewsDisabled())
@@ -690,10 +677,10 @@ void OpenSynthEditor::buildPages()
         }
         for (int i = 5; i <= 8; ++i)
             addPanel (*page, "LFO " + juce::String (i), osui::lfoLayout (i),
-                      osui::kAccentLfo, std::string(), 13);
+                      osui::kAccentLfo, std::string());
         for (int i = 1; i <= 4; ++i)
             addPanel (*page, "RANDOM " + juce::String (i), osui::randomLayout (i),
-                      osui::kAccentRandom, std::string(), 10);
+                      osui::kAccentRandom, std::string());
         addPage ("MOD", page, 4);
     }
 
@@ -707,40 +694,31 @@ void OpenSynthEditor::buildPages()
     }
 
     // ---- FX ----------------------------------------------------------------
-    //  Nine panels, five wide: at four columns the ninth panel opens a third row
-    //  and every panel on the page loses its knobs to make room for it, because
-    //  the page is a fixed height. The trade is that each panel is narrower, so
-    //  the groups that want five cells across have less width per cell than they
-    //  used to.
-    //
-    //  A row is as tall as the heaviest panel on it, and the default weight is
-    //  the panel's control count, which is a poor proxy for height - the
-    //  compressor carries nineteen controls because all three of its bands have
-    //  five of them, but they fit in five grid rows, and left alone it would
-    //  take the second row away from the reverb, whose eight grid rows are what
-    //  actually need the space. So the two panels whose control count overstates
-    //  them are weighted down and the reverb is weighted up. The split that
-    //  results, 16:19, keeps every knob on the page at least as large as it was
-    //  when the page held eight panels.
+    //  Nine panels, five wide. A row is as tall as the tallest panel on it, and
+    //  each panel asks for the height its own groups need, so the reverb's six
+    //  groups and the distortion's three no longer have to be reconciled by hand:
+    //  the row grows to fit the reverb and the distortion simply has more air.
+    //  The trade is that each panel is narrow, so the groups that want five cells
+    //  across have less width per cell than they would on a page of four.
     {
         auto* page = new osui::ParamPage (proc_);
         struct Fx { const char* title; const char* prefix; osui::Layout layout;
-                    osui::Accent accent; int weight; };
+                    osui::Accent accent; };
         const Fx effects[] = {
-            { "DISTORTION", "distortion_", osui::distortionLayout(), osui::kAccentDistort, 0 },
-            { "CHORUS",     "chorus_",     osui::chorusLayout(),     osui::kAccentFx,      16 },
-            { "FLANGER",    "flanger_",    osui::flangerLayout(),    osui::kAccentFx,      0 },
-            { "PHASER",     "phaser_",     osui::phaserLayout(),     osui::kAccentFx,      0 },
-            { "COMPRESSOR", "compressor_", osui::compressorLayout(), osui::kAccentComp,    16 },
-            { "EQUALIZER",  "eq_",         osui::equalizerLayout(),  osui::kAccentEq,      0 },
-            { "DELAY",      "delay_",      osui::delayLayout(),      osui::kAccentDelay,   0 },
-            { "REVERB",     "reverb_",     osui::reverbLayout(),     osui::kAccentReverb,  19 },
+            { "DISTORTION", "distortion_", osui::distortionLayout(), osui::kAccentDistort },
+            { "CHORUS",     "chorus_",     osui::chorusLayout(),     osui::kAccentFx      },
+            { "FLANGER",    "flanger_",    osui::flangerLayout(),    osui::kAccentFx      },
+            { "PHASER",     "phaser_",     osui::phaserLayout(),     osui::kAccentFx      },
+            { "COMPRESSOR", "compressor_", osui::compressorLayout(), osui::kAccentComp    },
+            { "EQUALIZER",  "eq_",         osui::equalizerLayout(),  osui::kAccentEq      },
+            { "DELAY",      "delay_",      osui::delayLayout(),      osui::kAccentDelay   },
+            { "REVERB",     "reverb_",     osui::reverbLayout(),     osui::kAccentReverb  },
             { "SHIFT",      "frequency_shifter_", osui::frequencyShifterLayout(),
-              osui::kAccentFx, 0 },
+              osui::kAccentFx },
         };
         for (const auto& fx : effects)
             addPanel (*page, fx.title, fx.layout, fx.accent,
-                      std::string (fx.prefix) + "on", fx.weight);
+                      std::string (fx.prefix) + "on");
         addPage ("FX", page, 5);
     }
 

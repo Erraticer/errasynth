@@ -70,6 +70,10 @@ namespace osui
                     // all: Component and SyncCell are unrelated bases.
                     juce::Component* comp = nullptr;
                     SyncCell* sync = nullptr;
+                    // What this cell needs from the layout. A knob needs room
+                    // for a dial; a dropdown or a switch does not, and costing
+                    // them the same is what forced every panel to be tall.
+                    int ideal = osui::metrics::kShortCellH;
 
                     if (isSwitch (*d))
                     {
@@ -88,12 +92,14 @@ namespace osui
                         auto* c = new KnobCell (proc, name, accent.base, accent.tip);
                         comp = c;
                         sync = c;
+                        ideal = osui::metrics::kGoodCellH;
                     }
 
                     addAndMakeVisible (*comp);
                     cells_.add (comp);
                     row.comps.push_back (comp);
                     row.syncs.push_back (sync);
+                    row.ideal.push_back (ideal);
                 }
 
                 if (row.comps.empty())
@@ -179,64 +185,87 @@ namespace osui
 
             if (headerView_ != nullptr)
             {
-                // Leave the controls at least 48px; a thinner picture than that
-                // is not worth reading, so hide it instead.
-                const int room = juce::jmax (0, content.getHeight() - 48);
+                // The picture is asked for first, and the controls keep at least
+                // one readable row plus its caption underneath it. A short panel
+                // therefore shrinks the picture rather than reducing the controls
+                // to labels with no dials, which is how the OSC page used to end
+                // up with 25px cells and nothing drawn in them.
+                const int keep = osui::metrics::kGoodCellH + osui::metrics::kGroupCaption;
+                const int room = juce::jmax (0, content.getHeight() - keep);
                 const int h = juce::jmin (headerHeight_, room);
                 headerView_->setVisible (h > 12);
                 if (h > 12)
                 {
                     headerView_->setBounds (content.removeFromTop (h));
-                    content.removeFromTop (3);
+                    content.removeFromTop (osui::metrics::kViewGap);
+                }
+                else
+                {
+                    headerView_->setVisible (false);
                 }
             }
 
             if (rows_.empty() || content.getWidth() <= 0 || content.getHeight() <= 0)
                 return;
 
-            // A group costs as many "row units" as it has grid rows, plus a
-            // fraction for its caption. Dividing the height by the total keeps
-            // every group proportional to what it holds.
-            constexpr double captionUnits = 0.40;
-            double totalUnits = 0.0;
-            for (const auto& row : rows_)
+            // A caption is a fixed cost now rather than a fraction of a row.
+            // Charging each group 0.4 of a row meant that once the rows grew tall
+            // enough to hold a dial the captions were 32px each, and that space
+            // came straight out of the knobs.
+            int captionTotal = 0;
+            int idealTotal = 0;
+            int gridRowTotal = 0;
+            std::vector<int> cols ((size_t) rows_.size(), 1);
+            std::vector<int> groupH ((size_t) rows_.size(), 0);
+            std::vector<int> gridRows_ ((size_t) rows_.size(), 1);
+
+            for (size_t i = 0; i < rows_.size(); ++i)
             {
-                totalUnits += groupRows (row);
-                if (row.label != nullptr)
-                    totalUnits += captionUnits;
+                cols[i] = columnsFor (rows_[i], content.getWidth());
+                gridRows_[i] = gridRows (rows_[i], cols[i]);
+                groupH[i] = groupHeight (rows_[i], cols[i]);
+
+                if (rows_[i].label != nullptr)
+                    captionTotal += osui::metrics::kGroupCaption;
+                idealTotal += groupH[i];
+                gridRowTotal += gridRows_[i];
             }
-            if (totalUnits <= 0.0)
+
+            const int avail = content.getHeight() - captionTotal;
+            if (avail <= 0 || idealTotal <= 0 || gridRowTotal <= 0)
                 return;
 
-            const double unitH = content.getHeight() / totalUnits;
+            // One factor for the whole panel, so the groups keep their relative
+            // sizes: above 1 when a taller panel shares the row and this one is
+            // stretched to match, below 1 when the page could not afford the
+            // natural height. Floored per grid row, so the failure mode of an
+            // under-sized panel is a clipped knob rather than an invisible one.
+            const double factor = (double) avail / (double) idealTotal;
 
             dividers_.clear();
             int y = content.getY();
-            for (auto& row : rows_)
+            for (size_t i = 0; i < rows_.size(); ++i)
             {
-                const int gridRows = groupRows (row);
-                const int captionH = row.label != nullptr
-                                   ? juce::roundToInt (unitH * captionUnits) : 0;
-                const int blockH = juce::roundToInt (unitH * gridRows) + captionH;
-
-                auto block = juce::Rectangle<int> (content.getX(), y, content.getWidth(), blockH);
-
+                auto& row = rows_[i];
+                const int captionH = row.label != nullptr ? osui::metrics::kGroupCaption : 0;
                 if (row.label != nullptr)
-                {
                     row.label->setVisible (true);
+
+                auto block = juce::Rectangle<int> (content.getX(), y, content.getWidth(),
+                                                   juce::jmax (gridRows_[i] * osui::metrics::kMinCellH,
+                                                               juce::roundToInt (groupH[i] * factor)));
+                if (row.label != nullptr)
                     row.label->setBounds (block.removeFromTop (captionH).reduced (6, 0));
-                }
 
-                const int cols = columnsFor (row, block.getWidth());
-                const int cellW = block.getWidth() / cols;
-                const int cellH = juce::jmax (1, block.getHeight() / gridRows);
+                const int cellW = block.getWidth() / juce::jmax (1, cols[i]);
+                const int cellH = juce::jmax (1, block.getHeight() / gridRows_[i]);
 
-                for (size_t i = 0; i < row.comps.size(); ++i)
-                    row.comps[i]->setBounds (block.getX() + (int) (i % (size_t) cols) * cellW,
-                                             block.getY() + (int) (i / (size_t) cols) * cellH,
+                for (size_t c = 0; c < row.comps.size(); ++c)
+                    row.comps[c]->setBounds (block.getX() + (int) (c % (size_t) cols[i]) * cellW,
+                                             block.getY() + (int) (c / (size_t) cols[i]) * cellH,
                                              cellW, cellH);
 
-                y += blockH;
+                y = block.getBottom();
                 dividers_.push_back (y - 1);
             }
         }
@@ -274,6 +303,37 @@ namespace osui
 
         const juce::String& title() const { return title_; }
 
+        // What this panel wants to be, in pixels, at the width it will be given.
+        //
+        // The page sums these instead of dividing a fixed height between its
+        // panels, which is the whole reason the OSC page's knobs stopped being
+        // drawn: four panels shared 570px, so each cell had 25px, and a knob cell
+        // spends 25px on its caption and readout before the dial gets anything.
+        //
+        // Width matters because it decides the column count, and the column count
+        // decides how many grid rows a group needs.
+        int naturalHeight (int width) const
+        {
+            const int contentWidth = juce::jmax (1, width - 2 * osui::metrics::kCellPad);
+            int content = 0;
+
+            if (headerView_ != nullptr)
+                content += headerHeight_ + osui::metrics::kViewGap;
+
+            for (const auto& row : rows_)
+            {
+                if (row.label != nullptr)
+                    content += osui::metrics::kGroupCaption;
+                content += groupHeight (row, columnsFor (row, contentWidth));
+            }
+
+            if (content == 0)
+                content = osui::metrics::kGroupCaption + osui::metrics::kGoodCellH;
+
+            // 4 = the two pixels resized() takes off the top and the bottom
+            return osui::metrics::kPanelHeader + content + 4;
+        }
+
     private:
         struct Row
         {
@@ -281,13 +341,34 @@ namespace osui
             juce::Label* label = nullptr;             // owned by labels_
             std::vector<juce::Component*> comps;      // owned by cells_
             std::vector<SyncCell*> syncs;
+            std::vector<int> ideal;                   // per cell, what it needs vertically
             int columns = 0;
         };
 
-        int groupRows (const Row& row) const
+        static int gridRows (const Row& row, int cols)
         {
-            const int cols = columnsFor (row, 100000);   // column count does not depend on width here
-            return juce::jmax (1, ((int) row.comps.size() + cols - 1) / cols);
+            const int c = juce::jmax (1, cols);
+            return juce::jmax (1, ((int) row.comps.size() + c - 1) / c);
+        }
+
+        // Height this group needs, summed over its grid rows. A row is as tall as
+        // its tallest cell, so a group of switches next to one knob costs the
+        // knob's height for the row they share and the switch height for the rest.
+        static int groupHeight (const Row& row, int cols)
+        {
+            const int n = (int) row.comps.size();
+            const int c = juce::jmax (1, cols);
+            int total = 0;
+
+            for (int i = 0; i < n; i += c)
+            {
+                int tallest = osui::metrics::kShortCellH;
+                for (int j = i; j < juce::jmin (i + c, n); ++j)
+                    tallest = juce::jmax (tallest, row.ideal[(size_t) j]);
+                total += tallest;
+            }
+
+            return juce::jmax (1, total);
         }
 
         // The layout's column count wins when it has one; otherwise pick the one

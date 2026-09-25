@@ -121,6 +121,21 @@ namespace osui
         constexpr int kKnobLabel     = 12;   // caption under a knob
         constexpr int kKnobValue     = 13;   // editable value field
 
+        // ---- vertical budget ------------------------------------------------
+        //  A page is no longer a fixed box divided between its panels, so these
+        //  are what a panel asks for instead of what it happens to be given.
+        //  The number that matters is kGoodCellH: a knob cell spends 12 on its
+        //  caption, 13 on its readout, and what is left is the dial, so below
+        //  roughly this the control is a label with a number under it and no
+        //  dial at all - which is exactly what the OSC and MOD pages used to
+        //  look like. A dropdown and a switch have no dial to lose, so they are
+        //  happy in half the space and are costed separately.
+        constexpr int kGroupCaption  = 14;   // a group's own title line
+        constexpr int kGoodCellH     = 79;   // kKnobLabel + kKnobValue + kKnobSize
+        constexpr int kShortCellH    = 40;   // a caption plus a dropdown or a switch
+        constexpr int kMinCellH      = 60;   // never go below this, even if it overflows
+        constexpr int kViewGap       = 3;    // between a header view and the controls
+
         // Total editor size. The height grew by the height of one engine view so
         // the wavetable/envelope/LFO pictures sit above the controls instead of
         // fighting them for room; a 150%-scaled 1402x882 desktop still has
