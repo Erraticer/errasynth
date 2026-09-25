@@ -59,15 +59,11 @@ def start(timeout=60.0):
     This is an audio measurement, so it does not care whether a window was ever
     drawn, and on a locked or switched-away desktop DWM reports no frame at all
     for a window that is perfectly alive.  The port is the real readiness signal:
-    it comes up on first audio.
+    it comes up on first audio.  shoot_ui matches on the pid we launched, so a
+    DAW holding an older build cannot be mistaken for the one under test.
     """
-    proc = S.launch()
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if any(inst.pid == proc.pid for inst in osx.discover()):
-            return proc
-        time.sleep(1.0)
-    raise SystemExit("pid %d never opened a control port" % proc.pid)
+    proc, _ = S.launchStandalone(timeout)
+    return proc
 
 
 def main():

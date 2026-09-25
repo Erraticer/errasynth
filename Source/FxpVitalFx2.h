@@ -805,6 +805,13 @@ namespace serum2
             else if (m.name == "FXSplit3") label = "Splitter L/M/H (its branches are flattened into the chain)";
             else if (m.name == "FXSplitMS") label = "Splitter M/S (its branches are flattened into the chain)";
             else label = m.shortName();
+
+            // Deliberately terse: the note is shown to whoever imported the preset
+            // and they only need to know the module went missing. The parameter
+            // list that module carried is the specification for adding it, but
+            // that is engineering detail - tools/missing_modules.py reads it out
+            // of the preset library offline, which is cheaper than a rebuild and
+            // keeps this message readable.
             c.note("unsupported: " + label + " dropped");
         }
 

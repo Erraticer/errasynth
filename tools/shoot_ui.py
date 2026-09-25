@@ -62,6 +62,34 @@ def launch():
     return proc
 
 
+def waitForControlPort(proc, timeout=60.0):
+    """Wait until the process *we launched* answers on its control port.
+
+    The port, not the window, is the readiness signal: it comes up on first
+    audio, so this works on a locked or switched-away desktop, where DWM reports
+    no frame at all for a window that is perfectly alive.
+
+    Matching on our own pid is the part that matters. "Attach to whatever is
+    running" quietly picks up a DAW holding an older build of the plugin, and
+    then the whole run describes the wrong binary without saying so.
+    """
+    import opensynth_client as osx
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for inst in osx.discover():
+            if inst.pid == proc.pid:
+                return inst
+        time.sleep(1.0)
+    raise RuntimeError("pid %d never opened a control port" % proc.pid)
+
+
+def launchStandalone(timeout=60.0):
+    """launch() then waitForControlPort -> (process, live instance)."""
+    proc = launch()
+    return proc, waitForControlPort(proc, timeout)
+
+
 def findWindow(pid):
     hits = []
     proto = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)

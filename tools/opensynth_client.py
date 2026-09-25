@@ -258,6 +258,11 @@ class Client:
 
         Keys: rmsDb, peakDb, crest, zcr, attackMs, centroidHz, bandwidthHz,
         bandsDb (8 log bands) and fingerprint (a short id of all of them).
+        Also midRms, sideRms, sideRmsDb, sideToMidDb and correlation.  The level
+        figures come from the channels averaged, on purpose, so that a wide patch
+        does not read as louder than the same patch in mono - which means they
+        cannot see stereo at all.  The mid/side pair is what moves when a width,
+        spread or stereo-shifting control does something.
         `path` imports first, so one call covers "load this and tell me what it
         sounds like".  Level plus spectral shape separates the failures the
         parameter dump cannot see: right level + wrong shape means the wavetable
