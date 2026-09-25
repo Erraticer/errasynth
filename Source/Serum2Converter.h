@@ -719,10 +719,9 @@ namespace serum2
     /// Without this the oscillator names a table and gets none - Vital keeps
     /// whatever the previous preset left in the creators the array never reaches,
     /// so a Serum 2 preset sounded like whichever preset came before it.
-    inline void convertWavetables(Ctx& c, const juce::File& tablesRoot,
+    inline void convertWavetables(Ctx& c, const fxp2vital::RefResolver& refs,
                                   std::vector<std::string>* missing)
     {
-        const fxp2vital::RefResolver refs(tablesRoot, {}, { "S2 Tables/" });
         c.settings["wavetables"] = fxp2vital::threeSlotWavetables(
             refs, c.wavetableRefs[0].c_str(), c.wavetableRefs[1].c_str(),
             c.wavetableRefs[2].c_str(), missing);
@@ -731,10 +730,11 @@ namespace serum2
     /// Whole preset: module order mirrors the reference (oscillators, sub and
     /// noise, envelopes, filters, LFOs, macros and global, FX, modulations).
     inline Ctx convert(const Patch& patch,
-                       const juce::File& tablesRoot = {},
+                       const fxp2vital::LibraryRoots& roots = {},
                        std::vector<std::string>* missing = nullptr)
     {
         Ctx c;
+        const fxp2vital::RefResolver refs(roots, { "S2 Tables/" });
 
         // ---- master volume ----
         // The knob is a trim around the shipped library's own norm, so a typical
@@ -751,7 +751,7 @@ namespace serum2
         }
 
         convertOscillators(c, patch);
-        convertWavetables(c, tablesRoot, missing);
+        convertWavetables(c, refs, missing);
         convertSubAndNoise(c, patch);
         convertEnvelopes(c, patch);
         convertFilter(c, patch, 0, 1);
@@ -763,10 +763,39 @@ namespace serum2
         s2fx::convertFxRacks(patch, c);
 
         c.settings["lfos"] = c.lfos;
-        // vital's Sample::jsonToState reads length unconditionally, so a
-        // well-formed empty sample has to be present
-        c.settings["sample"] = { { "name", "" }, { "length", 0 },
-                                 { "sample_rate", 44100 }, { "samples", "" } };
+
+        // ---- noise oscillator's sample ----
+        // Serum's noise is a loaded .wav, and Vital's equivalent is its sample
+        // layer.  `sampleRef` used to be collected and then dropped on the floor,
+        // so every Serum 2 preset that used the noise oscillator came out with
+        // sample_on = 1 and an empty sample - i.e. silent.  462 presets in the
+        // factory library name one, and none of them live in the Serum 2 pack
+        // (it has no Noises folder), which is what the fallback root is for.
+        json sample = { { "name", "" }, { "length", 0 },
+                        { "sample_rate", 44100 }, { "samples", "" } };
+        if (! c.sampleRef.empty())
+        {
+            const auto f = refs.find(juce::String(c.sampleRef), true);
+            if (f.existsAsFile())
+            {
+                fxp2vital::sampleToJson(f, f.getFileNameWithoutExtension(), sample);
+            }
+            else
+            {
+                if (missing != nullptr) missing->push_back(c.sampleRef);
+                c.note("approximation: noise sample '" + c.sampleRef
+                       + "' not found; the noise oscillator was turned off");
+            }
+        }
+        // A sample Vital cannot decode would leave the layer silent anyway, so
+        // report the dropped oscillator rather than pretend it is playing.
+        if (c.get("sample_on") > 0.5f && sample["length"].get<int>() <= 0)
+        {
+            c.set("sample_on", 0.0f);
+            if (c.sampleRef.empty())
+                c.note("approximation: noise oscillator dropped (no sample named)");
+        }
+        c.settings["sample"] = sample;
 
         // Vital always writes these two; a fourth random_values entry corrupts
         // its loader, so exactly three of each.

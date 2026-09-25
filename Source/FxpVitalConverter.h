@@ -315,56 +315,104 @@ namespace fxp2vital
     // "S2 Tables" folder inside the same Tables root, but writes the reference
     // without that prefix ("/Analog/Basic Mg.wav"), so the prefix has to be put
     // back before the rest of the ladder applies.
+    /// The four wav roots a preset library is resolved against: where it keeps its
+    /// own tables and noises, and the sibling library to fall back on when it does
+    /// not ship the file.  Serum 2 is why the fallback exists - it has no Noises
+    /// folder at all, yet 462 of its presets name a noise sample, all of which live
+    /// in the Serum 1 library.
+    struct LibraryRoots
+    {
+        juce::File tables, noises;
+        juce::File fallbackTables, fallbackNoises;
+    };
+
     class RefResolver
     {
     public:
+        /// `fallbackTables` / `fallbackNoises` are a second pair of roots searched
+        /// by basename once this library's own ladder is exhausted.  A missing root
+        /// is simply not indexed, so passing {} costs nothing.
         RefResolver(const juce::File& tablesRoot, const juce::File& noisesRoot,
-                    juce::StringArray subfolders = {})
-            : tables(tablesRoot), noises(noisesRoot), prefixes(std::move(subfolders))
+                    juce::StringArray subfolders = {},
+                    const juce::File& fallbackTables = {},
+                    const juce::File& fallbackNoises = {})
+            : tables(tablesRoot), noises(noisesRoot), prefixes(std::move(subfolders)),
+              fbTables(fallbackTables), fbNoises(fallbackNoises)
         {
             index(tables, tablesByName);
             index(noises, noisesByName);
+            index(fbTables, fbTablesByName);
+            index(fbNoises, fbNoisesByName);
+        }
+
+        RefResolver(const LibraryRoots& roots, juce::StringArray subfolders = {})
+            : RefResolver(roots.tables, roots.noises, std::move(subfolders),
+                          roots.fallbackTables, roots.fallbackNoises)
+        {
         }
 
         juce::File find(const juce::String& ref, bool wantNoise) const
         {
             const juce::File& root = wantNoise ? noises : tables;
             const juce::String rel = normalise(ref);
-            if (rel.isEmpty() || !root.isDirectory()) return {};
+            if (rel.isEmpty()) return {};
 
-            juce::File f = root.getChildFile(rel);
-            if (f.existsAsFile()) return f;
+            // the basename, in its original case, for the indexed rungs
+            const juce::String base = rel.fromLastOccurrenceOf("/", false, false);
+            const juce::String baseLower = base.toLowerCase();
 
-            for (const auto& pfx : prefixes)
+            if (root.isDirectory())
             {
-                f = root.getChildFile(pfx + rel);
+                juce::File f = root.getChildFile(rel);
                 if (f.existsAsFile()) return f;
+
+                for (const auto& pfx : prefixes)
+                {
+                    f = root.getChildFile(pfx + rel);
+                    if (f.existsAsFile()) return f;
+                }
+
+                const juce::String marker = wantNoise ? "noises/" : "tables/";
+                const int mk = rel.toLowerCase().indexOf(marker);
+                if (mk >= 0)
+                {
+                    f = root.getChildFile(rel.substring(mk + marker.length()));
+                    if (f.existsAsFile()) return f;
+                }
+
+                const int slash = rel.lastIndexOfChar('/');
+                if (slash > 0)
+                {
+                    const int prev = rel.substring(0, slash).lastIndexOfChar('/');
+                    f = root.getChildFile(rel.substring(prev + 1));
+                    if (f.existsAsFile()) return f;
+                }
             }
 
-            const juce::String marker = wantNoise ? "noises/" : "tables/";
-            const int mk = rel.toLowerCase().indexOf(marker);
-            if (mk >= 0)
-            {
-                f = root.getChildFile(rel.substring(mk + marker.length()));
-                if (f.existsAsFile()) return f;
-            }
-
-            const int slash = rel.lastIndexOfChar('/');
-            if (slash > 0)
-            {
-                const int prev = rel.substring(0, slash).lastIndexOfChar('/');
-                f = root.getChildFile(rel.substring(prev + 1));
-                if (f.existsAsFile()) return f;
-            }
-
-            const juce::String base = rel.fromLastOccurrenceOf("/", false, false).toLowerCase();
             const auto& own = wantNoise ? noisesByName : tablesByName;
-            auto it = own.find(base);
+            auto it = own.find(baseLower);
             if (it != own.end()) return it->second;
 
+            // A table can legitimately sit under Noises and the reverse (Serum
+            // 1's own folders mix them), so try the sibling index too.
             const auto& other = wantNoise ? tablesByName : noisesByName;
-            it = other.find(base);
-            return it != other.end() ? it->second : juce::File();
+            it = other.find(baseLower);
+            if (it != other.end()) return it->second;
+
+            // Last resort: the other library's roots, by basename.
+            const juce::File& fbRoot = wantNoise ? fbNoises : fbTables;
+            if (fbRoot.isDirectory())
+            {
+                const juce::File direct = fbRoot.getChildFile(rel);
+                if (direct.existsAsFile()) return direct;
+            }
+            const auto& fbOwn = wantNoise ? fbNoisesByName : fbTablesByName;
+            it = fbOwn.find(baseLower);
+            if (it != fbOwn.end()) return it->second;
+
+            const auto& fbOther = wantNoise ? fbTablesByName : fbNoisesByName;
+            it = fbOther.find(baseLower);
+            return it != fbOther.end() ? it->second : juce::File();
         }
 
         static juce::String normalise(const juce::String& ref)
@@ -392,9 +440,10 @@ namespace fxp2vital
                 into.emplace(e.getFile().getFileName().toLowerCase(), e.getFile());
         }
 
-        juce::File tables, noises;
+        juce::File tables, noises, fbTables, fbNoises;
         juce::StringArray prefixes;
-        std::map<juce::String, juce::File> tablesByName, noisesByName;
+        std::map<juce::String, juce::File> tablesByName, noisesByName,
+                                          fbTablesByName, fbNoisesByName;
     };
 
     // The three wavetable slots Vital expects, in the order it wires them: entry

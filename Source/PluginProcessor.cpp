@@ -433,11 +433,22 @@ bool OpenSynthAudioProcessor::importSerum2 (const juce::File& f)
     if (! serum2::parse (f, patch))
         return failImport (patch.error.isNotEmpty() ? patch.error : juce::String ("not a readable .SerumPreset"));
 
-    // a preset names its wavetables; they live in Serum 2's own library
+    // A preset names its wavetables and its noise sample; they live in Serum 2's
+    // own library, except that Serum 2 ships no Noises folder - every noise sample
+    // its presets name is in the Serum 1 library, so that is the fallback root.
     const juce::File& s2root = serum2PresetsDir();
+    const juce::File& s1root = serumPresetsDir();
+    fxp2vital::LibraryRoots roots;
+    roots.tables = s2root.getChildFile ("Tables");
+    roots.noises = s2root.getChildFile ("Noises");
+    roots.fallbackTables = s1root.getChildFile ("Tables");
+    roots.fallbackNoises = s1root.getChildFile ("Noises");
+
     std::vector<std::string> missing;
-    serum2::Ctx ctx = serum2::convert (patch, s2root.getChildFile ("Tables"), &missing);
+    serum2::Ctx ctx = serum2::convert (patch, roots, &missing);
     traceImport ("  tables " + wavetableSummary (ctx.settings));
+    if (! missing.empty())
+        traceImport ("  missing refs " + juce::String ((int) missing.size()));
 
     // serum2::convert produces the control values only, but LoadSave::jsonToState
     // wants the same envelope a .vital file has: a synth_version plus the settings
