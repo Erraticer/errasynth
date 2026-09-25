@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-class OpenSynthAudioProcessor;
+class ErraSynthAudioProcessor;
 
 // A loopback TCP server that lets an external program - or an AI agent - read and
 // write every engine control by name.
@@ -23,7 +23,7 @@ class OpenSynthAudioProcessor;
 class ControlServer : private juce::Thread
 {
 public:
-    ControlServer (OpenSynthAudioProcessor& processor);
+    ControlServer (ErraSynthAudioProcessor& processor);
     ~ControlServer() override;
 
     // Binds the first free port from kDefaultPort upwards and writes the discovery
@@ -47,7 +47,7 @@ public:
     static constexpr int kPortAttempts = 10;
     static constexpr int kMaxClients = 8;
 
-    // <LOCALAPPDATA>/OpenSynth/instances/<pid>.json - one per running instance
+    // <LOCALAPPDATA>/ErraSynth/instances/<pid>.json - one per running instance
     static juce::File instanceDir();
     static juce::File instanceFileFor (int pid);
 
@@ -79,7 +79,7 @@ private:
     void send (Client& client, const juce::String& line);
     void closeClient (Client& client);
 
-    OpenSynthAudioProcessor& processor;
+    ErraSynthAudioProcessor& processor;
     juce::StreamingSocket listener;
     std::vector<std::unique_ptr<Client>> clients;
     int port = 0;

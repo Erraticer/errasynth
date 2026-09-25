@@ -402,7 +402,7 @@ namespace osui
     }
 
     // The frequency shifter is the one effect Vital does not ship, added by the
-    // OpenSynth fork (and reached from Serum 2's Bode module). It reads in the
+    // ErraSynth fork (and reached from Serum 2's Bode module). It reads in the
     // same order as the hardware it is named after: how far to shift and over
     // what range, then how the two channels relate, then the delay that feeds
     // the shifted signal back into the network, then the output trim.

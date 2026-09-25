@@ -7,7 +7,7 @@
 #include <vector>
 #include "ControlCells.h"
 #include "ModDrag.h"
-#include "OpenSynthTheme.h"
+#include "ErraSynthTheme.h"
 #include "futils.h"
 #include "line_generator.h"
 #include "wavetable.h"
@@ -33,13 +33,13 @@
 // ============================================================================
 namespace osui
 {
-    // Escape hatch for bisecting engine-read crashes: setting OPEN_SYNTH_NO_VIEWS
+    // Escape hatch for bisecting engine-read crashes: setting ERRA_SYNTH_NO_VIEWS
     // makes the editor skip every header view, so engine-only faults can be told
     // apart from ones the views provoke. Read once, at first use.
     inline bool viewsDisabled()
     {
         static const bool disabled =
-            juce::SystemStats::getEnvironmentVariable ("OPEN_SYNTH_NO_VIEWS", "").isNotEmpty();
+            juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_NO_VIEWS", "").isNotEmpty();
         return disabled;
     }
 
@@ -58,7 +58,7 @@ namespace osui
                        public juce::SettableTooltipClient
     {
     public:
-        EngineView (OpenSynthAudioProcessor& p, Accent accent)
+        EngineView (ErraSynthAudioProcessor& p, Accent accent)
             : proc_ (p), accent_ (accent)
         {
             setInterceptsMouseClicks (false, false);
@@ -117,7 +117,7 @@ namespace osui
 
         static constexpr float kCaptionH = 11.0f;
 
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         Accent accent_;
         juce::Rectangle<float> plot_;
         juce::String caption_;
@@ -133,7 +133,7 @@ namespace osui
     class WaveView : public EngineView
     {
     public:
-        WaveView (OpenSynthAudioProcessor& p, int oscNumber)
+        WaveView (ErraSynthAudioProcessor& p, int oscNumber)
             : EngineView (p, kAccentOsc),
               osc_ (oscNumber),
               frameParam_ ("osc_" + std::to_string (oscNumber) + "_wave_frame")
@@ -293,7 +293,7 @@ namespace osui
     class EnvCurveView : public EngineView
     {
     public:
-        EnvCurveView (OpenSynthAudioProcessor& p, int envNumber)
+        EnvCurveView (ErraSynthAudioProcessor& p, int envNumber)
             : EngineView (p, kAccentEnv),
               prefix_ ("env_" + std::to_string (envNumber) + "_")
         {
@@ -451,7 +451,7 @@ namespace osui
     class LfoShapeView : public EngineView
     {
     public:
-        LfoShapeView (OpenSynthAudioProcessor& p, int lfoNumber)
+        LfoShapeView (ErraSynthAudioProcessor& p, int lfoNumber)
             : EngineView (p, kAccentLfo), lfo_ (lfoNumber)
         {
             syncFromEngine();
@@ -536,7 +536,7 @@ namespace osui
     class LfoCurveEditor : public EngineView
     {
     public:
-        LfoCurveEditor (OpenSynthAudioProcessor& p, int lfoNumber)
+        LfoCurveEditor (ErraSynthAudioProcessor& p, int lfoNumber)
             : EngineView (p, kAccentLfo),
               line_ (p.engine().getLfoSource (lfoNumber - 1)),
               lfo_ (lfoNumber)
@@ -1063,7 +1063,7 @@ namespace osui
     class SampleView : public EngineView
     {
     public:
-        explicit SampleView (OpenSynthAudioProcessor& p) : EngineView (p, kAccentOsc)
+        explicit SampleView (ErraSynthAudioProcessor& p) : EngineView (p, kAccentOsc)
         {
             setTooltip ("The noise layer's sample, loaded from outside the preset");
             syncFromEngine();
@@ -1174,7 +1174,7 @@ namespace osui
     class RandomShapeView : public EngineView
     {
     public:
-        RandomShapeView (OpenSynthAudioProcessor& p, int randomNumber)
+        RandomShapeView (ErraSynthAudioProcessor& p, int randomNumber)
             : EngineView (p, kAccentRandom),
               param_ ("random_" + std::to_string (randomNumber) + "_style")
         {
@@ -1288,7 +1288,7 @@ namespace osui
     class MacroBarView : public EngineView
     {
     public:
-        MacroBarView (OpenSynthAudioProcessor& p, int macroNumber)
+        MacroBarView (ErraSynthAudioProcessor& p, int macroNumber)
             : EngineView (p, kAccentVoice),
               param_ ("macro_control_" + std::to_string (macroNumber)),
               number_ (macroNumber)
@@ -1342,7 +1342,7 @@ namespace osui
     class PerfGlyphView : public EngineView
     {
     public:
-        PerfGlyphView (OpenSynthAudioProcessor& p, std::string source, juce::String label)
+        PerfGlyphView (ErraSynthAudioProcessor& p, std::string source, juce::String label)
             : EngineView (p, Accent { juce::Colour (0xff7fb6cc), juce::Colour (0xff5a92aa) }),
               source_ (std::move (source)), label_ (std::move (label))
         {
@@ -1514,7 +1514,7 @@ namespace osui
     class FilterResponseView : public EngineView
     {
     public:
-        FilterResponseView (OpenSynthAudioProcessor& p, int filterNumber)
+        FilterResponseView (ErraSynthAudioProcessor& p, int filterNumber)
             : EngineView (p, kAccentFilter),
               prefix_ ("filter_" + std::to_string (filterNumber) + "_")
         {

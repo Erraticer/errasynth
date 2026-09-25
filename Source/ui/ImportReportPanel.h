@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "ImportReport.h"
-#include "OpenSynthTheme.h"
+#include "ErraSynthTheme.h"
 #include "UiSettings.h"
 
 // ============================================================================

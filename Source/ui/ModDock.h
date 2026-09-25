@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 #include "ModDrag.h"
-#include "OpenSynthTheme.h"
+#include "ErraSynthTheme.h"
 #include "PanelLayouts.h"
 #include "ParamPanel.h"
 #include "PluginProcessor.h"
@@ -84,7 +84,7 @@ namespace osui
                           private juce::Timer
     {
     public:
-        explicit ModSourceDock (OpenSynthAudioProcessor&);
+        explicit ModSourceDock (ErraSynthAudioProcessor&);
         ~ModSourceDock() override;
 
         void paint (juce::Graphics&) override;
@@ -250,7 +250,7 @@ namespace osui
         class FamilyChip : public SourceChip
         {
         public:
-            FamilyChip (OpenSynthAudioProcessor& proc, std::string source, juce::String label,
+            FamilyChip (ErraSynthAudioProcessor& proc, std::string source, juce::String label,
                         juce::Colour accent, bool withKnob)
                 : SourceChip (std::move (source), std::move (label), accent)
             {
@@ -316,7 +316,7 @@ namespace osui
         class Block : public juce::Component
         {
         public:
-            Block (OpenSynthAudioProcessor&, const Family&);
+            Block (ErraSynthAudioProcessor&, const Family&);
 
             void setSelected (int index);
             int selectedIndex() const { return selected_; }
@@ -345,7 +345,7 @@ namespace osui
             void buildTabs();
             void buildDetail();
 
-            OpenSynthAudioProcessor& proc_;
+            ErraSynthAudioProcessor& proc_;
             Family family_;
             int selected_ = 0;
 
@@ -375,7 +375,7 @@ namespace osui
         // worth watching: a power handle sits on the rendered shape, so the
         // rectangles the dump published for it go stale as soon as it changes.
         LfoCurveEditor* lfoCurve();
-        // Opens a member named by OPEN_SYNTH_DOCK, if it names one. A member is
+        // Opens a member named by ERRA_SYNTH_DOCK, if it names one. A member is
         // reachable by asking so that a test does not have to press a tab with a
         // posted mouse message to get at the curve behind it. "LFO" takes the
         // family's first member, "LFO 3" takes its third.
@@ -384,7 +384,7 @@ namespace osui
         void layoutChips (juce::Rectangle<int> area);
         void refreshBadges();
 
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         std::vector<Family> families_;
         juce::OwnedArray<Block> blocks_;
         juce::OwnedArray<FamilyChip> chips_;
@@ -394,7 +394,7 @@ namespace osui
         std::function<void()> matrixHandler_;
         std::vector<std::string> builtFrom_;
         bool dumpedLayout_ = false;
-        // Which family OPEN_SYNTH_DOCK named, so the dump can still say which one
+        // Which family ERRA_SYNTH_DOCK named, so the dump can still say which one
         // a test asked for. All three blocks are up at once now, which is why this
         // is a fact about the trace rather than about the layout.
         int showing_ = 0;

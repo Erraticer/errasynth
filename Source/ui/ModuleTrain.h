@@ -6,7 +6,7 @@
 #include <vector>
 #include "ControlCells.h"
 #include "ModDrag.h"
-#include "OpenSynthTheme.h"
+#include "ErraSynthTheme.h"
 #include "PanelLayouts.h"
 #include "Visualisers.h"
 
@@ -79,7 +79,7 @@ namespace osui
     class ModuleColumn : public juce::Component
     {
     public:
-        ModuleColumn (OpenSynthAudioProcessor& proc, const ColumnSpec& spec,
+        ModuleColumn (ErraSynthAudioProcessor& proc, const ColumnSpec& spec,
                       std::unique_ptr<EngineView> view)
             : proc_ (proc), spec_ (spec), view_ (std::move (view)),
               accent_ (accentForName (spec_.onParam.empty() && ! spec_.primary.empty()
@@ -405,7 +405,7 @@ namespace osui
                     c.comp->setAlpha (a);
         }
 
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         ColumnSpec spec_;
         std::unique_ptr<EngineView> view_;
         Accent accent_;
@@ -431,7 +431,7 @@ namespace osui
     class ModuleTrainPage : public juce::Component
     {
     public:
-        explicit ModuleTrainPage (OpenSynthAudioProcessor& proc) : proc_ (proc)
+        explicit ModuleTrainPage (ErraSynthAudioProcessor& proc) : proc_ (proc)
         {
             auto specs = sourceColumns();
             widths_ = sourceColumnWidths();
@@ -561,7 +561,7 @@ namespace osui
             return slack / 3;
         }
 
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         std::vector<std::unique_ptr<ModuleColumn>> columns_;
         juce::OwnedArray<juce::Component> stripChips_;
         std::vector<int> widths_;

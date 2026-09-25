@@ -1,4 +1,4 @@
-"""Launch OpenSynth's standalone build, screenshot tabs, leave it running.
+"""Launch ErraSynth's standalone build, screenshot tabs, leave it running.
 
     python shoot_ui.py OUT_PREFIX [TAB ...]
 
@@ -20,11 +20,11 @@ import time
 
 from PIL import Image
 
-EXE = r"C:\osb\OpenSynth_artefacts\Release\Standalone\OpenSynth.exe"
+EXE = r"C:\osb\ErraSynth_artefacts\Release\Standalone\ErraSynth.exe"
 
 # Client-area x of the middle of each tab. Tab widths follow their label, so
 # these move whenever a tab is added or renamed - they are estimates, and
-# OPEN_SYNTH_TAB (which the app reads at startup) is the reliable way to reach a
+# ERRA_SYNTH_TAB (which the app reads at startup) is the reliable way to reach a
 # page. Clicking stays useful for anything that has to happen after startup.
 TAB_X = {"OSC": 25, "FILTER": 81, "ENV": 135, "MOD": 185,
          "MATRIX": 241, "FX": 303, "VOICE": 358}
@@ -73,7 +73,7 @@ def waitForControlPort(proc, timeout=60.0):
     running" quietly picks up a DAW holding an older build of the plugin, and
     then the whole run describes the wrong binary without saying so.
     """
-    import opensynth_client as osx
+    import errasynth_client as osx
 
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -104,7 +104,7 @@ def findWindow(pid):
             return True
         buf = ctypes.create_unicode_buffer(length + 2)
         u32.GetWindowTextW(hwnd, buf, length + 2)
-        if buf.value == "OpenSynth":
+        if buf.value == "ErraSynth":
             hits.append(hwnd)
         return True
 
@@ -213,9 +213,9 @@ def main():
         return 1
 
     prefix = sys.argv[1]
-    # If the app was told which tab to open on (OPEN_SYNTH_TAB), clicking would
+    # If the app was told which tab to open on (ERRA_SYNTH_TAB), clicking would
     # only get in the way.
-    tabs = sys.argv[2:] or ([] if os.environ.get("OPEN_SYNTH_TAB") else ["OSC"])
+    tabs = sys.argv[2:] or ([] if os.environ.get("ERRA_SYNTH_TAB") else ["OSC"])
 
     proc = launch()
     hwnd = None

@@ -37,7 +37,7 @@ empty on screen and the report says otherwise. Worse, a layout naming one of
 them looks fine here - the name is in the table - while producing an empty group
 at runtime, which is the exact failure this tool claims to catch.
 
-`--live` connects to a running instance (see tools/opensynth_client.py) and does
+`--live` connects to a running instance (see tools/errasynth_client.py) and does
 the whole report against its control set instead, which is the only honest
 denominator. Run it as
 
@@ -59,7 +59,7 @@ PARAMS_CPP = os.path.join(VITAL, "src", "common", "synth_parameters.cpp")
 LAYOUTS   = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "..", "Source", "ui", "PanelLayouts.h")
 EDITOR    = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "..", "Source", "ui", "OpenSynthEditor.cpp")
+                         "..", "Source", "ui", "ErraSynthEditor.cpp")
 
 # The indexed groups' sizes, from synth_constants.h. Named here rather than
 # parsed because they are also the numbers the panels are built from, and a
@@ -254,7 +254,7 @@ def runtime_names(port=None, pid=None):
     out of the same 807-name table.
     """
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import opensynth_client as client
+    import errasynth_client as client
 
     with client.connect(port=port, pid=pid) as c:
         info = c.hello()

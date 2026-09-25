@@ -15,8 +15,8 @@ Why two launches
 ----------------
 The panel is opened by clicking a button, and a button cannot be clicked from a
 test - `shoot_ui.click` uses PostMessage, which JUCE components never see (the
-same reason `OPEN_SYNTH_TAB` exists).  So the panel gets photographed with the
-`OPEN_SYNTH_REPORT=1` launch flag, and the badge is photographed on a second
+same reason `ERRA_SYNTH_TAB` exists).  So the panel gets photographed with the
+`ERRA_SYNTH_REPORT=1` launch flag, and the badge is photographed on a second
 launch without it, where nothing is covering the toolbar.
 
 The classification below is deliberately a second implementation rather than a
@@ -39,7 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import shoot_ui as S
-import opensynth_client as osx
+import errasynth_client as osx
 
 # The one preset in the factory set that exercises all four kinds of note at
 # once - approximation, conflict, character and unsupported - so a group that
@@ -54,7 +54,7 @@ GONE = {"unsupported", "conflict", "unknown", "missing", "dropped", "other"}
 
 
 def preset_dir() -> str:
-    root = os.environ.get("OPEN_SYNTH_SERUM2_DIR") or os.path.join(
+    root = os.environ.get("ERRA_SYNTH_SERUM2_DIR") or os.path.join(
         os.path.expanduser("~"), "Documents", "Xfer", "Serum 2 Presets")
     return os.path.join(root, PRESET)
 
@@ -136,11 +136,11 @@ def phase_panel(outdir):
         print("no preset at %s" % path)
         return 1
 
-    subprocess.run(["taskkill", "/F", "/IM", "OpenSynth.exe"], capture_output=True)
+    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
     time.sleep(2)
 
     out = os.path.join(outdir, "report_panel.png")
-    os.environ["OPEN_SYNTH_REPORT"] = "1"          # opens the panel by itself
+    os.environ["ERRA_SYNTH_REPORT"] = "1"          # opens the panel by itself
     proc = S.launch()
 
     hwnd = None
@@ -199,8 +199,8 @@ def phase_badge(outdir):
         print("no preset at %s" % path)
         return 1
 
-    os.environ.pop("OPEN_SYNTH_REPORT", None)
-    subprocess.run(["taskkill", "/F", "/IM", "OpenSynth.exe"], capture_output=True)
+    os.environ.pop("ERRA_SYNTH_REPORT", None)
+    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
     time.sleep(2)
 
     proc = S.launch()
@@ -289,7 +289,7 @@ def report():
     rc |= phase_badge(outdir)
 
     # what actually landed on disk, since that is what survives a restart
-    settings_file = os.path.join(os.environ.get("APPDATA", ""), "OpenSynth", "settings.json")
+    settings_file = os.path.join(os.environ.get("APPDATA", ""), "ErraSynth", "settings.json")
     if os.path.isfile(settings_file):
         with open(settings_file, encoding="utf-8") as fh:
             print("settings.json  %s" % json.load(fh))

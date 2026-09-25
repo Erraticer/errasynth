@@ -1,0 +1,347 @@
+"""Tiny client for ErraSynth's built-in control port.
+
+No third-party dependencies - stdlib only, so an agent can just run it.
+
+The synth listens on 127.0.0.1 and speaks one JSON object per line. Each running
+instance drops a discovery file in
+
+    %APPDATA%/ErraSynth/instances/<pid>.json           (Windows - note: Roaming,
+    ~/Library/ErraSynth/instances                       not Local, because that is
+    $XDG_CONFIG_HOME/ErraSynth/instances                what JUCE calls
+                                                        userApplicationDataDirectory)
+
+containing its pid and port, so we never have to guess or scan. Several locations
+are checked, so moving that folder would not break discovery.
+
+    import errasynth_client as osx
+    with osx.connect() as synth:            # first live instance
+        synth.set("filter_1_cutoff", 60)
+        print(synth.get("filter_1_cutoff"))
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+import time
+
+DEFAULT_PORT = 9765
+CONNECT_TIMEOUT = 2.0
+READ_TIMEOUT = 20.0
+
+
+class ErraSynthError(RuntimeError):
+    pass
+
+
+class NotFound(ErraSynthError):
+    pass
+
+
+def _home() -> str:
+    return os.path.expanduser("~")
+
+
+def instance_dirs() -> list[str]:
+    """Every place an instance card could be, most likely first.
+
+    The first entry is where the plugin actually writes; the rest are cheap
+    fallbacks in case that ever changes.
+    """
+    if sys.platform == "win32":
+        roaming = os.environ.get("APPDATA") or os.path.join(_home(), "AppData", "Roaming")
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(_home(), "AppData", "Local")
+        roots = [os.path.join(roaming, "ErraSynth"),
+                 os.path.join(local, "ErraSynth")]
+    elif sys.platform == "darwin":
+        roots = [os.path.join(_home(), "Library", "ErraSynth"),
+                 os.path.join(_home(), "Library", "Application Support", "ErraSynth")]
+    else:
+        cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(_home(), ".config")
+        roots = [os.path.join(cfg, "ErraSynth")]
+    return [os.path.join(r, "instances") for r in roots]
+
+
+def instance_dir() -> str:
+    """The primary location (what we report to the user in messages)."""
+    return instance_dirs()[0]
+
+
+def _talk(port: int, request: dict, timeout: float = CONNECT_TIMEOUT) -> dict:
+    """One request, one response. Raises on any transport problem."""
+    payload = (json.dumps(request) + "\n").encode("utf-8")
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+        sock.settimeout(READ_TIMEOUT)
+        sock.sendall(payload)
+        buf = b""
+        while b"\n" not in buf:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    if not buf:
+        raise ErraSynthError("no reply from port %d" % port)
+    return json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+
+
+class Instance:
+    def __init__(self, pid: int, port: int, info: dict | None = None):
+        self.pid = pid
+        self.port = port
+        self.info = info or {}
+
+    def __repr__(self):
+        preset = self.info.get("preset", "?")
+        return "Instance(pid=%s, port=%s, preset=%r)" % (self.pid, self.port, preset)
+
+    @property
+    def label(self) -> str:
+        return "pid %s  port %s  preset %s" % (self.pid, self.port, self.info.get("preset", "?"))
+
+
+def discover(clean_stale: bool = False) -> list[Instance]:
+    """Every live instance, newest discovery file first.
+
+    A card left behind by an instance that was killed rather than closed is skipped
+    (and deleted when clean_stale is set).
+    """
+    found: list[Instance] = []
+    seen_ports: set[int] = set()
+
+    for d in instance_dirs():
+        if not os.path.isdir(d):
+            continue
+
+        for name in sorted(os.listdir(d)):
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(d, name)
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    meta = json.load(fh)
+                port = int(meta["port"])
+                card_pid = int(meta.get("pid", 0))
+            except Exception:
+                continue
+
+            if port in seen_ports:
+                continue
+
+            try:
+                info = _talk(port, {"cmd": "hello"}, timeout=0.6)
+            except Exception:
+                # the instance is gone but left its card behind
+                if clean_stale:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                continue
+
+            seen_ports.add(port)
+            # trust the pid the instance reports over the one on the card: a stale
+            # card can point at a port a newer instance has since taken over
+            pid = int(info.get("pid", card_pid))
+            found.append(Instance(pid, port, info))
+
+    found.sort(key=lambda i: i.pid, reverse=True)
+    return found
+
+
+def stale_cards() -> list[str]:
+    """Discovery files whose instance no longer answers - left by a hard kill."""
+    live_ports = {i.port for i in discover()}
+    stale: list[str] = []
+    for d in instance_dirs():
+        if not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(d, name)
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    if int(json.load(fh)["port"]) in live_ports:
+                        continue
+            except Exception:
+                pass
+            stale.append(path)
+    return stale
+
+
+def connect(port: int | None = None, pid: int | None = None, index: int = 0) -> "Client":
+    """Connect to one instance. Explicit port wins, then pid, then the newest."""
+    if port is None and pid is None:
+        live = discover()
+        if not live:
+            raise NotFound(
+                "no running ErraSynth instance found (looked in %s)" % instance_dir()
+            )
+        if index >= len(live):
+            raise NotFound("only %d instance(s) running" % len(live))
+        port = live[index].port
+    elif port is None:
+        live = [i for i in discover() if i.pid == pid]
+        if not live:
+            raise NotFound("no running instance with pid %s" % pid)
+        port = live[0].port
+    return Client(port)
+
+
+class Client:
+    def __init__(self, port: int = DEFAULT_PORT):
+        self.port = port
+
+    # ---- plumbing ----
+    def call(self, **request) -> dict:
+        reply = _talk(self.port, request)
+        if not reply.get("ok", False):
+            raise ErraSynthError(reply.get("error", "command failed"))
+        return reply
+
+    def raw(self, request: dict) -> dict:
+        return _talk(self.port, request)
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    # ---- convenience ----
+    def hello(self) -> dict:
+        return self.call(cmd="hello")
+
+    def schema(self, prefix: str | None = None) -> list[dict]:
+        req = {"cmd": "list"}
+        if prefix:
+            req["prefix"] = prefix
+        return self.call(**req)["params"]
+
+    def get(self, name: str) -> float:
+        return self.call(cmd="get", name=name)["value"]
+
+    def get_many(self, names: list[str]) -> dict:
+        return self.call(cmd="get", names=names)["values"]
+
+    def set(self, name: str, value) -> float:
+        return self.call(cmd="set", name=name, value=value)["value"]
+
+    def set_label(self, name: str, label: str) -> float:
+        return self.call(cmd="set", name=name, label=label)["value"]
+
+    def set_many(self, values: dict) -> dict:
+        return self.call(cmd="setMany", values=values)["applied"]
+
+    def reset(self, name: str | None = None, prefix: str | None = None) -> int:
+        req = {"cmd": "reset"}
+        if name:
+            req["name"] = name
+        if prefix:
+            req["prefix"] = prefix
+        return self.call(**req)["reset"]
+
+    def preset(self) -> str:
+        return self.call(cmd="preset")["preset"]
+
+    def settings(self, **values) -> dict:
+        """Read, and optionally write, the editor preferences.
+
+        They live in %APPDATA%/ErraSynth/settings.json and are shared with the
+        editor, so a script can configure the same switch a user clicks.
+        """
+        return self.call(cmd="settings", **values)
+
+    def import_preset(self, path: str) -> dict:
+        return self.call(cmd="import", path=path)
+
+    def analyze(self, path: str | None = None, seconds: float = 2.0, note: int = 60,
+                velocity: float = 0.8) -> dict:
+        """Offline-render the loaded preset and return its acoustic fingerprint.
+
+        Keys: rmsDb, peakDb, crest, zcr, attackMs, centroidHz, bandwidthHz,
+        bandsDb (8 log bands) and fingerprint (a short id of all of them).
+        Also midRms, sideRms, sideRmsDb, sideToMidDb and correlation.  The level
+        figures come from the channels averaged, on purpose, so that a wide patch
+        does not read as louder than the same patch in mono - which means they
+        cannot see stereo at all.  The mid/side pair is what moves when a width,
+        spread or stereo-shifting control does something.
+        `path` imports first, so one call covers "load this and tell me what it
+        sounds like".  Level plus spectral shape separates the failures the
+        parameter dump cannot see: right level + wrong shape means the wavetable
+        did not load, right shape + wrong level means the master trim is off.
+        """
+        request = {"cmd": "analyze", "seconds": seconds, "note": note, "velocity": velocity}
+        if path:
+            request["path"] = path
+        return self.call(**request)
+
+    def note_on(self, note: int, velocity: float = 0.8, channel: int = 1) -> dict:
+        return self.call(cmd="note", action="on", note=note, velocity=velocity, channel=channel)
+
+    def note_off(self, note: int, channel: int = 1) -> dict:
+        return self.call(cmd="note", action="off", note=note, channel=channel)
+
+    def all_notes_off(self) -> dict:
+        return self.call(cmd="note", action="allOff")
+
+    def mod_sources(self) -> list[str]:
+        return self.call(cmd="mod", action="sources")["sources"]
+
+    def mod_destinations(self) -> dict:
+        reply = self.call(cmd="mod", action="destinations")
+        return {"mono": reply["mono"], "poly": reply["poly"]}
+
+    def mod_list(self) -> list[dict]:
+        return self.call(cmd="mod", action="list")["connections"]
+
+    def mod_connect(self, source: str, destination: str, amount: float | None = None,
+                    bipolar: bool | None = None, stereo: bool | None = None) -> dict:
+        req = {"cmd": "mod", "action": "connect", "source": source, "destination": destination}
+        if amount is not None:
+            req["amount"] = amount
+        if bipolar is not None:
+            req["bipolar"] = bipolar
+        if stereo is not None:
+            req["stereo"] = stereo
+        return self.call(**req)
+
+    def mod_set(self, source: str, destination: str, **fields) -> dict:
+        return self.call(cmd="mod", action="set", source=source, destination=destination, **fields)
+
+    def mod_disconnect(self, source: str, destination: str) -> dict:
+        return self.call(cmd="mod", action="disconnect", source=source, destination=destination)
+
+    # ---- push ----
+    def watch(self, seconds: float | None = None, hz: float = 30.0, prefix: str | None = None):
+        """Yield {'event': 'changed', ...} dicts as controls move."""
+        request = {"cmd": "watch", "on": True, "hz": hz}
+        if prefix:
+            request["prefix"] = prefix
+
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=CONNECT_TIMEOUT)
+        sock.settimeout(0.5)
+        sock.sendall((json.dumps(request) + "\n").encode("utf-8"))
+
+        deadline = None if seconds is None else time.time() + seconds
+        buf = b""
+        try:
+            while deadline is None or time.time() < deadline:
+                try:
+                    chunk = sock.recv(65536)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if line.strip():
+                        yield json.loads(line.decode("utf-8"))
+        finally:
+            sock.close()

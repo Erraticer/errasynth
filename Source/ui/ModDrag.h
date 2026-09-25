@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 #include "PluginProcessor.h"
-#include "OpenSynthTheme.h"
+#include "ErraSynthTheme.h"
 
 // ============================================================================
 //  Modulation by drag and drop - the mechanism.
@@ -55,13 +55,13 @@ namespace moddrag
     //  A drag is one gesture made of a dozen callbacks, and when it does not
     //  arrive the useful question is which of them never ran - which a
     //  screenshot cannot answer and a debugger makes awkward. Set
-    //  OPEN_SYNTH_TRACE_DRAG=1 and the whole sequence lands in
-    //  %APPDATA%/OpenSynth/drag_trace.log, including the screen rectangle of
+    //  ERRA_SYNTH_TRACE_DRAG=1 and the whole sequence lands in
+    //  %APPDATA%/ErraSynth/drag_trace.log, including the screen rectangle of
     //  every chip, which is also how a test finds them without guessing.
     inline bool traceEnabled()
     {
         static const bool on =
-            juce::SystemStats::getEnvironmentVariable ("OPEN_SYNTH_TRACE_DRAG", "").isNotEmpty();
+            juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_TRACE_DRAG", "").isNotEmpty();
         return on;
     }
 
@@ -72,7 +72,7 @@ namespace moddrag
 
         static const auto file =
             juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                .getChildFile ("OpenSynth").getChildFile ("drag_trace.log");
+                .getChildFile ("ErraSynth").getChildFile ("drag_trace.log");
 
         file.getParentDirectory().createDirectory();
         file.appendText (line + juce::newLine);
@@ -206,7 +206,7 @@ namespace moddrag
     class ModDropTarget : public juce::DragAndDropTarget
     {
     public:
-        ModDropTarget (OpenSynthAudioProcessor& proc, juce::Component& host,
+        ModDropTarget (ErraSynthAudioProcessor& proc, juce::Component& host,
                        std::string paramName, juce::Colour accent)
             : proc_ (proc), host_ (host), paramName_ (std::move (paramName)), accent_ (accent)
         {
@@ -337,7 +337,7 @@ namespace moddrag
                     changed_();
             };
 
-            std::vector<OpenSynthAudioProcessor::ModulationLink> mine;
+            std::vector<ErraSynthAudioProcessor::ModulationLink> mine;
             for (const auto& link : proc_.modulationLinks())
                 if (link.destination == paramName_)
                     mine.push_back (link);
@@ -462,7 +462,7 @@ namespace moddrag
         // The cell needs the engine back to read the connections that point at
         // it; holding a second reference in the cell would be a second thing to
         // keep in step.
-        OpenSynthAudioProcessor& processor() const { return proc_; }
+        ErraSynthAudioProcessor& processor() const { return proc_; }
 
         void beginDragHint() { setHint (true); }
         void endDragHint() { setHint (false); setHot (false); }
@@ -498,7 +498,7 @@ namespace moddrag
             host_.repaint();
         }
 
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         juce::Component& host_;
         std::string paramName_;
         juce::Colour accent_;
@@ -601,7 +601,7 @@ namespace moddrag
         if (size < 14.0f)
             return;
 
-        // Mirrors OpenSynthLookAndFeel::drawRotarySlider, because the collar has
+        // Mirrors ErraSynthLookAndFeel::drawRotarySlider, because the collar has
         // to fit inside a body that call has already painted.
         const float centreX = (float) knobArea.getCentreX();
         const float centreY = (float) knobArea.getCentreY();

@@ -12,7 +12,7 @@ namespace
     const juce::Colour kBarBad    { 0xffff8180 };
 }
 
-OpenSynthToolbar::OpenSynthToolbar (OpenSynthAudioProcessor& p) : proc_ (p)
+ErraSynthToolbar::ErraSynthToolbar (ErraSynthAudioProcessor& p) : proc_ (p)
 {
     importButton_.setColour (juce::TextButton::buttonColourId, kBarBg.brighter (0.18f));
     importButton_.setColour (juce::TextButton::textColourOffId, kBarAccent);
@@ -33,12 +33,12 @@ OpenSynthToolbar::OpenSynthToolbar (OpenSynthAudioProcessor& p) : proc_ (p)
     refresh();
 }
 
-OpenSynthToolbar::~OpenSynthToolbar() = default;
+ErraSynthToolbar::~ErraSynthToolbar() = default;
 
-void OpenSynthToolbar::refresh()
+void ErraSynthToolbar::refresh()
 {
     // Show the external-control port so it is discoverable without reading files.
-    juce::String title = "OpenSynth   " + proc_.engine().getPresetName();
+    juce::String title = "ErraSynth   " + proc_.engine().getPresetName();
     if (const int port = proc_.getControlPort(); port > 0)
         title << "      control :" << port;
 
@@ -48,14 +48,14 @@ void OpenSynthToolbar::refresh()
                             proc_.lastImportOk ? kBarText.withAlpha (0.7f) : kBarBad);
 }
 
-void OpenSynthToolbar::paint (juce::Graphics& g)
+void ErraSynthToolbar::paint (juce::Graphics& g)
 {
     g.fillAll (kBarBg);
     g.setColour (juce::Colours::black.withAlpha (0.45f));
     g.fillRect (0, getHeight() - 1, getWidth(), 1);
 }
 
-void OpenSynthToolbar::resized()
+void ErraSynthToolbar::resized()
 {
     auto area = getLocalBounds().reduced (6, 4);
     importButton_.setBounds (area.removeFromLeft (96));
@@ -64,7 +64,7 @@ void OpenSynthToolbar::resized()
     presetLabel_.setBounds (area);
 }
 
-void OpenSynthToolbar::choosePreset()
+void ErraSynthToolbar::choosePreset()
 {
     juce::String filters = "*.fxp;*.SerumPreset;*.vital";
     chooser_ = std::make_unique<juce::FileChooser> ("Import a preset",
@@ -80,7 +80,7 @@ void OpenSynthToolbar::choosePreset()
                            });
 }
 
-void OpenSynthToolbar::import (const juce::File& f)
+void ErraSynthToolbar::import (const juce::File& f)
 {
     // a preset load rebuilds the engine state wholesale, so the audio thread must
     // not be inside the engine while it happens (importPreset does that itself)
@@ -90,7 +90,7 @@ void OpenSynthToolbar::import (const juce::File& f)
     refresh();
 }
 
-bool OpenSynthToolbar::isInterestedInFileDrag (const juce::StringArray& files)
+bool ErraSynthToolbar::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (const auto& f : files)
         if (f.endsWithIgnoreCase (".fxp") || f.endsWithIgnoreCase (".SerumPreset")
@@ -99,14 +99,14 @@ bool OpenSynthToolbar::isInterestedInFileDrag (const juce::StringArray& files)
     return false;
 }
 
-void OpenSynthToolbar::filesDropped (const juce::StringArray& files, int, int)
+void ErraSynthToolbar::filesDropped (const juce::StringArray& files, int, int)
 {
     if (! files.isEmpty())
         import (juce::File (files[0]));
 }
 
 // ================= editor =================
-OpenSynthAudioProcessorEditor::OpenSynthAudioProcessorEditor (OpenSynthAudioProcessor& p)
+ErraSynthAudioProcessorEditor::ErraSynthAudioProcessorEditor (ErraSynthAudioProcessor& p)
     : juce::AudioProcessorEditor (&p),
       SynthGuiInterface (&p.engine()),
       proc_ (p),
@@ -137,18 +137,18 @@ OpenSynthAudioProcessorEditor::OpenSynthAudioProcessorEditor (OpenSynthAudioProc
              juce::roundToInt (vital::kDefaultWindowHeight * scale) + kToolbarHeight);
 }
 
-OpenSynthAudioProcessorEditor::~OpenSynthAudioProcessorEditor()
+ErraSynthAudioProcessorEditor::~ErraSynthAudioProcessorEditor()
 {
     // drop our reference to the shared look and feel before the children go away
     setLookAndFeel (nullptr);
 }
 
-void OpenSynthAudioProcessorEditor::paint (juce::Graphics& g)
+void ErraSynthAudioProcessorEditor::paint (juce::Graphics& g)
 {
     g.fillAll (kBarBg);
 }
 
-void OpenSynthAudioProcessorEditor::resized()
+void ErraSynthAudioProcessorEditor::resized()
 {
     auto area = getLocalBounds();
     toolbar_.setBounds (area.removeFromTop (kToolbarHeight));
@@ -156,7 +156,7 @@ void OpenSynthAudioProcessorEditor::resized()
         gui_->setBounds (area);
 }
 
-void OpenSynthAudioProcessorEditor::updateFullGui()
+void ErraSynthAudioProcessorEditor::updateFullGui()
 {
     SynthGuiInterface::updateFullGui();
     toolbar_.refresh();

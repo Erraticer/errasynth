@@ -39,4 +39,4 @@ and decompressed its frame to exactly the byte count the container declares
 License
 -------
 BSD 3-Clause OR GPLv2, at your option -- see LICENSE and ZSTD_LICENSE in this
-directory.  OpenSynth is GPLv3, which is compatible with the GPLv2 branch.
+directory.  ErraSynth is GPLv3, which is compatible with the GPLv2 branch.

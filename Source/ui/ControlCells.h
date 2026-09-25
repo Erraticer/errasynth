@@ -7,7 +7,7 @@
 #include <vector>
 #include "ControlWidgets.h"
 #include "ModDrag.h"
-#include "OpenSynthTheme.h"
+#include "ErraSynthTheme.h"
 
 // ============================================================================
 //  Control cells.
@@ -103,7 +103,7 @@ namespace osui
                      public juce::SettableTooltipClient
     {
     public:
-        KnobCell (OpenSynthAudioProcessor& proc, const std::string& name,
+        KnobCell (ErraSynthAudioProcessor& proc, const std::string& name,
                   juce::Colour accent, juce::Colour accentTip)
             : moddrag::ModDropTarget (proc, *this, name, accent),
               knob_ (proc, name, accent, accentTip)
@@ -261,7 +261,7 @@ namespace osui
     class ChoiceCell : public juce::Component, public SyncCell, public moddrag::ModDropTarget
     {
     public:
-        ChoiceCell (OpenSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
+        ChoiceCell (ErraSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
             : moddrag::ModDropTarget (proc, *this, name, accent),
               choice_ (proc, name, accent)
         {
@@ -337,7 +337,7 @@ namespace osui
     class SwitchCell : public juce::Component, public SyncCell, public moddrag::ModDropTarget
     {
     public:
-        SwitchCell (OpenSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
+        SwitchCell (ErraSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
             : moddrag::ModDropTarget (proc, *this, name, accent),
               sw_ (proc, name, accent)
         {

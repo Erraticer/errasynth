@@ -1,5 +1,5 @@
 #pragma once
-// Compatibility shim: lets Vital's sources compile inside OpenSynth's JUCE setup.
+// Compatibility shim: lets Vital's sources compile inside ErraSynth's JUCE setup.
 // Vital's code expects a Projucer-style JuceHeader.h with `using namespace juce;`.
 //
 // Module order mirrors what Projucer would emit - JUCE headers are order sensitive.
@@ -20,7 +20,7 @@
 
 // Vital's GUI reads its fonts/icons/skin/tunings straight out of BinaryData::*.
 // A Projucer-generated JuceHeader.h pulls this in for you; ours has to be explicit.
-// The generated header lives in the OpenSynthBinaryData target's JuceLibraryCode,
+// The generated header lives in the ErraSynthBinaryData target's JuceLibraryCode,
 // which is on the include path (see juce_add_binary_data in CMakeLists.txt).
 #include "BinaryData.h"
 
@@ -34,7 +34,7 @@ using namespace juce::gl;
 
 namespace ProjectInfo
 {
-    const char* const  projectName    = "OpenSynth";
+    const char* const  projectName    = "ErraSynth";
     const char* const  companyName    = "Erraticer";
     // must be >= any preset's synth_version, or vital's loadFromFile rejects
     // them with "newer version" (official headless uses the same trick)

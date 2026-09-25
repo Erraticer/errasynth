@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import shoot_ui as S
-import opensynth_client as osx
+import errasynth_client as osx
 
 # (effect, on-param, mix-param, value to write, and whether to switch it on).
 # The set covers on and off, a 0, a 100, and three mid values, so a widget that
@@ -40,10 +40,10 @@ PLAN = [
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "tab_rack_driven.png"
 
-    subprocess.run(["taskkill", "/F", "/IM", "OpenSynth.exe"], capture_output=True)
+    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
     time.sleep(2)
 
-    os.environ["OPEN_SYNTH_TAB"] = "FX"
+    os.environ["ERRA_SYNTH_TAB"] = "FX"
     proc = S.launch()
 
     hwnd = None

@@ -6,8 +6,8 @@
 #include <string>
 #include <vector>
 #include "PluginProcessor.h"
-#include "OpenSynthLookAndFeel.h"
-#include "OpenSynthTheme.h"
+#include "ErraSynthLookAndFeel.h"
+#include "ErraSynthTheme.h"
 #include "ImportReportPanel.h"
 #include "ModDock.h"
 #include "ModuleTrain.h"
@@ -20,7 +20,7 @@ class AiPage;   // defined in AiPage.h, owned by the tabs
 }
 
 // ============================================================================
-//  The OpenSynth editor.
+//  The ErraSynth editor.
 //
 //  Top to bottom: a preset bar, the tabs, the standing source dock, and the
 //  engine's own MIDI keyboard. The tabs hold the things that get modulated;
@@ -32,14 +32,14 @@ class AiPage;   // defined in AiPage.h, owned by the tabs
 //
 //  Synchronisation runs one way: a timer polls the engine and pushes values
 //  into the controls. Edits travel the other way through
-//  OpenSynthAudioProcessor::setControlValue(). Nothing here holds state of its
+//  ErraSynthAudioProcessor::setControlValue(). Nothing here holds state of its
 //  own, which is why a preset load or an edit made by an external AI agent
 //  appears in the UI without any notification plumbing.
 // ============================================================================
 namespace osui
 {
     // ---- collect the parameter names belonging to a module ------------------
-    inline std::vector<std::string> namesWithPrefix (OpenSynthAudioProcessor& proc,
+    inline std::vector<std::string> namesWithPrefix (ErraSynthAudioProcessor& proc,
                                                      const std::string& prefix)
     {
         std::vector<std::string> out;
@@ -53,7 +53,7 @@ namespace osui
     class PresetBar : public juce::Component
     {
     public:
-        explicit PresetBar (OpenSynthAudioProcessor& proc);
+        explicit PresetBar (ErraSynthAudioProcessor& proc);
         void paint (juce::Graphics&) override;
         void resized() override;
         void refresh();
@@ -72,7 +72,7 @@ namespace osui
     private:
         void updateReportButton();
 
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         juce::TextButton import_ { "IMPORT" };
         juce::TextButton report_ { "REPORT" };
         juce::Label preset_, status_, port_;
@@ -93,7 +93,7 @@ namespace osui
     class ParamPage : public juce::Component
     {
     public:
-        explicit ParamPage (OpenSynthAudioProcessor& proc) : proc_ (proc)
+        explicit ParamPage (ErraSynthAudioProcessor& proc) : proc_ (proc)
         {
             viewport_.setViewedComponent (&content_, false);
             viewport_.setScrollBarsShown (true, false);
@@ -125,7 +125,7 @@ namespace osui
         void setShowInMatrixHandler (std::function<void()> fn);
 
     private:
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         // Declared in this order on purpose. Members are destroyed in reverse, so
         // panels_ goes first (detaching from content_), then viewport_ (clearing
         // the component it views), and only then content_ itself.
@@ -149,7 +149,7 @@ namespace osui
     class ModulePage : public juce::Component
     {
     public:
-        explicit ModulePage (OpenSynthAudioProcessor& proc) : proc_ (proc)
+        explicit ModulePage (ErraSynthAudioProcessor& proc) : proc_ (proc)
         {
             addAndMakeVisible (tabs_);
             tabs_.onChange = [this] (int index) { showModule (index); };
@@ -287,7 +287,7 @@ namespace osui
             return 0;
         }
 
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         // Declared in this order on purpose. Members are destroyed in reverse,
         // so panels_ goes first (detaching from content_), then the views, then
         // viewport_ (clearing the component it views), and only then content_.
@@ -311,7 +311,7 @@ namespace osui
                        private juce::Timer
     {
     public:
-        explicit MatrixPage (OpenSynthAudioProcessor& proc);
+        explicit MatrixPage (ErraSynthAudioProcessor& proc);
         ~MatrixPage() override;
 
         void syncFromEngine();
@@ -332,7 +332,7 @@ namespace osui
         void timerCallback() override;
         void refreshCaptions();
 
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         juce::Viewport viewport_;
         juce::Component content_;
         // Controls are put into content_ for display but owned here, so the
@@ -345,7 +345,7 @@ namespace osui
 }
 
 // ============================================================================
-class OpenSynthEditor : public juce::AudioProcessorEditor,
+class ErraSynthEditor : public juce::AudioProcessorEditor,
                         private juce::Timer,
                         public juce::FileDragAndDropTarget,
                         // Everything on screen is one drag surface: the source
@@ -356,8 +356,8 @@ class OpenSynthEditor : public juce::AudioProcessorEditor,
                         public juce::DragAndDropContainer
 {
 public:
-    explicit OpenSynthEditor (OpenSynthAudioProcessor&);
-    ~OpenSynthEditor() override;
+    explicit ErraSynthEditor (ErraSynthAudioProcessor&);
+    ~ErraSynthEditor() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -389,8 +389,8 @@ private:
     void dragOperationStarted (const juce::DragAndDropTarget::SourceDetails&) override;
     void dragOperationEnded (const juce::DragAndDropTarget::SourceDetails&) override;
 
-    OpenSynthAudioProcessor& proc_;
-    OpenSynthLookAndFeel laf_;
+    ErraSynthAudioProcessor& proc_;
+    ErraSynthLookAndFeel laf_;
     juce::TooltipWindow tooltips_ { this, 700 };
     osui::PresetBar bar_;
     // The source dock sits above the keyboard, outside the tabs: dragging a
@@ -410,12 +410,12 @@ private:
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;
     std::unique_ptr<juce::FileChooser> chooser_;
     bool draggingOver_ = false;
-    // OPEN_SYNTH_REPORT=1 shows the report as soon as an import has written one.
+    // ERRA_SYNTH_REPORT=1 shows the report as soon as an import has written one.
     // It exists because the report is opened by clicking a button, and a
     // button cannot be clicked from a test: PostMessage does not reach JUCE
-    // components, which is the same reason OPEN_SYNTH_TAB is a launch flag.
+    // components, which is the same reason ERRA_SYNTH_TAB is a launch flag.
     bool autoReport_ = false;
     juce::String lastReportStamp_;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OpenSynthEditor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ErraSynthEditor)
 };

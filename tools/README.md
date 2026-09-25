@@ -1,11 +1,11 @@
-# OpenSynth external control
+# ErraSynth external control
 
-OpenSynth opens a loopback TCP port so a script — or an AI agent — can read and
+ErraSynth opens a loopback TCP port so a script — or an AI agent — can read and
 write every control by name, wire up the modulation matrix, load presets and play
 notes. This is the hook for "let something outside the synth drive it".
 
 ```
-[ your script / AI agent ]  ->  opensynth.py  or  MCP tools  ->  socket  ->  [ OpenSynth ]
+[ your script / AI agent ]  ->  opensynth.py  or  MCP tools  ->  socket  ->  [ ErraSynth ]
 ```
 
 The server lives **inside the plugin process**, because that is where the
@@ -15,19 +15,19 @@ the constructor, where host scanners would trip over it.
 
 ## Something to talk to
 
-Start OpenSynth. The Standalone works, and so does a plugin instance inside a DAW.
+Start ErraSynth. The Standalone works, and so does a plugin instance inside a DAW.
 The port is shown in the toolbar next to the preset name (`control :9765`).
 
 Several instances can run at once. The first takes port 9765, the next 9766, and so
 on; each writes a card to
 
 ```
-%APPDATA%\OpenSynth\instances\<pid>.json          Windows (Roaming, not Local)
-~/Library/OpenSynth/instances                      macOS
-$XDG_CONFIG_HOME/OpenSynth/instances               Linux
+%APPDATA%\ErraSynth\instances\<pid>.json          Windows (Roaming, not Local)
+~/Library/ErraSynth/instances                      macOS
+$XDG_CONFIG_HOME/ErraSynth/instances               Linux
 ```
 
-so clients never have to scan. Set `OPEN_SYNTH_PORT=9800` in the environment to move
+so clients never have to scan. Set `ERRA_SYNTH_PORT=9800` in the environment to move
 the base port.
 
 ## The command line
@@ -86,7 +86,7 @@ Claude Desktop / Claude Code style config:
 }
 ```
 
-Pin one instance by adding `"env": {"OPEN_SYNTH_PORT": "9766"}`.
+Pin one instance by adding `"env": {"ERRA_SYNTH_PORT": "9766"}`.
 
 ## Closing the loop: `analyze_preset`
 
@@ -212,9 +212,9 @@ python tools/verify_rack.py out.png        # drive the FX strip, then capture
 python tools/verify_import_report.py DIR   # the mapping report: panel + preference
 ```
 
-`OPEN_SYNTH_TAB` is read when the editor is built, so `shoot_tabs.py` starts one
+`ERRA_SYNTH_TAB` is read when the editor is built, so `shoot_tabs.py` starts one
 process per page rather than clicking — `PostMessage` does nothing to a JUCE tab bar.
-`OPEN_SYNTH_REPORT=1` is the same trick for the import report: it opens the panel
+`ERRA_SYNTH_REPORT=1` is the same trick for the import report: it opens the panel
 as soon as an import has written one, because a button cannot be clicked from a
 test either.
 
@@ -240,7 +240,7 @@ Two traps this code already handles:
 ## Measuring what a conversion loses
 
 Three scripts answer "what does a Serum preset lose on the way in", each from a
-different angle. Run them against a started OpenSynth; they write to `reports/`.
+different angle. Run them against a started ErraSynth; they write to `reports/`.
 
 ```bash
 python tools/missing_wavetables.py      # which referenced assets do not resolve
@@ -365,7 +365,7 @@ are not drawn at the defaults either.
 
 Note every tool that talks to a *running* instance shares one trap: a DAW with an
 older build of the plugin loaded answers on the control port and identifies
-itself as OpenSynth just the same, so a run can silently describe the wrong
+itself as ErraSynth just the same, so a run can silently describe the wrong
 binary. Instances launched here are matched by pid (`shoot_ui.launchStandalone`),
 `explain_import.py` prints which pid, parameter count and version replied, and
 **the host parameter count is the quick fingerprint** — a build missing a newly
@@ -376,7 +376,7 @@ that launches and then asks *the newest discovered instance* can land on the car
 of a process that has already exited and been replaced. And a tool that only
 *connects* — `verify_freq_shifter_live.py` takes `--port` and does not launch
 anything itself — will attach to whatever stale card is lying in
-`%APPDATA%/OpenSynth/instances` and report `controls 772` for a build that has
+`%APPDATA%/ErraSynth/instances` and report `controls 772` for a build that has
 785. The reliable pattern is the one in the workspace's `_with_live.py`: launch
 the freshly built exe as a child of the process that stays alive for the whole
 test, wait for *its* pid to appear in a *new* card, then pass that port down.

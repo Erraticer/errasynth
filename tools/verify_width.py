@@ -13,7 +13,7 @@ asked to widen is definitely there.  The contour to expect:
     width 1.0    the network's own field  correlation < 1    sideToMid higher
     width 2.0    wider than the network   correlation lower  sideToMid higher still
 
-Run it with OpenSynth closed; it starts and stops its own instance.
+Run it with ErraSynth closed; it starts and stops its own instance.
 """
 
 import os
@@ -26,7 +26,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import shoot_ui as S
-import opensynth_client as osx
+import errasynth_client as osx
 
 PARAM = "reverb_stereo_width"
 
@@ -50,11 +50,11 @@ WIDTHS = [0.0, 1.0, 2.0]
 
 
 def kill():
-    subprocess.run(["taskkill", "/F", "/IM", "OpenSynth.exe"], capture_output=True)
+    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
 
 
 def start(timeout=60.0):
-    """Start OpenSynth and wait for its control port, not for its window.
+    """Start ErraSynth and wait for its control port, not for its window.
 
     This is an audio measurement, so it does not care whether a window was ever
     drawn, and on a locked or switched-away desktop DWM reports no frame at all

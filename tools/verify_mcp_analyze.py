@@ -121,9 +121,9 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import opensynth_client as osx  # noqa: E402
+import errasynth_client as osx  # noqa: E402
 
-MCP_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "opensynth_mcp.py")
+MCP_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "errasynth_mcp.py")
 
 # Update alongside the tool table.  A count that nobody has to think about is
 # how a whole tool quietly disappears from the surface.
@@ -195,8 +195,8 @@ class McpStdio:
 
     def __init__(self, port: int):
         env = dict(os.environ)
-        env["OPEN_SYNTH_PORT"] = str(port)
-        env.pop("OPEN_SYNTH_PID", None)       # the port is the more specific answer
+        env["ERRA_SYNTH_PORT"] = str(port)
+        env.pop("ERRA_SYNTH_PID", None)       # the port is the more specific answer
         self.proc = subprocess.Popen(
             [sys.executable, MCP_SCRIPT],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
@@ -277,7 +277,7 @@ def stimulus(note: int, cutoff: float, level: float = 1.0) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--pid", type=int, help="instance pid (see tools/opensynth.py instances)")
+    parser.add_argument("--pid", type=int, help="instance pid (see tools/errasynth.py instances)")
     parser.add_argument("--port", type=int, help="instance port, if you know it")
     parser.add_argument("--note", type=int, default=57, help="note to render (default 57)")
     parser.add_argument("--seconds", type=float, default=1.5, help="render length (default 1.5)")

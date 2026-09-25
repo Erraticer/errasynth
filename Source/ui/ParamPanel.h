@@ -6,7 +6,7 @@
 #include <vector>
 #include <string>
 #include "ControlCells.h"
-#include "OpenSynthTheme.h"
+#include "ErraSynthTheme.h"
 #include "PanelLayouts.h"
 #include "Visualisers.h"
 
@@ -25,7 +25,7 @@
 // ============================================================================
 namespace osui
 {
-    inline bool hasEngineControl (OpenSynthAudioProcessor& p, const std::string& name)
+    inline bool hasEngineControl (ErraSynthAudioProcessor& p, const std::string& name)
     {
         return p.engine().getControls().count (name) > 0;
     }
@@ -33,7 +33,7 @@ namespace osui
     class ParamPanel : public juce::Component
     {
     public:
-        ParamPanel (OpenSynthAudioProcessor& proc,
+        ParamPanel (ErraSynthAudioProcessor& proc,
                     juce::String title,
                     const Layout& layout,
                     Accent accent,
@@ -574,7 +574,7 @@ namespace osui
             return juce::jmax (1, tallestFitting);
         }
 
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         juce::String title_;
         Accent accent_;
         int maxColumns_;

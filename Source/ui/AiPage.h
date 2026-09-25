@@ -3,7 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "../ControlServer.h"
-#include "OpenSynthTheme.h"
+#include "ErraSynthTheme.h"
 #include "UiSettings.h"
 
 #include <array>
@@ -32,8 +32,8 @@ class AiPage : public juce::Component,
                private juce::Timer
 {
 public:
-    AiPage (OpenSynthAudioProcessor& processorIn, ControlServer& serverIn)
-        : juce::Thread ("opensynth-ai"), processor_ (processorIn), server_ (serverIn)
+    AiPage (ErraSynthAudioProcessor& processorIn, ControlServer& serverIn)
+        : juce::Thread ("errasynth-ai"), processor_ (processorIn), server_ (serverIn)
     {
         buildTools();
 
@@ -96,13 +96,13 @@ public:
         push ("ai: ready. I can read and change any parameter, wire the modulation "
               "matrix, and render a note to hear the result.");
 
-        // OPEN_SYNTH_AI_SEND puts the first message straight into the loop, the
-        // same way OPEN_SYNTH_TAB lands on a page: a state a test cannot
+        // ERRA_SYNTH_AI_SEND puts the first message straight into the loop, the
+        // same way ERRA_SYNTH_TAB lands on a page: a state a test cannot
         // reliably type its way into is a state it should be able to ask for.
         // Synthetic clicks open the chat and focus the editor fine, but posted
         // WM_CHAR text is at the mercy of the key hook, and a flaky inject is
         // worse than an honest hook.
-        if (const char* seeded = std::getenv ("OPEN_SYNTH_AI_SEND"))
+        if (const char* seeded = std::getenv ("ERRA_SYNTH_AI_SEND"))
         {
             input_.setText (juce::String (seeded), juce::dontSendNotification);
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer (this)]
@@ -554,7 +554,7 @@ private:
         }
 
         return juce::String (
-                   "You are the AI assistant inside OpenSynth, a subtractive synthesizer "
+                   "You are the AI assistant inside ErraSynth, a subtractive synthesizer "
                    "with 3 oscillators, a sample player, 2 filters, filter FX, 9 effects, "
                    "envelopes, LFOs, random generators, macros and a modulation matrix. "
                    "You control it entirely through tools; every set/mod_connect is applied "
@@ -625,7 +625,7 @@ private:
         statusLine_ = s;
     }
 
-    OpenSynthAudioProcessor& processor_;
+    ErraSynthAudioProcessor& processor_;
     ControlServer& server_;
 
     juce::Label status_;

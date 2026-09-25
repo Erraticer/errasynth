@@ -821,7 +821,7 @@ namespace serum2
         // Serum 2's Bode is a single-sideband frequency shifter: it moves every
         // frequency by a fixed number of Hz, which is what separates it from a
         // pitch shifter, and that one instead multiplies every frequency by a
-        // fixed ratio.  Vital has no such module, so OpenSynth forked one in
+        // fixed ratio.  Vital has no such module, so ErraSynth forked one in
         // (src/synthesis/effects/frequency_shifter.cpp) and this is the whole of
         // the conversion from Serum's knobs onto it.
         //

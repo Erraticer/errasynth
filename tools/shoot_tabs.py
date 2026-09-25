@@ -1,6 +1,6 @@
 """Screenshot every tab, one plugin instance each.
 
-OPEN_SYNTH_TAB is read when the editor is built, so each tab needs its own
+ERRA_SYNTH_TAB is read when the editor is built, so each tab needs its own
 process. Writes tab_<NAME>.png for each.
 
     python shoot_tabs.py [TAB ...]        # default: all seven
@@ -22,12 +22,12 @@ TABS = sys.argv[1:] or ["OSC", "FILTER", "ENV", "MOD", "MATRIX", "FX", "VOICE"]
 
 
 def kill():
-    subprocess.run(["taskkill", "/F", "/IM", "OpenSynth.exe"], capture_output=True)
+    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
     time.sleep(2.0)
 
 
 def shot_one(tab):
-    os.environ["OPEN_SYNTH_TAB"] = tab
+    os.environ["ERRA_SYNTH_TAB"] = tab
     proc = S.launch()
     hwnd = None
     for i in range(8):

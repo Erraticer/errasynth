@@ -3,7 +3,7 @@
 #include <cmath>
 
 // ============================================================================
-//  OpenSynth panel styling.
+//  ErraSynth panel styling.
 //
 //  The palette is copied verbatim from Vital's stock skin
 //  (vital-src/default.vitalskin) so the plugin sits next to Vital without
@@ -47,10 +47,10 @@ namespace oslaf
     inline const juce::Colour kMaster2  { 0xff8464d2 };
 }
 
-class OpenSynthLookAndFeel : public juce::LookAndFeel_V4
+class ErraSynthLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
-    OpenSynthLookAndFeel()
+    ErraSynthLookAndFeel()
     {
         setColour (juce::Slider::textBoxBackgroundColourId,  oslaf::kTextBg);
         setColour (juce::Slider::textBoxOutlineColourId,     juce::Colours::transparentBlack);
@@ -242,5 +242,5 @@ public:
     }
 
 private:
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OpenSynthLookAndFeel)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ErraSynthLookAndFeel)
 };

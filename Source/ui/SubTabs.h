@@ -4,7 +4,7 @@
 #include <string>
 #include <utility>
 #include <vector>
-#include "OpenSynthTheme.h"
+#include "ErraSynthTheme.h"
 
 // ============================================================================
 //  A second, smaller row of tabs.

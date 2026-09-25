@@ -4,7 +4,7 @@
 // This file is NOT generated from this repository, whatever the upstream
 // banner it was copied from used to say: the gen_serum_tables.py that produced
 // the Python tables lives in serum2vital/tools, writes serum_tables.py, and has
-// never heard of this header.  So everything the OpenSynth fork adds - the
+// never heard of this header.  So everything the ErraSynth fork adds - the
 // frequency shifter's parameters, its slot in the effect order, the mappings for
 // Serum 2's Bode module - is written here by hand and has to be kept in step
 // with Source/FxpVitalFx.h and Source/FxpVitalFx2.h by whoever changes them.
@@ -2482,7 +2482,7 @@ namespace serum_tables
         { "Env", "kParamRelease", "env_{n}_release" },
         { "Env", "kParamSustain", "env_{n}_sustain" },
         // FXBode exists in neither the upstream Python tables nor the upstream
-        // converter - it is an OpenSynth addition, and these entries were added
+        // converter - it is an ErraSynth addition, and these entries were added
         // by hand alongside it.  84 of the factory presets route a modulation at
         // the Bode, 75 of them at kParamWet, so without these the shifter would
         // import silent in exactly the presets that were using it: they store

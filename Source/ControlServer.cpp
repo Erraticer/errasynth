@@ -36,19 +36,19 @@ namespace
     constexpr int kMaxEnumLabels = 128;
     constexpr double kTickSeconds = 0.02;      // 50 Hz service loop
 
-    vital::control_map& controlsOf (OpenSynthAudioProcessor& p)
+    vital::control_map& controlsOf (ErraSynthAudioProcessor& p)
     {
         return p.engine().getControls();
     }
 
-    bool hasControl (OpenSynthAudioProcessor& p, const std::string& name)
+    bool hasControl (ErraSynthAudioProcessor& p, const std::string& name)
     {
         auto& controls = controlsOf (p);
         auto it = controls.find (name);
         return it != controls.end() && it->second != nullptr;
     }
 
-    std::string resolveControlName (OpenSynthAudioProcessor& p, const juce::String& input)
+    std::string resolveControlName (ErraSynthAudioProcessor& p, const juce::String& input)
     {
         const std::string wanted = input.trim().toStdString();
         if (hasControl (p, wanted))
@@ -114,7 +114,7 @@ namespace
         return false;
     }
 
-    Json describe (OpenSynthAudioProcessor& p, const std::string& name)
+    Json describe (ErraSynthAudioProcessor& p, const std::string& name)
     {
         Json j;
         j["name"] = name;
@@ -142,7 +142,7 @@ namespace
     // One write path, shared with the editor: the processor owns clamping and
     // host notification, so there is no second copy of that logic to drift.
     // We report back the value that actually landed, post-clamp.
-    bool writeControl (OpenSynthAudioProcessor& p, const std::string& name, float value, float& applied)
+    bool writeControl (ErraSynthAudioProcessor& p, const std::string& name, float value, float& applied)
     {
         applied = value;
         if (! p.setControlValue (name, value))
@@ -166,8 +166,8 @@ namespace
 }
 
 // ================== lifecycle ==================
-ControlServer::ControlServer (OpenSynthAudioProcessor& p)
-    : juce::Thread ("OpenSynth control"), processor (p)
+ControlServer::ControlServer (ErraSynthAudioProcessor& p)
+    : juce::Thread ("ErraSynth control"), processor (p)
 {
 }
 
@@ -185,7 +185,7 @@ ControlServer::~ControlServer()
 juce::File ControlServer::instanceDir()
 {
     auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                    .getChildFile ("OpenSynth").getChildFile ("instances");
+                    .getChildFile ("ErraSynth").getChildFile ("instances");
     base.createDirectory();
     return base;
 }
@@ -197,7 +197,7 @@ juce::File ControlServer::instanceFileFor (int pid)
 
 int ControlServer::basePortFromEnvironment()
 {
-    if (auto* env = std::getenv ("OPEN_SYNTH_PORT"))
+    if (auto* env = std::getenv ("ERRA_SYNTH_PORT"))
     {
         const int p = juce::String (env).getIntValue();
         if (p > 1024 && p < 65535)
@@ -225,7 +225,7 @@ bool ControlServer::start()
 
     discoveryFile = instanceFileFor (currentProcessId());
     Json info;
-    info["app"] = "OpenSynth";
+    info["app"] = "ErraSynth";
     info["pid"] = currentProcessId();
     info["port"] = port;
     discoveryFile.replaceWithText (juce::String (info.dump (2)));
@@ -481,7 +481,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     if (cmd == "hello" || cmd == "info")
     {
         Json b;
-        b["app"] = "OpenSynth";
+        b["app"] = "ErraSynth";
         b["version"] = "0.4.0";
         b["pid"] = currentProcessId();
         b["port"] = port;

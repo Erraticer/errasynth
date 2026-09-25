@@ -5,7 +5,7 @@
 //
 // There was no such place before this: nothing in the tree persisted a UI
 // preference, so the first one to need it would have had to invent a file. One
-// small JSON document under %APPDATA%/OpenSynth/settings.json is that place, and
+// small JSON document under %APPDATA%/ErraSynth/settings.json is that place, and
 // it is deliberately not the preset. A preset says what the synth sounds like;
 // this says how the editor behaves, so importing someone else's preset must not
 // change it.
@@ -43,7 +43,7 @@ namespace osui
         static juce::File file()
         {
             return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                       .getChildFile ("OpenSynth")
+                       .getChildFile ("ErraSynth")
                        .getChildFile ("settings.json");
         }
 

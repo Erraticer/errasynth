@@ -27,9 +27,9 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import opensynth_client as osx                                        # noqa: E402
+import errasynth_client as osx                                        # noqa: E402
 
-EXE = r"C:/osb/OpenSynth_artefacts/Release/Standalone/OpenSynth.exe"
+EXE = r"C:/osb/ErraSynth_artefacts/Release/Standalone/ErraSynth.exe"
 DOCS = os.path.join(os.path.expanduser("~"), "Documents", "Xfer")
 
 PREFIXES = ("unsupported", "approximation", "unknown", "conflict", "bypassed")
@@ -78,9 +78,9 @@ def collect(root, exts, limit):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--serum1", default=os.environ.get("OPEN_SYNTH_SERUM_DIR")
+    ap.add_argument("--serum1", default=os.environ.get("ERRA_SYNTH_SERUM_DIR")
                     or os.path.join(DOCS, "Serum Presets"))
-    ap.add_argument("--serum2", default=os.environ.get("OPEN_SYNTH_SERUM2_DIR")
+    ap.add_argument("--serum2", default=os.environ.get("ERRA_SYNTH_SERUM2_DIR")
                     or os.path.join(DOCS, "Serum 2 Presets"))
     ap.add_argument("--library", choices=["both", "serum1", "serum2"], default="both")
     ap.add_argument("--limit", type=int, default=0,

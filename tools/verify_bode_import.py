@@ -32,7 +32,7 @@ if HERE not in sys.path:
 
 import explain_import as EI          # launch/teardown + preset resolution
 import missing_modules as mm         # the .SerumPreset decoder
-import opensynth_client as osx
+import errasynth_client as osx
 import shoot_ui as S
 
 # The defaults bode() uses.  Kept as a separate copy on purpose - see the docstring.
@@ -265,7 +265,7 @@ def main():
                 checks += c
                 print()
     finally:
-        subprocess.run(["taskkill", "/F", "/IM", "OpenSynth.exe"], capture_output=True)
+        subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
 
     print("%d control(s) checked, %d outside tolerance" % (checks, failures))
     print("RESULT: %s" % ("PASS" if failures == 0 else "FAIL"))

@@ -1,4 +1,4 @@
-#include "OpenSynthEditor.h"
+#include "ErraSynthEditor.h"
 #include "AiPage.h"
 #include "ImportReport.h"
 #include "synth_constants.h"          // vital::kMaxModulationConnections
@@ -8,7 +8,7 @@
 // ============================================================================
 namespace osui
 {
-    PresetBar::PresetBar (OpenSynthAudioProcessor& proc) : proc_ (proc)
+    PresetBar::PresetBar (ErraSynthAudioProcessor& proc) : proc_ (proc)
     {
         import_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
         import_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
@@ -211,7 +211,7 @@ namespace osui
     // ========================================================================
     //  MatrixPage
     // ========================================================================
-    MatrixPage::MatrixPage (OpenSynthAudioProcessor& proc) : proc_ (proc)
+    MatrixPage::MatrixPage (ErraSynthAudioProcessor& proc) : proc_ (proc)
     {
         viewport_.setViewedComponent (&content_, false);
         viewport_.setScrollBarsShown (true, false);
@@ -425,7 +425,7 @@ namespace osui
 
     // ---- Block ------------------------------------------------------------
 
-    ModSourceDock::Block::Block (OpenSynthAudioProcessor& proc, const Family& family)
+    ModSourceDock::Block::Block (ErraSynthAudioProcessor& proc, const Family& family)
         : proc_ (proc), family_ (family)
     {
         buildTabs();
@@ -761,7 +761,7 @@ namespace osui
 
     // ---- ModSourceDock ----------------------------------------------------
 
-    ModSourceDock::ModSourceDock (OpenSynthAudioProcessor& proc) : proc_ (proc)
+    ModSourceDock::ModSourceDock (ErraSynthAudioProcessor& proc) : proc_ (proc)
     {
         buildFamilies();
         openMemberFromEnvironment();
@@ -776,7 +776,7 @@ namespace osui
     // to do: the button only fires if it believes the pointer is over it at the
     // moment of release, and the first press after a window appears can be
     // dropped outright - measured, not assumed. The same escape hatch as
-    // OPEN_SYNTH_TAB, and for the same reason: a state you cannot reliably get
+    // ERRA_SYNTH_TAB, and for the same reason: a state you cannot reliably get
     // into by clicking is a state that should be reachable by asking.
     //
     // "LFO" takes the family's first member and "LFO 3" its third, because the
@@ -784,7 +784,7 @@ namespace osui
     // which member of a family is on screen, not which family.
     void ModSourceDock::openMemberFromEnvironment()
     {
-        const auto want = juce::SystemStats::getEnvironmentVariable ("OPEN_SYNTH_DOCK", "").trim();
+        const auto want = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_DOCK", "").trim();
         if (want.isEmpty())
             return;
 
@@ -804,7 +804,7 @@ namespace osui
                 return;
             }
 
-        moddrag::trace ("dock        OPEN_SYNTH_DOCK=" + want + " matches no family");
+        moddrag::trace ("dock        ERRA_SYNTH_DOCK=" + want + " matches no family");
     }
 
     ModSourceDock::~ModSourceDock()
@@ -1187,9 +1187,9 @@ namespace osui
 }
 
 // ============================================================================
-//  OpenSynthEditor
+//  ErraSynthEditor
 // ============================================================================
-OpenSynthEditor::OpenSynthEditor (OpenSynthAudioProcessor& proc)
+ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     : juce::AudioProcessorEditor (&proc),
       proc_ (proc),
       bar_ (proc),
@@ -1264,9 +1264,9 @@ OpenSynthEditor::OpenSynthEditor (OpenSynthAudioProcessor& proc)
     // names it rather than indexing it.
     setShowInMatrixHandler ([this] { showPage ("MATRIX"); });
 
-    // OPEN_SYNTH_TAB=ENV opens straight to that page. Useful when checking a
+    // ERRA_SYNTH_TAB=ENV opens straight to that page. Useful when checking a
     // layout, and for anyone who always wants to land on the same tab.
-    if (const char* wanted = std::getenv ("OPEN_SYNTH_TAB"))
+    if (const char* wanted = std::getenv ("ERRA_SYNTH_TAB"))
     {
         const auto names = tabs_.getTabbedButtonBar().getTabNames();
         for (int i = 0; i < names.size(); ++i)
@@ -1275,17 +1275,17 @@ OpenSynthEditor::OpenSynthEditor (OpenSynthAudioProcessor& proc)
     }
 
     setSize (osui::metrics::kWidth, osui::metrics::kHeight);
-    autoReport_ = std::getenv ("OPEN_SYNTH_REPORT") != nullptr;
+    autoReport_ = std::getenv ("ERRA_SYNTH_REPORT") != nullptr;
     startTimerHz (20);
 }
 
-OpenSynthEditor::~OpenSynthEditor()
+ErraSynthEditor::~ErraSynthEditor()
 {
     stopTimer();
     setLookAndFeel (nullptr);
 }
 
-void OpenSynthEditor::buildPages()
+void ErraSynthEditor::buildPages()
 {
     std::set<std::string> claimed;
 
@@ -1454,7 +1454,7 @@ void OpenSynthEditor::buildPages()
     }
 }
 
-void OpenSynthEditor::timerCallback()
+void ErraSynthEditor::timerCallback()
 {
     for (auto* p : pages_)
         p->syncFromEngine();
@@ -1482,7 +1482,7 @@ void OpenSynthEditor::timerCallback()
     }
 }
 
-void OpenSynthEditor::resized()
+void ErraSynthEditor::resized()
 {
     auto r = getLocalBounds();
     bar_.setBounds (r.removeFromTop (osui::metrics::kBarHeight));
@@ -1509,7 +1509,7 @@ void OpenSynthEditor::resized()
 // wears an outline. Doing it here rather than in the source chip means it also
 // covers a drag that ends outside the window, which is where a dropped gesture
 // most often dies.
-void OpenSynthEditor::dragOperationStarted (const juce::DragAndDropTarget::SourceDetails& details)
+void ErraSynthEditor::dragOperationStarted (const juce::DragAndDropTarget::SourceDetails& details)
 {
     osui::moddrag::trace ("dragStart   " + osui::moddrag::sourceIn (details.description));
 
@@ -1517,14 +1517,14 @@ void OpenSynthEditor::dragOperationStarted (const juce::DragAndDropTarget::Sourc
         setDropHintVisible (true);
 }
 
-void OpenSynthEditor::dragOperationEnded (const juce::DragAndDropTarget::SourceDetails& details)
+void ErraSynthEditor::dragOperationEnded (const juce::DragAndDropTarget::SourceDetails& details)
 {
     osui::moddrag::trace ("dragEnd     " + osui::moddrag::sourceIn (details.description));
     juce::ignoreUnused (details);
     setDropHintVisible (false);
 }
 
-void OpenSynthEditor::setDropHintVisible (bool on)
+void ErraSynthEditor::setDropHintVisible (bool on)
 {
     for (auto* page : pages_)
         page->setDropHintVisible (on);
@@ -1540,7 +1540,7 @@ void OpenSynthEditor::setDropHintVisible (bool on)
     dock_.setDropHintVisible (on);
 }
 
-void OpenSynthEditor::setShowInMatrixHandler (std::function<void()> fn)
+void ErraSynthEditor::setShowInMatrixHandler (std::function<void()> fn)
 {
     for (auto* page : pages_)
         page->setShowInMatrixHandler (fn);
@@ -1554,7 +1554,7 @@ void OpenSynthEditor::setShowInMatrixHandler (std::function<void()> fn)
     dock_.setShowInMatrixHandler (fn);
 }
 
-void OpenSynthEditor::showPage (const juce::String& name)
+void ErraSynthEditor::showPage (const juce::String& name)
 {
     const auto names = tabs_.getTabbedButtonBar().getTabNames();
     for (int i = 0; i < names.size(); ++i)
@@ -1567,7 +1567,7 @@ void OpenSynthEditor::showPage (const juce::String& name)
     }
 }
 
-void OpenSynthEditor::openReport()
+void ErraSynthEditor::openReport()
 {
     if (reportPanel_ == nullptr)
         return;
@@ -1582,7 +1582,7 @@ void OpenSynthEditor::openReport()
     repaint();
 }
 
-void OpenSynthEditor::closeReport()
+void ErraSynthEditor::closeReport()
 {
     if (reportPanel_ == nullptr)
         return;
@@ -1592,7 +1592,7 @@ void OpenSynthEditor::closeReport()
     repaint();
 }
 
-void OpenSynthEditor::paint (juce::Graphics& g)
+void ErraSynthEditor::paint (juce::Graphics& g)
 {
     g.fillAll (osui::kBackground);
 
@@ -1603,7 +1603,7 @@ void OpenSynthEditor::paint (juce::Graphics& g)
     }
 }
 
-bool OpenSynthEditor::isInterestedInFileDrag (const juce::StringArray& files)
+bool ErraSynthEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (const auto& f : files)
         if (f.endsWithIgnoreCase (".fxp")
@@ -1613,19 +1613,19 @@ bool OpenSynthEditor::isInterestedInFileDrag (const juce::StringArray& files)
     return false;
 }
 
-void OpenSynthEditor::fileDragEnter (const juce::StringArray&, int, int)
+void ErraSynthEditor::fileDragEnter (const juce::StringArray&, int, int)
 {
     draggingOver_ = true;
     repaint();
 }
 
-void OpenSynthEditor::fileDragExit (const juce::StringArray&)
+void ErraSynthEditor::fileDragExit (const juce::StringArray&)
 {
     draggingOver_ = false;
     repaint();
 }
 
-void OpenSynthEditor::filesDropped (const juce::StringArray& files, int, int)
+void ErraSynthEditor::filesDropped (const juce::StringArray& files, int, int)
 {
     draggingOver_ = false;
     repaint();
@@ -1637,7 +1637,7 @@ void OpenSynthEditor::filesDropped (const juce::StringArray& files, int, int)
     bar_.refresh();
 }
 
-void OpenSynthEditor::chooseAndImport()
+void ErraSynthEditor::chooseAndImport()
 {
     chooser_ = std::make_unique<juce::FileChooser> (
         "Load a Serum or Vital preset",
@@ -1659,7 +1659,7 @@ void OpenSynthEditor::chooseAndImport()
     });
 }
 
-void OpenSynthEditor::showStatus()
+void ErraSynthEditor::showStatus()
 {
     bar_.refresh();
 }

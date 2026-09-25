@@ -1,10 +1,10 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <string>
-#include "OpenSynthLookAndFeel.h"
+#include "ErraSynthLookAndFeel.h"
 
 // ============================================================================
-//  Theme constants for the OpenSynth editor.
+//  Theme constants for the ErraSynth editor.
 //
 //  Sections are one product decision apart from Vital's: the palette is the
 //  same stock skin (so the two plugins sit next to each other without
@@ -15,7 +15,7 @@
 // ============================================================================
 namespace osui
 {
-    // ---- palette, re-using the vital skin values from OpenSynthLookAndFeel ----
+    // ---- palette, re-using the vital skin values from ErraSynthLookAndFeel ----
     using oslaf::kBackground;
     using oslaf::kWidgetBg;
     using oslaf::kHeadingBg;

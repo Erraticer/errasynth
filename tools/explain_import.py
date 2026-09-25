@@ -19,7 +19,7 @@ the Serum 1 one, so library-relative paths are enough.  By default the tool
 starts its own standalone build and stops it afterwards.  `--attach` reuses a
 live instance instead - only do that when you know which build it is, because a
 DAW with an older plugin loaded answers on the same port and reports itself as
-OpenSynth just the same.
+ErraSynth just the same.
 """
 
 import argparse
@@ -33,19 +33,19 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import shoot_ui as S
-import opensynth_client as osx
+import errasynth_client as osx
 
 DOCS = os.path.join(os.path.expanduser("~"), "Documents", "Xfer")
 LIBRARIES = [
-    (os.environ.get("OPEN_SYNTH_SERUM2_DIR") or os.path.join(DOCS, "Serum 2 Presets"),
+    (os.environ.get("ERRA_SYNTH_SERUM2_DIR") or os.path.join(DOCS, "Serum 2 Presets"),
      ".SerumPreset"),
-    (os.environ.get("OPEN_SYNTH_SERUM_DIR") or os.path.join(DOCS, "Serum Presets"),
+    (os.environ.get("ERRA_SYNTH_SERUM_DIR") or os.path.join(DOCS, "Serum Presets"),
      ".fxp"),
 ]
 
 
 def kill():
-    subprocess.run(["taskkill", "/F", "/IM", "OpenSynth.exe"], capture_output=True)
+    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
 
 
 def library_roots():

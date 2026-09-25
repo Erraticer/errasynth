@@ -8,7 +8,7 @@
 #include "synth_base.h"
 #include "value_bridge.h"
 
-class OpenSynthAudioProcessor;
+class ErraSynthAudioProcessor;
 
 class ControlServer;
 
@@ -18,7 +18,7 @@ class ControlServer;
 //
 // Same division of labour Vital's own plugin uses (src/plugin/synth_plugin.{h,cpp}),
 // except there the AudioProcessor *is* the SynthBase. We keep them separate so
-// OpenSynth stays free to layer preset import on top.
+// ErraSynth stays free to layer preset import on top.
 class VitalEngine : public HeadlessSynth
 {
 public:
@@ -28,7 +28,7 @@ public:
     using SynthBase::processModulationChanges;
     using SynthBase::loadFromJson;
 
-    explicit VitalEngine (OpenSynthAudioProcessor& owner);
+    explicit VitalEngine (ErraSynthAudioProcessor& owner);
     ~VitalEngine() override;
 
     // SynthBase hooks: without these the on-screen keyboard, the modulation matrix
@@ -45,26 +45,26 @@ public:
 
 private:
     SynthGuiInterface* getGuiInterface() override;
-    OpenSynthAudioProcessor& owner_;
+    ErraSynthAudioProcessor& owner_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VitalEngine)
 };
 
 // ================= plugin =================
-class OpenSynthAudioProcessor : public juce::AudioProcessor,
+class ErraSynthAudioProcessor : public juce::AudioProcessor,
                                 public ValueBridge::Listener,
                                 private juce::AsyncUpdater
 {
 public:
-    OpenSynthAudioProcessor();
-    ~OpenSynthAudioProcessor() override;
+    ErraSynthAudioProcessor();
+    ~ErraSynthAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
-    const juce::String getName() const override { return "OpenSynth"; }
+    const juce::String getName() const override { return "ErraSynth"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool supportsMPE() const override { return true; }
@@ -208,5 +208,5 @@ private:
     bool modulationReadoutsFetched = false;
     std::map<std::string, float> pendingHostNotifications;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OpenSynthAudioProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ErraSynthAudioProcessor)
 };

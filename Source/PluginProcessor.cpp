@@ -1,6 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
-#include "ui/OpenSynthEditor.h"
+#include "ui/ErraSynthEditor.h"
 #include "ControlServer.h"
 #include "FxpImporter.h"
 #include "FxpVitalConverter.h"
@@ -17,7 +17,7 @@
 #include <juce_dsp/juce_dsp.h>
 
 // ================= VitalEngine =================
-VitalEngine::VitalEngine (OpenSynthAudioProcessor& owner) : owner_ (owner) {}
+VitalEngine::VitalEngine (ErraSynthAudioProcessor& owner) : owner_ (owner) {}
 
 VitalEngine::~VitalEngine()
 {
@@ -86,8 +86,8 @@ bool VitalEngine::loadStateFromString (const juce::String& text)
     }
 }
 
-// ================= OpenSynthAudioProcessor =================
-OpenSynthAudioProcessor::OpenSynthAudioProcessor()
+// ================= ErraSynthAudioProcessor =================
+ErraSynthAudioProcessor::ErraSynthAudioProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
     // no file IO in the constructor: host scanners instantiate plugins in a sandbox
@@ -99,9 +99,9 @@ OpenSynthAudioProcessor::OpenSynthAudioProcessor()
     setUpHostParameters();
 }
 
-OpenSynthAudioProcessor::~OpenSynthAudioProcessor() = default;
+ErraSynthAudioProcessor::~ErraSynthAudioProcessor() = default;
 
-void OpenSynthAudioProcessor::setUpHostParameters()
+void ErraSynthAudioProcessor::setUpHostParameters()
 {
     if (vital == nullptr)
         return;
@@ -127,26 +127,26 @@ void OpenSynthAudioProcessor::setUpHostParameters()
     bypassParameter = bypass != bridgeLookup.end() ? bypass->second : nullptr;
 }
 
-ValueBridge* OpenSynthAudioProcessor::findBridge (const std::string& name) const
+ValueBridge* ErraSynthAudioProcessor::findBridge (const std::string& name) const
 {
     auto it = bridgeLookup.find (name);
     return it != bridgeLookup.end() ? it->second : nullptr;
 }
 
-SynthGuiInterface* OpenSynthAudioProcessor::guiInterface()
+SynthGuiInterface* ErraSynthAudioProcessor::guiInterface()
 {
     return dynamic_cast<SynthGuiInterface*> (getActiveEditor());
 }
 
-void OpenSynthAudioProcessor::refreshGui()
+void ErraSynthAudioProcessor::refreshGui()
 {
-    // Only the official editor needs telling; the OpenSynth editor polls the
+    // Only the official editor needs telling; the ErraSynth editor polls the
     // engine on a timer so it picks the change up on its own.
     if (auto* gui = guiInterface())
         gui->updateFullGui();
 }
 
-bool OpenSynthAudioProcessor::setControlValue (const std::string& name, vital::mono_float value)
+bool ErraSynthAudioProcessor::setControlValue (const std::string& name, vital::mono_float value)
 {
     if (vital == nullptr)
         return false;
@@ -171,7 +171,7 @@ bool OpenSynthAudioProcessor::setControlValue (const std::string& name, vital::m
 // The connection list itself is the engine's, so these are thin. What they buy
 // is that no UI file has to include vital's synthesis headers just to ask
 // whether a knob can be modulated.
-std::vector<std::string> OpenSynthAudioProcessor::modulationSources()
+std::vector<std::string> ErraSynthAudioProcessor::modulationSources()
 {
     std::vector<std::string> out;
     if (vital == nullptr || vital->getEngine() == nullptr)
@@ -185,7 +185,7 @@ std::vector<std::string> OpenSynthAudioProcessor::modulationSources()
     return out;
 }
 
-bool OpenSynthAudioProcessor::isModulationDestination (const std::string& name)
+bool ErraSynthAudioProcessor::isModulationDestination (const std::string& name)
 {
     if (vital == nullptr || vital->getEngine() == nullptr)
         return false;
@@ -195,7 +195,7 @@ bool OpenSynthAudioProcessor::isModulationDestination (const std::string& name)
         || synth->getPolyModulations().count (name) > 0;
 }
 
-int OpenSynthAudioProcessor::connectModulation (const std::string& source,
+int ErraSynthAudioProcessor::connectModulation (const std::string& source,
                                                 const std::string& destination)
 {
     if (vital == nullptr || vital->getEngine() == nullptr)
@@ -211,7 +211,7 @@ int OpenSynthAudioProcessor::connectModulation (const std::string& source,
     return index < 0 ? 0 : index + 1;
 }
 
-bool OpenSynthAudioProcessor::disconnectModulation (const std::string& source,
+bool ErraSynthAudioProcessor::disconnectModulation (const std::string& source,
                                                     const std::string& destination)
 {
     if (vital == nullptr || vital->getEngine() == nullptr)
@@ -225,7 +225,7 @@ bool OpenSynthAudioProcessor::disconnectModulation (const std::string& source,
     return existed;
 }
 
-std::vector<OpenSynthAudioProcessor::ModulationLink> OpenSynthAudioProcessor::modulationLinks()
+std::vector<ErraSynthAudioProcessor::ModulationLink> ErraSynthAudioProcessor::modulationLinks()
 {
     std::vector<ModulationLink> out;
     if (vital == nullptr)
@@ -262,12 +262,12 @@ std::vector<OpenSynthAudioProcessor::ModulationLink> OpenSynthAudioProcessor::mo
     return out;
 }
 
-int OpenSynthAudioProcessor::modulationSlotCount()
+int ErraSynthAudioProcessor::modulationSlotCount()
 {
     return (int) vital::kMaxModulationConnections;
 }
 
-float OpenSynthAudioProcessor::drivenControlValue (const std::string& name, float fallback)
+float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, float fallback)
 {
     // The engine's readout maps are built by merging every submodule's own map
     // into the engine's, so the first call writes as much as it reads. Doing that
@@ -321,7 +321,7 @@ float OpenSynthAudioProcessor::drivenControlValue (const std::string& name, floa
 }
 
 // ================= external control =================
-void OpenSynthAudioProcessor::ensureControlServer()
+void ErraSynthAudioProcessor::ensureControlServer()
 {
     if (controlServer != nullptr || vital == nullptr || ! vitalInitialised)
         return;
@@ -334,7 +334,7 @@ void OpenSynthAudioProcessor::ensureControlServer()
     // otherwise every port in the range was taken; the plugin still works normally
 }
 
-int OpenSynthAudioProcessor::getControlPort() const
+int ErraSynthAudioProcessor::getControlPort() const
 {
     return controlServer != nullptr ? controlServer->getPort() : 0;
 }
@@ -342,7 +342,7 @@ int OpenSynthAudioProcessor::getControlPort() const
 // A control was written by the external interface. The host has to be told, but
 // setValueNotifyingHost is a message-thread operation, so park the change and let
 // handleAsyncUpdate() flush it.
-void OpenSynthAudioProcessor::queueHostNotification (const std::string& name, float value)
+void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, float value)
 {
     {
         const juce::SpinLock::ScopedLockType lock (hostNotifyLock);
@@ -351,7 +351,7 @@ void OpenSynthAudioProcessor::queueHostNotification (const std::string& name, fl
     triggerAsyncUpdate();
 }
 
-void OpenSynthAudioProcessor::handleAsyncUpdate()
+void ErraSynthAudioProcessor::handleAsyncUpdate()
 {
     std::map<std::string, float> pending;
     {
@@ -366,14 +366,14 @@ void OpenSynthAudioProcessor::handleAsyncUpdate()
 
 // The host wrote a parameter (automation or a preset it restored). Route it into
 // the engine the same way Vital does, so mod wheel / pitch wheel keep working.
-void OpenSynthAudioProcessor::parameterChanged (std::string name, vital::mono_float value)
+void ErraSynthAudioProcessor::parameterChanged (std::string name, vital::mono_float value)
 {
     if (vital == nullptr || inPresetLoad)
         return;
     vital->valueChangedExternal (name, value);
 }
 
-void OpenSynthAudioProcessor::ensureVitalReady (double sampleRate)
+void ErraSynthAudioProcessor::ensureVitalReady (double sampleRate)
 {
     if (vital == nullptr || vitalInitialised)
         return;
@@ -390,7 +390,7 @@ void OpenSynthAudioProcessor::ensureVitalReady (double sampleRate)
     lastRate = sampleRate;
 }
 
-void OpenSynthAudioProcessor::prepareToPlay (double sampleRate, int)
+void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int)
 {
     if (vital == nullptr)
         return;
@@ -410,14 +410,14 @@ void OpenSynthAudioProcessor::prepareToPlay (double sampleRate, int)
 }
 
 // ================= preset import =================
-bool OpenSynthAudioProcessor::failImport (const juce::String& why)
+bool ErraSynthAudioProcessor::failImport (const juce::String& why)
 {
     lastImportOk = false;
     lastImportMessage = why;
     return false;
 }
 
-bool OpenSynthAudioProcessor::succeedImport (const juce::String& what)
+bool ErraSynthAudioProcessor::succeedImport (const juce::String& what)
 {
     lastImportOk = true;
     lastImportMessage = what;
@@ -429,12 +429,12 @@ bool OpenSynthAudioProcessor::succeedImport (const juce::String& what)
 // audio. Find that folder once, preferring an explicit override, then the usual
 // install locations. Returning a missing folder is fine: every reference is then
 // reported as unresolved and the preset still loads, just without that layer.
-const juce::File& OpenSynthAudioProcessor::serumPresetsDir()
+const juce::File& ErraSynthAudioProcessor::serumPresetsDir()
 {
     static const juce::File dir = []
     {
         juce::StringArray candidates;
-        if (const char* env = std::getenv("OPEN_SYNTH_SERUM_DIR"))
+        if (const char* env = std::getenv("ERRA_SYNTH_SERUM_DIR"))
             if (*env != 0)
                 candidates.add(juce::String::fromUTF8(env));
         candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
@@ -454,12 +454,12 @@ const juce::File& OpenSynthAudioProcessor::serumPresetsDir()
 
 // Serum 2 has its own library of the same shape ("Tables", with the newer tables
 // in a "S2 Tables" folder inside it). Its presets reference tables the same way.
-const juce::File& OpenSynthAudioProcessor::serum2PresetsDir()
+const juce::File& ErraSynthAudioProcessor::serum2PresetsDir()
 {
     static const juce::File dir = []
     {
         juce::StringArray candidates;
-        if (const char* env = std::getenv("OPEN_SYNTH_SERUM2_DIR"))
+        if (const char* env = std::getenv("ERRA_SYNTH_SERUM2_DIR"))
             if (*env != 0)
                 candidates.add(juce::String::fromUTF8(env));
         candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
@@ -481,7 +481,7 @@ const juce::File& OpenSynthAudioProcessor::serum2PresetsDir()
 static void traceImport (const juce::String& what)
 {
     static const juce::File log (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                                     .getChildFile ("OpenSynth").getChildFile ("import_trace.log"));
+                                     .getChildFile ("ErraSynth").getChildFile ("import_trace.log"));
     log.getParentDirectory().createDirectory();
     log.appendText (juce::Time::getCurrentTime().toString (true, true, true, true)
                     + " [" + osui::threadLabel() + "] " + what + juce::newLine);
@@ -521,7 +521,7 @@ static juce::String wavetableSummary (const nlohmann::json& settings)
 }
 
 // Serum 1 .fxp: VST2 preset with a zlib parameter block.
-bool OpenSynthAudioProcessor::importFxp (const juce::File& f)
+bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
 {
     ensureVitalReady();
     if (vital == nullptr)
@@ -581,7 +581,7 @@ bool OpenSynthAudioProcessor::importFxp (const juce::File& f)
 }
 
 // Serum 2 .SerumPreset: XferJson container, zstd frame, CBOR body.
-bool OpenSynthAudioProcessor::importSerum2 (const juce::File& f)
+bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
 {
     ensureVitalReady();
     if (vital == nullptr)
@@ -674,7 +674,7 @@ bool OpenSynthAudioProcessor::importSerum2 (const juce::File& f)
 }
 
 // a .vital preset goes straight in - the engine speaks that format natively
-bool OpenSynthAudioProcessor::importVital (const juce::File& f)
+bool ErraSynthAudioProcessor::importVital (const juce::File& f)
 {
     ensureVitalReady();
     if (vital == nullptr)
@@ -693,7 +693,7 @@ bool OpenSynthAudioProcessor::importVital (const juce::File& f)
 }
 
 // dispatch on content, not on the extension: presets get renamed constantly
-bool OpenSynthAudioProcessor::importPreset (const juce::File& f)
+bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
 {
     if (! f.existsAsFile())
         return failImport ("file not found");
@@ -719,7 +719,7 @@ bool OpenSynthAudioProcessor::importPreset (const juce::File& f)
     return result;
 }
 
-void OpenSynthAudioProcessor::ensureDefaultPreset()
+void ErraSynthAudioProcessor::ensureDefaultPreset()
 {
     // deliberately does nothing on a machine without the author's preset folders -
     // it exists so the plugin has something musical loaded during development
@@ -968,7 +968,7 @@ namespace
     }
 }
 
-juce::String OpenSynthAudioProcessor::analyseLoadedPreset (double seconds, int note, float velocity)
+juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int note, float velocity)
 {
     using Json = nlohmann::json;
     Json failure = Json::object();
@@ -1040,7 +1040,7 @@ juce::String OpenSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
 }
 
 // ================= audio =================
-void OpenSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
 
@@ -1099,7 +1099,7 @@ void OpenSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 }
 
 // ================= host state =================
-void OpenSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (vital == nullptr)
         return;
@@ -1116,7 +1116,7 @@ void OpenSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     }
 }
 
-void OpenSynthAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (vital == nullptr || data == nullptr || sizeInBytes <= 0)
         return;
@@ -1134,21 +1134,21 @@ void OpenSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
         refreshGui();
 }
 
-const juce::String OpenSynthAudioProcessor::getProgramName (int)
+const juce::String ErraSynthAudioProcessor::getProgramName (int)
 {
     return vital != nullptr ? vital->getPresetName() : juce::String ("Init");
 }
 
-juce::AudioProcessorEditor* OpenSynthAudioProcessor::createEditor()
+juce::AudioProcessorEditor* ErraSynthAudioProcessor::createEditor()
 {
     ensureVitalReady();
     ensureControlServer();
 
-#if OPEN_SYNTH_OFFICIAL_UI
-    return new OpenSynthAudioProcessorEditor (*this);
+#if ERRA_SYNTH_OFFICIAL_UI
+    return new ErraSynthAudioProcessorEditor (*this);
 #else
-    return new OpenSynthEditor (*this);
+    return new ErraSynthEditor (*this);
 #endif
 }
 
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new OpenSynthAudioProcessor(); }
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new ErraSynthAudioProcessor(); }

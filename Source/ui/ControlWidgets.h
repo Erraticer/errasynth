@@ -3,13 +3,13 @@
 #include <cmath>
 #include <string>
 #include "PluginProcessor.h"
-#include "OpenSynthTheme.h"
+#include "ErraSynthTheme.h"
 
 // ============================================================================
-//  Parameter controls for the OpenSynth editor.
+//  Parameter controls for the ErraSynth editor.
 //
 //  Every control reads and writes the engine directly through
-//  OpenSynthAudioProcessor::setControlValue(), so a control added here works
+//  ErraSynthAudioProcessor::setControlValue(), so a control added here works
 //  even if the parameter was never registered with the host.
 //
 //  The value shown to the user is generally NOT the value the engine stores:
@@ -25,7 +25,7 @@ namespace osui
     // ---- engine access ------------------------------------------------------
 
     // Raw value the engine holds - the number setControlValue() expects.
-    inline float engineRawValue (OpenSynthAudioProcessor& p, const std::string& name)
+    inline float engineRawValue (ErraSynthAudioProcessor& p, const std::string& name)
     {
         if (p.engine().getControls().count (name) == 0)
             return 0.0f;
@@ -37,8 +37,8 @@ namespace osui
     // This is the only place a modulator is visible, and the reason a picture
     // built on engineRawValue() sits still while an LFO sweeps the parameter it
     // is attached to: the parameter is not what the modulator changes. See
-    // OpenSynthAudioProcessor::drivenControlValue for which readouts it adds up.
-    inline float engineDrivenValue (OpenSynthAudioProcessor& p, const std::string& name,
+    // ErraSynthAudioProcessor::drivenControlValue for which readouts it adds up.
+    inline float engineDrivenValue (ErraSynthAudioProcessor& p, const std::string& name,
                                     float fallback)
     {
         return p.drivenControlValue (name, fallback);
@@ -148,7 +148,7 @@ namespace osui
     class ControlKnob : public juce::Slider
     {
     public:
-        ControlKnob (OpenSynthAudioProcessor& p, const std::string& name, juce::Colour accent, juce::Colour accentTip)
+        ControlKnob (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent, juce::Colour accentTip)
             : proc_ (p), name_ (name)
         {
             details_ = detailsFor (name);
@@ -276,7 +276,7 @@ namespace osui
             return fromDisplayed (input, *details_);
         }
 
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;
         juce::Colour accent_;
@@ -289,7 +289,7 @@ namespace osui
     class ControlChoice : public juce::ComboBox
     {
     public:
-        ControlChoice (OpenSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
+        ControlChoice (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
             : proc_ (p), name_ (name), accent_ (accent)
         {
             details_ = detailsFor (name);
@@ -356,7 +356,7 @@ namespace osui
         juce::Colour accent() const { return accent_; }
 
     private:
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;
         juce::Colour accent_;
@@ -368,7 +368,7 @@ namespace osui
     class ControlSwitch : public juce::Button
     {
     public:
-        ControlSwitch (OpenSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
+        ControlSwitch (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
             : juce::Button (name), proc_ (p), name_ (name), accent_ (accent)
         {
             details_ = detailsFor (name);
@@ -429,7 +429,7 @@ namespace osui
         juce::Colour accent() const { return accent_; }
 
     private:
-        OpenSynthAudioProcessor& proc_;
+        ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;
         juce::Colour accent_;

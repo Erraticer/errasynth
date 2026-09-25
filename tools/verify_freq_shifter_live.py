@@ -76,12 +76,12 @@ import sys
 import time
 
 try:
-    import opensynth_client as osx
+    import errasynth_client as osx
 except ImportError:
     import os
 
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import opensynth_client as osx
+    import errasynth_client as osx
 
 # A two-octave pair: 110 Hz and 440 Hz.  A pitch shifter asked for the same
 # shift would move these by 4x different amounts, which is the contrast the
@@ -159,7 +159,7 @@ def shifter(knob: float, range_hz: float, on: bool = True) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--pid", type=int, help="instance pid (see tools/opensynth.py instances)")
+    parser.add_argument("--pid", type=int, help="instance pid (see tools/errasynth.py instances)")
     parser.add_argument("--port", type=int, help="instance port, if you know it")
     parser.add_argument("--shift", type=float, default=700.0, help="Hz to shift up by (default 700)")
     parser.add_argument("--down", type=float, default=60.0,
