@@ -143,10 +143,11 @@ produces — for a measurement that lands on discrete states, "is this one I
 already get without changing anything" is the only question with an exact
 answer. Keep the size of the margin in mind too: the centroid axis is the
 sharper of the two (42 Hz of scatter under a 444 Hz reading, so a 224 Hz move is
-5x the spread), while `rmsDb` scatters in dB and clears its bar by only about
-1.2x. And `fingerprint` is a hint that something moved, not proof — it differs
-between identical renders. The first render after a parameter change is a step
-transient on top of all this, so discard it as well.
+5x the spread), while `rmsDb` scatters in dB and clears its bar by only 1.3x to
+2.7x depending on the run — it is the weaker axis either way. And `fingerprint`
+is a hint that something moved, not proof — it differs between identical
+renders. The first render after a parameter change is a step transient on top of
+all this, so discard it as well.
 
 Whether the result sounds *good* is not in any of these numbers. That call
 belongs to the user — the agent should report the readings and let them decide.
