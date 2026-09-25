@@ -188,6 +188,27 @@ namespace osui
         };
     }
 
+    // The frequency shifter is the one effect Vital does not ship, added by the
+    // OpenSynth fork (and reached from Serum 2's Bode module). It reads in the
+    // same order as the hardware it is named after: how far to shift and over
+    // what range, then how the two channels relate, then the delay that feeds
+    // the shifted signal back into the network, then the output trim.
+    //
+    // Four groups rather than six. A panel's height is shared out over as many
+    // grid rows as its groups need, so packing the eleven controls into four
+    // single-row groups is what keeps the knobs at a readable size on a page
+    // that now holds nine effects.
+    inline Layout frequencyShifterLayout()
+    {
+        const std::string p = "frequency_shifter_";
+        return {
+            { "SHIFT",  withPrefix (p, { "shift", "range" }), 2 },
+            { "STEREO", withPrefix (p, { "direction", "width", "mono_input" }), 3 },
+            { "DELAY",  withPrefix (p, { "delay", "feedback", "delay_balance", "blur" }), 4 },
+            { "OUTPUT", withPrefix (p, { "dry_wet", "level" }), 2 },
+        };
+    }
+
     inline Layout distortionLayout()
     {
         const std::string p = "distortion_";

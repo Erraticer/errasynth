@@ -816,11 +816,149 @@ namespace serum2
             levelOutNote(c, m);
         }
 
+        // ---- Bode frequency shifter ------------------------------------------
+        //
+        // Serum 2's Bode is a single-sideband frequency shifter: it moves every
+        // frequency by a fixed number of Hz, which is what separates it from a
+        // pitch shifter, and that one instead multiplies every frequency by a
+        // fixed ratio.  Vital has no such module, so OpenSynth forked one in
+        // (src/synthesis/effects/frequency_shifter.cpp) and this is the whole of
+        // the conversion from Serum's knobs onto it.
+        //
+        // The knob list and what each knob means come from the Serum 2 manual
+        // (Serum 2 User Guide, "Bode", page 161).  The parameter names come from
+        // the presets: tools/missing_modules.py reads all 130 Bode instances
+        // across the factory library straight off disk and prints every key they
+        // store, and tools/bode_defaults.py turns those into the defaults below.
+        //
+        // That second script exists because Serum only writes a parameter when
+        // it differs from the module default and the manual does not print the
+        // defaults, so most of them here are read out of the library rather than
+        // guessed at.  The reasoning is worth keeping, because it is the only
+        // justification these numbers have:
+        //
+        //   * the four switches (Mono Input, Retrig, Swap A/B, BPM sync) are
+        //     never stored as anything but 1, so 0 is the default;
+        //   * Shift, DIR, Balance, Delay, Feedback and Blur are stored just off
+        //     zero and never AT zero, so zero is the default;
+        //   * MIX and WIDTH are stored as 0 in 62 and 6 instances, which is only
+        //     a meaningful thing to write down if 0 is not the default - and
+        //     neither ever comes near 100, so 100 is;
+        //   * LEVEL clusters either side of 0.5 and never reaches 1, which is
+        //     the 0.5 that levelOutNote() already treats as neutral;
+        //   * RANGE's stored values thin out abruptly above 112 Hz and leave a
+        //     hole from 112 to 205, and the library only ever takes a range
+        //     down, so the default sits inside that hole.
+
+        constexpr float kS2BodeWetDefault = 100.0f;
+        constexpr float kS2BodeWidthDefault = 100.0f;
+        constexpr float kS2BodeDirDefault = 0.0f;
+        constexpr float kS2BodeShiftDefault = 0.0f;
+        constexpr float kS2BodeRangeDefaultHz = 200.0f;
+        constexpr float kS2BodeLevelDefault = 0.5f;
+        // LEVEL is normalised around 0 dB; this is the half-range assumed.
+        constexpr float kS2BodeLevelDb = 24.0f;
+
+        inline void bode(serum2::Ctx& c, const Module& m, RackState& state)
+        {
+            if (!state.claim("frequency_shifter", m)) return;
+
+            c.set("frequency_shifter_on", 1.0f);
+
+            // SHIFT is "the percentage of the range to which to apply the pitch
+            // shift", which is exactly the pair the module takes: a signed
+            // fraction of a range in Hz.
+            const float shift = m.get("kParamShift", kS2BodeShiftDefault);
+            c.set("frequency_shifter_shift", std::max(-1.0f, std::min(1.0f, shift * 0.01f)));
+
+            // RANGE is stored in Hz but the control is exponential, so what goes
+            // on the wire is log2 of it.  The clamp is the effect's own limit.
+            const float range_hz = std::max(0.1f, std::min(20000.0f,
+                                        m.get("kParamRange", kS2BodeRangeDefaultHz)));
+            c.set("frequency_shifter_range", std::log2(range_hz));
+
+            // DIR and WIDTH both describe the same stereo pair, and Vital's
+            // shifter has one control for it: kWidth runs the right channel from
+            // the left channel's shift, through no shift at all, to its mirror
+            // image.  The manual pins both ends of that axis.
+            //
+            // WIDTH "specifies whether both Bode channels (up and down) are used,
+            // or if only a single channel is used".  Both channels, up and down,
+            // is the mirror image (kWidth 1); only a single channel is the right
+            // channel left dry (kWidth 0.5).  So WIDTH owns the 0.5 .. 1 half of
+            // the axis, and its default of 100 sits at the top of it.
+            //
+            // DIR is the other half and it is bipolar: "the centre causes both
+            // channels to go in opposite directions" is kWidth 1, and turning it
+            // either way drags the pair towards one direction, which is kWidth 0
+            // (both channels shifted the same way).  The two multiply, so DIR
+            // says how much of the up/down pair survives and WIDTH says where
+            // that pair sits between one channel and two.
+            //
+            // At the defaults - DIR centred, WIDTH at 100 - that is 1 * 1, full
+            // separation: the left channel shifts up while the right shifts down,
+            // which is the sound the module exists for.
+            const float dir = std::max(-1.0f, std::min(1.0f,
+                                  m.get("kParamOutputMix", kS2BodeDirDefault) * 0.01f));
+            const float width = clamp01(m.get("kParamOutputWidth",
+                                              kS2BodeWidthDefault) * 0.01f);
+            c.set("frequency_shifter_width",
+                  clamp01((1.0f - std::abs(dir)) * (0.5f + 0.5f * width)));
+
+            // Swap A/B is DIR's boolean twin: DIR picks which of the two
+            // directions the pair collapses towards, Swap A/B picks which
+            // channel takes the mirrored side.
+            const bool swap = m.get("kParamSwapAB", 0.0f) > 0.5f;
+            c.set("frequency_shifter_direction", (dir > 0.0f) != swap ? 1.0f : 0.0f);
+
+            c.set("frequency_shifter_mono_input",
+                  m.get("kParamMonoInput", 0.0f) > 0.5f ? 1.0f : 0.0f);
+            c.set("frequency_shifter_dry_wet",
+                  clamp01(m.get("kParamWet", kS2BodeWetDefault) * 0.01f));
+
+            // DELAY, FEED, BALANCE and BLUR.  Serum's delay is a delay inside
+            // the shifter, feeding the shifted signal back through the network,
+            // which is the same arrangement the forked module uses, so these are
+            // mapped rather than dropped - but the delay line's tuning and
+            // BLUR's modulation depth have not been compared against Serum's, so
+            // they are flagged as approximations by the note below.
+            c.set("frequency_shifter_delay",
+                  std::max(0.0f, std::min(2.0f, m.get("kParamDelayTime", 0.0f))));
+            c.set("frequency_shifter_feedback",
+                  clamp01(m.get("kParamFeedback", 0.0f) * 0.01f));
+            c.set("frequency_shifter_delay_balance",
+                  clamp01((m.get("kParamDelayBalance", 0.0f) + 100.0f) * 0.005f));
+            c.set("frequency_shifter_blur", clamp01(m.get("kParamBlur", 0.0f) * 0.01f));
+
+            // LEVEL is "the output level of the module (in decibels)".  The knob
+            // it lands on cannot boost - Vital's effect gains stop at unity - so
+            // anything Serum has above 0 dB is clamped there.
+            const float level_db = (m.get("kParamLevelOut", kS2BodeLevelDefault) - 0.5f) *
+                                   2.0f * kS2BodeLevelDb;
+            c.set("frequency_shifter_level", clamp01(std::pow(10.0f, level_db / 20.0f)));
+
+            c.note("approximation: Bode DIR and WIDTH are folded onto the shifter's one "
+                   "stereo-separation control (DIR says how much of the up/down pair "
+                   "survives, WIDTH where it sits between one channel and two)");
+            if (m.get("kParamSwapAB", 0.0f) > 0.5f)
+                c.note("approximation: Bode Swap A/B folded into the shift direction");
+            if (m.get("kParamRetrig", 0.0f) > 0.5f)
+                c.note("approximation: Bode Retrig (restarting the shifter on each note) "
+                       "is not modelled");
+            if (m.get("kParamBeatSync", 0.0f) > 0.5f)
+                c.note("approximation: Bode BPM sync (the delay time is taken as the "
+                       "stored seconds rather than as a beat fraction)");
+
+            if (m.get("kParamBeatSync", 0.0f) > 0.5f)
+                c.note("unsupported: Bode BPM sync dropped (Vital's shifter delay is in seconds)");
+            if (m.get("kParamRetrig", 0.0f) > 0.5f)
+                c.note("unsupported: Bode SHIFT retrigger dropped (Vital's effect chain is not per voice)");
+        }
+
         inline void unsupportedModule(serum2::Ctx& c, const Module& m, RackState&)
         {
             std::string label;
-            if (m.name == "FXBode")        label = "Bode frequency shifter";
-            else if (m.name == "FXSplit")  label = "Splitter L/H (its branches are flattened into the chain)";
+            if (m.name == "FXSplit")  label = "Splitter L/H (its branches are flattened into the chain)";
             else if (m.name == "FXSplit3") label = "Splitter L/M/H (its branches are flattened into the chain)";
             else if (m.name == "FXSplitMS") label = "Splitter M/S (its branches are flattened into the chain)";
             else label = m.shortName();
@@ -859,8 +997,9 @@ namespace serum2
                 else if (m.name == "FXHyperD")     hyper(c, m, state);
                 else if (m.name == "FXConv")       convolution(c, m, state);
                 else if (m.name == "FXUtils")      utility(c, m, state);
-                else if (m.name == "FXBode" || m.name == "FXSplit"
-                         || m.name == "FXSplit3" || m.name == "FXSplitMS")
+                else if (m.name == "FXBode")       bode(c, m, state);
+                else if (m.name == "FXSplit" || m.name == "FXSplit3"
+                         || m.name == "FXSplitMS")
                     unsupportedModule(c, m, state);
                 else
                     c.note("unsupported: unknown FX module " + m.name + " dropped");

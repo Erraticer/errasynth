@@ -58,12 +58,27 @@ namespace osui
 
     inline juce::String shortParamName (const std::string& name)
     {
+        juce::String full (name);
+
+        // The module's own name comes off the front of a caption, so a cell in
+        // the CHORUS panel reads "RATE" rather than "CHORUS RATE". The rule
+        // below drops one leading token, which is right for every module whose
+        // name is a single word. The frequency shifter's name is two, so it is
+        // taken off here and the generic drop is skipped for it - without this
+        // its captions read "SHIFTER FEEDBACK" and are ellipsised in the cell.
+        const juce::String twoWordPrefix ("frequency_shifter_");
+        const bool prefixStripped = full.startsWith (twoWordPrefix);
+        if (prefixStripped)
+            full = full.substring (twoWordPrefix.length());
+
         juce::StringArray parts;
-        parts.addTokens (juce::String (name), "_", "");
+        parts.addTokens (full, "_", "");
 
         // "osc_2_level" drops "osc" and "2"; a bare name like "volume" keeps all
         int first = 0;
-        if (parts.size() > 1 && parts[1].containsOnly ("0123456789"))
+        if (prefixStripped)
+            first = 0;
+        else if (parts.size() > 1 && parts[1].containsOnly ("0123456789"))
             first = 2;
         else if (parts.size() > 1)
             first = 1;

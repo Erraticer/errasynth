@@ -199,6 +199,36 @@ differences from the module defaults, so a parameter being present means it is
 `FXSplit*` shows up under its own names because the converter flattens splitters
 into the chain on purpose.
 
+Adding an effect crosses three layers, and each layer has a tool that answers for
+it. `design_hilbert.py` derives the Hilbert network's coefficient tables and
+prints the closed-form image rejection, which is the only way to know that part is
+right before there is anything to listen to. Once the module exists,
+`verify_freq_shifter.py` re-implements it in Python from its difference equations
+and compares spectra, and `verify_freq_shifter_live.py` drives the real plugin
+through the control port and measures the shift in Hz — including the check the
+ear is worst at, that a frequency shift is *additive* rather than a pitch shift
+(two different notes must move by the same number of Hz, not by the same ratio).
+`verify_bode_import.py` then closes the loop from the other end: it reads the
+Serum parameters back out of a preset with its own copy of the mapping rules,
+imports it, reads the controls back and compares, so a unit conversion that is off
+by a factor of 100 is caught even though it produces no note at all.
+`verify_width.py` does the same job for the one-parameter case — reverb width —
+where the question is only whether the number on the knob reached the engine.
+
+One caution when measuring, learned the hard way: the **first** offline render
+after a parameter change is a transient. `analyze` is byte-identical from the
+second render on, but the first reports the zero-crossing rate at exactly half and
+spreads the energy across several bands, so a single reading looks like a *wrong*
+answer rather than a stale one. Repeated-measurement code has to discard one
+render before taking its median.
+
+`bode_defaults.py` reads like a hack and is not. Serum writes only the parameters
+that differ from its defaults, so if one extreme of a parameter's range has never
+been stored anywhere in the library, that extreme is the default. The script
+prints what is never stored, which is how the Bode defaults were recovered with
+Serum not installed — the manual's screenshots cannot serve, because their knobs
+are not drawn at the defaults either.
+
 Note every tool that talks to a *running* instance shares one trap: a DAW with an
 older build of the plugin loaded answers on the control port and identifies
 itself as OpenSynth just the same, so a run can silently describe the wrong
@@ -206,6 +236,19 @@ binary. Instances launched here are matched by pid (`shoot_ui.launchStandalone`)
 `explain_import.py` prints which pid, parameter count and version replied, and
 **the host parameter count is the quick fingerprint** — a build missing a newly
 added parameter reports one less.
+
+Two ways to fall into it, and both were hit while adding the tenth effect. A tool
+that launches and then asks *the newest discovered instance* can land on the card
+of a process that has already exited and been replaced. And a tool that only
+*connects* — `verify_freq_shifter_live.py` takes `--port` and does not launch
+anything itself — will attach to whatever stale card is lying in
+`%APPDATA%/OpenSynth/instances` and report `controls 772` for a build that has
+785. The reliable pattern is the one in the workspace's `_with_live.py`: launch
+the freshly built exe as a child of the process that stays alive for the whole
+test, wait for *its* pid to appear in a *new* card, then pass that port down.
+Launching from a shell that exits immediately does not work either — the child is
+killed with its parent, leaving the stale card behind, which is precisely what
+makes the next run attach to a dead build.
 
 `scan_conversion_gaps.py` is the one to read first: it imports every preset and
 tallies the converter's own notes, so a gap is reported by the code that hit it
@@ -220,18 +263,28 @@ the causes need very different work:
 - **module absent** — nothing in Vital does this, but it is self-contained DSP.
   For an effect module this is never purely additive, though: the chain has one
   instance per type, so the module needs a slot, and the last slot is the ceiling
-  described below. Serum 2's Bode is the only effect module left in this
-  category — everything else on the rack is already converted or flattened on
-  purpose — and it is not small: the manual gives it twelve controls (mono input,
-  shift, range, direction, width, delay, bpm, feedback, balance, blur, mix,
-  level), including a delay inside the feedback path and a diffusion control.
+  described below. Serum 2's Bode was the last effect in this category and is now
+  converted: the Hilbert network lives in the fork's `frequency_shifter.cpp`,
+  `bode()` in `FxpVitalFx2.h` maps the twelve manual-listed controls onto it, and
+  `verify_freq_shifter.py` plus `verify_bode_import.py` are the two halves of the
+  check (the DSP against an independent model, the mapping against the presets).
+  Three parts are approximations and say so in a note rather than dropping
+  silently: on this side DIR and WIDTH share one stereo-separation control,
+  Retrig is not modelled at all, and BPM sync takes the stored delay time as
+  seconds.
 - **capacity or architecture** — the count of macros, LFOs or effect slots is not
   what this preset needs. `utils.h`'s `kMaxOrderLength = 10` is a hard ceiling on
   effect slots: the chain order is Lehmer-coded into one float, and 11 factorial
-  already exceeds a float's 24-bit mantissa. Nine are in use, so one slot is free.
-  Growing the chain has a worked example in the tree: `load_save.cpp` gates a
-  migration on the preset version to re-encode the order, which is what the 0.3.4
-  change did when `kFilterFx` was inserted and the chain went from eight to nine.
+  already exceeds a float's 24-bit mantissa. **Ten are in use now, so the next
+  effect module has to change the encoding** rather than take a slot.
+  Growing the chain has a worked example in the tree: `load_save.cpp` re-encodes
+  the order when it sees a preset saved before the new effect existed, which is
+  what the 0.3.4 change did when `kFilterFx` was inserted and the chain went from
+  eight to nine. Read that gate closely if you write another one: it keys off the
+  *presence of a control*, not off the version number, because this tree saves the
+  sentinel version `99999.9.9` — `JuceHeader.h` overrides `ProjectInfo`, so a
+  preset saved here never compares as older and a version-gated migration would
+  never run.
   Note the effect *buses* (rack 1 and 2) are a separate architecture gap of their
   own — Serum 2's are parallel and Vital's chain is serial, and the converter
   does not walk them at all.

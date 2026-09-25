@@ -41,7 +41,7 @@ MAGIC = b"XferJson\x00"
 # flattened into the chain, which is a deliberate choice, not a gap.
 SUPPORTED = {
     "FXDistortion", "FXFlanger", "FXPhaser", "FXChorus", "FXDelay", "FXComp",
-    "FXReverb", "FXEQ", "FXFilter", "FXHyperD", "FXConv", "FXUtils",
+    "FXReverb", "FXEQ", "FXFilter", "FXHyperD", "FXConv", "FXUtils", "FXBode",
 }
 FLATTENED = {"FXSplit", "FXSplitL", "FXSplit3", "FXSplitMS"}
 

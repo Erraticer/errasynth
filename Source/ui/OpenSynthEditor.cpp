@@ -89,6 +89,12 @@ namespace osui
             { "DELAY",  "delay_on",      "delay_dry_wet",   kAccentDelay   },
             { "REVERB", "reverb_on",     "reverb_dry_wet",  kAccentReverb  },
             { "FILTER", "filter_fx_on",  "filter_fx_mix",   kAccentFilter  },
+            // The tenth slot.  Appended rather than inserted so no existing cell
+            // moves.  Ten cells in the strip's ~980px leaves each one ~94px, which
+            // still fits a title, a 14px LED and a 44px mix bar - but it is the
+            // tightest this row can go, so an eleventh effect needs a rethink of
+            // the strip rather than another spec line.
+            { "SHIFT",  "frequency_shifter_on", "frequency_shifter_dry_wet", kAccentFx },
         };
 
         for (const auto& spec : specs)
@@ -636,22 +642,41 @@ void OpenSynthEditor::buildPages()
     }
 
     // ---- FX ----------------------------------------------------------------
+    //  Nine panels, five wide: at four columns the ninth panel opens a third row
+    //  and every panel on the page loses its knobs to make room for it, because
+    //  the page is a fixed height. The trade is that each panel is narrower, so
+    //  the groups that want five cells across have less width per cell than they
+    //  used to.
+    //
+    //  A row is as tall as the heaviest panel on it, and the default weight is
+    //  the panel's control count, which is a poor proxy for height - the
+    //  compressor carries nineteen controls because all three of its bands have
+    //  five of them, but they fit in five grid rows, and left alone it would
+    //  take the second row away from the reverb, whose eight grid rows are what
+    //  actually need the space. So the two panels whose control count overstates
+    //  them are weighted down and the reverb is weighted up. The split that
+    //  results, 16:19, keeps every knob on the page at least as large as it was
+    //  when the page held eight panels.
     {
         auto* page = new osui::ParamPage (proc_);
-        struct Fx { const char* title; const char* prefix; osui::Layout layout; osui::Accent accent; };
+        struct Fx { const char* title; const char* prefix; osui::Layout layout;
+                    osui::Accent accent; int weight; };
         const Fx effects[] = {
-            { "DISTORTION", "distortion_", osui::distortionLayout(), osui::kAccentDistort },
-            { "CHORUS",     "chorus_",     osui::chorusLayout(),     osui::kAccentFx      },
-            { "FLANGER",    "flanger_",    osui::flangerLayout(),    osui::kAccentFx      },
-            { "PHASER",     "phaser_",     osui::phaserLayout(),     osui::kAccentFx      },
-            { "COMPRESSOR", "compressor_", osui::compressorLayout(), osui::kAccentComp    },
-            { "EQUALIZER",  "eq_",         osui::equalizerLayout(),  osui::kAccentEq      },
-            { "DELAY",      "delay_",      osui::delayLayout(),      osui::kAccentDelay   },
-            { "REVERB",     "reverb_",     osui::reverbLayout(),     osui::kAccentReverb  },
+            { "DISTORTION", "distortion_", osui::distortionLayout(), osui::kAccentDistort, 0 },
+            { "CHORUS",     "chorus_",     osui::chorusLayout(),     osui::kAccentFx,      16 },
+            { "FLANGER",    "flanger_",    osui::flangerLayout(),    osui::kAccentFx,      0 },
+            { "PHASER",     "phaser_",     osui::phaserLayout(),     osui::kAccentFx,      0 },
+            { "COMPRESSOR", "compressor_", osui::compressorLayout(), osui::kAccentComp,    16 },
+            { "EQUALIZER",  "eq_",         osui::equalizerLayout(),  osui::kAccentEq,      0 },
+            { "DELAY",      "delay_",      osui::delayLayout(),      osui::kAccentDelay,   0 },
+            { "REVERB",     "reverb_",     osui::reverbLayout(),     osui::kAccentReverb,  19 },
+            { "SHIFT",      "frequency_shifter_", osui::frequencyShifterLayout(),
+              osui::kAccentFx, 0 },
         };
         for (const auto& fx : effects)
-            addPanel (*page, fx.title, fx.layout, fx.accent, std::string (fx.prefix) + "on");
-        addPage ("FX", page, 4);
+            addPanel (*page, fx.title, fx.layout, fx.accent,
+                      std::string (fx.prefix) + "on", fx.weight);
+        addPage ("FX", page, 5);
     }
 
     // ---- VOICE + everything else -------------------------------------------
