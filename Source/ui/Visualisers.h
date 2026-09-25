@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "ControlCells.h"
+#include "ModDrag.h"
 #include "OpenSynthTheme.h"
 #include "futils.h"
 #include "line_generator.h"
@@ -537,6 +538,72 @@ namespace osui
             repaint();
         }
 
+        // Where the grab handles are, and what the engine holds underneath them.
+        //
+        // Same contract as the dock's own dump: only when tracing is asked for,
+        // and only once the component has a screen position to report. A test
+        // needs the first part because the handles sit on the current shape and
+        // their positions cannot be derived from the plot rectangle alone. It
+        // needs the second part because a dump taken after a drag is a read-back
+        // out of LineGenerator rather than a copy of what was drawn - which is
+        // the whole question, since a picture that changed says nothing about
+        // whether the shape the audio thread reads changed with it.
+        // The engine's edit counter as it stands, so the dock can tell when the
+        // rectangles it published for these handles have gone stale - which they
+        // do as soon as the shape moves, because a power handle sits on the
+        // rendered curve rather than at a height computed from its own value.
+        int engineRenderCount() const
+        {
+            return line_ != nullptr ? line_->getRenderCount() : -1;
+        }
+
+        void dumpHandles()
+        {
+            if (line_ == nullptr || points_.empty() || ! isShowing())
+                return;
+
+            const auto origin = getScreenPosition().toFloat();
+            const int count = line_->getNumPoints();
+            const auto plot = plot_.translated (origin.x, origin.y);
+
+            // The plot rectangle, not the component rectangle: the handles are
+            // positioned in the plot, and a caller that had the component would
+            // have to know the 3px inset and the 11px caption strip to get from
+            // one to the other. Both this line and the edit line report the same
+            // rectangle under the same field name for that reason.
+            moddrag::trace ("curve       screen "
+                            + juce::String (juce::roundToInt (plot.getX())) + " "
+                            + juce::String (juce::roundToInt (plot.getY())) + " "
+                            + juce::String (juce::roundToInt (plot.getWidth())) + " "
+                            + juce::String (juce::roundToInt (plot.getHeight()))
+                            + "  points " + juce::String (count)
+                            + "  drawn " + juce::String ((int) points_.size())
+                            + "  renders " + juce::String (line_->getRenderCount()));
+
+            auto dump = [&] (const juce::String& kind, int index, juce::Point<float> centre,
+                             const juce::String& engine)
+            {
+                const auto box = juce::Rectangle<float> (11.0f, 11.0f).withCentre (centre);
+                moddrag::trace ("handle " + kind + " " + juce::String (index) + "  screen "
+                                + juce::String (juce::roundToInt (box.getX())) + " "
+                                + juce::String (juce::roundToInt (box.getY())) + " 11 11"
+                                + "  engine " + engine);
+            };
+
+            // Five decimals: an interior point may not pass its neighbour by more
+            // than 0.005, so a coarser read-out could hide a real but small move.
+            for (int i = 0; i < count && i < (int) points_.size(); ++i)
+            {
+                const auto engine = line_->getPoint (i);
+                dump ("pt", i, pointCentre (i, plot_) + origin,
+                      juce::String (engine.first, 5) + " " + juce::String (engine.second, 5));
+            }
+
+            for (int i = 0; i + 1 < count; ++i)
+                dump ("pw", i, segmentCentre (i, plot_) + origin,
+                      juce::String (line_->getPower (i), 5));
+        }
+
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
@@ -594,6 +661,20 @@ namespace osui
                 return;
 
             const auto pos = e.position;
+            gestureScreen_ = e.getScreenPosition();
+
+            // The second press of a double-click must not arm anything. A power
+            // handle sits on the line at the middle of its segment, and the
+            // tooltip promises "double-click the line to add one" - so without
+            // this the one place a user is told to double-click is the one place
+            // the double-click is swallowed as a power nudge, and the point they
+            // asked for is never inserted.
+            if (e.getNumberOfClicks() >= 2)
+            {
+                activePoint_ = activePower_ = -1;
+                return;
+            }
+
             activePoint_ = hitPoint (pos);
             activePower_ = activePoint_ >= 0 ? -1 : hitPower (pos);
 
@@ -625,13 +706,13 @@ namespace osui
             // Where you clicked, not where the curve is: the useful gesture is
             // "put a corner here", and the new point is then draggable.
             const auto pos = e.position;
+            gestureScreen_ = e.getScreenPosition();
             const float x = juce::jlimit (0.0f, 1.0f, (pos.x - plot_.getX()) / plot_.getWidth());
             const float y = juce::jlimit (0.0f, 1.0f,
                                           (plot_.getBottom() - pos.y) / plot_.getHeight());
 
             // addPoint wants the index the new point takes, which is the first
-            // existing point to its right. The first and last are the ends of the
-            // LFO and cannot be pushed aside, so a click outside them is ignored.
+            // existing point to its right.
             int index = (int) points_.size() - 1;
             for (size_t i = 0; i < points_.size(); ++i)
                 if (points_[i].first > x)
@@ -640,7 +721,19 @@ namespace osui
                     break;
                 }
 
-            if (index <= 0 || index >= (int) points_.size() - 1)
+            // The first point starts the cycle and cannot be pushed aside, so a
+            // click to the left of it is ignored. Beyond that the only thing
+            // that makes a new point invalid is landing on top of a neighbour -
+            // the points are read in order, so a pair that is out of order is a
+            // segment running backwards. Refusing the final segment as well (the
+            // old "index >= size - 1" test) silently made "double-click the line
+            // to add a point" work on the left half of the line and not on the
+            // right, which is why it looked like a missed click.
+            if (index <= 0)
+                return;
+
+            if (x <= points_[(size_t) index - 1].first + 0.005f
+                || x >= points_[(size_t) index].first - 0.005f)
                 return;
 
             line_->addPoint (index, { x, y });
@@ -653,6 +746,7 @@ namespace osui
                 return;
 
             const auto pos = e.position;
+            gestureScreen_ = e.getScreenPosition();
 
             if (activePower_ >= 0)
             {
@@ -749,6 +843,48 @@ namespace osui
             setCaption (juce::String (points_.size()) + " PT"
                         + (line_->smooth() ? "  SMOOTH" : ""));
             repaint();
+
+            // The edit trail. A drag is a dozen commits and the useful question
+            // when one does not land is which of them never ran, which a
+            // screenshot cannot answer - so every commit says what the engine now
+            // holds, plot rectangle included. Nothing is written unless tracing
+            // was asked for.
+            traceEngine ("edit");
+        }
+
+        // One line: where the plot is, and what the engine holds underneath it.
+        // Read out of LineGenerator rather than from points_, so a line written
+        // after an edit is a read-back rather than a copy of what was drawn.
+        void traceEngine (const juce::String& tag) const
+        {
+            if (! moddrag::traceEnabled() || line_ == nullptr || ! isShowing())
+                return;
+
+            const auto origin = getScreenPosition().toFloat();
+            const auto plot = plot_.translated (origin.x, origin.y);
+
+            juce::String text (tag + "        screen "
+                               + juce::String (juce::roundToInt (plot.getX())) + " "
+                               + juce::String (juce::roundToInt (plot.getY())) + " "
+                               + juce::String (juce::roundToInt (plot.getWidth())) + " "
+                               + juce::String (juce::roundToInt (plot.getHeight()))
+                               + "  renders " + juce::String (line_->getRenderCount())
+                               + "  points " + juce::String (line_->getNumPoints())
+                               + "  at " + juce::String (gestureScreen_.x)
+                               + " " + juce::String (gestureScreen_.y));
+
+            const int count = line_->getNumPoints();
+            for (int i = 0; i < count; ++i)
+            {
+                const auto pt = line_->getPoint (i);
+                text += "  pt" + juce::String (i) + " " + juce::String (pt.first, 5)
+                      + " " + juce::String (pt.second, 5);
+            }
+
+            for (int i = 0; i + 1 < count; ++i)
+                text += "  pw" + juce::String (i) + " " + juce::String (line_->getPower (i), 5);
+
+            moddrag::trace (text);
         }
 
         juce::Point<float> pointCentre (int i, juce::Rectangle<float> r) const
@@ -848,6 +984,11 @@ namespace osui
         std::vector<std::pair<float, float>> points_;
         std::vector<float> curve_;
         int shownRender_ = -1;
+        // Where the gesture said it was, in screen coordinates. An edit that
+        // lands at the wrong place and an edit that never arrived look identical
+        // from the shape alone; the position is the part a test that posts mouse
+        // messages can get wrong, so it is written down next to the result.
+        juce::Point<int> gestureScreen_ { -1, -1 };
         int activePoint_ = -1;
         int activePower_ = -1;
         int hover_ = 0;

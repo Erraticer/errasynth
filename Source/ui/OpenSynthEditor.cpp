@@ -394,8 +394,34 @@ namespace osui
     {
         addAndMakeVisible (detail_);
         buildFamilies();
+        openFamilyFromEnvironment();
         refreshBadges();
         startTimerHz (4);              // slow poll: only the connection badges move
+    }
+
+    // Start on a named family, for anything that cannot click the rail.
+    //
+    // Opening the family beforehand is what keeps a test aimed at the curve from
+    // first having to press a juce::Button, which a posted message is a poor way
+    // to do: the button only fires if it believes the pointer is over it at the
+    // moment of release, and the first press after a window appears can be
+    // dropped outright - measured, not assumed. The same escape hatch as
+    // OPEN_SYNTH_TAB, and for the same reason: a state you cannot reliably get
+    // into by clicking is a state that should be reachable by asking.
+    void ModSourceDock::openFamilyFromEnvironment()
+    {
+        const auto want = juce::SystemStats::getEnvironmentVariable ("OPEN_SYNTH_DOCK", "");
+        if (want.isEmpty())
+            return;
+
+        for (int i = 0; i < (int) families_.size(); ++i)
+            if (families_[(size_t) i].title == want)
+            {
+                showFamily (i);
+                return;
+            }
+
+        moddrag::trace ("dock        OPEN_SYNTH_DOCK=" + want + " matches no family");
     }
 
     ModSourceDock::~ModSourceDock()
@@ -412,12 +438,37 @@ namespace osui
         // point at which their real rectangles are known. A test that has to
         // click one can then read them instead of re-deriving the layout - which
         // is how the first attempt at this managed to miss every time.
+        // Re-dump when the curve moves, not only when the family changes. A
+        // power handle sits on the rendered curve, so the rectangle published
+        // for it goes stale the moment the shape changes - and a reader aiming
+        // at the old one presses empty space, which reads as a broken control
+        // rather than as a stale reading.
+        if (dumpedLayout_ && moddrag::traceEnabled() && isShowing())
+        {
+            int renders = -1;
+            if (auto* curve = dynamic_cast<LfoCurveEditor*> (detailView_.get()))
+                renders = curve->engineRenderCount();
+            if (renders != dumpedRenderCount_)
+                dumpedLayout_ = false;
+        }
+
         if (! dumpedLayout_ && moddrag::traceEnabled() && isShowing() && ! tiles_.isEmpty())
         {
             dumpedLayout_ = true;
             moddrag::trace ("dock        screen " + getScreenBounds().toString()
                             + "  families " + juce::String ((int) families_.size())
                             + "  showing " + juce::String (family_));
+
+            // The frame every rectangle below is expressed in. A window can move
+            // between the dump and whatever reads it - Windows re-places a
+            // freshly shown window, and the standalone restores a remembered
+            // position - so the dump says where its own origin was and a reader
+            // converts with the difference instead of assuming it is still
+            // there. Without this a test aims at where the dock used to be, and
+            // the miss looks like a broken control rather than a stale reading.
+            if (auto* top = getTopLevelComponent())
+                moddrag::trace ("window      screen " + top->getScreenBounds().toString());
+
             for (int i = 0; i < rail_.size(); ++i)
                 moddrag::trace ("rail " + rail_[i]->getButtonText() + "  screen "
                                 + rail_[i]->getScreenBounds().toString()
@@ -430,6 +481,24 @@ namespace osui
             for (int i = 0; i < detailPanels_.size(); ++i)
                 moddrag::trace ("detail      group " + juce::String (i) + "  screen "
                                 + detailPanels_[i]->getScreenBounds().toString());
+
+            // The curve editor owns the handles inside the plot, so it publishes
+            // them rather than leaving a test to derive the mapping from the plot
+            // rectangle - the handles sit on the current shape, and the shape is
+            // the engine's. Same reason the tiles are dumped at all.
+            auto* curve = dynamic_cast<LfoCurveEditor*> (detailView_.get());
+            if (curve != nullptr)
+            {
+                curve->dumpHandles();
+                // Remember which render these rectangles describe, so the tick
+                // above can tell when they stop describing anything. A family
+                // with no curve publishes no handles, and -1 never differs.
+                dumpedRenderCount_ = curve->engineRenderCount();
+            }
+            else
+            {
+                dumpedRenderCount_ = -1;
+            }
         }
     }
 

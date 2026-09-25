@@ -279,6 +279,10 @@ namespace osui
 
         void timerCallback() override;
         void buildFamilies();
+        // Opens a family named by OPEN_SYNTH_DOCK, if it names one. A family is
+        // reachable by asking so that a test does not have to press a rail
+        // button with a posted mouse message to get at the curve behind it.
+        void openFamilyFromEnvironment();
         void showFamily (int index);
         void rebuildTiles();
         void rebuildDetail();
@@ -317,5 +321,8 @@ namespace osui
         std::function<void()> matrixHandler_;
         std::vector<std::string> builtFrom_;
         bool dumpedLayout_ = false;
+        // The curve render the last dump described. The rectangles it published
+        // are only valid for that shape, and a power handle sits on the curve.
+        int dumpedRenderCount_ = -1;
     };
 }
