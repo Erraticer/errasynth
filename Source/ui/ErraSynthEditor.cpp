@@ -16,8 +16,8 @@ namespace osui
         import_.onClick = [this] { if (onImport != nullptr) onImport(); };
         addAndMakeVisible (import_);
 
-        // SAVE writes the live state; the popup picks the format. See
-        // ErraSynthAudioProcessor::savePreset for why Serum is not on the list.
+        // SAVE writes the live state; the popup picks the format. Serum (.fxp)
+        // is the hand-assembled writer - see ErraSynthAudioProcessor::savePreset.
         save_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
         save_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         save_.onClick = [this] { showSaveMenu(); };
@@ -71,6 +71,7 @@ namespace osui
         juce::PopupMenu menu;
         menu.addItem (1, "Vital preset  (.vital)");
         menu.addItem (2, "ErraSynth preset  (.errasynth, plain JSON)");
+        menu.addItem (3, "Serum preset  (.fxp, Serum 1)");
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&save_),
                             [safe = juce::Component::SafePointer (this)] (int choice)
         {
@@ -87,8 +88,11 @@ namespace osui
         const juce::String name = proc_.engine().getPresetName();
         const juce::File start = proc_.lastPresetDir.getChildFile (
             name.isEmpty() || name == "Init" ? juce::String ("patch") : name);
+        const juce::String filter = choice == 1 ? "*.vital"
+                                 : choice == 2 ? "*.errasynth"
+                                               : "*.fxp";
         saveChooser_ = std::make_unique<juce::FileChooser> (
-            "Save preset", start, choice == 1 ? "*.vital" : "*.errasynth");
+            "Save preset", start, filter);
 
         const auto flags = juce::FileBrowserComponent::saveMode
                          | juce::FileBrowserComponent::canSelectFiles

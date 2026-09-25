@@ -506,6 +506,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
             Json{{"cmd", "reset"}, {"args", "name? | prefix?"}, {"does", "back to the parameter default"}},
             Json{{"cmd", "mod"}, {"args", "action=sources|destinations|list|connect|disconnect|set"}, {"does", "the modulation matrix"}},
             Json{{"cmd", "import"}, {"args", "path"}, {"does", "load .fxp / .SerumPreset / .vital"}},
+            Json{{"cmd", "save"}, {"args", "path"}, {"does", "write the live state as .vital / .errasynth / .fxp (Serum 1)"}},
             Json{{"cmd", "analyze"}, {"args", "path?, seconds?, note?, velocity?"}, {"does", "render offline and return a level+spectrum fingerprint of what the preset actually sounds like"}},
             Json{{"cmd", "preset"}, {"does", "current preset name"}},
             Json{{"cmd", "settings"}, {"args", "flagImportGaps?"}, {"does", "read (and optionally set) the editor preferences in settings.json"}},
@@ -835,6 +836,41 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
         b["dropped"] = stringArrayJson (processor.lastImportDropped);
         b["missing"] = stringArrayJson (processor.lastImportMissing);
         if (! okImport) b["ok"] = false;
+        return finish (b);
+    }
+
+    // The export side of "import": write the live state out in whichever
+    // format the extension names (.vital / .errasynth / .fxp Serum 1). Same
+    // message-thread marshalling, for the same reason - a save reads the
+    // engine state the editor also reads.
+    if (cmd == "save")
+    {
+        const juce::String path (request.value ("path", std::string()));
+        if (path.isEmpty())
+            return fail ("missing 'path'");
+
+        juce::File file (path);
+        juce::String ext = file.getFileExtension().toLowerCase();
+        if (ext != ".vital" && ext != ".errasynth" && ext != ".fxp")
+            file = file.withFileExtension ("vital");
+
+        bool okSave = false;
+        {
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([this, &file, &okSave, &done]
+            {
+                okSave = processor.savePreset (file);
+                done.signal();
+            });
+            if (! done.wait (30000))
+                return fail ("preset save timed out");
+        }
+
+        Json b;
+        b["saved"] = okSave;
+        b["file"] = file.getFullPathName().toStdString();
+        b["message"] = processor.lastImportMessage.toStdString();
+        if (! okSave) b["ok"] = false;
         return finish (b);
     }
 

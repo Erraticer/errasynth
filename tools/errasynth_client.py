@@ -260,6 +260,10 @@ class Client:
     def import_preset(self, path: str) -> dict:
         return self.call(cmd="import", path=path)
 
+    def save_preset(self, path: str) -> dict:
+        """Write the live state to a file; the extension picks the format."""
+        return self.call(cmd="save", path=path)
+
     def analyze(self, path: str | None = None, seconds: float = 2.0, note: int = 60,
                 velocity: float = 0.8) -> dict:
         """Offline-render the loaded preset and return its acoustic fingerprint.

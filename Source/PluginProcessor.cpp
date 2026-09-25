@@ -4,6 +4,7 @@
 #include "ControlServer.h"
 #include "FxpImporter.h"
 #include "FxpVitalConverter.h"
+#include "FxpExporter.h"
 #include "Serum2Importer.h"
 #include "Serum2Converter.h"
 #include "sound_engine.h"
@@ -798,10 +799,66 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
     // name and remembers the file so a later save can go back to it. .errasynth
     // is the same state document written plainly: a patch you can read, diff
     // and commit, which is the whole reason it exists alongside .vital.
-    juce::File out = f.hasFileExtension ("errasynth") ? f : f.withFileExtension ("vital");
+    // .fxp is the Serum 1 format, assembled by hand from the live state - see
+    // FxpExporter.h for what survives the trip and what is approximated.
+    juce::File out = f;
+    if (! f.hasFileExtension ("errasynth") && ! f.hasFileExtension ("fxp"))
+        out = f.withFileExtension ("vital");
 
     bool ok = false;
-    if (out.hasFileExtension ("errasynth"))
+    if (out.hasFileExtension ("fxp"))
+    {
+        // Collect everything the exporter reads straight off the engine: the
+        // control map is the whole 785-name live state, the connection bank is
+        // the same list the matrix UI shows, and LFO shapes come off the
+        // LineGenerators the curve editor draws from.
+        vital2fxp::Input in;
+        for (const auto& entry : vital->getControls())
+            if (entry.second != nullptr)
+                in.controls[entry.first] = entry.second->value();
+
+        for (const auto& link : modulationLinks())
+            in.modulations.push_back ({ link.slot, link.source, link.destination,
+                                        link.amount, link.bipolar, link.bypassed });
+
+        for (int i = 0; i < vital::kNumLfos; ++i)
+        {
+            vital2fxp::LfoShape shape;
+            if (auto* line = vital->getLfoSource (i))
+            {
+                const int n = line->getNumPoints();
+                for (int p = 0; p < n; ++p)
+                {
+                    const auto pt = line->getPoint (p);
+                    shape.x.push_back (pt.first);
+                    shape.y.push_back (pt.second);
+                    shape.power.push_back (line->getPower (p));
+                }
+            }
+            in.lfoShapes.push_back (std::move (shape));
+        }
+
+        // Serum keeps wavetable/sample references as plain text paths; we can
+        // only offer the table's name, so a round trip through a foreign
+        // machine resolves the table by name or falls back to a sine (reported
+        // as a missing reference on import, never silent).
+        if (auto* t = vital->getWavetable (0))
+            in.wavetableRefA = t->getName() + ".wav";
+        if (auto* t = vital->getWavetable (1))
+            in.wavetableRefB = t->getName() + ".wav";
+
+        in.programName = out.getFileNameWithoutExtension();
+
+        juce::MemoryBlock data;
+        juce::String error;
+        if (! vital2fxp::build (in, data, error))
+            return failImport (error.isEmpty() ? juce::String ("fxp build failed") : error);
+
+        if (! out.getParentDirectory().exists())
+            out.getParentDirectory().createDirectory();
+        ok = out.replaceWithData (data.getData(), data.getSize());
+    }
+    else if (out.hasFileExtension ("errasynth"))
     {
         if (! out.getParentDirectory().exists())
             out.getParentDirectory().createDirectory();

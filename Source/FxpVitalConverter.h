@@ -561,9 +561,12 @@ namespace fxp2vital
             set(pfx + "_wave_frame", p(P, m.wtpos, 0.35f));
             set(pfx + "_random_phase", 1.0f);
         };
-        mapOsc({ serum::OscAOn, serum::AVol, serum::APan, serum::AOct, serum::ASemi,
+        // the on-toggles read from the validated name table: the enum block's
+        // 210..213 point at Mod16/Sub slots, and reading them made every osc
+        // look switched on (real presets hold 0.5 in the Mod16 amount slot).
+        mapOsc({ serum_tables::paramIndex ("Osc A On"), serum::AVol, serum::APan, serum::AOct, serum::ASemi,
                  serum::AFine, serum::AUni, serum::AUniDet, serum::AWtPos, "osc_1" });
-        mapOsc({ serum::OscBOn, serum::BVol, serum::BPan, serum::BOct, serum::BSemi,
+        mapOsc({ serum_tables::paramIndex ("Osc B On"), serum::BVol, serum::BPan, serum::BOct, serum::BSemi,
                  serum::BFine, serum::BUni, serum::BUniDet, serum::BWtPos, "osc_2" });
 
         // osc routing: 1 = into filter 1, else direct (vital destination 0 = filter, 3 = direct)
@@ -604,7 +607,7 @@ namespace fxp2vital
         }
 
         // ---- sub oscillator -> vital osc 3 (sine default, calibrated level) ----
-        bool subOn = p(P, serum::SubOn) > 0.25f;
+        bool subOn = p(P, serum_tables::paramIndex ("Osc S On")) > 0.25f;
         set("osc_3_on", subOn ? 1.0f : 0.0f);
         if (subOn)
         {
@@ -630,7 +633,7 @@ namespace fxp2vital
             else
                 noteMissing(sp.noiseRef);
         }
-        set("sample_on", (noiseLoaded && p(P, serum::NoiseOn) > 0.25f) ? 1.0f : 0.0f);
+        set("sample_on", (noiseLoaded && p(P, serum_tables::paramIndex ("Osc N On")) > 0.25f) ? 1.0f : 0.0f);
         if (noiseLoaded)
         {
             set("sample_level", raw(P, "Noise Level"));
@@ -640,6 +643,12 @@ namespace fxp2vital
             set("sample_random_phase", raw(P, "Noise RandPhase"));
             set("sample_destination", p(P, 171) > 0.5f ? 0.0f : 3.0f);       // serum "Noise>Fil"
         }
+
+        // ---- macros: serum's four macro knobs are vital's four as well, and
+        // both store plain 0..1 ----
+        for (int m = 1; m <= 4; ++m)
+            set("macro_control_" + std::to_string (m),
+                raw(P, "Macro " + std::to_string (m)));
 
         // ---- filter 1 (serum2vital _filter_from_serum1) ----
         const bool filOn = raw(P, "Filter On") > 0.5f;
