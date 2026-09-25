@@ -280,12 +280,20 @@ private:
                 if (message.count ("tool_calls") != 0 && message["tool_calls"].is_array()
                     && ! message["tool_calls"].empty())
                 {
-                    appendConvo (message);
+                    Json stored = message;
+                    // DeepSeek can send "content": null when the turn is tool
+                    // calls only; a null trips later value() reads and some
+                    // backends reject it on the way back, so normalise it.
+                    if (stored.count ("content") != 0 && stored["content"].is_null())
+                        stored["content"] = "";
+                    appendConvo (std::move (stored));
                     runToolCalls (message["tool_calls"]);
                     continue;
                 }
 
-                const std::string content = message.value ("content", std::string());
+                const std::string content
+                    = message.count ("content") != 0 && message["content"].is_string()
+                        ? message["content"].get<std::string>() : std::string();
                 appendConvo (Json { { "role", "assistant" }, { "content", content } });
                 push ("ai: " + juce::String (content));
                 setStatus ("idle");
@@ -624,7 +632,17 @@ private:
         // has to protect the recent rounds.
         if (convoIdx_ <= kKeepMessages)
             return;
-        const size_t drop = convoIdx_ - kKeepMessages;
+        size_t drop = convoIdx_ - kKeepMessages;
+        // A tool reply belongs to the assistant tool_calls message right before
+        // it. If the trim boundary split that pair, the window would start on
+        // an orphan tool message and DeepSeek rejects the whole request with
+        // "Messages with role 'tool' must be a response to a preceding message
+        // with 'tool_calls'", so walk the boundary forward onto a real turn.
+        while (drop < convoIdx_
+               && convo_[drop].value ("role", std::string()) == "tool")
+            ++drop;
+        if (drop >= convoIdx_)
+            return;
         for (size_t i = 0; i + drop < convoIdx_; ++i)
             convo_[i] = std::move (convo_[i + drop]);
         convoIdx_ -= drop;
