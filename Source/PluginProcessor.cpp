@@ -647,6 +647,40 @@ namespace
         out["zcr"] = numSamples > 1 ? crossings * sampleRate / (double) (numSamples - 1) : 0.0;
         out["silent"] = peak < 1.0e-5f;
 
+        // ---- stereo: how much of the signal the two channels do not share ----
+        // The mono mix above is deliberately deaf to this, which is right for
+        // loudness but means a width, spread or stereo-shifting control measures
+        // as a no-op. Side-to-mid in dB is the number that moves when the edges
+        // move: a mono signal has no side at all, and 0 dB is as much side as
+        // mid. Correlation says the same thing between -1 and 1.
+        if (numChannels >= 2)
+        {
+            double midSquares = 0.0, sideSquares = 0.0, cross = 0.0;
+            double leftSquares = 0.0, rightSquares = 0.0;
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const double left = buffer.getSample (0, i);
+                const double right = buffer.getSample (1, i);
+                const double mid = (left + right) * 0.5;
+                const double side = (left - right) * 0.5;
+                midSquares += mid * mid;
+                sideSquares += side * side;
+                cross += left * right;
+                leftSquares += left * left;
+                rightSquares += right * right;
+            }
+
+            const double midRms = std::sqrt (midSquares / juce::jmax (1, numSamples));
+            const double sideRms = std::sqrt (sideSquares / juce::jmax (1, numSamples));
+            const double energy = std::sqrt (leftSquares * rightSquares);
+            out["midRms"] = midRms;
+            out["sideRms"] = sideRms;
+            out["sideRmsDb"] = analysisDb (sideRms);
+            out["sideToMidDb"] = (sideRms > 1.0e-9 && midRms > 1.0e-9)
+                               ? 20.0 * std::log10 (sideRms / midRms) : -120.0;
+            out["correlation"] = energy > 1.0e-12 ? cross / energy : 0.0;
+        }
+
         // ---- envelope: how long the note takes to reach half its loudest 1 ms ----
         {
             const int hop = juce::jmax (1, (int) std::lround (sampleRate * 0.001));

@@ -179,7 +179,7 @@ namespace osui
     {
         const std::string p = "reverb_";
         return {
-            { "SIZE",     withPrefix (p, { "size", "decay_time", "delay" }), 3 },
+            { "SIZE",     withPrefix (p, { "size", "decay_time", "delay", "stereo_width" }), 4 },
             { "CHORUS",   withPrefix (p, { "chorus_amount", "chorus_frequency" }), 2 },
             { "PRE FILTER", withPrefix (p, { "pre_low_cutoff", "pre_high_cutoff" }), 2 },
             { "LOW SHELF",  withPrefix (p, { "low_shelf_cutoff", "low_shelf_gain" }), 2 },

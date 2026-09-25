@@ -1299,7 +1299,7 @@ namespace serum_tables
     // for that parameter; a name Vital does not know is dropped.  This mirrors
     // serum2vital's Conversion.set() and keeps out-of-range writes from
     // producing presets Vital would sanitise differently.
-    constexpr int kNumVitalParams = 775;
+    constexpr int kNumVitalParams = 776;
     struct VitalRange { const char* name; float lo, hi, def; };
     inline const VitalRange kVitalRanges[] = {
         { "beats_per_minute", 0.333333333f, 5.0f, 2.0f },
@@ -2056,6 +2056,7 @@ namespace serum_tables
         { "reverb_pre_high_cutoff", 0.0f, 128.0f, 110.0f },
         { "reverb_pre_low_cutoff", 0.0f, 128.0f, 0.0f },
         { "reverb_size", 0.0f, 1.0f, 0.5f },
+        { "reverb_stereo_width", 0.0f, 2.0f, 1.0f },
         { "sample_bounce", 0.0f, 1.0f, 0.0f },
         { "sample_destination", 0.0f, 14.0f, 3.0f },
         { "sample_keytrack", 0.0f, 1.0f, 0.0f },
@@ -2079,10 +2080,17 @@ namespace serum_tables
         { "volume", 0.0f, 7399.4404f, 5473.0404f },
     };
 
+    // The count above is documentation unless something checks it, and a stale
+    // count makes the tail of the table unreachable without a word - the name
+    // simply looks unknown and the write is dropped. Tie the two together so
+    // adding a row and forgetting the number is a build error.
+    static_assert(sizeof(kVitalRanges) / sizeof(kVitalRanges[0]) == kNumVitalParams,
+                  "kNumVitalParams must match the size of kVitalRanges");
+
     /// Declared range of a Vital parameter, or nullptr when the name is unknown.
     inline const VitalRange* vitalRange(const char* name)
     {
-        for (int i = 0; i < kNumVitalParams; ++i)
+        for (size_t i = 0; i < sizeof(kVitalRanges) / sizeof(kVitalRanges[0]); ++i)
             if (std::strcmp(kVitalRanges[i].name, name) == 0) return &kVitalRanges[i];
         return nullptr;
     }

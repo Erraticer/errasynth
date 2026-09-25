@@ -565,8 +565,11 @@ namespace serum2
                        " rendered with Vital's single reverb algorithm");
             if (kind == "kSpace")
                 c.note("approximation: Space reverb could not be measured; Hall decay law used");
-            if (m.has("kParamWidth") && m.get("kParamWidth") < 99.0f)
-                c.note("unsupported: reverb WIDTH dropped (Vital's reverb has no width control)");
+            // Serum's width is a percentage where 100 is the field the reverb
+            // built; Vital's control is 1.0 at that same point, 0 mono and 2
+            // wider than the network reaches on its own.
+            if (m.has("kParamWidth"))
+                c.set("reverb_stereo_width", clamp01(m.get("kParamWidth") / 100.0f));
             if (m.has("kParamFeedback") && m.get("kParamFeedback") > 0.0f)
                 c.note("unsupported: " + kind.substr(1) + " reverb FEEDBACK dropped");
             const char* extras[3] = { "kParamMode", "kParamVintageScale", "kParamVintageScaleB" };
