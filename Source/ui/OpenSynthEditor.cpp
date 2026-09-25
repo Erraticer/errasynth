@@ -367,57 +367,439 @@ namespace osui
     // ========================================================================
     namespace
     {
-        constexpr int kDockTileGap = 4;
-        constexpr int kDockRailH = 26;
-        constexpr int kDockRailGap = 3;
-        constexpr int kDockDetailGap = 4;
+        // The families that get a block of their own, in the order they are read
+        // left to right. Everything else the engine reports - the macros and the
+        // performance controls, and any family a later engine adds - goes in the
+        // chip strip underneath, because a family with no curve to draw does not
+        // need a block's worth of height to say its name.
+        const char* const kBlockOrder[] = { "ENV", "LFO", "RND" };
+        const char* const kChipOrder[]  = { "MACRO", "PERF" };
 
-        // "lfo_3" -> 3, "macro_control_2" -> 2, "random" -> 0. The engine names
-        // its own sources, so this is how a source finds the module layout that
-        // describes it: envLayout(3) is what env_3's knobs come from.
-        int indexFromSource (const std::string& source)
+        // "ENV" is not a caption either. The engine's family names are keys, and
+        // these are what the block's title strip says.
+        juce::String familyCaption (const juce::String& family)
         {
-            const auto lastUnderscore = source.rfind ('_');
-            if (lastUnderscore == std::string::npos || lastUnderscore + 1 >= source.size())
-                return 0;
-            return juce::String (source.substr (lastUnderscore + 1)).getIntValue();
+            static const std::pair<const char*, const char*> names[] = {
+                { "ENV",   "ENVELOPES"   },
+                { "LFO",   "LFOs"        },
+                { "RND",   "RANDOMS"     },
+                { "MACRO", "MACROS"      },
+                { "PERF",  "PERFORMANCE" },
+            };
+
+            for (const auto& entry : names)
+                if (family == juce::String (entry.first))
+                    return juce::String (entry.second);
+
+            return family;
         }
 
-        // The families, the colours and the short names all live in ModDrag.h:
-        // a tile, the band it draws across a control, the menu that edits the
-        // connection and the matrix row that lists it should agree on what a
-        // source is called, and four copies would not.
-        const char* const kFamilyOrder[] = { "ENV", "LFO", "RND", "MACRO", "PERF" };
+        // Which member of a family a tab is. A number, because eight tabs across
+        // 340px have no room for the family's name eight times over and the block
+        // already says it once; but "ALL" for the bare global random source, which
+        // is one of the five random sources without being one of the four.
+        //
+        // The number comes from the source's own name and not from its position in
+        // the list. Counting positions instead is how the random family came to be
+        // labelled "ALL 2 3 4 5": the global source takes slot one, so random_1 is
+        // the second member and got called 2.
+        juce::String tabLabel (const std::string& source, int position)
+        {
+            if (source == "random")
+                return "ALL";
+
+            const int index = sourceIndex (source);
+            return index > 0 ? juce::String (index) : juce::String (position + 1);
+        }
+
+        // How many grid rows a tier of n controls needs at the column count the
+        // dock hands it. The panel re-derives this from the height it is actually
+        // given, so being wrong here is a band a few pixels tall or short and
+        // never an overflowing one.
+        int tierRows (int count, int columns)
+        {
+            return count <= 0 ? 0 : (count + columns - 1) / columns;
+        }
     }
+
+    // ---- Block ------------------------------------------------------------
+
+    ModSourceDock::Block::Block (OpenSynthAudioProcessor& proc, const Family& family)
+        : proc_ (proc), family_ (family)
+    {
+        buildTabs();
+    }
+
+    std::string ModSourceDock::Block::selectedSource() const
+    {
+        if (selected_ < 0 || selected_ >= (int) family_.members.size())
+            return std::string();
+
+        return family_.members[(size_t) selected_];
+    }
+
+    juce::Rectangle<int> ModSourceDock::Block::titleScreenBounds() const
+    {
+        return titleArea_.translated (getScreenPosition().x, getScreenPosition().y);
+    }
+
+    juce::Rectangle<int> ModSourceDock::Block::panelScreenBounds (int index) const
+    {
+        if (index < 0 || index >= panels_.size())
+            return juce::Rectangle<int>();
+
+        return panels_[index]->getScreenBounds();
+    }
+
+    // The curve editor the dock publishes handles for. Found by asking rather
+    // than remembered, because the block behind it is rebuilt on every tab click
+    // and a pointer kept across that rebuild is a pointer into freed memory.
+    LfoCurveEditor* ModSourceDock::lfoCurve()
+    {
+        for (auto* block : blocks_)
+            if (auto* curve = dynamic_cast<LfoCurveEditor*> (block->curve()))
+                return curve;
+
+        return nullptr;
+    }
+
+    juce::String ModSourceDock::selectedMembers() const
+    {
+        juce::String out;
+        for (auto* block : blocks_)
+            out << block->familyTitle() << ':' << block->selectedSource().c_str() << ';';
+        return out;
+    }
+
+    void ModSourceDock::Block::buildTabs()
+    {
+        tabs_.clear();
+
+        for (int i = 0; i < (int) family_.members.size(); ++i)
+        {
+            const std::string& source = family_.members[(size_t) i];
+            auto* tab = new MemberTab (source, tabLabel (source, i), family_.colour);
+
+            tab->onPick = [this] (const std::string& picked)
+            {
+                for (int j = 0; j < (int) family_.members.size(); ++j)
+                    if (family_.members[(size_t) j] == picked)
+                    {
+                        setSelected (j);
+                        return;
+                    }
+            };
+
+            tab->onDragChanged = [this] (const std::string& source)
+            {
+                if (onDragChanged != nullptr)
+                    onDragChanged (source);
+            };
+
+            addAndMakeVisible (*tab);
+            tabs_.add (tab);
+        }
+
+        if (! family_.members.empty())
+            selected_ = juce::jlimit (0, (int) family_.members.size() - 1, selected_);
+
+        // Open on a member the block can actually show something for. One of the
+        // random sources is the bare "random" - everything at once, which has no
+        // parameters of its own - and a block that opened on it would look broken
+        // rather than look like it was showing the global source. It is still
+        // there, one tab to the left, for the reader who wants it.
+        if (! family_.members.empty()
+            && dockLayoutFor (family_.members[(size_t) selected_]).empty())
+            for (int i = 0; i < (int) family_.members.size(); ++i)
+                if (! dockLayoutFor (family_.members[(size_t) i]).empty())
+                {
+                    selected_ = i;
+                    break;
+                }
+
+        for (int i = 0; i < tabs_.size(); ++i)
+            tabs_[i]->setSelected (i == selected_);
+
+        buildDetail();
+    }
+
+    void ModSourceDock::Block::setSelected (int index)
+    {
+        if (family_.members.empty())
+            return;
+
+        const int wanted = juce::jlimit (0, (int) family_.members.size() - 1, index);
+        if (wanted == selected_)
+            return;
+
+        selected_ = wanted;
+        for (int i = 0; i < tabs_.size(); ++i)
+            tabs_[i]->setSelected (i == selected_);
+
+        buildDetail();
+        resized();
+        repaint();
+
+        if (onSelectionChanged != nullptr)
+            onSelectionChanged();
+    }
+
+    void ModSourceDock::Block::buildDetail()
+    {
+        curve_.reset();
+        panels_.clear();
+        mainTier_ = false;
+        mainRows_ = 0;
+        dimRows_ = 0;
+
+        const std::string source = selectedSource();
+        if (source.empty())
+        {
+            resized();
+            repaint();
+            return;
+        }
+
+        const juce::String kind (moddrag::familyOf (source));
+        const int index = sourceIndex (source);
+
+        // The curve. Only the LFO's is editable, and an envelope is not a
+        // special case that was skipped: its shape is its six times and three
+        // powers, all of which are knobs underneath it, which is why vital draws
+        // no envelope curve in its own envelope panel either. What is left is
+        // still worth the space - it is the only place those six numbers are
+        // added up into a shape you can look at.
+        if (! osui::viewsDisabled())
+        {
+            if (kind == "LFO" && index > 0)
+                curve_ = std::make_unique<LfoCurveEditor> (proc_, index);
+            else if (kind == "ENV" && index > 0)
+                curve_ = std::make_unique<EnvCurveView> (proc_, index);
+            else if (kind == "RND" && index > 0)
+                curve_ = std::make_unique<RandomShapeView> (proc_, index);
+            else
+                curve_ = std::make_unique<PerfGlyphView> (proc_, source,
+                                                          moddrag::sourceLabel (source));
+        }
+
+        if (curve_ != nullptr)
+        {
+            curve_->setCaptionVisible (false);
+            addAndMakeVisible (*curve_);
+        }
+
+        const Layout layout = dockLayoutFor (source);
+        if (layout.empty())
+        {
+            resized();
+            repaint();
+            return;
+        }
+
+        const Accent accent = osui::accentForName (source);
+
+        // The main tier is the continuous controls. A block's cell is 56px across
+        // and a dropdown in one shows the first letter of whatever it contains -
+        // measured: "Tempo" comes out as "T..." - so a choice or a switch in the
+        // main row spends a cell to say nothing. They go in the dim band with the
+        // secondary parameters, and that reads as a rule rather than as a loss:
+        // the dials are the things you turn, and the modes decide what the dials
+        // mean, so they sit together underneath them.
+        auto isContinuous = [] (const std::string& name)
+        {
+            const auto* d = detailsFor (name);
+            return d != nullptr && ! isChoice (*d) && ! isSwitch (*d);
+        };
+
+        const Layout main = splitSourceTier (source, kind, layout, true, isContinuous);
+        const Layout rest = splitSourceTier (source, kind, layout, false);
+
+        // fitColumns is off and an explicit column count is supplied instead. The
+        // block's width is fixed at a third of the dock, so there is nothing for
+        // the panel's "pick the count that keeps a cell readable" search to
+        // decide - and it would decide against this layout, spending a row of a
+        // two-row band to reach six columns of 56px.
+        auto addTier = [&] (const Layout& tier, bool dim)
+        {
+            if (tier.empty() || tier.front().params.empty())
+                return;
+
+            auto* panel = new ParamPanel (proc_, juce::String(), tier, accent,
+                                          std::string(), osui::kDockMainColumns,
+                                          false, false, dim);
+            panel->setShowInMatrixHandler (matrixHandler_);
+            panel->setDimmed (dim);
+            addAndMakeVisible (*panel);
+            panels_.add (panel);
+        };
+
+        const int mainCount = main.empty() ? 0 : (int) main.front().params.size();
+        const int dimCount  = rest.empty() ? 0 : (int) rest.front().params.size();
+
+        addTier (main, false);
+        mainTier_ = mainCount > 0;
+        mainRows_ = mainTier_ ? juce::jmax (1, tierRows (mainCount, osui::kDockMainColumns)) : 0;
+
+        addTier (rest, true);
+        dimRows_ = tierRows (dimCount, osui::kDockDimColumns);
+        dimRows_ = juce::jmin (dimRows_, 2);   // a third row is a band, not a tier
+
+        resized();
+        repaint();
+    }
+
+    void ModSourceDock::Block::syncFromEngine()
+    {
+        if (curve_ != nullptr)
+            curve_->syncFromEngine();
+
+        for (auto* panel : panels_)
+            panel->syncFromEngine();
+    }
+
+    void ModSourceDock::Block::setDropHintVisible (bool on)
+    {
+        for (auto* panel : panels_)
+            panel->setDropHintVisible (on);
+    }
+
+    void ModSourceDock::Block::setShowInMatrixHandler (std::function<void()> fn)
+    {
+        matrixHandler_ = fn;
+        for (auto* panel : panels_)
+            panel->setShowInMatrixHandler (fn);
+    }
+
+    void ModSourceDock::Block::resized()
+    {
+        auto r = getLocalBounds().reduced (3, osui::metrics::kDockBlockPad);
+
+        titleArea_ = r.removeFromTop (osui::metrics::kDockBlockTitleH);
+        tabArea_   = r.removeFromTop (osui::metrics::kDockBlockTabH);
+        r.removeFromTop (osui::metrics::kDockBlockTabGap);
+
+        const int tabCount = tabs_.size();
+        if (tabCount > 0)
+        {
+            const int gaps = osui::metrics::kDockBlockTabGap * (tabCount - 1);
+            const int share = juce::jmax (14, (tabArea_.getWidth() - gaps) / tabCount);
+            int x = tabArea_.getX()
+                  + juce::jmax (0, (tabArea_.getWidth() - (share * tabCount + gaps)) / 2);
+
+            for (auto* tab : tabs_)
+            {
+                tab->setBounds (x, tabArea_.getY(), share, tabArea_.getHeight());
+                x += share + osui::metrics::kDockBlockTabGap;
+            }
+        }
+
+        // Laid out from the bottom, so the knobs keep the height they were sized
+        // for and the curve takes whatever is left of the block. A curve that
+        // loses ten pixels is still a curve; a knob cell that loses ten is a dial
+        // with its caption cut off, which is the failure this editor has produced
+        // twice already.
+        mainArea_ = dimArea_ = juce::Rectangle<int>();
+
+        if (dimRows_ > 0)
+        {
+            dimArea_ = r.removeFromBottom (dimRows_ * osui::metrics::kDockBlockDimH);
+            r.removeFromBottom (osui::metrics::kDockDimGap);
+        }
+
+        if (mainRows_ > 0)
+        {
+            mainArea_ = r.removeFromBottom (mainRows_ * osui::metrics::kDockBlockMainH);
+            r.removeFromBottom (osui::metrics::kDockBlockGap);
+        }
+
+        curveArea_ = r;
+
+        if (curve_ != nullptr)
+        {
+            // Below about 24px a curve is a band with a line through it, and the
+            // knobs are the better use of the space.
+            curve_->setVisible (curveArea_.getHeight() > 24);
+            curve_->setBounds (curveArea_);
+        }
+
+        for (int i = 0; i < panels_.size(); ++i)
+        {
+            const bool dim = mainTier_ ? i > 0 : true;
+            const auto area = dim ? dimArea_ : mainArea_;
+            panels_[i]->setVisible (! area.isEmpty());
+            panels_[i]->setBounds (area);
+        }
+    }
+
+    void ModSourceDock::Block::paint (juce::Graphics& g)
+    {
+        auto full = getLocalBounds().toFloat().reduced (0.5f);
+
+        g.setColour (osui::kWidgetBg.darker (0.22f));
+        g.fillRoundedRectangle (full, 5.0f);
+        g.setColour (family_.colour.withAlpha (0.28f));
+        g.drawRoundedRectangle (full, 5.0f, 1.0f);
+
+        // Left: which family this is. Right: which member of it is on screen, in
+        // full - the tab strip is numbers, and a number is only unambiguous once
+        // something says what it is a number of.
+        g.setColour (family_.colour);
+        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        g.drawText (familyCaption (family_.title), titleArea_.withTrimmedLeft (3),
+                    juce::Justification::centredLeft, false);
+
+        const std::string source = selectedSource();
+        if (! source.empty())
+        {
+            g.setColour (osui::kBodyText.withAlpha (0.62f));
+            g.setFont (osui::labelFont (9.0f));
+            g.drawText (moddrag::sourceLabel (source), titleArea_.withTrimmedRight (3),
+                        juce::Justification::centredRight, false);
+        }
+    }
+
+    // ---- ModSourceDock ----------------------------------------------------
 
     ModSourceDock::ModSourceDock (OpenSynthAudioProcessor& proc) : proc_ (proc)
     {
-        addAndMakeVisible (detail_);
         buildFamilies();
-        openFamilyFromEnvironment();
+        openMemberFromEnvironment();
         refreshBadges();
         startTimerHz (4);              // slow poll: only the connection badges move
     }
 
-    // Start on a named family, for anything that cannot click the rail.
+    // Start on a member, for anything that cannot click a tab.
     //
-    // Opening the family beforehand is what keeps a test aimed at the curve from
+    // Opening the member beforehand is what keeps a test aimed at the curve from
     // first having to press a juce::Button, which a posted message is a poor way
     // to do: the button only fires if it believes the pointer is over it at the
     // moment of release, and the first press after a window appears can be
     // dropped outright - measured, not assumed. The same escape hatch as
     // OPEN_SYNTH_TAB, and for the same reason: a state you cannot reliably get
     // into by clicking is a state that should be reachable by asking.
-    void ModSourceDock::openFamilyFromEnvironment()
+    //
+    // "LFO" takes the family's first member and "LFO 3" its third, because the
+    // three blocks are all up at once now: what a test still needs to ask for is
+    // which member of a family is on screen, not which family.
+    void ModSourceDock::openMemberFromEnvironment()
     {
-        const auto want = juce::SystemStats::getEnvironmentVariable ("OPEN_SYNTH_DOCK", "");
+        const auto want = juce::SystemStats::getEnvironmentVariable ("OPEN_SYNTH_DOCK", "").trim();
         if (want.isEmpty())
             return;
 
+        const juce::String family = want.upToFirstOccurrenceOf (" ", false, false).trim().toUpperCase();
+        const int member = want.fromFirstOccurrenceOf (" ", false, false).trim().getIntValue();
+
         for (int i = 0; i < (int) families_.size(); ++i)
-            if (families_[(size_t) i].title == want)
+            if (families_[(size_t) i].title == family)
             {
-                showFamily (i);
+                showing_ = i;
+                if (member > 0)
+                    for (auto* block : blocks_)
+                        if (block->familyTitle() == family)
+                            block->setSelected (member - 1);
+
+                dumpedLayout_ = false;
                 return;
             }
 
@@ -433,66 +815,117 @@ namespace osui
     {
         refreshBadges();
 
-        // Once, on the first tick after the window is on screen: the tiles are
+        // Once, on the first tick after the window is on screen: the blocks are
         // laid out before they have a screen position, and this is the earliest
-        // point at which their real rectangles are known. A test that has to
-        // click one can then read them instead of re-deriving the layout - which
-        // is how the first attempt at this managed to miss every time.
-        // Re-dump when the curve moves, not only when the family changes. A
-        // power handle sits on the rendered curve, so the rectangle published
-        // for it goes stale the moment the shape changes - and a reader aiming
-        // at the old one presses empty space, which reads as a broken control
-        // rather than as a stale reading.
+        // point at which their real rectangles are known. A test that has to click
+        // a tab can then read them instead of re-deriving the layout - which is
+        // how the first attempt at this managed to miss every time.
+        //
+        // Re-dump when the curve moves, not only when the member changes. A power
+        // handle sits on the rendered curve, so the rectangle published for it
+        // goes stale the moment the shape changes - and a reader aiming at the
+        // old one presses empty space, which reads as a broken control rather
+        // than as a stale reading.
+        //
+        // And re-dump when the dock itself moves, for the same reason and at the
+        // same moment: the dump names the frame it was measured in, and a reader
+        // converts through that frame. A window that moved afterwards leaves
+        // every published rectangle describing where a control used to be, which
+        // is worse than publishing nothing - the click lands on a real control,
+        // just not the one that was aimed at.
+        //
+        // And when the selected member of any block changes. The dump describes
+        // a layout, and switching a member is a layout change: a different tab
+        // carries SELECTED and the panels underneath have been rebuilt for a
+        // different source. None of that has to move the LFO curve - switching
+        // ENV 1 to ENV 2 leaves it exactly where it was - so the selection is
+        // checked in its own right rather than hoped to come along with it.
+        const auto selection = selectedMembers();
         if (dumpedLayout_ && moddrag::traceEnabled() && isShowing())
         {
-            int renders = -1;
-            if (auto* curve = dynamic_cast<LfoCurveEditor*> (detailView_.get()))
-                renders = curve->engineRenderCount();
-            if (renders != dumpedRenderCount_)
+            if (getScreenBounds().getPosition() != dumpedPos_ || selection != dumpedMembers_)
                 dumpedLayout_ = false;
+
+            if (LfoCurveEditor* curve = lfoCurve())
+                if (curve->engineRenderCount() != dumpedRenderCount_)
+                    dumpedLayout_ = false;
         }
 
-        if (! dumpedLayout_ && moddrag::traceEnabled() && isShowing() && ! tiles_.isEmpty())
+        if (! dumpedLayout_ && moddrag::traceEnabled() && isShowing() && ! blocks_.isEmpty())
         {
             dumpedLayout_ = true;
+            dumpedPos_ = getScreenBounds().getPosition();
+            dumpedMembers_ = selection;
             moddrag::trace ("dock        screen " + getScreenBounds().toString()
                             + "  families " + juce::String ((int) families_.size())
-                            + "  showing " + juce::String (family_));
-
+                            + "  showing " + juce::String (showing_));
             // The frame every rectangle below is expressed in. A window can move
             // between the dump and whatever reads it - Windows re-places a
             // freshly shown window, and the standalone restores a remembered
             // position - so the dump says where its own origin was and a reader
-            // converts with the difference instead of assuming it is still
-            // there. Without this a test aims at where the dock used to be, and
-            // the miss looks like a broken control rather than a stale reading.
+            // converts with the difference instead of assuming it is still there.
+            // Without this a test aims at where the dock used to be, and the miss
+            // looks like a broken control rather than a stale reading.
             if (auto* top = getTopLevelComponent())
                 moddrag::trace ("window      screen " + top->getScreenBounds().toString());
 
-            for (int i = 0; i < rail_.size(); ++i)
-                moddrag::trace ("rail " + rail_[i]->getButtonText() + "  screen "
-                                + rail_[i]->getScreenBounds().toString()
-                                + (i == family_ ? "  SELECTED" : ""));
-            for (auto* tile : tiles_)
-                moddrag::trace ("tile        " + tile->label() + "  screen "
-                                + tile->getScreenBounds().toString()
-                                + "  src " + juce::String (tile->source())
-                                + (tile->source() == member_ ? "  SELECTED" : ""));
-            for (int i = 0; i < detailPanels_.size(); ++i)
-                moddrag::trace ("detail      group " + juce::String (i) + "  screen "
-                                + detailPanels_[i]->getScreenBounds().toString());
+            for (int i = 0; i < blocks_.size(); ++i)
+            {
+                auto* block = blocks_[i];
+
+                // The whole block, so a reader can check that a tab or a knob row
+                // is inside it rather than only that it was published. `rail`
+                // below is the title strip, which is a different rectangle: it is
+                // where the family is named, and where a reader aims to say
+                // "the envelopes".
+                moddrag::trace ("block       " + block->familyTitle() + "  screen "
+                                + block->getScreenBounds().toString());
+
+                // The block's title strip stands in for the rail button a family
+                // used to have: it is where the family is named, and a reader who
+                // wants to say "the envelopes" aims at it.
+                moddrag::trace ("rail " + block->familyTitle() + "  screen "
+                                + block->titleScreenBounds().toString()
+                                + (i == showing_ ? "  SELECTED" : ""));
+
+                // `tab` carries its family as well as its label, and that is not
+                // decoration: the labels are member numbers, every family has a
+                // 1, and a reader that wants to click "the third envelope" would
+                // otherwise have to guess the family back out of the source name.
+                for (auto* tab : block->tabs())
+                    moddrag::trace ("tab         " + block->familyTitle() + " "
+                                    + tab->labelText() + "  screen "
+                                    + tab->getScreenBounds().toString()
+                                    + "  src " + juce::String (tab->source())
+                                    + (tab->isSelected() ? "  SELECTED" : ""));
+
+                // Named by family as well as by row: three blocks publish a
+                // "group 0", so the row number alone does not say whose it is.
+                for (int p = 0; p < block->panelCount(); ++p)
+                    moddrag::trace ("detail      " + block->familyTitle() + " group "
+                                    + juce::String (p) + "  screen "
+                                    + block->panelScreenBounds (p).toString());
+            }
+
+            // The chips are what a modulation drag starts from, and they keep the
+            // name they had when they were the dock's grid: `chip`, so the drag
+            // test finds the same thing it always did. They are not tabs and do
+            // not select anything, which is why they are not published as tabs.
+            for (auto* chip : chips_)
+                moddrag::trace ("chip        " + chip->labelText() + "  screen "
+                                + chip->getScreenBounds().toString()
+                                + "  src " + juce::String (chip->source())
+                                + (chip->count() > 0 ? "  USED" : ""));
 
             // The curve editor owns the handles inside the plot, so it publishes
             // them rather than leaving a test to derive the mapping from the plot
             // rectangle - the handles sit on the current shape, and the shape is
-            // the engine's. Same reason the tiles are dumped at all.
-            auto* curve = dynamic_cast<LfoCurveEditor*> (detailView_.get());
-            if (curve != nullptr)
+            // the engine's. Same reason the tabs are dumped at all.
+            if (LfoCurveEditor* curve = lfoCurve())
             {
                 curve->dumpHandles();
                 // Remember which render these rectangles describe, so the tick
-                // above can tell when they stop describing anything. A family
-                // with no curve publishes no handles, and -1 never differs.
+                // above can tell when they stop describing anything.
                 dumpedRenderCount_ = curve->engineRenderCount();
             }
             else
@@ -504,27 +937,24 @@ namespace osui
 
     void ModSourceDock::syncFromEngine()
     {
-        for (auto* tile : tiles_)
-            tile->syncView();
+        for (auto* block : blocks_)
+            block->syncFromEngine();
 
-        if (detailView_ != nullptr)
-            detailView_->syncFromEngine();
-
-        for (auto* panel : detailPanels_)
-            panel->syncFromEngine();
+        for (auto* chip : chips_)
+            chip->syncKnob();
     }
 
     void ModSourceDock::setDropHintVisible (bool on)
     {
-        for (auto* panel : detailPanels_)
-            panel->setDropHintVisible (on);
+        for (auto* block : blocks_)
+            block->setDropHintVisible (on);
     }
 
     void ModSourceDock::setShowInMatrixHandler (std::function<void()> fn)
     {
         matrixHandler_ = fn;
-        for (auto* panel : detailPanels_)
-            panel->setShowInMatrixHandler (fn);
+        for (auto* block : blocks_)
+            block->setShowInMatrixHandler (fn);
     }
 
     void ModSourceDock::buildFamilies()
@@ -536,8 +966,8 @@ namespace osui
         builtFrom_ = names;
 
         // The engine hands these back alphabetically, which would interleave the
-        // LFOs with "lift" and put every performance control above the
-        // envelopes. Group first, then emit in the order a player reaches for.
+        // LFOs with "lift" and put every performance control above the envelopes.
+        // Group first, then emit in the order a player reaches for.
         std::vector<Family> found;
         for (const auto& name : names)
         {
@@ -559,288 +989,89 @@ namespace osui
             family->members.push_back (name);
         }
 
-        families_.clear();
-        for (const char* wanted : kFamilyOrder)
-            for (const auto& family : found)
-                if (family.title == juce::String (wanted))
-                    families_.push_back (family);
+        auto ordered = [&found] (const char* const* order, int count)
+        {
+            std::vector<Family> out;
+            for (int i = 0; i < count; ++i)
+                for (const auto& family : found)
+                    if (family.title == juce::String (order[i]))
+                        out.push_back (family);
+            return out;
+        };
 
-        // Anything the engine grew that this file has never heard of still gets
-        // a rail button rather than being dropped on the floor.
+        families_.clear();
+        for (const auto& family : ordered (kBlockOrder, 3))
+            families_.push_back (family);
+        for (const auto& family : ordered (kChipOrder, 2))
+            families_.push_back (family);
+
+        // Anything the engine grew that this file has never heard of still gets a
+        // chip rather than being dropped on the floor.
         for (const auto& family : found)
         {
             bool known = false;
-            for (const char* wanted : kFamilyOrder)
+            for (const char* wanted : kBlockOrder)
                 if (family.title == juce::String (wanted))
                     known = true;
+            for (const char* wanted : kChipOrder)
+                if (family.title == juce::String (wanted))
+                    known = true;
+
             if (! known)
                 families_.push_back (family);
         }
 
-        rail_.clear();
-        for (int i = 0; i < (int) families_.size(); ++i)
+        auto isBlockFamily = [] (const juce::String& title)
         {
-            auto* button = new RailButton (families_[(size_t) i].title,
-                                           families_[(size_t) i].colour);
-            button->onClick = [this, i] { showFamily (i); };
-            addAndMakeVisible (*button);
-            rail_.add (button);
-        }
+            for (const char* wanted : kBlockOrder)
+                if (title == juce::String (wanted))
+                    return true;
+            return false;
+        };
 
-        showFamily (0);
-    }
+        blocks_.clear();
+        chips_.clear();
 
-    void ModSourceDock::showFamily (int index)
-    {
-        if (families_.empty())
-            return;
-
-        family_ = juce::jlimit (0, (int) families_.size() - 1, index);
-        for (int i = 0; i < rail_.size(); ++i)
-            rail_[i]->setToggleState (i == family_, juce::dontSendNotification);
-
-        // The selected source is not carried across families: "ENV 3" and
-        // "LFO 3" are different things and a dock that opened on the wrong one
-        // would look like it had ignored the click.
-        member_.clear();
-        rebuildTiles();
-        refreshBadges();
-
-        // Re-dump for the new family. The dump exists so a test can aim at a
-        // tile by reading where it is; one dump per family is what that needs,
-        // and it only happens when tracing is on.
-        dumpedLayout_ = false;
-
-        resized();
-        repaint();
-    }
-
-    void ModSourceDock::rebuildTiles()
-    {
-        tiles_.clear();
-
-        if (families_.empty())
-            return;
-
-        const Family& family = families_[(size_t) family_];
-
-        for (const auto& name : family.members)
+        for (const auto& family : families_)
         {
-            std::unique_ptr<EngineView> view;
-            const int index = indexFromSource (name);
-            const juce::String kind (moddrag::familyOf (name));
-
-            if (! osui::viewsDisabled())
+            if (isBlockFamily (family.title))
             {
-                if (kind == "ENV" && index > 0)
-                    view = std::make_unique<EnvCurveView> (proc_, index);
-                else if (kind == "LFO" && index > 0)
-                    view = std::make_unique<LfoShapeView> (proc_, index);
-                else if (kind == "RND" && index > 0)
-                    view = std::make_unique<RandomShapeView> (proc_, index);
-                else if (kind == "MACRO" && index > 0)
-                    view = std::make_unique<MacroBarView> (proc_, index);
-                else
-                    view = std::make_unique<PerfGlyphView> (proc_, name, moddrag::sourceLabel (name));
+                auto* block = new Block (proc_, family);
+                block->setShowInMatrixHandler (matrixHandler_);
+                block->onDragChanged = [this] (const std::string& source)
+                {
+                    if (onDragSource != nullptr)
+                        onDragSource (source);
+                };
+                // A tab click changes which curve is published, so the dump's
+                // rectangles stop describing anything and it has to be reissued.
+                block->onSelectionChanged = [this] { dumpedLayout_ = false; };
+                addAndMakeVisible (*block);
+                blocks_.add (block);
+                continue;
             }
 
-            auto* tile = new Tile (name, moddrag::sourceLabel (name), family.colour, std::move (view),
-                                   [this] (const std::string& source)
-                                   {
-                                       if (onDragSource != nullptr)
-                                           onDragSource (source);
-                                   });
-
-            tile->onPick_ = [this] (const std::string& source)
+            for (const auto& name : family.members)
             {
-                const Family& current = families_[(size_t) family_];
-                for (int i = 0; i < (int) current.members.size(); ++i)
-                    if (current.members[(size_t) i] == source)
-                    {
-                        selectMember (current, i);
-                        return;
-                    }
-            };
-
-            addAndMakeVisible (*tile);
-            tiles_.add (tile);
+                const bool macro = moddrag::familyOf (name) == "MACRO";
+                auto* chip = new FamilyChip (proc_, name, moddrag::chipLabel (name),
+                                             family.colour, macro);
+                chip->onDragChanged = [this] (const std::string& source)
+                {
+                    if (onDragSource != nullptr)
+                        onDragSource (source);
+                };
+                addAndMakeVisible (*chip);
+                chips_.add (chip);
+            }
         }
 
-        if (member_.empty() && ! family.members.empty())
-            member_ = family.members.front();
+        if (showing_ >= (int) families_.size())
+            showing_ = 0;
 
-        for (auto* tile : tiles_)
-            tile->setSelected (tile->source() == member_);
-
-        rebuildDetail();
-    }
-
-    void ModSourceDock::selectMember (const Family& family, int index)
-    {
-        if (index < 0 || index >= (int) family.members.size())
-            return;
-
-        const std::string& source = family.members[(size_t) index];
-        if (source == member_)
-            return;
-
-        member_ = source;
-        for (auto* tile : tiles_)
-            tile->setSelected (tile->source() == member_);
-
-        rebuildDetail();
+        dumpedLayout_ = false;
         resized();
         repaint();
-    }
-
-    std::unique_ptr<EngineView> ModSourceDock::makeEditor (OpenSynthAudioProcessor& proc,
-                                                           const std::string& source)
-    {
-        if (osui::viewsDisabled())
-            return nullptr;
-
-        const int index = indexFromSource (source);
-        const juce::String kind (moddrag::familyOf (source));
-
-        // Only the LFO's shape is editable, and only the LFO's editor is worth
-        // 268px. An envelope's shape is its six times and three powers, all of
-        // which are already knobs to the right - vital draws no curve in its own
-        // envelope panel for that reason - so the curve here is a readout of
-        // what those knobs add up to. A random source has a style, not a curve;
-        // its legend belongs in the tile where it is a comparison, not here
-        // where it would be one picture of four possibilities.
-        if (kind == "LFO" && index > 0)
-            return std::make_unique<LfoCurveEditor> (proc, index);
-        if (kind == "ENV" && index > 0)
-            return std::make_unique<EnvCurveView> (proc, index);
-
-        return nullptr;
-    }
-
-    void ModSourceDock::rebuildDetail()
-    {
-        if (member_ == detailFor_)
-            return;
-
-        detailFor_ = member_;
-        detailPanels_.clear();
-        detailCols_.clear();
-        detailView_ = makeEditor (proc_, member_);
-        if (detailView_ != nullptr)
-        {
-            detailView_->setCaptionVisible (true);
-            detail_.addAndMakeVisible (*detailView_);
-        }
-
-        const Layout layout = dockLayoutFor (member_);
-        const Accent accent = osui::accentForName (member_);
-
-        for (const auto& group : layout)
-        {
-            if (group.params.empty())
-                continue;
-
-            // One group per panel, no title bar, and the panels sit side by
-            // side. Stacking them the way a page does would need a row of
-            // height for each, and the dock has one row to give.
-            //
-            // fitColumns: a page gives "LFO RATE" enough width for four
-            // dropdowns; a third of the dock's width does not, and four 60px
-            // dropdowns show the first letter of "Trigger". The band is 96px
-            // tall, which is two rows of short cells, so the group wraps
-            // instead - the panel is the only thing that knows both numbers.
-            auto* panel = new ParamPanel (proc_, group.title, Layout { group }, accent,
-                                          std::string(), 8, false, true);
-            panel->setShowInMatrixHandler (matrixHandler_);
-            detail_.addAndMakeVisible (*panel);
-            detailPanels_.add (panel);
-
-            const int count = (int) group.params.size();
-            detailCols_.push_back (group.columns > 0 ? juce::jmin (count, group.columns) : count);
-        }
-
-        // A source with no parameters (a wheel, a note number) has nothing to
-        // put here, and an empty band would cost 100px of a page for nothing.
-        jassert (detailPanels_.isEmpty() || ! detailCols_.empty());
-    }
-
-    void ModSourceDock::layoutTiles (juce::Rectangle<int> area)
-    {
-        const int n = tiles_.size();
-        if (n <= 0)
-            return;
-
-        // Capped and centred. Four macros sharing the full width are four 250px
-        // cards holding a 40px bar, and a family with two members would be worse:
-        // the same mistake as a dropdown given 500px to hold the word "Analog".
-        // A cap keeps a card the size of its content, and centring keeps the row
-        // from looking like it fell over to the left.
-        constexpr int kMaxTileW = 208;
-        const int gaps = kDockTileGap * (n - 1);
-        const int share = juce::jmax (40, (area.getWidth() - gaps) / n);
-        const int width = juce::jmin (share, kMaxTileW);
-        int x = area.getX() + juce::jmax (0, (area.getWidth() - (width * n + gaps)) / 2);
-
-        for (int i = 0; i < n; ++i)
-        {
-            tiles_[i]->setBounds (x, area.getY(), width, area.getHeight());
-            x += width + kDockTileGap;
-        }
-    }
-
-    void ModSourceDock::layoutDetail()
-    {
-        if (detailView_ != nullptr)
-        {
-            // The curve takes a fixed width rather than a share, so it does not
-            // change size when the selected source changes from LFO 1 to LFO 4 -
-            // a picture that resizes between one click and the next reads as a
-            // different picture.
-            const int w = juce::jmin (osui::metrics::kDockEditorW,
-                                      juce::jmax (0, detail_.getWidth() - 240));
-            detailView_->setBounds (0, 0, w, detail_.getHeight());
-            detailViewOffset_ = w + kDockDetailGap;
-        }
-        else
-        {
-            detailViewOffset_ = 0;
-        }
-
-        const int n = detailPanels_.size();
-        if (n <= 0)
-            return;
-
-        int totalCols = 0;
-        for (int cols : detailCols_)
-            totalCols += cols;
-        if (totalCols <= 0)
-            totalCols = 1;
-
-        const int avail = juce::jmax (1, detail_.getWidth() - detailViewOffset_);
-        const int gaps = kDockDetailGap * (n - 1);
-        const int usable = juce::jmax (1, avail - gaps);
-
-        // Per column, for the same reason the tiles are capped: a macro has one
-        // group of one control, and stretched across the row it was a 900px box
-        // holding a single knob. Nine columns of an envelope still get their
-        // share, because nine columns is wider than the cap.
-        constexpr int kMaxColW = 104;
-        std::vector<int> widths ((size_t) n, 0);
-        int total = 0;
-        for (int i = 0; i < n; ++i)
-        {
-            widths[(size_t) i] = juce::jmin (
-                juce::roundToInt ((double) usable * (double) detailCols_[(size_t) i] / (double) totalCols),
-                detailCols_[(size_t) i] * kMaxColW);
-            total += widths[(size_t) i];
-        }
-
-        int x = detailViewOffset_ + juce::jmax (0, (avail - total - gaps) / 2);
-        for (int i = 0; i < n; ++i)
-        {
-            detailPanels_[i]->setBounds (x, 0, juce::jmax (30, widths[(size_t) i]), detail_.getHeight());
-            x += widths[(size_t) i] + kDockDetailGap;
-        }
     }
 
     void ModSourceDock::refreshBadges()
@@ -850,51 +1081,95 @@ namespace osui
             if (! link.bypassed)
                 ++counts[link.source];
 
-        for (auto* tile : tiles_)
+        auto countFor = [&counts] (const std::string& source)
         {
-            const auto it = counts.find (tile->source());
-            tile->setCount (it == counts.end() ? 0 : it->second);
+            const auto it = counts.find (source);
+            return it == counts.end() ? 0 : it->second;
+        };
+
+        for (auto* block : blocks_)
+            for (auto* tab : block->tabs())
+                tab->setCount (countFor (tab->source()));
+
+        for (auto* chip : chips_)
+            chip->setCount (countFor (chip->source()));
+    }
+
+    void ModSourceDock::layoutBlocks (juce::Rectangle<int> area)
+    {
+        const int n = blocks_.size();
+        if (n <= 0)
+            return;
+
+        const int gaps = osui::metrics::kDockGap * (n - 1);
+        const int width = juce::jmax (140, (area.getWidth() - gaps) / n);
+        int x = area.getX() + juce::jmax (0, (area.getWidth() - (width * n + gaps)) / 2);
+
+        for (auto* block : blocks_)
+        {
+            block->setBounds (x, area.getY(), width, area.getHeight());
+            x += width + osui::metrics::kDockGap;
+        }
+    }
+
+    void ModSourceDock::layoutChips (juce::Rectangle<int> area)
+    {
+        const int n = chips_.size();
+        if (n <= 0)
+            return;
+
+        // A macro carries its own knob, so it needs about twice the width of a
+        // chip that is only a name - and the name is needed either way, because a
+        // knob with no caption is a knob you cannot identify.
+        int macros = 0;
+        for (auto* chip : chips_)
+            if (moddrag::familyOf (chip->source()) == "MACRO")
+                ++macros;
+
+        const int gaps = osui::metrics::kDockChipGap * (n - 1);
+        const int usable = juce::jmax (0, area.getWidth() - gaps);
+        const int units = macros * 2 + (n - macros);
+        const int unit = units > 0 ? usable / units : 0;
+        const int wide = juce::jlimit (72, 132, unit * 2);
+        const int narrow = juce::jmin (wide, juce::jmax (44, unit));
+
+        // Measured first so the strip can be centred. Thirteen chips pinned to
+        // the left of a 1048px band reads as a mistake; a row that fills it is
+        // what "explicitly listed" is supposed to look like.
+        int total = gaps;
+        for (auto* chip : chips_)
+            total += moddrag::familyOf (chip->source()) == "MACRO" ? wide : narrow;
+
+        int x = area.getX() + juce::jmax (0, (area.getWidth() - total) / 2);
+        for (auto* chip : chips_)
+        {
+            const int width = moddrag::familyOf (chip->source()) == "MACRO" ? wide : narrow;
+            chip->setBounds (x, area.getY(), width, area.getHeight());
+            x += width + osui::metrics::kDockChipGap;
         }
     }
 
     void ModSourceDock::resized()
     {
-        auto r = getLocalBounds().reduced (osui::metrics::kDockPad);
+        auto r = getLocalBounds().reduced (osui::metrics::kDockPad, osui::metrics::kDockBlockPad);
         r.removeFromTop (osui::metrics::kDockHeaderH);
 
-        auto rail = r.removeFromLeft (osui::metrics::kDockRailW);
-        r.removeFromLeft (osui::metrics::kDockGap);
+        // The chip strip comes off the bottom first, because it is one fixed row
+        // and the blocks are the part that has to fit in what is left.
+        auto chipArea = r.removeFromBottom (osui::metrics::kDockChipH);
+        if (! chips_.isEmpty())
+            r.removeFromBottom (osui::metrics::kDockBlockGap);
 
-        const int railTotal = rail_.size() * (kDockRailH + kDockRailGap) - kDockRailGap;
-        int y = rail.getY() + juce::jmax (0, (rail.getHeight() - railTotal) / 2);
-        for (auto* button : rail_)
-        {
-            button->setBounds (rail.getX(), y, rail.getWidth(), kDockRailH);
-            y += kDockRailH + kDockRailGap;
-        }
-
-        // No parameters to show means no detail band, and the tiles grow into
-        // the space instead of leaving a hole above the keyboard.
-        const bool hasDetail = ! detailPanels_.isEmpty();
-        detail_.setVisible (hasDetail);
-
-        auto tilesArea = hasDetail ? r.removeFromTop (osui::metrics::kDockTileH) : r;
-        layoutTiles (tilesArea);
-
-        if (hasDetail)
-        {
-            r.removeFromTop (osui::metrics::kDockGap);
-            detail_.setBounds (r);
-            layoutDetail();
-        }
+        layoutBlocks (r);
+        layoutChips (chipArea);
     }
 
     void ModSourceDock::paint (juce::Graphics& g)
     {
         g.fillAll (osui::kWidgetBg.darker (0.35f));
 
-        // A hairline along the top, so the dock reads as a rail the pages sit
-        // on rather than as the last band of the page above it.
+        // A hairline along the top, so the dock reads as a rail the pages sit on
+        // rather than as the last band of the page above it.
         g.setColour (osui::kBody.withAlpha (0.4f));
         g.fillRect (0, 0, getWidth(), 1);
 
@@ -905,7 +1180,7 @@ namespace osui
         g.drawText ("MOD SOURCES", header, juce::Justification::centredLeft, false);
 
         g.setColour (osui::kBodyText.withAlpha (0.45f));
-        g.drawText ("drag a tile onto any control   -   click a tile to edit it",
+        g.drawText ("click a tab to edit that member   -   drag any chip onto a control",
                     header, juce::Justification::centredRight, false);
     }
 }

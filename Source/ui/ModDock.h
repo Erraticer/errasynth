@@ -21,39 +21,54 @@
 //  and the control is on whichever page you happen to be looking at. A source
 //  kept on a tab is a source you cannot reach from six of the pages.
 //
-//  It used to be an 88px column down the left. That shape could hold a name and
-//  nothing else: a modulator's two most useful facts are the curve it produces
-//  and the numbers that shape it, and neither fits in 88px. So the dock is
-//  three bands instead:
+//  It has been three shapes. An 88px column down the left, which could hold a
+//  name and nothing else. Then a family rail, one family's tiles and one
+//  source's detail band - better, but still one family at a time, so "is an
+//  envelope driving this, or the LFO?" was a question you answered by clicking.
 //
-//    family rail   ENV / LFO / RND / MACRO / PERF, one at a time
-//    member tiles  one per source in that family, drawn as its own curve, and
-//                  draggable onto any control
-//    detail row    the selected source's own parameters, as real knobs
+//  It is three blocks now, side by side, all of them always up:
 //
-//  One source's knobs at a time, not all thirty-two: eight envelopes carry
-//  nine parameters each, and a dock that showed seventy-odd knobs beside four
-//  pictures worth looking at would be showing them at twenty pixels.
+//    ENV | LFO | RND   one family each, each with its own member tabs, each
+//                      showing exactly one member - its curve, then its knobs
+//    chips             MACRO and the performance sources, which have no curve
+//
+//  Three curves and three sets of knobs on screen at once, and the other members
+//  one click away inside the block that owns them. Wavetables taught this: the
+//  oscillator page keeps all four pictures up rather than paging between them,
+//  because the comparison is the useful part. Envelope, LFO and random are three
+//  different kinds of movement and they belong to be compared too.
+//
+//  Inside a block the knobs come in two tiers, and both tiers are real controls
+//  that can be dragged onto and modulated. The upper six are full knob cells;
+//  the lower band is the same cells with the readout taken out, drawn at half
+//  contrast. That is what makes "show everything" affordable: a source has nine
+//  to twelve parameters and a block has room for six full ones, so the rest are
+//  smaller rather than absent, and the band says which half of a source is the
+//  half you work in. Dimming the *other members* instead would be the mistake
+//  this file already made once.
 //
 //  The list itself comes from the engine rather than from a table here, so a
 //  source added to the engine shows up without an edit to this file.
 // ============================================================================
 namespace osui
 {
+    // "lfo_3" -> 3, "macro_control_2" -> 2, "random" -> 0. The engine names its
+    // own sources, so this is how a source finds the module layout that
+    // describes it: envLayout(3) is what env_3's knobs come from.
+    inline int sourceIndex (const std::string& source)
+    {
+        const auto lastUnderscore = source.rfind ('_');
+        if (lastUnderscore == std::string::npos || lastUnderscore + 1 >= source.size())
+            return 0;
+        return juce::String (source.substr (lastUnderscore + 1)).getIntValue();
+    }
+
     // Which parameters a source owns, in the order they should be read. The
     // per-module layouts are the same ones the ENV and MOD tabs used, so moving
     // the sources here moved no grouping with them.
     inline Layout dockLayoutFor (const std::string& source)
     {
-        auto indexFromName = [] (const std::string& name)
-        {
-            const auto lastUnderscore = name.rfind ('_');
-            if (lastUnderscore == std::string::npos || lastUnderscore + 1 >= name.size())
-                return 0;
-            return juce::String (name.substr (lastUnderscore + 1)).getIntValue();
-        };
-
-        const int index = indexFromName (source);
+        const int index = sourceIndex (source);
         const juce::String family (moddrag::familyOf (source));
 
         if (family == "ENV" && index > 0)  return envLayout (index);
@@ -92,73 +107,26 @@ namespace osui
             std::vector<std::string> members;
         };
 
-        // ---- one family button -------------------------------------------------
-        class RailButton : public juce::Button
+        // ---- one source, as something you can pick and something you can drag --
+        //  Two gestures on one component: a press and release picks the source,
+        //  a press and move starts a modulation drag. The threshold is the same
+        //  five pixels the old strip used, so a slightly unsteady click still
+        //  selects rather than tearing off a source.
+        class SourceChip : public juce::Component,
+                           public juce::SettableTooltipClient
         {
         public:
-            RailButton (juce::String text, juce::Colour accent)
-                : juce::Button (text), text_ (std::move (text)), accent_ (accent)
-            {
-                setClickingTogglesState (false);
-            }
-
-            void paintButton (juce::Graphics& g, bool over, bool down) override
-            {
-                const bool on = getToggleState();
-                auto r = getLocalBounds().toFloat().reduced (0.5f);
-
-                g.setColour (on ? osui::kWidgetBg : osui::kTextBg.withAlpha (over ? 0.9f : 0.7f));
-                g.fillRoundedRectangle (r, 3.0f);
-
-                g.setColour (accent_.withAlpha (on ? 1.0f : 0.45f));
-                g.fillRoundedRectangle (r.withWidth (3.0f), 1.0f);
-
-                g.setColour (on ? osui::kHeadingText : osui::kBodyText.withAlpha (0.85f));
-                g.setFont (osui::labelFont (10.0f));
-                g.drawText (text_, getLocalBounds().withTrimmedLeft (8),
-                            juce::Justification::centredLeft, false);
-
-                juce::ignoreUnused (down);
-            }
-
-        private:
-            juce::String text_;
-            juce::Colour accent_;
-        };
-
-        // ---- one draggable source ---------------------------------------------
-        //  Two gestures on one component: a press and release picks the source
-        //  for the detail row, a press and move starts a modulation drag. The
-        //  threshold is the same five pixels the old strip used, so a slightly
-        //  unsteady click still selects rather than tearing off a source.
-        class Tile : public juce::Component,
-                     public juce::SettableTooltipClient
-        {
-        public:
-            Tile (std::string source, juce::String label, juce::Colour accent,
-                  std::unique_ptr<EngineView> view,
-                  std::function<void (const std::string&)> onDragChanged)
-                : source_ (std::move (source)), label_ (std::move (label)),
-                  accent_ (accent), view_ (std::move (view)), onDragChanged_ (std::move (onDragChanged))
+            SourceChip (std::string source, juce::String label, juce::Colour accent)
+                : source_ (std::move (source)), label_ (std::move (label)), accent_ (accent)
             {
                 setMouseCursor (juce::MouseCursor::DraggingHandCursor);
-                setTooltip (label_ + "   click to edit, drag onto any control to modulate it");
-
-                if (view_ != nullptr)
-                {
-                    view_->setCaptionVisible (false);
-                    addAndMakeVisible (*view_);
-                }
+                setTooltip (label_ + "   click to edit it, drag onto any control to modulate");
             }
 
             const std::string& source() const { return source_; }
-            const juce::String& label() const { return label_; }
-
-            void syncView()
-            {
-                if (view_ != nullptr)
-                    view_->syncFromEngine();
-            }
+            const juce::String& labelText() const { return label_; }
+            bool isSelected() const { return selected_; }
+            int count() const { return count_; }
 
             void setCount (int n)
             {
@@ -176,48 +144,11 @@ namespace osui
                 repaint();
             }
 
-            void resized() override
-            {
-                if (view_ != nullptr)
-                    view_->setBounds (getLocalBounds().withTrimmedTop (titleH).reduced (1, 1));
-            }
-
-            void paint (juce::Graphics& g) override
-            {
-                auto r = getLocalBounds().toFloat().reduced (0.5f);
-                const bool used = count_ > 0;
-
-                g.setColour (selected_ ? osui::kWidgetBg.brighter (0.06f) : osui::kWidgetBg);
-                g.fillRoundedRectangle (r, 4.0f);
-
-                // The group's colour as a spine along the top, matching the band
-                // this source draws across a control once it is connected.
-                g.setColour (accent_.withAlpha (selected_ ? 1.0f : 0.55f));
-                g.fillRoundedRectangle (r.withHeight (2.0f), 1.0f);
-
-                g.setColour (selected_ ? osui::kHeadingText : osui::kBodyText);
-                g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
-                auto title = getLocalBounds().withHeight (titleH).withTrimmedLeft (5);
-                g.drawText (label_, used ? title.withTrimmedRight (22) : title,
-                            juce::Justification::centredLeft, false);
-
-                if (used)
-                {
-                    auto badge = juce::Rectangle<float> ((float) getWidth() - 19.0f, 3.0f,
-                                                         15.0f, (float) juce::jmax (1, titleH - 5));
-                    g.setColour (accent_.withAlpha (0.9f));
-                    g.fillRoundedRectangle (badge, 2.0f);
-                    g.setColour (juce::Colours::black.withAlpha (0.8f));
-                    g.setFont (osui::labelFont (9.0f));
-                    g.drawText (juce::String (count_), badge, juce::Justification::centred, false);
-                }
-
-                g.setColour (selected_ ? accent_.withAlpha (0.75f) : osui::kBody.withAlpha (0.35f));
-                g.drawRoundedRectangle (r, 4.0f, selected_ ? 1.4f : 1.0f);
-            }
-
-            void mouseEnter (const juce::MouseEvent&) override { hover_ = true; repaint(); }
-            void mouseExit (const juce::MouseEvent&) override { hover_ = false; repaint(); }
+            // Set by whoever owns the chip. The drag callback is not a member of
+            // this class because the owner is also the thing that turns the pages
+            // into "these are the candidates" for its duration.
+            std::function<void (const std::string&)> onPick;
+            std::function<void (const std::string&)> onDragChanged;
 
             void mouseDown (const juce::MouseEvent&) override
             {
@@ -244,85 +175,241 @@ namespace osui
                 // page is put into hint state around the call rather than by
                 // listening for anything.
                 dragging_ = true;
-                if (onDragChanged_)
-                    onDragChanged_ (source_);
+                if (onDragChanged != nullptr)
+                    onDragChanged (source_);
 
                 container->startDragging (moddrag::tagFor (source_), this,
                                           juce::ScaledImage (createComponentSnapshot (getLocalBounds(), true, 1.0f)),
                                           false);
 
-                if (onDragChanged_)
-                    onDragChanged_ (std::string());
+                if (onDragChanged != nullptr)
+                    onDragChanged (std::string());
                 dragging_ = false;
             }
 
             void mouseUp (const juce::MouseEvent&) override
             {
-                if (! dragging_ && onPick_ != nullptr)
-                    onPick_ (source_);
+                if (! dragging_ && onPick != nullptr)
+                    onPick (source_);
             }
 
-            std::function<void (const std::string&)> onPick_;
-
-        private:
-            static constexpr int titleH = 14;
+        protected:
             std::string source_;
             juce::String label_;
             juce::Colour accent_;
-            std::unique_ptr<EngineView> view_;
-            std::function<void (const std::string&)> onDragChanged_;
             int count_ = 0;
-            bool hover_ = false;
-            bool dragging_ = false;
             bool selected_ = false;
+
+        private:
+            bool dragging_ = false;
+        };
+
+        // ---- one member of a family, in that family's tab strip ----------------
+        //  Brief. The strip exists to switch which member the block is showing, so
+        //  it says which one it is and nothing else - LFO 8 gets 39px across eight
+        //  tabs, which is a number and not the word "LFO" as well. The family is
+        //  named once by the block's own title, and the full source name is in
+        //  the tooltip for a reader who wants it.
+        class MemberTab : public SourceChip
+        {
+        public:
+            using SourceChip::SourceChip;
+
+            void paint (juce::Graphics& g) override
+            {
+                auto r = getLocalBounds().toFloat().reduced (0.5f);
+                const bool used = count_ > 0;
+
+                g.setColour (selected_ ? accent_.withAlpha (0.88f)
+                                       : osui::kTextBg.withAlpha (used ? 0.95f : 0.62f));
+                g.fillRoundedRectangle (r, 3.0f);
+
+                g.setColour (selected_ ? juce::Colours::black.withAlpha (0.85f)
+                                       : osui::kBodyText.withAlpha (used ? 1.0f : 0.62f));
+                g.setFont (juce::FontOptions (10.0f, selected_ ? juce::Font::bold : juce::Font::plain));
+                g.drawText (label_, getLocalBounds(), juce::Justification::centred, false);
+
+                // A source that is driving something keeps a hairline of its
+                // family's colour whether or not it is the selected one: a tab
+                // strip is a list of what is in use, and a count badge does not
+                // fit in 39px.
+                if (! selected_)
+                {
+                    g.setColour (accent_.withAlpha (used ? 0.85f : 0.22f));
+                    g.fillRoundedRectangle (r.withHeight (2.0f), 1.0f);
+                }
+            }
+        };
+
+        // ---- MACRO and the performance sources, in the strip under the blocks --
+        //  These have no curve, so they get one row of names rather than a block's
+        //  worth of height. A macro carries the knob that is its whole parameter
+        //  set: it is one value with nothing to shape it, and a chip that named a
+        //  macro without letting you set it would be a worse deal than the dock
+        //  had before.
+        class FamilyChip : public SourceChip
+        {
+        public:
+            FamilyChip (OpenSynthAudioProcessor& proc, std::string source, juce::String label,
+                        juce::Colour accent, bool withKnob)
+                : SourceChip (std::move (source), std::move (label), accent)
+            {
+                if (! withKnob || osui::viewsDisabled())
+                    return;
+
+                knob_ = std::make_unique<ControlKnob> (proc, source_, accent_, accent_);
+                knob_->setCompact (true);
+                addAndMakeVisible (*knob_);
+            }
+
+            void syncKnob()
+            {
+                if (knob_ != nullptr)
+                    knob_->syncFromEngine();
+            }
+
+            void resized() override
+            {
+                if (knob_ != nullptr)
+                    knob_->setBounds (getLocalBounds().removeFromRight (30).reduced (1, 2));
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                auto r = getLocalBounds().toFloat().reduced (0.5f);
+                const bool used = count_ > 0;
+
+                g.setColour (osui::kTextBg.withAlpha (used ? 0.95f : 0.7f));
+                g.fillRoundedRectangle (r, 3.0f);
+
+                g.setColour (accent_.withAlpha (used ? 0.9f : 0.3f));
+                g.fillRoundedRectangle (r.withWidth (2.0f), 1.0f);
+
+                g.setColour (osui::kBodyText.withAlpha (used ? 1.0f : 0.7f));
+                g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
+                auto text = getLocalBounds().withTrimmedLeft (6);
+                if (knob_ != nullptr)
+                    text = text.withTrimmedRight (32);
+                else if (used)
+                    text = text.withTrimmedRight (20);
+                g.drawText (label_, text, juce::Justification::centredLeft, false);
+
+                if (knob_ == nullptr && used)
+                {
+                    auto badge = juce::Rectangle<float> ((float) getWidth() - 18.0f, 5.0f,
+                                                         13.0f, (float) juce::jmax (1, getHeight() - 10));
+                    g.setColour (accent_.withAlpha (0.9f));
+                    g.fillRoundedRectangle (badge, 2.0f);
+                    g.setColour (juce::Colours::black.withAlpha (0.8f));
+                    g.setFont (osui::labelFont (8.5f));
+                    g.drawText (juce::String (count_), badge, juce::Justification::centred, false);
+                }
+            }
+
+        private:
+            std::unique_ptr<ControlKnob> knob_;
+        };
+
+        // ---- one family, with one of its members on screen ---------------------
+        //  A block owns its own tab strip, so clicking a tab is a local affair:
+        //  the dock is told afterwards, for the trace dump and for nothing else.
+        class Block : public juce::Component
+        {
+        public:
+            Block (OpenSynthAudioProcessor&, const Family&);
+
+            void setSelected (int index);
+            int selectedIndex() const { return selected_; }
+            juce::String familyTitle() const { return family_.title; }
+            std::string selectedSource() const;
+            const juce::OwnedArray<MemberTab>& tabs() const { return tabs_; }
+            EngineView* curve() const { return curve_.get(); }
+            // Where the title strip is on screen. What the trace publishes instead
+            // of the rail button a family used to have: it is the place a family is
+            // named now, so it is what a reader aims at to say "the envelopes".
+            juce::Rectangle<int> titleScreenBounds() const;
+            int panelCount() const { return panels_.size(); }
+            juce::Rectangle<int> panelScreenBounds (int index) const;
+
+            void syncFromEngine();
+            void setDropHintVisible (bool on);
+            void setShowInMatrixHandler (std::function<void()> fn);
+
+            void resized() override;
+            void paint (juce::Graphics&) override;
+
+            std::function<void (const std::string&)> onDragChanged;
+            std::function<void()> onSelectionChanged;
+
+        private:
+            void buildTabs();
+            void buildDetail();
+
+            OpenSynthAudioProcessor& proc_;
+            Family family_;
+            int selected_ = 0;
+
+            juce::OwnedArray<MemberTab> tabs_;
+            std::unique_ptr<EngineView> curve_;
+            juce::OwnedArray<ParamPanel> panels_;
+            // Kept as well as forwarded, because the panels are rebuilt every time
+            // the selected member changes and a panel built after the handler was
+            // installed would otherwise never get one.
+            std::function<void()> matrixHandler_;
+            bool mainTier_ = false;
+            int mainRows_ = 1;
+            int dimRows_ = 0;
+
+            juce::Rectangle<int> titleArea_, tabArea_, curveArea_, mainArea_, dimArea_;
         };
 
         void timerCallback() override;
         void buildFamilies();
-        // Opens a family named by OPEN_SYNTH_DOCK, if it names one. A family is
-        // reachable by asking so that a test does not have to press a rail
-        // button with a posted mouse message to get at the curve behind it.
-        void openFamilyFromEnvironment();
-        void showFamily (int index);
-        void rebuildTiles();
-        void rebuildDetail();
+        // Which member each block has showing, as one string. Only ever compared
+        // with the previous value - the point is to notice that the layout the
+        // dump describes has changed, and a member switch is such a change even
+        // when nothing else about the dock moves.
+        juce::String selectedMembers() const;
+        // The one curve in the dock that can be reshaped. It is also the only one
+        // that publishes grab handles, and the only one whose render count is
+        // worth watching: a power handle sits on the rendered shape, so the
+        // rectangles the dump published for it go stale as soon as it changes.
+        LfoCurveEditor* lfoCurve();
+        // Opens a member named by OPEN_SYNTH_DOCK, if it names one. A member is
+        // reachable by asking so that a test does not have to press a tab with a
+        // posted mouse message to get at the curve behind it. "LFO" takes the
+        // family's first member, "LFO 3" takes its third.
+        void openMemberFromEnvironment();
+        void layoutBlocks (juce::Rectangle<int> area);
+        void layoutChips (juce::Rectangle<int> area);
         void refreshBadges();
-        void layoutTiles (juce::Rectangle<int> area);
-        void layoutDetail();
-        void selectMember (const Family& family, int index);
-
-        // The selected source's curve, at the size where it can be worked on.
-        // Null for a family that has no curve to show - a macro is a number, a
-        // performance source is a wheel - and the detail row then starts at the
-        // left edge, because an empty band would cost 268px of knob room.
-        static std::unique_ptr<EngineView> makeEditor (OpenSynthAudioProcessor& proc,
-                                                       const std::string& source);
 
         OpenSynthAudioProcessor& proc_;
         std::vector<Family> families_;
-        int family_ = 0;
-        std::string member_;
-
-        juce::OwnedArray<RailButton> rail_;
-        juce::OwnedArray<Tile> tiles_;
-        // The detail row is the selected source's curve on the left, then one
-        // headerless panel per parameter group beside it, so "SHAPE" and "CURVE"
-        // sit next to each other instead of costing a row each - the dock has no
-        // height to spare for stacking.
-        juce::Component detail_;
-        std::unique_ptr<EngineView> detailView_;
-        int detailViewOffset_ = 0;    // where the knob panels start, after the curve
-        juce::OwnedArray<ParamPanel> detailPanels_;
-        std::vector<int> detailCols_;
-        std::string detailFor_;
-        // Kept rather than only forwarded: the detail panels are built when the
-        // selected source changes, so a panel created after the handler was
+        juce::OwnedArray<Block> blocks_;
+        juce::OwnedArray<FamilyChip> chips_;
+        // Kept rather than only forwarded: a block's panels are built when its
+        // selected member changes, so a panel created after the handler was
         // installed would otherwise never get one.
         std::function<void()> matrixHandler_;
         std::vector<std::string> builtFrom_;
         bool dumpedLayout_ = false;
+        // Which family OPEN_SYNTH_DOCK named, so the dump can still say which one
+        // a test asked for. All three blocks are up at once now, which is why this
+        // is a fact about the trace rather than about the layout.
+        int showing_ = 0;
         // The curve render the last dump described. The rectangles it published
         // are only valid for that shape, and a power handle sits on the curve.
         int dumpedRenderCount_ = -1;
+        // Where the dock was when it published. Every rectangle in the dump is
+        // in the frame the dump named, and a reader converts through that frame
+        // rather than through where the window is now - so a window that moved
+        // after the dump makes all of them stale at once. Measured, this is not
+        // theoretical: ignoring it put a click 34 logical pixels to the right of
+        // the control it aimed at, which is the neighbouring tab.
+        juce::Point<int> dumpedPos_;
+        // The members the last dump described, so a switch can be told from a
+        // repaint.
+        juce::String dumpedMembers_;
     };
 }

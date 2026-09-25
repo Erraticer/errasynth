@@ -102,34 +102,58 @@ namespace osui
         constexpr int kCellPad       = 4;
 
         // ---- the standing dock ----------------------------------------------
-        //  The modulation sources used to be an 88px strip down the left. They
-        //  are a dock along the bottom now, because a source is a thing you
-        //  look at (its curve) and turn (its knobs) far more often than you
-        //  read its name, and a column of eighty-eight pixels can show neither.
+        //  The modulation sources used to be an 88px strip down the left, then a
+        //  rail plus one family's tiles plus one source's detail band. Both
+        //  shapes made the same mistake: they showed one family at a time, so
+        //  "is an envelope or the LFO driving this?" was a question you answered
+        //  by clicking rather than by looking.
         //
         //  Three bands, top to bottom:
-        //    header  what this area is, and how to use it
-        //    tiles   one card per source in the selected family, as a preview
-        //    detail  the selected source: its curve, then its own knobs
+        //    header   what this area is, and how to use it
+        //    blocks   ENV | LFO | RND, side by side, always all three
+        //    chips    MACRO and the performance sources, which have no curve
         //
-        //  The tiles are previews and nothing more. A card wide enough to hold
-        //  nine of them is about 110px of usable width, and a curve you cannot
-        //  put a handle in is a thumbnail - so the editable copy is in the
-        //  detail band, where all of a family's cards together have been
-        //  replaced by the one source you are actually working on.
+        //  Each block is one family with its own member tab strip, so a block
+        //  shows exactly one envelope, one LFO and one random source at a time -
+        //  three curves and three sets of knobs on screen at once, and the other
+        //  twenty-nine members one click away inside the block that owns them.
+        //  That is the whole point: the three families are three different kinds
+        //  of movement and they belong to be compared, not paged between.
+        //
+        //  Inside a block the knobs come in two tiers. The six a hand reaches
+        //  for are full knob cells; the rest are drawn in the dim band below
+        //  them at half the height and half the contrast. They are dimmed, not
+        //  disabled - a shape that needs its attack curve still has it - but the
+        //  band says which half of a source is the half you work in.
         //
         //  Money is the only reason these numbers are these numbers. Every pixel
         //  the dock takes comes off the pages, and a page needs ~350px under its
         //  view row before the densest module has to scroll.
-        constexpr int kDockHeaderH   = 14;
-        constexpr int kDockRailW     = 48;   // family buttons down the left
-        constexpr int kDockTileH     = 58;
-        constexpr int kDockDetailH   = 118;
-        constexpr int kDockPad       = 6;
-        constexpr int kDockGap       = 5;
-        constexpr int kDockEditorW   = 268;  // the curve band in the detail row
-        constexpr int kDockHeight    = kDockPad + kDockHeaderH + kDockTileH
-                                       + kDockGap + kDockDetailH + kDockPad;
+        constexpr int kDockHeaderH     = 14;
+        constexpr int kDockPad         = 6;
+        constexpr int kDockGap         = 5;
+
+        constexpr int kDockBlocks      = 3;    // ENV | LFO | RND
+        constexpr int kDockBlockPad    = 4;
+        constexpr int kDockBlockGap    = 4;    // between the blocks and the chips
+        constexpr int kDockBlockTitleH = 15;   // "ENVELOPES" over the tab strip
+        constexpr int kDockBlockTabH   = 18;   // one tab per member
+        constexpr int kDockBlockTabGap = 3;
+        constexpr int kDockBlockCurveH = 78;   // the visible curve
+        constexpr int kDockBlockMainH  = 56;   // six full knob cells
+        constexpr int kDockDimGap      = 2;
+        constexpr int kDockBlockDimH   = 34;   // six dim knob cells, caption included
+
+        constexpr int kDockBlockH  = kDockBlockPad + kDockBlockTitleH + kDockBlockTabH
+                                   + kDockBlockTabGap + kDockBlockCurveH + kDockBlockGap
+                                   + kDockBlockMainH + kDockDimGap + kDockBlockDimH
+                                   + kDockBlockPad;
+
+        constexpr int kDockChipH       = 26;   // the MACRO / PERF strip
+        constexpr int kDockChipGap     = 3;
+
+        constexpr int kDockHeight  = kDockBlockPad + kDockHeaderH + kDockBlockH
+                                   + kDockBlockGap + kDockChipH + kDockBlockPad;
 
         // ---- a module page with a pinned view row ---------------------------
         //  The oscillator page keeps all four pictures - three wavetables and
@@ -175,31 +199,38 @@ namespace osui
         constexpr int kGroupCaption  = 12;   // a group's own title line
         constexpr int kGoodCellH     = kKnobLabel + kKnobValue + kKnobSize;
         constexpr int kShortCellH    = 32;   // a caption plus a dropdown or a switch
+        //  The dock's dim band, which is the same idea applied to a knob: a dial
+        //  with no caption and no readout. It is a real, draggable, modulatable
+        //  control and not a picture of one, so it is not free either - 30 is
+        //  about the smallest a dial can be and still be aimed at.
+        constexpr int kCompactCellH  = 30;
         constexpr int kMinCellH      = 48;   // never go below this, even if it overflows
         constexpr int kViewGap       = 3;    // between a header view and the controls
 
         // Total editor size. The width is set by the wavetable row: four pictures
         // across it plus the panel margins is what makes a waveform read as a
-        // shape. The height is bar + tabs + page + dock + keyboard, and it went
-        // *down* while the page went *up* when the dock was tightened - the dock
-        // gave back 49px and the window gave back 20, so the page gained 29 and
-        // the editor got shorter. A dock that scrolls was the alternative and it
-        // would hide the one thing that has to be reachable from every page.
+        // shape. The height is bar + tabs + page + dock + keyboard.
         //
         // Arithmetic, so a change here can be checked rather than tried:
-        //   height = bar 34 + tabs 30 + page 453 + dock 207 + keyboard 76 = 800
-        //   page   = view row 84 + gap 5 + sub tabs 22 + panels 342
-        //   dock   = pad 6 + header 14 + tiles 58 + gap 5 + detail 118 + pad 6
-        // 342 under the view row is the number to defend: the densest module is
+        //   height = bar 34 + tabs 30 + page 390 + dock 270 + keyboard 76 = 800
+        //   page   = view row 84 + gap 5 + sub tabs 22 + panels 279
+        //   dock   = pad 4 + header 14 + block 218 + gap 4 + chips 26 + pad 4
+        //   block  = pad 4 + title 15 + tabs 18 + gap 3 + curve 78 + gap 4
+        //            + main 56 + gap 2 + dim 34 + pad 4 = 218
+        // 279 under the view row is the number to defend: the densest module is
         // the oscillator (five groups) and it needs 5 captions plus 5 rows of
         // kGoodCellH = 5 * 12 + 5 * 67 = 395, so it scrolls by most of a row.
         // That is what "compact" buys - the alternative was 79px cells and a
-        // panel 60px taller, which scrolled by a row and a half.
+        // panel 60px taller, which scrolled by a row and a half. The page is a
+        // Viewport on every tab, so a page that has outgrown its 279 scrolls
+        // rather than clipping - the cost of the dock's third band is scrolling,
+        // and the dock's whole reason for existing is that it cannot scroll.
         //
-        // The dock's 118 is the one asymmetric number here: a group of dropdowns
-        // in a third of the width has to wrap to be readable, and two rows of
-        // short cells plus a knob is 111px. At the 96 it started as, "LFO RATE"
-        // wrapped and then had its bottom row clipped.
+        // The block's 56 and 34 are the two tiers of a modulation source's
+        // parameters, and they are sized by what the cells inside them need
+        // rather than picked: 56 is the least a six-knob row of the block's
+        // 340px inside needs to keep a 29px dial with its caption and readout,
+        // and 34 is a caption plus a 19px dial with the readout gone.
         constexpr int kWidth         = 1060;
         constexpr int kHeight        = 800;
     }

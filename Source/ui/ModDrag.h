@@ -160,6 +160,48 @@ namespace moddrag
         return juce::String (source).toUpperCase();
     }
 
+    // The same source in the dock's chip strip, where thirteen of them share one
+    // 1048px row and a performance control gets about 59 of those pixels. Four
+    // or five characters at 9.5px, so "MOD WHL" becomes "MW" and "OCTAVE" becomes
+    // "OCT" - and the full name is one hover away, because sourceLabel() is what
+    // the tooltip and the matrix row still use. A chip is a handle for a drag
+    // more than it is a caption, which is what makes the abbreviation fair.
+    inline juce::String chipLabel (const std::string& source)
+    {
+        static const std::pair<const char*, const char*> short_[] = {
+            { "random",         "RND"   },
+            { "note",           "NOTE"  },
+            { "velocity",       "VEL"   },
+            { "aftertouch",     "AFT"   },
+            { "mod_wheel",      "MW"    },
+            { "pitch_wheel",    "PW"    },
+            { "slide",          "SLD"   },
+            { "lift",           "LFT"   },
+            { "note_in_octave", "OCT"   },
+            { "stereo",         "ST"    },
+            { "expr",           "EXP"   },
+        };
+
+        for (const auto& entry : short_)
+            if (source == entry.first)
+                return juce::String (entry.second);
+
+        // "macro_control_1" -> "MAC 1", so four macros still say which is which
+        // at the width a macro gets. Written out rather than shared with
+        // sourceIndex() in ModDock.h, because this header is the one the dock
+        // includes and not the other way round.
+        if (source.compare (0, 6, "macro_") == 0)
+        {
+            const auto lastUnderscore = source.rfind ('_');
+            const int number = lastUnderscore == std::string::npos
+                             ? 0
+                             : juce::String (source.substr (lastUnderscore + 1)).getIntValue();
+            return "MAC " + juce::String (number);
+        }
+
+        return sourceLabel (source);
+    }
+
     // ---- a control a source can be dropped on -------------------------------
     class ModDropTarget : public juce::DragAndDropTarget
     {

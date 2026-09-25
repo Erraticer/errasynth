@@ -40,10 +40,11 @@ namespace osui
                     const std::string& onParam = std::string(),
                     int maxColumnsPerGroup = 8,
                     bool showHeader = true,
-                    bool fitColumns = false)
+                    bool fitColumns = false,
+                    bool compact = false)
             : proc_ (proc), title_ (std::move (title)), accent_ (accent),
               maxColumns_ (juce::jmax (1, maxColumnsPerGroup)), showHeader_ (showHeader),
-              fitColumns_ (fitColumns)
+              fitColumns_ (fitColumns), compact_ (compact)
         {
             if (! onParam.empty() && hasEngineControl (proc, onParam))
             {
@@ -87,15 +88,22 @@ namespace osui
                     else if (isChoice (*d))
                     {
                         auto* c = new ChoiceCell (proc, name, accent.base);
+                        // A dropdown has no dial to lose, so it keeps its height;
+                        // what it changes in a compact panel is which edge its
+                        // caption hangs off, so that the dock's dim band reads as
+                        // one row of cells instead of two staggered ones.
+                        c->setCompact (compact_);
                         comp = c;
                         sync = c;
                     }
                     else
                     {
                         auto* c = new KnobCell (proc, name, accent.base, accent.tip);
+                        c->setCompact (compact_);
                         comp = c;
                         sync = c;
-                        ideal = osui::metrics::kGoodCellH;
+                        ideal = compact_ ? osui::metrics::kCompactCellH
+                                         : osui::metrics::kGoodCellH;
                     }
 
                     addAndMakeVisible (*comp);
@@ -165,8 +173,7 @@ namespace osui
             if (on != moduleOn_)
             {
                 moduleOn_ = on;
-                for (auto* c : cells_)
-                    c->setAlpha (moduleOn_ ? 1.0f : 0.42f);
+                applyAlpha();
                 repaint();
             }
 
@@ -192,6 +199,21 @@ namespace osui
             for (auto* c : cells_)
                 if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (c))
                     on ? target->beginDragHint() : target->endDragHint();
+        }
+
+        // The dock's dim tier, as opposed to the module switch above: these
+        // controls are second-tier parameters of a source that is switched on,
+        // so this is about which half of the source a block is for and not about
+        // whether the control works. Everything here still edits, still takes a
+        // modulation drop, still shows its own modulation band - it is simply
+        // not the half you are meant to be looking at.
+        void setDimmed (bool on)
+        {
+            if (on == dimmed_)
+                return;
+
+            dimmed_ = on;
+            applyAlpha();
         }
 
         // Where a cell's "Show in matrix" goes. Applied to the cells that exist
@@ -293,14 +315,24 @@ namespace osui
             {
                 const int captionH = rows_[i].label != nullptr ? osui::metrics::kGroupCaption : 0;
                 const int naturalH = captionH + juce::roundToInt (groupH[i] * factor);
-                const int capH = captionH + gridRows_[i] * osui::metrics::kGoodCellH;
 
-                // The floor is kMinCellH only where there is a dial to lose. A
-                // group of dropdowns is happy at kShortCellH, and demanding the
-                // knob floor for it was not merely wasteful: in the dock's 96px
+                // What one cell of this panel is worth. A compact panel - the
+                // dock's dim band - is the same structure with the readout taken
+                // out of the cell, so both its target and its floor come down
+                // together; leaving the floor at kMinCellH would ask a 34px band
+                // for 48px and clip the caption off the bottom of it.
+                const int goodH  = compact_ ? osui::metrics::kCompactCellH
+                                            : osui::metrics::kGoodCellH;
+                const int floorH = compact_ ? osui::metrics::kCompactCellH
+                                            : osui::metrics::kMinCellH;
+                const int capH = captionH + gridRows_[i] * goodH;
+
+                // The floor is only where there is a dial to lose. A group of
+                // dropdowns is happy at kShortCellH, and demanding the knob
+                // floor for it was not merely wasteful: in the dock's 96px
                 // band, a two-row group of dropdowns asked for 12 + 2*48 = 108px
                 // and got 92, so the cap pushed the second row off the bottom.
-                const int perRow = juce::jmin (osui::metrics::kMinCellH,
+                const int perRow = juce::jmin (floorH,
                                                juce::jmax (1, groupH[i] / juce::jmax (1, gridRows_[i])));
                 const int minH = captionH + gridRows_[i] * perRow;
                 return juce::jlimit (minH, capH, naturalH);
@@ -438,6 +470,17 @@ namespace osui
         // rather than placing.
         static constexpr int kNoHeightLimit = 1 << 20;
 
+        // One place that decides how loud a cell is, because two callers ask:
+        // the module switch, which is the difference between a module that is in
+        // the sound and one that is not, and the dock's dim band, which is the
+        // difference between the half of a source you work in and the half you
+        // set once.
+        void applyAlpha()
+        {
+            for (auto* c : cells_)
+                c->setAlpha (dimmed_ ? 0.5f : (moduleOn_ ? 1.0f : 0.42f));
+        }
+
         static int gridRows (const Row& row, int cols)
         {
             const int c = juce::jmax (1, cols);
@@ -547,5 +590,7 @@ namespace osui
         bool dumpedLayout_ = false;
         bool showHeader_ = true;
         bool fitColumns_ = false;
+        bool compact_ = false;
+        bool dimmed_ = false;
     };
 }

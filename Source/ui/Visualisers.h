@@ -690,6 +690,14 @@ namespace osui
     public:
         void mouseDown (const juce::MouseEvent& e) override
         {
+            // The gesture, not only its result. From the edit line alone the
+            // three cases that matter here are indistinguishable: the press
+            // never arrived, it arrived and was not counted as a double-click,
+            // or it arrived and the editor refused the point. The middle one is
+            // what a pointer that moved produces, and it is invisible without
+            // the click count, which only exists at the moment of the press.
+            traceGesture ("down", e);
+
             if (line_ == nullptr || points_.empty())
                 return;
 
@@ -733,6 +741,8 @@ namespace osui
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
+            traceGesture ("dbl-click", e);
+
             if (line_ == nullptr || points_.empty() || plot_.getWidth() <= 1.0f)
                 return;
 
@@ -817,8 +827,9 @@ namespace osui
             commit();
         }
 
-        void mouseUp (const juce::MouseEvent&) override
+        void mouseUp (const juce::MouseEvent& e) override
         {
+            traceGesture ("up", e);
             activePoint_ = activePower_ = -1;
             repaint();
         }
@@ -888,6 +899,19 @@ namespace osui
         // One line: where the plot is, and what the engine holds underneath it.
         // Read out of LineGenerator rather than from points_, so a line written
         // after an edit is a read-back rather than a copy of what was drawn.
+        void traceGesture (const char* what, const juce::MouseEvent& e) const
+        {
+            if (! moddrag::traceEnabled() || line_ == nullptr || ! isShowing())
+                return;
+
+            const auto at = e.getScreenPosition();
+            moddrag::trace (juce::String ("gesture     ") + what
+                            + "  clicks " + juce::String (e.getNumberOfClicks())
+                            + "  dragged " + (e.mouseWasDraggedSinceMouseDown() ? "yes" : "no")
+                            + "  held " + juce::String (e.getLengthOfMousePress()) + "ms"
+                            + "  at " + juce::String (at.x) + " " + juce::String (at.y));
+        }
+
         void traceEngine (const juce::String& tag) const
         {
             if (! moddrag::traceEnabled() || line_ == nullptr || ! isShowing())

@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <functional>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -164,6 +165,94 @@ namespace osui
             { "STYLE",    withPrefix (p, { "style", "stereo" }), 2 },
             { "KEYTRACK", withPrefix (p, { "keytrack_transpose", "keytrack_tune" }), 2 },
         };
+    }
+
+    // ---- how a modulation source is split between the two tiers -------------
+    //  The dock shows one member of each of ENV, LFO and RND at a time, and each
+    //  of those blocks has room for six full knob cells plus one shorter row
+    //  under them. Six is about what a hand reaches across without looking, so
+    //  which six is a question about the module rather than about the layout:
+    //  "attack" is a full knob and "attack power" is the curve that shapes it -
+    //  a thing you set once - so the powers go in the dim row beneath.
+    //
+    //  The choice lives here rather than in the dock because it is the same kind
+    //  of knowledge as the grouping above it. That a source's parameters belong
+    //  to groups, and that two of those groups are the ones you work in, are both
+    //  facts about the source. The dock is only the thing that draws it.
+    //
+    //  Where the main tier has a choice to make it takes the one whose labels are
+    //  short. A block's cell is 56px across, and a dropdown in it shows the first
+    //  letter of whatever it contains - so "Tempo" in the main row would be
+    //  "T...", while the beat division it selects is "1/4" and fits. The
+    //  free-versus-synced toggle therefore sits in the dim band next to the other
+    //  mode switches, which is where a mode belongs anyway: it decides what the
+    //  rate knob beside it means, and the rate knob is the one you turn.
+    inline const std::vector<std::string>& primaryTails (const juce::String& family)
+    {
+        static const std::vector<std::string> env { "delay", "attack", "hold",
+                                                    "decay", "sustain", "release" };
+        static const std::vector<std::string> lfo { "frequency", "tempo", "phase",
+                                                    "smooth_time", "delay_time",
+                                                    "fade_time", "keytrack_tune" };
+        static const std::vector<std::string> rnd { "tempo", "frequency", "style",
+                                                    "stereo", "keytrack_transpose",
+                                                    "keytrack_tune" };
+        static const std::vector<std::string> none;
+
+        if (family == "ENV")  return env;
+        if (family == "LFO")  return lfo;
+        if (family == "RND")  return rnd;
+        return none;
+    }
+
+    // How many full knob cells a block has room for, and how many dim ones.
+    // The block's two rows are built from these, so a family that grows a
+    // seventh parameter gets a second dim row rather than a clipped one.
+    constexpr int kDockMainColumns = 6;
+    constexpr int kDockDimColumns  = 6;
+
+    // One source's parameters, in the order its own layout reads, as the six
+    // that get a full knob and the rest. Anything the layout names that is not
+    // in the primary list lands in the second tier - there is no third tier, so
+    // a parameter can be dim but it cannot be absent.
+    //
+    // `accepts` is the caller's veto and it is applied before the six are
+    // counted, so a vetoed parameter does not use up a slot. The dock uses it to
+    // keep the main row continuous: a dropdown in a 56px cell shows the first
+    // letter of its own value and nothing else, so it belongs in the band where
+    // the caption carries the meaning.
+    inline Layout splitSourceTier (const std::string& source, const juce::String& family,
+                                   const Layout& layout, bool primary,
+                                   const std::function<bool (const std::string&)>& accepts = {})
+    {
+        const auto& tails = primaryTails (family);
+        const int limit = primary ? kDockMainColumns : (1 << 20);
+
+        std::vector<std::string> picked;
+        auto wanted = [&] (const std::string& param)
+        {
+            if (param.compare (0, source.size(), source) != 0
+                || param.size() <= source.size() + 1
+                || param[source.size()] != '_')
+                return false;
+            const std::string tail = param.substr (source.size() + 1);
+            for (const auto& t : tails)
+                if (t == tail)
+                    return primary;
+            return ! primary;
+        };
+
+        for (const auto& group : layout)
+            for (const auto& name : group.params)
+                if ((int) picked.size() < limit
+                    && wanted (name)
+                    && (accepts == nullptr || accepts (name)))
+                    picked.push_back (name);
+
+        if (picked.empty())
+            return {};
+
+        return { { juce::String(), picked, primary ? kDockMainColumns : kDockDimColumns } };
     }
 
     // ---- effects ------------------------------------------------------------

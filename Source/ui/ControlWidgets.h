@@ -203,6 +203,35 @@ namespace osui
 
         juce::Colour accent() const { return accent_; }
 
+        // A dial with no readout box under it, for the dock's dim tier.
+        //
+        // The tier exists because a modulation source has more parameters than a
+        // block has room for full cells, and the ones it has no room for are still
+        // real: an envelope's attack power shapes an attack you can hear. What a
+        // 30px cell cannot hold is the number as well as the dial, and the number
+        // is the half to drop - it is in the tooltip, it appears the instant the
+        // control is touched, and the dial's own position says most of it.
+        //
+        // NoTextBox rather than hiding a text box, because it is the LookAndFeel
+        // that decides where the dial goes and it reads the text box position to
+        // decide - so giving the whole cell to the dial and telling the layout
+        // there is no readout are the same act, and ControlCells.h computes the
+        // modulation ring from that same call rather than from its own guess. Two
+        // places deriving the dial's rectangle is what put a ring outside the dial
+        // twice already.
+        void setCompact (bool on)
+        {
+            if (on == compact_)
+                return;
+
+            compact_ = on;
+            setTextBoxStyle (on ? juce::Slider::NoTextBox : juce::Slider::TextBoxBelow,
+                             false, on ? 0 : 62, on ? 0 : osui::metrics::kKnobValue);
+            updateText();
+        }
+
+        bool isCompact() const { return compact_; }
+
     private:
         juce::String displayText (double raw) const
         {
@@ -252,6 +281,7 @@ namespace osui
         const vital::ValueDetails* details_ = nullptr;
         juce::Colour accent_;
         bool syncing_ = false;
+        bool compact_ = false;
     };
 
     // ---- dropdown -----------------------------------------------------------

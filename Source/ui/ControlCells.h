@@ -143,6 +143,14 @@ namespace osui
             knob_.setBounds (r);
         }
 
+        // The dock's dim tier: the caption stays, because it is how you know
+        // which parameter the small dial is, and the readout goes, because that
+        // is what buys the height. See ControlKnob::setCompact.
+        void setCompact (bool on)
+        {
+            knob_.setCompact (on);
+        }
+
         void syncFromEngine()
         {
             knob_.syncFromEngine();
@@ -249,7 +257,6 @@ namespace osui
         juce::Label caption_;
         std::vector<Pending> pending_;
     };
-
     // ---- one dropdown with a caption ---------------------------------------
     class ChoiceCell : public juce::Component, public SyncCell, public moddrag::ModDropTarget
     {
@@ -273,7 +280,17 @@ namespace osui
         void resized() override
         {
             auto r = getLocalBounds();
-            caption_.setBounds (r.removeFromTop (osui::metrics::kKnobLabel));
+
+            // A caption sits under its control, the same as a knob's and a
+            // switch's. On a page a choice's caption goes above it, where a tall
+            // row reads the line as a header for the box beneath; in the dock's
+            // dim band six cells share one 30px row, and a cell whose caption is
+            // on the other side of its control from its neighbour's caption reads
+            // as a mistake rather than as a header.
+            if (compact_)
+                caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
+            else
+                caption_.setBounds (r.removeFromTop (osui::metrics::kKnobLabel));
 
             // Capped rather than filled. A group of two dropdowns on a page
             // that is now a full width wide would otherwise give each one 500px
@@ -283,6 +300,18 @@ namespace osui
             choice_.setBounds (r.reduced (2, 0)
                                 .withHeight (juce::jmin (22, r.getHeight()))
                                 .withWidth (juce::jmin (kChoiceMaxW, r.getWidth() - 4)));
+        }
+
+        // The dock's dim tier. Nothing comes out of the cell here - a dropdown has
+        // no dial to lose - so the only thing that changes is which edge its
+        // caption hangs off.
+        void setCompact (bool on)
+        {
+            if (on == compact_)
+                return;
+
+            compact_ = on;
+            resized();
         }
 
         void syncFromEngine() { choice_.syncFromEngine(); }
@@ -301,6 +330,7 @@ namespace osui
     private:
         ControlChoice choice_;
         juce::Label caption_;
+        bool compact_ = false;
     };
 
     // ---- one switch with a caption -----------------------------------------
