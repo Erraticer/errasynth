@@ -155,8 +155,39 @@ namespace osui
             if (frames <= 0)
                 return;
 
-            const int frame = juce::jlimit (0, frames - 1,
-                                            juce::roundToInt (engineRawValue (proc_, frameParam_)));
+            // The frame a modulator has moved it to, not the one the control
+            // holds. An LFO hung on osc_1_wave_frame never changes the parameter
+            // - it changes the value the engine reads - so a picture driven by
+            // the raw value sits perfectly still while the oscillator sweeps
+            // through the table. The engine keeps that modulated value as a
+            // readout per control; this is the same source Vital's own EQ and
+            // envelope pictures follow their modulators from.
+            const float frameValue = engineDrivenValue (proc_, frameParam_,
+                                                        engineRawValue (proc_, frameParam_));
+
+            const int frame = juce::jlimit (0, frames - 1, juce::roundToInt (frameValue));
+
+            // The trail goes **before** the early return, and it fires on the
+            // driven value moving as well as on the frame index moving. On a
+            // single-frame table - which is what the engine starts with - the
+            // index is pinned to 0 forever, so a trace that only recorded the
+            // picture would never say whether the modulator was being followed
+            // at all, and the question would look unanswerable rather than
+            // answered. `driven` against `raw` is the whole of it: equal means
+            // nothing is attached, different means the picture is reading what
+            // the audio thread reads.
+            if (moddrag::traceEnabled() && isShowing()
+                && (frame != tracedFrame_ || frameValue != tracedValue_))
+            {
+                tracedFrame_ = frame;
+                tracedValue_ = frameValue;
+                moddrag::trace ("wave " + juce::String (frameParam_)
+                                + "  screen " + getScreenBounds().toString()
+                                + "  shown " + juce::String (frame)
+                                + "  driven " + juce::String (frameValue, 4)
+                                + "  raw " + juce::String (engineRawValue (proc_, frameParam_), 4)
+                                + "  frames " + juce::String (frames));
+            }
 
             // The frame number alone is not enough: loading a preset can put
             // different waveform data behind the same frame and frame count.
@@ -249,6 +280,8 @@ namespace osui
         int shownFrame_ = -1;
         int shownFrames_ = -1;
         int shownVersion_ = -1;
+        int tracedFrame_ = -1;
+        float tracedValue_ = -1.0e9f;
         juce::String shownName_;
     };
 

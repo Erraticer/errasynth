@@ -32,6 +32,18 @@ namespace osui
         return p.engine().getControls().at (name)->value();
     }
 
+    // What a control is worth *right now*, modulation included.
+    //
+    // This is the only place a modulator is visible, and the reason a picture
+    // built on engineRawValue() sits still while an LFO sweeps the parameter it
+    // is attached to: the parameter is not what the modulator changes. See
+    // OpenSynthAudioProcessor::drivenControlValue for which readouts it adds up.
+    inline float engineDrivenValue (OpenSynthAudioProcessor& p, const std::string& name,
+                                    float fallback)
+    {
+        return p.drivenControlValue (name, fallback);
+    }
+
     inline const vital::ValueDetails* detailsFor (const std::string& name)
     {
         if (! vital::Parameters::isParameter (name))

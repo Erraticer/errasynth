@@ -267,6 +267,59 @@ int OpenSynthAudioProcessor::modulationSlotCount()
     return (int) vital::kMaxModulationConnections;
 }
 
+float OpenSynthAudioProcessor::drivenControlValue (const std::string& name, float fallback)
+{
+    // The engine's readout maps are built by merging every submodule's own map
+    // into the engine's, so the first call writes as much as it reads. Doing that
+    // once and keeping the result is what Vital does for its own editor; doing it
+    // per frame would be a race against the audio thread filling the same values
+    // in as we copy them out.
+    if (! modulationReadoutsFetched && vital != nullptr)
+    {
+        modulationReadoutsFetched = true;
+        if (auto* engine = vital->getEngine())
+        {
+            modulationReadouts = engine->getMonoModulations();
+            polyModulationReadouts = engine->getPolyModulations();
+        }
+    }
+
+    auto found = modulationReadouts.find (name);
+    if (found == modulationReadouts.end())
+        return fallback;
+
+    // Lane 0 is the first voice's slot in the SIMD vector. Every control this is
+    // used for is control rate, where the value lives in trigger_value and the
+    // buffer points at it - an audio-rate readout would need the sample index
+    // instead, and reading the wrong one hands back a note-on trigger rather than
+    // the current value, so the two cases are not collapsed.
+    auto read = [] (const vital::Output* output, int lane) -> float
+    {
+        if (output == nullptr)
+            return 0.0f;
+        return output->isControlRate() ? output->trigger_value[lane]
+                                       : output->buffer[0][lane];
+    };
+
+    const float mono = read (found->second, 0);
+
+    // Vital publishes the active voice count as a status output and its own
+    // pictures check it before trusting the polyphonic half. With no voice
+    // playing those per-voice sums are not being computed, and adding them would
+    // report the base value twice.
+    float voices = 0.0f;
+    if (vital != nullptr)
+        if (auto* engine = vital->getEngine())
+            if (auto* status = engine->getStatusOutput ("num_voices"))
+                voices = status->value()[0];
+
+    if (voices <= 0.0f)
+        return mono;
+
+    auto poly = polyModulationReadouts.find (name);
+    return poly == polyModulationReadouts.end() ? mono : mono + read (poly->second, 0);
+}
+
 // ================= external control =================
 void OpenSynthAudioProcessor::ensureControlServer()
 {

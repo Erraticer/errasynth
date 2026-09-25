@@ -150,6 +150,25 @@ public:
     std::vector<ModulationLink> modulationLinks();               // what is driving what
     int modulationSlotCount();                                   // the engine's ceiling
 
+    // ---- what a control is worth *after* modulation ----
+    //  The engine keeps a readout per modulatable control: the base value plus
+    //  everything currently driving it, summed at audio rate. It is what Vital's
+    //  own EQ, envelope and wavetable pictures read to follow their modulators,
+    //  and it is the only way to draw a control that a modulator has moved - the
+    //  raw parameter value never changes when an LFO drives it.
+    //
+    //  Two maps, not one: a control can be a monophonic destination, a
+    //  polyphonic one, or both, and an LFO driving osc_1_wave_frame lands in the
+    //  polyphonic sum only. The polyphonic half is added only while a voice is
+    //  playing, because with nothing held the per-voice values are not being
+    //  computed and adding them would count the base value twice.
+    //
+    //  Same construction as Vital's own Wavetable3d. Both maps are fetched once
+    //  and cached, not per frame: getMonoModulations() walks the submodules and
+    //  inserts into the engine's map as it goes, so it writes while it reads.
+    //  Returns `fallback` for a name the engine does not have a readout for.
+    float drivenControlValue (const std::string& name, float fallback);
+
     // ---- external control (see ControlServer.h) ----
     // Called from the control server thread after it writes a control, so the host's
     // copy of the parameter follows. Deferred to the message thread because
@@ -183,6 +202,10 @@ private:
 
     std::unique_ptr<ControlServer> controlServer;
     juce::SpinLock hostNotifyLock;
+    // Cached by drivenControlValue(); see the note there.
+    vital::output_map modulationReadouts;
+    vital::output_map polyModulationReadouts;
+    bool modulationReadoutsFetched = false;
     std::map<std::string, float> pendingHostNotifications;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OpenSynthAudioProcessor)
