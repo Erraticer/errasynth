@@ -57,7 +57,7 @@ and may be given before or after the subcommand.
 
 ## The MCP server
 
-`opensynth_mcp.py` exposes the same thing as 17 native tools, so an MCP-capable
+`opensynth_mcp.py` exposes the same thing as 18 native tools, so an MCP-capable
 agent can call them directly instead of shelling out:
 
 | tool | what it does |
@@ -69,6 +69,7 @@ agent can call them directly instead of shelling out:
 | `list_modulation_sources` / `list_modulation_destinations` / `list_modulation_connections` | the matrix |
 | `connect_modulation` / `set_modulation` / `disconnect_modulation` | make the patch move |
 | `import_preset` / `get_preset_name` | `.fxp` (Serum 1), `.SerumPreset` (Serum 2), `.vital` |
+| `analyze_preset` | render it offline and read back level, spectrum and stereo |
 | `editor_settings` | read or set the editor preferences in `settings.json` |
 | `play_note` / `all_notes_off` | audition what you changed |
 
@@ -86,6 +87,69 @@ Claude Desktop / Claude Code style config:
 ```
 
 Pin one instance by adding `"env": {"OPEN_SYNTH_PORT": "9766"}`.
+
+## Closing the loop: `analyze_preset`
+
+Without it an agent can only act open-loop — write a parameter, assume it worked,
+report success. `analyze_preset` is the only tool that sees the audio, so it is
+what turns "I set the knob" into "the sound actually moved".
+
+It renders the loaded patch offline (or imports `path` first, so one call covers
+"load this and tell me what it sounds like") and returns `rmsDb` / `peakDb` /
+`crest`, `zcr`, `attackMs`, `centroidHz` / `bandwidthHz`, `bandsDb` (8 log bands
+from 40 Hz up), and `midRms` / `sideToMidDb` / `correlation` for stereo, plus
+`fingerprint` — a coarse id over all of them.
+
+It answers **"did this move, and which way"**, not "is this good":
+
+| reading | means |
+|---|---|
+| higher `centroidHz` | brighter |
+| longer `attackMs` | slower to speak |
+| higher `sideToMidDb` | wider |
+| `fingerprint` changed | something moved at all |
+| right level, wrong shape | usually the wavetable did not load |
+| right shape, wrong level | usually the master trim is off |
+
+Two caveats that matter when reading it. The level figures are averaged across
+channels on purpose, so a wide patch does not read as louder than the same patch
+in mono — which also means they are **blind to stereo**; `sideToMidDb` is the
+number that moves for a width, spread or stereo-shifting control.
+
+And the render is **not bit-reproducible**. Repeated renders of one unchanged
+patch do not agree: the reading lands on a small set of values rather than
+scattering freely. Measured on a steady single-oscillator stimulus with a flat
+envelope and no effects, six renders of a frozen configuration gave four
+distinct fingerprints over these readings:
+
+```
+rmsDb      -12.55  -9.08  -6.48  -6.48  -9.11  -6.48     spread 6.07 dB
+centroidHz  444.1  401.5  444.1  444.1  401.5  444.1     spread 42.6 Hz
+```
+
+Two explanations were tested and both were wrong. It is not a leftover
+modulation routing — the matrix was verified empty, and clearing it changed
+nothing. It is not voices left sounding by the previous render either —
+sending an explicit `all_notes_off` between renders did not remove the second
+state, although it did make the tail of the run converge, which is the clue that
+the engine is *settling* rather than behaving randomly. It is also not the MCP
+layer's doing: the client library produces the same set of readings for the same
+command.
+
+The practical rules follow from that, and they are what `verify_mcp_analyze.py`
+implements. Render more than once and compare **medians**. Test a change by
+asking whether its reading falls **outside the set** the unchanged patch
+produces — for a measurement that lands on discrete states, "is this one I
+already get without changing anything" is the only question with an exact
+answer. Keep the size of the margin in mind too: the centroid axis is the
+sharper of the two (42 Hz of scatter under a 444 Hz reading, so a 224 Hz move is
+5x the spread), while `rmsDb` scatters in dB and clears its bar by only about
+1.2x. And `fingerprint` is a hint that something moved, not proof — it differs
+between identical renders. The first render after a parameter change is a step
+transient on top of all this, so discard it as well.
+
+Whether the result sounds *good* is not in any of these numbers. That call
+belongs to the user — the agent should report the readings and let them decide.
 
 ## Why an agent can use this without a manual
 
@@ -237,12 +301,59 @@ by a factor of 100 is caught even though it produces no note at all.
 `verify_width.py` does the same job for the one-parameter case — reverb width —
 where the question is only whether the number on the knob reached the engine.
 
+`verify_mcp_analyze.py` asks the same question of the *agent* surface rather than
+of the audio. It speaks MCP over stdio to `opensynth_mcp.py` and checks, in
+order:
+
+| step | question |
+|---|---|
+| 0 | is the stimulus loud enough for a spectral reading to mean anything? |
+| 1 | is `analyze_preset` in the tool list, and does `initialize` / `tools/list` work? |
+| 2 | does a bad preset path come back as a tool error naming the problem, leaving the server alive? |
+| 3 | do the arguments reach the engine unaltered, does the payload carry the same 28 fields, do its redundant fields still agree with each other, and does it match the client library on some of sixteen flushed pairs? |
+| 4 | how far apart do repeated renders of one unchanged patch land? |
+| 5 | does moving one control move the right number, clear of that scatter? |
+| 6 | does `path=` import first and then measure what it imported? |
+
+Step 3 is the one worth understanding, because the obvious versions of it fail.
+Comparing the tool against the library pairwise on consecutive renders
+**always** disagrees — the engine moves state on every render, so the two calls
+sit one render apart by construction. Comparing sets of states over a finite run
+is a **sampling race**: 6 renders do not saturate a space of 4 states, and 20
+renders gave one path 4 states and the other 3. What does work is a payload that
+checks itself. `rmsDb == 20log10(rms)`, `peakDb == 20log10(peak)`,
+`crest == peak/rms`, `sideRmsDb == 20log10(sideRms)`,
+`sideToMidDb == 20log10(sideRms/midRms)` and
+`samples == requestedSeconds * sampleRate` all hold for whatever the render
+produced, so they hold in every state, and a value that was rescaled, rounded or
+unit-converted on the way through breaks at least one of them — deterministically,
+on the first payload. The paired comparison is kept as a weaker second opinion,
+because it is the only check that compares the two paths value by value; it is a
+coin toss (measured between 1 of 6 and 7 of 16 across four runs), so its bar is
+one match out of sixteen, and every disagreement has to be a whole state flip
+rather than a small structured discrepancy.
+
+It uses a steady single-oscillator stimulus rather than the default patch, for
+the reason in the caution below: the default patch is not a steady signal, so a
+brightness test on it would be measuring scatter.
+
 One caution when measuring, learned the hard way: the **first** offline render
-after a parameter change is a transient. `analyze` is byte-identical from the
-second render on, but the first reports the zero-crossing rate at exactly half and
-spreads the energy across several bands, so a single reading looks like a *wrong*
-answer rather than a stale one. Repeated-measurement code has to discard one
-render before taking its median.
+after a parameter change is a transient. It reports the zero-crossing rate at
+exactly half and spreads the energy across several bands, so a single reading
+looks like a *wrong* answer rather than a stale one. Repeated-measurement code
+has to discard one render before taking its median.
+
+How repeatable the *later* renders are depends on how much of the engine's
+settling the reading can see, which is why two parts of this directory say
+different things about it. Make the stimulus a near-sine and the rest repeat to
+the last digit — `verify_freq_shifter_live.py` gets `110.14` five times running,
+then `440.55` five times running. Read a harmonically rich render instead and
+they land on a small set of discrete states: six renders gave `-6.48 / -9.08 /
+-12.55` dB over two centroids, and longer runs produced four distinct
+fingerprints. Either way the level is stable to about 0.06 dB **within** a state;
+it is the state that moves. So discard one render, take a median, and test a
+change against the *set* of readings the unchanged patch produces rather than
+against a single number — which is what `verify_mcp_analyze.py` does.
 
 `bode_defaults.py` reads like a hack and is not. Serum writes only the parameters
 that differ from its defaults, so if one extreme of a parameter's range has never

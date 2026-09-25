@@ -25,6 +25,7 @@ Tools
   disconnect_modulation      unwire
   import_preset              load a .fxp / .SerumPreset / .vital
   get_preset_name            current preset
+  analyze_preset             offline-render it and read back level / spectrum / stereo
   editor_settings            read (or set) the editor preferences
   play_note                  audition: hold a note for N seconds
   all_notes_off              panic
@@ -103,7 +104,7 @@ def tool_list_parameters(args: dict) -> str:
     params = client.schema(prefix)
     if args.get("names_only"):
         return _as_text([p["name"] for p in params])
-    # Default to the compact form: an agent rarely needs all 772 values up front,
+    # Default to the compact form: an agent rarely needs all 785 values up front,
     # and dumping them all wastes the context window.
     if args.get("values", True) is False:
         for p in params:
@@ -189,6 +190,27 @@ def tool_import_preset(args: dict) -> str:
 
 def tool_get_preset_name(_args: dict) -> str:
     return _as_text({"preset": get_client().preset()})
+
+
+def tool_analyze_preset(args: dict) -> str:
+    # The only tool here that looks at the audio rather than the parameters, so
+    # it is what turns "I set the knob" into "the sound actually moved".
+    client = get_client()
+    path = args.get("path")
+    if path and not os.path.isfile(path):
+        raise osx.OpenSynthError("no such file: %s" % path)
+
+    reading = client.analyze(
+        path=path,
+        seconds=float(args.get("seconds", 2.0)),
+        note=int(args.get("note", 60)),
+        velocity=float(args.get("velocity", 0.8)),
+    )
+    # A failed import reports itself in the same payload, so check before
+    # handing back numbers that describe whatever was loaded all along.
+    if not reading.get("ok"):
+        raise osx.OpenSynthError(reading.get("error") or reading.get("message") or "analysis failed")
+    return _as_text(reading)
 
 
 def tool_editor_settings(args: dict) -> str:
@@ -399,6 +421,45 @@ TOOLS = [
         "handler": tool_get_preset_name,
     },
     {
+        "name": "analyze_preset",
+        "description": "Render the patch offline and read back what it actually sounds like: "
+                       "rmsDb / peakDb / crest, zcr, attackMs, centroidHz / bandwidthHz, bandsDb "
+                       "(8 log bands from 40 Hz up), and midRms / sideToMidDb / correlation for "
+                       "stereo, plus 'fingerprint', a coarse id over all of them. It is the only "
+                       "tool that sees the audio, so use it to confirm a change landed rather "
+                       "than assuming it did - and to tell two failures apart: right level but "
+                       "wrong shape usually means the wavetable did not load, right shape but "
+                       "wrong level usually means the master trim is off. It reports direction, "
+                       "not taste: higher centroidHz is brighter, longer attackMs is slower, "
+                       "higher sideToMidDb is wider, and whether the result is any good is the "
+                       "user's call - report the numbers, not a verdict. Read it more than once. "
+                       "The first render after a parameter change is a step transient (half the "
+                       "zero-crossing rate, energy spread over more bands) and looks like a "
+                       "wrong answer rather than a stale one; later renders of one unchanged "
+                       "patch land on a set of discrete states rather than a single value - six "
+                       "of them spanned 6 dB of level and 42 Hz of centroid. So discard the "
+                       "first, compare medians, and only believe a change whose reading falls "
+                       "outside the set of readings the unchanged patch produced. The centroid "
+                       "axis is the sharper one; rmsDb scatters in dB and needs a bigger move. "
+                       "Level figures average the channels, so they are blind to stereo - "
+                       "mid/side is the pair that moves for width or spread. 'fingerprint' can "
+                       "differ between identical renders, so it is a hint that something moved, "
+                       "not proof.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string",
+                         "description": "import this preset first; omit to measure whatever is "
+                                        "already loaded"},
+                "seconds": {"type": "number", "description": "render length 0.05-30, default 2"},
+                "note": {"type": "integer", "description": "MIDI note to render, default 60"},
+                "velocity": {"type": "number", "description": "0-1, default 0.8"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_analyze_preset,
+    },
+    {
         "name": "editor_settings",
         "description": "Read the editor preferences, and optionally change one. They live in "
                        "settings.json beside the plugin's other state and are shared with the "
@@ -486,7 +547,13 @@ def handle(message: dict):
                     "Enum parameters report their allowed labels, so prefer a label over a "
                     "number. To make a sound move, wire a modulation source to a destination "
                     "with connect_modulation rather than just setting a static value, and use "
-                    "play_note to audition the result."
+                    "play_note to audition the result. After changing anything that is supposed "
+                    "to alter the tone, call analyze_preset to confirm it actually did - it is "
+                    "the only tool that sees the audio. Throw away the first render (it is a "
+                    "step transient), then render a few more and compare medians: identical "
+                    "renders of one patch do not agree, so a single number proves nothing. It "
+                    "reports direction, not taste: leave the verdict on whether the sound is "
+                    "good to the user."
                 ),
             })
             return
