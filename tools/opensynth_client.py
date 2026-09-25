@@ -249,6 +249,14 @@ class Client:
     def preset(self) -> str:
         return self.call(cmd="preset")["preset"]
 
+    def settings(self, **values) -> dict:
+        """Read, and optionally write, the editor preferences.
+
+        They live in %APPDATA%/OpenSynth/settings.json and are shared with the
+        editor, so a script can configure the same switch a user clicks.
+        """
+        return self.call(cmd="settings", **values)
+
     def import_preset(self, path: str) -> dict:
         return self.call(cmd="import", path=path)
 

@@ -25,6 +25,7 @@ Tools
   disconnect_modulation      unwire
   import_preset              load a .fxp / .SerumPreset / .vital
   get_preset_name            current preset
+  editor_settings            read (or set) the editor preferences
   play_note                  audition: hold a note for N seconds
   all_notes_off              panic
 
@@ -188,6 +189,14 @@ def tool_import_preset(args: dict) -> str:
 
 def tool_get_preset_name(_args: dict) -> str:
     return _as_text({"preset": get_client().preset()})
+
+
+def tool_editor_settings(args: dict) -> str:
+    # Only send what was actually given: the command rewrites only the keys it
+    # receives and answers with the whole document, so omitting a key is how you
+    # read without changing anything.
+    values = {k: v for k, v in args.items() if v is not None}
+    return _as_text(get_client().settings(**values))
 
 
 def tool_play_note(args: dict) -> str:
@@ -388,6 +397,24 @@ TOOLS = [
         "description": "Name of the currently loaded preset.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "handler": tool_get_preset_name,
+    },
+    {
+        "name": "editor_settings",
+        "description": "Read the editor preferences, and optionally change one. They live in "
+                       "settings.json beside the plugin's other state and are shared with the "
+                       "editor, so a script and a user flip the same switch. flagImportGaps "
+                       "decides whether the import report flags itself in the toolbar when an "
+                       "imported preset could not be mapped faithfully - the report stays "
+                       "available either way, only the flagging changes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "flagImportGaps": {"type": "boolean",
+                                   "description": "omit to only read the current value"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_editor_settings,
     },
     {
         "name": "play_note",

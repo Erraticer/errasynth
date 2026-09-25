@@ -136,6 +136,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("import", parents=[common], help="load a .fxp / .SerumPreset / .vital preset")
     p.add_argument("path")
 
+    p = sub.add_parser("settings", parents=[common],
+                       help="read (or set) the editor preferences in settings.json")
+    p.add_argument("values", nargs="*", metavar="KEY=VALUE", help="e.g. flagImportGaps=false")
+
     p = sub.add_parser("note", parents=[common], help="play a note so you can hear the result")
     p.add_argument("number", type=int)
     p.add_argument("--velocity", type=float, default=0.8)
@@ -203,6 +207,18 @@ def main(argv=None) -> int:
         elif args.command == "preset":
             r = {"ok": True, "preset": client.preset()}
             emit(r, args.human, r["preset"])
+
+        elif args.command == "settings":
+            values = {}
+            for item in args.values:
+                key, sep, raw = item.partition("=")
+                if not sep:
+                    print(json.dumps({"ok": False, "error": "expected KEY=VALUE, got %s" % item}))
+                    return 2
+                values[key] = raw.strip().lower() in ("1", "true", "yes", "on")
+            r = client.settings(**values)
+            emit(r, args.human, "\n".join("%-18s %s" % (k, v)
+                                          for k, v in sorted(r.items()) if k != "ok"))
 
         elif args.command == "list":
             params = client.schema(args.prefix)

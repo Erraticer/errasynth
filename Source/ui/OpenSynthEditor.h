@@ -8,6 +8,7 @@
 #include "PluginProcessor.h"
 #include "OpenSynthLookAndFeel.h"
 #include "OpenSynthTheme.h"
+#include "ImportReportPanel.h"
 #include "ParamPanel.h"
 
 // ============================================================================
@@ -47,11 +48,25 @@ namespace osui
         void refresh();
 
         std::function<void()> onImport;
+        // Opens the mapping report. The button is always here; the preference
+        // only decides whether it flags itself when there is something to say,
+        // so switching the flag off never takes the report away.
+        std::function<void()> onReport;
+
+        // Enough of the report for the editor to tell that a new one arrived
+        // without rebuilding it a second time. See updateReportButton.
+        const juce::String& reportStamp() const { return badgeKey_; }
+        int reportTotal() const { return reportTotal_; }
 
     private:
+        void updateReportButton();
+
         OpenSynthAudioProcessor& proc_;
         juce::TextButton import_ { "IMPORT" };
+        juce::TextButton report_ { "REPORT" };
         juce::Label preset_, status_, port_;
+        juce::String badgeKey_;              // cheap fingerprint, see updateReportButton
+        int reportTotal_ = 0;
     };
 
     // ---- the effect rack, visible from every tab ----------------------------
@@ -190,6 +205,8 @@ private:
     void buildPages();
     void chooseAndImport();
     void showStatus();
+    void openReport();
+    void closeReport();
 
     OpenSynthAudioProcessor& proc_;
     OpenSynthLookAndFeel laf_;
@@ -200,8 +217,17 @@ private:
     juce::MidiKeyboardComponent keyboard_;
     std::vector<osui::ParamPage*> pages_;      // owned by the tabs
     osui::MatrixPage* matrixPage_ = nullptr;   // owned by the tabs
+    // The mapping report is an overlay inside the editor's own bounds rather
+    // than a window of its own - see the note in ImportReportPanel.h.
+    std::unique_ptr<osui::ImportReportPanel> reportPanel_;
     std::unique_ptr<juce::FileChooser> chooser_;
     bool draggingOver_ = false;
+    // OPEN_SYNTH_REPORT=1 shows the report as soon as an import has written one.
+    // It exists because the report is opened by clicking a button, and a
+    // button cannot be clicked from a test: PostMessage does not reach JUCE
+    // components, which is the same reason OPEN_SYNTH_TAB is a launch flag.
+    bool autoReport_ = false;
+    juce::String lastReportStamp_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OpenSynthEditor)
 };

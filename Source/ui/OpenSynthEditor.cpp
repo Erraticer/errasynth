@@ -1,4 +1,5 @@
 #include "OpenSynthEditor.h"
+#include "ImportReport.h"
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
 // ============================================================================
@@ -12,6 +13,15 @@ namespace osui
         import_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         import_.onClick = [this] { if (onImport != nullptr) onImport(); };
         addAndMakeVisible (import_);
+
+        // Sits next to IMPORT because it is about the last import, and it is on
+        // the bar rather than on a tab because a preset that lost half its
+        // modulation should be able to say so wherever you happen to be.
+        report_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        report_.setColour (juce::TextButton::textColourOffId,
+                           osui::kBodyText.withAlpha (0.8f));
+        report_.onClick = [this] { if (onReport != nullptr) onReport(); };
+        addAndMakeVisible (report_);
 
         preset_.setFont (osui::valueFont (13.0f));
         preset_.setColour (juce::Label::textColourId, osui::kHeadingText);
@@ -47,6 +57,47 @@ namespace osui
         const juce::String portText = port > 0 ? ("control :" + juce::String (port)) : juce::String();
         if (port_.getText() != portText)
             port_.setText (portText, juce::dontSendNotification);
+
+        updateReportButton();
+    }
+
+    // What the report button says. Three states, not two:
+    //
+    //   nothing to report   a plain REPORT, in the same colour as IMPORT
+    //   mapped differently  "! n" in amber
+    //   lost something      "! n" in red
+    //
+    // The user's preference only silences the last two. It never hides the
+    // button and never empties it, because "stop telling me" and "take away my
+    // way to look" are different requests and only the first was asked for.
+    void PresetBar::updateReportButton()
+    {
+        // refresh() runs at 20 Hz. Rebuilding the report that often would be
+        // wasted work - it can only change when an import rewrites the three
+        // lists - so the rebuild is gated on a cheap fingerprint of them.
+        const juce::String key = juce::String ((int) proc_.lastImportNotes.size()) + "/"
+                               + juce::String ((int) proc_.lastImportDropped.size()) + "/"
+                               + juce::String ((int) proc_.lastImportMissing.size()) + "/"
+                               + proc_.lastImportMessage + "/"
+                               + (osui::UiSettings::get().flagImportGaps() ? "1" : "0");
+        if (key == badgeKey_)
+            return;
+        badgeKey_ = key;
+
+        const auto report = importreport::build (proc_.lastImportNotes,
+                                                 proc_.lastImportDropped,
+                                                 proc_.lastImportMissing);
+        reportTotal_ = report.total;
+        const bool speak = osui::UiSettings::get().flagImportGaps() && ! report.empty();
+        const bool lost = report.worst == importreport::Severity::major;
+
+        report_.setButtonText (speak ? ("! " + juce::String (report.total))
+                                     : juce::String ("REPORT"));
+        report_.setColour (juce::TextButton::buttonColourId,
+                           speak ? (lost ? osui::kDanger : reportui::kMinor) : osui::kHeadingBg);
+        report_.setColour (juce::TextButton::textColourOffId,
+                           speak ? juce::Colour (0xff14171a)
+                                 : osui::kBodyText.withAlpha (0.8f));
     }
 
     void PresetBar::resized()
@@ -55,6 +106,8 @@ namespace osui
         import_.setBounds (r.removeFromLeft (86));
         r.removeFromLeft (12);
         port_.setBounds (r.removeFromRight (112));
+        r.removeFromRight (10);
+        report_.setBounds (r.removeFromRight (74));
         r.removeFromRight (10);
         preset_.setBounds (r.removeFromLeft (juce::jmin (200, r.getWidth() / 2)));
         r.removeFromLeft (12);
@@ -469,6 +522,17 @@ OpenSynthEditor::OpenSynthEditor (OpenSynthAudioProcessor& proc)
 
     addAndMakeVisible (bar_);
     bar_.onImport = [this] { chooseAndImport(); };
+    bar_.onReport = [this] { openReport(); };
+
+    // The report is a child of this editor and is added invisible, so it costs
+    // nothing until it is asked for and can never outlive the window it is
+    // drawn in.
+    reportPanel_ = std::make_unique<osui::ImportReportPanel>();
+    reportPanel_->onClose = [this] { closeReport(); };
+    // Flipping the preference in the panel has to move the badge straight away,
+    // rather than at the next import.
+    reportPanel_->onSettingsChanged = [this] { bar_.refresh(); };
+    addChildComponent (*reportPanel_);
 
     // The rack lets you switch an effect on, or ride its dry/wet, without
     // leaving the tab you are on; its button jumps to the full FX page.
@@ -514,6 +578,7 @@ OpenSynthEditor::OpenSynthEditor (OpenSynthAudioProcessor& proc)
     }
 
     setSize (osui::metrics::kWidth, osui::metrics::kHeight);
+    autoReport_ = std::getenv ("OPEN_SYNTH_REPORT") != nullptr;
     startTimerHz (20);
 }
 
@@ -718,6 +783,15 @@ void OpenSynthEditor::timerCallback()
 
     rack_.refresh();
     bar_.refresh();
+
+    // The import that wrote the report may have come from anywhere - the
+    // button, a dropped file, or the control port - so the trigger is the
+    // report changing, not any one of those paths.
+    if (autoReport_ && bar_.reportTotal() > 0 && bar_.reportStamp() != lastReportStamp_)
+    {
+        lastReportStamp_ = bar_.reportStamp();
+        openReport();
+    }
 }
 
 void OpenSynthEditor::resized()
@@ -727,6 +801,37 @@ void OpenSynthEditor::resized()
     rack_.setBounds (r.removeFromTop (osui::metrics::kRackHeight));
     keyboard_.setBounds (r.removeFromBottom (osui::metrics::kKeyboardHeight));
     tabs_.setBounds (r);
+
+    // Full window, including the bar and the keyboard: the report is about this
+    // preset, and leaving half the editor live underneath it invites edits to a
+    // patch the user is being told is incomplete.
+    if (reportPanel_ != nullptr)
+        reportPanel_->setBounds (getLocalBounds());
+}
+
+void OpenSynthEditor::openReport()
+{
+    if (reportPanel_ == nullptr)
+        return;
+
+    reportPanel_->refreshSettings();
+    reportPanel_->setReport (importreport::build (proc_.lastImportNotes,
+                                                  proc_.lastImportDropped,
+                                                  proc_.lastImportMissing),
+                             proc_.engine().getPresetName());
+    reportPanel_->setVisible (true);
+    reportPanel_->toFront (true);
+    repaint();
+}
+
+void OpenSynthEditor::closeReport()
+{
+    if (reportPanel_ == nullptr)
+        return;
+
+    reportPanel_->setVisible (false);
+    bar_.refresh();          // the preference may have just changed
+    repaint();
 }
 
 void OpenSynthEditor::paint (juce::Graphics& g)

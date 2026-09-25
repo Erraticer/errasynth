@@ -508,8 +508,12 @@ bool OpenSynthAudioProcessor::importSerum2 (const juce::File& f)
 
     missingWavetables = (int) missing.size();
     juce::String msg = "Serum 2  " + f.getFileNameWithoutExtension();
+    // ctx.notes holds four kinds of compromise and only one of them is
+    // "unsupported" (see ImportReport.h for the vocabulary), so the old
+    // "(n unsupported)" here was wrong four times out of five. The editor shows
+    // the breakdown; this line only has to be honest about being a count.
     if (! ctx.notes.empty())
-        msg += "   (" + juce::String ((int) ctx.notes.size()) + " unsupported)";
+        msg += "   (" + juce::String ((int) ctx.notes.size()) + " mapping note(s))";
     if (! missing.empty())
         msg << "   [" << (int) missing.size() << " wavetable ref(s) not found]";
     refreshGui();

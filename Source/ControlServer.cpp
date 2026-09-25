@@ -1,5 +1,6 @@
 #include "ControlServer.h"
 #include "PluginProcessor.h"
+#include "ui/UiSettings.h"           // the editor preferences, see the settings command
 
 #include "synth_parameters.h"
 #include "synth_types.h"
@@ -507,6 +508,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
             Json{{"cmd", "import"}, {"args", "path"}, {"does", "load .fxp / .SerumPreset / .vital"}},
             Json{{"cmd", "analyze"}, {"args", "path?, seconds?, note?, velocity?"}, {"does", "render offline and return a level+spectrum fingerprint of what the preset actually sounds like"}},
             Json{{"cmd", "preset"}, {"does", "current preset name"}},
+            Json{{"cmd", "settings"}, {"args", "flagImportGaps?"}, {"does", "read (and optionally set) the editor preferences in settings.json"}},
             Json{{"cmd", "note"}, {"args", "action=on|off|allOff, note, velocity, channel?"}, {"does", "play the built-in keyboard so you can audition"}},
             Json{{"cmd", "watch"}, {"args", "on, hz?, prefix?"}, {"does", "push {\"event\":\"changed\"} lines as values move"}},
             Json{{"cmd", "ping"}, {"does", "liveness"}}
@@ -840,6 +842,29 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     {
         Json b;
         b["preset"] = processor.engine().getPresetName().toStdString();
+        return finish (b);
+    }
+
+    // ---- editor preferences ----
+    // The import report's flag is a user preference, and a preference that can
+    // only be flipped by clicking is a preference a script cannot set up (or a
+    // test verify). It is the same settings.json the editor writes, so there is
+    // one copy of it and no way for the two to disagree. Reading is always
+    // allowed; writing only touches the keys that were actually sent.
+    if (cmd == "settings")
+    {
+        auto& prefs = osui::UiSettings::get();
+
+        if (request.count ("flagImportGaps"))
+        {
+            const Json& v = request["flagImportGaps"];
+            const bool on = v.is_boolean() ? v.get<bool>() : (v.is_number() && v.get<float>() != 0.0f);
+            prefs.setFlagImportGaps (on);
+        }
+
+        Json b;
+        b["flagImportGaps"] = prefs.flagImportGaps();
+        b["file"] = osui::UiSettings::file().getFullPathName().toStdString();
         return finish (b);
     }
 

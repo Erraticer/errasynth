@@ -45,6 +45,8 @@ python opensynth/tools/opensynth.py setmany filter_1_cutoff=60 filter_1_resonanc
 python opensynth/tools/opensynth.py mod connect lfo_1 filter_1_cutoff --amount 0.5
 python opensynth/tools/opensynth.py mod list
 python opensynth/tools/opensynth.py import "C:/.../Rezz 3.fxp"
+python opensynth/tools/opensynth.py settings                       # editor preferences
+python opensynth/tools/opensynth.py settings flagImportGaps=false  # ...and set one
 python opensynth/tools/opensynth.py note 60 --duration 1.5
 python opensynth/tools/opensynth.py watch --hz 20 --seconds 5
 ```
@@ -55,7 +57,7 @@ and may be given before or after the subcommand.
 
 ## The MCP server
 
-`opensynth_mcp.py` exposes the same thing as 16 native tools, so an MCP-capable
+`opensynth_mcp.py` exposes the same thing as 17 native tools, so an MCP-capable
 agent can call them directly instead of shelling out:
 
 | tool | what it does |
@@ -67,6 +69,7 @@ agent can call them directly instead of shelling out:
 | `list_modulation_sources` / `list_modulation_destinations` / `list_modulation_connections` | the matrix |
 | `connect_modulation` / `set_modulation` / `disconnect_modulation` | make the patch move |
 | `import_preset` / `get_preset_name` | `.fxp` (Serum 1), `.SerumPreset` (Serum 2), `.vital` |
+| `editor_settings` | read or set the editor preferences in `settings.json` |
 | `play_note` / `all_notes_off` | audition what you changed |
 
 Claude Desktop / Claude Code style config:
@@ -141,14 +144,23 @@ to the UI can be checked without a human watching. They need Pillow.
 python tools/shoot_ui.py out [TAB ...]     # launch, click a tab, capture
 python tools/shoot_tabs.py [TAB ...]       # one process per tab, all seven by default
 python tools/verify_rack.py out.png        # drive the FX strip, then capture
+python tools/verify_import_report.py DIR   # the mapping report: panel + preference
 ```
 
 `OPEN_SYNTH_TAB` is read when the editor is built, so `shoot_tabs.py` starts one
 process per page rather than clicking — `PostMessage` does nothing to a JUCE tab bar.
+`OPEN_SYNTH_REPORT=1` is the same trick for the import report: it opens the panel
+as soon as an import has written one, because a button cannot be clicked from a
+test either.
 
 `verify_rack.py` is the pattern worth copying for any control that must agree with
 the engine: write over the control port, **read the values back**, and only then
 photograph. A photo of a widget that never received the write proves nothing.
+
+`verify_import_report.py` also reads a colour off the pixels, for the one thing a
+photo alone cannot settle: the report badge must **change** when the preference
+changes, and "it looks different to me" is not a check. It reads the button's
+dominant fill and converts it back into flagging (warm) or quiet (grey).
 
 Two traps this code already handles:
 
@@ -178,6 +190,16 @@ and takes several presets per launch so one startup covers a batch:
 ```bash
 python tools/explain_import.py "Factory/Arp/ARP - Aardvark.SerumPreset" --grep Bode
 ```
+
+The same notes are what the editor's **import report** shows, so a user who never
+opens a terminal can still find out what an imported preset lost. The vocabulary is
+the converter's own and is not re-invented for the UI: a note's first word is the
+kind, `SerumTables.h`'s filter targets carry a `fidelity` field of `exact` /
+`approximation` / `character` / `unsupported` (measured: 21 / 45 / 14 / 4), a note is
+emitted only when the fidelity is not `exact`, and `conflict` and `unknown` appear
+only at run time. `Source/ImportReport.h` sorts those into two outcomes — what is
+**gone** and what is merely **different** — because that is the split a user acts
+on, and the panel opens the first and folds the second.
 
 A fourth needs no plugin at all, because the answers are in the presets:
 
