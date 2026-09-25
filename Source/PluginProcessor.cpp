@@ -379,10 +379,15 @@ bool OpenSynthAudioProcessor::importFxp (const juce::File& f)
         return failImport ("not a readable .fxp");
 
     const juce::File& root = serumPresetsDir();
-    std::vector<std::string> missing;
+    std::vector<std::string> missing, dropped;
     auto state = fxp2vital::convert (sp, root.getChildFile ("Tables"),
-                                     root.getChildFile ("Noises"), nullptr, &missing);
+                                     root.getChildFile ("Noises"), &dropped, &missing);
     traceImport ("  tables " + wavetableSummary (state["settings"]));
+    lastImportNotes.clear();
+    lastImportDropped.clear();
+    lastImportMissing.clear();
+    for (const auto& d : dropped) lastImportDropped.push_back (juce::String (d));
+    for (const auto& m : missing) lastImportMissing.push_back (juce::String (m));
 
     // SynthBase::loadFromJson only *asks* for a pause - the processBlock already
     // running keeps reading the wavetable we are about to replace. With a large
@@ -433,20 +438,27 @@ bool OpenSynthAudioProcessor::importSerum2 (const juce::File& f)
     if (! serum2::parse (f, patch))
         return failImport (patch.error.isNotEmpty() ? patch.error : juce::String ("not a readable .SerumPreset"));
 
-    // A preset names its wavetables and its noise sample; they live in Serum 2's
-    // own library, except that Serum 2 ships no Noises folder - every noise sample
-    // its presets name is in the Serum 1 library, so that is the fallback root.
+    // A preset names its wavetables and its noise sample.  Wavetables and the
+    // Serum 2 samples it ships live in the Serum 2 pack; the samples it does not
+    // ship are in the Serum 1 library, and neither pack's noise samples are under
+    // a folder called "Noises" - Serum 2's are under Samples/, as .flac.
     const juce::File& s2root = serum2PresetsDir();
     const juce::File& s1root = serumPresetsDir();
     fxp2vital::LibraryRoots roots;
     roots.tables = s2root.getChildFile ("Tables");
-    roots.noises = s2root.getChildFile ("Noises");
+    roots.noises = s2root.getChildFile ("Samples");
     roots.fallbackTables = s1root.getChildFile ("Tables");
     roots.fallbackNoises = s1root.getChildFile ("Noises");
 
     std::vector<std::string> missing;
     serum2::Ctx ctx = serum2::convert (patch, roots, &missing);
     traceImport ("  tables " + wavetableSummary (ctx.settings));
+    lastImportNotes.clear();
+    lastImportDropped.clear();
+    lastImportMissing.clear();
+    for (const auto& n : ctx.notes) lastImportNotes.push_back (juce::String (n));
+    for (const auto& d : ctx.dropped) lastImportDropped.push_back (juce::String (d));
+    for (const auto& m : missing) lastImportMissing.push_back (juce::String (m));
     if (! missing.empty())
         traceImport ("  missing refs " + juce::String ((int) missing.size()));
 
@@ -530,6 +542,13 @@ bool OpenSynthAudioProcessor::importPreset (const juce::File& f)
         return failImport ("file not found");
 
     traceImport ("start  " + f.getFileName());
+
+    // Each path fills these in; clear them first so a .vital import - or a failed
+    // one - cannot leave the previous preset's approximations on the record.
+    lastImportNotes.clear();
+    lastImportDropped.clear();
+    lastImportMissing.clear();
+    missingWavetables = 0;
 
     bool result = false;
     if (serum2::looksLikeSerum2 (f))

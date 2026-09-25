@@ -464,6 +464,15 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
 
     auto finish = [&] (Json b) { for (auto it = body.begin(); it != body.end(); ++it) b[it.key()] = it.value(); return ok (b); };
 
+    // What an import had to approximate, as a list rather than a sentence: a
+    // scan over a library can then rank the gaps instead of counting a string.
+    auto stringArrayJson = [] (const std::vector<juce::String>& v)
+    {
+        Json a = Json::array();
+        for (const auto& s : v) a.push_back (s.toStdString());
+        return a;
+    };
+
     // ---- introspection ----
     if (cmd == "ping")
         return finish (Json::object());
@@ -820,6 +829,9 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
         b["imported"] = okImport;
         b["file"] = file.getFileName().toStdString();
         b["message"] = processor.lastImportMessage.toStdString();
+        b["notes"] = stringArrayJson (processor.lastImportNotes);
+        b["dropped"] = stringArrayJson (processor.lastImportDropped);
+        b["missing"] = stringArrayJson (processor.lastImportMissing);
         if (! okImport) b["ok"] = false;
         return finish (b);
     }
@@ -901,6 +913,9 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
             analysis["file"] = juce::File (path).getFileName().toStdString();
         if (imported)
             analysis["message"] = processor.lastImportMessage.toStdString();
+        analysis["notes"] = stringArrayJson (processor.lastImportNotes);
+        analysis["dropped"] = stringArrayJson (processor.lastImportDropped);
+        analysis["missing"] = stringArrayJson (processor.lastImportMissing);
         return finish (analysis);
     }
 

@@ -316,10 +316,14 @@ namespace fxp2vital
     // without that prefix ("/Analog/Basic Mg.wav"), so the prefix has to be put
     // back before the rest of the ladder applies.
     /// The four wav roots a preset library is resolved against: where it keeps its
-    /// own tables and noises, and the sibling library to fall back on when it does
-    /// not ship the file.  Serum 2 is why the fallback exists - it has no Noises
-    /// folder at all, yet 462 of its presets name a noise sample, all of which live
-    /// in the Serum 1 library.
+    /// own tables and samples, and the sibling library to fall back on when it does
+    /// not ship the file.
+    ///
+    /// Serum 2 is why the fallback exists.  Its noise samples are not under a
+    /// `Noises` folder at all - they live in `Samples/`, as .flac (661 of them,
+    /// plus 167 .wav and 20 .aif) - and the Serum 1 library holds the ones it does
+    /// not ship.  So the Serum 2 import points `noises` at `Samples` and
+    /// `fallbackNoises` at the Serum 1 `Noises` folder.
     struct LibraryRoots
     {
         juce::File tables, noises;
@@ -435,7 +439,11 @@ namespace fxp2vital
         static void index(const juce::File& root, std::map<juce::String, juce::File>& into)
         {
             if (!root.isDirectory()) return;
-            for (const auto& e : juce::RangedDirectoryIterator(root, true, "*.wav",
+            // .flac and .aif matter: Serum 2's pack ships 661 flac and 20 aif under
+            // Samples/ and 69 of its references point at them, all of which used to
+            // be invisible because only *.wav was indexed.
+            for (const auto& e : juce::RangedDirectoryIterator(root, true,
+                                                              "*.wav;*.flac;*.aif;*.aiff;*.ogg",
                                                               juce::File::findFiles))
                 into.emplace(e.getFile().getFileName().toLowerCase(), e.getFile());
         }

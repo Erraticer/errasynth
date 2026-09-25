@@ -33,6 +33,15 @@ import zlib
 
 # ---------------------------------------------------------------- refs in files
 
+# Serum stores references to .wav, .flac and .aif alike; Serum 2's own sample pack is
+# mostly flac, so anything less than this set silently hides most of its samples.
+AUDIO_EXTS = (".wav", ".flac", ".aif", ".aiff", ".ogg")
+
+
+def is_audio(name):
+    return name.lower().endswith(AUDIO_EXTS)
+
+
 # Serum 1 .fxp: three fixed cstring slots inside the zlib blob
 S1_SLOTS = (("oscA", 0x3C08, "tables"), ("oscB", 0x3E08, "tables"),
             ("noise", 0x4008, "noises"))
@@ -77,7 +86,7 @@ def s1_refs(path):
     out = []
     for name, off, folder in S1_SLOTS:
         ref = cstr(blob, off)
-        if ref and ref.lower().endswith(".wav"):
+        if ref and is_audio(ref):
             out.append((name, ref, folder))
     return out
 
@@ -105,7 +114,7 @@ def s2_refs(path):
         elif isinstance(node, list):
             for i, v in enumerate(node):
                 walk(v, "%s[%d]" % (path, i))
-        elif isinstance(node, str) and node.lower().endswith(".wav"):
+        elif isinstance(node, str) and is_audio(node):
             m = S2_WT.match(path)
             if m:
                 out.append(("osc%d" % (int(m.group(1)) + 1), node, "tables"))
@@ -141,7 +150,7 @@ class Lib:
         if root and os.path.isdir(root):
             for dp, _, files in os.walk(root):
                 for f in files:
-                    if not f.lower().endswith(".wav"):
+                    if not is_audio(f):
                         continue
                     full = os.path.join(dp, f)
                     rel = os.path.relpath(full, root).replace(os.sep, "/")
@@ -343,9 +352,10 @@ def main(argv=None):
     s1_tables = Lib(os.path.join(args.serum1, "Tables"))
     s1_noises = Lib(os.path.join(args.serum1, "Noises"))
     s2_tables = Lib(os.path.join(args.serum2, "Tables"), prefixes=("S2 Tables/",))
-    # Serum 2 ships no Noises folder at all, so this index is empty - which is
-    # what the importer sees today, since the Serum 2 path passes no noises root.
-    s2_noises = Lib(os.path.join(args.serum2, "Noises"))
+    # Serum 2's noise samples are not under a "Noises" folder - they live in
+    # Samples/, mostly as .flac.  Pointing the index at Noises made every one of
+    # them look missing even when the pack shipped it.
+    s2_noises = Lib(os.path.join(args.serum2, "Samples"))
 
     roots = {
         "serum1": {"tables": s1_tables, "noises": s1_noises},

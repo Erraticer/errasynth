@@ -72,11 +72,34 @@ namespace serum2
         }
 
         // Serum 2 records which engine an oscillator slot uses.
+        /// Which engine an oscillator is actually using.
+        ///
+        /// There is no `oscType` key - the module carries one sub-block per engine
+        /// (`WTOsc0`, `MultiSampleOsc0`, `SampleOsc0`, `SpectralOsc0`,
+        /// `GranularOsc0`) and the one in use is the one whose `plainParams` is a
+        /// non-empty object.  Reading a key that does not exist meant this always
+        /// came back empty, so the "converted as a wavetable oscillator only" note
+        /// fired for every enabled oscillator and named no engine at all.  Across
+        /// the factory library the real split is 425 wavetable, 118 multisample,
+        /// 25 spectral, 24 granular and 15 sample on oscillator 1 alone.
         std::string oscType(int index) const
         {
+            static const char* const blocks[] = { "WTOsc", "MultiSampleOsc", "SampleOsc",
+                                                  "SpectralOsc", "GranularOsc" };
+            static const char* const names[] = { "kOsc_Wavetable", "kOsc_MultiSample",
+                                                 "kOsc_Sample", "kOsc_Spectral",
+                                                 "kOsc_Granular" };
             const json& m = module("Oscillator" + std::to_string(index));
-            auto it = m.find("oscType");
-            return (it != m.end() && it->is_string()) ? it->get<std::string>() : std::string();
+            for (int i = 0; i < 5; ++i)
+            {
+                auto it = m.find(std::string(blocks[i]) + std::to_string(index));
+                if (it == m.end() || !it->is_object()) continue;
+                auto pp = it->find("plainParams");
+                if (pp != it->end() && pp->is_object() && !pp->empty())
+                    return names[i];
+            }
+            // nothing configured: Serum 2's default engine is the wavetable one
+            return "kOsc_Wavetable";
         }
 
         juce::String presetName() const

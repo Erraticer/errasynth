@@ -102,6 +102,11 @@ public:
     juce::String lastImportMessage { "Init" };
     bool lastImportOk = true;
     int missingWavetables = 0;                 // external refs the last import could not find
+    // What the last import had to approximate or skip, so it is data rather than
+    // a sentence: a scan over the library can rank the gaps instead of guessing.
+    std::vector<juce::String> lastImportNotes;    // substitutions, drops, conflicts
+    std::vector<juce::String> lastImportDropped;  // parameter names Vital has no home for
+    std::vector<juce::String> lastImportMissing;  // external .wav refs that did not resolve
     juce::File lastPresetDir { "C:/Users/weixi/Documents/Xfer/Serum Presets/Presets" };
 
     VitalEngine& engine() { return *vital; }
