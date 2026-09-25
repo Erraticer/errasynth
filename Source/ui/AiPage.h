@@ -152,7 +152,7 @@ public:
 private:
     using Json = nlohmann::json;
 
-    static constexpr int kMaxRounds = 6;    // tool rounds per user message
+    static constexpr int kMaxRounds = 12;   // tool rounds per user message
     static constexpr int kMaxToolChars = 4000;
     static constexpr size_t kKeepMessages = 48;
 
@@ -225,6 +225,15 @@ private:
                   Json { { "note", pNum ("midi note") } }, Json { "note" }),
             tool ("sound_off", "Silence everything (all notes off).", Json::object()),
             tool ("preset", "Name of the currently loaded preset.", Json::object()),
+            tool ("preset_list", "List the preset files in the user's preset folder. "
+                                 "Use them as a style library to learn from.",
+                  Json::object()),
+            tool ("preset_load", "Load a preset file by name from the preset folder. "
+                                 "The study loop: load one, list its parameter family, "
+                                 "read the values, then build on them or restore by "
+                                 "resetting what you change.",
+                  Json { { "name", pStr ("file name from preset_list, e.g. 'Heavy Bass.fxp'") } },
+                  Json { "name" }),
         });
     }
 
@@ -344,7 +353,13 @@ private:
     juce::String describeResult (const Json& result) const
     {
         if (hasKey (result, "error"))
-            return "error";
+        {
+            // The reason is what lets the model correct itself - "unknown
+            // control: xyz" means the name was wrong, not the value.
+            std::string why = result["error"].is_string()
+                ? result["error"].get<std::string>() : result["error"].dump();
+            return juce::String ("error: ") + juce::String (why);
+        }
         if (hasKey (result, "value"))
             return juce::String (result["value"].get<double>(), 3);
         if (hasKey (result, "applied"))
@@ -447,6 +462,14 @@ private:
         else if (name == "sound_off")
         {
             req = { { "cmd", "note" }, { "action", "allOff" } };
+        }
+        else if (name == "preset_list")
+        {
+            req = { { "cmd", "preset" }, { "action", "list" } };
+        }
+        else if (name == "preset_load")
+        {
+            req = { { "cmd", "preset" }, { "action", "load" }, { "name", args["name"] } };
         }
         else if (name == "preset")
         {
@@ -559,10 +582,28 @@ private:
                    "envelopes, LFOs, random generators, macros and a modulation matrix. "
                    "You control it entirely through tools; every set/mod_connect is applied "
                    "immediately and echoed to the user.\n"
+                   "Think like a bold sound designer: when asked for a sound, shape "
+                   "several related parameters, wire modulation (an envelope or LFO "
+                   "into a destination) for movement, and finish by analyzing what "
+                   "you built. One timid set is rarely a finished sound. When the "
+                   "user asks for a style you can study, preset_list + preset_load "
+                   "a reference from their library, read its values with list, then "
+                   "build on them.\n"
+                   "Control families (use as list prefixes): osc_1_ osc_2_ osc_3_ "
+                   "sample_ filter_1_ filter_2_ distortion_ chorus_ phaser_ flanger_ "
+                   "eq_ compressor_ delay_ reverb_ env_1_ .. env_6_ lfo_1_ .. lfo_8_ "
+                   "random_ macro_ voice_ portamento_ polyphony_.\n"
                    "Always read before writing: use list (a prefix narrows it) to see "
                    "ranges, units and enum labels - a numeric value must fit the range, "
                    "enum choices are written as label, not value. Levels are in dB. Use "
                    "analyze to hear a change before describing it. Keep prose short.\n"
+                   "Parameter names are snake_case with a slot number: osc_1_level, "
+                   "osc_1_transpose, filter_1_cutoff, env_1_attack, lfo_1_rate, "
+                   "distortion_drive, distortion_mix, reverb_size. Effect types are "
+                   "enums set by label, e.g. set distortion_type by label: bitcrush, "
+                   "downsample, tube, hardclip. If a set returns 'unknown "
+                   "control', stop guessing: list with a shorter prefix (e.g. "
+                   "'distortion', 'osc_1_') to find the real name first.\n"
                    "Current preset: ")
              + presetName + ". Modulation: " + mods + ".";
     }

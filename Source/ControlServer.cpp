@@ -840,6 +840,74 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
 
     if (cmd == "preset")
     {
+        // The AI page's study loop: list the user's preset library, load one
+        // as a reference, then read its values with list/get. Same import
+        // machinery as cmd "import", just addressed by name in lastPresetDir.
+        if (request.count ("action"))
+        {
+            const std::string action = request["action"].get<std::string>();
+
+            if (action == "list")
+            {
+                const juce::File dir = processor.lastPresetDir;
+                if (! dir.isDirectory())
+                    return fail ("preset dir does not exist: " + dir.getFullPathName());
+
+                static const char* kExts[] = { ".fxp", ".vital", ".json" };
+                Json files = Json::array();
+                for (const auto& ext : kExts)
+                {
+                    juce::Array<juce::File> found;
+                    dir.findChildFiles (found, juce::File::findFiles, false,
+                                        "*" + juce::String (ext));
+                    for (auto& f : found)
+                        files.push_back (Json { { "name", f.getFileName().toStdString() },
+                                                { "bytes", (int64) f.getSize() } });
+                }
+                std::sort (files.begin(), files.end(),
+                           [] (const Json& a, const Json& b)
+                           { return a["name"] < b["name"]; });
+
+                Json b;
+                b["dir"] = dir.getFullPathName().toStdString();
+                b["files"] = files;
+                return finish (b);
+            }
+
+            if (action == "load")
+            {
+                const juce::String name (request.value ("name", std::string()));
+                if (name.isEmpty())
+                    return fail ("missing 'name'");
+                const juce::File file = processor.lastPresetDir.getChildFile (name);
+                if (! file.existsAsFile())
+                    return fail ("no such preset: " + name);
+
+                // Same message-thread hop as cmd "import": the load must not
+                // swap wavetables under the editor's poll thread.
+                bool okImport = false;
+                {
+                    juce::WaitableEvent done;
+                    juce::MessageManager::callAsync ([this, &file, &okImport, &done]
+                    {
+                        okImport = processor.importPreset (file);
+                        done.signal();
+                    });
+                    if (! done.wait (30000))
+                        return fail ("preset load timed out");
+                }
+
+                Json b;
+                b["loaded"] = okImport;
+                b["preset"] = processor.engine().getPresetName().toStdString();
+                b["message"] = processor.lastImportMessage.toStdString();
+                if (! okImport) b["ok"] = false;
+                return finish (b);
+            }
+
+            return fail ("unknown preset action: " + juce::String (action));
+        }
+
         Json b;
         b["preset"] = processor.engine().getPresetName().toStdString();
         return finish (b);
