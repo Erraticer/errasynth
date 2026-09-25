@@ -171,6 +171,42 @@ python tools/scan_conversion_gaps.py    # import the whole library, count the no
 python tools/scan_dead_slots.py D:/vital  # engine slots declared but never wired
 ```
 
+Those are the aggregate view. For one preset — the question you have while fixing
+one thing — use `explain_import.py`, which prints the converter's notes in order
+and takes several presets per launch so one startup covers a batch:
+
+```bash
+python tools/explain_import.py "Factory/Arp/ARP - Aardvark.SerumPreset" --grep Bode
+```
+
+A fourth needs no plugin at all, because the answers are in the presets:
+
+```bash
+python tools/missing_modules.py           # what each unsupported effect carries
+python tools/missing_modules.py Bode      # just the matches
+python tools/missing_modules.py --dump FXBode   # raw JSON of one instance
+```
+
+`missing_modules.py` decodes `.SerumPreset` off disk (`XferJson` container ->
+zstd -> CBOR) and reports, per module type, how many presets use it, the union of
+parameters it carries, and the range each parameter takes in practice. The
+parameter list *is* the specification for adding the module, and the observed
+range says whether a control is normalised or in Hz — so this replaces guessing
+from the converter's own "unsupported" notes, and it costs seconds rather than a
+rebuild. Two things to know about reading it: `plainParams` holds only the
+differences from the module defaults, so a parameter being present means it is
+*not* at its default (and an absent one tells you nothing about its value); and
+`FXSplit*` shows up under its own names because the converter flattens splitters
+into the chain on purpose.
+
+Note every tool that talks to a *running* instance shares one trap: a DAW with an
+older build of the plugin loaded answers on the control port and identifies
+itself as OpenSynth just the same, so a run can silently describe the wrong
+binary. Instances launched here are matched by pid (`shoot_ui.launchStandalone`),
+`explain_import.py` prints which pid, parameter count and version replied, and
+**the host parameter count is the quick fingerprint** — a build missing a newly
+added parameter reports one less.
+
 `scan_conversion_gaps.py` is the one to read first: it imports every preset and
 tallies the converter's own notes, so a gap is reported by the code that hit it
 rather than guessed at. Its output separates gaps by cause, which matters because
@@ -182,10 +218,23 @@ the causes need very different work:
   engine control, so the plugin side comes free too. `reverb.h` declares a
   `kStereoWidth` input that nothing reads — that is the shape of this category.
 - **module absent** — nothing in Vital does this, but it is self-contained DSP.
+  For an effect module this is never purely additive, though: the chain has one
+  instance per type, so the module needs a slot, and the last slot is the ceiling
+  described below. Serum 2's Bode is the only effect module left in this
+  category — everything else on the rack is already converted or flattened on
+  purpose — and it is not small: the manual gives it twelve controls (mono input,
+  shift, range, direction, width, delay, bpm, feedback, balance, blur, mix,
+  level), including a delay inside the feedback path and a diffusion control.
 - **capacity or architecture** — the count of macros, LFOs or effect slots is not
   what this preset needs. `utils.h`'s `kMaxOrderLength = 10` is a hard ceiling on
   effect slots: the chain order is Lehmer-coded into one float, and 11 factorial
   already exceeds a float's 24-bit mantissa. Nine are in use, so one slot is free.
+  Growing the chain has a worked example in the tree: `load_save.cpp` gates a
+  migration on the preset version to re-encode the order, which is what the 0.3.4
+  change did when `kFilterFx` was inserted and the chain went from eight to nine.
+  Note the effect *buses* (rack 1 and 2) are a separate architecture gap of their
+  own — Serum 2's are parallel and Vital's chain is serial, and the converter
+  does not walk them at all.
 
 `scan_dead_slots.py` finds the first category automatically. It reads each
 processor's input enum and counts how often each slot is named anywhere in the
