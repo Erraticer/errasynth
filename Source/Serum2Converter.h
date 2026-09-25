@@ -59,22 +59,37 @@ namespace serum2
         return v > 0.0f ? v * v : 0.0f;
     }
 
-    /// Serum 2's master knob (0..1) -> dB.
-    ///
-    /// The reference implementation reads the stored value as a *cubic* taper
-    /// (60*log10), and its Init-level calibration cannot tell one curve from
-    /// another at the 0.7 default.  Across the factory library it can: 568 of
-    /// 626 presets store a master value at all, the median is 0.227, and a cubic
-    /// curve sends that to 31 dB below Init - 152 presets land below -40 dB,
-    /// which is the "almost silent" a Serum 2 import sounds like.  Plain
-    /// amplitude (20*log10) puts the median at 12 dB below Init, an ordinary
-    /// per-preset trim.
-    ///
-    /// Unverified against Serum 2 itself - nothing on this machine can render a
-    /// reference - so this is deliberately one constant, easy to flip back.
+    /// Serum 2's master knob -> dB.  The stored value is a plain amplitude, not
+    /// a 0..1 knob position: `kParamDirectVol` reaches 1.71, the FX bus volumes
+    /// 2.0, portamento 2.61 s and poly count 32, so `plainParams` holds native
+    /// units.  Serum 1 is the one that stores a normalised knob (hence its cubic
+    /// 60*log10); copying that curve here is what buried the library.
     constexpr float kMasterTaperDbPerDecade = 20.0f;
 
-    /// Master knob (0..1) -> dB, relative to the engine's own full scale.
+    /// Where the knob's "no trim" point sits.
+    ///
+    /// The reference implementation puts it at 0.7 - Serum *1*'s Init position -
+    /// and then subtracts another 3 dB, which measures out 17.5 dB below where
+    /// Serum 1 imports and native Vital presets land (calib_s2_master.py).
+    /// Anchoring on Serum 1's number is the mistake: 0.7 is not Serum 2's norm.
+    /// Serum 2's own factory content says what is.  Every one of the 568 presets
+    /// that stores the key is factory content (third-party packs leave it out),
+    /// and across those the median is 0.227, p95 is 0.62 and the maximum is
+    /// 0.885 - a normal designer spread around ~0.2, with nothing near 1.0.  So
+    /// no absolute reference is recoverable from the file, and centring the knob
+    /// on the library's own median is the honest reading: a typical preset comes
+    /// out at the engine default, exactly like the Serum 1 path (which ignores
+    /// the master entirely), while relative level between presets is preserved.
+    ///
+    /// Measured effect: factory median RMS -35.4 dB -> -22.3 dB, against -17.9 dB
+    /// for the Serum 1 / native-Vital reference band.
+    constexpr float kMasterReference = 0.2267f;
+
+    /// Clamp the resulting trim so an outlier knob cannot drive the output into
+    /// the rails (or to silence) on top of whatever the preset's own gains do.
+    constexpr float kMasterTrimMinDb = -18.0f, kMasterTrimMaxDb = 12.0f;
+
+    /// Knob value -> dB, relative to the engine's own full scale.
     inline float masterDb(float n)
     {
         return n <= 0.0f ? -200.0f : kMasterTaperDbPerDecade * std::log10(n);
@@ -722,14 +737,16 @@ namespace serum2
         Ctx c;
 
         // ---- master volume ----
-        // Same 1.6 dB synth offset as the Serum 1 path, plus the measured
-        // 3.0 dB Serum 2 renders below Serum 1 at identical Init settings.
+        // The knob is a trim around the shipped library's own norm, so a typical
+        // preset lands where the Serum 1 path already lands (the engine default)
+        // and the relative level between presets survives.  See kMasterReference.
         {
             const json g = patch.plainParams("Global0");
             const float master = param(g, "kParamMasterVolume",
                                        serum_tables::s2Default("Global", "kParamMasterVolume", 0.7f));
-            const float mdb = masterDb(std::max(master, 1e-3f)) - masterDb(0.7f)
-                            - serum_tables::kS2LevelOffsetDb;
+            const float mdb = juce::jlimit(kMasterTrimMinDb, kMasterTrimMaxDb,
+                                           masterDb(std::max(master, 1e-3f))
+                                               - masterDb(kMasterReference));
             c.set("volume", dbToVolume(-6.02f + mdb));
         }
 

@@ -2648,6 +2648,12 @@ namespace serum_tables
         return fallback;
     }
 
+    /// Superseded: the reference applied this as "Serum 2 renders 3 dB below
+    /// Serum 1 at equal settings", on top of a master reference of 0.7 that is
+    /// Serum 1's Init, not Serum 2's.  Measured end to end that combination put
+    /// the factory library 17.5 dB below the Serum 1 / native-Vital band, so the
+    /// Serum 2 path now centres the master knob on the library's own median
+    /// instead and this offset is not applied.  Kept for the record.
     constexpr float kS2LevelOffsetDb = 3.0f;
 
     constexpr float kEnvCurveScale = 17.5f;
