@@ -54,6 +54,40 @@ namespace osui
         juce::Label preset_, status_, port_;
     };
 
+    // ---- the effect rack, visible from every tab ----------------------------
+    //  The nine engine effects live on one page, so switching one on or riding
+    //  its dry/wet used to mean leaving whatever you were editing and finding
+    //  your way back. This strip sits under the toolbar and stays put: one cell
+    //  per effect with its on/off LED and its dry/wet, plus a button to the FX
+    //  page for the rest of its controls. It drives the same parameter names the
+    //  FX page drives, so the two views cannot disagree.
+    class FxRackStrip : public juce::Component
+    {
+    public:
+        explicit FxRackStrip (OpenSynthAudioProcessor& proc);
+        void refresh();
+        void resized() override;
+        void paint (juce::Graphics&) override;
+
+        std::function<void()> onOpenFx;
+
+    private:
+        struct Cell
+        {
+            juce::String title;
+            ControlSwitch* on = nullptr;
+            ControlKnob* mix = nullptr;       // null for effects that have no dry/wet
+            juce::Rectangle<int> area;
+        };
+
+        OpenSynthAudioProcessor& proc_;
+        // Controls are owned here but parented to this component, so teardown
+        // order is explicit rather than relying on child ownership.
+        juce::OwnedArray<juce::Component> controls_;
+        std::vector<Cell> cells_;
+        juce::TextButton open_ { "FX  >" };
+    };
+
     // ---- a tab page: a stack of module panels -------------------------------
     //  Panels share the page height in proportion to how many rows they need,
     //  so a page with four fat modules and a page with two thin ones both fill
@@ -161,6 +195,7 @@ private:
     OpenSynthLookAndFeel laf_;
     juce::TooltipWindow tooltips_ { this, 700 };
     osui::PresetBar bar_;
+    osui::FxRackStrip rack_;
     juce::TabbedComponent tabs_ { juce::TabbedButtonBar::TabsAtTop };
     juce::MidiKeyboardComponent keyboard_;
     std::vector<osui::ParamPage*> pages_;      // owned by the tabs

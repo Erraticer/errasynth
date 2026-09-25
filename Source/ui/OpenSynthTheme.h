@@ -95,11 +95,25 @@ namespace osui
     namespace metrics
     {
         constexpr int kBarHeight     = 34;   // top toolbar
+        // The effect rack, under the toolbar and above the tabs. Reaching for
+        // "turn the reverb down" should not cost a tab switch, so the nine
+        // engine effects keep a permanent strip; the rest of each effect's
+        // controls stay on the FX page, one button away.
+        constexpr int kRackHeight    = 52;
         constexpr int kTabHeight     = 30;
         constexpr int kKeyboardHeight = 76;
         constexpr int kPanelHeader   = 22;   // module title strip
         constexpr int kPanelGap      = 6;
         constexpr int kCellPad       = 4;
+
+        // Engine views (waveform, envelope, LFO shape) in a panel header. A
+        // wavetable you cannot see is a wavetable you cannot edit, so these are
+        // sized to read rather than to save a row of knobs - 42px was a thumbnail.
+        // ParamPanel clamps whatever is asked for to the space left over once the
+        // controls have 48px, so a short panel degrades instead of overflowing.
+        constexpr int kWaveView      = 72;   // oscillator wavetable
+        constexpr int kSampleView    = 64;   // noise/sample waveform
+        constexpr int kShapeView     = 52;   // LFO / envelope shape
 
         constexpr int kKnobSize      = 54;   // preferred knob diameter
         // Fixed cost of a knob cell. Every pixel here is a pixel the knob itself

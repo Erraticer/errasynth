@@ -69,6 +69,141 @@ namespace osui
     }
 
     // ========================================================================
+    //  FxRackStrip
+    // ========================================================================
+    //  Height of a cell's title row. The name and the on/off LED share it.
+    static constexpr int kTitleRow = 16;
+
+    FxRackStrip::FxRackStrip (OpenSynthAudioProcessor& proc) : proc_ (proc)
+    {
+        // Every name here is checked against the engine's own control list, so a
+        // rename shows up as a missing cell instead of a dead switch.
+        struct Spec { const char* title; const char* on; const char* mix; Accent accent; };
+        const Spec specs[] = {
+            { "DIST",   "distortion_on", "distortion_mix",  kAccentDistort },
+            { "CHORUS", "chorus_on",     "chorus_dry_wet",  kAccentFx      },
+            { "FLANGE", "flanger_on",    "flanger_dry_wet", kAccentFx      },
+            { "PHASER", "phaser_on",     "phaser_dry_wet",  kAccentFx      },
+            { "COMP",   "compressor_on", "compressor_mix",  kAccentComp    },
+            { "EQ",     "eq_on",         nullptr,           kAccentEq      },
+            { "DELAY",  "delay_on",      "delay_dry_wet",   kAccentDelay   },
+            { "REVERB", "reverb_on",     "reverb_dry_wet",  kAccentReverb  },
+            { "FILTER", "filter_fx_on",  "filter_fx_mix",   kAccentFilter  },
+        };
+
+        for (const auto& spec : specs)
+        {
+            if (detailsFor (std::string (spec.on)) == nullptr)
+                continue;                       // the engine does not have this effect
+
+            Cell cell;
+            cell.title = spec.title;
+
+            auto* sw = new ControlSwitch (proc_, std::string (spec.on), spec.accent.base);
+            controls_.add (sw);
+            addAndMakeVisible (*sw);
+            cell.on = sw;
+
+            if (spec.mix != nullptr && detailsFor (std::string (spec.mix)) != nullptr)
+            {
+                // A knob reused as a horizontal bar: the strip gives the bar a
+                // 20px row, which is enough to see and drag a mix but not to
+                // draw a dial in. The track colours have to be set explicitly -
+                // ControlKnob only sets the rotary ids, and JUCE's linear track
+                // then falls back to a skin default that vanishes against this
+                // background.
+                auto* knob = new ControlKnob (proc_, std::string (spec.mix),
+                                              spec.accent.base, spec.accent.tip);
+                knob->setSliderStyle (juce::Slider::LinearHorizontal);
+                // 50px is the width of the widest readout these parameters
+                // produce ("100.0%"); narrower and the value arrives clipped to
+                // "100.", which is worse than not showing it at all.
+                knob->setTextBoxStyle (juce::Slider::TextBoxRight, false, 50,
+                                       osui::metrics::kKnobValue);
+                knob->setColour (juce::Slider::backgroundColourId,
+                                 osui::kHeadingBg.brighter (0.18f));
+                knob->setColour (juce::Slider::trackColourId,
+                                 spec.accent.base.withAlpha (0.9f));
+                knob->setColour (juce::Slider::thumbColourId, spec.accent.tip);
+                knob->syncFromEngine();
+                knob->updateText();       // setTextBoxStyle() rebuilt the readout
+                controls_.add (knob);
+                addAndMakeVisible (*knob);
+                cell.mix = knob;
+            }
+
+            cells_.push_back (cell);
+        }
+
+        open_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        open_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        open_.onClick = [this] { if (onOpenFx != nullptr) onOpenFx(); };
+        addAndMakeVisible (open_);
+
+        refresh();
+    }
+
+    void FxRackStrip::refresh()
+    {
+        for (auto& cell : cells_)
+        {
+            if (cell.on != nullptr)  cell.on->syncFromEngine();
+            if (cell.mix != nullptr) cell.mix->syncFromEngine();
+        }
+    }
+
+    void FxRackStrip::resized()
+    {
+        auto r = getLocalBounds().reduced (7, 5);
+        open_.setBounds (r.removeFromRight (58).reduced (0, 5));
+        r.removeFromRight (8);
+
+        const int n = (int) cells_.size();
+        if (n == 0)
+            return;
+
+        const int gap = 4;
+        const int cw = (r.getWidth() - (n - 1) * gap) / n;
+        for (auto& cell : cells_)
+        {
+            cell.area = r.removeFromLeft (cw);
+            r.removeFromLeft (gap);
+
+            auto inner = cell.area;
+            // The LED rides the title row, so the full cell width below it
+            // belongs to the dry/wet bar and its readout.
+            auto titleRow = inner.removeFromTop (kTitleRow);
+            if (cell.on != nullptr)
+                cell.on->setBounds (titleRow.removeFromRight (16)
+                                            .withSizeKeepingCentre (14, 14));
+            inner.removeFromTop (3);
+            if (cell.mix != nullptr)
+                cell.mix->setBounds (inner.removeFromTop (20));
+        }
+    }
+
+    void FxRackStrip::paint (juce::Graphics& g)
+    {
+        g.fillAll (osui::kWidgetBg);
+        g.setColour (osui::kBody.withAlpha (0.5f));
+        g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+
+        g.setFont (osui::labelFont (10.5f));
+        for (const auto& cell : cells_)
+        {
+            if (cell.area.isEmpty())
+                continue;
+
+            const bool on = cell.on != nullptr && cell.on->getToggleState();
+            g.setColour (on ? osui::kHeadingText : osui::kOffText);
+            // A module that is off keeps its name dim rather than disappearing:
+            // the strip is also how you find an effect you have not switched on.
+            g.drawText (cell.title, cell.area.withHeight (kTitleRow),
+                        juce::Justification::centredLeft, false);
+        }
+    }
+
+    // ========================================================================
     //  ParamPage
     // ========================================================================
     ParamPanel& ParamPage::addPanel (const juce::String& title,
@@ -319,6 +454,7 @@ OpenSynthEditor::OpenSynthEditor (OpenSynthAudioProcessor& proc)
     : juce::AudioProcessorEditor (&proc),
       proc_ (proc),
       bar_ (proc),
+      rack_ (proc),
       keyboard_ (*proc.engine().getKeyboardState(),
                  juce::MidiKeyboardComponent::horizontalKeyboard)
 {
@@ -327,6 +463,17 @@ OpenSynthEditor::OpenSynthEditor (OpenSynthAudioProcessor& proc)
 
     addAndMakeVisible (bar_);
     bar_.onImport = [this] { chooseAndImport(); };
+
+    // The rack lets you switch an effect on, or ride its dry/wet, without
+    // leaving the tab you are on; its button jumps to the full FX page.
+    addAndMakeVisible (rack_);
+    rack_.onOpenFx = [this]
+    {
+        const auto names = tabs_.getTabbedButtonBar().getTabNames();
+        for (int i = 0; i < names.size(); ++i)
+            if (names[i].equalsIgnoreCase ("FX"))
+                tabs_.setCurrentTabIndex (i);
+    };
 
     tabs_.setTabBarDepth (osui::metrics::kTabHeight);
     tabs_.setOutline (0);
@@ -410,14 +557,16 @@ void OpenSynthEditor::buildPages()
             // short: an OSC panel holds 29 parameters in ~200px of height, and
             // every pixel the picture takes comes off the knobs.
             if (! osui::viewsDisabled())
-                panel.setHeaderView (std::make_unique<osui::WaveView> (proc_, i), 42);
+                panel.setHeaderView (std::make_unique<osui::WaveView> (proc_, i),
+                                     osui::metrics::kWaveView);
         }
         // The noise layer names an external sample, so show which one loaded and
         // its shape - otherwise a missing reference is silent with no explanation.
         auto& samplePanel = addPanel (*page, "SAMPLE", osui::sampleLayout(),
                                       osui::kAccentOsc, "sample_on");
         if (! osui::viewsDisabled())
-            samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_), 42);
+            samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_),
+                                       osui::metrics::kSampleView);
         addPage ("OSC", page, 2);
     }
 
@@ -444,7 +593,8 @@ void OpenSynthEditor::buildPages()
             auto& panel = addPanel (*page, "ENV " + juce::String (i), osui::envLayout (i),
                                     osui::kAccentEnv);
             if (! osui::viewsDisabled())
-                panel.setHeaderView (std::make_unique<osui::EnvCurveView> (proc_, i), 54);
+                panel.setHeaderView (std::make_unique<osui::EnvCurveView> (proc_, i),
+                                     osui::metrics::kShapeView);
         }
         addPage ("ENV", page, 3);
     }
@@ -464,7 +614,8 @@ void OpenSynthEditor::buildPages()
             // The shape is engine state, not a parameter, so the picture is the
             // only place it is visible at all.
             if (! osui::viewsDisabled())
-                panel.setHeaderView (std::make_unique<osui::LfoShapeView> (proc_, i), 40);
+                panel.setHeaderView (std::make_unique<osui::LfoShapeView> (proc_, i),
+                                     osui::metrics::kShapeView);
         }
         for (int i = 5; i <= 8; ++i)
             addPanel (*page, "LFO " + juce::String (i), osui::lfoLayout (i),
@@ -540,6 +691,7 @@ void OpenSynthEditor::timerCallback()
     if (matrixPage_ != nullptr)
         matrixPage_->syncFromEngine();
 
+    rack_.refresh();
     bar_.refresh();
 }
 
@@ -547,6 +699,7 @@ void OpenSynthEditor::resized()
 {
     auto r = getLocalBounds();
     bar_.setBounds (r.removeFromTop (osui::metrics::kBarHeight));
+    rack_.setBounds (r.removeFromTop (osui::metrics::kRackHeight));
     keyboard_.setBounds (r.removeFromBottom (osui::metrics::kKeyboardHeight));
     tabs_.setBounds (r);
 }
