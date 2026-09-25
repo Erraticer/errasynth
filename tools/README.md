@@ -132,6 +132,34 @@ The protocol is plain text, so nothing is needed to debug it:
 printf '{"cmd":"list","prefix":"filter_1_cutoff"}\n' | nc 127.0.0.1 9765
 ```
 
+## Seeing the editor without looking at it
+
+The three scripts below drive the Standalone build and photograph it, so a change
+to the UI can be checked without a human watching. They need Pillow.
+
+```bash
+python tools/shoot_ui.py out [TAB ...]     # launch, click a tab, capture
+python tools/shoot_tabs.py [TAB ...]       # one process per tab, all seven by default
+python tools/verify_rack.py out.png        # drive the FX strip, then capture
+```
+
+`OPEN_SYNTH_TAB` is read when the editor is built, so `shoot_tabs.py` starts one
+process per page rather than clicking — `PostMessage` does nothing to a JUCE tab bar.
+
+`verify_rack.py` is the pattern worth copying for any control that must agree with
+the engine: write over the control port, **read the values back**, and only then
+photograph. A photo of a widget that never received the write proves nothing.
+
+Two traps this code already handles:
+
+- The window is captured with `PrintWindow(PW_RENDERFULLCONTENT)`, not `ImageGrab`,
+  so a full-screen game in the foreground does not end up in the picture.
+- On a 150%-scaled display the frame must come from
+  `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)`. That call returns `0x0`
+  until DWM has composited the new window, and PIL then fails with "cannot write
+  empty image" — so the frame is polled, and a window that still reports nothing
+  is restored and retried once.
+
 ## Notes
 
 - `import` can read any file path. That is fine for a loopback-only, single-user
