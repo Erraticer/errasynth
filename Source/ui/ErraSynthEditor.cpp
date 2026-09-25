@@ -1,5 +1,6 @@
 #include "ErraSynthEditor.h"
 #include "AiPage.h"
+#include "FxPedals.h"
 #include "ImportReport.h"
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
@@ -1311,12 +1312,6 @@ void ErraSynthEditor::buildPages()
         pages_.push_back (page);
     };
 
-    auto addModulePage = [this] (const juce::String& name, osui::ModulePage* page)
-    {
-        tabs_.addTab (name, osui::kPageBg, page, true);
-        modulePages_.push_back (page);
-    };
-
     auto claim = [&claimed] (const osui::Layout& layout)
     {
         for (const auto& group : layout)
@@ -1373,34 +1368,18 @@ void ErraSynthEditor::buildPages()
     }
 
     // ---- FX ----------------------------------------------------------------
-    //  Nine effects behind one small tab strip, so each gets the page's full
-    //  width. Five across was the old shape and it made every panel narrow
-    //  enough that the groups wanting five cells had less width per cell than
-    //  a knob needs.
+    //  The pedalboard. The chain across the top is the real signal order -
+    //  it reads the engine's effect_chain_order and a drag rewrites it - and
+    //  the two-row card under it carries the selected effect's controls, cut
+    //  from the same panel layouts the old sub-tabbed page used so no
+    //  parameter list is maintained twice.
     {
-        auto* page = new osui::ModulePage (proc_);
-        struct Fx { const char* title; const char* prefix; osui::Layout layout;
-                    osui::Accent accent; };
-        const Fx effects[] = {
-            { "DISTORTION", "distortion_", osui::distortionLayout(), osui::kAccentDistort },
-            { "CHORUS",     "chorus_",     osui::chorusLayout(),     osui::kAccentFx      },
-            { "FLANGER",    "flanger_",    osui::flangerLayout(),    osui::kAccentFx      },
-            { "PHASER",     "phaser_",     osui::phaserLayout(),     osui::kAccentFx      },
-            { "COMPRESSOR", "compressor_", osui::compressorLayout(), osui::kAccentComp    },
-            { "EQUALIZER",  "eq_",         osui::equalizerLayout(),  osui::kAccentEq      },
-            { "DELAY",      "delay_",      osui::delayLayout(),      osui::kAccentDelay   },
-            { "REVERB",     "reverb_",     osui::reverbLayout(),     osui::kAccentReverb  },
-            { "SHIFT",      "frequency_shifter_", osui::frequencyShifterLayout(),
-              osui::kAccentFx },
-        };
+        auto* page = new osui::FxPedalsPage (proc_, [this] { tabs_.setCurrentTabIndex (0); });
+        tabs_.addTab ("FX", osui::kPageBg, page, true);
+        fxPedalPages_.push_back (page);
 
-        for (const auto& fx : effects)
-        {
-            page->addModule (fx.title, fx.layout, fx.accent, std::string (fx.prefix) + "on", nullptr);
-            claim (fx.layout);
-        }
-
-        addModulePage ("FX", page);
+        for (const auto& name : osui::fxpedals::claimedParams())
+            claimed.insert (name);
     }
 
     // ---- MODULATION MATRIX -------------------------------------------------
@@ -1463,6 +1442,9 @@ void ErraSynthEditor::timerCallback()
         p->syncFromEngine();
 
     for (auto* p : trainPages_)
+        p->syncFromEngine();
+
+    for (auto* p : fxPedalPages_)
         p->syncFromEngine();
 
     dock_.syncFromEngine();
@@ -1533,6 +1515,9 @@ void ErraSynthEditor::setDropHintVisible (bool on)
         page->setDropHintVisible (on);
 
     for (auto* page : trainPages_)
+        page->setDropHintVisible (on);
+
+    for (auto* page : fxPedalPages_)
         page->setDropHintVisible (on);
 
     // The dock's own knobs take drops too, and it is the one place where the
