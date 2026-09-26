@@ -7,6 +7,7 @@
 #include "UiSettings.h"
 
 #include <array>
+#include <cmath>
 #include <deque>
 #include <stdexcept>
 
@@ -187,6 +188,9 @@ public:
         status_.setColour (juce::Label::textColourId, kOffText);
         status_.setText ("idle", juce::dontSendNotification);
 
+        addAndMakeVisible (dots_);
+        dots_.setVisible (false);
+
         addAndMakeVisible (log_);
         addAndMakeVisible (process_);
         process_.setButtonText ("process");
@@ -246,8 +250,7 @@ public:
         keyEditor_.onTextChange = [this] { UiSettings::get().setAiKey (keyEditor_.getText()); };
 
         push (AiLog::Kind::note,
-              "I can read and change any parameter, wire the modulation matrix, "
-              "and render a note to hear the result.");
+              "I can read and change any parameter and wire the modulation matrix.");
 
         // ERRA_SYNTH_AI_SEND puts the first message straight into the loop, the
         // same way ERRA_SYNTH_TAB lands on a page: a state a test cannot
@@ -292,6 +295,7 @@ public:
         r.removeFromTop (4);
         auto statusRow = r.removeFromBottom (18);
         process_.setBounds (statusRow.removeFromRight (90));
+        dots_.setBounds (statusRow.removeFromRight (24));
         status_.setBounds (statusRow);
         r.removeFromBottom (3);
 
@@ -367,12 +371,6 @@ private:
                   Json { { "source", pStr ("source name") },
                          { "destination", pStr ("parameter name") } },
                   Json { "source", "destination" }),
-            tool ("analyze", "Render a note offline and return level + spectrum. The only "
-                             "way to hear what a change did. Always call this after a sound "
-                             "change you want to judge.",
-                  Json { { "seconds", pNum ("length, default 1.5") },
-                         { "note", pNum ("midi note, default 48") },
-                         { "velocity", pNum ("0..1, default 0.8") } }),
             tool ("note_on", "Play the built-in keyboard so the user hears it live.",
                   Json { { "note", pNum ("midi note") }, { "velocity", pNum ("0..1") } },
                   Json { "note" }),
@@ -389,11 +387,6 @@ private:
                                  "resetting what you change.",
                   Json { { "name", pStr ("file name from preset_list, e.g. 'Heavy Bass.fxp'") } },
                   Json { "name" }),
-            tool ("preset_scan", "Fingerprint several presets at once: load each, record "
-                                 "the parameters that differ from default, then restore "
-                                 "the current state. The way to learn what a whole "
-                                 "library of presets has in common.",
-                  Json { { "count", pNum ("how many to scan, default 10, max 25") } }),
             tool ("library_list", "List folders and files in one of the user's preset "
                                   "libraries (serum | serum2 | vital | errasynth). "
                                   "Explore here before loading anything.",
@@ -633,16 +626,6 @@ private:
                     { "source", args["source"] },
                     { "destination", args["destination"] } };
         }
-        else if (name == "analyze")
-        {
-            req = { { "cmd", "analyze" } };
-            if (opt ("seconds"))
-                req["seconds"] = args["seconds"].get<double>();
-            if (opt ("note"))
-                req["note"] = args["note"].get<double>();
-            if (opt ("velocity"))
-                req["velocity"] = args["velocity"].get<double>();
-        }
         else if (name == "note_on")
         {
             req = { { "cmd", "note" },
@@ -668,12 +651,6 @@ private:
         else if (name == "preset_load")
         {
             req = { { "cmd", "preset" }, { "action", "load" }, { "name", args["name"] } };
-        }
-        else if (name == "preset_scan")
-        {
-            req = { { "cmd", "preset" }, { "action", "scan" } };
-            if (hasKey (args, "count"))
-                req["count"] = args["count"].get<double>();
         }
         else if (name == "library_list")
         {
@@ -816,11 +793,9 @@ private:
                    "immediately and echoed to the user.\n"
                    "Think like a bold sound designer: when asked for a sound, shape "
                    "several related parameters, wire modulation (an envelope or LFO "
-                   "into a destination) for movement, and finish by analyzing what "
-                   "you built. One timid set is rarely a finished sound. When the "
-                   "user asks for a style you can study, preset_scan fingerprints "
-                   "many presets at once and restores your state; preset_load one "
-                   "and read its values with list, then build on them.\n"
+                   "into a destination) for movement. One timid set is rarely a "
+                   "finished sound; preset_load one and read its values with "
+                   "list, then build on them.\n"
                    "Three on-disk libraries are browsable with the library_* tools: "
                    "serum, serum2 and vital (the user points SETUP at the folders; "
                    "empty means the usual Documents location), plus the synth's "
@@ -835,8 +810,8 @@ private:
                    "random_ macro_ voice_ portamento_ polyphony_.\n"
                    "Always read before writing: use list (a prefix narrows it) to see "
                    "ranges, units and enum labels - a numeric value must fit the range, "
-                   "enum choices are written as label, not value. Levels are in dB. Use "
-                   "analyze to hear a change before describing it. Keep prose short.\n"
+                   "enum choices are written as label, not value. Levels are in dB. "
+                   "Keep prose short.\n"
                    "Parameter names are snake_case with a slot number: osc_1_level, "
                    "osc_1_transpose, filter_1_cutoff, env_1_attack, lfo_1_rate, "
                    "distortion_drive, distortion_mix, reverb_size. Effect types are "
@@ -893,6 +868,9 @@ private:
         }
         for (const auto& line : lines)
             log_.append (line.kind, line.text);
+        const bool running = status.contains ("thinking") || status.contains ("working");
+        dots_.setVisible (running);
+        dots_.setRunning (running);
         if (status.isNotEmpty())
             status_.setText (status, juce::dontSendNotification);
     }
@@ -912,7 +890,35 @@ private:
     ErraSynthAudioProcessor& processor_;
     ControlServer& server_;
 
+    // Three dots pulsing in sequence while a request is in flight. The timer
+    // only runs while the dots are visible; pumpCycle flips it from whatever
+    // status text is about to land in the status label.
+    struct ThinkingDots : public juce::Component, private juce::Timer
+    {
+        ThinkingDots() { setInterceptsMouseClicks (false, false); }
+        void paint (juce::Graphics& g) override
+        {
+            const float t = (float) juce::Time::getMillisecondCounterHiRes() / 170.0f;
+            for (int i = 0; i < 3; ++i)
+            {
+                const float a = 0.25f + 0.75f * (0.5f + 0.5f * std::sin (t + i * 1.1f));
+                g.setColour (juce::Colours::white.withAlpha (a * 0.85f));
+                g.fillEllipse (i * 9.0f, (getHeight() - 5.0f) * 0.5f, 5.0f, 5.0f);
+            }
+        }
+        void setRunning (bool on)
+        {
+            if (on == isTimerRunning())
+                return;
+            on ? startTimerHz (20) : stopTimer();
+        }
+
+    private:
+        void timerCallback() override { repaint(); }
+    };
+
     juce::Label status_;
+    ThinkingDots dots_;
     AiLog log_;
     juce::ToggleButton process_;
     juce::TextEditor input_;

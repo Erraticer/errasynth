@@ -512,7 +512,6 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
             Json{{"cmd", "mod"}, {"args", "action=sources|destinations|list|connect|disconnect|set"}, {"does", "the modulation matrix"}},
             Json{{"cmd", "import"}, {"args", "path"}, {"does", "load .fxp / .SerumPreset / .vital"}},
             Json{{"cmd", "save"}, {"args", "path"}, {"does", "write the live state as .vital / .errasynth / .fxp (Serum 1)"}},
-            Json{{"cmd", "analyze"}, {"args", "path?, seconds?, note?, velocity?"}, {"does", "render offline and return a level+spectrum fingerprint of what the preset actually sounds like"}},
             Json{{"cmd", "preset"}, {"does", "current preset name"}},
             Json{{"cmd", "settings"}, {"args", "flagImportGaps?"}, {"does", "read (and optionally set) the editor preferences in settings.json"}},
             Json{{"cmd", "note"}, {"args", "action=on|off|allOff, note, velocity, channel?"}, {"does", "play the built-in keyboard so you can audition"}},
@@ -894,7 +893,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
                 if (! dir.isDirectory())
                     return fail ("preset dir does not exist: " + dir.getFullPathName());
 
-                static const char* kExts[] = { ".fxp", ".vital", ".json" };
+                static const char* kExts[] = { ".fxp", ".vital", ".json", ".errasynth", ".SerumPreset" };
                 Json files = Json::array();
                 for (const auto& ext : kExts)
                 {
@@ -960,7 +959,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
                 if (! dir.isDirectory())
                     return fail ("preset dir does not exist: " + dir.getFullPathName());
 
-                static const char* kExts[] = { ".fxp", ".vital", ".json" };
+                static const char* kExts[] = { ".fxp", ".vital", ".json", ".errasynth", ".SerumPreset" };
                 std::vector<juce::File> files;
                 for (const auto& ext : kExts)
                 {
@@ -1071,6 +1070,14 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     // takes effect at once. Paths from the outside are resolved step by step
     // under the root and ".." is refused, so nothing outside the library can
     // be named.
+    // analyze/render and the preset scan batch are disabled: their render
+    // loops ran on the message thread and froze the whole UI for as long as
+    // the render lasted (processing suspended, so silent too). Bring them
+    // back only from a worker thread that owns the engine.
+    if (cmd == "analyze" || cmd == "render"
+        || (cmd == "preset" && request.value ("action", std::string()) == "scan"))
+        return fail ("analysis tools are disabled (they froze the UI; need a worker thread)");
+
     if (cmd == "library")
     {
         const std::string action = request.value ("action", std::string());
