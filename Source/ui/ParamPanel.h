@@ -475,10 +475,21 @@ namespace osui
         // the sound and one that is not, and the dock's dim band, which is the
         // difference between the half of a source you work in and the half you
         // set once.
+        //
+        // Inside the dim band a mode control - a dropdown or a switch - keeps
+        // full strength while the dials around it dim. A dropdown at half
+        // contrast reads as disabled rather than as secondary, and the mode is
+        // what decides what the dial above it means: "Tempo" against "Hz" is
+        // not a set-once footnote, it is half of what the frequency dial says.
         void applyAlpha()
         {
             for (auto* c : cells_)
-                c->setAlpha (dimmed_ ? 0.5f : (moduleOn_ ? 1.0f : 0.42f));
+            {
+                const bool mode = dynamic_cast<SwitchCell*> (c) != nullptr
+                               || dynamic_cast<ChoiceCell*> (c) != nullptr;
+                c->setAlpha (dimmed_ ? (mode ? 1.0f : 0.5f)
+                                     : (moduleOn_ ? 1.0f : 0.42f));
+            }
         }
 
         static int gridRows (const Row& row, int cols)
