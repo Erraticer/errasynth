@@ -23,6 +23,15 @@ namespace osui
         save_.onClick = [this] { showSaveMenu(); };
         addAndMakeVisible (save_);
 
+        // SETUP opens the overlay that holds what the VOICE and MIX tabs used
+        // to. It sits with the other bar buttons rather than on any page,
+        // because voice management, routing and output are not about one page
+        // - they are the patch as a whole.
+        setup_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        setup_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        setup_.onClick = [this] { if (onSetup != nullptr) onSetup(); };
+        addAndMakeVisible (setup_);
+
         // prev/next walk the same list the browser shows, the way a hardware
         // unit's patch buttons behave: next from the last patch wraps to the
         // first, and an unknown current patch starts the walk at an end.
@@ -253,6 +262,8 @@ namespace osui
         import_.setBounds (r.removeFromLeft (80));
         r.removeFromLeft (8);
         save_.setBounds (r.removeFromLeft (64));
+        r.removeFromLeft (8);
+        setup_.setBounds (r.removeFromLeft (64));
         r.removeFromLeft (12);
         port_.setBounds (r.removeFromRight (112));
         r.removeFromRight (10);
@@ -272,6 +283,65 @@ namespace osui
         g.fillAll (osui::kWidgetBg);
         g.setColour (osui::kBody.withAlpha (0.5f));
         g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+    }
+
+    // ========================================================================
+    //  SettingsOverlay
+    // ========================================================================
+    SettingsOverlay::SettingsOverlay (ErraSynthAudioProcessor& proc) : page_ (proc)
+    {
+        addAndMakeVisible (page_);
+
+        // The six panels the VOICE and MIX tabs used to carry. Grouped here in
+        // one place, three across, in the order a session touches them: how
+        // notes become voices, how voices glide, the two wheels, what comes
+        // out of the synth, what the editor draws, and where each source goes.
+        page_.addPanel ("VOICE",      osui::voiceLayout(),      osui::kAccentVoice);
+        page_.addPanel ("PORTAMENTO", osui::portamentoLayout(), osui::kAccentVoice);
+        page_.addPanel ("WHEELS",     osui::wheelsLayout(),     osui::kAccentVoice);
+        page_.addPanel ("GLOBAL",     osui::globalLayout(),     osui::kAccentVoice);
+        // the wavetable view switches, moved off the oscillator panels
+        page_.addPanel ("DISPLAY",    osui::displayLayout(),    osui::kAccentVoice);
+        page_.addPanel ("ROUTING",    osui::mixLayout(),        osui::kAccentVoice);
+        page_.setGridColumns (3);
+
+        close_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        close_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        close_.onClick = [this] { if (onClose != nullptr) onClose(); };
+        addAndMakeVisible (close_);
+    }
+
+    void SettingsOverlay::paint (juce::Graphics& g)
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.58f));
+
+        g.setColour (osui::kWidgetBg);
+        g.fillRoundedRectangle (card_.toFloat(), 5.0f);
+        g.setColour (osui::kBorder.withAlpha (0.9f));
+        g.drawRoundedRectangle (card_.toFloat(), 5.0f, 1.0f);
+
+        g.setFont (osui::valueFont (12.5f));
+        g.setColour (osui::kHeadingText);
+        g.drawText ("SETUP", header_.removeFromLeft (80),
+                    juce::Justification::centredLeft, false);
+        g.setFont (osui::labelFont (10.5f));
+        g.setColour (osui::kBodyText.withAlpha (0.6f));
+        g.drawText ("voice, glide, wheels, output, routing", header_,
+                    juce::Justification::centredRight, false);
+    }
+
+    void SettingsOverlay::resized()
+    {
+        auto area = getLocalBounds();
+        card_ = juce::Rectangle<int> (juce::jmin (1020, area.getWidth() - 40),
+                                      juce::jmin (area.getHeight() - 40, 620))
+                    .withCentre (area.getCentre());
+
+        auto body = card_.reduced (14, 10);
+        header_ = body.removeFromTop (22);
+        body.removeFromTop (6);
+        close_.setBounds (header_.removeFromRight (70).removeFromBottom (20));
+        page_.setBounds (body);
     }
 
     // ========================================================================
@@ -1359,6 +1429,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     addAndMakeVisible (bar_);
     bar_.onImport = [this] { chooseAndImport(); };
     bar_.onReport = [this] { openReport(); };
+    bar_.onSetup = [this] { openSettings(); };
 
     // The report is a child of this editor and is added invisible, so it costs
     // nothing until it is asked for and can never outlive the window it is
@@ -1430,6 +1501,11 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
                 tabs_.setCurrentTabIndex (i);
     }
 
+    // ERRA_SYNTH_SETUP=1 lands with the setup overlay open - the overlay has
+    // no tab to select, and a screenshot test cannot click the bar button.
+    if (std::getenv ("ERRA_SYNTH_SETUP") != nullptr)
+        openSettings();
+
     setSize (osui::metrics::kWidth, osui::metrics::kHeight);
     autoReport_ = std::getenv ("ERRA_SYNTH_REPORT") != nullptr;
     // 30 Hz, not 20: the sync pass is diff-guarded, so the cost of the extra
@@ -1448,28 +1524,6 @@ ErraSynthEditor::~ErraSynthEditor()
 void ErraSynthEditor::buildPages()
 {
     std::set<std::string> claimed;
-
-    // Adds a panel and remembers which parameters it took, so the catch-all
-    // group at the end can find whatever nothing else claimed.
-    auto addPanel = [&claimed] (osui::ParamPage& page, const juce::String& title,
-                                const osui::Layout& layout, osui::Accent accent,
-                                const std::string& onParam = std::string()) -> osui::ParamPanel&
-    {
-        auto& panel = page.addPanel (title, layout, accent, onParam);
-        for (const auto& group : layout)
-            for (const auto& name : group.params)
-                claimed.insert (name);
-        if (! onParam.empty())
-            claimed.insert (onParam);
-        return panel;
-    };
-
-    auto addPage = [this] (const juce::String& name, osui::ParamPage* page, int gridColumns)
-    {
-        page->setGridColumns (gridColumns);
-        tabs_.addTab (name, osui::kPageBg, page, true);
-        pages_.push_back (page);
-    };
 
     auto claim = [&claimed] (const osui::Layout& layout)
     {
@@ -1493,14 +1547,15 @@ void ErraSynthEditor::buildPages()
     //  only because every module's knobs got the page's full width; the column
     //  layout buys the filters into the same glance as the oscillators, and the
     //  fixed-n row arithmetic in ModuleColumn is what makes 27px cells legible.
-    //  The routing controls (`*_destination`) moved to the MIX page.
+    //  The routing controls (`*_destination`) live behind the SETUP
+    //  overlay, next to the other patch-wide controls.
     {
         auto* page = new osui::ModuleTrainPage (proc_);
         tabs_.addTab ("OSC", osui::kPageBg, page, true);
         trainPages_.push_back (page);
 
-        // Same bookkeeping the panel pages do: the catch-all on the last page
-        // must not offer a second copy of anything the train already placed.
+        // Same bookkeeping the panel pages do: the catch-all on the SETUP
+        // overlay must not offer a second copy of anything the train placed.
         for (const auto& spec : osui::sourceColumns())
         {
             if (! spec.onParam.empty())
@@ -1511,19 +1566,6 @@ void ErraSynthEditor::buildPages()
                 for (const auto& name : group.second)
                     claimed.insert (name);
         }
-    }
-
-    // ---- MIX ---------------------------------------------------------------
-    //  New page for what the train's columns do not show: where each sound
-    //  source goes. This is also the honest answer to `filter_fx_filter_input`
-    //  - the name is in the parameter table but the engine never creates the
-    //  control (one of the twenty-two), so the MIX page does not name it and
-    //  `param_coverage.py --live` stays the check that would catch anyone who
-    //  does.
-    {
-        auto* page = new osui::ParamPage (proc_);
-        addPanel (*page, "ROUTING", osui::mixLayout(), osui::kAccentVoice);
-        addPage ("MIX", page, 1);
     }
 
     // ---- FX ----------------------------------------------------------------
@@ -1550,20 +1592,28 @@ void ErraSynthEditor::buildPages()
                 claimed.insert (kv.first);
     }
 
-    // ---- VOICE + everything else -------------------------------------------
+    // ---- SETUP overlay: the former VOICE and MIX tabs -----------------------
     //  The macros are the dock's now, so they are not repeated here. Everything
-    //  else that is not a source or an effect lives on this page, including the
-    //  catch-all group that guarantees the editor cannot silently lose a
-    //  parameter when the engine gains one.
+    //  else that is not a source or an effect lives behind the SETUP button:
+    //  none of it is something a patch edit reaches for every minute, and two
+    //  half-empty tabs were two places to look before finding none of it.
+    //  The catch-all group comes along too, so the editor still cannot
+    //  silently lose a parameter when the engine gains one.
     {
-        auto* page = new osui::ParamPage (proc_);
-        addPanel (*page, "VOICE",      osui::voiceLayout(),      osui::kAccentVoice);
-        addPanel (*page, "PORTAMENTO", osui::portamentoLayout(), osui::kAccentVoice);
-        addPanel (*page, "WHEELS",     osui::wheelsLayout(),     osui::kAccentVoice);
-        addPanel (*page, "GLOBAL",     osui::globalLayout(),     osui::kAccentVoice);
-        // the wavetable view switches, moved off the oscillator panels
-        addPanel (*page, "DISPLAY",    osui::displayLayout(),    osui::kAccentVoice);
+        settingsPanel_ = std::make_unique<osui::SettingsOverlay> (proc_);
+        settingsPanel_->onClose = [this] { closeSettings(); };
+        addChildComponent (*settingsPanel_);
 
+        // claim the six panels the overlay built in its constructor
+        claim (osui::voiceLayout());
+        claim (osui::portamentoLayout());
+        claim (osui::wheelsLayout());
+        claim (osui::globalLayout());
+        claim (osui::displayLayout());
+        claim (osui::mixLayout());
+
+        // The catch-all: anything no page, the dock, the train, the pedalboard
+        // or the overlay named gets a home in the overlay rather than nowhere.
         std::vector<std::string> leftover;
         for (const auto& kv : proc_.engine().getControls())
             if (claimed.count (kv.first) == 0)
@@ -1573,10 +1623,12 @@ void ErraSynthEditor::buildPages()
         {
             osui::Layout more;
             more.push_back ({ "MORE", leftover, 0 });
-            addPanel (*page, "MORE", more, osui::kAccentVoice);
+            settingsPanel_->page().addPanel ("MORE", more, osui::kAccentVoice);
         }
 
-        addPage ("VOICE", page, 3);
+        // The editor's sync/drag loops walk pages_; the overlay's page rides
+        // along so its knobs keep tracking the engine while it is open.
+        pages_.push_back (&settingsPanel_->page());
     }
 
     // ---- AI -----------------------------------------------------------------
@@ -1642,6 +1694,11 @@ void ErraSynthEditor::resized()
     // patch the user is being told is incomplete.
     if (reportPanel_ != nullptr)
         reportPanel_->setBounds (getLocalBounds());
+
+    // Same overlay treatment as the report: the whole window, so the page
+    // underneath is out of reach while the setup is being edited.
+    if (settingsPanel_ != nullptr)
+        settingsPanel_->setBounds (getLocalBounds());
 }
 
 // ---- modulation drag, seen from the container ------------------------------
@@ -1733,6 +1790,25 @@ void ErraSynthEditor::closeReport()
 
     reportPanel_->setVisible (false);
     bar_.refresh();          // the preference may have just changed
+    repaint();
+}
+
+void ErraSynthEditor::openSettings()
+{
+    if (settingsPanel_ == nullptr)
+        return;
+
+    settingsPanel_->setVisible (true);
+    settingsPanel_->toFront (true);
+    repaint();
+}
+
+void ErraSynthEditor::closeSettings()
+{
+    if (settingsPanel_ == nullptr)
+        return;
+
+    settingsPanel_->setVisible (false);
     repaint();
 }
 

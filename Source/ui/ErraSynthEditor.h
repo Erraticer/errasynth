@@ -68,6 +68,10 @@ namespace osui
         // only decides whether it flags itself when there is something to say,
         // so switching the flag off never takes the report away.
         std::function<void()> onReport;
+        // Opens the SETUP overlay: everything that used to be the VOICE and MIX
+        // tabs. A button on the bar rather than a tab, because none of those
+        // controls are ones a patch edit reaches for every minute.
+        std::function<void()> onSetup;
 
         // Enough of the report for the editor to tell that a new one arrived
         // without rebuilding it a second time. See updateReportButton.
@@ -88,6 +92,7 @@ namespace osui
         ErraSynthAudioProcessor& proc_;
         juce::TextButton import_ { "IMPORT" };
         juce::TextButton save_ { "SAVE" };
+        juce::TextButton setup_ { "SETUP" };
         juce::TextButton prev_ { "<" };
         juce::TextButton next_ { ">" };
         juce::TextButton report_ { "REPORT" };
@@ -151,6 +156,34 @@ namespace osui
         juce::OwnedArray<ParamPanel> panels_;
         std::vector<ParamPanel*> entries_;
         int gridCols_ = 1;
+    };
+
+    // ---- the SETUP overlay ----------------------------------------------------
+    //  Everything that is about the patch as a whole rather than about one
+    //  sound source: voice management, glide, the wheels, output/system, the
+    //  wavetable view switches, and where each source routes. These used to be
+    //  two tabs of their own (VOICE and MIX), and both read as half-empty
+    //  pages you visit once a session - so they became an overlay behind a
+    //  SETUP button on the bar, the same shape as the import report.
+    class SettingsOverlay : public juce::Component
+    {
+    public:
+        explicit SettingsOverlay (ErraSynthAudioProcessor& proc);
+
+        // The catch-all MORE panel is added by the editor, after every other
+        // page has claimed its parameters - the overlay cannot know what is
+        // left over on its own.
+        ParamPage& page() { return page_; }
+
+        std::function<void()> onClose;
+
+        void paint (juce::Graphics&) override;
+        void resized() override;
+
+    private:
+        ParamPage page_;
+        juce::TextButton close_ { "CLOSE" };
+        juce::Rectangle<int> card_, header_;
     };
 
     // ---- a page that keeps its pictures and switches its knobs --------------
@@ -392,6 +425,8 @@ private:
     void showStatus();
     void openReport();
     void closeReport();
+    void openSettings();
+    void closeSettings();
     void setDropHintVisible (bool on);
 
     // Opens a page by the name on its tab. A connection's menu offers to take
@@ -417,7 +452,7 @@ private:
     osui::ModSourceDock dock_;
     juce::TabbedComponent tabs_ { juce::TabbedButtonBar::TabsAtTop };
     juce::MidiKeyboardComponent keyboard_;
-    std::vector<osui::ParamPage*> pages_;      // owned by the tabs
+    std::vector<osui::ParamPage*> pages_;      // tab-owned, plus the SETUP overlay's page
     std::vector<osui::ModulePage*> modulePages_;   // owned by the tabs
     std::vector<osui::ModuleTrainPage*> trainPages_;   // owned by the tabs
     std::vector<osui::FxPedalsPage*> fxPedalPages_;    // owned by the tabs
@@ -426,6 +461,8 @@ private:
     // The mapping report is an overlay inside the editor's own bounds rather
     // than a window of its own - see the note in ImportReportPanel.h.
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;
+    // Same overlay shape, for the former VOICE and MIX tab contents.
+    std::unique_ptr<osui::SettingsOverlay> settingsPanel_;
     std::unique_ptr<juce::FileChooser> chooser_;
     bool draggingOver_ = false;
     // ERRA_SYNTH_REPORT=1 shows the report as soon as an import has written one.
