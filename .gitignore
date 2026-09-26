@@ -1,6 +1,7 @@
 # ---- build outputs ----
 build/
 build-ninja/
+releases/
 *.obj
 *.pdb
 *.ilk
