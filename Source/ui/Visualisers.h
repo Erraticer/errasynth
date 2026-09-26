@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 #include "ControlCells.h"
@@ -12,6 +14,8 @@
 #include "line_generator.h"
 #include "wavetable.h"
 #include "sample_source.h"
+#include "json/json.h"              // the nlohmann json vendored with vital
+#include "FxpVitalConverter.h"      // fxp2vital::wavetableToJson: .wav -> engine JSON
 
 // ============================================================================
 //  Engine views.
@@ -99,6 +103,11 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.55f));
             g.drawRoundedRectangle (full, 4.0f, 1.0f);
 
+            // A subclass may park a strip of its own (WaveView's selector bar)
+            // above the caption line; the caption follows below it.
+            if (topInset_ > 0)
+                full.removeFromTop ((float) topInset_);
+
             if (captionVisible_ && caption_.isNotEmpty())
             {
                 g.setColour (accent_.base.withAlpha (0.9f));
@@ -141,6 +150,105 @@ namespace osui
         juce::Rectangle<float> plot_;
         juce::String caption_;
         bool captionVisible_ = true;
+        int topInset_ = 0;
+    };
+
+    // The `< name >` strip along a WaveView's top edge. The arrows step through
+    // the synth's own wavetable library in sorted order; the name opens a menu
+    // grouped by the library's top-level folders. A separate component so its
+    // hover states never tangle with the waveform's drag gesture underneath.
+    class WavetableBar : public juce::Component
+    {
+    public:
+        std::function<void()> onPrev, onNext, onBrowse;
+
+        explicit WavetableBar (juce::Colour accent) : accent_ (accent)
+        {
+            auto* prev = new Zone (*this, "<", false);
+            prev->setTooltip ("Previous wavetable");
+            prev->onClick = [this] { if (onPrev) onPrev(); };
+            name_ = new Zone (*this, juce::String(), true);
+            name_->setTooltip ("Wavetable list");
+            name_->onClick = [this] { if (onBrowse) onBrowse(); };
+            auto* next = new Zone (*this, ">", false);
+            next->setTooltip ("Next wavetable");
+            next->onClick = [this] { if (onNext) onNext(); };
+            zones_.add (prev);
+            zones_.add (name_);
+            zones_.add (next);
+            for (auto* z : zones_)
+            {
+                // The waveform underneath drags with the resize cursor; the
+                // bar is a set of buttons and should say so.
+                z->setMouseCursor (juce::MouseCursor::PointingHandCursor);
+                addAndMakeVisible (z);
+            }
+        }
+
+        void setWavetableName (juce::String text)
+        {
+            if (text == name_->text)
+                return;
+            name_->text = std::move (text);
+            name_->repaint();
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            const int arrow = 15;
+            zones_[0]->setBounds (r.removeFromLeft (arrow));
+            zones_[2]->setBounds (r.removeFromRight (arrow));
+            name_->setBounds (r.reduced (1, 0));
+        }
+
+    private:
+        // One hit zone. The name draws as a pill so it reads as clickable; the
+        // arrows are bare glyphs.
+        struct Zone : public juce::Component, public juce::SettableTooltipClient
+        {
+            Zone (WavetableBar& ownerIn, juce::String initial, bool isNameIn)
+                : owner (ownerIn), text (std::move (initial)), isName (isNameIn) {}
+
+            std::function<void()> onClick;
+            juce::String text;
+            bool isName = false;
+            bool hover_ = false;
+
+            void paint (juce::Graphics& g) override
+            {
+                auto r = getLocalBounds().toFloat();
+                if (isName)
+                {
+                    g.setColour (osui::kWidgetBg);
+                    g.fillRoundedRectangle (r, 3.0f);
+                    g.setColour (owner.accent_.withAlpha (hover_ ? 0.85f : 0.40f));
+                    g.drawRoundedRectangle (r, 3.0f, 1.0f);
+                    g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText);
+                    g.setFont (osui::labelFont (10.0f));
+                }
+                else
+                {
+                    g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.55f));
+                    g.setFont (osui::labelFont (12.0f));
+                }
+                g.drawText (text, r, juce::Justification::centred, true);
+            }
+
+            void mouseEnter (const juce::MouseEvent&) override { hover_ = true; repaint(); }
+            void mouseExit (const juce::MouseEvent&) override { hover_ = false; repaint(); }
+            void mouseUp (const juce::MouseEvent& e) override
+            {
+                if (onClick && e.mouseWasClicked())
+                    onClick();
+            }
+
+            WavetableBar& owner;
+        };
+
+        juce::Colour accent_;
+        juce::OwnedArray<Zone> zones_;
+        Zone* name_ = nullptr;
     };
 
     // ========================================================================
@@ -160,6 +268,11 @@ namespace osui
             setInterceptsMouseClicks (true, false);
             setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
             setTooltip ("Drag left and right to scrub the wavetable frame");
+            addAndMakeVisible (bar_);
+            bar_.onPrev = [this] { step (-1); };
+            bar_.onNext = [this] { step (1); };
+            bar_.onBrowse = [this] { browse(); };
+            topInset_ = kBarH + 2;
             syncFromEngine();
         }
 
@@ -205,6 +318,9 @@ namespace osui
 
             const int frame = juce::jlimit (0, frames - 1, juce::roundToInt (frameValue));
 
+            const int version = table->getVersion();
+            const juce::String tableName = juce::String (table->getName()).trim();
+
             // The trail goes **before** the early return, and it fires on the
             // driven value moving as well as on the frame index moving. On a
             // single-frame table - which is what the engine starts with - the
@@ -213,18 +329,25 @@ namespace osui
             // at all, and the question would look unanswerable rather than
             // answered. `driven` against `raw` is the whole of it: equal means
             // nothing is attached, different means the picture is reading what
-            // the audio thread reads.
+            // the audio thread reads. A bar load changes none of those - same
+            // frame 0, same value - so a new table's name (and its frame
+            // count) fire the line too, which is what makes a load visible
+            // to the tests at all. The name is last: it can hold spaces.
             if (moddrag::traceEnabled() && isShowing()
-                && (frame != tracedFrame_ || frameValue != tracedValue_))
+                && (frame != tracedFrame_ || frameValue != tracedValue_
+                    || frames != tracedFrames_ || tableName != tracedName_))
             {
                 tracedFrame_ = frame;
                 tracedValue_ = frameValue;
+                tracedFrames_ = frames;
+                tracedName_ = tableName;
                 moddrag::trace ("wave " + juce::String (frameParam_)
                                 + "  screen " + getScreenBounds().toString()
                                 + "  shown " + juce::String (frame)
                                 + "  driven " + juce::String (frameValue, 4)
                                 + "  raw " + juce::String (engineRawValue (proc_, frameParam_), 4)
-                                + "  frames " + juce::String (frames));
+                                + "  frames " + juce::String (frames)
+                                + "  table " + tableName);
             }
 
             // The frame number alone is not enough: loading a preset can put
@@ -232,8 +355,6 @@ namespace osui
             // The engine bumps a version whenever the table is rebuilt - and the
             // name is compared too, because one 256-frame table swapping for
             // another would otherwise leave the caption naming the old file.
-            const int version = table->getVersion();
-            const juce::String tableName = juce::String (table->getName()).trim();
             if (frame == shownFrame_ && frames == shownFrames_ && version == shownVersion_
                 && tableName == shownName_)
                 return;
@@ -248,15 +369,28 @@ namespace osui
             shownVersion_ = version;
             shownName_ = tableName;
 
-            // A one-frame table is the engine's default, not a broken one, so
-            // say so rather than showing "FRAME 1 / 1" and inviting the question.
-            // The name leads: the wavetable lives outside the preset, so seeing
-            // which one loaded is how a missing or wrong reference shows up.
+            // The selector bar owns the name (and can load from the library
+            // with it), so the caption carries only the position. A one-frame
+            // table is the engine's default, not a broken one - say so rather
+            // than showing "FRAME 1 / 1" and inviting the question.
             const juce::String position = frames > 1
                 ? "FRAME " + juce::String (frame + 1) + " / " + juce::String (frames)
                 : juce::String ("SINGLE FRAME");
-            setCaption (tableName.isEmpty() ? position : tableName + "   " + position);
+            setCaption (position);
+            bar_.setWavetableName (tableName.isEmpty() ? "-" : tableName);
             repaint();
+        }
+
+        void resized() override
+        {
+            // The selector bar takes a strip at the top, the caption keeps its
+            // own line under it, and the waveform takes what is left.
+            auto r = getLocalBounds().reduced (3);
+            bar_.setBounds (r.removeFromTop (kBarH));
+            r.removeFromTop (2);
+            if (captionVisible_)
+                r.removeFromTop ((int) kCaptionH);
+            plot_ = r.toFloat();
         }
 
         void mouseDown (const juce::MouseEvent& e) override { scrubTo ((float) e.position.x); }
@@ -299,6 +433,125 @@ namespace osui
         }
 
     private:
+        // ---- the wavetable library ----------------------------------------
+        // The synth's own Documents/ErraSynth/Wavetables tree, the same root
+        // the AI library tools read. Scanned lazily on first use; a load is
+        // the engine call the control server's wavetable_load action makes,
+        // straight on the message thread (the oscillators read the creator
+        // from here, which is why loads never touch the audio thread).
+        void scanTables()
+        {
+            tables_.clear();
+            juce::Array<juce::File> found;
+            auto root = ErraSynthAudioProcessor::erraSynthWavetablesDir();
+            if (root.isDirectory())
+                root.findChildFiles (found, juce::File::findFiles, true, "*.wav;*.vitaltable");
+            for (auto& f : found)
+                tables_.push_back (f);
+            std::sort (tables_.begin(), tables_.end(),
+                       [] (const juce::File& a, const juce::File& b)
+                       { return a.getFullPathName().toLowerCase()
+                                < b.getFullPathName().toLowerCase(); });
+            scanned_ = true;
+        }
+
+        // -1: the engine's table has no file of its own (a preset-embedded
+        // table, or the initial one), so stepping falls in at an end.
+        int currentIndex()
+        {
+            auto* table = proc_.engine().getWavetable (osc_ - 1);
+            if (table == nullptr || tables_.empty())
+                return -1;
+            const juce::String name = juce::String (table->getName()).trim();
+            if (name.isEmpty())
+                return -1;
+            for (size_t i = 0; i < tables_.size(); ++i)
+                if (tables_[i].getFileNameWithoutExtension() == name)
+                    return (int) i;
+            return -1;
+        }
+
+        void step (int direction)
+        {
+            if (! scanned_)
+                scanTables();
+            if (tables_.empty())
+                return;
+            int i = currentIndex();
+            if (i < 0)
+                i = (direction > 0) ? 0 : (int) tables_.size() - 1;
+            else
+                i = (i + direction + (int) tables_.size()) % (int) tables_.size();
+            loadTable (tables_[(size_t) i]);
+        }
+
+        void browse()
+        {
+            if (! scanned_)
+                scanTables();
+            if (tables_.empty())
+                return;
+
+            auto root = ErraSynthAudioProcessor::erraSynthWavetablesDir();
+            juce::String currentGroup;
+            const int current = currentIndex();
+            if (current >= 0)
+            {
+                const juce::String rel = tables_[(size_t) current].getRelativePathFrom (root)
+                                             .replaceCharacter ('\\', '/');
+                currentGroup = rel.contains ("/")
+                    ? rel.upToFirstOccurrenceOf ("/", false, false)
+                    : juce::String ("Root");
+            }
+
+            // The library's top-level folders become submenus - the several
+            // hundred Serum tables read as pages rather than one endless
+            // list. Column breaks keep a big folder from outrunning the
+            // screen height.
+            std::map<juce::String, juce::PopupMenu> groups;
+            for (size_t i = 0; i < tables_.size(); ++i)
+            {
+                const juce::String rel = tables_[i].getRelativePathFrom (root)
+                                             .replaceCharacter ('\\', '/');
+                juce::PopupMenu& menu = groups[rel.contains ("/")
+                    ? rel.upToFirstOccurrenceOf ("/", false, false)
+                    : juce::String ("Root")];
+                if (menu.getNumItems() > 0 && menu.getNumItems() % 30 == 0)
+                    menu.addColumnBreak();
+                menu.addItem ((int) i + 1,
+                              rel.contains ("/") ? rel.fromFirstOccurrenceOf ("/", false, false) : rel,
+                              true, (int) i == current);
+            }
+
+            juce::PopupMenu top;
+            for (auto& entry : groups)
+                top.addSubMenu (entry.first, entry.second, true, nullptr,
+                                entry.first == currentGroup);
+            top.showMenu (juce::PopupMenu::Options().withTargetComponent (&bar_));
+        }
+
+        void loadTable (const juce::File& file)
+        {
+            nlohmann::json wt;
+            if (file.hasFileExtension (".vitaltable"))
+            {
+                try { wt = nlohmann::json::parse (file.loadFileAsString().toStdString()); }
+                catch (const std::exception&) { wt = nlohmann::json(); }
+                if (! wt.is_object() || wt.count ("groups") == 0)
+                    return;
+            }
+            else
+            {
+                if (! fxp2vital::wavetableToJson (file, file.getFileNameWithoutExtension(), wt))
+                    return;
+            }
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+            creator->jsonToState (wt);
+            syncFromEngine();
+        }
+
         void scrubTo (float x)
         {
             if (shownFrames_ <= 1 || plot_.getWidth() <= 1.0f)
@@ -317,12 +570,18 @@ namespace osui
         int osc_;
         std::string frameParam_;
         std::vector<float> wave_;
+        std::vector<juce::File> tables_;
+        bool scanned_ = false;
+        WavetableBar bar_ { kAccentOsc.base };
+        static constexpr int kBarH = 17;
         int shownFrame_ = -1;
         int shownFrames_ = -1;
         int shownVersion_ = -1;
         int tracedFrame_ = -1;
+        int tracedFrames_ = -1;
         float tracedValue_ = -1.0e9f;
         juce::String shownName_;
+        juce::String tracedName_;
         float sweepX_ = -1.0f;
     };
 
