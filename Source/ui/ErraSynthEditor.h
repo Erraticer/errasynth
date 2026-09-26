@@ -371,7 +371,10 @@ namespace osui
     private:
         struct Row
         {
-            juce::Label cap;
+            juce::Label num;      // "#01"
+            juce::Label src;      // the source name, or "--  empty"
+            juce::Label arrow;    // "->" between the pair, only when connected
+            juce::Label dst;      // the destination name
             ControlKnob* amount = nullptr;
             ControlKnob* power = nullptr;
             ControlSwitch* bipolar = nullptr;
@@ -383,6 +386,7 @@ namespace osui
         void refreshCaptions();
 
         ErraSynthAudioProcessor& proc_;
+        juce::OwnedArray<juce::Label> columnHeaders_;
         juce::Viewport viewport_;
         juce::Component content_;
         // Controls are put into content_ for display but owned here, so the
@@ -390,6 +394,7 @@ namespace osui
         // Rows are held by pointer because juce::Label cannot be copied.
         juce::OwnedArray<juce::Component> controls_;
         std::vector<std::unique_ptr<Row>> rows_;
+        std::vector<bool> connected_;     // per slot: is a connection seated
         juce::String lastCaptionText_;
     };
 }

@@ -435,6 +435,20 @@ namespace osui
     // ========================================================================
     MatrixPage::MatrixPage (ErraSynthAudioProcessor& proc) : proc_ (proc)
     {
+        // The column strip sits on the page, above the scrolling rows, so the
+        // names stay put while the connections scroll under them.
+        const char* columns[] = { "#", "SOURCE", "", "DESTINATION",
+                                  "AMOUNT", "POWER", "BIPOLAR", "STEREO", "BYPASS" };
+        for (int i = 0; i < 9; ++i)
+        {
+            auto* l = columnHeaders_.add (new juce::Label (juce::String(), columns[i]));
+            l->setFont (osui::labelFont (9.0f));
+            l->setColour (juce::Label::textColourId, osui::kOffText);
+            l->setJustificationType (juce::Justification::centredLeft);
+            l->setMinimumHorizontalScale (0.6f);
+            addAndMakeVisible (l);
+        }
+
         viewport_.setViewedComponent (&content_, false);
         viewport_.setScrollBarsShown (true, false);
         addAndMakeVisible (viewport_);
@@ -445,10 +459,21 @@ namespace osui
             auto row = std::make_unique<Row>();
             const std::string base = "modulation_" + std::to_string (i + 1) + "_";
 
-            row->cap.setFont (osui::labelFont (10.0f));
-            row->cap.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.9f));
-            row->cap.setMinimumHorizontalScale (0.6f);
-            content_.addAndMakeVisible (row->cap);
+            auto labelInit = [this] (juce::Label& l, float size)
+            {
+                l.setFont (osui::labelFont (size));
+                l.setMinimumHorizontalScale (0.6f);
+                l.setJustificationType (juce::Justification::centredLeft);
+                content_.addAndMakeVisible (l);
+            };
+            labelInit (row->num, 10.0f);
+            labelInit (row->src, 10.0f);
+            labelInit (row->arrow, 11.0f);
+            row->arrow.setJustificationType (juce::Justification::centred);
+            labelInit (row->dst, 10.0f);
+            row->arrow.setText (juce::String::fromUTF8 ("\xE2\x86\x92"),
+                                juce::dontSendNotification);
+            row->arrow.setColour (juce::Label::textColourId, osui::kOffText);
 
             auto knobFor = [&] (const char* field) -> ControlKnob*
             {
@@ -498,7 +523,7 @@ namespace osui
     void MatrixPage::refreshCaptions()
     {
         const int numSlots = vital::kMaxModulationConnections;
-        std::vector<std::string> text ((size_t) numSlots);
+        std::vector<std::pair<std::string, std::string>> pairs ((size_t) numSlots);
 
         // ModulationConnection carries no slot number of its own, and
         // mod_connections_ is a fixed-size queue indexed by matrix slot, so the
@@ -511,29 +536,54 @@ namespace osui
 
             if (connection != nullptr
                 && ! (connection->source_name.empty() && connection->destination_name.empty()))
-                text[(size_t) slot] = connection->source_name + "  ->  " + connection->destination_name;
+                pairs[(size_t) slot] = { connection->source_name,
+                                         connection->destination_name };
 
             ++slot;
         }
 
         juce::String joined;
-        for (const auto& s : text)
-            joined += juce::String (s) + '|';
+        for (const auto& p : pairs)
+            joined += juce::String (p.first) + '\n' + juce::String (p.second) + '|';
 
         if (joined == lastCaptionText_)
             return;
         lastCaptionText_ = joined;
 
+        connected_.assign (rows_.size(), false);
         for (int i = 0; i < (int) rows_.size(); ++i)
         {
-            const auto& s = text[(size_t) i];
-            const juce::String prefix = "#" + juce::String (i + 1).paddedLeft ('0', 2) + "   ";
-            const juce::String body = s.empty() ? juce::String ("--  empty") : juce::String (s);
-            (*rows_[(size_t) i]).cap.setText (prefix + body, juce::dontSendNotification);
-            (*rows_[(size_t) i]).cap.setColour (
-                juce::Label::textColourId,
-                s.empty() ? osui::kOffText : osui::kBodyText.withAlpha (0.92f));
+            Row& row = *rows_[(size_t) i];
+            const bool has = ! pairs[(size_t) i].first.empty();
+            connected_[(size_t) i] = has;
+
+            row.num.setText ("#" + juce::String (i + 1).paddedLeft ('0', 2),
+                             juce::dontSendNotification);
+            row.num.setColour (juce::Label::textColourId,
+                               has ? osui::kAccentMatrix.base : osui::kOffText);
+            row.src.setText (has ? juce::String (pairs[(size_t) i].first)
+                                 : juce::String ("--  empty"),
+                             juce::dontSendNotification);
+            row.src.setColour (juce::Label::textColourId,
+                               has ? osui::kBodyText.withAlpha (0.92f)
+                                   : osui::kOffText.withAlpha (0.55f));
+            row.dst.setText (juce::String (pairs[(size_t) i].second),
+                             juce::dontSendNotification);
+            row.dst.setColour (juce::Label::textColourId,
+                               osui::kBodyText.withAlpha (0.92f));
+
+            row.arrow.setVisible (has);
+            row.dst.setVisible (has);
+            juce::Component* controls[] = { row.amount, row.power,
+                                            row.bipolar, row.stereo, row.bypass };
+            for (auto* c : controls)
+                if (c != nullptr)
+                    c->setVisible (has);
         }
+
+        // Empty slots collapse, so the rows a connection actually uses get the
+        // room; the layout must follow every change.
+        resized();
     }
 
     void MatrixPage::syncFromEngine()
@@ -550,43 +600,98 @@ namespace osui
 
     void MatrixPage::resized()
     {
-        viewport_.setBounds (getLocalBounds());
+        // One column strip shared by the header and every row: number, source,
+        // arrow, destination, then the five shaping controls on the right. The
+        // destination takes what the fixed columns leave, so the row reads
+        // edge to edge instead of stopping short with dead air after it.
+        constexpr int kPad      = 6;
+        constexpr int kHeaderH  = 20;
+        constexpr int kNumW     = 34;
+        constexpr int kSrcW     = 190;
+        constexpr int kArrowW   = 24;
+        constexpr int kKnobW    = 64;
+        constexpr int kSwitchW  = 50;
+        constexpr int kBypassW  = 58;
+        constexpr int kConnectedH = 34;
+        constexpr int kEmptyH     = 22;
 
-        // One line per connection, the way the rest of the editor reads: the
-        // caption names the pair, the five shaping controls follow it in the
-        // same 34px band a compact knob row takes elsewhere. 52px rows read as
-        // stripes because every slot - connected or not - drew the same air.
-        constexpr int rowHeight = 34;
-        const int width = juce::jmax (420, viewport_.getMaximumVisibleWidth() - 2);
-        content_.setSize (width, (int) rows_.size() * rowHeight + 8);
+        auto area = getLocalBounds();
+        auto header = area.removeFromTop (kHeaderH);
+        viewport_.setBounds (area);
+
+        if (connected_.size() != rows_.size())
+            connected_.assign (rows_.size(), false);
+
+        int contentH = 4;
+        for (bool has : connected_)
+            contentH += has ? kConnectedH : kEmptyH;
+        const int width = juce::jmax (560, viewport_.getMaximumVisibleWidth() - 2);
+        content_.setSize (width, contentH);
+
+        // header: same column walk as a row, left group then right group
+        {
+            juce::Rectangle<int> r = header;
+            auto set = [&r] (juce::Component* c, int w)
+            {
+                if (c != nullptr)
+                    c->setBounds (r.removeFromLeft (w).reduced (1));
+            };
+            set (columnHeaders_[0], kPad + kNumW);   // "#"
+            set (columnHeaders_[1], kSrcW);          // "SOURCE"
+            set (columnHeaders_[2], kArrowW);        // (arrow, unnamed)
+            // The destination header spans the flex cell the rows give the
+            // destination column.
+            const int flexW = juce::jmax (120, header.getWidth() - (kPad + kNumW + kSrcW + kArrowW
+                                                               + kKnobW * 2 + kSwitchW * 2 + kBypassW + kPad));
+            columnHeaders_[3]->setBounds (juce::Rectangle<int> (
+                kPad + kNumW + kSrcW + kArrowW, 0, flexW, kHeaderH));
+            r.removeFromLeft (flexW);   // step over the destination span
+            set (columnHeaders_[4], kKnobW);         // "AMOUNT"
+            set (columnHeaders_[5], kKnobW);         // "POWER"
+            set (columnHeaders_[6], kSwitchW);       // "BIPOLAR"
+            set (columnHeaders_[7], kSwitchW);       // "STEREO"
+            set (columnHeaders_[8], kBypassW);       // "BYPASS"
+            for (int i = 4; i < 9; ++i)
+                columnHeaders_[i]->setJustificationType (juce::Justification::centred);
+        }
 
         int y = 4;
-        for (auto& row : rows_)
+        for (size_t i = 0; i < rows_.size(); ++i)
         {
-            auto r = juce::Rectangle<int> (4, y, content_.getWidth() - 8, rowHeight - 4);
+            Row& row = *rows_[i];
+            const bool has = connected_[i];
+            const int h = has ? kConnectedH : kEmptyH;
 
-            row->cap.setBounds (r.removeFromLeft (juce::jmin (300, r.getWidth() / 2)));
-
-            auto place = [&r] (juce::Component* c, int w)
+            juce::Rectangle<int> r (kPad, y, width - kPad * 2, h);
+            const int flexW = juce::jmax (120, r.getWidth() - (kNumW + kSrcW + kArrowW
+                                                 + kKnobW * 2 + kSwitchW * 2 + kBypassW));
+            row.num.setBounds   (r.removeFromLeft (kNumW));
+            row.src.setBounds   (r.removeFromLeft (kSrcW).reduced (1));
+            row.arrow.setBounds (r.removeFromLeft (kArrowW));
+            row.dst.setBounds   (r.removeFromLeft (flexW).reduced (1));
+            if (row.amount != nullptr)  row.amount->setBounds  (r.removeFromLeft (kKnobW).reduced (1));
+            if (row.power != nullptr)   row.power->setBounds   (r.removeFromLeft (kKnobW).reduced (1));
+            // The switch paints a pill that fills its bounds; 50px of cell
+            // would make it a lamp the size of the row. Centre a 22px one.
+            auto switchCell = [] (juce::Rectangle<int> r)
             {
-                auto cell = r.removeFromLeft (w);
-                if (c != nullptr)
-                    c->setBounds (cell.reduced (1));
+                return r.withSizeKeepingCentre (22, 22);
             };
+            if (row.bipolar != nullptr) row.bipolar->setBounds (switchCell (r.removeFromLeft (kSwitchW)));
+            if (row.stereo != nullptr)  row.stereo->setBounds  (switchCell (r.removeFromLeft (kSwitchW)));
+            if (row.bypass != nullptr)  row.bypass->setBounds  (switchCell (r.removeFromLeft (kBypassW)));
 
-            place (row->amount,  56);
-            place (row->power,   56);
-            place (row->bipolar, 40);
-            place (row->stereo,  40);
-            place (row->bypass,  40);
-
-            y += rowHeight;
+            y += h;
         }
     }
 
     void MatrixPage::paint (juce::Graphics& g)
     {
         g.fillAll (osui::kPageBg);
+
+        // the rule under the column strip: the one line the table needs
+        g.setColour (osui::kBodyText.withAlpha (0.14f));
+        g.fillRect (6, 19, getWidth() - 12, 1);
     }
 
     // ========================================================================
