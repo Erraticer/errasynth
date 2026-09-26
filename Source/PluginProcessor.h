@@ -204,17 +204,21 @@ public:
     int getControlPort() const;                // 0 when the server is off
     ControlServer* getControlServer() const { return controlServer.get(); }
 
+    // Serum's external wavetable / noise library (".../Serum Presets"). A preset
+    // only stores a reference into it, so the folder has to be located at import.
+    // Serum 2 has its own library, laid out the same way. Vital's is the native
+    // one, browsed and loaded by the AI library tools. All three re-derive on
+    // every call so a SETUP edit takes effect without a restart.
+    static const juce::File& serumPresetsDir();
+    static const juce::File& serum2PresetsDir();
+    static const juce::File& vitalPresetsDir();
+
 private:
     void setUpHostParameters();                // one ValueBridge per engine control
     void ensureVitalReady (double sampleRate = 0.0);
     void ensureControlServer();
     bool failImport (const juce::String& why);
     bool succeedImport (const juce::String& what);
-    // Serum's external wavetable / noise library (".../Serum Presets"). A preset
-    // only stores a reference into it, so the folder has to be located at import.
-    // Serum 2 has its own library, laid out the same way.
-    static const juce::File& serumPresetsDir();
-    static const juce::File& serum2PresetsDir();
 
     void handleAsyncUpdate() override;         // flush pending host notifications
 

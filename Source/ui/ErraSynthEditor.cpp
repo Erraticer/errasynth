@@ -305,6 +305,39 @@ namespace osui
         page_.addPanel ("ROUTING",    osui::mixLayout(),        osui::kAccentVoice);
         page_.setGridColumns (3);
 
+        // The library folders the AI's library_* tools browse. Empty means
+        // "find it the usual way"; each edit saves straight into UiSettings
+        // and the next library command resolves from it - no restart.
+        libTitle_.setFont (osui::labelFont (10.5f));
+        libTitle_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.6f));
+        libTitle_.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (libTitle_);
+        for (auto* tag : { &vitalTag_, &serumTag_, &serum2Tag_ })
+        {
+            tag->setFont (osui::labelFont (10.5f));
+            tag->setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.55f));
+            tag->setJustificationType (juce::Justification::centredLeft);
+            addAndMakeVisible (tag);
+        }
+        for (auto* ed : { &vitalDir_, &serumDir_, &serum2Dir_ })
+        {
+            addAndMakeVisible (ed);
+            ed->setMultiLine (false, false);
+            ed->setFont (osui::labelFont (12.0f));
+            ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+            ed->setColour (juce::TextEditor::textColourId, osui::kBodyText);
+            ed->setColour (juce::TextEditor::outlineColourId, osui::kBorder);
+        }
+        vitalDir_.setTextToShowWhenEmpty ("(default: Documents/Vital)", osui::kBodyText.withAlpha (0.3f));
+        serumDir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum Presets)", osui::kBodyText.withAlpha (0.3f));
+        serum2Dir_.setTextToShowWhenEmpty ("(default: Documents/Xfer/Serum 2 Presets)", osui::kBodyText.withAlpha (0.3f));
+        vitalDir_.setText (osui::UiSettings::get().vitalDir(), juce::dontSendNotification);
+        serumDir_.setText (osui::UiSettings::get().serumDir(), juce::dontSendNotification);
+        serum2Dir_.setText (osui::UiSettings::get().serum2Dir(), juce::dontSendNotification);
+        vitalDir_.onTextChange = [this] { osui::UiSettings::get().setVitalDir (vitalDir_.getText().trim()); };
+        serumDir_.onTextChange = [this] { osui::UiSettings::get().setSerumDir (serumDir_.getText().trim()); };
+        serum2Dir_.onTextChange = [this] { osui::UiSettings::get().setSerum2Dir (serum2Dir_.getText().trim()); };
+
         close_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
         close_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         close_.onClick = [this] { if (onClose != nullptr) onClose(); };
@@ -326,22 +359,46 @@ namespace osui
                     juce::Justification::centredLeft, false);
         g.setFont (osui::labelFont (10.5f));
         g.setColour (osui::kBodyText.withAlpha (0.6f));
-        g.drawText ("voice, glide, wheels, output, routing", header_,
+        g.drawText ("voice, glide, wheels, output, routing, libraries", header_,
                     juce::Justification::centredRight, false);
+
+        // the rule above the library row
+        g.setColour (osui::kBorder.withAlpha (0.45f));
+        g.drawHorizontalLine (card_.getBottom() - 39,
+                              (float) (card_.getX() + 14), (float) (card_.getRight() - 14));
     }
 
     void SettingsOverlay::resized()
     {
         auto area = getLocalBounds();
         card_ = juce::Rectangle<int> (juce::jmin (1020, area.getWidth() - 40),
-                                      juce::jmin (area.getHeight() - 40, 620))
+                                      juce::jmin (area.getHeight() - 40, 652))
                     .withCentre (area.getCentre());
 
         auto body = card_.reduced (14, 10);
         header_ = body.removeFromTop (22);
         body.removeFromTop (6);
         close_.setBounds (header_.removeFromRight (70).removeFromBottom (20));
+
+        auto lib = body.removeFromBottom (26);
+        body.removeFromBottom (7);
         page_.setBounds (body);
+
+        libTitle_.setBounds (lib.removeFromLeft (62));
+        lib.removeFromLeft (8);
+        // Tag + inner gap is 58; two 12px gaps between the three groups. The
+        // last editor takes whatever is left, so rounding can never overflow.
+        const int cellW = juce::jmax (140, (lib.getWidth() - 58 * 3 - 12 * 2) / 3);
+        auto place = [&] (juce::Label& tag, juce::TextEditor& ed, int w)
+        {
+            tag.setBounds (lib.removeFromLeft (54));
+            lib.removeFromLeft (4);
+            ed.setBounds (lib.removeFromLeft (w));
+            lib.removeFromLeft (12);
+        };
+        place (vitalTag_, vitalDir_, cellW);
+        place (serumTag_, serumDir_, cellW);
+        place (serum2Tag_, serum2Dir_, juce::jmax (100, lib.getWidth() - 58));
     }
 
     // ========================================================================

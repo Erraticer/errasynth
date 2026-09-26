@@ -184,6 +184,14 @@ namespace osui
         ParamPage page_;
         juce::TextButton close_ { "CLOSE" };
         juce::Rectangle<int> card_, header_;
+
+        // The library folders the AI's library_* tools browse. Empty means
+        // "the usual Documents location"; edited here, saved by UiSettings.
+        juce::Label libTitle_ { "libtitle", "LIBRARY" };
+        juce::Label vitalTag_ { "vitaltag", "VITAL" };
+        juce::Label serumTag_ { "serumtag", "SERUM" };
+        juce::Label serum2Tag_ { "serum2tag", "SERUM2" };
+        juce::TextEditor vitalDir_, serumDir_, serum2Dir_;
     };
 
     // ---- a page that keeps its pictures and switches its knobs --------------

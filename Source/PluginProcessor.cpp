@@ -4,6 +4,7 @@
 #include "ControlServer.h"
 #include "FxpImporter.h"
 #include "FxpVitalConverter.h"
+#include "ui/UiSettings.h"
 #include "FxpExporter.h"
 #include "Serum2Importer.h"
 #include "Serum2Converter.h"
@@ -487,29 +488,44 @@ bool ErraSynthAudioProcessor::succeedImport (const juce::String& what)
 
 // Serum keeps wavetables and noise samples in an external library ("Tables" and
 // "Noises" under the "Serum Presets" folder) - a preset stores a path, never the
-// audio. Find that folder once, preferring an explicit override, then the usual
-// install locations. Returning a missing folder is fine: every reference is then
-// reported as unresolved and the preset still loads, just without that layer.
+// audio. Find that folder on demand, preferring the SETUP override, then an
+// explicit env hook, then the usual install locations. Returning a missing
+// folder is fine: every reference is then reported as unresolved and the preset
+// still loads, just without that layer.
+//
+// The result is remembered but re-derived every call against what the settings
+// now say, so editing the SETUP path takes effect without a restart - the
+// comparison is a couple of string compares, cheaper than a directory scan.
 const juce::File& ErraSynthAudioProcessor::serumPresetsDir()
 {
-    static const juce::File dir = []
-    {
-        juce::StringArray candidates;
-        if (const char* env = std::getenv("ERRA_SYNTH_SERUM_DIR"))
-            if (*env != 0)
-                candidates.add(juce::String::fromUTF8(env));
-        candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                           .getChildFile("Xfer").getChildFile("Serum Presets").getFullPathName());
-        candidates.add("D:/BaiduNetdiskDownload/Serum Presets/Serum Presets");
+    juce::StringArray candidates;
+    const juce::String& setting = osui::UiSettings::get().serumDir();
+    if (setting.isNotEmpty())
+        candidates.add (setting);
+    if (const char* env = std::getenv("ERRA_SYNTH_SERUM_DIR"))
+        if (*env != 0)
+            candidates.add(juce::String::fromUTF8(env));
+    candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                       .getChildFile("Xfer").getChildFile("Serum Presets").getFullPathName());
+    candidates.add("D:/BaiduNetdiskDownload/Serum Presets/Serum Presets");
 
-        for (const auto& c : candidates)
+    static juce::File dir;
+    static juce::String resolved;
+    for (const auto& c : candidates)
+    {
+        const juce::File f(c);
+        if (f.getChildFile("Tables").isDirectory() || f.getChildFile("Noises").isDirectory())
         {
-            const juce::File f(c);
-            if (f.getChildFile("Tables").isDirectory() || f.getChildFile("Noises").isDirectory())
-                return f;
+            if (resolved != c)
+            {
+                dir = f;
+                resolved = c;
+            }
+            return dir;
         }
-        return juce::File();
-    }();
+    }
+    dir = juce::File();
+    resolved = juce::String();
     return dir;
 }
 
@@ -517,23 +533,61 @@ const juce::File& ErraSynthAudioProcessor::serumPresetsDir()
 // in a "S2 Tables" folder inside it). Its presets reference tables the same way.
 const juce::File& ErraSynthAudioProcessor::serum2PresetsDir()
 {
-    static const juce::File dir = []
-    {
-        juce::StringArray candidates;
-        if (const char* env = std::getenv("ERRA_SYNTH_SERUM2_DIR"))
-            if (*env != 0)
-                candidates.add(juce::String::fromUTF8(env));
-        candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                           .getChildFile("Xfer").getChildFile("Serum 2 Presets").getFullPathName());
+    juce::StringArray candidates;
+    const juce::String& setting = osui::UiSettings::get().serum2Dir();
+    if (setting.isNotEmpty())
+        candidates.add (setting);
+    if (const char* env = std::getenv("ERRA_SYNTH_SERUM2_DIR"))
+        if (*env != 0)
+            candidates.add(juce::String::fromUTF8(env));
+    candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                       .getChildFile("Xfer").getChildFile("Serum 2 Presets").getFullPathName());
 
-        for (const auto& c : candidates)
+    static juce::File dir;
+    static juce::String resolved;
+    for (const auto& c : candidates)
+    {
+        const juce::File f(c);
+        if (f.getChildFile("Tables").isDirectory())
         {
-            const juce::File f(c);
-            if (f.getChildFile("Tables").isDirectory())
-                return f;
+            if (resolved != c)
+            {
+                dir = f;
+                resolved = c;
+            }
+            return dir;
         }
-        return juce::File();
-    }();
+    }
+    dir = juce::File();
+    resolved = juce::String();
+    return dir;
+}
+
+// Vital's library ("Wavetables" under its factory folder, packs beside it) is
+// the one the synth speaks natively - a .vitaltable file is already the JSON
+// the engine eats. No folder shape to verify, so the override wins outright
+// and the default is just where Vital puts it.
+const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
+{
+    static juce::File dir;
+    static juce::String resolved;
+
+    juce::String want = osui::UiSettings::get().vitalDir();
+    if (want.isEmpty())
+    {
+        if (const char* env = std::getenv("ERRA_SYNTH_VITAL_DIR"))
+            if (*env != 0)
+                want = juce::String::fromUTF8(env);
+    }
+    if (want.isEmpty())
+        want = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                   .getChildFile("Vital").getFullPathName();
+
+    if (resolved != want)
+    {
+        dir = juce::File(want);
+        resolved = want;
+    }
     return dir;
 }
 

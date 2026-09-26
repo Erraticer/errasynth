@@ -235,6 +235,10 @@ public:
         endpointEditor_.setText (UiSettings::get().aiEndpoint(), juce::dontSendNotification);
         modelEditor_.setText (UiSettings::get().aiModel(), juce::dontSendNotification);
         keyEditor_.setText (UiSettings::get().aiKey(), juce::dontSendNotification);
+        // Test hook: a saved endpoint would win over the mock's 127.0.0.1:8080,
+        // and a test must not depend on (or spend) the user's cloud account.
+        if (const char* forced = std::getenv ("ERRA_SYNTH_AI_ENDPOINT"))
+            endpointEditor_.setText (juce::String (forced), juce::dontSendNotification);
         endpointEditor_.onTextChange = [this]
         { UiSettings::get().setAiEndpoint (endpointEditor_.getText()); };
         modelEditor_.onTextChange = [this]
@@ -390,6 +394,30 @@ private:
                                  "the current state. The way to learn what a whole "
                                  "library of presets has in common.",
                   Json { { "count", pNum ("how many to scan, default 10, max 25") } }),
+            tool ("library_list", "List folders and files in one of the user's preset "
+                                  "libraries (serum | serum2 | vital). Explore here "
+                                  "before loading anything.",
+                  Json { { "library", pStr ("serum, serum2 or vital") },
+                         { "path", pStr ("optional subfolder, relative to the library root") } },
+                  Json { "library" }),
+            tool ("library_wavetables", "List wavetable files in a library (.wav for "
+                                        "serum/serum2, .vitaltable for vital), recursive.",
+                  Json { { "library", pStr ("serum, serum2 or vital") },
+                         { "path", pStr ("optional subfolder, e.g. 'Tables/User'") } },
+                  Json { "library" }),
+            tool ("library_wavetable_load", "Load a wavetable file from a library into "
+                                            "wavetable slot 0..2; slot 0/1/2 feed "
+                                            "osc 1/2/3 respectively.",
+                  Json { { "library", pStr ("serum, serum2 or vital") },
+                         { "path", pStr ("file path from library_wavetables") },
+                         { "slot", pNum ("0..2, default 0") } },
+                  Json { "library", "path" }),
+            tool ("library_preset_read", "Read a preset file from a library WITHOUT loading "
+                                         "it: format, wavetable names and every parameter "
+                                         "that differs from default. Study material.",
+                  Json { { "library", pStr ("serum, serum2 or vital") },
+                         { "path", pStr ("file path relative to the library root") } },
+                  Json { "library", "path" }),
         });
     }
 
@@ -534,6 +562,9 @@ private:
             return juce::String (result["reset"].get<int>()) + " reset";
         if (hasKey (result, "index"))
             return "slot " + juce::String (result["index"].get<int>());
+        if (hasKey (result, "loaded"))
+            return "slot " + juce::String (result.value ("slot", 0)) + ": "
+                 + juce::String (result.value ("name", std::string ("?")));
         if (hasKey (result, "count"))
             return juce::String (result["count"].get<int>()) + " entries";
         if (hasKey (result, "preset"))
@@ -642,6 +673,34 @@ private:
             req = { { "cmd", "preset" }, { "action", "scan" } };
             if (hasKey (args, "count"))
                 req["count"] = args["count"].get<double>();
+        }
+        else if (name == "library_list")
+        {
+            req = { { "cmd", "library" }, { "action", "list" }, { "library", args["library"] } };
+            if (opt ("path"))
+                req["path"] = args["path"].get<std::string>();
+        }
+        else if (name == "library_wavetables")
+        {
+            req = { { "cmd", "library" }, { "action", "wavetables" }, { "library", args["library"] } };
+            if (opt ("path"))
+                req["path"] = args["path"].get<std::string>();
+        }
+        else if (name == "library_wavetable_load")
+        {
+            req = { { "cmd", "library" },
+                    { "action", "wavetable_load" },
+                    { "library", args["library"] },
+                    { "path", args["path"] } };
+            if (opt ("slot"))
+                req["slot"] = args["slot"].get<double>();
+        }
+        else if (name == "library_preset_read")
+        {
+            req = { { "cmd", "library" },
+                    { "action", "preset_read" },
+                    { "library", args["library"] },
+                    { "path", args["path"] } };
         }
         else if (name == "preset")
         {
@@ -761,6 +820,12 @@ private:
                    "user asks for a style you can study, preset_scan fingerprints "
                    "many presets at once and restores your state; preset_load one "
                    "and read its values with list, then build on them.\n"
+                   "Three on-disk libraries are browsable with the library_* tools: "
+                   "serum, serum2 and vital (the user points SETUP at the folders; "
+                   "empty means the usual Documents location). Browse with "
+                   "library_list / library_wavetables, put a table into an "
+                   "oscillator with library_wavetable_load, and study a preset "
+                   "without loading it via library_preset_read.\n"
                    "Control families (use as list prefixes): osc_1_ osc_2_ osc_3_ "
                    "sample_ filter_1_ filter_2_ distortion_ chorus_ phaser_ flanger_ "
                    "eq_ compressor_ delay_ reverb_ env_1_ .. env_6_ lfo_1_ .. lfo_8_ "

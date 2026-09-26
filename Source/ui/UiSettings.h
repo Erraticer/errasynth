@@ -81,6 +81,19 @@ namespace osui
             aiShowProcess_ = on; save();
         }
 
+        // The three sample libraries the tools can browse and load from. An
+        // empty string means "find it the usual way" - the env hook, then the
+        // standard install location - so a user only types a path when the
+        // default guess is wrong. The AI page reads these through the library
+        // commands; the SETUP card edits them here.
+        const juce::String& serumDir() const { return serumDir_; }
+        const juce::String& serum2Dir() const { return serum2Dir_; }
+        const juce::String& vitalDir() const { return vitalDir_; }
+
+        void setSerumDir (const juce::String& s)  { if (s == serumDir_) return;  serumDir_ = s; save(); }
+        void setSerum2Dir (const juce::String& s) { if (s == serum2Dir_) return; serum2Dir_ = s; save(); }
+        void setVitalDir (const juce::String& s)  { if (s == vitalDir_) return;  vitalDir_ = s; save(); }
+
     private:
         UiSettings() { load(); }
 
@@ -111,6 +124,13 @@ namespace osui
                 aiKey_ = obj->getProperty ("aiKey").toString();
             if (obj->hasProperty ("aiShowProcess"))
                 aiShowProcess_ = (bool) obj->getProperty ("aiShowProcess");
+
+            if (obj->hasProperty ("serumDir"))
+                serumDir_ = obj->getProperty ("serumDir").toString();
+            if (obj->hasProperty ("serum2Dir"))
+                serum2Dir_ = obj->getProperty ("serum2Dir").toString();
+            if (obj->hasProperty ("vitalDir"))
+                vitalDir_ = obj->getProperty ("vitalDir").toString();
         }
 
         void save() const
@@ -121,6 +141,9 @@ namespace osui
             obj->setProperty ("aiModel", aiModel_);
             obj->setProperty ("aiKey", aiKey_);
             obj->setProperty ("aiShowProcess", aiShowProcess_);
+            obj->setProperty ("serumDir", serumDir_);
+            obj->setProperty ("serum2Dir", serum2Dir_);
+            obj->setProperty ("vitalDir", vitalDir_);
 
             const juce::File f = file();
             f.getParentDirectory().createDirectory();
@@ -133,5 +156,9 @@ namespace osui
         juce::String aiModel_ { "local" };
         juce::String aiKey_;
         bool aiShowProcess_ = false;
+
+        juce::String serumDir_;
+        juce::String serum2Dir_;
+        juce::String vitalDir_;
     };
 }
