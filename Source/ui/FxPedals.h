@@ -185,13 +185,14 @@ namespace fxpedals
     };
 
     // ---- one pedal ----------------------------------------------------------
-    //  The face cells (the unselected 2x2) and the full grid (every parameter
-    //  the effect owns) are both built once and kept; selection only toggles
-    //  which set is visible, so flipping between pedals never rebuilds
-    //  anything. No mouse handling of its own: the strip listens on every
-    //  pedal and decides between a click (select) and a drag (reorder) from
-    //  the gesture, which keeps the state machine in one place. The LED keeps
-    //  its own click.
+    //  Every pedal shows its 2x2 face at all times and selection is just a
+    //  highlight - the strip gives all pedals the same width, so there is no
+    //  room to expand into. The full parameter grid is still built and kept
+    //  hidden (a future layout will use it again); hidden cells cost nothing
+    //  at sync time because they are never laid out. No mouse handling of
+    //  its own: the strip listens on every pedal and decides between a click
+    //  (select) and a drag (reorder) from the gesture, which keeps the state
+    //  machine in one place. The LED keeps its own click.
     class FxPedal : public juce::Component,
                     public juce::SettableTooltipClient
     {
@@ -224,7 +225,12 @@ namespace fxpedals
 
             setTooltip (juce::String (spec.title)
                         + (spec.onOscPage ? juce::String (" - edited on the OSC page")
-                                          : juce::String (" - click to expand, drag to reorder")));
+                                          : juce::String (" - click to select, drag to reorder")));
+
+            // The expanded grid has no stage in the current layout; keep the
+            // cells (cheap, invisible, zero-sized) for the next redesign.
+            for (auto& cell : fullCells_)
+                cell.comp->setVisible (false);
         }
 
         int effectIndex() const { return fxpedals::chainEffectIndex (spec_.vitalName); }
@@ -245,10 +251,6 @@ namespace fxpedals
             if (s == selected_)
                 return;
             selected_ = s;
-            updateVisibility();
-            if (s)
-                for (auto& cell : fullCells_)
-                    cell.sync->syncFromEngine();
             repaint();
         }
 
@@ -265,9 +267,6 @@ namespace fxpedals
             }
             for (auto& cell : faceCells_)
                 cell.sync->syncFromEngine();
-            if (selected_)
-                for (auto& cell : fullCells_)
-                    cell.sync->syncFromEngine();
         }
 
         void setDropHintVisible (bool on)
@@ -289,6 +288,11 @@ namespace fxpedals
             auto full = getLocalBounds().toFloat().reduced (0.5f);
             g.setColour (osui::kWidgetBg);
             g.fillRoundedRectangle (full, 6.0f);
+            if (selected_)
+            {
+                g.setColour (spec_.accent.base.withAlpha (0.10f));
+                g.fillRoundedRectangle (full, 6.0f);
+            }
             g.setColour (spec_.accent.base.withAlpha (selected_ ? 0.95f : 0.35f));
             g.drawRoundedRectangle (full, 6.0f, selected_ ? 1.5f : 1.0f);
         }
@@ -303,10 +307,7 @@ namespace fxpedals
 
             if (spec_.onOscPage || spec_.layout == nullptr)
                 return;
-            if (selected_)
-                layoutGrid (fullCells_, body, kFullColumns, osui::metrics::kGoodCellH);
-            else
-                layoutGrid (faceCells_, body, 2, 46);
+            layoutGrid (faceCells_, body, 2, 46);
         }
 
     private:
@@ -317,7 +318,6 @@ namespace fxpedals
         };
 
         static constexpr int kFullColumns = 4;
-
         void buildCell (const std::string& name, std::vector<Cell>& into)
         {
             if (! hasEngineControl (proc_, name))
@@ -376,14 +376,6 @@ namespace fxpedals
             }
         }
 
-        void updateVisibility()
-        {
-            for (auto& cell : faceCells_)
-                cell.comp->setVisible (! selected_);
-            for (auto& cell : fullCells_)
-                cell.comp->setVisible (selected_);
-        }
-
         static void hint (juce::Component* comp, bool on)
         {
             if (auto* t = dynamic_cast<moddrag::ModDropTarget*> (comp))
@@ -408,11 +400,11 @@ namespace fxpedals
     };
 
     // ---- the pedal chain strip ----------------------------------------------
-    //  Ten pedals laid out by the engine's chain order. Unselected pedals are
-    //  one fixed width and the selected one takes the room that is left, so
-    //  widening a pedal is literally the other pedals making space. One drag
-    //  state machine lives here and listens on every pedal; the marker it
-    //  draws while a pedal is in flight is the gap the pedal will land in.
+    //  Ten pedals in the engine's chain order, all at one equal width - the
+    //  chain reads as a row of peers and nothing gets squeezed when a pedal
+    //  is selected; selection is only a highlight. One drag state machine
+    //  lives here and listens on every pedal; the marker it draws while a
+    //  pedal is in flight is the gap the pedal will land in.
     class PedalStrip : public juce::Component
     {
     public:
@@ -554,11 +546,8 @@ namespace fxpedals
             return 0;
         }
 
-        // Widths: the signpost (FILTER FX) is narrow, unselected pedals carry
-        // a 2x2 face and the selected one takes whatever room is left. With
-        // the editor at its designed size that left-over is four 50px columns,
-        // which is what the tallest effect (the compressor, 16 parameters
-        // over four rows) needs; smaller windows just squeeze the grid.
+        // Widths: the signpost (FILTER FX) stays narrow and the pedals share
+        // what is left equally, so the whole chain always fits the strip.
         void layoutPedals()
         {
             dumpedSlots_ = false;   // whatever was published no longer holds
@@ -567,19 +556,25 @@ namespace fxpedals
                 return;
             const int gap = 5;
             const int pad = 4;
+            int dragCount = 0;
             int taken = pad * 2 + gap * (n - 1);
             for (int idx : chain_)
-                taken += pedalAt (idx).draggable() ? kPedalW : kSignpostW;
-            const int selectedW = juce::jmax (kMinSelectedW,
-                                              getWidth() - taken);
+            {
+                if (pedalAt (idx).draggable())
+                    ++dragCount;
+                else
+                    taken += kSignpostW;
+            }
+            const int pedalW = dragCount > 0
+                ? juce::jmax (kPedalW, (getWidth() - taken) / dragCount)
+                : kPedalW;
 
             int x = pad;
             slots_.clear();
             for (int i = 0; i < n; ++i)
             {
                 auto& ped = pedalAt (chain_[(size_t) i]);
-                const int w = chain_[(size_t) i] == selected_ ? selectedW
-                            : (ped.draggable() ? kPedalW : kSignpostW);
+                const int w = ped.draggable() ? pedalW : kSignpostW;
                 ped.setBounds (x, 0, w, getHeight());
                 slots_.push_back ({ (float) x, (float) w });
                 x += w + gap;
@@ -652,14 +647,12 @@ namespace fxpedals
         {
             for (auto& ped : pedals_)
                 ped->setSelected (ped->effectIndex() == selected_);
-            layoutPedals();
         }
 
         struct Slot { float x; float w; };
 
-        static constexpr int kPedalW      = 80;   // an unselected 2x2 face
+        static constexpr int kPedalW      = 80;   // the equal-width face
         static constexpr int kSignpostW   = 56;   // FILTER FX
-        static constexpr int kMinSelectedW = 170;
 
         ErraSynthAudioProcessor& proc_;
         std::function<void (int)> onSelect_;
