@@ -1063,21 +1063,23 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     }
 
     // ---- the sample libraries the AI can browse -----------------------------
-    // Three libraries on disk - Serum 1, Serum 2, Vital - each with wavetables
-    // the tools can list and load into an oscillator, and presets the tools can
-    // read as compact summaries. The folders come from SETUP (settings.json),
-    // the env hooks, or the standard install locations, re-derived per call so
-    // an edit takes effect at once. Paths from the outside are resolved step by
-    // step under the root and ".." is refused, so nothing outside the library
-    // can be named.
+    // Four libraries on disk - Serum 1, Serum 2, Vital, and the synth's own
+    // Documents/ErraSynth tree - each with wavetables the tools can list and
+    // load into an oscillator, and presets the tools can read as compact
+    // summaries. The foreign folders come from SETUP (settings.json), the env
+    // hooks, or the standard install locations, re-derived per call so an edit
+    // takes effect at once. Paths from the outside are resolved step by step
+    // under the root and ".." is refused, so nothing outside the library can
+    // be named.
     if (cmd == "library")
     {
         const std::string action = request.value ("action", std::string());
         const std::string library = request.value ("library", std::string());
 
-        const juce::File root = library == "serum"  ? ErraSynthAudioProcessor::serumPresetsDir()
-                              : library == "serum2" ? ErraSynthAudioProcessor::serum2PresetsDir()
-                              : library == "vital"  ? ErraSynthAudioProcessor::vitalPresetsDir()
+        const juce::File root = library == "serum"     ? ErraSynthAudioProcessor::serumPresetsDir()
+                              : library == "serum2"    ? ErraSynthAudioProcessor::serum2PresetsDir()
+                              : library == "vital"     ? ErraSynthAudioProcessor::vitalPresetsDir()
+                              : library == "errasynth" ? ErraSynthAudioProcessor::erraSynthContentDir()
                               : juce::File();
         if (root.getFullPathName().isEmpty())
             return fail ("library '" + library + "' has no folder (set it in SETUP or check the default location)");
@@ -1144,7 +1146,9 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
                 if (base.getFullPathName().isEmpty() || ! base.isDirectory())
                     return fail ("no such folder in library");
             }
-            const char* pattern = (library == "vital") ? "*.vitaltable" : "*.wav";
+            const char* pattern = (library == "vital")      ? "*.vitaltable"
+                                 : (library == "errasynth") ? "*.vitaltable;*.wav"
+                                 : "*.wav";
             juce::Array<juce::File> found;
             base.findChildFiles (found, juce::File::findFiles, true, pattern);
 
@@ -1235,15 +1239,16 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
                 return fail ("no such preset: " + request.value ("path", ""));
 
             Json b;
-            if (file.hasFileExtension (".vital") || file.hasFileExtension (".json"))
+            if (file.hasFileExtension (".vital") || file.hasFileExtension (".json")
+                || file.hasFileExtension (".errasynth"))
             {
                 json state;
                 try { state = json::parse (file.loadFileAsString().toStdString()); }
-                catch (const std::exception&) { return fail ("could not parse the .vital file"); }
+                catch (const std::exception&) { return fail ("could not parse the preset file"); }
                 if (! state.is_object())
-                    return fail ("not a vital preset");
+                    return fail ("not a vital state document");
 
-                b["format"] = "vital";
+                b["format"] = file.hasFileExtension (".errasynth") ? "errasynth" : "vital";
                 b["name"] = file.getFileNameWithoutExtension().toStdString();
                 b["author"] = state.value ("author", "");
                 b["style"] = state.value ("preset_style", "");

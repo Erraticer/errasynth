@@ -395,27 +395,28 @@ private:
                                  "library of presets has in common.",
                   Json { { "count", pNum ("how many to scan, default 10, max 25") } }),
             tool ("library_list", "List folders and files in one of the user's preset "
-                                  "libraries (serum | serum2 | vital). Explore here "
-                                  "before loading anything.",
-                  Json { { "library", pStr ("serum, serum2 or vital") },
+                                  "libraries (serum | serum2 | vital | errasynth). "
+                                  "Explore here before loading anything.",
+                  Json { { "library", pStr ("serum, serum2, vital or errasynth") },
                          { "path", pStr ("optional subfolder, relative to the library root") } },
                   Json { "library" }),
             tool ("library_wavetables", "List wavetable files in a library (.wav for "
-                                        "serum/serum2, .vitaltable for vital), recursive.",
-                  Json { { "library", pStr ("serum, serum2 or vital") },
-                         { "path", pStr ("optional subfolder, e.g. 'Tables/User'") } },
+                                        "serum, .vitaltable/.wav for vital and "
+                                        "errasynth), recursive.",
+                  Json { { "library", pStr ("serum, serum2, vital or errasynth") },
+                         { "path", pStr ("optional subfolder, e.g. 'Tables/User' or 'Wavetables'") } },
                   Json { "library" }),
             tool ("library_wavetable_load", "Load a wavetable file from a library into "
                                             "wavetable slot 0..2; slot 0/1/2 feed "
                                             "osc 1/2/3 respectively.",
-                  Json { { "library", pStr ("serum, serum2 or vital") },
+                  Json { { "library", pStr ("serum, serum2, vital or errasynth") },
                          { "path", pStr ("file path from library_wavetables") },
                          { "slot", pNum ("0..2, default 0") } },
                   Json { "library", "path" }),
             tool ("library_preset_read", "Read a preset file from a library WITHOUT loading "
                                          "it: format, wavetable names and every parameter "
                                          "that differs from default. Study material.",
-                  Json { { "library", pStr ("serum, serum2 or vital") },
+                  Json { { "library", pStr ("serum, serum2, vital or errasynth") },
                          { "path", pStr ("file path relative to the library root") } },
                   Json { "library", "path" }),
         });
@@ -822,7 +823,9 @@ private:
                    "and read its values with list, then build on them.\n"
                    "Three on-disk libraries are browsable with the library_* tools: "
                    "serum, serum2 and vital (the user points SETUP at the folders; "
-                   "empty means the usual Documents location). Browse with "
+                   "empty means the usual Documents location), plus the synth's "
+                   "own Documents/ErraSynth tree (library 'errasynth') where saved "
+                   "presets and user wavetables live. Browse with "
                    "library_list / library_wavetables, put a table into an "
                    "oscillator with library_wavetable_load, and study a preset "
                    "without loading it via library_preset_read.\n"

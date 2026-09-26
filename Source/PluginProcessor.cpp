@@ -591,6 +591,64 @@ const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
     return dir;
 }
 
+// The synth's own content tree under Documents, laid out the way the Serum /
+// Vital libraries are: Presets, Wavetables, Skins. Created on first use and
+// re-derived if Documents ever moves. Machine state (settings, instance
+// cards, traces) stays in AppData; this tree is the user's content, the
+// thing a backup copies and a release later ships factory material into.
+const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
+{
+    static juce::File dir;
+    static juce::String resolved;
+    const juce::String want = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                                  .getChildFile ("ErraSynth").getFullPathName();
+    if (resolved != want)
+    {
+        dir = juce::File (want);
+        resolved = want;
+        // this JUCE has no createDirectoryIfMissing, so guard explicitly -
+        // createDirectory() on an existing folder is the one thing to avoid
+        if (! dir.isDirectory())
+            dir.createDirectory();
+        for (const char* sub : { "Presets", "Wavetables", "Skins" })
+        {
+            const juce::File f = dir.getChildFile (sub);
+            if (! f.isDirectory())
+                f.createDirectory();
+        }
+    }
+    return dir;
+}
+
+// The subfolders; each asks the content tree first, so a first call on any
+// of them still builds the whole layout.
+const juce::File& ErraSynthAudioProcessor::erraSynthPresetsDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("Presets");
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    return dir;
+}
+
+const juce::File& ErraSynthAudioProcessor::erraSynthWavetablesDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("Wavetables");
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    return dir;
+}
+
+const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("Skins");
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    return dir;
+}
+
 // append-only breadcrumb trail for preset loads, so a crash that takes the
 // process down still tells us which stage it reached
 static void traceImport (const juce::String& what)

@@ -118,7 +118,7 @@ public:
     std::vector<juce::String> lastImportNotes;    // substitutions, drops, conflicts
     std::vector<juce::String> lastImportDropped;  // parameter names Vital has no home for
     std::vector<juce::String> lastImportMissing;  // external .wav refs that did not resolve
-    juce::File lastPresetDir { "C:/Users/weixi/Documents/Xfer/Serum Presets/Presets" };
+    juce::File lastPresetDir { erraSynthPresetsDir() };
 
     VitalEngine& engine() { return *vital; }
     ValueBridge* findBridge (const std::string& name) const;
@@ -212,6 +212,15 @@ public:
     static const juce::File& serumPresetsDir();
     static const juce::File& serum2PresetsDir();
     static const juce::File& vitalPresetsDir();
+
+    // The synth's own content tree under Documents (Presets / Wavetables /
+    // Skins), created on first use - the default home for SAVE and the
+    // preset browser, the fourth AI library, and the future skin loader.
+    // Machine state stays in AppData; this is what a user backs up.
+    static const juce::File& erraSynthContentDir();
+    static const juce::File& erraSynthPresetsDir();
+    static const juce::File& erraSynthWavetablesDir();
+    static const juce::File& erraSynthSkinsDir();
 
 private:
     void setUpHostParameters();                // one ValueBridge per engine control
