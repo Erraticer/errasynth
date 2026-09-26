@@ -20,8 +20,153 @@ namespace osui
 // and handed to ControlServer::dispatchLocal - so the range clamping, the
 // audible guards and the 785-name parameter table all apply to the model
 // exactly as they apply to the scripts. Writes are automatic (that was the
-// user's choice), but everything the model did is echoed in the log, one
-// line per tool call, so a bad change is never a mystery.
+// user's choice). The chat shows the answer by default; the tool steps
+// behind it are one "process" toggle away, so the how is available without
+// crowding out the what.
+
+// ---- the chat log ---------------------------------------------------------
+//  A chat, not a console dump. Each line is a typed row - what you asked, the
+//  answer, the tool steps in between, notes and errors - and the type decides
+//  colour and size, which is the whole visual hierarchy. Rows wrap at the
+//  width the log has (a TextLayout per row, rebuilt only when the width
+//  changes), so a long answer reads as a paragraph instead of one clipped
+//  line. Step rows are stored even while hidden: flipping the toggle relayouts
+//  rather than losing history.
+class AiLog : public juce::Component
+{
+public:
+    enum class Kind { you, ai, step, note, error };
+
+    AiLog()
+    {
+        viewport_.setViewedComponent (&canvas_, false);
+        viewport_.setScrollBarsShown (true, false);
+        viewport_.setScrollBarThickness (10);
+        addAndMakeVisible (viewport_);
+    }
+
+    void clear()
+    {
+        rows_.clear();
+        layout();
+    }
+
+    // The page's queue hands these over on the message thread only (the
+    // timer drains its own deque), so no locking lives in here.
+    void append (Kind kind, const juce::String& text)
+    {
+        auto row = std::make_unique<Row>();
+        row->kind = kind;
+        row->text = text;
+        canvas_.addAndMakeVisible (*row);
+        rows_.push_back (std::move (row));
+        layout();
+        stickToBottom();
+    }
+
+    void setShowSteps (bool on)
+    {
+        if (showSteps_ == on)
+            return;
+        showSteps_ = on;
+        layout();
+        if (on)
+            stickToBottom();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xff1b1e21));
+    }
+
+    void resized() override
+    {
+        // The viewport is a plain child, not auto-sized: without this it stays
+        // at 0x0 for its whole life and every width the rows wrap at collapses
+        // to the 80px floor, which is another way of saying nothing shows.
+        viewport_.setBounds (getLocalBounds());
+        layout();
+    }
+
+private:
+    struct Row : public juce::Component
+    {
+        Kind kind = Kind::ai;
+        juce::String text;
+        juce::TextLayout layout;
+        float builtAtWidth = -1.0f;
+
+        void build (float width)
+        {
+            juce::AttributedString s;
+            switch (kind)
+            {
+                case Kind::you:   s.append (juce::String::fromUTF8 ("\xE2\x80\xBA ") + text, // chevron
+                                            juce::FontOptions (15.0f, juce::Font::bold));
+                                  break;
+                case Kind::ai:    s.append (text, juce::FontOptions (15.0f));       break;
+                case Kind::step:  s.append (juce::String::fromUTF8 ("\xC2\xB7 ") + text, // middle dot
+                                            juce::FontOptions (11.5f));             break;
+                case Kind::note:  s.append (text, juce::FontOptions (12.5f));       break;
+                case Kind::error: s.append (text, juce::FontOptions (13.5f));       break;
+            }
+            s.setColour (colourOf (kind));
+            s.setLineSpacing (kind == Kind::ai ? 4.0f : 2.0f);
+            layout.createLayout (s, width);
+            builtAtWidth = width;
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            layout.draw (g, getLocalBounds().toFloat());
+        }
+    };
+
+    static juce::Colour colourOf (Kind kind)
+    {
+        switch (kind)
+        {
+            case Kind::you:   return kAccentVoice.base;
+            case Kind::ai:    return kBodyText;
+            case Kind::step:  return kBodyText.withAlpha (0.42f);
+            case Kind::note:  return kBodyText.withAlpha (0.55f);
+            case Kind::error: return kDanger;
+        }
+        return kBodyText;
+    }
+
+    void layout()
+    {
+        const int w = juce::jmax (80, viewport_.getMaximumVisibleWidth() - 14);
+        int y = 8;
+        for (auto& row : rows_)
+        {
+            if (row->kind == Kind::step && ! showSteps_)
+            {
+                row->setVisible (false);
+                continue;
+            }
+            row->setVisible (true);
+            if (row->builtAtWidth != (float) w)
+                row->build ((float) w);
+            const int h = (int) std::ceil (row->layout.getHeight()) + 6;
+            row->setBounds (10, y, w, h);
+            y += h + 4;
+        }
+        canvas_.setSize (w + 10, y + 6);
+    }
+
+    void stickToBottom()
+    {
+        viewport_.setViewPosition (0, juce::jmax (0, canvas_.getHeight()
+                                                    - viewport_.getMaximumVisibleHeight()));
+    }
+
+    juce::Viewport viewport_;
+    juce::Component canvas_;
+    std::vector<std::unique_ptr<Row>> rows_;
+    bool showSteps_ = false;
+};
 //
 // The endpoint is an OpenAI-compatible /chat/completions URL. A local
 // llama.cpp server and a cloud provider are therefore the same three fields
@@ -38,25 +183,28 @@ public:
         buildTools();
 
         addAndMakeVisible (status_);
-        status_.setFont (labelFont (10.5f));
+        status_.setFont (labelFont (11.5f));
         status_.setColour (juce::Label::textColourId, kOffText);
         status_.setText ("idle", juce::dontSendNotification);
 
         addAndMakeVisible (log_);
-        log_.setMultiLine (true);
-        log_.setReadOnly (true);
-        log_.setScrollbarsShown (true);
-        log_.setCaretVisible (false);
-        log_.setReturnKeyStartsNewLine (false);
-        log_.setFont (labelFont (14.0f));
-        log_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
-        log_.setColour (juce::TextEditor::textColourId, kBodyText);
-        log_.setColour (juce::TextEditor::outlineColourId, kBorder);
+        addAndMakeVisible (process_);
+        process_.setButtonText ("process");
+        process_.setColour (juce::ToggleButton::textColourId, kBodyText.withAlpha (0.8f));
+        process_.setColour (juce::ToggleButton::tickColourId, kAccentVoice.base);
+        process_.setColour (juce::ToggleButton::tickDisabledColourId, kBodyText.withAlpha (0.3f));
+        process_.setToggleState (UiSettings::get().aiShowProcess(), juce::dontSendNotification);
+        process_.onClick = [this]
+        {
+            UiSettings::get().setAiShowProcess (process_.getToggleState());
+            log_.setShowSteps (process_.getToggleState());
+        };
+        log_.setShowSteps (process_.getToggleState());
 
         addAndMakeVisible (input_);
         input_.setMultiLine (false, false);
         input_.setReturnKeyStartsNewLine (false);
-        input_.setFont (labelFont (14.5f));
+        input_.setFont (labelFont (15.5f));
         input_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
         input_.setColour (juce::TextEditor::textColourId, kBodyText);
         input_.setColour (juce::TextEditor::outlineColourId, kBorder);
@@ -73,7 +221,7 @@ public:
         {
             addAndMakeVisible (ed);
             ed->setMultiLine (false, false);
-            ed->setFont (labelFont (12.0f));
+            ed->setFont (labelFont (13.0f));
             ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
             ed->setColour (juce::TextEditor::textColourId, kBodyText);
             ed->setColour (juce::TextEditor::outlineColourId, kBorder);
@@ -93,8 +241,9 @@ public:
         { UiSettings::get().setAiModel (modelEditor_.getText()); };
         keyEditor_.onTextChange = [this] { UiSettings::get().setAiKey (keyEditor_.getText()); };
 
-        push ("ai: ready. I can read and change any parameter, wire the modulation "
-              "matrix, and render a note to hear the result.");
+        push (AiLog::Kind::note,
+              "I can read and change any parameter, wire the modulation matrix, "
+              "and render a note to hear the result.");
 
         // ERRA_SYNTH_AI_SEND puts the first message straight into the loop, the
         // same way ERRA_SYNTH_TAB lands on a page: a state a test cannot
@@ -137,10 +286,12 @@ public:
         endpointEditor_.setBounds (settings);
 
         r.removeFromTop (4);
-        status_.setBounds (r.removeFromBottom (16));
+        auto statusRow = r.removeFromBottom (18);
+        process_.setBounds (statusRow.removeFromRight (90));
+        status_.setBounds (statusRow);
         r.removeFromBottom (3);
 
-        auto inputRow = r.removeFromBottom (30);
+        auto inputRow = r.removeFromBottom (32);
         send_.setBounds (inputRow.removeFromRight (64));
         inputRow.removeFromRight (6);
         input_.setBounds (inputRow);
@@ -248,7 +399,7 @@ private:
     {
         if (isThreadRunning())
         {
-            push ("ai: still working on the previous request...");
+            push (AiLog::Kind::note, "still working on the previous request...");
             return;
         }
 
@@ -264,7 +415,7 @@ private:
         key_ = keyEditor_.getText().trim();
 
         appendConvo (Json { { "role", "user" }, { "content", text.toStdString() } });
-        push ("you: " + text);
+        push (AiLog::Kind::you, text);
         setStatus ("thinking...");
         startThread();
     }
@@ -300,19 +451,20 @@ private:
                     = message.count ("content") != 0 && message["content"].is_string()
                         ? message["content"].get<std::string>() : std::string();
                 appendConvo (Json { { "role", "assistant" }, { "content", content } });
-                push ("ai: " + juce::String (content));
+                push (AiLog::Kind::ai, juce::String (content));
                 setStatus ("idle");
                 return;
             }
 
             appendConvo (Json { { "role", "assistant" },
                                 { "content", "(stopped after the tool round limit)" } });
-            push ("ai: (stopped after " + juce::String (kMaxRounds) + " tool rounds)");
+            push (AiLog::Kind::note,
+                  "stopped after " + juce::String (kMaxRounds) + " tool rounds");
             setStatus ("idle");
         }
         catch (const std::exception& e)
         {
-            push ("error: " + juce::String (e.what()));
+            push (AiLog::Kind::error, juce::String (e.what()));
             setStatus ("error");
         }
     }
@@ -352,7 +504,8 @@ private:
                 brief = juce::String ("error: ") + e.what();
             }
 
-            push ("  . " + juce::String (name) + " -> " + brief);
+            push (AiLog::Kind::step, juce::String (name)
+                                       + juce::String::fromUTF8 (" \xE2\x86\x92 ") + brief); // arrow
 
             std::string content = result.dump();
             if (content.size() > (size_t) kMaxToolChars)
@@ -663,30 +816,23 @@ private:
 
     void timerCallback() override
     {
-        juce::StringArray lines;
+        std::deque<Line> lines;
         juce::String status;
         {
             const juce::ScopedLock sl (queueLock_);
-            while (! queue_.empty())
-            {
-                lines.add (queue_.front());
-                queue_.pop_front();
-            }
+            lines.swap (queue_);
             status.swapWith (statusLine_);
         }
         for (const auto& line : lines)
-        {
-            log_.moveCaretToEnd();
-            log_.insertTextAtCaret (line + "\r\n");
-        }
+            log_.append (line.kind, line.text);
         if (status.isNotEmpty())
             status_.setText (status, juce::dontSendNotification);
     }
 
-    void push (const juce::String& line)
+    void push (AiLog::Kind kind, const juce::String& text)
     {
         const juce::ScopedLock sl (queueLock_);
-        queue_.push_back (line);
+        queue_.push_back ({ kind, text });
     }
 
     void setStatus (const juce::String& s)
@@ -699,13 +845,15 @@ private:
     ControlServer& server_;
 
     juce::Label status_;
-    juce::TextEditor log_;
+    AiLog log_;
+    juce::ToggleButton process_;
     juce::TextEditor input_;
     juce::TextButton send_ { "SEND" };
     juce::TextEditor endpointEditor_, modelEditor_, keyEditor_;
 
+    struct Line { AiLog::Kind kind; juce::String text; };
     juce::CriticalSection queueLock_;
-    std::deque<juce::String> queue_;
+    std::deque<Line> queue_;
     juce::String statusLine_;
 
     // Per-request copies: send() writes them before starting the worker, and

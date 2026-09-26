@@ -71,6 +71,16 @@ namespace osui
             aiKey_ = s; save();
         }
 
+        // The AI page's chat shows only the answer by default; the tool steps
+        // behind it appear when this is on. Off is the default because the
+        // steps are the how, and the answer is the what.
+        bool aiShowProcess() const { return aiShowProcess_; }
+        void setAiShowProcess (bool on)
+        {
+            if (aiShowProcess_ == on) return;
+            aiShowProcess_ = on; save();
+        }
+
     private:
         UiSettings() { load(); }
 
@@ -99,6 +109,8 @@ namespace osui
                 aiModel_ = obj->getProperty ("aiModel").toString();
             if (obj->hasProperty ("aiKey"))
                 aiKey_ = obj->getProperty ("aiKey").toString();
+            if (obj->hasProperty ("aiShowProcess"))
+                aiShowProcess_ = (bool) obj->getProperty ("aiShowProcess");
         }
 
         void save() const
@@ -108,6 +120,7 @@ namespace osui
             obj->setProperty ("aiEndpoint", aiEndpoint_);
             obj->setProperty ("aiModel", aiModel_);
             obj->setProperty ("aiKey", aiKey_);
+            obj->setProperty ("aiShowProcess", aiShowProcess_);
 
             const juce::File f = file();
             f.getParentDirectory().createDirectory();
@@ -119,5 +132,6 @@ namespace osui
         juce::String aiEndpoint_ { "http://127.0.0.1:8080" };
         juce::String aiModel_ { "local" };
         juce::String aiKey_;
+        bool aiShowProcess_ = false;
     };
 }
