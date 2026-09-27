@@ -1439,21 +1439,56 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
                 out = asked.withFileExtension ("wav");
         }
 
+        // Which dialect the endpoint speaks, from the same rule the AI page
+        // uses - a URL naming Seed-Audio's host says which one it is, and a
+        // second field for the same fact would be a second place to be wrong
+        // about it. A caller may override it for a service whose address does
+        // not give it away.
+        FxBridge::Protocol protocol = FxBridge::Protocol::OpenAiAudio;
+        {
+            const juce::String e = endpoint;
+            if (e.containsIgnoreCase ("bytedance") || e.containsIgnoreCase ("bytepluses")
+                || e.containsIgnoreCase ("/api/v3/tts"))
+                protocol = FxBridge::Protocol::SeedAudio;
+        }
+        if (request.count ("protocol") && request["protocol"].is_string())
+        {
+            const juce::String p = juce::String (request["protocol"].get<std::string>());
+            if (p.equalsIgnoreCase ("seed-audio") || p.equalsIgnoreCase ("seedaudio"))
+                protocol = FxBridge::Protocol::SeedAudio;
+            else if (p.equalsIgnoreCase ("openai") || p.equalsIgnoreCase ("openai-audio"))
+                protocol = FxBridge::Protocol::OpenAiAudio;
+        }
+
+        // Seed-Audio takes its length in prose, so the request carries the
+        // same clause the AI page would append. This is the one place the two
+        // paths differ, and it differs only in wording: the ceil is applied
+        // after the clamp above, so a script asking for 600 gets the cap in
+        // the sentence as well as in the answer.
+        juce::String toSend = prompt;
+        if (protocol == FxBridge::Protocol::SeedAudio)
+        {
+            const int secs = juce::jmax (1, (int) std::lround (seconds));
+            toSend += ". Sound effect only: no music, no speech. Keep the total duration to about "
+                      + juce::String (secs) + " second" + (secs == 1 ? "" : "s") + ".";
+        }
+
         // The same request the AI page makes, issued the same way, so the two
         // paths cannot drift. A local, temporary bridge: this call owns it from
         // start to finish, which is why it does not live on the server.
         FxBridge bridge;
         juce::String whyNot;
-        if (! bridge.start (endpoint, model, key, prompt, seconds, out, whyNot))
+        if (! bridge.start (endpoint, model, key, toSend, seconds, out, whyNot, protocol))
             return fail (whyNot);
 
         // Wait for it, with the service's own generous timeout plus slack.
         const double began = juce::Time::getMillisecondCounterHiRes();
-        while (bridge.isRunning() && juce::Time::getMillisecondCounterHiRes() - began < 180000.0)
+        while (bridge.isRunning()
+               && juce::Time::getMillisecondCounterHiRes() - began < 320000.0)
             juce::Thread::sleep (50);
 
         if (bridge.isRunning())
-            return fail ("the sound-generation service did not answer within 3 minutes");
+            return fail ("the sound-generation service did not answer within 5 minutes");
 
         const FxBridge::Result r = bridge.takeResult();
         if (! r.ok)
@@ -1497,6 +1532,12 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
         b["seconds_clamped"] = clamped;
         b["seconds_cap"] = cap;
         b["took_seconds"] = r.seconds;
+        // What the service says it made, when it says. A prose-asked duration
+        // is a request and not a guarantee, so this is the field that answers
+        // "did it really come back the length I asked for".
+        if (r.madeSeconds > 0.0)
+            b["seconds_made"] = r.madeSeconds;
+        b["protocol"] = (protocol == FxBridge::Protocol::SeedAudio) ? "seed-audio" : "openai-audio";
         b["file"] = r.file.getFullPathName().toStdString();
         b["name"] = stem.toStdString();
         if (r.note.isNotEmpty())

@@ -36,6 +36,26 @@
 class FxBridge
 {
 public:
+    // Which dialect the service speaks. The two differ in more than field names
+    // - header, path and body shape all move together - which is why this is a
+    // choice rather than a set of independent options.
+    //
+    //   OpenAiAudio : POST {base}/v1/audio/generations, Authorization: Bearer,
+    //                 {model, prompt, seconds, n}. The shape anyone reaching
+    //                 for "an audio generation API" writes first.
+    //   SeedAudio   : ByteDance's Seed-Audio 1.0 ("Doubao audio generation
+    //                 model 1.0"): POST /api/v3/tts/create on its own host,
+    //                 X-Api-Key as a single header, text_prompt plus an
+    //                 audio_config block. It answers synchronously with the
+    //                 clip inline as base64 and reports the length it made,
+    //                 which is the reason the two dialects stay one code path:
+    //                 both hand back a finished clip to one POST.
+    enum class Protocol
+    {
+        OpenAiAudio,
+        SeedAudio
+    };
+
     struct Result
     {
         bool ok = false;
@@ -44,6 +64,7 @@ public:
         double seconds = 0.0;      // how long the service took to answer
         int httpStatus = 0;
         juce::String note;         // anything worth telling the user or the model
+        double madeSeconds = 0.0;  // the length the service says it produced
     };
 
     FxBridge() = default;
@@ -73,7 +94,8 @@ public:
                 const juce::String& prompt,
                 double seconds,
                 const juce::File& outFile,
-                juce::String& whyNot)
+                juce::String& whyNot,
+                Protocol protocol = Protocol::OpenAiAudio)
     {
         if (isRunning())
         {
@@ -104,9 +126,9 @@ public:
         if (worker_.joinable())
             worker_.join();     // the previous worker has finished; reap it
 
-        worker_ = std::thread ([this, endpointBase, model, key, prompt, seconds, outFile]
+        worker_ = std::thread ([this, endpointBase, model, key, prompt, seconds, outFile, protocol]
         {
-            run (endpointBase, model, key, prompt, seconds, outFile);
+            run (endpointBase, model, key, prompt, seconds, outFile, protocol);
         });
         return true;
     }
@@ -137,17 +159,33 @@ public:
 private:
     // ---- the request -------------------------------------------------------
 
-    static juce::URL generationUrl (const juce::String& endpointBase)
+    static juce::String seedAudioDefaultEndpoint()
     {
+        return "https://openspeech.bytedance.com";
+    }
+
+    static juce::URL generationUrl (const juce::String& endpointBase, Protocol protocol)
+    {
+        juce::String e = endpointBase.trim();
+        while (e.endsWithChar ('/'))
+            e = e.dropLastCharacters (1);
+
+        if (protocol == Protocol::SeedAudio)
+        {
+            // The host is fixed and the path is a constant, so a bare host is
+            // the whole configuration. A pasted full URL is passed through, and
+            // so is the region host BytePlus uses for the same model - the path
+            // is what identifies the call, not the domain.
+            if (! e.containsIgnoreCase ("/api/"))
+                e += "/api/v3/tts/create";
+            return juce::URL (e);
+        }
+
         // Accept either a base URL or the full path, the same forgiveness the
         // chat field shows. The path is the OpenAI audio-generations one; a
         // service that speaks a different dialect is out of scope for now, and
         // an explicit path is passed through untouched so that is still
         // reachable by typing it out.
-        juce::String e = endpointBase.trim();
-        while (e.endsWithChar ('/'))
-            e = e.dropLastCharacters (1);
-
         if (! e.containsIgnoreCase ("/v1/") && ! e.containsIgnoreCase ("/audio/"))
         {
             if (e.endsWithIgnoreCase ("/v1"))
@@ -163,7 +201,8 @@ private:
               juce::String key,
               juce::String prompt,
               double seconds,
-              juce::File outFile)
+              juce::File outFile,
+              Protocol protocol)
     {
         Result r;
         const double began = juce::Time::getMillisecondCounterHiRes();
@@ -175,24 +214,69 @@ private:
         try
         {
             juce::DynamicObject::Ptr bodyObj = new juce::DynamicObject();
-            bodyObj->setProperty ("model", model.isEmpty() ? juce::String ("default") : model);
-            bodyObj->setProperty ("prompt", prompt);
-            bodyObj->setProperty ("seconds", seconds);
-            // A single short clip is the whole point; ask for one and say so,
-            // so a service that would otherwise return a batch of takes does
-            // not. Harmless for one that ignores the field.
-            bodyObj->setProperty ("n", 1);
+            juce::String headers;
+            juce::String where;         // the endpoint, for an error message
 
-            juce::String headers = "Content-Type: application/json\r\nAccept: application/json\r\n";
-            if (key.isNotEmpty())
-                headers += "Authorization: Bearer " + key + "\r\n";
+            if (protocol == Protocol::SeedAudio)
+            {
+                // Seed-Audio is asked in prose rather than in numbers: it has
+                // no seconds field, and the caller is the one that knows how to
+                // say the length in a sentence - the AI page appends the
+                // duration and the "effect only" clause before handing the
+                // prompt over. What arrives here is sent as it stands, so there
+                // is one place that decides the wording rather than two.
+                bodyObj->setProperty ("model", model.isEmpty()
+                                                  ? juce::String ("seed-audio-1.0")
+                                                  : model);
+                bodyObj->setProperty ("text_prompt", prompt);
+
+                // wav and 48k: the sample source takes the file as it comes, so
+                // asking for the format the engine already runs at skips a
+                // conversion and a resample. A stereo clip is what the model
+                // produces, and the loader downmixes as it loads.
+                juce::DynamicObject::Ptr cfg = new juce::DynamicObject();
+                cfg->setProperty ("format", "wav");
+                cfg->setProperty ("sample_rate", 48000);
+                cfg->setProperty ("pitch_rate", 0);
+                cfg->setProperty ("speech_rate", 0);
+                cfg->setProperty ("loudness_rate", 0);
+                bodyObj->setProperty ("audio_config", juce::var (cfg.get()));
+                bodyObj->setProperty ("watermark", juce::var (new juce::DynamicObject()));
+
+                // A single header, per the new console. The old console's
+                // X-Api-App-Id + X-Api-Access-Key pair is a different two-value
+                // scheme this field cannot express, so it is not attempted.
+                headers = "Content-Type: application/json\r\n";
+                headers += "X-Api-Key: " + key + "\r\n";
+                // A per-call id, which the vendor asks for to correlate a
+                // request across systems. Nothing here reads it back.
+                headers += "X-Api-Request-Id: " + juce::Uuid().toString() + "\r\n";
+
+                where = generationUrl (endpointBase, protocol).toString (true);
+            }
+            else
+            {
+                bodyObj->setProperty ("model", model.isEmpty() ? juce::String ("default") : model);
+                bodyObj->setProperty ("prompt", prompt);
+                bodyObj->setProperty ("seconds", seconds);
+                // A single short clip is the whole point; ask for one and say so,
+                // so a service that would otherwise return a batch of takes does
+                // not. Harmless for one that ignores the field.
+                bodyObj->setProperty ("n", 1);
+
+                headers = "Content-Type: application/json\r\nAccept: application/json\r\n";
+                if (key.isNotEmpty())
+                    headers += "Authorization: Bearer " + key + "\r\n";
+
+                where = generationUrl (endpointBase, protocol).toString (true);
+            }
 
             if (cancel_.load())
                 throw std::runtime_error ("cancelled");
 
             int status = 0;
             juce::StringPairArray responseHeaders;
-            juce::URL url = generationUrl (endpointBase)
+            juce::URL url = generationUrl (endpointBase, protocol)
                                 .withPOSTData (juce::JSON::toString (juce::var (bodyObj.get()), false));
 
             std::unique_ptr<juce::InputStream> stream (
@@ -203,8 +287,10 @@ private:
                                            // audio is slower than a chat model,
                                            // and cutting it off at the chat
                                            // timeout would fail requests that
-                                           // were about to succeed.
-                                           .withConnectionTimeoutMs (120000)
+                                           // were about to succeed. A measured
+                                           // Seed-Audio call for a few seconds of
+                                           // audio has taken eleven.
+                                           .withConnectionTimeoutMs (300000)
                                            .withResponseHeaders (&responseHeaders)
                                            .withStatusCode (&status)));
 
@@ -215,7 +301,7 @@ private:
                 throw std::runtime_error ("cancelled");
 
             if (stream == nullptr)
-                throw std::runtime_error ("could not reach " + endpointBase.toStdString());
+                throw std::runtime_error ("could not reach " + where.toStdString());
 
             // JSON answers are text; a service that replies with the wav bytes
             // directly is also reasonable, so the content type decides which
@@ -271,9 +357,13 @@ private:
 
     // The JSON shapes seen in the wild: {"audio": "<base64>"} and
     // {"data":[{"b64_json":"..."}]} are the two the OpenAI-shaped services use,
-    // and a plain url field is common enough to follow. Anything else is
-    // reported with the top-level keys it did have, because "unexpected
-    // response" with no detail is a support ticket, not an error message.
+    // and a plain url field is common enough to follow. Seed-Audio answers the
+    // first of those - base64 under "audio" - and additionally reports how long
+    // the clip it made is, which is worth reading because the length is asked
+    // for in prose and can therefore come back different from the request.
+    // Anything else is reported with the top-level keys it did have, because
+    // "unexpected response" with no detail is a support ticket, not an error
+    // message.
     void decodeJsonAnswer (const juce::String& text, const juce::File& outFile, Result& r)
     {
         const juce::var parsed = juce::JSON::parse (text);
@@ -283,6 +373,37 @@ private:
             r.note = "the service did not return JSON";
             throw std::runtime_error (firstLine (text).toStdString());
         }
+
+        // Seed-Audio reports a non-zero code for a refused request, and it puts
+        // the reason in the same body rather than in the status line. Reading
+        // it here is the difference between "the service said the text was too
+        // long" and "no audio in the response".
+        if (obj->hasProperty ("code"))
+        {
+            const int code = (int) obj->getProperty ("code");
+            if (code != 0)
+            {
+                juce::String msg;
+                for (const char* k : { "message", "msg", "error" })
+                    if (obj->hasProperty (k))
+                        msg = obj->getProperty (k).toString();
+                r.note = "code " + juce::String (code);
+                throw std::runtime_error (("the service refused: code "
+                                           + juce::String (code)
+                                           + (msg.isNotEmpty() ? (": " + msg) : juce::String()))
+                                              .toStdString());
+            }
+        }
+
+        // "original_duration" is the length billed and "duration" the length
+        // produced; either is a better answer than none, and both have been
+        // seen as integers.
+        for (const char* k : { "original_duration", "duration" })
+            if (obj->hasProperty (k))
+            {
+                r.madeSeconds = (double) obj->getProperty (k);
+                break;
+            }
 
         juce::String b64;
         juce::String url;

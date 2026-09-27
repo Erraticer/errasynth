@@ -924,6 +924,48 @@ private:
 
     // ---- the request itself ------------------------------------------------
 
+    // Which dialect the configured endpoint speaks.
+    //
+    // Chosen from the address rather than made into a fourth field. There are
+    // two dialects and one of them has a fixed host and path, so a URL that
+    // names that host already says which one it is - and a dropdown beside the
+    // URL would be a second place to be wrong about the same fact. Anything
+    // that is not recognisably Seed-Audio is treated as the OpenAI-shaped one,
+    // which keeps the field usable for any service that speaks it.
+    static FxBridge::Protocol protocol()
+    {
+        const juce::String e = UiSettings::get().genEndpoint();
+        if (e.containsIgnoreCase ("bytedance") || e.containsIgnoreCase ("bytepluses")
+            || e.containsIgnoreCase ("/api/v3/tts"))
+            return FxBridge::Protocol::SeedAudio;
+        return FxBridge::Protocol::OpenAiAudio;
+    }
+
+    // The prompt that actually goes out.
+    //
+    // Seed-Audio is asked in prose rather than in numbers: it has no seconds
+    // field, and its own docs put the length under the prompt's control. So the
+    // duration is appended in English, because a duration clause the model
+    // cannot read is a duration it will not honour. The other half of the
+    // sentence matters as much - this model's whole purpose is that one prompt
+    // can produce dialogue, music and effects together, so a caller that wants
+    // only the effect has to say so or it gets a score underneath it.
+    //
+    // Kept here rather than in the bridge so that the wording has one author:
+    // the control port's generate command appends the same clause, and the
+    // bridge stays a transport that sends what it is given.
+    static juce::String promptForService (const juce::String& prompt, double seconds)
+    {
+        if (protocol() != FxBridge::Protocol::SeedAudio)
+            return prompt;
+
+        const int secs = juce::jmax (1, (int) std::lround (seconds));
+        juce::String text = prompt.trim();
+        text += ". Sound effect only: no music, no speech. Keep the total duration to about "
+                + juce::String (secs) + " second" + (secs == 1 ? "" : "s") + ".";
+        return text;
+    }
+
     // Runs on the chat worker thread, after the user has said yes. The worker
     // does the HTTP fetch and the engine write in one go, then this waits for
     // the write to land - the tool result has to describe a sound that is
@@ -946,7 +988,8 @@ private:
 
         juce::String whyNot;
         if (! genBridge_.start (prefs.genEndpoint(), prefs.genModel(), prefs.genKey(),
-                                prompt, seconds, out, whyNot))
+                                promptForService (prompt, seconds), seconds, out, whyNot,
+                                protocol()))
         {
             Json e;
             e["error"] = whyNot.toStdString();
@@ -956,10 +999,12 @@ private:
         // The bridge would normally be polled, but here we are already on a
         // thread that has nothing else to do, and the tool loop is waiting for
         // this answer either way - so blocking is simpler and gives the same
-        // behaviour with one less state machine.
+        // behaviour with one less state machine. The ceiling is above the
+        // bridge's own socket timeout so a slow-but-working render is not cut
+        // off here, which would look like the service failing.
         const double began = juce::Time::getMillisecondCounterHiRes();
         while (genBridge_.isRunning()
-               && juce::Time::getMillisecondCounterHiRes() - began < 180000.0
+               && juce::Time::getMillisecondCounterHiRes() - began < 320000.0
                && ! threadShouldExit())
             juce::Thread::sleep (50);
 
