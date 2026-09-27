@@ -11,6 +11,7 @@
 #include "ModDrag.h"
 #include "ErraSynthTheme.h"
 #include "futils.h"
+#include "fourier_transform.h"      // vital::FFT<>: same transform WaveFrame uses
 #include "line_generator.h"
 #include "wavetable.h"
 #include "sample_source.h"
@@ -202,6 +203,15 @@ namespace osui
             name_->setBounds (r.reduced (1, 0));
         }
 
+        // Published on every sync rather than from resized(): resized() runs
+        // during layout, before the bar is on screen, so a test that watched
+        // it there would never see a rectangle.
+        void publishNameRect() const
+        {
+            if (moddrag::traceEnabled() && isShowing() && name_->isShowing())
+                moddrag::trace ("wtname  screen " + name_->getScreenBounds().toString());
+        }
+
     private:
         // One hit zone. The name draws as a pill so it reads as clickable; the
         // arrows are bare glyphs.
@@ -287,6 +297,11 @@ namespace osui
 
         void syncFromEngine() override
         {
+            // First, before any early return: a test aiming at the name pill
+            // needs its rectangle on every sync, including the single-frame
+            // tables and the SP path that return below.
+            bar_.publishNameRect();
+
             // The view mode is read first, before any early return: which
             // picture gets drawn is a property of the control, not of the
             // table, and it has to be picked up on a preset load even on the
@@ -673,40 +688,125 @@ namespace osui
             }
         }
 
-        // SP: the harmonic content of the current frame, one bar per harmonic
-        // on a log-frequency axis, which is the shape Vital calls
-        // kFrequencyAmplitudes. Read straight off the engine's own
-        // frequency_amplitudes - already the magnitudes the audio thread uses,
-        // so no FFT is run here and the picture cannot disagree with the sound.
+        // SP: the spectrum envelope of the current frame, drawn the way Vital
+        // draws it. Vital's loadSpectrumData (wavetable_3d.cpp:395-449) is not
+        // a bar graph of the first N harmonics - it is a log-frequency curve
+        // mirrored about the centre line, and the shape only reads correctly
+        // when all four of its parts are kept together:
+        //
+        //   x      exp2(t * (kFrequencyBins - 1)) - t 0..1 maps onto 11
+        //          octaves, so the left half is the first few harmonics and
+        //          the right half is the noise-like tail. Plotting the bins
+        //          linearly instead spends half the width on harmonics 0..63
+        //          and turns a saw's 1/n slope into what looks like a wedge.
+        //   amp    the FFT magnitudes of the frame, interpolated between the
+        //          two bins the log position falls between, and taking the max
+        //          of every bin skipped over (so a narrow peak is not missed)
+        //   db     magnitudeToDb(amp) + t * kFrequencyBins * 3 - a 3dB per
+        //          octave tilt, without which the tail is invisible
+        //   y      (db - kMinDb) / kDbRange, mirrored about the centre: the
+        //          upper half is drawn from y*center + center and the lower
+        //          from -y*center + center, which is what makes it a filled
+        //          envelope rather than a row of stems
         void drawSpectrum (juce::Graphics& g, juce::Rectangle<float> r)
         {
-            if (spectrum_.empty())
+            if (spectrum_.size() < 2)
                 return;
 
-            // The engine's magnitudes run well past 1.0 for a loud harmonic;
-            // the dB scale Vital uses is what keeps the whole picture in frame.
-            static constexpr float kMinDb = -60.0f, kMaxDb = 0.0f;
-            const float range = kMaxDb - kMinDb;
-
-            const float baseY = r.getBottom();
+            const float baseY = r.getCentreY();
+            const float halfH = r.getHeight() * 0.5f;
             const int n = (int) spectrum_.size();
-            const float barW = r.getWidth() / (float) n;
 
-            g.setColour (accent_.base.withAlpha (0.85f));
-            for (int i = 0; i < n; ++i)
+            // The envelope outline, upper then lower, as one closed filled
+            // path. Points are already normalised to 0..1 by syncSpectrum.
+            juce::Path env;
+            env.startNewSubPath (r.getX(), baseY - spectrum_[0] * halfH);
+            for (int i = 1; i < n; ++i)
             {
-                const float amp = juce::jmax (1.0e-6f, spectrum_[(size_t) i]);
-                const float db = 20.0f * std::log10 (amp);
-                const float t = juce::jlimit (0.0f, 1.0f, (db - kMinDb) / range);
-                if (t <= 0.0f)
-                    continue;
-                const float h = r.getHeight() * t;
-                const float x = r.getX() + (float) i * barW;
-                g.fillRect (x, baseY - h, juce::jmax (1.0f, barW - 1.0f), h);
+                const float x = r.getX() + r.getWidth() * (float) i / (float) (n - 1);
+                env.lineTo (x, baseY - spectrum_[(size_t) i] * halfH);
             }
+            for (int i = n - 1; i >= 0; --i)
+            {
+                const float x = r.getX() + r.getWidth() * (float) i / (float) (n - 1);
+                env.lineTo (x, baseY + spectrum_[(size_t) i] * halfH);
+            }
+            env.closeSubPath();
 
+            g.setColour (accent_.base.withAlpha (0.55f));
+            g.fillPath (env);
+            g.setColour (accent_.base);
+            g.strokePath (env, juce::PathStrokeType (1.2f));
+
+            // The centre line, the way Vital's renderer draws through zero.
             g.setColour (osui::kBody.withAlpha (0.35f));
             g.drawHorizontalLine ((int) baseY, r.getX(), r.getRight());
+        }
+
+        // The engine's own numbers, put through Vital's exact scale. Runs on
+        // the message thread with the frame's raw time-domain samples, so the
+        // picture cannot disagree with what the oscillator is playing.
+        void rebuildSpectrum (const float* samples, int frames)
+        {
+            static constexpr float kMinDb = -30.0f;
+            static constexpr float kMaxDb = 50.0f;
+            static constexpr float kDbRange = kMaxDb - kMinDb;
+            static constexpr float kDbBoostPerOctave = 3.0f;
+            static constexpr int kFrequencyBins = vital::WaveFrame::kWaveformBits;
+
+            if (samples == nullptr || frames <= 0)
+            {
+                spectrum_.clear();
+                return;
+            }
+
+            // Exactly WaveFrame::toFrequencyDomain(): the real frame in the
+            // low half, zeros in the high half, then vital's own forward
+            // transform. Its output is interleaved re/im, so the magnitudes
+            // are std::abs() of each complex bin - the same numbers
+            // wavetable_3d.cpp reads out of process_frame_.frequency_domain.
+            constexpr int kFrameSize = vital::WaveFrame::kWaveformSize;
+            constexpr int kFftFloats = 2 * kFrameSize;
+            const int numBins = kFrameSize / 2;
+
+            if ((int) fftBuffer_.size() < kFftFloats)
+                fftBuffer_.assign ((size_t) kFftFloats, 0.0f);
+            std::fill (fftBuffer_.begin(), fftBuffer_.end(), 0.0f);
+            for (int i = 0; i < kFrameSize && i < frames; ++i)
+                fftBuffer_[(size_t) i] = samples[i];
+
+            vital::FFT<vital::WaveFrame::kWaveformBits>::transform()
+                ->transformRealForward (fftBuffer_.data());
+            auto* bins = reinterpret_cast<std::complex<float>*> (fftBuffer_.data());
+
+            // One point per pixel in Vital; our plot is never wider than the
+            // 156px column, so a fixed, smooth count is enough.
+            const float scale = 1.0f / (float) numBins;
+
+            spectrum_.assign ((size_t) kSpectrumPoints, 0.0f);
+            int lastBin = 0;
+            for (int i = 0; i < kSpectrumPoints; ++i)
+            {
+                const float t = (float) i / (float) (kSpectrumPoints - 1);
+                const float position = std::exp2 (t * (float) (kFrequencyBins - 1));
+                const int bin = juce::jlimit (0, numBins - 1, (int) position);
+                const float binT = position - (float) bin;
+
+                const float from = std::abs (bins[bin]);
+                const float to = std::abs (bins[juce::jmin (numBins - 1, bin + 1)]);
+                float amp = vital::utils::interpolate (from, to, binT) * scale;
+
+                // Every bin the log axis jumped over still counts: take the
+                // loudest, or a strong harmonic falling between two sample
+                // points would vanish from the picture.
+                for (int f = lastBin + 1; f < bin; ++f)
+                    amp = juce::jmax (std::abs (bins[f]) * scale, amp);
+                lastBin = bin;
+
+                const float db = vital::utils::magnitudeToDb (juce::jmax (1.0e-9f, amp))
+                                 + t * (float) kFrequencyBins * kDbBoostPerOctave;
+                spectrum_[(size_t) i] = juce::jlimit (0.0f, 1.0f, (db - kMinDb) / kDbRange);
+            }
         }
 
         void syncSpectrum (vital::Wavetable* table, int frames)
@@ -721,18 +821,11 @@ namespace osui
                 && tableName == shownName_ && ! spectrum_.empty())
                 return;
 
-            // 128 bars is more than a 156px column can resolve and cheap to
-            // build; the amplitudes array holds kWaveformSize/2 + 1 harmonics.
-            const int harmonics = vital::Wavetable::kWaveformSize / 2 + 1;
-            const int bars = juce::jmin (128, harmonics);
-
-            spectrum_.assign ((size_t) bars, 0.0f);
-            // getFrequencyAmplitudes returns interleaved duplicate pairs
-            // (amplitudes[2*i] == amplitudes[2*i+1] == |FFT[i]|), which is
-            // exactly the mono magnitude we want.
-            if (auto* amps = table->getFrequencyAmplitudes (frame))
-                for (int i = 0; i < bars; ++i)
-                    spectrum_[(size_t) i] = amps[2 * i][0];
+            // The frame's raw samples, straight from the table the oscillators
+            // read. Vital transforms these itself rather than trusting a
+            // prepared harmonic array, and it is the only form that does not
+            // depend on which frames the engine happens to have pre-computed.
+            rebuildSpectrum (table->getBuffer (frame), (int) vital::WaveFrame::kWaveformSize);
 
             wave_.clear();
             allFrames_.clear();
@@ -822,6 +915,10 @@ namespace osui
             if (tables_.empty())
                 return;
 
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtbrowse  osc " + juce::String (osc_)
+                                + "  tables " + juce::String ((int) tables_.size()));
+
             auto root = ErraSynthAudioProcessor::erraSynthWavetablesDir();
             juce::String currentGroup;
             const int current = currentIndex();
@@ -857,7 +954,25 @@ namespace osui
             for (auto& entry : groups)
                 top.addSubMenu (entry.first, entry.second, true, nullptr,
                                 entry.first == currentGroup);
-            top.showMenu (juce::PopupMenu::Options().withTargetComponent (&bar_));
+
+            // showMenuAsync, not showMenu: the synchronous call throws the
+            // result away, so a click on any of these items did nothing at all
+            // - the menu closed and the table never changed. Item ids are the
+            // table index + 1, which is how they were added above.
+            //
+            // The callback outlives this function and therefore this component
+            // could be gone by the time it runs, so it holds a SafePointer
+            // rather than `this` (a browser is torn down with its page).
+            juce::Component::SafePointer<WaveView> safe (this);
+            top.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar_),
+                               [safe] (int result)
+                               {
+                                   if (safe == nullptr || result <= 0)
+                                       return;
+                                   const int index = result - 1;
+                                   if (index >= 0 && index < (int) safe->tables_.size())
+                                       safe->loadTable (safe->tables_[(size_t) index]);
+                               });
         }
 
         void loadTable (const juce::File& file)
@@ -879,6 +994,14 @@ namespace osui
             if (creator == nullptr)
                 return;
             creator->jsonToState (wt);
+
+            // A load is otherwise invisible to a test (the wave trace only
+            // reports a changed frame count, which two same-length tables
+            // would not show), so say which file landed.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtload  osc " + juce::String (osc_) + "  file "
+                                + file.getFileName());
+
             syncFromEngine();
         }
 
@@ -903,6 +1026,10 @@ namespace osui
         std::vector<float> wave_;
         std::vector<std::vector<float>> allFrames_;
         std::vector<float> spectrum_;
+        // SP transforms the current frame exactly as WaveFrame does: real
+        // samples in, interleaved re/im out, magnitudes read off each bin.
+        static constexpr int kSpectrumPoints = 160;
+        std::vector<float> fftBuffer_;
         std::vector<juce::File> tables_;
         bool scanned_ = false;
         WavetableBar bar_ { kAccentOsc.base };
