@@ -1716,17 +1716,52 @@ void ErraSynthEditor::buildPages()
         tabs_.addTab ("OSC", osui::kPageBg, page, true);
         trainPages_.push_back (page);
 
+        // The FILTER FX column doubles as the jump button into the FX page,
+        // counting the chain's switched-on effects so the button is a summary
+        // and not just a door. FILTER FX itself is edited on the train, so it
+        // does not count itself.
+        page->setFxFxJumpHandler ([this] { showPage ("FX"); },
+                                  [this]
+                                  {
+                                      int on = 0;
+                                      for (const auto& pedal : osui::fxpedals::pedalSpecs())
+                                      {
+                                          if (pedal.onOscPage)
+                                              continue;
+                                          if (osui::engineRawValue (proc_, pedal.prefix + std::string ("on")) >= 0.5f)
+                                              ++on;
+                                      }
+                                      return on;
+                                  });
+
         // Same bookkeeping the panel pages do: the catch-all on the SETUP
         // overlay must not offer a second copy of anything the train placed.
+        // A merged column names its rows index-free, so its names count once
+        // per tab, each under that tab's prefix.
         for (const auto& spec : osui::sourceColumns())
         {
-            if (! spec.onParam.empty())
+            std::vector<std::string> prefixes { std::string() };
+            if (! spec.tabs.empty())
+            {
+                prefixes.clear();
+                for (const auto& tab : spec.tabs)
+                    prefixes.push_back (tab.second);
+                claimed.insert (spec.tabs.front().second + "on");
+                claimed.insert (spec.tabs.back().second + "on");
+            }
+            else if (! spec.onParam.empty())
+            {
                 claimed.insert (spec.onParam);
-            for (const auto& name : spec.primary)
-                claimed.insert (name);
-            for (const auto& group : spec.secondary)
-                for (const auto& name : group.second)
-                    claimed.insert (name);
+            }
+
+            for (const auto& prefix : prefixes)
+            {
+                for (const auto& name : spec.primary)
+                    claimed.insert (prefix + name);
+                for (const auto& group : spec.secondary)
+                    for (const auto& name : group.second)
+                        claimed.insert (prefix + name);
+            }
         }
     }
 

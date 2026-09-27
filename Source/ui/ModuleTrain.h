@@ -75,6 +75,130 @@ namespace osui
             bool toggleable_;
             bool selected_ = false;
         };
+
+        // The tab strip of a merged column (FILTER 1 | FILTER 2). Each tab is
+        // half the strip: its label selects what the column edits, and the dot
+        // on the right switches that module in and out - the two jobs the
+        // name-strip switch does for every other column, both of which this
+        // column has to do twice.
+        class PairTabs : public juce::Component
+        {
+        public:
+            PairTabs (juce::Colour accent, juce::StringArray labels) : accent_ (accent)
+            {
+                setInterceptsMouseClicks (true, false);
+                tabs_ = std::move (labels);
+                on_.resize ((size_t) tabs_.size(), true);
+            }
+
+            // A tab body was clicked: hand over the index to edit.
+            std::function<void (int)> onSelect;
+            // A dot was clicked: flip that module's enable switch.
+            std::function<void (int)> onToggle;
+
+            void setActive (int index)
+            {
+                if (index == active_)
+                    return;
+                active_ = index;
+                repaint();
+            }
+
+            void setOn (int index, bool on)
+            {
+                if (index < 0 || index >= (int) on_.size() || on_[(size_t) index] == on)
+                    return;
+                on_[(size_t) index] = on;
+                repaint();
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                auto r = getLocalBounds();
+                const int n = juce::jmax (1, (int) tabs_.size());
+                const int w = r.getWidth() / n;
+                for (int i = 0; i < (int) tabs_.size(); ++i)
+                {
+                    auto cell = juce::Rectangle<int> (r.getX() + i * w, r.getY(), w, r.getHeight());
+                    const bool active = i == active_;
+                    const bool on = on_[(size_t) i];
+                    auto body = cell.toFloat().reduced (1.0f, 0.0f);
+
+                    g.setColour (active ? accent_.withAlpha (on ? 0.30f : 0.10f) : osui::kWidgetBg);
+                    g.fillRoundedRectangle (body, 4.0f);
+                    g.setColour (accent_.withAlpha (active ? 0.85f : 0.30f));
+                    g.drawRoundedRectangle (body, 4.0f, 1.0f);
+
+                    // The dot is the module's power: filled when the module is
+                    // in the sound, a hollow circle when it is switched out.
+                    auto dot = juce::Rectangle<float> (7.0f, 7.0f)
+                                   .withCentre ({ cell.getRight() - 11.0f,
+                                                  (float) cell.getCentreY() });
+                    if (on)
+                    {
+                        g.setColour (accent_.withAlpha (active ? 1.0f : 0.6f));
+                        g.fillEllipse (dot);
+                    }
+                    else
+                    {
+                        g.setColour (osui::kBodyText.withAlpha (0.45f));
+                        g.drawEllipse (dot, 1.0f);
+                    }
+
+                    g.setColour (active ? osui::kHeadingText : osui::kBodyText);
+                    g.setFont (osui::labelFont (11.0f));
+                    g.drawText (tabs_[i], cell.withTrimmedRight (16), juce::Justification::centred, true);
+
+                    if (active)
+                    {
+                        g.setColour (accent_);
+                        g.fillRect ((float) cell.getX() + 3.0f,
+                                    (float) cell.getBottom() - 2.0f,
+                                    (float) cell.getWidth() - 6.0f, 2.0f);
+                    }
+                }
+            }
+
+            void mouseUp (const juce::MouseEvent& e) override
+            {
+                const int i = hit (e);
+                if (i < 0)
+                    return;
+                // The dot sits in the last ~18px of the tab: that square is the
+                // switch, the rest of the tab selects.
+                const int dotLeft = tabRect (i).getRight() - 18;
+                if (e.x >= dotLeft)
+                {
+                    if (onToggle)
+                        onToggle (i);
+                }
+                else if (onSelect)
+                {
+                    onSelect (i);
+                }
+            }
+
+        private:
+            juce::Rectangle<int> tabRect (int i) const
+            {
+                const int n = juce::jmax (1, (int) tabs_.size());
+                const int w = getWidth() / n;
+                return { i * w, 0, w, getHeight() };
+            }
+
+            int hit (const juce::MouseEvent& e) const
+            {
+                for (int i = 0; i < (int) tabs_.size(); ++i)
+                    if (tabRect (i).contains (e.getPosition()))
+                        return i;
+                return -1;
+            }
+
+            juce::Colour accent_;
+            juce::StringArray tabs_;
+            std::vector<bool> on_;
+            int active_ = 0;
+        };
     }
 
     class ModuleColumn : public juce::Component
@@ -87,20 +211,28 @@ namespace osui
                                           ? spec_.primary.front()
                                           : spec_.onParam))
         {
-            // The enable switch rides in the name-strip chip, not here, but the
-            // column still needs to know whether its module is in the sound -
-            // an out-of-module cell reads at the same reduced alpha a panel uses.
-            if (! spec_.onParam.empty() && hasEngineControl (proc_, spec_.onParam))
-                onSwitch_ = std::make_unique<ControlSwitch> (proc_, spec_.onParam, accent_.base);
+            paired_ = ! spec_.tabs.empty();
 
-            buildRow (spec_.primary, primary_);
-
-            for (auto& group : spec_.secondary)
+            if (paired_)
             {
-                secondary_.emplace_back (group.first, Row());
-                buildRow (group.second, secondary_.back().second);
+                // A merged column is one set of rows whose parameter names carry
+                // the active tab's prefix. Switching tabs rebuilds the rows
+                // against the other prefix - the engine poll refreshes them
+                // immediately, so there is no stale frame to see - and that
+                // keeps one code path for the rows, the input chips and the
+                // distortion caption instead of two that must agree.
+                tabs_ = std::make_unique<train::PairTabs> (
+                    accent_.base, tabLabels (spec_));
+                tabs_->onSelect = [this] (int i) { selectTab (i); };
+                tabs_->onToggle = [this] (int i) { toggleTab (i); };
+                addAndMakeVisible (*tabs_);
+            }
+            else if (! spec_.onParam.empty() && hasEngineControl (proc_, spec_.onParam))
+            {
+                onSwitch_ = std::make_unique<ControlSwitch> (proc_, spec_.onParam, accent_.base);
             }
 
+            buildRows();
             buildInputChips();
             wireDistortionCaption();
 
@@ -109,6 +241,7 @@ namespace osui
 
             selectedGroup_ = firstNonEmptyGroup();
             refreshChips();
+            syncTabState();
         }
 
         void syncFromEngine()
@@ -118,20 +251,20 @@ namespace osui
 
             if (onSwitch_ != nullptr)
                 onSwitch_->syncFromEngine();
-
             for (auto& c : primary_.cells)
                 c.sync->syncFromEngine();
             for (auto& group : secondary_)
                 for (auto& c : group.second.cells)
                     c.sync->syncFromEngine();
 
-            const bool on = onSwitch_ == nullptr || onSwitch_->getToggleState();
+            const bool on = activeOn();
             if (on != moduleOn_)
             {
                 moduleOn_ = on;
                 applyAlpha();
                 repaint();
             }
+            syncTabState();
 
             // The jump button's count is engine state: refresh it on the same
             // poll that refreshes everything else, and only repaint on change.
@@ -184,6 +317,15 @@ namespace osui
         void resized() override
         {
             auto r = getLocalBounds().reduced (2, 1);
+
+            // The merged column's tab strip takes the top, where a single
+            // column's name-strip chip already is: the tabs are that chip, split
+            // in two and made clickable.
+            if (tabs_ != nullptr)
+            {
+                tabs_->setBounds (r.removeFromTop (kTrainTabH));
+                r.removeFromTop (kTrainGap);
+            }
 
             // Chips live at the bottom and the rows stack up from them; the
             // picture takes what is left, which is how the dock's curve works.
@@ -360,13 +502,23 @@ namespace osui
             for (int i = 0; i < (int) spec_.inputToggles.size() && i < inputChips_.size(); ++i)
                 moddrag::trace ("inputchip  " + juce::String (spec_.inputToggles[(size_t) i].first)
                                 + "  screen " + inputChips_[i]->getScreenBounds().toString());
+            if (tabs_ != nullptr)
+            {
+                const int n = juce::jmax (1, (int) spec_.tabs.size());
+                const int w = tabs_->getWidth() / n;
+                for (int i = 0; i < (int) spec_.tabs.size(); ++i)
+                    moddrag::trace ("pairtab  " + spec_.tabs[(size_t) i].first
+                                    + "  screen " + juce::Rectangle<int> (
+                                        tabs_->getScreenX() + i * w,
+                                        tabs_->getScreenY(), w, tabs_->getHeight()).toString());
+            }
         }
 
         // The selection changed, so what is on screen changed with it.
         void invalidateDests() { dumpedDests_ = false; }
 
         const juce::String& title() const { return spec_.title; }
-        ControlSwitch* onSwitch() { return onSwitch_.get(); }
+        ControlSwitch* onSwitch() { return paired_ ? nullptr : onSwitch_.get(); }
 
     private:
         struct Cell
@@ -380,10 +532,111 @@ namespace osui
             std::vector<Cell> cells;
         };
 
+        // Builds the whole row set against the active tab's prefix. Called on
+        // construction and again whenever the tab changes: the old cells are
+        // torn down and the new ones are named for the other module, which is
+        // why the specs carry index-free names.
+        void buildRows()
+        {
+            cells_.clear();
+            primary_.cells.clear();
+            secondary_.clear();
+
+            const std::string prefix = activePrefix();
+            onSwitch_.reset();
+            if (hasEngineControl (proc_, prefix + "on"))
+                onSwitch_ = std::make_unique<ControlSwitch> (proc_, prefix + "on", accent_.base);
+
+            buildRow (withPrefix (prefix, spec_.primary), primary_);
+
+            for (auto& group : spec_.secondary)
+            {
+                secondary_.emplace_back (group.first, Row());
+                buildRow (withPrefix (prefix, group.second), secondary_.back().second);
+            }
+        }
+
+        std::string activePrefix() const
+        {
+            if (paired_ && activeTab_ >= 0 && activeTab_ < (int) spec_.tabs.size())
+                return spec_.tabs[(size_t) activeTab_].second;
+            return std::string();
+        }
+
+        // The two halves of the tab strip's job: selecting decides what the
+        // column edits, toggling switches that module in and out.
+        void selectTab (int index)
+        {
+            if (index == activeTab_ || index < 0 || index >= (int) spec_.tabs.size())
+                return;
+            activeTab_ = index;
+
+            // The rows are named after the tab, so the whole set is rebuilt;
+            // the picture follows the same move and then the poll refills both.
+            buildRows();
+            applyAlpha();
+            selectedGroup_ = firstNonEmptyGroup();
+            refreshChips();
+            syncTabState();
+            if (view_ != nullptr)
+                if (auto* fr = dynamic_cast<FilterResponseView*> (view_.get()))
+                    fr->setActiveFilter (activeTab_ + 1);
+            syncFromEngine();
+            resized();
+        }
+
+        void toggleTab (int index)
+        {
+            if (index < 0 || index >= (int) spec_.tabs.size())
+                return;
+            const std::string param = spec_.tabs[(size_t) index].second + "on";
+            if (! hasEngineControl (proc_, param))
+                return;
+            const bool now = engineRawValue (proc_, param) >= 0.5f;
+            proc_.setControlValue (param, (vital::mono_float) (now ? 0.0f : 1.0f));
+            syncFromEngine();
+        }
+
+        static juce::StringArray tabLabels (const ColumnSpec& spec)
+        {
+            juce::StringArray out;
+            for (const auto& tab : spec.tabs)
+                out.add (tab.first);
+            return out;
+        }
+
+        // The dots are engine state, so the strip is refreshed on the same
+        // poll as everything else. The column's own enable is the active
+        // tab's, which is what the alpha and the border read.
+        void syncTabState()
+        {
+            if (paired_)
+            {
+                for (int i = 0; i < (int) spec_.tabs.size(); ++i)
+                    tabs_->setOn (i, engineRawValue (proc_, spec_.tabs[(size_t) i].second + "on") >= 0.5f);
+                tabs_->setActive (activeTab_);
+            }
+        }
+
+        bool activeOn() const
+        {
+            if (paired_)
+            {
+                if (activeTab_ < 0 || activeTab_ >= (int) spec_.tabs.size())
+                    return true;
+                return engineRawValue (proc_, spec_.tabs[(size_t) activeTab_].second + "on") >= 0.5f;
+            }
+            return onSwitch_ == nullptr || onSwitch_->getToggleState();
+        }
+
         void buildRow (const std::vector<std::string>& names, Row& row)
         {            for (const auto& name : names)
             {
-                if (name == spec_.onParam || ! hasEngineControl (proc_, name))
+                // The module's own on switch rides in the tab strip (or the
+                // name strip), never in a row; a spec that lists it by mistake
+                // is skipped rather than drawn as a knob.
+                if (name == spec_.onParam || name == activePrefix() + "on"
+                    || ! hasEngineControl (proc_, name))
                     continue;
 
                 const auto* d = detailsFor (name);
@@ -523,15 +776,15 @@ namespace osui
         {
             if (spec_.inputToggles.empty())
                 return;
-            const int filterIndex = spec_.title.endsWith ("2") ? 2 : 1;
             for (const auto& toggle : spec_.inputToggles)
             {
                 auto* chip = new train::Chip (toggle.first, accent_.base);
                 chip->setTooltip ("Route " + juce::String (toggle.second)
                                           .replace ("_destination", "")
-                                  + (filterIndex == 1 ? " into FILTER 1" : " into FILTER 2"));
-                chip->onClick = [this, chip, toggle, filterIndex]
+                                  + " into the active FILTER");
+                chip->onClick = [this, toggle]
                 {
+                    const int filterIndex = activeFilterIndex();
                     const int current = juce::roundToInt (
                         engineRawValue (proc_, toggle.second));
                     const bool on = ! destinationUsesFilter (current, filterIndex);
@@ -547,7 +800,7 @@ namespace osui
 
         void syncInputChips()
         {
-            const int filterIndex = spec_.title.endsWith ("2") ? 2 : 1;
+            const int filterIndex = activeFilterIndex();
             for (int i = 0; i < (int) spec_.inputToggles.size() && i < inputChips_.size(); ++i)
             {
                 const int destination = juce::roundToInt (
@@ -557,32 +810,40 @@ namespace osui
             }
         }
 
+        // Which filter the input chips and the picture talk about: the active
+        // tab on a merged column, otherwise the index in the old title (kept
+        // for a lone FILTER column should one ever be built that way).
+        int activeFilterIndex() const
+        {
+            if (paired_)
+                return activeTab_ + 1;
+            return spec_.title.endsWith ("2") ? 2 : 1;
+        }
+
         // The oscillator's distortion amount dial names its current behaviour
         // (vital's trick); the wiring here is the only place that knows which
         // cell carries the amount and which the type it echoes.
         void wireDistortionCaption()
         {
-            // onParam is the module's "<prefix>on"; the enable switch rides in
-            // the name strip, so the prefix here is the module prefix.
-            const std::size_t tail = spec_.onParam.rfind ("on");
-            if (tail == std::string::npos || tail == 0)
-                return;
-            const std::string prefix = spec_.onParam.substr (0, tail);
-            if (prefix.rfind ("osc_", 0) != 0)
-                return;
-
-            const std::string amount = prefix + "distortion_amount";
+            // The oscillator's distortion amount dial names its current
+            // behaviour (vital's trick). Only the oscillators have one, and the
+            // merged filter column's rows are the only ones whose names are
+            // stamped at build time, so the prefix comes from the row itself.
             for (auto& group : secondary_)
                 for (auto& c : group.second.cells)
-                    if (c.name == amount)
+                    if (c.name.size() > 18
+                        && c.name.compare (0, 4, "osc_") == 0
+                        && c.name.compare (c.name.size() - 18, 18, "distortion_amount") == 0)
                         if (auto* knob = dynamic_cast<KnobCell*> (c.comp))
                         {
-                            int index = 0;
-                            const int digits = juce::String (prefix).trimCharactersAtStart ("osc_").getIntValue();
+                            const std::string prefix = c.name.substr (
+                                0, c.name.size() - std::string ("distortion_amount").size());
+                            const int digits = juce::String (prefix)
+                                                   .trimCharactersAtStart ("osc_")
+                                                   .getIntValue();
                             if (digits >= 1 && digits <= 3)
-                                index = digits - 1;
-                            knob->setCaptionFollowsEnum (prefix + "distortion_type", index);
-                            return;
+                                knob->setCaptionFollowsEnum (prefix + "distortion_type",
+                                                             digits - 1);
                         }
         }
 
@@ -611,6 +872,10 @@ namespace osui
         juce::OwnedArray<juce::Component> cells_;
         juce::OwnedArray<juce::Component> chips_;
         juce::OwnedArray<juce::Component> inputChips_;
+        // The merged column's tab strip (null on every single-module column).
+        std::unique_ptr<train::PairTabs> tabs_;
+        bool paired_ = false;
+        int activeTab_ = 0;
         Row primary_;
         std::vector<std::pair<juce::String, Row>> secondary_;
         juce::String selectedGroup_;
@@ -627,6 +892,7 @@ namespace osui
         static constexpr int kTrainSecondaryH = 38; // dial 27 + caption 11
         static constexpr int kTrainChipH = 24;
         static constexpr int kTrainInputH = 16;
+        static constexpr int kTrainTabH = 22;
     };
 
     // The OSC page: a name strip of module chips over the seven columns. Same
@@ -703,7 +969,8 @@ namespace osui
             int x = r.getX();
             for (int i = 0; i < n; ++i)
             {
-                const int w = widths_[(size_t) i] + (i < 3 ? slack / 3 : 0);
+                const int wide = wideCount();
+                const int w = widths_[(size_t) i] + (i < wide ? slack / wide : 0);
                 columns_[(size_t) i]->setBounds (x, r.getY(), w, r.getHeight());
                 x += w + kTrainGap;
             }
@@ -716,10 +983,8 @@ namespace osui
                 return std::make_unique<WaveView> (proc_, spec.title.fromFirstOccurrenceOf ("OSC ", false, false).getIntValue());
             if (spec.title == "SAMPLE")
                 return std::make_unique<SampleView> (proc_);
-            if (spec.title.startsWith ("FILTER ")
-                && ! spec.title.contains ("FX"))
-                return std::make_unique<FilterResponseView> (proc_,
-                                                             spec.title.endsWith ("2") ? 2 : 1);
+            if (! spec.tabs.empty())
+                return std::make_unique<FilterResponseView> (proc_, 1);
             return nullptr;     // FILTER FX: the column draws the chain art
         }
 
@@ -750,7 +1015,7 @@ namespace osui
             int x = area.getX();
             for (int i = 0; i < n; ++i)
             {
-                const int w = widths_[(size_t) i] + (i < 3 ? slackPerWide() : 0);
+                const int w = widths_[(size_t) i] + (i < wideCount() ? slackPerWide() : 0);
                 stripChips_[i]->setBounds (x, area.getY() + 1, w - 2, area.getHeight() - 2);
                 if (auto* s = columns_[(size_t) i]->onSwitch())
                 {
@@ -762,8 +1027,8 @@ namespace osui
             }
         }
 
-        // The slack the column row hands the three oscillator columns; the strip
-        // has to agree with it or the switches drift off their chips.
+        // The slack the column row hands the widest columns; the strip has to
+        // agree with it or the switches drift off their chips.
         int slackPerWide() const
         {
             int widthsTotal = 0;
@@ -772,7 +1037,19 @@ namespace osui
             const int gapTotal = ((int) columns_.size() - 1) * kTrainGap;
             auto r = getLocalBounds().reduced (3, 0);
             const int slack = juce::jmax (0, r.getWidth() - gapTotal - widthsTotal);
-            return slack / 3;
+            return wideCount() > 0 ? slack / wideCount() : 0;
+        }
+
+        // How many leading columns take a share of the leftover width. The
+        // oscillators are the ones that can use it (their rows have the most
+        // knobs); everything after them keeps its sketch width.
+        int wideCount() const
+        {
+            int n = 0;
+            for (const auto& spec : sourceColumns())
+                if (spec.title.startsWith ("OSC"))
+                    ++n;
+            return juce::jmax (1, n);
         }
 
         ErraSynthAudioProcessor& proc_;

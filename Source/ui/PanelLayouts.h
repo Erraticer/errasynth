@@ -42,6 +42,19 @@ namespace osui
         return out;
     }
 
+    // The same re-prefixing for a list that was already built. A merged column
+    // keeps its row specs index-free and stamps them per tab, so the specs
+    // travel through here rather than through the initializer-list form.
+    inline std::vector<std::string> withPrefix (const std::string& prefix,
+                                                const std::vector<std::string>& names)
+    {
+        std::vector<std::string> out;
+        out.reserve (names.size());
+        for (const auto& name : names)
+            out.push_back (prefix + name);
+        return out;
+    }
+
     // ---- sound sources ------------------------------------------------------
 
     inline Layout oscLayout (int index)
@@ -112,6 +125,15 @@ namespace osui
         // plus the destination parameter the chip flips. The chip reads on when
         // that destination currently routes through this column's filter.
         std::vector<std::pair<juce::String, std::string>> inputToggles;
+        // A column that edits two modules through one picture. Both filters of
+        // the merged FILTER column share a response graph - comparing them is
+        // the point - and a tab picks which one the picture, chips, selector
+        // and knobs act on. Empty for every other column.
+        //
+        // Each entry is { tab label, module prefix }: the label names the tab,
+        // and the prefix is what the row specs above are re-prefixed with when
+        // that tab is active. `onParam` is likewise swapped for "<prefix>on".
+        std::vector<std::pair<juce::String, std::string>> tabs;
     };
 
     inline ColumnSpec oscColumn (int index)
@@ -145,33 +167,34 @@ namespace osui
             } };
     }
 
-    inline ColumnSpec filterColumn (int index)
+    // The two filters share one column. Serum and vital both put filter 1 and
+    // filter 2 on their own pictures, but a merged column answers the question
+    // the pair actually raises - "how do these two responses compare" - by
+    // drawing both on one graph, with a tab choosing which one is editable.
+    //
+    // The rows below are written WITHOUT the filter index: each name gains the
+    // active tab's prefix ("filter_1_"/"filter_2_") when the column builds it.
+    // `onParam` is the tab-independent stem too, for the same reason.
+    inline ColumnSpec filterPairColumn()
     {
-        const std::string p = "filter_" + std::to_string (index) + "_";
-        // The serial input is a knob like the rest on filters 1 and 2; the fx
-        // module has no such control, and naming it there is silent - see the
-        // note on filterLayout below.
-        //
-        // The model and style dropdowns used to sit in the TYPE group too; the
-        // picture's `< Analog : 24dB >` strip replaces them (vital puts the
-        // same selector on the filter's title line), so TYPE keeps only the
-        // transpose blend.
-        return { "FILTER " + juce::String (index), p + "on",
-            withPrefix (p, { "cutoff", "resonance", "mix", "blend", "drive", "filter_input" }),
+        return { "FILTER", "filter_1_on",
+            { "cutoff", "resonance", "mix", "blend", "drive", "filter_input" },
             {
-                { "TYPE",    withPrefix (p, { "blend_transpose" }) },
-                { "FORMANT", withPrefix (p, { "keytrack", "formant_x", "formant_y",
-                                              "formant_transpose", "formant_resonance",
-                                              "formant_spread" }) },
+                { "TYPE",    { "blend_transpose" } },
+                { "FORMANT", { "keytrack", "formant_x", "formant_y",
+                               "formant_transpose", "formant_resonance",
+                               "formant_spread" } },
             },
-            // Which sources feed this filter - vital's OSC1/OSC2/OSC3/SMP
+            // Which sources feed the active filter - vital's OSC1/OSC2/OSC3/SMP
             // chips. Each flips the filter's bit in a source's destination
             // (osc 1..3 and the sample), so the routing the MIX panel used to
             // own is readable and editable right on the train.
             { { "OSC1", "osc_1_destination" },
               { "OSC2", "osc_2_destination" },
               { "OSC3", "osc_3_destination" },
-              { "SMP",  "sample_destination" } } };
+              { "SMP",  "sample_destination" } },
+            // The tabs own the index: the first is filter 1, the second filter 2.
+            { { "FILTER 1", "filter_1_" }, { "FILTER 2", "filter_2_" } } };
     }
 
     inline ColumnSpec filterFxColumn()
@@ -187,18 +210,24 @@ namespace osui
             } };
     }
 
-    // The seven columns of the train, in signal-flow order. The widths are the
-    // sketch's: three oscillators get the most, the sample is narrow, the two
-    // filters match, and the fx module gets the least.
+    // The six columns of the train, in signal-flow order. The widths are the
+    // sketch's, adjusted for the merged filter: three oscillators get the most,
+    // the sample is narrow, the single filter column carries both filters, and
+    // the fx module gets the least.
     inline std::vector<ColumnSpec> sourceColumns()
     {
         return { oscColumn (1), oscColumn (2), oscColumn (3), sampleColumn(),
-                 filterColumn (1), filterColumn (2), filterFxColumn() };
+                 filterPairColumn(), filterFxColumn() };
     }
 
+    // The six columns of the train, in signal-flow order. The train is a fixed
+    // 1054px wide at the window's design size, so these are proportions rather
+    // than a sketch: three oscillators carry the most knobs, the sample is
+    // narrow, the single filter column carries both filters, and the fx module
+    // needs room for a two-chip group row.
     inline std::vector<int> sourceColumnWidths()
     {
-        return { 167, 167, 167, 110, 162, 162, 88 };
+        return { 156, 156, 156, 104, 200, 132 };
     }
 
     // The MIX page is where the routing controls live once the train takes the

@@ -1887,6 +1887,7 @@ namespace osui
         FilterResponseView (ErraSynthAudioProcessor& p, int filterNumber)
             : EngineView (p, kAccentFilter),
               prefix_ ("filter_" + std::to_string (filterNumber) + "_"),
+              otherPrefix_ ("filter_" + std::to_string (filterNumber == 1 ? 2 : 1) + "_"),
               bar_ (kAccentFilter.base)
         {
             setTooltip ("Which way the filter points, from its own settings");
@@ -1904,6 +1905,35 @@ namespace osui
             syncFromEngine();
         }
 
+        // The merged FILTER column edits one filter at a time and shows both.
+        // This view owns the pair: `prefix_` is the filter the controls and the
+        // selector bar act on, and the other one is drawn behind it, dimmed, so
+        // the two responses can be read against each other - the reason to put
+        // them on one picture instead of two.
+        void setActiveFilter (int filterNumber)
+        {
+            const std::string active = "filter_" + std::to_string (filterNumber) + "_";
+            if (active == prefix_)
+                return;
+            std::swap (prefix_, otherPrefix_);
+            bar_.setWavetableName (modelName (shown_.model) + " : "
+                                   + filterdraw::styleName (shown_.model, shown_.style));
+            syncFromEngine();
+        }
+
+        int activeFilter() const { return prefix_ == "filter_1_" ? 1 : 2; }
+
+        // A lone filter (a dock tile, say) has no pair to compare against, so
+        // the background curve is switched off rather than drawn against
+        // itself.
+        void setShowsOtherFilter (bool on)
+        {
+            if (on == otherOnScreen_)
+                return;
+            otherOnScreen_ = on;
+            repaint();
+        }
+
         void resized() override
         {
             // The selector bar takes a strip at the top, the caption keeps its
@@ -1919,18 +1949,10 @@ namespace osui
 
         void syncFromEngine() override
         {
-            Settings s;
-            s.hz      = hzFor (prefix_ + "cutoff");
-            s.reso    = juce::jlimit (0.0f, 1.0f, engineRawValue (proc_, prefix_ + "resonance"));
-            s.blend   = engineRawValue (proc_, prefix_ + "blend");
-            s.on      = engineRawValue (proc_, prefix_ + "on") >= 0.5f;
-            s.model   = juce::roundToInt (engineRawValue (proc_, prefix_ + "model"));
-            s.style   = juce::roundToInt (engineRawValue (proc_, prefix_ + "style"));
-            s.spread  = engineRawValue (proc_, prefix_ + "formant_spread");
-
-            const int count = filterdraw::numStyles (s.model);
-            if (s.style < 0 || s.style >= count)
-                s.style = juce::jlimit (0, count - 1, s.style);
+            Settings s = readSettings (prefix_);
+            Settings o = readSettings (otherPrefix_);
+            const bool otherChanged = ! o.sameAs (other_);
+            other_ = o;
 
             // The strip's pill names the pair, so the selector reads before
             // the arrows are even touched.
@@ -1940,19 +1962,47 @@ namespace osui
             if (moddrag::traceEnabled() && isShowing() && bar_.isShowing())
                 moddrag::trace ("filterbar  screen " + bar_.getScreenBounds().toString());
 
-            if (s.sameAs (shown_))
+            if (s.sameAs (shown_) && ! otherChanged)
                 return;
             shown_ = s;
 
-            const juce::String model = modelName (s.model);
-            setCaption (model + "  " + filterdraw::styleName (s.model, s.style) + "   "
+            setCaption (modelName (s.model) + "  "
+                        + filterdraw::styleName (s.model, s.style) + "   "
                         + hzText (s.hz) + "   Q "
                         + juce::String (juce::roundToInt (s.reso * 100.0f)) + "%"
                         + (s.on ? juce::String() : juce::String ("   OFF")));
             repaint();
         }
 
+        struct Settings
+        {
+            float hz = 440.0f, reso = 0.0f, blend = 0.0f, spread = 0.0f;
+            int model = 0, style = 0;
+            bool on = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (hz, o.hz) && near (reso, o.reso) && near (blend, o.blend)
+                    && near (spread, o.spread) && model == o.model && style == o.style
+                    && on == o.on;
+            }
+        };
+
     private:
+        Settings readSettings (const std::string& prefix) const
+        {
+            Settings s;
+            s.hz      = hzFor (prefix + "cutoff");
+            s.reso    = juce::jlimit (0.0f, 1.0f, engineRawValue (proc_, prefix + "resonance"));
+            s.blend   = engineRawValue (proc_, prefix + "blend");
+            s.on      = engineRawValue (proc_, prefix + "on") >= 0.5f;
+            s.model   = juce::roundToInt (engineRawValue (proc_, prefix + "model"));
+            s.style   = juce::roundToInt (engineRawValue (proc_, prefix + "style"));
+            s.spread  = engineRawValue (proc_, prefix + "formant_spread");
+            return s;
+        }
+
         // One notch through the model/style pair, vital's prev/next semantics:
         // the styles run out into the next model and wrap around the last.
         void step (int direction)
@@ -2009,66 +2059,94 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.35f));
             g.drawHorizontalLine ((int) yFor (0.0), r.getX(), r.getRight());
 
-            const auto kind = filterdraw::kindFor (shown_.model, shown_.style, shown_.blend);
-            const int order = (shown_.style == 1 || shown_.model == 2) ? 2 : 1;
-            const double q = 0.5 + (double) shown_.reso * 9.5;
-
-            juce::Path p;
-            const int steps = juce::jmax (32, (int) r.getWidth());
-            for (int i = 0; i <= steps; ++i)
+            // One path per filter. The idealised response is a function of the
+            // settings alone, so the same builder serves the active curve and
+            // the dimmed one behind it.
+            auto buildCurve = [&] (const Settings& s)
             {
-                const double t = (double) i / (double) steps;
-                const double hz = kFMin * std::pow (kFMax / kFMin, t);
-                const double w = hz / juce::jmax (1.0, (double) shown_.hz);
+                const auto kind = filterdraw::kindFor (s.model, s.style, s.blend);
+                const int order = (s.style == 1 || s.model == 2) ? 2 : 1;
+                const double q = 0.5 + (double) s.reso * 9.5;
 
-                double db = 0.0;
-                switch (kind)
+                juce::Path p;
+                const int steps = juce::jmax (32, (int) r.getWidth());
+                for (int i = 0; i <= steps; ++i)
                 {
-                    case filterdraw::Kind::formant:
-                    {
-                        // Three resonant bumps, spread by the formant control.
-                        const double spacing = 1.0 + std::abs ((double) shown_.spread) * 1.6;
-                        db = -30.0;
-                        for (int band = 0; band < 3; ++band)
-                        {
-                            const double centre = std::pow (spacing, band - 1);
-                            const double x = std::log (w / centre) * 3.0;
-                            db = juce::jmax (db, 18.0 * (double) shown_.reso - 6.0 - x * x * 12.0);
-                        }
-                        break;
-                    }
-                    case filterdraw::Kind::phaser:
-                    {
-                        db = 0.0;
-                        for (int notch = 0; notch < 4; ++notch)
-                        {
-                            const double x = std::log (w / std::pow (1.8, notch)) * 2.4;
-                            db -= 16.0 * std::exp (-x * x);
-                        }
-                        break;
-                    }
-                    case filterdraw::Kind::peak:
-                        db = juce::jlimit (-12.0, 18.0, 18.0 * (double) shown_.reso - 6.0)
-                           * std::exp (-std::pow (std::log (w) * 2.2, 2.0));
-                        break;
-                    default:
-                        db = filterdraw::magnitudeDb (kind, w, q, order);
-                        break;
-                }
+                    const double t = (double) i / (double) steps;
+                    const double hz = kFMin * std::pow (kFMax / kFMin, t);
+                    const double w = hz / juce::jmax (1.0, (double) s.hz);
 
-                const float x = xFor (hz);
-                const float y = yFor (db);
-                if (i == 0)
-                    p.startNewSubPath (x, y);
-                else
-                    p.lineTo (x, y);
+                    double db = 0.0;
+                    switch (kind)
+                    {
+                        case filterdraw::Kind::formant:
+                        {
+                            // Three resonant bumps, spread by the formant control.
+                            const double spacing = 1.0 + std::abs ((double) s.spread) * 1.6;
+                            db = -30.0;
+                            for (int band = 0; band < 3; ++band)
+                            {
+                                const double centre = std::pow (spacing, band - 1);
+                                const double x = std::log (w / centre) * 3.0;
+                                db = juce::jmax (db, 18.0 * (double) s.reso - 6.0 - x * x * 12.0);
+                            }
+                            break;
+                        }
+                        case filterdraw::Kind::phaser:
+                        {
+                            db = 0.0;
+                            for (int notch = 0; notch < 4; ++notch)
+                            {
+                                const double x = std::log (w / std::pow (1.8, notch)) * 2.4;
+                                db -= 16.0 * std::exp (-x * x);
+                            }
+                            break;
+                        }
+                        case filterdraw::Kind::peak:
+                            db = juce::jlimit (-12.0, 18.0, 18.0 * (double) s.reso - 6.0)
+                               * std::exp (-std::pow (std::log (w) * 2.2, 2.0));
+                            break;
+                        default:
+                            db = filterdraw::magnitudeDb (kind, w, q, order);
+                            break;
+                    }
+
+                    const float x = xFor (hz);
+                    const float y = yFor (db);
+                    if (i == 0)
+                        p.startNewSubPath (x, y);
+                    else
+                        p.lineTo (x, y);
+                }
+                return p;
+            };
+
+            // The other filter is context, not the subject: same accent, no
+            // fill, a third of the opacity, so the pair reads as a comparison
+            // without the background line competing to be edited. Its own enable
+            // is not folded in here - both filters being off is the factory
+            // state, and hiding the background curve then would leave the graph
+            // with nothing to compare against, which is the whole point of the
+            // merged column.
+            if (otherOnScreen_)
+            {
+                juce::Path back = buildCurve (other_);
+                g.setColour (accent_.base.withAlpha (0.26f));
+                g.strokePath (back, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved,
+                                                               juce::PathStrokeType::rounded));
             }
 
+            juce::Path p = buildCurve (shown_);
+
+            // A switched-out active filter still has to read as the one being
+            // edited - the tab says so, and the curve says so with a solid line
+            // where the background one is thin. The word is the final tell.
             if (! shown_.on)
             {
                 g.setColour (osui::kOffText.withAlpha (0.55f));
                 g.drawText ("BYPASSED", r, juce::Justification::centred, false);
-                g.strokePath (p, juce::PathStrokeType (1.0f, juce::PathStrokeType::curved,
+                g.setColour (accent_.base.withAlpha (0.75f));
+                g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
                 return;
             }
@@ -2097,21 +2175,6 @@ namespace osui
         }
 
     private:
-        struct Settings
-        {
-            float hz = 440.0f, reso = 0.0f, blend = 0.0f, spread = 0.0f;
-            int model = 0, style = 0;
-            bool on = true;
-
-            bool sameAs (const Settings& o) const
-            {
-                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
-                return near (hz, o.hz) && near (reso, o.reso) && near (blend, o.blend)
-                    && near (spread, o.spread) && model == o.model && style == o.style
-                    && on == o.on;
-            }
-        };
-
         // Cutoff is a MIDI note number (8..136), which is how the engine hands
         // it to the filters - vital's utils::midiNoteToFrequency, kMidi0Frequency
         // * 2 ^ (note / 12), written out here rather than included so this view
@@ -2138,7 +2201,12 @@ namespace osui
         }
 
         std::string prefix_;
+        std::string otherPrefix_;
         Settings shown_;
+        Settings other_;
+        // The merged column draws both filters; the dock tile and any other
+        // single-filter home keep the picture to themselves.
+        bool otherOnScreen_ = true;
         WavetableBar bar_;
         static constexpr int kBarH = 17;
     };
