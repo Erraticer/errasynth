@@ -51,6 +51,48 @@ namespace osui
         return &vital::Parameters::getDetails (name);
     }
 
+    // ---- source destinations (vital's semantics, verbatim) ------------------
+    //  A source's destination is one of vital::constants::SourceDestination -
+    //  filter 1, filter 2, both, the effects chain, or direct out. The train's
+    //  filter input chips read and flip the filter bits of these, which is the
+    //  same write vital's own filter-section chips make.
+    inline bool destinationUsesFilter (int destination, int filterIndex)
+    {
+        if (filterIndex == 1)
+            return destination == (int) vital::constants::kFilter1
+                || destination == (int) vital::constants::kDualFilters;
+        return destination == (int) vital::constants::kFilter2
+            || destination == (int) vital::constants::kDualFilters;
+    }
+
+    inline int toggleSourceDestination (int destination, int filterIndex, bool on)
+    {
+        const int f1 = (int) vital::constants::kFilter1;
+        const int f2 = (int) vital::constants::kFilter2;
+        const int dual = (int) vital::constants::kDualFilters;
+        const int fx = (int) vital::constants::kEffects;
+
+        if (filterIndex == 1)
+        {
+            if (on)
+                return destination == f2 ? dual : f1;
+            if (destination == dual)
+                return f2;
+            if (destination == f1)
+                return fx;
+        }
+        else
+        {
+            if (on)
+                return destination == f1 ? dual : f2;
+            if (destination == dual)
+                return f1;
+            if (destination == f2)
+                return fx;
+        }
+        return destination;
+    }
+
     // ---- value <-> display, mirroring SynthSlider --------------------------
 
     inline double toDisplayed (double raw, const vital::ValueDetails& d)

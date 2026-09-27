@@ -1790,6 +1790,11 @@ namespace osui
     {
         enum class Kind { low, high, band, notch, peak, comb, formant, phaser };
 
+        inline int numModels()
+        {
+            return 8;   // vital::constants::kNumFilterModels
+        }
+
         inline int numStyles (int model)
         {
             switch (model)
@@ -1881,10 +1886,35 @@ namespace osui
     public:
         FilterResponseView (ErraSynthAudioProcessor& p, int filterNumber)
             : EngineView (p, kAccentFilter),
-              prefix_ ("filter_" + std::to_string (filterNumber) + "_")
+              prefix_ ("filter_" + std::to_string (filterNumber) + "_"),
+              bar_ (kAccentFilter.base)
         {
             setTooltip ("Which way the filter points, from its own settings");
+
+            // The `< Analog : 24dB >` strip: the same selector vital puts on
+            // its filter title line, stepping model and style in one motion.
+            // It replaces the model/style dropdowns the TYPE group used to
+            // carry - the picture itself is the model's identity.
+            bar_.onPrev = [this] { step (-1); };
+            bar_.onNext = [this] { step (1); };
+            addAndMakeVisible (bar_);
+            setInterceptsMouseClicks (false, true);
+            topInset_ = kBarH + 2;
+
             syncFromEngine();
+        }
+
+        void resized() override
+        {
+            // The selector bar takes a strip at the top, the caption keeps its
+            // own line under it, and the response curve takes what is left -
+            // the same split the waveform column uses.
+            auto r = getLocalBounds().reduced (3);
+            bar_.setBounds (r.removeFromTop (kBarH));
+            r.removeFromTop (2);
+            if (captionVisible_)
+                r.removeFromTop ((int) kCaptionH);
+            plot_ = r.toFloat();
         }
 
         void syncFromEngine() override
@@ -1902,6 +1932,14 @@ namespace osui
             if (s.style < 0 || s.style >= count)
                 s.style = juce::jlimit (0, count - 1, s.style);
 
+            // The strip's pill names the pair, so the selector reads before
+            // the arrows are even touched.
+            bar_.setWavetableName (modelName (s.model) + " : "
+                                   + filterdraw::styleName (s.model, s.style));
+
+            if (moddrag::traceEnabled() && isShowing() && bar_.isShowing())
+                moddrag::trace ("filterbar  screen " + bar_.getScreenBounds().toString());
+
             if (s.sameAs (shown_))
                 return;
             shown_ = s;
@@ -1914,6 +1952,35 @@ namespace osui
             repaint();
         }
 
+    private:
+        // One notch through the model/style pair, vital's prev/next semantics:
+        // the styles run out into the next model and wrap around the last.
+        void step (int direction)
+        {
+            int model = juce::roundToInt (engineRawValue (proc_, prefix_ + "model"));
+            int style = juce::roundToInt (engineRawValue (proc_, prefix_ + "style"));
+            const int models = filterdraw::numModels();
+            if (models <= 0)
+                return;
+            model = juce::jlimit (0, models - 1, model);
+            style = juce::jlimit (0, filterdraw::numStyles (model) - 1, style);
+
+            style += direction;
+            if (style >= filterdraw::numStyles (model))
+            {
+                model = (model + 1) % models;
+                style = 0;
+            }
+            else if (style < 0)
+            {
+                model = (model + models - 1) % models;
+                style = filterdraw::numStyles (model) - 1;
+            }
+
+            proc_.setControlValue (prefix_ + "model", (vital::mono_float) model);
+            proc_.setControlValue (prefix_ + "style", (vital::mono_float) style);
+            syncFromEngine();
+        }
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
@@ -2072,5 +2139,7 @@ namespace osui
 
         std::string prefix_;
         Settings shown_;
+        WavetableBar bar_;
+        static constexpr int kBarH = 17;
     };
 }

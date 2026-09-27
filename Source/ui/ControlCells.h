@@ -152,9 +152,23 @@ namespace osui
             knob_.setCompact (on);
         }
 
+        // The vital trick for the oscillator's distortion dial: the caption
+        // names the live distortion type instead of the parameter - "FM 2" for
+        // FM from oscillator 2 - because thirteen behaviours behind one "DIST"
+        // caption is information the eye never gets. The full name, target
+        // included, rides the tooltip. Pass -1 for a cell outside an
+        // oscillator, where the FM/RM targets have no meaning.
+        void setCaptionFollowsEnum (const std::string& enumParam, int oscIndex = -1)
+        {
+            enumParam_ = enumParam;
+            oscIndex_ = oscIndex;
+            syncEnumCaption();
+        }
+
         void syncFromEngine()
         {
             knob_.syncFromEngine();
+            syncEnumCaption();
 
             // Only the connections themselves are cached. Where each band
             // starts is worked out at paint time, from where the dial is at that
@@ -300,6 +314,67 @@ namespace osui
         ControlKnob knob_;
         juce::Label caption_;
         std::vector<Pending> pending_;
+
+        // The enum parameter the caption echoes, and its last shown value so
+        // the 20 Hz poll only touches the label on a real change.
+        std::string enumParam_;
+        int oscIndex_ = -1;
+        int enumValue_ = -1;
+
+        void syncEnumCaption()
+        {
+            if (enumParam_.empty())
+                return;
+
+            const int value = juce::roundToInt (engineRawValue (processor(), enumParam_));
+            if (value == enumValue_)
+                return;
+            enumValue_ = value;
+
+            const auto* d = detailsFor (enumParam_);
+            const int index = d == nullptr ? value : juce::roundToInt (value - d->min);
+            const juce::String text = distortionShortName (index, oscIndex_);
+            if (text.isNotEmpty())
+                caption_.setText (text, juce::dontSendNotification);
+
+            // The tooltip carries the full name so the short caption never has
+            // to; "FM 2" alone says nothing about what the dial does.
+            if (d != nullptr && d->string_lookup != nullptr
+                && index >= 0 && index < labelCount (*d))
+            {
+                const juce::String full = juce::String (d->string_lookup[index])
+                                              .replace ("Osc", "OSC")
+                                              .replace ("Sample", "SAMPLE");
+                setTooltip (juce::String (d->display_name) + ":  " + full
+                            + (d->local_description.empty()
+                                   ? juce::String()
+                                   : juce::String (" - ") + juce::String (d->local_description)));
+            }
+        }
+
+        // Four characters is what a train cell's caption fits. The FM/RM slots
+        // point at the target oscillator the way vital's own labels do: the A
+        // slots take the "next" osc, the B slots the one after that, both
+        // wrapping inside the three.
+        static juce::String distortionShortName (int type, int oscIndex)
+        {
+            static const char* kShort[13] = {
+                "NONE", "SYNC", "FORM", "QNT", "BND", "SQZ", "PLS",
+                "FM", "FM", "FMS", "RM", "RM", "RMS",
+            };
+            if (type < 0 || type > 12)
+                return juce::String();
+
+            juce::String text = kShort[type];
+            if (oscIndex >= 0 && (type == 7 || type == 8 || type == 10 || type == 11))
+            {
+                const int first = oscIndex == 0 ? 1 : 0;
+                const int second = oscIndex == 1 ? 2 : first + 1;
+                const int target = (type == 7 || type == 10) ? first : second;
+                return text + " " + juce::String (1 + target);
+            }
+            return text;
+        }
     };
     // ---- one dropdown with a caption ---------------------------------------
     class ChoiceCell : public juce::Component, public SyncCell, public moddrag::ModDropTarget

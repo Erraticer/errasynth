@@ -108,6 +108,10 @@ namespace osui
         // The secondary row is one group at a time; the column draws a chip per
         // entry and shows the selected group's knobs.
         std::vector<std::pair<juce::String, std::vector<std::string>>> secondary;
+        // Input toggles under the picture (vital's filter input chips): a label
+        // plus the destination parameter the chip flips. The chip reads on when
+        // that destination currently routes through this column's filter.
+        std::vector<std::pair<juce::String, std::string>> inputToggles;
     };
 
     inline ColumnSpec oscColumn (int index)
@@ -147,14 +151,27 @@ namespace osui
         // The serial input is a knob like the rest on filters 1 and 2; the fx
         // module has no such control, and naming it there is silent - see the
         // note on filterLayout below.
+        //
+        // The model and style dropdowns used to sit in the TYPE group too; the
+        // picture's `< Analog : 24dB >` strip replaces them (vital puts the
+        // same selector on the filter's title line), so TYPE keeps only the
+        // transpose blend.
         return { "FILTER " + juce::String (index), p + "on",
             withPrefix (p, { "cutoff", "resonance", "mix", "blend", "drive", "filter_input" }),
             {
-                { "TYPE",    withPrefix (p, { "style", "model", "blend_transpose" }) },
+                { "TYPE",    withPrefix (p, { "blend_transpose" }) },
                 { "FORMANT", withPrefix (p, { "keytrack", "formant_x", "formant_y",
                                               "formant_transpose", "formant_resonance",
                                               "formant_spread" }) },
-            } };
+            },
+            // Which sources feed this filter - vital's OSC1/OSC2/OSC3/SMP
+            // chips. Each flips the filter's bit in a source's destination
+            // (osc 1..3 and the sample), so the routing the MIX panel used to
+            // own is readable and editable right on the train.
+            { { "OSC1", "osc_1_destination" },
+              { "OSC2", "osc_2_destination" },
+              { "OSC3", "osc_3_destination" },
+              { "SMP",  "sample_destination" } } };
     }
 
     inline ColumnSpec filterFxColumn()
