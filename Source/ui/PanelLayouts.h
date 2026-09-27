@@ -544,4 +544,34 @@ namespace osui
                           "effect_chain_order", "view_spectrogram" }, 5 },
         };
     }
+
+    // ---- per-oscillator options (vital's OSC n OPTIONS box) -----------------
+    //
+    //  NOTE TRACK lives on the oscillator column already - it is the last knob
+    //  of the column's WAVETABLE chip group, which is the right place for it
+    //  because tracking is part of how the wavetable is read. The switch did
+    //  *not* need a second copy here.
+    //
+    //  HI-RES WAVETABLE (the engine's smooth_interpolation) does stay in the
+    //  DISPLAY card, for the reason recorded there: one switch per oscillator
+    //  is one row here, but three rows where it is now, and DISPLAY is the card
+    //  a reader looks in for "how is this drawn".
+    //
+    //  So there is deliberately no oscOptionsLayout(): every parameter vital's
+    //  OSC n OPTIONS box shows already has an owner, and inventing a second
+    //  home for it would mean two controls on one parameter.
+
+    // ---- unison, in full ----------------------------------------------------
+    //
+    //  Same story. The oscillator column's UNISON chip already carries all six
+    //  of the controls vital spreads across its ADVANCED page - voices, detune,
+    //  blend, detune power, detune range, stack style, stereo spread and the
+    //  spectral-unison switch - and the MORPH chip carries the two remaining
+    //  spreads. vital needs the extra page because its oscillator strips are
+    //  only two rows tall; the column's chip row was chosen precisely so those
+    //  six would not have to be.
+    //
+    //  Listed here as a comment rather than as a layout so the next reader does
+    //  not re-derive the same "missing UNISON parameters" conclusion: the
+    //  parameters are not missing, they are behind the UNISON chip.
 }

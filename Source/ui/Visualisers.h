@@ -11,6 +11,7 @@
 #include "ModDrag.h"
 #include "ErraSynthTheme.h"
 #include "futils.h"
+#include "memory.h"                 // vital::StereoMemory: the engine's audio history
 #include "fourier_transform.h"      // vital::FFT<>: same transform WaveFrame uses
 #include "line_generator.h"
 #include "wavetable.h"
@@ -2977,5 +2978,205 @@ namespace osui
         bool otherOnScreen_ = true;
         WavetableBar bar_;
         static constexpr int kBarH = 17;
+    };
+
+    // ---- ANALYSIS: the output, as it is happening ---------------------------
+    //
+    //  Vital's ADVANCED page ends in a two-pane ANALYSIS box: an oscilloscope
+    //  over a spectrogram, both fed from the engine's own audio history. The
+    //  fork never built it, and the reason was not the data: SynthBase has been
+    //  filling oscilloscope_memory_ and audio_memory_ on every block since the
+    //  fork began, and the wrapper's getOscilloscopeMemory()/getAudioMemory()
+    //  are right there on the engine. What was missing was a consumer - the
+    //  official-UI path passes them to FullInterface, and the fork's own editor
+    //  is a different class that never asked for them.
+    //
+    //  So this is not new engine capability, it is the last mile of one that was
+    //  already running. Two views rather than one because they answer different
+    //  questions: the scope shows the waveform the patch is making right now,
+    //  the spectrogram shows which frequencies it is spending its energy on.
+    //
+    //  Neither writes to the engine. They are read-only pictures of the output,
+    //  which is also why they are the one pair of views that takes no parameter.
+    class AnalysisScopeView : public EngineView
+    {
+    public:
+        AnalysisScopeView (ErraSynthAudioProcessor& proc, Accent accent)
+            : EngineView (proc, accent)
+        {
+            setCaption ("OUTPUT");
+        }
+
+        // Pointers, not copies: the engine owns both buffers and rewrites them
+        // every block. Copying 512 poly_floats at 30Hz would be pure waste.
+        void setMemory (const vital::poly_float* memory) { memory_ = memory; }
+
+        // The scope reads the engine's buffer at paint time, so a poll has
+        // nothing to copy - all it has to do is ask for the repaint.
+        void syncFromEngine() override { repaint(); }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> area) override
+        {
+            // The engine stores its history as interleaved poly_floats, two of
+            // which make up the window - the second half is the older half and
+            // is what the scope shows, matching Vital's own read.
+            constexpr int kHalf = vital::kOscilloscopeMemoryResolution;
+
+            g.setColour (osui::kBorder.withAlpha (0.5f));
+            for (int i = 1; i < 4; ++i)
+            {
+                const float y = area.getY() + area.getHeight() * (float) i / 4.0f;
+                g.drawHorizontalLine ((int) y, area.getX(), area.getRight());
+            }
+
+            if (memory_ == nullptr || area.getWidth() < 4.0f)
+                return;
+
+            // Trigger on the first upward zero crossing, the way a hardware
+            // scope does - without it a steady tone would slide sideways every
+            // poll instead of standing still.
+            int start = 0;
+            for (int i = 1; i < kHalf; ++i)
+            {
+                if (memory_[i][0] >= 0.0f && memory_[i - 1][0] < 0.0f)
+                {
+                    start = i;
+                    break;
+                }
+            }
+
+            const float midY = area.getCentreY();
+            const float halfH = area.getHeight() * 0.5f;
+
+            // Each lane of the poly_float is one channel; lane 0 is left, lane 1
+            // is right. Drawing both is what makes this a stereo scope.
+            for (int channel = 0; channel < 2; ++channel)
+            {
+                juce::Path path;
+                bool started = false;
+                for (int x = 0; x < (int) area.getWidth(); ++x)
+                {
+                    const float t = (float) x / juce::jmax (1.0f, area.getWidth() - 1.0f);
+                    const int index = start + (int) (t * (float) (kHalf - start - 1));
+                    if (index < 1 || index >= kHalf)
+                        continue;
+
+                    const float v = juce::jlimit (-1.0f, 1.0f, memory_[index][channel]);
+                    const float px = area.getX() + (float) x;
+                    const float py = midY - v * halfH * 0.92f;
+
+                    if (! started) { path.startNewSubPath (px, py); started = true; }
+                    else            path.lineTo (px, py);
+                }
+
+                g.setColour (channel == 0 ? accent_.base : accent_.base.withAlpha (0.55f));
+                g.strokePath (path, juce::PathStrokeType (1.2f));
+            }
+        }
+
+    private:
+        const vital::poly_float* memory_ = nullptr;
+    };
+
+    // The spectrogram. Vital renders one with an OpenGL line renderer and a
+    // 14-bit FFT; a 120px card in an overlay does not have the pixels to make
+    // that worth the dependency, so this is a plain magnitude bar graph on a
+    // log frequency axis - the same axis the wavetable SP view uses, so the two
+    // read consistently.
+    class AnalysisSpectrumView : public EngineView
+    {
+    public:
+        AnalysisSpectrumView (ErraSynthAudioProcessor& proc, Accent accent)
+            : EngineView (proc, accent)
+        {
+            setCaption ("SPECTRUM");
+            bands_.assign ((size_t) kPoints, 0.0f);
+            smoothed_.assign ((size_t) kPoints, 0.0f);
+        }
+
+        void setMemory (const vital::StereoMemory* memory) { memory_ = memory; }
+
+        // Driven from the editor's timer rather than from syncFromEngine: the
+        // FFT is the expensive half and it must not run while the overlay is
+        // closed. A plain poll has no samples to copy, so it is a no-op.
+        void syncFromEngine() override {}
+
+        // The engine hands out its history as a ring buffer; this pulls the last
+        // kFftSize samples out of it in order and transforms them.
+        void update()
+        {
+            if (memory_ == nullptr || ! isShowing())
+                return;
+
+            constexpr int kFftSize = 512;
+            constexpr int kBins = kFftSize / 2;
+
+            if ((int) fft_.size() < 2 * kFftSize)
+                fft_.assign ((size_t) (2 * kFftSize), 0.0f);
+            std::fill (fft_.begin(), fft_.end(), 0.0f);
+
+            // The engine hands its history out through readSamples(): the last
+            // num_samples values for one channel, oldest first. Offset 0 is the
+            // most recent, which is what a live display wants.
+            memory_->readSamples (fft_.data(), kFftSize, 0, 0);
+
+            for (int i = 0; i < kFftSize; ++i)
+            {
+                // Hann, or a steady tone leaks into every neighbouring bin.
+                const float w = 0.5f - 0.5f * std::cos (2.0f * juce::MathConstants<float>::pi
+                                                        * (float) i / (float) (kFftSize - 1));
+                fft_[(size_t) i] *= w;
+            }
+
+            vital::FFT<9>::transform()->transformRealForward (fft_.data());
+            auto* bins = reinterpret_cast<std::complex<float>*> (fft_.data());
+            const float scale = 1.0f / (float) kBins;
+
+            for (int i = 0; i < kPoints; ++i)
+            {
+                const float t = (float) i / (float) (kPoints - 1);
+                // 9 octaves over the band, the same log axis the wavetable SP
+                // view uses so the two pictures read consistently.
+                const float position = std::exp2 (t * 9.0f);
+                const int bin = juce::jlimit (0, kBins - 1, (int) position);
+                const float amp = std::abs (bins[bin]) * scale;
+                const float db = vital::utils::magnitudeToDb (juce::jmax (1.0e-9f, amp));
+                bands_[(size_t) i] = juce::jlimit (0.0f, 1.0f, (db + 78.0f) / 78.0f);
+            }
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> area) override
+        {
+            if (area.getWidth() < 4.0f)
+                return;
+
+            const int best = (int) area.getWidth() / (kPoints * 2);
+            const float gap = best >= 1 ? 1.0f : 0.0f;
+            const float barW = juce::jmax (1.0f, area.getWidth() / (float) kPoints - gap);
+
+            for (int i = 0; i < kPoints; ++i)
+            {
+                // Fast attack, slow release: a bar that fell as fast as the
+                // transform changed would flicker rather than read.
+                const float target = bands_[(size_t) i];
+                float& shown = smoothed_[(size_t) i];
+                shown = target > shown ? target : shown * 0.82f + target * 0.18f;
+
+                const float h = shown * area.getHeight();
+                if (h < 0.6f)
+                    continue;
+
+                const float x = area.getX() + (float) i * (barW + gap);
+                g.setColour (accent_.base.withAlpha (0.35f + 0.6f * shown));
+                g.fillRect (juce::Rectangle<float> (x, area.getBottom() - h, barW, h));
+            }
+        }
+
+    private:
+        static constexpr int kPoints = 56;
+        const vital::StereoMemory* memory_ = nullptr;
+        std::vector<float> bands_, smoothed_, fft_;
     };
 }

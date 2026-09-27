@@ -175,6 +175,11 @@ namespace osui
         // left over on its own.
         ParamPage& page() { return page_; }
 
+        // The spectrogram has an FFT behind it, so it is driven from the
+        // editor's timer rather than left to repaint on its own. Called only
+        // while the overlay is on screen.
+        void pumpAnalysis() { spectrum_.update(); spectrum_.repaint(); }
+
         std::function<void()> onClose;
 
         void paint (juce::Graphics&) override;
@@ -184,6 +189,17 @@ namespace osui
         ParamPage page_;
         juce::TextButton close_ { "CLOSE" };
         juce::Rectangle<int> card_, header_;
+
+        // Vital's ADVANCED page ends in an ANALYSIS box - an oscilloscope over
+        // a spectrogram, both fed from the engine's own output history. The
+        // engine has been recording that history all along; this is the first
+        // consumer the fork's own editor has had for it. They sit in the
+        // overlay's last grid cell, which the MORE catch-all never fills.
+        // They are constructed from the processor, which the overlay already
+        // has, so they are declared here and given their arguments in the
+        // constructor's initializer list.
+        AnalysisScopeView scope_;
+        AnalysisSpectrumView spectrum_;
 
         // The library folders the AI's library_* tools browse. Empty means
         // "the usual Documents location"; edited here, saved by UiSettings.

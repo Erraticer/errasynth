@@ -152,6 +152,15 @@ namespace osui
             knob_.setCompact (on);
         }
 
+        // Hides just the caption, keeping the dial and its readout. Used when
+        // two cells are bracketed under one wider caption - the words "TRANS"
+        // and "TUNE" would otherwise sit on top of the "PITCH" that replaced
+        // them, which is worse than either label alone.
+        void setCaptionHidden (bool on)
+        {
+            caption_.setVisible (! on);
+        }
+
         // The vital trick for the oscillator's distortion dial: the caption
         // names the live distortion type instead of the parameter - "FM 2" for
         // FM from oscillator 2 - because thirteen behaviours behind one "DIST"

@@ -288,7 +288,10 @@ namespace osui
     // ========================================================================
     //  SettingsOverlay
     // ========================================================================
-    SettingsOverlay::SettingsOverlay (ErraSynthAudioProcessor& proc) : page_ (proc)
+    SettingsOverlay::SettingsOverlay (ErraSynthAudioProcessor& proc)
+        : page_ (proc),
+          scope_ (proc, osui::kAccentVoice),
+          spectrum_ (proc, osui::kAccentVoice)
     {
         addAndMakeVisible (page_);
 
@@ -304,6 +307,16 @@ namespace osui
         page_.addPanel ("DISPLAY",    osui::displayLayout(),    osui::kAccentVoice);
         page_.addPanel ("ROUTING",    osui::mixLayout(),        osui::kAccentVoice);
         page_.setGridColumns (3);
+
+        // The ANALYSIS pair. The engine has been filling both buffers since the
+        // fork began - SynthBase::pushOscilloscopeMemory and its stereo
+        // counterpart run on every block - and the wrapper already exposes
+        // getOscilloscopeMemory()/getAudioMemory(). Nothing new is computed
+        // here; these are the first two views in this editor to read them.
+        scope_.setMemory (proc.engine().getOscilloscopeMemory());
+        spectrum_.setMemory (proc.engine().getAudioMemory());
+        addAndMakeVisible (scope_);
+        addAndMakeVisible (spectrum_);
 
         // The library folders the AI's library_* tools browse. Empty means
         // "find it the usual way"; each edit saves straight into UiSettings
@@ -359,7 +372,7 @@ namespace osui
                     juce::Justification::centredLeft, false);
         g.setFont (osui::labelFont (10.5f));
         g.setColour (osui::kBodyText.withAlpha (0.6f));
-        g.drawText ("voice, glide, wheels, output, routing, libraries", header_,
+        g.drawText ("voice, glide, wheels, output, routing, analysis, libraries", header_,
                     juce::Justification::centredRight, false);
 
         // the rule above the library row
@@ -382,6 +395,17 @@ namespace osui
 
         auto lib = body.removeFromBottom (26);
         body.removeFromBottom (7);
+
+        // The ANALYSIS pair takes the last grid cell - the MORE catch-all
+        // claims what is left of the parameter table, so this is subtracted
+        // *before* the page measures itself, or a patch with many unplaced
+        // parameters would grow a panel underneath these two.
+        auto analysis = body.removeFromRight (juce::jmin (330, body.getWidth() / 3));
+        body.removeFromRight (8);
+        auto scopeRow = analysis.removeFromTop (analysis.getHeight() / 2);
+        scope_.setBounds (scopeRow.reduced (0, 2));
+        spectrum_.setBounds (analysis.reduced (0, 2));
+
         page_.setBounds (body);
 
         libTitle_.setBounds (lib.removeFromLeft (62));
@@ -1863,6 +1887,13 @@ void ErraSynthEditor::timerCallback()
         p->syncFromEngine();
 
     dock_.syncFromEngine();
+
+    // The spectrogram is the one view that has to be *pumped* rather than
+    // polled: it runs an FFT, and doing that while the overlay is closed would
+    // be work for a picture nobody is looking at. The scope needs nothing -
+    // it reads the engine's buffer at paint time.
+    if (settingsPanel_ != nullptr && settingsPanel_->isVisible())
+        settingsPanel_->pumpAnalysis();
 
     if (matrixPage_ != nullptr)
         matrixPage_->syncFromEngine();

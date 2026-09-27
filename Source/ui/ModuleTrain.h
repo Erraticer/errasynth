@@ -49,6 +49,20 @@ namespace osui
                 repaint();
             }
 
+            // How many unison voices the module behind this chip is stacking.
+            // Zero means "not a unison chip" and draws nothing extra. Vital
+            // draws the stack as a fan of overlapping waveforms under the
+            // unison chip; at 18px there is no room for that, so the count is
+            // shown as a small ladder of bars - the same read at a glance, in
+            // the space the chip actually has.
+            void setStack (int voices)
+            {
+                if (voices == stack_)
+                    return;
+                stack_ = voices;
+                repaint();
+            }
+
             std::function<void()> onClick;
 
             void paint (juce::Graphics& g) override
@@ -58,9 +72,37 @@ namespace osui
                 g.fillRoundedRectangle (r, 4.0f);
                 g.setColour (accent_.withAlpha (selected_ ? 0.85f : 0.30f));
                 g.drawRoundedRectangle (r, 4.0f, 1.0f);
+
+                auto textArea = r;
+                if (stack_ > 1)
+                {
+                    // Up to five bars, one per voice, tallest in the middle so
+                    // the shape reads as a fan rather than as a bar chart. The
+                    // label shifts right by exactly the room they take.
+                    constexpr float barW = 1.6f;
+                    constexpr float barGap = 1.2f;
+                    const int bars = juce::jmin (5, stack_);
+                    const float blockW = (float) bars * barW + (float) (bars - 1) * barGap;
+                    auto barsArea = textArea.removeFromLeft (2.0f + blockW + 3.0f);
+                    barsArea = barsArea.withSizeKeepingCentre (blockW, barsArea.getHeight() - 6.0f);
+
+                    const float maxH = barsArea.getHeight();
+                    for (int i = 0; i < bars; ++i)
+                    {
+                        const float t = bars == 1 ? 1.0f
+                                                  : 1.0f - std::abs ((float) i - (bars - 1) * 0.5f)
+                                                            / ((bars - 1) * 0.5f);
+                        const float h = maxH * (0.35f + 0.65f * t);
+                        const float x = barsArea.getX() + (float) i * (barW + barGap);
+                        g.setColour (osui::kHeadingText.withAlpha (0.45f + 0.5f * t));
+                        g.fillRect (juce::Rectangle<float> (x, barsArea.getCentreY() - h * 0.5f,
+                                                            barW, h));
+                    }
+                }
+
                 g.setColour (selected_ ? osui::kHeadingText : osui::kBodyText);
                 g.setFont (osui::labelFont (10.0f));
-                g.drawText (text_, r, juce::Justification::centred, true);
+                g.drawText (text_, textArea, juce::Justification::centred, true);
             }
 
             void mouseUp (const juce::MouseEvent&) override
@@ -74,6 +116,7 @@ namespace osui
             juce::Colour accent_;
             bool toggleable_;
             bool selected_ = false;
+            int stack_ = 0;
         };
 
         // The tab strip of a merged column (FILTER 1 | FILTER 2). Each tab is
@@ -279,7 +322,31 @@ namespace osui
             }
 
             syncInputChips();
+            syncStackCount();
             publishDests();
+        }
+
+        // Vital fans the stacked waveforms out under the unison chip; the count
+        // behind that fan is engine state, so the same poll that reads every
+        // other knob reads this one too. Only the unison group has a count, and
+        // the read is skipped when the module is off - a disabled oscillator's
+        // voice count is not what the chip is showing.
+        void syncStackCount()
+        {
+            if (chips_.isEmpty())
+                return;
+
+            const std::string name = activePrefix() + "unison_voices";
+            int voices = 0;
+            if (moduleOn_ && hasEngineControl (proc_, name))
+                voices = juce::roundToInt (engineRawValue (proc_, name));
+
+            for (int i = 0; i < chips_.size(); ++i)
+            {
+                auto* chip = static_cast<train::Chip*> (chips_[i]);
+                const bool unison = secondary_[(size_t) i].title == "UNISON";
+                chip->setStack (unison ? voices : 0);
+            }
         }
 
         void setDropHintVisible (bool on)
@@ -375,6 +442,28 @@ namespace osui
             if (secondaryRows > 0)
                 layoutRow (group, secondary, kTrainSecondaryH, wantedColumns);
 
+            // Vital brackets an oscillator's TRANSPOSE and TUNE under one
+            // "PITCH" frame, which is how its pitch control reads as a single
+            // thing at a glance rather than as two knobs that happen to sit
+            // next to each other. The same two parameters open our primary row,
+            // so the same bracket goes around them - measured here, after the
+            // row has been laid out, because only then are the two rectangles
+            // real. Read by paint(); nothing else depends on it.
+            pitchGroup_ = {};
+            const bool bracketed = primary_.cells.size() >= 2 && spec_.title.startsWith ("OSC");
+            for (auto& c : primary_.cells)
+                if (auto* knob = dynamic_cast<KnobCell*> (c.comp))
+                    knob->setCaptionHidden (false);
+
+            if (bracketed)
+            {
+                pitchGroup_ = primary_.cells[0].comp->getBounds()
+                                  .getUnion (primary_.cells[1].comp->getBounds());
+                for (int i = 0; i < 2; ++i)
+                    if (auto* knob = dynamic_cast<KnobCell*> (primary_.cells[(size_t) i].comp))
+                        knob->setCaptionHidden (true);
+            }
+
             // Only the selected group's cells are on screen. Every group was
             // built with its own cells, and laying out one group does not move
             // the others - so a group that shares a row position with the
@@ -425,6 +514,38 @@ namespace osui
                 else if (chainArt_.getHeight() > 24)
                     paintChainArt (g);
             }
+
+            paintPitchBracket (g);
+        }
+
+        // The bracket around an oscillator's two pitch knobs.
+        //
+        // Vital draws a joint control as a frame with the caption on its top
+        // edge; we have no room above the row, but we do have the caption strip
+        // *under* the two knobs - 11px that would otherwise be spent on the
+        // words "TRANS" and "TUNE", which say less together than "PITCH" says
+        // for the pair. So the strip is replaced by one caption spanning both
+        // cells, with a tick dropping from each end. The two knobs then read as
+        // the single pitch control they are.
+        void paintPitchBracket (juce::Graphics& g)
+        {
+            if (pitchGroup_.isEmpty())
+                return;
+
+            auto r = pitchGroup_.toFloat().reduced (1.0f, 0.0f);
+            auto line = r.removeFromBottom (osui::metrics::kKnobLabel);
+            if (line.getHeight() < 6.0f || line.getWidth() < 40.0f)
+                return;
+
+            const bool live = moduleOn_ && onSwitch_ != nullptr;
+            g.setColour (accent_.base.withAlpha (live ? 0.6f : 0.2f));
+
+            // One tick at each end, framing the pair.
+            g.drawHorizontalLine ((int) line.getY(), line.getX(), line.getX() + 3.0f);
+            g.drawHorizontalLine ((int) line.getY(), line.getRight() - 3.0f, line.getRight());
+
+            g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
+            g.drawText ("PITCH", line, juce::Justification::centred, false);
         }
 
     private:
@@ -935,6 +1056,9 @@ namespace osui
         std::vector<Group> secondary_;
         juce::String selectedGroup_;
         juce::Rectangle<int> chainArt_;
+        // The TRANSPOSE + TUNE pair of an oscillator, wrapped in one "PITCH"
+        // bracket. Empty for every other column. See resized().
+        juce::Rectangle<int> pitchGroup_;
         std::function<void()> onActivate_;
         std::function<int()> summary_;
         int summaryValue_ = 0;
@@ -1110,11 +1234,20 @@ namespace osui
             {
                 const int w = widths_[(size_t) i] + (i < wideCount() ? slackPerWide() : 0);
                 stripChips_[i]->setBounds (x, area.getY() + 1, w - 2, area.getHeight() - 2);
+
+                // The enable dot sits at the LEFT edge, beside the name, which
+                // is where Vital puts it and what makes it read as "this
+                // module" rather than as a control belonging to whatever is
+                // over on the right. The name chip is inset to clear it, so the
+                // two never fight for the same pixels - the dot is the state
+                // readout, the chip is the big toggle target.
                 if (auto* s = columns_[(size_t) i]->onSwitch())
                 {
                     const int d = juce::jmin (15, area.getHeight() - 6);
                     s->setBounds (juce::Rectangle<int> (d, d).withCentre (
-                        { x + w - 4 - d / 2 - 2, area.getCentreY() }));
+                        { x + 2 + d / 2, area.getCentreY() }));
+                    stripChips_[i]->setBounds (x + 2 + d + 3, area.getY() + 1,
+                                               w - 2 - d - 5, area.getHeight() - 2);
                 }
                 x += w + kTrainGap;
             }
