@@ -506,6 +506,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
             Json{{"cmd", "hello|info"}, {"does", "identity, port, preset, control count"}},
             Json{{"cmd", "list"}, {"args", "prefix?, names?"}, {"does", "every control with range/units/enum labels/current value"}},
             Json{{"cmd", "get"}, {"args", "name | names[]"}, {"does", "read one or more"}},
+            Json{{"cmd", "readout"}, {"args", "name"}, {"does", "diagnose why a driven read differs from its slider: raw, readout state, driven value"}},
             Json{{"cmd", "set"}, {"args", "name, value|label"}, {"does", "write one (clamped to its range)"}},
             Json{{"cmd", "setMany"}, {"args", "values{} | pairs[][name,value]"}, {"does", "write many"}},
             Json{{"cmd", "reset"}, {"args", "name? | prefix?"}, {"does", "back to the parameter default"}},
@@ -562,6 +563,22 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
 
         Json b;
         b["values"] = values;
+        return finish (b);
+    }
+
+    // ---- diagnostics ----
+    if (cmd == "readout")
+    {
+        const juce::String asked = juce::String (request.value ("name", std::string()));
+        const std::string resolved = resolveControlName (processor, asked);
+        if (resolved.empty())
+            return fail ("unknown control: " + asked);
+        const float raw = (float) describe (processor, resolved)["value"];
+        Json b;
+        b["name"] = resolved;
+        b["raw"] = raw;
+        b["state"] = processor.drivenReadoutState (resolved);
+        b["driven"] = processor.drivenControlValue (resolved, raw);
         return finish (b);
     }
 

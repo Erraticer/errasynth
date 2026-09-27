@@ -57,28 +57,6 @@ namespace osui
 
     // ---- sound sources ------------------------------------------------------
 
-    inline Layout oscLayout (int index)
-    {
-        const std::string p = "osc_" + std::to_string (index) + "_";
-        return {
-            { "PITCH / LEVEL",
-              withPrefix (p, { "transpose", "tune", "transpose_quantize", "midi_track",
-                               "level", "pan" }), 6 },
-            { "WAVETABLE",
-              withPrefix (p, { "wave_frame", "frame_spread" }), 2 },
-            { "UNISON",
-              withPrefix (p, { "unison_voices", "unison_detune", "detune_power", "detune_range",
-                               "stack_style", "unison_blend", "stereo_spread",
-                               "spectral_unison" }), 8 },
-            { "MORPH",
-              withPrefix (p, { "spectral_morph_amount", "spectral_morph_type", "spectral_morph_spread",
-                               "distortion_amount", "distortion_type", "distortion_spread",
-                               "distortion_phase" }), 7 },
-            { "PHASE / ROUTING",
-              withPrefix (p, { "phase", "random_phase", "destination" }), 3 },
-        };
-    }
-
     // The interpolation switch changes what the engine plays, not how the
     // editor draws, so it lives on the global page instead of taking a row on
     // every oscillator panel - three panels' worth of room for one switch.
@@ -101,18 +79,6 @@ namespace osui
         return out;
     }
 
-    inline Layout sampleLayout()
-    {
-        const std::string p = "sample_";
-        return {
-            { "PITCH / LEVEL",
-              withPrefix (p, { "transpose", "tune", "transpose_quantize", "level", "pan" }), 5 },
-            { "PLAYBACK",
-              withPrefix (p, { "keytrack", "loop", "bounce", "random_phase" }), 4 },
-            { "ROUTING", withPrefix (p, { "destination" }), 1 },
-        };
-    }
-
     // ---- the source train (page ①) ------------------------------------------
     //
     //  The OSC page is seven vertical columns - OSC 1..3, SAMPLE, FILTER 1..2
@@ -120,6 +86,20 @@ namespace osui
     //  ParamPanel: it is one fixed row of primary knobs, a chip-selected row of
     //  secondary knobs, and a picture above both. These specs describe that; the
     //  widget that consumes them lives in ModuleTrain.h.
+    struct SecondarySpec
+    {
+        juce::String title;
+        std::vector<std::string> params;
+        // How many knobs sit side by side. Zero means "work it out from the
+        // width", which is what every column wants when its group is a plain
+        // list of same-sized dials. A group that has to fit more parameters
+        // than the width can hold at that size names a number instead: eight
+        // TONE parameters in a 132px FILTER FX column are unreadable at the
+        // five-per-row the width rule picks, and three rows of three is both
+        // legible and honest about the group being a small chain.
+        int columns = 0;
+    };
+
     struct ColumnSpec
     {
         juce::String title;                 // the name-strip chip and the column
@@ -127,7 +107,7 @@ namespace osui
         std::vector<std::string> primary;   // the fixed knob row under the picture
         // The secondary row is one group at a time; the column draws a chip per
         // entry and shows the selected group's knobs.
-        std::vector<std::pair<juce::String, std::vector<std::string>>> secondary;
+        std::vector<SecondarySpec> secondary;
         // Input toggles under the picture (vital's filter input chips): a label
         // plus the destination parameter the chip flips. The chip reads on when
         // that destination currently routes through this column's filter.
@@ -211,9 +191,12 @@ namespace osui
             withPrefix (p, { "blend", "mix", "drive" }),
             {
                 { "TYPE",    withPrefix (p, { "style", "model", "blend_transpose" }) },
+                // Eight parameters in a 132px column: at the width-derived five
+                // per row each dial would be 26px and its caption unreadable.
+                // Three per row gives 44px dials and three honest rows.
                 { "TONE",    withPrefix (p, { "cutoff", "resonance", "keytrack", "formant_x",
                                               "formant_y", "formant_transpose",
-                                              "formant_resonance", "formant_spread" }) },
+                                              "formant_resonance", "formant_spread" }), 3 },
             } };
     }
 
@@ -241,7 +224,7 @@ namespace osui
     // columns over: which output each oscillator and the sample feed. It is
     // deliberately NOT given `filter_fx_filter_input` - that name is in the
     // parameter table but the engine never creates the control (one of the
-    // twenty-two, see the note on filterLayout), and naming it here would draw
+    // twenty-two, see the table-only note below), and naming it here would draw
     // a silent gap exactly like the one the old FILTER FX panel avoided.
     inline Layout mixLayout()
     {
@@ -254,38 +237,26 @@ namespace osui
 
     // ---- filters ------------------------------------------------------------
 
-    inline Layout filterLayout (const std::string& prefix, bool hasSerialInput = true)
-    {
-        Layout out {
-            // The model and style pair is what vital puts on the two < > browser
-            // buttons in its own filter panel; as dropdowns they need room.
-            { "TYPE",    withPrefix (prefix, { "style", "model" }), 2 },
-            { "CUTOFF",  withPrefix (prefix, { "cutoff", "resonance" }), 2 },
-            { "MIX",     withPrefix (prefix, { "mix", "blend", "blend_transpose" }), 3 },
-            { "DRIVE / KEYTRACK", withPrefix (prefix, { "drive", "keytrack" }), 2 },
-            { "FORMANT", withPrefix (prefix, { "formant_x", "formant_y", "formant_transpose",
-                                               "formant_resonance", "formant_spread" }), 5 },
-        };
-
-        // The "route the other filter into this one" button - vital's FIL2/FIL3.
-        //
-        // Only filters 1 and 2 have it. Nothing here is a typo: the engine's
-        // parameter *table* lists 807 names but only 785 of them are created as
-        // controls, and a module the engine does not instantiate is exactly what
-        // the difference is. Three of the twenty-two are filter routing:
-        // `filter_fx_filter_input`, and the twelve legacy `filter_N_oscM_input` /
-        // `filter_N_sample_input` pairs that only `load_save.cpp` still reads when
-        // migrating an old file. Naming one of those in a layout is silent - the
-        // group comes up empty and the panel just looks poor - so the twelve are
-        // deliberately not named anywhere, and this one is asked for only where
-        // it exists. `tools/param_coverage.py --live` is the check that catches
-        // a layout naming a table-only parameter; the offline report cannot,
-        // because it parses the table.
-        if (hasSerialInput)
-            out.push_back ({ "SERIAL", withPrefix (prefix, { "filter_input" }), 1 });
-
-        return out;
-    }
+    // The two filters share one column (see filterPairColumn below), which is
+    // where their TYPE/CUTOFF/MIX/DRIVE/FORMANT rows live now. The old
+    // single-filter `filterLayout` went with the per-filter panel, but the note
+    // it carried about the parameter table's table-only names still stands and
+    // is kept here, because naming a table-only parameter in any layout is
+    // silent in exactly the same way:
+    //
+    //   The engine's parameter *table* lists 807 names but only 785 of them are
+    //   created as controls, and a module the engine does not instantiate is
+    //   exactly what the difference is. Three of the twenty-two are filter
+    //   routing: `filter_fx_filter_input`, and the twelve legacy
+    //   `filter_N_oscM_input` / `filter_N_sample_input` pairs that only
+    //   `load_save.cpp` still reads when migrating an old file. Naming one of
+    //   those in a layout is silent - the group comes up empty and the panel
+    //   just looks poor - so the twelve are deliberately not named anywhere,
+    //   and `filter_fx_filter_input` only where it exists (`mixLayout` above
+    //   names the four destinations that do exist and leaves it alone).
+    //   `tools/param_coverage.py --live` is the check that catches a layout
+    //   naming a table-only parameter; the offline report cannot, because it
+    //   parses the table.
 
     // ---- modulators ---------------------------------------------------------
 

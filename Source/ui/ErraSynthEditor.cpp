@@ -1759,7 +1759,7 @@ void ErraSynthEditor::buildPages()
                 for (const auto& name : spec.primary)
                     claimed.insert (prefix + name);
                 for (const auto& group : spec.secondary)
-                    for (const auto& name : group.second)
+                    for (const auto& name : group.params)
                         claimed.insert (prefix + name);
             }
         }

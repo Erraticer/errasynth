@@ -254,7 +254,7 @@ namespace osui
             for (auto& c : primary_.cells)
                 c.sync->syncFromEngine();
             for (auto& group : secondary_)
-                for (auto& c : group.second.cells)
+                for (auto& c : group.row.cells)
                     c.sync->syncFromEngine();
 
             const bool on = activeOn();
@@ -287,8 +287,8 @@ namespace osui
             for (auto& c : primary_.cells)
                 hint (c.comp, on);
             for (auto& group : secondary_)
-                if (group.first == selectedGroup_)
-                    for (auto& c : group.second.cells)
+                if (group.title == selectedGroup_)
+                    for (auto& c : group.row.cells)
                         hint (c.comp, on);
         }
 
@@ -297,7 +297,7 @@ namespace osui
             for (auto& c : primary_.cells)
                 matrix (c.comp, fn);
             for (auto& group : secondary_)
-                for (auto& c : group.second.cells)
+                for (auto& c : group.row.cells)
                     matrix (c.comp, fn);
         }
 
@@ -333,7 +333,9 @@ namespace osui
             layoutChips (chips);
 
             auto& group = currentGroup();
-            const int secondaryRows = rowsNeeded (group, r.getWidth());
+            auto* groupSpec = currentGroupSpec();
+            const int wantedColumns = groupSpec != nullptr ? groupSpec->columns : 0;
+            const int secondaryRows = rowsNeeded (group, r.getWidth(), wantedColumns);
             auto secondary = r.removeFromBottom (secondaryRows * kTrainSecondaryH);
             if (secondaryRows > 0)
                 r.removeFromBottom (kTrainGap);
@@ -371,7 +373,20 @@ namespace osui
 
             layoutRow (primary_, primary, kTrainPrimaryH);
             if (secondaryRows > 0)
-                layoutRow (group, secondary, kTrainSecondaryH);
+                layoutRow (group, secondary, kTrainSecondaryH, wantedColumns);
+
+            // Only the selected group's cells are on screen. Every group was
+            // built with its own cells, and laying out one group does not move
+            // the others - so a group that shares a row position with the
+            // selected one stayed visible underneath it. Two groups, two sets
+            // of knobs stacked on the same pixels, and the one on top was
+            // whatever happened to be added last.
+            for (auto& candidate : secondary_)
+            {
+                const bool isCurrent = groupSpec != nullptr && &candidate == groupSpec;
+                for (auto& c : candidate.row.cells)
+                    c.comp->setVisible (isCurrent);
+            }
         }
 
         void mouseEnter (const juce::MouseEvent& e) override { updateHover (e); }
@@ -494,10 +509,10 @@ namespace osui
             };
             dump (primary_);
             for (auto& group : secondary_)
-                if (group.first == selectedGroup_)
-                    dump (group.second);
+                if (group.title == selectedGroup_)
+                    dump (group.row);
             for (int i = 0; i < (int) secondary_.size() && i < chips_.size(); ++i)
-                moddrag::trace ("colchip   " + secondary_[(size_t) i].first
+                moddrag::trace ("colchip   " + secondary_[(size_t) i].title
                                 + "  screen " + chips_[i]->getScreenBounds().toString());
             for (int i = 0; i < (int) spec_.inputToggles.size() && i < inputChips_.size(); ++i)
                 moddrag::trace ("inputchip  " + juce::String (spec_.inputToggles[(size_t) i].first)
@@ -532,6 +547,15 @@ namespace osui
             std::vector<Cell> cells;
         };
 
+        // A secondary group: the chip's label, the row it shows, and how many
+        // knobs that row puts side by side (0 = derive it from the width).
+        struct Group
+        {
+            juce::String title;
+            Row row;
+            int columns = 0;
+        };
+
         // Builds the whole row set against the active tab's prefix. Called on
         // construction and again whenever the tab changes: the old cells are
         // torn down and the new ones are named for the other module, which is
@@ -549,10 +573,10 @@ namespace osui
 
             buildRow (withPrefix (prefix, spec_.primary), primary_);
 
-            for (auto& group : spec_.secondary)
+            for (const auto& group : spec_.secondary)
             {
-                secondary_.emplace_back (group.first, Row());
-                buildRow (withPrefix (prefix, group.second), secondary_.back().second);
+                secondary_.push_back (Group { group.title, Row(), group.columns });
+                buildRow (withPrefix (prefix, group.params), secondary_.back().row);
             }
         }
 
@@ -560,6 +584,14 @@ namespace osui
         {
             if (paired_ && activeTab_ >= 0 && activeTab_ < (int) spec_.tabs.size())
                 return spec_.tabs[(size_t) activeTab_].second;
+            // An unpaired column has no tab to pick the prefix, so it comes from
+            // its own enable parameter: "osc_1_on" -> "osc_1_". Returning the
+            // empty string here (the old behaviour) made buildRows() look up
+            // "on", find nothing, and silently drop the enable switch that the
+            // constructor had just built.
+            const std::string& stem = spec_.onParam;
+            if (stem.size() > 2 && stem.compare (stem.size() - 2, 2, "on") == 0)
+                return stem.substr (0, stem.size() - 2);
             return std::string();
         }
 
@@ -679,8 +711,8 @@ namespace osui
         juce::String firstNonEmptyGroup() const
         {
             for (const auto& group : secondary_)
-                if (! group.second.cells.empty())
-                    return group.first;
+                if (! group.row.cells.empty())
+                    return group.title;
             return juce::String();
         }
 
@@ -689,10 +721,10 @@ namespace osui
             chips_.clear();
             for (auto& group : secondary_)
             {
-                auto* chip = new train::Chip (group.first, accent_.base);
+                auto* chip = new train::Chip (group.title, accent_.base);
                 chip->onClick = [this, chip, &group]
                 {
-                    selectedGroup_ = group.first;
+                    selectedGroup_ = group.title;
                     for (auto* c : chips_)
                         static_cast<train::Chip*> (c)->setSelected (false);
                     chip->setSelected (true);
@@ -711,7 +743,7 @@ namespace osui
         int selectedIndex() const
         {
             for (size_t i = 0; i < secondary_.size(); ++i)
-                if (secondary_[i].first == selectedGroup_)
+                if (secondary_[i].title == selectedGroup_)
                     return (int) i;
             return 0;
         }
@@ -721,27 +753,50 @@ namespace osui
             static Row empty;
             if (secondary_.empty())
                 return empty;
-            return secondary_[(size_t) selectedIndex()].second;
+            return secondary_[(size_t) selectedIndex()].row;
+        }
+
+        // The selected group as a whole, for the one caller that needs more
+        // than its cells: the layout asks how many columns the group wants.
+        Group* currentGroupSpec()
+        {
+            if (secondary_.empty())
+                return nullptr;
+            return &secondary_[(size_t) selectedIndex()];
+        }
+
+        // How many knobs a row puts side by side. A group may name the number
+        // itself (Group::columns) when the width-derived answer would make the
+        // dials too small to read; zero means "work it out from the width",
+        // which is one knob per ~26px.
+        static int columnsFor (const Row& row, int width, int wanted)
+        {
+            const int n = (int) row.cells.size();
+            if (n <= 0)
+                return 1;
+            if (wanted > 0)
+                return juce::jlimit (1, n, wanted);
+            return juce::jlimit (1, n, juce::jmax (1, width / 26));
         }
 
         // How many grid rows this group needs at the column's width. The rows
-        // are fixed-n, so the count comes from the width: one cell per ~26px,
-        // at least one, at most one row per cell.
-        int rowsNeeded (const Row& row, int width) const
+        // are fixed-n, so the count comes from the columns the width allows:
+        // at least one column, at most one row per cell.
+        int rowsNeeded (const Row& row, int width, int wanted = 0) const
         {
             const int n = (int) row.cells.size();
             if (n <= 0)
                 return 0;
-            const int cols = juce::jlimit (1, n, juce::jmax (1, width / 26));
+            const int cols = columnsFor (row, width, wanted);
             return (n + cols - 1) / cols;
         }
 
-        void layoutRow (const Row& row, juce::Rectangle<int> area, int cellH)
+        void layoutRow (const Row& row, juce::Rectangle<int> area, int cellH, int wanted = 0)
         {
             const int n = (int) row.cells.size();
             if (n <= 0 || area.getWidth() <= 0)
                 return;
-            const int cols = juce::jlimit (1, n, juce::jmax (1, area.getWidth() / 26));
+            const int cols = columnsFor (row, area.getWidth(), wanted);
             const int w = area.getWidth() / cols;
             const int h = juce::jmin (cellH, juce::jmax (1, area.getHeight()
                                     / juce::jmax (1, (n + cols - 1) / cols)));
@@ -830,7 +885,7 @@ namespace osui
             // merged filter column's rows are the only ones whose names are
             // stamped at build time, so the prefix comes from the row itself.
             for (auto& group : secondary_)
-                for (auto& c : group.second.cells)
+                for (auto& c : group.row.cells)
                     if (c.name.size() > 18
                         && c.name.compare (0, 4, "osc_") == 0
                         && c.name.compare (c.name.size() - 18, 18, "distortion_amount") == 0)
@@ -859,7 +914,7 @@ namespace osui
             for (auto& c : primary_.cells)
                 c.comp->setAlpha (a);
             for (auto& group : secondary_)
-                for (auto& c : group.second.cells)
+                for (auto& c : group.row.cells)
                     c.comp->setAlpha (a);
         }
 
@@ -877,7 +932,7 @@ namespace osui
         bool paired_ = false;
         int activeTab_ = 0;
         Row primary_;
-        std::vector<std::pair<juce::String, Row>> secondary_;
+        std::vector<Group> secondary_;
         juce::String selectedGroup_;
         juce::Rectangle<int> chainArt_;
         std::function<void()> onActivate_;
@@ -922,6 +977,16 @@ namespace osui
 
         void syncFromEngine()
         {
+            // The name strip's rectangles, published from the poll rather than
+            // from resized(): resized() runs during layout, when the strip is
+            // not on screen yet and the guard would drop every line.
+            if (moddrag::traceEnabled() && isShowing())
+                for (int i = 0; i < stripChips_.size(); ++i)
+                    if (stripChips_[i]->isShowing())
+                        moddrag::trace ("namechip  " + stripChips_[i]->getName()
+                                        + "  screen "
+                                        + stripChips_[i]->getScreenBounds().toString());
+
             for (auto& c : columns_)
                 c->syncFromEngine();
         }
@@ -992,10 +1057,16 @@ namespace osui
         {
             for (auto& c : columns_)
             {
+                // Clickable: the name chip toggles its module (see below). The
+                // third argument used to be false, which is what made the strip
+                // inert - a Chip with it off sets setInterceptsMouseClicks(
+                // false, false) and never sees a press at all, so an onClick
+                // assigned afterwards could not fire.
                 auto* chip = new train::Chip (c->title(), c->title().startsWith ("FILTER")
                                                             ? kAccentFilter.base
-                                                            : kAccentOsc.base, false);
+                                                            : kAccentOsc.base, true);
                 stripChips_.add (chip);
+                chip->setName (c->title());
                 addAndMakeVisible (chip);
             }
             // The enable switches sit on top of their chips, right-aligned, the
@@ -1003,6 +1074,28 @@ namespace osui
             for (auto& c : columns_)
                 if (auto* s = c->onSwitch())
                     addAndMakeVisible (s);
+
+            // The name chip is the module's handle, so clicking it toggles the
+            // module - the same thing the little switch on its right edge does,
+            // and what the name strip is for on every synth that has one. The
+            // switch stays because it also *shows* the state; the chip is the
+            // bigger target for the same action.
+            //
+            // It writes the parameter rather than nudging the switch: the
+            // switch's own onClick is what writes, and setToggleState does not
+            // run it, so going through the control value keeps one write path.
+            for (int i = 0; i < (int) columns_.size() && i < stripChips_.size(); ++i)
+            {
+                auto* chip = static_cast<train::Chip*> (stripChips_[i]);
+                chip->onClick = [this, i]
+                {
+                    auto* s = columns_[(size_t) i]->onSwitch();
+                    if (s == nullptr)
+                        return;
+                    const bool on = engineRawValue (proc_, s->paramName()) >= 0.5f;
+                    proc_.setControlValue (s->paramName(), (vital::mono_float) (on ? 0.0f : 1.0f));
+                };
+            }
         }
 
         void layoutStrip (juce::Rectangle<int> area)
