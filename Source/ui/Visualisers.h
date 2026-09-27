@@ -1144,7 +1144,8 @@ namespace osui
             s.hold    = secondsFor (prefix_ + "hold");
             s.decay   = secondsFor (prefix_ + "decay");
             s.release = secondsFor (prefix_ + "release");
-            s.sustain = engineRawValue (proc_, prefix_ + "sustain");
+            s.sustain = engineDrivenValue (proc_, prefix_ + "sustain",
+                                           engineRawValue (proc_, prefix_ + "sustain"));
             s.attackPower  = engineRawValue (proc_, prefix_ + "attack_power");
             s.decayPower   = engineRawValue (proc_, prefix_ + "decay_power");
             s.releasePower = engineRawValue (proc_, prefix_ + "release_power");
@@ -1163,6 +1164,18 @@ namespace osui
                 cursorT_ = t;
                 repaint();
             }
+
+            // Before the shape early return: the numbers the drawing is built
+            // from, readable on every tick whether or not a modulator is moving
+            // them. This is what proves an envelope follows its modulation.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("envcurve  " + juce::String (prefix_)
+                                + "  delay " + juce::String (s.delay, 4)
+                                + "  attack " + juce::String (s.attack, 4)
+                                + "  hold " + juce::String (s.hold, 4)
+                                + "  decay " + juce::String (s.decay, 4)
+                                + "  release " + juce::String (s.release, 4)
+                                + "  sustain " + juce::String (s.sustain, 4));
 
             if (s.sameAs (shape_))
                 return;
@@ -1294,7 +1307,11 @@ namespace osui
         // out wildly the wrong length.
         float secondsFor (const std::string& name) const
         {
-            const float raw = engineRawValue (proc_, name);
+            // Driven, matching Vital: EnvelopeEditor builds its shape from
+            // getOutputsTotal(attack_outputs_, attack_slider_->getValue()) and
+            // the four siblings (envelope_editor.cpp:336-392), so an envelope
+            // whose attack is being modulated draws the modulated attack.
+            const float raw = engineDrivenValue (proc_, name, engineRawValue (proc_, name));
             if (const auto* d = detailsFor (name))
                 return juce::jmax (0.0f, (float) toDisplayed (raw, *d));
             return juce::jmax (0.0f, raw);
@@ -2497,6 +2514,20 @@ namespace osui
             if (moddrag::traceEnabled() && isShowing() && bar_.isShowing())
                 moddrag::trace ("filterbar  screen " + bar_.getScreenBounds().toString());
 
+            // Published before the early return so a test can read the numbers
+            // the curve is actually drawn from on every tick, modulated or not.
+            // hz/reso/blend/spread come from readSettings(), which asks the
+            // engine for the driven value, so an LFO on cutoff shows up here.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("filtercurve  " + juce::String (prefix_)
+                                + "  hz " + juce::String (s.hz, 2)
+                                + "  reso " + juce::String (s.reso, 4)
+                                + "  blend " + juce::String (s.blend, 4)
+                                + "  spread " + juce::String (s.spread, 4)
+                                + "  model " + juce::String (s.model)
+                                + "  style " + juce::String (s.style)
+                                + "  on " + juce::String (s.on ? 1 : 0));
+
             if (s.sameAs (shown_) && ! otherChanged)
                 return;
             shown_ = s;
@@ -2529,12 +2560,24 @@ namespace osui
         {
             Settings s;
             s.hz      = hzFor (prefix + "cutoff");
-            s.reso    = juce::jlimit (0.0f, 1.0f, engineRawValue (proc_, prefix + "resonance"));
-            s.blend   = engineRawValue (proc_, prefix + "blend");
+            // Driven, not raw: Vital's FilterResponse reads every one of these
+            // through getOutputsTotal(outputs_, slider->getValue())
+            // (filter_response.cpp:356-370), which is the modulated value, so an
+            // LFO on cutoff/resonance swings the drawn curve with it. An
+            // unmodulated control still reads as itself - drivenControlValue
+            // falls back when the modulator is inactive.
+            auto driven = [this] (const std::string& name)
+            {
+                return engineDrivenValue (proc_, name, engineRawValue (proc_, name));
+            };
+            s.reso    = juce::jlimit (0.0f, 1.0f, driven (prefix + "resonance"));
+            s.blend   = driven (prefix + "blend");
+            // Discrete settings stay raw: a switch or a model number is picked,
+            // not swept, and Vital leaves those on the plain slider too.
             s.on      = engineRawValue (proc_, prefix + "on") >= 0.5f;
             s.model   = juce::roundToInt (engineRawValue (proc_, prefix + "model"));
             s.style   = juce::roundToInt (engineRawValue (proc_, prefix + "style"));
-            s.spread  = engineRawValue (proc_, prefix + "formant_spread");
+            s.spread  = driven (prefix + "formant_spread");
             return s;
         }
 
@@ -2716,7 +2759,12 @@ namespace osui
         // depends on the parameter and not on the framework header.
         float hzFor (const std::string& name) const
         {
-            const float note = engineRawValue (proc_, name);
+            // Driven, matching Vital: FilterResponse's cutoff is
+            // getOutputsTotal(midi_cutoff_outputs_, cutoff_slider_->getValue()),
+            // so a modulator on cutoff moves the curve's corner, not just the
+            // knob. filters are the one picture where this is obvious - the
+            // corner visibly tracks the sweep.
+            const float note = engineDrivenValue (proc_, name, engineRawValue (proc_, name));
             return 8.175798915643707f * std::pow (2.0f, juce::jlimit (0.0f, 136.0f, note) / 12.0f);
         }
 
