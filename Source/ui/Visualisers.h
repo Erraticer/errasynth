@@ -261,6 +261,150 @@ namespace osui
         Zone* name_ = nullptr;
     };
 
+    // The wavetable position bar along a WaveView's right edge - the same
+    // control Vital hangs off its wavetable's side.
+    //
+    // A component of its own rather than a juce::Slider because the travel is
+    // not a normalised 0..1: the bar is *one step per frame*. The engine's
+    // parameter is 0..256 (its own table's nominal frame count), but a real
+    // table may hold 3 frames or 256, and a bar that wrote the raw 0..256 range
+    // would step through 253 empty frames on a 3-frame table. This maps the
+    // bar's travel onto 0..frames-1 and rounds to the nearest whole frame, so
+    // one pixel of drag is never worth more than one audible frame and the two
+    // ends of the bar are always exactly the first and last frame the table
+    // actually has.
+    //
+    // It writes through setControlValue(), the one write path, and reads the
+    // *driven* value back the same way the picture does - so a modulator on
+    // osc_N_wave_frame moves the handle as well as the waveform.
+    class WaveFrameBar : public juce::Component,
+                         public juce::SettableTooltipClient
+    {
+    public:
+        WaveFrameBar (ErraSynthAudioProcessor& p, std::string param)
+            : proc_ (p), param_ (std::move (param))
+        {
+            setInterceptsMouseClicks (true, false);
+            setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+            setTooltip ("Wavetable position - drag to pick a frame");
+        }
+
+        // frames == 0 means "nothing to show": the bar draws inert.
+        void setState (int frames, int frame)
+        {
+            if (frames == frames_ && frame == frame_)
+                return;
+            frames_ = frames;
+            frame_ = frame;
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto full = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (osui::kTextBg);
+            g.fillRoundedRectangle (full, 2.5f);
+            g.setColour (osui::kBody.withAlpha (0.45f));
+            g.drawRoundedRectangle (full, 2.5f, 1.0f);
+
+            auto track = full.reduced (3.0f, 4.0f);
+            if (frames_ <= 0 || track.getHeight() <= 2.0f)
+            {
+                // No table, or no room: a dim slot rather than a bar that would
+                // claim a position it cannot honour.
+                g.setColour (osui::kBody.withAlpha (0.18f));
+                g.fillRoundedRectangle (track, 1.5f);
+                return;
+            }
+
+            g.setColour (osui::kBody.withAlpha (0.22f));
+            g.fillRoundedRectangle (track, 1.5f);
+
+            // The handle is a fixed-height block whose *centre* rides the frame
+            // position, so the top of the travel is the top frame rather than
+            // the top frame plus half a handle.
+            const float t = frames_ > 1
+                ? juce::jlimit (0.0f, 1.0f, (float) frame_ / (float) (frames_ - 1))
+                : 1.0f;
+            const float hh = juce::jlimit (5.0f, 10.0f, track.getHeight() * 0.16f);
+            const float cy = track.getBottom() - t * track.getHeight();
+            auto handle = juce::Rectangle<float> (track.getX() - 1.0f, cy - hh * 0.5f,
+                                                  track.getWidth() + 2.0f, hh);
+            g.setColour (hover_ || dragging_ ? kAccentOsc.base.brighter (0.25f)
+                                             : kAccentOsc.base);
+            g.fillRoundedRectangle (handle, 2.0f);
+        }
+
+        // The frame the drag is on. The bar's own rectangle is the travel: a
+        // press anywhere on the track jumps there, then a drag tracks the
+        // pointer - the behaviour every position bar has.
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            dragging_ = true;
+            applyY ((float) e.position.y);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            applyY ((float) e.position.y);
+        }
+
+        void mouseUp (const juce::MouseEvent&) override
+        {
+            dragging_ = false;
+            repaint();
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override { hover_ = true; repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { hover_ = false; repaint(); }
+
+        // Aiming source for the drag tests, and published on every sync rather
+        // than from resized() for the reason the name rect is: resized() runs
+        // during layout, before the component is on screen. `frames` and
+        // `frame` ride along so a test can assert the mapping without a second
+        // round trip to the engine.
+        void publishRect() const
+        {
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("framebar  param " + juce::String (param_)
+                                + "  screen " + getScreenBounds().toString()
+                                + "  frames " + juce::String (frames_)
+                                + "  frame " + juce::String (frame_));
+        }
+
+    private:
+        void applyY (float y)
+        {
+            if (frames_ <= 0)
+                return;
+
+            auto track = getLocalBounds().toFloat().reduced (3.5f, 4.5f);
+            if (track.getHeight() <= 2.0f)
+                return;
+
+            const float t = juce::jlimit (0.0f, 1.0f,
+                                          (track.getBottom() - y) / track.getHeight());
+
+            // One bar pixel is one frame at most: the value written is a whole
+            // frame index, and the engine's own 0..256 range is scaled from the
+            // count the table actually has. Rounding here (rather than letting
+            // the parameter hold a fraction) is what makes the bar discrete.
+            const int frame = juce::jlimit (0, frames_ - 1,
+                                            juce::roundToInt (t * (float) (frames_ - 1)));
+
+            frame_ = frame;
+            proc_.setControlValue (param_, (vital::mono_float) frame);
+            repaint();
+        }
+
+        ErraSynthAudioProcessor& proc_;
+        std::string param_;
+        int frames_ = 0;
+        int frame_ = 0;
+        bool hover_ = false;
+        bool dragging_ = false;
+    };
+
     // ========================================================================
     //  Wavetable waveform.
     //  Engine-side this is a table of up to 256 frames of 2048 samples; the
@@ -291,6 +435,7 @@ namespace osui
             bar_.onBrowse = [this] { browse(); };
             addAndMakeVisible (dimension_);
             dimension_.onClick = [this] { cycleView(); };
+            addAndMakeVisible (frameBar_);
             topInset_ = kBarH + 2;
             syncFromEngine();
         }
@@ -347,19 +492,16 @@ namespace osui
 
             auto* table = proc_.engine().getWavetable (osc_ - 1);
             if (table == nullptr)
+            {
+                frameBar_.setState (0, 0);
                 return;
+            }
 
             const auto* data = table->getAllData();
             const int frames = (data != nullptr) ? data->num_frames : 0;
             if (frames <= 0)
-                return;
-
-            // ---- SP: the spectrum is the whole picture ---------------------
-            //  Spectrum view draws every harmonic of the current frame, not a
-            //  slice through them, so it loads the harmonic set and returns.
-            if (viewMode_ == kSpectrum)
             {
-                syncSpectrum (table, frames);
+                frameBar_.setState (0, 0);
                 return;
             }
 
@@ -370,10 +512,25 @@ namespace osui
             // through the table. The engine keeps that modulated value as a
             // readout per control; this is the same source Vital's own EQ and
             // envelope pictures follow their modulators from.
+            //
+            // Read before the SP branch because both the spectrum and the
+            // position bar hang off the same frame, and the bar has to follow a
+            // modulator in every view - not only the two waveform ones.
             const float rawFrame = engineRawValue (proc_, frameParam_);
             const float frameValue = engineDrivenValue (proc_, frameParam_, rawFrame);
 
             const int frame = juce::jlimit (0, frames - 1, juce::roundToInt (frameValue));
+            frameBar_.setState (frames, frame);
+            frameBar_.publishRect();
+
+            // ---- SP: the spectrum is the whole picture ---------------------
+            //  Spectrum view draws every harmonic of the current frame, not a
+            //  slice through them, so it loads the harmonic set and returns.
+            if (viewMode_ == kSpectrum)
+            {
+                syncSpectrum (table, frames);
+                return;
+            }
 
             const int version = table->getVersion();
             const juce::String tableName = juce::String (table->getName()).trim();
@@ -482,6 +639,25 @@ namespace osui
             r.removeFromTop (2);
             if (captionVisible_)
                 r.removeFromTop ((int) kCaptionH);
+
+            // The position bar takes a strip off the picture's right edge, as
+            // tall as the picture and no wider than a finger: the waveform keeps
+            // its full height and gives up 14px of width, which is the trade
+            // Vital makes in the same place. It is laid out before the plot is
+            // assigned so `plot_` - which the scrub, the sweep and the badge all
+            // measure from - is the picture and never the bar.
+            //
+            // Below a certain width the strip would be a thumb over the picture
+            // rather than a bar beside it - the dock's tile is the case that
+            // matters, at about 120px - so it is dropped there and the waveform
+            // takes the whole box, exactly as it did before the bar existed.
+            const bool barFits = r.getWidth() >= 120 && r.getHeight() >= 60;
+            frameBar_.setVisible (barFits);
+            if (barFits)
+            {
+                frameBar_.setBounds (r.removeFromRight (kWaveFrameBarW));
+                r.removeFromRight (2);
+            }
             plot_ = r.toFloat();
 
             const int bw = 26, bh = 13;
@@ -811,6 +987,10 @@ namespace osui
 
         void syncSpectrum (vital::Wavetable* table, int frames)
         {
+            // The same frame the caller already worked out, recomputed here so
+            // this path stands alone - the caller feeds the position bar before
+            // it branches, so the two are deliberately independent and neither
+            // can leave the bar behind.
             const float frameValue = engineDrivenValue (proc_, frameParam_,
                                                         engineRawValue (proc_, frameParam_));
             const int frame = juce::jlimit (0, frames - 1, juce::roundToInt (frameValue));
@@ -1104,8 +1284,13 @@ namespace osui
         }
 
         DimensionBadge dimension_;
+        WaveFrameBar frameBar_ { proc_, frameParam_ };
 
         static constexpr int kBarH = 17;
+        // The position bar's width. Wide enough that the handle reads as a
+        // block rather than a line, narrow enough that the picture it rides
+        // beside does not lose a visible column of waveform.
+        static constexpr int kWaveFrameBarW = 14;
         int viewMode_ = -1;
         int shownFrame_ = -1;
         int shownFrames_ = -1;
