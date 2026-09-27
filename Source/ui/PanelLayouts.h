@@ -407,7 +407,7 @@ namespace osui
         return {
             { "TIME",     withPrefix (p, { "sync", "tempo", "frequency", "feedback" }), 4 },
             { "AUX",      withPrefix (p, { "aux_sync", "aux_tempo", "aux_frequency" }), 3 },
-            { "FILTER",   withPrefix (p, { "filter_cutoff", "filter_spread" }), 2 },
+            { "FILTER",   withPrefix (p, { "filter_cutoff", "filter_spread", "damping" }), 3 },
             { "STYLE / MIX", withPrefix (p, { "style", "dry_wet" }), 2 },
         };
     }

@@ -1310,7 +1310,7 @@ namespace serum_tables
     // for that parameter; a name Vital does not know is dropped.  This mirrors
     // serum2vital's Conversion.set() and keeps out-of-range writes from
     // producing presets Vital would sanitise differently.
-    constexpr int kNumVitalParams = 788;
+    constexpr int kNumVitalParams = 789;
     struct VitalRange { const char* name; float lo, hi, def; };
     inline const VitalRange kVitalRanges[] = {
         { "beats_per_minute", 0.333333333f, 5.0f, 2.0f },
@@ -1350,6 +1350,9 @@ namespace serum_tables
         { "delay_aux_frequency", -2.0f, 9.0f, 2.0f },
         { "delay_aux_sync", 0.0f, 3.0f, 1.0f },
         { "delay_aux_tempo", 4.0f, 12.0f, 9.0f },
+        // OpenSynth fork patch: the delay's damping input was dead until the
+        // fork wired it (see Delay::kDamping / DelayModule::init).
+        { "delay_damping", 0.0f, 1.0f, 0.5f },
         { "delay_dry_wet", 0.0f, 1.0f, 0.3334f },
         { "delay_feedback", -1.0f, 1.0f, 0.5f },
         { "delay_filter_cutoff", 8.0f, 136.0f, 60.0f },
