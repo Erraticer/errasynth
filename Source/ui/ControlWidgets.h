@@ -242,6 +242,11 @@ namespace osui
             // back to the engine. This is the whole of the "modulation feedback"
             // ask: the dial and its readout follow what the sound does, and the
             // base tick painted by KnobCell says where they will settle.
+            //
+            // No range guard is needed here: an unmodulated control's readout is
+            // gated inside drivenControlValue(), which returns `raw` itself in
+            // that case, so a readout that cannot be resolved can no longer pull
+            // the dial off its value.
             float shown = raw;
             if (! isMouseButtonDown())
                 shown = engineDrivenValue (proc_, name_, raw);

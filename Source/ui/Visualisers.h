@@ -355,8 +355,8 @@ namespace osui
             // through the table. The engine keeps that modulated value as a
             // readout per control; this is the same source Vital's own EQ and
             // envelope pictures follow their modulators from.
-            const float frameValue = engineDrivenValue (proc_, frameParam_,
-                                                        engineRawValue (proc_, frameParam_));
+            const float rawFrame = engineRawValue (proc_, frameParam_);
+            const float frameValue = engineDrivenValue (proc_, frameParam_, rawFrame);
 
             const int frame = juce::jlimit (0, frames - 1, juce::roundToInt (frameValue));
 
@@ -374,14 +374,20 @@ namespace osui
             // the audio thread reads. A bar load changes none of those - same
             // frame 0, same value - so a new table's name (and its frame
             // count) fire the line too, which is what makes a load visible
-            // to the tests at all. The name is last: it can hold spaces.
+            // to the tests at all. `raw` is part of the guard as well: while
+            // the driven readout was broken it sat at 0 through every write,
+            // so a guard that watched only the driven value emitted one line
+            // and then went silent - the trace could not show the desync it
+            // was there to catch. The name is last: it can hold spaces.
             if (moddrag::traceEnabled() && isShowing()
                 && (frame != tracedFrame_ || frameValue != tracedValue_
+                    || rawFrame != tracedRaw_
                     || frames != tracedFrames_ || tableName != tracedName_
                     || viewMode_ != tracedView_))
             {
                 tracedFrame_ = frame;
                 tracedValue_ = frameValue;
+                tracedRaw_ = rawFrame;
                 tracedFrames_ = frames;
                 tracedName_ = tableName;
                 tracedView_ = viewMode_;
@@ -389,7 +395,8 @@ namespace osui
                                 + "  screen " + getScreenBounds().toString()
                                 + "  shown " + juce::String (frame)
                                 + "  driven " + juce::String (frameValue, 4)
-                                + "  raw " + juce::String (engineRawValue (proc_, frameParam_), 4)
+                                + "  raw " + juce::String (rawFrame, 4)
+                                + "  readout " + juce::String (proc_.drivenReadoutState (frameParam_))
                                 + "  frames " + juce::String (frames)
                                 + "  view " + dimensionName (viewMode_)
                                 + "  table " + tableName);
@@ -560,15 +567,31 @@ namespace osui
 
             const int frames = (int) allFrames_.size();
 
-            // The projection, straight out of setDimensionValues(): a table is
-            // a 2D sheet folded into the panel by two angles, and the four
-            // ranges below are what map (frame, sample, value) onto the plate.
+            // The projection, straight out of setDimensionValues(). Vital has
+            // exactly two axes and folds both into x, which is why the sheet
+            // comes out as a wide parallelogram rather than a tall one:
+            //   wave_range_  -> the waveform runs left to right across the box
+            //   frame_range_ -> successive frames are displaced BACK to the
+            //                   right, so the stack recedes sideways
+            // The two `2 * ... * cos` terms in setDimensionValues() are NOT the
+            // wave and frame ranges for this path - upstream feeds them to
+            // loadWaveData(), which is a different projection. Using them here
+            // is what made the stack 186% of the box height and run off the
+            // bottom. The angle between wave and frame is what reads as depth,
+            // so only these two are needed.
             const float horizontal = 1.132f, vertical = -0.28f;
             const float drawWidth = 0.728f, waveHeight = 0.083f;
             const float waveRangeX  = std::cos (horizontal) * drawWidth;
             const float frameRangeX = -std::sin (horizontal) * drawWidth;
-            const float waveRangeY  = 2.0f * frameRangeX * std::cos (vertical);
-            const float frameRangeY = -2.0f * waveRangeX * std::cos (vertical);
+            const float waveRangeY  = waveRangeX * std::sin (vertical);
+            const float frameRangeY = -frameRangeX * std::sin (vertical);
+
+            // start_ centres the whole sheared sheet. frame_range_x is negative,
+            // so the sheet runs from startX + frameRangeX (leftmost, the last
+            // frame) across to startX + waveRangeX (rightmost). Taking
+            // 0.5 * (1 - wave - frame) of the *signed* sum is what puts that
+            // union at 0.016 .. 0.984, i.e. exactly the box with a hair of
+            // margin - the numbers speak for themselves, no extra slide needed.
             const float startX = 0.5f * (1.0f - waveRangeX - frameRangeX);
             const float startY = 0.5f * (1.0f - waveRangeY - frameRangeY);
 
@@ -612,11 +635,13 @@ namespace osui
                         p.lineTo (px, py);
                 }
 
-                // Back frames dimmer: the same depth cue, without the full
-                // per-line gradient fill, which is far too costly per repaint
-                // in a 156px column.
-                const float depth = juce::jmap ((float) f / juce::jmax (1.0f, (float) (frames - 1)),
-                                                0.0f, 1.0f, 0.85f, 0.30f);
+                // frame 0 is the FRONT of the stack - it is drawn last, so it
+                // lands on top, and it sits at the left where the frame axis
+                // starts. So it gets the high alpha and the far frames fade
+                // back. Mapping frame 0 to the dim end instead is what made the
+                // stack read as a bright wall with a pale near edge.
+                const float depth = juce::jmap (1.0f - (float) f / juce::jmax (1.0f, (float) (frames - 1)),
+                                                0.0f, 1.0f, 0.30f, 0.95f);
                 g.setColour (line.withAlpha (depth));
                 g.strokePath (p, juce::PathStrokeType (1.0f));
             }
@@ -961,6 +986,7 @@ namespace osui
         int tracedFrame_ = -1;
         int tracedFrames_ = -1;
         int tracedView_ = -1;
+        float tracedRaw_ = -1.0e9f;
         float tracedValue_ = -1.0e9f;
         juce::String shownName_;
         juce::String tracedName_;

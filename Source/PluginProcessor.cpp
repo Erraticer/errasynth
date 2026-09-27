@@ -269,6 +269,33 @@ int ErraSynthAudioProcessor::modulationSlotCount()
     return (int) vital::kMaxModulationConnections;
 }
 
+std::string ErraSynthAudioProcessor::drivenReadoutState (const std::string& name)
+{
+    // Deliberately does its own lookup rather than reusing the cached maps, so
+    // it reports what the engine has *now* - which is the question when the
+    // cache was taken before the module tree finished building.
+    if (vital == nullptr)
+        return "no-vital";
+    auto* engine = vital->getEngine();
+    if (engine == nullptr)
+        return "no-engine";
+
+    const auto& mono = engine->getMonoModulations();
+    auto found = mono.find (name);
+    if (found == mono.end())
+        return "none(mono " + std::to_string (mono.size()) + " entries)";
+    const vital::Output* out = found->second;
+    if (out == nullptr)
+        return "null-output";
+
+    const bool cr = out->isControlRate();
+    const float slot = out->buffer[0][0];
+    const float trig = out->trigger_value[0];
+    return std::string (cr ? "cr" : "audio")
+        + " buf=" + std::to_string (slot)
+        + " trig=" + std::to_string (trig);
+}
+
 float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, float fallback)
 {
     // The engine's readout maps are built by merging every submodule's own map
@@ -290,20 +317,35 @@ float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, floa
     if (found == modulationReadouts.end())
         return fallback;
 
-    // Lane 0 is the first voice's slot in the SIMD vector. Every control this is
-    // used for is control rate, where the value lives in trigger_value and the
-    // buffer points at it - an audio-rate readout would need the sample index
-    // instead, and reading the wrong one hands back a note-on trigger rather than
-    // the current value, so the two cases are not collapsed.
-    auto read = [] (const vital::Output* output, int lane) -> float
-    {
-        if (output == nullptr)
-            return 0.0f;
-        return output->isControlRate() ? output->trigger_value[lane]
-                                       : output->buffer[0][lane];
-    };
+    const vital::Output* output = found->second;
+    if (output == nullptr || output->owner == nullptr)
+        return fallback;
 
-    const float mono = read (found->second, 0);
+    // The gate Vital's own editor uses, and the reason a readout of zero is
+    // not the same thing as "the value is zero".
+    //
+    // A control with no modulator connected is *not computed*: createBaseModControl
+    // wires base_val and the summing readout into a ValueSwitch and swaps it to
+    // the base value, so the readout processor never runs and its buffer stays
+    // zero for the life of the session. Reading it anyway is what pinned every
+    // control-rate readout at 0 - the engine was right, the readout simply had
+    // nothing in it, and the two are indistinguishable from the number alone.
+    //
+    // Vital resolves this by falling back to the slider's own value when the
+    // modulator is inactive (getOutputsTotal's `!outputs.first->owner->enabled()
+    // || !animate` branch), so an unmodulated parameter reads as itself and the
+    // picture sits on the value the user dialled. `fallback` is that value here.
+    if (! output->owner->enabled())
+        return fallback;
+
+    // When a modulator *is* connected the readout does run, and the value is
+    // `buffer[0]`: vital::cr::Output sets `buffer = &trigger_value` with
+    // buffer_size 1, so for a control-rate output the buffer slot and the
+    // trigger word are the same address. Reading trigger_value directly is fine
+    // for that case but wrong for the inactive one above, which is why the gate
+    // comes first. An audio-rate output would need a sample index instead of
+    // lane 0; nothing here asks for one.
+    const float mono = output->buffer[0][0];
 
     // Vital publishes the active voice count as a status output and its own
     // pictures check it before trusting the polyphonic half. With no voice
@@ -319,7 +361,10 @@ float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, floa
         return mono;
 
     auto poly = polyModulationReadouts.find (name);
-    return poly == polyModulationReadouts.end() ? mono : mono + read (poly->second, 0);
+    if (poly == polyModulationReadouts.end() || poly->second == nullptr
+        || poly->second->owner == nullptr || ! poly->second->owner->enabled())
+        return mono;
+    return mono + poly->second->buffer[0][0];
 }
 
 // ================= real-time playhead data =================

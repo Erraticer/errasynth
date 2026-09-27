@@ -179,6 +179,14 @@ public:
     //  Returns `fallback` for a name the engine does not have a readout for.
     float drivenControlValue (const std::string& name, float fallback);
 
+    // Diagnostic for the wavetable trace: says whether `name` has a readout at
+    // all, and if so what rate it runs at and what the raw buffer slot holds.
+    // "none" means the engine publishes no readout for this control, which is
+    // what made drivenControlValue() fall back silently; the distinction
+    // matters because a missing readout and a readout of zero look identical
+    // from the outside, and they are fixed in different places.
+    std::string drivenReadoutState (const std::string& name);
+
     // ---- real-time playhead data (the engine's status outputs) ----
     //  The same readouts vital's own LFO and envelope editors animate from,
     //  published by the audio thread as it runs. -1 means "nothing to show":
