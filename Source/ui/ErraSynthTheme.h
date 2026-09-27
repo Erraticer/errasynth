@@ -156,10 +156,17 @@ namespace osui
                                    + kDockBlockGap + kDockChipH + kDockBlockPad;
 
         // ---- a module page with a pinned view row ---------------------------
-        //  The oscillator page keeps all four pictures - three wavetables and
+        //  The waveform page keeps all four pictures - three wavetables and
         //  the sample - on screen at once and switches which one's parameters
         //  are below with a small tab strip. This is the shortest a wavetable
         //  can be drawn and still read as a shape rather than a band.
+        //
+        //  84 is the full round trip of a wavetable view: the selector bar 17,
+        //  the gap 2, the caption line 11, then 54 of picture. 54 is the floor,
+        //  not a preference - the three-dimensional and spectrum pictures need
+        //  most of it to show their rows and bins, and the 2D waveform needs
+        //  the least of the three. Cutting here was tried and is what made the
+        //  picture read as a band; the height came out of the OSC page instead.
         constexpr int kModuleViewH   = 84;
         constexpr int kSubTabHeight  = 22;
         constexpr int kSubTabGap     = 5;
@@ -207,24 +214,63 @@ namespace osui
         constexpr int kMinCellH      = 48;   // never go below this, even if it overflows
         constexpr int kViewGap       = 3;    // between a header view and the controls
 
+        // ---- the height a page is built for ---------------------------------
+        //  A page used to be whatever the window had left over: bar, tabs, dock
+        //  and keyboard came off the top and bottom and the remainder *was* the
+        //  page. So the page's height was really the window's height, and the
+        //  window was set by nothing in particular - 800, which is 800 because
+        //  it was round.
+        //
+        //  That number is where the OSC train's empty bottom came from. The
+        //  train is a row of columns whose contents are all fixed height - a
+        //  wavetable capped at 16:9 over a chip row and two knob rows - so the
+        //  columns stop when their contents stop, and every pixel the page has
+        //  over that is a hole under the last row of knob. At 396 the hole was
+        //  measured at 159px, half a column of nothing.
+        //
+        //  So the page now states the height it wants and the window is derived
+        //  from it. This is the number to change when a page should be taller or
+        //  shorter, and kHeight below is arithmetic on it rather than a separate
+        //  decision - the two cannot drift apart.
+        //
+        //  Where 310.5 comes from, for the densest things that have to fit:
+        //
+        //    OSC train   name 26 + gap 3+4 + pad 2+2 + picture 104 + gap 3
+        //                + input chips 16 + gap 3 + chips 24 + gap 3
+        //                + secondary row 38 + gap 3 + primary row 46   = 277
+        //                (picture 104 = 3 + 17+2+11 + 2%2.0 -3 rounding + 70 plot
+        //                 + 1+12+1 of frame bar + 3 margin; 70 is the cap at the
+        //                 widest column, and the cap is what a column can reach)
+        //    FX page     header 22 + row of 2 view cells 140 + gap 6
+        //                + panel header 22 + MIX header 12 + knobs 67   = 269
+        //    MATRIX page header 20 + 7 real rows of 34 + padding 4       = 262
+        //    dock tile   header 22 + view 46 + scaled panel 183          = 251
+        //
+        //  310.5 is the first number of the shape y = 34 + 24 + y + 270 + 76,
+        //  rounded down to the 0.5 the window scale already makes meaningless:
+        //  310.5 -> 714.5 -> 714. The three pages' own natural heights are the
+        //  second line of defence - they scroll inside what they are given, and
+        //  a page that asks for less than this simply has margin at its bottom.
+        constexpr int kPageHeight    = 311;
+
         // Total editor size. The width is set by the wavetable row: four pictures
         // across it plus the panel margins is what makes a waveform read as a
         // shape. The height is bar + tabs + page + dock + keyboard.
         //
         // Arithmetic, so a change here can be checked rather than tried:
-        //   height = bar 34 + tabs 24 + page 396 + dock 270 + keyboard 76 = 800
-        //   page   = view row 84 + gap 5 + sub tabs 22 + panels 285
+        //   height = bar 34 + tabs 24 + page 311 + dock 270 + keyboard 76 = 714
+        //   page   = kPageHeight (see above)
         //   dock   = pad 4 + header 14 + block 218 + gap 4 + chips 26 + pad 4
         //   block  = pad 4 + title 15 + tabs 18 + gap 3 + curve 78 + gap 4
         //            + main 56 + gap 2 + dim 34 + pad 4 = 218
-        // 279 under the view row is the number to defend: the densest module is
-        // the oscillator (five groups) and it needs 5 captions plus 5 rows of
-        // kGoodCellH = 5 * 12 + 5 * 67 = 395, so it scrolls by most of a row.
-        // That is what "compact" buys - the alternative was 79px cells and a
-        // panel 60px taller, which scrolled by a row and a half. The page is a
-        // Viewport on every tab, so a page that has outgrown its 279 scrolls
-        // rather than clipping - the cost of the dock's third band is scrolling,
-        // and the dock's whole reason for existing is that it cannot scroll.
+        //
+        // The page is a Viewport on every tab, so a page that has outgrown its
+        // height scrolls rather than clipping - the cost of the dock's third band
+        // is scrolling, and the dock's whole reason for existing is that it
+        // cannot scroll. 800 was 414 of page and the OSC train wanted 277 of it;
+        // 311 is 34 more than the train needs and 49 more than the FX page does,
+        // which is the slack that keeps a fifth group on the oscillator from
+        // meaning a scrollbar.
         //
         // The block's 56 and 34 are the two tiers of a modulation source's
         // parameters, and they are sized by what the cells inside them need
@@ -232,7 +278,8 @@ namespace osui
         // 340px inside needs to keep a 29px dial with its caption and readout,
         // and 34 is a caption plus a 19px dial with the readout gone.
         constexpr int kWidth         = 1060;
-        constexpr int kHeight        = 800;
+        constexpr int kHeight        = kBarHeight + kTabHeight + kPageHeight
+                                     + kDockHeight + kKeyboardHeight;
     }
 
     inline juce::Font labelFont (float size = 10.5f)

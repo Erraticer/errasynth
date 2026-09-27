@@ -92,7 +92,7 @@ namespace osui
         void resized() override
         {
             plot_ = getLocalBounds().toFloat().reduced (3.0f);
-            if (captionVisible_)
+            if (captionVisible_ && caption_.isNotEmpty())
                 plot_.removeFromTop (kCaptionH);
         }
 
@@ -290,6 +290,23 @@ namespace osui
             setTooltip ("Wavetable position - drag to pick a frame");
         }
 
+        // Vertical is where this started: Vital hangs its frame slider down the
+        // right edge of a wide oscillator, so the travel is the picture's full
+        // height. Our oscillator is a narrow column, and a vertical bar there
+        // eats width *and* runs the whole column for no reason - the frame axis
+        // is a horizontal thing, one frame after another in time. Laid under the
+        // picture as a horizontal bar it stops competing with the knobs for room
+        // and reads as the axis it is.
+        void setHorizontal (bool on)
+        {
+            if (on == horizontal_)
+                return;
+            horizontal_ = on;
+            setMouseCursor (on ? juce::MouseCursor::LeftRightResizeCursor
+                               : juce::MouseCursor::UpDownResizeCursor);
+            repaint();
+        }
+
         // frames == 0 means "nothing to show": the bar draws inert.
         void setState (int frames, int frame)
         {
@@ -309,10 +326,19 @@ namespace osui
             g.drawRoundedRectangle (full, 2.5f, 1.0f);
 
             auto track = full.reduced (3.0f, 4.0f);
-            if (frames_ <= 0 || track.getHeight() <= 2.0f)
+            if (horizontal_)
+                track = full.reduced (4.0f, 3.0f);
+
+            // A one-frame table is the case this guards: the bar has a table
+            // and room, but nothing to say - a fixed handle parked at the top
+            // reads as "the position is 100%", which is a claim about a value
+            // that cannot move. None of the three states get a handle; only a
+            // table with two or more frames gets the real one below.
+            const float travel = horizontal_ ? track.getWidth() : track.getHeight();
+            if (frames_ <= 1 || travel <= 2.0f)
             {
-                // No table, or no room: a dim slot rather than a bar that would
-                // claim a position it cannot honour.
+                // No table, a single frame, or no room: a dim slot rather than
+                // a bar that would claim a position it cannot honour.
                 g.setColour (osui::kBody.withAlpha (0.18f));
                 g.fillRoundedRectangle (track, 1.5f);
                 return;
@@ -321,19 +347,28 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.22f));
             g.fillRoundedRectangle (track, 1.5f);
 
-            // The handle is a fixed-height block whose *centre* rides the frame
-            // position, so the top of the travel is the top frame rather than
-            // the top frame plus half a handle.
-            const float t = frames_ > 1
-                ? juce::jlimit (0.0f, 1.0f, (float) frame_ / (float) (frames_ - 1))
-                : 1.0f;
-            const float hh = juce::jlimit (5.0f, 10.0f, track.getHeight() * 0.16f);
-            const float cy = track.getBottom() - t * track.getHeight();
-            auto handle = juce::Rectangle<float> (track.getX() - 1.0f, cy - hh * 0.5f,
-                                                  track.getWidth() + 2.0f, hh);
+            // The handle is a fixed-thickness block whose *centre* rides the
+            // frame position, so the top of the travel is the top frame rather
+            // than the top frame plus half a handle. frames_ >= 2 is guaranteed
+            // by the guard above.
+            const float t = juce::jlimit (0.0f, 1.0f, (float) frame_ / (float) (frames_ - 1));
             g.setColour (hover_ || dragging_ ? kAccentOsc.base.brighter (0.25f)
                                              : kAccentOsc.base);
-            g.fillRoundedRectangle (handle, 2.0f);
+            if (horizontal_)
+            {
+                const float hw = juce::jlimit (7.0f, 14.0f, track.getWidth() * 0.10f);
+                const float cx = track.getX() + t * track.getWidth();
+                g.fillRoundedRectangle (juce::Rectangle<float> (
+                    cx - hw * 0.5f, track.getY() - 1.0f, hw, track.getHeight() + 2.0f), 2.0f);
+            }
+            else
+            {
+                const float hh = juce::jlimit (5.0f, 10.0f, track.getHeight() * 0.16f);
+                const float cy = track.getBottom() - t * track.getHeight();
+                g.fillRoundedRectangle (juce::Rectangle<float> (
+                    track.getX() - 1.0f, cy - hh * 0.5f,
+                    track.getWidth() + 2.0f, hh), 2.0f);
+            }
         }
 
         // The frame the drag is on. The bar's own rectangle is the travel: a
@@ -342,12 +377,12 @@ namespace osui
         void mouseDown (const juce::MouseEvent& e) override
         {
             dragging_ = true;
-            applyY ((float) e.position.y);
+            applyPosition (e.position);
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
-            applyY ((float) e.position.y);
+            applyPosition (e.position);
         }
 
         void mouseUp (const juce::MouseEvent&) override
@@ -374,17 +409,31 @@ namespace osui
         }
 
     private:
-        void applyY (float y)
+        void applyPosition (juce::Point<float> p)
         {
             if (frames_ <= 0)
                 return;
 
-            auto track = getLocalBounds().toFloat().reduced (3.5f, 4.5f);
-            if (track.getHeight() <= 2.0f)
-                return;
+            // The same track the paint uses, so the handle lands under the
+            // pointer instead of a few pixels off it.
+            auto full = getLocalBounds().toFloat().reduced (0.5f);
+            auto track = horizontal_ ? full.reduced (4.0f, 3.0f) : full.reduced (3.0f, 4.0f);
 
-            const float t = juce::jlimit (0.0f, 1.0f,
-                                          (track.getBottom() - y) / track.getHeight());
+            float t;
+            if (horizontal_)
+            {
+                if (track.getWidth() <= 2.0f)
+                    return;
+                t = (p.x - track.getX()) / track.getWidth();
+            }
+            else
+            {
+                if (track.getHeight() <= 2.0f)
+                    return;
+                // Bottom of the track is frame 0, so the frame axis runs upward.
+                t = (track.getBottom() - p.y) / track.getHeight();
+            }
+            t = juce::jlimit (0.0f, 1.0f, t);
 
             // One bar pixel is one frame at most: the value written is a whole
             // frame index, and the engine's own 0..256 range is scaled from the
@@ -404,6 +453,7 @@ namespace osui
         int frame_ = 0;
         bool hover_ = false;
         bool dragging_ = false;
+        bool horizontal_ = false;
     };
 
     // ========================================================================
@@ -619,11 +669,14 @@ namespace osui
 
             // The selector bar owns the name (and can load from the library
             // with it), so the caption carries only the position. A one-frame
-            // table is the engine's default, not a broken one - say so rather
-            // than showing "FRAME 1 / 1" and inviting the question.
+            // table says nothing at all rather than "SINGLE FRAME": the bar
+            // already shows the name, a single frame has no position to report,
+            // and an 11px line reading the obvious was costing the picture a
+            // line of its own height to say it. An empty caption collapses the
+            // strip (see EngineView::resized) and the waveform takes it back.
             const juce::String position = frames > 1
                 ? "FRAME " + juce::String (frame + 1) + " / " + juce::String (frames)
-                : juce::String ("SINGLE FRAME");
+                : juce::String();
             setCaption (position);
             bar_.setWavetableName (tableName.isEmpty() ? "-" : tableName);
             repaint();
@@ -638,27 +691,31 @@ namespace osui
             auto r = getLocalBounds().reduced (3);
             bar_.setBounds (r.removeFromTop (kBarH));
             r.removeFromTop (2);
-            if (captionVisible_)
+            // Only reserve the caption line when there is a caption to draw.
+            // A single-frame table leaves it empty, and those 11px go to the
+            // picture instead of to a blank strip.
+            if (captionVisible_ && caption_.isNotEmpty())
                 r.removeFromTop ((int) kCaptionH);
 
-            // The position bar takes a strip off the picture's right edge, as
-            // tall as the picture and no wider than a finger: the waveform keeps
-            // its full height and gives up 14px of width, which is the trade
-            // Vital makes in the same place. It is laid out before the plot is
-            // assigned so `plot_` - which the scrub, the sweep and the badge all
-            // measure from - is the picture and never the bar.
+            // The position bar lies under the picture, spanning its width,
+            // rather than standing down its right edge. It is the frame axis -
+            // one frame after another - so a horizontal travel matches what it
+            // means; vertical it read as a scrollbar for a picture that does
+            // not scroll, and it ate the width the waveform needed. Underneath,
+            // the picture keeps every pixel of its width and gives up 12px of
+            // height, and the bar is the same width as the shape it moves
+            // through. It is laid out before `plot_` is assigned so `plot_` -
+            // which the scrub, the sweep and the badge all measure from - is the
+            // picture and never the bar.
             //
-            // Below a certain width the strip would be a thumb over the picture
-            // rather than a bar beside it - the dock's tile is the case that
-            // matters, at about 120px - so it is dropped there and the waveform
-            // takes the whole box, exactly as it did before the bar existed.
-            const bool barFits = r.getWidth() >= 120 && r.getHeight() >= 60;
+            // Below a certain height the strip would squeeze the picture into a
+            // sliver, so it is dropped there and the waveform takes the whole
+            // box, exactly as it did before the bar existed.
+            const bool barFits = r.getWidth() >= 60 && r.getHeight() >= 70;
+            frameBar_.setHorizontal (true);
             frameBar_.setVisible (barFits);
             if (barFits)
-            {
-                frameBar_.setBounds (r.removeFromRight (kWaveFrameBarW));
-                r.removeFromRight (2);
-            }
+                frameBar_.setBounds (r.removeFromBottom (kWaveFrameBarH).reduced (0, 1));
             plot_ = r.toFloat();
 
             const int bw = 26, bh = 13;
@@ -716,6 +773,27 @@ namespace osui
             const int n = (int) wave_.size();
             const int steps = juce::jmax (2, (int) r.getWidth());
 
+            // The tint goes down first: it is a wash over the whole box that
+            // lifts it off the panel, not part of the curve. Doing it after the
+            // grid would bury the grid, and doing it after the curve would bury
+            // the curve.
+            g.setColour (accent_.base.withAlpha (0.10f));
+            g.fillRect (r);
+
+            // Amplitude grid over the wash, before the curve, so the picture has
+            // a scale to read against instead of floating in an empty box. The
+            // 1/2 and 1/4 lines are the ones a reader actually measures with -
+            // "+-0.5 is where a saw's midsection lands" - and the axis (below)
+            // is the only line that gets full contrast, because it is the axis
+            // rather than a graduation.
+            for (const float level : { 0.5f, -0.5f, 0.25f, -0.25f })
+            {
+                const float gy = midY - level * halfH;
+                const bool strong = (level > 0.4f || level < -0.4f);
+                g.setColour (osui::kBody.withAlpha (strong ? 0.24f : 0.14f));
+                g.drawHorizontalLine ((int) gy, r.getX(), r.getRight());
+            }
+
             juce::Path p;
             for (int i = 0; i < steps; ++i)
             {
@@ -730,16 +808,21 @@ namespace osui
             }
 
             // The fill runs from the curve down to the centre line, the way
-            // Vital's fill_center sits.
+            // Vital's fill_center sits, and it doubles up the wash between the
+            // curve and the axis - where the displacement actually is - rather
+            // than being a second colour. A single alpha at either end of that
+            // range read as either an empty frame or a slab.
             juce::Path fill (p);
             fill.lineTo (r.getRight(), midY);
             fill.lineTo (r.getX(), midY);
             fill.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.16f));
+            g.setColour (accent_.base.withAlpha (0.22f));
             g.fillPath (fill);
 
-            g.setColour (osui::kBody.withAlpha (0.35f));
+            // The axis: last of the horizontal lines, and the only one drawn
+            // bright, so the curve reads as displacement away from it.
+            g.setColour (osui::kBody.withAlpha (0.65f));
             g.drawHorizontalLine ((int) midY, r.getX(), r.getRight());
 
             g.setColour (accent_.base.withAlpha (0.45f));
@@ -1015,9 +1098,12 @@ namespace osui
             shownVersion_ = version;
             shownName_ = tableName;
 
+            // Same rule as the waveform path: a single frame has no position to
+            // report and the selector bar already shows the name, so the
+            // caption goes empty rather than reading "SINGLE FRAME".
             const juce::String position = frames > 1
                 ? "FRAME " + juce::String (frame + 1) + " / " + juce::String (frames)
-                : juce::String ("SINGLE FRAME");
+                : juce::String();
             setCaption (position);
             bar_.setWavetableName (tableName.isEmpty() ? "-" : tableName);
             repaint();
@@ -1288,10 +1374,10 @@ namespace osui
         WaveFrameBar frameBar_ { proc_, frameParam_ };
 
         static constexpr int kBarH = 17;
-        // The position bar's width. Wide enough that the handle reads as a
-        // block rather than a line, narrow enough that the picture it rides
-        // beside does not lose a visible column of waveform.
-        static constexpr int kWaveFrameBarW = 14;
+        // The position bar's height, now that it lies under the picture. Tall
+        // enough for the handle to read as a block and for a drag to be worth
+        // aiming at, short enough that the waveform above it keeps its size.
+        static constexpr int kWaveFrameBarH = 12;
         int viewMode_ = -1;
         int shownFrame_ = -1;
         int shownFrames_ = -1;

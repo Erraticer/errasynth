@@ -56,8 +56,35 @@ namespace moddrag
     //  arrive the useful question is which of them never ran - which a
     //  screenshot cannot answer and a debugger makes awkward. Set
     //  ERRA_SYNTH_TRACE_DRAG=1 and the whole sequence lands in
-    //  %APPDATA%/ErraSynth/drag_trace.log, including the screen rectangle of
-    //  every chip, which is also how a test finds them without guessing.
+    //  %APPDATA%/ErraSynth/drag_trace_<pid>.log, including the screen rectangle
+    //  of every chip, which is also how a test finds them without guessing.
+    //
+    //  One process, one file. Every instance on the machine writes the same
+    //  lines - a standalone and a VST3 inside a DAW are both "the editor" - and
+    //  with a shared path the two interleave, so a test that reads the log gets
+    //  whichever instance last wrote a line. That is not a rare setup here: the
+    //  DAW is usually open while the standalone is being driven, and both are
+    //  polling at 30Hz, so the file is a blend of two windows' rectangles and
+    //  aiming at one of them lands in the other. The pid goes in the name for
+    //  the same reason the control port is per-instance: the file belongs to the
+    //  process that wrote it.
+
+    // JUCE 8 dropped Process::getCurrentProcessId(), and <windows.h> is not worth
+    // bringing into a header every UI translation unit includes - vital has
+    // enough of its own. Declare the one entry point instead.
+    #if JUCE_WINDOWS
+    extern "C" __declspec (dllimport) unsigned long __stdcall GetCurrentProcessId();
+    #endif
+
+    inline int currentProcessId()
+    {
+    #if JUCE_WINDOWS
+        return (int) GetCurrentProcessId();
+    #else
+        return 0;
+    #endif
+    }
+
     inline bool traceEnabled()
     {
         static const bool on =
@@ -65,17 +92,33 @@ namespace moddrag
         return on;
     }
 
+    // The trail's path. Exposed because the test has to read the same file the
+    // app wrote, and re-deriving the naming rule in Python is how the two
+    // versions of it drift apart.
+    //
+    // JUCE 8 dropped Process::getCurrentProcessId(), so the one Win32 entry
+    // point is declared here rather than pulling <windows.h> into a header that
+    // every UI translation unit includes (vital brings enough of its own).
+    inline juce::File traceFile()
+    {
+        static const auto file = []
+        {
+            auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                           .getChildFile ("ErraSynth");
+            dir.createDirectory();
+
+            return dir.getChildFile ("drag_trace_" + juce::String (currentProcessId()) + ".log");
+        }();
+
+        return file;
+    }
+
     inline void trace (const juce::String& line)
     {
         if (! traceEnabled())
             return;
 
-        static const auto file =
-            juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                .getChildFile ("ErraSynth").getChildFile ("drag_trace.log");
-
-        file.getParentDirectory().createDirectory();
-        file.appendText (line + juce::newLine);
+        traceFile().appendText (line + juce::newLine);
     }
 
     // ---- how deep a connection goes when it is made by dragging -------------

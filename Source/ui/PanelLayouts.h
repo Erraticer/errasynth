@@ -126,31 +126,34 @@ namespace osui
     inline ColumnSpec oscColumn (int index)
     {
         const std::string p = "osc_" + std::to_string (index) + "_";
+        // The names below are written WITHOUT the prefix: ModuleColumn::buildRows
+        // stamps the active prefix on every name it is given, so a spec that
+        // carries its own would be prefixed twice ("osc_1_osc_1_transpose"),
+        // match nothing in the engine, and build an empty row - a column with a
+        // picture, a chip strip and no knobs under either. Only a tab-driven
+        // column's rows stay index-free for the same reason.
         return { "OSC " + juce::String (index), p + "on",
-            withPrefix (p, { "transpose", "tune", "pan", "level",
-                             "unison_voices", "unison_detune" }),
+            { "transpose", "tune", "pan", "level", "unison_voices", "unison_detune" },
             {
-                { "WAVETABLE", withPrefix (p, { "wave_frame", "frame_spread", "phase",
-                                                "random_phase", "transpose_quantize",
-                                                "midi_track" }) },
-                { "UNISON",    withPrefix (p, { "detune_power", "detune_range", "stack_style",
-                                                "unison_blend", "stereo_spread",
-                                                "spectral_unison" }) },
-                { "MORPH",     withPrefix (p, { "spectral_morph_amount", "spectral_morph_type",
-                                                "spectral_morph_spread", "distortion_amount",
-                                                "distortion_type", "distortion_spread",
-                                                "distortion_phase" }) },
+                { "WAVETABLE", { "wave_frame", "frame_spread", "phase",
+                                 "random_phase", "transpose_quantize", "midi_track" } },
+                { "UNISON",    { "detune_power", "detune_range", "stack_style",
+                                 "unison_blend", "stereo_spread", "spectral_unison" } },
+                { "MORPH",     { "spectral_morph_amount", "spectral_morph_type",
+                                 "spectral_morph_spread", "distortion_amount",
+                                 "distortion_type", "distortion_spread",
+                                 "distortion_phase" } },
             } };
     }
 
     inline ColumnSpec sampleColumn()
     {
-        const std::string p = "sample_";
-        return { "SAMPLE", p + "on",
-            withPrefix (p, { "level", "pan" }),
+        // Prefix-free for the same reason as oscColumn: the column stamps it.
+        return { "SAMPLE", "sample_on",
+            { "level", "pan" },
             {
-                { "SAMPLE", withPrefix (p, { "transpose", "tune", "transpose_quantize" }) },
-                { "LOOP",   withPrefix (p, { "keytrack", "loop", "bounce", "random_phase" }) },
+                { "SAMPLE", { "transpose", "tune", "transpose_quantize" } },
+                { "LOOP",   { "keytrack", "loop", "bounce", "random_phase" } },
             } };
     }
 
@@ -186,17 +189,17 @@ namespace osui
 
     inline ColumnSpec filterFxColumn()
     {
-        const std::string p = "filter_fx_";
-        return { "FILTER FX", p + "on",
-            withPrefix (p, { "blend", "mix", "drive" }),
+        // Prefix-free, like oscColumn: ModuleColumn::buildRows stamps it.
+        return { "FILTER FX", "filter_fx_on",
+            { "blend", "mix", "drive" },
             {
-                { "TYPE",    withPrefix (p, { "style", "model", "blend_transpose" }) },
+                { "TYPE",    { "style", "model", "blend_transpose" } },
                 // Eight parameters in a 132px column: at the width-derived five
                 // per row each dial would be 26px and its caption unreadable.
                 // Three per row gives 44px dials and three honest rows.
-                { "TONE",    withPrefix (p, { "cutoff", "resonance", "keytrack", "formant_x",
-                                              "formant_y", "formant_transpose",
-                                              "formant_resonance", "formant_spread" }), 3 },
+                { "TONE",    { "cutoff", "resonance", "keytrack", "formant_x",
+                               "formant_y", "formant_transpose",
+                               "formant_resonance", "formant_spread" }, 3 },
             } };
     }
 

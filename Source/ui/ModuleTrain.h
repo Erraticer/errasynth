@@ -49,6 +49,18 @@ namespace osui
                 repaint();
             }
 
+            // The group chip's label is state rather than a constructor
+            // argument: it names whichever group is currently below it, so it
+            // changes every time the menu is used. Nothing else about a chip is
+            // mutable, which is why this is the only setter besides the stack.
+            void setText (juce::String text)
+            {
+                if (text == text_)
+                    return;
+                text_ = std::move (text);
+                repaint();
+            }
+
             // How many unison voices the module behind this chip is stacking.
             // Zero means "not a unison chip" and draws nothing extra. Vital
             // draws the stack as a fan of overlapping waveforms under the
@@ -65,13 +77,36 @@ namespace osui
 
             std::function<void()> onClick;
 
+            // How wide the label wants to be. The row divides the column's width
+            // by the number of chips, which made three chips read as one long
+            // bar: equal widths, no gaps, and the outer two welded to the
+            // column's edges. Asking each chip for the width its own text needs
+            // lets the row hand out proportional widths instead, and a pill that
+            // is only as wide as its word reads as a button.
+            int preferredWidth() const
+            {
+                const juce::Font f = osui::labelFont (10.0f);
+                return (int) std::ceil (f.getStringWidthFloat (text_)) + kPillPadX * 2;
+            }
+
             void paint (juce::Graphics& g) override
             {
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
-                g.setColour (selected_ ? accent_.withAlpha (0.30f) : osui::kWidgetBg);
-                g.fillRoundedRectangle (r, 4.0f);
-                g.setColour (accent_.withAlpha (selected_ ? 0.85f : 0.30f));
-                g.drawRoundedRectangle (r, 4.0f, 1.0f);
+                // Pill, not a rounded rect: the corner radius is half the height,
+                // so the ends are true semicircles however tall the row gets.
+                const float pill = r.getHeight() * 0.5f;
+
+                // The selected chip is filled and outlined; the rest are flat
+                // text on nothing. Three outlined boxes side by side read as a
+                // segmented control - a strip you scan - whereas one lit pill
+                // among quiet labels reads as a choice that was made.
+                if (selected_)
+                {
+                    g.setColour (accent_.withAlpha (0.22f));
+                    g.fillRoundedRectangle (r, pill);
+                    g.setColour (accent_.withAlpha (0.80f));
+                    g.drawRoundedRectangle (r, pill, 1.0f);
+                }
 
                 auto textArea = r;
                 if (stack_ > 1)
@@ -100,7 +135,7 @@ namespace osui
                     }
                 }
 
-                g.setColour (selected_ ? osui::kHeadingText : osui::kBodyText);
+                g.setColour (selected_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.85f));
                 g.setFont (osui::labelFont (10.0f));
                 g.drawText (text_, textArea, juce::Justification::centred, true);
             }
@@ -117,6 +152,11 @@ namespace osui
             bool toggleable_;
             bool selected_ = false;
             int stack_ = 0;
+
+            // Room to the left and right of the label inside the pill. Without
+            // it a pill that is exactly as wide as its text has its letters
+            // touching the curved ends.
+            static constexpr int kPillPadX = 8;
         };
 
         // The tab strip of a merged column (FILTER 1 | FILTER 2). Each tab is
@@ -333,7 +373,7 @@ namespace osui
         // voice count is not what the chip is showing.
         void syncStackCount()
         {
-            if (chips_.isEmpty())
+            if (groupChip_ == nullptr)
                 return;
 
             const std::string name = activePrefix() + "unison_voices";
@@ -341,12 +381,11 @@ namespace osui
             if (moduleOn_ && hasEngineControl (proc_, name))
                 voices = juce::roundToInt (engineRawValue (proc_, name));
 
-            for (int i = 0; i < chips_.size(); ++i)
-            {
-                auto* chip = static_cast<train::Chip*> (chips_[i]);
-                const bool unison = secondary_[(size_t) i].title == "UNISON";
-                chip->setStack (unison ? voices : 0);
-            }
+            // Only the unison group has a count to show. Every other group
+            // clears it, which is what the chip did for itself when there was a
+            // chip per group.
+            const bool unison = selectedGroup_ == "UNISON";
+            static_cast<train::Chip*> (groupChip_.get())->setStack (unison ? voices : 0);
         }
 
         void setDropHintVisible (bool on)
@@ -394,30 +433,50 @@ namespace osui
                 r.removeFromTop (kTrainGap);
             }
 
-            // Chips live at the bottom and the rows stack up from them; the
-            // picture takes what is left, which is how the dock's curve works.
-            auto chips = r.removeFromBottom (kTrainChipH);
-            layoutChips (chips);
+            // The picture is placed first, from the top, at a capped height.
+            //
+            // It used to be placed last and take every pixel left over, which is
+            // what made it a 1:1.2 slab taller than the three rows under it put
+            // together. A wavetable is read for its shape, and a wide flat
+            // rectangle is a better home for a wave than a tall one is: the
+            // picture's own furniture is a strip of bar and caption across the
+            // top, so a taller box is a taller box of empty air around the wave.
+            //
+            // It is also what sets the column's height. Everything below this is
+            // a fixed number of rows, so the picture is the only part that can
+            // flex, and capping it is what stops a column from being as tall as
+            // whatever page it was handed. kPictureMaxH is that cap.
+            //
+            // Placing it first also means the rows below stack straight onto its
+            // bottom edge, and the spare room ends up under the last row, where
+            // an empty strip reads as margin rather than as a hole in the middle
+            // of the column.
+            //
+            // The frame bar is not placed here - WaveView owns it and lies it
+            // under its own plot, so it follows the picture wherever the picture
+            // is put and the column never has to know the bar runs horizontally
+            // now.
+            if (view_ != nullptr)
+            {
+                const int pictureH = juce::jmin (r.getHeight(), kPictureMaxH);
 
-            auto& group = currentGroup();
-            auto* groupSpec = currentGroupSpec();
-            const int wantedColumns = groupSpec != nullptr ? groupSpec->columns : 0;
-            const int secondaryRows = rowsNeeded (group, r.getWidth(), wantedColumns);
-            auto secondary = r.removeFromBottom (secondaryRows * kTrainSecondaryH);
-            if (secondaryRows > 0)
-                r.removeFromBottom (kTrainGap);
+                // Below this the picture is a sliver; hide it and spend the room
+                // on the rows instead.
+                view_->setVisible (pictureH >= 56);
+                if (pictureH >= 56)
+                {
+                    view_->setBounds (r.removeFromTop (pictureH));
+                    r.removeFromTop (kTrainGap);
+                }
+            }
 
-            auto primary = r.removeFromBottom (kTrainPrimaryH);
-            if (! primary_.cells.empty())
-                r.removeFromBottom (kTrainGap);
-
-            // The filter's input chips take their own thin strip off the
+            // The filter's input chips take their own thin strip against the
             // picture's floor - routing is the question the picture raises, so
-            // the answer sits against its bottom edge.
+            // the answer belongs on its bottom edge, above the group chips.
             if (! inputChips_.isEmpty())
             {
-                auto strip = r.removeFromBottom (kTrainInputH);
-                r.removeFromBottom (kTrainGap);
+                r.removeFromTop (kTrainGap);
+                auto strip = r.removeFromTop (kTrainInputH);
                 const int n = inputChips_.size();
                 const int w = strip.getWidth() / n;
                 for (int i = 0; i < n; ++i)
@@ -425,18 +484,26 @@ namespace osui
                                                strip.getY(), w - 2, strip.getHeight());
             }
 
-            if (view_ != nullptr)
-            {
-                // Shorter than this and the picture is a sliver; hide it and
-                // spend the room on the rows instead.
-                view_->setVisible (r.getHeight() >= 60);
-                if (r.getHeight() >= 60)
-                    view_->setBounds (r);
-            }
-            else
-            {
-                chainArt_ = r;
-            }
+            // Now the rest, straight down from the picture: chips, then the
+            // group row, then the fixed row.
+            auto chips = r.removeFromTop (kTrainChipH);
+            layoutChips (chips);
+
+            auto& group = currentGroup();
+            auto* groupSpec = currentGroupSpec();
+            const int wantedColumns = groupSpec != nullptr ? groupSpec->columns : 0;
+            const int secondaryRows = rowsNeeded (group, r.getWidth(), wantedColumns);
+            if (secondaryRows > 0)
+                r.removeFromTop (kTrainGap);
+            auto secondary = r.removeFromTop (secondaryRows * kTrainSecondaryH);
+
+            if (! primary_.cells.empty())
+                r.removeFromTop (kTrainGap);
+            auto primary = r.removeFromTop (kTrainPrimaryH);
+
+            if (view_ == nullptr)
+                chainArt_ = getLocalBounds().reduced (2, 1).withTrimmedTop (kTrainTabH + kTrainGap)
+                                .withTrimmedBottom (kTrainChipH + kTrainPrimaryH + kTrainGap);
 
             layoutRow (primary_, primary, kTrainPrimaryH);
             if (secondaryRows > 0)
@@ -632,9 +699,14 @@ namespace osui
             for (auto& group : secondary_)
                 if (group.title == selectedGroup_)
                     dump (group.row);
-            for (int i = 0; i < (int) secondary_.size() && i < chips_.size(); ++i)
-                moddrag::trace ("colchip   " + secondary_[(size_t) i].title
-                                + "  screen " + chips_[i]->getScreenBounds().toString());
+            // The group chip is the only aiming source left in that row, and it
+            // now says which group it is showing rather than which group it is -
+            // a test that clicks it has to know both that it is there and what
+            // the menu behind it will be about.
+            if (groupChip_ != nullptr)
+                moddrag::trace ("groupchip  " + selectedGroup_
+                                + "  groups " + juce::String (secondary_.size())
+                                + "  screen " + groupChip_->getScreenBounds().toString());
             for (int i = 0; i < (int) spec_.inputToggles.size() && i < inputChips_.size(); ++i)
                 moddrag::trace ("inputchip  " + juce::String (spec_.inputToggles[(size_t) i].first)
                                 + "  screen " + inputChips_[i]->getScreenBounds().toString());
@@ -840,25 +912,92 @@ namespace osui
         void refreshChips()
         {
             chips_.clear();
-            for (auto& group : secondary_)
-            {
-                auto* chip = new train::Chip (group.title, accent_.base);
-                chip->onClick = [this, chip, &group]
-                {
-                    selectedGroup_ = group.title;
-                    for (auto* c : chips_)
-                        static_cast<train::Chip*> (c)->setSelected (false);
-                    chip->setSelected (true);
-                    invalidateDests();
-                    resized();
-                };
-                addAndMakeVisible (chip);
-                chips_.add (chip);
-            }
-            for (auto* c : chips_)
-                static_cast<train::Chip*> (c)
-                    ->setSelected (chips_.indexOf (c) == selectedIndex());
+
+            // One chip, not one per group.
+            //
+            // Three chips side by side is a segmented control: every group is a
+            // button, and every button is equally loud, so the row says "there
+            // are three things here and none of them is the one you are looking
+            // at" - except for the one that is, which it says by filling itself
+            // in. That is a lot of pixels to answer a question the row below the
+            // chips already answers: the row *is* the current group, drawn.
+            //
+            // So the chips collapse into the group's own name, and the other
+            // groups move into the menu behind it. The name is the state readout
+            // and the button at the same time, which is the same trade the
+            // single-column name strip makes and the same one every DAW's preset
+            // field makes. It also gives the row back to the knobs, which is the
+            // only thing in the column that was ever short of width.
+            //
+            // The chip still carries the group's stack count when it is the
+            // unison group, because that count is the one thing about a group
+            // that is worth knowing without opening it.
+            groupChip_ = std::make_unique<train::Chip> (groupChipName(), accent_.base);
+            groupChip_->onClick = [this] { openGroupMenu(); };
+            groupChip_->setSelected (true);
+            groupChip_->setTooltip ("Click to pick another group of parameters");
+            addAndMakeVisible (*groupChip_);
+
+            // The row *observes* the chip; the unique_ptr above owns it.
+            //
+            // This used to be chips_.add (groupChip_.get()) on an OwnedArray,
+            // which made two owners of one object. Members are destroyed in
+            // reverse declaration order and groupChip_ is declared after chips_,
+            // so the unique_ptr freed the chip first and the array was then left
+            // holding a dangling pointer - and deleting it a second time is what
+            // crashed FL on every minimise: the array's destructor walked its
+            // elements, dereferenced the freed chip's vtable pointer, and read
+            // from null (ErraSynth.dll+0x1CDD4E).
+            //
+            // A plain pointer list keeps the row enumerable for layout and
+            // tracing without claiming ownership, so there is exactly one owner
+            // and the order stops mattering.
+            chips_.add (groupChip_.get());
+
             resized();
+        }
+
+        // What the group chip says: the current group's name, and nothing when
+        // there is only one group to be in. A column whose secondary row never
+        // changes its contents has no use for a menu, and a chip that opens a
+        // menu with one entry is worse than no chip - so those columns get the
+        // name without the affordance, and a click that does nothing.
+        juce::String groupChipName() const
+        {
+            if (secondary_.size() <= 1)
+                return selectedGroup_.isEmpty() ? juce::String() : selectedGroup_;
+
+            return selectedGroup_ + "  \xe2\x96\xbe";
+        }
+
+        void openGroupMenu()
+        {
+            if (secondary_.size() <= 1)
+                return;
+
+            juce::PopupMenu menu;
+            const int current = selectedIndex();
+            for (int i = 0; i < (int) secondary_.size(); ++i)
+                menu.addItem (i + 1, secondary_[(size_t) i].title, true, i == current);
+
+            menu.showMenuAsync (juce::PopupMenu::Options()
+                                    .withTargetComponent (groupChip_.get())
+                                    .withMinimumWidth (groupChip_ != nullptr
+                                                           ? groupChip_->getWidth() : 90),
+                                [this] (int result)
+                                {
+                                    if (result <= 0)
+                                        return;
+                                    selectedGroup_ = secondary_[(size_t) (result - 1)].title;
+                                    if (groupChip_ != nullptr)
+                                    {
+                                        groupChip_->setText (groupChipName());
+                                        static_cast<train::Chip*> (groupChip_.get())
+                                            ->setSelected (true);
+                                    }
+                                    invalidateDests();
+                                    resized();
+                                });
         }
 
         int selectedIndex() const
@@ -928,13 +1067,23 @@ namespace osui
 
         void layoutChips (juce::Rectangle<int> area)
         {
-            const int n = chips_.size();
-            if (n <= 0)
+            if (groupChip_ == nullptr)
                 return;
-            const int w = area.getWidth() / n;
-            for (int i = 0; i < n; ++i)
-                chips_[i]->setBounds (area.getX() + i * w + 1, area.getY(),
-                                      w - 2, area.getHeight());
+
+            // One chip, so there is nothing to divide. It takes the width its
+            // own label asks for, is capped at the column so a long group name
+            // cannot run off the edge, and sits against the left where a label
+            // belongs - the old row spread three pills across the full width,
+            // which is what made it read as a segmented control.
+            //
+            // It is a plain label when there is only one group, because a chip
+            // that opens a one-entry menu is furniture with no job. The width is
+            // the same either way so the row does not jump when a column gains
+            // its second group.
+            const int w = juce::jmin (area.getWidth() - 2 * kChipPad,
+                                      groupChip_->preferredWidth());
+            groupChip_->setBounds (area.getX() + kChipPad, area.getY(),
+                                   juce::jmax (24, w), area.getHeight());
         }
 
         static void hint (juce::Component* comp, bool on)
@@ -1046,8 +1195,19 @@ namespace osui
         std::unique_ptr<ControlSwitch> onSwitch_;
 
         juce::OwnedArray<juce::Component> cells_;
-        juce::OwnedArray<juce::Component> chips_;
+        // Non-owning on purpose: the chips in this row are owned by their own
+        // unique_ptrs (groupChip_ below is the only one left). An OwnedArray
+        // here would be a second owner and would double-free the chip when the
+        // column is destroyed - which is what made FL crash on minimise.
+        juce::Array<juce::Component*> chips_;
         juce::OwnedArray<juce::Component> inputChips_;
+
+        // The one chip left in the row: it names the group the secondary row is
+        // showing and opens the menu of the others. Owned here as well as
+        // parented, because the menu's callback captures it and has to be able
+        // to tell whether the column still exists when it fires. This is the
+        // chip's *only* owner - chips_ merely points at it.
+        std::unique_ptr<train::Chip> groupChip_;
         // The merged column's tab strip (null on every single-module column).
         std::unique_ptr<train::PairTabs> tabs_;
         bool paired_ = false;
@@ -1072,6 +1232,31 @@ namespace osui
         static constexpr int kTrainChipH = 24;
         static constexpr int kTrainInputH = 16;
         static constexpr int kTrainTabH = 22;
+
+        // The column's picture, at most. This is the column's only flexible
+        // part, so it is what decides how tall a column is and therefore how
+        // much page the train needs:
+        //
+        //   3 margin + 17 bar + 2 gap + 11 caption + 2 margin-top
+        //   + 70 plot + 2 margin + 1+12+1 frame bar + 3 margin       = 104
+        //
+        // The bar and the caption are the picture's own furniture and are paid
+        // first, because at this height the strip is a real part of the cost -
+        // 31 of the 104 - and leaving it out is how a "70px picture" quietly
+        // becomes a 70px box with 39px of waveform in it. 70 is what is left,
+        // and it is the smallest the waveform can be at this width and still be
+        // read as a shape: a full cycle across 167px - 45 for a 4096-sample
+        // frame at the top of the range - is a flat line at 40 and a wave at 70.
+        //
+        // It is a cap and not a request, so a column that is not given even this
+        // much shrinks with the box instead of overflowing, and the two 56s
+        // below are the floor it will not go under.
+        static constexpr int kPictureMaxH = 104;
+
+        // Space around and between the group pills. Without it the row read as
+        // one continuous bar rather than as separate buttons.
+        static constexpr int kChipGap = 6;
+        static constexpr int kChipPad = 3;
     };
 
     // The OSC page: a name strip of module chips over the seven columns. Same

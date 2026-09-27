@@ -1692,7 +1692,16 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     if (std::getenv ("ERRA_SYNTH_SETUP") != nullptr)
         openSettings();
 
+    // The editor is the size its layout says it is. kWidth and kHeight are both
+    // arithmetic over the parts above them (see ErraSynthTheme.h), so they are
+    // derived and not chosen here, and the window is pinned to them: a resizable
+    // window that opens at a different size than the layout was computed for is
+    // the drift this whole block exists to stop. The lock is in the editor
+    // rather than in the standalone wrapper because a plugin editor has to say
+    // what it wants before the host asks.
     setSize (osui::metrics::kWidth, osui::metrics::kHeight);
+    setResizeLimits (osui::metrics::kWidth, osui::metrics::kHeight,
+                     osui::metrics::kWidth, osui::metrics::kHeight);
     autoReport_ = std::getenv ("ERRA_SYNTH_REPORT") != nullptr;
     // 30 Hz, not 20: the sync pass is diff-guarded, so the cost of the extra
     // polls is a few comparisons - and the playheads on the curves (LFO phase,
@@ -1912,6 +1921,15 @@ void ErraSynthEditor::timerCallback()
 
 void ErraSynthEditor::resized()
 {
+    // The page is not "whatever is left over" any more. Bar, tabs, dock and
+    // keyboard come off first, and the remainder is already exactly
+    // kPageHeight whenever the window is the size it was set up for; taking it
+    // as a named box instead of as a remainder is what keeps a taller window
+    // from silently making the pages taller, which is what a 159px hole under
+    // the OSC train turned out to be. A window taller than kHeight (a host that
+    // stretches the editor, a resize) grows the page, because a page is the one
+    // thing here that can use the room; a window shorter than kHeight shrinks
+    // it, and every page is a Viewport that scrolls.
     auto r = getLocalBounds();
     bar_.setBounds (r.removeFromTop (osui::metrics::kBarHeight));
     keyboard_.setBounds (r.removeFromBottom (osui::metrics::kKeyboardHeight));
@@ -1922,6 +1940,7 @@ void ErraSynthEditor::resized()
     // the one strip that never has anything under it.
     dock_.setBounds (r.removeFromBottom (osui::metrics::kDockHeight));
 
+    r.setHeight (juce::jmax (120, r.getHeight()));
     tabs_.setBounds (r);
 
     // Full window, including the bar and the keyboard: the report is about this
