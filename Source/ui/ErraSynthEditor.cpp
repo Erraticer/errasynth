@@ -1763,6 +1763,13 @@ void ErraSynthEditor::buildPages()
                         claimed.insert (prefix + name);
             }
         }
+
+        // The view badge on each oscillator's WaveView owns osc_N_view_2d. It
+        // is not a layout entry - it is a button drawn on the picture - so the
+        // claim has to be made by hand here or the parameter falls through to
+        // the MORE catch-all and grows a second, always-visible copy there.
+        for (int i = 1; i <= 3; ++i)
+            claimed.insert ("osc_" + std::to_string (i) + "_view_2d");
     }
 
     // ---- FX ----------------------------------------------------------------

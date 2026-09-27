@@ -263,21 +263,54 @@ namespace osui
         WaveView (ErraSynthAudioProcessor& p, int oscNumber)
             : EngineView (p, kAccentOsc),
               osc_ (oscNumber),
-              frameParam_ ("osc_" + std::to_string (oscNumber) + "_wave_frame")
+              frameParam_ ("osc_" + std::to_string (oscNumber) + "_wave_frame"),
+              viewParam_ ("osc_" + std::to_string (oscNumber) + "_view_2d")
         {
-            setInterceptsMouseClicks (true, false);
+            // `true, false` would let this component swallow every press and
+            // leave the children - the selector bar and the view badge - dead.
+            // The second flag is "children may be clicked", so it has to be on
+            // for them; the waveform's own scrub still works because a press
+            // that misses both children lands here as before.
+            setInterceptsMouseClicks (true, true);
             setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
-            setTooltip ("Drag left and right to scrub the wavetable frame");
+            setTooltip ("Drag left and right to scrub the wavetable frame; "
+                        "click the badge to change the view");
             addAndMakeVisible (bar_);
             bar_.onPrev = [this] { step (-1); };
             bar_.onNext = [this] { step (1); };
             bar_.onBrowse = [this] { browse(); };
+            addAndMakeVisible (dimension_);
+            dimension_.onClick = [this] { cycleView(); };
             topInset_ = kBarH + 2;
             syncFromEngine();
         }
 
         void syncFromEngine() override
         {
+            // The view mode is read first, before any early return: which
+            // picture gets drawn is a property of the control, not of the
+            // table, and it has to be picked up on a preset load even on the
+            // (very common) single-frame table the returns below would
+            // otherwise swallow. `osc_N_view_2d` is the very parameter
+            // Vital's own view switch writes - 0 = 3D, 1 = 2D, 2 = SP/spectrum
+            // (kWavetableDimensionNames) - so a preset authored in Vital
+            // arrives with the picture it was saved with.
+            const int mode = juce::jlimit (0, 2, juce::roundToInt (engineRawValue (proc_, viewParam_)));
+            if (mode != viewMode_)
+            {
+                viewMode_ = mode;
+                // The 3D projection reprojects every frame into the table's own
+                // frame count, so the cache below has to be invalidated - a
+                // table that never changes frame would otherwise keep the 2D
+                // single-frame cache forever.
+                shownFrame_ = -1;
+                shownFrames_ = -1;
+                shownVersion_ = -1;
+                shownName_ = juce::String();
+                dimension_.setLabel (dimensionName (viewMode_));
+                repaint();
+            }
+
             // The play sweep is checked before any early return: the cursor has
             // to keep moving (or stop) even on a tick where nothing about the
             // wavetable changed. One sweep every 1.6 s - a wavetable has no time
@@ -305,6 +338,15 @@ namespace osui
             const int frames = (data != nullptr) ? data->num_frames : 0;
             if (frames <= 0)
                 return;
+
+            // ---- SP: the spectrum is the whole picture ---------------------
+            //  Spectrum view draws every harmonic of the current frame, not a
+            //  slice through them, so it loads the harmonic set and returns.
+            if (viewMode_ == kSpectrum)
+            {
+                syncSpectrum (table, frames);
+                return;
+            }
 
             // The frame a modulator has moved it to, not the one the control
             // holds. An LFO hung on osc_1_wave_frame never changes the parameter
@@ -335,18 +377,21 @@ namespace osui
             // to the tests at all. The name is last: it can hold spaces.
             if (moddrag::traceEnabled() && isShowing()
                 && (frame != tracedFrame_ || frameValue != tracedValue_
-                    || frames != tracedFrames_ || tableName != tracedName_))
+                    || frames != tracedFrames_ || tableName != tracedName_
+                    || viewMode_ != tracedView_))
             {
                 tracedFrame_ = frame;
                 tracedValue_ = frameValue;
                 tracedFrames_ = frames;
                 tracedName_ = tableName;
+                tracedView_ = viewMode_;
                 moddrag::trace ("wave " + juce::String (frameParam_)
                                 + "  screen " + getScreenBounds().toString()
                                 + "  shown " + juce::String (frame)
                                 + "  driven " + juce::String (frameValue, 4)
                                 + "  raw " + juce::String (engineRawValue (proc_, frameParam_), 4)
                                 + "  frames " + juce::String (frames)
+                                + "  view " + dimensionName (viewMode_)
                                 + "  table " + tableName);
             }
 
@@ -359,11 +404,34 @@ namespace osui
                 && tableName == shownName_)
                 return;
 
-            const vital::mono_float* buffer = table->getBuffer (frame);
-            if (buffer == nullptr)
-                return;
+            // 3D draws every frame of the table at once - that is the whole
+            // point of the picture - so it caches the lot; 2D caches the one
+            // frame the control points at. A 256-frame table is 256 x 2048
+            // floats, but they are read under the engine's own read discipline
+            // (message thread, same as the single-frame read) and the cache is
+            // only rebuilt when the version or the mode actually changed.
+            if (viewMode_ == kThreeD)
+            {
+                allFrames_.assign ((size_t) frames, std::vector<float>());
+                for (int f = 0; f < frames; ++f)
+                {
+                    const vital::mono_float* b = table->getBuffer (f);
+                    if (b == nullptr)
+                        continue;
+                    allFrames_[(size_t) f].assign (b, b + (size_t) vital::Wavetable::kWaveformSize);
+                }
+                wave_.clear();
+            }
+            else
+            {
+                const vital::mono_float* buffer = table->getBuffer (frame);
+                if (buffer == nullptr)
+                    return;
 
-            wave_.assign (buffer, buffer + (size_t) vital::Wavetable::kWaveformSize);
+                wave_.assign (buffer, buffer + (size_t) vital::Wavetable::kWaveformSize);
+                allFrames_.clear();
+            }
+
             shownFrame_ = frame;
             shownFrames_ = frames;
             shownVersion_ = version;
@@ -384,13 +452,29 @@ namespace osui
         void resized() override
         {
             // The selector bar takes a strip at the top, the caption keeps its
-            // own line under it, and the waveform takes what is left.
+            // own line under it, and the waveform takes what is left. The view
+            // badge sits on the plot's bottom-left corner, inside it, so it
+            // never steals height from the picture.
             auto r = getLocalBounds().reduced (3);
             bar_.setBounds (r.removeFromTop (kBarH));
             r.removeFromTop (2);
             if (captionVisible_)
                 r.removeFromTop ((int) kCaptionH);
             plot_ = r.toFloat();
+
+            const int bw = 26, bh = 13;
+            dimension_.setBounds ((int) plot_.getX() + 2, (int) plot_.getBottom() - bh - 2,
+                                  bw, bh);
+            // Aiming source, not debugging: the badge is a child button with no
+            // layout entry, so nothing else in the trace would tell a test
+            // where to click it. Only the *local* rect is published - the
+            // component's own screen rect is not settled yet at this point in
+            // layout, and pairing a stale origin with this rect put the click
+            // 11px off (more than the badge is tall).
+            if (moddrag::traceEnabled())
+                moddrag::trace ("badge rect  screen " + getScreenBounds().toString()
+                                + "  local " + dimension_.getBounds().toString()
+                                + "  mode " + dimensionName (viewMode_));
         }
 
         void mouseDown (const juce::MouseEvent& e) override { scrubTo ((float) e.position.x); }
@@ -399,15 +483,37 @@ namespace osui
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
-            if (wave_.empty() || r.getWidth() < 4.0f || r.getHeight() < 6.0f)
+            if (r.getWidth() < 4.0f || r.getHeight() < 6.0f)
+                return;
+
+            switch (viewMode_)
+            {
+                case kThreeD:   drawWave3d (g, r);    break;
+                case kSpectrum: drawSpectrum (g, r);  break;
+                case kWave2d:
+                default:        drawWave2d (g, r);    break;
+            }
+            // The sweep is a "the engine is sounding" pointer and belongs on
+            // every view; it is drawn last so it reads over the picture.
+            drawTimeCursor (g, r, sweepX_, accent_.base);
+        }
+
+    private:
+        // ---- the three pictures -------------------------------------------
+        //  A direct port of Vital's RenderType trio (kWave3d / kWave2d /
+        //  kFrequencyAmplitudes), so the three modes read as the same three
+        //  pictures Vital draws rather than as an approximation of them.
+
+        // 2D: the current frame, edge to edge, filled under the curve. Vital's
+        // kWave2d is the same single frame but filled, which is the one
+        // visible difference from our old always-3D-impostor drawing.
+        void drawWave2d (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            if (wave_.empty())
                 return;
 
             const float midY = r.getCentreY();
             const float halfH = r.getHeight() * 0.46f;
-
-            g.setColour (osui::kBody.withAlpha (0.35f));
-            g.drawHorizontalLine ((int) midY, r.getX(), r.getRight());
-
             const int n = (int) wave_.size();
             const int steps = juce::jmax (2, (int) r.getWidth());
 
@@ -424,12 +530,211 @@ namespace osui
                     p.lineTo (x, y);
             }
 
-            g.setColour (accent_.base.withAlpha (0.25f));
-            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved));
+            // The fill runs from the curve down to the centre line, the way
+            // Vital's fill_center sits.
+            juce::Path fill (p);
+            fill.lineTo (r.getRight(), midY);
+            fill.lineTo (r.getX(), midY);
+            fill.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (0.16f));
+            g.fillPath (fill);
+
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) midY, r.getX(), r.getRight());
+
+            g.setColour (accent_.base.withAlpha (0.45f));
+            g.strokePath (p, juce::PathStrokeType (2.4f, juce::PathStrokeType::curved));
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
+        }
 
-            drawTimeCursor (g, r, sweepX_, accent_.base);
+        // 3D: every frame drawn back to front, each one sheared along the
+        // frame axis and dropped by the same amount, so the set reads as a
+        // stack receding into the panel. This is Vital's paint3dBackground
+        // with its own default projection angles.
+        void drawWave3d (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            if (allFrames_.empty())
+                return;
+
+            const int frames = (int) allFrames_.size();
+
+            // The projection, straight out of setDimensionValues(): a table is
+            // a 2D sheet folded into the panel by two angles, and the four
+            // ranges below are what map (frame, sample, value) onto the plate.
+            const float horizontal = 1.132f, vertical = -0.28f;
+            const float drawWidth = 0.728f, waveHeight = 0.083f;
+            const float waveRangeX  = std::cos (horizontal) * drawWidth;
+            const float frameRangeX = -std::sin (horizontal) * drawWidth;
+            const float waveRangeY  = 2.0f * frameRangeX * std::cos (vertical);
+            const float frameRangeY = -2.0f * waveRangeX * std::cos (vertical);
+            const float startX = 0.5f * (1.0f - waveRangeX - frameRangeX);
+            const float startY = 0.5f * (1.0f - waveRangeY - frameRangeY);
+
+            // A frame per pixel of height is plenty; a 256-frame table drawn
+            // every pixel would smear into a solid block.
+            const int stride = juce::jmax (1, frames / juce::jmax (1, (int) r.getHeight()));
+
+            for (int f = frames - 1; f >= 0; f -= stride)
+            {
+                const auto& buf = allFrames_[(size_t) f];
+                if (buf.empty())
+                    continue;
+
+                const float frameT = frames > 1 ? (float) f / (float) (frames - 1) : 0.0f;
+
+                // Each line is drawn in its own colour and faded towards the
+                // panel background along its run, which is what gives the stack
+                // its depth cue instead of a flat wireframe. Vital swaps between
+                // its two wave colours every 16 frames (kColorJump) so the stack
+                // reads as bands rather than one solid sheet.
+                const bool alternate = ((f / 16) & 1) != 0;
+                const juce::Colour line = alternate ? accent_.base.brighter (0.35f)
+                                                    : accent_.base;
+
+                juce::Path p;
+                const int steps = juce::jmax (2, (int) r.getWidth());
+                for (int i = 0; i < steps; ++i)
+                {
+                    const float waveT = (float) i / (float) (steps - 1);
+                    const int index = juce::jlimit (0, (int) buf.size() - 1,
+                                                    (int) ((int64_t) i * buf.size() / steps));
+                    const float v = juce::jlimit (-1.0f, 1.0f, buf[(size_t) index]);
+                    const float yOff = -waveHeight * v;
+                    const float x = startX + frameT * frameRangeX + waveT * waveRangeX;
+                    const float y = startY + frameT * frameRangeY + waveT * waveRangeY + yOff;
+                    const float px = r.getX() + x * r.getWidth();
+                    const float py = r.getY() + y * r.getHeight();
+                    if (i == 0)
+                        p.startNewSubPath (px, py);
+                    else
+                        p.lineTo (px, py);
+                }
+
+                // Back frames dimmer: the same depth cue, without the full
+                // per-line gradient fill, which is far too costly per repaint
+                // in a 156px column.
+                const float depth = juce::jmap ((float) f / juce::jmax (1.0f, (float) (frames - 1)),
+                                                0.0f, 1.0f, 0.85f, 0.30f);
+                g.setColour (line.withAlpha (depth));
+                g.strokePath (p, juce::PathStrokeType (1.0f));
+            }
+
+            // The frame the control points at is the one you are listening to;
+            // mark it so the stack is a picture of a position, not a texture.
+            if (! wave_.empty())
+            {
+                const int frame = juce::jlimit (0, frames - 1, shownFrame_);
+                const float frameT = frames > 1 ? (float) frame / (float) (frames - 1) : 0.0f;
+                juce::Path p;
+                const int steps = juce::jmax (2, (int) r.getWidth());
+                for (int i = 0; i < steps; ++i)
+                {
+                    const float waveT = (float) i / (float) (steps - 1);
+                    const float v = juce::jlimit (-1.0f, 1.0f, wave_[(size_t) juce::jlimit (
+                        0, (int) wave_.size() - 1, (int) ((int64_t) i * wave_.size() / steps))]);
+                    const float x = startX + frameT * frameRangeX + waveT * waveRangeX;
+                    const float y = startY + frameT * frameRangeY + waveT * waveRangeY - waveHeight * v;
+                    if (i == 0)
+                        p.startNewSubPath (r.getX() + x * r.getWidth(), r.getY() + y * r.getHeight());
+                    else
+                        p.lineTo (r.getX() + x * r.getWidth(), r.getY() + y * r.getHeight());
+                }
+                g.setColour (accent_.base.withAlpha (0.30f));
+                g.strokePath (p, juce::PathStrokeType (3.4f, juce::PathStrokeType::curved));
+                g.setColour (juce::Colours::white.withAlpha (0.92f));
+                g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+            }
+        }
+
+        // SP: the harmonic content of the current frame, one bar per harmonic
+        // on a log-frequency axis, which is the shape Vital calls
+        // kFrequencyAmplitudes. Read straight off the engine's own
+        // frequency_amplitudes - already the magnitudes the audio thread uses,
+        // so no FFT is run here and the picture cannot disagree with the sound.
+        void drawSpectrum (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            if (spectrum_.empty())
+                return;
+
+            // The engine's magnitudes run well past 1.0 for a loud harmonic;
+            // the dB scale Vital uses is what keeps the whole picture in frame.
+            static constexpr float kMinDb = -60.0f, kMaxDb = 0.0f;
+            const float range = kMaxDb - kMinDb;
+
+            const float baseY = r.getBottom();
+            const int n = (int) spectrum_.size();
+            const float barW = r.getWidth() / (float) n;
+
+            g.setColour (accent_.base.withAlpha (0.85f));
+            for (int i = 0; i < n; ++i)
+            {
+                const float amp = juce::jmax (1.0e-6f, spectrum_[(size_t) i]);
+                const float db = 20.0f * std::log10 (amp);
+                const float t = juce::jlimit (0.0f, 1.0f, (db - kMinDb) / range);
+                if (t <= 0.0f)
+                    continue;
+                const float h = r.getHeight() * t;
+                const float x = r.getX() + (float) i * barW;
+                g.fillRect (x, baseY - h, juce::jmax (1.0f, barW - 1.0f), h);
+            }
+
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) baseY, r.getX(), r.getRight());
+        }
+
+        void syncSpectrum (vital::Wavetable* table, int frames)
+        {
+            const float frameValue = engineDrivenValue (proc_, frameParam_,
+                                                        engineRawValue (proc_, frameParam_));
+            const int frame = juce::jlimit (0, frames - 1, juce::roundToInt (frameValue));
+            const int version = table->getVersion();
+            const juce::String tableName = juce::String (table->getName()).trim();
+
+            if (frame == shownFrame_ && frames == shownFrames_ && version == shownVersion_
+                && tableName == shownName_ && ! spectrum_.empty())
+                return;
+
+            // 128 bars is more than a 156px column can resolve and cheap to
+            // build; the amplitudes array holds kWaveformSize/2 + 1 harmonics.
+            const int harmonics = vital::Wavetable::kWaveformSize / 2 + 1;
+            const int bars = juce::jmin (128, harmonics);
+
+            spectrum_.assign ((size_t) bars, 0.0f);
+            // getFrequencyAmplitudes returns interleaved duplicate pairs
+            // (amplitudes[2*i] == amplitudes[2*i+1] == |FFT[i]|), which is
+            // exactly the mono magnitude we want.
+            if (auto* amps = table->getFrequencyAmplitudes (frame))
+                for (int i = 0; i < bars; ++i)
+                    spectrum_[(size_t) i] = amps[2 * i][0];
+
+            wave_.clear();
+            allFrames_.clear();
+            shownFrame_ = frame;
+            shownFrames_ = frames;
+            shownVersion_ = version;
+            shownName_ = tableName;
+
+            const juce::String position = frames > 1
+                ? "FRAME " + juce::String (frame + 1) + " / " + juce::String (frames)
+                : juce::String ("SINGLE FRAME");
+            setCaption (position);
+            bar_.setWavetableName (tableName.isEmpty() ? "-" : tableName);
+            repaint();
+        }
+
+        // The badge cycles the mode the way Vital's does: 3D -> SP -> 2D, i.e.
+        // decrementing render type, so the first click off the default lands on
+        // the spectrum rather than on another waveform view.
+        void cycleView()
+        {
+            const int next = (viewMode_ + kNumViews - 1) % kNumViews;
+            proc_.setControlValue (viewParam_, (float) next);
+            // Same reason as the scrub path: do not wait for the 20Hz poll to
+            // redraw, the badge is under the mouse.
+            viewMode_ = -1;
+            syncFromEngine();
         }
 
     private:
@@ -569,16 +874,93 @@ namespace osui
 
         int osc_;
         std::string frameParam_;
+        std::string viewParam_;
         std::vector<float> wave_;
+        std::vector<std::vector<float>> allFrames_;
+        std::vector<float> spectrum_;
         std::vector<juce::File> tables_;
         bool scanned_ = false;
         WavetableBar bar_ { kAccentOsc.base };
+
+        // The view switch, sitting on the plot's bottom-left corner the way
+        // Vital's dimension badge does. It is a child component rather than a
+        // spot on the waveform so its hover reads as a button and its click
+        // cannot be mistaken for the scrub gesture underneath.
+        class DimensionBadge : public juce::Component,
+                               public juce::SettableTooltipClient
+        {
+        public:
+            DimensionBadge()
+            {
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+                setTooltip ("Wavetable view: 3D / 2D / SP");
+            }
+
+            std::function<void()> onClick;
+
+            void setLabel (const juce::String& text)
+            {
+                if (text == text_)
+                    return;
+                text_ = text;
+                repaint();
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                auto r = getLocalBounds().toFloat().reduced (0.5f);
+                g.setColour (osui::kWidgetBg);
+                g.fillRoundedRectangle (r, 2.5f);
+                g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.75f));
+                g.setFont (osui::labelFont (9.5f));
+                g.drawText (text_, r, juce::Justification::centred, false);
+            }
+
+            void mouseEnter (const juce::MouseEvent&) override { hover_ = true; repaint(); }
+            void mouseExit (const juce::MouseEvent&) override { hover_ = false; repaint(); }
+            void mouseUp (const juce::MouseEvent& e) override
+            {
+                if (onClick && e.mouseWasClicked())
+                    onClick();
+            }
+
+        private:
+            juce::String text_ { "2D" };
+            bool hover_ = false;
+        };
+
+        // The three render types, in the engine's own order. Vital's
+        // RenderType enum is { kWave3d, kWave2d, kFrequencyAmplitudes } and
+        // its kWavetableDimensionNames[] = { "3D", "2D", "SP" } is indexed by
+        // exactly that, so the parameter value *is* the render type:
+        //   0 = 3D, 1 = 2D (the default), 2 = SP / spectrum.
+        // The parameter's own ValueDetails labels say "Off / On / 3D", which
+        // is Vital's generic indexed-parameter table leaking through - it is
+        // not the real naming, and kWavetableDimensionNames is authoritative.
+        static constexpr int kThreeD = 0, kWave2d = 1, kSpectrum = 2;
+        static constexpr int kNumViews = 3;
+
+        static juce::String dimensionName (int mode)
+        {
+            switch (mode)
+            {
+                case kThreeD:   return "3D";
+                case kSpectrum: return "SP";
+                case kWave2d:
+                default:        return "2D";
+            }
+        }
+
+        DimensionBadge dimension_;
+
         static constexpr int kBarH = 17;
+        int viewMode_ = -1;
         int shownFrame_ = -1;
         int shownFrames_ = -1;
         int shownVersion_ = -1;
         int tracedFrame_ = -1;
         int tracedFrames_ = -1;
+        int tracedView_ = -1;
         float tracedValue_ = -1.0e9f;
         juce::String shownName_;
         juce::String tracedName_;

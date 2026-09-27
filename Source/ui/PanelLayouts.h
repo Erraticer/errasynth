@@ -79,9 +79,16 @@ namespace osui
         };
     }
 
-    // The wavetable view options change what the editor draws, not what the
-    // engine plays, so they live on the global page instead of taking a row on
-    // every oscillator panel - three panels' worth of room for two switches.
+    // The interpolation switch changes what the engine plays, not how the
+    // editor draws, so it lives on the global page instead of taking a row on
+    // every oscillator panel - three panels' worth of room for one switch.
+    //
+    // view_2d is *not* here: the view badge on each WaveView owns it now (the
+    // same place Vital puts its dimension button), and a second, always-visible
+    // copy of a three-way view switch on the global page would be a duplicate
+    // control for a per-oscillator choice. The editor's claimed-parameter
+    // accounting is told about the badge separately, so dropping it here
+    // cannot silently orphan it into the MORE catch-all.
     inline Layout displayLayout()
     {
         Layout out;
@@ -89,7 +96,7 @@ namespace osui
         {
             const std::string p = "osc_" + std::to_string (i) + "_";
             out.push_back ({ "OSC " + std::to_string (i),
-                             withPrefix (p, { "view_2d", "smooth_interpolation" }), 2 });
+                             withPrefix (p, { "smooth_interpolation" }), 2 });
         }
         return out;
     }
