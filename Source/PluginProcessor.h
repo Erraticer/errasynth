@@ -98,6 +98,27 @@ public:
     //  back to a sine on a foreign machine, reported as missing on import).
     bool savePreset (const juce::File&);
 
+    // ---- a generated clip into the sample slot ----
+    //  The AI page's sound-generation path lands here: the service returns a
+    //  wav of some seconds, and this puts it where the sample oscillator reads
+    //  from and makes it audible.
+    //
+    //  It is deliberately not an import. An import installs a whole preset; a
+    //  generated clip is one new sound source dropped into whatever the user is
+    //  already building, so the preset stays and only the sample changes.
+    //
+    //  Message thread only - it swaps a buffer the audio thread reads, and it
+    //  spins on the engine's own hand-off exactly like a preset load does. See
+    //  the note above importFxp about why no extra lock belongs around this.
+    //  Returns "" on success or the reason it failed.
+    juce::String loadGeneratedSample (const juce::File& wav, const juce::String& name);
+
+    // Where generated clips are written: Documents/ErraSynth/Generated. Inside
+    // the content tree so it is covered by whatever backs that up, and its own
+    // folder so a user can find - and delete - everything the synth synthesised
+    // for them without hunting through wavetables.
+    static const juce::File& generatedAudioDir();
+
     // ---- offline analysis: the audio regression channel ----
     // Renders the loaded preset offline with the audio thread parked, and returns
     // a JSON fingerprint of what came out: level, peak, crest factor, zero

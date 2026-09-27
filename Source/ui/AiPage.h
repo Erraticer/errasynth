@@ -3,12 +3,16 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "../ControlServer.h"
+#include "../FxBridge.h"
 #include "ErraSynthTheme.h"
+#include "ModDrag.h"          // moddrag::trace, so a test can find the gate's buttons
 #include "UiSettings.h"
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <deque>
+#include <memory>
 #include <stdexcept>
 
 namespace osui
@@ -249,6 +253,75 @@ public:
         { UiSettings::get().setAiModel (modelEditor_.getText()); };
         keyEditor_.onTextChange = [this] { UiSettings::get().setAiKey (keyEditor_.getText()); };
 
+        // The sound-generation connection, and the ceiling on one request.
+        for (auto* ed : { &genEndpointEditor_, &genModelEditor_, &genKeyEditor_ })
+        {
+            addAndMakeVisible (ed);
+            ed->setMultiLine (false, false);
+            ed->setFont (labelFont (13.0f));
+            ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+            ed->setColour (juce::TextEditor::textColourId, kBodyText);
+            ed->setColour (juce::TextEditor::outlineColourId, kBorder);
+        }
+        genEndpointEditor_.setTextToShowWhenEmpty ("sound generation: endpoint (blank = off)",
+                                                   kOffText);
+        genModelEditor_.setTextToShowWhenEmpty ("model", kOffText);
+        genKeyEditor_.setTextToShowWhenEmpty ("api key (blank = off / local)", kOffText);
+        genKeyEditor_.setPasswordCharacter (L'*');
+
+        genEndpointEditor_.setText (UiSettings::get().genEndpoint(), juce::dontSendNotification);
+        genModelEditor_.setText (UiSettings::get().genModel(), juce::dontSendNotification);
+        genKeyEditor_.setText (UiSettings::get().genKey(), juce::dontSendNotification);
+        // The same test hook the chat endpoint has, for the same reason: a test
+        // must point at a stub, not at whatever the user has configured.
+        if (const char* forced = std::getenv ("ERRA_SYNTH_GEN_ENDPOINT"))
+            genEndpointEditor_.setText (juce::String (forced), juce::dontSendNotification);
+        genEndpointEditor_.onTextChange = [this]
+        { UiSettings::get().setGenEndpoint (genEndpointEditor_.getText()); };
+        genModelEditor_.onTextChange = [this]
+        { UiSettings::get().setGenModel (genModelEditor_.getText()); };
+        genKeyEditor_.onTextChange = [this]
+        { UiSettings::get().setGenKey (genKeyEditor_.getText()); };
+
+        addAndMakeVisible (genSecondsLabel_);
+        genSecondsLabel_.setText ("cap s", juce::dontSendNotification);
+        genSecondsLabel_.setFont (labelFont (11.5f));
+        genSecondsLabel_.setColour (juce::Label::textColourId, kOffText);
+        genSecondsLabel_.setJustificationType (juce::Justification::centredRight);
+
+        addAndMakeVisible (genSeconds_);
+        genSeconds_.setMultiLine (false, false);
+        genSeconds_.setFont (labelFont (13.0f));
+        genSeconds_.setJustification (juce::Justification::centred);
+        genSeconds_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+        genSeconds_.setColour (juce::TextEditor::textColourId, kBodyText);
+        genSeconds_.setColour (juce::TextEditor::outlineColourId, kBorder);
+        genSeconds_.setText (juce::String (UiSettings::get().genMaxSeconds()),
+                             juce::dontSendNotification);
+        genSeconds_.onTextChange = [this]
+        {
+            const int n = genSeconds_.getText().getIntValue();
+            if (n > 0)
+                UiSettings::get().setGenMaxSeconds (n);
+        };
+
+        // ---- the consent bar ----
+        // Only visible while a request is waiting. The model cannot call the
+        // service on its own: it asks, this appears, and nothing is sent until
+        // the user says so.
+        addChildComponent (genBar_);
+        genBar_.setFont (labelFont (13.0f));
+        genBar_.setColour (juce::Label::textColourId, kAccentVoice.base);
+        genBar_.setJustificationType (juce::Justification::centredLeft);
+
+        addChildComponent (genAllow_);
+        genAllow_.setButtonText ("GENERATE");
+        genAllow_.onClick = [this] { resolveGeneration (true); };
+
+        addChildComponent (genDeny_);
+        genDeny_.setButtonText ("USE SYNTH");
+        genDeny_.onClick = [this] { resolveGeneration (false); };
+
         push (AiLog::Kind::note,
               "I can read and change any parameter and wire the modulation matrix.");
 
@@ -273,6 +346,20 @@ public:
 
     ~AiPage() override
     {
+        // A worker parked on the consent gate has to be let go before the join,
+        // or stopThread waits out its whole timeout on a question nobody can
+        // answer any more. Answering it "declined" is honest: the user never
+        // said yes, so nothing is generated.
+        {
+            const juce::ScopedLock sl (genLock_);
+            if (genPending_ != nullptr && ! genAnswered_)
+            {
+                genAnswered_ = true;
+                genApproved_ = false;
+                genAnswer_.signal();
+            }
+        }
+        genBridge_.cancel();
         stopThread (9000);
         stopTimer();
     }
@@ -286,17 +373,47 @@ public:
     {
         auto r = getLocalBounds().reduced (8);
 
+        // Two connection rows: the chat model on top, the sound-generation
+        // model under it. Keeping them on separate rows rather than one long
+        // row of six boxes makes it obvious they are two different services -
+        // which is the whole point of them being separate fields.
         auto settings = r.removeFromTop (24);
         keyEditor_.setBounds (settings.removeFromRight (160));
         modelEditor_.setBounds (settings.removeFromRight (180));
         settings.removeFromRight (6);
         endpointEditor_.setBounds (settings);
 
+        r.removeFromTop (3);
+        auto genRow = r.removeFromTop (24);
+        // The cap field is a number, so it gets a number's width and sits where
+        // the key does above; the label in front of it is what stops "8" from
+        // being read as a port or a version.
+        genSeconds_.setBounds (genRow.removeFromRight (44));
+        genSecondsLabel_.setBounds (genRow.removeFromRight (38));
+        genRow.removeFromRight (4);
+        genKeyEditor_.setBounds (genRow.removeFromRight (160));
+        genModelEditor_.setBounds (genRow.removeFromRight (180));
+        genRow.removeFromRight (6);
+        genEndpointEditor_.setBounds (genRow);
+
         r.removeFromTop (4);
         auto statusRow = r.removeFromBottom (18);
         process_.setBounds (statusRow.removeFromRight (90));
         dots_.setBounds (statusRow.removeFromRight (24));
         status_.setBounds (statusRow);
+
+        // The consent bar only exists while there is a request to answer, so it
+        // takes no room when idle - the log gets it back.
+        if (genBar_.isVisible())
+        {
+            r.removeFromBottom (3);
+            auto bar = r.removeFromBottom (30);
+            genDeny_.setBounds (bar.removeFromRight (120));
+            bar.removeFromRight (6);
+            genAllow_.setBounds (bar.removeFromRight (120));
+            bar.removeFromRight (10);
+            genBar_.setBounds (bar);
+        }
         r.removeFromBottom (3);
 
         auto inputRow = r.removeFromBottom (32);
@@ -412,6 +529,22 @@ private:
                   Json { { "library", pStr ("serum, serum2, vital or errasynth") },
                          { "path", pStr ("file path relative to the library root") } },
                   Json { "library", "path" }),
+            tool ("generate_sample", "Ask a sound-generation model for a short clip and put "
+                                     "it in the sample oscillator. Use this ONLY for sounds "
+                                     "synthesis genuinely cannot make - a real room, a "
+                                     "field recording, a voice, an object being struck - and "
+                                     "never for anything an oscillator, a filter or an "
+                                     "effect can reach. It costs the user a paid API call "
+                                     "and takes seconds, and the user is asked to approve "
+                                     "every single request: if they decline you must build "
+                                     "the sound from the synthesizer instead and say so. "
+                                     "The clip replaces whatever is in the sample slot.",
+                  Json { { "prompt", pStr ("what to generate, e.g. 'a heavy wooden door "
+                                           "slamming shut in a stone corridor'") },
+                         { "seconds", pNum ("length in seconds; short is better and the cap "
+                                            "is enforced") },
+                         { "name", pStr ("optional short file name stem") } },
+                  Json { "prompt" }),
         });
     }
 
@@ -684,12 +817,254 @@ private:
         {
             req = { { "cmd", "preset" } };
         }
+        else if (name == "generate_sample")
+        {
+            // Not dispatched here: this one leaves the tool loop entirely and
+            // comes back through askToGenerate, because it needs a human to say
+            // yes before anything is sent. Everything below it is the ordinary
+            // dispatcher path.
+            if (! opt ("prompt"))
+                throw std::runtime_error ("generate_sample needs a prompt");
+            const juce::String prompt = juce::String (args["prompt"].get<std::string>());
+            double seconds = 0.0;
+            if (opt ("seconds"))
+                seconds = args["seconds"].get<double>();
+            const juce::String genName = opt ("name")
+                                             ? juce::String (args["name"].get<std::string>())
+                                             : juce::String();
+            return askToGenerate (prompt, seconds, genName);
+        }
         else
         {
             throw std::runtime_error ("unknown tool " + name);
         }
 
         return server_.dispatchLocal (Json (req).dump());
+    }
+
+    // ---- the consent gate, worker side -------------------------------------
+
+    // Called on the chat worker thread, from inside the tool loop. It parks
+    // that thread until the user answers - which is the point: the model's turn
+    // does not continue until it knows whether it may generate, so it cannot
+    // plan around a clip it is not going to get.
+    juce::String askToGenerate (const juce::String& prompt, double seconds,
+                                const juce::String& name)
+    {
+        const int cap = UiSettings::get().genMaxSeconds();
+        double want = seconds > 0.0 ? seconds : (double) cap;
+        const double capped = juce::jlimit (0.5, (double) cap, want);
+        const bool clamped = capped < want;
+
+        if (UiSettings::get().genEndpoint().trim().isEmpty())
+        {
+            Json e;
+            e["error"] = "no sound-generation model is connected; build this sound with "
+                         "the synthesizer instead";
+            e["generation_available"] = false;
+            return juce::String (e.dump());
+        }
+
+        {
+            const juce::ScopedLock sl (genLock_);
+            genPending_ = std::make_unique<PendingGen>();
+            genPending_->prompt = prompt;
+            genPending_->seconds = capped;
+            genPending_->name = name;
+            genAnswered_ = false;
+        }
+        // Whatever the user decided last time is not this time's answer.
+        genAnswer_.reset();
+
+        // Put the question in front of the user. This is the only place the
+        // worker touches the UI, and it does it by posting, not by reaching in.
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer (this),
+                                          prompt, capped, clamped]
+        {
+            if (safe == nullptr)
+                return;
+            safe->showGenerationPrompt (prompt, capped, clamped);
+        });
+
+        // Wait, but not forever: a page that is being torn down signals this,
+        // and a user who walks away should not hold the chat thread for the
+        // rest of the session.
+        const bool answered = genAnswer_.wait (300000);
+
+        PendingGen pending;
+        {
+            const juce::ScopedLock sl (genLock_);
+            if (genPending_ != nullptr)
+                pending = *genPending_;
+            genPending_.reset();
+        }
+
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer (this)]
+        {
+            if (safe != nullptr)
+                safe->hideGenerationPrompt();
+        });
+
+        if (! answered || ! genAnswered_ || ! genApproved_)
+        {
+            Json e;
+            e["declined"] = true;
+            e["error"] = "the user declined to generate audio and asked you to use the "
+                         "synthesizer instead; build the sound from oscillators, filters, "
+                         "effects and modulation, and do not ask again for this request";
+            return juce::String (e.dump());
+        }
+
+        Json result = runGeneration (pending.prompt, pending.seconds, pending.name);
+        if (clamped && result.value ("ok", false))
+            result["seconds_note"] = ("the length was capped at " + juce::String (cap)
+                                      + " s").toStdString();
+        return juce::String (result.dump());
+    }
+
+    // ---- the request itself ------------------------------------------------
+
+    // Runs on the chat worker thread, after the user has said yes. The worker
+    // does the HTTP fetch and the engine write in one go, then this waits for
+    // the write to land - the tool result has to describe a sound that is
+    // actually in the synth, not one that is on its way there.
+    Json runGeneration (const juce::String& prompt, double seconds, const juce::String& name)
+    {
+        auto& prefs = UiSettings::get();
+
+        juce::String stem = juce::File::createLegalFileName (name);
+        if (stem.isEmpty())
+            stem = juce::File::createLegalFileName (prompt);
+        if (stem.length() > 40)
+            stem = stem.substring (0, 40).trim();
+        if (stem.isEmpty())
+            stem = "generated";
+        stem += "_" + juce::String (juce::Time::currentTimeMillis() % 1000000);
+
+        const juce::File out = ErraSynthAudioProcessor::generatedAudioDir()
+                                   .getChildFile (stem + ".wav");
+
+        juce::String whyNot;
+        if (! genBridge_.start (prefs.genEndpoint(), prefs.genModel(), prefs.genKey(),
+                                prompt, seconds, out, whyNot))
+        {
+            Json e;
+            e["error"] = whyNot.toStdString();
+            return e;
+        }
+
+        // The bridge would normally be polled, but here we are already on a
+        // thread that has nothing else to do, and the tool loop is waiting for
+        // this answer either way - so blocking is simpler and gives the same
+        // behaviour with one less state machine.
+        const double began = juce::Time::getMillisecondCounterHiRes();
+        while (genBridge_.isRunning()
+               && juce::Time::getMillisecondCounterHiRes() - began < 180000.0
+               && ! threadShouldExit())
+            juce::Thread::sleep (50);
+
+        if (genBridge_.isRunning())
+        {
+            genBridge_.cancel();
+            Json e;
+            e["error"] = "the sound-generation service did not answer in time";
+            return e;
+        }
+
+        const FxBridge::Result r = genBridge_.takeResult();
+        if (! r.ok)
+        {
+            Json e;
+            e["error"] = r.error.toStdString();
+            e["http_status"] = r.httpStatus;
+            if (r.note.isNotEmpty())
+                e["detail"] = r.note.toStdString();
+            return e;
+        }
+
+        // Into the sample slot, on the message thread.
+        std::atomic<bool> done { false };
+        std::atomic<int> failed { 0 };
+        juce::MessageManager::callAsync ([this, &r, &stem, &failed, &done]
+        {
+            failed.store (processor_.loadGeneratedSample (r.file, stem).isNotEmpty() ? 1 : 0);
+            done.store (true);
+        });
+        for (int i = 0; i < 600 && ! done.load() && ! threadShouldExit(); ++i)
+            juce::Thread::sleep (50);
+
+        Json b;
+        if (failed.load() != 0)
+        {
+            b["error"] = "the clip was generated but could not be loaded into the sample slot";
+            b["file"] = r.file.getFullPathName().toStdString();
+            return b;
+        }
+
+        b["ok"] = true;
+        b["generated"] = true;
+        b["landed_in"] = "sample";
+        b["file"] = r.file.getFullPathName().toStdString();
+        b["name"] = stem.toStdString();
+        b["seconds"] = seconds;
+        if (r.note.isNotEmpty())
+            b["detail"] = r.note.toStdString();
+        b["note"] = "the sample oscillator now holds this clip; sample_on, sample_level and "
+                    "sample_destination were set so it can be heard";
+        return b;
+    }
+
+    // ---- the consent gate, message thread side -----------------------------
+
+    void showGenerationPrompt (const juce::String& prompt, double seconds, bool clamped)
+    {
+        genBar_.setText ("generate \"" + prompt + "\"  ("
+                         + juce::String (seconds, 1) + " s"
+                         + (clamped ? ", capped" : "") + ")  -  this calls your "
+                         + "sound-generation service and takes a few seconds.",
+                         juce::dontSendNotification);
+        genBar_.setVisible (true);
+        genAllow_.setVisible (true);
+        genDeny_.setVisible (true);
+        resized();
+
+        // The question goes in the log too, so a user who scrolled away - or
+        // who has the tool steps hidden - still has it on the record.
+        push (AiLog::Kind::note, "waiting for your answer above: generate this sound, "
+                                 "or build it with the synth?");
+        setStatus ("waiting for your go-ahead...");
+
+        // Published the way every other clickable rectangle in this editor is:
+        // a test has no other way to be sure where a button ended up, and
+        // guessing an offset is how a test ends up testing nothing.
+        moddrag::trace ("genprompt   screen " + genAllow_.getScreenBounds().toString()
+                        + "   deny " + genDeny_.getScreenBounds().toString()
+                        + "   seconds " + juce::String (seconds, 2));
+    }
+
+    void hideGenerationPrompt()
+    {
+        genBar_.setVisible (false);
+        genAllow_.setVisible (false);
+        genDeny_.setVisible (false);
+        resized();
+    }
+
+    void resolveGeneration (bool allow)
+    {
+        // Traced first, before any early return: when a click does not take, the
+        // useful question is whether the handler ran at all or whether it ran
+        // and refused, and those two look identical from outside.
+        moddrag::trace ("genanswer   allow=" + juce::String (allow ? 1 : 0)
+                        + " pending=" + juce::String (genPending_ != nullptr ? 1 : 0)
+                        + " answered=" + juce::String (genAnswered_ ? 1 : 0));
+
+        const juce::ScopedLock sl (genLock_);
+        if (genPending_ == nullptr || genAnswered_)
+            return;                       // already answered, or nothing waiting
+        genAnswered_ = true;
+        genApproved_ = allow;
+        genAnswer_.signal();
     }
 
     // ---- HTTP --------------------------------------------------------------
@@ -785,6 +1160,25 @@ private:
         {
         }
 
+        // Whether a generation service is connected, so the model does not have
+        // to find out by calling the tool and being refused. The tool itself
+        // still checks - this is a courtesy to save a round, not the guard.
+        const bool canGenerate = UiSettings::get().genEndpoint().trim().isNotEmpty();
+        const juce::String genLine
+            = canGenerate
+                  ? juce::String ("A sound-generation model is connected. generate_sample asks it for a "
+                                  "short clip and drops it into the sample oscillator. Reach for it only "
+                                  "when a sound is genuinely beyond synthesis - a real room, a field "
+                                  "recording, a voice, an object being struck - and never when an "
+                                  "oscillator, a filter or an effect could reach it. It costs a paid "
+                                  "call and takes seconds, so say why in one short sentence before you "
+                                  "call it. The user approves every request: if they decline, build the "
+                                  "sound from the synthesizer and do not ask again for that request.")
+                  : juce::String ("No sound-generation model is connected, so generate_sample will "
+                                  "refuse and you must build every sound from the synthesizer. Do not "
+                                  "ask the user to connect one unless they ask you why a sound is "
+                                  "missing.");
+
         return juce::String (
                    "You are the AI assistant inside ErraSynth, a subtractive synthesizer "
                    "with 3 oscillators, a sample player, 2 filters, filter FX, 9 effects, "
@@ -820,7 +1214,7 @@ private:
                    "control', stop guessing: list with a shorter prefix (e.g. "
                    "'distortion', 'osc_1_') to find the real name first.\n"
                    "Current preset: ")
-             + presetName + ". Modulation: " + mods + ".";
+             + presetName + ". Modulation: " + mods + ".\n" + genLine;
     }
 
     // ---- conversation storage ----------------------------------------------
@@ -924,6 +1318,37 @@ private:
     juce::TextEditor input_;
     juce::TextButton send_ { "SEND" };
     juce::TextEditor endpointEditor_, modelEditor_, keyEditor_;
+
+    // The sound-generation connection and its ceiling.
+    juce::TextEditor genEndpointEditor_, genModelEditor_, genKeyEditor_, genSeconds_;
+    juce::Label genSecondsLabel_;
+
+    // ---- the consent gate ----
+    //  A generation request that is waiting on the user. The worker thread puts
+    //  it here and then parks; the message thread fills it in and wakes it.
+    //
+    //  This is the one place the tool loop blocks on a human, and it has to be
+    //  safe to abandon: if the page is destroyed while a request is pending,
+    //  the destructor releases the thread with "declined" rather than leaving it
+    //  waiting forever on an event nobody will signal.
+    struct PendingGen
+    {
+        juce::String prompt;
+        double seconds = 0.0;
+        juce::String name;
+    };
+
+    juce::Label genBar_;
+    juce::TextButton genAllow_ { "GENERATE" }, genDeny_ { "USE SYNTH" };
+    juce::CriticalSection genLock_;
+    std::unique_ptr<PendingGen> genPending_;      // guarded by genLock_
+    bool genAnswered_ = false;                    // guarded by genLock_
+    bool genApproved_ = false;                    // guarded by genLock_
+    juce::WaitableEvent genAnswer_;               // signalled by the message thread
+
+    // The fetch worker. One job at a time by construction: the tool loop is a
+    // single thread, so it cannot issue a second request while one is running.
+    FxBridge genBridge_;
 
     struct Line { AiLog::Kind kind; juce::String text; };
     juce::CriticalSection queueLock_;

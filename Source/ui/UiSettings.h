@@ -71,6 +71,54 @@ namespace osui
             aiKey_ = s; save();
         }
 
+        // The sound-generation model - a second, optional connection the AI page
+        // may reach for when a sound cannot be synthesised.
+        //
+        // It is deliberately its own endpoint/model/key rather than a re-use of
+        // the chat fields: the chat model is a text model, and a text model
+        // cannot be asked for a waveform no matter how the request is dressed
+        // up. Keeping them apart also means a user who only wants the assistant
+        // never has to point the synth at an audio service, and the "may I
+        // generate?" prompt has something to check before it ever asks.
+        //
+        // An empty endpoint means "not configured", and that is how the AI page
+        // reports it to the model: no amount of asking will make it generate,
+        // so the model is told to stay with synthesis instead of burning tool
+        // rounds on a target that is not there.
+        const juce::String& genEndpoint() const { return genEndpoint_; }
+        const juce::String& genModel() const { return genModel_; }
+        const juce::String& genKey() const { return genKey_; }
+
+        void setGenEndpoint (const juce::String& s)
+        {
+            if (s == genEndpoint_) return;
+            genEndpoint_ = s; save();
+        }
+        void setGenModel (const juce::String& s)
+        {
+            if (s == genModel_) return;
+            genModel_ = s; save();
+        }
+        void setGenKey (const juce::String& s)
+        {
+            if (s == genKey_) return;
+            genKey_ = s; save();
+        }
+
+        // The ceiling on one generated clip, in seconds. The sounds this is for
+        // - a door, a wave, a vocal stab - are a second or two of material, and
+        // a request that says so is both faster to serve and far more likely to
+        // come back as the thing that was asked for. It is a hard cap: the tool
+        // clamps to it, so a model that asks for a minute gets the ceiling and
+        // is told the ceiling applied.
+        int genMaxSeconds() const { return genMaxSeconds_; }
+        void setGenMaxSeconds (int s)
+        {
+            s = juce::jlimit (1, 60, s);
+            if (s == genMaxSeconds_) return;
+            genMaxSeconds_ = s; save();
+        }
+
         // The AI page's chat shows only the answer by default; the tool steps
         // behind it appear when this is on. Off is the default because the
         // steps are the how, and the answer is the what.
@@ -125,6 +173,15 @@ namespace osui
             if (obj->hasProperty ("aiShowProcess"))
                 aiShowProcess_ = (bool) obj->getProperty ("aiShowProcess");
 
+            if (obj->hasProperty ("genEndpoint"))
+                genEndpoint_ = obj->getProperty ("genEndpoint").toString();
+            if (obj->hasProperty ("genModel"))
+                genModel_ = obj->getProperty ("genModel").toString();
+            if (obj->hasProperty ("genKey"))
+                genKey_ = obj->getProperty ("genKey").toString();
+            if (obj->hasProperty ("genMaxSeconds"))
+                genMaxSeconds_ = juce::jlimit (1, 60, (int) obj->getProperty ("genMaxSeconds"));
+
             if (obj->hasProperty ("serumDir"))
                 serumDir_ = obj->getProperty ("serumDir").toString();
             if (obj->hasProperty ("serum2Dir"))
@@ -141,6 +198,10 @@ namespace osui
             obj->setProperty ("aiModel", aiModel_);
             obj->setProperty ("aiKey", aiKey_);
             obj->setProperty ("aiShowProcess", aiShowProcess_);
+            obj->setProperty ("genEndpoint", genEndpoint_);
+            obj->setProperty ("genModel", genModel_);
+            obj->setProperty ("genKey", genKey_);
+            obj->setProperty ("genMaxSeconds", genMaxSeconds_);
             obj->setProperty ("serumDir", serumDir_);
             obj->setProperty ("serum2Dir", serum2Dir_);
             obj->setProperty ("vitalDir", vitalDir_);
@@ -156,6 +217,11 @@ namespace osui
         juce::String aiModel_ { "local" };
         juce::String aiKey_;
         bool aiShowProcess_ = false;
+
+        juce::String genEndpoint_;
+        juce::String genModel_;
+        juce::String genKey_;
+        int genMaxSeconds_ = 8;
 
         juce::String serumDir_;
         juce::String serum2Dir_;

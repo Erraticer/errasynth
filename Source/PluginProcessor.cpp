@@ -9,7 +9,9 @@
 #include "Serum2Importer.h"
 #include "Serum2Converter.h"
 #include "sound_engine.h"
+#include "synth_constants.h"
 #include "synth_gui_interface.h"
+#include "synth_parameters.h"
 #include "load_save.h"
 #include <algorithm>
 #include <array>
@@ -694,6 +696,20 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
     return dir;
 }
 
+// Generated material gets its own folder rather than sharing Wavetables or
+// Presets: it is the one kind of content the synth wrote on the user's behalf
+// and the one kind a user may well want to sweep out in one go.
+const juce::File& ErraSynthAudioProcessor::generatedAudioDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("Generated");
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    if (! dir.isDirectory())
+        dir.createDirectory();
+    return dir;
+}
+
 // append-only breadcrumb trail for preset loads, so a crash that takes the
 // process down still tells us which stage it reached
 static void traceImport (const juce::String& what)
@@ -1036,6 +1052,75 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
     lastImportMessage = "saved  " + out.getFileName();
     refreshGui();
     return true;
+}
+
+juce::String ErraSynthAudioProcessor::loadGeneratedSample (const juce::File& wav,
+                                                           const juce::String& name)
+{
+    if (vital == nullptr)
+        return "the engine is not ready";
+
+    vital::Sample* sample = vital->getSample();
+    if (sample == nullptr)
+        return "this build has no sample oscillator";
+
+    if (! wav.existsAsFile())
+        return "the generated file is gone: " + wav.getFileName();
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (wav));
+    if (reader == nullptr)
+        return "could not read the generated audio";
+
+    // The cap the sample editor uses, for the same reason: a very long file
+    // would be resampled and copied on the message thread while the UI is
+    // frozen. A generated clip is seconds, so hitting this means something
+    // upstream misbehaved rather than that a user asked for a long file.
+    static constexpr int kMaxGeneratedSamples = 17640000;
+    const int length = (int) juce::jmin ((juce::int64) reader->lengthInSamples,
+                                         (juce::int64) kMaxGeneratedSamples);
+    if (length <= 0)
+        return "the generated audio is empty";
+
+    juce::AudioBuffer<float> buffer ((int) juce::jmax (1u, reader->numChannels), length);
+    reader->read (&buffer, 0, length, 0, true, true);
+
+    // The buffer swap spins until the audio thread has let go of the old one,
+    // which is the same hand-off a preset load relies on - and the same reason
+    // no extra lock is taken here.
+    if (buffer.getNumChannels() > 1)
+        sample->loadSample (buffer.getReadPointer (0), buffer.getReadPointer (1),
+                            length, (int) reader->sampleRate);
+    else
+        sample->loadSample (buffer.getReadPointer (0), length, (int) reader->sampleRate);
+
+    sample->setName (name.toStdString());
+    // Remembering the file is what lets a later save or a browsed-again sample
+    // point at it; the sample editor does the same after its own load.
+    sample->setLastBrowsedFile (wav.getFullPathName().toStdString());
+
+    // A generated clip that cannot be heard is a clip the user will report as
+    // "it did nothing". The sample oscillator is off by default, its level
+    // defaults low, and its destination may point into a filter the user has
+    // closed - so all three are opened here.
+    //
+    // The level written is the engine's own default rather than a number chosen
+    // here, so this cannot drift from what a fresh sample oscillator sounds
+    // like. getDetails().default_value is engine-domain, which is the domain
+    // setControlValue takes - the bridge's getDefaultValue() is 0..1 plugin
+    // domain and would land a different value entirely.
+    setControlValue ("sample_on", 1.0f);
+    if (vital::Parameters::isParameter ("sample_level"))
+        setControlValue ("sample_level", vital::Parameters::getDetails ("sample_level").default_value);
+    // 0 is Filter 1, which is where a default routing sends a source; the
+    // constant lives in vital's own header so it is not spelled as a literal.
+    setControlValue ("sample_destination", (float) vital::constants::kFilter1);
+
+    lastImportOk = true;
+    lastImportMessage = "generated  " + wav.getFileNameWithoutExtension();
+    refreshGui();
+    return {};
 }
 
 // ================= offline analysis =================

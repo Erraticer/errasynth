@@ -4,6 +4,7 @@
 
 #include "FxpImporter.h"             // the library command reads foreign presets
 #include "FxpVitalConverter.h"       // .wav -> vital wavetable JSON for loads
+#include "FxBridge.h"                // the generate command's HTTP worker
 #include "Serum2Importer.h"          // serum 2's fxp shell
 #include "SerumTables.h"
 
@@ -513,8 +514,10 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
             Json{{"cmd", "mod"}, {"args", "action=sources|destinations|list|connect|disconnect|set"}, {"does", "the modulation matrix"}},
             Json{{"cmd", "import"}, {"args", "path"}, {"does", "load .fxp / .SerumPreset / .vital"}},
             Json{{"cmd", "save"}, {"args", "path"}, {"does", "write the live state as .vital / .errasynth / .fxp (Serum 1)"}},
+            Json{{"cmd", "generate"}, {"args", "prompt, seconds?, name?, path?, endpoint?, model?, key?"},
+                                     {"does", "ask the sound-generation service for a short clip and load it into the sample oscillator"}},
             Json{{"cmd", "preset"}, {"does", "current preset name"}},
-            Json{{"cmd", "settings"}, {"args", "flagImportGaps?"}, {"does", "read (and optionally set) the editor preferences in settings.json"}},
+            Json{{"cmd", "settings"}, {"args", "flagImportGaps? | serumDir? | serum2Dir? | vitalDir? | genEndpoint? | genModel? | genKey? | genMaxSeconds?"}, {"does", "read (and optionally set) the editor preferences in settings.json"}},
             Json{{"cmd", "note"}, {"args", "action=on|off|allOff, note, velocity, channel?"}, {"does", "play the built-in keyboard so you can audition"}},
             Json{{"cmd", "watch"}, {"args", "on, hz?, prefix?"}, {"does", "push {\"event\":\"changed\"} lines as values move"}},
             Json{{"cmd", "ping"}, {"does", "liveness"}}
@@ -1368,6 +1371,142 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     // test verify). It is the same settings.json the editor writes, so there is
     // one copy of it and no way for the two to disagree. Reading is always
     // allowed; writing only touches the keys that were actually sent.
+    // ---- sound generation ----
+    //  Ask the configured sound-generation service for a short clip, then put
+    //  it in the sample slot. This is the path the AI page's generate tool
+    //  takes and the path a script takes, so a test exercises exactly what a
+    //  user gets.
+    //
+    //  The fetch runs here, on the socket thread, and blocks it - which is the
+    //  right thread to block, because this call is seconds long by nature and
+    //  the caller is waiting for the answer anyway. The swap into the engine is
+    //  marshalled to the message thread, because that is the rule every other
+    //  engine mutation follows (see the import command).
+    if (cmd == "generate")
+    {
+        auto& prefs = osui::UiSettings::get();
+
+        // The caller may override the connection, which is what lets a test
+        // point at a stub service without writing to the user's settings file.
+        // Anything not sent comes from the page's own fields.
+        const juce::String endpoint = request.count ("endpoint") && request["endpoint"].is_string()
+                                          ? juce::String (request["endpoint"].get<std::string>())
+                                          : prefs.genEndpoint();
+        const juce::String model = request.count ("model") && request["model"].is_string()
+                                       ? juce::String (request["model"].get<std::string>())
+                                       : prefs.genModel();
+        const juce::String key = request.count ("key") && request["key"].is_string()
+                                     ? juce::String (request["key"].get<std::string>())
+                                     : prefs.genKey();
+        const juce::String prompt = juce::String (request.value ("prompt", std::string()));
+
+        if (endpoint.trim().isEmpty())
+            return fail ("no sound-generation endpoint is set (fill it in on the AI page, "
+                         "or send 'endpoint' with this request)");
+        if (prompt.trim().isEmpty())
+            return fail ("missing 'prompt'");
+
+        // The ceiling. Clamped rather than refused: a model that asks for a
+        // minute gets the ceiling, and the answer says the ceiling applied so
+        // it can tell the user why the clip is shorter than they wanted.
+        const int cap = prefs.genMaxSeconds();
+        double seconds = cap;
+        bool clamped = false;
+        if (request.count ("seconds") && request["seconds"].is_number())
+        {
+            seconds = juce::jlimit (0.5, (double) cap, request["seconds"].get<double>());
+            clamped = seconds < request["seconds"].get<double>();
+        }
+
+        // Where it lands. The generated-material folder inside the user's
+        // content tree, so it sits beside presets and wavetables and is
+        // something a backup already covers; the name is derived from the
+        // prompt so a folder full of takes is still readable.
+        juce::String stem = juce::File::createLegalFileName (juce::String (request.value ("name", std::string())));
+        if (stem.isEmpty())
+            stem = juce::File::createLegalFileName (prompt);
+        if (stem.length() > 40)
+            stem = stem.substring (0, 40).trim();
+        if (stem.isEmpty())
+            stem = "generated";
+        stem += "_" + juce::String (juce::Time::currentTimeMillis() % 1000000);
+
+        juce::File out = ErraSynthAudioProcessor::generatedAudioDir().getChildFile (stem + ".wav");
+        if (request.count ("path") && request["path"].is_string())
+        {
+            const juce::File asked (juce::String (request["path"].get<std::string>()));
+            if (asked.getFullPathName().isNotEmpty())
+                out = asked.withFileExtension ("wav");
+        }
+
+        // The same request the AI page makes, issued the same way, so the two
+        // paths cannot drift. A local, temporary bridge: this call owns it from
+        // start to finish, which is why it does not live on the server.
+        FxBridge bridge;
+        juce::String whyNot;
+        if (! bridge.start (endpoint, model, key, prompt, seconds, out, whyNot))
+            return fail (whyNot);
+
+        // Wait for it, with the service's own generous timeout plus slack.
+        const double began = juce::Time::getMillisecondCounterHiRes();
+        while (bridge.isRunning() && juce::Time::getMillisecondCounterHiRes() - began < 180000.0)
+            juce::Thread::sleep (50);
+
+        if (bridge.isRunning())
+            return fail ("the sound-generation service did not answer within 3 minutes");
+
+        const FxBridge::Result r = bridge.takeResult();
+        if (! r.ok)
+        {
+            // Built through fail() rather than finish(), because finish() stamps
+            // ok=true and the extra fields would otherwise be attached to a
+            // success. A generation that reached the service and was refused is
+            // not the same as a request that never left, and the caller can only
+            // tell them apart if this says so.
+            Json e;
+            if (body.count ("id"))
+                e["id"] = body["id"];
+            e["ok"] = false;
+            e["error"] = r.error.toStdString();
+            e["httpStatus"] = r.httpStatus;
+            e["seconds"] = r.seconds;
+            if (r.note.isNotEmpty())
+                e["note"] = r.note.toStdString();
+            return juce::String (e.dump());
+        }
+
+        // Into the slot, on the message thread.
+        juce::String swapError;
+        {
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([this, &r, &stem, &swapError, &done]
+            {
+                swapError = processor.loadGeneratedSample (r.file, stem);
+                done.signal();
+            });
+            if (! done.wait (30000))
+                return fail ("loading the generated audio into the sample slot timed out");
+        }
+        if (swapError.isNotEmpty())
+            return fail (swapError);
+
+        Json b;
+        b["ok"] = true;
+        b["generated"] = true;
+        b["seconds_requested"] = seconds;
+        b["seconds_clamped"] = clamped;
+        b["seconds_cap"] = cap;
+        b["took_seconds"] = r.seconds;
+        b["file"] = r.file.getFullPathName().toStdString();
+        b["name"] = stem.toStdString();
+        if (r.note.isNotEmpty())
+            b["detail"] = r.note.toStdString();
+        b["landed_in"] = "sample";
+        b["note"] = "loaded into the sample oscillator; sample_on, sample_level and "
+                    "sample_destination were set so it is audible";
+        return finish (b);
+    }
+
     if (cmd == "settings")
     {
         auto& prefs = osui::UiSettings::get();
@@ -1388,11 +1527,30 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
         if (request.count ("vitalDir") && request["vitalDir"].is_string())
             prefs.setVitalDir (juce::String (request["vitalDir"].get<std::string>()));
 
+        // The sound-generation connection. Written here as well as from the AI
+        // page so a test can point the synth at a stub service without typing
+        // into a text box - the same reason the library folders are settable
+        // from here. The key is only ever echoed back as a length, never in
+        // clear: a settings dump is a thing that gets pasted into a bug report.
+        if (request.count ("genEndpoint") && request["genEndpoint"].is_string())
+            prefs.setGenEndpoint (juce::String (request["genEndpoint"].get<std::string>()));
+        if (request.count ("genModel") && request["genModel"].is_string())
+            prefs.setGenModel (juce::String (request["genModel"].get<std::string>()));
+        if (request.count ("genKey") && request["genKey"].is_string())
+            prefs.setGenKey (juce::String (request["genKey"].get<std::string>()));
+        if (request.count ("genMaxSeconds") && request["genMaxSeconds"].is_number())
+            prefs.setGenMaxSeconds (request["genMaxSeconds"].get<int>());
+
         Json b;
         b["flagImportGaps"] = prefs.flagImportGaps();
         b["serumDir"] = prefs.serumDir().toStdString();
         b["serum2Dir"] = prefs.serum2Dir().toStdString();
         b["vitalDir"] = prefs.vitalDir().toStdString();
+        b["genEndpoint"] = prefs.genEndpoint().toStdString();
+        b["genModel"] = prefs.genModel().toStdString();
+        b["genKeyLength"] = prefs.genKey().length();
+        b["genConfigured"] = prefs.genEndpoint().isNotEmpty();
+        b["genMaxSeconds"] = prefs.genMaxSeconds();
         b["file"] = osui::UiSettings::file().getFullPathName().toStdString();
         return finish (b);
     }
