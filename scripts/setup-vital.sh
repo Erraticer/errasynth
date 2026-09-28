@@ -21,7 +21,7 @@ SIBLING="$(cd "$ROOT/.." && pwd)"                     # serum-synth/
 
 SRC="${VITAL_SRC:-$SIBLING/vital-src}"                # unmodified vital snapshot
 DST="${VITAL_DST:-D:/vital}"                          # patched tree CMake is pointed at
-PATCH_FILE="$ROOT/patches/vital-opensynth.patch"
+PATCH_FILE="$ROOT/patches/vital-errasynth.patch"
 
 CHECK_ONLY=0
 FORCE=0
