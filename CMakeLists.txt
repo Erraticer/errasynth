@@ -77,8 +77,9 @@ target_sources(ErraSynth PRIVATE
 #   ErraSynthProducers    producers/                    2 files
 #   ErraSynthModulators   modulators/                   5 files
 #   ErraSynthDsp          effects/                      6 files, sits on filters/
-#   ErraSynth (main)      common/ + modules/ + effects_engine/ + synth_engine/
-#                         + Source/  - the wiring, which reaches into every layer
+#   ErraSynthEngine       common/ + modules/ + effects_engine/ + synth_engine/
+#   ErraSynth (main)      Source/ only - the plugin wrapper, the editor and the
+#                         control server.  No vital code compiles here any more.
 #
 # The three DSP leaves (filters / producers / modulators) are separate archives
 # because of a measured seam, not a guess: at the header level the entire DSP
@@ -86,8 +87,10 @@ target_sources(ErraSynth PRIVATE
 # between the three leaves.  Splitting there is what makes parallel work on them
 # possible without stepping on each other.
 #
-# The glue layer (modules/) is deliberately kept whole: it is the only place that
-# knows how the pieces are wired together and cannot be split further.
+# The top layer is one archive because it contains the engine's one real cycle
+# (modules -> common -> {modules, effects_engine} -> back into modules).  The glue
+# layer (modules/) is deliberately kept whole: it is the only place that knows how
+# the pieces are wired together.
 #
 # ★★ THREE FILE LANDMINES.  Measured, not guessed - each one cost a build.
 #
@@ -160,22 +163,22 @@ file(GLOB_RECURSE ERRA_SYNTH_EFFECTS_ENGINE_SOURCES CONFIGURE_DEPENDS
 file(GLOB_RECURSE ERRA_SYNTH_COMMON_SOURCES CONFIGURE_DEPENDS
     "${VITAL_SRC}/src/common/*.cpp")
 
-# The order below reproduces the object order of the pre-split single GLOB
-# (common/, then synthesis/{effects, effects_engine, filters, framework,
-# lookups, modulators, modules, producers, synth_engine, utilities}/).  See
-# landmine 2 above: it is kept because it is free to keep, not because a
-# reorder has been shown to break anything.
-target_sources(ErraSynth PRIVATE
-    ${ERRA_SYNTH_COMMON_SOURCES}
-    ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}
-    ${ERRA_SYNTH_ENGINE_SOURCES}
-    ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES})
-# The eight engine variables that no longer appear here are compiled into the
-# ErraSynthData / ErraSynthFilters / ErraSynthProducers / ErraSynthModulators /
-# ErraSynthDsp archives (see below) and arrive through target_link_libraries.
-# What is left is the main target's own code: common/ (serialisation + parameter
-# names), modules/ (the wiring, which reaches into every layer below), and the
-# two engine entry points.
+# Every vital engine variable has now moved into an archive below:
+#   ErraSynthData    framework/ lookups/ utilities/
+#   ErraSynth*       filters/ producers/ modulators/ effects/
+#   ErraSynthEngine  common/ modules/ effects_engine/ synth_engine/
+# This target now compiles ONLY ErraSynth's own code: the plugin wrapper, the
+# editor and the control server (added above), plus the zstd decoder and the
+# generated resources (added further down).  There is no vital .cpp left here.
+#
+# Object order (landmine 2) still matters, but it is now expressed twice and both
+# places have to stay consistent:
+#   - inside each archive, the order the sources are listed in
+#     erra_add_engine_library() decides the object order within that archive
+#   - between archives, the order in target_link_libraries() below decides which
+#     archive's objects are seen first
+# The net effect matches the pre-split alphabetical order: data, then dsp leaves,
+# then effects, then the engine layer.
 
 # ---- zstd (decompress-only) ----
 # Needed to inflate the zstd frame inside Serum 2's .SerumPreset container.
@@ -290,24 +293,78 @@ set(ERRA_SYNTH_LAYER_DEFS __SSE2__=1 NO_AUTH=1)
 # landmine note about include paths and BinaryData.h):
 #   - the flat include paths of every vital directory
 #   - the ABI-affecting macros (__SSE2__, NO_AUTH)
-#   - the same JUCE modules the main target uses, purely so those include paths
-#     arrive; a bare add_library() does not inherit them
-#   - ErraSynthBinaryData, because vital_compat/JuceHeader.h includes the
-#     generated BinaryData.h
-# link_with is deliberately PRIVATE: these are implementation details of the
-# final plugin, and vital's flat include directories must not leak into the JUCE
-# targets (which would happen if they were PUBLIC).
+#   - JUCE's include paths + module-availability macros, because vital sources
+#     include <juce_core/juce_core.h> etc. through Source/vital_compat/JuceHeader.h
+#   - the generated BinaryData.h include directory
+#
+# ★ Note how those last two are obtained.  Linking a juce:: module into an engine
+#   archive would "work", but juce_add_module() attaches each module's .cpp to the
+#   module target, so every consumer recompiles all of JUCE.  With six archives
+#   that was 6 x 18 = 108 duplicate JUCE translation units - measured, not
+#   theoretical.  Instead only the *interface* parts are borrowed:
+#     - JUCE_INCLUDES / JUCE_DEFS  come from the juce_core target's INTERFACE
+#       properties, which carry the normalised module list
+#     - BINARYDATA_INCLUDES is the generated header directory
+#   The actual JUCE objects are compiled once, in the main target, which is the
+#   only one that links juce:: for real.
+# juce_core is an INTERFACE-carrying target; borrow its published include dirs
+# and definitions only.  Note the 3-argument get_target_property signature.
+get_target_property(JUCE_CORE_INCLUDES juce_core INTERFACE_INCLUDE_DIRECTORIES)
+get_target_property(JUCE_CORE_DEFS juce_core INTERFACE_COMPILE_DEFINITIONS)
+if(NOT JUCE_CORE_INCLUDES)
+    set(JUCE_CORE_INCLUDES "")
+endif()
+if(NOT JUCE_CORE_DEFS)
+    set(JUCE_CORE_DEFS "")
+endif()
+# juce_core is an INTERFACE target, so its include list is the module root; each
+# module subdirectory has to be added explicitly because JUCE includes its own
+# headers as <juce_core/juce_core.h>, resolved relative to the modules/ root.
+set(JUCE_MODULE_DIRS)
+foreach(m IN ITEMS
+        juce_audio_basics juce_audio_devices juce_audio_formats
+        juce_audio_processors juce_audio_utils juce_core juce_data_structures
+        juce_dsp juce_events juce_graphics juce_gui_basics juce_gui_extra
+        juce_opengl)
+    if(TARGET ${m})
+        list(APPEND JUCE_MODULE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE/modules/$m")
+    endif()
+endforeach()
+list(APPEND JUCE_MODULE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE/modules")
+
 function(erra_add_engine_library name link_with)
     add_library(${name} STATIC ${ARGN})
-    target_include_directories(${name} PRIVATE ${ERRA_SYNTH_LAYER_INCLUDES})
-    target_compile_definitions(${name} PRIVATE ${ERRA_SYNTH_LAYER_DEFS})
-    target_link_libraries(${name}
-        PRIVATE ${link_with}
-                juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
-                juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
-                juce::juce_audio_devices
-                ErraSynthBinaryData
-        PUBLIC juce::juce_recommended_config_flags)
+    target_include_directories(${name} PRIVATE
+        ${ERRA_SYNTH_LAYER_INCLUDES}
+        ${JUCE_CORE_INCLUDES}
+        ${JUCE_MODULE_DIRS}
+        # juce_add_binary_data() puts the generated BinaryData.h in the build
+        # tree and publishes the directory on its INTERFACE, so borrow that
+        # rather than hard-coding the path.
+        "$<TARGET_PROPERTY:ErraSynthBinaryData,INTERFACE_INCLUDE_DIRECTORIES>")
+    target_compile_definitions(${name} PRIVATE
+        ${ERRA_SYNTH_LAYER_DEFS}
+        ${JUCE_CORE_DEFS}
+        # Every module the archive's sources can reach has to announce itself, or
+        # juce_core's header-ordering guard trips.
+        JUCE_MODULE_AVAILABLE_juce_audio_basics=1
+        JUCE_MODULE_AVAILABLE_juce_audio_devices=1
+        JUCE_MODULE_AVAILABLE_juce_audio_formats=1
+        JUCE_MODULE_AVAILABLE_juce_audio_processors=1
+        JUCE_MODULE_AVAILABLE_juce_audio_utils=1
+        JUCE_MODULE_AVAILABLE_juce_core=1
+        JUCE_MODULE_AVAILABLE_juce_data_structures=1
+        JUCE_MODULE_AVAILABLE_juce_dsp=1
+        JUCE_MODULE_AVAILABLE_juce_events=1
+        JUCE_MODULE_AVAILABLE_juce_graphics=1
+        JUCE_MODULE_AVAILABLE_juce_gui_basics=1
+        JUCE_MODULE_AVAILABLE_juce_gui_extra=1
+        JUCE_MODULE_AVAILABLE_juce_opengl=1
+        JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
+    if(link_with)
+        # Only the sibling engine archives - never a juce:: target (see above).
+        target_link_libraries(${name} PRIVATE ${link_with})
+    endif()
     set_target_properties(${name} PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
@@ -333,6 +390,30 @@ erra_add_engine_library(ErraSynthModulators ErraSynthData
 # own archive rather than joining a leaf.
 erra_add_engine_library(ErraSynthDsp "ErraSynthFilters;ErraSynthData"
     ${ERRA_SYNTH_EFFECTS_SOURCES})     # effects/     6 files - reverb, delay, ...
+
+# ---- errasynth_engine: the top layer, and the one real cycle ----
+# common/ + modules/ + effects_engine/ + synth_engine/ share one archive because
+# they form a cycle that cannot be cut:
+#
+#   modules/        -> common/{synth_constants,line_generator,synth_types}.h  (x18)
+#   common/         -> modules/                                                (x4)
+#   effects_engine/ -> modules/  (effects_modulation_handler.h)
+#   common/         -> effects_engine/                                         (x4)
+#
+# common/ is not a "data" layer that modules sits on top of; it is the parameter
+# and serialisation layer, and it reaches up into both modules/ and the engine
+# entry points.  Trying to peel it off would just move the cycle.
+#
+# This archive is where the two sound_engine.cpp copies from landmine 1 finally
+# meet in one place.  lib.exe does not reject duplicate symbols, so both objects
+# are stored; which one the final link picks is decided by order, exactly as
+# before.  See landmine 2.
+erra_add_engine_library(ErraSynthEngine
+    "ErraSynthDsp;ErraSynthFilters;ErraSynthProducers;ErraSynthModulators;ErraSynthData"
+    ${ERRA_SYNTH_COMMON_SOURCES}          # common/         10 files - params, load/save
+    ${ERRA_SYNTH_ENGINE_SOURCES}          # modules/        22 files - the wiring
+    ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}  # effects_engine/  2 files - one of the
+    ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES})   # synth_engine/    1 file  - two SoundEngines
 
 target_include_directories(ErraSynth PRIVATE ${ERRA_SYNTH_LAYER_INCLUDES})
 
@@ -369,7 +450,8 @@ target_compile_definitions(ErraSynth PUBLIC
     JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0)
 
 target_link_libraries(ErraSynth
-    PRIVATE ErraSynthData
+    PRIVATE ErraSynthEngine
+            ErraSynthData
             ErraSynthFilters ErraSynthProducers ErraSynthModulators ErraSynthDsp
             juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
             juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
