@@ -168,13 +168,13 @@ target_sources(ErraSynth PRIVATE
     ${ERRA_SYNTH_EFFECTS_SOURCES}
     ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}
     ${ERRA_SYNTH_FILTERS_SOURCES}
-    ${ERRA_SYNTH_CORE_SOURCES}
-    ${ERRA_SYNTH_DATA_SOURCES}
     ${ERRA_SYNTH_MODULATORS_SOURCES}
     ${ERRA_SYNTH_ENGINE_SOURCES}
     ${ERRA_SYNTH_PRODUCERS_SOURCES}
-    ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES}
-    ${ERRA_SYNTH_UTILITIES_SOURCES})
+    ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES})
+# ERRA_SYNTH_CORE_SOURCES / _DATA_SOURCES / _UTILITIES_SOURCES are NOT listed
+# here any more: they are compiled into the ErraSynthData archive (see above) and
+# arrive through target_link_libraries below.
 
 # ---- zstd (decompress-only) ----
 # Needed to inflate the zstd frame inside Serum 2's .SerumPreset container.
@@ -203,13 +203,13 @@ juce_add_binary_data(ErraSynthBinaryData SOURCES ${ERRA_SYNTH_RESOURCES})
 # add every subdir of common/synthesis to the include path (vital uses flat includes)
 file(GLOB VITAL_COMMON_DIRS LIST_DIRECTORIES true "${VITAL_SRC}/src/common/*")
 file(GLOB VITAL_SYNTH_DIRS LIST_DIRECTORIES true "${VITAL_SRC}/src/synthesis/*")
-foreach(d ${VITAL_COMMON_DIRS} ${VITAL_SYNTH_DIRS})
-    if(IS_DIRECTORY "${d}")
-        target_include_directories(ErraSynth PRIVATE "${d}")
-    endif()
-endforeach()
 
-target_include_directories(ErraSynth PRIVATE
+# ---- shared include paths ----
+# Every vital source file uses flat includes ("utils.h", "poly_values.h"), so the
+# include paths cannot be attached to one target only: the ErraSynthData layer
+# compiles vital sources too and needs the exact same set.  Build the list once
+# and apply it to both targets below.  Keep in sync with ERRA_SYNTH_LAYER_DEFS.
+set(ERRA_SYNTH_LAYER_INCLUDES
     Source
     Source/vital_compat
     "${VITAL_SRC}/src"
@@ -228,6 +228,68 @@ target_include_directories(ErraSynth PRIVATE
     "${VITAL_SRC}/src/interface/wavetable/editors"
     "${VITAL_SRC}/src/interface/wavetable/overlays"
     "${VITAL_SRC}/third_party")
+foreach(d ${VITAL_COMMON_DIRS} ${VITAL_SYNTH_DIRS})
+    if(IS_DIRECTORY "${d}")
+        list(APPEND ERRA_SYNTH_LAYER_INCLUDES "${d}")
+    endif()
+endforeach()
+
+# ---- shared compile definitions ----
+# Same reasoning as the includes: the data layer's objects must be compiled with
+# the identical ABI-affecting macros as the main target, or the linker sees
+# mismatched inline/virtual definitions.
+#   __SSE2__=1  vital's poly_values.h checks it in #elif (MSVC doesn't define it)
+#   NO_AUTH=1   authentication.h is `#if NDEBUG && !NO_AUTH`; this selects the
+#               no-op stub so the interface compiles without firebase
+set(ERRA_SYNTH_LAYER_DEFS __SSE2__=1 NO_AUTH=1)
+
+# ---- errasynth_data: a real static library (round 2 of the split) ----
+# Round 1 made the file ownership explicit but kept a single compiled target.
+# Round 2 promotes the bottom layer to an actual library, which is the point of
+# the exercise: it proves the framework/lookups/utilities trio has no upward
+# dependency on the layers above it.  If it did, this target would not link.
+#
+# framework + lookups + utilities live in ONE library on purpose: framework's
+# synth_module.cpp includes smooth_value.h and value_switch.h (both in
+# utilities/), while utilities/*.cpp include framework's utils.h - a genuine
+# two-way cycle at the .cpp level.  Splitting them into two libraries would need
+# CMake to link them against each other, which static libraries tolerate but do
+# not guarantee.  Keeping the cycle inside one archive is honest and stable.
+#
+# The archive is named ErraSynthData (not errasynth_data) so the output file
+# sorts next to ErraSynth_SharedCode in the build tree.
+add_library(ErraSynthData STATIC
+    ${ERRA_SYNTH_CORE_SOURCES}        # framework/  - the Processor base + routing
+    ${ERRA_SYNTH_DATA_SOURCES}        # lookups/    - wavetable + wave frame
+    ${ERRA_SYNTH_UTILITIES_SOURCES})  # utilities/  - smooth_value, portamento, ...
+
+target_include_directories(ErraSynthData PRIVATE ${ERRA_SYNTH_LAYER_INCLUDES})
+target_compile_definitions(ErraSynthData PRIVATE ${ERRA_SYNTH_LAYER_DEFS})
+# The data layer still includes <juce_core/juce_core.h> indirectly (Source/
+# vital_compat/JuceHeader.h), and those include paths only arrive through a JUCE
+# module target.  Link the same module set the main target uses so the compile
+# line matches - this is about include paths and compile definitions, not about
+# pulling in symbols (a STATIC library records its dependencies for the final
+# link, which is what we want here anyway).
+target_link_libraries(ErraSynthData
+    PRIVATE juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
+            juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
+            juce::juce_audio_devices
+            # vital_compat/JuceHeader.h also pulls in the generated BinaryData.h,
+            # whose include dir only arrives through this target.
+            ErraSynthBinaryData
+    PUBLIC juce::juce_recommended_config_flags)
+set_target_properties(ErraSynthData PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    # MSVC needs the same runtime as the main target or the link fails with
+    # LNK2038 (RuntimeLibrary mismatch).
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+# The archive itself is an implementation detail: the main target links it, and
+# nothing outside this build should see its include paths (they are vital's flat
+# directories, which would leak into juce targets if PUBLIC).
+
+target_include_directories(ErraSynth PRIVATE ${ERRA_SYNTH_LAYER_INCLUDES})
 
 # MSVC x64: vital's poly_values.h checks __SSE2__ in #elif (MSVC doesn't define it)
 target_compile_definitions(ErraSynth PRIVATE __SSE2__=1)
@@ -262,7 +324,8 @@ target_compile_definitions(ErraSynth PUBLIC
     JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0)
 
 target_link_libraries(ErraSynth
-    PRIVATE juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
+    PRIVATE ErraSynthData
+            juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
             juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
             juce::juce_audio_devices
             ErraSynthBinaryData
