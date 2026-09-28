@@ -1100,10 +1100,23 @@ juce::String ErraSynthAudioProcessor::loadGeneratedSample (const juce::File& wav
     // point at it; the sample editor does the same after its own load.
     sample->setLastBrowsedFile (wav.getFullPathName().toStdString());
 
-    // A generated clip that cannot be heard is a clip the user will report as
-    // "it did nothing". The sample oscillator is off by default, its level
-    // defaults low, and its destination may point into a filter the user has
-    // closed - so all three are opened here.
+    // A generated clip that cannot be heard is a clip the user reports as "it
+    // did nothing". Three things stand between the file and the speakers, and
+    // each one defaults to closed:
+    //
+    //   sample_on       - the sample oscillator is off by default
+    //   sample_level    - and its level is only 0.707 by default
+    //   filter_1_on     - and Filter 1, where a source is routed by default, is
+    //                     switched off by default too
+    //
+    // Routing needs no help from here. producers_module.cpp decides where a
+    // source goes from sample_destination alone (filter1_sample =
+    // sample_destination == kFilter1), and it already covers the closed-filter
+    // case by folding the sample into the raw output when the filter it was
+    // routed at is off - so writing sample_destination is the whole of the
+    // routing story. There is no per-source filter input to open at runtime:
+    // filter_1_*_input exists in the preset loader but never became a control,
+    // so a set() against one is refused rather than obeyed.
     //
     // The level written is the engine's own default rather than a number chosen
     // here, so this cannot drift from what a fresh sample oscillator sounds
@@ -1116,6 +1129,11 @@ juce::String ErraSynthAudioProcessor::loadGeneratedSample (const juce::File& wav
     // 0 is Filter 1, which is where a default routing sends a source; the
     // constant lives in vital's own header so it is not spelled as a literal.
     setControlValue ("sample_destination", (float) vital::constants::kFilter1);
+    // Opened last and unconditionally: with the filter on, the clip is shaped
+    // by it (and its cutoff, 60 semitones by default, passes it); with the
+    // filter off, producers_module folds the sample into the raw output, so
+    // either way the clip is heard instead of vanishing.
+    setControlValue ("filter_1_on", 1.0f);
 
     lastImportOk = true;
     lastImportMessage = "generated  " + wav.getFileNameWithoutExtension();

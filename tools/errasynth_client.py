@@ -70,10 +70,15 @@ def instance_dir() -> str:
 
 
 def _talk(port: int, request: dict, timeout: float = CONNECT_TIMEOUT) -> dict:
-    """One request, one response. Raises on any transport problem."""
+    """One request, one response. Raises on any transport problem.
+
+    `timeout` is the read window, not just the connect window: every command
+    that matters here is answered on the same connection, and the slow ones
+    (`generate` waits on a remote service) need a longer one than the rest.
+    """
     payload = (json.dumps(request) + "\n").encode("utf-8")
-    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
-        sock.settimeout(READ_TIMEOUT)
+    with socket.create_connection(("127.0.0.1", port), timeout=CONNECT_TIMEOUT) as sock:
+        sock.settimeout(timeout)
         sock.sendall(payload)
         buf = b""
         while b"\n" not in buf:
@@ -196,13 +201,22 @@ class Client:
 
     # ---- plumbing ----
     def call(self, **request) -> dict:
-        reply = _talk(self.port, request)
+        reply = _talk(self.port, request, timeout=READ_TIMEOUT)
         if not reply.get("ok", False):
             raise ErraSynthError(reply.get("error", "command failed"))
         return reply
 
-    def raw(self, request: dict) -> dict:
-        return _talk(self.port, request)
+    def raw(self, request: dict, timeout: float | None = None) -> dict:
+        """Send a request verbatim.
+
+        `timeout` overrides the read window. It exists for the commands that
+        are slow on purpose: `generate` calls an external sound-generation
+        service and legitimately takes ten to fifteen seconds, which is longer
+        than the default read window, so a caller that does not extend it gets
+        a timeout on a call that was working fine.
+        """
+        return _talk(self.port, request,
+                     timeout=READ_TIMEOUT if timeout is None else timeout)
 
     def close(self):
         pass

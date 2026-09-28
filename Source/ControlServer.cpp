@@ -5,6 +5,7 @@
 #include "FxpImporter.h"             // the library command reads foreign presets
 #include "FxpVitalConverter.h"       // .wav -> vital wavetable JSON for loads
 #include "FxBridge.h"                // the generate command's HTTP worker
+#include "ui/AiPage.h"               // withDurationClause: one author for the wording
 #include "Serum2Importer.h"          // serum 2's fxp shell
 #include "SerumTables.h"
 
@@ -1461,17 +1462,13 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
         }
 
         // Seed-Audio takes its length in prose, so the request carries the
-        // same clause the AI page would append. This is the one place the two
-        // paths differ, and it differs only in wording: the ceil is applied
+        // same clause the AI page would append - literally the same function,
+        // so the two paths cannot drift apart by a word. The ceil is applied
         // after the clamp above, so a script asking for 600 gets the cap in
         // the sentence as well as in the answer.
         juce::String toSend = prompt;
         if (protocol == FxBridge::Protocol::SeedAudio)
-        {
-            const int secs = juce::jmax (1, (int) std::lround (seconds));
-            toSend += ". Sound effect only: no music, no speech. Keep the total duration to about "
-                      + juce::String (secs) + " second" + (secs == 1 ? "" : "s") + ".";
-        }
+            toSend = osui::AiPage::withDurationClause (prompt, seconds);
 
         // The same request the AI page makes, issued the same way, so the two
         // paths cannot drift. A local, temporary bridge: this call owns it from

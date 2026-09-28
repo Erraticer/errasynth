@@ -952,18 +952,24 @@ private:
     // only the effect has to say so or it gets a score underneath it.
     //
     // Kept here rather than in the bridge so that the wording has one author:
-    // the control port's generate command appends the same clause, and the
-    // bridge stays a transport that sends what it is given.
-    static juce::String promptForService (const juce::String& prompt, double seconds)
+    // the control port's generate command appends the same clause by calling
+    // this, and the bridge stays a transport that sends what it is given.
+public:
+    static juce::String withDurationClause (const juce::String& prompt, double seconds)
     {
-        if (protocol() != FxBridge::Protocol::SeedAudio)
-            return prompt;
-
         const int secs = juce::jmax (1, (int) std::lround (seconds));
         juce::String text = prompt.trim();
         text += ". Sound effect only: no music, no speech. Keep the total duration to about "
                 + juce::String (secs) + " second" + (secs == 1 ? "" : "s") + ".";
         return text;
+    }
+
+private:
+    static juce::String promptForService (const juce::String& prompt, double seconds)
+    {
+        if (protocol() != FxBridge::Protocol::SeedAudio)
+            return prompt;
+        return withDurationClause (prompt, seconds);
     }
 
     // Runs on the chat worker thread, after the user has said yes. The worker
@@ -1054,20 +1060,78 @@ private:
         b["seconds"] = seconds;
         if (r.note.isNotEmpty())
             b["detail"] = r.note.toStdString();
-        b["note"] = "the sample oscillator now holds this clip; sample_on, sample_level and "
-                    "sample_destination were set so it can be heard";
+        b["note"] = "the sample oscillator now holds this clip; sample_on, sample_level, "
+                    "sample_destination and filter_1_on were set so it can be heard";
         return b;
     }
 
     // ---- the consent gate, message thread side -----------------------------
 
+    // Which language the page should write its own strings in.
+    //
+    // Read from the user's most recent message, not from the system locale and
+    // not from the prompt the model passed to the tool: the prompt is written
+    // by the model, which may have translated it, and the locale is a property
+    // of the machine rather than of the conversation. Scanned newest-first so
+    // a user who switched language mid-thread is followed rather than pinned.
+    bool lookupLanguage (const juce::String& fallback) const
+    {
+        for (int i = juce::jmin ((int) convoIdx_, (int) convo_.size()) - 1; i >= 0; --i)
+        {
+            const Json& m = convo_[i];
+            if (m.count ("role") == 0 || ! m["role"].is_string())
+                continue;
+            if (m["role"].get<std::string>() != "user")
+                continue;
+            if (m.count ("content") == 0 || ! m["content"].is_string())
+                continue;
+            const juce::String text (m["content"].get<std::string>());
+            if (text.trim().isNotEmpty())
+                return looksChinese (text);
+        }
+        return looksChinese (fallback);
+    }
+
+    // Does this text look Chinese? Used to pick the language of the strings
+    // this page writes itself (the consent bar, its log note, its buttons).
+    //
+    // Counting CJK codepoints rather than testing the locale on purpose: the
+    // user's own message is the only reliable evidence of which language they
+    // want, and a system locale can disagree with what they just typed. A
+    // single Han character is enough - Han appears in no other language the
+    // synth is likely to be driven in, so it cannot fire on English.
+    static bool looksChinese (const juce::String& s)
+    {
+        for (auto c : s)
+            if (c >= 0x4E00 && c <= 0x9FFF)
+                return true;
+        return false;
+    }
+
     void showGenerationPrompt (const juce::String& prompt, double seconds, bool clamped)
     {
-        genBar_.setText ("generate \"" + prompt + "\"  ("
-                         + juce::String (seconds, 1) + " s"
-                         + (clamped ? ", capped" : "") + ")  -  this calls your "
-                         + "sound-generation service and takes a few seconds.",
-                         juce::dontSendNotification);
+        // The buttons keep their English short labels - they are the fixed
+        // vocabulary of this page, the same as every other control in the
+        // editor. The sentence around them is the part that has to be read
+        // without effort, so that is the part that follows the user.
+        const bool zh = lookupLanguage (prompt);
+
+        if (zh)
+            genBar_.setText ("\xe7\x94\x9f\xe6\x88\x90 \xe2\x80\x9c" + prompt + "\xe2\x80\x9d"
+                             "  \xef\xbc\x88" + juce::String (seconds, 1) + " s"
+                             + (clamped ? "\xef\xbc\x8c\xe5\xb7\xb2\xe9\x99\x90\xe9\x95\xbf" : "")
+                             + "\xef\xbc\x89  \xe2\x80\x94  \xe8\xbf\x99\xe4\xbc\x9a\xe8\xb0\x83"
+                               "\xe7\x94\xa8\xe4\xbd\xa0\xe7\x9a\x84\xe5\xa3\xb0\xe9\x9f\xb3"
+                               "\xe7\x94\x9f\xe6\x88\x90\xe6\x9c\x8d\xe5\x8a\xa1\xef\xbc\x8c"
+                               "\xe9\x9c\x80\xe8\xa6\x81\xe5\x87\xa0\xe7\xa7\x92\xe3\x80\x82",
+                             juce::dontSendNotification);
+        else
+            genBar_.setText ("generate \"" + prompt + "\"  ("
+                             + juce::String (seconds, 1) + " s"
+                             + (clamped ? ", capped" : "") + ")  -  this calls your "
+                             + "sound-generation service and takes a few seconds.",
+                             juce::dontSendNotification);
+
         genBar_.setVisible (true);
         genAllow_.setVisible (true);
         genDeny_.setVisible (true);
@@ -1075,9 +1139,15 @@ private:
 
         // The question goes in the log too, so a user who scrolled away - or
         // who has the tool steps hidden - still has it on the record.
-        push (AiLog::Kind::note, "waiting for your answer above: generate this sound, "
-                                 "or build it with the synth?");
-        setStatus ("waiting for your go-ahead...");
+        push (AiLog::Kind::note,
+              zh ? "\xe7\xad\x89\xe4\xbd\xa0\xe5\x9c\xa8\xe4\xb8\x8a\xe6\x96\xb9\xe9\x80\x89"
+                   "\xe6\x8b\xa9\xef\xbc\x9a\xe7\x94\x9f\xe6\x88\x90\xe8\xbf\x99\xe4\xb8\xaa"
+                   "\xe5\xa3\xb0\xe9\x9f\xb3\xef\xbc\x8c\xe8\xbf\x98\xe6\x98\xaf\xe7\x94\xa8"
+                   "\xe5\x90\x88\xe6\x88\x90\xe5\x99\xa8\xe5\x81\x9a\xef\xbc\x9f"
+                 : "waiting for your answer above: generate this sound, "
+                   "or build it with the synth?");
+        setStatus (zh ? "\xe7\xad\x89\xe5\xbe\x85\xe4\xbd\xa0\xe7\x9a\x84\xe7\xa1\xae\xe8\xae\xa4..."
+                      : "waiting for your go-ahead...");
 
         // Published the way every other clickable rectangle in this editor is:
         // a test has no other way to be sure where a button ended up, and
@@ -1247,6 +1317,10 @@ private:
                    "sample_ filter_1_ filter_2_ distortion_ chorus_ phaser_ flanger_ "
                    "eq_ compressor_ delay_ reverb_ env_1_ .. env_6_ lfo_1_ .. lfo_8_ "
                    "random_ macro_ voice_ portamento_ polyphony_.\n"
+                   "Reply in the language the user is writing in. Chinese in, Chinese "
+                   "out; English in, English out. The parameter names, enum labels and "
+                   "tool names stay English whatever the prose does, because those are "
+                   "the literal strings the synth accepts.\n"
                    "Always read before writing: use list (a prefix narrows it) to see "
                    "ranges, units and enum labels - a numeric value must fit the range, "
                    "enum choices are written as label, not value. Levels are in dB. "
