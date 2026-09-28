@@ -66,26 +66,28 @@ target_sources(ErraSynth PRIVATE
 # synth_gui_interface.cpp (which builds FullInterface) and
 # border_bounds_constrainer.cpp (used by the editor window).
 #
-# ---- ErraSynth engine split into four layers (round 1: CMake-only) ----
-# Round 1 of the engine refactor only changes *which variable* owns each vital
-# source file.  No file moves, no source edits, no include-path changes, and -
-# deliberately - still a single compiled target with the same object set and
-# order as before, so the compiled result is unchanged.
+# ---- ErraSynth engine split into layers ----
+# The engine is no longer one blob.  Each layer below is a real CMake archive, so
+# "this layer does not depend on the layers above it" is checked by the linker on
+# every build instead of being asserted in a comment.  No vital source file was
+# moved or edited to get here; only the ownership in this file changed.
 #
-# Why not four real CMake targets yet?  Every layer would inherit the same
-# include dirs, and modules/ reaches into all of them via flat includes, so four
-# libraries would produce the same objects with more moving parts.  The point of
-# round 1 is to make the *ownership* explicit and checkable; round 2 can promote
-# each variable to its own target once the seams have held.
+#   ErraSynthData         framework/ + lookups/ + utilities/
+#   ErraSynthFilters      filters/                     17 files, largest leaf
+#   ErraSynthProducers    producers/                    2 files
+#   ErraSynthModulators   modulators/                   5 files
+#   ErraSynthDsp          effects/                      6 files, sits on filters/
+#   ErraSynth (main)      common/ + modules/ + effects_engine/ + synth_engine/
+#                         + Source/  - the wiring, which reaches into every layer
 #
-#   errasynth_core    framework/                     the Processor base + routing
-#   errasynth_data    lookups/ + utilities/          containers + generic helpers
-#   errasynth_dsp     producers+modulators+filters+effects   the algorithms
-#   errasynth_engine  modules/ + effects_engine/ + synth_engine/   the wiring
+# The three DSP leaves (filters / producers / modulators) are separate archives
+# because of a measured seam, not a guess: at the header level the entire DSP
+# layer has exactly one cross-family edge - effects/ -> filters/ - and none
+# between the three leaves.  Splitting there is what makes parallel work on them
+# possible without stepping on each other.
 #
-# Dependencies run strictly downward (engine -> dsp -> data -> core).  The glue
-# layer (modules/) is deliberately kept whole: it is the only place that knows
-# how the pieces are wired together and cannot be split further.
+# The glue layer (modules/) is deliberately kept whole: it is the only place that
+# knows how the pieces are wired together and cannot be split further.
 #
 # ★★ THREE FILE LANDMINES.  Measured, not guessed - each one cost a build.
 #
@@ -165,16 +167,15 @@ file(GLOB_RECURSE ERRA_SYNTH_COMMON_SOURCES CONFIGURE_DEPENDS
 # reorder has been shown to break anything.
 target_sources(ErraSynth PRIVATE
     ${ERRA_SYNTH_COMMON_SOURCES}
-    ${ERRA_SYNTH_EFFECTS_SOURCES}
     ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}
-    ${ERRA_SYNTH_FILTERS_SOURCES}
-    ${ERRA_SYNTH_MODULATORS_SOURCES}
     ${ERRA_SYNTH_ENGINE_SOURCES}
-    ${ERRA_SYNTH_PRODUCERS_SOURCES}
     ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES})
-# ERRA_SYNTH_CORE_SOURCES / _DATA_SOURCES / _UTILITIES_SOURCES are NOT listed
-# here any more: they are compiled into the ErraSynthData archive (see above) and
-# arrive through target_link_libraries below.
+# The eight engine variables that no longer appear here are compiled into the
+# ErraSynthData / ErraSynthFilters / ErraSynthProducers / ErraSynthModulators /
+# ErraSynthDsp archives (see below) and arrive through target_link_libraries.
+# What is left is the main target's own code: common/ (serialisation + parameter
+# names), modules/ (the wiring, which reaches into every layer below), and the
+# two engine entry points.
 
 # ---- zstd (decompress-only) ----
 # Needed to inflate the zstd frame inside Serum 2's .SerumPreset container.
@@ -243,51 +244,95 @@ endforeach()
 #               no-op stub so the interface compiles without firebase
 set(ERRA_SYNTH_LAYER_DEFS __SSE2__=1 NO_AUTH=1)
 
-# ---- errasynth_data: a real static library (round 2 of the split) ----
+# ---- errasynth_data / errasynth_dsp: real static libraries (rounds 2 and 3) ----
 # Round 1 made the file ownership explicit but kept a single compiled target.
-# Round 2 promotes the bottom layer to an actual library, which is the point of
-# the exercise: it proves the framework/lookups/utilities trio has no upward
-# dependency on the layers above it.  If it did, this target would not link.
+# Round 2 promoted the bottom layer to a real library.  Round 3 finishes the DSP
+# layer.  The point of all of it: a layer's "no upward dependency" claim should be
+# enforced by the linker, not asserted in a comment.  If a layer reaches back up,
+# the link fails and the build tells us.
 #
-# framework + lookups + utilities live in ONE library on purpose: framework's
+# The layer stack, bottom to top (an arrow means "links against"):
+#
+#     ErraSynthData      framework/ + lookups/ + utilities/
+#         ^      ^      ^
+#         |      |      |
+#     Filters  Producers  Modulators     three independent DSP leaves
+#         ^
+#         |
+#     ErraSynthDsp       effects/  (the only DSP dir that depends on filters/)
+#         ^
+#         |
+#     ErraSynth          main target: common/ + modules/ + effects_engine/
+#                        + synth_engine/ + Source/
+#
+# Why four archives instead of one big DSP archive: measured, not guessed.  At the
+# header level only ONE cross-family edge exists in the whole DSP layer:
+#
+#     effects/*.h  ->  filters/{linkwitz_riley, one_pole, phaser}_filter.h   (x4)
+#
+# producers/, modulators/ and filters/ have zero cross-family includes between
+# them.  Splitting along that measured seam gives three archives that can be
+# compiled (and edited) in parallel, plus one for effects on top.
+#
+# framework + lookups + utilities deliberately share ONE archive: framework's
 # synth_module.cpp includes smooth_value.h and value_switch.h (both in
 # utilities/), while utilities/*.cpp include framework's utils.h - a genuine
-# two-way cycle at the .cpp level.  Splitting them into two libraries would need
-# CMake to link them against each other, which static libraries tolerate but do
-# not guarantee.  Keeping the cycle inside one archive is honest and stable.
+# two-way cycle at the .cpp level (the header layer is clean).  Two separate
+# libraries would have to link against each other, which static libraries
+# tolerate but do not guarantee.  Keeping the cycle inside one archive is honest
+# and stable.
 #
-# The archive is named ErraSynthData (not errasynth_data) so the output file
-# sorts next to ErraSynth_SharedCode in the build tree.
-add_library(ErraSynthData STATIC
+# The archives are named ErraSynth<Layer> (not errasynth_<layer>) so they sort
+# next to ErraSynth_SharedCode in the build tree.
+#
+# Every engine library needs the same four things, so they are applied in one
+# place rather than repeated per target (they drifted once already - see the
+# landmine note about include paths and BinaryData.h):
+#   - the flat include paths of every vital directory
+#   - the ABI-affecting macros (__SSE2__, NO_AUTH)
+#   - the same JUCE modules the main target uses, purely so those include paths
+#     arrive; a bare add_library() does not inherit them
+#   - ErraSynthBinaryData, because vital_compat/JuceHeader.h includes the
+#     generated BinaryData.h
+# link_with is deliberately PRIVATE: these are implementation details of the
+# final plugin, and vital's flat include directories must not leak into the JUCE
+# targets (which would happen if they were PUBLIC).
+function(erra_add_engine_library name link_with)
+    add_library(${name} STATIC ${ARGN})
+    target_include_directories(${name} PRIVATE ${ERRA_SYNTH_LAYER_INCLUDES})
+    target_compile_definitions(${name} PRIVATE ${ERRA_SYNTH_LAYER_DEFS})
+    target_link_libraries(${name}
+        PRIVATE ${link_with}
+                juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
+                juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
+                juce::juce_audio_devices
+                ErraSynthBinaryData
+        PUBLIC juce::juce_recommended_config_flags)
+    set_target_properties(${name} PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        # MSVC needs the same runtime as the main target or the link fails with
+        # LNK2038 (RuntimeLibrary mismatch).
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+endfunction()
+
+erra_add_engine_library(ErraSynthData ""
     ${ERRA_SYNTH_CORE_SOURCES}        # framework/  - the Processor base + routing
     ${ERRA_SYNTH_DATA_SOURCES}        # lookups/    - wavetable + wave frame
     ${ERRA_SYNTH_UTILITIES_SOURCES})  # utilities/  - smooth_value, portamento, ...
 
-target_include_directories(ErraSynthData PRIVATE ${ERRA_SYNTH_LAYER_INCLUDES})
-target_compile_definitions(ErraSynthData PRIVATE ${ERRA_SYNTH_LAYER_DEFS})
-# The data layer still includes <juce_core/juce_core.h> indirectly (Source/
-# vital_compat/JuceHeader.h), and those include paths only arrive through a JUCE
-# module target.  Link the same module set the main target uses so the compile
-# line matches - this is about include paths and compile definitions, not about
-# pulling in symbols (a STATIC library records its dependencies for the final
-# link, which is what we want here anyway).
-target_link_libraries(ErraSynthData
-    PRIVATE juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
-            juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
-            juce::juce_audio_devices
-            # vital_compat/JuceHeader.h also pulls in the generated BinaryData.h,
-            # whose include dir only arrives through this target.
-            ErraSynthBinaryData
-    PUBLIC juce::juce_recommended_config_flags)
-set_target_properties(ErraSynthData PROPERTIES
-    CXX_STANDARD 17
-    CXX_STANDARD_REQUIRED ON
-    # MSVC needs the same runtime as the main target or the link fails with
-    # LNK2038 (RuntimeLibrary mismatch).
-    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-# The archive itself is an implementation detail: the main target links it, and
-# nothing outside this build should see its include paths (they are vital's flat
-# directories, which would leak into juce targets if PUBLIC).
+# The three DSP leaves.  All three depend on the data layer and nothing else.
+erra_add_engine_library(ErraSynthFilters ErraSynthData
+    ${ERRA_SYNTH_FILTERS_SOURCES})     # filters/    17 files - the largest leaf
+erra_add_engine_library(ErraSynthProducers ErraSynthData
+    ${ERRA_SYNTH_PRODUCERS_SOURCES})   # producers/   2 files - oscillators, samples
+erra_add_engine_library(ErraSynthModulators ErraSynthData
+    ${ERRA_SYNTH_MODULATORS_SOURCES})  # modulators/  5 files - envelopes, LFOs
+
+# effects/ sits above filters/ (it includes three filter headers), so it gets its
+# own archive rather than joining a leaf.
+erra_add_engine_library(ErraSynthDsp "ErraSynthFilters;ErraSynthData"
+    ${ERRA_SYNTH_EFFECTS_SOURCES})     # effects/     6 files - reverb, delay, ...
 
 target_include_directories(ErraSynth PRIVATE ${ERRA_SYNTH_LAYER_INCLUDES})
 
@@ -325,6 +370,7 @@ target_compile_definitions(ErraSynth PUBLIC
 
 target_link_libraries(ErraSynth
     PRIVATE ErraSynthData
+            ErraSynthFilters ErraSynthProducers ErraSynthModulators ErraSynthDsp
             juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
             juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
             juce::juce_audio_devices
