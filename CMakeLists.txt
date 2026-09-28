@@ -65,10 +65,116 @@ target_sources(ErraSynth PRIVATE
 # everything in common/ and synthesis/ is compiled, including
 # synth_gui_interface.cpp (which builds FullInterface) and
 # border_bounds_constrainer.cpp (used by the editor window).
-file(GLOB_RECURSE VITAL_ENGINE_SOURCES CONFIGURE_DEPENDS
-    "${VITAL_SRC}/src/common/*.cpp"
-    "${VITAL_SRC}/src/synthesis/*.cpp")
-target_sources(ErraSynth PRIVATE ${VITAL_ENGINE_SOURCES})
+#
+# ---- ErraSynth engine split into four layers (round 1: CMake-only) ----
+# Round 1 of the engine refactor only changes *which variable* owns each vital
+# source file.  No file moves, no source edits, no include-path changes, and -
+# deliberately - still a single compiled target with the same object set and
+# order as before, so the compiled result is unchanged.
+#
+# Why not four real CMake targets yet?  Every layer would inherit the same
+# include dirs, and modules/ reaches into all of them via flat includes, so four
+# libraries would produce the same objects with more moving parts.  The point of
+# round 1 is to make the *ownership* explicit and checkable; round 2 can promote
+# each variable to its own target once the seams have held.
+#
+#   errasynth_core    framework/                     the Processor base + routing
+#   errasynth_data    lookups/ + utilities/          containers + generic helpers
+#   errasynth_dsp     producers+modulators+filters+effects   the algorithms
+#   errasynth_engine  modules/ + effects_engine/ + synth_engine/   the wiring
+#
+# Dependencies run strictly downward (engine -> dsp -> data -> core).  The glue
+# layer (modules/) is deliberately kept whole: it is the only place that knows
+# how the pieces are wired together and cannot be split further.
+#
+# ★★ THREE FILE LANDMINES.  Measured, not guessed - each one cost a build.
+#
+#  1. synthesis/synth_engine/sound_engine.{h,cpp} IS load-bearing.  There are two
+#     SoundEngine implementations, and they are NOT interchangeable:
+#
+#       effects_engine/sound_engine.cpp  384 lines  overrides processWithInput()
+#       synth_engine/sound_engine.cpp    407 lines  overrides process()          <-- the one that works
+#
+#     framework/processor.h:141 makes `process(int)` pure virtual, and :142 gives
+#     `processWithInput` a default body that is a VITAL_ASSERT(false).  So a
+#     SoundEngine that only overrides processWithInput never actually runs the
+#     engine.  It still COMPILES - which is what makes this so easy to get wrong.
+#
+#     Excluding synth_engine/ (a plausible-looking "dead code" cleanup) built
+#     cleanly, linked cleanly, and still reported 808 engine params - but the
+#     live control map silently collapsed from 786 to 684: the whole osc_*,
+#     sample_* and sub_* families were never created.  No warning anywhere.
+#
+#     ⇒ Keep synth_engine/ in the build.  Do NOT "deduplicate" these two files.
+#
+#  2. OBJECT ORDER.  MSVC links objects in the order CMake emits them, and this
+#     list is the emission order.  Keep it the single-GLOB alphabetical order the
+#     pre-split build used (common/, then synthesis/{effects, effects_engine,
+#     filters, framework, lookups, modulators, modules, producers, synth_engine,
+#     utilities}/).  Reordering it is not proven harmful on its own, but it was
+#     not proven safe either - and it is free to preserve.
+#
+#  3. param_coverage.py's default output is OFFLINE.  It parses source text; it
+#     does not run the engine, so it cannot see landmine 1 at all - both builds
+#     printed identical numbers.  The only honest completeness check is live:
+#         python tools/param_coverage.py --live
+#     or read the `controls` field from the control server's hello reply.
+#     Expect 808 params (engine table) and 786 controls (live map) on 0.4.0.
+
+# One GLOB per synthesis subdirectory, named after the directory, so the layer a
+# file belongs to is readable at a glance and the order stays trivial to keep.
+# Grouping here (for reading) is separate from ordering below (which is
+# load-bearing - see landmine 2).
+
+# ---- errasynth_engine layer ----
+file(GLOB_RECURSE ERRA_SYNTH_ENGINE_SOURCES CONFIGURE_DEPENDS
+    "${VITAL_SRC}/src/synthesis/modules/*.cpp")
+file(GLOB_RECURSE ERRA_SYNTH_SYNTH_ENGINE_SOURCES CONFIGURE_DEPENDS
+    "${VITAL_SRC}/src/synthesis/synth_engine/*.cpp")
+
+# ---- errasynth_dsp layer ----
+file(GLOB_RECURSE ERRA_SYNTH_PRODUCERS_SOURCES CONFIGURE_DEPENDS
+    "${VITAL_SRC}/src/synthesis/producers/*.cpp")
+file(GLOB_RECURSE ERRA_SYNTH_MODULATORS_SOURCES CONFIGURE_DEPENDS
+    "${VITAL_SRC}/src/synthesis/modulators/*.cpp")
+file(GLOB_RECURSE ERRA_SYNTH_FILTERS_SOURCES CONFIGURE_DEPENDS
+    "${VITAL_SRC}/src/synthesis/filters/*.cpp")
+file(GLOB_RECURSE ERRA_SYNTH_EFFECTS_SOURCES CONFIGURE_DEPENDS
+    "${VITAL_SRC}/src/synthesis/effects/*.cpp")
+
+# ---- errasynth_data layer ----
+file(GLOB_RECURSE ERRA_SYNTH_CORE_SOURCES CONFIGURE_DEPENDS
+    "${VITAL_SRC}/src/synthesis/framework/*.cpp")
+file(GLOB_RECURSE ERRA_SYNTH_DATA_SOURCES CONFIGURE_DEPENDS
+    "${VITAL_SRC}/src/synthesis/lookups/*.cpp")
+file(GLOB_RECURSE ERRA_SYNTH_UTILITIES_SOURCES CONFIGURE_DEPENDS
+    "${VITAL_SRC}/src/synthesis/utilities/*.cpp")
+file(GLOB_RECURSE ERRA_SYNTH_EFFECTS_ENGINE_SOURCES CONFIGURE_DEPENDS
+    "${VITAL_SRC}/src/synthesis/effects_engine/*.cpp")
+
+# common/ (synth_base, synth_parameters, load_save, synth_constants, wavetable/)
+# belongs with the engine layer: it is the serialisation + parameter-name layer
+# and is wired directly by PluginProcessor.
+file(GLOB_RECURSE ERRA_SYNTH_COMMON_SOURCES CONFIGURE_DEPENDS
+    "${VITAL_SRC}/src/common/*.cpp")
+
+# The order below reproduces the object order of the pre-split single GLOB
+# (common/, then synthesis/{effects, effects_engine, filters, framework,
+# lookups, modulators, modules, producers, synth_engine, utilities}/).  See
+# landmine 2 above: it is kept because it is free to keep, not because a
+# reorder has been shown to break anything.
+target_sources(ErraSynth PRIVATE
+    ${ERRA_SYNTH_COMMON_SOURCES}
+    ${ERRA_SYNTH_EFFECTS_SOURCES}
+    ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}
+    ${ERRA_SYNTH_FILTERS_SOURCES}
+    ${ERRA_SYNTH_CORE_SOURCES}
+    ${ERRA_SYNTH_DATA_SOURCES}
+    ${ERRA_SYNTH_MODULATORS_SOURCES}
+    ${ERRA_SYNTH_ENGINE_SOURCES}
+    ${ERRA_SYNTH_PRODUCERS_SOURCES}
+    ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES}
+    ${ERRA_SYNTH_UTILITIES_SOURCES})
 
 # ---- zstd (decompress-only) ----
 # Needed to inflate the zstd frame inside Serum 2's .SerumPreset container.

@@ -27,3 +27,6 @@ tools/mcp_err.txt
 Thumbs.db
 *.swp
 *~
+
+# local refactor scratch (baseline exe/binaries, not for the repo)
+_refactor_baseline/
