@@ -129,6 +129,17 @@ namespace osui
             aiShowProcess_ = on; save();
         }
 
+        // Whether the AI page's two connection rows are unfolded. Open by
+        // default, because a first run has fields to fill in - and remembered
+        // afterwards, because once they are filled there is nothing left to
+        // read there and the log is worth the room.
+        bool aiSettingsOpen() const { return aiSettingsOpen_; }
+        void setAiSettingsOpen (bool on)
+        {
+            if (aiSettingsOpen_ == on) return;
+            aiSettingsOpen_ = on; save();
+        }
+
         // The three sample libraries the tools can browse and load from. An
         // empty string means "find it the usual way" - the env hook, then the
         // standard install location - so a user only types a path when the
@@ -172,6 +183,11 @@ namespace osui
                 aiKey_ = obj->getProperty ("aiKey").toString();
             if (obj->hasProperty ("aiShowProcess"))
                 aiShowProcess_ = (bool) obj->getProperty ("aiShowProcess");
+            // Guards a default that is ON, which is why the test above matters:
+            // an existing user's file has no such key, and reading it blind
+            // would fold their settings away on the next launch.
+            if (obj->hasProperty ("aiSettingsOpen"))
+                aiSettingsOpen_ = (bool) obj->getProperty ("aiSettingsOpen");
 
             if (obj->hasProperty ("genEndpoint"))
                 genEndpoint_ = obj->getProperty ("genEndpoint").toString();
@@ -198,6 +214,7 @@ namespace osui
             obj->setProperty ("aiModel", aiModel_);
             obj->setProperty ("aiKey", aiKey_);
             obj->setProperty ("aiShowProcess", aiShowProcess_);
+            obj->setProperty ("aiSettingsOpen", aiSettingsOpen_);
             obj->setProperty ("genEndpoint", genEndpoint_);
             obj->setProperty ("genModel", genModel_);
             obj->setProperty ("genKey", genKey_);
@@ -217,6 +234,7 @@ namespace osui
         juce::String aiModel_ { "local" };
         juce::String aiKey_;
         bool aiShowProcess_ = false;
+        bool aiSettingsOpen_ = true;
 
         juce::String genEndpoint_;
         juce::String genModel_;

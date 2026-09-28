@@ -177,6 +177,46 @@ private:
 // llama.cpp server and a cloud provider are therefore the same three fields
 // - endpoint, model, key - with different values, and the key is only sent
 // when the user typed one.
+//
+// The disclosure beside the connection rows. A plain juce::Button is the wrong
+// shape here: the shared look-and-feel fills a rounded rectangle for every
+// button, which is far too heavy for a 20px caret. This paints the same
+// triangle the import report draws for its group headers, so the two read as
+// one gesture, and draws it the way the rest of the editor draws glyphs - in
+// paint(), from the component's own bounds.
+class FoldCaret : public juce::Button
+{
+public:
+    FoldCaret() : juce::Button ("settings fold") {}
+
+    void paintButton (juce::Graphics& g, bool highlighted, bool down) override
+    {
+        auto r = getLocalBounds().toFloat();
+
+        // Only the triangle is painted, so the button has no chrome of its own
+        // and the row keeps its flat look. Hover and press brighten it instead
+        // of boxing it.
+        auto col = kBodyText.withAlpha (isEnabled() ? 0.55f : 0.25f);
+        if (down)             col = kHeadingText;
+        else if (highlighted) col = kBodyText;
+
+        const float cx = r.getCentreX();
+        const float cy = r.getCentreY();
+        juce::Path caret;
+        if (getToggleState())
+            caret.addTriangle (cx - 4.5f, cy - 2.5f, cx + 4.5f, cy - 2.5f, cx, cy + 3.5f);
+        else
+            caret.addTriangle (cx - 2.5f, cy - 4.5f, cx - 2.5f, cy + 4.5f, cx + 4.0f, cy);
+
+        g.setColour (col);
+        g.fillPath (caret);
+    }
+
+    // The caret is the whole of the control, so it must not be clipped to a
+    // smaller hit area than it draws.
+    bool hitTest (int, int) override { return true; }
+};
+
 class AiPage : public juce::Component,
                private juce::Thread,
                private juce::Timer
@@ -223,6 +263,35 @@ public:
         send_.setButtonText ("SEND");
         send_.onClick = [this] { send(); };
 
+        // The disclosure for the two connection rows. The caret is painted from
+        // the toggle state rather than being a text glyph, and the same triangle
+        // appears on the import report's group headers - so opening a group and
+        // opening the settings read as the same gesture.
+        addAndMakeVisible (settingsFold_);
+        settingsFold_.setTooltip ("Show or hide the connection settings");
+        // A Button does not flip its own state unless it is told to; without
+        // this the click runs the handler with the old value and the row never
+        // folds. The toggle state is the single source of truth for the fold,
+        // which is also what the caret is painted from.
+        settingsFold_.setClickingTogglesState (true);
+        settingsFold_.setToggleState (UiSettings::get().aiSettingsOpen(),
+                                      juce::dontSendNotification);
+        settingsFold_.onClick = [this]
+        {
+            const bool open = settingsFold_.getToggleState();
+            UiSettings::get().setAiSettingsOpen (open);
+            applySettingsFold (open);
+        };
+        // The stored preference is applied once here so the page opens in the
+        // state the user left it in, and never again from the constructor.
+        applySettingsFold (UiSettings::get().aiSettingsOpen());
+
+        addChildComponent (summary_);
+        summary_.setFont (labelFont (12.0f));
+        summary_.setColour (juce::Label::textColourId, kOffText);
+        summary_.setJustificationType (juce::Justification::centredLeft);
+        summary_.setInterceptsMouseClicks (false, false);
+
         // The three connection fields. The endpoint may be a base URL (the
         // /v1/chat/completions suffix is added for you) or the full path.
         for (auto* ed : { &endpointEditor_, &modelEditor_, &keyEditor_ })
@@ -248,7 +317,10 @@ public:
         if (const char* forced = std::getenv ("ERRA_SYNTH_AI_ENDPOINT"))
             endpointEditor_.setText (juce::String (forced), juce::dontSendNotification);
         endpointEditor_.onTextChange = [this]
-        { UiSettings::get().setAiEndpoint (endpointEditor_.getText()); };
+        {
+            UiSettings::get().setAiEndpoint (endpointEditor_.getText());
+            refreshSummary();
+        };
         modelEditor_.onTextChange = [this]
         { UiSettings::get().setAiModel (modelEditor_.getText()); };
         keyEditor_.onTextChange = [this] { UiSettings::get().setAiKey (keyEditor_.getText()); };
@@ -277,7 +349,10 @@ public:
         if (const char* forced = std::getenv ("ERRA_SYNTH_GEN_ENDPOINT"))
             genEndpointEditor_.setText (juce::String (forced), juce::dontSendNotification);
         genEndpointEditor_.onTextChange = [this]
-        { UiSettings::get().setGenEndpoint (genEndpointEditor_.getText()); };
+        {
+            UiSettings::get().setGenEndpoint (genEndpointEditor_.getText());
+            refreshSummary();
+        };
         genModelEditor_.onTextChange = [this]
         { UiSettings::get().setGenModel (genModelEditor_.getText()); };
         genKeyEditor_.onTextChange = [this]
@@ -369,32 +444,137 @@ public:
         g.fillAll (kPageBg);
     }
 
+    // Fold the two connection rows away, leaving the disclosure and a one-line
+    // summary of what is configured.
+    //
+    // Nothing is cleared when they fold - the fields keep their text and their
+    // onTextChange handlers, so a fold is a display choice and never an edit.
+    // The summary line replaces them because a folded strip that says nothing
+    // would leave the user unable to tell a configured page from an empty one
+    // without unfolding it.
+    void applySettingsFold (bool open)
+    {
+        settingsOpen_ = open;
+        // Spelled as one array of Component pointers rather than a braced list:
+        // these are five different subclasses, and MSVC cannot deduce a common
+        // element type from a list that mixes TextEditors with a Label.
+        juce::Component* rows[] = { &endpointEditor_, &modelEditor_, &keyEditor_,
+                                    &genEndpointEditor_, &genModelEditor_,
+                                    &genKeyEditor_, &genSeconds_, &genSecondsLabel_ };
+        for (auto* c : rows)
+            c->setVisible (open);
+        refreshSummary();
+        resized();
+        repaint();
+    }
+
+    // The fold's published rectangle, written from resized() rather than from
+    // applySettingsFold(). The constructor calls the latter before the page has
+    // any bounds, so a trace taken there reports a 0x0 rectangle at the window
+    // corner - and a test aiming at it clicks the frame instead of the caret.
+    // resized() runs once the layout is real and again on every fold, so this
+    // is both the first correct reading and the one that follows a click.
+    //
+    // Composed through the page's own screen position instead of calling
+    // getScreenBounds() on the caret: a page that is not the selected tab has
+    // no peer of its own, and the accessor then falls back to local bounds -
+    // which is a rectangle in the top-left of the window, the one place the
+    // caret certainly is not. Every other trace in this file publishes absolute
+    // screen coordinates, so this one has to as well.
+    void traceFold()
+    {
+        if (! isShowing())
+            return;
+
+        const auto here = getScreenBounds();
+        const auto box = settingsFold_.getBounds();
+        const juce::Rectangle<int> screen (here.getX() + box.getX(),
+                                           here.getY() + box.getY(),
+                                           box.getWidth(), box.getHeight());
+        moddrag::trace ("aifold      screen " + screen.toString()
+                        + "   open " + juce::String (settingsOpen_ ? 1 : 0));
+    }
+
+    // Pull the summary line from the fields. Called on every edit as well as on
+    // a fold, so unfolding after a change never shows the previous state.
+    void refreshSummary()
+    {
+        summary_.setText (settingsSummary(), juce::dontSendNotification);
+    }
+
+    // One line that survives the fold: which chat model and which audio model
+    // are pointed at. Built from the live fields, so it cannot disagree with
+    // them, and built to a fixed shape so its length does not shift the layout.
+    juce::String settingsSummary() const
+    {
+        const juce::String chat = endpointEditor_.getText().trim();
+        const juce::String gen = genEndpointEditor_.getText().trim();
+
+        juce::String s = "chat: ";
+        s << (chat.isEmpty() ? juce::String ("not set") : chat);
+        s << "     audio: ";
+        s << (gen.isEmpty() ? juce::String ("off") : gen);
+        return s;
+    }
+
+    // Late enough that the page has a peer and a real screen position, and
+    // early enough that a test launching with ERRA_SYNTH_TAB=AI sees the caret
+    // without having to poke the window first. resized() alone is not enough:
+    // it can run while the page is still detached, and traceFold() declines to
+    // publish a rectangle it cannot place.
+    void parentHierarchyChanged() override
+    {
+        juce::Component::parentHierarchyChanged();
+        traceFold();
+    }
+
     void resized() override
     {
         auto r = getLocalBounds().reduced (8);
 
-        // Two connection rows: the chat model on top, the sound-generation
-        // model under it. Keeping them on separate rows rather than one long
-        // row of six boxes makes it obvious they are two different services -
-        // which is the whole point of them being separate fields.
-        auto settings = r.removeFromTop (24);
-        keyEditor_.setBounds (settings.removeFromRight (160));
-        modelEditor_.setBounds (settings.removeFromRight (180));
-        settings.removeFromRight (6);
-        endpointEditor_.setBounds (settings);
+        // The disclosure sits at the very left of the first row, and the two
+        // rows to its right. When folded the first row shrinks to a strip and
+        // the second row is not reserved at all, so the log gets the room back.
+        const int foldW = 20;
+        const int rowH = 24;
 
-        r.removeFromTop (3);
-        auto genRow = r.removeFromTop (24);
-        // The cap field is a number, so it gets a number's width and sits where
-        // the key does above; the label in front of it is what stops "8" from
-        // being read as a port or a version.
-        genSeconds_.setBounds (genRow.removeFromRight (44));
-        genSecondsLabel_.setBounds (genRow.removeFromRight (38));
-        genRow.removeFromRight (4);
-        genKeyEditor_.setBounds (genRow.removeFromRight (160));
-        genModelEditor_.setBounds (genRow.removeFromRight (180));
-        genRow.removeFromRight (6);
-        genEndpointEditor_.setBounds (genRow);
+        if (! settingsOpen_)
+        {
+            auto strip = r.removeFromTop (rowH);
+            settingsFold_.setBounds (strip.removeFromLeft (foldW));
+            summary_.setBounds (strip);
+            summary_.setVisible (true);
+        }
+        else
+        {
+            summary_.setVisible (false);
+
+            // Two connection rows: the chat model on top, the sound-generation
+            // model under it. Keeping them on separate rows rather than one long
+            // row of six boxes makes it obvious they are two different services -
+            // which is the whole point of them being separate fields.
+            auto settings = r.removeFromTop (rowH);
+            settingsFold_.setBounds (settings.removeFromLeft (foldW));
+            settings.removeFromLeft (4);
+            keyEditor_.setBounds (settings.removeFromRight (160));
+            modelEditor_.setBounds (settings.removeFromRight (180));
+            settings.removeFromRight (6);
+            endpointEditor_.setBounds (settings);
+
+            r.removeFromTop (3);
+            auto genRow = r.removeFromTop (rowH);
+            genRow.removeFromLeft (foldW + 4);      // clear of the disclosure
+            // The cap field is a number, so it gets a number's width and sits where
+            // the key does above; the label in front of it is what stops "8" from
+            // being read as a port or a version.
+            genSeconds_.setBounds (genRow.removeFromRight (44));
+            genSecondsLabel_.setBounds (genRow.removeFromRight (38));
+            genRow.removeFromRight (4);
+            genKeyEditor_.setBounds (genRow.removeFromRight (160));
+            genModelEditor_.setBounds (genRow.removeFromRight (180));
+            genRow.removeFromRight (6);
+            genEndpointEditor_.setBounds (genRow);
+        }
 
         r.removeFromTop (4);
         auto statusRow = r.removeFromBottom (18);
@@ -423,6 +603,9 @@ public:
 
         r.removeFromBottom (4);
         log_.setBounds (r);
+
+        // Last, so the rectangle published is the one this pass just laid out.
+        traceFold();
     }
 
 private:
@@ -1436,6 +1619,13 @@ private:
     juce::ToggleButton process_;
     juce::TextEditor input_;
     juce::TextButton send_ { "SEND" };
+
+    // The disclosure for the connection rows and the line shown in their place
+    // when they are folded away.
+    FoldCaret settingsFold_;
+    juce::Label summary_;
+    bool settingsOpen_ = true;
+
     juce::TextEditor endpointEditor_, modelEditor_, keyEditor_;
 
     // The sound-generation connection and its ceiling.

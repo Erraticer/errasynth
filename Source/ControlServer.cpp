@@ -518,7 +518,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
             Json{{"cmd", "generate"}, {"args", "prompt, seconds?, name?, path?, endpoint?, model?, key?"},
                                      {"does", "ask the sound-generation service for a short clip and load it into the sample oscillator"}},
             Json{{"cmd", "preset"}, {"does", "current preset name"}},
-            Json{{"cmd", "settings"}, {"args", "flagImportGaps? | serumDir? | serum2Dir? | vitalDir? | genEndpoint? | genModel? | genKey? | genMaxSeconds?"}, {"does", "read (and optionally set) the editor preferences in settings.json"}},
+            Json{{"cmd", "settings"}, {"args", "flagImportGaps? | serumDir? | serum2Dir? | vitalDir? | genEndpoint? | genModel? | genKey? | genMaxSeconds? | aiSettingsOpen?"}, {"does", "read (and optionally set) the editor preferences in settings.json"}},
             Json{{"cmd", "note"}, {"args", "action=on|off|allOff, note, velocity, channel?"}, {"does", "play the built-in keyboard so you can audition"}},
             Json{{"cmd", "watch"}, {"args", "on, hz?, prefix?"}, {"does", "push {\"event\":\"changed\"} lines as values move"}},
             Json{{"cmd", "ping"}, {"does", "liveness"}}
@@ -1540,8 +1540,8 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
         if (r.note.isNotEmpty())
             b["detail"] = r.note.toStdString();
         b["landed_in"] = "sample";
-        b["note"] = "loaded into the sample oscillator; sample_on, sample_level and "
-                    "sample_destination were set so it is audible";
+        b["note"] = "loaded into the sample oscillator; sample_on, sample_level, "
+                    "sample_destination and filter_1_on were set so it is audible";
         return finish (b);
     }
 
@@ -1579,6 +1579,16 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
         if (request.count ("genMaxSeconds") && request["genMaxSeconds"].is_number())
             prefs.setGenMaxSeconds (request["genMaxSeconds"].get<int>());
 
+        // Whether the AI page shows its two connection rows. It is a display
+        // choice rather than a connection, but it lives in the same file, and
+        // exposing it here is what lets the fold be tested without a click.
+        if (request.count ("aiSettingsOpen"))
+        {
+            const Json& v = request["aiSettingsOpen"];
+            const bool on = v.is_boolean() ? v.get<bool>() : (v.is_number() && v.get<float>() != 0.0f);
+            prefs.setAiSettingsOpen (on);
+        }
+
         Json b;
         b["flagImportGaps"] = prefs.flagImportGaps();
         b["serumDir"] = prefs.serumDir().toStdString();
@@ -1589,6 +1599,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
         b["genKeyLength"] = prefs.genKey().length();
         b["genConfigured"] = prefs.genEndpoint().isNotEmpty();
         b["genMaxSeconds"] = prefs.genMaxSeconds();
+        b["aiSettingsOpen"] = prefs.aiSettingsOpen();
         b["file"] = osui::UiSettings::file().getFullPathName().toStdString();
         return finish (b);
     }
