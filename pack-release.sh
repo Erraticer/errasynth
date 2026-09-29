@@ -4,13 +4,24 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ART="C:/osb/ErraSynth_artefacts/Release"
+# Build tree: override with ERRA_BUILD_TREE for per-line worktrees, same
+# convention as sync-build.sh (e.g. ERRA_BUILD_TREE="D:/osb-agent-preset").
+ART="${ERRA_BUILD_TREE:-C:/osb}/ErraSynth_artefacts/Release"
 
 VERSION=$(sed -n 's/^project(ErraSynth VERSION \(.*\))$/\1/p' "$ROOT/CMakeLists.txt" | head -1)
 HASH=$(git -C "$ROOT" rev-parse --short HEAD)
 BRANCH=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)
 DATE=$(date +%Y-%m-%d)
-DIR="$ROOT/releases/ErraSynth_v${VERSION}_${HASH}_${DATE}"
+# Which editor got built into these artefacts. Two builds of the same commit
+# differ only by this, so the folder has to say which one it is or the two are
+# indistinguishable a week later.
+UI=$(grep -m1 '^ERRA_SYNTH_OFFICIAL_UI:' "$(dirname "$ART")/../CMakeCache.txt" 2>/dev/null \
+     | sed 's/.*=//' || true)
+case "${UI:-OFF}" in
+  ON|1|TRUE|true) UI_TAG="_officialui" ;;
+  *)              UI_TAG="" ;;
+esac
+DIR="$ROOT/releases/ErraSynth_v${VERSION}_${HASH}_${DATE}${UI_TAG}"
 
 if [ -e "$DIR" ]; then
   echo "REFUSING to overwrite existing release folder:"
@@ -59,9 +70,9 @@ Saved presets and AI-browsed presets live in Documents\ErraSynth.
 Optional: SETUP > LIBRARY lets you point at your Serum 1 / Serum 2 /
 Vital preset folders so the AI page can browse and import from them.
 
-AI page: any OpenAI-compatible endpoint works (a local llama.cpp
-server or a cloud provider). Enter endpoint / model / API key on the
-AI tab. Everything the AI changes is applied immediately.
+AI page (bring your own key): any OpenAI-compatible endpoint works.
+Enter the endpoint / model / API key on the AI tab; keys stay on your
+machine. Everything the AI changes is applied immediately.
 EOF
 
 echo "Packed: $DIR"
