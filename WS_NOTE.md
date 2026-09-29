@@ -1,0 +1,181 @@
+# WS_NOTE · ErraSynth·Muse（ws/agent-preset）
+
+> 分支 `ws/agent-preset` ｜ worktree `D:\errasynth-ws\agent-preset` ｜ 合并顺序 2
+> 基线 `baseline-20260929` = `1d1419d`（worktree 开工时 HEAD，`git status` 干净）
+> 开工日期：2026-09-29
+
+## 本线目标（任务卡 WS-B，含原 WS-D）
+
+一个对话 agent 调两类工具：**控制参数**（generate_preset）／**调音频模型**
+（import_wavetable、generate_wavetable）。AI 走 **BYOK 云端 API**，验证闭环纯本地。
+
+| # | 交付物 | 状态 |
+|---|---|---|
+| 1 | `AIProviderLayer`（BYOK；OpenAI 兼容 + Anthropic + Gemini + 自定义 baseURL） | 🟢 **含 P0 易用性补齐，四层验证全绿**；**待主控构建+装机** |
+| 2 | `generate_preset`（文字→预设 JSON，活参数白名单） | ⬜ 未开工 |
+| 3 | `import_wavetable`（任意音频→波表，MVP 零 API） | ⬜ 未开工 |
+| 4 | `generate_wavetable`（文生音频云 API→波表，后挂） | ⬜ 未开工 |
+| 5 | headless 渲染→音频分析→自动修正闭环 | ⬜ 未开工 |
+
+## 当前状态
+
+🟡 **in-progress（2026-09-29）** — 交付物① + P0 代码完成并已四层自验，**未构建、未装机、未跑验收**。
+
+## P0：让①从"能用"到"用户会填"
+
+评估①的**用户路径**后补的 4 件事（都在 `AiPage.h` + `AiProviderProtocol.h` 内）：
+
+| 补的东西 | 解决的用户问题 |
+|---|---|
+| `ConnectionHint` 空态引导面板 | 打开 AI 页看到一片空白输入框，不知道该填什么 |
+| `PresetRow`：4 个 provider 一键填充（local / openai / anthropic / gemini） | 要手打 baseURL + model + 前缀，四个都记不住 |
+| `TEST` 按钮（复用 `provider.complete()` 发一句 `hi`） | 填完不知道对不对，只能发一条真消息试错 |
+| `SEND` → `SEND/STOP` 双态按钮 | 模型慢的时候整个页面卡死，只能关窗口 |
+
+**关键设计**：presets 结构体**故意没有 key 字段**——一键填充只填地址和模型名，
+key 必须用户自己粘。省得"一键"把一个共享 key 填进别人的机器。
+
+### ⚠ P0 期间抓到并修掉的真实缺陷（STOP 不生效）
+
+`abort()` 第一版**真的不工作**，是新增的真实 socket 测试抓到的。排查过程与结论：
+
+| 步骤 | 观察 | 结论 |
+|---|---|---|
+| 1 | 新 live check：`abort()` 后仍等 8.5 s | 复现 |
+| 2 | 加时间戳探测 `createInputStream` | 阻塞 **30 s 全在这里**，`read()` 只用 0 ms |
+| 3 | 查 stub：`/slow` 把**响应头也拖到最后才发** | **stub 错了，不是代码错了** —— 真实 LLM 是"头立刻发、body 慢慢流" |
+| 4 | 修 stub（头先发），重测 | `createInputStream` **59 ms 返回**，阻塞确实在 `read()` |
+| 5 | 再测 `cancel()` | **104 ms 解除阻塞** —— JUCE 头文件没骗人 |
+
+**根因**：原来的"阻塞在 connect"是**测试桩的失真**。代码本身的 `cancel()` 机制从一开始就是对的。
+同时发现我一度引入的"分块读"改动**是错的方向**（`read()` 会返回 0，被当成 EOF 提前退出），
+已回退为 `readBody()`：分块读 + 块间查 `aborted_` 标志 + 收尾再查一次
+（避免"取消落在最后一个块"时把残缺 body 当完整回复交出去）。
+
+**留下来当资产的东西**：`_ws/_cancel_probe.cpp` —— 单独隔离验证
+"`createInputStream` 快不快 / `cancel()` 灵不灵"的探针。下次再怀疑停止机制，直接跑它，不用猜。
+
+## 环境侦察结论
+
+| 项 | 实测 |
+|---|---|
+| worktree HEAD | `1d1419d`，分支 `ws/agent-preset` |
+| JUCE | `D:\errasynth-ws\JUCE`（**8.0.6**）存在 ⇒ worktree 的 `${src}/../JUCE` 能解析，配置不会挂 |
+| `D:\vital` | 存在，非 git（本线不碰） |
+| 构建树 `C:\osb` | 存在，**当前配置指向主 checkout**（`-I` 里是 `...\2026-09-23-20-46-20\...`） |
+| 装机位置 | `D:/Plugins/Erraticer/ErraSynth/ErraSynth.exe`（全局共享，各线测同一个二进制） |
+| 构建/验收脚本 | **不在 git 里**。WS-A 已在 `D:\errasynth-ws\ui-vendor\_ws\` 放了适配版；本线自建 `_ws/`（见下） |
+
+### ⚠ 本线实际动过的文件（务必只提交这些）
+
+```
+ M  Source/ui/AiPage.h          (+~350 / -44)  唯一改动的既有文件（含 P0 面板/按钮）
+ ?? Source/ai/                 新增：AiProviderProtocol.h + AIProvider.h
+ ?? _ws/                       本地脚手架，**不要提交**（.gitignore 未挡 `_ws/`，git add -A 会吃进去）
+```
+
+`_ws/` 里的东西：`_ai_provider_test.cpp/.ps1`、`_ai_provider_juce_check.cpp/.ps1`、
+`_ai_live_check.cpp/.ps1`（**真实 socket**）、`_ai_stub_server.py`（OpenAI 兼容桩）、
+`_build_live_check.ps1`（不启停桩的纯编译版，便于迭代）、
+`_cancel_probe.cpp/.ps1`（**隔离探针**：查 connect 耗时 / cancel 是否真解除阻塞）、
+`_syntax_check_aiPage.py`，以及它们的 log/obj/exe 产物。
+
+## 交付物① 做了什么（AIProviderLayer）
+
+现状：`AiPage::postChat()` 硬编码 OpenAI 兼容形态，无 Anthropic/Gemini。
+
+改动原则：**内部只保留一种形状**（OpenAI chat-completions，本来就是全项目最大公约数），
+Provider 层负责出去时翻译、回来时归一。
+
+| 文件 | 角色 |
+|---|---|
+| `Source/ai/AiProviderProtocol.h` | **纯逻辑，零 JUCE**：方言判定 / URL 拼接 / 请求翻译 / 回复归一。全三方言可离线测 |
+| `Source/ai/AIProvider.h` | 只有 JUCE 那半边：POST + 错误上报。一个 `AIProvider` 结构体，无虚函数 |
+| `Source/ui/AiPage.h` | `postChat()` 改为调 `provider.complete(body)`；`settingsSummary()` 显示识别到的方言 |
+
+要点：
+- **方言由地址决定，不加下拉框** —— 与既有 `AiPage::protocol()`（音频侧 SeedAudio/OpenAI 双方言）同一套规则，避免"同一事实两处可错"。
+- **key 一律走 header，绝不进 URL**（Anthropic `x-api-key`、Gemini `x-goog-api-key`）。
+  Gemini 本可用 `?key=`，故意不用：URL 是会被贴进日志和截图的那一半。
+- **model 只解析一次**再写进请求 —— 否则 body 与 Gemini 的路径可能不一致（那是伪装成拼写错误的 404）。
+- **默认端点行为逐字节不变**：`planFor` 的 OpenAI 分支复刻了原 `endpointUrl()` 的补后缀规则、
+  原错误文案（`could not reach <base>` / `HTTP <n>: <hint>`）。改这里会看起来像本地服务器的锅。
+
+## 自验证据（四层，全部通过）
+
+| 层 | 手段 | 结果 | 日志 |
+|---|---|---|---|
+| 协议层 | `_ws/_ai_provider_test.ps1`（cl 编译 + 运行，零网络零 key） | **RESULT: PASS (125/125)** | `_ws/_ai_provider_test.txt` |
+| 传输层 | `_ws/_ai_provider_juce_check.ps1`（`/c` 只编译，含 JUCE） | **exit=0，obj 已生成** | `_ws/_ai_provider_juce_check.txt` |
+| 集成层 | `_ws/_syntax_check_aiPage.py`（**借用 C:\osb 现成命令行**编译 `ErraSynthEditor.cpp`，输出到本地 scratch） | **exit=0，errorC=0，obj 已生成** | `_ws/_syntax_check_aiPage.txt` |
+| **真实 socket 层** | `_ws/_ai_live_check.ps1`（真链接 juce_core + 真 wininet，打 `_ai_stub_server.py`） | **PASS (11/11)**，3.7 s | `_ws/_ai_live_check.txt` |
+
+真实 socket 层测什么（这是唯一能推翻前三条的一层）：
+正常回复归一化 / 401 带出服务端原话 / 200 非 JSON 被识别为 JSON 错误 /
+空 key 打付费地址**在开 socket 前**就被拦 / **`abort()` 真的切断正在读的请求** /
+**abort 之后的下一个请求仍然正常**（停止标志不残留）。
+
+> 这一层是**故意**写的：它一跑起来就抓到 `abort()` 不生效。详见上面 P0 那节。
+
+集成层两个必须知道的细节：
+1. **不写 `C:\osb` 一个字节** —— 只通过 `ninja -t commands` 读命令数据库，源指本 worktree、输出到 `_ws/_syntax_obj/`。
+2. **反证过**：在 `AiPage.h` 埋 `#error` → 检查确实报 `D:\errasynth-ws\agent-preset\Source\ui\AiPage.h(3) fatal error C1189`，
+   证明它读的是本 worktree 的文件，不是主 checkout 的。
+3. 唯一告警 `PanelLayouts.h(1) warning C4819` 是**既有**告警（该文件本线未碰）。
+
+### 手工跑真实桩（给主控或后续自查用）
+
+```
+# 1. 起桩（/slow 模式：头先发、body 一秒一字节）
+C:\Users\weixi\.workbuddy\binaries\python\envs\default\Scripts\python.exe -u _ws/_ai_stub_server.py 8099 slow
+
+# 2. 跑（stub 常驻时用纯编译脚本重编，不用每次启停桩）
+_ws/_build_live_check.ps1      # 只编译
+_ws/_ai_live_check.exe          # 只运行
+```
+
+桩的模式按路径分：`/v1/chat/completions` 正常、`/slow/...` 流式慢回、`/fail/...` 401、`/notjson/...` 200 HTML。
+`_cancel_probe.exe <timeout_ms> <path>` 可单独量 connect 耗时与 cancel 生效时间。
+
+> ⚠ 本线**没有**跑 `_acceptance.py`（786/808/22-22/exit=0）—— 那要构建+装机+占用实例，
+> 属主控串行职责。**合并前请主控跑**。
+
+## 待主控裁决 / 需要主控做的事
+
+1. **构建+装机+验收**：本线只写代码与离线验证，构建/装机/验收全局串行。
+2. **`_ws/` 别提交**：`.gitignore` 没有 `_ws/` 规则。建议主控加一条（与既有 `_refactor_baseline/` 同类），
+   或合并时只挑 `Source/` 提交。
+3. **`C:\osb` 当前指向主 checkout**：构建本线前必须重新 configure 到 `D:\errasynth-ws\agent-preset`，
+   否则编的是 main 的源码（WS-A 的 `_configure.ps1` 已示范这个坑）。
+
+## 待挂 UI 入口清单（给 WS-A 合并后补挂）
+
+| 入口 | 现状 |
+|---|---|
+| AiPage → vital 第 5 tab | 等 WS-A 接缝（`header_section.cpp:163/165` + `full_interface.cpp:650`） |
+| 设置页（base URL / model / key） | 已存在于自研 UI；切到 vital UI 后需重挂 |
+| **P0 易用性面板**（空态引导 / 4 preset / TEST / SEND-STOP） | 已加在 `AiPage` 内，自研 UI 下立即可见；vital UI 下需随设置页一起重挂 |
+| **方言提示（`[anthropic]` 等）** | 已加在 `settingsSummary()`，自研 UI 下立即可见；vital UI 下需随设置页一起重挂 |
+
+## 本线遗留 / 未决
+
+1. **P0 只做了"用户会填"**，没做"用户看懂"：还没有把 provider 返回的原始错误
+   翻译成人话（例如把 401 变成"key 不对"）。属 P1。
+2. 见面时的完整度：① 约 85%（含 P0）→ ②③④ 仍 0%，⑤ 仅 10%（工具循环已通，缺渲染闭环）。
+
+## 已裁决（学博拍板，别回退）
+
+| 决策 | 结论 | 理由 |
+|---|---|---|
+| `settingsSummary()` 的 `[anthropic]` 方言标记 | **留** | preset 只覆盖已知地址；输入框是自由文本，手改地址时这是唯一能看出"地址被读成哪个方言"的地方。它预测的失败（key 走错头）看起来像服务端问题，不像语法问题——正因如此才需要显式显示 |
+
+> 一度考虑过删掉它（理由：P0 加了 4 个一键填充后用户已知自己选了什么，
+> 且与"信息最小化"偏好可能冲突）。**已否决**：一键填充覆盖不到手改地址的场景。
+
+## 本线必守约束
+
+- **绝不碰 `D:/vital`**（全局串行资源，只有 WS-A 碰）。
+- **绝不碰 `Source/Fxp*` `Serum2*` `Import*`**（WS-C 独占）⇒ 交付物③的波表管线走独立模块。
+- 改 `AiPage.h` 会重编整个引擎（坑 10，`CMakeLists.txt` 只显式列 4 个 .cpp）——新代码尽量落在
+  `Source/ai/` 独立头文件，`AiPage.h` 只加薄接线。
+- 19 个既有 AI 工具不改行为。
