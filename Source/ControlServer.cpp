@@ -470,7 +470,27 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     if (request.count ("id"))
         body["id"] = request["id"];
 
-    auto finish = [&] (Json b) { for (auto it = body.begin(); it != body.end(); ++it) b[it.key()] = it.value(); return ok (b); };
+    // Merge the request id into the body, then answer. `ok()` used to be the
+    // only way out of here, which meant it stamped ok:true over whatever the
+    // command had put in the body - so `import` and `save` setting
+    // b["ok"] = false on failure were dead lines, and a save that could not
+    // write reported success next to saved:false.
+    //
+    // A body that has already decided it failed goes out with its own fields
+    // intact: `saved:false` and the file it tried to write are the useful part
+    // of that reply, and collapsing them into an error string would throw away
+    // exactly what the caller needs to see.
+    auto finish = [&] (Json b) {
+        for (auto it = body.begin(); it != body.end(); ++it) b[it.key()] = it.value();
+        if (b.count ("ok") && b["ok"].is_boolean() && ! b["ok"].get<bool>())
+        {
+            if (! b.count ("error"))
+                b["error"] = b.value ("message", std::string ("command failed"));
+            b["ok"] = false;
+            return juce::String (b.dump());
+        }
+        return ok (b);
+    };
 
     // What an import had to approximate, as a list rather than a sentence: a
     // scan over a library can then rank the gaps instead of counting a string.
@@ -649,7 +669,41 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
                 errors.push_back ((juce::String ("unknown control: ") + askedName).toStdString());
                 return;
             }
-            float value = v.is_number() ? v.get<float>() : juce::String (v.is_string() ? v.get<std::string>() : "").getFloatValue();
+
+            // A bad value is an error, not a zero. The old form was
+            // `v.is_number() ? v.get<float>() : String(...).getFloatValue()`,
+            // which turned null, an object, an array and a non-numeric string
+            // alike into "" -> 0.0f and then wrote it. A caller sending
+            // {"osc_2_level": null} silently got silence instead of a message,
+            // and one malformed entry in a batch could write a 0 over a real
+            // setting. Same three cases as cmd "set", so the two agree.
+            float value = 0.0f;
+            if (v.is_number())
+                value = v.get<float>();
+            else if (v.is_string())
+            {
+                const juce::String text (v.get<std::string>());
+                const vital::ValueDetails* d = detailsFor (name);
+                if (d != nullptr && valueFromLabel (*d, text, value))
+                { }
+                else if (text.containsOnly ("0123456789+-.eE"))
+                    value = text.getFloatValue();
+                else
+                {
+                    errors.push_back ((juce::String ("value must be a number or a known label: ")
+                                       + askedName).toStdString());
+                    return;
+                }
+            }
+            else if (v.is_boolean())
+                value = v.get<bool>() ? 1.0f : 0.0f;
+            else
+            {
+                errors.push_back ((juce::String ("value must be a number, string or boolean: ")
+                                   + askedName).toStdString());
+                return;
+            }
+
             float out = 0.0f;
             if (! writeControl (processor, name, value, out))
                 errors.push_back ((juce::String ("could not write ") + askedName).toStdString());
@@ -657,13 +711,26 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
                 applied[name] = out;
         };
 
+        // A malformed pair is a per-item error too. It used to fail the whole
+        // command, which is worse than it sounds: the entries before it had
+        // already been written, so the caller got an error and a half-applied
+        // patch. Now every item is attempted and every bad one is named.
         if (request.count ("values") && request["values"].is_object())
             for (auto it = request["values"].begin(); it != request["values"].end(); ++it)
                 one (juce::String (it.key()), it.value());
         else if (request.count ("pairs") && request["pairs"].is_array())
+        {
+            int position = 0;
             for (auto& pair : request["pairs"])
-                if (pair.is_array() && pair.size() == 2)
+            {
+                if (! pair.is_array() || pair.size() != 2)
+                    errors.push_back ("pairs[" + std::to_string (position)
+                                      + "]: expected [name, value]");
+                else
                     one (juce::String (pair[0].get<std::string>()), pair[1]);
+                ++position;
+            }
+        }
         else
             return fail ("setMany needs 'values' or 'pairs'");
 
@@ -764,9 +831,32 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
 
         if (action == "connect")
         {
+            // Validate before connecting. processor.connectModulation() refuses
+            // an unknown name too - this is the same check made early so the
+            // caller gets a reason instead of a bare `created: false`, which is
+            // indistinguishable from "that pair was already connected".
+            {
+                bool knownSource = false;
+                for (auto& s : processor.modulationSources())
+                    if (s == source.toStdString()) { knownSource = true; break; }
+                if (! knownSource)
+                    return fail ("unknown modulation source: " + source);
+                if (! processor.isModulationDestination (dest.toStdString()))
+                    return fail ("not a modulation destination: " + dest);
+                // Same rule the engine applies: a slot's own amount knob cannot
+                // be its destination, because that is a feedback loop.
+                const std::string d = dest.toStdString();
+                if (d.rfind ("modulation_", 0) == 0 && d.size() > 8
+                    && d.compare (d.size() - 7, 7, "_amount") == 0)
+                    return fail ("a modulation amount is not a valid destination: " + dest);
+            }
+
             const bool created = processor.engine().connectModulation (source.toStdString(), dest.toStdString());
             int index = processor.engine().getConnectionIndex (source.toStdString(), dest.toStdString());
-            if (index >= 0 && request.count ("amount"))
+            if (index < 0)
+                return fail ("could not connect " + source + " to " + dest
+                             + " (the matrix may be full)");
+            if (request.count ("amount"))
             {
                 const std::string number = std::to_string (index + 1);
                 float out = 0.0f;
@@ -788,11 +878,16 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
 
         if (action == "disconnect")
         {
-            processor.engine().disconnectModulation (source.toStdString(), dest.toStdString());
+            // Report whether anything was actually there. A disconnect that
+            // silently succeeds on a pair that was never connected makes a
+            // typo look like a working teardown.
+            const bool existed = processor.disconnectModulation (source.toStdString(), dest.toStdString());
             Json b;
-            b["disconnected"] = true;
+            b["disconnected"] = existed;
             b["source"] = source.toStdString();
             b["destination"] = dest.toStdString();
+            if (! existed)
+                b["note"] = "no such connection";
             return finish (b);
         }
 

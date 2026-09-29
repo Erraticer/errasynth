@@ -205,6 +205,32 @@ int ErraSynthAudioProcessor::connectModulation (const std::string& source,
     if (vital == nullptr || vital->getEngine() == nullptr)
         return 0;
 
+    // Refuse a name the engine does not know, *before* handing it to the
+    // engine. Vital's own connectModulation() only asserts that lookups
+    // succeeded, and asserts are compiled out of a release build: an unknown
+    // destination sails through as a null mono_destination, gets queued, and
+    // the audio thread dereferences it on the next processModulationChanges().
+    // That is a hard crash with no diagnostic - the control port reported
+    // "created: true" and the process was gone a millisecond later. Checking
+    // both names here turns a crash into a clean refusal, and the only cost is
+    // a walk of two maps we already keep.
+    bool knownSource = false;
+    for (const auto& entry : vital->getEngine()->getModulationSources())
+        if (entry.first == source) { knownSource = true; break; }
+    if (! knownSource || ! isModulationDestination (destination))
+        return 0;
+
+    // A modulation slot's own amount knob is not a legal destination, even
+    // though the engine publishes it as one: pointing a modulator at the knob
+    // that says how much it modulates is a feedback loop. Vital enforces this
+    // inside createConnection() by refusing the name "modulation_<n>_amount"
+    // for its own slot, so the check here has to match that rule rather than
+    // just asking whether the name appears in the destination map.
+    if (destination.rfind ("modulation_", 0) == 0
+        && destination.size() > 8
+        && destination.compare (destination.size() - 7, 7, "_amount") == 0)
+        return 0;
+
     // Returns whether the connection is new rather than whether it worked, so
     // the result is not the thing to test - the slot is. Connecting a pair that
     // is already connected is how a second drop on the same control behaves, and
