@@ -2,6 +2,9 @@
 #include "default_look_and_feel.h"
 #include "load_save.h"
 
+#include <cstdlib>
+
+
 // ================= toolbar =================
 namespace
 {
@@ -112,6 +115,7 @@ ErraSynthAudioProcessorEditor::ErraSynthAudioProcessorEditor (ErraSynthAudioProc
       proc_ (p),
       toolbar_ (p)
 {
+
     // Vital's own look and feel. Note this is set on the editor only - setting the
     // *global* default would repaint the host's window too.
     setLookAndFeel (DefaultLookAndFeel::instance());
@@ -126,15 +130,54 @@ ErraSynthAudioProcessorEditor::ErraSynthAudioProcessorEditor (ErraSynthAudioProc
 
     setResizable (true, true);
 
-    // Vital's interface is laid out for 1400x820; scale it down to whatever the
-    // screen can actually show rather than opening a window taller than the display.
-    auto work = juce::Desktop::getInstance().getDisplays().getTotalBounds (true);
-    const float fitW = (work.getWidth() - 80.0f) / (float) vital::kDefaultWindowWidth;
-    const float fitH = (work.getHeight() - kToolbarHeight - 110.0f) / (float) vital::kDefaultWindowHeight;
-    const float scale = juce::jlimit (0.5f, 1.0f, juce::jmin (1.0f, fitW, fitH));
+    // OpenSynth fork patch ----------------------------------------------------
+    // Vital's own size, not a scaled-down copy of it. The window is made
+    // kDefaultWindowWidth logical pixels wide so that vital's
+    // ratio = width / 1400 * monitor_scale comes out at exactly the monitor
+    // scale - which is what it computes on its own machine, and the only value
+    // that leaves its widgets at their designed size. Height is whatever the
+    // work area has (see getDesignHeight); the layout absorbs the difference in
+    // the keyboard strip rather than shrinking everything to fit.
 
-    setSize (juce::roundToInt (vital::kDefaultWindowWidth * scale),
-             juce::roundToInt (vital::kDefaultWindowHeight * scale) + kToolbarHeight);
+    const int designWidth  = getDesignWidth();
+    const int designHeight = getDesignHeight();
+    setSize (designWidth, designHeight);
+
+    // Window resizing stays available - vital is fluid and lays out at any
+    // size - but the size is pinned on start-up, because a standalone run
+    // otherwise restores whatever it saved last time (1737x1406 was seen),
+    // which is a different aspect and leaves the pages inset and scaled.
+    //
+    // The limits alone do NOT do it here: MainContentComponent runs
+    // handleMovedOrResized() at juce_StandaloneFilterWindow.h:950, while
+    // creating the window, and that happens before this constructor body - so
+    // the window is already sized before a constrainer exists. resized()
+    // therefore re-asserts the design size once the peer is up.
+    setResizeLimits (designWidth, designHeight, designWidth * 2, designHeight * 2);
+    // -------------------------------------------------------------------------
+
+    // A test hook, for the same reason ErraSynthEditor has one: a page is opened
+    // by clicking its tab, and a click cannot be posted to a JUCE component, so
+    // without this the EFFECTS, MATRIX and ADVANCED pages of the interface are
+    // unreachable from an automated run. It matters here more than there: EFFECTS
+    // is the page the kNumEffects crash lived on, and "it starts" is not evidence
+    // that that page lays out. ERRA_SYNTH_TAB=EFFECTS opens straight to it.
+    //
+    // Goes through FullInterface::selectTab rather than tabSelected: the latter
+    // switches the page but never moves the tab strip, so an automated run could
+    // not tell which page it had actually opened.
+    if (const char* wanted = std::getenv ("ERRA_SYNTH_TAB"))
+    {
+        static const char* const kTabNames[] = { "VOICE", "EFFECTS", "MATRIX", "ADVANCED" };
+        for (int i = 0; i < 4; ++i)
+        {
+            if (juce::String (kTabNames[i]).equalsIgnoreCase (wanted))
+            {
+                gui_->selectTab (i);
+                break;
+            }
+        }
+    }
 }
 
 ErraSynthAudioProcessorEditor::~ErraSynthAudioProcessorEditor()
@@ -150,10 +193,31 @@ void ErraSynthAudioProcessorEditor::paint (juce::Graphics& g)
 
 void ErraSynthAudioProcessorEditor::resized()
 {
+    // A standalone run restores the size it saved last time before this
+    // constructor runs, and juce_StandaloneFilterWindow sizes the window before
+    // anything here gets a say, so the size is re-asserted once the peer is up.
+    // Only once, though: after that the user's own resize must win.
+    static bool s_sized_once = false;
+    if (!s_sized_once && isOnDesktop())
+    {
+        s_sized_once = true;
+        const int w = getDesignWidth();
+        const int h = getDesignHeight();
+        if (getWidth() != w || getHeight() != h)
+        {
+            if (auto* c = getConstrainer())
+                setBoundsConstrained (juce::Rectangle<int> (getX(), getY(), w, h));
+            else
+                setSize (w, h);
+        }
+    }
+
     auto area = getLocalBounds();
     toolbar_.setBounds (area.removeFromTop (kToolbarHeight));
     if (gui_ != nullptr)
+    {
         gui_->setBounds (area);
+    }
 }
 
 void ErraSynthAudioProcessorEditor::updateFullGui()

@@ -54,6 +54,45 @@ public:
 private:
     static constexpr int kToolbarHeight = 34;
 
+    // OpenSynth fork patch ----------------------------------------------------
+    // The window size, in logical pixels, and the one place that decides it.
+    //
+    // Vital lays out from a 1400x1060 design rectangle and scales everything by
+    // ratio = (window_width / 1400) * monitor_scale. So the way to get vital's
+    // own widgets at their own size - no stretching, no squeezing, hit areas
+    // exactly as upstream - is to give it a window that is 1400 logical wide:
+    // that makes ratio come out at exactly the monitor scale, which is what
+    // vital sees on its own machine too.
+    //
+    // The height is the problem. 1060 + the 34px toolbar is 1094 logical, while
+    // this desktop's logical work area is 1019 tall, so the design height
+    // cannot be honoured. Rather than scale everything down to fit (which is
+    // what a uniform "fit" scale does, and what made the pages look wrong),
+    // the height is simply given whatever the work area has, and the layout
+    // takes the shortfall out of the keyboard strip at the bottom - the
+    // shortest and least interacted-with band. Width, and so ratio and every
+    // widget's size, stays exact.
+    static int getDesignWidth()
+    {
+        const juce::Rectangle<int> work =
+            juce::Desktop::getInstance().getDisplays().getTotalBounds (true);
+
+        // Enough room for the design width, capped so a window never opens
+        // wider than the screen.
+        const int wanted = vital::kDefaultWindowWidth;
+        const int room = work.getWidth() - 16;
+        return juce::jlimit (900, wanted, juce::jmin (wanted, room));
+    }
+
+    static int getDesignHeight()
+    {
+        const juce::Rectangle<int> work =
+            juce::Desktop::getInstance().getDisplays().getTotalBounds (true);
+        const int avail = work.getHeight() - kToolbarHeight - 8;
+        return juce::jlimit (600, vital::kDefaultWindowHeight + kToolbarHeight, avail);
+    }
+    // -------------------------------------------------------------------------
+
     ErraSynthAudioProcessor& proc_;
     ErraSynthToolbar toolbar_;
 

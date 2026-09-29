@@ -438,7 +438,67 @@
  void FlangerResponse::drawFilterResponse(OpenGlWrapper& open_gl, bool animate) {
 --- a/src/interface/editor_sections/full_interface.cpp
 +++ b/src/interface/editor_sections/full_interface.cpp
-@@ -436,49 +436,63 @@
+@@ -387,7 +387,6 @@
+   if (resize && (old_scale != display_scale_ || old_pixel_multiple != pixel_multiple_))
+     resized();
+ }
+-
+ void FullInterface::resized() {
+   checkShouldReposition(false);
+ 
+@@ -405,25 +404,34 @@
+ 
+   int left = 0;
+   int top = 0;
+-  int width = std::ceil(getWidth() * display_scale_);
+-  int height = std::ceil(getHeight() * display_scale_);
++  // OpenSynth fork patch ----------------------------------------------------
++  // ratio is pinned to 1.0: vital's own design scale, so every widget keeps the
++  // size it was designed at and hit areas are exactly upstream's. Nothing is
++  // stretched and nothing is squeezed.
++  //
++  // Upstream instead derives it from the window: ratio = width/1400 *
++  // display_scale, or the height ratio when the window is proportionally
++  // shorter. Both alternatives are wrong in this host. display_scale carries the
++  // monitor scale (1.5 here, Windows at 150%) which ErraSynth has already
++  // applied when it sized the editor from the DPI-aware work area, so including
++  // it laid every page out 1.5x too wide and pushed the interface off its own
++  // right edge. Taking the height ratio instead (the window is 1400x943, so the
++  // height ratio is 0.89) shrank everything to 89% and letterboxed it with 77px
++  // of blank either side - which is the "everything got smaller" that was
++  // reported.
++  //
++  // The window is kDefaultWindowWidth wide (see PluginEditor::getDesignWidth),
++  // so 1.0 is also what the width alone would give once the monitor term is
++  // left out. Height genuinely is short - the design is 1060 tall against 943
++  // of work area - and rather than let that scale the width down with it, the
++  // shortfall is taken from the band heights below, which are the parts a
++  // cramped window can most afford to lose.
++  int width = getWidth();
++  int height = getHeight();
+   Rectangle<int> bounds(0, 0, width, height);
++  // -------------------------------------------------------------------------
+ 
+-  float width_ratio = getWidth() / (1.0f * vital::kDefaultWindowWidth);
+-  float ratio = width_ratio * display_scale_;
+-  float height_ratio = getHeight() / (1.0f * vital::kDefaultWindowHeight);
+-  if (width_ratio > height_ratio + 1.0f / vital::kDefaultWindowHeight) {
+-    ratio = height_ratio;
+-    width = height_ratio * vital::kDefaultWindowWidth * display_scale_;
+-    left = (getWidth() - width) / 2;
+-  }
+-  if (height_ratio > width_ratio + 1.0f / vital::kDefaultWindowHeight) {
+-    ratio = width_ratio;
+-    height = ratio * vital::kDefaultWindowHeight * display_scale_;
+-    top = (getHeight() - height) / 2;
+-  }
+-
+-  setSizeRatio(ratio);
++  setSizeRatio(1.0f);
+ 
+   if (expired_section_)
+     expired_section_->setBounds(bounds);
+@@ -436,49 +444,84 @@
    int padding = getPadding();
    int voice_padding = findValue(Skin::kLargePadding);
    int extra_mod_width = findValue(Skin::kModulationButtonWidth);
@@ -461,17 +521,38 @@
 +  // kDefaultWindowHeight is 240 above upstream: those 240 are added below the
 +  // pages rather than taken out of them, so main_bounds still gets the 602 it
 +  // was designed around. Nothing vital places is dropped here.
-+  int top_height = kTopHeight * ratio;
++  // ratio is 1.0 (set above), so these are the design heights as written.
++  int top_height = kTopHeight;
    int knob_section_height = getKnobSectionHeight();
    int keyboard_section_height = knob_section_height * 0.7f;
 -  int voice_height = height - top_height - keyboard_section_height;
-+  int dock_height = 240 * ratio;
++  int dock_height = 240;
  
 -  int section_one_width = 350 * ratio;
 -  int section_two_width = section_one_width;
 -  int audio_width = section_one_width + section_two_width + padding;
 -  int modulation_width = width - audio_width - extra_mod_width - 4 * voice_padding;
-+  int main_height = height - top_height - knob_section_height - dock_height - keyboard_section_height;
++  // OpenSynth fork patch ----------------------------------------------------
++  // The window is kDefaultWindowWidth wide but only as tall as the work area
++  // allows (see PluginEditor::getDesignHeight), so on a short desktop the four
++  // bands above do not fit in the design height. The keyboard gives up the
++  // difference: it is the shortest band and the one a mouse is least likely to
++  // reach. main_bounds is floored as well so a small window degrades to a
++  // cramped page rather than an inverted rectangle.
++  int fixed_height = top_height + knob_section_height + dock_height + keyboard_section_height;
++  int over = fixed_height + 2 * padding - height;
++  if (over > 0) {
++    int give = juce::jmin(over, (int) (keyboard_section_height * 0.6f));
++    keyboard_section_height -= give;
++    over -= give;
++  }
++  if (over > 0) {
++    int give = juce::jmin(over, (int) (dock_height * 0.5f));
++    dock_height -= give;
++    over -= give;
++  }
++  int main_height = juce::jmax(120, height - top_height - knob_section_height - dock_height - keyboard_section_height);
++  // -------------------------------------------------------------------------
 +  int main_x = left + extra_mod_width + 2 * voice_padding;
 +  Rectangle<int> main_bounds(main_x, top + top_height, left + width - main_x - voice_padding, main_height);
  
@@ -498,21 +579,21 @@
    int portamento_width = 4 * (int)findValue(Skin::kModulationButtonWidth);
 -  int portamento_x = modulation_interface_->getRight() - portamento_width;
 -  portamento_section_->setBounds(portamento_x, voice_y, portamento_width, knob_section_height);
+-
+-  int voice_width = modulation_interface_->getWidth() - portamento_width - padding;
+-  voice_section_->setBounds(modulation_interface_->getX(), voice_y, voice_width, knob_section_height);
 +  int portamento_x = left + width - portamento_width - voice_padding;
 +  portamento_section_->setBounds(portamento_x, knob_y, portamento_width, knob_section_height);
  
--  int voice_width = modulation_interface_->getWidth() - portamento_width - padding;
--  voice_section_->setBounds(modulation_interface_->getX(), voice_y, voice_width, knob_section_height);
-+  bend_section_->setBounds(left + voice_padding, knob_y, extra_mod_width, knob_section_height);
- 
 -  bend_section_->setBounds(left + voice_padding, top + height - knob_section_height - padding,
 -                           extra_mod_width, knob_section_height);
-+  int voice_width = portamento_x - voice_padding - main_x;
-+  voice_section_->setBounds(main_x, knob_y, voice_width, knob_section_height);
++  bend_section_->setBounds(left + voice_padding, knob_y, extra_mod_width, knob_section_height);
  
 -  int extra_mod_height = height - top_height - knob_section_height - padding - 1;
 -  extra_mod_section_->setBounds(left + voice_padding, top + top_height, extra_mod_width, extra_mod_height);
--
++  int voice_width = portamento_x - voice_padding - main_x;
++  voice_section_->setBounds(main_x, knob_y, voice_width, knob_section_height);
+ 
 -  int keyboard_height = keyboard_section_height - voice_padding - padding;
 -  int keyboard_x = extra_mod_section_->getRight() + voice_padding;
 -  int keyboard_width = modulation_interface_->getRight() - keyboard_x;
@@ -528,7 +609,7 @@
  
    about_section_->setBounds(bounds);
    update_check_section_->setBounds(bounds);
-@@ -664,6 +678,14 @@
+@@ -664,6 +707,14 @@
    redoBackground();
  }
  
@@ -655,7 +736,7 @@
    paintChildrenBackgrounds(g);
  }
  
-+Rectangle<int> SynthesisInterface::oscillatorBounds(int index) const {
++Rectangle<int> SynthesisInterface::oscillatorBounds(int index) {
 +  int padding = getPadding();
 +  int margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
 +  int oscillator_height = 2 * (int)oscillators_[0]->getKnobSectionHeight() - margin;
@@ -710,7 +791,7 @@
 +    // the third spanning the right one at full oscillator height. Below it, the
 +    // upstream single-column stack is kept exactly as is.
 +    static constexpr float kWideLayoutRatio = 1.35f;
-+    Rectangle<int> oscillatorBounds(int index) const;
++    Rectangle<int> oscillatorBounds(int index);
 +    // -------------------------------------------------------------------------
 +
    private:
