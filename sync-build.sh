@@ -11,7 +11,9 @@
 
 set -u
 
-SRC="C:/osb/ErraSynth_artefacts/Release"
+# Build tree: override with ERRA_BUILD_TREE env var for per-line worktrees
+# (e.g. ERRA_BUILD_TREE="D:/osb-agent-preset"). Default remains C:/osb (main).
+SRC="${ERRA_BUILD_TREE:-C:/osb}/ErraSynth_artefacts/Release"
 VST3_SRC="$SRC/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3"
 VST2_SRC="$SRC/VST/ErraSynth.dll"
 EXE_SRC="$SRC/Standalone/ErraSynth.exe"
