@@ -87,7 +87,7 @@
 +  // "preset is newer than this build" check can never reject a file, and
 +  // stateToJson stamps that same string into every preset we save.  The
 +  // consequence is that compare_versions is exactly 0 for our own files, so a
-+  // preset written by an earlier ErraSynth build would skip updateFromOldVersion
++  // preset written by an earlier OpenSynth build would skip updateFromOldVersion
 +  // entirely - which is fatal for effect_chain_order, whose *encoding* changed
 +  // when the tenth effect landed (an old 9-effect Lehmer code decoded at size 10
 +  // is a valid but completely different permutation, so it fails silently).
@@ -107,7 +107,24 @@
    json settings = data["settings"];
 --- a/src/common/synth_constants.h
 +++ b/src/common/synth_constants.h
-@@ -107,6 +107,14 @@
+@@ -40,7 +40,15 @@
+   constexpr int kOscilloscopeMemoryResolution = 512;
+   constexpr int kAudioMemorySamples = 1 << 15;
+   constexpr int kDefaultWindowWidth = 1400;
+-  constexpr int kDefaultWindowHeight = 820;
++  // OpenSynth fork patch: 820 upstream.  FullInterface::resized() stacks the
++  // interface in ErraSynth's band order, which puts the modulation column on a
++  // full-width band of its own between the knob row and the keyboard - the slot
++  // ErraSynth's own dock occupies - instead of in a column beside the pages.
++  // That band needs 240px vital's design never reserved, and the only way to
++  // give it them without squeezing the pages is to design the window 240
++  // taller.  Every size in the interface is scaled off this constant, so the
++  // extra height scales with the rest.
++  constexpr int kDefaultWindowHeight = 820 + 240;
+   constexpr int kMinWindowWidth = 350;
+   constexpr int kMinWindowHeight = 205;
+ 
+@@ -107,6 +115,14 @@
        kFlanger,
        kPhaser,
        kReverb,
@@ -124,7 +141,21 @@
  
 --- a/src/common/synth_parameters.cpp
 +++ b/src/common/synth_parameters.cpp
-@@ -152,12 +152,58 @@
+@@ -76,6 +76,13 @@
+       ValueDetails::kLinear, false, "", "Delay Filter Cutoff", nullptr },
+     { "delay_filter_spread", 0x000000, 0.0, 1.0, 1.0, 0.0, 1.0,
+       ValueDetails::kLinear, false, "", "Delay Filter Spread", nullptr },
++    // OpenSynth fork patch.  Delay::kDamping has been in the input enum and
++    // read by StereoDelay::processWithInput since forever, but DelayModule
++    // never plugged anything into it, so the control did not exist and every
++    // delay ran at the fixed default.  Serum's delay damping had nowhere to
++    // go because of it.
++    { "delay_damping", 0x000000, 0.0, 1.0, 0.5, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "Delay Damping", nullptr },
+     { "delay_sync", 0x000000, 0.0, 3.0, 1.0, 0.0, 1.0,
+       ValueDetails::kIndexed, false, "", "Delay Sync", strings::kFrequencySyncNames },
+     { "delay_tempo", 0x000000, 4.0, 12.0, 9.0, 0.0, 1.0,
+@@ -152,12 +159,58 @@
        ValueDetails::kExponential, false, " secs", "Reverb Decay Time", nullptr },
      { "reverb_size", 0x000506, 0.0, 1.0, 0.5, 0.0, 100.0,
        ValueDetails::kLinear, false, "%", "Reverb Size", nullptr },
@@ -308,6 +339,62 @@
  }
  
  void DistortionFilterResponse::drawFilterResponse(OpenGlWrapper& open_gl, bool animate) {
+--- a/src/interface/editor_sections/effects_interface.cpp
++++ b/src/interface/editor_sections/effects_interface.cpp
+@@ -164,8 +164,14 @@
+ void EffectsInterface::effectEnabledChanged(int order_index, bool enabled) {
+   ScopedLock lock(open_gl_critical_section_);
+ 
+-  if (enabled)
+-    effects_list_[order_index]->activator()->setToggleState(true, sendNotification);
++  if (enabled) {
++    // order_index is a position in the chain, not an index into effects_list_,
++    // so it has to go through getEffectIndex() like setEffectPositions() does.
++    // A reserved slot with no section yet maps to nullptr and is skipped.
++    SynthSection* section = effects_list_[effect_order_->getEffectIndex(order_index)];
++    if (section != nullptr && section->activator() != nullptr)
++      section->activator()->setToggleState(true, sendNotification);
++  }
+ 
+   setEffectPositions();
+   repaintBackground();
+@@ -188,10 +194,17 @@
+   Point<int> position = viewport_.getViewPosition();
+ 
+   for (int i = 0; i < vital::constants::kNumEffects; ++i) {
++    // A reserved effect slot (no UI section yet) yields nullptr here. Skipping
++    // it keeps the chain laid out from the sections that do exist, rather than
++    // dereferencing an uninitialised pointer.
++    SynthSection* section = effects_list_[effect_order_->getEffectIndex(i)];
++    if (section == nullptr)
++      continue;
++
+     bool enabled = effect_order_->effectEnabled(i);
+-    effects_list_[effect_order_->getEffectIndex(i)]->setVisible(enabled);
++    section->setVisible(enabled);
+     if (enabled) {
+-      effects_list_[effect_order_->getEffectIndex(i)]->setBounds(shadow_width, y, effect_width, effect_height);
++      section->setBounds(shadow_width, y, effect_width, effect_height);
+       y += effect_height + padding;
+     }
+   }
+--- a/src/interface/editor_sections/effects_interface.h
++++ b/src/interface/editor_sections/effects_interface.h
+@@ -114,7 +114,13 @@
+     std::unique_ptr<DragDropEffectOrder> effect_order_;
+     std::unique_ptr<OpenGlScrollBar> scroll_bar_;
+ 
+-    SynthSection* effects_list_[vital::constants::kNumEffects];
++    // OpenSynth fork patch: kNumEffects was raised from 9 to 10 so a slot is
++    // reserved for the frequency shifter, but only the nine upstream effects
++    // have a UI section yet. Value-initialising the array leaves the reserved
++    // slot as nullptr, and setEffectPositions()/effectEnabledChanged() skip it.
++    // Without this the reserved slot holds an uninitialised pointer and the
++    // first EffectsInterface::resized() dereferences it.
++    SynthSection* effects_list_[vital::constants::kNumEffects] = {};
+ 
+     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(EffectsInterface)
+ };
 --- a/src/interface/editor_sections/flanger_section.cpp
 +++ b/src/interface/editor_sections/flanger_section.cpp
 @@ -159,24 +159,24 @@
@@ -349,9 +436,116 @@
  }
  
  void FlangerResponse::drawFilterResponse(OpenGlWrapper& open_gl, bool animate) {
+--- a/src/interface/editor_sections/full_interface.cpp
++++ b/src/interface/editor_sections/full_interface.cpp
+@@ -436,49 +436,63 @@
+   int padding = getPadding();
+   int voice_padding = findValue(Skin::kLargePadding);
+   int extra_mod_width = findValue(Skin::kModulationButtonWidth);
+-  int main_x = left + extra_mod_width + 2 * voice_padding;
+-  int top_height = kTopHeight * ratio;
+ 
++  // OpenSynth fork patch ------------------------------------------------------
++  // The layout is ErraSynth's, not vital's: full-width bands stacked top to
++  // bottom in the order ErraSynth's own interface stacks them.
++  //
++  //     header_           the tab strip, where ErraSynth puts its preset bar
++  //     main_bounds       the four pages, one rectangle, switched by setVisible
++  //     knob row          bend | voice | portamento, still directly under them
++  //     modulation band   modulation_interface_, the slot ErraSynth's dock fills
++  //     keyboard          keyboard_interface_, full width
++  //
++  // Upstream instead keeps modulation_interface_ in a column beside the pages,
++  // which costs the pages half the width to give the column 600 of the 820.
++  // Moving it down is the whole of the re-face, and it is why
++  // kDefaultWindowHeight is 240 above upstream: those 240 are added below the
++  // pages rather than taken out of them, so main_bounds still gets the 602 it
++  // was designed around. Nothing vital places is dropped here.
++  int top_height = kTopHeight * ratio;
+   int knob_section_height = getKnobSectionHeight();
+   int keyboard_section_height = knob_section_height * 0.7f;
+-  int voice_height = height - top_height - keyboard_section_height;
++  int dock_height = 240 * ratio;
+ 
+-  int section_one_width = 350 * ratio;
+-  int section_two_width = section_one_width;
+-  int audio_width = section_one_width + section_two_width + padding;
+-  int modulation_width = width - audio_width - extra_mod_width - 4 * voice_padding;
++  int main_height = height - top_height - knob_section_height - dock_height - keyboard_section_height;
++  int main_x = left + extra_mod_width + 2 * voice_padding;
++  Rectangle<int> main_bounds(main_x, top + top_height, left + width - main_x - voice_padding, main_height);
+ 
+   header_->setTabOffset(extra_mod_width + 2 * voice_padding);
+   header_->setBounds(left, top, width, top_height);
+-  Rectangle<int> main_bounds(main_x, top + top_height, audio_width, voice_height);
+ 
+   if (synthesis_interface_)
+     synthesis_interface_->setBounds(main_bounds);
+-  effects_interface_->setBounds(main_bounds.withRight(main_bounds.getRight() + voice_padding));
++  effects_interface_->setBounds(main_bounds);
+   modulation_matrix_->setBounds(main_bounds);
+-  int modulation_height = voice_height - knob_section_height - padding;
+-  modulation_interface_->setBounds(main_bounds.getRight() + voice_padding,
+-                                   main_bounds.getY(), modulation_width, modulation_height);
+ 
+-  int voice_y = top + height - knob_section_height - keyboard_section_height;
++  // The strip of modulation buttons on the far left runs the height of the
++  // pages, and the knob row starts immediately under them.
++  int extra_mod_height = main_height - padding - 1;
++  extra_mod_section_->setBounds(left + voice_padding, top + top_height, extra_mod_width, extra_mod_height);
+ 
++  int knob_y = main_bounds.getBottom() + padding;
+   int portamento_width = 4 * (int)findValue(Skin::kModulationButtonWidth);
+-  int portamento_x = modulation_interface_->getRight() - portamento_width;
+-  portamento_section_->setBounds(portamento_x, voice_y, portamento_width, knob_section_height);
++  int portamento_x = left + width - portamento_width - voice_padding;
++  portamento_section_->setBounds(portamento_x, knob_y, portamento_width, knob_section_height);
+ 
+-  int voice_width = modulation_interface_->getWidth() - portamento_width - padding;
+-  voice_section_->setBounds(modulation_interface_->getX(), voice_y, voice_width, knob_section_height);
++  bend_section_->setBounds(left + voice_padding, knob_y, extra_mod_width, knob_section_height);
+ 
+-  bend_section_->setBounds(left + voice_padding, top + height - knob_section_height - padding,
+-                           extra_mod_width, knob_section_height);
++  int voice_width = portamento_x - voice_padding - main_x;
++  voice_section_->setBounds(main_x, knob_y, voice_width, knob_section_height);
+ 
+-  int extra_mod_height = height - top_height - knob_section_height - padding - 1;
+-  extra_mod_section_->setBounds(left + voice_padding, top + top_height, extra_mod_width, extra_mod_height);
+-
+-  int keyboard_height = keyboard_section_height - voice_padding - padding;
+-  int keyboard_x = extra_mod_section_->getRight() + voice_padding;
+-  int keyboard_width = modulation_interface_->getRight() - keyboard_x;
+-  keyboard_interface_->setBounds(keyboard_x, top + height - keyboard_height - padding, keyboard_width, keyboard_height);
++  // Full width rather than a right-hand column: this is the band the two
++  // interfaces are being made to agree on.
++  int dock_y = knob_y + knob_section_height;
++  modulation_interface_->setBounds(left, dock_y, width, dock_height);
++
++  int keyboard_y = dock_y + dock_height;
++  int keyboard_height = height - (keyboard_y - top);
++  keyboard_interface_->setBounds(left, keyboard_y, width, keyboard_height);
+ 
+   about_section_->setBounds(bounds);
+   update_check_section_->setBounds(bounds);
+@@ -664,6 +678,14 @@
+   redoBackground();
+ }
+ 
++// OpenSynth fork patch --------------------------------------------------------
++// Delegates to the header so the tab strip highlight moves with the page. Calling
++// tabSelected() directly shows the right page but leaves the strip on VOICE.
++void FullInterface::selectTab(int index) {
++  header_->selectTab(index);
++}
++// -----------------------------------------------------------------------------
++
+ void FullInterface::clearTemporaryTab(int current_tab) {
+   ScopedLock lock(open_gl_critical_section_);
+   preset_browser_->setVisible(false);
 --- a/src/interface/editor_sections/full_interface.h
 +++ b/src/interface/editor_sections/full_interface.h
-@@ -153,8 +153,8 @@
+@@ -153,12 +153,20 @@
      }
  
      float getResizingScale() const { return width_ * 1.0f / resized_width_; }
@@ -362,6 +556,60 @@
      void toggleOscillatorZoom(int index);
      void toggleFilter1Zoom();
      void toggleFilter2Zoom();
+ 
++    // OpenSynth fork patch ----------------------------------------------------
++    // Open a page as if its tab had been clicked. A click cannot be posted to a
++    // JUCE component, so without this the EFFECTS / MATRIX / ADVANCED pages are
++    // unreachable from an automated run - and EFFECTS is where the kNumEffects
++    // crash lived, so "it starts" is not evidence that that page lays out.
++    void selectTab(int index);
++    // -------------------------------------------------------------------------
++
+   private:
+     bool wavetableEditorsInitialized() {
+       for (int i = 0; i < vital::kNumOscillators; ++i) {
+--- a/src/interface/editor_sections/header_section.cpp
++++ b/src/interface/editor_sections/header_section.cpp
+@@ -334,8 +334,18 @@
+   synth_preset_selector_->setModified(false);
+ }
+ 
+-void HeaderSection::setTemporaryTab(String name) {
+-  temporary_tab_->setText(name);
++// OpenSynth fork patch --------------------------------------------------------
++// Defined out of line because TabSelector is only forward declared in the header.
++// sendNotificationSync matters: it makes sliderValueChanged fire during this
++// call, so FullInterface::tabSelected runs and the strip repaints in the same
++// step rather than on the next message loop pass.
++void HeaderSection::selectTab(int index) {
++  if (tab_selector_)
++    tab_selector_->setValue(index, sendNotificationSync);
++}
++// -----------------------------------------------------------------------------
++
++void HeaderSection::setTemporaryTab(String name) {  temporary_tab_->setText(name);
+   tab_selector_->setVisible(name.isEmpty());
+   exit_temporary_button_->setVisible(!name.isEmpty());
+   repaint();
+--- a/src/interface/editor_sections/header_section.h
++++ b/src/interface/editor_sections/header_section.h
+@@ -107,6 +107,16 @@
+     void addListener(Listener* listener) { listeners_.push_back(listener); }
+     void setTabOffset(int offset) { tab_offset_ = offset; repaint(); }
+ 
++    // OpenSynth fork patch ----------------------------------------------------
++    // Programmatic tab selection, for hosts with no way to synthesise a click on
++    // the tab strip. Drives the same path a click does: setValue() notifies this
++    // section's listeners, which is what paints the highlight and what tells
++    // FullInterface to swap the page. Drive this, never FullInterface::tabSelected
++    // directly - going straight to the latter leaves the strip highlighting VOICE.
++    // Defined in the .cpp: TabSelector is only forward declared here.
++    void selectTab(int index);
++    // -------------------------------------------------------------------------
++
+   private:
+     std::vector<Listener*> listeners_;
+ 
 --- a/src/interface/editor_sections/phaser_section.cpp
 +++ b/src/interface/editor_sections/phaser_section.cpp
 @@ -164,22 +164,22 @@
@@ -401,6 +649,73 @@
  }
  
  void PhaserResponse::drawFilterResponse(OpenGlWrapper& open_gl, bool animate) {
+--- a/src/interface/editor_sections/synthesis_interface.cpp
++++ b/src/interface/editor_sections/synthesis_interface.cpp
+@@ -52,6 +52,26 @@
+   paintChildrenBackgrounds(g);
+ }
+ 
++Rectangle<int> SynthesisInterface::oscillatorBounds(int index) const {
++  int padding = getPadding();
++  int margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
++  int oscillator_height = 2 * (int)oscillators_[0]->getKnobSectionHeight() - margin;
++
++  // OpenSynth fork patch ------------------------------------------------------
++  // Above the wide threshold two oscillators share the top row and the third
++  // takes a full-width row underneath, rather than three long horizontal bands.
++  int pair_width = (getWidth() - padding) / 2;
++  if ((float) getWidth() / vital::kDefaultWindowWidth > kWideLayoutRatio) {
++    int bottom_y = 2 * (oscillator_height + padding);
++    if (index < 2)
++      return Rectangle<int>(index * (pair_width + padding), 0, pair_width, oscillator_height);
++    return Rectangle<int>(0, bottom_y, getWidth(), oscillator_height);
++  }
++  // ---------------------------------------------------------------------------
++
++  return Rectangle<int>(0, index * (oscillator_height + padding), getWidth(), oscillator_height);
++}
++
+ void SynthesisInterface::resized() {
+   int padding = getPadding();
+   int active_width = getWidth() - padding;
+@@ -62,10 +82,15 @@
+   int oscillator_margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
+   int oscillator_height = 2 * (int)oscillators_[0]->getKnobSectionHeight() - oscillator_margin;
+ 
++  bool wide = (float) getWidth() / vital::kDefaultWindowWidth > kWideLayoutRatio;
++
+   for (int i = 0; i < vital::kNumOscillators; ++i)
+-    oscillators_[i]->setBounds(0, i * (oscillator_height + padding), getWidth(), oscillator_height);
++    oscillators_[i]->setBounds(oscillatorBounds(i));
+ 
+-  int sample_y = oscillators_[vital::kNumOscillators - 1]->getBottom() + padding;
++  // Row 2 pairs two oscillators; row 3 is one full-width oscillator. So the
++  // oscillators occupy two rows of height, not three.
++  int oscillator_rows = wide ? 2 : vital::kNumOscillators;
++  int sample_y = oscillator_rows * (oscillator_height + padding) + padding;
+   int sample_height = sample_section_->getKnobSectionHeight();
+   int filter_y = sample_y + sample_height + findValue(Skin::kLargePadding);
+   int filter_height = getHeight() - filter_y;
+--- a/src/interface/editor_sections/synthesis_interface.h
++++ b/src/interface/editor_sections/synthesis_interface.h
+@@ -55,6 +55,17 @@
+     FilterSection* getFilterSection2() { return filter_section_2_.get(); }
+     OscillatorSection* getOscillatorSection(int index) { return oscillators_[index].get(); }
+ 
++    // OpenSynth fork patch ----------------------------------------------------
++    // The re-faced layout hands this section a rectangle a little under twice as
++    // wide as upstream gives it (upstream splits it with the modulation band,
++    // which now lives under the pages instead of beside them). Above
++    // kWideLayoutRatio the three oscillators go two-up: two in the left column,
++    // the third spanning the right one at full oscillator height. Below it, the
++    // upstream single-column stack is kept exactly as is.
++    static constexpr float kWideLayoutRatio = 1.35f;
++    Rectangle<int> oscillatorBounds(int index) const;
++    // -------------------------------------------------------------------------
++
+   private:
+     std::unique_ptr<FilterSection> filter_section_1_;
+     std::unique_ptr<FilterSection> filter_section_2_;
 --- a/src/interface/look_and_feel/fonts.cpp
 +++ b/src/interface/look_and_feel/fonts.cpp
 @@ -28,10 +28,13 @@
@@ -1064,6 +1379,28 @@
  #include "common.h"
  #include "line_generator.h"
  #include "synth_constants.h"
+--- a/src/synthesis/modules/delay_module.cpp
++++ b/src/synthesis/modules/delay_module.cpp
+@@ -41,6 +41,11 @@
+ 
+     Output* filter_cutoff = createMonoModControl("delay_filter_cutoff");
+     Output* filter_spread = createMonoModControl("delay_filter_spread");
++    // OpenSynth fork patch.  StereoDelay reads kDamping every block and nothing
++    // was ever plugged into it - the same dead-input shape as the reverb's
++    // stereo width.  Without this line Serum's delay damping had no landing
++    // spot on import.
++    Output* damping = createMonoModControl("delay_damping");
+ 
+     Value* style = createBaseControl("delay_style");
+ 
+@@ -51,6 +56,7 @@
+     delay_->plug(style, StereoDelay::kStyle);
+     delay_->plug(filter_cutoff, StereoDelay::kFilterCutoff);
+     delay_->plug(filter_spread, StereoDelay::kFilterSpread);
++    delay_->plug(damping, StereoDelay::kDamping);
+ 
+     SynthModule::init();
+   }
 --- a/src/synthesis/modules/envelope_module.h
 +++ b/src/synthesis/modules/envelope_module.h
 @@ -17,6 +17,7 @@
@@ -1126,11 +1463,11 @@
 +    // constant factor.  Logging at setup time (not per block, so the file stays
 +    // small) is enough to tell the two apart.
 +    //
-+    // Off unless ERRA_SYNTH_FX_TRACE is set, matching ERRA_SYNTH_NO_VIEWS and
-+    // ERRA_SYNTH_TAB.  Plain C stdio on purpose: this file is in the vital tree
++    // Off unless OPEN_SYNTH_FX_TRACE is set, matching OPEN_SYNTH_NO_VIEWS and
++    // OPEN_SYNTH_TAB.  Plain C stdio on purpose: this file is in the vital tree
 +    // and does not otherwise touch JUCE.
 +    bool fxTraceEnabled() {
-+      static const bool enabled = std::getenv("ERRA_SYNTH_FX_TRACE") != nullptr;
++      static const bool enabled = std::getenv("OPEN_SYNTH_FX_TRACE") != nullptr;
 +      return enabled;
 +    }
 +
@@ -1142,7 +1479,7 @@
 +      if (app_data == nullptr)
 +        return;
 +
-+      std::string path = std::string(app_data) + "\\ErraSynth\\frequency_shifter_trace.log";
++      std::string path = std::string(app_data) + "\\OpenSynth\\frequency_shifter_trace.log";
 +      FILE* file = std::fopen(path.c_str(), "a");
 +      if (file == nullptr)
 +        return;
@@ -1357,7 +1694,7 @@
  
    void SoundEngine::process(int num_samples) {
      VITAL_ASSERT(num_samples <= output()->buffer_size);
-+    // ErraSynth debug bisect
++    // OpenSynth debug bisect
 +    { static int dbg_cnt = 0; if (dbg_cnt++ < 6) {
 +        if (FILE* f = fopen("C:/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/osynth_debug.log", "a")) {
 +          fprintf(f, "SE::process n=%d bufsize=%d\n", num_samples, output()->buffer_size);
