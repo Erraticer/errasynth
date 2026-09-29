@@ -376,6 +376,14 @@ function(erra_add_engine_library name link_with)
         # Only the sibling engine archives - never a juce:: target (see above).
         target_link_libraries(${name} PRIVATE ${link_with})
     endif()
+    # Borrowing BinaryData's include directory (above) tells the compiler where the
+    # header will be, but says nothing about *when* it exists.  On a cold build tree
+    # ninja is free to schedule ErraSynthData first, and the build dies with
+    #   JuceHeader.h: fatal error C1083: cannot open include file: 'BinaryData.h'
+    # because every source in these archives goes through JuceHeader.h.
+    # Measured on a fresh tree, 2026-09-29.  The ordering edge is free on an
+    # incremental build, so declaring it unconditionally is the simple fix.
+    add_dependencies(${name} ErraSynthBinaryData)
     set_target_properties(${name} PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON

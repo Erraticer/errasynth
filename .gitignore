@@ -30,3 +30,13 @@ Thumbs.db
 
 # local refactor scratch (baseline exe/binaries, not for the repo)
 _refactor_baseline/
+
+# ---- multi-workspace scratch (see BRANCHES.md in the master workspace) ----
+# Each task line keeps local-only scaffolding here (per-line build scripts,
+# logs, obj/exe from syntax checks).  Never commit it: `git add -A` used to
+# sweep it into a feature branch.
+_ws/
+# per-line build log written by scripts/build-line.ps1
+_build.txt
+# scratch preset written by scripts/_fxp_save_test.py
+scripts/_rt_save.fxp
