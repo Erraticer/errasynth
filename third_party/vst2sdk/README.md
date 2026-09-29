@@ -36,12 +36,12 @@ JUCE 的 VST2 包装器（`juce_audio_plugin_client_VST2.cpp`）要 `#include "p
 也就是说：
 
 - ✅ **本机构建、编译出 `.dll` 用**：这是业内的普遍做法
-- ❌ **不要把这几个头文件 commit 到公开仓库** —— OpenSynth 是 GPLv3 开源项目，
+- ❌ **不要把这几个头文件 commit 到公开仓库** —— ErraSynth 是 GPLv3 开源项目，
   一旦推上去就是在分发 VST2 SDK
 - ❌ 也不要在产品名/宣传里使用 "VST" 商标
 
 `.gitignore` 里应确保排除本目录（或至少排除 `pluginterfaces/`）。
-只发布编译产物（`OpenSynth.dll`）是没问题的。
+只发布编译产物（`ErraSynth.dll`）是没问题的。
 
 ## 另一个备选（如果想彻底避开 Steinberg 许可）
 
@@ -51,11 +51,11 @@ JUCE 的 VST2 包装器（`juce_audio_plugin_client_VST2.cpp`）要 `#include "p
 
 ## 怎么用
 
-`opensynth/CMakeLists.txt` 里：
+`CMakeLists.txt`（仓库根）里：
 
 ```cmake
 juce_set_vst2_sdk_path("${CMAKE_CURRENT_SOURCE_DIR}/third_party/vst2sdk")
-juce_add_plugin(OpenSynth ... FORMATS VST3 Standalone VST)
+juce_add_plugin(ErraSynth ... FORMATS VST3 VST Standalone)
 ```
 
 `juce_set_vst2_sdk_path` 必须在 `juce_add_plugin` **之前**调用，

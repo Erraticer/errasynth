@@ -1,4 +1,4 @@
-"""Launch OpenSynth's standalone build, screenshot tabs, leave it running.
+"""Launch ErraSynth's standalone build, screenshot tabs, leave it running.
 
     python shoot_ui.py OUT_PREFIX [TAB ...]
 
@@ -20,7 +20,7 @@ import time
 
 from PIL import Image
 
-EXE = r"C:\osb\OpenSynth_artefacts\Release\Standalone\OpenSynth.exe"
+EXE = r"C:\osb\ErraSynth_artefacts\Release\Standalone\ErraSynth.exe"
 
 # Client-area x of the middle of each tab. Tab widths follow their label, so
 # these move whenever a tab is added or renamed - they are estimates, and
@@ -76,7 +76,7 @@ def findWindow(pid):
             return True
         buf = ctypes.create_unicode_buffer(length + 2)
         u32.GetWindowTextW(hwnd, buf, length + 2)
-        if buf.value == "OpenSynth":
+        if buf.value == "ErraSynth":
             hits.append(hwnd)
         return True
 

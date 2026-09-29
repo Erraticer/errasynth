@@ -15,8 +15,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shoot_ui as S
 
-sys.path.insert(0, r"C:\Users\weixi\WorkBuddy\2026-09-23-20-46-20\serum-synth\opensynth\tools")
-import opensynth_client as osx
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+import errasynth_client as osx
 
 
 def main():

@@ -24,7 +24,7 @@ Examples
 
 Run it straight out of the repo, no install needed:
 
-    python serum-synth/opensynth/tools/errasynth.py get filter_1_cutoff
+    python tools/errasynth.py get filter_1_cutoff
 """
 
 from __future__ import annotations

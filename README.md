@@ -1,10 +1,30 @@
-# OpenSynth
+# ErraSynth
 
 A JUCE synthesizer built on [vital](https://github.com/mtytel/vital)'s synthesis
-engine, with two things vital has no equivalent of: **Serum preset import** and
-**an interface an external AI agent can drive**.
+engine, with three things vital does not have: **Serum preset import**, **its own
+editor**, and **an interface an external AI agent can drive**.
 
-GPLv3, because vital is GPLv3.
+## License
+
+**ErraSynth is free software under the GNU General Public License, version 3
+(GPLv3).** The full text is in [`LICENSE`](LICENSE).
+
+That is not a preference, it is forced by what the binary is made of. ErraSynth
+compiles in a fork of the [vital](https://github.com/mtytel/vital) synthesis
+engine — vital's DSP, its parameter tree, its modulation matrix, its preset
+load/save — and vital is GPLv3 (© Matt Tytel and the vital contributors). A work
+that links GPLv3 code into one distributed product has to be GPLv3 as a whole, so
+**everything here — ErraSynth's own code plus the embedded engine — is under the
+same GPLv3**, and nothing in the repo is offered under a different or more
+permissive license.
+
+Two directories hold third-party material that is **not** covered by that
+`LICENSE` and is not ours to relicense:
+
+| path | what | licensing |
+|---|---|---|
+| `third_party/vst2sdk/` | Steinberg's VST2 SDK headers | **not tracked** — Steinberg's terms forbid redistribution, so you supply your own. See `third_party/vst2sdk/README.md`. |
+| `resources/fonts/` | the five UI fonts | Apache 2.0 / SIL OFL 1.1, each under its own terms. See `resources/fonts/README.md`. |
 
 ## What it does
 
@@ -12,38 +32,59 @@ GPLv3, because vital is GPLv3.
 |---|---|
 | **Serum import** | `.fxp` (Serum 1) and `.SerumPreset` (Serum 2) are parsed and converted into engine state at load time — not sampled, not approximated. Also reads vital's own `.vital`. Dispatched by file content, not extension. |
 | **772 host parameters** | Every engine control is registered through vital's `ValueBridge`, so a DAW can automate any of them. |
-| **External control** | A TCP server on `127.0.0.1` speaks newline-delimited JSON. `tools/opensynth.py` is a zero-dependency CLI; `tools/opensynth_mcp.py` exposes the same commands as MCP tools, so an agent can set parameters, wire up modulation, load presets and play notes. |
+| **External control** | A TCP server on `127.0.0.1` speaks newline-delimited JSON. `tools/errasynth.py` is a zero-dependency CLI; `tools/errasynth_mcp.py` exposes the same commands as MCP tools, so an agent can set parameters, wire up modulation, load presets and play notes. |
 
 ## Building
 
 ```bash
-scripts/setup-vital.sh          # rebuild the patched vital tree (see patches/)
+scripts/setup-vital.sh            # rebuild the patched vital tree (see patches/)
 cmake -S . -B <build> -G Ninja -DCMAKE_BUILD_TYPE=Release
-ninja -C <build> OpenSynth_All  # → Standalone + VST3 + VST2 .dll
-bash sync-build.sh              # copy the three formats to their install spots
+ninja -C <build> ErraSynth_All    # → Standalone + VST3 + VST2 .dll
+bash sync-build.sh                # copy the three formats to their install spots
 ```
 
 Needs JUCE (`JUCE_PATH`, defaults to `../JUCE`), MSVC, and a patched vital tree —
 `setup-vital.sh` builds that from the `../vital-src` snapshot.
 
-The VST2 target additionally needs Steinberg's VST2 SDK headers, which cannot be
-shipped here. See `third_party/vst2sdk/README.md`.
+### The VST2 build needs headers this repo cannot ship
+
+`CMakeLists.txt` asks for all three formats, but the VST2 interface headers
+Steinberg requires are **not in the repo**: `third_party/vst2sdk/pluginterfaces/`
+is listed in `.gitignore`, because Steinberg's VST2 terms forbid redistribution
+and this project is GPLv3. A fresh clone therefore has a `third_party/vst2sdk/`
+with no `pluginterfaces/` in it, and the VST2 `.dll` cannot be built until you put
+the headers there yourself — `aeffect.h`, `aeffectx.h` and `vstfxstore.h` in
+`third_party/vst2sdk/pluginterfaces/vst2.x/`. **`third_party/vst2sdk/README.md`
+gives the source and the checksums.** Without them, VST3 and Standalone still
+build; drop `VST` from the `FORMATS` line in `CMakeLists.txt` if you would rather
+not configure it at all.
 
 ## Layout
 
 ```
 Source/          plugin bridge, Serum converters, control server
+Source/ui/       the ErraSynth editor — four pages, FX pedals, AI chat
 resources/       editor assets, compiled in as BinaryData
 tools/           CLI + MCP clients for the control interface
 patches/         the 14 vital fork patches, and why each exists
 scripts/         setup-vital.sh
 sync-build.sh    install the built plugin
+LICENSE          GPLv3 — covers the whole product
 ```
 
 ## Status
 
-The editor is currently **vital's own UI**, compiled in from the unity-build
-files in `vital/src/unity_build/`. That gave every one of the 772 parameters a
-working control immediately, but it is vital's design, not ours. Replacing it
-with an OpenSynth-designed editor — same functionality, our own look — is the
-next piece of work.
+The editor is **ours**. `Source/ui/` is ~14k lines across 16 files, drawn by
+`ErraSynthEditor` — the editor `createEditor()` returns. Four pages — **OSC**,
+**FX**, **MATRIX**, **AI** — over an effect-chain pedal board, and every control
+on them is generated from the engine's parameter table, so no parameter can be
+left without one. The **AI** page is a chat that drives the synth: each tool call
+the model makes is translated into the same flat JSON line an external TCP client
+would send and dispatched through `ControlServer`, so range clamping, enum
+handling and modulation wiring behave the same whoever is calling.
+
+vital is used as the **synthesis engine only** — its DSP, its parameters, its
+modulation matrix, its load/save. vital's own editor is still compiled into the
+binary (the `src/unity_build/interface_*.cpp` entry points in `CMakeLists.txt`)
+but it is never drawn: it is dead code kept alive so the patched tree builds, and
+every pixel on screen comes from `Source/ui/`.

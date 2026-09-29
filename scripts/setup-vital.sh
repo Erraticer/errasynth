@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# Rebuild the patched vital source tree that OpenSynth compiles against.
+# Rebuild the patched vital source tree that ErraSynth compiles against.
 #
-# OpenSynth does not vendor vital. It compiles a pre-built copy that lives
+# ErraSynth does not vendor vital. It compiles a pre-built copy that lives
 # outside the repo (D:/vital by default) and carries 14 fork patches on top of
 # an unmodified vital snapshot. Those patches used to exist only inside that
 # outside copy, so losing it meant losing every patch. This script regenerates
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$HERE/.." && pwd)"                        # opensynth/
+ROOT="$(cd "$HERE/.." && pwd)"                        # repo root
 SIBLING="$(cd "$ROOT/.." && pwd)"                     # serum-synth/
 
 SRC="${VITAL_SRC:-$SIBLING/vital-src}"                # unmodified vital snapshot

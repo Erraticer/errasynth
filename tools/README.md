@@ -5,7 +5,7 @@ write every control by name, wire up the modulation matrix, load presets and pla
 notes. This is the hook for "let something outside the synth drive it".
 
 ```
-[ your script / AI agent ]  ->  opensynth.py  or  MCP tools  ->  socket  ->  [ ErraSynth ]
+[ your script / AI agent ]  ->  errasynth.py  or  MCP tools  ->  socket  ->  [ ErraSynth ]
 ```
 
 The server lives **inside the plugin process**, because that is where the
@@ -35,29 +35,35 @@ the base port.
 No install, no dependencies — just Python 3.8+.
 
 ```bash
-python opensynth/tools/opensynth.py instances          # who is running, on which port
-python opensynth/tools/opensynth.py info
-python opensynth/tools/opensynth.py list --prefix filter_1
-python opensynth/tools/opensynth.py get filter_1_cutoff
-python opensynth/tools/opensynth.py set filter_1_cutoff 60
-python opensynth/tools/opensynth.py set filter_1_model "Ladder"
-python opensynth/tools/opensynth.py setmany filter_1_cutoff=60 filter_1_resonance=0.4
-python opensynth/tools/opensynth.py mod connect lfo_1 filter_1_cutoff --amount 0.5
-python opensynth/tools/opensynth.py mod list
-python opensynth/tools/opensynth.py import "C:/.../Rezz 3.fxp"
-python opensynth/tools/opensynth.py settings                       # editor preferences
-python opensynth/tools/opensynth.py settings flagImportGaps=false  # ...and set one
-python opensynth/tools/opensynth.py note 60 --duration 1.5
-python opensynth/tools/opensynth.py watch --hz 20 --seconds 5
+# run from the repo root
+python tools/errasynth.py instances          # who is running, on which port
+python tools/errasynth.py info
+python tools/errasynth.py list --prefix filter_1
+python tools/errasynth.py get filter_1_cutoff
+python tools/errasynth.py set filter_1_cutoff 60
+python tools/errasynth.py set filter_1_model "Ladder"
+python tools/errasynth.py setmany filter_1_cutoff=60 filter_1_resonance=0.4
+python tools/errasynth.py mod connect lfo_1 filter_1_cutoff --amount 0.5
+python tools/errasynth.py mod list
+python tools/errasynth.py import "C:/.../Rezz 3.fxp"
+python tools/errasynth.py settings                       # editor preferences
+python tools/errasynth.py settings flagImportGaps=false  # ...and set one
+python tools/errasynth.py note 60 --duration 1.5
+python tools/errasynth.py watch --hz 20 --seconds 5
 ```
 
 Output is one JSON object per line so a script can parse it without flags; add
 `--human` for something readable. `--port` / `--pid` / `--index` pick an instance
 and may be given before or after the subcommand.
 
+The three `opensynth*` names predate this module and are kept only as tiny
+re-export shims, so scripts and MCP configs written against them keep working:
+`tools/opensynth.py`, `tools/opensynth_client.py`, `tools/opensynth_mcp.py`. The
+implementation is the `errasynth_*` modules; put the new names in anything new.
+
 ## The MCP server
 
-`opensynth_mcp.py` exposes the same thing as 18 native tools, so an MCP-capable
+`tools/errasynth_mcp.py` exposes the same thing as 18 native tools, so an MCP-capable
 agent can call them directly instead of shelling out:
 
 | tool | what it does |
@@ -78,9 +84,9 @@ Claude Desktop / Claude Code style config:
 ```json
 {
   "mcpServers": {
-    "opensynth": {
+    "errasynth": {
       "command": "python",
-      "args": ["C:/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/opensynth/tools/opensynth_mcp.py"]
+      "args": ["<repo>/tools/errasynth_mcp.py"]
     }
   }
 }
@@ -303,7 +309,7 @@ by a factor of 100 is caught even though it produces no note at all.
 where the question is only whether the number on the knob reached the engine.
 
 `verify_mcp_analyze.py` asks the same question of the *agent* surface rather than
-of the audio. It speaks MCP over stdio to `opensynth_mcp.py` and checks, in
+of the audio. It speaks MCP over stdio to `tools/errasynth_mcp.py` and checks, in
 order:
 
 | step | question |

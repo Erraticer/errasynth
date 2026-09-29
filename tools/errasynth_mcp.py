@@ -36,7 +36,7 @@ Client configuration (Claude Desktop style):
       "mcpServers": {
         "errasynth": {
           "command": "python",
-          "args": ["C:/.../opensynth/tools/errasynth_mcp.py"]
+          "args": ["C:/.../errasynth/tools/errasynth_mcp.py"]
         }
       }
     }

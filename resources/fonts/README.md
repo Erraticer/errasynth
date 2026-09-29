@@ -1,0 +1,82 @@
+# resources/fonts
+
+The five fonts the ErraSynth interface draws with. They are **not** covered by
+ErraSynth's GPLv3 grant — each stays under its own licence, and the two OFL
+families require their licence text to travel with them.
+
+## What is here
+
+| file | family / style | licence | copyright |
+|---|---|---|---|
+| `DroidSansMono.ttf` | Droid Sans Mono Regular, v1.00 build 113 | **Apache License 2.0** | Digitized data © 2007 Google Corporation; font engineered by Ascender Corporation |
+| `Lato-Light.ttf` | Lato Light, v1.104 | **SIL Open Font License 1.1** | © 2010–2011 tyPoland Łukasz Dziedzic, with Reserved Font Name "Lato" |
+| `Lato-Regular.ttf` | Lato Regular, v1.104 | **SIL Open Font License 1.1** | © 2010–2011 tyPoland Łukasz Dziedzic, with Reserved Font Name "Lato" |
+| `Montserrat-Light.otf` | Montserrat Light, v7.200 | **SIL Open Font License 1.1** | © 2011 The Montserrat Project Authors (Julieta Ulanovsky) |
+| `Montserrat-Regular.ttf` | Montserrat Regular, v7.200 | **SIL Open Font License 1.1** | © 2011 The Montserrat Project Authors (Julieta Ulanovsky) |
+
+## How the licences were established
+
+Not from the filenames and not from memory: read out of each file's own `name`
+table (`nameID 0` = copyright, `nameID 13` = licence, `nameID 14` = licence URL).
+All five files carry an explicit licence string:
+
+| file | `name[13]` says | `name[14]` |
+|---|---|---|
+| `DroidSansMono.ttf` | `Licensed under the Apache License, Version 2.0` | `http://www.apache.org/licenses/LICENSE-2.0` |
+| `Lato-Light.ttf` | `…with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1 (http://scripts.sil.org/OFL).` | `http://scripts.sil.org/OFL` |
+| `Lato-Regular.ttf` | same string as above | `http://scripts.sil.org/OFL` |
+| `Montserrat-Light.otf` | `This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: http://scripts.sil.org/OFL` | `http://scripts.sil.org/OFL` |
+| `Montserrat-Regular.ttf` | same string as above | `http://scripts.sil.org/OFL` |
+
+**Where they came from.** All five are byte-identical (md5) to the same filenames
+in vital's `fonts/` directory, so that is where this copy came from — vital is also
+the source of the rest of `resources/`:
+
+```
+78c0de8abf66567262ee5e4e653fc11c  DroidSansMono.ttf
+2fe27d9d10cdfccb1baef28a45d5ba90  Lato-Light.ttf
+2d36b1a925432bae7f3c53a340868c6e  Lato-Regular.ttf
+d4a8834fa8f57f0929b9f4ef89584361  Montserrat-Light.otf
+ee6539921d713482b8ccd4d0d23961bb  Montserrat-Regular.ttf
+```
+
+vital ships `fonts/LICENSE`, and it is the **Apache 2.0** text — which covers
+Droid Sans Mono only. The OFL text for Lato and Montserrat is missing there too,
+so this gap was inherited rather than introduced.
+
+## The gap: no licence text is committed
+
+Nothing in this repo contains the Apache 2.0 or the OFL 1.1 text, and both
+licences require the text to be distributed with the font:
+
+- **OFL 1.1** (Lato, Montserrat) permits redistribution only if the licence is
+  distributed with the Font Software — and "Font Software" includes a font
+  *embedded in a binary*. These fonts are compiled into the plugin (see the
+  note below), so this obligation applies to the **released binary**, not just to
+  the source tree.
+- **Apache 2.0** (Droid Sans Mono) requires recipients to get a copy of the
+  licence, and any `NOTICE` file to be preserved.
+
+**To finish this:** add `OFL.txt` here with the SIL Open Font License 1.1 text
+(from <https://openfontlicense.org> / <https://scripts.sil.org/OFL>), plus
+`Apache-2.0.txt` for Droid Sans Mono, and make sure both end up inside the
+release packages as well as in the repo. Until then the fonts are only
+unambiguously redistributable by whoever keeps the licence text alongside them.
+
+Two details to keep in mind if these fonts are ever modified:
+
+- **Lato declares a Reserved Font Name**, "Lato", in its own notice: a modified
+  version may not keep that name. Montserrat's embedded notice declares no RFN,
+  but the authoritative statement is upstream's `OFL.txt` — another reason to add
+  it here rather than rely on the `name` table.
+- The `name` table is per-file. If the font files are ever replaced, re-read the
+  licence strings rather than assuming these notes still apply.
+
+**Note for maintainers:** `CMakeLists.txt` globs `resources/fonts/*` straight into
+`juce_add_binary_data`, so anything dropped into this directory is compiled into
+the plugin binary (and picked up only on a re-configure). That is harmless for a
+text file, but it means the filenames here are load-bearing — the BinaryData
+symbol names are derived from them, so do not rename the font files.
+
+*Licence strings read out of the font `name` tables, and md5s compared, on
+2026-09-29.*
