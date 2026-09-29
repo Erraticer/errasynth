@@ -42,8 +42,19 @@ target_sources(ErraSynth PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     # loopback TCP interface so an external program / AI agent can drive every
-    # engine control by name (see ControlServer.h for the wire format)
+    # engine control by name (see ControlServer.h for the wire format). The
+    # router is ControlServer.cpp; each command family is its own translation
+    # unit, so editing one no longer recompiles the other eight.
     Source/ControlServer.cpp
+    Source/ControlServer_Introspect.cpp
+    Source/ControlServer_Read.cpp
+    Source/ControlServer_Write.cpp
+    Source/ControlServer_Mod.cpp
+    Source/ControlServer_Preset.cpp
+    Source/ControlServer_Analyze.cpp
+    Source/ControlServer_Library.cpp
+    Source/ControlServer_Generate.cpp
+    Source/ControlServer_Note.cpp
     # the ErraSynth editor: every control on it is generated from the engine's
     # parameter table, so no parameter can be left without one
     Source/ui/ErraSynthEditor.cpp)

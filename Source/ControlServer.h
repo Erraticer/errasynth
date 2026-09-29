@@ -76,6 +76,25 @@ private:
     juce::String ok (nlohmann::json body) const;
     juce::String fail (const juce::String& message) const;
 
+    // Wraps a command's own body: merges the request id in, then applies the
+    // ok/fail convention. See the definition for why a body that says ok:false
+    // has to go out as a failure with its fields intact.
+    juce::String reply (nlohmann::json b, const nlohmann::json& envelope) const;
+
+    // The command families. Each returns an empty string when the request is
+    // not one of its own, so the order dispatch() calls them in decides who
+    // sees what - and two of those positions are load-bearing. See
+    // ControlServer.cpp.
+    juce::String handleIntrospect (const nlohmann::json& request, const nlohmann::json& envelope);
+    juce::String handleRead (const nlohmann::json& request, const nlohmann::json& envelope);
+    juce::String handleWrite (const nlohmann::json& request, const nlohmann::json& envelope);
+    juce::String handleMod (const nlohmann::json& request, const nlohmann::json& envelope);
+    juce::String handlePreset (const nlohmann::json& request, const nlohmann::json& envelope);
+    juce::String handleAnalyze (const nlohmann::json& request, const nlohmann::json& envelope);
+    juce::String handleLibrary (const nlohmann::json& request, const nlohmann::json& envelope);
+    juce::String handleGenerate (const nlohmann::json& request, const nlohmann::json& envelope);
+    juce::String handleNote (const nlohmann::json& request, Client& client, const nlohmann::json& envelope);
+
     void send (Client& client, const juce::String& line);
     void closeClient (Client& client);
 

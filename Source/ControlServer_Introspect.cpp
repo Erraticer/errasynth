@@ -1,0 +1,84 @@
+// // The identity commands a new client asks for first: ping,
+// hello/info, and help.
+//
+// One of the control server's command families. This used to be a section of a
+// single dispatch() that held every command in one 1400-line body; it now lives
+// in its own translation unit, and the router in ControlServer.cpp decides when
+// it is asked. The helpers it calls (resolveControlName, writeControl, ...) are
+// shared through ControlServerInternal.h.
+
+#include "ControlServer.h"
+#include "ControlServerInternal.h"
+#include "PluginProcessor.h"
+#include "ui/UiSettings.h"           // the editor preferences (settings command)
+
+#include "FxpImporter.h"             // the library command reads foreign presets
+#include "FxpVitalConverter.h"       // .wav -> vital wavetable JSON for loads
+#include "FxBridge.h"                // the generate command's HTTP worker
+#include "ui/AiPage.h"               // withDurationClause: one author for the wording
+#include "Serum2Importer.h"          // serum 2's fxp shell
+#include "SerumTables.h"
+
+#include "synth_parameters.h"
+#include "synth_types.h"
+#include "sound_engine.h"
+#include "synth_gui_interface.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+using namespace errasynth_control;
+
+juce::String ControlServer::handleIntrospect (const Json& request, const Json& envelope)
+{
+    const std::string cmd = request.value ("cmd", std::string());
+
+    // ---- introspection ----
+    if (cmd == "ping")
+        return reply (Json::object(), envelope);
+
+    if (cmd == "hello" || cmd == "info")
+    {
+        Json b;
+        b["app"] = "ErraSynth";
+        b["version"] = "0.4.0";
+        b["pid"] = currentProcessId();
+        b["port"] = port;
+        b["preset"] = processor.engine().getPresetName().toStdString();
+        auto& controls = controlsOf (processor);
+        b["controls"] = (int) controls.size();
+        b["engineParams"] = vital::Parameters::getNumParameters();
+        b["protocol"] = 1;
+        b["hint"] = "send {\"cmd\":\"help\"} for the command list";
+        return reply (b, envelope);
+    }
+
+    if (cmd == "help")
+    {
+        Json b;
+        b["commands"] = Json::array({
+            Json{{"cmd", "hello|info"}, {"does", "identity, port, preset, control count"}},
+            Json{{"cmd", "list"}, {"args", "prefix?, names?"}, {"does", "every control with range/units/enum labels/current value"}},
+            Json{{"cmd", "get"}, {"args", "name | names[]"}, {"does", "read one or more"}},
+            Json{{"cmd", "readout"}, {"args", "name"}, {"does", "diagnose why a driven read differs from its slider: raw, readout state, driven value"}},
+            Json{{"cmd", "set"}, {"args", "name, value|label"}, {"does", "write one (clamped to its range)"}},
+            Json{{"cmd", "setMany"}, {"args", "values{} | pairs[][name,value]"}, {"does", "write many"}},
+            Json{{"cmd", "reset"}, {"args", "name? | prefix?"}, {"does", "back to the parameter default"}},
+            Json{{"cmd", "mod"}, {"args", "action=sources|destinations|list|connect|disconnect|set"}, {"does", "the modulation matrix"}},
+            Json{{"cmd", "import"}, {"args", "path"}, {"does", "load .fxp / .SerumPreset / .vital"}},
+            Json{{"cmd", "save"}, {"args", "path"}, {"does", "write the live state as .vital / .errasynth / .fxp (Serum 1)"}},
+            Json{{"cmd", "generate"}, {"args", "prompt, seconds?, name?, path?, endpoint?, model?, key?"},
+                                     {"does", "ask the sound-generation service for a short clip and load it into the sample oscillator"}},
+            Json{{"cmd", "preset"}, {"does", "current preset name"}},
+            Json{{"cmd", "settings"}, {"args", "flagImportGaps? | serumDir? | serum2Dir? | vitalDir? | genEndpoint? | genModel? | genKey? | genMaxSeconds? | aiSettingsOpen?"}, {"does", "read (and optionally set) the editor preferences in settings.json"}},
+            Json{{"cmd", "note"}, {"args", "action=on|off|allOff, note, velocity, channel?"}, {"does", "play the built-in keyboard so you can audition"}},
+            Json{{"cmd", "watch"}, {"args", "on, hz?, prefix?"}, {"does", "push {\"event\":\"changed\"} lines as values move"}},
+            Json{{"cmd", "ping"}, {"does", "liveness"}}
+        });
+        return reply (b, envelope);
+    }
+
+    return {};
+}
