@@ -438,7 +438,111 @@
  void FlangerResponse::drawFilterResponse(OpenGlWrapper& open_gl, bool animate) {
 --- a/src/interface/editor_sections/full_interface.cpp
 +++ b/src/interface/editor_sections/full_interface.cpp
-@@ -387,7 +387,6 @@
+@@ -16,6 +16,7 @@
+ 
+ #include "full_interface.h"
+ 
++
+ #include "about_section.h"
+ #include "bank_exporter.h"
+ #include "bend_section.h"
+@@ -38,7 +39,9 @@
+ #include "overlay.h"
+ #include "portamento_section.h"
+ #include "preset_browser.h"
++#include "sample_interface.h"
+ #include "synthesis_interface.h"
++
+ #include "synth_gui_interface.h"
+ #include "text_look_and_feel.h"
+ #include "update_check_section.h"
+@@ -69,6 +72,19 @@
+     }
+ 
+     addSubSection(synthesis_interface_.get());
++
++    // OpenSynth fork patch: SAMPLE is its own tab. The filter->sample arrows and
++    // the sample->filter routing used to be a direct link inside one class; now
++    // that the two pages are peers, FullInterface relays between them.
++    sample_interface_ = std::make_unique<SampleInterface>(&auth_);
++    addSubSection(sample_interface_.get());
++    sample_interface_->setVisible(false);
++
++    synthesis_interface_->on_sample_input_toggled =
++        [this](int filter_index, bool on) {
++          if (sample_interface_)
++            sample_interface_->getSampleSection()->toggleFilterInput(filter_index, on);
++        };
+   }
+ 
+   effects_interface_ = std::make_unique<EffectsInterface>(synth_data->mono_modulations);
+@@ -325,6 +341,13 @@
+     return;
+   }
+ 
++  // OpenSynth fork patch: SAMPLE is its own page now, so it needs the same
++  // background refresh the synthesis page gets.
++  if (sample_interface_ && sample_interface_->isParentOf(child)) {
++    repaintSampleSection();
++    return;
++  }
++
+   if (effects_interface_ != nullptr && effects_interface_->isParentOf(child))
+     child = effects_interface_.get();
+ 
+@@ -351,6 +374,22 @@
+   background_.unlock();
+ }
+ 
++void FullInterface::repaintSampleSection() {
++  if (sample_interface_ == nullptr || !sample_interface_->isVisible() || !background_image_.isValid())
++    return;
++
++  background_.lock();
++  Graphics g(background_image_);
++  int padding = findValue(Skin::kPadding);
++  g.setColour(findColour(Skin::kBackground, true));
++  g.fillRect(sample_interface_->getBounds().expanded(padding));
++  paintChildShadow(g, sample_interface_.get());
++  paintChildBackground(g, sample_interface_.get());
++
++  background_.updateBackgroundImage(background_image_);
++  background_.unlock();
++}
++
+ void FullInterface::repaintOpenGlBackground(OpenGlComponent* component) {
+   if (!background_image_.isValid())
+     return;
+@@ -384,10 +423,35 @@
+   display_scale_ = getDisplayScale();
+   pixel_multiple_ = std::max<int>(1, display_scale_);
+ 
++  // OpenSynth fork patch ----------------------------------------------------
++  // display_scale_ is vital's "extra magnification" knob, and 1.0 is the value
++  // that means "none" - not a coincidence, the OpenGL path keys off it:
++  //
++  //     open_gl_component.cpp:61   if (scale == 1.0f)
++  //                                  render_scale *= context.getRenderingScale();
++  //
++  // So at 1.0 the real monitor scale (1.5 here) comes from getRenderingScale()
++  // and everything - viewport, scissor, hit testing - is computed against it;
++  // at anything else render_scale stays 1.0 and the GL layer renders at logical
++  // size while the component is displayed at physical size, which is why the
++  // pages sat shrunk into a corner and clicks landed in the wrong place.
++  //
++  // getDisplayScale() cannot supply that 1.0 in this host. It is
++  //
++  //     monitor_scale * global_width / local_width
++  //
++  // and ErraSynth has already applied the monitor scale when it sized the
++  // editor from the DPI-aware work area, so vital would be applying it a second
++  // time - 1.5 here, which then propagates into every setBounds in resized()
++  // and lays each page 1.5x wider than the rectangle it was given. Pinning it
++  // to 1.0 lets the GL path pick the real scale up on its own.
++  display_scale_ = 1.0f;
++  pixel_multiple_ = 1;
++  // -------------------------------------------------------------------------
++
    if (resize && (old_scale != display_scale_ || old_pixel_multiple != pixel_multiple_))
      resized();
  }
@@ -446,7 +550,7 @@
  void FullInterface::resized() {
    checkShouldReposition(false);
  
-@@ -405,25 +404,34 @@
+@@ -405,25 +469,34 @@
  
    int left = 0;
    int top = 0;
@@ -498,7 +602,7 @@
  
    if (expired_section_)
      expired_section_->setBounds(bounds);
-@@ -436,49 +444,84 @@
+@@ -436,49 +509,131 @@
    int padding = getPadding();
    int voice_padding = findValue(Skin::kLargePadding);
    int extra_mod_width = findValue(Skin::kModulationButtonWidth);
@@ -526,20 +630,44 @@
    int knob_section_height = getKnobSectionHeight();
    int keyboard_section_height = knob_section_height * 0.7f;
 -  int voice_height = height - top_height - keyboard_section_height;
-+  int dock_height = 240;
- 
+-
 -  int section_one_width = 350 * ratio;
 -  int section_two_width = section_one_width;
 -  int audio_width = section_one_width + section_two_width + padding;
 -  int modulation_width = width - audio_width - extra_mod_width - 4 * voice_padding;
 +  // OpenSynth fork patch ----------------------------------------------------
++  // The modulation interface is a full-width strip between the knob row and the
++  // keyboard, which is where upstream keeps it. It is three columns wide
++  // (envelopes / lfo / random) with the keyboard-modulation selectors sharing
++  // the fourth, so it wants width, not height - running it down the side starved
++  // it and left the pages 380 narrower than their design.
++  //
++  // Its height is derived from what the sections actually lay out, not guessed:
++  // the curve editors anchor their knob row to their own bottom edge and paint a
++  // label band below it, so the band needs
++  //
++  //     title_width + slider_width + knob_section_height + label + wave
++  //
++  // and anything less clips the ATTACK/RELEASE and SMOOTH labels off the bottom.
++  // 68 is the smallest the wave area can be and still read as a curve.
++  // -------------------------------------------------------------------------
++  int mod_label_height = (int) findValue(Skin::kLabelBackgroundHeight);
++  int mod_title_width = (int) findValue(Skin::kTitleWidth);
++  int mod_slider_width = (int) findValue(Skin::kSliderWidth);
++  int modulation_band_height = mod_title_width + mod_slider_width + 2 * mod_label_height +
++                               knob_section_height + 68;
++
++  // OpenSynth fork patch ----------------------------------------------------
 +  // The window is kDefaultWindowWidth wide but only as tall as the work area
-+  // allows (see PluginEditor::getDesignHeight), so on a short desktop the four
-+  // bands above do not fit in the design height. The keyboard gives up the
-+  // difference: it is the shortest band and the one a mouse is least likely to
-+  // reach. main_bounds is floored as well so a small window degrades to a
-+  // cramped page rather than an inverted rectangle.
-+  int fixed_height = top_height + knob_section_height + dock_height + keyboard_section_height;
++  // allows (see PluginEditor::getDesignHeight), so on a short desktop the bands
++  // below the pages do not fit in the design height. The keyboard gives up the
++  // difference first - it is the shortest band and the one a mouse is least
++  // likely to reach - then the modulation band keeps a floor of one knob row.
++  // main_bounds is floored too, so a small window degrades to a cramped page
++  // rather than an inverted rectangle.
++  int gaps = 2 * voice_padding;
++  int fixed_height = top_height + knob_section_height + modulation_band_height +
++                     keyboard_section_height + gaps;
 +  int over = fixed_height + 2 * padding - height;
 +  if (over > 0) {
 +    int give = juce::jmin(over, (int) (keyboard_section_height * 0.6f));
@@ -547,14 +675,18 @@
 +    over -= give;
 +  }
 +  if (over > 0) {
-+    int give = juce::jmin(over, (int) (dock_height * 0.5f));
-+    dock_height -= give;
++    int give = juce::jmin(over, modulation_band_height - knob_section_height);
++    modulation_band_height -= give;
 +    over -= give;
 +  }
-+  int main_height = juce::jmax(120, height - top_height - knob_section_height - dock_height - keyboard_section_height);
++  int main_height = juce::jmax(160, height - top_height - knob_section_height -
++                                        modulation_band_height - keyboard_section_height - gaps);
 +  // -------------------------------------------------------------------------
++  // The modulation band is full width now, so the pages get the whole width
++  // except the strip of modulation buttons on the far left.
 +  int main_x = left + extra_mod_width + 2 * voice_padding;
-+  Rectangle<int> main_bounds(main_x, top + top_height, left + width - main_x - voice_padding, main_height);
++  int main_width = juce::jmax(400, width - main_x);
++  Rectangle<int> main_bounds(main_x, top + top_height, main_width, main_height);
  
    header_->setTabOffset(extra_mod_width + 2 * voice_padding);
    header_->setBounds(left, top, width, top_height);
@@ -563,6 +695,8 @@
    if (synthesis_interface_)
      synthesis_interface_->setBounds(main_bounds);
 -  effects_interface_->setBounds(main_bounds.withRight(main_bounds.getRight() + voice_padding));
++  if (sample_interface_)
++    sample_interface_->setBounds(main_bounds);
 +  effects_interface_->setBounds(main_bounds);
    modulation_matrix_->setBounds(main_bounds);
 -  int modulation_height = voice_height - knob_section_height - padding;
@@ -574,59 +708,176 @@
 +  // pages, and the knob row starts immediately under them.
 +  int extra_mod_height = main_height - padding - 1;
 +  extra_mod_section_->setBounds(left + voice_padding, top + top_height, extra_mod_width, extra_mod_height);
++
++  // The keyboard owns the bottom band, the modulation strip sits directly above
++  // it and the knob row above that; the pages take whatever is left over.
++  int keyboard_height = keyboard_section_height;
++  int keyboard_y = top + height - keyboard_height;
++
++  // Both bands are anchored off main_bounds.getBottom() and pushed down with
++  // whatever slack is left, not anchored off keyboard_y pulled up - pulling up
++  // is what let the strip and the keyboard land on the same y on a short window.
++  int slack = keyboard_y - main_bounds.getBottom();
++  int kb_gap = juce::jmin(voice_padding, juce::jmax(0, (slack - knob_section_height -
++                                                       modulation_band_height) / 2));
++  int knob_y = main_bounds.getBottom() + kb_gap;
++  int modulation_y = knob_y + knob_section_height + kb_gap;
++  int over_bottom = modulation_y + modulation_band_height - keyboard_y;
++  if (over_bottom > 0) {
++    // Not enough vertical room for all three: take it off the modulation band
++    // rather than let it overhang the keyboard.
++    modulation_band_height = juce::jmax(knob_section_height, modulation_band_height - over_bottom);
++  }
  
-+  int knob_y = main_bounds.getBottom() + padding;
    int portamento_width = 4 * (int)findValue(Skin::kModulationButtonWidth);
 -  int portamento_x = modulation_interface_->getRight() - portamento_width;
 -  portamento_section_->setBounds(portamento_x, voice_y, portamento_width, knob_section_height);
--
++  int portamento_x = main_bounds.getRight() - portamento_width;
++  portamento_section_->setBounds(portamento_x, knob_y, portamento_width, knob_section_height);
+ 
 -  int voice_width = modulation_interface_->getWidth() - portamento_width - padding;
 -  voice_section_->setBounds(modulation_interface_->getX(), voice_y, voice_width, knob_section_height);
-+  int portamento_x = left + width - portamento_width - voice_padding;
-+  portamento_section_->setBounds(portamento_x, knob_y, portamento_width, knob_section_height);
++  bend_section_->setBounds(left + voice_padding, knob_y, extra_mod_width, knob_section_height);
  
 -  bend_section_->setBounds(left + voice_padding, top + height - knob_section_height - padding,
 -                           extra_mod_width, knob_section_height);
-+  bend_section_->setBounds(left + voice_padding, knob_y, extra_mod_width, knob_section_height);
++  int voice_width = portamento_x - voice_padding - main_x;
++  voice_section_->setBounds(main_x, knob_y, voice_width, knob_section_height);
  
 -  int extra_mod_height = height - top_height - knob_section_height - padding - 1;
 -  extra_mod_section_->setBounds(left + voice_padding, top + top_height, extra_mod_width, extra_mod_height);
-+  int voice_width = portamento_x - voice_padding - main_x;
-+  voice_section_->setBounds(main_x, knob_y, voice_width, knob_section_height);
++  // OpenSynth fork patch: the modulation interface is a full-width band sitting
++  // between the knob row and the keyboard - the same place upstream puts it, and
++  // the only arrangement that gives its four columns the width they need. The
++  // pages and the knob row stay full width underneath the header.
++  modulation_interface_->setBounds(left, modulation_y, width, modulation_band_height);
  
 -  int keyboard_height = keyboard_section_height - voice_padding - padding;
 -  int keyboard_x = extra_mod_section_->getRight() + voice_padding;
 -  int keyboard_width = modulation_interface_->getRight() - keyboard_x;
 -  keyboard_interface_->setBounds(keyboard_x, top + height - keyboard_height - padding, keyboard_width, keyboard_height);
-+  // Full width rather than a right-hand column: this is the band the two
-+  // interfaces are being made to agree on.
-+  int dock_y = knob_y + knob_section_height;
-+  modulation_interface_->setBounds(left, dock_y, width, dock_height);
-+
-+  int keyboard_y = dock_y + dock_height;
-+  int keyboard_height = height - (keyboard_y - top);
 +  keyboard_interface_->setBounds(left, keyboard_y, width, keyboard_height);
  
    about_section_->setBounds(bounds);
    update_check_section_->setBounds(bounds);
-@@ -664,6 +707,14 @@
-   redoBackground();
+@@ -500,8 +655,23 @@
+   }
+ 
+   if (synthesis_interface_) {
+-    for (int i = 0; i < vital::kNumOscillators; ++i)
+-      master_controls_interface_->setOscillatorBounds(i, synthesis_interface_->getOscillatorBounds(i));
++    // The ADVANCED page's oscillator columns mirror the VOICE page's, so they
++    // share its bounds - but the VOICE oscillator sizes itself to its content
++    // and can fill the whole column, leaving the settings row beneath it (voice
++    // / oversample / display, stacked on the left) no room at all. Upstream got
++    // away with it because its page was taller; with our shorter main area the
++    // display panel alone needs ~150px. Cap the shared columns so the settings
++    // row keeps that much, and let it grow back if the page ever allows.
++    Rectangle<int> settings_row = master_controls_interface_->getSettingsRowBounds(main_bounds.getHeight());
++    int large_padding = (int) findValue(Skin::kLargePadding);
++    int max_oscillator_height = juce::jmax(120, main_bounds.getHeight() - settings_row.getHeight() -
++                                                large_padding);
++    for (int i = 0; i < vital::kNumOscillators; ++i) {
++      Rectangle<int> oscillator_bounds = synthesis_interface_->getOscillatorBounds(i);
++      if (oscillator_bounds.getHeight() > max_oscillator_height)
++        oscillator_bounds.setHeight(max_oscillator_height);
++      master_controls_interface_->setOscillatorBounds(i, oscillator_bounds);
++    }
+   }
+   master_controls_interface_->setBounds(main_bounds);
+ 
+@@ -513,6 +683,36 @@
+ 
+   if (getWidth() && getHeight())
+     redoBackground();
++
++  // Headless tab selection, for the screenshot / automation harness.
++  //
++  // A tab is switched by a click and a JUCE component will not take a posted
++  // one, so an automated run cannot reach SAMPLE..ADVANCED by itself. This
++  // honours ERRA_SYNTH_TAB (a page name such as "MATRIX", or a numeric index)
++  // once, on the first layout pass - which is the only way an offline capture
++  // can photograph a page other than VOICE. Absent the variable nothing here
++  // runs, so the interactive build is unaffected.
++  if (const char* tab_env = std::getenv("ERRA_SYNTH_TAB")) {
++    static bool selected = false;
++    if (!selected) {
++      selected = true;
++      int index = -1;
++      juce::String spec(tab_env);
++      if (spec.containsOnly("0123456789"))
++        index = spec.getIntValue();
++      else {
++        static const char* kNames[] = { "VOICE", "SAMPLE", "EFFECTS", "MATRIX", "ADVANCED" };
++        for (int i = 0; i < 5; ++i) {
++          if (spec.equalsIgnoreCase(kNames[i])) {
++            index = i;
++            break;
++          }
++        }
++      }
++      if (header_ && index >= 0)
++        header_->selectTab(juce::jlimit(0, 4, index));
++    }
++  }
  }
  
+ void FullInterface::setOscilloscopeMemory(const vital::poly_float* memory) {
+@@ -651,18 +851,32 @@
+   ScopedLock lock(open_gl_critical_section_);
+   bool make_visible = !preset_browser_->isVisible() && !bank_exporter_->isVisible();
+ 
++
++  // OpenSynth fork patch: SAMPLE is tab 1, so the pages after it shift up one.
+   if (synthesis_interface_)
+     synthesis_interface_->setVisible(index == 0 && make_visible);
+ 
+-  effects_interface_->setVisible(index == 1 && make_visible);
+-  modulation_matrix_->setVisible(index == 2 && make_visible);
+-  master_controls_interface_->setVisible(index == 3 && make_visible);
++  if (sample_interface_)
++    sample_interface_->setVisible(index == 1 && make_visible);
++
++  effects_interface_->setVisible(index == 2 && make_visible);
++  modulation_matrix_->setVisible(index == 3 && make_visible);
++  master_controls_interface_->setVisible(index == 4 && make_visible);
+   modulation_manager_->setModulationAmounts();
+   modulation_manager_->resized();
+   modulation_manager_->setVisibleMeterBounds();
+   modulation_manager_->hideUnusedHoverModulations();
+   redoBackground();
++
++}
++
 +// OpenSynth fork patch --------------------------------------------------------
 +// Delegates to the header so the tab strip highlight moves with the page. Calling
 +// tabSelected() directly shows the right page but leaves the strip on VOICE.
 +void FullInterface::selectTab(int index) {
 +  header_->selectTab(index);
-+}
+ }
 +// -----------------------------------------------------------------------------
-+
+ 
  void FullInterface::clearTemporaryTab(int current_tab) {
    ScopedLock lock(open_gl_critical_section_);
-   preset_browser_->setVisible(false);
 --- a/src/interface/editor_sections/full_interface.h
 +++ b/src/interface/editor_sections/full_interface.h
-@@ -153,12 +153,20 @@
+@@ -26,6 +26,7 @@
+ #include "memory.h"
+ #include "modulation_matrix.h"
+ #include "open_gl_background.h"
++#include "sample_interface.h"
+ #include "shaders.h"
+ #include "synth_section.h"
+ #include "update_check_section.h"
+@@ -75,6 +76,7 @@
+ 
+     void repaintChildBackground(SynthSection* child);
+     void repaintSynthesisSection();
++    void repaintSampleSection();
+     void repaintOpenGlBackground(OpenGlComponent* component);
+     void redoBackground();
+     void checkShouldReposition(bool resize = true);
+@@ -153,12 +155,20 @@
      }
  
      float getResizingScale() const { return width_ * 1.0f / resized_width_; }
@@ -649,9 +900,30 @@
    private:
      bool wavetableEditorsInitialized() {
        for (int i = 0; i < vital::kNumOscillators; ++i) {
+@@ -181,6 +191,7 @@
+ 
+     std::unique_ptr<HeaderSection> header_;
+     std::unique_ptr<SynthesisInterface> synthesis_interface_;
++    std::unique_ptr<SampleInterface> sample_interface_;
+     std::unique_ptr<MasterControlsInterface> master_controls_interface_;
+     std::unique_ptr<ModulationInterface> modulation_interface_;
+     std::unique_ptr<ExtraModSection> extra_mod_section_;
 --- a/src/interface/editor_sections/header_section.cpp
 +++ b/src/interface/editor_sections/header_section.cpp
-@@ -334,8 +334,18 @@
+@@ -160,9 +160,10 @@
+   addAndMakeVisible(tab_selector_.get());
+   addOpenGlComponent(tab_selector_->getImageComponent());
+   tab_selector_->setSliderStyle(Slider::LinearBar);
+-  tab_selector_->setRange(0, 3);
++  // OpenSynth fork patch: SAMPLE is its own tab now.
++  tab_selector_->setRange(0, 4);
+   tab_selector_->addListener(this);
+-  tab_selector_->setNames({"VOICE", "EFFECTS", "MATRIX", "ADVANCED"});
++  tab_selector_->setNames({"VOICE", "SAMPLE", "EFFECTS", "MATRIX", "ADVANCED"});
+   tab_selector_->setScrollWheelEnabled(false);
+ 
+   synth_preset_selector_ = std::make_unique<SynthPresetSelector>();
+@@ -334,8 +335,18 @@
    synth_preset_selector_->setModified(false);
  }
  
@@ -691,6 +963,526 @@
    private:
      std::vector<Listener*> listeners_;
  
+--- a/src/interface/editor_sections/master_controls_interface.cpp
++++ b/src/interface/editor_sections/master_controls_interface.cpp
+@@ -612,26 +612,49 @@
+ 
+ void MasterControlsInterface::resized() {
+   SynthSection::resized();
++  // OpenSynth fork patch ------------------------------------------------------
++  // The settings row no longer assumes it gets whatever is left under the
++  // oscillator columns. On a full-height page those columns are now capped (see
++  // FullInterface::resized) and the leftover can be smaller than the display
++  // panel's fixed height, which used to push the panel 100px past the bottom
++  // edge with only its heading strip visible. Both the row's top and the
++  // panel's height are bounded here so the row degrades instead of overflowing.
+   int large_padding = findValue(Skin::kLargePadding);
+   int padding = findValue(Skin::kPadding);
+   int settings_top = padding;
+-  if (oscillator_advanceds_[vital::kNumOscillators - 1])
+-    settings_top = oscillator_advanceds_[vital::kNumOscillators - 1]->getBottom() + large_padding;
++  if (oscillator_advanceds_[vital::kNumOscillators - 1]) {
++    // Start under the last oscillator column, but never above the point that
++    // would leave the settings row shorter than the display panel needs - the
++    // columns are capped by the page layout to make sure of that (see
++    // FullInterface::resized), so this is a belt-and-braces guard.
++    int under_columns = oscillator_advanceds_[vital::kNumOscillators - 1]->getBottom() + large_padding;
++    int reserved_top = getHeight() - kMinSettingsRowHeight;
++    settings_top = juce::jmin(under_columns, juce::jmax(padding, reserved_top));
++  }
+ 
+   int settings_height = getHeight() - settings_top;
+   int panel_width = getWidth() * 0.22f;
+-  voice_settings_->setBounds(0, settings_top, panel_width, settings_height);
+-  int oversample_x = voice_settings_->getRight() + padding;
+-  int display_height = getTitleWidth() + getWidgetMargin() + 1.5 * getKnobSectionHeight();
+-  int oversample_height = settings_height - display_height - padding;
++  // The oscillator-advanced rows above can eat most of the page, leaving this
++  // row as little as a few dozen pixels. Upstream gave the display panel a fixed
++  // title + 1.5 knob-sections and never checked it against that leftover, so on
++  // a full-height page the panel ran 100px past the bottom edge and only its
++  // heading strip stayed visible (measured: y=480..624 against a 524 page).
++  // Bound it to what is actually left and let oversample take the remainder.
++  int settings_height_usable = juce::jmax(0, settings_height);
++  int ideal_display_height = getTitleWidth() + getWidgetMargin() +
++                             (int) (1.5 * getKnobSectionHeight());
++  int display_height = juce::jlimit(0, settings_height_usable - padding, ideal_display_height);
++  int oversample_height = juce::jmax(0, settings_height_usable - display_height - padding);
+ 
++  voice_settings_->setBounds(0, settings_top, panel_width, settings_height_usable);
++  int oversample_x = voice_settings_->getRight() + padding;
+   oversample_settings_->setBounds(oversample_x, settings_top, panel_width, oversample_height);
+   int display_y = oversample_settings_->getBottom() + padding;
+   display_settings_->setBounds(oversample_x, display_y, panel_width, display_height);
+ 
+   int displays_x = display_settings_->getRight() + padding;
+   int displays_width = getWidth() - displays_x;
+-  output_displays_->setBounds(displays_x, settings_top, displays_width, settings_height);
++  output_displays_->setBounds(displays_x, settings_top, displays_width, settings_height_usable);
+ }
+ 
+ void MasterControlsInterface::passOscillatorSection(int index, const OscillatorSection* oscillator) {
+--- a/src/interface/editor_sections/master_controls_interface.h
++++ b/src/interface/editor_sections/master_controls_interface.h
+@@ -72,6 +72,16 @@
+     void resized() override;
+ 
+     void setOscillatorBounds(int index, Rectangle<int> bounds) { oscillator_advanceds_[index]->setBounds(bounds); }
++    // OpenSynth fork patch ----------------------------------------------------
++    // How much height the settings row under the oscillator columns needs: the
++    // display panel is the tallest of the four and drives the row's height. The
++    // page layout uses it to cap the columns above, so the row is never squeezed
++    // to nothing (see the ADVANCED page notes in FullInterface::resized).
++    static constexpr int kMinSettingsRowHeight = 160;
++    static Rectangle<int> getSettingsRowBounds(int page_height) {
++      return Rectangle<int>(0, juce::jmax(0, page_height - kMinSettingsRowHeight),
++                            0, juce::jmin(page_height, kMinSettingsRowHeight));
++    }
+     void passOscillatorSection(int index, const OscillatorSection* oscillator);
+     void setOscilloscopeMemory(const vital::poly_float* memory);
+     void setAudioMemory(const vital::StereoMemory* memory);
+--- a/src/interface/editor_sections/modulation_interface.cpp
++++ b/src/interface/editor_sections/modulation_interface.cpp
+@@ -116,23 +116,30 @@
+   g.fillAll(findColour(Skin::kBackground, true));
+   paintBackgroundShadow(g);
+ 
+-  int mod_x = lfo_tab_selector_->getX();
+-  int lfo_env_width = lfos_[0]->getRight() - mod_x;
+-  Rectangle<int> lfo_bounds(mod_x, lfo_tab_selector_->getY(), lfo_env_width, lfo_tab_selector_->getHeight());
+-  paintBody(g, lfo_bounds);
+-  Rectangle<int> env_bounds(mod_x, envelope_tab_selector_->getY(), lfo_env_width, envelope_tab_selector_->getHeight());
++  // One body per group column. The selector is a tab strip down the left edge of
++  // its column, so the body spans the selector and the editor together.
++  Rectangle<int> env_bounds(0, 0, envelopes_[0]->getRight(), getHeight());
++  Rectangle<int> lfo_bounds(lfo_tab_selector_->getX(), 0, lfos_[0]->getRight() - lfo_tab_selector_->getX(),
++                            getHeight());
++  Rectangle<int> random_bounds(random_tab_selector_->getX(), 0,
++                               random_lfos_[0]->getRight() - random_tab_selector_->getX(), getHeight());
+   paintBody(g, env_bounds);
+-
+-  int random_width = random_lfos_[0]->getRight() - mod_x;
+-  Rectangle<int> random_bounds(mod_x, random_tab_selector_->getY(), random_width, random_tab_selector_->getHeight());
++  paintBody(g, lfo_bounds);
+   paintBody(g, random_bounds);
+ 
+   paintChildrenBackgrounds(g);
+   g.saveState();
+-  int tabs_right = lfo_tab_selector_->getRight();
+-  g.reduceClipRegion(tabs_right, 0, getWidth() - tabs_right, getHeight());
+-  paintBorder(g, lfo_bounds);
++  g.reduceClipRegion(0, 0, lfo_tab_selector_->getX(), getHeight());
+   paintBorder(g, env_bounds);
++  g.restoreState();
++  g.saveState();
++  g.reduceClipRegion(lfo_tab_selector_->getX(), 0,
++                     random_tab_selector_->getX() - lfo_tab_selector_->getX(), getHeight());
++  paintBorder(g, lfo_bounds);
++  g.restoreState();
++  g.saveState();
++  g.reduceClipRegion(random_tab_selector_->getX(), 0,
++                     keyboard_modulations_top_->getX() - random_tab_selector_->getX(), getHeight());
+   paintBorder(g, random_bounds);
+   g.restoreState();
+ }
+@@ -151,38 +158,70 @@
+ void ModulationInterface::resized() {
+   int padding = getPadding();
+   int active_width = getWidth();
+-  int active_height = getHeight() - 2 * padding;
+-  int envelope_height = (active_height * kMinEnvelopeModulationsToShow * 1.0f) / kMinTotalModulations;
+-  int lfo_height = (active_height * kMinLfoModulationsToShow * 1.0f) / kMinTotalModulations;
+   int mod_width = findValue(Skin::kModulationButtonWidth);
+ 
+-  envelope_tab_selector_->setBounds(0, 0, mod_width, envelope_height);
+-  Rectangle<int> envelope_bounds(mod_width, 0, active_width - mod_width, envelope_height);
++  // OpenSynth fork patch ----------------------------------------------------
++  // ENVELOPES | LFO | RANDOM sit side by side across the band, which is where
++  // upstream puts them too. The band is a full-width strip under the pages, so
++  // three columns of equal width gives each curve editor the width upstream
++  // designed it at - stacking them down a narrow column (the previous pass here)
++  // starved the random section and stretched every curve vertically.
++  //
++  // The keyboard-modulation pair shares the row: upstream gives them the
++  // right-hand of the random row because they are the same kind of thing - a
++  // small grid of modulation buttons - so the fourth column carries them split
++  // top and bottom.
++  //
++  // The sections themselves get a body that stops a label band short of the
++  // band bottom. Every one of them anchors its knob row to its own bottom edge
++  // and paints the knob labels *below* that edge, so a section given the full
++  // band height paints its ATTACK/RELEASE and SMOOTH labels into the clipped
++  // strip past the bottom and they come out sliced in half.
++  int label_height = (int) findValue(Skin::kLabelBackgroundHeight);
++  int active_height = juce::jmax(1, getHeight() - label_height);
++  int column_width = (active_width - 3 * padding) / 4;
++  int last_x = 3 * (column_width + padding);
++  int last_width = active_width - last_x;
++
++  // OpenSynth fork patch ----------------------------------------------------
++  // The curve editor starts *after* the tab strip, not under it. Upstream lays it
++  // out the same way (bounds x = mod_width) for the same reason: the tab strip
++  // and the editor are siblings, so an editor spanning the full column puts its
++  // own text - the LFO's MODE cell reads "Trigger" - through the tab labels, and
++  // the two come out superimposed. The body painted behind both still spans the
++  // pair of them; only the editor's own rectangle is inset.
++  int editor_x = mod_width;
++  int editor_width = juce::jmax(1, column_width - mod_width);
++
++  Rectangle<int> envelope_bounds(editor_x, 0, editor_width, active_height);
++  envelope_tab_selector_->setBounds(0, 0, mod_width, active_height);
+   for (int i = 0; i < vital::kNumEnvelopes; ++i)
+     envelopes_[i]->setBounds(envelope_bounds);
+ 
+-  int lfo_y = envelope_bounds.getBottom() + padding;
+-  lfo_tab_selector_->setBounds(0, lfo_y, mod_width, lfo_height);
+-  Rectangle<int> lfo_bounds(mod_width, lfo_y, active_width - mod_width, lfo_height);
++  int lfo_x = column_width + padding;
++  Rectangle<int> lfo_bounds(lfo_x + editor_x, 0, editor_width, active_height);
++  lfo_tab_selector_->setBounds(lfo_x, 0, mod_width, active_height);
+   for (int i = 0; i < vital::kNumLfos; ++i)
+     lfos_[i]->setBounds(lfo_bounds);
+ 
+-  int keyboard_width = mod_width * 4;
+-  int keyboard_x = getWidth() - keyboard_width;
+-
+-  int random_y = lfo_bounds.getBottom() + padding;
+-  int random_height = getHeight() - random_y;
+-  random_tab_selector_->setBounds(0, random_y, mod_width, random_height);
+-  Rectangle<int> random_bounds(mod_width, random_y, keyboard_x - padding - mod_width, random_height);
++  int random_x = 2 * (column_width + padding);
++  Rectangle<int> random_bounds(random_x + editor_x, 0, editor_width, active_height);
++  random_tab_selector_->setBounds(random_x, 0, mod_width, active_height);
+   for (int i = 0; i < vital::kNumRandomLfos; ++i)
+     random_lfos_[i]->setBounds(random_bounds);
+ 
+-  int keyboard_top_height = random_height / 2;
+-  keyboard_modulations_top_->setBounds(keyboard_x, random_y, keyboard_width, keyboard_top_height);
+-
+-  int keyboard_bottom_y = random_y + keyboard_top_height + 1;
+-  int keyboard_bottom_height = getHeight() - keyboard_bottom_y;
+-  keyboard_modulations_bottom_->setBounds(keyboard_x, keyboard_bottom_y, keyboard_width, keyboard_bottom_height);
++  // The tab strips are raised so their labels sit above the editor bodies, which
++  // is the order the two are drawn in upstream as well.
++  envelope_tab_selector_->toFront(false);
++  lfo_tab_selector_->toFront(false);
++  random_tab_selector_->toFront(false);
++
++  // The keyboard-modulation selectors are horizontal button grids and paint no
++  // knob labels, so they take the full band and are centred in their halves.
++  int kb_height = (active_height - padding) / 2;
++  int kb_top_height = juce::jmin(kb_height, 2 * mod_width);
++  keyboard_modulations_top_->setBounds(last_x, 0, last_width, kb_top_height);
++  keyboard_modulations_bottom_->setBounds(last_x, kb_height + padding, last_width, kb_height);
+ 
+   envelope_tab_selector_->setFontSize(getModFontSize());
+   lfo_tab_selector_->setFontSize(getModFontSize());
+--- a/src/interface/editor_sections/oscillator_section.cpp
++++ b/src/interface/editor_sections/oscillator_section.cpp
+@@ -574,34 +574,71 @@
+ 
+   int widget_margin = findValue(Skin::kWidgetMargin);
+   int level_pan_x = title_width;
+-  int level_pan_width = getWidth() * kSectionWidthRatio;
++  // OpenSynth fork patch: the three clusters sit under the wavetable now, so
++  // each label box is drawn from its own widgets rather than the old fixed row.
+   int knob_section_height = getKnobSectionHeight();
+-  int top_row_width = level_pan_width - 2 * widget_margin;
+-  int section2_x = getWidth() - 2 * top_row_width - 2 * widget_margin;
+-  int top_row_y = widget_margin;
+-  int top_row_height = level_->getY() - top_row_y;
+-  int phase_x = section2_x + top_row_width + widget_margin;
+-  int unison_x = section2_x;
++  int pitch_y = transpose_->getY();
++  int pitch_width = tune_->getRight() - (level_pan_x + widget_margin);
++  int unison_x = unison_voices_->getX();
++  int unison_y = unison_voices_->getY();
++  int unison_width = unison_detune_power_->getRight() - unison_x;
++  int phase_x = phase_->getX();
++  int phase_y = phase_->getY();
++  int phase_width = random_phase_->getRight() - phase_x;
+ 
+   g.setColour(findColour(Skin::kTextComponentBackground, true));
+   int label_rounding = findValue(Skin::kLabelBackgroundRounding);
+-  int morph_y = getHeight() - knob_section_height + widget_margin;
+-  Rectangle<int> spectral_normal_bounds(spectral_morph_amount_->getX(), morph_y,
+-                                        spectral_morph_amount_->getWidth(), knob_section_height - 2 * widget_margin);
+-  g.fillRoundedRectangle(getLabelBackgroundBounds(spectral_normal_bounds, false).toFloat(), label_rounding);
+-  Rectangle<int> distortion_normal_bounds(distortion_amount_->getX(), morph_y,
+-                                          distortion_amount_->getWidth(), knob_section_height - 2 * widget_margin);
+-  g.fillRoundedRectangle(getLabelBackgroundBounds(distortion_normal_bounds, false).toFloat(), label_rounding);
++  // One background per label the band actually carries: the knob names on the
++  // knob row, the spectral/distortion type strips under it, and the destination
++  // selector at the bottom. Taking them from the components themselves keeps
++  // this in step with resized() instead of re-deriving the geometry.
++  g.fillRoundedRectangle(getLabelBackgroundBounds(spectral_morph_amount_->getBounds(), false).toFloat(),
++                         label_rounding);
++  g.fillRoundedRectangle(getLabelBackgroundBounds(distortion_amount_->getBounds(), false).toFloat(),
++                         label_rounding);
++  g.fillRoundedRectangle(spectral_morph_type_text_->getBounds().toFloat(), label_rounding);
++  g.fillRoundedRectangle(distortion_type_text_->getBounds().toFloat(), label_rounding);
+   g.fillRoundedRectangle(destination_selector_->getBounds().toFloat(), label_rounding);
+ 
+   paintKnobShadows(g);
+ 
+-  paintJointControl(g, level_pan_x + widget_margin, top_row_y, top_row_width, top_row_height, "PITCH");
+-  paintJointControl(g, unison_x, top_row_y, top_row_width, top_row_height, "UNISON");
+-  paintJointControl(g, phase_x, top_row_y, top_row_width, top_row_height, "PHASE");
++  paintJointControl(g, level_pan_x + widget_margin, pitch_y, pitch_width, knob_section_height, "PITCH");
++  paintJointControl(g, unison_x, unison_y, unison_width, knob_section_height, "UNISON");
++  paintJointControl(g, phase_x, phase_y, phase_width, knob_section_height, "PHASE");
+   wavetable_->setDirty();
+ }
+ 
++void OscillatorSection::placeOscillatorCluster(int x, int y, int width, int height,
++                                               SynthSlider* left, SynthSlider* right, Component* widget) {
++  int widget_margin = getWidgetMargin();
++  int label_height = findValue(Skin::kLabelBackgroundHeight);
++  // Two square knobs with the small widget between them, the pair centred in the
++  // row. The knobs stay at the standard size rather than being widened to fill
++  // the row, and the widget only spans what is left between them.
++  //
++  // Upstream's placeJointControls sets width_control = height, which makes the
++  // knob as wide as the row is tall; a row as wide as this one would then push
++  // the two knobs to opposite edges with a gap through the middle. Deriving the
++  // knob from the row instead keeps the pair together.
++  int knob_size = juce::jmin((width - 2 * widget_margin) / 2, (int) getKnobSectionHeight());
++  int widget_width = 0;
++  if (widget) {
++    // The widget is the quantize button or the unison viewer. Both draw inside
++    // the given rectangle, so it gets whatever the knobs leave behind rather
++    // than a fixed cap - capping it left the pair off-centre and clipped the
++    // unison voice count.
++    widget_width = juce::jmax(0, width - 2 * knob_size - widget_margin);
++  }
++  int pair_width = 2 * knob_size + (widget ? widget_margin + widget_width : 0);
++  int pair_x = x + juce::jmax(0, (width - pair_width) / 2);
++  left->setBounds(pair_x, y, knob_size, knob_size);
++  if (widget) {
++    widget->setBounds(pair_x + knob_size + widget_margin, y + label_height,
++                      widget_width, juce::jmax(0, height - label_height));
++  }
++  right->setBounds(pair_x + pair_width - knob_size, y, knob_size, knob_size);
++}
++
+ void OscillatorSection::resized() {
+   if (getWidth() <= 0 || getHeight() <= 0)
+     return;
+@@ -633,22 +670,67 @@
+   int knob_section_height = getKnobSectionHeight();
+   int slider_overlap = getSliderOverlap();
+   int overlap_with_space = getSliderOverlapWithSpace();
+-  int wave_section_height = getHeight() - 2 * widget_margin;
+-  if (distortion_phase_->isVisible())
+-    wave_section_height -= slider_width - slider_overlap - overlap_with_space;
++  // OpenSynth fork patch ----------------------------------------------------
++  // The wavetable keeps its designed shape. Upstream sizes it from whatever
++  // height is left over, so giving the oscillator a taller column stretches the
++  // curve into a strip; pinning it to 2.56:1 (the 350x137 it is designed at)
++  // sends that extra height to the control clusters instead.
++  static constexpr float kWavetableAspect = 350.0f / 137.0f;
++  int wavetable_room = getWidth() - title_width - 2 * widget_margin;
++  int wave_section_height = juce::roundToInt(wavetable_room / kWavetableAspect);
++  int slider_extra = slider_width - slider_overlap + overlap_with_space;
++  // The whole body flows top to bottom: wavetable, three cluster rows, then the
++  // bottom band. Nothing anchors to the section's own bottom edge, because the
++  // section is now sized to its content by SynthesisInterface::oscillatorBounds
++  // and any bottom-anchored control would collide with the rows above it.
++  int controls_top = widget_margin + wave_section_height + slider_extra + widget_margin;
++  // Rows are laid out from controls_top; what is left after the bottom band is
++  // what the three cluster rows get to share.
++  // The band occupies two stacked rows: the knob row (level/pan and
++  // spectral/distortion) and, under it, the destination selector. The selector
++  // is a label strip with a square browse button at each end, and those buttons
++  // are as tall as the strip is wide - so the strip's height is the browse
++  // button's width, which is what the label band resolves to here.
++  int band_height = 2 * widget_margin + knob_section_height + label_height + 2 * widget_margin;
++  int controls_height = getHeight() - controls_top - band_height;
++  // Short oscillator: not enough room for both, so fall back to upstream's
++  // full-height wavetable instead of producing an inverted rectangle.
++  bool stacked = controls_height >= knob_section_height;
++  if (!stacked) {
++    wave_section_height = getHeight() - 2 * widget_margin - band_height;
++    if (distortion_phase_->isVisible())
++      wave_section_height -= slider_width - slider_overlap - overlap_with_space;
++  }
++  // -------------------------------------------------------------------------
++
++  // OpenSynth fork patch: as one of four peer columns the oscillator has the
++  // whole width to itself - nothing sits to its right - so the wavetable runs
++  // from the title bar to the shape slider instead of yielding two thirds of it
++  // to upstream's side-by-side knob rows.
++  int wave_frame_x = getWidth() - slider_width;
++  int wavetable_x = title_width + widget_margin;
++  int wavetable_width = wave_frame_x - wavetable_x + overlap_with_space;
+ 
+-  int level_pan_x = title_width;
+-  int level_pan_width = getWidth() * kSectionWidthRatio;
+-  int top_row_width = level_pan_width - 2 * widget_margin;
+-  int knob_y = getHeight() - label_height - widget_margin - knob_section_height;
++  // The bottom band spans the same usable width the rows above do. Upstream
++  // sized LEVEL/PAN off kSectionWidthRatio because unison and phase shared the
++  // row with it; as peer columns those two moved into their own rows, so the
++  // ratio left the pair in a sliver 23px wide per knob.
++  int level_pan_x = wavetable_x;
++  int level_pan_width = wavetable_width;
++  int top_row_width = level_pan_width / 2 - widget_margin;
++  // The band follows the content instead of hugging the section's bottom edge,
++  // so LEVEL/PAN and SPECTRAL/DIST sit under the rows rather than on top of
++  // them. With no rows above (the unstacked layout) it lands at the bottom.
++  int band_top = stacked ? controls_top + juce::jmax(3 * knob_section_height + 2 * (int) widget_margin,
++                                                     controls_height)
++                         : getHeight() - knob_section_height - widget_margin;
++  int knob_y = band_top + widget_margin;
+   int big_knob_height = getHeight() - knob_y;
+-  placeKnobsInArea(Rectangle<int>(level_pan_x, knob_y, level_pan_width, knob_section_height),
++  placeKnobsInArea(Rectangle<int>(level_pan_x, knob_y, level_pan_width / 2 - widget_margin,
++                                  knob_section_height + widget_margin),
+                    { level_.get(), pan_.get() });
+ 
+-  int section2_x = getWidth() - 2 * top_row_width - 2 * widget_margin;
+-  int wave_frame_x = section2_x - slider_width + overlap_with_space;
+-  int wavetable_x = level_pan_width + level_pan_x;
+-  int wavetable_width = wave_frame_x - wavetable_x + overlap_with_space;
++  int section2_x = getWidth() / 2;
+ 
+   wavetable_->setBounds(wavetable_x, widget_margin, wavetable_width, wave_section_height);
+   preset_selector_->setBounds(wavetable_x, widget_margin, wavetable_width, title_width - 2 * widget_margin);
+@@ -660,29 +742,61 @@
+   int edit_x = wavetable_->getRight() - text_height;
+   edit_button_->setBounds(edit_x, widget_margin + wave_section_height - text_height, text_height, text_height);
+ 
+-  int top_row_y = widget_margin;
+-  int text_section_height = knob_y - widget_margin;
+-  placeJointControls(title_width + widget_margin, top_row_y, level_pan_width - 2 * widget_margin, text_section_height,
+-                     transpose_.get(), tune_.get(), transpose_quantize_button_.get());
+-
++  // Pitch / unison / phase: one cluster per row under the wavetable when there
++  // is room, otherwise in upstream's fixed row as before.
++  int unison_x;
++  int phase_x;
++  if (stacked) {
++    // A column this narrow cannot carry three clusters side by side - each one
++    // needs two knobs plus a legible label - so they stack instead. Every row
++    // spans the full wavetable width, which keeps the labels whole.
++    int row_width = wavetable_width;
++    int row_gap = (int) widget_margin;
++    int row_height = juce::jmin(knob_section_height,
++                                (controls_height - 2 * row_gap) / 3);
++    int row_y = controls_top;
++    placeOscillatorCluster(wavetable_x, row_y, row_width, row_height,
++                           transpose_.get(), tune_.get(), transpose_quantize_button_.get());
++    row_y += row_height + row_gap;
++    unison_x = wavetable_x;
++    placeOscillatorCluster(unison_x, row_y, row_width, row_height,
++                           unison_voices_.get(), unison_detune_.get(), unison_detune_power_.get());
++    unison_viewer_->setBounds(unison_detune_power_->getBounds());
++    row_y += row_height + row_gap;
++    phase_x = wavetable_x;
++    placeOscillatorCluster(phase_x, row_y, row_width, row_height,
++                           phase_.get(), random_phase_.get(), nullptr);
++  }
++  else {
++    int top_row_y = widget_margin;
++    int text_section_height = knob_y - widget_margin;
++    placeJointControls(title_width + widget_margin, top_row_y, level_pan_width - 2 * widget_margin, text_section_height,
++                       transpose_.get(), tune_.get(), transpose_quantize_button_.get());
++    unison_x = section2_x;
++    placeJointControls(unison_x, top_row_y, top_row_width, text_section_height,
++                       unison_voices_.get(), unison_detune_.get(), unison_detune_power_.get());
++    unison_viewer_->setBounds(unison_detune_power_->getBounds());
++    phase_x = unison_x + top_row_width + widget_margin;
++    placeJointControls(phase_x, top_row_y, top_row_width, text_section_height,
++                       phase_.get(), random_phase_.get(), nullptr);
++  }
++
++  // SPECTRAL / DISTORTION keep the standard knob row height rather than
++  // stretching to the band bottom: upstream gave them the leftover height
++  // because nothing sat below, and here the destination selector does.
+   int section2_width = getWidth() - section2_x;
+-  int unison_x = section2_x;
+-  placeJointControls(unison_x, top_row_y, top_row_width, text_section_height,
+-                     unison_voices_.get(), unison_detune_.get(), unison_detune_power_.get());
+-  unison_viewer_->setBounds(unison_detune_power_->getBounds());
+-
+-  int phase_x = unison_x + top_row_width + widget_margin;
+-  placeJointControls(phase_x, top_row_y, top_row_width, text_section_height,
+-                     phase_.get(), random_phase_.get(), nullptr);
+-
+-  placeKnobsInArea(Rectangle<int>(section2_x - widget_margin, knob_y, section2_width + widget_margin, big_knob_height),
++  placeKnobsInArea(Rectangle<int>(section2_x - widget_margin, knob_y, section2_width + widget_margin,
++                                  knob_section_height + widget_margin),
+                    { spectral_morph_amount_.get(), distortion_amount_.get() });
+ 
+-  int morph_y = getHeight() - knob_section_height + widget_margin;
++  int morph_y = knob_y;
+   Rectangle<int> spectral_normal_bounds(spectral_morph_amount_->getX(), morph_y,
+                                         spectral_morph_amount_->getWidth(), knob_section_height - 2 * widget_margin);
+   Rectangle<int> spectral_label_bounds = getLabelBackgroundBounds(spectral_normal_bounds);
+   int browse_width = spectral_label_bounds.getHeight();
++  // The arrows and the type menu ride on the knob's own label band: SPECTRAL and
++  // DISTORTION are the knobs' names, so the name doubles as the type menu and
++  // the strips stay with the knobs instead of taking a row of their own.
+   int browse_y = spectral_label_bounds.getY();
+   prev_spectral_->setBounds(spectral_morph_amount_->getX(), browse_y, browse_width, browse_width);
+   next_spectral_->setBounds(spectral_morph_amount_->getRight() - browse_width, browse_y,
+@@ -695,29 +809,31 @@
+   spectral_morph_type_text_->setBounds(spectral_label_bounds);
+   spectral_morph_type_text_->setTextSize(label_text_height);
+   int spectral_menu_x = prev_spectral_->getRight();
+-  spectral_morph_type_selector_->setBounds(spectral_menu_x, prev_spectral_->getY(),
+-                                           next_spectral_->getX() - spectral_menu_x, prev_spectral_->getHeight());
++  spectral_morph_type_selector_->setBounds(spectral_menu_x, browse_y,
++                                           next_spectral_->getX() - spectral_menu_x, browse_width);
+ 
+-  Rectangle<int> distortion_normal_bounds(distortion_amount_->getX(), morph_y,
+-                                          distortion_amount_->getWidth(), knob_section_height - 2 * widget_margin);
+-  distortion_type_text_->setBounds(getLabelBackgroundBounds(distortion_normal_bounds));
++  Rectangle<int> distortion_label_bounds = getLabelBackgroundBounds(
++      Rectangle<int>(distortion_amount_->getX(), morph_y, distortion_amount_->getWidth(),
++                     knob_section_height - widget_margin));
++  distortion_type_text_->setBounds(distortion_label_bounds);
+   distortion_type_text_->setTextSize(label_text_height);
+   int distortion_menu_x = prev_distortion_->getRight();
+-  distortion_type_selector_->setBounds(distortion_menu_x, prev_distortion_->getY(),
+-                                       next_distortion_->getX() - distortion_menu_x, prev_distortion_->getHeight());
++  distortion_type_selector_->setBounds(distortion_menu_x, browse_y,
++                                       next_distortion_->getX() - distortion_menu_x, browse_width);
+ 
+   distortion_phase_->setBounds(wavetable_->getX() - widget_margin,
+                                wavetable_->getBottom() - slider_overlap + widget_margin,
+                                wavetable_->getWidth() + 2 * widget_margin, slider_width);
+ 
+-  int destination_x = level_pan_x + widget_margin;
+-  int destination_y = getHeight() - label_height - widget_margin;
+-  destination_selector_->setBounds(destination_x, destination_y, top_row_width, label_height);
++  int destination_x = level_pan_x;
++  // The destination strip sits under the knob row, not on its bottom edge.
++  int destination_y = knob_y + knob_section_height + widget_margin;
++  destination_selector_->setBounds(destination_x, destination_y, level_pan_width, label_height);
+   destination_text_->setBounds(destination_selector_->getBounds());
+   destination_text_->setTextSize(label_text_height);
+ 
+   prev_destination_->setBounds(destination_x, destination_y, browse_width, browse_width);
+-  next_destination_->setBounds(destination_x + top_row_width - browse_width, destination_y,
++  next_destination_->setBounds(destination_x + level_pan_width - browse_width, destination_y,
+                                browse_width, browse_width);
+ 
+   ttwt_overlay_.setRounding(findValue(Skin::kWidgetRoundedCorner));
+--- a/src/interface/editor_sections/oscillator_section.h
++++ b/src/interface/editor_sections/oscillator_section.h
+@@ -107,6 +107,11 @@
+     Rectangle<float> getWavetableRelativeBounds();
+ 
+   private:
++    // OpenSynth fork patch: like SynthSection::placeJointControls, but the knob
++    // size comes from the cluster width rather than the height, so three short
++    // clusters can sit across the wavetable's width.
++    void placeOscillatorCluster(int x, int y, int width, int height,
++                                SynthSlider* left, SynthSlider* right, Component* widget);
+     void showTtwtSettings();
+     void setupSpectralMorph();
+     void setupDistortion();
 --- a/src/interface/editor_sections/phaser_section.cpp
 +++ b/src/interface/editor_sections/phaser_section.cpp
 @@ -164,22 +164,22 @@
@@ -730,73 +1522,370 @@
  }
  
  void PhaserResponse::drawFilterResponse(OpenGlWrapper& open_gl, bool animate) {
+--- /dev/null
++++ b/src/interface/editor_sections/sample_interface.cpp
+@@ -0,0 +1,50 @@
++/* Copyright 2013-2019 Matt Tytel
++ *
++ * vital is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * vital is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with vital.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "sample_interface.h"
++
++SampleInterface::SampleInterface(Authentication* auth) : SynthSection("sample_page") {
++  sample_section_ = std::make_unique<SampleSection>("SMP");
++  addSubSection(sample_section_.get());
++  sample_section_->addListener(this);
++
++  setOpaque(false);
++}
++
++SampleInterface::~SampleInterface() { }
++
++void SampleInterface::paintBackground(Graphics& g) {
++  paintChildrenBackgrounds(g);
++}
++
++void SampleInterface::resized() {
++  // One wide section across the tab: the sample viewer needs the width far more
++  // than it needs company.
++  sample_section_->setBounds(getLocalBounds());
++  SynthSection::resized();
++
++}
++
++void SampleInterface::sampleDestinationChanged(SampleSection* section, int destination) {
++  bool filter1_on = destination == vital::constants::kFilter1 ||
++                    destination == vital::constants::kDualFilters;
++  bool filter2_on = destination == vital::constants::kFilter2 ||
++                    destination == vital::constants::kDualFilters;
++  filter1_on_ = filter1_on;
++  filter2_on_ = filter2_on;
++
++  SynthSection::resized();
++}
+--- /dev/null
++++ b/src/interface/editor_sections/sample_interface.h
+@@ -0,0 +1,56 @@
++/* Copyright 2013-2019 Matt Tytel
++ *
++ * vital is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * vital is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with vital.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include "JuceHeader.h"
++
++#include "sample_section.h"
++#include "synth_section.h"
++
++// OpenSynth fork patch --------------------------------------------------------
++// SAMPLE used to be a band inside SynthesisInterface, sharing a page with the
++// oscillators and filters because it routes into them. The re-faced layout
++// gives it its own tab instead, and this is the page that holds it. The routing
++// it needs to keep - telling the filters a sample is feeding them, and reading
++// back which filters have the sample input switched on - is relayed through
++// FullInterface, which is the only component that can still see both pages.
++class SampleInterface : public SynthSection, public SampleSection::Listener {
++  public:
++    explicit SampleInterface(Authentication* auth);
++    virtual ~SampleInterface();
++
++    void paintBackground(Graphics& g) override;
++    void resized() override;
++
++    SampleSection* getSampleSection() { return sample_section_.get(); }
++
++    void sampleDestinationChanged(SampleSection* section, int destination) override;
++
++    // Set by FullInterface once both pages exist.
++    void setFilterInputs(bool filter1_on, bool filter2_on) {
++      filter1_on_ = filter1_on;
++      filter2_on_ = filter2_on;
++    }
++    bool isFilterInputOn(int index) const { return index == 0 ? filter1_on_ : filter2_on_; }
++
++  private:
++    std::unique_ptr<SampleSection> sample_section_;
++    bool filter1_on_ = false;
++    bool filter2_on_ = false;
++
++    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SampleInterface)
++};
+--- a/src/interface/editor_sections/sample_section.cpp
++++ b/src/interface/editor_sections/sample_section.cpp
+@@ -224,8 +224,17 @@
+   next_destination_->setBounds(destination_selector_->getRight() - label_height, destination_y,
+                                label_height, label_height);
+ 
++  // OpenSynth fork patch ------------------------------------------------------
++  // Transpose / tune / quantize row. Its controls are a fixed-size square pair,
++  // so the row takes one knob-section of height and sits directly under the
++  // title - the way it did when SampleSection was a single tall row. Handing the
++  // whole remaining height (the full 491px here) to placeJointControls stretched
++  // the pair down the column and, before placeJointControls was bounded, pushed
++  // tune_ off screen entirely.
+   int text_component_height = destination_selector_->getY() - top_row_y - widget_margin;
+-  placeJointControls(pitch_x + widget_margin, top_row_y, pitch_width - 2 * widget_margin, text_component_height,
++  int knob_section_height = getKnobSectionHeight();
++  int pitch_row_height = juce::jmin(text_component_height, knob_section_height);
++  placeJointControls(pitch_x + widget_margin, top_row_y, pitch_width - 2 * widget_margin, pitch_row_height,
+                      transpose_.get(), tune_.get(), transpose_quantize_button_.get());
+ 
+   placeKnobsInArea(Rectangle<int>(section2_x, 0, level_pan_width, getHeight()), { level_.get(), pan_.get() });
+--- a/src/interface/editor_sections/synth_section.cpp
++++ b/src/interface/editor_sections/synth_section.cpp
+@@ -587,12 +587,21 @@
+ 
+ void SynthSection::placeJointControls(int x, int y, int width, int height,
+                                       SynthSlider* left, SynthSlider* right, Component* widget) {
+-  int width_control = height;
++  // OpenSynth fork patch ------------------------------------------------------
++  // Two square knobs sit at the ends of the row with a widget between them, so
++  // the knob edge cannot exceed half the row. Upstream set width_control = height
++  // outright: correct only while the row was about as tall as it was wide. Hand
++  // it a container that is taller than half its width - a page-high column, say -
++  // and the two knobs overlap, with the right one pushed off the left edge
++  // (measured: a 249-wide, 491-tall row put tune_ at x = -215, off screen).
++  // Bounding the knob by half the row keeps the pair inside whatever it is given.
++  int width_control = juce::jmin(height, width / 2);
+   left->setBounds(x, y, width_control, height);
+ 
+   if (widget) {
+     int label_height = findValue(Skin::kLabelBackgroundHeight);
+-    widget->setBounds(x + width_control, y + label_height, width - 2 * width_control, height - label_height);
++    widget->setBounds(x + width_control, y + label_height,
++                      juce::jmax(0, width - 2 * width_control), height - label_height);
+   }
+   right->setBounds(x + width - width_control, y, width_control, height);
+ }
 --- a/src/interface/editor_sections/synthesis_interface.cpp
 +++ b/src/interface/editor_sections/synthesis_interface.cpp
-@@ -52,6 +52,26 @@
+@@ -20,7 +20,6 @@
+ #include "oscillator_section.h"
+ #include "producers_module.h"
+ #include "synth_oscillator.h"
+-#include "sample_section.h"
+ 
+ SynthesisInterface::SynthesisInterface(Authentication* auth,
+                                        const vital::output_map& mono_modulations,
+@@ -39,10 +38,6 @@
+     oscillators_[i]->addListener(this);
+   }
+ 
+-  sample_section_ = std::make_unique<SampleSection>("SMP");
+-  addSubSection(sample_section_.get());
+-  sample_section_->addListener(this);
+-
+   setOpaque(false);
+ }
+ 
+@@ -52,28 +47,78 @@
    paintChildrenBackgrounds(g);
  }
  
+-void SynthesisInterface::resized() {
++// OpenSynth fork patch ------------------------------------------------------
++// Four equal columns across the page: OSC1, OSC2, OSC3 then the filter column.
++// Upstream stacked the three oscillators vertically and split the filters two-up
++// underneath; here they are peers, which is what makes the oscillators come out
++// at 331 wide - close to the 350 upstream designs them at - instead of the 1336
++// that three stacked rows give them.
 +Rectangle<int> SynthesisInterface::oscillatorBounds(int index) {
+   int padding = getPadding();
+-  int active_width = getWidth() - padding;
+-  int width_left = (active_width - padding) / 2;
+-  int width_right = active_width - width_left;
+-  int right_x = width_left + padding;
++  int column_width = (getWidth() - 3 * padding) / 4;
++  // Each oscillator sizes to its own content instead of filling the column.
++  // Its wavetable is pinned to the 2.56:1 it is designed at and the control
++  // clusters sit under it, so a stretched column would only add dead space.
++  // OscillatorSection::resized() lays out against exactly this height; the
++  // page keeps whatever is left underneath as body background.
++  int title_width = (int) oscillators_[0]->getTitleWidth();
++  int widget_margin = (int) oscillators_[0]->findValue(Skin::kWidgetMargin);
++  int slider_width = (int) oscillators_[0]->getSliderWidth();
++  int slider_overlap = (int) oscillators_[0]->getSliderOverlap();
++  int slider_extra = slider_width - slider_overlap + (slider_overlap - widget_margin);
++  int knob_section_height = (int) oscillators_[0]->getKnobSectionHeight();
++  int label_height = (int) oscillators_[0]->findValue(Skin::kLabelBackgroundHeight);
++  // Mirror OscillatorSection::resized(): the wavetable runs from the title bar
++  // to the shape slider, so the designed 2.56:1 gives the height of the wave
++  // band, then the three control rows and the bottom band follow it. The section
++  // is sized to exactly that, so nothing inside has to anchor to its own bottom
++  // edge and the rows cannot collide with the band.
++  int wave_width = column_width - slider_width - title_width - widget_margin;
++  int wave_height = juce::roundToInt((wave_width + widget_margin) / (350.0f / 137.0f));
++  int band_height = 4 * (int) widget_margin + knob_section_height + label_height;
++  int tall = widget_margin + wave_height + slider_extra
++             + 3 * knob_section_height + 2 * (int) widget_margin    // pitch / unison / phase rows + gaps
++             + band_height                                         // level-pan / spectral-dist / destination
++             + widget_margin;
++  int oscillator_height = juce::jmin(tall, getHeight());
++  return Rectangle<int>(index * (column_width + padding), 0, column_width, oscillator_height);
++}
+ 
+-  int oscillator_margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
+-  int oscillator_height = 2 * (int)oscillators_[0]->getKnobSectionHeight() - oscillator_margin;
++Rectangle<int> SynthesisInterface::filterBounds() {
 +  int padding = getPadding();
 +  int margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
-+  int oscillator_height = 2 * (int)oscillators_[0]->getKnobSectionHeight() - margin;
-+
++  int knob_section_height = (int) oscillators_[0]->getKnobSectionHeight();
+ 
+-  for (int i = 0; i < vital::kNumOscillators; ++i)
+-    oscillators_[i]->setBounds(0, i * (oscillator_height + padding), getWidth(), oscillator_height);
++  int column_width = (getWidth() - 3 * padding) / 4;
++  int x = 3 * (column_width + padding);
 +  // OpenSynth fork patch ------------------------------------------------------
-+  // Above the wide threshold two oscillators share the top row and the third
-+  // takes a full-width row underneath, rather than three long horizontal bands.
-+  int pair_width = (getWidth() - padding) / 2;
-+  if ((float) getWidth() / vital::kDefaultWindowWidth > kWideLayoutRatio) {
-+    int bottom_y = 2 * (oscillator_height + padding);
-+    if (index < 2)
-+      return Rectangle<int>(index * (pair_width + padding), 0, pair_width, oscillator_height);
-+    return Rectangle<int>(0, bottom_y, getWidth(), oscillator_height);
-+  }
-+  // ---------------------------------------------------------------------------
-+
-+  return Rectangle<int>(0, index * (oscillator_height + padding), getWidth(), oscillator_height);
++  // The filter column is capped, not stretched. FilterSection anchors its knob
++  // row to its own bottom and divides the rest between a response curve and a
++  // title strip, so handing it the full page height (524 here) grew the curve
++  // until the CUTOFF/RESONANCE/DRIVE row hung off the bottom of the visible
++  // area. Two knob rows is upstream's own size for a filter and the compact
++  // answer asked for here: the knob row plus its labels take one, the curve the
++  // other, and the column stops well short of the oscillators beside it.
++  int filter_height = juce::jmin(getHeight(), 2 * knob_section_height - (int) margin);
++  return Rectangle<int>(x, 0, getWidth() - x, filter_height);
 +}
 +
- void SynthesisInterface::resized() {
-   int padding = getPadding();
-   int active_width = getWidth() - padding;
-@@ -62,10 +82,15 @@
-   int oscillator_margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
-   int oscillator_height = 2 * (int)oscillators_[0]->getKnobSectionHeight() - oscillator_margin;
- 
-+  bool wide = (float) getWidth() / vital::kDefaultWindowWidth > kWideLayoutRatio;
-+
-   for (int i = 0; i < vital::kNumOscillators; ++i)
--    oscillators_[i]->setBounds(0, i * (oscillator_height + padding), getWidth(), oscillator_height);
-+    oscillators_[i]->setBounds(oscillatorBounds(i));
++void SynthesisInterface::setFilterTab(int index) {
++  filter_tab_ = index;
++  filter_section_1_->setVisible(index == 0);
++  filter_section_2_->setVisible(index == 1);
++  resized();
++}
  
 -  int sample_y = oscillators_[vital::kNumOscillators - 1]->getBottom() + padding;
-+  // Row 2 pairs two oscillators; row 3 is one full-width oscillator. So the
-+  // oscillators occupy two rows of height, not three.
-+  int oscillator_rows = wide ? 2 : vital::kNumOscillators;
-+  int sample_y = oscillator_rows * (oscillator_height + padding) + padding;
-   int sample_height = sample_section_->getKnobSectionHeight();
-   int filter_y = sample_y + sample_height + findValue(Skin::kLargePadding);
-   int filter_height = getHeight() - filter_y;
+-  int sample_height = sample_section_->getKnobSectionHeight();
+-  int filter_y = sample_y + sample_height + findValue(Skin::kLargePadding);
+-  int filter_height = getHeight() - filter_y;
++void SynthesisInterface::resized() {
++  for (int i = 0; i < vital::kNumOscillators; ++i)
++    oscillators_[i]->setBounds(oscillatorBounds(i));
+ 
+-  sample_section_->setBounds(0, sample_y, getWidth(), sample_height);
++  // Both filters share the one column; setFilterTab decides which is showing.
++  Rectangle<int> filter_bounds = filterBounds();
++  filter_section_1_->setBounds(filter_bounds);
++  filter_section_2_->setBounds(filter_bounds);
+ 
+-  filter_section_1_->setBounds(0, filter_y, width_left, filter_height);
+-  filter_section_2_->setBounds(right_x, filter_y, width_right, filter_height);
+   SynthSection::resized();
+ }
+ 
+@@ -117,6 +162,15 @@
+   }
+ }
+ 
++// OpenSynth fork patch: the sample page is a separate tab, so this no longer
++// toggles a section it owns - it hands the change up to FullInterface, which
++// passes it to SampleInterface.
++void SynthesisInterface::sampleInputToggled(FilterSection* section, bool on) {
++  int filter_index = section == filter_section_1_.get() ? 0 : 1;
++  if (on_sample_input_toggled)
++    on_sample_input_toggled(filter_index, on);
++}
++
+ void SynthesisInterface::filterSerialSelected(FilterSection* section) {
+   if (section == filter_section_1_.get())
+     filter_section_2_->clearFilterInput();
+@@ -129,15 +183,3 @@
+   oscillators_[index]->toggleFilterInput(filter_index, on);
+ }
+ 
+-void SynthesisInterface::sampleInputToggled(FilterSection* section, bool on) {
+-  int filter_index = section == filter_section_1_.get() ? 0 : 1;
+-  sample_section_->toggleFilterInput(filter_index, on);
+-}
+-
+-void SynthesisInterface::sampleDestinationChanged(SampleSection* section, int destination) {
+-  bool filter1_on = destination == vital::constants::kFilter1 || destination == vital::constants::kDualFilters;
+-  bool filter2_on = destination == vital::constants::kFilter2 || destination == vital::constants::kDualFilters;
+-  filter_section_1_->setSampleInput(filter1_on);
+-  filter_section_2_->setSampleInput(filter2_on);
+-}
+-
 --- a/src/interface/editor_sections/synthesis_interface.h
 +++ b/src/interface/editor_sections/synthesis_interface.h
-@@ -55,6 +55,17 @@
+@@ -20,11 +20,10 @@
+ 
+ #include "filter_section.h"
+ #include "oscillator_section.h"
+-#include "sample_section.h"
+ #include "synth_section.h"
+ 
+ class SynthesisInterface : public SynthSection, public OscillatorSection::Listener,
+-                           public SampleSection::Listener, public FilterSection::Listener {
++                           public FilterSection::Listener {
+   public:
+     SynthesisInterface(Authentication* auth,
+                        const vital::output_map& mono_modulations,
+@@ -39,8 +38,6 @@
+     void distortionTypeChanged(OscillatorSection* section, int type) override;
+     void oscillatorDestinationChanged(OscillatorSection* section, int destination) override;
+ 
+-    void sampleDestinationChanged(SampleSection* section, int destination) override;
+-
+     void filterSerialSelected(FilterSection* section) override;
+     void oscInputToggled(FilterSection* section, int index, bool on) override;
+     void sampleInputToggled(FilterSection* section, bool on) override;
+@@ -55,11 +52,31 @@
      FilterSection* getFilterSection2() { return filter_section_2_.get(); }
      OscillatorSection* getOscillatorSection(int index) { return oscillators_[index].get(); }
  
 +    // OpenSynth fork patch ----------------------------------------------------
-+    // The re-faced layout hands this section a rectangle a little under twice as
-+    // wide as upstream gives it (upstream splits it with the modulation band,
-+    // which now lives under the pages instead of beside them). Above
-+    // kWideLayoutRatio the three oscillators go two-up: two in the left column,
-+    // the third spanning the right one at full oscillator height. Below it, the
-+    // upstream single-column stack is kept exactly as is.
-+    static constexpr float kWideLayoutRatio = 1.35f;
++    // The re-faced layout gives this page four columns instead of upstream's
++    // single stack: OSC1 | OSC2 | OSC3 | FILTER, all the same width and all the
++    // same height. SAMPLE used to sit here as a full-width band and now has its
++    // own tab. The columns are sized straight off getWidth(), never off a
++    // scaled ratio, so every widget keeps the size it was designed at.
 +    Rectangle<int> oscillatorBounds(int index);
++    Rectangle<int> filterBounds();
++    void setFilterTab(int index);
++    int getFilterTab() const { return filter_tab_; }
++
++    // The sample page lives in its own tab now, so the SMP button a filter
++    // carries cannot reach it directly. FullInterface sets this and passes the
++    // toggle on.
++    std::function<void(int filter_index, bool on)> on_sample_input_toggled;
 +    // -------------------------------------------------------------------------
 +
    private:
      std::unique_ptr<FilterSection> filter_section_1_;
      std::unique_ptr<FilterSection> filter_section_2_;
+     std::unique_ptr<OscillatorSection> oscillators_[vital::kNumOscillators];
+-    std::unique_ptr<SampleSection> sample_section_;
++
++    // OpenSynth fork patch: FILTER is one column with two pages, switched the
++    // way ErraSynth's own filter column switches them.
++    int filter_tab_ = 0;
+ 
+     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SynthesisInterface)
+ };
 --- a/src/interface/look_and_feel/fonts.cpp
 +++ b/src/interface/look_and_feel/fonts.cpp
 @@ -28,10 +28,13 @@
@@ -1785,3 +2874,13 @@
  
      FloatVectorOperations::disableDenormalisedNumberSupport();
      voice_handler_->setLegato(legato_->value());
+--- a/src/unity_build/interface_editor_sections2.cpp
++++ b/src/unity_build/interface_editor_sections2.cpp
+@@ -18,6 +18,7 @@
+ #include "modulation_matrix.cpp"
+ #include "equalizer_section.cpp"
+ #include "sample_section.cpp"
++#include "sample_interface.cpp"
+ #include "flanger_section.cpp"
+ #include "macro_knob_section.cpp"
+ #include "effects_interface.cpp"
