@@ -35,31 +35,45 @@ VOICE 页 = 6 个模块。下列按模块分组，每条给**现象 → 证据 �
 
 **尺寸**：逻辑各 `325 × 524`（已填满，milestone-9 的成果）。
 
-### M2-A 簇面板阶梯错位（**新发现，真 bug**）
+### M2-A 簇面板阶梯错位（**已修 —— 但根因初版判断是错的**）
 
-三个簇的背景框宽度用了**两种不同算法**，导致 PITCH 框向左溢出：
+> ⚠️ **本文初版把根因写成"PITCH 框从固定 x 起算导致向左溢出"，这是错的。**
+> 探针实测（`_patch_clust.py`）证明 PITCH 框本来就在 `x=37`：
+> `level_pan_x + widget_margin = 32 + 5.5 = 37.5 → 取整 37`，而
+> `transpose_->getX() = 37` —— **两者完全相同**。按初版判断写的"修法"是
+> no-op，改完截图零变化。是靠探针打印真实坐标才发现的。
+> 教训：paint 里算出来的坐标要 dump 出来看，不能靠读代码推。
 
-```cpp
-// oscillator_section.cpp ~575 (paint)
-int level_pan_x = title_width;                                    // 固定 32
-int pitch_width  = tune_->getRight() - (level_pan_x + widget_margin);   // ← 从固定 x 起算
-int unison_width = unison_detune_power_->getRight() - unison_x;          // ← 从控件 x 起算
-int phase_width  = random_phase_->getRight() - phase_x;                  // ← 从控件 x 起算
-...
-paintJointControl(g, level_pan_x + widget_margin, pitch_y, pitch_width, ...);   // PITCH
-paintJointControl(g, unison_x, unison_y, unison_width, ...);                    // UNISON
-paintJointControl(g, phase_x, phase_y, phase_width, ...);                       // PHASE
-```
-
-而 `placeOscillatorCluster`（`oscillator_section.cpp:611`）把旋钮**居中**放：
+**真根因**：三个簇的框**宽度天然不同**。`placeOscillatorCluster`
+（`oscillator_section.cpp:611`）把每对旋钮**居中**放在给定行里：
 ```cpp
 int pair_x = x + jmax(0, (width - pair_width) / 2);
 ```
-三个簇的 `pair_width` 不同（UNISON 多一个 `unison_viewer`），于是：
-- **PITCH**：框从 `32+5.5=37.5` 起算（远在旋钮左侧）→ 框向左溢出
-- **UNISON / PHASE**：框从旋钮实际 x 起算 → 贴合
+而三对旋钮的 `pair_width` 不一样 —— PITCH 和 UNISON 中间有 widget
+（`transpose_quantize_button_` / `unison_detune_power_`），PHASE **没有**
+（只有 `phase_` + `random_phase_`）。框又各自贴着旋钮画，于是实测：
 
-**结果**：三个框宽窄不一，视觉阶梯状。截图 `_a_osc1full.png` 可见。
+| 簇 | 框范围 | 宽 |
+|---|---|---|
+| PITCH | 37 – 305 | 268 |
+| UNISON | 37 – 234 | 197 |
+| PHASE | **100** – 242 | 142 |
+
+PHASE 因为整对居中（`37 + (268-142)/2 = 100`）而右缩 63px，三行成了阶梯。
+
+**修法**（commit `?????`）：三个框统一画在**波表列**上，而不是贴着旋钮：
+```cpp
+int wavetable_x = wavetable_->getX();
+int wavetable_width = wavetable_->getWidth();
+paintJointControl(g, wavetable_x, pitch_y, wavetable_width, knob_section_height, "PITCH");
+paintJointControl(g, wavetable_x, unison_y, wavetable_width, knob_section_height, "UNISON");
+paintJointControl(g, wavetable_x, phase_y, wavetable_width, knob_section_height, "PHASE");
+```
+三框同宽同起点（37–305），旋钮仍在框内各自居中。视觉由"三个不同面板"
+变成"一列整齐的三行"。顺带删掉因此变孤儿的 `title_width` / `widget_margin`
+/ `level_pan_x` / `pitch_width` / `unison_x|width` / `phase_x|width`。
+
+**前后对比**：`_ws/_m2a2_ba.png`
 
 ### M2-B 数值文本溢出框外
 
@@ -180,7 +194,7 @@ g.fillRoundedRectangle(x + width - side_width, y, side_width, height, rounding);
 | 级别 | 项 | 理由 |
 |---|---|---|
 | **P0** | M3-1 filter 控件被切 | **功能不可用** |
-| **P0** | M2-A 簇面板阶梯错位 | 真 bug，一行代码修 |
+| ~~**P0**~~ | ~~M2-A 簇面板阶梯错位~~ | **已修**（`_m2a2_ba.png`）。原判"P0 真 bug"偏高 —— 它是版面不齐，不影响功能 |
 | **P1** | M6-A2 ENV 标签切字母 | 真 bug，影响可读 |
 | **P1** | M3-2 filter 高度失衡 | 版面主矛盾 |
 | **P1** | M1-1 MAC 标签截断 | 真 bug |
@@ -189,7 +203,7 @@ g.fillRoundedRectangle(x + width - side_width, y, side_width, height, rounding);
 | **P3** | M4 / M6-C / M6-D 观感 | 非阻塞 |
 
 **建议重构顺序**（一个小模块一个小模块）：
-1. **M2-A** 簇面板对齐（改 3 行，先拿正反馈）
+1. ~~**M2-A** 簇面板对齐~~ ✅ **已完成**（2026-09-30，三框统一到波表列）
 2. **M3** filter 整体重排（高度 + 宽度 + 内部布局）
 3. **M1** MAC 条（宽度 + 标签 + 空白区）
 4. **M6-A** ENV 区（标签 + 曲线内边距）

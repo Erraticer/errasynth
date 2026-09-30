@@ -1192,13 +1192,34 @@
    lfo_tab_selector_->setFontSize(getModFontSize());
 --- a/src/interface/editor_sections/oscillator_section.cpp
 +++ b/src/interface/editor_sections/oscillator_section.cpp
-@@ -574,34 +574,71 @@
+@@ -566,42 +566,84 @@
+   paintChildrenBackgrounds(g);
+   paintBorder(g);
  
-   int widget_margin = findValue(Skin::kWidgetMargin);
-   int level_pan_x = title_width;
+-  int title_width = findValue(Skin::kTitleWidth);
+   setLabelFont(g);
+   drawLabelConnectionForComponents(g, level_.get(), pan_.get());
+   drawLabelForComponent(g, TRANS("PAN"), pan_.get());
+   drawLabelForComponent(g, TRANS("LEVEL"), level_.get());
+ 
+-  int widget_margin = findValue(Skin::kWidgetMargin);
+-  int level_pan_x = title_width;
 -  int level_pan_width = getWidth() * kSectionWidthRatio;
-+  // OpenSynth fork patch: the three clusters sit under the wavetable now, so
-+  // each label box is drawn from its own widgets rather than the old fixed row.
++  // OpenSynth fork patch ------------------------------------------------------
++  // The three cluster boxes are all drawn on the wavetable's column, not hugged
++  // around each pair of knobs. placeOscillatorCluster() centres its pair in the
++  // row it is given, so a box taken from the knobs comes out as wide as the pair
++  // - and the pairs differ. PITCH and UNISON carry a widget between their knobs
++  // and PHASE does not (phase_ / random_phase_ only), so the three pairs are
++  // 2*knob + widget / 2*knob + widget / 2*knob wide, and PHASE's pair is pushed
++  // 63px right by the centring. Drawn from the knobs, the three labels formed a
++  // staircase: 268, 197 and 142 wide, with PHASE starting at x=100.
++  // (Measured: transpose/tune 37..305, unison_voices/... 37..234, phase... 100..242.)
++  // Drawing all three on the wavetable column instead gives them one width and
++  // one left edge, so the rows read as a stack rather than as three different
++  // panels, and the knobs keep their own centring inside it.
++  int wavetable_x = wavetable_->getX();
++  int wavetable_width = wavetable_->getWidth();
    int knob_section_height = getKnobSectionHeight();
 -  int top_row_width = level_pan_width - 2 * widget_margin;
 -  int section2_x = getWidth() - 2 * top_row_width - 2 * widget_margin;
@@ -1207,13 +1228,8 @@
 -  int phase_x = section2_x + top_row_width + widget_margin;
 -  int unison_x = section2_x;
 +  int pitch_y = transpose_->getY();
-+  int pitch_width = tune_->getRight() - (level_pan_x + widget_margin);
-+  int unison_x = unison_voices_->getX();
 +  int unison_y = unison_voices_->getY();
-+  int unison_width = unison_detune_power_->getRight() - unison_x;
-+  int phase_x = phase_->getX();
 +  int phase_y = phase_->getY();
-+  int phase_width = random_phase_->getRight() - phase_x;
  
    g.setColour(findColour(Skin::kTextComponentBackground, true));
    int label_rounding = findValue(Skin::kLabelBackgroundRounding);
@@ -1241,9 +1257,9 @@
 -  paintJointControl(g, level_pan_x + widget_margin, top_row_y, top_row_width, top_row_height, "PITCH");
 -  paintJointControl(g, unison_x, top_row_y, top_row_width, top_row_height, "UNISON");
 -  paintJointControl(g, phase_x, top_row_y, top_row_width, top_row_height, "PHASE");
-+  paintJointControl(g, level_pan_x + widget_margin, pitch_y, pitch_width, knob_section_height, "PITCH");
-+  paintJointControl(g, unison_x, unison_y, unison_width, knob_section_height, "UNISON");
-+  paintJointControl(g, phase_x, phase_y, phase_width, knob_section_height, "PHASE");
++  paintJointControl(g, wavetable_x, pitch_y, wavetable_width, knob_section_height, "PITCH");
++  paintJointControl(g, wavetable_x, unison_y, wavetable_width, knob_section_height, "UNISON");
++  paintJointControl(g, wavetable_x, phase_y, wavetable_width, knob_section_height, "PHASE");
    wavetable_->setDirty();
  }
  
@@ -1281,13 +1297,18 @@
  void OscillatorSection::resized() {
    if (getWidth() <= 0 || getHeight() <= 0)
      return;
-@@ -633,22 +670,67 @@
+@@ -633,22 +675,67 @@
    int knob_section_height = getKnobSectionHeight();
    int slider_overlap = getSliderOverlap();
    int overlap_with_space = getSliderOverlapWithSpace();
 -  int wave_section_height = getHeight() - 2 * widget_margin;
 -  if (distortion_phase_->isVisible())
 -    wave_section_height -= slider_width - slider_overlap - overlap_with_space;
+-
+-  int level_pan_x = title_width;
+-  int level_pan_width = getWidth() * kSectionWidthRatio;
+-  int top_row_width = level_pan_width - 2 * widget_margin;
+-  int knob_y = getHeight() - label_height - widget_margin - knob_section_height;
 +  // OpenSynth fork patch ----------------------------------------------------
 +  // The wavetable keeps its designed shape. Upstream sizes it from whatever
 +  // height is left over, so giving the oscillator a taller column stretches the
@@ -1328,11 +1349,7 @@
 +  int wave_frame_x = getWidth() - slider_width;
 +  int wavetable_x = title_width + widget_margin;
 +  int wavetable_width = wave_frame_x - wavetable_x + overlap_with_space;
- 
--  int level_pan_x = title_width;
--  int level_pan_width = getWidth() * kSectionWidthRatio;
--  int top_row_width = level_pan_width - 2 * widget_margin;
--  int knob_y = getHeight() - label_height - widget_margin - knob_section_height;
++
 +  // The bottom band spans the same usable width the rows above do. Upstream
 +  // sized LEVEL/PAN off kSectionWidthRatio because unison and phase shared the
 +  // row with it; as peer columns those two moved into their own rows, so the
@@ -1361,7 +1378,7 @@
  
    wavetable_->setBounds(wavetable_x, widget_margin, wavetable_width, wave_section_height);
    preset_selector_->setBounds(wavetable_x, widget_margin, wavetable_width, title_width - 2 * widget_margin);
-@@ -660,29 +742,61 @@
+@@ -660,29 +747,61 @@
    int edit_x = wavetable_->getRight() - text_height;
    edit_button_->setBounds(edit_x, widget_margin + wave_section_height - text_height, text_height, text_height);
  
@@ -1439,7 +1456,7 @@
    int browse_y = spectral_label_bounds.getY();
    prev_spectral_->setBounds(spectral_morph_amount_->getX(), browse_y, browse_width, browse_width);
    next_spectral_->setBounds(spectral_morph_amount_->getRight() - browse_width, browse_y,
-@@ -695,29 +809,31 @@
+@@ -695,29 +814,31 @@
    spectral_morph_type_text_->setBounds(spectral_label_bounds);
    spectral_morph_type_text_->setTextSize(label_text_height);
    int spectral_menu_x = prev_spectral_->getRight();
