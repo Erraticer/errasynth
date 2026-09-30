@@ -513,3 +513,114 @@ OSC2/OSC3 的"空白"实为 OffOverlay（仅 OSC1 开启）；MATRIX 空白是 I
 - **S2**：滤波器列/OSC 列整体**半透明发灰**（比其它元素暗），原因待查。
 - **OSC 列下方空白**：OSC 高 466 < 页高 524，差 58px 空着。
 - **V1/V2**：OSC 横排四列 vs vital 竖叠三行 —— 版面取舍，未动。
+
+---
+
+## milestone-8 · S2 定性 + S3 修复（2026-09-30）
+
+commit：`d1b0ce2`（S3）。S2 判定为**上游行为**，不改代码。
+
+### S2 结案：OSC2/OSC3 发灰**不是 ReFace 的 bug**，是 vital 原生的"未启用"标记
+
+一开始以为是 ReFace 横排引入的半透明遮罩。查下来是 vital 自己的设计语言，
+证据链四条，全部可复现：
+
+**证据 1 — 引擎默认值**（`src/common/synth_parameters.cpp:639`）
+```cpp
+details_lookup_["osc_1_on"].default_value = 1.0f;   // 只有 OSC1 显式置 1
+details_lookup_["osc_2_destination"].default_value = 1.0f;
+details_lookup_["osc_3_destination"].default_value = 3.0f;
+```
+`osc_2_on` / `osc_3_on` **没有显式默认值**，落到 `synth_parameters.h:41` 的
+`mono_float default_value = 0.0f` —— OSC2/OSC3 引擎侧默认 OFF。
+
+**证据 2 — 状态链**
+```
+OscillatorSection 构造 (oscillator_section.cpp:494)
+  oscillator_on_ = make_unique<SynthButton>("osc_" + number + "_on")
+  setActivator(oscillator_on_.get())                       // :496
+    └─ SynthSection::setActivator (synth_section.cpp:520)
+         createOffOverlay()
+         setActive(activator_->getToggleStateValue().getValue())    // :527
+           └─ setActive(false) (synth_section.cpp:831)
+                off_overlay_->setVisible(!active)  → visible
+```
+OffOverlay 颜色 `synth_section.cpp:55`：`kBackground.withMultipliedAlpha(0.8f)`。
+
+**证据 3 — 像素量化**（逻辑坐标采样，皮肤理论值由十六进制直接换算）
+
+| 采样点 | 实测亮度 | 皮肤理论 | 判定 |
+|---|---|---|---|
+| OSC1 面板体 | 78.4 | `Body ff4c4f52` = **78.4** | ✅ 逐位吻合 |
+| OSC2 / OSC3 面板体 | 48.4 | Body + OffOverlay(bg@0.8) ≈ 46~53 | ✅ 命中灰罩 |
+| 页面底 / OSC3 空场 | 41.1 | `Background ff262a2d` = **41.1** | ✅ 逐位吻合 |
+| FLT 面板体 | 32.3 | `Widget Background ff1d2125` = **32.3** | ✅ 逐位吻合 |
+
+排除了 TTWT overlay（`oscillator_section.cpp:840` 只 setBounds 到 wavetable 范围，
+盖不住整列）。
+
+**证据 4 — vital 原版自己就长这样**（`_ws/_vital_osc_rows.png`）
+vital 1.5.5 原版 VOICE 页：OSC1 亮（power 紫点 + 波形高饱和），OSC2/OSC3
+同样整行发灰、power 灰点、波形暗淡。**横排只是把三行"未启用"并排暴露得更显眼。**
+
+**结论**：不修。方案 A（跟随引擎开关，用户点列顶紫点即恢复）建议采纳；
+若想让 init preset 四列同亮，应改 ReFace 的默认 preset 把 `osc_2_on`/`osc_3_on`
+置 1（方案 B），而不是动绘制层 —— 那会一并影响 vital 原版页观感。
+
+附带发现：`OffOverlay` 覆盖 section 全 bounds，所以 filter 关掉时滤波器列
+也会被罩（FILTER1 默认关），与 S2 同源。
+
+### S3 修复：ADVANCED 页 VOICE 面板塌陷（commit `d1b0ce2`）
+
+**症状**：`NOTE PRIORITY` / `VOICE OVERRIDE` 两行叠成一条虚线，
+`TUNE 0.000` 被左边缘切掉、`TRANSPOSE` 掉出面板。
+
+**根因**：milestone-6 我定的 `kMinSettingsRowHeight = 160` 是按 **display 面板**
+算的，但 ADVANCED 页里最高的其实是 **VoiceSettings**。它在固定高度的三个文本框
+下面还挂着 MPE 条 + TUNE/TRANSPOSE 旋钮行，`resized` 把剩下的高度三等分给前三个。
+面板 160 时，扣掉 title(32) + MPE(30) + TUNE 行(66) 和各道 margin(widget_margin=5)
+之后可分的只剩 **17px**，三等分再减 margin 就归零。
+
+探针实测（160 面板内）：
+```
+prio=5 37 278 0        <- 0 高
+tuning=0 0 0 0         <- 0 高
+tune=5 89 136 66       <- 挤到面板外沿
+```
+
+**改法**：`kMinSettingsRowHeight` 160 → **248**。
+248 = title(32) + 三个文本框(30×3) + MPE(30) + TUNE/TRANSPOSE 行(66) + 各自间距，
+即三等分不再塌陷的下限。
+
+改后探针实测：
+```
+self=0 276 288 248     panel 160 -> 248
+prio=5 37 278 30       <- 正常
+tune=5 177 136 66      <- 完全在面板内
+transpose=146 177 137 66
+```
+
+**代价**：ADVANCED 页 OSC 列上限 354 → 274（矮 80px）。VOICE / SAMPLE /
+EFFECTS / MATRIX 四页不受影响，已逐页截图确认。
+
+**前后对比**：`_ws/_s3_before_after.png`
+
+### 顺带修的验收脚本 bug
+
+`_acceptance.py` 的 `check_engine` 在两条提前返回路径上返回 **2-tuple**
+（`return False, "启动失败: ..."`），但 `main` 里按 `r1[2]` 取第三项 →
+`IndexError: tuple index out of range`。这个 bug 会**掩盖真实的检1 失败**：
+一旦控制口连不上，脚本不是报"控制口超时"而是崩在取值上。
+已补齐第三个元素（`return False, "启动失败: ...", "无法拉起被测二进制"`）。
+
+踩坑记录：`_acceptance.py` 的 `--exe` 要传 **Standalone 的 `.exe`**，
+传 VST3 的 `.vst3` 会得到 `WinError 193 不是有效的 Win32 应用程序`。
+
+### 未修（经确认为设计行为或低优先）
+
+- **OSC 列下方 58px 空白**：`synthesis_interface.cpp:56-85` 的注释里写明了
+  OSC 按自身内容定高、**"the page keeps whatever is left underneath as body
+  background"** —— 是 ReFace 有意为之，不是漏排。vital 原版页更高所以看不出。
+- **ADVANCED 页数值文本右端截断**（`Round R…` / `Defau…`）：`TextSelector`
+  继承 `SynthSlider` 的绘制，长字符串超框时 clip 不缩放，属上游排版行为。
+- **V1/V2**：OSC 横排四列 vs vital 竖叠三行 —— 版面取舍，未动。
