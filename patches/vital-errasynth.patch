@@ -786,7 +786,7 @@
    }
    master_controls_interface_->setBounds(main_bounds);
  
-@@ -513,6 +683,36 @@
+@@ -513,6 +683,42 @@
  
    if (getWidth() && getHeight())
      redoBackground();
@@ -800,9 +800,13 @@
 +  // can photograph a page other than VOICE. Absent the variable nothing here
 +  // runs, so the interactive build is unaffected.
 +  if (const char* tab_env = std::getenv("ERRA_SYNTH_TAB")) {
++    // The one-shot flag is only burned once the switch has actually happened.
++    // resized() runs several times while the interface is still being assembled,
++    // and header_ (or the tab selector inside it) is not ready on the first pass,
++    // so latching on entry used to spend the request on a layout pass that could
++    // not honour it and leave the capture on VOICE.
 +    static bool selected = false;
 +    if (!selected) {
-+      selected = true;
 +      int index = -1;
 +      juce::String spec(tab_env);
 +      if (spec.containsOnly("0123456789"))
@@ -816,14 +820,16 @@
 +          }
 +        }
 +      }
-+      if (header_ && index >= 0)
++      if (header_ && index >= 0) {
 +        header_->selectTab(juce::jlimit(0, 4, index));
++        selected = true;
++      }
 +    }
 +  }
  }
  
  void FullInterface::setOscilloscopeMemory(const vital::poly_float* memory) {
-@@ -651,18 +851,32 @@
+@@ -651,18 +857,32 @@
    ScopedLock lock(open_gl_critical_section_);
    bool make_visible = !preset_browser_->isVisible() && !bank_exporter_->isVisible();
  
@@ -1709,7 +1715,7 @@
    setOpaque(false);
  }
  
-@@ -52,28 +47,78 @@
+@@ -52,28 +47,92 @@
    paintChildrenBackgrounds(g);
  }
  
@@ -1726,12 +1732,23 @@
 -  int width_left = (active_width - padding) / 2;
 -  int width_right = active_width - width_left;
 -  int right_x = width_left + padding;
+-
+-  int oscillator_margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
+-  int oscillator_height = 2 * (int)oscillators_[0]->getKnobSectionHeight() - oscillator_margin;
 +  int column_width = (getWidth() - 3 * padding) / 4;
-+  // Each oscillator sizes to its own content instead of filling the column.
-+  // Its wavetable is pinned to the 2.56:1 it is designed at and the control
-+  // clusters sit under it, so a stretched column would only add dead space.
-+  // OscillatorSection::resized() lays out against exactly this height; the
-+  // page keeps whatever is left underneath as body background.
++  // OpenSynth fork patch ------------------------------------------------------
++  // Each oscillator fills its column instead of stopping at its content height.
++  // Upstream stacked the three of them, so each row was short enough that its
++  // content filled it and the leftover was a few pixels of body background at
++  // the very bottom of the page. As four side-by-side columns on a page this
++  // short, the content (measured at 469) leaves ~55px of the 524 unwritten, and
++  // that gap reads as a hole under every column. So the wavetable absorbs the
++  // remainder: OscillatorSection::resized opens with
++  //     shape_height = jmax(getHeight() - kShapeSliderHeight - 2*kWidgetMargin, 0)
++  // i.e. the wavetable is whatever is left above the shape slider, which means
++  // handing the section the full column height grows the wave band to close the
++  // gap on its own. The band keeps its own aspect because it is drawn into that
++  // rectangle rather than sized from it.
 +  int title_width = (int) oscillators_[0]->getTitleWidth();
 +  int widget_margin = (int) oscillators_[0]->findValue(Skin::kWidgetMargin);
 +  int slider_width = (int) oscillators_[0]->getSliderWidth();
@@ -1739,43 +1756,45 @@
 +  int slider_extra = slider_width - slider_overlap + (slider_overlap - widget_margin);
 +  int knob_section_height = (int) oscillators_[0]->getKnobSectionHeight();
 +  int label_height = (int) oscillators_[0]->findValue(Skin::kLabelBackgroundHeight);
-+  // Mirror OscillatorSection::resized(): the wavetable runs from the title bar
-+  // to the shape slider, so the designed 2.56:1 gives the height of the wave
-+  // band, then the three control rows and the bottom band follow it. The section
-+  // is sized to exactly that, so nothing inside has to anchor to its own bottom
-+  // edge and the rows cannot collide with the band.
++  // Mirror OscillatorSection::resized() up to the control rows: the three knob
++  // clusters and the bottom band are all fixed height and sit under the wave, so
++  // their total is what the wavetable must leave room for. Below that the section
++  // wants whatever is left, which is exactly the column height.
 +  int wave_width = column_width - slider_width - title_width - widget_margin;
-+  int wave_height = juce::roundToInt((wave_width + widget_margin) / (350.0f / 137.0f));
++  int designed_wave_height = juce::roundToInt((wave_width + widget_margin) / (350.0f / 137.0f));
 +  int band_height = 4 * (int) widget_margin + knob_section_height + label_height;
-+  int tall = widget_margin + wave_height + slider_extra
-+             + 3 * knob_section_height + 2 * (int) widget_margin    // pitch / unison / phase rows + gaps
-+             + band_height                                         // level-pan / spectral-dist / destination
-+             + widget_margin;
-+  int oscillator_height = juce::jmin(tall, getHeight());
++  int fixed_content_height = widget_margin + slider_extra
++                             + 3 * knob_section_height + 2 * (int) widget_margin
++                             + band_height + widget_margin;
++  // Only stretch while there is something to gain and the wave stays at least as
++  // tall as it was designed - on a page too short for the fixed rows this falls
++  // back to the designed height and the section clips it, same as before.
++  int oscillator_height = getHeight();
++  if (oscillator_height - fixed_content_height < designed_wave_height)
++    oscillator_height = fixed_content_height + designed_wave_height;
 +  return Rectangle<int>(index * (column_width + padding), 0, column_width, oscillator_height);
 +}
- 
--  int oscillator_margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
--  int oscillator_height = 2 * (int)oscillators_[0]->getKnobSectionHeight() - oscillator_margin;
++
 +Rectangle<int> SynthesisInterface::filterBounds() {
-+  int padding = getPadding();
 +  int margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
 +  int knob_section_height = (int) oscillators_[0]->getKnobSectionHeight();
- 
--  for (int i = 0; i < vital::kNumOscillators; ++i)
--    oscillators_[i]->setBounds(0, i * (oscillator_height + padding), getWidth(), oscillator_height);
-+  int column_width = (getWidth() - 3 * padding) / 4;
-+  int x = 3 * (column_width + padding);
++
 +  // OpenSynth fork patch ------------------------------------------------------
-+  // The filter column is capped, not stretched. FilterSection anchors its knob
-+  // row to its own bottom and divides the rest between a response curve and a
-+  // title strip, so handing it the full page height (524 here) grew the curve
-+  // until the CUTOFF/RESONANCE/DRIVE row hung off the bottom of the visible
-+  // area. Two knob rows is upstream's own size for a filter and the compact
-+  // answer asked for here: the knob row plus its labels take one, the curve the
-+  // other, and the column stops well short of the oscillators beside it.
++  // The filter column sits after the three oscillators but is deliberately a
++  // little narrower than they are, and capped in height rather than stretched.
++  // FilterSection anchors its knob row to its own bottom and divides the rest
++  // between a response curve and a title strip, so handing it the full page
++  // height (524 here) grew the curve until the CUTOFF/RESONANCE/DRIVE row hung
++  // off the bottom of the visible area. Two knob rows is upstream's own size for
++  // a filter: the knob row plus its labels take one, the curve the other. For the
++  // width, upstream gives a filter 696 - a hair under the whole half-page it had
++  // to itself - so a filter is meant to be wide; ours only has a quarter column,
++  // and 265 (from 325, i.e. the full column) pulls it in far enough to read as a
++  // filter rather than as a fourth oscillator while leaving the curve legible.
++  int filter_width = 265;
++  int x = getWidth() - filter_width;
 +  int filter_height = juce::jmin(getHeight(), 2 * knob_section_height - (int) margin);
-+  return Rectangle<int>(x, 0, getWidth() - x, filter_height);
++  return Rectangle<int>(x, 0, filter_width, filter_height);
 +}
 +
 +void SynthesisInterface::setFilterTab(int index) {
@@ -1785,26 +1804,28 @@
 +  resized();
 +}
  
++void SynthesisInterface::resized() {
+   for (int i = 0; i < vital::kNumOscillators; ++i)
+-    oscillators_[i]->setBounds(0, i * (oscillator_height + padding), getWidth(), oscillator_height);
++    oscillators_[i]->setBounds(oscillatorBounds(i));
+ 
 -  int sample_y = oscillators_[vital::kNumOscillators - 1]->getBottom() + padding;
 -  int sample_height = sample_section_->getKnobSectionHeight();
 -  int filter_y = sample_y + sample_height + findValue(Skin::kLargePadding);
 -  int filter_height = getHeight() - filter_y;
-+void SynthesisInterface::resized() {
-+  for (int i = 0; i < vital::kNumOscillators; ++i)
-+    oscillators_[i]->setBounds(oscillatorBounds(i));
- 
--  sample_section_->setBounds(0, sample_y, getWidth(), sample_height);
 +  // Both filters share the one column; setFilterTab decides which is showing.
 +  Rectangle<int> filter_bounds = filterBounds();
 +  filter_section_1_->setBounds(filter_bounds);
 +  filter_section_2_->setBounds(filter_bounds);
  
+-  sample_section_->setBounds(0, sample_y, getWidth(), sample_height);
+-
 -  filter_section_1_->setBounds(0, filter_y, width_left, filter_height);
 -  filter_section_2_->setBounds(right_x, filter_y, width_right, filter_height);
    SynthSection::resized();
  }
  
-@@ -117,6 +162,15 @@
+@@ -117,6 +176,15 @@
    }
  }
  
@@ -1820,7 +1841,7 @@
  void SynthesisInterface::filterSerialSelected(FilterSection* section) {
    if (section == filter_section_1_.get())
      filter_section_2_->clearFilterInput();
-@@ -129,15 +183,3 @@
+@@ -129,15 +197,3 @@
    oscillators_[index]->toggleFilterInput(filter_index, on);
  }
  
