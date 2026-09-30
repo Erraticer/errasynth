@@ -19,7 +19,7 @@
 
 ## 当前状态
 
-🟡 **in-progress（2026-09-30）** — 交付物① + P0 + L3（错误翻译/流式）代码完成并已四层自验，
+🟡 **in-progress（2026-09-30）** — 交付物① + P0 + L3（错误翻译/流式）+ **L4（撤销）** 代码完成并已四层自验，
 **未构建、未装机、未跑验收**。
 
 ## 体验分层的推进顺序（学博已确认按此顺序做）
@@ -27,8 +27,9 @@
 | 层 | 内容 | 状态 |
 |---|---|---|
 | L1 连接层 | baseURL / model / key 填得进去 | 🟢 已提交（`d15eb91`） |
-| **L3 反馈层** | **错误说人话 + 流式输出** | 🟢 **本轮完成** |
-| L4 可信层 | 撤销 / 暂存对比（`generate_preset` 的前置条件） | ⬜ 下一步 |
+| L3 反馈层 | 错误说人话 + 流式输出 | 🟢 已提交（`2fd6855`） |
+| **L4 可信层** | **撤销（`generate_preset` 的前置条件）** | 🟢 **本轮完成** |
+| L3 第二半 | 本轮改动汇总（"这次改了这 5 个"） | ⬜ |
 | L2 信任层 | 对话落盘、key 存放说明 | ⬜ |
 | L5 成果层 | 交付物②③④ | ⬜ |
 
@@ -100,6 +101,86 @@ UI 侧：`AiLog::extendLast()` —— **续写最后一行而不是新起一行*
 队列的 `Line` 加了 `append` 标记走同一条消息线程通道。每轮 `sawDelta_` 清零，
 避免"流式 + 工具调用"时下一轮的文字被追加到上一轮已经显示的那段后面。
 
+## L4：撤销（本轮）
+
+### 两个已拍板的决定，和它们换来了什么
+
+| 决定 | 含义 | 换来什么 |
+|---|---|---|
+| **A2 粒度** | 一个用户请求 = 一步（不是每个 `set` 一步） | 一次预设十几个参数，用户按一次就回到原处；符合"我刚才让它做的事"的心智 |
+| **B2 结构** | 存**整份**参数快照 + 整份调制接线（不是"只记被改的前值"） | 才敢保证"撤销后和之前一模一样"——而这正是用户敢按按钮的唯一理由 |
+
+### 一个必须说清的语义：撤销回到"这一轮开始前"
+
+**不是**"只撤销模型自己写的那几个值"。用户在模型的这一轮之后手拧了一个旋钮，撤销会把它一起还原。
+这是全量快照的必然形状，也是 B2 的价格；换来的是"你不喜欢的那个预设不留一点自痕迹"。
+已写成断言（`undo: a control changed after the turn is put back too`），不是口头约定。
+
+### 覆盖边界（诚实清单）
+
+| 能还原 | 说明 |
+|---|---|
+| 控制表全部条目 | 走 `setMany`，**和 AI 写参数完全同一条路**（钳位、听觉保护、参数表都在里面） |
+| 调制接线（source→destination + 每条的 depth/bipolar/stereo/bypass/power） | 走 `mod disconnect` / `connect` / `set` |
+
+| 不能还原 | 为什么 | 怎么处理 |
+|---|---|---|
+| `library_wavetable_load` 载入的样本 | 样本存在引擎里，**没有任何控制名指向它** | `toolLeavesTrace()` 点名，撤销条显示 `(partial)`，日志里明说"那个波表还载着" |
+| `preset_load` 带进来的波表 | 同上（`importPreset` 会换波表） | 同上 |
+| `generate_sample` 生成的样本 | 同上 | 同上 |
+
+**为什么不用现成的 `getStateInformation` 全量 blob**：它带全部波表的采样数据，
+一份就几 MB（本方案几 KB），必须在消息线程取，而且是**整体替换**——它没法在动手前告诉你"我准备改 12 个值"，
+而那正是撤销条上那行字的用途。预设扫描用它是对的（要的就是"原封不动还原"），撤销不是同一个问题。
+
+### 一条最容易写错、也最贵的规则：接线按**名**还原，不按槽号
+
+槽号在矩阵被重接之后**就不代表同一个连接了**——`modulation_3_amount` 换个接线就是另一条。
+所以每条链接靠 `source`/`destination` 还原（`mod set` 接受成对寻址），而 `modulation_<n>_*`
+**只在重建后仍代表同一条时才按值写**。
+
+具体规则：重建把矩阵自下而上填满，所以它占用的槽是 `1..n`；这 `n` 个槽的旋钮交给 `mod set`，
+**n 以上**的槽保持空着、照常按值还原——顺手把"某个 connect 在空槽上留下的旋钮值"清掉。
+`_ws/_ai_provider_test.cpp` 里有个 `FakeEngine` 专门证明这条：**快照→改动→还原→逐字段比对相等**，
+三种场景（加链接 / 重接链接 / 清空矩阵）全部精确回到原样。
+
+### 快照是惰性的，所以"只问不做"的一轮不留按钮
+
+在**本轮第一个会改状态的工具**执行前才取快照（`toolMutates()` 分类 19 个工具）。
+只读的一轮从不取快照 ⇒ 不会因为问了一句"你能做什么"就冒出一个按下去没反应的撤销条。
+`run()` 收尾时与当前状态比对，**没有差异就不压栈**。
+
+### UI：`undoBar_`
+
+只在栈非空时出现（`addChildComponent`，和 `genBar_` 同一范式），所以它**在不在**本身就回答了
+"刚才那轮到底改了没有"。文案 `undo: 12 controls, 1 mod link`；模型还在跑时**禁用**
+（正在写的这一步还没写完，撤一半不是撤销）。栈上限 20 步。
+
+### ⚠ 本轮顺手抓到的**严重缺陷**：AI 页在第一次"纯文字回答"之后就死了
+
+不是我本轮引入的逻辑，是**我在 P0 那轮写的**。查 `stopping_` 时发现：
+
+`setStopping(false)` 只出现在 `run()` 的**尾部**，而 `run()` 有**两个 `return`**——
+其中一个正是"模型直接给文字、没有工具调用"这条**最常见的路径**。于是：
+
+```
+stopping_ 永远为真
+  → 按钮一直显示 STOP（哪怕线程早已结束）
+  → 下一次点击走 stopWork() 而不是 send()
+  → stopWork() 里 send_.setEnabled(false)
+  → 之后没有任何代码会重新启用它 ⇒ 页面永久不可用，直到重建插件窗口
+```
+
+而 `setStopping(false)` 上方原来的注释恰好写着"the button never stays on STOP"——**意图如此，实现没做到**。
+那些跳过清理的出口，正是没人会想到去测的那些。
+
+**修法**：把收尾（`abort()` / `setStopping(false)` / 定案撤销步）收进 `run()` 顶部的 RAII 守卫
+（局部结构体 `OnExit`），**四个出口一次覆盖**；控件那半边改走 `callAsync` 回消息线程
+（原来那句"能在工作线程里直接动控件"只是因为它几乎从不执行）。顺带把撤销条的启用状态也绑上。
+
+> 这个缺陷四层离线验证**全都测不到**——它们都不跑 UI。它落在主控的构建/装机/验收那一步。
+> 建议验收里加一条：**连续发两条纯文字消息**（不触发工具），确认按钮回到 SEND 且仍可发。
+
 ## P0：让①从"能用"到"用户会填"
 
 评估①的**用户路径**后补的 4 件事（都在 `AiPage.h` + `AiProviderProtocol.h` 内）：
@@ -148,14 +229,15 @@ key 必须用户自己粘。省得"一键"把一个共享 key 填进别人的机
 ### ⚠ 本线实际动过的文件（务必只提交这些）
 
 ```
- M  Source/ui/AiPage.h          (+~520 / -50)  唯一改动的既有文件（含 P0 面板/按钮 + L3 流式接线）
- M  Source/ai/AiProviderProtocol.h  (+~580)    P0 presets/guard/hint + L3 错误翻译 + 流式解码器
+ M  Source/ui/AiPage.h          (+~800 / -50)  唯一改动的既有文件（P0 面板/按钮 + L3 流式 + L4 撤销条与快照）
+ M  Source/ai/AiProviderProtocol.h  (+~940)    P0 presets/guard/hint + L3 错误翻译 + 流式解码器 + L4 快照/差分/还原计划
  M  Source/ai/AIProvider.h      (+~120)        流式传输 + 错误翻译接线
  M  WS_NOTE.md                  本笔记（学博已裁决一起进库）
  ?? _ws/                       本地脚手架，**不要提交**（.gitignore 未挡 `_ws/`，git add -A 会吃进去）
 ```
 
-`_ws/` 里的东西：`_ai_provider_test.cpp/.ps1`、`_ai_provider_juce_check.cpp/.ps1`、
+`_ws/` 里的东西：`_ai_provider_test.cpp/.ps1`（协议层 + **`FakeEngine` 端到端往返**）、
+`_ai_provider_juce_check.cpp/.ps1`、
 `_ai_live_check.cpp/.ps1`（**真实 socket**）、`_ai_stub_server.py`（OpenAI 兼容桩，含 **SSE chunked** 模式）、
 `_build_live_check.ps1`（不启停桩的纯编译版，便于迭代）、
 `_cancel_probe.cpp/.ps1`（**隔离探针**：查 connect 耗时 / cancel 是否真解除阻塞）、
@@ -189,10 +271,16 @@ Provider 层负责出去时翻译、回来时归一。
 
 | 层 | 手段 | 结果 | 日志 |
 |---|---|---|---|
-| 协议层 | `_ws/_ai_provider_test.ps1`（cl 编译 + 运行，零网络零 key） | **RESULT: PASS (172/172)** | `_ws/_ai_provider_test.txt` |
+| 协议层 | `_ws/_ai_provider_test.ps1`（cl 编译 + 运行，零网络零 key） | **RESULT: PASS (254/254)** | `_ws/_ai_provider_test.txt` |
 | 传输层 | `_ws/_ai_provider_juce_check.ps1`（`/c` 只编译，含 JUCE） | **exit=0，obj 已生成** | `_ws/_ai_provider_juce_check.txt` |
 | 集成层 | `_ws/_syntax_check_aiPage.py`（**借用 C:\osb 现成命令行**编译 `ErraSynthEditor.cpp`，输出到本地 scratch） | **exit=0，errorC=0，obj 已生成** | `_ws/_syntax_check_aiPage.txt` |
-| **真实 socket 层** | `_ws/_ai_live_check.ps1`（真链接 juce_core + 真 wininet，打 `_ai_stub_server.py`） | **PASS (19/19)**，4.3 s | `_ws/_ai_live_check.txt` |
+| **真实 socket 层** | `_ws/_ai_live_check.ps1`（真链接 juce_core + 真 wininet，打 `_ai_stub_server.py`） | **PASS (19/19)**，4.5 s | `_ws/_ai_live_check.txt` |
+
+**L4 为什么只能在协议层证明**：撤销走的是 `ControlServer::dispatchLocal`（TCP JSON 行协议），
+不是 HTTP，所以 HTTP 桩碰不到它。协议层用 `FakeEngine` 把这条链路整段模拟出来
+——快照→改动→还原→**逐字段比对**，三种场景精确相等。离线测得到的到此为止；
+剩下没被覆盖的只有 `dispatchLocal` 本身（**和 AI 现有工具走的是同一个入口**）和 UI 接线，
+两者都要真实插件实例 ⇒ 属主控的构建/装机/验收。
 
 真实 socket 层测什么（这是唯一能推翻前三条的一层）：
 正常回复归一化 / 401 带出服务端原话 / 200 非 JSON 被识别为 JSON 错误 /
@@ -238,10 +326,14 @@ _ws/_ai_live_check.exe          # 只运行
 ## 待主控裁决 / 需要主控做的事
 
 1. **构建+装机+验收**：本线只写代码与离线验证，构建/装机/验收全局串行。
+   验收建议**加一条**，因为下面第 4 条的缺陷四层离线验证全都测不到：
+   **连续发两条纯文字消息**（不触发任何工具，例如"你能做什么"），确认按钮回到 SEND 且仍能发送。
 2. **`_ws/` 别提交**：`.gitignore` 没有 `_ws/` 规则。建议主控加一条（与既有 `_refactor_baseline/` 同类），
    或合并时只挑 `Source/` 提交。
 3. **`C:\osb` 当前指向主 checkout**：构建本线前必须重新 configure 到 `D:\errasynth-ws\agent-preset`，
    否则编的是 main 的源码（WS-A 的 `_configure.ps1` 已示范这个坑）。
+4. **装机后手测撤销**（离线测不到的部分）：让 AI 改几个参数 → 撤销条应出现并显示数量 →
+   按下去参数回到原处；再发一条**纯提问**的消息 → 撤销条**不应**出现（那一轮没改东西）。
 
 ## 待挂 UI 入口清单（给 WS-A 合并后补挂）
 
@@ -250,17 +342,22 @@ _ws/_ai_live_check.exe          # 只运行
 | AiPage → vital 第 5 tab | 等 WS-A 接缝（`header_section.cpp:163/165` + `full_interface.cpp:650`） |
 | 设置页（base URL / model / key） | 已存在于自研 UI；切到 vital UI 后需重挂 |
 | **P0 易用性面板**（空态引导 / 4 preset / TEST / SEND-STOP） | 已加在 `AiPage` 内，自研 UI 下立即可见；vital UI 下需随设置页一起重挂 |
+| **L4 撤销条**（`undoBar_`，仅在有可撤销步时出现） | 同上 |
 | **方言提示（`[anthropic]` 等）** | 已加在 `settingsSummary()`，自研 UI 下立即可见；vital UI 下需随设置页一起重挂 |
 
 ## 本线遗留 / 未决
 
 1. **L3 还剩"改动汇总"**：AI 通过 `set`/`set_many` 改了十几个参数，界面旋钮会动，
-   但没有"本轮改了这 5 个"的汇总。属 L3 的第二半，排在 L4 之后。
-2. **L4 撤销/暂存**是 `generate_preset` 的**前置条件**，不是可选项：AI 一次改十几个参数，
-   用户按下去难听却没有撤销，第二次就不敢按。**必须和②一起做**。
+   但没有"本轮改了这 5 个"的汇总。撤消条已经知道改了几个（`undoCounts`），
+   这一步基本是把它显示出来，成本很低。
+2. **L4 的"暂存对比"没做**：本轮只做了撤销（学博拍板的是 A2+B2，问的都是撤销的粒度与结构）。
+   暂存 = "AI 提议、用户接受后才落地"，机制上就是同一套快照 + 一个待应用状态，
+   排在交付物②之后更自然。
 3. **L2 对话不落盘**：`convo_` 是内存 `std::array<Json,128>`（只保最近 `kKeepMessages` 条），
    关窗口即失，用户调半小时的音色重开全丢。key 明文存 `%APPDATA%/ErraSynth/settings.json`。
-4. 见面时的完整度：① 约 90%（含 P0+L3）→ ②③④ 仍 0%，⑤ 仅 10%（工具循环已通，缺渲染闭环）。
+4. **撤销栈是会话内的**：不落盘，重开插件即清空。符合"撤销我刚才那一下"的心智，但如果
+   用户想跨会话回退到一个更早的状态，那是另一件事（预设/历史，属 L5）。
+5. 见面时的完整度：① 约 95%（含 P0+L3+L4）→ ②③④ 仍 0%，⑤ 仅 10%（工具循环已通，缺渲染闭环）。
 
 ## 已裁决（学博拍板，别回退）
 

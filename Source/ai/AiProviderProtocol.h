@@ -1371,4 +1371,362 @@ inline std::string feedStream (Dialect d, StreamState& st, const std::string& ra
     }
 }
 
+// ---- putting the engine back the way it was ------------------------------
+//
+// The AI can change a great deal in one turn: a preset is a dozen controls or
+// more, and a usable one usually wires modulation as well. That is the point of
+// it - and it is also why undo has to exist before the feature that writes
+// presets is worth shipping. A user who cannot get back to where they were will
+// not press the button a second time.
+//
+// The restore is assembled out of the same commands the AI writes with: undo is
+// not a private path into the engine, it is `setMany` and `mod connect/set`
+// issued on the user's behalf. Two consequences, both wanted:
+//
+//   * clamping, the audible guards and the parameter table apply to an undo
+//     exactly as they apply to the change, because it is the same code;
+//   * none of this needs a plugin instance, a socket or the audio thread - a
+//     snapshot is JSON in, a restore plan is JSON out.
+//
+// The engine can already be snapshotted whole, through
+// ErraSynthAudioProcessor::getStateInformation, and preset scanning uses exactly
+// that to put the live sound back afterwards. That is deliberately not what this
+// uses. The blob carries every wavetable's samples, so one snapshot is megabytes
+// where this is a few kilobytes, and it is cheap enough here to take one per
+// turn and keep a stack of them. It also has to be taken on the message thread,
+// and it restores by wholesale replacement rather than by naming what changed -
+// so it cannot report what an undo will do before doing it, which is what the
+// button's label is for.
+//
+// What undo does promise, and this is worth being exact about, is a return to
+// the state the turn started in - not "back out the model's edits". A knob the
+// user turned by hand after the turn is inside that window and is put back with
+// everything else. Any full-state undo has that shape; it is the price of the
+// guarantee that a preset you did not like leaves nothing of itself behind.
+//
+// A snapshot covers every control and the modulation wiring. What it cannot put
+// back is state the control table does not address by name: the samples behind a
+// loaded wavetable, a generated sample, and the wavetables a preset brings with
+// it. toolLeavesTrace() names those tools, so the page can say so rather than
+// promise an undo more complete than it is.
+//
+// Connections are restored by source/destination pair, never by slot number:
+// `mod set` resolves a pair to wherever it currently sits, so the numbering is
+// free to differ afterwards without any of this going wrong.
+
+// Whether a tool can change engine state.
+//
+// Everything else either only reads (`list`, `get`, `mod_list`, `preset`,
+// `preset_list`, `library_*`) or is transient: the `note_*` pair and `sound_off`
+// make a sound and are over. A snapshot taken around one of those would be a
+// step that undoes nothing, which is worse than no step - it would put a button
+// on screen that does nothing visible when pressed.
+inline bool toolMutates (const std::string& name)
+{
+    return name == "set" || name == "set_many" || name == "reset"
+        || name == "mod_connect" || name == "mod_disconnect"
+        || name == "preset_load"
+        || name == "library_wavetable_load" || name == "generate_sample";
+}
+
+// Mutating tools whose effect outlives the values they set.
+//
+// Each of these puts something into the engine that no control names, so
+// restoring the table leaves it behind: the samples loaded into a wavetable
+// slot, a generated sample, and the wavetables a preset carries with it. A step
+// containing one is marked rather than quietly presenting itself as complete.
+inline bool toolLeavesTrace (const std::string& name)
+{
+    return name == "preset_load"
+        || name == "library_wavetable_load" || name == "generate_sample";
+}
+
+// A modulation slot's own knobs, named by slot number. 1-based here, because
+// that is how every command on the wire names them.
+inline bool isModulationParam (const std::string& name)
+{
+    return name.rfind ("modulation_", 0) == 0;
+}
+
+// The slot number inside a modulation parameter's name, or 0 if the name is not
+// one of them.
+inline int modulationSlotOf (const std::string& name)
+{
+    if (! isModulationParam (name))
+        return 0;
+
+    const std::size_t start = sizeof ("modulation_") - 1;
+    const std::size_t end = name.find ('_', start);
+    if (end == std::string::npos || end == start)
+        return 0;
+
+    int slot = 0;
+    for (std::size_t i = start; i < end; ++i)
+    {
+        if (name[i] < '0' || name[i] > '9')
+            return 0;
+        slot = slot * 10 + (name[i] - '0');
+    }
+    return slot;
+}
+
+// One moment of engine state: every control's value, and every modulation link.
+struct UndoSnapshot
+{
+    Json params = Json::object();       // control name -> value
+    Json connections = Json::array();   // the wiring, in slot order
+};
+
+// Build a snapshot from the two replies that between them describe the state:
+// `list`'s {count, params:[{name, value, ...}]} and `mod`'s {connections:[...]}.
+//
+// The per-link knobs arrive two different ways. `mod list` reports amount,
+// bipolar, stereo and bypass per connection; `power` is only an ordinary control
+// named by slot. Reading all of them here, while both replies describe the same
+// instant, is what lets the slot-to-pair mapping be taken once and then thrown
+// away - everything downstream addresses a link by name.
+inline UndoSnapshot snapshotFromReplies (const Json& listReply, const Json& modReply)
+{
+    UndoSnapshot s;
+
+    if (listReply.is_object())
+    {
+        const auto params = listReply.find ("params");
+        if (params != listReply.end() && params->is_array())
+        {
+            for (const auto& entry : *params)
+            {
+                if (! entry.is_object())
+                    continue;               // nothing here to name or to restore
+                const auto n = entry.find ("name");
+                const auto v = entry.find ("value");
+                if (n == entry.end() || ! n->is_string())
+                    continue;
+                // A control with no value is one the engine does not currently
+                // own; there is nothing to put back.
+                if (v == entry.end() || ! v->is_number())
+                    continue;
+                s.params[n->get<std::string>()] = v->get<double>();
+            }
+        }
+    }
+
+    if (modReply.is_object())
+    {
+        const auto conns = modReply.find ("connections");
+        if (conns != modReply.end() && conns->is_array())
+        {
+            for (const auto& c : *conns)
+            {
+                if (! c.is_object())
+                    continue;
+                const std::string src = c.value ("source", std::string());
+                const std::string dst = c.value ("destination", std::string());
+                if (src.empty() || dst.empty())
+                    continue;               // an empty slot is not a link
+
+                Json link;
+                link["source"] = src;
+                link["destination"] = dst;
+                link["amount"] = c.value ("amount", 0.0);
+                link["bipolar"] = c.value ("bipolar", false);
+                link["stereo"] = c.value ("stereo", false);
+                link["bypass"] = c.value ("bypass", false);
+
+                // Only the slot number is needed from the reply, and only to
+                // find `power`. Absent, the link is still restorable: the other
+                // four knobs come from the reply itself.
+                const auto idx = c.find ("index");
+                if (idx != c.end() && idx->is_number())
+                {
+                    const std::string slot = std::to_string (idx->get<int>() + 1);
+                    const auto p = s.params.find ("modulation_" + slot + "_power");
+                    link["power"] = p != s.params.end() ? *p : Json (0.0);
+                }
+                else
+                {
+                    link["power"] = 0.0;
+                }
+
+                s.connections.push_back (std::move (link));
+            }
+        }
+    }
+
+    return s;
+}
+
+// The wiring as "source<TAB>destination" keys, so two snapshots can be compared
+// without caring about anything else their replies happened to carry.
+inline std::vector<std::string> connectionKeys (const Json& connections)
+{
+    std::vector<std::string> out;
+    if (! connections.is_array())
+        return out;
+
+    for (const auto& c : connections)
+    {
+        if (! c.is_object())
+            continue;
+        out.push_back (c.value ("source", std::string()) + "\t"
+                       + c.value ("destination", std::string()));
+    }
+    return out;
+}
+
+inline bool connectionsDiffer (const Json& before, const Json& after)
+{
+    return connectionKeys (before) != connectionKeys (after);
+}
+
+// Everything an undo has to send, in the order it has to be sent, plus the
+// counts the button's label needs - which are the counts of what it will
+// actually write, not of everything the snapshot holds.
+struct RestorePlan
+{
+    std::vector<Json> commands;
+    std::size_t controls = 0;
+    std::size_t links = 0;
+    bool empty() const noexcept { return commands.empty(); }
+};
+
+// What to send to get from `now` back to `before`.
+//
+// Two rules here are the difference between "usually right" and "right":
+//
+//   * the matrix is rebuilt as pairs, and the knobs of the slots it lands in are
+//     put back by `mod set` rather than by writing `modulation_<n>_...`. A slot
+//     number stops meaning anything the moment the matrix is rewired -
+//     modulation_3_amount is a different link afterwards - whereas a
+//     source/destination pair means the same thing either way. The rebuild fills
+//     the matrix from the bottom, so the slots it occupies are 1..n and those
+//     are the ones the setMany must leave alone. Above n the matrix is empty, so
+//     a snapshot value written there is harmless and is what clears the knobs an
+//     earlier connect left behind on a slot that is wired to nothing now.
+//
+//   * controls are written only where they differ. Writing the whole table back
+//     would be a few hundred host notifications to undo a two-knob change, and
+//     it would make an undo of a round that changed nothing indistinguishable
+//     from one that did.
+inline RestorePlan restorePlan (const UndoSnapshot& before, const UndoSnapshot& now)
+{
+    RestorePlan plan;
+    const bool rewire = connectionsDiffer (before.connections, now.connections);
+
+    if (rewire)
+    {
+        // Clear first, so the slots the old wiring held are free for the new
+        // one. Reconnecting over a full matrix would fail on the last few.
+        if (now.connections.is_array())
+        {
+            for (const auto& c : now.connections)
+            {
+                if (! c.is_object())
+                    continue;
+                plan.commands.push_back (Json {
+                    { "cmd", "mod" }, { "action", "disconnect" },
+                    { "source", c.value ("source", std::string()) },
+                    { "destination", c.value ("destination", std::string()) } });
+            }
+        }
+
+        if (before.connections.is_array())
+        {
+            for (const auto& c : before.connections)
+            {
+                if (! c.is_object())
+                    continue;
+                const std::string src = c.value ("source", std::string());
+                const std::string dst = c.value ("destination", std::string());
+                if (src.empty() || dst.empty())
+                    continue;
+
+                plan.commands.push_back (Json {
+                    { "cmd", "mod" }, { "action", "connect" },
+                    { "source", src }, { "destination", dst } });
+                plan.commands.push_back (Json {
+                    { "cmd", "mod" }, { "action", "set" },
+                    { "source", src }, { "destination", dst },
+                    { "amount", c.value ("amount", 0.0) },
+                    { "bipolar", c.value ("bipolar", false) },
+                    { "stereo", c.value ("stereo", false) },
+                    { "bypass", c.value ("bypass", false) },
+                    { "power", c.value ("power", 0.0) } });
+                ++plan.links;
+            }
+        }
+    }
+
+    const std::size_t rebuiltSlots = before.connections.is_array()
+                                         ? before.connections.size() : 0;
+
+    Json values = Json::object();
+    if (before.params.is_object())
+    {
+        for (auto it = before.params.begin(); it != before.params.end(); ++it)
+        {
+            const std::string name = it.key();
+
+            // The matrix was rewired, so these knobs were already put back by
+            // pair. By number they would land on whichever link occupies that
+            // slot now, which is not the link this snapshot meant.
+            if (rewire && modulationSlotOf (name) > 0
+                && (std::size_t) modulationSlotOf (name) <= rebuiltSlots)
+                continue;
+
+            const auto current = now.params.is_object() ? now.params.find (name)
+                                                        : now.params.end();
+            if (current != now.params.end() && *current == it.value())
+                continue;                   // already the value it had
+
+            values[name] = it.value();
+            ++plan.controls;
+        }
+    }
+
+    if (! values.empty())
+        plan.commands.push_back (Json { { "cmd", "setMany" }, { "values", values } });
+
+    return plan;
+}
+
+// Just the counts, as a noun phrase: "12 controls, 1 mod link". Empty when there
+// is nothing to undo.
+//
+// Separate from the label below because two places say this - the button
+// ("undo: ...") and the log line the undo leaves behind ("undone: ...") - and
+// they must not be allowed to count differently.
+inline std::string undoCounts (std::size_t controls, std::size_t links)
+{
+    if (controls == 0 && links == 0)
+        return {};
+
+    std::string s;
+    if (controls > 0)
+        s += std::to_string (controls) + (controls == 1 ? " control" : " controls");
+    if (links > 0)
+    {
+        if (controls > 0)
+            s += ", ";
+        s += std::to_string (links) + (links == 1 ? " mod link" : " mod links");
+    }
+    return s;
+}
+
+// What the undo button says. Empty means there is nothing to undo, which is also
+// how the page knows to hide the button - the two cannot disagree, because both
+// come from the same counts.
+//
+// `partial` is set when one of the round's tools left something behind that no
+// control names. The word is short on purpose; the tooltip is where the
+// explanation goes, because a button that has to be read twice is a button that
+// does not get pressed.
+inline std::string undoLabel (std::size_t controls, std::size_t links, bool partial)
+{
+    const std::string counts = undoCounts (controls, links);
+    if (counts.empty())
+        return {};
+    return "undo: " + counts + (partial ? " (partial)" : "");
+}
+
 }  // namespace osai

@@ -613,6 +613,15 @@ public:
         genDeny_.setButtonText ("USE SYNTH");
         genDeny_.onClick = [this] { resolveGeneration (false); };
 
+        // ---- the undo bar ----
+        // Visible only while there is a turn to take back, for the same reason
+        // the consent bar is: a permanent button would have to say what it would
+        // undo, and "nothing" is not a state worth a button. It also means the
+        // bar's presence is itself the answer to "did it change anything?".
+        addChildComponent (undoBar_);
+        undoBar_.setTooltip ("Put every control and modulation link back the way that turn found them");
+        undoBar_.onClick = [this] { doUndo(); };
+
         push (AiLog::Kind::note,
               "I can read and change any parameter and wire the modulation matrix.");
 
@@ -865,6 +874,7 @@ public:
         stopping_ = on;
         send_.setButtonText (on ? "STOP" : "SEND");
         send_.setEnabled (true);
+        undoBar_.setEnabled (! on);
     }
 
     // One line that survives the fold: which chat model and which audio model
@@ -1005,6 +1015,13 @@ public:
             bar.removeFromRight (10);
             genBar_.setBounds (bar);
         }
+        // The undo bar only exists while there is a turn to take back, so it
+        // takes no room otherwise - same bargain as the consent bar above it.
+        if (undoBar_.isVisible())
+        {
+            r.removeFromBottom (3);
+            undoBar_.setBounds (r.removeFromBottom (26));
+        }
         r.removeFromBottom (3);
 
         auto inputRow = r.removeFromBottom (32);
@@ -1142,6 +1159,189 @@ private:
         });
     }
 
+    // ---- undo --------------------------------------------------------------
+    //
+    // One step per turn, holding the state the turn started in: the whole
+    // control table and the whole matrix, not a list of the values the model
+    // happened to write.
+    //
+    // Both of those are the point rather than the implementation. One step per
+    // turn is what the user asked for - "the thing I just had it do" - where one
+    // step per control would be a dozen presses to get back from a preset. And a
+    // whole snapshot is what makes the guarantee exact: a list of what the model
+    // wrote cannot promise the sound it left is gone, because the controls a
+    // preset touches are not all named in its tool calls, and a modulation knob
+    // it set belongs to a slot that a later rewire hands to a different link.
+    //
+    // The snapshot is taken lazily, right before the first tool of the turn that
+    // can change anything, so a turn that only reads never takes one - which is
+    // what keeps a plain question from leaving an undo button behind.
+
+    struct UndoStep
+    {
+        osai::UndoSnapshot before;
+        std::size_t controls = 0;   // counts of what this step will write back,
+        std::size_t links = 0;      // as measured when the turn ended
+        bool partial = false;       // the turn also left something no control names
+    };
+
+    // Both replies describe the same instant, which is why a snapshot can be
+    // assembled out of them and why the slot numbers in one agree with the
+    // controls in the other.
+    bool takeSnapshot (osai::UndoSnapshot& out)
+    {
+        try
+        {
+            const Json list = Json::parse (
+                server_.dispatchLocal ("{\"cmd\":\"list\"}").toStdString());
+            const Json mod = Json::parse (
+                server_.dispatchLocal ("{\"cmd\":\"mod\",\"action\":\"list\"}").toStdString());
+            out = osai::snapshotFromReplies (list, mod);
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
+
+        // An empty map is not a snapshot of a synthesizer: every engine has
+        // hundreds of controls. It means the reply was not what this thinks it
+        // was, and restoring it would write nothing while reporting success.
+        return out.params.is_object() && ! out.params.empty();
+    }
+
+    // Runs on the worker thread, from the tool loop.
+    void beginUndoStep()
+    {
+        pending_ = osai::UndoSnapshot();
+        pendingPartial_ = false;
+        havePending_ = takeSnapshot (pending_);
+    }
+
+    // Runs on the worker thread, on every exit from run() - the normal end, a
+    // stop, and a throw.
+    //
+    // All three need it, and the stop is the one that matters most: the changes
+    // a stopped turn made are already in the engine, and a user who stopped it
+    // is exactly the user who wants them back.
+    void finishUndoStep()
+    {
+        if (! havePending_)
+            return;
+        havePending_ = false;
+
+        osai::UndoSnapshot now;
+        if (! takeSnapshot (now))
+            return;             // cannot tell what changed, so claim nothing
+
+        const osai::RestorePlan plan = osai::restorePlan (pending_, now);
+        const std::size_t controls = plan.controls;
+        const std::size_t links = plan.links;
+        if (osai::undoCounts (controls, links).empty())
+            return;             // the turn changed nothing worth a button
+
+        {
+            const juce::ScopedLock sl (undoLock_);
+            undoStack_.push_back ({ std::move (pending_), controls, links, pendingPartial_ });
+            while ((int) undoStack_.size() > kMaxUndoSteps)
+                undoStack_.erase (undoStack_.begin());
+        }
+
+        // Back to the message thread, where every widget lives.
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer (this)]
+        {
+            if (safe != nullptr)
+                safe->refreshUndoBar();
+        });
+    }
+
+    // Rebuilt from the top of the stack. Message thread only.
+    void refreshUndoBar()
+    {
+        std::string label;
+        {
+            const juce::ScopedLock sl (undoLock_);
+            if (! undoStack_.empty())
+            {
+                const UndoStep& top = undoStack_.back();
+                label = osai::undoLabel (top.controls, top.links, top.partial);
+            }
+        }
+
+        undoBar_.setButtonText (juce::String (label));
+        undoBar_.setVisible (! label.empty());
+
+        // Not while a turn is running: the step this would take back is still
+        // being written, and half of it has not happened yet.
+        undoBar_.setEnabled (! stopping_);
+
+        resized();
+    }
+
+    void doUndo()
+    {
+        // Held across the whole thing, so a step cannot be pushed underneath the
+        // one being read. It costs the worker nothing: the bar is disabled while
+        // it runs, so there is no turn in flight to push one.
+        const juce::ScopedLock sl (undoLock_);
+        if (undoStack_.empty())
+            return;
+
+        const std::size_t controls = undoStack_.back().controls;
+        const std::size_t links = undoStack_.back().links;
+        const bool partial = undoStack_.back().partial;
+
+        osai::UndoSnapshot now;
+        if (! takeSnapshot (now))
+        {
+            push (AiLog::Kind::error,
+                  "could not read the current state, so nothing was undone");
+            return;
+        }
+
+        // Against the state now, not the state at the end of the turn: the user
+        // has been free to turn knobs since, and an undo that rewrote values
+        // already back where they belong would be work with nothing to show.
+        const osai::RestorePlan plan = osai::restorePlan (undoStack_.back().before, now);
+        undoStack_.pop_back();
+
+        int applied = 0, refused = 0;
+        for (const auto& command : plan.commands)
+        {
+            bool accepted = false;
+            try
+            {
+                const Json reply = Json::parse (
+                    server_.dispatchLocal (juce::String (command.dump())).toStdString());
+                accepted = reply.value ("ok", true);
+            }
+            catch (const std::exception&)
+            {
+                accepted = false;
+            }
+
+            // One command failing does not abandon the rest: they are mostly
+            // independent, and a half-restored sound is worse than a whole one
+            // with one value missing.
+            accepted ? ++applied : ++refused;
+        }
+
+        if (refused == 0)
+            push (AiLog::Kind::note,
+                  "undone: " + juce::String (osai::undoCounts (controls, links)));
+        else
+            push (AiLog::Kind::error,
+                  "undo: the engine refused " + juce::String (refused) + " of "
+                      + juce::String (applied + refused) + " changes");
+
+        if (partial)
+            push (AiLog::Kind::note,
+                  "the wavetable or sample that turn loaded is still loaded");
+
+        // Safely called with the lock held above: it is recursive, and it takes
+        // it again only to read one string under the same guard.
+        refreshUndoBar();
+    }
+
     // ---- conversation ------------------------------------------------------
 
     void send()
@@ -1185,6 +1385,37 @@ private:
 
     void run() override
     {
+        // Everything that has to happen however the turn ends, as one guard
+        // rather than as calls at each exit.
+        //
+        // This is not tidiness. There are four ways out of the loop below and
+        // two of them are `return`s, and the button reset used to sit after the
+        // loop - so a turn that ended in a plain answer never reached it. The
+        // page then went on showing STOP with no thread behind it, and the next
+        // press took the stop path, which disables the send button and leaves it
+        // that way: unusable until the plugin window is rebuilt. The exits that
+        // skip the cleanup are exactly the ones nobody thinks to test.
+        struct OnExit
+        {
+            AiPage& page;
+
+            ~OnExit()
+            {
+                page.chatProvider_.abort();     // in case a stop never came
+                page.finishUndoStep();
+
+                // The widget half goes to the message thread, which is where
+                // every widget lives - and is what the old direct call got away
+                // with only because it so rarely ran.
+                juce::MessageManager::callAsync (
+                    [safe = juce::Component::SafePointer<AiPage> (&page)]
+                    {
+                        if (safe != nullptr)
+                            safe->setStopping (false);
+                    });
+            }
+        } onExit { *this };
+
         try
         {
             for (int round = 0; round < kMaxRounds && ! threadShouldExit(); ++round)
@@ -1256,10 +1487,8 @@ private:
             }
         }
 
-        // Covers every way out of the loop above, including the throw, so the
-        // button never stays on STOP after the thread it belonged to is gone.
-        chatProvider_.abort();
-        setStopping (false);
+        // The abort and the button reset are in the guard at the top of this
+        // function, because two of the four exits are `return`s above this line.
     }
 
     void runToolCalls (const Json& calls)
@@ -1283,6 +1512,17 @@ private:
             {
                 args = Json::object();
             }
+
+            // Before the first tool of the turn that can write, remember what
+            // the engine looked like. Here rather than at the top of the turn
+            // because that is what makes the step's window exact: a turn that
+            // reads and then writes takes its snapshot at the write, not at the
+            // question. The trace flag is set after, since starting a step
+            // clears it.
+            if (osai::toolMutates (name) && ! havePending_)
+                beginUndoStep();
+            if (osai::toolLeavesTrace (name))
+                pendingPartial_ = true;
 
             Json result;
             juce::String brief;
@@ -2095,6 +2335,31 @@ private:
     // stop. One button rather than two, because the two are never both useful:
     // a SEND that queues behind a running request is the thing this replaces.
     bool stopping_ = false;
+
+    // ---- undo state ---------------------------------------------------------
+    //
+    // The stack is the one thing on this page the two threads share: a turn
+    // pushes to it where it ends, on the worker, and the button takes from it on
+    // the message thread. Everything else - the log, the status line - goes
+    // through the queue the timer drains, which is the same idea with a lock
+    // around it.
+    juce::CriticalSection undoLock_;
+    std::vector<UndoStep> undoStack_;
+
+    // Bounded because a snapshot is the whole control table, and because the
+    // steps anyone actually reaches for are the last two or three. Twenty is
+    // about a session's worth of turns with something to take back.
+    static constexpr int kMaxUndoSteps = 20;
+
+    // The turn in flight, live only while it is running and touched only by the
+    // worker thread - the tool loop takes it, the end of the turn reads it.
+    // Nothing on the message thread sees these until the step is pushed.
+    osai::UndoSnapshot pending_;
+    bool havePending_ = false;
+    bool pendingPartial_ = false;
+
+    // Visible only while there is a step to take back; see refreshUndoBar().
+    juce::TextButton undoBar_;
 
     // The four starting points and the connection test.
     PresetRow presets_;
