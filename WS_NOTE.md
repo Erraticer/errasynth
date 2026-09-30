@@ -618,9 +618,93 @@ EFFECTS / MATRIX 四页不受影响，已逐页截图确认。
 
 ### 未修（经确认为设计行为或低优先）
 
-- **OSC 列下方 58px 空白**：`synthesis_interface.cpp:56-85` 的注释里写明了
-  OSC 按自身内容定高、**"the page keeps whatever is left underneath as body
-  background"** —— 是 ReFace 有意为之，不是漏排。vital 原版页更高所以看不出。
 - **ADVANCED 页数值文本右端截断**（`Round R…` / `Defau…`）：`TextSelector`
   继承 `SynthSlider` 的绘制，长字符串超框时 clip 不缩放，属上游排版行为。
 - **V1/V2**：OSC 横排四列 vs vital 竖叠三行 —— 版面取舍，未动。
+
+> ~~**OSC 列下方 58px 空白**：ReFace 有意为之，不是漏排。~~
+> **已作废 —— 见 milestone-9，已按要求改掉。** 原注释说 OSC 按自身内容
+> 定高、"the page keeps whatever is left underneath as body background"，
+> 这个描述本身没写错，但"有意为之"是当时的推断：实质是上游把三个 OSC
+> 竖叠、每行都够矮所以内容正好填满，横排成四列后同一个"内容高"就撑不满
+> 524 的页面了。属于版面搬迁的遗留，不是设计意图。
+
+## milestone-9（VOICE 版面收尾：filter 收窄 + OSC 填空 + tab 钩子）
+
+### filter 收窄 325 → 265
+
+`filterBounds()` 原来是 `x = 3*(column_width+padding); width = getWidth()-x`，
+即"第四个整列"，和三个振荡器等宽，视觉上像第四个 OSC。
+
+改 `filter_width = 265` 右对齐。依据：上游
+（`vital-src/.../synthesis_interface.cpp:75`）给滤波器 `width_left =
+(active_width-padding)/2 ≈ 696` —— 几乎独占半页，说明滤波器**本来就该宽**。
+265 是在"只有四分之一列"约束下既收得进去、曲线又不糊的点。
+
+高度未动，仍是 `jmin(getHeight(), 2*knob_section_height - margin) = 137`。
+
+### OSC 列填满（去掉底部 ~55px 空白）
+
+`oscillatorBounds()` 原来是"按内容定高"：
+```
+int tall = ...; int oscillator_height = juce::jmin(tall, getHeight());
+```
+三列横排 + 页面 524 高时内容实测 469，底下剩 ~55px 没写。
+
+改成 `oscillator_height = getHeight()`。原理：`OscillatorSection::resized()`
+开头是
+```
+shape_height = jmax(getHeight() - kShapeSliderHeight - 2*kWidgetMargin, 0)
+```
+即 wavetable 吃"shape slider 以上的余量" —— 给满高度它就自己把波形带长上去
+填掉洞；波形带是按矩形内绘制而非按尺寸撑开，**不会被拉变形**。
+保护：`if (oscillator_height - fixed_content_height < designed_wave_height)`
+回退到设计高度（页面矮到固定行都放不下时），行为和以前一致。
+
+探针实测：
+```
+GEO osc0/1/2 = 0 0 325 524    <- 填满（原 466）
+GEO filter   = 1047 0 265 137  <- 收窄（原 x=987 w=325）
+```
+
+### tab 钩子 bug（抓图时暴露的真 bug）
+
+`full_interface.cpp` 的 `ERRA_SYNTH_TAB` 钩子抓 ADVANCED 页时**一直渲染
+VOICE**。根因：一次性标志在检查可用性之前就被设置：
+
+```cpp
+static bool selected = false;
+if (!selected) {
+  ...
+  selected = true;                 // <- 这里就烧掉了
+  if (header_ && index >= 0)
+    header_->selectTab(...);
+}
+```
+`resized()` 在界面装配期间会跑好几次，**首次跑时 `header_` 还没建好**，
+于是这次请求被一次"还做不到"的布局烧掉，之后 `selected` 恒真、不再重试。
+修法：把 `selected = true` 移到 `selectTab()` 成功之后，失败就下次再来。
+
+这是个**只影响抓图脚本、不影响产品**的 bug，但它会让人误判版面 —— 本轮
+filter/OSC 改完第一次抓图就是被它骗的（以为 ADVANCED 页没生效）。
+
+### 验证
+
+- 编译 `exit=0`
+- 验收 **PASS 2/2**：`controls=786 engineParams=808 version=0.4.0`（与基线一致）
+- 补丁 **43 文件**（37 改 + 6 新增），`setup-vital.sh --check` 全绿
+- 五页截图 `_ws/_fin_{VOICE,SAMPLE,EFFECTS,MATRIX,ADVANCED}.png` 逐页确认
+
+### 提交
+
+- `4852923` VOICE 版面: filter 收窄到 265，OSC 列填满去掉底部空白
+
+**注意补丁工作流的提交粒度**：`patches/vital-errasynth.patch` 是整棵 vital 树
+的快照，一次重生成会把所有未落盘的 vital 改动（含 tab 钩子修复）全部带上，
+**无法按源码文件拆 commit**。所以本轮 filter + OSC + tab 钩子三项改动进了
+同一个 commit，靠 commit 正文和本节区分。
+
+### `_ws/` 不进 git
+
+`.gitignore:38` 忽略 `_ws/`，所以 `_acceptance.py` 的 2-tuple 修复、探针脚本、
+抓图都**只存在本地**。这是有意的（工作脚本不外传），代价是换机时要重建。
