@@ -1192,7 +1192,7 @@
    lfo_tab_selector_->setFontSize(getModFontSize());
 --- a/src/interface/editor_sections/oscillator_section.cpp
 +++ b/src/interface/editor_sections/oscillator_section.cpp
-@@ -566,42 +566,84 @@
+@@ -566,42 +566,113 @@
    paintChildrenBackgrounds(g);
    paintBorder(g);
  
@@ -1279,25 +1279,54 @@
 +  int widget_width = 0;
 +  if (widget) {
 +    // The widget is the quantize button or the unison viewer. Both draw inside
-+    // the given rectangle, so it gets whatever the knobs leave behind rather
-+    // than a fixed cap - capping it left the pair off-centre and clipped the
-+    // unison voice count.
-+    widget_width = juce::jmax(0, width - 2 * knob_size - widget_margin);
++    // the given rectangle rather than being sized from it, so it must not eat
++    // the whole gap between the knobs.
++    //
++    // OpenSynth fork patch ----------------------------------------------------
++    // Cap it at the knob's own width instead of letting it take everything.
++    // Upstream's row is about half the width of this column, so its widget
++    // never got wide enough to matter; here the row is 268 and the gap works
++    // out at 121, which pushed TRANSPOSE and TUNE to the two extreme ends of
++    // the row - right under the rounded corners of the label box that is drawn
++    // over them, so both read as half-cut. Measured against upstream's own
++    // PITCH row (272 wide: knob ~66, widget ~80, knob ~70, i.e. the widget runs
++    // at about 1.2x the knob, and the value boxes sit ~27 inside the box),
++    // capping it at the knob's own width puts the pair as 71/71/71 - which
++    // lands the values 24.75 inside the 268 row, the same reading as upstream's
++    // 27. The leftover is not redistributed: pair_x centres the pair below, so
++    // it simply becomes that inset.
++    widget_width = juce::jmax(0, juce::jmin(width - 2 * knob_size - widget_margin,
++                                            knob_size));
 +  }
-+  int pair_width = 2 * knob_size + (widget ? widget_margin + widget_width : 0);
-+  int pair_x = x + juce::jmax(0, (width - pair_width) / 2);
++  // OpenSynth fork patch ------------------------------------------------------
++  // Every cluster is laid out on the same pair width and the same inset, so all
++  // three rows line up on both knobs.
++  //
++  // Centring each pair in its own width made the rows disagree. PITCH and
++  // UNISON fill the widest pair (two knobs plus the widget between them) and so
++  // centred at one place, but PHASE has no widget: its plain 2-knob pair is
++  // 142 wide against 218, and centring that inside the 268 row put its left
++  // knob at x=100 where the other two sat at x=55. Three rows whose knobs sit
++  // on different columns read as three unrelated panels however neat each one
++  // is alone. Using the widest pair for all of them - and the inset that pair
++  // leaves - puts every left knob and every right knob on the same two columns,
++  // which is what the stack is for. The cluster without a widget simply keeps
++  // that width unused in the middle.
++  int widest_pair = 3 * knob_size + widget_margin;
++  int inset = juce::jmax(0, (width - widest_pair) / 2);
++  int pair_x = x + inset;
 +  left->setBounds(pair_x, y, knob_size, knob_size);
 +  if (widget) {
 +    widget->setBounds(pair_x + knob_size + widget_margin, y + label_height,
 +                      widget_width, juce::jmax(0, height - label_height));
 +  }
-+  right->setBounds(pair_x + pair_width - knob_size, y, knob_size, knob_size);
++  right->setBounds(pair_x + widest_pair - knob_size, y, knob_size, knob_size);
 +}
 +
  void OscillatorSection::resized() {
    if (getWidth() <= 0 || getHeight() <= 0)
      return;
-@@ -633,22 +675,67 @@
+@@ -633,22 +704,67 @@
    int knob_section_height = getKnobSectionHeight();
    int slider_overlap = getSliderOverlap();
    int overlap_with_space = getSliderOverlapWithSpace();
@@ -1378,7 +1407,7 @@
  
    wavetable_->setBounds(wavetable_x, widget_margin, wavetable_width, wave_section_height);
    preset_selector_->setBounds(wavetable_x, widget_margin, wavetable_width, title_width - 2 * widget_margin);
-@@ -660,29 +747,61 @@
+@@ -660,29 +776,61 @@
    int edit_x = wavetable_->getRight() - text_height;
    edit_button_->setBounds(edit_x, widget_margin + wave_section_height - text_height, text_height, text_height);
  
@@ -1456,7 +1485,7 @@
    int browse_y = spectral_label_bounds.getY();
    prev_spectral_->setBounds(spectral_morph_amount_->getX(), browse_y, browse_width, browse_width);
    next_spectral_->setBounds(spectral_morph_amount_->getRight() - browse_width, browse_y,
-@@ -695,29 +814,31 @@
+@@ -695,29 +843,31 @@
    spectral_morph_type_text_->setBounds(spectral_label_bounds);
    spectral_morph_type_text_->setTextSize(label_text_height);
    int spectral_menu_x = prev_spectral_->getRight();
