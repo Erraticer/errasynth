@@ -829,7 +829,7 @@
  }
  
  void FullInterface::setOscilloscopeMemory(const vital::poly_float* memory) {
-@@ -651,18 +857,32 @@
+@@ -651,18 +857,33 @@
    ScopedLock lock(open_gl_critical_section_);
    bool make_visible = !preset_browser_->isVisible() && !bank_exporter_->isVisible();
  
@@ -847,6 +847,7 @@
 +  effects_interface_->setVisible(index == 2 && make_visible);
 +  modulation_matrix_->setVisible(index == 3 && make_visible);
 +  master_controls_interface_->setVisible(index == 4 && make_visible);
++
    modulation_manager_->setModulationAmounts();
    modulation_manager_->resized();
    modulation_manager_->setVisibleMeterBounds();
@@ -1716,7 +1717,47 @@
    placeKnobsInArea(Rectangle<int>(section2_x, 0, level_pan_width, getHeight()), { level_.get(), pan_.get() });
 --- a/src/interface/editor_sections/synth_section.cpp
 +++ b/src/interface/editor_sections/synth_section.cpp
-@@ -587,12 +587,21 @@
+@@ -266,6 +266,39 @@
+     sub_section->setSizeRatio(ratio);
+ }
+ 
++// OpenSynth fork patch --------------------------------------------------------
++// Fits a design-sized rectangle into an available one without distorting it.
++//
++// One scale factor for both axes, taken from whichever axis runs out first, so
++// the result always keeps the design's aspect. kFixed pins that factor at 1.0
++// (the design size, placed, not resized) and kFit is allowed to come down below
++// 1.0 but never above it - a panel given more room than it was designed for
++// keeps its size and gets more blank around it, rather than growing and
++// re-proportioning its own rows.
++//
++// The remainder is split evenly, so the panel ends up centred. That centred
++// blank is the point of the whole thing: it is what lets a section be moved into
++// a differently shaped slot without the slot's shape showing up as a distortion
++// inside the section.
++Rectangle<int> SynthSection::fitDesignSize(Rectangle<int> design, Rectangle<int> available,
++                                           DesignSizeScope scope) {
++  if (design.isEmpty() || available.isEmpty())
++    return available;
++
++  float width_ratio = available.getWidth() / (1.0f * design.getWidth());
++  float height_ratio = available.getHeight() / (1.0f * design.getHeight());
++
++  float scale = 1.0f;
++  if (scope == kFit)
++    scale = juce::jmin(width_ratio, height_ratio, 1.0f);
++
++  int width = juce::roundToInt(design.getWidth() * scale);
++  int height = juce::roundToInt(design.getHeight() * scale);
++  int x = available.getX() + (available.getWidth() - width) / 2;
++  int y = available.getY() + (available.getHeight() - height) / 2;
++  return Rectangle<int>(x, y, width, height);
++}
++
+ void SynthSection::paintKnobShadows(Graphics& g) {
+   for (auto& slider : slider_lookup_) {
+     if (slider.second->isVisible() && slider.second->getWidth() && slider.second->getHeight())
+@@ -587,12 +620,21 @@
  
  void SynthSection::placeJointControls(int x, int y, int width, int height,
                                        SynthSlider* left, SynthSlider* right, Component* widget) {
@@ -1740,6 +1781,78 @@
    }
    right->setBounds(x + width - width_control, y, width_control, height);
  }
+--- a/src/interface/editor_sections/synth_section.h
++++ b/src/interface/editor_sections/synth_section.h
+@@ -243,6 +243,56 @@
+     Rectangle<int> getLabelBackgroundBounds(Component* component, bool text_component = false) {
+       return getLabelBackgroundBounds(component->getBounds(), text_component);
+     }
++
++    // OpenSynth fork patch ----------------------------------------------------
++    // Design size, for panels that must not be re-proportioned by the rectangle
++    // they happen to be given.
++    //
++    // A SynthSection sizes itself out of getWidth()/getHeight() inside resized(),
++    // so handing one a rectangle is really handing it a new set of proportions:
++    // stretch it and the internal rows stretch with it, squash it and they
++    // squash. That is right for a section that is meant to fill a page, and
++    // wrong for a panel being moved into a slot of a different shape - which is
++    // where "why does it look squashed when I only moved it" comes from.
++    //
++    // So a section can declare the size it was designed at. fitDesignSize() then
++    // maps the available rectangle onto that design without distorting it: it
++    // scales by the smaller of the two ratios (so the design always fits) and
++    // centres what is left over. The leftover is deliberate blank rather than a
++    // stretched panel - the panel keeps its own proportions and the container
++    // keeps its own shape.
++    //
++    // scope: kFixed keeps the 1:1 design size and only positions it, which is
++    // what "just move it" means; the section is placed at its design size and
++    // any shortfall becomes blank margin. kFit additionally scales the whole
++    // section - size_ratio_ included, so the skin constants scale with it -
++    // when the available area is smaller than the design.
++    enum DesignSizeScope { kFixed, kFit };
++
++    // The size this section was designed at, or an empty rectangle if it has not
++    // declared one (in which case callers fall back to filling the space).
++    Rectangle<int> getDesignSize() const { return design_size_; }
++    void setDesignSize(Rectangle<int> design_size) { design_size_ = design_size; }
++    void setDesignSize(int width, int height) { design_size_ = Rectangle<int>(0, 0, width, height); }
++    bool hasDesignSize() const { return !design_size_.isEmpty(); }
++
++    // Places a design-sized rectangle inside `available` without distorting it.
++    // kFixed returns the design size at the centre of `available`; kFit scales
++    // the design down (never up past 1:1) until it fits, then centres it.
++    static Rectangle<int> fitDesignSize(Rectangle<int> design, Rectangle<int> available,
++                                        DesignSizeScope scope = kFixed);
++    void setDesignSizeScope(DesignSizeScope scope) { design_scope_ = scope; }
++    DesignSizeScope getDesignSizeScope() const { return design_scope_; }
++
++    // If this section declares a design size, applies it to `available` and
++    // returns the result; otherwise returns `available` untouched. The 1:1
++    // placement is what resized() implementations should use instead of
++    // setBounds(available).
++    Rectangle<int> resolveBounds(Rectangle<int> available) const {
++      if (!hasDesignSize())
++        return available;
++      return fitDesignSize(design_size_, available, design_scope_);
++    }
+     void drawLabel(Graphics& g, String text, Rectangle<int> component_bounds, bool text_component = false);
+     void drawLabelForComponent(Graphics& g, String text, Component* component, bool text_component = false) {
+       drawLabel(g, std::move(text), component->getBounds(), text_component);
+@@ -361,6 +411,12 @@
+     bool active_;
+     bool sideways_heading_;
+ 
++    // OpenSynth fork patch: the size this section was designed at, when it has
++    // one. Empty means "fill whatever rectangle you are given", which is what
++    // every section did before this existed.
++    Rectangle<int> design_size_;
++    DesignSizeScope design_scope_ = kFixed;
++
+     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SynthSection)
+ };
+ 
 --- a/src/interface/editor_sections/synthesis_interface.cpp
 +++ b/src/interface/editor_sections/synthesis_interface.cpp
 @@ -20,7 +20,6 @@
@@ -1761,7 +1874,7 @@
    setOpaque(false);
  }
  
-@@ -52,28 +47,92 @@
+@@ -52,28 +47,117 @@
    paintChildrenBackgrounds(g);
  }
  
@@ -1822,24 +1935,43 @@
 +}
 +
 +Rectangle<int> SynthesisInterface::filterBounds() {
-+  int margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
-+  int knob_section_height = (int) oscillators_[0]->getKnobSectionHeight();
-+
 +  // OpenSynth fork patch ------------------------------------------------------
-+  // The filter column sits after the three oscillators but is deliberately a
-+  // little narrower than they are, and capped in height rather than stretched.
-+  // FilterSection anchors its knob row to its own bottom and divides the rest
-+  // between a response curve and a title strip, so handing it the full page
-+  // height (524 here) grew the curve until the CUTOFF/RESONANCE/DRIVE row hung
-+  // off the bottom of the visible area. Two knob rows is upstream's own size for
-+  // a filter: the knob row plus its labels take one, the curve the other. For the
-+  // width, upstream gives a filter 696 - a hair under the whole half-page it had
-+  // to itself - so a filter is meant to be wide; ours only has a quarter column,
-+  // and 265 (from 325, i.e. the full column) pulls it in far enough to read as a
-+  // filter rather than as a fourth oscillator while leaving the curve legible.
++  // The filter column is a design-sized panel, not a stretchable one. It sits
++  // after the three oscillators and is deliberately a little narrower than they
++  // are, so it reads as a filter rather than as a fourth oscillator: upstream
++  // gives a filter 696, a hair under the whole half-page it had to itself, so a
++  // filter is meant to be wide, and ours only has a quarter column.
++  //
++  // The height is the full column, and the reason is in upstream's own resized():
++  //
++  //     int oscillator_height = 2 * knob_section_height - widget_margin;  // 137
++  //     ...
++  //     int filter_height = getHeight() - filter_y;                       // 508
++  //
++  // So 137 is the *oscillator* row height, not a filter height - upstream stacks
++  // three oscillator rows, a sample row and then hands the filter whatever is
++  // left (508 here). Our fork read that same 137 and used it for the filter,
++  // which is what squashed the column: at 137 the response curve came out 12px
++  // tall (measured), a sliver with the cutoff slider and the OSC/SUB routing
++  // buttons stacked on top of it.
++  //
++  // A filter is not sized to its content, it fills the space it is given -
++  // FilterSection::positionTopBottom() computes
++  //     response_height = H - 2*slider_width - title_width - knob_section_height
++  //                         + 2*slider_overlap_space + 2*slider_overlap
++  // and anchors the knob row to the bottom (knob_y = H - knob_section_height),
++  // so the curve is whatever the fixed rows leave over.
++  //
++  // Those two facts are why this is expressed as a design size now. The column
++  // is designed at 265 x <full page height>, and that size is handed to the
++  // section as its design size rather than being inferred from whatever
++  // rectangle it is given. Resizing the window, or moving the column to a slot
++  // of a different shape, then cannot re-proportion the filter's internals - the
++  // panel keeps its own proportions and any difference becomes blank around it.
 +  int filter_width = 265;
++  int filter_height = getHeight();
 +  int x = getWidth() - filter_width;
-+  int filter_height = juce::jmin(getHeight(), 2 * knob_section_height - (int) margin);
++  filter_design_size_ = Rectangle<int>(0, 0, filter_width, filter_height);
 +  return Rectangle<int>(x, 0, filter_width, filter_height);
 +}
 +
@@ -1859,19 +1991,25 @@
 -  int sample_height = sample_section_->getKnobSectionHeight();
 -  int filter_y = sample_y + sample_height + findValue(Skin::kLargePadding);
 -  int filter_height = getHeight() - filter_y;
-+  // Both filters share the one column; setFilterTab decides which is showing.
-+  Rectangle<int> filter_bounds = filterBounds();
-+  filter_section_1_->setBounds(filter_bounds);
-+  filter_section_2_->setBounds(filter_bounds);
- 
--  sample_section_->setBounds(0, sample_y, getWidth(), sample_height);
 -
+-  sample_section_->setBounds(0, sample_y, getWidth(), sample_height);
++  // Both filters share the one column; setFilterTab decides which is showing.
++  // The column is design-sized, so the section is told what it was designed at
++  // and placed by resolveBounds() rather than being handed the slot's rectangle
++  // directly - that is what keeps the filter's internals from being re-proportioned
++  // if the slot ever stops matching the design.
++  Rectangle<int> filter_bounds = filterBounds();
++  for (FilterSection* filter : { filter_section_1_.get(), filter_section_2_.get() }) {
++    filter->setDesignSize(filter_design_size_);
++    filter->setBounds(filter->resolveBounds(filter_bounds));
++  }
+ 
 -  filter_section_1_->setBounds(0, filter_y, width_left, filter_height);
 -  filter_section_2_->setBounds(right_x, filter_y, width_right, filter_height);
    SynthSection::resized();
  }
  
-@@ -117,6 +176,15 @@
+@@ -117,6 +201,15 @@
    }
  }
  
@@ -1887,7 +2025,7 @@
  void SynthesisInterface::filterSerialSelected(FilterSection* section) {
    if (section == filter_section_1_.get())
      filter_section_2_->clearFilterInput();
-@@ -129,15 +197,3 @@
+@@ -129,15 +222,3 @@
    oscillators_[index]->toggleFilterInput(filter_index, on);
  }
  
@@ -1927,7 +2065,7 @@
      void filterSerialSelected(FilterSection* section) override;
      void oscInputToggled(FilterSection* section, int index, bool on) override;
      void sampleInputToggled(FilterSection* section, bool on) override;
-@@ -55,11 +52,31 @@
+@@ -55,11 +52,38 @@
      FilterSection* getFilterSection2() { return filter_section_2_.get(); }
      OscillatorSection* getOscillatorSection(int index) { return oscillators_[index].get(); }
  
@@ -1957,6 +2095,13 @@
 +    // OpenSynth fork patch: FILTER is one column with two pages, switched the
 +    // way ErraSynth's own filter column switches them.
 +    int filter_tab_ = 0;
++
++    // OpenSynth fork patch ----------------------------------------------------
++    // The filter column's design size, recorded by filterBounds() and handed to
++    // both FilterSections so they are placed at their own proportions instead of
++    // being re-proportioned by the rectangle they are given. See
++    // SynthSection::fitDesignSize.
++    Rectangle<int> filter_design_size_;
  
      JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SynthesisInterface)
  };

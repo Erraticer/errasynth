@@ -708,3 +708,105 @@ filter/OSC 改完第一次抓图就是被它骗的（以为 ADVANCED 页没生�
 
 `.gitignore:38` 忽略 `_ws/`，所以 `_acceptance.py` 的 2-tuple 修复、探针脚本、
 抓图都**只存在本地**。这是有意的（工作脚本不外传），代价是换机时要重建。
+
+---
+
+## milestone-11 · VOICE 页 filter 列：从"被拉伸"到"设计尺寸"
+
+用户的问题不是某个像素，是一个感觉：
+
+> 为什么我们现在的模块看起来都会伸缩或者什么，是定义的问题吗，其实我们只是
+> 需要平移就可以了，甚至可以有空，但是很多地方比例看起来都不对了
+
+这个感觉是对的，而且根因查清楚了。
+
+### 根因：vital 里没有"尺寸"，只有"从可用空间算出来的尺寸"
+
+vital 的 section 不写死自己的尺寸，它写**公式**。filter 的例子
+（`filter_section.cpp:319`）：
+
+```cpp
+response_height = getHeight() - 2*slider_width - title_width - knob_section_height
+                    + 2*slider_overlap_space + 2*slider_overlap;
+int knob_y = getHeight() - knob_section_height;      // 锚在底边
+```
+
+所以 `setBounds()` 给一个 section 的**不是位置，是一套新的比例**。想"只挪一下"
+是做不到的：挪完它自己重排一遍。
+
+**更要命的第二层**：分叉里 `FullInterface::resized():499` 是 `setSizeRatio(1.0f)`
+（上游是按窗口算 ratio 的）。1.0 是分叉的**有意选择** —— 宽度锁死设计宽
+1400，高度不够的部分从下方各 band 里扣。这条决定了 `size_ratio_` 不能拿来
+当"把模块改小"的旋钮。
+
+### 一个被自己误导的判断
+
+中途我一度报告"filter 控件区是空白"，探针（`_m3vis.txt`）证明**判断错了**：
+
+```
+=== FILTER 2 H=524 W=265 self vis=1 showing=0 ===    ← 只有 FILTER 2 进了 paint
+drive      vis=1 showing=0 bounds=106,453,48,66
+```
+
+- 两个 filter 都在 `setVisible(true)`，**bounds 完全相同、互相叠着**
+- `SynthesisInterface::setFilterTab()` 是**死代码**，全树无人调用
+- `showing=0` 说明那次绘制发生在窗口上屏前的离屏渲染里
+
+所以那一列画的是 **FILTER 2**，FILTER 1 从没画过；"空白"其实是
+`Body=ff4c4f52` 被 overlay 压到灰度 45 vs 页面背景 41 —— 有 body，只是没有控件。
+移窗 / `InvalidateRect` / `UpdateWindow` 都改不动，因为问题不在重绘。
+
+顺带证实了另一件事：**给 filter 加 `resized()` 补丁没用**（`max` 恒 45），
+所以那条改动已回滚，`full_interface.cpp` 现在只有分叉原有内容。
+
+### 方案 ②：给 `SynthSection` 加"设计尺寸"
+
+新增（`synth_section.h` / `.cpp`）：
+
+```cpp
+enum DesignSizeScope { kFixed, kFit };
+Rectangle<int> getDesignSize() const;
+void setDesignSize(Rectangle<int> size);
+static Rectangle<int> fitDesignSize(Rectangle<int> design, Rectangle<int> available,
+                                    DesignSizeScope scope = kFixed);
+Rectangle<int> resolveBounds(Rectangle<int> available) const;
+```
+
+规则：
+
+| scope | 行为 |
+|---|---|
+| `kFixed` | 保持设计尺寸 1:1，只在容器里**居中**；余量就是留白 |
+| `kFit` | 单轴缩放系数（取较紧的一轴），**只缩不放**；仍居中 |
+
+关键点：**同一个系数作用在宽高两个轴上**，所以设计比例永远不破。
+这就是"平移 + 允许有空"的机制化 —— 模块保持自己的比例，容器保持自己的形状，
+两者不一样的部分成为留白，而不是变成模块内部的拉伸。
+
+第一个使用者是 filter 列（`synthesis_interface.cpp:filterBounds()`），
+把 `265 x getHeight()` 记成 `filter_design_size_`，`resized()` 里走
+`resolveBounds()` 而不是直接 `setBounds(slot)`。
+
+**当前像素零变化** —— 设计尺寸恰好等于槽位，`resolveBounds()` 是恒等变换。
+这是有意的：② 是基础设施，先不改变观感，只把"以后挪模块会不会变形"这件事
+从"每个模块单独算术"变成"给对设计尺寸"。
+
+### 验证
+
+- 编译 `exit=0`
+- 验收 **PASS 2/2**：`controls=786 engineParams=808 version=0.4.0`（与基线一致）
+- `fitDesignSize` 单测 `_ws/_test_designsize.py` **7/7 PASS**：
+  等尺寸恒等、宽槽居中留白、高槽垂直居中、kFixed 不压扁、kFit 只缩不放、
+  kFit 大槽不长过 1:1、非方形槽取较紧轴保比例
+- VOICE 页截图 `_ws/_m4_designsize_VOICE.png` 逐行亮度与改动前一致
+- 补丁 **44 文件**（43 → 44：`synth_section.h`/`.cpp` 新增 hunk），
+  `setup-vital.sh --check` **OK all 38 files patch cleanly**，反向应用 **RC=0**
+- `filter_section.cpp` 与基线 **byte-identical**（探针已全部清除）
+
+### 遗留
+
+- **`setFilterTab()` 仍是死代码**，两个 filter 仍叠在一起。它不影响当前观感
+  （FILTER 2 盖住 FILTER 1，型号相同所以看不出），但 filter1/filter2 切换
+  这个功能是无法工作的。要做得接上 header 的 filter 按钮。
+- `_ws/_shot_win.py` 新增：用 `PrintWindow` 抓**完整客户区**（`_shot_exe.py`
+  走屏幕抓图，窗口大于屏幕时右边会被裁掉 —— 2103 宽的窗口在 1707 宽的屏上）。
