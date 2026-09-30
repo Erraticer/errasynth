@@ -18,6 +18,10 @@
 
 ## 当前状态
 
+🟢 **milestone-12 定案（2026-10-01）** — **UI 走自研 `Source/ui/ErraSynthEditor`，
+vital 分叉 UI 停止投入**。开关与默认值已全部核对指向自研（`OFF`）。
+详见文末 milestone-12（含判据、根因、工具、遗留）。**此后每次改动都要提交。**
+
 🟢 **milestone-3 完成（2026-09-30）** — **SAMPLE 独立 tab + 四列一行（OSC1|OSC2|OSC3|FILTER）
 + 调制带三竖列 + OSC 内部波形在上/三组旋钮堆叠**，验收四数字仍全绿。
 
@@ -803,7 +807,95 @@ Rectangle<int> resolveBounds(Rectangle<int> available) const;
   `setup-vital.sh --check` **OK all 38 files patch cleanly**，反向应用 **RC=0**
 - `filter_section.cpp` 与基线 **byte-identical**（探针已全部清除）
 
+## milestone-12 · 定案：走自研 UI，vital 分叉 UI 停止投入（2026-10-01）
+
+### 决定
+
+**本线（以及 ErraSynth 产品）的 UI 走 `Source/ui/ErraSynthEditor`（自研），
+不再在 vital 分叉的 `src/interface/**` 上投入。**
+
+这不是偏好，是**架构定义**。补丁自身的头部注释就写死了：
+
+> "ErraSynth never draws that editor - **it has its own**"
+> `src/interface/**` 的改动是 "**dead code** kept alive **only to keep the build green**"
+> （让被弃用的 vital 编辑器在 JUCE 8 下仍能编译）
+
+### 判据（实测）
+
+| | 自研 UI | vital 分叉 UI |
+|---|---|---|
+| 代码量 | **14240 行 / 16 文件** | 补丁 44 文件中 `interface/` 占 **40 处标记** |
+| 定位 | **产品本体**（`PluginProcessor.cpp:1588-1593` 的 `#else` 分支，默认） | 死代码 / 参考实现 |
+| 版面定义 | `PanelLayouts.h` **显式列宽数组**，改数字即换版 | section 的 `resized()` **现算公式**，`setBounds()` = 换一套比例 |
+| 已踩坑 | FX 卡高度（1 处，且实为**设计取舍**） | P1–P10 / S1 / A1 / E2 共 **15+ 处** |
+| "建了没接线" | **零真 bug**（4 处零调用函数全是备用 API + 有意封存，**都有注释**） | `setFilterTab()` **真死代码**（`:139` 定义 / `:63` 声明 / 全树零调用），filter1/2 切不过来 |
+| filter 切换 | **完整接通**（`setActiveFilter` 在 `ModuleTrain.h:808` 被调 + `buildRows()` 重建行） | **坏着**（两 filter 叠同一 rect，只画 FILTER 2） |
+
+### 根因（回答"为什么挪个模块这么难"）
+
+vital 的 section 尺寸是**公式**，不是数据：
+
+```cpp
+void FilterSection::positionTopBottom() {
+  int knob_y = getHeight() - knob_section_height;   // 锚底边：高度一变，全部位置都变
+  ...
+}
+```
+⇒ 给 vital section `setBounds()` **给的不是位置，是一套新比例**。所以"只平移"在 vital 里
+**物理上做不到**——milestone-11 折腾 `fitDesignSize` 就是在跟这个公式搏斗。
+
+自研 UI 用 `PanelLayouts.h` 的**显式列宽数组**（`sourceColumnWidths() =
+{156,156,156,104,200,132}`）描述版面 ⇒ 改一个数字就换版面。**数据驱动 vs 公式驱动。**
+
+### 开关与默认值（已核对，全部指向自研）
+
+| 位置 | 值 | 说明 |
+|---|---|---|
+| `CMakeLists.txt:452` | `option(... OFF)` | **默认 OFF = 自研 UI**，无需改 |
+| `_ws/_configure_uv.ps1:33` | `$flag = "OFF"` | 默认已指向自研；`-OfficialUi On` 才切 vital |
+| `C:\osb_uv\CMakeCache.txt:230` | `OFF` | 已于 2026-10-01 从 `ON` 手动改回，并重建 |
+| `pack-release.sh:18` | 读 CMakeCache | 打包按实际构建值打，无需改 |
+| 分派点 | `Source/PluginProcessor.cpp:1588-1593` | `#if ERRA_SYNTH_OFFICIAL_UI` |
+
+> ⚠️ **曾经的不一致**：`_ws/_configure_uv_out.txt` 记录上次配置传的是 `ON`，
+> 而装机版是自研 —— 说明构建树与装机版一度不一致。现已统一为 `OFF`。
+
+### 成本：milestone-9/11 的部分工作对自研 UI 用不上
+
+`SynthSection::fitDesignSize` / `setDesignSize` / `DesignSizeScope`（commit `cd040aa`）
+是为 **vital section** 服务的基础设施，**自研 UI 用不到**。保留（不 revert），
+因为：① 代码无害且常驻编译；② 若将来用 vital 面板做参考实现仍需要。
+
+### 抓图/审查工具（自研 UI 专用）
+
+| 工具 | 用途 |
+|---|---|
+| `_ws/_probe_our_size.py` | **单进程** launch → 测量 → **PrintWindow** 抓图（自研 UI 1060×742 逻辑） |
+| `_ws/_OUR_UI_AUDIT.md` | 自研 UI 逐页实测审查（**第一份**针对自研 UI 的，此前所有审计都是 vital 版） |
+| `_ws/_DEADCODE_SCAN.md` | "建了没接线"整树扫描 + 假阳性白名单 |
+| `_ws/_F1_PLAN.md` | FX 卡高度的定性修正与方案 |
+
+> **抓自研 UI 必须用 `cap.capture()`（PrintWindow）**，不能用 `grab_screen_rect`：
+> 1060 逻辑宽 = 1593 物理，屏幕抓图会把屏外部分拍成黑色，会误判成"UI 被切"。
+> 且必须**同一进程**内 launch→capture（跨 shell 启动的 GUI 进程随 shell 回收）。
+
 ### 遗留
+
+- `setFilterTab()`（vital 线）**不再修**——vital 面板不投入了。要修的是"自研 UI 里
+  filter 切换"是否完整，已确认**完整**。
+- **F1（FX 卡高度）建议结案**：`FxPedals.h:188-191` 明示 "2x2 face at all times ...
+  no room to expand into"，上下留白是设计语言；`fullCells_` 注释明示"留给下次改版"。
+- **D4（待确认）**：`PedalStrip` 有选中机制（`refreshSelection()` + `addMouseListener`），
+  但**没有任何消费者**读"当前选中是谁"（`selectedEffect()` 零调用）—— 疑似"点击联动"未完成。
+
+### 验证
+
+- 构建 `exit=0`、0 error（切到 `OFF` 后重建，1m46s）
+- exe 新时间戳 9,315,328 字节（vital 版为 10,519,040）
+- 窗口实测 1593×1114 物理 = **1060×742 逻辑**，与 `osui::metrics::kWidth/kHeight` 一致
+- 四页抓图：`_ws/_our_OSC.png` / `_our_FX.png` / `_our_MATRIX.png` / `_our_SETUP.png`
+
+### 遗留（milestone-11，供参考）
 
 - **`setFilterTab()` 仍是死代码**，两个 filter 仍叠在一起。它不影响当前观感
   （FILTER 2 盖住 FILTER 1，型号相同所以看不出），但 filter1/filter2 切换
