@@ -30,7 +30,11 @@ BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/ErraSynth.vst3/Con
 for f in "$VST3_SRC" "$VST2_SRC" "$EXE_SRC"; do
   if [ ! -f "$f" ]; then
     echo "ERROR: missing build artefact: $f" >&2
-    echo "       build first:  cd /c/osb && ninja ErraSynth_All" >&2
+      echo "       build first:  cd /c/osb && ninja ErraSynth_All" >&2
+      echo "       (or: powershell -File scripts/build-line.ps1 -BuildTree C:\\osb)" >&2
+      echo "       NOTE: never invoke bare ninja - the MSVC env (INCLUDE/LIB/PATH)" >&2
+      echo "             must be set first, otherwise every file dies with" >&2
+      echo "             C1083 cannot open include file 'algorithm'." >&2
     exit 1
   fi
 done
@@ -49,6 +53,33 @@ copy_flat() {
 }
 
 echo "syncing from $SRC"
+
+# --- back up whatever is installed right now ---------------------------------
+# Rolling back a bad build means copying these back, so keep the previous
+# generation with a timestamp. Never overwritten: one folder per install run.
+BACKUP_ROOT="D:/errasynth-archive/installed-backups"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+BACKUP_DIR="$BACKUP_ROOT/$STAMP"
+mkdir -p "$BACKUP_DIR"
+backed_up=0
+backup() { # src -> keeps filename, flattened with a dir tag
+  local src="$1" tag="$2"
+  [ -f "$src" ] || return 0
+  cp -f "$src" "$BACKUP_DIR/${tag}_$(basename "$src")" && backed_up=$((backed_up+1))
+}
+for d in "${FLAT_DIRS[@]}"; do
+  tag=$(echo "$d" | sed 's#^[A-Za-z]:/##; s#/#_#g')
+  backup "$d/ErraSynth.vst3" "$tag"
+  backup "$d/ErraSynth.dll"  "$tag"
+  backup "$d/ErraSynth.exe"  "$tag"
+done
+backup "$BUNDLE_DIR/ErraSynth.vst3" "appdata-vst3bundle"
+if [ "$backed_up" -gt 0 ]; then
+  echo "  backup -> $BACKUP_DIR  ($backed_up files; rollback = copy back by name)"
+else
+  echo "  backup -> (nothing installed yet, skipped)"
+fi
+
 for d in "${FLAT_DIRS[@]}"; do copy_flat "$d"; done
 mkdir -p "$BUNDLE_DIR"
 cp -f "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3"
