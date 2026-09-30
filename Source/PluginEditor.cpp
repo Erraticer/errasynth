@@ -168,8 +168,8 @@ ErraSynthAudioProcessorEditor::ErraSynthAudioProcessorEditor (ErraSynthAudioProc
     // not tell which page it had actually opened.
     if (const char* wanted = std::getenv ("ERRA_SYNTH_TAB"))
     {
-        static const char* const kTabNames[] = { "VOICE", "EFFECTS", "MATRIX", "ADVANCED" };
-        for (int i = 0; i < 4; ++i)
+        static const char* const kTabNames[] = { "VOICE", "SAMPLE", "EFFECTS", "MATRIX", "ADVANCED" };
+        for (int i = 0; i < 5; ++i)
         {
             if (juce::String (kTabNames[i]).equalsIgnoreCase (wanted))
             {
