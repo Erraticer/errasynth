@@ -1024,16 +1024,23 @@
  void MasterControlsInterface::passOscillatorSection(int index, const OscillatorSection* oscillator) {
 --- a/src/interface/editor_sections/master_controls_interface.h
 +++ b/src/interface/editor_sections/master_controls_interface.h
-@@ -72,6 +72,16 @@
+@@ -72,6 +72,23 @@
      void resized() override;
  
      void setOscillatorBounds(int index, Rectangle<int> bounds) { oscillator_advanceds_[index]->setBounds(bounds); }
 +    // OpenSynth fork patch ----------------------------------------------------
-+    // How much height the settings row under the oscillator columns needs: the
-+    // display panel is the tallest of the four and drives the row's height. The
-+    // page layout uses it to cap the columns above, so the row is never squeezed
-+    // to nothing (see the ADVANCED page notes in FullInterface::resized).
-+    static constexpr int kMinSettingsRowHeight = 160;
++    // How much height the settings row under the oscillator columns needs. The
++    // tallest of the four panels is the voice settings one, not the display
++    // panel: it stacks NOTE PRIORITY / VOICE OVERRIDE / TUNING over an MPE strip
++    // and a TUNE + TRANSPOSE row, all of fixed height, and VoiceSettings::resized
++    // splits whatever is left of its own panel three ways. Hand it less than the
++    // sum of those fixed rows and the three share collapses to nothing - at 160
++    // both text boxes came out 0px tall and TUNE/TRANSPOSE were pushed off the
++    // bottom of the panel. 248 is title + three text-button rows + MPE + the
++    // TUNE/TRANSPOSE knob row + the gaps between them, i.e. the point where the
++    // split stops collapsing. The page layout caps the columns above with this,
++    // so the row is never squeezed below it (see FullInterface::resized).
++    static constexpr int kMinSettingsRowHeight = 248;
 +    static Rectangle<int> getSettingsRowBounds(int page_height) {
 +      return Rectangle<int>(0, juce::jmax(0, page_height - kMinSettingsRowHeight),
 +                            0, juce::jmin(page_height, kMinSettingsRowHeight));
