@@ -21,6 +21,7 @@
 
 #include "AiProviderProtocol.h"
 
+#include <functional>
 #include <memory>
 #include <stdexcept>
 
@@ -67,8 +68,8 @@ struct AIProvider
     // as stopped rather than as a truncated reply.
     //
     // Safe to call from any thread. The stream is withdrawn by a scope guard in
-    // complete(), so a finished request never leaves a dangling pointer behind
-    // for a later abort to dereference.
+    // send(), so a finished request never leaves a dangling pointer behind for a
+    // later abort to dereference.
 
     void abort()
     {
@@ -83,6 +84,29 @@ struct AIProvider
     // catch prints it verbatim.
     Json complete (const Json& canonical) const
     {
+        return send (canonical, false, nullptr);
+    }
+
+    // The same request, read as it arrives: `onDelta` is called on the calling
+    // thread once per text fragment and never with an empty string.
+    //
+    // A server that ignores the streaming request answers with one plain JSON
+    // object instead of SSE. There is nothing to decode in that case, so the
+    // body is parsed as an ordinary reply and the result is identical to
+    // complete()'s - the callback simply never fires. The caller therefore does
+    // not have to know which happened, except to avoid showing the answer twice.
+    Json completeStreaming (const Json& canonical,
+                            const std::function<void (const std::string&)>& onDelta) const
+    {
+        return send (canonical, true, &onDelta);
+    }
+
+private:
+    // The one implementation both wrappers share. `onDelta` is null when the
+    // reply is to be read whole.
+    Json send (const Json& canonical, bool stream,
+               const std::function<void (const std::string&)>* onDelta) const
+    {
         const std::string base = baseUrl.trim().toStdString();
         if (base.empty())
             throw std::runtime_error ("no AI endpoint is configured - fill it in at the top of the page");
@@ -96,7 +120,7 @@ struct AIProvider
 
         const Dialect d = dialectForUrl (base);
         const HttpPlan plan = planFor (base, model.trim().toStdString(),
-                                       apiKey.trim().toStdString(), canonical);
+                                       apiKey.trim().toStdString(), canonical, stream);
 
         if (! plan.error.empty())
             throw std::runtime_error (plan.error);
@@ -123,17 +147,17 @@ struct AIProvider
                                        .withStatusCode (&status)));
 
         if (replyStream == nullptr)
-            throw std::runtime_error ("could not reach " + base);
+            throw std::runtime_error (describeUnreachable (plan.url));
 
-        auto* stream = dynamic_cast<juce::WebInputStream*> (replyStream.get());
+        auto* webStream = dynamic_cast<juce::WebInputStream*> (replyStream.get());
 
         // Published so abort() has something to cancel while the read is
         // blocked, and withdrawn on every exit path - including a throw out of
-        // readBody() below. The flag is cleared on the way in, so one abort does
-        // not poison the next request.
+        // readBody() or readStream() below. The flag is cleared on the way in,
+        // so one abort does not poison the next request.
         {
             const juce::ScopedLock sl (streamLock_);
-            live_ = stream;
+            live_ = webStream;
             aborted_ = false;
         }
         struct Withdraw
@@ -146,14 +170,29 @@ struct AIProvider
             }
         } withdraw { *this };
 
-        const juce::String text = readBody (*replyStream);
+        // A streamed reply is decoded as it is read, so `streamed` already holds
+        // the answer by the time this returns. Both paths hand back the raw body
+        // as well, because a server that did not stream has to be re-read from
+        // it - and the raw text is the only copy there is.
+        StreamState streamed;
+        const juce::String text = (stream && onDelta != nullptr)
+                                      ? readStream (*replyStream, d, streamed, *onDelta)
+                                      : readBody (*replyStream);
+
         if (status >= 400)
         {
-            // The body carries the useful half - the server's own message about
-            // what was wrong with the request (a bad model name, a bad key).
-            juce::String hint = text.length() > 300 ? text.substring (0, 300) : text;
-            throw std::runtime_error ("HTTP " + std::to_string (status) + ": " + hint.toStdString());
+            // The body carries the useful half - the service's own sentence
+            // about what was wrong - and describeFailure puts it in the right
+            // place. The status this was reached with is far more useful than
+            // the one the server chose to repeat in the body, so it is the
+            // status of the exchange that is passed on.
+            throw std::runtime_error (describeFailure (status, text.toStdString(), plan.url));
         }
+
+        // Actually streamed. An SSE body is not JSON, so parsing it as one
+        // object would fail; the decoded state is the answer.
+        if (streamed.sawEvent)
+            return streamed.reply();
 
         Json raw;
         try
@@ -162,14 +201,12 @@ struct AIProvider
         }
         catch (const std::exception&)
         {
-            juce::String hint = text.length() > 200 ? text.substring (0, 200) : text;
-            throw std::runtime_error ("the reply was not JSON: " + hint.toStdString());
+            throw std::runtime_error (describeNonJson (text.toStdString()));
         }
 
         return parseReplyFor (d, raw);
     }
 
-private:
     // Reads the whole reply, a bounded chunk at a time.
     //
     // Not readEntireStreamAsString(), for one reason: it loops on read() without
@@ -210,14 +247,87 @@ private:
         return out.toString();
     }
 
+    // Reads a streamed reply, decoding a line at a time and handing each text
+    // fragment to `onDelta` as it arrives. Returns everything that came off the
+    // socket.
+    //
+    // The raw text is returned as well as decoded because of the fallback above:
+    // a server that did not stream has to be re-read as a plain reply, and what
+    // was collected here is the only copy of its body. `sawEvent` is what tells
+    // the caller which of the two it got.
+    //
+    // The abort handling matches readBody's exactly, and for the same reasons:
+    // cancel() unblocks the read but cannot promise it returned anything usable,
+    // so the flag is checked around every read rather than trusted to the
+    // socket. A reply that is cut mid-stream must come out as a stop, never as a
+    // shorter answer.
+    juce::String readStream (juce::InputStream& in, Dialect d, StreamState& state,
+                             const std::function<void (const std::string&)>& onDelta) const
+    {
+        juce::MemoryOutputStream raw;
+        std::string pending;      // the tail of a line that has not ended yet
+        char buffer[4096];
+
+        for (;;)
+        {
+            if (wasAborted())
+                throw std::runtime_error ("stopped");
+
+            const int n = in.read (buffer, (int) sizeof (buffer));
+
+            if (n <= 0)
+                break;
+
+            raw.write (buffer, (size_t) n);
+            pending.append (buffer, (size_t) n);
+
+            // A network read has nothing to do with line boundaries: one read
+            // can carry three events or half of one, so the split is kept here
+            // and the leftover is carried into the next read.
+            for (;;)
+            {
+                const size_t nl = pending.find ('\n');
+                if (nl == std::string::npos)
+                    break;
+
+                const std::string line = pending.substr (0, nl);
+                pending.erase (0, nl + 1);
+
+                const std::string got = feedStream (d, state, line);
+                if (! got.empty())
+                    onDelta (got);
+            }
+
+            // [DONE] / message_stop means the answer is finished even though the
+            // socket may stay open for a while yet. Waiting for the close would
+            // add a round trip to every reply for nothing.
+            if (state.done)
+                break;
+        }
+
+        if (! pending.empty())
+        {
+            const std::string got = feedStream (d, state, pending);
+            if (! got.empty())
+                onDelta (got);
+        }
+
+        // Same reason as readBody's trailing check: a stop that landed on the
+        // last fragment must not come out as a finished answer.
+        if (wasAborted())
+            throw std::runtime_error ("stopped");
+
+        return raw.toString();
+    }
+
     bool wasAborted() const
     {
         const juce::ScopedLock sl (streamLock_);
         return aborted_;
     }
 
-    // mutable, because complete() is const and these exist only to serve an
-    // abort arriving from another thread mid-request.
+    // mutable, because send() is const and these exist only to serve an abort
+    // arriving from another thread mid-request.
     mutable juce::CriticalSection streamLock_;
     mutable juce::WebInputStream* live_ = nullptr;   // not owned: cancelled, never freed here
     mutable bool aborted_ = false;

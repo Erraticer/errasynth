@@ -73,6 +73,27 @@ public:
         stickToBottom();
     }
 
+    // Appends to the row already on screen instead of starting a new one.
+    //
+    // This is what a streaming answer needs: it arrives a few words at a time,
+    // and a row per fragment would read as a column of single words. A row is
+    // re-measured only when its width changes, and a row being extended keeps
+    // the width it was given - so the layout has to be told, or the new text
+    // would be laid out against nothing and never appear.
+    void extendLast (const juce::String& more)
+    {
+        if (rows_.empty() || rows_.back()->kind != Kind::ai)
+        {
+            append (Kind::ai, more);
+            return;
+        }
+
+        rows_.back()->text += more;
+        rows_.back()->builtAtWidth = -1.0f;
+        layout();
+        stickToBottom();
+    }
+
     void setShowSteps (bool on)
     {
         if (showSteps_ == on)
@@ -1168,6 +1189,10 @@ private:
         {
             for (int round = 0; round < kMaxRounds && ! threadShouldExit(); ++round)
             {
+                // Cleared per round, because each round's answer is its own row:
+                // a round that streams and then calls a tool must not have the
+                // next round's prose appended to the text it already showed.
+                sawDelta_ = false;
                 Json response = postChat();
 
                 if (threadShouldExit())
@@ -1196,7 +1221,14 @@ private:
                     = message.count ("content") != 0 && message["content"].is_string()
                         ? message["content"].get<std::string>() : std::string();
                 appendConvo (Json { { "role", "assistant" }, { "content", content } });
-                push (AiLog::Kind::ai, juce::String (content));
+
+                // A streamed answer is already on screen, a fragment at a time.
+                // Pushing it here as well would print the whole reply a second
+                // time - which is exactly what happens with a server that
+                // ignored the streaming request, and nothing else.
+                if (! sawDelta_)
+                    push (AiLog::Kind::ai, juce::String (content));
+
                 setStatus ("idle");
                 return;
             }
@@ -1821,7 +1853,20 @@ private:
         // socket this is about to block on, and a stack copy would be
         // unreachable from the message thread.
         setStatus (juce::String ("waiting for the model [") + chatProvider_.name() + "]...");
-        return chatProvider_.complete (body);
+
+        // Read as it arrives rather than in one piece. The provider hands each
+        // fragment over on this thread - the worker's - and the queue carries it
+        // to the log, so nothing here touches the UI.
+        //
+        // A fragment is a complete JSON string on the wire, so it is complete
+        // UTF-8 and can be shown without waiting for the next one. That matters
+        // for the languages this page is actually used in: a fragment-per-
+        // character would be a mess of replacement glyphs if it were not.
+        return chatProvider_.completeStreaming (body, [this] (const std::string& piece)
+        {
+            sawDelta_ = true;
+            pushDelta (juce::String::fromUTF8 (piece.c_str(), (int) piece.size()));
+        });
     }
 
     juce::String systemPrompt() const
@@ -1958,7 +2003,15 @@ private:
             status.swapWith (statusLine_);
         }
         for (const auto& line : lines)
-            log_.append (line.kind, line.text);
+        {
+            // A fragment of an answer still arriving joins the row above it; a
+            // finished line gets its own. Same queue, same thread - the only
+            // difference is whether the row on screen is still being written.
+            if (line.append)
+                log_.extendLast (line.text);
+            else
+                log_.append (line.kind, line.text);
+        }
         const bool running = status.contains ("thinking") || status.contains ("working");
         dots_.setVisible (running);
         dots_.setRunning (running);
@@ -1970,6 +2023,15 @@ private:
     {
         const juce::ScopedLock sl (queueLock_);
         queue_.push_back ({ kind, text });
+    }
+
+    // One fragment of an answer that is still arriving. Queued like everything
+    // else so the log is only ever touched on the message thread - the worker
+    // calls this from inside its read loop, once per fragment.
+    void pushDelta (const juce::String& piece)
+    {
+        const juce::ScopedLock sl (queueLock_);
+        queue_.push_back ({ AiLog::Kind::ai, piece, true });
     }
 
     void setStatus (const juce::String& s)
@@ -1985,6 +2047,11 @@ private:
     // Owned here rather than built inside postChat() so a STOP arriving while
     // the read is blocked has something to reach.
     osai::AIProvider chatProvider_;
+
+    // Whether the round just posted streamed anything. Set from the provider's
+    // delta callback and read in run() - both on the worker thread, so it needs
+    // no lock and no atomic.
+    bool sawDelta_ = false;
 
     // The connection test runs on its own thread so a dead address cannot make
     // the editor unresponsive for the whole ten-second connect timeout.
@@ -2074,7 +2141,7 @@ private:
     // single thread, so it cannot issue a second request while one is running.
     FxBridge genBridge_;
 
-    struct Line { AiLog::Kind kind; juce::String text; };
+    struct Line { AiLog::Kind kind; juce::String text; bool append = false; };
     juce::CriticalSection queueLock_;
     std::deque<Line> queue_;
     juce::String statusLine_;

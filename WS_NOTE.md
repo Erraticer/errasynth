@@ -11,7 +11,7 @@
 
 | # | 交付物 | 状态 |
 |---|---|---|
-| 1 | `AIProviderLayer`（BYOK；OpenAI 兼容 + Anthropic + Gemini + 自定义 baseURL） | 🟢 **含 P0 易用性补齐，四层验证全绿**；**待主控构建+装机** |
+| 1 | `AIProviderLayer`（BYOK；OpenAI 兼容 + Anthropic + Gemini + 自定义 baseURL） | 🟢 **含 P0 易用性补齐 + L3 反馈层，四层验证全绿**；**待主控构建+装机** |
 | 2 | `generate_preset`（文字→预设 JSON，活参数白名单） | ⬜ 未开工 |
 | 3 | `import_wavetable`（任意音频→波表，MVP 零 API） | ⬜ 未开工 |
 | 4 | `generate_wavetable`（文生音频云 API→波表，后挂） | ⬜ 未开工 |
@@ -19,7 +19,86 @@
 
 ## 当前状态
 
-🟡 **in-progress（2026-09-29）** — 交付物① + P0 代码完成并已四层自验，**未构建、未装机、未跑验收**。
+🟡 **in-progress（2026-09-30）** — 交付物① + P0 + L3（错误翻译/流式）代码完成并已四层自验，
+**未构建、未装机、未跑验收**。
+
+## 体验分层的推进顺序（学博已确认按此顺序做）
+
+| 层 | 内容 | 状态 |
+|---|---|---|
+| L1 连接层 | baseURL / model / key 填得进去 | 🟢 已提交（`d15eb91`） |
+| **L3 反馈层** | **错误说人话 + 流式输出** | 🟢 **本轮完成** |
+| L4 可信层 | 撤销 / 暂存对比（`generate_preset` 的前置条件） | ⬜ 下一步 |
+| L2 信任层 | 对话落盘、key 存放说明 | ⬜ |
+| L5 成果层 | 交付物②③④ | ⬜ |
+
+排序理由：**下面的层不成立，上面的层就没意义** —— 连不上的人用不到 `generate_preset`。
+而 L3 排在最前是因为它最便宜且立刻能被感知；L4 必须和②一起做，否则 AI 一次改十几个参数、
+用户按下去难听却没有撤销，第二次就不敢按了。
+
+## L3：从"会填"到"看得懂"（本轮）
+
+两件小事，都落在协议层（纯逻辑、可离线断言），`AiPage.h` 只加薄接线。
+
+### 1. 错误翻译（`describeFailure` / `describeUnreachable` / `describeNonJson`）
+
+原来直接把服务端原话甩给用户：
+
+```
+HTTP 401: {"error":{"message":"Incorrect API key provided: sk-...","type":"..."}}
+```
+
+问题不是难听，是**它指错了嫌疑人**：`Incorrect API key provided` 对过期 key、对别的服务的 key、
+对尾随换行的 key 都会出现，三种情况它都在指控用户。而且用户分不清哪半是诊断、哪半是管道。
+
+现在拆成三段，按人读的顺序拼：**发生了什么（用用户的词）→ 服务端自己的那句话 → 该做什么**。
+
+| 状态 | 用户看到的 |
+|---|---|
+| 401（付费地址） | `the key was rejected (401): Incorrect API key provided: sk-x` + `check the key for api.openai.com, or switch to a local server` |
+| 401（**本地**地址） | `this service wants a key (401)` + `paste a key for 127.0.0.1:8080` ← 本地不该指控用户 |
+| 404 | 报**实际请求的地址**（`.../v1/chat/completions`），因为补路径是 404 的常见原因 |
+| 429 | `too many requests, or the quota is used up (429)` + 指向 host 的套餐 |
+| 5xx | `the service failed (500)` + `this is on their side` |
+| 连不上 | 本地地址问"本地服务起了吗"，远程问"网络/地址" |
+| 200 非 JSON | `the address answered, but not like an API (not JSON)` + 指向代理/网页 |
+
+三个方言的 `error.message` 形状不同但位置相同，`serverMessage()` 统一挖；`detail`/`message`
+兜底那些不这么包的转发服务。**不搬错误类型串**（`invalid_request_error`）：那是服务端的词汇表，
+不是用户的；状态码保留，因为支持工单会问它。
+
+### 2. 流式输出（`feedStream` + `StreamState`）
+
+一次补全要几秒到几十秒，期间页面只能显示 `waiting for the model [...]...` ——
+**和"请求已经死了"长得一模一样**，唯一的分辨办法是再等更久，而那恰好是人最不擅长的。
+流式把这个歧义直接消掉：答案在被写出来的过程中就能读。
+
+解码器放协议层的理由和出门翻译一样：**纯逻辑，而且它错起来只在换成 Gemini 那天才看得见**。
+
+三个方言的差异，每一条都是坑：
+
+| 方言 | 坑 |
+|---|---|
+| OpenAI | 工具调用**分片**到达（按 index），`arguments` 是一段字符串，**必须拼完才是合法 JSON** |
+| Anthropic | 事件式；id/name 在 `content_block_start` 里只announce一次；arguments 走 `input_json_delta` 分片 |
+| Gemini | 整块 `parts` 到达 ⇒ arguments **必须赋值而不是追加**，否则重复一块就翻倍 |
+
+`StreamState::callAt(slot)` 按**provider 自己的 index** 索引，不按 vector 位置 ——
+Anthropic 的 index 数的是 *content block*，前面有个 text block 时工具调用是 block 1，
+按位置索引会把它塞到 slot 0 而顶掉文字。
+
+结束方式三家也不同：OpenAI `data: [DONE]`、Anthropic `message_stop`、Gemini 直接断。
+
+**非 SSE 回退**：服务器忽略 `stream: true` 时回一个普通 JSON 对象。此时 `sawEvent == false`，
+`AIProvider` 把整段 body 当普通回复重新解析 —— 所以「加了流式」不会让任何一台服务器丢答案。
+
+`AIProvider` 侧：`complete()` / `completeStreaming()` 都转发给私有的 `send(...)`，
+逐行读、按 `\n` 切帧、残行带到下一次读。`[DONE]`/`message_stop` 一到就主动结束，
+不等 socket close（否则每次回复白等一个往返）。
+
+UI 侧：`AiLog::extendLast()` —— **续写最后一行而不是新起一行**，否则逐词到达的答案会变成一列单词。
+队列的 `Line` 加了 `append` 标记走同一条消息线程通道。每轮 `sawDelta_` 清零，
+避免"流式 + 工具调用"时下一轮的文字被追加到上一轮已经显示的那段后面。
 
 ## P0：让①从"能用"到"用户会填"
 
@@ -69,13 +148,15 @@ key 必须用户自己粘。省得"一键"把一个共享 key 填进别人的机
 ### ⚠ 本线实际动过的文件（务必只提交这些）
 
 ```
- M  Source/ui/AiPage.h          (+~350 / -44)  唯一改动的既有文件（含 P0 面板/按钮）
- ?? Source/ai/                 新增：AiProviderProtocol.h + AIProvider.h
+ M  Source/ui/AiPage.h          (+~520 / -50)  唯一改动的既有文件（含 P0 面板/按钮 + L3 流式接线）
+ M  Source/ai/AiProviderProtocol.h  (+~580)    P0 presets/guard/hint + L3 错误翻译 + 流式解码器
+ M  Source/ai/AIProvider.h      (+~120)        流式传输 + 错误翻译接线
+ M  WS_NOTE.md                  本笔记（学博已裁决一起进库）
  ?? _ws/                       本地脚手架，**不要提交**（.gitignore 未挡 `_ws/`，git add -A 会吃进去）
 ```
 
 `_ws/` 里的东西：`_ai_provider_test.cpp/.ps1`、`_ai_provider_juce_check.cpp/.ps1`、
-`_ai_live_check.cpp/.ps1`（**真实 socket**）、`_ai_stub_server.py`（OpenAI 兼容桩）、
+`_ai_live_check.cpp/.ps1`（**真实 socket**）、`_ai_stub_server.py`（OpenAI 兼容桩，含 **SSE chunked** 模式）、
 `_build_live_check.ps1`（不启停桩的纯编译版，便于迭代）、
 `_cancel_probe.cpp/.ps1`（**隔离探针**：查 connect 耗时 / cancel 是否真解除阻塞）、
 `_syntax_check_aiPage.py`，以及它们的 log/obj/exe 产物。
@@ -98,22 +179,35 @@ Provider 层负责出去时翻译、回来时归一。
 - **key 一律走 header，绝不进 URL**（Anthropic `x-api-key`、Gemini `x-goog-api-key`）。
   Gemini 本可用 `?key=`，故意不用：URL 是会被贴进日志和截图的那一半。
 - **model 只解析一次**再写进请求 —— 否则 body 与 Gemini 的路径可能不一致（那是伪装成拼写错误的 404）。
-- **默认端点行为逐字节不变**：`planFor` 的 OpenAI 分支复刻了原 `endpointUrl()` 的补后缀规则、
-  原错误文案（`could not reach <base>` / `HTTP <n>: <hint>`）。改这里会看起来像本地服务器的锅。
+- **默认端点行为逐字节不变**：`planFor` 的 OpenAI 分支复刻了原 `endpointUrl()` 的补后缀规则。
+  改这里会看起来像本地服务器的锅。
+  > ⚠ **例外（本轮起的例外，属有意）**：错误文案**不再是**逐字节的
+  > `could not reach <base>` / `HTTP <n>: <hint>`，已换成 `describeFailure` 的三段式。
+  > 这是学博拍板的 L3 改动，不是回退。请求本身（URL、header、body）仍然逐字节不变。
 
 ## 自验证据（四层，全部通过）
 
 | 层 | 手段 | 结果 | 日志 |
 |---|---|---|---|
-| 协议层 | `_ws/_ai_provider_test.ps1`（cl 编译 + 运行，零网络零 key） | **RESULT: PASS (125/125)** | `_ws/_ai_provider_test.txt` |
+| 协议层 | `_ws/_ai_provider_test.ps1`（cl 编译 + 运行，零网络零 key） | **RESULT: PASS (172/172)** | `_ws/_ai_provider_test.txt` |
 | 传输层 | `_ws/_ai_provider_juce_check.ps1`（`/c` 只编译，含 JUCE） | **exit=0，obj 已生成** | `_ws/_ai_provider_juce_check.txt` |
 | 集成层 | `_ws/_syntax_check_aiPage.py`（**借用 C:\osb 现成命令行**编译 `ErraSynthEditor.cpp`，输出到本地 scratch） | **exit=0，errorC=0，obj 已生成** | `_ws/_syntax_check_aiPage.txt` |
-| **真实 socket 层** | `_ws/_ai_live_check.ps1`（真链接 juce_core + 真 wininet，打 `_ai_stub_server.py`） | **PASS (11/11)**，3.7 s | `_ws/_ai_live_check.txt` |
+| **真实 socket 层** | `_ws/_ai_live_check.ps1`（真链接 juce_core + 真 wininet，打 `_ai_stub_server.py`） | **PASS (19/19)**，4.3 s | `_ws/_ai_live_check.txt` |
 
 真实 socket 层测什么（这是唯一能推翻前三条的一层）：
 正常回复归一化 / 401 带出服务端原话 / 200 非 JSON 被识别为 JSON 错误 /
 空 key 打付费地址**在开 socket 前**就被拦 / **`abort()` 真的切断正在读的请求** /
-**abort 之后的下一个请求仍然正常**（停止标志不残留）。
+**abort 之后的下一个请求仍然正常**（停止标志不残留）/
+**流式回复分 3 片到达，且第一片落在 body 还在写的时候** /
+**服务器无视 `stream: true` 时整段回复仍被正确解析**。
+
+> 流式那条断言刻意不是"分了几片"—— 把整个 body 缓冲下来再解码同样会是 3 片。
+> 真正能区分"流式"和"缓冲"的是**第一片到达的时刻**，所以量的是它相对总耗时的位置。
+> 桩在帧之间 sleep 350 ms，两端相距够远，不是判断题。
+>
+> 桩按 **HTTP/1.1 chunked** 发 SSE（不是 Content-Length）—— 带 Content-Length 的响应，
+> 客户端有权等整个 body 到手再交付，WinINet 正是这么做的：那样桩就成了"最后一起到达"，
+> 测试也就测不出客户端到底有没有在流式读。
 
 > 这一层是**故意**写的：它一跑起来就抓到 `abort()` 不生效。详见上面 P0 那节。
 
@@ -134,7 +228,8 @@ _ws/_build_live_check.ps1      # 只编译
 _ws/_ai_live_check.exe          # 只运行
 ```
 
-桩的模式按路径分：`/v1/chat/completions` 正常、`/slow/...` 流式慢回、`/fail/...` 401、`/notjson/...` 200 HTML。
+桩的模式按路径分：`/v1/chat/completions` 正常、`/stream/...` **SSE chunked**（散文 3 帧 + 工具调用分 2 帧）、
+`/slow/...` 流式慢回、`/fail/...` 401、`/notjson/...` 200 HTML。
 `_cancel_probe.exe <timeout_ms> <path>` 可单独量 connect 耗时与 cancel 生效时间。
 
 > ⚠ 本线**没有**跑 `_acceptance.py`（786/808/22-22/exit=0）—— 那要构建+装机+占用实例，
@@ -159,9 +254,13 @@ _ws/_ai_live_check.exe          # 只运行
 
 ## 本线遗留 / 未决
 
-1. **P0 只做了"用户会填"**，没做"用户看懂"：还没有把 provider 返回的原始错误
-   翻译成人话（例如把 401 变成"key 不对"）。属 P1。
-2. 见面时的完整度：① 约 85%（含 P0）→ ②③④ 仍 0%，⑤ 仅 10%（工具循环已通，缺渲染闭环）。
+1. **L3 还剩"改动汇总"**：AI 通过 `set`/`set_many` 改了十几个参数，界面旋钮会动，
+   但没有"本轮改了这 5 个"的汇总。属 L3 的第二半，排在 L4 之后。
+2. **L4 撤销/暂存**是 `generate_preset` 的**前置条件**，不是可选项：AI 一次改十几个参数，
+   用户按下去难听却没有撤销，第二次就不敢按。**必须和②一起做**。
+3. **L2 对话不落盘**：`convo_` 是内存 `std::array<Json,128>`（只保最近 `kKeepMessages` 条），
+   关窗口即失，用户调半小时的音色重开全丢。key 明文存 `%APPDATA%/ErraSynth/settings.json`。
+4. 见面时的完整度：① 约 90%（含 P0+L3）→ ②③④ 仍 0%，⑤ 仅 10%（工具循环已通，缺渲染闭环）。
 
 ## 已裁决（学博拍板，别回退）
 

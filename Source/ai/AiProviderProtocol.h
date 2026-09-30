@@ -287,6 +287,13 @@ inline Json buildAnthropicBody (const Json& canonical)
     if (canonical.count ("temperature") != 0)
         body["temperature"] = canonical["temperature"];
 
+    // Streaming is the same field name as OpenAI's on this dialect, which is a
+    // coincidence worth taking rather than translating: the canonical request
+    // already says it, so it only has to survive the rebuild.
+    if (canonical.count ("stream") != 0 && canonical["stream"].is_boolean()
+        && canonical["stream"].get<bool>())
+        body["stream"] = true;
+
     return body;
 }
 
@@ -589,16 +596,47 @@ inline std::string geminiUrl (const std::string& baseUrl, const std::string& mod
     return e + "/v1beta/models/" + model + ":generateContent";
 }
 
+// The streaming twin of the above. Gemini selects SSE with a query parameter
+// and changes the method in the path, so unlike the other two dialects it cannot
+// be asked for with a field in the body - which is why this is a separate
+// function and not a flag the caller could forget to translate.
+inline std::string geminiStreamUrl (const std::string& baseUrl, const std::string& model)
+{
+    std::string e = geminiUrl (baseUrl, model);
+    if (e.empty())
+        return e;
+
+    // Swapped rather than rebuilt, so a user who pasted a whole
+    // ":generateContent" path is streamed as well instead of being posted to a
+    // non-streaming endpoint that would answer with one plain object.
+    const std::string method = ":generateContent";
+    const size_t at = e.rfind (method);
+    if (at != std::string::npos)
+        e.replace (at, method.size(), ":streamGenerateContent");
+
+    if (e.find ("alt=sse") == std::string::npos)
+        e += (e.find ('?') == std::string::npos ? "?alt=sse" : "&alt=sse");
+
+    return e;
+}
+
 // One function to build any provider's request. `baseUrl` is what the user
 // typed, `apiKey` may be empty for a local endpoint.
+//
+// `stream` is a parameter rather than something the caller leaves in the
+// canonical request, because only two of the three dialects take it as a field:
+// Gemini selects it through the URL, and a caller that set "stream": true on the
+// body and forgot the URL would get one whole reply from a service that never
+// got the message. Passing it here makes that mistake unconstructable.
 inline HttpPlan planFor (const std::string& baseUrl,
                          const std::string& model,
                          const std::string& apiKey,
-                         const Json& canonical)
+                         const Json& canonical,
+                         bool stream = false)
 {
     HttpPlan plan;
     plan.headers.push_back ({ "Content-Type", "application/json" });
-    plan.headers.push_back ({ "Accept", "application/json" });
+    plan.headers.push_back ({ "Accept", stream ? "text/event-stream" : "application/json" });
 
     // The model is resolved once and written into the request here, so the name
     // in the body and the name in Gemini's URL cannot disagree. To the user they
@@ -610,6 +648,14 @@ inline HttpPlan planFor (const std::string& baseUrl,
     Json req = canonical;
     if (! resolved.empty())
         req["model"] = resolved;
+
+    // Set or cleared here from the one flag, so a request rebuilt from a
+    // transcript that happened to record "stream": true cannot silently ask for
+    // a stream on a non-streaming call.
+    if (stream)
+        req["stream"] = true;
+    else
+        req.erase ("stream");
 
     switch (dialectForUrl (baseUrl))
     {
@@ -640,7 +686,8 @@ inline HttpPlan planFor (const std::string& baseUrl,
                 plan.error = "set a model name (e.g. gemini-2.0-flash) for Gemini";
                 return plan;
             }
-            plan.url = geminiUrl (baseUrl, resolved);
+            plan.url = stream ? geminiStreamUrl (baseUrl, resolved)
+                              : geminiUrl (baseUrl, resolved);
             if (! apiKey.empty())
                 plan.headers.push_back ({ "x-goog-api-key", apiKey });
             plan.body = buildGeminiBody (req).dump();
@@ -790,6 +837,538 @@ inline Json testRequestBody (const std::string& model)
     body["messages"] = Json::array ({ Json { { "role", "user" }, { "content", "hi" } } });
     body["max_tokens"] = 8;
     return body;
+}
+
+// ---- when it fails -------------------------------------------------------
+//
+// Every failure the transport can hit arrives as two things: a status code and
+// whatever the service said about it. Showing the raw pair -
+//
+//     HTTP 401: {"error":{"message":"Incorrect API key provided: sk-...","type":"..."}}
+//
+// - is what the page used to do, and it is the worst of both halves: the user
+// cannot tell which part is the diagnosis and which is plumbing, and the part
+// that matters looks like the part that does not. It also names the wrong
+// culprit often enough to matter: "Incorrect API key provided" arrives for an
+// expired key, a key for another service, and a key pasted with a trailing
+// newline, and it reads like an accusation in all three.
+//
+// So the two halves are separated and put back together in the order a person
+// reads: what happened, in the user's terms; then the service's own sentence,
+// because it is the most specific thing available; then - only where it is not
+// obvious - what to do. All of it is decided here rather than in the page
+// because it is a pure function of the response, and a message that cannot be
+// asserted offline is a message that drifts.
+//
+// Deliberately no error *codes* in the user's half beyond the number itself.
+// The number is what a support thread asks for, so it stays; the type strings
+// ("invalid_request_error", "INVALID_ARGUMENT") do not, because they are the
+// service's vocabulary, not the user's.
+
+// The service's own words, dug out of whichever envelope it used. Returns ""
+// when the body was not JSON or carried no sentence - which is the signal to
+// say only what the status code already says.
+//
+// All three dialects nest the sentence the same way ("error": {"message": ...}),
+// and the fallbacks below cover the ones that do not, which is why relying on
+// the coincidence is safe rather than lucky.
+inline std::string serverMessage (const std::string& body)
+{
+    Json j;
+    try
+    {
+        j = Json::parse (body);
+    }
+    catch (const std::exception&)
+    {
+        return {};
+    }
+
+    if (! j.is_object())
+        return {};
+
+    if (j.count ("error") != 0)
+    {
+        const Json& e = j["error"];
+        if (e.is_object() && e.count ("message") != 0 && e["message"].is_string())
+            return e["message"].get<std::string>();
+        if (e.is_string())
+            return e.get<std::string>();
+    }
+
+    for (const char* key : { "message", "detail", "error_description" })
+        if (j.count (key) != 0 && j[key].is_string())
+            return j[key].get<std::string>();
+
+    return {};
+}
+
+// "https://api.openai.com/v1/chat/completions" -> "api.openai.com". Kept so the
+// advice can name the host the user is actually talking to: "check your key" is
+// not actionable when three services are configured and only one is failing.
+inline std::string hostOf (const std::string& url)
+{
+    size_t start = url.find ("://");
+    start = (start == std::string::npos) ? 0 : start + 3;
+    const size_t end = url.find ('/', start);
+    return url.substr (start, end == std::string::npos ? std::string::npos : end - start);
+}
+
+// Squeezed onto one line and cut short. A minified JSON error can be a page of
+// text, and dropping all of it into the chat buries the first clause, which is
+// the only one that says what happened.
+inline std::string condense (std::string s, size_t limit = 220)
+{
+    for (auto& c : s)
+        if (c == '\n' || c == '\r' || c == '\t')
+            c = ' ';
+
+    std::string out;
+    bool lastWasSpace = false;
+    for (const char c : s)
+    {
+        if (c == ' ')
+        {
+            if (lastWasSpace)
+                continue;
+            lastWasSpace = true;
+        }
+        else
+        {
+            lastWasSpace = false;
+        }
+        out += c;
+    }
+
+    while (! out.empty() && out.back() == ' ')
+        out.pop_back();
+
+    if (out.size() > limit)
+        out = out.substr (0, limit) + "...";
+
+    return out;
+}
+
+// What to show for a reply that arrived and said no.
+//
+// `url` is the address the request actually went to, not the base the user
+// typed. The two differ by the path this layer appends, and that path is the
+// usual reason a 404 happens - so a message that names the base would be
+// pointing at the wrong half of the address.
+inline std::string describeFailure (int status, const std::string& body, const std::string& url)
+{
+    const std::string host = hostOf (url);
+    const bool paid = keyIsRequiredFor (url);
+
+    std::string lead;
+    std::string advice;
+
+    switch (status)
+    {
+        case 400:
+            lead = "the request was refused (400)";
+            break;
+
+        case 401:
+            lead = paid ? "the key was rejected (401)" : "this service wants a key (401)";
+            advice = paid ? "check the key for " + host + ", or switch to a local server"
+                          : "paste a key for " + host;
+            break;
+
+        case 403:
+            lead = "the key is not allowed to do that (403)";
+            advice = "the model may need billing enabled on " + host;
+            break;
+
+        case 404:
+            lead = "nothing is served at that address (404)";
+            advice = "the request went to " + url;
+            break;
+
+        case 413:
+            lead = "the conversation is too long for this model (413)";
+            advice = "send a shorter message, or start a new chat";
+            break;
+
+        case 422:
+            lead = "the service understood the request and refused it (422)";
+            break;
+
+        case 429:
+            lead = "too many requests, or the quota is used up (429)";
+            advice = "wait a moment, or check the plan on " + host;
+            break;
+
+        default:
+            if (status >= 500)
+            {
+                lead = "the service failed (" + std::to_string (status) + ")";
+                advice = "this is on their side - try again in a moment";
+            }
+            else
+            {
+                lead = "the request failed (HTTP " + std::to_string (status) + ")";
+            }
+            break;
+    }
+
+    const std::string said = condense (serverMessage (body));
+    if (! said.empty())
+        lead += ": " + said;
+
+    if (! advice.empty())
+        lead += "\n" + advice;
+
+    return lead;
+}
+
+// What to show when nothing answered at all.
+//
+// Not a status: this is the socket never connecting, which for the page's
+// default address means "the local server is not running" far more often than
+// anything else - so that is what the second line asks about. Getting this one
+// right matters more than the others, because it is the first failure every new
+// user hits.
+inline std::string describeUnreachable (const std::string& url)
+{
+    const std::string host = hostOf (url);
+    const bool local = host.rfind ("127.0.0.1", 0) == 0 || host.rfind ("localhost", 0) == 0
+                       || host.rfind ("[::1]", 0) == 0;
+
+    if (local)
+        return "could not reach " + host + "\nis a local server running on that port?";
+    return "could not reach " + host + "\ncheck the address, and whether this machine is online";
+}
+
+// What to show when something answered 200 and it was not JSON.
+//
+// Almost always a proxy, a captive portal or a web page rather than an API. The
+// advice says so, because "not JSON" on its own reads as the synth having
+// mis-parsed a good reply - which sends the user looking in the wrong place.
+inline std::string describeNonJson (const std::string& body)
+{
+    std::string s = "the address answered, but not like an API (not JSON)";
+
+    const std::string head = condense (body, 120);
+    if (! head.empty())
+        s += "\nit said: " + head;
+
+    s += "\ncheck that the address is the API root, not a web page or a proxy";
+    return s;
+}
+
+// ---- reading an answer as it arrives -------------------------------------
+
+// A chat completion takes seconds to tens of seconds to produce. Until it
+// arrives the page has nothing to show but "waiting", which is indistinguishable
+// from a request that has died - and the only way to tell is to wait longer,
+// which is exactly what a person is worst at. Streaming removes the ambiguity:
+// the answer is readable while it is being written, so "is it still working?"
+// stops being a question the user has to hold.
+//
+// The decoding lives here, beside the outbound translation and for the same
+// reason: it is pure, and it is the part that can be wrong in a way nobody sees
+// until the day they point the synth at Gemini. `feedStream` takes one line of
+// the response body and returns whatever text came with it; everything else it
+// keeps in the StreamState.
+//
+// The three dialects stream differently, and each difference is a trap:
+//
+//   * OpenAI sends `data: {...}` chunks whose `delta` carries the incremental
+//     text. Tool calls arrive in *fragments* keyed by index, and `arguments` is
+//     a string that is only valid JSON once every fragment has been joined -
+//     which is the thing a naive reader gets wrong and only notices when a tool
+//     call arrives long enough to be split.
+//   * Anthropic sends named events. Text arrives as `text_delta` and a tool
+//     call's arguments as `input_json_delta` fragments; the call's id and name
+//     are announced once, in the `content_block_start` that precedes them.
+//   * Gemini sends whole `parts` per chunk - text and functionCall alike - so
+//     its arguments are complete on arrival and must be *assigned*, not
+//     appended, or a second chunk would double them.
+//
+// All three end differently too: OpenAI sends `data: [DONE]`, Anthropic sends a
+// `message_stop` event, and Gemini simply stops.
+
+struct StreamToolCall
+{
+    int slot = -1;        // the provider's own index for this call
+    std::string id;       // may be announced late, on OpenAI
+    std::string name;
+    std::string args;     // fragments joined in arrival order
+};
+
+struct StreamState
+{
+    std::string text;                    // the prose so far
+    std::vector<StreamToolCall> calls;   // in the order the provider introduced them
+    std::string finish;                  // the provider's stop reason, verbatim
+    bool sawEvent = false;               // false -> this body was not SSE at all
+    bool done = false;                   // [DONE] or message_stop seen
+
+    // Keyed by the provider's index rather than by a vector position, because
+    // Anthropic's index counts *content blocks* - so a transcript whose tool
+    // call follows a text block would otherwise leave a hole at slot 0 and
+    // every later call would land one place too early.
+    StreamToolCall& callAt (int slot)
+    {
+        for (auto& c : calls)
+            if (c.slot == slot)
+                return c;
+        calls.push_back (StreamToolCall { slot, {}, {}, {} });
+        return calls.back();
+    }
+
+    // The same canonical assistant message the non-streamed path produces, so
+    // nothing above this point can tell the two apart.
+    Json message() const
+    {
+        Json m = { { "role", "assistant" }, { "content", text } };
+
+        Json out = Json::array();
+        for (const auto& c : calls)
+        {
+            if (c.name.empty() && c.args.empty())
+                continue;      // announced but never filled: not a call
+
+            out.push_back (Json { { "id", c.id.empty() ? ("call_" + std::to_string (out.size() + 1)) : c.id },
+                                  { "type", "function" },
+                                  { "function", { { "name", c.name },
+                                                  { "arguments", c.args.empty() ? "{}" : c.args } } } });
+        }
+
+        if (! out.empty())
+            m["tool_calls"] = std::move (out);
+
+        return m;
+    }
+
+    Json reply() const
+    {
+        Json m = message();
+
+        // Decided by what is in the message rather than by the provider's own
+        // word for it, so an Anthropic "tool_use" and an OpenAI "tool_calls"
+        // come out the same - which is what the tool loop above reads.
+        std::string f = "stop";
+        if (m.count ("tool_calls") != 0)
+            f = "tool_calls";
+        else if (finish == "length" || finish == "max_tokens")
+            f = "length";
+
+        return Json { { "choices", Json::array ({ Json { { "message", std::move (m) },
+                                                          { "finish_reason", f } } }) } };
+    }
+};
+
+inline std::string feedOpenAiStream (StreamState& st, const Json& chunk)
+{
+    if (chunk.count ("choices") == 0 || ! chunk["choices"].is_array() || chunk["choices"].empty())
+        return {};
+
+    const Json& c0 = chunk["choices"][0];
+
+    if (c0.count ("finish_reason") != 0 && c0["finish_reason"].is_string())
+        st.finish = c0["finish_reason"].get<std::string>();
+
+    if (c0.count ("delta") == 0 || ! c0["delta"].is_object())
+        return {};
+
+    const Json& d = c0["delta"];
+
+    std::string added;
+    if (d.count ("content") != 0 && d["content"].is_string())
+        added = d["content"].get<std::string>();
+
+    if (d.count ("tool_calls") != 0 && d["tool_calls"].is_array())
+    {
+        for (const auto& tc : d["tool_calls"])
+        {
+            if (! tc.is_object())
+                continue;
+
+            StreamToolCall& call = st.callAt (tc.value ("index", 0));
+
+            // The id arrives with the first fragment and is not repeated; the
+            // name may arrive whole with it or in pieces beside it, so both are
+            // appended rather than assigned.
+            if (call.id.empty() && tc.count ("id") != 0 && tc["id"].is_string())
+                call.id = tc["id"].get<std::string>();
+
+            if (tc.count ("function") == 0 || ! tc["function"].is_object())
+                continue;
+
+            const Json& fn = tc["function"];
+            if (fn.count ("name") != 0 && fn["name"].is_string())
+                call.name += fn["name"].get<std::string>();
+            if (fn.count ("arguments") != 0 && fn["arguments"].is_string())
+                call.args += fn["arguments"].get<std::string>();
+        }
+    }
+
+    st.text += added;
+    return added;
+}
+
+inline std::string feedAnthropicStream (StreamState& st, const Json& ev)
+{
+    const std::string type = ev.value ("type", std::string());
+
+    if (type == "message_stop")
+    {
+        st.done = true;
+        return {};
+    }
+
+    if (type == "content_block_start")
+    {
+        const Json& cb = ev.count ("content_block") != 0 ? ev["content_block"] : Json::object();
+        if (cb.is_object() && cb.value ("type", std::string()) == "tool_use")
+        {
+            StreamToolCall& call = st.callAt (ev.value ("index", 0));
+            call.id = cb.value ("id", std::string());
+            call.name = cb.value ("name", std::string());
+        }
+        return {};
+    }
+
+    if (type == "content_block_delta")
+    {
+        const Json& d = ev.count ("delta") != 0 ? ev["delta"] : Json::object();
+        if (! d.is_object())
+            return {};
+
+        const std::string kind = d.value ("type", std::string());
+
+        if (kind == "text_delta")
+        {
+            const std::string t = d.value ("text", std::string());
+            st.text += t;
+            return t;
+        }
+
+        if (kind == "input_json_delta")
+        {
+            // Arguments, not prose: joined onto the call this block belongs to
+            // and never shown.
+            st.callAt (ev.value ("index", 0)).args += d.value ("partial_json", std::string());
+        }
+        return {};
+    }
+
+    if (type == "message_delta")
+    {
+        const Json& d = ev.count ("delta") != 0 ? ev["delta"] : Json::object();
+        if (d.is_object() && d.count ("stop_reason") != 0 && d["stop_reason"].is_string())
+            st.finish = d["stop_reason"].get<std::string>();
+        return {};
+    }
+
+    // message_start, content_block_stop, ping, and anything added later: the
+    // types that carry no text. Ignored rather than rejected, so a new event
+    // type in the API does not break the stream.
+    return {};
+}
+
+inline std::string feedGeminiStream (StreamState& st, const Json& chunk)
+{
+    if (chunk.count ("candidates") == 0 || ! chunk["candidates"].is_array() || chunk["candidates"].empty())
+        return {};
+
+    const Json& cand = chunk["candidates"][0];
+
+    if (cand.count ("finishReason") != 0 && cand["finishReason"].is_string())
+        st.finish = cand["finishReason"].get<std::string>();
+
+    if (cand.count ("content") == 0 || ! cand["content"].is_object()
+        || cand["content"].count ("parts") == 0 || ! cand["content"]["parts"].is_array())
+        return {};
+
+    std::string added;
+    int slot = 0;
+
+    for (const auto& part : cand["content"]["parts"])
+    {
+        if (! part.is_object())
+            continue;
+
+        if (part.count ("text") != 0 && part["text"].is_string())
+        {
+            added += part["text"].get<std::string>();
+            continue;
+        }
+
+        if (part.count ("functionCall") != 0 && part["functionCall"].is_object())
+        {
+            const Json& fc = part["functionCall"];
+            StreamToolCall& call = st.callAt (slot++);
+            call.name = fc.value ("name", std::string());
+            // Assigned, not appended: the object arrives whole, so appending
+            // would double it if the same call were ever resent.
+            call.args = (fc.count ("args") != 0 ? fc["args"] : Json::object()).dump();
+        }
+    }
+
+    st.text += added;
+    return added;
+}
+
+// One line of the response body in; whatever text it carried out.
+//
+// Lines that are not ours are ignored rather than treated as errors. SSE has
+// blank separators between events, `:` comments (proxies send keep-alives as
+// ":ping"), and an `event:` name that only repeats the type the JSON payload
+// already carries.
+//
+// A line that is not `data:` at all is the signal for "this body is not SSE",
+// which the caller reads back through `sawEvent` - a server that ignores the
+// streaming request answers with one plain JSON object, and that has to be
+// re-parsed as an ordinary reply rather than come out empty.
+inline std::string feedStream (Dialect d, StreamState& st, const std::string& rawLine)
+{
+    std::string line = rawLine;
+    if (! line.empty() && line.back() == '\r')
+        line.pop_back();
+
+    if (line.empty() || line[0] == ':')
+        return {};
+    if (line.rfind ("event:", 0) == 0)
+        return {};
+    if (line.rfind ("data:", 0) != 0)
+        return {};
+
+    std::string payload = line.substr (5);
+    const size_t first = payload.find_first_not_of (' ');
+    if (first == std::string::npos)
+        return {};
+    payload = payload.substr (first);
+
+    if (payload == "[DONE]")
+    {
+        st.done = true;
+        return {};
+    }
+
+    Json chunk;
+    try
+    {
+        chunk = Json::parse (payload);
+    }
+    catch (const std::exception&)
+    {
+        return {};      // a frame that was cut off mid-write; nothing to read
+    }
+
+    // Set only once a chunk has parsed, so it means "this really is a stream" -
+    // which is exactly what the caller uses to decide whether the body has to
+    // be decoded a second time as a plain reply.
+    st.sawEvent = true;
+
+    switch (d)
+    {
+        case Dialect::Anthropic: return feedAnthropicStream (st, chunk);
+        case Dialect::Gemini:    return feedGeminiStream (st, chunk);
+        default:                 return feedOpenAiStream (st, chunk);
+    }
 }
 
 }  // namespace osai
