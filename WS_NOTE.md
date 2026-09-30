@@ -18,6 +18,43 @@
 
 ## 当前状态
 
+🟢 **milestone-3 完成（2026-09-30）** — **SAMPLE 独立 tab + 四列一行（OSC1|OSC2|OSC3|FILTER）
++ 调制带三竖列 + OSC 内部波形在上/三组旋钮堆叠**，验收四数字仍全绿。
+
+| 项 | 结果 |
+|---|---|
+| 检1 引擎完整性 | `controls=786 engineParams=808` PASS |
+| 检2 预设往返 | `RESULT:PASS 项数=22 DIFF=0` PASS（milestone-3 期间跑过一次） |
+| 检3 构建洁净 | `末行='exit=0' errorC=0 errorLNK=0 Linking=有` PASS |
+| 探针 | 全部撤除（`grep -n "ERRA_SYNTH_GEOM\|fstream" full_interface.cpp` ⟹ clean） |
+
+### 本段布局定案（milestone-3）
+
+用户目标（逐条落定）：
+1. **SAMPLE 拆成独立 tab**（原来是 synthesis 页里的一块）⟹ `SampleInterface` 新页，
+   tab 顺序 `VOICE / SAMPLE / EFFECTS / MATRIX / ADVANCED`（`header_section.cpp:163-165`）。
+2. **OSC1 | OSC2 | OSC3 | FILTER 四列一行**（原版是三个 OSC 竖排 + 下面 FILTER 两开）。
+3. **FILTER 带 tab 切 F1/F2**（同屏问题用户后续自行处理）。
+4. **调制带 380 宽**（解法 A：`jlimit(320, 380, width/4)`，主区 936→952、四列各 235）。
+5. **OSC 内部：波形在上（钉 2.56:1），三组旋钮（PITCH/UNISON/PHASE）在波形下方纵向堆叠**。
+
+**为什么三组必须堆叠而不是横排**：列宽 235 时，波形下方可用宽 ~179，三簇各需 `2×71=142` ⟹
+**横排放不下**（实测标签被截成 "PITC"/"UNI"）。改成三行纵向堆叠后，每行占满宽度，标签完整。
+
+**关键实现点**：
+- `oscillatorBounds()` / `filterBounds()` 移到 `SynthesisInterface`（新增），四列公式
+  `column_width = (getWidth() - 3 * padding) / 4`。
+- **OSC section 高度改为"内容自适应"**（不再是 `getHeight()` 撑满）：`tall` 公式
+  `margin + wave_h(2.56:1) + slider_extra + 3*knob_h + 2*margin + margin + knob_h + label_h + margin`
+  ⟹ 列宽 235 时 **OSC 高 ≈ 407**（实测探针 `osc0 x=0 w=235 h=406`）。
+- 新增 `OscillatorSection::placeOscillatorCluster`：**旋钮尺寸取自簇宽而非簇高**，且有 widget 时
+  两旋钮"靠拢居中"，绕开 `placeJointControls` 的 `width_control = height` 坑。
+- `paint()` 三行标签分别从各自控件 bounds 推导（不再假定同一行）。
+- SAMPLE 桥接：`synthesis_interface_->on_sample_input_toggled` → `sample_interface_->getSampleSection()
+  ->toggleFilterInput(...)`（因为 SAMPLE 页现在不在 `synthesis_interface_` 下了）。
+
+### milestone-2 状态（面板比例）
+
 🟢 **milestone-2 完成（2026-09-30 凌晨）** — 面板比例已定案，四页截图复验通过，探针全清，
 补丁同步，**验收四数字全绿**。
 
@@ -53,6 +90,71 @@ ratio=1.0000 size=1400x943 gw=1400 gh=943 top=48 knob=71 kb=49 dock=240
 main=88,48 1302x535 | knob_y=587 | dock_y=658 | kb_y=898 h=45
 ```
 各带高全为设计值（48/71/240/49），主区 1302×535，**无溢出、无缩放**。
+
+### milestone-3 增量（字体 + tab 钩子修复）
+
+**字体（`resources/skins/default.vitalskin`）**——注意 skin **不在补丁覆盖范围内**
+（补丁只 diff `$SRC/src` vs `$DST/src`；skin 在仓库根，`D:/vital` 里根本没有它）。
+改法：直接改 worktree 的 `resources/skins/default.vitalskin`（CMake:215 用它做
+`juce_add_binary_data`），**必须重编译**才生效（`skin.cpp:212` 读 `BinaryData::default_vitalskin`）。
+
+| 键 | 原 | 现 |
+|---|---|---|
+| `Button Font Size`（顶层） | 11.0 | **10.0** |
+| `Modulation Font Size` | 11.0 | **9.0** |
+| `Text Component Font Size`（顶层） | 15.0 | **12.0** |
+| Oscillator `Button Font Size` | 14.0 | **11.0** |
+| Oscillator `Text Component Font Size` | 13.0 | **11.0** |
+| Sample `Button Font Size` | 14.0 | **12.0** |
+| Sample `Text Component Font Size` | 13.0 | **12.0** |
+| Modulation Matrix `Button Font Size` | 14.0 | **12.0** |
+| Preset Browser `Button Font Size` | 14.0 | **12.0** |
+
+`Label Height`（11.0）**未改** —— 它同时被代码用作布局尺寸（`getLabelBackgroundBounds` 等），
+改它会有布局位移风险。字号改完后 PITCH/UNISON/PHASE、OSC1/OSC3、ENV1/LFO1/RANDOM1
+全部完整可读。
+
+**★ `PluginEditor.cpp` tab 钩子漏了 SAMPLE（本轮修）**——加 SAMPLE tab 时漏改这个测试钩子，
+导致 `ERRA_SYNTH_TAB=EFFECTS` 实际打开了 SAMPLE、`ADVANCED` 打开了 MATRIX。
+`PluginEditor.cpp:171` 的 `kTabNames[]` 从 4 项补到 5 项。**这是个教训**：
+加 tab 时要同步改的清单 = `header_section.cpp` 的 `setRange/setNames` + 这个 `kTabNames`。
+
+**新增 `_ws/_check_baks.py`**——校验 `_bak_*.orig` 是上游基线而不是被误 `cp` 成改后版本。
+本轮**两次**踩到"整理时把 .orig 覆盖成改后版"的坑（第一次我手工发现，第二次靠这个脚本抓出），
+现在每次 regen 补丁前跑一遍。
+
+### milestone-3 已确认的"不是 bug"项（别再查一遍）
+
+- **EFFECTS 页左侧 10 个效果名 + 右侧空**：vital 正常设计。左侧是效果链顺序条
+  （`kEffectOrderWidthPercent = 0.2f`），Init Preset 下效果全关闭所以右侧不渲染控件。
+  已与 milestone-2 的 `_c_effects.png` 逐项对比确认。
+- **SAMPLE 页控件稀疏**：`SampleViewer::render`（`sample_viewer.cpp:111-116`）在
+  `sample_ == nullptr` 或 `sample_length == 0` 时**直接 return**，所以没加载采样时波形区是空的。
+  放大截图确认 `White Noise` 预设选择器 + PITCH 标签 + `‹` 按钮 + 波形基线**都已渲染**，
+  只是 `SampleSection::resized()` 按原版紧凑尺寸排布，放到 952×775 里集中在上方。
+
+### milestone-3 剩余待改
+
+| 问题 | 位置 | 性质 |
+|---|---|---|
+| **VOICE 页 LEVEL/SPECTRAL 标签重叠** | `oscillator_section.cpp` 底部带 | 底部区（level/pan + spectral/distortion）仍按 `getHeight()` 底部锚定，与堆叠三行挤 |
+| **ADVANCED 页 OSC OPTIONS / UNISON 拉成竖条** | `oscillator_options_section` / `oscillator_unison_section` | 与 OSC 同款"内部按 `getHeight()` 自适应"问题，需内容自适应定高；`Unison` 标签还被裁成 `Uniso` |
+
+### 已完成（milestone-3 增量）
+
+- **新增** `src/interface/editor_sections/sample_interface.{h,cpp}`（`SampleInterface` 独立页，
+  实现 `SampleSection::Listener`；登记进 `unity_build/interface_editor_sections2.cpp:21`）。
+- `synthesis_interface.{h,cpp}`：移除内嵌 `SampleSection`；新增 `oscillatorBounds` / `filterBounds` /
+  `setFilterTab` / `getFilterTab` / `on_sample_input_toggled` / `sampleInputToggled`；`resized()` 四列排布。
+- `oscillator_section.{h,cpp}`：波形钉 2.56:1、三组旋钮堆叠、`placeOscillatorCluster`、`paint()` 三行标签。
+- `modulation_interface.cpp`：`resized()` 改 ENV / LFO / RANDOM 三竖列 + 键盘调制占列底。
+- `header_section.cpp`：tab 范围 0..4、名称含 SAMPLE。
+- `full_interface.cpp`：SAMPLE 页构造 + 桥接 + `tabSelected` 索引后移 + `repaintSampleSection()`；
+  **临时 GEOM 探针（含 `#include <fstream>`）已撤除**。
+- `patches/vital-errasynth.patch` 重生成：**39 files / 39 headers / 51 marks**；
+  `scripts/setup-vital.sh --check` ⟹ `OK: all 33 files patch cleanly.`
+- `_ws/_acceptance.py`：检3 构建日志**回退查找 `_build_uv.txt`**（本 worktree 用 `_build_uv.ps1`）。
+- 截图：`_ws/_m_voice.png`（最终 VOICE 页）。
 
 ### 已完成（milestone-2 增量）
 
@@ -158,6 +260,31 @@ main=88,48 1302x535 | knob_y=587 | dock_y=658 | kb_y=898 h=45
 - 装机由**主控**统一做，本线不自行装机。
 - `AiPage.h` 等大头文件一改就重编整个引擎（`CMakeLists.txt` 只显式列 4 个 .cpp）。
 
+## ★ vital 原版的四层布局硬约束（2026-09-30 实测确证）
+
+这一节是本线**最重要的认知**。"vital 的原版 UI 有其他布局不按预期" 的根因在这里 —— vital
+**没有布局系统，只有整体缩放系数**，任何改内部结构的尝试都会撞上下面四条。
+
+| # | 约束 | 位置 | 后果 |
+|---|---|---|---|
+| 1 | **单一缩放标量 `window_size`** | `standalone/synth_editor.cpp:70-74`、`synth_gui_interface.cpp:207-212`；`load_save.cpp:1687` 默认 `1.0f`（下限 `0.25f`） | 窗口尺寸 = `window_size × kDefaultWindowWidth(1400) × kDefaultWindowHeight(1060)` ⟹ **宽高比锁死 1400:1060，不能独立调宽或调高** |
+| 2 | **`kDefaultWindowHeight` 是布局基准** | `_backup_full_interface.cpp.orig:414-422` | `height_ratio = getHeight() / kDefaultWindowHeight`，改它 = 全局比例漂移 |
+| 3 | **各 section 内部按 `getHeight()` 自适应** | `oscillator_section.cpp:636` `wave_section_height = getHeight() - 2 * widget_margin` | **section 给高了，它内部的 wavetable 就被拉成竖条**（已实测崩坏） |
+| 4 | **窗口尺寸存盘** | `border_bounds_constrainer.cpp:63` 归一化写、`load_save.cpp:1687` 读回 | 手动改窗口大小会被下次启动还原 |
+
+**推论**：
+- `kDefaultWindowHeight = 820 + 240 = 1060` 里的 `+240` 是 ReFace 改造时加的（`synth_constants.h:43-50`
+  有注释），**污染了所有依赖 `kDefaultWindowWidth/Height` 的 8 处比例计算**。
+- 四列 OSC 想各给 331 宽（解法 B）**不可行**：1400 总宽下主区扣掉调制列后每列只有 ~207-235。
+- 想单独把窗口加宽到 1680 **也不可行**：约束 1 会把高度一起放大到 1272，超出屏幕。
+
+**与 `placeJointControls` 的坑**（`synth_section.cpp:588-598`）：
+```cpp
+int width_control = height;   // ← 旋钮宽度 = 传入高度
+```
+它是给**扁横条**（高 ≈ 旋钮尺寸 71）设计的。**给它一个大的 height，旋钮会变成 width×height 的
+巨方块**，直接爆掉布局。所以"把旋钮区撑满剩余高度"这条路是死的。
+
 ## UI 布局拆解（2026-09-29，只读）
 
 详见 **`UI_LAYOUT_MAP.md`**（同目录）。三条要点：
@@ -174,3 +301,215 @@ main=88,48 1302x535 | knob_y=587 | dock_y=658 | kb_y=898 h=45
    切 tab 只 `setVisible`）/ 右 `modulation_interface_` / 底部 voice + portamento + bend + keyboard。
    自研侧已有 1:1 槽位：OSC ↔ `synthesis_interface_`、FX ↔ `effects_interface_`、
    MATRIX ↔ `modulation_matrix_`、SETUP ↔ `master_controls_interface_`、ModDock ↔ `modulation_interface_`。
+
+## milestone-4：调制带横排（2026-09-30）
+
+**目标**：ENV / LFO / RANDOM 从"右侧 380 宽竖列、三组上下堆叠"改为**整宽横幅、三列横排**，
+位置在旋钮行与键盘带之间（= vital 原版位置）。用户确认"理解 A"。
+
+**改动**（3 个文件）：
+
+| 文件 | 改动 |
+|---|---|
+| `modulation_interface.cpp` `resized()` | 三竖列 → 三横行 + 第四列键盘调制网格（上下各半） |
+| `modulation_interface.cpp` `paintBackground()` | body/border 从"按三竖列推导"重写为按列推导 |
+| `full_interface.cpp` `resized()` | 调制带从右侧竖列 → 底部整横幅；主区宽度回收 380 |
+
+**关键数值**（实测 `_geom.txt`，window 1400×943）：
+
+| 带 | y 范围 | 高 |
+|---|---|---|
+| header | 0 → 48 | 48 |
+| main_bounds | 48 → 572 | 524 |
+| knob row | 582 → 653 | 71 |
+| **modulation band** | **663 → 894** | **231** |
+| keyboard | 894 → 943 | 49 |
+
+主区宽 **1312**（原 952，+360）；列宽 328（原 235，+93）。OSC 波形宽 328−18.5−32−5.5 = 272，
+2.56:1 ⟹ 高 109（原 ~70）。
+
+**三个坑（都踩了）**：
+
+1. **调制带与键盘带 y 重合**（都是 894，171 高越出窗口）。
+   根因：`knob_y = keyboard_y - voice_padding - knob_section_height` 是**从下往上倒推**，
+   窗口矮时 `knob_y` 又被 `main_bounds.getBottom()` 顶高，两套锚定打架。
+   **修法**：改成**从上往下推** —— `knob_y = main_bounds.getBottom() + kb_gap`，
+   `modulation_y = knob_y + knob_section_height + kb_gap`，并加 `over_bottom` 兜底压缩。
+2. **调制带高度拍脑袋**：初版 `2.5 × knob_section_height = 178` 不够，ENV 的
+   `ATTACK/…/RELEASE` 与 LFO 的 `SMOOTH` 标签被切。
+   根因：曲线编辑器把旋钮行**锚定到自己下边缘**（`knob_y = getHeight() - knob_section_height`），
+   178 高时波形只剩 ~35px 且标签溢出。
+   **修法**：改成**按内容推导** ——
+   `title_width + slider_width + 2 × label_height + knob_section_height + 68`。
+3. **section 拿到满带高时标签仍被切**：`ModulationInterface::resized()` 里给 section 的高度
+   要**减去一个 `kLabelBackgroundHeight`**（标签由 `getLabelBackgroundBounds` 画在旋钮区
+   下边缘内，`background_y = bounds.getBottom() - label_height + label_offset`）。
+   注意：**`getLabelBackgroundBounds` 里旋钮标注是内嵌的，不是溢出的** ——
+   早先判断"标签溢出到父容器"是错的。
+
+**遗留（不在本次范围）**：LFO 的 `SMOOTH` 标签用 `kTextComponentLabelOffset`，
+比常规 `kLabelOffset` 更靠下，在 231 高下仍被切一半。属 LFO 既存问题，竖列方案下同样存在。
+
+**验收**：`controls=786 engineParams=808` ✅ / 预设往返 `22/22 DIFF=0` ✅ /
+`exit=0 errorC=0 errorLNK=0` ✅ / 探针全撤 ✅ → **PASS 3/3**。
+补丁重生成 33 文件 all cleanly applies。
+
+---
+
+## milestone-5 · 全五页布局排查（只读，2026-09-30）
+
+**方法**：不再靠截图肉眼判断 —— 加一个**只读几何探针**（临时头文件 `_survey_probe.h`，
+`ERRA_SYNTH_GEOM=1` 时把每个组件 bounds 按 parent 空间打到 txt），再写
+`_audit_layout2.py` **自动**检测越界 / 独立控件重叠 / 底部空置。跑一次拿到
+`_survey_inst.txt`（8728 行，15 个顶层块），把**五页全部**灌进来。
+
+**探针要项**（重要）：探针只 dump，不改任何布局；末尾顺手加了 `ERRA_SYNTH_TAB`
+（接受页名或索引）让 `_shot_uv.py --tab NAME` 真正能到 SAMPLE..ADVANCED ——
+脚本注释说"a click cannot be posted to a JUCE component"，此前这个变量在源码里
+**并不存在**（脚本一直在空转）。排查完**探针全删**，`ERRA_SYNTH_TAB` 保留为正式实现。
+
+**自动化比人眼多找到的**：
+
+| # | 页 | 问题 | 根因 | 严重度 | 归属 |
+|---|---|---|---|---|---|
+| S1 | SAMPLE | `tune_` 落在 **x=-215**（屏外，完全不可见）；`transpose_` 被拉成 491×491 | `placeJointControls` 的 **`int width_control = height;`**：`sample_section.cpp:228` 传了 height=491 给一个 249 宽的容器 | **高** | 上游既存 |
+| A1 | ADVANCED | `DISPLAY`/`ANALYSIS` 面板底=624 > 524，**溢出 100px**（只剩标题条） | `master_controls_interface.cpp:625-630` `display_height` 未按剩余高度夹紧 | **高** | 上游既存 |
+| E2 | EFFECTS | 列表第 10 项 `Frequency` 被底部旋钮行截断 | 列表按固定行数铺，未减底部旋钮行高度 | 中 | 上游既存 |
+| P1 | VOICE | OSC 列高 466 vs FILTER 524 → 前三列矮 58px | `synthesis_interface.cpp:88` `jmin(tall, getHeight())` 与 filter 的"撑满"策略不一致 | 中 | **本次引入** |
+| P5 | 全局 | `MacroKnobSection` 高 560 > 父 519，宏 4+ 被切 | extra_mod 高度未约束 | 中 | 上游既存 |
+| P2/P3/P4/P6 | VOICE | LFO `phase_` 压旋钮 9px / filter `resonance_` 溢 4px / `cutoff_` 压旋钮 9px / preset 条超宽 4px | 详见 `_VOICE_LAYOUT_AUDIT.md` | 低 | 上游既存（P6 本次） |
+
+**判为「非缺陷」并白名单化的**：`OffOverlay` 全盖（section 关闭遮罩）、标签内嵌旋钮、
+VU 叠推子、波表背景叠按钮、tab 条叠 section、`InvisibleSlider` 叠 `UnisonViewer`、
+**MATRIX 页 24 行超 524**（在 `ModulationViewport` 内滚动，800+ 条最初误报全部剔除）。
+
+**截图复核**（`_shot_uv.py --tab NAME`，五页全套）：S1、A1、E2 全部**肉眼证实**；
+OSC2/OSC3 的"空白"实为 OffOverlay（仅 OSC1 开启）；MATRIX 空白是 Init 预设无路由。
+
+**收尾**：探针 + dump 块全删（`grep _survey_probe` clean），`ERRA_SYNTH_TAB` 保留。
+验收 `controls=786 engineParams=808` / `exit=0 errorC=0 errorLNK=0` → **PASS 2/2（--skip-fxp）**；
+补丁重生 **33 文件 all cleanly applies**；`_check_baks.py` → **7 个备份全 PASS**。
+
+**产出**：`_ws/_ALLPAGE_LAYOUT_AUDIT.md`（五页总表）、`_ws/_VOICE_LAYOUT_AUDIT.md`（VOICE 详版）、
+`_ws/_survey_inst.txt`（全量几何）、`_ws/_audit_layout2.py`（viewport-aware 审计器）。
+
+---
+
+## milestone-6 · P0 布局修复（S1 + A1，2026-09-30）
+
+用户圈定先修 P0（两个"控件失踪/被切"级问题）。
+
+### S1 · SAMPLE 页 tune_ 跑出屏幕
+
+**两处改动**（治本 + 治标）：
+
+1. **治本** `synth_section.cpp::placeJointControls`：
+   `int width_control = height;` → `int width_control = juce::jmin(height, width / 2);`
+   两方块并排，边长不可能超过容器一半。widget 宽度一并 `jmax(0, ...)`。
+   **这是本项目最大的布局地雷**，从此所有调用点都受保护。
+2. **治标** `sample_section.cpp::resized`：传给它的 height 从"容器剩余全部高"（491）
+   改为 `jmin(text_component_height, knob_section_height)`（= 71，一个标准旋钮行高）。
+   上游 SampleSection 只有一行高，两者本是同一个数；ReFab 拉成整页高后才分家。
+
+### A1 · ADVANCED 页 DISPLAY/ANALYSIS 溢出 100px
+
+**根因链比初判更深**：
+1. `full_interface.cpp:659` 让 ADVANCED 页 3 个 `OscillatorAdvancedSection`
+   **复用 VOICE 页 OSC 的 bounds**（325×466）。
+2. `settings_top = 466 + 10 = 476`，页面高 524 → **只剩 48px** 给下方四个设置面板。
+3. 上游给 `DisplaySettings` 固定 144 高、从不校验 → 溢出 100px。
+
+**改法**：
+- `master_controls_interface.h` 加 `kMinSettingsRowHeight = 160` +
+  静态 `getSettingsRowBounds(page_height)`。
+- `full_interface.cpp::resized`：用该值反推 OSC 列的高度上限
+  （`page_height - 160 - large_padding`），把 466 压下来再交给 ADVANCED 页。
+- `master_controls_interface.cpp::resized`：`settings_top` 取
+  `jmin(under_columns, jmax(padding, page_height - kMinSettingsRowHeight))` 双保险；
+  `display_height` 用 `jlimit(0, 剩余高, 理想高)` 夹紧。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| S1 截图 | transpose/tune/量化按钮完整并排在 PITCH 下方 ✅ |
+| A1 截图 | VOICE TUNING / DISPLAY / ANALYSIS 全部展开无溢出 ✅ |
+| VOICE 回归 | 像素差异 bbox 仅 1px、均值差 **0.000** ✅ |
+| 引擎 | `controls=786 engineParams=808` ✅ |
+| 构建 | `exit=0 errorC=0 errorLNK=0` ✅ |
+| 补丁 | **33 文件 all cleanly applies** ✅ |
+| 备份 | 7 个 `_bak_*.orig` 全为上游基线 ✅ |
+
+### 新记录（不在 P0）
+
+- **S2**：SAMPLE 页整页背景比 VOICE 暗约 11%，transpose/tune 呈半透明灰。
+  `SampleSection` 的 `active_` 默认 true、无人调 `setActive`，理论上不该有遮罩 —— **待查**。
+- **S3**：ADVANCED 页左上 `tune_` 数值与 TRANSPOSE 标签视觉重叠（列变矮后更明显），
+  属 `placeJointControls` 家族，留待 P1。
+
+---
+
+## milestone-7 · VOICE 页对照 vital 原版 + 调制带/滤波修复（2026-09-30）
+
+### 抓到 vital 原版截图
+
+`_shot_vital.py` 一直报 "no window appeared within 45s"，不是环境问题：
+脚本里 `cap.window("ErraSynth", pid=...)` 的**窗口标题写死成 ErraSynth**，
+而 vital 原版 standalone 的标题是 `Vital`。加 `--title`（默认 "Vital"）后一次抓到。
+
+第二个坑：**从 PowerShell 一次性启动的 GUI 进程会随该会话结束被回收**，
+"先启动、再抓图"分两条命令做只会拍到空桌面。新脚本 `_shot_exe.py` 在同一进程内
+完成「启动 → 等主窗口（按最小尺寸过滤掉 splash）→ 置顶 → 抓图」。
+
+| 文件 | 内容 |
+|---|---|
+| `_vital_orig.png` | vital 1.5.5 原版 VOICE 页（1637×959 物理） |
+| `_shot_exe.py` | 任意 exe 启动+抓图（`--exe --title --out --minw --minh`） |
+| `_VOICE_VITAL_VS_OURS.md` | 逐项差异表 |
+
+### 版面差异（结构级，非 bug）
+
+| | vital 原版 | 我们的 ReFace |
+|---|---|---|
+| OSC | 全宽竖叠 3 行 + SAMPLER 一条 | 四等宽横排（OSC1/2/3 + 滤波器列） |
+| OSC 尺寸 | 全宽 ≈1336 × 每行 ≈133 | 每列 ≈325 × 466 |
+| 调制区 | 页面**右侧整列** | 页面**下方全宽横带** |
+| FILTER 1/2 | SAMPLER 之下半宽并排，各 137 高 | 第 4 列，单列切换，原撑满全页 |
+
+这是 ReFace 的有意改造（`full_interface.cpp` 注释写明：放右侧会让页面窄 380）。
+
+### 真正修的（内部排布没跟上新容器）
+
+| # | 问题 | 根因 | 改法 |
+|---|---|---|---|
+| V4/V5 | 调制带三列错位：LFO 的 MODE 文字（"Trigger"）压在 tab 标签上 | `modulation_interface.cpp` 把曲线编辑器的 x 放在 0，**和 tab 条（0..68）完全重叠**；上游是 `x = mod_width` | 编辑器让开 tab 条宽度（`x = mod_width, w = column_width - mod_width`），并把三条 tab 条 `toFront(false)` |
+| V7 | 滤波器列撑满 524 高 → 曲线过大、CUTOFF/DRIVE 旋钮行被挤出可见区 | `filterBounds()` 返回 `getHeight()` | 限高到上游值 `2 * knob_section_height - margin` = **137** |
+| — | `oscillatorBounds()` 末尾**重复 return** 死代码 | — | 删 |
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| 编译 | `exit=0 errorC=0 errorLNK=0` ✅ |
+| 验收 | `controls=786 engineParams=808`，PASS 2/2 ✅ |
+| 调制带截图 | ENV1/2/3、LFO1-4、RANDOM1/2 tab 与旋钮全部清晰不重叠 ✅ |
+| 滤波器截图 | 列高 137（原 524），曲线+旋钮行完整 ✅ |
+| 补丁 | **43 文件 all cleanly applies** ✅ |
+| 备份 | 全部 `_bak_*.orig` 为上游基线 ✅ |
+
+### 顺手清掉的隐患
+
+`regen-vital-patch.sh` 一度产出 **45 文件**，多出的两个是
+`src/interface/editor_sections/_bak_master_controls_interface.cpp.orig`
+和 `_bak_synth_section.cpp.orig` —— 上一轮做 S1/A1 备份时**误 cp 进了 vital 源码树**，
+被补丁当成正常源码收进去。已移到 `_ws/`（`_ws` 里原本缺这两个），vital 树现 0 残留。
+
+另外给 `master_controls_interface.{h,cpp}`、`sample_section.cpp` 补上了
+`OpenSynth fork patch` 标记 —— 它们之前只有说明性注释，`regen` 的 unmarked 检查
+会把它们列出来（现在剩下的 unmarked 全是 banner 里声明的机械 JUCE 8 适配文件）。
+
+### 待办
+
+- **S2**：滤波器列/OSC 列整体**半透明发灰**（比其它元素暗），原因待查。
+- **OSC 列下方空白**：OSC 高 466 < 页高 524，差 58px 空着。
+- **V1/V2**：OSC 横排四列 vs vital 竖叠三行 —— 版面取舍，未动。
