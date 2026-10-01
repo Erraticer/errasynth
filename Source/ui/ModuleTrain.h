@@ -330,10 +330,9 @@ namespace osui
                 const auto rects = tabRects();
                 for (int i = 0; i < (int) rects.size(); ++i)
                 {
-                    auto cell = rects[(size_t) i];
-                    auto labelRow = cell;
-                    if (hasGroups())
-                        labelRow = cell.withTrimmedBottom (cell.getHeight() - labelRowH());
+                    // tabRects() already returns the label row: the group line
+                    // (where there is one) lives below it, not inside it.
+                    const auto labelRow = rects[(size_t) i];
                     const bool active = i == active_;
                     const bool on = on_[(size_t) i];
                     auto body = labelRow.toFloat().reduced (1.0f, 0.0f);
@@ -503,6 +502,21 @@ namespace osui
                 std::vector<juce::Rectangle<int>> out;
                 out.reserve ((size_t) tabs_.size());
                 const int total = getWidth();
+                // The tab body is the LABEL row, not the whole strip. A strip
+                // with a group line spends its bottom kGroupLineH on the
+                // segments and the gap above them, so the pills have to stop
+                // short of that or they would run under the group line; a strip
+                // without one has no group line, but it is still handed the
+                // same kTabStripH so every column's header is one height - and
+                // it too draws its single row at labelRowH, centred in the top
+                // of the strip rather than stretched over all of it. That is
+                // what keeps an oscillator's tab and a filter's tab the same
+                // size and the same y.
+                const int h = hasGroups() ? labelRowH()
+                                          : juce::jmin (getHeight(),
+                                                        kTabStripH - kGroupLineH - kTabGap);
+                const int y = hasGroups() ? 0
+                                          : (getHeight() - h) / 2;
                 int x = 0;
                 for (int i = 0; i < (int) tabs_.size(); ++i)
                 {
@@ -510,7 +524,7 @@ namespace osui
                     // clipped to what is left rather than overlapping its
                     // neighbour.
                     const int w = juce::jmin (preferredWidth (i), juce::jmax (0, total - x));
-                    out.push_back ({ x, 0, w, getHeight() });
+                    out.push_back ({ x, y, w, h });
                     x += w + kTabGap;
                 }
                 return out;
@@ -546,7 +560,17 @@ namespace osui
             // the group line uses. Fixed, because every column's header has to
             // be the same height or the pictures below stop lining up - which
             // is the defect the two-row strip exists to fix.
-            static constexpr int kTabStripH = 22;
+            //
+            // 34, not 22: a strip that carries a group line is TWO rows - the
+            // module label and, under it, the group segments - so its height is
+            // the label's + the gap + the line's, and the label needs the same
+            // ~16px an oscillator's single row needs for an 11pt string. At 22
+            // the label row was left with 22 - 14 - 4 = 4px and the FILTER
+            // tabs' text was sliced in half vertically. An oscillator's strip
+            // has no group line and asks for kTabStripH - kGroupLineH - kTabGap
+            // of it (16), so it still draws one row centred and nothing about
+            // the oscillators moves.
+            static constexpr int kTabStripH = 34;
             static constexpr int kGroupLineH = 14;
             static constexpr int kGroupInset = 1;
             static constexpr int kGroupPadX = 4;
@@ -1473,12 +1497,16 @@ namespace osui
         // so the pictures all start at the same y whatever each column has up
         // there.
         //
-        // 58 = 26 (ModuleTrainPage::kTrainNameH) + 4 (the page's gap) + 22
+        // 70 = 26 (ModuleTrainPage::kTrainNameH) + 4 (the page's gap) + 34
         // (kTrainTabH) + 4. Written out rather than composed from this class's
         // kTrainGap, which is 3 - the row gaps inside a column, not the page's
-        // - and would quietly give 54 and a four-pixel error at the top of
+        // - and would quietly give 66 and a four-pixel error at the top of
         // every picture. It has to match ModuleTrainPage::resized().
-        static constexpr int kTrainHeaderH = 58;
+        //
+        // The strip grew from 22 to 34 (see PairTabs::kTabStripH) so the FILTER
+        // tabs' two rows fit; every column reserves the same header whether or
+        // not it carries a group line, so the pictures still line up.
+        static constexpr int kTrainHeaderH = 70;
 
         // Clear space between the input chips and the group chip when they
         // share the filter's routing row. Wider than kChipPad on purpose: the
@@ -1768,8 +1796,10 @@ namespace osui
         static constexpr int kTrainGap = 4;
         static constexpr int kTrainNameH = 26;
         // Two header lines at the top of every column: the name chip's line and
-        // the group tab strip's. See resized(). Same height as the merged
-        // column's own kTrainTabH so the two strips are the same size.
-        static constexpr int kTrainTabH = 22;
+        // the group tab strip's. See resized(). This is the height the strip is
+        // laid out at, and it must be at least PairTabs::kTabStripH - a strip
+        // with a group line needs its label row plus the gap plus the line, and
+        // a taller strip than that is just more empty header.
+        static constexpr int kTrainTabH = 34;
     };
 }
