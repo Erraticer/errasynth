@@ -26,9 +26,12 @@
 //  engine already holds the chain order as the single parameter
 //  "effect_chain_order" (a Lehmer code over the ten effects, see
 //  serum_tables and vital's ReorderableEffectChain), so a drag just writes a
-//  new code through setControlValue() like any other control. FILTER FX is
-//  edited on the OSC page, so its pedal is a signpost - narrow, not
-//  draggable - and selecting it offers the jump instead of knobs.
+//  new code through setControlValue() like any other control.
+//
+//  Every pedal is edited here. FILTER FX used to be the exception - a narrow,
+//  undraggable signpost whose controls lived on the OSC page - which made the
+//  one effect you could not edit on the effects page. It has its layout now
+//  and behaves like the other nine: select it, drag it, turn its knobs.
 //
 //  The order codec below mirrors vital::utils::encodeOrderToFloat /
 //  decodeFloatToOrder exactly; the import path (FxpVitalFx) writes codes the
@@ -109,8 +112,8 @@ namespace fxpedals
               { "reverb_decay_time", "reverb_size", "reverb_stereo_width", "reverb_dry_wet" } },
             { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentFx,      frequencyShifterLayout,  false,
               { "frequency_shifter_shift", "frequency_shifter_feedback", "frequency_shifter_width", "frequency_shifter_dry_wet" } },
-            { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFx,      nullptr,                 true,
-              {} },
+            { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFx,      filterFxLayout,          false,
+              { "filter_fx_cutoff", "filter_fx_resonance", "filter_fx_drive", "filter_fx_mix" } },
         };
         return specs;
     }
@@ -672,30 +675,10 @@ namespace fxpedals
     public:
         FxPedalsPage (ErraSynthAudioProcessor& p, std::function<void()> jumpToOsc)
         {
+            juce::ignoreUnused (jumpToOsc);
             strip_ = std::make_unique<PedalStrip> (p,
-                                                   [this] (int idx) { showSignpost (idx); });
+                                                   [this] (int idx) { selectionChanged (idx); });
             addAndMakeVisible (*strip_);
-            jumpToOsc_ = std::move (jumpToOsc);
-
-            note_.setText ("FILTER FX is edited on the OSC page - it is the last column "
-                           "of the source train there. Its slot in this chain moves with "
-                           "the pedals around it.",
-                           juce::dontSendNotification);
-            note_.setJustificationType (juce::Justification::centredLeft);
-            note_.setColour (juce::Label::textColourId, osui::kBodyText);
-            note_.setFont (osui::labelFont (11.0f));
-            note_.setMinimumHorizontalScale (0.6f);
-            addAndMakeVisible (note_);
-
-            jump_.setButtonText ("OPEN OSC PAGE");
-            jump_.onClick = [this]
-            {
-                if (jumpToOsc_ != nullptr)
-                    jumpToOsc_();
-            };
-            addAndMakeVisible (jump_);
-            jump_.setVisible (false);
-            note_.setVisible (false);
         }
 
         void syncFromEngine()
@@ -715,29 +698,18 @@ namespace fxpedals
 
         void resized() override
         {
-            auto r = getLocalBounds().reduced (8, 6);
-            auto bottom = r.removeFromBottom (32);
-            strip_->setBounds (r);
-
-            jump_.setBounds (juce::Rectangle<int> (140, 26)
-                                 .withRightX (bottom.getRight())
-                                 .withY (bottom.getCentreY() - 13));
-            note_.setBounds (bottom.removeFromLeft (jump_.getX() - 8 - bottom.getX()));
+            strip_->setBounds (getLocalBounds().reduced (8, 6));
         }
 
         void paint (juce::Graphics& g) override { g.fillAll (osui::kPageBg); }
 
     private:
-        void showSignpost (int effectIndex)
-        {
-            const bool isNote = effectIndex == fxpedals::chainEffectIndex ("filter_fx");
-            note_.setVisible (isNote);
-            jump_.setVisible (isNote);
-        }
+        // Selecting a pedal used to toggle a note and a jump button when the
+        // selection was the FILTER FX signpost. Every pedal carries its own
+        // controls now, so there is nothing left to toggle - the hook stays
+        // because PedalStrip wants a callback.
+        void selectionChanged (int) {}
 
         std::unique_ptr<PedalStrip> strip_;
-        juce::Label note_;
-        juce::TextButton jump_;
-        std::function<void()> jumpToOsc_;
     };
 }

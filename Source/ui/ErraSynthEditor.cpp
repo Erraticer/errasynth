@@ -1736,39 +1736,18 @@ void ErraSynthEditor::buildPages()
         claim (osui::dockLayoutFor (source));
 
     // ---- OSC ---------------------------------------------------------------
-    //  The train: six columns - OSC 1..3, FILTER 1..2, FILTER FX - all on
+    //  The train: four columns - OSC 1..3 and the merged FILTER pair - all on
     //  screen at once, each with its own picture, a fixed row of primary knobs
-    //  and a chip-selected row of secondary ones. (The SAMPLE column that used
-    //  to sit between OSC 3 and FILTER became a page of its own - see below.)
-    //  The old shape kept four
-    //  pictures pinned and switched the knobs behind a tab strip, which worked
-    //  only because every module's knobs got the page's full width; the column
-    //  layout buys the filters into the same glance as the oscillators, and the
-    //  fixed-n row arithmetic in ModuleColumn is what makes 27px cells legible.
-    //  The routing controls (`*_destination`) live behind the SETUP
+    //  and a chip-selected row of secondary ones. SAMPLE and FILTER FX each
+    //  used to take a column here and have both moved out to pages of their
+    //  own; what is left is the set of modules you actually layer into a voice.
+    //  The fixed-n row arithmetic in ModuleColumn is what makes 27px cells
+    //  legible. The routing controls (`*_destination`) live behind the SETUP
     //  overlay, next to the other patch-wide controls.
     {
         auto* page = new osui::ModuleTrainPage (proc_);
         tabs_.addTab ("OSC", osui::kPageBg, page, true);
         trainPages_.push_back (page);
-
-        // The FILTER FX column doubles as the jump button into the FX page,
-        // counting the chain's switched-on effects so the button is a summary
-        // and not just a door. FILTER FX itself is edited on the train, so it
-        // does not count itself.
-        page->setFxFxJumpHandler ([this] { showPage ("FX"); },
-                                  [this]
-                                  {
-                                      int on = 0;
-                                      for (const auto& pedal : osui::fxpedals::pedalSpecs())
-                                      {
-                                          if (pedal.onOscPage)
-                                              continue;
-                                          if (osui::engineRawValue (proc_, pedal.prefix + std::string ("on")) >= 0.5f)
-                                              ++on;
-                                      }
-                                      return on;
-                                  });
 
         // Same bookkeeping the panel pages do: the catch-all on the SETUP
         // overlay must not offer a second copy of anything the train placed.
@@ -1862,11 +1841,11 @@ void ErraSynthEditor::buildPages()
     // ---- FX ----------------------------------------------------------------
     //  The pedalboard. The chain across the top is the real signal order -
     //  it reads the engine's effect_chain_order and a drag rewrites it - and
-    //  the two-row card under it carries the selected effect's controls, cut
-    //  from the same panel layouts the old sub-tabbed page used so no
-    //  parameter list is maintained twice.
+    //  the card under it carries the selected effect's controls, cut from the
+    //  panel layouts in PanelLayouts.h so no parameter list is maintained
+    //  twice. Every one of the ten effects is edited here, FILTER FX included.
     {
-        auto* page = new osui::FxPedalsPage (proc_, [this] { tabs_.setCurrentTabIndex (0); });
+        auto* page = new osui::FxPedalsPage (proc_, nullptr);
         tabs_.addTab ("FX", osui::kPageBg, page, true);
         fxPedalPages_.push_back (page);
 

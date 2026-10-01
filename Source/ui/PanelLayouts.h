@@ -81,9 +81,11 @@ namespace osui
 
     // ---- the source train (page ①) ------------------------------------------
     //
-    //  The OSC page is six vertical columns - OSC 1..3, FILTER 1..2 and
-    //  FILTER FX - all visible at once, Serum-style. (The SAMPLE column that
-    //  used to sit fourth became a page of its own; see samplePageLayout.) A column is not a
+    //  The OSC page is four vertical columns - OSC 1..3 and FILTER 1..2 - all
+    //  visible at once, Serum-style. Two modules that used to ride here have
+    //  moved out to pages of their own: the SAMPLE engine (see
+    //  samplePageLayout) and FILTER FX, which is an effect and now lives on the
+    //  FX page with the rest of the chain (see filterFxLayout). A column is not a
     //  ParamPanel: it is one fixed row of primary knobs, a chip-selected row of
     //  secondary knobs, and a picture above both. These specs describe that; the
     //  widget that consumes them lives in ModuleTrain.h.
@@ -220,52 +222,55 @@ namespace osui
             { { "FILTER 1", "filter_1_" }, { "FILTER 2", "filter_2_" } } };
     }
 
-    inline ColumnSpec filterFxColumn()
+    // The FX filter lives on the FX page, with the rest of the effect chain.
+    // It used to ride the source train as its sixth column, which made it the
+    // one effect you could edit without leaving the OSC page and the one pedal
+    // on the FX page you could not edit at all - a signpost pointing back. An
+    // effect belongs with the effects, and the train it left is four columns
+    // that can breathe.
+    //
+    // Two groups, not three. The column's third row (BLEND) was the same
+    // parameter the TYPE group's blend_transpose reads from, and the pedal card
+    // draws a wide grid rather than one fixed row, so the group split that made
+    // sense at 132px does not have to be carried over.
+    inline Layout filterFxLayout()
     {
-        // Prefix-free, like oscColumn: ModuleColumn::buildRows stamps it.
-        return { "FILTER FX", "filter_fx_on",
-            { "blend", "mix", "drive" },
-            {
-                // Three parameters in a 132px column: the width rule gives
-                // five per row, which puts all three on one line of 44px cells.
-                // "BLEND TRANS" needs about twice that and runs under the next
-                // cell. Two per row gives 66px cells, and the third wraps.
-                //
-                // This is half of the fix for the caption collision the FX
-                // column used to show; the other half is in shortParamName,
-                // which was leaving the module's second word ("FX") glued to
-                // every parameter name. Width alone would have meant wider
-                // columns and fewer of them; the two together cost nothing.
-                { "TYPE",    { "style", "model", "blend_transpose" }, 2 },
-                // Eight parameters in a 132px column: at the width-derived five
-                // per row each dial would be 26px and its caption unreadable.
-                // Three per row gives 44px dials and three honest rows.
-                { "TONE",    { "cutoff", "resonance", "keytrack", "formant_x",
-                               "formant_y", "formant_transpose",
-                               "formant_resonance", "formant_spread" }, 3 },
-            } };
+        return {
+            { "TYPE", { "filter_fx_style", "filter_fx_model",
+                        "filter_fx_blend", "filter_fx_blend_transpose" }, 2 },
+            { "TONE", { "filter_fx_cutoff", "filter_fx_resonance",
+                        "filter_fx_keytrack", "filter_fx_formant_x",
+                        "filter_fx_formant_y", "filter_fx_formant_transpose",
+                        "filter_fx_formant_resonance", "filter_fx_formant_spread" }, 4 },
+            { "OUTPUT", { "filter_fx_drive", "filter_fx_mix" }, 2 },
+        };
     }
 
     // The source train used to be seven columns: OSC 1..3, SAMPLE, the merged
     // FILTER pair and FILTER FX. The SAMPLE column is gone - the sample engine
-    // has a page of its own now (samplePageLayout, below) - so the train is the
-    // six columns that are actually sources you layer: three oscillators, the
-    // two-in-one filter, and the fx module.
+    // has a page of its own now (samplePageLayout, below) - and FILTER FX moved
+    // to the FX page (filterFxLayout, above), so the train is the four columns
+    // that are actually sources you layer: three oscillators and the two-in-one
+    // filter.
     inline std::vector<ColumnSpec> sourceColumns()
     {
         return { oscColumn (1), oscColumn (2), oscColumn (3),
-                 filterPairColumn(), filterFxColumn() };
+                 filterPairColumn() };
     }
 
-    // The train is a fixed 1054px wide at the window's design size, so these are
-    // proportions rather than a sketch: three oscillators carry the most knobs,
-    // the single filter column carries both filters, and the fx module needs
-    // room for a two-chip group row. The SAMPLE column's 104px went to the
-    // oscillators when it left, so each grows by 34 - they have the widest rows
-    // (six knobs) and were the ones the old split starved.
+    // The train is a fixed 1054px wide at the window's design size, and these
+    // are the widths before the leftover is shared out, so the arithmetic that
+    // matters is "sketch total + slack = 1054". The oscillators are the only
+    // columns wideCount() counts, so they take every spare pixel; the filter
+    // column keeps whatever it is given here.
+    //
+    // 246 * 3 + 214 + 3 gaps * 3 = 961, leaving 93 to split three ways: each
+    // oscillator lands on 277, up from the 235 it had when SAMPLE and FILTER FX
+    // each took a column. The filter grows by 14 as well - its six-parameter
+    // FORMANT group is the tightest row in the train.
     inline std::vector<int> sourceColumnWidths()
     {
-        return { 190, 190, 190, 200, 132 };
+        return { 246, 246, 246, 214 };
     }
 
     // The MIX page is where the routing controls live once the train takes the
