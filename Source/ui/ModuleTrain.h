@@ -263,8 +263,14 @@ namespace osui
             // reserve, so the tab is narrower by exactly that much.
             //
             // With a group line the tab also has to be wide enough for the
-            // widest group name, or the inner segments would be squeezed past
-            // their own text.
+            // inner segments to hold their text. paintGroups() splits the group
+            // row into one equal segment per group and centres a name in each,
+            // so the requirement is not the *sum* of the names - it is
+            // n_segments * widest_name: the row is n wide, each slice must fit
+            // its own name. Using the sum here (the first cut of this code)
+            // asked for about twice the room the layout actually needed, which
+            // pushed the two FILTER tabs past the column and made the second
+            // one get clipped by tabRects(). See groupRowMinWidth().
             int preferredWidth (int i) const
             {
                 if (i < 0 || i >= (int) tabs_.size())
@@ -272,7 +278,7 @@ namespace osui
                 const juce::Font f = osui::labelFont (11.0f);
                 float textW = f.getStringWidthFloat (tabs_[i]);
                 if (hasGroups())
-                    textW = juce::jmax (textW, (float) groupRowWidth());
+                    textW = juce::jmax (textW, (float) groupRowMinWidth());
                 return (int) std::ceil (textW) + kTabPadX * 2
                        + (dotsVisible_ ? kTabDotCol : 0);
             }
@@ -389,15 +395,27 @@ namespace osui
             // draws one row tall and the whole thing is that row.
             int labelRowH() const { return kTabStripH - kGroupLineH - kTabGap; }
 
-            // The width the widest group name asks for, measured rather than
-            // guessed; the tab grows to hold it.
-            int groupRowWidth() const
+            // The width the group row needs to hold every name without
+            // clipping, measured rather than guessed.
+            //
+            // paintGroups() splits the row into one EQUAL segment per group
+            // (`w = row.getWidth() / n`) and centres a name in each segment.
+            // So a segment must be at least its own name plus padding, and the
+            // whole row at least n times the widest of those. The *sum* of the
+            // names is not the requirement - for TYPE/FORMANT the sum is about
+            // 100px while the row only needs 2 * ~70 = 140px, and asking for
+            // the sum pushed the two FILTER tabs past their column.
+            int groupRowMinWidth() const
             {
+                if (groups_.isEmpty())
+                    return 0;
                 const juce::Font f = osui::labelFont (10.0f);
-                int w = 0;
+                int widest = 0;
                 for (const auto& s : groups_)
-                    w += (int) std::ceil (f.getStringWidthFloat (s)) + kGroupPadX * 2 + kGroupGap;
-                return w;
+                    widest = juce::jmax (widest,
+                                         (int) std::ceil (f.getStringWidthFloat (s))
+                                             + kGroupPadX * 2);
+                return widest * (int) groups_.size();
             }
 
             void paintGroups (juce::Graphics& g, juce::Rectangle<int> row)
@@ -532,7 +550,6 @@ namespace osui
             static constexpr int kGroupLineH = 14;
             static constexpr int kGroupInset = 1;
             static constexpr int kGroupPadX = 4;
-            static constexpr int kGroupGap = 2;
         };
     }
 
