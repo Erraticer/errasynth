@@ -164,6 +164,14 @@ namespace osui
         // on the right switches that module in and out - the two jobs the
         // name-strip switch does for every other column, both of which this
         // column has to do twice.
+        //
+        // "Half the strip" was literal, and that was the problem. The column is
+        // 200px wide, so each tab was drawn as a 100px rounded box holding a
+        // 9-character label: two large empty shells that read as a segmented
+        // control competing with the real tab strip at the top of the window.
+        // A tab here is a label with a power dot, not a pane of glass - so it
+        // is sized to its own text (the same asked-for width the group Chip
+        // uses) and the pair sits left, with the rest of the row left quiet.
         class PairTabs : public juce::Component
         {
         public:
@@ -195,28 +203,51 @@ namespace osui
                 repaint();
             }
 
+            // How wide this tab wants to be: its label plus the dot's column
+            // plus the padding either side of both. Measured rather than
+            // divided, so "FILTER 1" and "FILTER 2" come out the same width
+            // (they are the same length) without either being stretched to
+            // half a column.
+            int preferredWidth (int i) const
+            {
+                if (i < 0 || i >= (int) tabs_.size())
+                    return 0;
+                const juce::Font f = osui::labelFont (11.0f);
+                const float textW = f.getStringWidthFloat (tabs_[i]);
+                return (int) std::ceil (textW) + kTabPadX * 2 + kTabDotCol;
+            }
+
             void paint (juce::Graphics& g) override
             {
-                auto r = getLocalBounds();
-                const int n = juce::jmax (1, (int) tabs_.size());
-                const int w = r.getWidth() / n;
-                for (int i = 0; i < (int) tabs_.size(); ++i)
+                // Laid out left to right at each tab's own width; whatever is
+                // left over stays empty. tabRects() is the single source of
+                // truth so paint and hit-testing cannot drift apart.
+                const auto rects = tabRects();
+                for (int i = 0; i < (int) rects.size(); ++i)
                 {
-                    auto cell = juce::Rectangle<int> (r.getX() + i * w, r.getY(), w, r.getHeight());
+                    auto cell = rects[(size_t) i];
                     const bool active = i == active_;
                     const bool on = on_[(size_t) i];
                     auto body = cell.toFloat().reduced (1.0f, 0.0f);
+                    const float pill = body.getHeight() * 0.5f;
 
-                    g.setColour (active ? accent_.withAlpha (on ? 0.30f : 0.10f) : osui::kWidgetBg);
-                    g.fillRoundedRectangle (body, 4.0f);
-                    g.setColour (accent_.withAlpha (active ? 0.85f : 0.30f));
-                    g.drawRoundedRectangle (body, 4.0f, 1.0f);
+                    // An inactive tab carries no fill at all: only the active
+                    // one is a body, and the other is a label waiting to be
+                    // picked. Filling both is what made the pair read as a
+                    // segmented control rather than as a choice.
+                    if (active)
+                    {
+                        g.setColour (accent_.withAlpha (on ? 0.24f : 0.08f));
+                        g.fillRoundedRectangle (body, pill);
+                    }
+                    g.setColour (accent_.withAlpha (active ? 0.80f : 0.25f));
+                    g.drawRoundedRectangle (body, pill, 1.0f);
 
                     // The dot is the module's power: filled when the module is
                     // in the sound, a hollow circle when it is switched out.
                     auto dot = juce::Rectangle<float> (7.0f, 7.0f)
-                                   .withCentre ({ cell.getRight() - 11.0f,
-                                                  (float) cell.getCentreY() });
+                                   .withCentre ({ body.getRight() - kTabPadX - 3.5f,
+                                                  body.getCentreY() });
                     if (on)
                     {
                         g.setColour (accent_.withAlpha (active ? 1.0f : 0.6f));
@@ -230,15 +261,9 @@ namespace osui
 
                     g.setColour (active ? osui::kHeadingText : osui::kBodyText);
                     g.setFont (osui::labelFont (11.0f));
-                    g.drawText (tabs_[i], cell.withTrimmedRight (16), juce::Justification::centred, true);
-
-                    if (active)
-                    {
-                        g.setColour (accent_);
-                        g.fillRect ((float) cell.getX() + 3.0f,
-                                    (float) cell.getBottom() - 2.0f,
-                                    (float) cell.getWidth() - 6.0f, 2.0f);
-                    }
+                    g.drawText (tabs_[i],
+                                cell.withTrimmedRight (kTabDotCol).withTrimmedLeft (kTabPadX),
+                                juce::Justification::centredLeft, true);
                 }
             }
 
@@ -247,9 +272,9 @@ namespace osui
                 const int i = hit (e);
                 if (i < 0)
                     return;
-                // The dot sits in the last ~18px of the tab: that square is the
+                // The dot sits in the last ~16px of the tab: that square is the
                 // switch, the rest of the tab selects.
-                const int dotLeft = tabRect (i).getRight() - 18;
+                const int dotLeft = tabRects()[(size_t) i].getRight() - 16;
                 if (e.x >= dotLeft)
                 {
                     if (onToggle)
@@ -262,17 +287,33 @@ namespace osui
             }
 
         private:
-            juce::Rectangle<int> tabRect (int i) const
+            // The tabs, left-aligned, each at its own preferred width. Built
+            // fresh on each call - it is a handful of rectangles and the label
+            // font can change with the scale factor, so caching would only add
+            // a thing to invalidate.
+            std::vector<juce::Rectangle<int>> tabRects() const
             {
-                const int n = juce::jmax (1, (int) tabs_.size());
-                const int w = getWidth() / n;
-                return { i * w, 0, w, getHeight() };
+                std::vector<juce::Rectangle<int>> out;
+                out.reserve ((size_t) tabs_.size());
+                const int total = getWidth();
+                int x = 0;
+                for (int i = 0; i < (int) tabs_.size(); ++i)
+                {
+                    // Never let the row run off the column: the last tab is
+                    // clipped to what is left rather than overlapping its
+                    // neighbour.
+                    const int w = juce::jmin (preferredWidth (i), juce::jmax (0, total - x));
+                    out.push_back ({ x, 0, w, getHeight() });
+                    x += w + kTabGap;
+                }
+                return out;
             }
 
             int hit (const juce::MouseEvent& e) const
             {
-                for (int i = 0; i < (int) tabs_.size(); ++i)
-                    if (tabRect (i).contains (e.getPosition()))
+                const auto rects = tabRects();
+                for (int i = 0; i < (int) rects.size(); ++i)
+                    if (rects[(size_t) i].contains (e.getPosition()))
                         return i;
                 return -1;
             }
@@ -281,6 +322,13 @@ namespace osui
             juce::StringArray tabs_;
             std::vector<bool> on_;
             int active_ = 0;
+
+            // Room either side of the label inside the pill.
+            static constexpr int kTabPadX = 8;
+            // The dot's own column: the 7px circle plus breathing room, carved
+            // off the right of the tab so the label never runs under it.
+            static constexpr int kTabDotCol = 16;
+            static constexpr int kTabGap = 4;
         };
     }
 
@@ -473,11 +521,37 @@ namespace osui
             // The filter's input chips take their own thin strip against the
             // picture's floor - routing is the question the picture raises, so
             // the answer belongs on its bottom edge, above the group chips.
+            //
+            // The group chip shares this strip when the column has input chips,
+            // right-aligned against the left-hand routing row. They are the two
+            // questions the picture raises - "what feeds this filter" and "which
+            // response am I shaping" - and answering them on one line is what
+            // stops the chip row from being a mostly-empty band of its own. A
+            // column without input chips keeps the group chip on its own row.
+            auto chips = r.removeFromTop (kTrainChipH);
+            const bool chipsShareInputRow = ! inputChips_.isEmpty() && groupChip_ != nullptr;
+
             if (! inputChips_.isEmpty())
             {
                 r.removeFromTop (kTrainGap);
                 auto strip = r.removeFromTop (kTrainInputH);
-                const int n = inputChips_.size();
+
+                // Reserve the group chip's column on the right first, then let
+                // the input chips divide what is left - so the two never
+                // overlap however wide the group name is.
+                if (chipsShareInputRow)
+                {
+                    const int gw = juce::jmin (strip.getWidth() / 2,
+                                               groupChip_->preferredWidth());
+                    groupChip_->setBounds (strip.getRight() - gw, strip.getY(),
+                                           gw, strip.getHeight());
+                    // More than a chip's own pad: these are two different
+                    // controls sharing a line, not two entries of one row, and
+                    // 3px ran them together at this column width.
+                    strip.removeFromRight (gw + kInputGroupGap);
+                }
+
+                const int n = juce::jmax (1, inputChips_.size());
                 const int w = strip.getWidth() / n;
                 for (int i = 0; i < n; ++i)
                     inputChips_[i]->setBounds (strip.getX() + i * w,
@@ -485,9 +559,11 @@ namespace osui
             }
 
             // Now the rest, straight down from the picture: chips, then the
-            // group row, then the fixed row.
-            auto chips = r.removeFromTop (kTrainChipH);
-            layoutChips (chips);
+            // group row, then the fixed row. The group chip was placed with the
+            // input chips above when that row exists; only a column without one
+            // lays it out here.
+            if (! chipsShareInputRow)
+                layoutChips (chips);
 
             auto& group = currentGroup();
             auto* groupSpec = currentGroupSpec();
@@ -1232,6 +1308,13 @@ namespace osui
         static constexpr int kTrainChipH = 24;
         static constexpr int kTrainInputH = 16;
         static constexpr int kTrainTabH = 22;
+
+        // Clear space between the input chips and the group chip when they
+        // share the filter's routing row. Wider than kChipPad on purpose: the
+        // two are separate controls on one line, and a chip's own 3px pad is
+        // the spacing for entries *within* a row, not between two rows that
+        // happen to sit at the same height.
+        static constexpr int kInputGroupGap = 10;
 
         // The column's picture, at most. This is the column's only flexible
         // part, so it is what decides how tall a column is and therefore how

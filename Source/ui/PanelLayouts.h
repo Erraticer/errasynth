@@ -168,9 +168,20 @@ namespace osui
     inline ColumnSpec filterPairColumn()
     {
         return { "FILTER", "filter_1_on",
-            { "cutoff", "resonance", "mix", "blend", "drive", "filter_input" },
+            // Five dials, not six. `filter_input` used to sit at the end of this
+            // row, and it does not belong there for two reasons. It is a switch
+            // (0..1 with a string lookup - vital draws it as a SynthButton), so
+            // a control row of dials drew it as a sixth grey disc that read as a
+            // knob which had failed to load. And a sixth cell in a 200px column
+            // is 33px, which is where "100...." came from: the row was one
+            // parameter too wide for its labels to be read.
+            //
+            // It moves to the TYPE group, which is where a routing choice
+            // belongs anyway - it says which of the three sources the filter
+            // takes, the same kind of decision as `blend_transpose` next to it.
+            { "cutoff", "resonance", "mix", "blend", "drive" },
             {
-                { "TYPE",    { "blend_transpose" } },
+                { "TYPE",    { "blend_transpose", "filter_input" } },
                 { "FORMANT", { "keytrack", "formant_x", "formant_y",
                                "formant_transpose", "formant_resonance",
                                "formant_spread" } },
