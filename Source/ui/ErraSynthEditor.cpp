@@ -1897,10 +1897,12 @@ void ErraSynthEditor::timerCallback()
 
     dock_.syncFromEngine();
 
-    // The spectrogram is the one view that has to be *pumped* rather than
-    // polled: it runs an FFT, and doing that while the overlay is closed would
-    // be work for a picture nobody is looking at. The scope needs nothing -
-    // it reads the engine's buffer at paint time.
+    // The two analysis views have to be *pumped* rather than polled. The
+    // spectrogram needs it because it runs an FFT; the scope needs it because
+    // nothing else on this timer reaches it - an EngineView's syncFromEngine()
+    // is a bare repaint(), and the overlay's page is on none of the sync lists
+    // the loop above walks. Pumping only while the overlay is visible is still
+    // the right gate: neither view can be seen when it is closed.
     if (settingsPanel_ != nullptr && settingsPanel_->isVisible())
         settingsPanel_->pumpAnalysis();
 
