@@ -31,6 +31,12 @@ DEFAULT_PORT = 9765
 CONNECT_TIMEOUT = 2.0
 READ_TIMEOUT = 20.0
 
+# Discovery only ever talks to loopback, and it may have to rule out a port that
+# answers nothing at all. 2.0s is right for a deliberate call to an instance we
+# already believe in; it is far too long to spend per candidate port while
+# looking for one, so discovery probes use this instead.
+PROBE_TIMEOUT = 0.25
+
 
 class ErraSynthError(RuntimeError):
     pass
@@ -69,15 +75,25 @@ def instance_dir() -> str:
     return instance_dirs()[0]
 
 
-def _talk(port: int, request: dict, timeout: float = CONNECT_TIMEOUT) -> dict:
+def _talk(port: int, request: dict, timeout: float = CONNECT_TIMEOUT,
+          connect_timeout: float | None = None) -> dict:
     """One request, one response. Raises on any transport problem.
 
     `timeout` is the read window, not just the connect window: every command
     that matters here is answered on the same connection, and the slow ones
     (`generate` waits on a remote service) need a longer one than the rest.
+
+    `connect_timeout` overrides just the connect window. It matters because a
+    port can be in a state where the SYN is dropped rather than refused - a
+    firewall rule, or a listener that died without the stack releasing the
+    endpoint - and then every connect costs the full timeout instead of failing
+    instantly. Discovery passes a short one so that ruling out such a port is
+    cheap.
     """
     payload = (json.dumps(request) + "\n").encode("utf-8")
-    with socket.create_connection(("127.0.0.1", port), timeout=CONNECT_TIMEOUT) as sock:
+    with socket.create_connection(
+            ("127.0.0.1", port),
+            timeout=CONNECT_TIMEOUT if connect_timeout is None else connect_timeout) as sock:
         sock.settimeout(timeout)
         sock.sendall(payload)
         buf = b""
@@ -133,9 +149,17 @@ def discover(clean_stale: bool = False) -> list[Instance]:
 
             if port in seen_ports:
                 continue
+            # Claim the port BEFORE probing it, so that N cards pointing at the
+            # same port cost one probe and not N. They usually do all point at
+            # the same port: the allocator starts every instance at 9765, so a
+            # folder that has accumulated stale cards is mostly duplicates of a
+            # handful of ports, and probing one port per card made discovery
+            # scale with folder size instead of with live instances.
+            seen_ports.add(port)
 
             try:
-                info = _talk(port, {"cmd": "hello"}, timeout=0.6)
+                info = _talk(port, {"cmd": "hello"},
+                             timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT)
             except Exception:
                 # the instance is gone but left its card behind
                 if clean_stale:
@@ -145,7 +169,6 @@ def discover(clean_stale: bool = False) -> list[Instance]:
                         pass
                 continue
 
-            seen_ports.add(port)
             # trust the pid the instance reports over the one on the card: a stale
             # card can point at a port a newer instance has since taken over
             pid = int(info.get("pid", card_pid))
@@ -176,6 +199,36 @@ def stale_cards() -> list[str]:
     return stale
 
 
+def _read_card(pid: int) -> Instance | None:
+    """Read `instances/<pid>.json` directly, without scanning the folder.
+
+    A pid is enough to name the file, so a caller that already knows it should
+    never pay for discovery: `discover()` has to TCP-probe every distinct port it
+    finds to tell a live card from a stale one, which is O(#cards) - and O(2s per
+    unreachable port) whenever the allocator's range contains a port that drops
+    SYNs instead of refusing them. Probing here is a single extra round trip
+    against an instance we have already been told about, and it is what keeps a
+    recycled pid from silently pointing at somebody else's instance.
+    """
+    for d in instance_dirs():
+        path = os.path.join(d, "%d.json" % pid)
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                meta = json.load(fh)
+            port = int(meta["port"])
+        except Exception:
+            continue
+        try:
+            info = _talk(port, {"cmd": "hello"},
+                         timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT)
+        except Exception:
+            continue
+        return Instance(int(info.get("pid", pid)), port, info)
+    return None
+
+
 def connect(port: int | None = None, pid: int | None = None, index: int = 0) -> "Client":
     """Connect to one instance. Explicit port wins, then pid, then the newest."""
     if port is None and pid is None:
@@ -188,10 +241,10 @@ def connect(port: int | None = None, pid: int | None = None, index: int = 0) -> 
             raise NotFound("only %d instance(s) running" % len(live))
         port = live[index].port
     elif port is None:
-        live = [i for i in discover() if i.pid == pid]
-        if not live:
+        inst = _read_card(pid)
+        if inst is None:
             raise NotFound("no running instance with pid %s" % pid)
-        port = live[0].port
+        port = inst.port
     return Client(port)
 
 

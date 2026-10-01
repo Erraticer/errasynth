@@ -1,0 +1,244 @@
+// ============================================================================
+// user_module_host.h — S1：单个用户模块的宿主
+//
+// 职责：把一个 Faust 产出的 .wasm（+ 元数据 JSON）变成一个可被音频线程调用的
+//       效果器节点。**不依赖 vital** —— 这样可以完全在 POC 里验证，S3 才用一层
+//       薄适配（SynthModule 子类）把它插进音频链。
+//
+// ---------------------------------------------------------------------------
+// 已验证并固化的三条硬机制（详见 WS_E_挂载点代码级验证_20260930.md §2）
+//   ① `$dsp = 0`：Faust wasm 不导出 new/malloc，DSP 对象常驻线性内存 [0, json.size)
+//   ② 宿主自划缓冲：json.size 之后由宿主规划「指针数组 + 样本缓冲」
+//   ③ `compute($dsp, n, $in, $out)` 的 $in/$out 是**指向指针数组的指针**
+//
+// 另外两条产品化必须处理的：
+//   ④ 参数 index = DSP 结构体**内存字节偏移**（JSON item.index），不是 UI 声明顺序
+//   ⑤ Faust wasm 会把部分数学函数留给宿主实现（env._tanhf 等）→ 必须挂 linker
+//      白名单（libm_shim.h），且**加载前预检**，不能等实例化失败
+// ---------------------------------------------------------------------------
+//
+// 线程模型（与 vital 的约定一致）：
+//   · loadFromFile / prepare / unprepare   → 非音频线程
+//   · setParameter / setTargetGain         → 任意线程（只写原子）
+//   · process / reset                      → 仅音频线程
+//   · 参数值在 process 的**块边界**统一下发到 DSP（避免中途改值造成撕裂/爆音）
+// ============================================================================
+
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "wasmtime.h"
+
+namespace errasynth {
+
+// Faust JSON `ui` 里的一个**可调**参数（hslider / vslider / nentry / checkbox）
+struct UserParamInfo {
+  std::string address;      // "/user_fx/drive" —— 稳定标识，存档/调制都该用它
+  std::string label;        // "drive"       —— UI 显示
+  std::string shortname;
+  std::string varname;      // "fHslider2"   —— Faust 生成的 C 标识符
+  int32_t     index = -1;   // ★ DSP 结构体内存字节偏移 = JSON item.index
+  float       init  = 0.f;
+  float       min   = 0.f;
+  float       max   = 1.f;
+  float       step  = 0.01f;
+  bool        is_bool = false;   // checkbox
+  bool        is_int  = false;   // checkbox / step==1 的 nentry
+
+  // UI 归一化（0..1）↔ DSP 真实值互转
+  float toNormalized(float v) const {
+    const float span = max - min;
+    return (span > 1e-12f) ? (v - min) / span : 0.f;
+  }
+  float fromNormalized(float t) const {
+    float v = min + t * (max - min);
+    if (v < min) v = min;
+    if (v > max) v = max;
+    return v;
+  }
+};
+
+// bargraph（只读表头，S1 只解析不使用，留给后续做 UI 表头）
+struct UserMeterInfo {
+  std::string address;
+  std::string label;
+  std::string shortname;
+  int32_t     index = -1;
+  float       min = 0.f;
+  float       max = 1.f;
+};
+
+struct UserModuleInfo {
+  std::string name;
+  std::string compile_options;
+  int32_t     dsp_size    = 0;    // JSON `size` —— DSP 状态区字节数，布局的起点
+  int32_t     dsp_inputs  = 0;
+  int32_t     dsp_outputs = 0;
+
+  // 运行期
+  double sample_rate = 0.0;       // 实际喂给 Faust init() 的采样率（含 oversample）
+  int    channels    = 0;         // 宿主侧通道数
+  int    oversample  = 1;
+  int    instances   = 0;         // 造了几个 wasm 实例（1 或 channels）
+  size_t wasm_bytes  = 0;
+  size_t memory_bytes = 0;        // 首个实例的线性内存大小
+};
+
+class UserModuleHost {
+ public:
+  static constexpr int kMaxChannels = 8;
+
+  UserModuleHost();
+  ~UserModuleHost();
+
+  UserModuleHost(const UserModuleHost&) = delete;
+  UserModuleHost& operator=(const UserModuleHost&) = delete;
+
+  // ======================= 非音频线程 =======================
+
+  // 加载模块。json_meta 必须是 Faust 随 .wasm 一起产出的元数据 JSON —— 缺了它
+  // 就不知道 DSP 状态区多大，无法安全布局（fail loud，不猜）。
+  bool loadFromBytes(const uint8_t* wasm, size_t size, const std::string& json_meta);
+  bool loadFromFile(const std::string& wasm_path, const std::string& json_path);
+
+  // 布局线性内存 + init(sample_rate * oversample) + 预热 + 清状态
+  bool prepare(double sample_rate, int max_block_size, int channels, int oversample = 1);
+  void unprepare();
+
+  bool isLoaded() const { return module_ != nullptr; }
+  bool isPrepared() const { return prepared_; }
+
+  // ======================= 参数 =======================
+
+  int numParameters() const { return static_cast<int>(params_.size()); }
+  const UserParamInfo& parameterInfo(int i) const { return params_[i]; }
+  const std::vector<UserParamInfo>& parameters() const { return params_; }
+  const std::vector<UserMeterInfo>& meters() const { return meters_; }
+
+  // 按 address（"/user_fx/drive"）或 label（"drive"）或 varname 找参数序号；找不到 -1
+  int findParameter(const std::string& address_or_label) const;
+
+  // 写：只存原子值，process 的块边界才下发到 DSP（RT 安全，任意线程可调）
+  void  setParameter(int i, float value);
+  bool  setParameterByName(const std::string& name, float value);
+  void  setParameterNormalized(int i, float t) {
+    if (i >= 0 && i < numParameters()) setParameter(i, params_[i].fromNormalized(t));
+  }
+
+  // 读：返回**已下发**的值（音频线程视角），不适合做 UI 回显；UI 回显用 pendingValue
+  float parameterValue(int i) const {
+    return (i >= 0 && i < static_cast<int>(param_applied_.size())) ? param_applied_[i] : 0.f;
+  }
+  // 读：最近一次写入的期望值（UI 回显用）
+  float pendingValue(int i) const {
+    if (!param_values_ || i < 0 || i >= numParameters()) return 0.f;
+    return param_values_[i].load(std::memory_order_relaxed);
+  }
+  float pendingValueByName(const std::string& name) const {
+    const int i = findParameter(name); return (i >= 0) ? pendingValue(i) : 0.f;
+  }
+
+  // ======================= 音频线程 =======================
+
+  // 就地处理：in/out 是 num_channels 条 planar 缓冲。
+  // out 允许与 in 相同（内部先整块读进 wasm 内存，再写 out）。
+  void process(const float* const* in, float* const* out, int num_samples);
+
+  // 只清 DSP 状态（instanceClear），不动内存布局
+  void reset();
+
+  // ======================= 淡入淡出（增删不爆音）=======================
+
+  void  setTargetGain(float g);
+  void  setRampSeconds(double seconds);
+  // 直接把当前增益按到某个值（仅在模块尚未被音频线程处理时安全）
+  void  snapGain(float g);
+  float targetGain() const { return target_gain_.load(std::memory_order_relaxed); }
+  float currentGain() const { return current_gain_; }
+  // 已完全静音且目标也是静音 → 机架可以把它从链里摘掉
+  bool  isSilent() const {
+    return current_gain_ <= 0.f && target_gain_.load(std::memory_order_relaxed) <= 0.f;
+  }
+
+  // ======================= 机架协作 =======================
+
+  int  id() const { return id_; }
+  void setId(int v) { id_ = v; }
+
+  void requestRemove() { remove_requested_.store(true, std::memory_order_release); setTargetGain(0.f); }
+  bool isRemoveRequested() const { return remove_requested_.load(std::memory_order_acquire); }
+
+  void markDetached(uint64_t block) {
+    detached_at_block_.store(block, std::memory_order_relaxed);
+    detached_.store(true, std::memory_order_release);
+  }
+  bool     isDetached() const { return detached_.load(std::memory_order_acquire); }
+  uint64_t detachedAtBlock() const { return detached_at_block_.load(std::memory_order_relaxed); }
+
+  // ======================= 诊断 =======================
+
+  const UserModuleInfo& info() const { return info_; }
+  const std::string& lastError() const { return error_; }
+  const std::vector<std::string>& warnings() const { return warnings_; }
+  std::string describe() const;
+
+ private:
+  struct Channel;
+
+  bool parseMetadata(const std::string& json_meta);
+  // 加载前预检 import 段：把**所有**不合格符号一次性列出来（原则 3）
+  bool preflightImports(std::string* error) const;
+  bool buildChannels(std::string* error);
+  void destroyChannels();
+  void pushParameterToDsp(int ch_index, int param, float value);
+  void applyParameterChanges();
+  void preheat(int times);
+
+  // ---- 元数据 ----
+  UserModuleInfo             info_;
+  std::vector<UserParamInfo> params_;
+  std::vector<UserMeterInfo> meters_;
+
+  // ---- wasm ----
+  std::vector<uint8_t>         wasm_bytes_;
+  wasmtime_module_t*           module_ = nullptr;
+  wasmtime_linker_t*           linker_ = nullptr;
+  std::vector<std::unique_ptr<Channel>> channels_;
+
+  int    max_block_size_ = 128;
+  bool   prepared_ = false;
+  double sample_rate_ = 48000.0;
+  int    oversample_amount_ = 1;
+  int    num_channels_ = 0;
+
+  // ---- 参数当前值（GUI 写 / 音频读）----
+  // 用堆数组而不是 vector：std::atomic 既不可拷贝也不可移动，
+  // vector<atomic<T>> 的 resize/赋值在 MSVC 上过不了编译。
+  std::unique_ptr<std::atomic<float>[]> param_values_;
+  std::vector<float>                    param_applied_;   // 仅音频线程访问
+  std::vector<float>                    gain_curve_;      // 仅音频线程访问
+  std::vector<int>                      changed_;         // 仅音频线程访问（已 reserve）
+  std::vector<const float*>             wet_ptrs_;        // 宿主通道 → 湿信号缓冲
+
+  // ---- 增益斜坡 ----
+  std::atomic<float> target_gain_{1.f};
+  float current_gain_ = 1.f;
+  int   ramp_samples_ = 512;
+  float ramp_step_ = 1.f / 512.f;
+
+  // ---- 机架协作 ----
+  std::atomic<bool>     remove_requested_{false};
+  std::atomic<bool>     detached_{false};
+  std::atomic<uint64_t> detached_at_block_{0};
+  int                   id_ = -1;
+
+  std::string              error_;
+  std::vector<std::string> warnings_;
+};
+
+}  // namespace errasynth
