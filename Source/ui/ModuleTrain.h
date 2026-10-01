@@ -1488,7 +1488,11 @@ namespace osui
         static constexpr int kTrainSecondaryH = 38; // dial 27 + caption 11
         static constexpr int kTrainChipH = 24;
         static constexpr int kTrainInputH = 16;
-        static constexpr int kTrainTabH = 22;
+        // No kTrainTabH here: the header strip's height belongs to the page
+        // (ModuleTrainPage::kTrainTabH), which is the one that lays it out.
+        // This class used to carry a second, unused copy at 22, which read as
+        // "the strip is 22 tall" while the page was handing out 34 - and the
+        // 70 below is stated in terms of the page's number, not this one.
 
         // The two header lines the train lays out above every column: the name
         // strip's line and the strip that says what the column is showing. The
@@ -1497,15 +1501,6 @@ namespace osui
         // so the pictures all start at the same y whatever each column has up
         // there.
         //
-        // 70 = 26 (ModuleTrainPage::kTrainNameH) + 4 (the page's gap) + 34
-        // (kTrainTabH) + 4. Written out rather than composed from this class's
-        // kTrainGap, which is 3 - the row gaps inside a column, not the page's
-        // - and would quietly give 66 and a four-pixel error at the top of
-        // every picture. It has to match ModuleTrainPage::resized().
-        //
-        // The strip grew from 22 to 34 (see PairTabs::kTabStripH) so the FILTER
-        // tabs' two rows fit; every column reserves the same header whether or
-        // not it carries a group line, so the pictures still line up.
         static constexpr int kTrainHeaderH = 70;
 
         // Clear space between the input chips and the group chip when they
@@ -1606,27 +1601,31 @@ namespace osui
         {
             auto r = getLocalBounds().reduced (3, 0);
 
-            // The name row is two lines tall, and every column's header is
-            // built from the same two: the module's name chip on top, its group
-            // tab strip underneath.
+            // The name row and the header strip, as two rectangles at the top.
             //
-            // It used to be one line, and the group strip - where a column had
-            // one - was laid out inside that column instead, under its name.
-            // The picture is placed from the top, so that put the columns out
-            // of step by exactly the height of the furniture: FILTER, whose
-            // second strip is a group selector, drew its waveform 25px lower
-            // than the three oscillators, and the four tops did not line up.
-            // Two shared lines means the pictures all start at the same y, and
-            // the strip is drawn at the same level in every column that has
-            // one. Both lines are the same height as the merged column's own
-            // tab row (kTrainTabH), so a merged column's two strips are
-            // identical in size and a standalone column's strip lines up with
-            // them.
+            // They are measured here ONLY to hand layoutStrip() the geometry it
+            // draws the name chips and the strips into. The columns are NOT
+            // pushed below them: a column's own coordinates start at the top of
+            // the page and it skips the header itself (kTrainHeaderH in
+            // ModuleColumn::resized). Pushing the column down as well - which is
+            // what this did - made every column skip the header twice, and the
+            // 70px of dead space above the picture that left is what the eye
+            // read as "why is there so much empty room up there".
+            //
+            // Both lines are the same height as a column's own tab row
+            // (kTrainTabH), so a merged column's two strips are identical in
+            // size and a standalone column's strip lines up with them.
             auto strip = r.removeFromTop (kTrainNameH);
             r.removeFromTop (kTrainGap);
             auto groupRow = r.removeFromTop (kTrainTabH);
             r.removeFromTop (kTrainGap);
-            r.reduce (0, 2);
+
+            // The columns get the whole page, not what is left under the
+            // header: their own removeFromTop(kTrainHeaderH) is what reserves
+            // that room, and they have to start at the same y the name chips
+            // and strips in layoutStrip() are placed against, or the two
+            // coordinate systems disagree by the height of the header.
+            auto colArea = getLocalBounds().reduced (3, 0);
 
             // The sketch's widths, with any leftover pixel spread over the
             // widest columns rather than left as a ragged gap on the right.
@@ -1640,13 +1639,13 @@ namespace osui
             int widthsTotal = 0;
             for (int w : widths_)
                 widthsTotal += w;
-            const int slack = juce::jmax (0, r.getWidth() - gapTotal - widthsTotal);
-            int x = r.getX();
+            const int slack = juce::jmax (0, colArea.getWidth() - gapTotal - widthsTotal);
+            int x = colArea.getX();
             for (int i = 0; i < n; ++i)
             {
                 const int wide = wideCount();
                 const int w = widths_[(size_t) i] + (i < wide ? slack / wide : 0);
-                columns_[(size_t) i]->setBounds (x, r.getY(), w, r.getHeight());
+                columns_[(size_t) i]->setBounds (x, colArea.getY(), w, colArea.getHeight());
                 x += w + kTrainGap;
             }
 
