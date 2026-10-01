@@ -19,6 +19,7 @@ namespace osui
 {
 class AiPage;   // defined in AiPage.h, owned by the tabs
 class FxPedalsPage;   // defined in FxPedals.h, owned by the tabs
+class UserModulesPage;   // defined in UserModulesPage.h, owned by the tabs
 }
 
 // ============================================================================
@@ -502,6 +503,7 @@ private:
     osui::ParamPage* samplePage_ = nullptr;        // owned by the tabs
     osui::AiPage* aiPage_ = nullptr;               // owned by the tabs
     osui::MatrixPage* matrixPage_ = nullptr;   // owned by the tabs
+    osui::UserModulesPage* modulesPage_ = nullptr;   // owned by the tabs
     // The mapping report is an overlay inside the editor's own bounds rather
     // than a window of its own - see the note in ImportReportPanel.h.
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;

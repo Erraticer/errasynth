@@ -57,7 +57,14 @@ target_sources(ErraSynth PRIVATE
     Source/ControlServer_Note.cpp
     # the ErraSynth editor: every control on it is generated from the engine's
     # parameter table, so no parameter can be left without one
-    Source/ui/ErraSynthEditor.cpp)
+    Source/ui/ErraSynthEditor.cpp
+
+    # ---- user modules: wasm DSP the engine did not ship with ----
+    # The vital-side wire is src/synthesis/modules/user_module_rack.* (compiled
+    # into ErraSynthEngine); these two are the runtime behind it.  wasmtime is
+    # linked statically further down, so no extra DLL travels with the plugin.
+    Source/usermod/user_module_host.cpp
+    Source/usermod/wasm_module_chain.cpp)
 
 # ---- Vital's own editor (GPLv3, (c) Matt Tytel) ----
 # Reused verbatim instead of hand-rolling a GUI: it already covers all 794 engine
@@ -258,6 +265,44 @@ endforeach()
 #               no-op stub so the interface compiles without firebase
 set(ERRA_SYNTH_LAYER_DEFS __SSE2__=1 NO_AUTH=1)
 
+# ---- shared compile options ----
+# /utf-8 is not a style choice here, it is a correctness fix, and it fixes a whole
+# class of them at once.
+#
+# Several sources in this project carry non-ASCII characters -- em dashes and
+# Chinese in comments, and Chinese in the diagnostic strings in Source/usermod/.
+# They are all UTF-8 without a BOM, so MSVC decodes them with the system code page
+# (936 here) instead of UTF-8.  That mis-decoding does not stay inside comments,
+# because a three-byte UTF-8 character covers 1.5 DBCS pairs: the pair alignment
+# drifts, and when it drifts so that a character's last byte lands next to a
+# newline, MSVC consumes the two as one DBCS character and EATS THE NEWLINE.  The
+# following line is then swallowed into the comment above it.
+#
+# That is exactly what happened to Source/usermod/user_module_host.h, whose comment
+# at line 39 ends in a full-width ')' U+FF08 ... EF BC 89 + 0A: the 'struct
+# UserParamInfo {' on the next line became part of the comment, the struct never
+# opened, and the cascade came out as
+#   error C2270: "fromNormalized": 非成员函数上不允许修饰符
+#   error C2059: 语法错误: "return"
+# i.e. a missing brace, reported as a dozen errors in the wrong places.
+#
+# /utf-8 = /source-charset:utf-8 /execution-charset:utf-8, so the source is decoded
+# correctly AND narrow literals are still emitted as UTF-8 bytes -- which is what
+# the Chinese strings need, since they reach the UI through juce::String, and JUCE
+# reads char* as UTF-8.  A UTF-8 BOM would fix the decoding but convert those
+# literals to code page 936, i.e. mojibake in the UI.  Do not "simplify" this to a
+# BOM.
+#
+# Verified before enabling: all 3079 .c/.cpp/.h files this target compiles (vital,
+# Source/, JUCE, the vendored wasmtime headers) decode as valid UTF-8, so nothing
+# is relying on the code page.  Checked 2026-10-01; re-check if third-party sources
+# are added.
+if(MSVC)
+    set(ERRA_SYNTH_LAYER_OPTIONS /utf-8)
+else()
+    set(ERRA_SYNTH_LAYER_OPTIONS)
+endif()
+
 # ---- errasynth_data / errasynth_dsp: real static libraries (rounds 2 and 3) ----
 # Round 1 made the file ownership explicit but kept a single compiled target.
 # Round 2 promoted the bottom layer to a real library.  Round 3 finishes the DSP
@@ -372,6 +417,7 @@ function(erra_add_engine_library name link_with)
         JUCE_MODULE_AVAILABLE_juce_gui_extra=1
         JUCE_MODULE_AVAILABLE_juce_opengl=1
         JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
+    target_compile_options(${name} PRIVATE ${ERRA_SYNTH_LAYER_OPTIONS})
     if(link_with)
         # Only the sibling engine archives - never a juce:: target (see above).
         target_link_libraries(${name} PRIVATE ${link_with})
@@ -436,6 +482,11 @@ erra_add_engine_library(ErraSynthEngine
 
 target_include_directories(ErraSynth PRIVATE ${ERRA_SYNTH_LAYER_INCLUDES})
 
+# Same /utf-8 as the engine archives -- this target is where Source/*.cpp and
+# Source/ui/*.h compile, and those carry non-ASCII comments too.  See the long
+# note next to ERRA_SYNTH_LAYER_OPTIONS.
+target_compile_options(ErraSynth PRIVATE ${ERRA_SYNTH_LAYER_OPTIONS})
+
 # MSVC x64: vital's poly_values.h checks __SSE2__ in #elif (MSVC doesn't define it)
 target_compile_definitions(ErraSynth PRIVATE __SSE2__=1)
 
@@ -478,3 +529,39 @@ target_link_libraries(ErraSynth
             ErraSynthBinaryData
     PUBLIC juce::juce_recommended_config_flags)
 # NOTE: LTO flags removed for now - speeds up iteration and avoids LTCG link crashes.
+
+# ---- wasmtime: the user module runtime ----
+# The wasmtime C API, vendored under third_party/wasmtime/.  *.lib is gitignored
+# (see .gitignore), so a fresh clone has to drop the library in by hand — see
+# third_party/wasmtime/README.md for where it comes from and which build to take.
+#
+# Static rather than the DLL: a VST3 bundle would otherwise have to ship
+# wasmtime.dll beside the plugin and rely on the host's loader finding it.
+#
+# The "min" build that ships next to the full one is NOT usable here: it undefines
+# WASMTIME_FEATURE_CRANELIFT and WASMTIME_FEATURE_WINCH, so wasmtime_module_new is
+# compiled out entirely (module.h gates it on WASMTIME_FEATURE_COMPILER) and no
+# module can ever be loaded.  Measured, not assumed.
+set(ERRA_WASMTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wasmtime")
+find_library(ERRA_WASMTIME_LIB NAMES wasmtime
+             PATHS "${ERRA_WASMTIME_DIR}/lib" NO_DEFAULT_PATH)
+
+if(NOT ERRA_WASMTIME_LIB)
+    message(FATAL_ERROR
+        "wasmtime.lib not found in ${ERRA_WASMTIME_DIR}/lib.\n"
+        "It is gitignored - see third_party/wasmtime/README.md for how to obtain it.")
+endif()
+
+target_include_directories(ErraSynth PRIVATE
+    "${ERRA_WASMTIME_DIR}/include"
+    # wasm_module_chain.h / UserModulesPage.h include these flat
+    Source/usermod)
+
+# The wasmtime headers declare dllimport/export unless these are emptied, which is
+# what the C API's own build instructions do for a static link.
+target_compile_definitions(ErraSynth PRIVATE WASM_API_EXTERN= WASI_API_EXTERN=)
+
+target_link_libraries(ErraSynth PRIVATE
+    ${ERRA_WASMTIME_LIB}
+    # Windows system libraries wasmtime's static library needs.
+    ws2_32 advapi32 userenv ntdll shell32 ole32 bcrypt)

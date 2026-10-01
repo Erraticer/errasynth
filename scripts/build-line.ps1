@@ -33,7 +33,12 @@ $sdk  = "C:\Program Files (x86)\Windows Kits\10"
 $sdkv = "10.0.26100.0"
 $env:INCLUDE = "$msvc\include;$sdk\Include\$sdkv\ucrt;$sdk\Include\$sdkv\shared;$sdk\Include\$sdkv\um;$sdk\Include\$sdkv\winrt;$sdk\Include\$sdkv\cppwinrt"
 $env:LIB     = "$msvc\lib\x64;$sdk\Lib\$sdkv\ucrt\x64;$sdk\Lib\$sdkv\um\x64"
-$env:PATH    = "$msvc\bin\Hostx64\x64;$env:PATH"
+# rc.exe and mt.exe live in the SDK's bin, not MSVC's.  Without this a cold
+# configure dies with
+#   RC Pass 1: command "rc /fo ..." failed  --rc=rc --mt=CMAKE_MT-NOTFOUND
+# which reads like a broken toolchain but is just a missing directory on PATH.
+# (merged from ws/module-api a0f9a4e)
+$env:PATH    = "$msvc\bin\Hostx64\x64;$sdk\bin\$sdkv\x64;$env:PATH"
 $tools = "C:\Users\weixi\.workbuddy\binaries\python\envs\default\Scripts"
 $ninja = Join-Path $tools "ninja.exe"
 $cmake = Join-Path $tools "cmake.exe"

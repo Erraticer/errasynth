@@ -13,6 +13,7 @@
 #include "synth_gui_interface.h"
 #include "synth_parameters.h"
 #include "load_save.h"
+#include "user_module_rack.h"   // vital::UserModuleRack — the wire in the audio path
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -103,7 +104,13 @@ ErraSynthAudioProcessor::ErraSynthAudioProcessor()
     setUpHostParameters();
 }
 
-ErraSynthAudioProcessor::~ErraSynthAudioProcessor() = default;
+ErraSynthAudioProcessor::~ErraSynthAudioProcessor()
+{
+    // The engine's rack holds a raw pointer to userChain, so the pointer has to
+    // go before either object does.  detach first; the unique_ptr members then
+    // tear down in declaration order (chain, then engine).
+    detachUserModuleChain();
+}
 
 void ErraSynthAudioProcessor::setUpHostParameters()
 {
@@ -541,7 +548,56 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int)
         lastRate = sampleRate;
     }
 
+    // Idempotent, and not the first branch's job alone: a host calls
+    // prepareToPlay() again after releaseResources(), and the chain has to be
+    // re-attached then too.  setChain() re-prepares only on an actual change.
+    attachUserModuleChain();
+
     ensureControlServer();
+}
+
+// ================= user modules (wasm DSP) =================
+//  The rack lives in the engine (sound_engine.cpp, position B2) and knows only
+//  vital::UserModuleChain.  The runtime that implements it is ErraSynth's, so
+//  the wiring happens here: build the chain once the engine exists, hand it
+//  over, and take it back before either object dies.
+//
+//  Message thread.  setChain() stores the pointer and prepares the chain at the
+//  rate the engine is already running at (see UserModuleRack), so there is
+//  nothing to size here.
+//
+//  The rack is looked up BY ENGINE POINTER, not through a SoundEngine member.
+//  This tree contains two classes called vital::SoundEngine with different
+//  member layouts -- one in effects_engine/, one in synth_engine/ -- and both
+//  which header a file sees and which implementation links are accidents of
+//  include order and archive member order respectively.  Calling a member on it
+//  from here would compile against one layout and run against the other.  The
+//  pointer is only ever an identity key, so no layout is involved.  See the note
+//  in modules/user_module_rack.h.
+void ErraSynthAudioProcessor::attachUserModuleChain()
+{
+    if (vital == nullptr)
+        return;
+
+    vital::UserModuleRack* rack = vital::findUserModuleRack (vital->getEngine());
+    if (rack == nullptr)
+        return;
+
+    if (userChain == nullptr)
+        userChain = std::make_unique<errasynth::WasmModuleChain>();
+
+    rack->setChain (userChain.get());
+}
+
+void ErraSynthAudioProcessor::detachUserModuleChain()
+{
+    // Reachable with vital == nullptr: releaseResources() can run before the
+    // first prepareToPlay().
+    if (vital == nullptr)
+        return;
+
+    if (vital::UserModuleRack* rack = vital::findUserModuleRack (vital->getEngine()))
+        rack->setChain (nullptr);
 }
 
 // ================= preset import =================

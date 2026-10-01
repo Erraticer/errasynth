@@ -2,6 +2,7 @@
 #include "AiPage.h"
 #include "FxPedals.h"
 #include "ImportReport.h"
+#include "UserModulesPage.h"
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
 // ============================================================================
@@ -1916,6 +1917,16 @@ void ErraSynthEditor::buildPages()
         aiPage_ = new osui::AiPage (proc_, *server);
         tabs_.addTab ("AI", osui::kPageBg, aiPage_, true);
     }
+
+    // ---- USER MODULES -------------------------------------------------------
+    //  The bench for the wasm module path: load a .wasm, turn its knobs, hear
+    //  it. Unlike AI this tab is unconditional - it needs nothing but the
+    //  engine, because the modules are just files the user picks. The rack it
+    //  drives is already in the audio path (sound_engine.cpp, position B2);
+    //  until something is loaded it is a wire, so the tab costs nothing when
+    //  unused.
+    modulesPage_ = new osui::UserModulesPage (proc_);
+    tabs_.addTab ("MODULES", osui::kPageBg, modulesPage_, true);
 }
 
 void ErraSynthEditor::timerCallback()

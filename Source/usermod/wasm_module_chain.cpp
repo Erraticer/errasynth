@@ -1,0 +1,301 @@
+// ============================================================================
+//  wasm_module_chain.cpp
+// ============================================================================
+
+#include "wasm_module_chain.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace errasynth {
+
+WasmModuleChain::WasmModuleChain() {
+  // The audio thread must never realloc, so the chain array gets its full
+  // capacity up front and insert/erase stay inside it forever after.
+  active_.reserve(kMaxModules);
+}
+
+WasmModuleChain::~WasmModuleChain() {
+  // Precondition: audio has stopped.  Same contract every audio component here
+  // assumes.  Destructing a UserModuleHost tears down a wasmtime store, which is
+  // not something to do while a block is in flight.
+  std::lock_guard<std::mutex> lock(api_mutex_);
+  owned_.clear();
+}
+
+// ---------------------------------------------------------------------------
+void WasmModuleChain::prepare(double sample_rate, int max_block_size, int oversample_amount) {
+  std::lock_guard<std::mutex> lock(api_mutex_);
+  error_.clear();
+
+  if (max_block_size <= 0) {
+    error_ = "invalid block size";
+    return;
+  }
+  if (oversample_amount <= 0)
+    oversample_amount = 1;
+
+  sample_rate_    = sample_rate > 0.0 ? sample_rate : 48000.0;
+  max_block_size_ = max_block_size;
+  oversample_     = oversample_amount;
+
+  buf_a_.assign(static_cast<size_t>(kMaxChannels),
+                std::vector<float>(static_cast<size_t>(max_block_size_), 0.f));
+  buf_b_.assign(static_cast<size_t>(kMaxChannels),
+                std::vector<float>(static_cast<size_t>(max_block_size_), 0.f));
+
+  // Modules already loaded are re-prepared at the new rate.  This is what makes
+  // switching the engine's oversampling land inside the user's DSP instead of
+  // leaving it running at the old rate.
+  for (auto& host : owned_) {
+    if (!host->prepare(sample_rate_, max_block_size_, kMaxChannels, oversample_))
+      error_ = "re-prepare failed: " + host->lastError();
+  }
+
+  active_.clear();
+  active_.reserve(kMaxModules);
+  active_count_.store(0, std::memory_order_release);
+
+  prepared_ = true;
+}
+
+// ---------------------------------------------------------------------------
+int WasmModuleChain::addModule(std::unique_ptr<UserModuleHost> host, int insert_index) {
+  std::lock_guard<std::mutex> lock(api_mutex_);
+  error_.clear();
+
+  if (!prepared_) { error_ = "chain not prepared"; return -1; }
+  if (!host) { error_ = "null module"; return -1; }
+  if (!host->isLoaded()) { error_ = "module not loaded: " + host->lastError(); return -1; }
+  if (owned_.size() >= static_cast<size_t>(kMaxModules)) {
+    error_ = "module limit reached (" + std::to_string(kMaxModules) + ")";
+    return -1;
+  }
+
+  // All the expensive work happens here, on the message thread: instantiate,
+  // lay out memory, init, preheat.
+  if (!host->prepare(sample_rate_, max_block_size_, kMaxChannels, oversample_)) {
+    error_ = "prepare failed: " + host->lastError();
+    return -1;
+  }
+
+  const int id = next_id_++;
+  host->setId(id);
+  host->setRampSeconds(ramp_seconds_);
+  // Enter silent; the audio thread raises the target to 1 and the fade runs.
+  host->snapGain(0.f);
+
+  UserModuleHost* raw = host.get();
+  owned_.push_back(std::move(host));
+
+  Command command;
+  command.kind  = kCmdAdd;
+  command.host  = raw;
+  command.index = insert_index;
+  if (!pushCommand(command)) {
+    owned_.pop_back();   // queue full — roll back; the unique_ptr destroys it
+    error_ = "command queue full (audio thread not consuming?), try again";
+    return -1;
+  }
+  return id;
+}
+
+bool WasmModuleChain::removeModule(int id) {
+  std::lock_guard<std::mutex> lock(api_mutex_);
+  error_.clear();
+  for (auto& host : owned_) {
+    if (host->id() == id) {
+      // Flag and mute only.  The audio thread detaches it once the fade is done.
+      host->requestRemove();
+      return true;
+    }
+  }
+  error_ = "no module with id=" + std::to_string(id);
+  return false;
+}
+
+int WasmModuleChain::collectGarbage() {
+  std::lock_guard<std::mutex> lock(api_mutex_);
+  const uint64_t blocks = block_count_.load(std::memory_order_acquire);
+  int freed = 0;
+  for (auto it = owned_.begin(); it != owned_.end();) {
+    UserModuleHost* host = it->get();
+    // Detached, and two more blocks have gone by since: the audio thread cannot
+    // still be holding a pointer to it, so destroying it here is safe.
+    if (host->isDetached() && blocks >= host->detachedAtBlock() + 2) {
+      it = owned_.erase(it);   // the real free: wasmtime_store_delete and friends
+      ++freed;
+    }
+    else {
+      ++it;
+    }
+  }
+  return freed;
+}
+
+void WasmModuleChain::clear() {
+  std::lock_guard<std::mutex> lock(api_mutex_);
+  owned_.clear();
+  active_.clear();
+  active_count_.store(0, std::memory_order_release);
+  q_head_.store(0, std::memory_order_relaxed);
+  q_tail_.store(0, std::memory_order_relaxed);
+  error_.clear();
+}
+
+int WasmModuleChain::ownedModuleCount() const {
+  std::lock_guard<std::mutex> lock(api_mutex_);
+  return static_cast<int>(owned_.size());
+}
+
+std::vector<std::pair<int, UserModuleHost*>> WasmModuleChain::modules() const {
+  std::lock_guard<std::mutex> lock(api_mutex_);
+  std::vector<std::pair<int, UserModuleHost*>> result;
+  result.reserve(owned_.size());
+  for (const auto& host : owned_)
+    result.emplace_back(host->id(), host.get());
+  return result;
+}
+
+std::vector<int> WasmModuleChain::activeModuleIds() const {
+  const int n = active_count_.load(std::memory_order_acquire);
+  std::vector<int> ids(static_cast<size_t>(std::max(0, std::min(n, kMaxModules))));
+  for (size_t i = 0; i < ids.size(); ++i)
+    ids[i] = active_ids_[i];
+  return ids;
+}
+
+// ---------------------------------------------------------------------------
+// Lock-free SPSC queue
+// ---------------------------------------------------------------------------
+bool WasmModuleChain::pushCommand(const Command& command) {
+  const uint32_t head = q_head_.load(std::memory_order_relaxed);
+  if (head - q_tail_.load(std::memory_order_acquire) >= static_cast<uint32_t>(kQueueSize))
+    return false;
+  queue_[head % kQueueSize] = command;
+  q_head_.store(head + 1, std::memory_order_release);
+  return true;
+}
+
+bool WasmModuleChain::popCommand(Command& out) {
+  const uint32_t tail = q_tail_.load(std::memory_order_relaxed);
+  if (tail == q_head_.load(std::memory_order_acquire))
+    return false;
+  out = queue_[tail % kQueueSize];
+  q_tail_.store(tail + 1, std::memory_order_release);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Audio thread
+// ---------------------------------------------------------------------------
+void WasmModuleChain::applyCommands() {
+  Command command;
+  while (popCommand(command)) {
+    if (command.kind != kCmdAdd || command.host == nullptr)
+      continue;
+    if (active_.size() >= static_cast<size_t>(kMaxModules))
+      continue;   // capacity guard
+
+    int index = command.index;
+    if (index < 0 || index > static_cast<int>(active_.size()))
+      index = static_cast<int>(active_.size());
+    active_.insert(active_.begin() + index, command.host);   // reserved: no alloc
+
+    // If it was already asked to go away, do not fade it in only to fade it out.
+    if (!command.host->isRemoveRequested())
+      command.host->setTargetGain(1.f);
+  }
+}
+
+void WasmModuleChain::publishActive() {
+  const int n = static_cast<int>(active_.size());
+  for (int i = 0; i < n && i < kMaxModules; ++i)
+    active_ids_[i] = active_[i]->id();
+  active_count_.store(n, std::memory_order_release);
+}
+
+void WasmModuleChain::process(const float* const* audio_in, float* const* audio_out,
+                              int num_samples) {
+  if (!prepared_ || num_samples <= 0)
+    return;
+  if (num_samples > max_block_size_)
+    num_samples = max_block_size_;
+
+  const int channels = kMaxChannels;
+  const size_t bytes = static_cast<size_t>(num_samples) * sizeof(float);
+
+  // ---- 1) apply structural changes at the block boundary (the only place
+  //         active_ is modified) ----
+  applyCommands();
+
+  // ---- 2) run the chain through ping-pong buffers ----
+  if (active_.empty()) {
+    for (int c = 0; c < channels; ++c)
+      if (audio_out[c] != audio_in[c])
+        std::memcpy(audio_out[c], audio_in[c], bytes);
+  }
+  else {
+    const float* current[kMaxChannels];
+    float*       next[kMaxChannels];
+    for (int c = 0; c < channels; ++c)
+      current[c] = audio_in[c];
+
+    bool current_is_a = true;
+    for (size_t i = 0; i < active_.size(); ++i) {
+      for (int c = 0; c < channels; ++c)
+        next[c] = (current_is_a ? buf_a_[c] : buf_b_[c]).data();
+      active_[i]->process(current, next, num_samples);
+      for (int c = 0; c < channels; ++c)
+        current[c] = next[c];
+      current_is_a = !current_is_a;
+    }
+    for (int c = 0; c < channels; ++c)
+      std::memcpy(audio_out[c], current[c], bytes);
+  }
+
+  // ---- 3) advance the block counter and detach anything that has faded out ----
+  const uint64_t blocks = block_count_.fetch_add(1, std::memory_order_acq_rel) + 1;
+
+  bool changed = false;
+  for (size_t i = 0; i < active_.size();) {
+    UserModuleHost* host = active_[i];
+    if (host->isRemoveRequested() && host->isSilent()) {
+      host->markDetached(blocks);
+      active_.erase(active_.begin() + i);   // already pure pass-through, so no click
+      changed = true;
+    }
+    else {
+      ++i;
+    }
+  }
+  if (changed || active_count_.load(std::memory_order_relaxed) != static_cast<int>(active_.size()))
+    publishActive();
+}
+
+void WasmModuleChain::reset() {
+  for (size_t i = 0; i < active_.size(); ++i)
+    active_[i]->reset();
+}
+
+// ---------------------------------------------------------------------------
+std::string WasmModuleChain::describe() const {
+  std::string s = "usermod: ch=" + std::to_string(kMaxChannels) +
+                  " block<=" + std::to_string(max_block_size_) +
+                  " ovs=" + std::to_string(oversample_) +
+                  " sr=" + std::to_string(static_cast<long long>(sample_rate_)) +
+                  " active=" + std::to_string(activeModuleCount()) +
+                  " owned=" + std::to_string(ownedModuleCount()) +
+                  " queue=" + std::to_string(queueDepth());
+  const std::vector<int> ids = activeModuleIds();
+  s += " | chain=[";
+  for (size_t i = 0; i < ids.size(); ++i) {
+    if (i)
+      s += "->";
+    s += std::to_string(ids[i]);
+  }
+  s += "]";
+  return s;
+}
+
+}  // namespace errasynth

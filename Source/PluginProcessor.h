@@ -19,6 +19,9 @@ class ControlServer;
 // Same division of labour Vital's own plugin uses (src/plugin/synth_plugin.{h,cpp}),
 // except there the AudioProcessor *is* the SynthBase. We keep them separate so
 // ErraSynth stays free to layer preset import on top.
+#include "wasm_module_chain.h"   // errasynth::WasmModuleChain — the user module DSP
+
+// ================= engine wrapper =================
 class VitalEngine : public HeadlessSynth
 {
 public:
@@ -60,7 +63,7 @@ public:
     ~ErraSynthAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override { detachUserModuleChain(); }
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -233,6 +236,11 @@ public:
     int getControlPort() const;                // 0 when the server is off
     ControlServer* getControlServer() const { return controlServer.get(); }
 
+    // ---- user modules (wasm DSP) ----
+    //  Built and owned here rather than by the editor, so it survives the editor
+    //  being closed and reopened.  Null until the engine has been prepared.
+    errasynth::WasmModuleChain* getUserModuleChain() const { return userChain.get(); }
+
     // Serum's external wavetable / noise library (".../Serum Presets"). A preset
     // only stores a reference into it, so the folder has to be located at import.
     // Serum 2 has its own library, laid out the same way. Vital's is the native
@@ -255,12 +263,15 @@ private:
     void setUpHostParameters();                // one ValueBridge per engine control
     void ensureVitalReady (double sampleRate = 0.0);
     void ensureControlServer();
+    void attachUserModuleChain();              // message thread; must follow ensureVitalReady
+    void detachUserModuleChain();              // message thread; must precede userChain's death
     bool failImport (const juce::String& why);
     bool succeedImport (const juce::String& what);
 
     void handleAsyncUpdate() override;         // flush pending host notifications
 
     std::unique_ptr<VitalEngine> vital;
+    std::unique_ptr<errasynth::WasmModuleChain> userChain;
     bool vitalInitialised = false;
     bool inPresetLoad = false;                 // suppress host writes while loading
     double lastRate = 0.0;
