@@ -18,11 +18,13 @@ VST3_SRC="$SRC/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3"
 VST2_SRC="$SRC/VST/ErraSynth.dll"
 EXE_SRC="$SRC/Standalone/ErraSynth.exe"
 
-# Destination 1+2 are "flat" folders: dll/vst3/exe sitting side by side,
-# which is the layout the user's other products use.
+# Single flat folder: dll/vst3/exe sitting side by side, which is the layout
+# the user's other products use.
+# NOTE 2026-10-01: "D:/Plugins/Erraticer/ErraSynth" was a byte-identical
+# duplicate of this one, so FL listed the plugin twice (ErraSynth +
+# ErraSynth_2). It has been removed; do not add it back.
 FLAT_DIRS=(
   "D:/errasynth"
-  "D:/Plugins/Erraticer/ErraSynth"
 )
 # Destination 3 is the standard VST3 bundle form.
 BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/ErraSynth.vst3/Contents/x86_64-win"

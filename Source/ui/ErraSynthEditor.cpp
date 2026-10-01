@@ -1769,14 +1769,20 @@ void ErraSynthEditor::buildPages()
 
         // Same bookkeeping the panel pages do: the catch-all on the SETUP
         // overlay must not offer a second copy of anything the train placed.
-        // A merged column names its rows index-free, so its names count once
-        // per tab, each under that tab's prefix.
+        // A column names its rows index-free - ModuleColumn::buildRows stamps
+        // the prefix on when it builds them - so the claim has to derive the
+        // same prefix here. For a merged column that is the active tab's
+        // ("filter_1_"); for an unpaired one it is its enable parameter's stem
+        // ("osc_1_on" -> "osc_1_"), which is what ModuleColumn::activePrefix
+        // does (ModuleTrain.h). Claiming the bare name instead - "transpose"
+        // rather than "osc_1_transpose" - matches nothing in the engine, so
+        // every row the train drew also grew a second, always-visible copy in
+        // the MORE catch-all.
         for (const auto& spec : osui::sourceColumns())
         {
-            std::vector<std::string> prefixes { std::string() };
+            std::vector<std::string> prefixes;
             if (! spec.tabs.empty())
             {
-                prefixes.clear();
                 for (const auto& tab : spec.tabs)
                     prefixes.push_back (tab.second);
                 claimed.insert (spec.tabs.front().second + "on");
@@ -1784,6 +1790,9 @@ void ErraSynthEditor::buildPages()
             }
             else if (! spec.onParam.empty())
             {
+                const std::string& stem = spec.onParam;
+                if (stem.size() > 2 && stem.compare (stem.size() - 2, 2, "on") == 0)
+                    prefixes.push_back (stem.substr (0, stem.size() - 2));
                 claimed.insert (spec.onParam);
             }
 

@@ -164,6 +164,77 @@ def bodies_of(text):
     return out
 
 
+COLSPEC = re.compile(r"inline ColumnSpec\s+(\w+)\s*\([^)]*\)\s*\n?\s*\{")
+TRAIN = re.compile(r"std::vector<ColumnSpec>\s+sourceColumns\s*\([^)]*\)\s*\n?\s*\{(.*?)\n\s*\}",
+                   re.S)
+CALL = re.compile(r"\b(\w+)\s*\(\s*(\d*)\s*\)")
+TAB_PREFIX = re.compile(r'\{\s*"[^"]*"\s*,\s*"([a-z0-9_]+_)"\s*\}')
+
+
+def train_claim(text, claimed):
+    """Claim the source train's ColumnSpec rows under the prefix each column
+    stamps on them.
+
+    The train is the one layout that does NOT write its rows through
+    withPrefix(): they sit bare in the ColumnSpec and
+    ModuleColumn::buildRows stamps the prefix on at build time (PanelLayouts.h
+    says as much at oscColumn). This parser did not reproduce that stamping, so
+    every row was read as a literal name - "transpose" rather than
+    "osc_1_transpose" - matched nothing in the engine, and the whole train came
+    out as living in MORE.
+
+    The prefix is read from the same place the column takes it: the tab list
+    for a merged column, the factory's own name plus its call index otherwise.
+    """
+    src = TRAIN.search(text)
+    if src is None:
+        return
+    factories = {}
+    for m in COLSPEC.finditer(text):
+        start = text.index("{", m.end() - 1)
+        depth, i = 0, start
+        while i < len(text):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    factories[m.group(1)] = text[start:i + 1]
+                    break
+            i += 1
+
+    for call, arg in CALL.findall(src.group(1)):
+        if call not in factories:
+            continue
+        body = factories[call]
+        tabs = TAB_PREFIX.findall(body)
+        if tabs:
+            prefixes = tabs
+        else:
+            stem = call[:-len("Column")] if call.endswith("Column") else call
+            stem = re.sub(r"(?<!^)(?=[A-Z])", "_", stem).lower()
+            prefixes = ["%s_%s_" % (stem, arg) if arg else "%s_" % stem]
+
+        for pre in prefixes:
+            for tail in QUOTED.findall(body):
+                # A trailing underscore is a prefix rather than a parameter,
+                # and `on` / `<stem>_on` is the enable switch the panel builds
+                # itself. Tested exactly: "spectral_unison" ends in "on" and is
+                # a perfectly ordinary knob.
+                if tail.endswith("_") or tail == "on" or tail.endswith("_on"):
+                    continue
+                # A routing name - the filter's input chips carry
+                # "osc_1_destination" and friends - is not a row of this
+                # column; mixLayout() claims it. Stamping the column's prefix
+                # on it would invent a name and then report the layout as
+                # naming a control the engine lacks. Tested on the suffix
+                # rather than on the prefix: "filter_input" and "random_phase"
+                # are ordinary rows and also start with a module word.
+                if tail.endswith("_destination"):
+                    continue
+                claimed.setdefault(pre + tail, set()).add(call)
+
+
 # What the local `p` (or the `prefix` argument) expands to. The effect layouts
 # all hold a literal; the indexed ones build it from their index argument.
 def prefixes_for(func, arg, local_p):
@@ -227,6 +298,8 @@ def layout_claim():
         for name in QUOTED.findall(rest):
             if not name.endswith("_"):
                 claimed.setdefault(name, set()).add(func)
+
+    train_claim(text, claimed)
 
     return claimed, unknown
 

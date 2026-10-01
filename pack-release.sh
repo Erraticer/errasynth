@@ -4,14 +4,31 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Build tree: override with ERRA_BUILD_TREE for per-line worktrees, same
-# convention as sync-build.sh (e.g. ERRA_BUILD_TREE="D:/osb-agent-preset").
+
+# Build tree: the directory holding the artefacts. Override with ERRA_BUILD_TREE
+# for per-line worktrees, same convention as sync-build.sh
+# (e.g. ERRA_BUILD_TREE="D:/osb-agent-preset").
 ART="${ERRA_BUILD_TREE:-C:/osb}/ErraSynth_artefacts/Release"
 
-VERSION=$(sed -n 's/^project(ErraSynth VERSION \(.*\))$/\1/p' "$ROOT/CMakeLists.txt" | head -1)
-HASH=$(git -C "$ROOT" rev-parse --short HEAD)
-BRANCH=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)
+# Source tree: the checkout those artefacts were built FROM. For a per-line build
+# this is the worktree, not $ROOT. Defaults to $ROOT, so building main in C:/osb
+# and packing from main needs no extra arguments.
+SRC_TREE="${ERRA_SOURCE_TREE:-$ROOT}"
+
+VERSION=$(sed -n 's/^project(ErraSynth VERSION \(.*\))$/\1/p' "$SRC_TREE/CMakeLists.txt" | head -1)
+HASH=$(git -C "$SRC_TREE" rev-parse --short HEAD)
+BRANCH=$(git -C "$SRC_TREE" rev-parse --abbrev-ref HEAD)
 DATE=$(date +%Y-%m-%d)
+
+# Uncommitted work is not a commit. A folder named after a hash that never
+# contained this code is a trap for whoever opens it a week later, so say
+# "dirty" out loud instead of implying a provenance the hash cannot back up.
+if [ -n "$(git -C "$SRC_TREE" status --porcelain 2>/dev/null || true)" ]; then
+  DIRTY="_dirty"
+else
+  DIRTY=""
+fi
+
 # Which editor got built into these artefacts. Two builds of the same commit
 # differ only by this, so the folder has to say which one it is or the two are
 # indistinguishable a week later.
@@ -21,7 +38,7 @@ case "${UI:-OFF}" in
   ON|1|TRUE|true) UI_TAG="_officialui" ;;
   *)              UI_TAG="" ;;
 esac
-DIR="$ROOT/releases/ErraSynth_v${VERSION}_${HASH}_${DATE}${UI_TAG}"
+DIR="$ROOT/releases/ErraSynth_v${VERSION}_${HASH}_${DATE}${UI_TAG}${DIRTY}"
 
 if [ -e "$DIR" ]; then
   echo "REFUSING to overwrite existing release folder:"
@@ -45,8 +62,10 @@ BUILD_TIME=$(date "+%Y-%m-%d %H:%M")
 cat > "$DIR/VERSION.txt" <<EOF
 ErraSynth release
 version:    $VERSION
-git commit: $HASH ($BRANCH)
+git commit: $HASH ($BRANCH)${DIRTY:+  [working tree had uncommitted changes]}
 built:      $BUILD_TIME
+source:     $SRC_TREE
+artefacts:  $ART
 EOF
 
 cat > "$DIR/README.txt" <<'EOF'
