@@ -87,32 +87,31 @@ namespace fxpedals
         const char* prefix;
         Accent accent;
         Layout (*layout)();
-        bool onOscPage;     // FILTER FX: edited on the OSC page, not here
         std::vector<const char*> face;  // the 2x2 shown on an unselected pedal
     };
 
     inline const std::vector<PedalSpec>& pedalSpecs()
     {
         static const std::vector<PedalSpec> specs = {
-            { "DIST",  "distortion",        "distortion_",        kAccentDistort, distortionLayout,        false,
+            { "DIST",  "distortion",        "distortion_",        kAccentDistort, distortionLayout,
               { "distortion_drive", "distortion_mix", "distortion_filter_cutoff", "distortion_filter_resonance" } },
-            { "CHOR",  "chorus",            "chorus_",            kAccentFx,      chorusLayout,            false,
+            { "CHOR",  "chorus",            "chorus_",            kAccentFx,      chorusLayout,
               { "chorus_frequency", "chorus_feedback", "chorus_voices", "chorus_dry_wet" } },
-            { "FLAN",  "flanger",           "flanger_",           kAccentFx,      flangerLayout,           false,
+            { "FLAN",  "flanger",           "flanger_",           kAccentFx,      flangerLayout,
               { "flanger_frequency", "flanger_feedback", "flanger_mod_depth", "flanger_dry_wet" } },
-            { "PHAS",  "phaser",            "phaser_",            kAccentFx,      phaserLayout,            false,
+            { "PHAS",  "phaser",            "phaser_",            kAccentFx,      phaserLayout,
               { "phaser_frequency", "phaser_feedback", "phaser_mod_depth", "phaser_dry_wet" } },
-            { "COMP",  "compressor",        "compressor_",        kAccentComp,    compressorLayout,        false,
+            { "COMP",  "compressor",        "compressor_",        kAccentComp,    compressorLayout,
               { "compressor_attack", "compressor_release", "compressor_mix", "compressor_enabled_bands" } },
-            { "EQ",    "eq",                "eq_",                kAccentEq,      equalizerLayout,         false,
+            { "EQ",    "eq",                "eq_",                kAccentEq,      equalizerLayout,
               { "eq_low_gain", "eq_band_gain", "eq_high_gain", "eq_band_cutoff" } },
-            { "DELAY", "delay",             "delay_",             kAccentDelay,   delayLayout,             false,
+            { "DELAY", "delay",             "delay_",             kAccentDelay,   delayLayout,
               { "delay_frequency", "delay_feedback", "delay_dry_wet", "delay_filter_cutoff" } },
-            { "REV",   "reverb",            "reverb_",            kAccentReverb,  reverbLayout,            false,
+            { "REV",   "reverb",            "reverb_",            kAccentReverb,  reverbLayout,
               { "reverb_decay_time", "reverb_size", "reverb_stereo_width", "reverb_dry_wet" } },
-            { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentFx,      frequencyShifterLayout,  false,
+            { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentFx,      frequencyShifterLayout,
               { "frequency_shifter_shift", "frequency_shifter_feedback", "frequency_shifter_width", "frequency_shifter_dry_wet" } },
-            { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFx,      filterFxLayout,          false,
+            { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFx,      filterFxLayout,
               { "filter_fx_cutoff", "filter_fx_resonance", "filter_fx_drive", "filter_fx_mix" } },
         };
         return specs;
@@ -227,8 +226,7 @@ namespace fxpedals
             }
 
             setTooltip (juce::String (spec.title)
-                        + (spec.onOscPage ? juce::String (" - edited on the OSC page")
-                                          : juce::String (" - click to select, drag to reorder")));
+                        + " - click to select, drag to reorder");
 
             // The expanded grid has no stage in the current layout; keep the
             // cells (cheap, invisible, zero-sized) for the next redesign.
@@ -237,12 +235,16 @@ namespace fxpedals
         }
 
         int effectIndex() const { return fxpedals::chainEffectIndex (spec_.vitalName); }
-        bool draggable() const { return ! spec_.onOscPage; }
+        // Every pedal on this page is draggable: the one exception used to be
+        // FILTER FX, which was edited on the OSC train and drew a signpost
+        // here instead of knobs. That column is gone, FILTER FX is a pedal
+        // like the rest, and PedalSpec::onOscPage went with the column.
+        bool draggable() const { return true; }
         const char* title() const { return spec_.title; }
 
         // For the strip's test trace: where the LED sits on screen, asked of
-        // the LED itself rather than re-derived, or (-1, -1) on a pedal that
-        // has none (the FILTER FX signpost).
+        // the LED itself rather than re-derived, or (-1, -1) on a pedal whose
+        // module has no "*_on" control in the engine and therefore no LED.
         juce::Point<int> ledScreenPoint() const
         {
             return led_ != nullptr ? led_->getScreenBounds().getCentre()
@@ -308,7 +310,7 @@ namespace fxpedals
             name_.setBounds (r.removeFromBottom (24).reduced (3, 2));
             auto body = r.withTrimmedTop (18);
 
-            if (spec_.onOscPage || spec_.layout == nullptr)
+            if (spec_.layout == nullptr)
                 return;
             layoutGrid (faceCells_, body, 2, 46);
         }
@@ -549,8 +551,13 @@ namespace fxpedals
             return 0;
         }
 
-        // Widths: the signpost (FILTER FX) stays narrow and the pedals share
-        // what is left equally, so the whole chain always fits the strip.
+        // The chain shares the strip equally, so it always fits.
+        //
+        // There used to be a second width here: FILTER FX was a narrow signpost
+        // (kSignpostW) that could not be dragged because its controls lived on
+        // the OSC train. That column is gone and FILTER FX is an ordinary
+        // pedal, so every entry takes the same width and the whole loop below
+        // is a straight division.
         void layoutPedals()
         {
             dumpedSlots_ = false;   // whatever was published no longer holds
@@ -559,28 +566,17 @@ namespace fxpedals
                 return;
             const int gap = 5;
             const int pad = 4;
-            int dragCount = 0;
-            int taken = pad * 2 + gap * (n - 1);
-            for (int idx : chain_)
-            {
-                if (pedalAt (idx).draggable())
-                    ++dragCount;
-                else
-                    taken += kSignpostW;
-            }
-            const int pedalW = dragCount > 0
-                ? juce::jmax (kPedalW, (getWidth() - taken) / dragCount)
-                : kPedalW;
+            const int taken = pad * 2 + gap * (n - 1);
+            const int pedalW = juce::jmax (kPedalW, (getWidth() - taken) / n);
 
             int x = pad;
             slots_.clear();
             for (int i = 0; i < n; ++i)
             {
                 auto& ped = pedalAt (chain_[(size_t) i]);
-                const int w = ped.draggable() ? pedalW : kSignpostW;
-                ped.setBounds (x, 0, w, getHeight());
-                slots_.push_back ({ (float) x, (float) w });
-                x += w + gap;
+                ped.setBounds (x, 0, pedalW, getHeight());
+                slots_.push_back ({ (float) x, (float) pedalW });
+                x += pedalW + gap;
             }
         }
 
@@ -655,7 +651,6 @@ namespace fxpedals
         struct Slot { float x; float w; };
 
         static constexpr int kPedalW      = 80;   // the equal-width face
-        static constexpr int kSignpostW   = 56;   // FILTER FX
 
         ErraSynthAudioProcessor& proc_;
         std::function<void (int)> onSelect_;
