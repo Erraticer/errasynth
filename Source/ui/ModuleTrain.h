@@ -600,18 +600,6 @@ namespace osui
             }
             syncTabState();
 
-            // The jump button's count is engine state: refresh it on the same
-            // poll that refreshes everything else, and only repaint on change.
-            if (summary_ != nullptr)
-            {
-                const int count = summary_();
-                if (count != summaryValue_)
-                {
-                    summaryValue_ = count;
-                    repaint();
-                }
-            }
-
             syncInputChips();
             syncStackCount();
             publishDests();
@@ -662,19 +650,6 @@ namespace osui
             for (auto& group : secondary_)
                 for (auto& c : group.row.cells)
                     matrix (c.comp, fn);
-        }
-
-        // A column with no engine view (FILTER FX) is not a picture hole: the
-        // editor turns its art area into a jump button into the FX page, and
-        // hands in the count of chain effects that are switched on, so the
-        // button says what the page holds before you go there.
-        void setJumpButton (std::function<void()> jump, std::function<int()> summary)
-        {
-            onActivate_ = std::move (jump);
-            summary_ = std::move (summary);
-            if (summary_ != nullptr)
-                summaryValue_ = summary_();
-            repaint();
         }
 
         void resized() override
@@ -839,23 +814,6 @@ namespace osui
             }
         }
 
-        void mouseEnter (const juce::MouseEvent& e) override { updateHover (e); }
-        void mouseMove (const juce::MouseEvent& e) override { updateHover (e); }
-        void mouseExit (const juce::MouseEvent&) override
-        {
-            setHover (false);
-            setMouseCursor (juce::MouseCursor::NormalCursor);
-        }
-        void mouseUp (const juce::MouseEvent& e) override
-        {
-            if (moddrag::traceEnabled())
-                moddrag::trace ("jump       mouseUp at " + e.position.toString()
-                                + "  art " + chainArt_.toString()
-                                + "  handler " + (onActivate_ ? "yes" : "no"));
-            if (onActivate_ != nullptr && chainArt_.contains (e.position.toInt()))
-                onActivate_();
-        }
-
         void paint (juce::Graphics& g) override
         {
             auto full = getLocalBounds().toFloat().reduced (0.5f);
@@ -863,18 +821,6 @@ namespace osui
             g.fillRoundedRectangle (full, 5.0f);
             g.setColour (accent_.base.withAlpha (moduleOn_ ? 0.35f : 0.12f));
             g.drawRoundedRectangle (full, 5.0f, 1.0f);
-
-            // No engine view to draw (FILTER FX): the module has no picture of
-            // its own, so the area is the jump button into the FX page - the
-            // schematic this used to draw read as a broken picture, and the
-            // "what is in the effects chain" question had no answer on screen.
-            if (view_ == nullptr)
-            {
-                if (onActivate_ != nullptr && chainArt_.getHeight() > 24)
-                    paintJumpButton (g);
-                else if (chainArt_.getHeight() > 24)
-                    paintChainArt (g);
-            }
 
             paintPitchBracket (g);
         }
@@ -908,71 +854,6 @@ namespace osui
             g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
             g.drawText ("PITCH", line, juce::Justification::centred, false);
         }
-
-    private:
-        void paintJumpButton (juce::Graphics& g)
-        {
-            auto r = chainArt_.toFloat().reduced (4.0f);
-
-            g.setColour (osui::kWidgetBg);
-            g.fillRoundedRectangle (r, 5.0f);
-            g.setColour (accent_.base.withAlpha (hover_ ? 0.85f : 0.30f));
-            g.drawRoundedRectangle (r, 5.0f, 1.0f);
-
-            g.setColour (accent_.base.withAlpha (hover_ ? 1.0f : 0.75f));
-            g.setFont (osui::labelFont (11.0f));
-            g.drawText ("FX", r.withHeight (16.0f), juce::Justification::centred, true);
-
-            // The count is the summary: how many of the chain's effects are
-            // switched on. An empty chain says so with a dash instead of a
-            // zero, which would not say whether the button worked.
-            auto middle = r.withTrimmedTop (16.0f).withTrimmedBottom (18.0f);
-            g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText);
-            g.setFont (juce::FontOptions (26.0f, juce::Font::bold));
-            g.drawText (summaryValue_ > 0 ? juce::String (summaryValue_) : juce::String ("--"),
-                        middle, juce::Justification::centred, true);
-
-            auto foot = r.removeFromBottom (18.0f);
-            g.setColour (osui::kBodyText.withAlpha (hover_ ? 0.95f : 0.55f));
-            g.setFont (osui::labelFont (9.0f));
-            g.drawText ("OPEN >", foot, juce::Justification::centred, true);
-        }
-
-        // The pre-button fallback: a column with no view and no jump handler
-        // still should not read as a hole.
-        void paintChainArt (juce::Graphics& g)
-        {
-            auto art = chainArt_.toFloat().reduced (10.0f, (float) (chainArt_.getHeight() / 3));
-            const float h = 14.0f;
-            auto a = art.withWidth (art.getWidth() * 0.40f).withHeight (h);
-            auto b = art.withRight (art.getRight()).withWidth (art.getWidth() * 0.40f)
-                        .withHeight (h).withX (art.getCentreX() - art.getWidth() * 0.20f);
-            g.setColour (accent_.base.withAlpha (0.20f));
-            g.fillRoundedRectangle (a, 3.0f);
-            g.fillRoundedRectangle (b, 3.0f);
-            g.setColour (accent_.base.withAlpha (0.45f));
-            g.drawText ("FILTER 1 + 2", a, juce::Justification::centred, true);
-            g.drawText ("CHAINED", b, juce::Justification::centred, true);
-            g.drawLine ({ a.getRight() + 2.0f, art.getCentreY(),
-                          b.getX() - 2.0f, art.getCentreY() }, 1.0f);
-        }
-
-        void updateHover (const juce::MouseEvent& e)
-        {
-            setHover (onActivate_ != nullptr && chainArt_.contains (e.position.toInt()));
-            setMouseCursor (hover_ ? juce::MouseCursor::PointingHandCursor
-                                   : juce::MouseCursor::NormalCursor);
-        }
-
-        void setHover (bool on)
-        {
-            if (on == hover_)
-                return;
-            hover_ = on;
-            repaint();
-        }
-
-    public:
 
         // Re-reads what the train's cells publish for the drag tests: a reader
         // aims at rectangles the app wrote, never at ones it re-derived.
@@ -1555,14 +1436,9 @@ namespace osui
         Row primary_;
         std::vector<Group> secondary_;
         juce::String selectedGroup_;
-        juce::Rectangle<int> chainArt_;
         // The TRANSPOSE + TUNE pair of an oscillator, wrapped in one "PITCH"
         // bracket. Empty for every other column. See resized().
         juce::Rectangle<int> pitchGroup_;
-        std::function<void()> onActivate_;
-        std::function<int()> summary_;
-        int summaryValue_ = 0;
-        bool hover_ = false;
         bool moduleOn_ = true;
         bool dumpedDests_ = false;
 
@@ -1681,17 +1557,6 @@ namespace osui
                 c->setShowInMatrixHandler (fn);
         }
 
-        // The FILTER FX column has no picture of its own: the editor turns it
-        // into a jump button into the FX page. Which page that is, and how the
-        // chain's live count is read, are the editor's business; this only
-        // finds the column and hands the callbacks over.
-        void setFxFxJumpHandler (std::function<void()> jump, std::function<int()> summary)
-        {
-            for (auto& c : columns_)
-                if (c->title() == "FILTER FX")
-                    c->setJumpButton (std::move (jump), std::move (summary));
-        }
-
         void resized() override
         {
             auto r = getLocalBounds().reduced (3, 0);
@@ -1752,7 +1617,11 @@ namespace osui
                 return std::make_unique<SampleView> (proc_);
             if (! spec.tabs.empty())
                 return std::make_unique<FilterResponseView> (proc_, 1);
-            return nullptr;     // FILTER FX: the column draws the chain art
+            // Every column in the train now has a view: OSC -> WaveView,
+            // SAMPLE -> SampleView, FILTER -> FilterResponseView. This branch
+            // is the guard for a future column that wants to draw its own art
+            // (the module's paint() already runs with no view_).
+            return nullptr;
         }
 
         void buildNameStrip()
