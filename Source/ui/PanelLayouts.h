@@ -81,8 +81,9 @@ namespace osui
 
     // ---- the source train (page ①) ------------------------------------------
     //
-    //  The OSC page is seven vertical columns - OSC 1..3, SAMPLE, FILTER 1..2
-    //  and FILTER FX - all visible at once, Serum-style. A column is not a
+    //  The OSC page is six vertical columns - OSC 1..3, FILTER 1..2 and
+    //  FILTER FX - all visible at once, Serum-style. (The SAMPLE column that
+    //  used to sit fourth became a page of its own; see samplePageLayout.) A column is not a
     //  ParamPanel: it is one fixed row of primary knobs, a chip-selected row of
     //  secondary knobs, and a picture above both. These specs describe that; the
     //  widget that consumes them lives in ModuleTrain.h.
@@ -146,15 +147,36 @@ namespace osui
             } };
     }
 
-    inline ColumnSpec sampleColumn()
+    // The sample engine no longer rides the OSC train. It is a page of its own
+    // now: the train's SAMPLE column spent a whole 104px column on two dials
+    // and a stub picture, while the module itself carries ten parameters - and
+    // the next round of work on it (multi-sample slots, per-slot envelopes)
+    // needs room the train cannot give. The column is gone; the parameters are
+    // all here, grouped the way SampleSource reads them: how it is triggered,
+    // how it is pitched, and where it sits in the mix.
+    //
+    // `sample_on` is NOT listed - it is handed to ParamPanel as the panel's
+    // switch (see the addPanel call), which is where the old column kept it.
+    // The routing control `sample_destination` is NOT here either: it belongs
+    // with the other destinations on the SETUP overlay's ROUTING panel, and a
+    // second copy of a routing switch is exactly the duplicate the claimed-
+    // parameter accounting exists to prevent.
+    //
+    // Every name is FULLY QUALIFIED. This is a ParamPanel layout, not a
+    // ModuleColumn spec: ModuleColumn::buildRows stamps the column's prefix on
+    // the bare names it is given, but ParamPanel hands each name straight to
+    // the engine's control table. Bare "loop" matches nothing there, and a row
+    // whose every name misses is dropped silently - which is how the first cut
+    // of this page came up with a header, a switch and no controls at all.
+    inline Layout samplePageLayout()
     {
-        // Prefix-free for the same reason as oscColumn: the column stamps it.
-        return { "SAMPLE", "sample_on",
-            { "level", "pan" },
-            {
-                { "SAMPLE", { "transpose", "tune", "transpose_quantize" } },
-                { "LOOP",   { "keytrack", "loop", "bounce", "random_phase" } },
-            } };
+        return {
+            { "PLAYBACK", { "sample_loop", "sample_bounce", "sample_keytrack",
+                            "sample_random_phase" }, 4 },
+            { "PITCH",    { "sample_transpose", "sample_tune",
+                            "sample_transpose_quantize" }, 3 },
+            { "OUTPUT",   { "sample_level", "sample_pan" }, 2 },
+        };
     }
 
     // The two filters share one column. Serum and vital both put filter 1 and
@@ -214,24 +236,26 @@ namespace osui
             } };
     }
 
-    // The six columns of the train, in signal-flow order. The widths are the
-    // sketch's, adjusted for the merged filter: three oscillators get the most,
-    // the sample is narrow, the single filter column carries both filters, and
-    // the fx module gets the least.
+    // The source train used to be seven columns: OSC 1..3, SAMPLE, the merged
+    // FILTER pair and FILTER FX. The SAMPLE column is gone - the sample engine
+    // has a page of its own now (samplePageLayout, below) - so the train is the
+    // six columns that are actually sources you layer: three oscillators, the
+    // two-in-one filter, and the fx module.
     inline std::vector<ColumnSpec> sourceColumns()
     {
-        return { oscColumn (1), oscColumn (2), oscColumn (3), sampleColumn(),
+        return { oscColumn (1), oscColumn (2), oscColumn (3),
                  filterPairColumn(), filterFxColumn() };
     }
 
-    // The six columns of the train, in signal-flow order. The train is a fixed
-    // 1054px wide at the window's design size, so these are proportions rather
-    // than a sketch: three oscillators carry the most knobs, the sample is
-    // narrow, the single filter column carries both filters, and the fx module
-    // needs room for a two-chip group row.
+    // The train is a fixed 1054px wide at the window's design size, so these are
+    // proportions rather than a sketch: three oscillators carry the most knobs,
+    // the single filter column carries both filters, and the fx module needs
+    // room for a two-chip group row. The SAMPLE column's 104px went to the
+    // oscillators when it left, so each grows by 34 - they have the widest rows
+    // (six knobs) and were the ones the old split starved.
     inline std::vector<int> sourceColumnWidths()
     {
-        return { 156, 156, 156, 104, 200, 132 };
+        return { 190, 190, 190, 200, 132 };
     }
 
     // The MIX page is where the routing controls live once the train takes the

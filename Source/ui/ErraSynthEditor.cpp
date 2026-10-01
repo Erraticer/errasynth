@@ -1735,9 +1735,11 @@ void ErraSynthEditor::buildPages()
         claim (osui::dockLayoutFor (source));
 
     // ---- OSC ---------------------------------------------------------------
-    //  The train: seven columns - OSC 1..3, SAMPLE, FILTER 1..2, FILTER FX -
-    //  all on screen at once, each with its own picture, a fixed row of primary
-    //  knobs and a chip-selected row of secondary ones. The old shape kept four
+    //  The train: six columns - OSC 1..3, FILTER 1..2, FILTER FX - all on
+    //  screen at once, each with its own picture, a fixed row of primary knobs
+    //  and a chip-selected row of secondary ones. (The SAMPLE column that used
+    //  to sit between OSC 3 and FILTER became a page of its own - see below.)
+    //  The old shape kept four
     //  pictures pinned and switched the knobs behind a tab strip, which worked
     //  only because every module's knobs got the page's full width; the column
     //  layout buys the filters into the same glance as the oscillators, and the
@@ -1812,6 +1814,32 @@ void ErraSynthEditor::buildPages()
         // the MORE catch-all and grows a second, always-visible copy there.
         for (int i = 1; i <= 3; ++i)
             claimed.insert ("osc_" + std::to_string (i) + "_view_2d");
+    }
+
+    // ---- SAMPLE ------------------------------------------------------------
+    //  The sample engine used to be the fourth column of the OSC train, where
+    //  it had 104px, a stub picture and two dials - the rest of its ten
+    //  parameters were only reachable through the chips under it. It is a page
+    //  of its own now: a plain ParamPage, the same shape the SETUP overlay
+    //  uses, so nothing new had to be built to give it room. `sample_on` is
+    //  the panel's switch; everything else is the layout's rows. The editor
+    //  claims the same parameters here that the train used to claim for its
+    //  column, so the MORE catch-all on SETUP still does not grow a second
+    //  copy of them.
+    {
+        samplePage_ = new osui::ParamPage (proc_);
+        samplePage_->addPanel ("SAMPLE", osui::samplePageLayout(), osui::kAccentOsc,
+                               "sample_on");
+        tabs_.addTab ("SAMPLE", osui::kPageBg, samplePage_, true);
+
+        // Mirrors the train's old bookkeeping: the panel's switch, then every
+        // row. The layout names are already fully qualified, so they go in
+        // as-is - the train could derive a prefix because its rows were
+        // prefix-free, but a ParamPanel layout carries no such convention.
+        claimed.insert ("sample_on");
+        for (const auto& group : osui::samplePageLayout())
+            for (const auto& name : group.params)
+                claimed.insert (name);
     }
 
     // ---- FX ----------------------------------------------------------------
@@ -1903,6 +1931,9 @@ void ErraSynthEditor::timerCallback()
 
     for (auto* p : fxPedalPages_)
         p->syncFromEngine();
+
+    if (samplePage_ != nullptr)
+        samplePage_->syncFromEngine();
 
     dock_.syncFromEngine();
 
