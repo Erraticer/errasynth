@@ -75,11 +75,27 @@ namespace osui
         // The module's own name comes off the front of a caption, so a cell in
         // the CHORUS panel reads "RATE" rather than "CHORUS RATE". The rule
         // below drops one leading token, which is right for every module whose
-        // name is a single word. The frequency shifter's name is two, so it is
-        // taken off here and the generic drop is skipped for it - without this
-        // its captions read "SHIFTER FEEDBACK" and are ellipsised in the cell.
-        const juce::String twoWordPrefix ("frequency_shifter_");
-        const bool prefixStripped = full.startsWith (twoWordPrefix);
+        // name is a single word. A module whose name is two words has to be
+        // taken off here as a whole, because the generic rule would drop only
+        // the first word and leave the second glued to the parameter:
+        //   frequency_shifter_feedback -> "SHIFTER FEEDBACK" (should be FEEDBACK)
+        //   filter_fx_style            -> "FX STYLE"         (should be STYLE)
+        // Both were ellipsised or run together in a narrow cell. The list is a
+        // plain prefix test rather than a lookup so adding a module costs one
+        // string, not a branch.
+        static constexpr const char* kTwoWordModulePrefixes[] = {
+            "frequency_shifter_",
+            "filter_fx_",
+        };
+
+        const juce::String twoWordPrefix ([] (const juce::String& s)
+        {
+            for (const char* p : kTwoWordModulePrefixes)
+                if (s.startsWith (p))
+                    return juce::String (p);
+            return juce::String();
+        } (full));
+        const bool prefixStripped = twoWordPrefix.isNotEmpty();
         if (prefixStripped)
             full = full.substring (twoWordPrefix.length());
 

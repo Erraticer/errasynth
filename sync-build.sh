@@ -14,7 +14,14 @@ set -u
 # Build tree: override with ERRA_BUILD_TREE env var for per-line worktrees
 # (e.g. ERRA_BUILD_TREE="D:/osb-agent-preset"). Default remains C:/osb (main).
 SRC="${ERRA_BUILD_TREE:-C:/osb}/ErraSynth_artefacts/Release"
-VST3_SRC="$SRC/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3"
+VST3_BUNDLE_SRC="$SRC/VST3/ErraSynth.vst3"
+VST3_SRC="$VST3_BUNDLE_SRC/Contents/x86_64-win/ErraSynth.vst3"
+# The bundle's descriptor. juce_vst3_helper writes it next to the binary, and
+# a host that finds no moduleinfo.json has to instantiate the module to learn
+# what it is - so it belongs in the installed bundle, not only in the build
+# tree. It was silently left behind until 2026-10-01 because BUNDLE_DIR below
+# names the x86_64-win subfolder and only ever copied the binary into it.
+MODULEINFO_SRC="$VST3_BUNDLE_SRC/Contents/Resources/moduleinfo.json"
 VST2_SRC="$SRC/VST/ErraSynth.dll"
 EXE_SRC="$SRC/Standalone/ErraSynth.exe"
 
@@ -29,7 +36,7 @@ FLAT_DIRS=(
 # Destination 3 is the standard VST3 bundle form.
 BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/ErraSynth.vst3/Contents/x86_64-win"
 
-for f in "$VST3_SRC" "$VST2_SRC" "$EXE_SRC"; do
+for f in "$VST3_SRC" "$MODULEINFO_SRC" "$VST2_SRC" "$EXE_SRC"; do
   if [ ! -f "$f" ]; then
     echo "ERROR: missing build artefact: $f" >&2
       echo "       build first:  cd /c/osb && ninja ErraSynth_All" >&2
@@ -76,6 +83,7 @@ for d in "${FLAT_DIRS[@]}"; do
   backup "$d/ErraSynth.exe"  "$tag"
 done
 backup "$BUNDLE_DIR/ErraSynth.vst3" "appdata-vst3bundle"
+backup "$(dirname "$BUNDLE_DIR")/Resources/moduleinfo.json" "appdata-vst3bundle"
 if [ "$backed_up" -gt 0 ]; then
   echo "  backup -> $BACKUP_DIR  ($backed_up files; rollback = copy back by name)"
 else
@@ -85,7 +93,13 @@ fi
 for d in "${FLAT_DIRS[@]}"; do copy_flat "$d"; done
 mkdir -p "$BUNDLE_DIR"
 cp -f "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3"
+# The descriptor goes one level up, beside x86_64-win, where the VST3 bundle
+# spec puts it - not into the binary folder with the .vst3.
+BUNDLE_RES_DIR="$(dirname "$BUNDLE_DIR")/Resources"
+mkdir -p "$BUNDLE_RES_DIR"
+cp -f "$MODULEINFO_SRC" "$BUNDLE_RES_DIR/moduleinfo.json"
 echo "  -> $BUNDLE_DIR (VST3 bundle)"
+echo "  -> $BUNDLE_RES_DIR/moduleinfo.json (bundle descriptor)"
 
 echo
 echo "verify (build output vs installed):"
@@ -108,6 +122,7 @@ for d in "${FLAT_DIRS[@]}"; do
   [ -f "$d/ErraSynth.exe" ] && check "$EXE_SRC" "$d/ErraSynth.exe"
 done
 check "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3"
+check "$MODULEINFO_SRC" "$BUNDLE_RES_DIR/moduleinfo.json"
 
 echo
 if [ "$fail" -eq 0 ]; then echo "all destinations match the build output"; else echo "MISMATCH - see FAIL lines above"; fi

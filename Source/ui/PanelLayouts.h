@@ -226,7 +226,17 @@ namespace osui
         return { "FILTER FX", "filter_fx_on",
             { "blend", "mix", "drive" },
             {
-                { "TYPE",    { "style", "model", "blend_transpose" } },
+                // Three parameters in a 132px column: the width rule gives
+                // five per row, which puts all three on one line of 44px cells.
+                // "BLEND TRANS" needs about twice that and runs under the next
+                // cell. Two per row gives 66px cells, and the third wraps.
+                //
+                // This is half of the fix for the caption collision the FX
+                // column used to show; the other half is in shortParamName,
+                // which was leaving the module's second word ("FX") glued to
+                // every parameter name. Width alone would have meant wider
+                // columns and fewer of them; the two together cost nothing.
+                { "TYPE",    { "style", "model", "blend_transpose" }, 2 },
                 // Eight parameters in a 132px column: at the width-derived five
                 // per row each dial would be 26px and its caption unreadable.
                 // Three per row gives 44px dials and three honest rows.
