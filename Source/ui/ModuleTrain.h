@@ -187,6 +187,19 @@ namespace osui
             // A dot was clicked: flip that module's enable switch.
             std::function<void (int)> onToggle;
 
+            // A merged column's tabs carry a power dot per module. The group
+            // selector reuses this strip for its WAVETABLE / UNISON / MORPH
+            // choice, where there is nothing to switch on and off - a group is
+            // a view of the same parameters, not a module that can be bypassed -
+            // so it turns the dot off and each tab is then the whole hit area.
+            void setDotsVisible (bool on)
+            {
+                if (on == dotsVisible_)
+                    return;
+                dotsVisible_ = on;
+                repaint();
+            }
+
             void setActive (int index)
             {
                 if (index == active_)
@@ -207,14 +220,16 @@ namespace osui
             // plus the padding either side of both. Measured rather than
             // divided, so "FILTER 1" and "FILTER 2" come out the same width
             // (they are the same length) without either being stretched to
-            // half a column.
+            // half a column. With the dots off there is no dot column to
+            // reserve, so the tab is narrower by exactly that much.
             int preferredWidth (int i) const
             {
                 if (i < 0 || i >= (int) tabs_.size())
                     return 0;
                 const juce::Font f = osui::labelFont (11.0f);
                 const float textW = f.getStringWidthFloat (tabs_[i]);
-                return (int) std::ceil (textW) + kTabPadX * 2 + kTabDotCol;
+                return (int) std::ceil (textW) + kTabPadX * 2
+                       + (dotsVisible_ ? kTabDotCol : 0);
             }
 
             void paint (juce::Graphics& g) override
@@ -245,24 +260,30 @@ namespace osui
 
                     // The dot is the module's power: filled when the module is
                     // in the sound, a hollow circle when it is switched out.
-                    auto dot = juce::Rectangle<float> (7.0f, 7.0f)
-                                   .withCentre ({ body.getRight() - kTabPadX - 3.5f,
-                                                  body.getCentreY() });
-                    if (on)
+                    // The group strip has no power to show, so it draws none.
+                    if (dotsVisible_)
                     {
-                        g.setColour (accent_.withAlpha (active ? 1.0f : 0.6f));
-                        g.fillEllipse (dot);
-                    }
-                    else
-                    {
-                        g.setColour (osui::kBodyText.withAlpha (0.45f));
-                        g.drawEllipse (dot, 1.0f);
+                        auto dot = juce::Rectangle<float> (7.0f, 7.0f)
+                                       .withCentre ({ body.getRight() - kTabPadX - 3.5f,
+                                                      body.getCentreY() });
+                        if (on)
+                        {
+                            g.setColour (accent_.withAlpha (active ? 1.0f : 0.6f));
+                            g.fillEllipse (dot);
+                        }
+                        else
+                        {
+                            g.setColour (osui::kBodyText.withAlpha (0.45f));
+                            g.drawEllipse (dot, 1.0f);
+                        }
                     }
 
                     g.setColour (active ? osui::kHeadingText : osui::kBodyText);
                     g.setFont (osui::labelFont (11.0f));
                     g.drawText (tabs_[i],
-                                cell.withTrimmedRight (kTabDotCol).withTrimmedLeft (kTabPadX),
+                                dotsVisible_
+                                    ? cell.withTrimmedRight (kTabDotCol).withTrimmedLeft (kTabPadX)
+                                    : cell.reduced (kTabPadX, 0),
                                 juce::Justification::centredLeft, true);
                 }
             }
@@ -273,9 +294,10 @@ namespace osui
                 if (i < 0)
                     return;
                 // The dot sits in the last ~16px of the tab: that square is the
-                // switch, the rest of the tab selects.
+                // switch, the rest of the tab selects. With the dots off there
+                // is no switch to reach and the whole tab selects.
                 const int dotLeft = tabRects()[(size_t) i].getRight() - 16;
-                if (e.x >= dotLeft)
+                if (dotsVisible_ && e.x >= dotLeft)
                 {
                     if (onToggle)
                         onToggle (i);
@@ -322,6 +344,7 @@ namespace osui
             juce::StringArray tabs_;
             std::vector<bool> on_;
             int active_ = 0;
+            bool dotsVisible_ = true;
 
             // Room either side of the label inside the pill.
             static constexpr int kTabPadX = 8;
@@ -419,6 +442,12 @@ namespace osui
         // other knob reads this one too. Only the unison group has a count, and
         // the read is skipped when the module is off - a disabled oscillator's
         // voice count is not what the chip is showing.
+        //
+        // Only the plain chip carries a stack count. The tab strip replaced it
+        // wherever there is more than one group, and a tab has no room for a
+        // number - the count would be sitting on top of the group name it is
+        // labelling. The strip's selected tab already says which group you are
+        // in, which is the question the count was there to half-answer.
         void syncStackCount()
         {
             if (groupChip_ == nullptr)
@@ -433,7 +462,7 @@ namespace osui
             // clears it, which is what the chip did for itself when there was a
             // chip per group.
             const bool unison = selectedGroup_ == "UNISON";
-            static_cast<train::Chip*> (groupChip_.get())->setStack (unison ? voices : 0);
+            groupChip_->setStack (unison ? voices : 0);
         }
 
         void setDropHintVisible (bool on)
@@ -522,14 +551,23 @@ namespace osui
             // picture's floor - routing is the question the picture raises, so
             // the answer belongs on its bottom edge, above the group chips.
             //
-            // The group chip shares this strip when the column has input chips,
-            // right-aligned against the left-hand routing row. They are the two
-            // questions the picture raises - "what feeds this filter" and "which
-            // response am I shaping" - and answering them on one line is what
-            // stops the chip row from being a mostly-empty band of its own. A
-            // column without input chips keeps the group chip on its own row.
+            // A plain group chip shares this strip when the column has input
+            // chips, right-aligned against the left-hand routing row. They are
+            // the two questions the picture raises - "what feeds this filter"
+            // and "which response am I shaping" - and answering them on one line
+            // is what stops the chip row from being a mostly-empty band of its
+            // own.
+            //
+            // The tab strip does NOT share it. That row is kTrainInputH (16px)
+            // tall, and a tab is a pill with padding around an 11px label: put
+            // one in 16px and it is a squeezed box competing with the routing
+            // chips for the same line, which is exactly the segmented-control
+            // look the strip replaced the menu to avoid. So a column showing
+            // tabs keeps the chips row for itself and the routing row above it
+            // stays a routing row.
             auto chips = r.removeFromTop (kTrainChipH);
-            const bool chipsShareInputRow = ! inputChips_.isEmpty() && groupChip_ != nullptr;
+            const bool chipsShareInputRow = ! inputChips_.isEmpty()
+                                            && groupChip_ != nullptr && groupTabs_ == nullptr;
 
             if (! inputChips_.isEmpty())
             {
@@ -783,6 +821,10 @@ namespace osui
                 moddrag::trace ("groupchip  " + selectedGroup_
                                 + "  groups " + juce::String (secondary_.size())
                                 + "  screen " + groupChip_->getScreenBounds().toString());
+            if (groupTabs_ != nullptr)
+                moddrag::trace ("grouptabs  " + selectedGroup_
+                                + "  groups " + juce::String (secondary_.size())
+                                + "  screen " + groupTabs_->getScreenBounds().toString());
             for (int i = 0; i < (int) spec_.inputToggles.size() && i < inputChips_.size(); ++i)
                 moddrag::trace ("inputchip  " + juce::String (spec_.inputToggles[(size_t) i].first)
                                 + "  screen " + inputChips_[i]->getScreenBounds().toString());
@@ -988,92 +1030,93 @@ namespace osui
         void refreshChips()
         {
             chips_.clear();
+            // Both shapes are rebuilt from scratch here; this runs again when a
+            // merged column switches tabs and the rows are named after the tab
+            // (selectTab -> buildRows -> refreshChips). Resetting both first
+            // means the unique_ptr that is about to be unused does not survive
+            // as a second live selector parented to this column.
+            groupChip_.reset();
+            groupTabs_.reset();
 
-            // One chip, not one per group.
+            // One group at a time, chosen from a strip of tabs.
             //
-            // Three chips side by side is a segmented control: every group is a
-            // button, and every button is equally loud, so the row says "there
-            // are three things here and none of them is the one you are looking
-            // at" - except for the one that is, which it says by filling itself
-            // in. That is a lot of pixels to answer a question the row below the
-            // chips already answers: the row *is* the current group, drawn.
+            // This used to be a single chip that opened a popup menu. The menu
+            // was the whole problem: which group you are in is the first thing
+            // the column should say, and a menu hides it behind a click and
+            // then shows the choices in a floating box that covers the picture
+            // you are looking at. Vital draws the same choice as the row of
+            // tabs it is - several names, one of them lit - and that is also
+            // what the merged column's own strip (FILTER 1 | FILTER 2) already
+            // does two pixels higher up.
             //
-            // So the chips collapse into the group's own name, and the other
-            // groups move into the menu behind it. The name is the state readout
-            // and the button at the same time, which is the same trade the
-            // single-column name strip makes and the same one every DAW's preset
-            // field makes. It also gives the row back to the knobs, which is the
-            // only thing in the column that was ever short of width.
+            // So the group chip becomes a PairTabs of the group names, with the
+            // power dots off (a group is a view of the parameters, not a module
+            // that can be bypassed). It is the same strip in both places now,
+            // which is the point: "these tabs switch what this column shows" is
+            // one idea, not two widgets that happen to be near each other.
             //
-            // The chip still carries the group's stack count when it is the
-            // unison group, because that count is the one thing about a group
-            // that is worth knowing without opening it.
-            groupChip_ = std::make_unique<train::Chip> (groupChipName(), accent_.base);
-            groupChip_->onClick = [this] { openGroupMenu(); };
-            groupChip_->setSelected (true);
-            groupChip_->setTooltip ("Click to pick another group of parameters");
-            addAndMakeVisible (*groupChip_);
+            // A column with a single group gets the plain name chip: one tab is
+            // a label with the affordance of a button and nothing behind it,
+            // and every column without a second group would wear one.
+            if (secondary_.size() > 1)
+            {
+                juce::StringArray labels;
+                for (const auto& group : secondary_)
+                    labels.add (group.title);
 
-            // The row *observes* the chip; the unique_ptr above owns it.
-            //
-            // This used to be chips_.add (groupChip_.get()) on an OwnedArray,
-            // which made two owners of one object. Members are destroyed in
-            // reverse declaration order and groupChip_ is declared after chips_,
-            // so the unique_ptr freed the chip first and the array was then left
-            // holding a dangling pointer - and deleting it a second time is what
-            // crashed FL on every minimise: the array's destructor walked its
-            // elements, dereferenced the freed chip's vtable pointer, and read
-            // from null (ErraSynth.dll+0x1CDD4E).
+                groupTabs_ = std::make_unique<train::PairTabs> (accent_.base, labels);
+                groupTabs_->setDotsVisible (false);
+                groupTabs_->onSelect = [this] (int i) { selectGroup (i); };
+                groupTabs_->setActive (selectedIndex());
+                addAndMakeVisible (*groupTabs_);
+            }
+            else
+            {
+                groupChip_ = std::make_unique<train::Chip> (groupChipName(), accent_.base);
+                groupChip_->setSelected (true);
+                addAndMakeVisible (*groupChip_);
+            }
+
+            // The row *observes* whichever strip was built; the unique_ptr above
+            // owns it. This used to be chips_.add (groupChip_.get()) on an
+            // OwnedArray, which made two owners of one object: members are
+            // destroyed in reverse declaration order and groupChip_ is declared
+            // after chips_, so the unique_ptr freed the chip first and the array
+            // was then left holding a dangling pointer - and deleting it a
+            // second time is what crashed FL on every minimise: the array's
+            // destructor walked its elements, dereferenced the freed chip's
+            // vtable pointer, and read from null (ErraSynth.dll+0x1CDD4E).
             //
             // A plain pointer list keeps the row enumerable for layout and
             // tracing without claiming ownership, so there is exactly one owner
             // and the order stops mattering.
-            chips_.add (groupChip_.get());
+            chips_.add (groupTabs_ != nullptr ? static_cast<juce::Component*> (groupTabs_.get())
+                                             : static_cast<juce::Component*> (groupChip_.get()));
 
             resized();
         }
 
-        // What the group chip says: the current group's name, and nothing when
-        // there is only one group to be in. A column whose secondary row never
-        // changes its contents has no use for a menu, and a chip that opens a
-        // menu with one entry is worse than no chip - so those columns get the
-        // name without the affordance, and a click that does nothing.
-        juce::String groupChipName() const
+        // Move the column onto another group of parameters. The rows are
+        // rebuilt by the same path the engine poll takes, so the strip only has
+        // to record the pick and ask for a re-layout.
+        void selectGroup (int index)
         {
-            if (secondary_.size() <= 1)
-                return selectedGroup_.isEmpty() ? juce::String() : selectedGroup_;
-
-            return selectedGroup_ + "  \xe2\x96\xbe";
+            if (index < 0 || index >= (int) secondary_.size())
+                return;
+            selectedGroup_ = secondary_[(size_t) index].title;
+            if (groupTabs_ != nullptr)
+                groupTabs_->setActive (index);
+            invalidateDests();
+            resized();
         }
 
-        void openGroupMenu()
+        // What the plain chip says: the current group's name. Only a column
+        // with a single group builds one now - everything with a choice draws
+        // the tab strip instead - so there is no chevron: the chip is a label,
+        // and a click on it does nothing because there is nowhere to go.
+        juce::String groupChipName() const
         {
-            if (secondary_.size() <= 1)
-                return;
-
-            juce::PopupMenu menu;
-            const int current = selectedIndex();
-            for (int i = 0; i < (int) secondary_.size(); ++i)
-                menu.addItem (i + 1, secondary_[(size_t) i].title, true, i == current);
-
-            menu.showMenuAsync (juce::PopupMenu::Options()
-                                    .withTargetComponent (groupChip_.get())
-                                    .withMinimumWidth (groupChip_ != nullptr
-                                                           ? groupChip_->getWidth() : 90),
-                                [this] (int result)
-                                {
-                                    if (result <= 0)
-                                        return;
-                                    selectedGroup_ = secondary_[(size_t) (result - 1)].title;
-                                    if (groupChip_ != nullptr)
-                                    {
-                                        groupChip_->setText (groupChipName());
-                                        static_cast<train::Chip*> (groupChip_.get())
-                                            ->setSelected (true);
-                                    }
-                                    invalidateDests();
-                                    resized();
-                                });
+            return selectedGroup_.isEmpty() ? juce::String() : selectedGroup_;
         }
 
         int selectedIndex() const
@@ -1143,6 +1186,20 @@ namespace osui
 
         void layoutChips (juce::Rectangle<int> area)
         {
+            // The tab strip takes the row it was given, edge to edge: its tabs
+            // are laid out left to right inside it and whatever is left over
+            // stays empty, so there is no width to divide here and no padding
+            // to add - the strip's own tab pad is already inside it.
+            if (groupTabs_ != nullptr)
+            {
+                groupTabs_->setBounds (area);
+                if (moddrag::traceEnabled())
+                    moddrag::trace ("grouptabs  " + selectedGroup_
+                                    + "  screen " + groupTabs_->getScreenBounds().toString()
+                                    + "  count " + juce::String ((int) secondary_.size()));
+                return;
+            }
+
             if (groupChip_ == nullptr)
                 return;
 
@@ -1153,9 +1210,7 @@ namespace osui
             // which is what made it read as a segmented control.
             //
             // It is a plain label when there is only one group, because a chip
-            // that opens a one-entry menu is furniture with no job. The width is
-            // the same either way so the row does not jump when a column gains
-            // its second group.
+            // that opens a one-entry menu is furniture with no job.
             const int w = juce::jmin (area.getWidth() - 2 * kChipPad,
                                       groupChip_->preferredWidth());
             groupChip_->setBounds (area.getX() + kChipPad, area.getY(),
@@ -1278,12 +1333,15 @@ namespace osui
         juce::Array<juce::Component*> chips_;
         juce::OwnedArray<juce::Component> inputChips_;
 
-        // The one chip left in the row: it names the group the secondary row is
-        // showing and opens the menu of the others. Owned here as well as
-        // parented, because the menu's callback captures it and has to be able
-        // to tell whether the column still exists when it fires. This is the
-        // chip's *only* owner - chips_ merely points at it.
+        // The group selector, one of two shapes and never both.
+        //
+        // More than one group: a tab strip of the group names, one lit. One
+        // group: a plain chip that names it, with no menu behind it (there is
+        // nowhere to go) and no chevron (there is no affordance to promise).
+        // chips_ merely points at whichever was built; these unique_ptrs own
+        // them.
         std::unique_ptr<train::Chip> groupChip_;
+        std::unique_ptr<train::PairTabs> groupTabs_;
         // The merged column's tab strip (null on every single-module column).
         std::unique_ptr<train::PairTabs> tabs_;
         bool paired_ = false;

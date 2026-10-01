@@ -522,24 +522,13 @@ namespace osui
                 repaint();
             }
 
-            // The play sweep is checked before any early return: the cursor has
-            // to keep moving (or stop) even on a tick where nothing about the
-            // wavetable changed. One sweep every 1.6 s - a wavetable has no time
-            // axis of its own, so this is a "the display is live and the engine
-            // is sounding" pointer, not a measurement.
-            const bool playing = proc_.voicesActive();
-            float sweep = -1.0f;
-            if (playing && plot_.getWidth() > 4.0f)
-            {
-                const double period = 1600.0;
-                const double phase = std::fmod (juce::Time::getMillisecondCounterHiRes(), period) / period;
-                sweep = plot_.getX() + plot_.getWidth() * (float) phase;
-            }
-            if (sweep != sweepX_)
-            {
-                sweepX_ = sweep;
-                repaint();
-            }
+            // There is no play sweep here. A wavetable has no time axis of its
+            // own - one 1.6 s cursor sliding across the picture said "the engine
+            // is sounding" and nothing else, and it read as a scrub handle the
+            // reader could not grab. Vital's own wavetable picture has no such
+            // line, and the frame axis is already carried by the position bar
+            // underneath. The envelope and LFO views keep their cursors: those
+            // pictures *do* have a time axis.
 
             auto* table = proc_.engine().getWavetable (osc_ - 1);
             if (table == nullptr)
@@ -705,7 +694,7 @@ namespace osui
             // the picture keeps every pixel of its width and gives up 12px of
             // height, and the bar is the same width as the shape it moves
             // through. It is laid out before `plot_` is assigned so `plot_` -
-            // which the scrub, the sweep and the badge all measure from - is the
+            // which the scrub and the badge both measure from - is the
             // picture and never the bar.
             //
             // Below a certain height the strip would squeeze the picture into a
@@ -749,9 +738,6 @@ namespace osui
                 case kWave2d:
                 default:        drawWave2d (g, r);    break;
             }
-            // The sweep is a "the engine is sounding" pointer and belongs on
-            // every view; it is drawn last so it reads over the picture.
-            drawTimeCursor (g, r, sweepX_, accent_.base);
         }
 
     private:
@@ -923,17 +909,24 @@ namespace osui
 
             // The frame the control points at is the one you are listening to;
             // mark it so the stack is a picture of a position, not a texture.
-            if (! wave_.empty())
+            //
+            // This reads allFrames_, NOT wave_. wave_ is the 2D cache and the
+            // 3D branch above clears it: the guard used to be `! wave_.empty()`,
+            // which is false on every 3D tick, so the highlight line was written
+            // but never once drawn. The data it needs is already here - frame
+            // `shownFrame_` of the stack being drawn.
+            const int frame = juce::jlimit (0, frames - 1, shownFrame_);
+            if (! allFrames_[(size_t) frame].empty())
             {
-                const int frame = juce::jlimit (0, frames - 1, shownFrame_);
+                const auto& buf = allFrames_[(size_t) frame];
                 const float frameT = frames > 1 ? (float) frame / (float) (frames - 1) : 0.0f;
                 juce::Path p;
                 const int steps = juce::jmax (2, (int) r.getWidth());
                 for (int i = 0; i < steps; ++i)
                 {
                     const float waveT = (float) i / (float) (steps - 1);
-                    const float v = juce::jlimit (-1.0f, 1.0f, wave_[(size_t) juce::jlimit (
-                        0, (int) wave_.size() - 1, (int) ((int64_t) i * wave_.size() / steps))]);
+                    const float v = juce::jlimit (-1.0f, 1.0f, buf[(size_t) juce::jlimit (
+                        0, (int) buf.size() - 1, (int) ((int64_t) i * buf.size() / steps))]);
                     const float x = startX + frameT * frameRangeX + waveT * waveRangeX;
                     const float y = startY + frameT * frameRangeY + waveT * waveRangeY - waveHeight * v;
                     if (i == 0)
@@ -1389,7 +1382,6 @@ namespace osui
         float tracedValue_ = -1.0e9f;
         juce::String shownName_;
         juce::String tracedName_;
-        float sweepX_ = -1.0f;
     };
 
     // ========================================================================
