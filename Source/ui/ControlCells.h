@@ -48,6 +48,8 @@ namespace osui
             { "keytrack",      "keytrk" },
             { "quantize",      "quant"  },
             { "sustain",       "sus"    },
+            { "voices",        "vc"     },
+            { "range",         "rng"    },
         };
 
         const auto lower = word.toLowerCase();
@@ -60,6 +62,15 @@ namespace osui
     inline juce::String shortParamName (const std::string& name)
     {
         juce::String full (name);
+
+        // "transpose_quantize" is a *switch* that snaps TRANSPOSE to semitones,
+        // not a pitch control of its own. Abbreviating it by the usual rule
+        // gives "TRANS QUANT" -> "TRANS ...", and the oscillator's primary row
+        // already shows a "PITCH" bracket for the real transpose; two cells both
+        // reading as some kind of transpose is the confusion this avoids. The
+        // quantiser is the half that distinguishes it, so that half leads.
+        if (full.endsWith ("transpose_quantize"))
+            return "QUANT";
 
         // The module's own name comes off the front of a caption, so a cell in
         // the CHORUS panel reads "RATE" rather than "CHORUS RATE". The rule
@@ -87,6 +98,22 @@ namespace osui
         juce::StringArray rest;
         for (int i = first; i < parts.size(); ++i)
             rest.add (abbreviateWord (parts[i]));
+
+        // Three oscillator parameters share the word "UNISON" as their first
+        // token: unison_voices, unison_detune and unison_detune_*. A cell is
+        // narrow enough that all three used to read "UNISON ..." - the same
+        // caption for three different controls, which is worse than a short one.
+        // "UNISON" is the group name and the chip above already says it, so it
+        // is dropped and the distinguishing word leads instead:
+        //   UNISON VOICES        -> VOICES
+        //   UNISON DETUNE        -> DETUNE
+        //   UNISON DETUNE POWER  -> DETUNE PWR
+        // Tokens are compared as they come out of abbreviateWord, which lower-
+        // cases nothing (the table is matched case-insensitively but its own
+        // replacements are already lower case) - so the comparison is against
+        // "unison", not "UNISON"; the upper-casing happens at the end.
+        if (rest.size() > 1 && rest[0].equalsIgnoreCase ("unison"))
+            rest.remove (0);
 
         auto text = rest.joinIntoString (" ");
         if (text.isEmpty())
@@ -462,16 +489,37 @@ namespace osui
     };
 
     // ---- one switch with a caption -----------------------------------------
+    //
+    //  A switch has to *look* like a switch. Vital draws each of these as a
+    //  rounded pill carrying "Off"/"On", which is the whole reason its
+    //  PORTAMENTO box reads: the three grey controls there are plainly sentences
+    //  ("SCALE Off") rather than dials. Drawing only a small LED over a caption
+    //  left ours looking like a knob that had failed to load - the same grey
+    //  disc as a control in a dim tier - so SCALE / FORCE / LEGATO were read as
+    //  broken knobs instead of as switches that happened to be off.
+    //
+    //  The state is therefore drawn twice over: as the pill's fill (the LED it
+    //  already had) and as the word in the middle of it. The caption keeps the
+    //  parameter's name; the pill says what it is set to. Both are needed,
+    //  because neither alone distinguishes the two bugs a reader could be
+    //  looking at - "is this a switch?" and "is this switch on?".
     class SwitchCell : public juce::Component, public SyncCell, public moddrag::ModDropTarget
     {
     public:
         SwitchCell (ErraSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
             : moddrag::ModDropTarget (proc, *this, name, accent),
+              accent_ (accent),
               sw_ (proc, name, accent)
         {
             addAndMakeVisible (sw_);
+            // The pill is drawn by this cell, not by the button: the button is
+            // hit-testing only. See paintOverChildren.
+            sw_.setInterceptsMouseClicks (true, false);
             sw_.addMouseListener (this, false);
+            sw_.setVisible (false);
             setChangeHandler ([this] { syncFromEngine(); repaint(); });
+
+            details_ = osui::detailsFor (name);
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
             caption_.setColour (juce::Label::textColourId, osui::kBodyText);
@@ -485,11 +533,18 @@ namespace osui
         {
             auto r = getLocalBounds();
             caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
-            const int d = juce::jmin (r.getWidth(), r.getHeight(), 26);
-            sw_.setBounds (juce::Rectangle<int> (d, d).withCentre (r.getCentre()));
+            // Match the knob's footprint so a row of knobs and switches shares
+            // one baseline and one height. Vital's pill is a strip rather than a
+            // circle, but the row still has to read as one row.
+            sw_.setBounds (r);
         }
 
-        void syncFromEngine() { sw_.syncFromEngine(); }
+        void syncFromEngine()
+        {
+            sw_.syncFromEngine();
+            // The label inside the pill is the button's own text, so a state
+            // change has to reach the paint - which repaint() above covers.
+        }
 
         void mouseDown (const juce::MouseEvent& e) override
         {
@@ -499,11 +554,62 @@ namespace osui
 
         void paintOverChildren (juce::Graphics& g) override
         {
+            const bool on = sw_.getToggleState();
+            auto r = getLocalBounds();
+            r.removeFromBottom (osui::metrics::kKnobLabel);
+
+            // Same strip Vital uses: full cell width, inset so it does not touch
+            // its neighbours, and rounded by half its height.
+            auto pill = r.reduced (juce::jmax (2, r.getWidth() / 12),
+                                   juce::jmax (2, r.getHeight() / 6)).toFloat();
+            const float corner = pill.getHeight() * 0.5f;
+
+            juce::Colour fill = on ? accent_ : osui::kArcUnselect;
+            const bool hot = dropHot();
+            if (hot)
+                fill = fill.brighter (0.25f);
+
+            g.setColour (fill.withAlpha (on ? 1.0f : 0.75f));
+            g.fillRoundedRectangle (pill, corner);
+
+            g.setColour (on ? accent_.brighter (0.6f) : osui::kBody);
+            g.drawRoundedRectangle (pill, corner, 1.2f);
+
+            // The word. Vital's own wording, read off the parameter's label
+            // table rather than assumed, so a two-state control with unusual
+            // names (view_2d is Off/On, but "midi_track" and friends could
+            // differ) still says the right thing.
+            const juce::String word = stateWord (on);
+            if (word.isNotEmpty())
+            {
+                g.setColour (on ? osui::kPageBg : osui::kBodyText);
+                g.setFont (osui::labelFont (juce::jmin (11.0f, pill.getHeight() * 0.62f)));
+                g.drawFittedText (word, pill.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+            }
+
             moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
         }
 
     private:
+        // "Off" / "On" from the parameter's own lookup table, falling back to
+        // the numeric state when a table is missing.
+        //
+        // `string_lookup` is a bare `const std::string*` into a NULL-terminated
+        // table rather than a container, so the index is bounds-checked against
+        // the parameter's own range before it is dereferenced.
+        juce::String stateWord (bool on) const
+        {
+            const int index = on ? 1 : 0;
+            if (details_ != nullptr && details_->string_lookup != nullptr
+                && index <= juce::roundToInt (details_->max - details_->min))
+                return juce::String (details_->string_lookup[index]);
+
+            return on ? "On" : "Off";
+        }
+
+        juce::Colour accent_;
         ControlSwitch sw_;
         juce::Label caption_;
+        const vital::ValueDetails* details_ = nullptr;
     };
 }
