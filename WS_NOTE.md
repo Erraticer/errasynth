@@ -19,8 +19,9 @@
 
 ## 当前状态
 
-🟡 **in-progress（2026-09-30）** — 交付物① + P0 + L3（错误翻译/流式）+ **L4（撤销）** 代码完成并已四层自验，
-**未构建、未装机、未跑验收**。
+🟡 **in-progress（2026-10-01）** — 交付物① + P0 + L3（错误翻译/流式）+ L4（撤销）
++ **agent 知识层（L0 人格 / L1 领域文档 + 校验器 + `load_skill`）** 代码完成，
+离线四层自验 + **本线自建一次性构建树全量编过**，**未装机、未跑验收**。
 
 ## 体验分层的推进顺序（学博已确认按此顺序做）
 
@@ -215,6 +216,83 @@ key 必须用户自己粘。省得"一键"把一个共享 key 填进别人的机
 **留下来当资产的东西**：`_ws/_cancel_probe.cpp` —— 单独隔离验证
 "`createInputStream` 快不快 / `cancel()` 灵不灵"的探针。下次再怀疑停止机制，直接跑它，不用猜。
 
+## L0/L1：agent 的知识从 C++ 字符串搬到文档（2026-10-01 本轮）
+
+**问题**：`AiPage::systemPrompt()` 是一段 C++ 字符串字面量。写一段话没问题，写"调制规则 +
+每个振荡器的参数表 + 常见音色怎么做"就错了 —— 那句话**每次请求都要付费**（问不问它都要付）、
+改它要动两个人都在编的头文件、长过一屏之后没人分得清哪句还成立。`AiPage.h` 里那条指向
+"pitfalls 文件"的悬空注释就是活例：**知识写进注释，然后丢掉**。
+
+**方案**：知识搬到文件，问题变成"什么留在 prompt 里"。答案：**人格 + 索引**。
+
+| 层 | 内容 | 何时进 prompt |
+|---|---|---|
+| **L0 人格** | 模型**是**什么：工具词汇、单位、控制族 | 永远 |
+| **L1 领域文档** | 参数表 / 怎么做 / 音色配方 / 原理 | 模型**按名字要**的时候（`load_skill`） |
+
+常驻 prompt 的开销因此只随文档**条数**增长，**不随正文长度增长** —— 第十篇便宜，第一百篇也便宜。
+**不用向量检索**：模型读一份标题列表然后点名，是一个能被追责的决定；相似度检索的失败是无声的。
+
+四类文档，因为它们的**坏法不同**：
+
+| 类型 | 是什么 | 能机检到哪一步 |
+|---|---|---|
+| `reference` | 参数是什么（**必带 `scope`**） | **全文**：正文里反引号的参数名不在引擎参数表里就是 typo（`--params`） |
+| `howto` | 有序动作 | 结构可检，数值必须真实 |
+| `recipe` | 音色＝一组设定 | 值可校验 ⇒ 可回放 |
+| `explanation` | 原理 | **完全不能机检** ⇒ 最该少写的一类 |
+
+外加第五种 `prompt`＝人格，全树唯一一份。
+
+`Source/ai/agent_manifest.json` 是**单一真源**（文件、类型、scope）；`tools/gen_agent_embedded.py`
+按 JUCE 的符号规则**算出**符号（不手写）生成编进 exe 的表；`tools/validate_agent_docs.py` 是门禁，
+挂在构建里（`ErraSynthAgentDocs` 目标，`ErraSynth` 依赖它）——文档写错＝**构建期**报错并点名文件和原因，
+而不是运行期给个错答案。`load_skill` 在**本地**解析（不经过引擎）⇒ 只读、不进撤销栈；
+找不到时的错误信息里**列出真实存在的名字**（模型猜第二次时需要被告知）。
+
+### 顺带订正的三处事实错误（老 prompt 里本来就是错的）
+
+| 老写法 | 实际 |
+|---|---|
+| `distortion_type` 的 enum 写成 `bitcrush`/`hardclip`/`downsample`/`tube` | 真标签是 `Soft Clip` / `Hard Clip` / `Linear Fold` / `Sine Fold` / `Bit Crush` / `Down Sample`（**带空格**） |
+| `lfo_1_rate` | **`lfo_1_frequency`** |
+| "Levels are in dB" 一概而论 | `osc_1_level` 是 0..1、`filter_1_cutoff` 是半音（8..136）、**`filter_1_drive` 才是 dB** |
+
+> 还有一条容易搞错、写进 `reference` 里了：**`list` 报的是原始值**，UI 显示的是乘过的值
+> （`display_multiply`）。按 UI 看到的数字去写 `set` 会差一个系数。
+
+### ⚠ 本轮踩到的两个坑（都很贵，已写进 `docs/AGENT_PITFALLS.md`）
+
+1. **同名命名空间嵌套**：MSVC 把写在 `namespace a` **内部**的 `namespace a` 读作 `::a::a`，
+   **不是重开 `::a`**。生成表原来从 `AgentKnowledge.h` 的**中间**被包含（那时 `namespace agent`
+   还开着），整张表因此建到了 `agent::agent` 里 —— **编译零错，对 `docs()` 完全不可见**
+   （症状是调用处 `C3861`、`agent::embeddedDocs` 报 `C2039`）。**同一个坑第二次触发**：
+   在那个位置再包含 `BinaryData.h`，JUCE 的 `namespace BinaryData` 变成 `agent::BinaryData`，
+   **编译过、链接期才炸**。修法一处覆盖两个：生成表移到文件**末尾、`namespace agent` 之外**包含，
+   并在 `docs()` 前留前置声明。
+   > 排查中被三层假象带偏过：`cl /P` 的输出里声明**在**且括号完全平衡、`-showIncludes` 显示
+   > 头**确实被包含**、`__has_include` 一直报 YES（**它从来不是嫌疑人**）。真凶是被输出截断的
+   > 那条 `C1083`。
+
+2. **离线协议测试只编了 `#else` 分支**：协议测试的包含路径上**没有**生成表，所以它只走
+   降级分支 —— **340 条断言全绿，真实构建却一路 `C3861`**。两条路径必须**分别**有脚本覆盖，
+   这就是 `_ws/_probe_embedded.ps1` 存在的理由。
+
+### 自验（全绿）
+
+| 检查 | 结果 |
+|---|---|
+| 校验器（真实树，`--params`） | exit=0，`3 documents + persona` |
+| **校验器自身的 16 个坏 fixture** | **16/16 PASS**（`tools/verify_agent_docs.py`） |
+| 协议测试（离线） | **340/340 PASS**（原 254，本轮 +86） |
+| 真实 TU `ControlServer_Read.cpp` | exit=0，**看得见生成表** |
+| 内嵌文档探针 | 4 篇文档、persona 2758 字符、索引 619 字符，中文 UTF-8 正确 |
+| **全量构建**（`_ws/_cmake_probe`，本线自建一次性树） | **152 步，`ErraSynth_SharedCode.lib` 链接成功，exit=0** |
+
+> **fixture 测试第一跑就抓到它自己两个 fixture 在"因错误的原因通过"**：一个被 manifest 规则先
+> 拦下、从没走到它瞄的符号撞车检查；一个把可选字段整行删了而不是填个坏值。两条都显示为 PASS。
+> 教训写进了那个文件的头部：**断言报文的措辞，不只断言退出码**。
+
 ## 环境侦察结论
 
 | 项 | 实测 |
@@ -228,20 +306,45 @@ key 必须用户自己粘。省得"一键"把一个共享 key 填进别人的机
 
 ### ⚠ 本线实际动过的文件（务必只提交这些）
 
+**本轮（agent 知识层，2026-10-01）新增/改动：**
+
 ```
- M  Source/ui/AiPage.h          (+~800 / -50)  唯一改动的既有文件（P0 面板/按钮 + L3 流式 + L4 撤销条与快照）
- M  Source/ai/AiProviderProtocol.h  (+~940)    P0 presets/guard/hint + L3 错误翻译 + 流式解码器 + L4 快照/差分/还原计划
- M  Source/ai/AIProvider.h      (+~120)        流式传输 + 错误翻译接线
- M  WS_NOTE.md                  本笔记（学博已裁决一起进库）
- ?? _ws/                       本地脚手架，**不要提交**（.gitignore 未挡 `_ws/`，git add -A 会吃进去）
+ M  CMakeLists.txt                    文档 GLOB 进 BinaryData + 生成/校验两个目标
+ M  Source/ai/AiProviderProtocol.h    load_skill 的 schema 与两种回复
+ M  Source/ui/AiPage.h                systemPrompt() 三段拼装 + executeTool 的本地分支
+ A  Source/ai/AgentKnowledge.h        解析/索引/overlay/缓存（零 JUCE，用 std::string）
+ A  Source/ai/agent_manifest.json     单一真源（文件、类型、scope）
+ A  Source/ai/prompts/system.md       L0 人格
+ A  Source/ai/skills/{reference,howto,explanation}/*.md    L1 三篇
+ A  tools/gen_agent_embedded.py       manifest → 编译进 exe 的表
+ A  tools/validate_agent_docs.py      门禁（构建期自动跑）+ --params
+ A  tools/verify_agent_docs.py        门禁自身的 16 个坏 fixture（人工跑）
+ A  docs/AI_AGENT_KNOWLEDGE.md        方案 / 当前状态
+ A  docs/AGENT_DOC_AUTHORING.md       怎么加下一篇文档
+ A  docs/AGENT_PITFALLS.md            坑清单（补上 AiPage.h 那条悬空引用）
+ M  WS_NOTE.md                        本笔记（学博已裁决一起进库）
 ```
 
-`_ws/` 里的东西：`_ai_provider_test.cpp/.ps1`（协议层 + **`FakeEngine` 端到端往返**）、
+**前几轮（已提交）：** `Source/ui/AiPage.h`（P0 面板/按钮 + L3 流式 + L4 撤销条与快照）、
+`Source/ai/AiProviderProtocol.h`（P0 presets/guard/hint + L3 错误翻译 + 流式解码器 + L4 快照/差分/还原计划）、
+`Source/ai/AIProvider.h`（流式传输 + 错误翻译接线，`2fd6855`）。
+
+> ⚠ **订正**：本笔记早先写"`.gitignore` 未挡 `_ws/`"——**不成立**。`_ws/` 在第 38 行、
+> `releases/` 在第 4 行，**都已挡住**，`git add -A` 吃不进去。本次提交仍然逐个点名文件，
+> 不依赖这一点。
+
+`_ws/` 里的东西（本轮新增标 ★）：`_ai_provider_test.cpp/.ps1`（协议层 + **`FakeEngine` 端到端往返**）、
 `_ai_provider_juce_check.cpp/.ps1`、
 `_ai_live_check.cpp/.ps1`（**真实 socket**）、`_ai_stub_server.py`（OpenAI 兼容桩，含 **SSE chunked** 模式）、
 `_build_live_check.ps1`（不启停桩的纯编译版，便于迭代）、
 `_cancel_probe.cpp/.ps1`（**隔离探针**：查 connect 耗时 / cancel 是否真解除阻塞）、
-`_syntax_check_aiPage.py`，以及它们的 log/obj/exe 产物。
+`_syntax_check_aiPage.py`，
+★ `_cmake_probe/`（**本线自建的一次性构建树**：`configure` + 全量 `ninja`，不碰 `C:\osb`）、
+★ `_build_probe.ps1`（带 MSVC 环境跑 `ninja`，从 bash 起会因为没设 `INCLUDE` 连 `<algorithm>` 都找不到）、
+★ `_probe_embedded.ps1`（**生成表真的到达 TU**：编一个含 `ai/AgentKnowledge.h` 的 TU 并**运行**它）、
+★ `_check_generated.ps1`（用构建树的真实命令行编一个真实 TU）、
+★ `_check_with_generated.py` / `_braces.py` / `_hasinc/`（排查命名空间坑时的一次性探针），
+以及它们的 log/obj/exe 产物。
 
 ## 交付物① 做了什么（AIProviderLayer）
 
@@ -328,12 +431,18 @@ _ws/_ai_live_check.exe          # 只运行
 1. **构建+装机+验收**：本线只写代码与离线验证，构建/装机/验收全局串行。
    验收建议**加一条**，因为下面第 4 条的缺陷四层离线验证全都测不到：
    **连续发两条纯文字消息**（不触发任何工具，例如"你能做什么"），确认按钮回到 SEND 且仍能发送。
-2. **`_ws/` 别提交**：`.gitignore` 没有 `_ws/` 规则。建议主控加一条（与既有 `_refactor_baseline/` 同类），
-   或合并时只挑 `Source/` 提交。
+2. ~~**`_ws/` 别提交**~~ → **已核销，不用主控做**：`.gitignore` 第 38 行本来就有 `_ws/`（`releases/` 在第 4 行）。
+   早先这条笔记写的"没有 `_ws/` 规则"是错的。本次提交逐个点名文件，不依赖 `add -A`。
 3. **`C:\osb` 当前指向主 checkout**：构建本线前必须重新 configure 到 `D:\errasynth-ws\agent-preset`，
    否则编的是 main 的源码（WS-A 的 `_configure.ps1` 已示范这个坑）。
+   > 本线这轮**没有**动 `C:\osb`：另建了一次性树 `_ws/_cmake_probe` 配到本 worktree，全量编过（152 步，
+   > lib 链接成功）。`C:\osb` 的状况没变，第 3 条仍然成立。
 4. **装机后手测撤销**（离线测不到的部分）：让 AI 改几个参数 → 撤销条应出现并显示数量 →
    按下去参数回到原处；再发一条**纯提问**的消息 → 撤销条**不应**出现（那一轮没改东西）。
+5. **装机后手测知识层**（同样是离线测不到的，`docs/AI_AGENT_KNOWLEDGE.md` §14 定的两条）：
+   - 让 AI 请求一个**不存在**的文档名，确认错误信息里**列出了真实可用的名字**；
+   - 设 `ERRA_SYNTH_AGENT_DIR` 指向 `Source/ai`，改一篇文档里的一个字符 → **不重编译** → 插件里看到变化。
+     （这条专治"文档到底能不能改得动"的怀疑。）
 
 ## 待挂 UI 入口清单（给 WS-A 合并后补挂）
 
@@ -357,7 +466,19 @@ _ws/_ai_live_check.exe          # 只运行
    关窗口即失，用户调半小时的音色重开全丢。key 明文存 `%APPDATA%/ErraSynth/settings.json`。
 4. **撤销栈是会话内的**：不落盘，重开插件即清空。符合"撤销我刚才那一下"的心智，但如果
    用户想跨会话回退到一个更早的状态，那是另一件事（预设/历史，属 L5）。
-5. 见面时的完整度：① 约 95%（含 P0+L3+L4）→ ②③④ 仍 0%，⑤ 仅 10%（工具循环已通，缺渲染闭环）。
+5. **知识层：`load_skill` 的端到端往返没测**（本轮唯一没做的一条，记在方案 §13 P1 尾巴）。
+   现在验到的是"工具声明正确、本地执行正确、表真的到了编译单元"，
+   **没验的是"模型请求一篇文档 → 那篇文档回到对话里"**。需要桩里加一条脚本化 tool_call 响应，
+   属 P2 开头第一件。
+6. **知识层：`load_skill` 不进撤销栈这条没有回归**（方案 §14 的"L4 接线"行）。
+   机制上必然成立（它走的是 `executeTool` 里 `Json req;` **之前**的分支，根本不碰 `dispatchLocal`），
+   但"必然成立"和"测过"是两件事 —— 值得一条断言把它钉住。
+7. **知识层：漂移检测还没做**（方案 §6，属 P2）：删掉/改名一个引擎参数后，引用它的文档应被标出来。
+   现在只有 `--params` 这一半（正文里的名字必须存在于参数表）；
+   另一半是**反向**的：参数表变了，哪些文档的 `scope` 跟着失效。校验器已经留了 `scope` 字段，没接。
+8. 见面时的完整度：① 约 95%（含 P0+L3+L4）→ ②③④ 仍 0%，⑤ 仅 10%（工具循环已通，缺渲染闭环）。
+   **另有 agent 知识层（L0/L1）代码完成**，但它不改变"见面完整度"——见面的那台机器装的是旧二进制，
+   文档编在里面这件事**只有装过才成立**。
 
 ## 已裁决（学博拍板，别回退）
 

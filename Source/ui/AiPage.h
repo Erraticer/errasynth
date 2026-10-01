@@ -5,6 +5,7 @@
 #include "../ControlServer.h"
 #include "../FxBridge.h"
 #include "../ai/AIProvider.h"   // which dialect the configured endpoint speaks
+#include "../ai/AgentKnowledge.h"   // the persona and the loadable documents
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"          // moddrag::trace, so a test can find the gate's buttons
 #include "UiSettings.h"
@@ -1046,7 +1047,9 @@ private:
     // ---- tool schema -------------------------------------------------------
 
     // nlohmann here is the 3.1.2 vital vendors, which predates contains():
-    // membership is asked with count() (see the pitfalls file).
+    // membership is asked with count(). docs/AGENT_PITFALLS.md collects this and
+    // the rest of the traps in this corner of the tree - that file exists because
+    // this comment used to point at nothing.
     static bool hasKey (const Json& object, const char* key) { return object.count (key) != 0; }
 
     static Json pStr (const char* desc) { return { {"type", "string"}, {"description", desc} }; }
@@ -1156,6 +1159,11 @@ private:
                                             "is enforced") },
                          { "name", pStr ("optional short file name stem") } },
                   Json { "prompt" }),
+
+            // Built in the protocol header rather than here, so the schema can
+            // be asserted offline like every other request shape. It never
+            // reaches the control server: what it reads is compiled in.
+            osai::loadSkillTool(),
         });
     }
 
@@ -1574,6 +1582,9 @@ private:
             return juce::String (result["count"].get<int>()) + " entries";
         if (hasKey (result, "preset"))
             return juce::String (result["preset"].get<std::string>());
+        if (hasKey (result, "skill"))
+            return juce::String (osai::describeSkillLoad (
+                result["skill"].get<std::string>(), (std::size_t) result.value ("chars", 0)));
         return "ok";
     }
 
@@ -1581,6 +1592,27 @@ private:
 
     juce::String executeTool (const std::string& name, const Json& args)
     {
+        // Answered here rather than by the control server, because what it reads
+        // is a document compiled into the plugin instead of engine state. It
+        // returns before the dispatcher is reached, and it changes nothing -
+        // which is why toolMutates() in AiProviderProtocol.h leaves it out.
+        if (name == "load_skill")
+        {
+            const std::string wanted = args.count ("name") != 0 && args["name"].is_string()
+                                           ? args["name"].get<std::string>()
+                                           : std::string();
+            const agent::Doc* doc = agent::findDoc (agent::docs(), wanted);
+
+            if (doc == nullptr)
+                return juce::String (osai::unknownSkillReply (wanted,
+                                                              agent::availableNames()).dump());
+
+            // The document's own id, not what was asked for: the two differ only
+            // in case, and answering with the canonical one keeps the log honest
+            // about which document was actually opened.
+            return juce::String (osai::skillLoadedReply (doc->id, doc->body).dump());
+        }
+
         Json req;
         auto opt = [&] (const char* key)
         { return args.count (key) != 0 && ! args[key].is_null(); };
@@ -2109,10 +2141,38 @@ private:
         });
     }
 
+    // Three parts, and the split is the point.
+    //
+    // The persona and the index are documents now - Source/ai/prompts/system.md
+    // and the headers of Source/ai/skills/** - so the agent's education can be
+    // written, reviewed and versioned without editing C++. Only the *index* goes
+    // in front of the model on every call; the documents themselves arrive
+    // through load_skill when it decides it needs one. That is what keeps this
+    // string tied to the number of documents rather than to how much has been
+    // written about them.
+    //
+    // See docs/AI_AGENT_KNOWLEDGE.md, and tools/validate_agent_docs.py for the
+    // rules the documents are held to.
     juce::String systemPrompt() const
     {
-        // Keep it small: the tools let the model fetch whatever it needs, so
-        // the fixed context only carries what it cannot ask for in one call.
+        juce::String s = juce::String (agent::corePersona());
+        s += "\n\n";
+
+        const juce::String index = juce::String (agent::skillIndex());
+        if (index.isNotEmpty())
+            s += index + "\n";
+
+        s += liveState();
+        return s;
+    }
+
+    // The part that cannot be a document, because it differs between requests:
+    // which preset is loaded, how much modulation is already wired, and whether
+    // a sound-generation service is reachable. Kept as its own method so that
+    // moving the fixed text out of here could not quietly take any of it along -
+    // there is an assertion on each of the three in _ws/_ai_provider_test.cpp.
+    juce::String liveState() const
+    {
         juce::String mods = "none";
         try
         {
@@ -2157,46 +2217,7 @@ private:
                                   "ask the user to connect one unless they ask you why a sound is "
                                   "missing.");
 
-        return juce::String (
-                   "You are the AI assistant inside ErraSynth, a subtractive synthesizer "
-                   "with 3 oscillators, a sample player, 2 filters, filter FX, 9 effects, "
-                   "envelopes, LFOs, random generators, macros and a modulation matrix. "
-                   "You control it entirely through tools; every set/mod_connect is applied "
-                   "immediately and echoed to the user.\n"
-                   "Think like a bold sound designer: when asked for a sound, shape "
-                   "several related parameters, wire modulation (an envelope or LFO "
-                   "into a destination) for movement. One timid set is rarely a "
-                   "finished sound; preset_load one and read its values with "
-                   "list, then build on them.\n"
-                   "Three on-disk libraries are browsable with the library_* tools: "
-                   "serum, serum2 and vital (the user points SETUP at the folders; "
-                   "empty means the usual Documents location), plus the synth's "
-                   "own Documents/ErraSynth tree (library 'errasynth') where saved "
-                   "presets and user wavetables live. Browse with "
-                   "library_list / library_wavetables, put a table into an "
-                   "oscillator with library_wavetable_load, and study a preset "
-                   "without loading it via library_preset_read.\n"
-                   "Control families (use as list prefixes): osc_1_ osc_2_ osc_3_ "
-                   "sample_ filter_1_ filter_2_ distortion_ chorus_ phaser_ flanger_ "
-                   "eq_ compressor_ delay_ reverb_ env_1_ .. env_6_ lfo_1_ .. lfo_8_ "
-                   "random_ macro_ voice_ portamento_ polyphony_.\n"
-                   "Reply in the language the user is writing in. Chinese in, Chinese "
-                   "out; English in, English out. The parameter names, enum labels and "
-                   "tool names stay English whatever the prose does, because those are "
-                   "the literal strings the synth accepts.\n"
-                   "Always read before writing: use list (a prefix narrows it) to see "
-                   "ranges, units and enum labels - a numeric value must fit the range, "
-                   "enum choices are written as label, not value. Levels are in dB. "
-                   "Keep prose short.\n"
-                   "Parameter names are snake_case with a slot number: osc_1_level, "
-                   "osc_1_transpose, filter_1_cutoff, env_1_attack, lfo_1_rate, "
-                   "distortion_drive, distortion_mix, reverb_size. Effect types are "
-                   "enums set by label, e.g. set distortion_type by label: bitcrush, "
-                   "downsample, tube, hardclip. If a set returns 'unknown "
-                   "control', stop guessing: list with a shorter prefix (e.g. "
-                   "'distortion', 'osc_1_') to find the real name first.\n"
-                   "Current preset: ")
-             + presetName + ". Modulation: " + mods + ".\n" + genLine;
+        return "Current preset: " + presetName + ". Modulation: " + mods + ".\n" + genLine;
     }
 
     // ---- conversation storage ----------------------------------------------

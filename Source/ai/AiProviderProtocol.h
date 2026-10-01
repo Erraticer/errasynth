@@ -1417,10 +1417,16 @@ inline std::string feedStream (Dialect d, StreamState& st, const std::string& ra
 // Whether a tool can change engine state.
 //
 // Everything else either only reads (`list`, `get`, `mod_list`, `preset`,
-// `preset_list`, `library_*`) or is transient: the `note_*` pair and `sound_off`
-// make a sound and are over. A snapshot taken around one of those would be a
-// step that undoes nothing, which is worse than no step - it would put a button
-// on screen that does nothing visible when pressed.
+// `preset_list`, `library_*`, `load_skill`) or is transient: the `note_*` pair
+// and `sound_off` make a sound and are over. A snapshot taken around one of
+// those would be a step that undoes nothing, which is worse than no step - it
+// would put a button on screen that does nothing visible when pressed.
+//
+// `load_skill` is the one read that is not a control server command at all: it
+// reads a document compiled into the plugin. It is listed in the comment above
+// rather than in the body below because the body enumerates what *does* mutate -
+// which is the shorter list, and the one a new tool has to be considered
+// against. There is an assertion in _ws/_ai_provider_test.cpp holding this.
 inline bool toolMutates (const std::string& name)
 {
     return name == "set" || name == "set_many" || name == "reset"
@@ -1727,6 +1733,78 @@ inline std::string undoLabel (std::size_t controls, std::size_t links, bool part
     if (counts.empty())
         return {};
     return "undo: " + counts + (partial ? " (partial)" : "");
+}
+
+// ---- the knowledge documents --------------------------------------------
+//
+// `load_skill` is a tool in name only. It never reaches the control server,
+// because what it reads is compiled into the plugin rather than living in the
+// engine - which is also why toolMutates() below has to be told about it.
+//
+// The schema and the two replies are here, in the protocol half, for the same
+// reason every other request and response shape is: they are JSON, so a test
+// can assert them without a plugin, a socket or a key. The page supplies the
+// text; this file decides what the model is told about it.
+
+// Built field by field rather than as one nested brace initialiser, because the
+// nested form has five levels of braces in the `parameters` branch and a missing
+// one there is not a compile error anybody reads easily. The result is the same
+// object the page's tool() helper produces - nlohmann keeps its keys in a
+// std::map, so the serialised order is identical either way.
+inline Json loadSkillTool()
+{
+    Json property = Json::object();
+    property["type"] = "string";
+    property["description"] = "document name exactly as the index spells it";
+
+    Json properties = Json::object();
+    properties["name"] = property;
+
+    Json parameters = Json::object();
+    parameters["type"] = "object";
+    parameters["properties"] = properties;
+    parameters["required"] = Json::array ({ "name" });
+
+    Json function = Json::object();
+    function["name"] = "load_skill";
+    function["description"] =
+        "Load one document by name and get its full text back. The index in your "
+        "instructions says what each one covers. Load the matching one before you "
+        "start setting parameters: it carries the concrete recipes, the ranges and "
+        "the units for that family, and the mistakes that usually happen there. "
+        "Loading one again costs nothing, so load it rather than guessing a "
+        "parameter name.";
+    function["parameters"] = parameters;
+
+    Json tool = Json::object();
+    tool["type"] = "function";
+    tool["function"] = function;
+    return tool;
+}
+
+// What the model gets back. `chars` is there so the page can describe the round
+// in one line instead of echoing the whole document into the log.
+inline Json skillLoadedReply (const std::string& id, const std::string& text)
+{
+    return Json { { "skill", id }, { "chars", (int) text.size() }, { "text", text } };
+}
+
+// The same shape as the control server's `unknown control: x`, because that is
+// the shape the model already knows how to recover from: the names it is allowed
+// to use are in the message, so its next call can be right.
+inline Json unknownSkillReply (const std::string& asked, const std::string& available)
+{
+    std::string message = "unknown skill: " + asked;
+    message += available.empty() ? "; no documents are available in this build"
+                                 : "; available: " + available;
+    return Json { { "error", message } };
+}
+
+// The one line the log shows for a load. It lives here rather than in the page
+// so the offline test can pin the wording.
+inline std::string describeSkillLoad (const std::string& id, std::size_t size)
+{
+    return id + " (" + std::to_string (size) + " chars)";
 }
 
 }  // namespace osai
