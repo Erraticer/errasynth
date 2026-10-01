@@ -293,20 +293,57 @@ key 必须用户自己粘。省得"一键"把一个共享 key 填进别人的机
 > 拦下、从没走到它瞄的符号撞车检查；一个把可选字段整行删了而不是填个坏值。两条都显示为 PASS。
 > 教训写进了那个文件的头部：**断言报文的措辞，不只断言退出码**。
 
+## 构建/打包脚本对齐主线（2026-10-01 本轮，第二次提交）
+
+本线这三个脚本**自 fork 点 `835ee89` 起从未改动**（`git log 835ee89..HEAD -- <三个文件>` 为空），
+是**纯落后** —— 而主线那边有 **6 个提交**改过它们。所以同步 = 直接拿主线版，**不丢任何本线改动**。
+
+| 文件 | 本线旧 | 主线新 | 补上的东西 |
+|---|---|---|---|
+| `pack-release.sh` | 2479 B | 3818 B | `ERRA_BUILD_TREE` / `ERRA_SOURCE_TREE`；`_dirty` 与 `_officialui` 目录标记；版本戳记下来源树与产物树 |
+| `sync-build.sh` | 2540 B | 5021 B | 删掉重复的扁平安装目录；同步 `moduleinfo.json`；装机前按时间戳备份；MSVC 环境提示 |
+| `scripts/build-line.ps1` | 3157 B | 4476 B | SDK `bin` 进 `PATH`（`rc.exe`/`mt.exe` 在那里）；修 `*&1` → `*>&1`；显式先跑 `ErraSynthBinaryData` |
+
+三个文件与 `main` **逐字节一致**（`git hash-object` = `main` 的 blob id），工作树仍全 LF，
+`bash -n` 两个 shell 脚本通过、`build-line.ps1` PowerShell 解析通过（427 tokens）。
+
+> ⚠ **旧版 `sync-build.sh` 会带回一个已经修好的 bug**：它的 `FLAT_DIRS` 里还留着
+> `D:/Plugins/Erraticer/ErraSynth`。主线注释写明那是 **byte-identical 重复** ⇒
+> **FL Studio 会把插件列两次**（`ErraSynth` + `ErraSynth_2`）。主线已删并注明"不要加回来"。
+> 本线跑旧脚本会**原样复现**这个问题。
+
+> ⚠ **旧版 `pack-release.sh` 的版本戳陷阱**：产物路径**写死**成 `C:/osb`（主 checkout 的产物），
+> 但版本戳算的是**本线**的 `git rev-parse HEAD` ⇒ 会打出一个"**标签写着 `0d0b064`、内容却来自
+> 主 checkout**"的包，**而且不报错**。新版用 `ERRA_BUILD_TREE` / `ERRA_SOURCE_TREE` 把这两件事分开。
+
+按线构建入口：`build-line.ps1` 对 `ws/*` 分支会自动映射到
+`D:\osb-ws_agent-preset`（分支名 `/` → `_`），本线**尚未**用它出过 Release 树。
+
 ## 环境侦察结论
 
 | 项 | 实测 |
 |---|---|
-| worktree HEAD | `1d1419d`，分支 `ws/agent-preset` |
+| worktree HEAD | `0d0b064`（知识层）+ 本轮构建脚本同步，分支 `ws/agent-preset` |
 | JUCE | `D:\errasynth-ws\JUCE`（**8.0.6**）存在 ⇒ worktree 的 `${src}/../JUCE` 能解析，配置不会挂 |
 | `D:\vital` | 存在，非 git（本线不碰） |
 | 构建树 `C:\osb` | 存在，**当前配置指向主 checkout**（`-I` 里是 `...\2026-09-23-20-46-20\...`） |
-| 装机位置 | `D:/Plugins/Erraticer/ErraSynth/ErraSynth.exe`（全局共享，各线测同一个二进制） |
-| 构建/验收脚本 | **不在 git 里**。WS-A 已在 `D:\errasynth-ws\ui-vendor\_ws\` 放了适配版；本线自建 `_ws/`（见下） |
+| 装机位置 | ⚠ **订正**：早先记的 `D:/Plugins/Erraticer/ErraSynth/` 是主线**已删掉**的字节级重复目录（会让 FL 列两次）。现在只有 `D:/errasynth`（扁平，dll/vst3/exe 并排）+ `%LOCALAPPDATA%\Programs\Common\VST3\ErraSynth.vst3`（bundle 形态） |
+| 构建/验收脚本 | ⚠ **订正**：早先记"不在 git 里"**不成立**。`pack-release.sh` / `sync-build.sh` / `scripts/build-line.ps1` 一直在 git 里（本线这三个**已对齐主线**，见上一节）；本线自建的 `_ws/` 才是脚手架（见下） |
 
 ### ⚠ 本线实际动过的文件（务必只提交这些）
 
-**本轮（agent 知识层，2026-10-01）新增/改动：**
+**本轮（构建脚本对齐主线，2026-10-01 第二次提交）：**
+
+```
+ M  pack-release.sh                   `ERRA_BUILD_TREE` / `ERRA_SOURCE_TREE` / `_dirty` / `_officialui`
+ M  sync-build.sh                     删重复安装目录 + 同步 moduleinfo.json + 装机前按时间戳备份
+ M  scripts/build-line.ps1            SDK bin 进 PATH + 修 `*&1` 重定向 + 显式先跑 ErraSynthBinaryData
+ M  WS_NOTE.md                        本笔记
+```
+
+三个文件与 `main` **逐字节一致**，本线无独有改动（不是"我们的版本"，纯粹是滞后）。
+
+**上一轮（agent 知识层，2026-10-01，已提交 `0d0b064`）：**
 
 ```
  M  CMakeLists.txt                    文档 GLOB 进 BinaryData + 生成/校验两个目标

@@ -33,7 +33,12 @@ $sdk  = "C:\Program Files (x86)\Windows Kits\10"
 $sdkv = "10.0.26100.0"
 $env:INCLUDE = "$msvc\include;$sdk\Include\$sdkv\ucrt;$sdk\Include\$sdkv\shared;$sdk\Include\$sdkv\um;$sdk\Include\$sdkv\winrt;$sdk\Include\$sdkv\cppwinrt"
 $env:LIB     = "$msvc\lib\x64;$sdk\Lib\$sdkv\ucrt\x64;$sdk\Lib\$sdkv\um\x64"
-$env:PATH    = "$msvc\bin\Hostx64\x64;$env:PATH"
+# rc.exe and mt.exe live in the SDK's bin, not MSVC's.  Without this a cold
+# configure dies with
+#   RC Pass 1: command "rc /fo ..." failed  --rc=rc --mt=CMAKE_MT-NOTFOUND
+# which reads like a broken toolchain but is just a missing directory on PATH.
+# (merged from ws/module-api a0f9a4e)
+$env:PATH    = "$msvc\bin\Hostx64\x64;$sdk\bin\$sdkv\x64;$env:PATH"
 $tools = "C:\Users\weixi\.workbuddy\binaries\python\envs\default\Scripts"
 $ninja = Join-Path $tools "ninja.exe"
 $cmake = Join-Path $tools "cmake.exe"
@@ -51,7 +56,7 @@ Start-Sleep -Seconds 2
 # --- configure if requested or if build tree does not exist yet ---
 if ($Configure -or -not (Test-Path (Join-Path $BuildTree "build.ninja"))) {
   "configure: cmake -G Ninja -S $repo -B $BuildTree -DCMAKE_BUILD_TYPE=Release" | Out-File -Append -Encoding ascii $Log
-  & $cmake -G Ninja -S $repo -B $BuildTree -DCMAKE_BUILD_TYPE=Release *&1 | Out-File -Append -Encoding ascii $Log
+  & $cmake -G Ninja -S $repo -B $BuildTree -DCMAKE_BUILD_TYPE=Release *>&1 | Out-File -Append -Encoding ascii $Log
   if ($LASTEXITCODE -ne 0) {
     "exit=$LASTEXITCODE (configure)" | Out-File -Append -Encoding ascii $Log
     exit $LASTEXITCODE
@@ -59,6 +64,22 @@ if ($Configure -or -not (Test-Path (Join-Path $BuildTree "build.ninja"))) {
 }
 
 # --- build ---
-& $ninja -j$Jobs -C $BuildTree $Target *&1 | Out-File -Append -Encoding ascii $Log
-"exit=$LASTEXITCODE" | Out-File -Append -Encoding ascii $Log
-exit $LASTEXITCODE
+# ErraSynthBinaryData first. This is NOT a missing-dependency workaround:
+# CMakeLists.txt already declares the edge twice --
+#   :386  add_dependencies(${name} ErraSynthBinaryData)   (in erra_add_engine_library)
+#   :478  target_link_libraries(ErraSynth ... ErraSynthBinaryData)
+# and build.ninja carries the resulting `cmake_object_order_depends_target_*`
+# phony. So on a configured tree ninja builds the resource blob on its own and
+# this step is a no-op. It is kept explicit because it (a) breaks the run into
+# "resources" and "code" when something goes wrong, so a skin/wavetable failure
+# reports `binarydata exit=N` instead of being buried among ~125 object builds,
+# and (b) makes the resource step visible in the log.
+& $ninja -j $Jobs -C $BuildTree ErraSynthBinaryData *>&1 | Out-File -Append -Encoding ascii $Log
+$binaryDataExit = $LASTEXITCODE
+"binarydata exit=$binaryDataExit" | Out-File -Append -Encoding ascii $Log
+if ($binaryDataExit -ne 0) { exit $binaryDataExit }
+
+& $ninja -j $Jobs -C $BuildTree $Target *>&1 | Out-File -Append -Encoding ascii $Log
+$buildExit = $LASTEXITCODE
+"exit=$buildExit" | Out-File -Append -Encoding ascii $Log
+exit $buildExit
