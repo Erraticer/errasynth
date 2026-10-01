@@ -273,6 +273,30 @@ namespace osui
 
             bool groupsAreExternal() const { return groupsExternal_; }
 
+            // Draw the groups as a row of separate pills rather than as one
+            // track with segments in it.
+            //
+            // Both shapes are legitimate and the train uses both: the filter's
+            // TYPE | FORMANT is a track - two halves of one either/or - while
+            // the oscillator's WAVETABLE | UNISON | MORPH is three pills, which
+            // is what they were when they were the column's tabs and is how
+            // vital draws them. Handing the oscillator's groups to a group strip
+            // silently restyled them as a track, so the strip has to be told
+            // which of the two languages this row speaks.
+            //
+            // Only meaningful together with setGroupsExternal: it changes how
+            // the external branch paints and hit-tests, and nothing else.
+            void setGroupsAsTabs (bool asTabs)
+            {
+                if (asTabs == groupsAsTabs_)
+                    return;
+                groupsAsTabs_ = asTabs;
+                resized();
+                repaint();
+            }
+
+            bool groupsAreTabs() const { return groupsAsTabs_; }
+
             void setActiveGroup (int index)
             {
                 if (index < 0 || index >= (int) groups_.size() || index == groupActive_)
@@ -330,9 +354,11 @@ namespace osui
             {
                 // Groups-as-content: this strip is the group line and nothing
                 // else, so it asks for the full line height rather than for the
-                // one-row tab shape a tab pair uses.
+                // one-row tab shape a tab pair uses. The tabs flavour wants the
+                // pill height, because that is what it draws.
                 if (groupsExternal_)
-                    return kGroupLineH;
+                    return groupsAsTabs_ ? kTabStripH - kGroupLineH - kTabGap
+                                         : kGroupLineH;
                 return hasGroups() ? kTabStripH : kTabStripH - kGroupLineH - kTabGap;
             }
 
@@ -371,7 +397,34 @@ namespace osui
                 // are no module tabs here, the labels are the whole widget.
                 if (groupsExternal_)
                 {
-                    paintGroups (g, getLocalBounds());
+                    // Two languages for the same row. A track with equal
+                    // segments is for an either/or pair (TYPE | FORMANT); a row
+                    // of separate pills is for a set you scan (WAVETABLE |
+                    // UNISON | MORPH). Which one this strip speaks is set by
+                    // setGroupsAsTabs.
+                    if (groupsAsTabs_)
+                    {
+                        const auto rects = groupTabRects();
+                        for (int i = 0; i < (int) rects.size(); ++i)
+                        {
+                            const auto labelRow = rects[(size_t) i];
+                            const bool lit = i == groupActive_;
+                            paintPill (g, labelRow, lit, false, false);
+
+                            // The label the pill is for. Same font and inset the
+                            // module tabs use, so the two rows of pills read as
+                            // the same kind of thing when they sit one above the
+                            // other.
+                            g.setColour (lit ? osui::kHeadingText : osui::kBodyText);
+                            g.setFont (osui::labelFont (11.0f));
+                            g.drawText (groups_[i], labelRow.reduced (kTabPadX, 0),
+                                        juce::Justification::centredLeft, true);
+                        }
+                    }
+                    else
+                    {
+                        paintGroups (g, getLocalBounds());
+                    }
                     return;
                 }
 
@@ -386,44 +439,9 @@ namespace osui
                     // tabRects() already returns the label row: the group line
                     // (where there is one) lives below it, not inside it.
                     const auto labelRow = rects[(size_t) i];
-                    const bool active = i == active_;
-                    const bool on = on_[(size_t) i];
-                    auto body = labelRow.toFloat().reduced (1.0f, 0.0f);
-                    const float pill = body.getHeight() * 0.5f;
+                    paintPill (g, labelRow, i == active_, on_[(size_t) i], dotsVisible_);
 
-                    // An inactive tab carries no fill at all: only the active
-                    // one is a body, and the other is a label waiting to be
-                    // picked. Filling both is what made the pair read as a
-                    // segmented control rather than as a choice.
-                    if (active)
-                    {
-                        g.setColour (accent_.withAlpha (on ? 0.24f : 0.08f));
-                        g.fillRoundedRectangle (body, pill);
-                    }
-                    g.setColour (accent_.withAlpha (active ? 0.80f : 0.25f));
-                    g.drawRoundedRectangle (body, pill, 1.0f);
-
-                    // The dot is the module's power: filled when the module is
-                    // in the sound, a hollow circle when it is switched out.
-                    // The group strip has no power to show, so it draws none.
-                    if (dotsVisible_)
-                    {
-                        auto dot = juce::Rectangle<float> (7.0f, 7.0f)
-                                       .withCentre ({ body.getRight() - kTabPadX - 3.5f,
-                                                      body.getCentreY() });
-                        if (on)
-                        {
-                            g.setColour (accent_.withAlpha (active ? 1.0f : 0.6f));
-                            g.fillEllipse (dot);
-                        }
-                        else
-                        {
-                            g.setColour (osui::kBodyText.withAlpha (0.45f));
-                            g.drawEllipse (dot, 1.0f);
-                        }
-                    }
-
-                    g.setColour (active ? osui::kHeadingText : osui::kBodyText);
+                    g.setColour (i == active_ ? osui::kHeadingText : osui::kBodyText);
                     g.setFont (osui::labelFont (11.0f));
                     g.drawText (tabs_[i],
                                 dotsVisible_
@@ -436,12 +454,95 @@ namespace osui
                     // they are drawn inside it rather than on a line of their
                     // own: the strip stays one strip, and the module you are
                     // on is still the thing the fill says.
-                    if (hasGroups() && active)
+                    if (hasGroups() && i == active_)
                         paintGroups (g, groupRect());
                 }
             }
 
         private:
+            // One pill of a tab row: the fill the active one carries, its
+            // outline, and the power dot. Shared by the module tabs and by a
+            // group strip drawn as tabs, so the two cannot drift apart.
+            void paintPill (juce::Graphics& g, juce::Rectangle<int> labelRow,
+                            bool active, bool on, bool dots)
+            {
+                auto body = labelRow.toFloat().reduced (1.0f, 0.0f);
+                const float pill = body.getHeight() * 0.5f;
+
+                // An inactive tab carries no fill at all: only the active one
+                // is a body, and the other is a label waiting to be picked.
+                // Filling both is what made the pair read as a segmented
+                // control rather than as a choice.
+                if (active)
+                {
+                    g.setColour (accent_.withAlpha (on ? 0.24f : 0.08f));
+                    g.fillRoundedRectangle (body, pill);
+                }
+                g.setColour (accent_.withAlpha (active ? 0.80f : 0.25f));
+                g.drawRoundedRectangle (body, pill, 1.0f);
+
+                // The dot is the module's power: filled when the module is in
+                // the sound, a hollow circle when it is switched out. A group
+                // strip has no power to show, so it passes dots=false.
+                if (! dots)
+                    return;
+
+                auto dot = juce::Rectangle<float> (7.0f, 7.0f)
+                               .withCentre ({ body.getRight() - kTabPadX - 3.5f,
+                                              body.getCentreY() });
+                if (on)
+                {
+                    g.setColour (accent_.withAlpha (active ? 1.0f : 0.6f));
+                    g.fillEllipse (dot);
+                }
+                else
+                {
+                    g.setColour (osui::kBodyText.withAlpha (0.45f));
+                    g.drawEllipse (dot, 1.0f);
+                }
+            }
+
+            // Where each group's pill sits when the groups are drawn as tabs.
+            // Same left-to-right, own-width layout tabRects() uses, so the two
+            // rows of pills line up with each other and hit-testing has one
+            // source of truth.
+            std::vector<juce::Rectangle<int>> groupTabRects() const
+            {
+                std::vector<juce::Rectangle<int>> out;
+                const int h = preferredHeight();
+                const int y = (getHeight() - h) / 2;
+                const int total = getWidth();
+                int x = 0;
+                for (int i = 0; i < (int) groups_.size(); ++i)
+                {
+                    // Clipped to what is left, exactly as tabRects() does for
+                    // the module row: a long group name must not draw over its
+                    // neighbour or run off the column.
+                    const int w = juce::jmin (preferredGroupWidth (i),
+                                              juce::jmax (0, total - x));
+                    out.push_back ({ x, y, w, h });
+                    x += w + kTabGap;
+                }
+                return out;
+            }
+
+            int preferredGroupWidth (int i) const
+            {
+                if (i < 0 || i >= (int) groups_.size())
+                    return 0;
+
+                // Measured at the font and the inset the pill is actually
+                // DRAWN with (11pt label, kTabPadX either side), not at the
+                // 10pt/kGroupPadX the segmented track uses. Those two numbers
+                // are not the same - 10pt "WAVETABLE" is a few pixels narrower
+                // than 11pt - and the mismatch was what clipped the labels to
+                // "WAVET...": a width computed from the smaller font, then
+                // spent on a 16px inset inside a 11pt string.
+                const juce::Font f = osui::labelFont (11.0f);
+                return juce::jmax (24, (int) std::ceil (f.getStringWidthFloat (groups_[i]))
+                                           + kTabPadX * 2);
+            }
+
             // The label row's height when the strip carries a group line; the
             // rest is the gap and the group line itself. A tab without groups
             // draws one row tall and the whole thing is that row.
@@ -508,6 +609,23 @@ namespace osui
                 // and there is nothing to toggle.
                 if (groupsExternal_)
                 {
+                    // As tabs, each pill is its own target and the gaps between
+                    // them pick nothing - the same rule the module tabs follow,
+                    // and the reason the rects are measured rather than
+                    // divided.
+                    if (groupsAsTabs_)
+                    {
+                        const auto rects = groupTabRects();
+                        for (int i = 0; i < (int) rects.size(); ++i)
+                            if (rects[(size_t) i].contains (e.getPosition()))
+                            {
+                                if (onSelectGroup)
+                                    onSelectGroup (i);
+                                return;
+                            }
+                        return;
+                    }
+
                     const int n = juce::jmax (1, (int) groups_.size());
                     const int i = juce::jlimit (0, n - 1,
                                                 e.x / juce::jmax (1, getWidth() / n));
@@ -620,6 +738,10 @@ namespace osui
             // labels survive the hand-off - the external strip is built from
             // them, and a strip that forgot them could not be re-pointed back.
             bool groupsExternal_ = false;
+
+            // Drawn as separate pills rather than as one segmented track. See
+            // setGroupsAsTabs(). Only consulted in the external branch.
+            bool groupsAsTabs_ = false;
 
             // Room either side of the label inside the pill.
             static constexpr int kTabPadX = 8;
@@ -876,19 +998,20 @@ namespace osui
 
             // The group strip, on the row directly under the picture.
             //
-            // Only the FILTER column uses this: its TYPE | FORMANT choice is
-            // drawn here, where the oscillators draw WAVETABLE | UNISON | MORPH.
-            // An oscillator's own group strip is NOT this one - for a standalone
-            // column groupTabs_ *is* the header strip (see headerStrip()), laid
-            // out by the train, and moving it down here would empty the header.
-            // So the test is the pair: a merged column whose groups have been
-            // handed off.
+            // Every column with a second axis draws it here: an oscillator's
+            // WAVETABLE | UNISON | MORPH and the filter's TYPE | FORMANT are the
+            // same kind of thing - the second question the picture raises - and
+            // they belong on the same line, under the picture, so the four
+            // columns read as one grid. They used to live in the header, one
+            // line under the name, which is what made a column's picture start
+            // lower whenever it had one and left the two halves of the train
+            // visibly out of step.
             //
-            // The row is reserved for *every* column, shown or not: if FILTER
-            // spent a row here and the oscillators did not, FILTER's knobs would
-            // sit one row lower than its neighbours' and the four columns would
-            // stop reading as one grid. A blank row on the left, a strip on the
-            // right, everything below still level.
+            // The row is reserved for *every* column, shown or not: a column
+            // with a single group has no strip and would otherwise hang its
+            // knobs one row higher than its neighbours', and the four columns
+            // would stop reading as one grid. A blank row on the left, a strip
+            // on the right, everything below still level.
             r.removeFromTop (kTrainGap);
             if (auto* gs = externalGroupStrip())
                 gs->setBounds (r.removeFromTop (kTrainGroupH));
@@ -1042,6 +1165,25 @@ namespace osui
         // is one too many. See ColumnSpec::hideName.
         bool hidesName() const { return spec_.hideName; }
 
+        // The strip this column puts in the NAME row, or null if the name row
+        // is not where its strip goes.
+        //
+        // This is the filter's FILTER 1 | FILTER 2 pair. Those two pills answer
+        // the same question the "OSC 1" chip does next door - which instance of
+        // this column am I looking at - so they belong on the same line as it,
+        // not on a line of their own under it. Putting them here also means the
+        // filter's picture starts at the same y as the oscillators': the name row
+        // is a row every column already pays for, so a strip that lives in it
+        // costs no extra height.
+        //
+        // Keyed off hidesName for now because the filter is the only column with
+        // a paired strip *and* no name chip. A column that wanted both a name
+        // chip and a strip on that row would need a second flag, not this one.
+        train::PairTabs* nameRowStrip()
+        {
+            return (hidesName() && paired_) ? tabs_.get() : nullptr;
+        }
+
         // The group selector, when the column has more than one group.
         //
         // The train used to lay this out inside the column, one row under the
@@ -1049,29 +1191,36 @@ namespace osui
         // picture is placed from the top, so any header furniture a column
         // carries is height the others do not pay, and FILTER - the one column
         // with a second strip - drew its waveform 25px lower than the three
-        // oscillators. The train lays the strip out now, in the header, as one
-        // more thing the four columns share.
+        // oscillators. The train lays the strip out now, and it lays it out
+        // *under the picture* (see externalGroupStrip) rather than in the
+        // header, so every column's header is the name row and nothing more.
         //
-        // A merged column's strip is its module tabs with the group line inside
-        // them (see PairTabs::setGroups): one strip per column, whatever the
-        // column's shape, so the headers are the same height by construction
-        // and not by two layout paths agreeing.
+        // Null for a column whose strip has been handed off to the group row, so
+        // the train does not put it up here as well.
         train::PairTabs* headerStrip()
         {
+            if (nameRowStrip() != nullptr)
+                return nullptr;
+            if (groupTabs_ != nullptr && groupTabs_->groupsAreExternal())
+                return nullptr;
             return paired_ ? tabs_.get() : groupTabs_.get();
         }
 
         // The group strip that lives under the picture rather than in the
         // header, or null when this column has none.
         //
-        // Only a merged column whose groups have been handed off has one: for
-        // every other column groupTabs_ is the header strip (headerStrip()
-        // above) and must stay where the train put it. Keying off the flag
-        // rather than off "groupTabs_ is not null" is what keeps the two uses
-        // of that member apart.
+        // Every column with a second axis has one now: an oscillator's
+        // WAVETABLE | UNISON | MORPH and the filter's TYPE | FORMANT are the
+        // same kind of thing - the second question the picture raises - and they
+        // are drawn on the same row under it, so the four columns read as one
+        // grid instead of two designs stacked.
+        //
+        // Keyed off the strip's own flag rather than off the column's shape: the
+        // flag is what setGroupsExternal() sets, and it is the strip that knows
+        // whether it was handed off.
         train::PairTabs* externalGroupStrip()
         {
-            return (paired_ && groupTabs_ != nullptr && groupTabs_->groupsAreExternal())
+            return (groupTabs_ != nullptr && groupTabs_->groupsAreExternal())
                        ? groupTabs_.get() : nullptr;
         }
 
@@ -1269,40 +1418,34 @@ namespace osui
 
             if (paired_)
             {
-                // A merged column already has a strip in the header - its
-                // module tabs. The groups go *inside* it rather than beside it,
-                // which is what keeps the header one strip tall: FILTER has
-                // FILTER 1 | FILTER 2 over TYPE | FORMANT, the oscillators have
-                // their own single tab over WAVETABLE | UNISON | MORPH, and both
-                // columns' pictures start at the same y because neither spends
-                // a second line on the choice.
+                // A merged column's strips are split in two now: the module tabs
+                // (FILTER 1 | FILTER 2) go up into the name row, and the groups
+                // (TYPE | FORMANT) go down onto the group row under the picture.
                 //
-                // The FILTER column no longer does this. Its groups moved to a
-                // strip of their own on the row under the response graph, in
-                // the place the oscillators put WAVETABLE | UNISON | MORPH, so
-                // its tab pair is a plain one-row strip (setGroupsExternal) and
-                // a second PairTabs carries the group labels. The header is
-                // still one strip tall for every column; what changed is where
-                // the second axis is drawn, not how much height it costs.
-                juce::StringArray labels;
-                for (const auto& group : secondary_)
-                    labels.add (group.title);
-
-                // The tab pair loses its group line entirely - not "handed to
-                // another strip" (that is setGroupsExternal, which would make
-                // THIS strip draw groups as its own content). It goes back to
-                // being a plain pair of FILTER 1 / FILTER 2 pills: setGroups
-                // with an empty list is exactly that, and it is what
-                // preferredHeight/tabRects already do for a strip with no
-                // second line.
+                // They used to be one strip with the group line inside the pills,
+                // which is what made the pills two lines tall and put them under
+                // the name instead of beside their neighbours' names. Splitting
+                // them is what lets the pills sit in the name row: a pill there
+                // is one line, and the group row waits for them below.
+                //
+                // The tab pair carries no group line at all: setGroups with an
+                // empty list is exactly the plain pair of pills that
+                // preferredHeight/tabRects already draw for a strip with no
+                // second line. It is NOT setGroupsExternal - that would make
+                // this strip draw the groups as its own content, and the groups
+                // are not what belongs in the name row.
                 tabs_->setGroups (juce::StringArray());
                 tabs_->setActiveGroup (selectedIndex());
 
                 if (secondary_.size() > 1)
                 {
+                    juce::StringArray labels;
+                    for (const auto& group : secondary_)
+                        labels.add (group.title);
+
                     // The labels go in through setGroups, NOT the constructor:
-                    // the constructor fills the *tab* list (tabs_) and leaves
-                    // groups_ empty, so passing them there and only calling
+                    // the constructor fills the *tab* list and leaves groups_
+                    // empty, so passing them there and only calling
                     // setGroupsExternal left the strip with no labels at all -
                     // it painted its track and no text. setGroups puts them in
                     // groups_, which is the list paintGroups()/hitGroup() read.
@@ -1322,28 +1465,48 @@ namespace osui
                 return;
             }
 
-            // A single-module column draws the choice as a strip of its own, in
-            // the header line under the name.
+            // A standalone column's group strip, on the group row under the
+            // picture - the same row the filter puts its TYPE | FORMANT on, and
+            // the same row every other column reserves and leaves empty.
             //
-            // This used to be a single chip that opened a popup menu. The menu
+            // It used to ride in the header, one line under the name, and the
+            // choice there was a single chip that opened a popup menu. The menu
             // was the whole problem: which group you are in is the first thing
-            // the column should say, and a menu hides it behind a click and
-            // then shows the choices in a floating box that covers the picture
-            // you are looking at. Vital draws the same choice as the row of
-            // tabs it is - several names, one of them lit.
+            // the column should say, and a menu hides it behind a click and then
+            // shows the choices in a floating box that covers the picture you
+            // are looking at. Vital draws the same choice as the row of tabs it
+            // is - several names, one of them lit - and so does this, one row
+            // lower, where the picture's own caption used to be.
             //
-            // A column with a single group gets the plain name chip: one tab is
-            // a label with the affordance of a button and nothing behind it,
-            // and every column without a second group would wear one.
+            // Drawn as the same segmented track the filter uses (paintGroups),
+            // not as a row of separate pills.
+            //
+            // A row of own-width pills was tried here and it was wrong twice
+            // over: the three labels are wide enough that a measured row either
+            // clipped ("WAVET...", "UNI...", "MO...") or ran off the column, and
+            // the track style is what this row already spoke before the move.
+            // WAVETABLE | UNISON | MORPH and TYPE | FORMANT are the same kind of
+            // thing - the second question the picture raises, answered on one
+            // line under it - so they are drawn the same way. An equal segment
+            // per name cannot clip: the row is divided, not the names measured.
+            //
+            // A column with a single group gets no strip at all: one tab is a
+            // label with the affordance of a button and nothing behind it, and
+            // every column without a second group would wear one. The row is
+            // still reserved for it (resized() reserves it unconditionally), so
+            // its knobs stay level with its neighbours'.
             if (secondary_.size() > 1)
             {
                 juce::StringArray labels;
                 for (const auto& group : secondary_)
                     labels.add (group.title);
 
-                groupTabs_ = std::make_unique<train::PairTabs> (accent_.base, labels);
+                groupTabs_ = std::make_unique<train::PairTabs> (accent_.base,
+                                                                juce::StringArray());
+                groupTabs_->setGroups (labels);
                 groupTabs_->setDotsVisible (false);
-                groupTabs_->onSelect = [this] (int i) { selectGroup (i); };
+                groupTabs_->setGroupsExternal (true);
+                groupTabs_->onSelectGroup = [this] (int i) { selectGroup (i); };
                 groupTabs_->setActive (selectedIndex());
                 addAndMakeVisible (*groupTabs_);
             }
@@ -1367,14 +1530,17 @@ namespace osui
             // A plain pointer list keeps the row enumerable for layout and
             // tracing without claiming ownership, so there is exactly one owner
             // and the order stops mattering.
-            // A merged column's group strip is NOT a header chip: it is laid out
-            // under the picture by resized(), so putting it in chips_ would have
-            // layoutChips() draw it up in the header as well. Only the
-            // standalone column's strip (which *is* its header strip) and the
-            // plain group chip belong here.
-            if (! paired_)
-                chips_.add (groupTabs_ != nullptr ? static_cast<juce::Component*> (groupTabs_.get())
-                                                  : static_cast<juce::Component*> (groupChip_.get()));
+            //
+            // A handed-off group strip is NOT a header chip: resized() lays it
+            // out on the group row, so putting it in chips_ would have
+            // layoutChips() draw it up in the header as well. Every multi-group
+            // column's strip is handed off now, so what is left for this list is
+            // the filter's name-row pills - which the page places, not this list
+            // - and the single-group columns' plain chip.
+            if (groupTabs_ != nullptr && ! groupTabs_->groupsAreExternal())
+                chips_.add (groupTabs_.get());
+            else if (groupTabs_ == nullptr && groupChip_ != nullptr)
+                chips_.add (groupChip_.get());
 
             resized();
         }
@@ -1387,9 +1553,11 @@ namespace osui
             if (index < 0 || index >= (int) secondary_.size())
                 return;
             selectedGroup_ = secondary_[(size_t) index].title;
-            // Whichever strip is carrying the choice: a merged column's group
-            // strip (moved out of its tabs - see externalGroupStrip()), a
-            // standalone column's own header strip, or the plain chip.
+            // Whichever strip is carrying the choice: every column with a
+            // second axis carries it on the group strip under the picture
+            // (externalGroupStrip), a column that still has one in the header
+            // gets that, and a single-group column's plain chip just shows the
+            // name.
             if (auto* gs = externalGroupStrip())
                 gs->setActive (index);
             else if (auto* strip = headerStrip())
@@ -1644,26 +1812,38 @@ namespace osui
         static constexpr int kTrainSecondaryH = 38; // dial 27 + caption 11
         static constexpr int kTrainChipH = 24;
         static constexpr int kTrainInputH = 16;
-        // The group strip's row, under the picture. A merged column draws its
-        // TYPE | FORMANT strip here (see refreshChips/setGroupsExternal); every
-        // other column reserves the same row and draws nothing, so the knobs
-        // below still line up across the train. It matches PairTabs' strip
-        // height so the row and the widget agree by construction.
-        static constexpr int kTrainGroupH = 34;
-        // No kTrainTabH here: the header strip's height belongs to the page
-        // (ModuleTrainPage::kTrainTabH), which is the one that lays it out.
-        // This class used to carry a second, unused copy at 22, which read as
-        // "the strip is 22 tall" while the page was handing out 34 - and the
-        // 70 below is stated in terms of the page's number, not this one.
-
-        // The two header lines the train lays out above every column: the name
-        // strip's line and the strip that says what the column is showing. The
-        // column skips this much before placing its picture, so the picture
-        // never lands on top of them - and every column skips the same amount,
-        // so the pictures all start at the same y whatever each column has up
-        // there.
+        // The group strip's row, under the picture.
         //
-        static constexpr int kTrainHeaderH = 70;
+        // *Every* column with a second axis draws it here now: the oscillators'
+        // WAVETABLE | UNISON | MORPH and the filter's TYPE | FORMANT both sit on
+        // this one line, under the picture, in the place where the picture's own
+        // furniture used to be. The columns that have no second axis still
+        // reserve the row and draw nothing, so the knobs below stay level across
+        // the whole train. It matches PairTabs' strip height so the row and the
+        // widget agree by construction.
+        static constexpr int kTrainGroupH = 34;
+        // No kTrainTabH here: a strip's height belongs to whoever lays it out -
+        // the page for the name row's tabs, this class for the group row. This
+        // class used to carry a second, unused copy at 22, which read as "the
+        // strip is 22 tall" while the page was handing out 34.
+
+        // The header the train lays out above every column: the name row, and
+        // nothing else.
+        //
+        // It used to be two lines - the name row and a strip row under it - and
+        // that second line is where the tab strips lived. They have all moved
+        // down under the picture (see kTrainGroupH), so all that is left up here
+        // is the name: OSC 1 / OSC 2 / OSC 3, and for the filter the
+        // FILTER 1 | FILTER 2 pair that took the place of its "FILTER" chip.
+        // The column skips this much before placing its picture, and every
+        // column skips the same amount, so the pictures all start at the same y.
+        //
+        // 26 + 4 is ModuleTrainPage's kTrainNameH + its kTrainGap, spelled out
+        // rather than named: those two belong to the page, which is the class
+        // that lays the name row out, and reaching across for them from here is
+        // what produced the mismatched constants this file has been bitten by
+        // before. Both are stated as numbers the two classes agree on.
+        static constexpr int kTrainHeaderH = 26 + 4;
 
         // Clear space between the input chips and the group chip when they
         // share the filter's routing row. Wider than kChipPad on purpose: the
@@ -1739,9 +1919,18 @@ namespace osui
 
             if (moddrag::traceEnabled() && isShowing())
                 for (auto& c : columns_)
-                    if (auto* tabs = c->headerStrip())
-                        moddrag::trace ("grouptabs  " + c->title()
+                {
+                    // Both strips a column can carry, under their own labels so
+                    // a trace tells them apart: the name row's tabs (the
+                    // filter's FILTER 1 | 2) and the group row's (every
+                    // oscillator's WAVETABLE | ... and the filter's TYPE | ...).
+                    if (auto* tabs = c->nameRowStrip())
+                        moddrag::trace ("nametabs  " + c->title()
                                         + "  screen " + tabs->getScreenBounds().toString());
+                    if (auto* tabs = c->externalGroupStrip())
+                        moddrag::trace ("grouptabs " + c->title()
+                                        + "  screen " + tabs->getScreenBounds().toString());
+                }
 
             for (auto& c : columns_)
                 c->syncFromEngine();
@@ -1763,36 +1952,38 @@ namespace osui
         {
             auto r = getLocalBounds().reduced (3, 0);
 
-            // The name row and the header strip, as two rectangles at the top.
+            // The name row, as one rectangle at the top.
             //
-            // They are measured here ONLY to hand layoutStrip() the geometry it
-            // draws the name chips and the strips into. The columns are NOT
-            // pushed below them: a column's own coordinates start at the top of
-            // the page and it skips the header itself (kTrainHeaderH in
+            // It is measured here ONLY to hand layoutStrip() the geometry it
+            // draws the name chips and the name row's strip into. The columns
+            // are NOT pushed below it: a column's own coordinates start at the
+            // top of the page and it skips the header itself (kTrainHeaderH in
             // ModuleColumn::resized). Pushing the column down as well - which is
             // what this did - made every column skip the header twice, and the
             // 70px of dead space above the picture that left is what the eye
             // read as "why is there so much empty room up there".
             //
-            // Both lines are the same height as a column's own tab row
-            // (kTrainTabH), so a merged column's two strips are identical in
-            // size and a standalone column's strip lines up with them.
+            // There used to be a second row here, the tab strips'. Every group
+            // strip has since moved under the picture (ModuleColumn::resized,
+            // kTrainGroupH), so the header is the name row and nothing else and
+            // this measures the name row and nothing else. The second rectangle
+            // stays in the call because layoutStrip still takes it - see the
+            // ignoreUnused there - but nothing is laid out in it.
             auto strip = r.removeFromTop (kTrainNameH);
             r.removeFromTop (kTrainGap);
-            auto groupRow = r.removeFromTop (kTrainTabH);
-            r.removeFromTop (kTrainGap);
+            auto groupRow = r.removeFromTop (0);
 
             // The columns get the whole page, not what is left under the
             // header: their own removeFromTop(kTrainHeaderH) is what reserves
             // that room, and they have to start at the same y the name chips
-            // and strips in layoutStrip() are placed against, or the two
-            // coordinate systems disagree by the height of the header.
+            // in layoutStrip() are placed against, or the two coordinate
+            // systems disagree by the height of the header.
             auto colArea = getLocalBounds().reduced (3, 0);
 
             // The sketch's widths, with any leftover pixel spread over the
             // widest columns rather than left as a ragged gap on the right.
             //
-            // The columns go down FIRST: the header strip of each column is a
+            // The columns go down FIRST: the name row's strip of a column is a
             // child of that column, so laying it out needs the column's own
             // position already set. Doing it the other way round gave the strip
             // last frame's y, which on the first pass is zero.
@@ -1890,6 +2081,14 @@ namespace osui
 
         void layoutStrip (juce::Rectangle<int> area, juce::Rectangle<int> groupRow)
         {
+            // `groupRow` is unused now that every group strip lives under the
+            // picture (the column lays those out itself - see
+            // ModuleColumn::resized). Kept in the signature because resized()
+            // still measures the row and the two rectangles are stated together;
+            // dropping the parameter would mean re-deriving the name row's y
+            // from the page's own arithmetic in two places.
+            juce::ignoreUnused (groupRow);
+
             const int n = (int) columns_.size();
             // Same widths the columns get below, computed from the same numbers
             // rather than from getBoundsInParent: resized() lays the strip out
@@ -1901,23 +2100,27 @@ namespace osui
                 const int w = widths_[(size_t) i] + (i < wideCount() ? slackPerWide() : 0);
                 stripChips_[i]->setBounds (x, area.getY() + 1, w - 2, area.getHeight() - 2);
 
-                // The header strip: the column's module tabs (merged) or its
-                // group tabs (standalone), at the same width as the column and
-                // at a fixed height for every column, so the pictures below all
-                // start at the same y. A merged column's strip also carries the
-                // group line inside it, so it is one strip whatever the
-                // column's shape - see PairTabs::setGroups.
+                // The name row's strip, for the one column whose strip belongs
+                // there: the filter's FILTER 1 | FILTER 2 pair. Its "name" is
+                // which of the two filters you are looking at, so it belongs on
+                // the name line, not on a line of its own under it - and putting
+                // it there is what makes the filter's picture start level with
+                // the oscillators'.
                 //
                 // The strip is a CHILD OF THE COLUMN, so its bounds are in the
-                // column's coordinates: x is 0 (it spans the column) and y is
-                // where the second header line falls inside the column, i.e.
-                // just under the name row. Both are stated directly rather than
-                // derived from the train's rectangles, because at this point the
-                // columns have just been laid down and the group row's own y is
-                // the train's - the difference between the two is not the
-                // column-local offset this needs.
-                if (auto* strip = columns_[(size_t) i]->headerStrip())
-                    strip->setBounds (0, kTrainNameH + kTrainGap, w - 2, kTrainTabH);
+                // column's coordinates, and a column's coordinates start at the
+                // top of the page (see resized(): the columns are given the
+                // whole page and skip the header themselves). The name row is
+                // therefore column-local y=1, and the strip fills it, sized the
+                // same way the name chip above is so the two line up.
+                if (auto* strip = columns_[(size_t) i]->nameRowStrip())
+                    strip->setBounds (0, 1, w - 2, kTrainNameH - 2);
+
+                // Everything else the column keeps up here is nothing: the group
+                // strips all moved under the picture. headerStrip() still
+                // answers for a column that has one left, but no column in the
+                // train does now - the filter's tabs went to the name row
+                // (nameRowStrip above) and every group strip was handed off.
 
                 // The enable dot sits at the LEFT edge, beside the name, which
                 // is where Vital puts it and what makes it read as "this
