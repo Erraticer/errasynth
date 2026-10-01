@@ -175,10 +175,24 @@ namespace osui
         // left over on its own.
         ParamPage& page() { return page_; }
 
-        // The spectrogram has an FFT behind it, so it is driven from the
-        // editor's timer rather than left to repaint on its own. Called only
-        // while the overlay is on screen.
-        void pumpAnalysis() { spectrum_.update(); spectrum_.repaint(); }
+        // Both views read the engine's own output history, and both have to be
+        // driven from the editor's timer. This runs only while the overlay is on
+        // screen, which is the point: an FFT nobody is looking at is wasted work.
+        //
+        // The scope is pumped for the same reason as the spectrogram, even though
+        // it is the cheaper of the two. syncFromEngine() on an EngineView is a
+        // bare repaint() - correct, but nothing calls it while the overlay is
+        // merely *visible*: the editor's timer polls pages_, modulePages_,
+        // trainPages_ and the dock, and the overlay's page is on none of those
+        // lists. Leaving the scope out of this call meant it repainted only when
+        // the window was invalidated for some unrelated reason, so a held note
+        // drew the buffer from whenever the last repaint happened to land.
+        void pumpAnalysis()
+        {
+            scope_.syncFromEngine();
+            spectrum_.update();
+            spectrum_.repaint();
+        }
 
         std::function<void()> onClose;
 

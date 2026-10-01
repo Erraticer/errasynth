@@ -786,7 +786,7 @@
    }
    master_controls_interface_->setBounds(main_bounds);
  
-@@ -513,6 +683,36 @@
+@@ -513,6 +683,42 @@
  
    if (getWidth() && getHeight())
      redoBackground();
@@ -800,9 +800,13 @@
 +  // can photograph a page other than VOICE. Absent the variable nothing here
 +  // runs, so the interactive build is unaffected.
 +  if (const char* tab_env = std::getenv("ERRA_SYNTH_TAB")) {
++    // The one-shot flag is only burned once the switch has actually happened.
++    // resized() runs several times while the interface is still being assembled,
++    // and header_ (or the tab selector inside it) is not ready on the first pass,
++    // so latching on entry used to spend the request on a layout pass that could
++    // not honour it and leave the capture on VOICE.
 +    static bool selected = false;
 +    if (!selected) {
-+      selected = true;
 +      int index = -1;
 +      juce::String spec(tab_env);
 +      if (spec.containsOnly("0123456789"))
@@ -816,14 +820,16 @@
 +          }
 +        }
 +      }
-+      if (header_ && index >= 0)
++      if (header_ && index >= 0) {
 +        header_->selectTab(juce::jlimit(0, 4, index));
++        selected = true;
++      }
 +    }
 +  }
  }
  
  void FullInterface::setOscilloscopeMemory(const vital::poly_float* memory) {
-@@ -651,18 +851,32 @@
+@@ -651,18 +857,33 @@
    ScopedLock lock(open_gl_critical_section_);
    bool make_visible = !preset_browser_->isVisible() && !bank_exporter_->isVisible();
  
@@ -841,6 +847,7 @@
 +  effects_interface_->setVisible(index == 2 && make_visible);
 +  modulation_matrix_->setVisible(index == 3 && make_visible);
 +  master_controls_interface_->setVisible(index == 4 && make_visible);
++
    modulation_manager_->setModulationAmounts();
    modulation_manager_->resized();
    modulation_manager_->setVisibleMeterBounds();
@@ -1024,16 +1031,23 @@
  void MasterControlsInterface::passOscillatorSection(int index, const OscillatorSection* oscillator) {
 --- a/src/interface/editor_sections/master_controls_interface.h
 +++ b/src/interface/editor_sections/master_controls_interface.h
-@@ -72,6 +72,16 @@
+@@ -72,6 +72,23 @@
      void resized() override;
  
      void setOscillatorBounds(int index, Rectangle<int> bounds) { oscillator_advanceds_[index]->setBounds(bounds); }
 +    // OpenSynth fork patch ----------------------------------------------------
-+    // How much height the settings row under the oscillator columns needs: the
-+    // display panel is the tallest of the four and drives the row's height. The
-+    // page layout uses it to cap the columns above, so the row is never squeezed
-+    // to nothing (see the ADVANCED page notes in FullInterface::resized).
-+    static constexpr int kMinSettingsRowHeight = 160;
++    // How much height the settings row under the oscillator columns needs. The
++    // tallest of the four panels is the voice settings one, not the display
++    // panel: it stacks NOTE PRIORITY / VOICE OVERRIDE / TUNING over an MPE strip
++    // and a TUNE + TRANSPOSE row, all of fixed height, and VoiceSettings::resized
++    // splits whatever is left of its own panel three ways. Hand it less than the
++    // sum of those fixed rows and the three share collapses to nothing - at 160
++    // both text boxes came out 0px tall and TUNE/TRANSPOSE were pushed off the
++    // bottom of the panel. 248 is title + three text-button rows + MPE + the
++    // TUNE/TRANSPOSE knob row + the gaps between them, i.e. the point where the
++    // split stops collapsing. The page layout caps the columns above with this,
++    // so the row is never squeezed below it (see FullInterface::resized).
++    static constexpr int kMinSettingsRowHeight = 248;
 +    static Rectangle<int> getSettingsRowBounds(int page_height) {
 +      return Rectangle<int>(0, juce::jmax(0, page_height - kMinSettingsRowHeight),
 +                            0, juce::jmin(page_height, kMinSettingsRowHeight));
@@ -1179,13 +1193,34 @@
    lfo_tab_selector_->setFontSize(getModFontSize());
 --- a/src/interface/editor_sections/oscillator_section.cpp
 +++ b/src/interface/editor_sections/oscillator_section.cpp
-@@ -574,34 +574,71 @@
+@@ -566,42 +566,113 @@
+   paintChildrenBackgrounds(g);
+   paintBorder(g);
  
-   int widget_margin = findValue(Skin::kWidgetMargin);
-   int level_pan_x = title_width;
+-  int title_width = findValue(Skin::kTitleWidth);
+   setLabelFont(g);
+   drawLabelConnectionForComponents(g, level_.get(), pan_.get());
+   drawLabelForComponent(g, TRANS("PAN"), pan_.get());
+   drawLabelForComponent(g, TRANS("LEVEL"), level_.get());
+ 
+-  int widget_margin = findValue(Skin::kWidgetMargin);
+-  int level_pan_x = title_width;
 -  int level_pan_width = getWidth() * kSectionWidthRatio;
-+  // OpenSynth fork patch: the three clusters sit under the wavetable now, so
-+  // each label box is drawn from its own widgets rather than the old fixed row.
++  // OpenSynth fork patch ------------------------------------------------------
++  // The three cluster boxes are all drawn on the wavetable's column, not hugged
++  // around each pair of knobs. placeOscillatorCluster() centres its pair in the
++  // row it is given, so a box taken from the knobs comes out as wide as the pair
++  // - and the pairs differ. PITCH and UNISON carry a widget between their knobs
++  // and PHASE does not (phase_ / random_phase_ only), so the three pairs are
++  // 2*knob + widget / 2*knob + widget / 2*knob wide, and PHASE's pair is pushed
++  // 63px right by the centring. Drawn from the knobs, the three labels formed a
++  // staircase: 268, 197 and 142 wide, with PHASE starting at x=100.
++  // (Measured: transpose/tune 37..305, unison_voices/... 37..234, phase... 100..242.)
++  // Drawing all three on the wavetable column instead gives them one width and
++  // one left edge, so the rows read as a stack rather than as three different
++  // panels, and the knobs keep their own centring inside it.
++  int wavetable_x = wavetable_->getX();
++  int wavetable_width = wavetable_->getWidth();
    int knob_section_height = getKnobSectionHeight();
 -  int top_row_width = level_pan_width - 2 * widget_margin;
 -  int section2_x = getWidth() - 2 * top_row_width - 2 * widget_margin;
@@ -1194,13 +1229,8 @@
 -  int phase_x = section2_x + top_row_width + widget_margin;
 -  int unison_x = section2_x;
 +  int pitch_y = transpose_->getY();
-+  int pitch_width = tune_->getRight() - (level_pan_x + widget_margin);
-+  int unison_x = unison_voices_->getX();
 +  int unison_y = unison_voices_->getY();
-+  int unison_width = unison_detune_power_->getRight() - unison_x;
-+  int phase_x = phase_->getX();
 +  int phase_y = phase_->getY();
-+  int phase_width = random_phase_->getRight() - phase_x;
  
    g.setColour(findColour(Skin::kTextComponentBackground, true));
    int label_rounding = findValue(Skin::kLabelBackgroundRounding);
@@ -1228,9 +1258,9 @@
 -  paintJointControl(g, level_pan_x + widget_margin, top_row_y, top_row_width, top_row_height, "PITCH");
 -  paintJointControl(g, unison_x, top_row_y, top_row_width, top_row_height, "UNISON");
 -  paintJointControl(g, phase_x, top_row_y, top_row_width, top_row_height, "PHASE");
-+  paintJointControl(g, level_pan_x + widget_margin, pitch_y, pitch_width, knob_section_height, "PITCH");
-+  paintJointControl(g, unison_x, unison_y, unison_width, knob_section_height, "UNISON");
-+  paintJointControl(g, phase_x, phase_y, phase_width, knob_section_height, "PHASE");
++  paintJointControl(g, wavetable_x, pitch_y, wavetable_width, knob_section_height, "PITCH");
++  paintJointControl(g, wavetable_x, unison_y, wavetable_width, knob_section_height, "UNISON");
++  paintJointControl(g, wavetable_x, phase_y, wavetable_width, knob_section_height, "PHASE");
    wavetable_->setDirty();
  }
  
@@ -1250,31 +1280,65 @@
 +  int widget_width = 0;
 +  if (widget) {
 +    // The widget is the quantize button or the unison viewer. Both draw inside
-+    // the given rectangle, so it gets whatever the knobs leave behind rather
-+    // than a fixed cap - capping it left the pair off-centre and clipped the
-+    // unison voice count.
-+    widget_width = juce::jmax(0, width - 2 * knob_size - widget_margin);
++    // the given rectangle rather than being sized from it, so it must not eat
++    // the whole gap between the knobs.
++    //
++    // OpenSynth fork patch ----------------------------------------------------
++    // Cap it at the knob's own width instead of letting it take everything.
++    // Upstream's row is about half the width of this column, so its widget
++    // never got wide enough to matter; here the row is 268 and the gap works
++    // out at 121, which pushed TRANSPOSE and TUNE to the two extreme ends of
++    // the row - right under the rounded corners of the label box that is drawn
++    // over them, so both read as half-cut. Measured against upstream's own
++    // PITCH row (272 wide: knob ~66, widget ~80, knob ~70, i.e. the widget runs
++    // at about 1.2x the knob, and the value boxes sit ~27 inside the box),
++    // capping it at the knob's own width puts the pair as 71/71/71 - which
++    // lands the values 24.75 inside the 268 row, the same reading as upstream's
++    // 27. The leftover is not redistributed: pair_x centres the pair below, so
++    // it simply becomes that inset.
++    widget_width = juce::jmax(0, juce::jmin(width - 2 * knob_size - widget_margin,
++                                            knob_size));
 +  }
-+  int pair_width = 2 * knob_size + (widget ? widget_margin + widget_width : 0);
-+  int pair_x = x + juce::jmax(0, (width - pair_width) / 2);
++  // OpenSynth fork patch ------------------------------------------------------
++  // Every cluster is laid out on the same pair width and the same inset, so all
++  // three rows line up on both knobs.
++  //
++  // Centring each pair in its own width made the rows disagree. PITCH and
++  // UNISON fill the widest pair (two knobs plus the widget between them) and so
++  // centred at one place, but PHASE has no widget: its plain 2-knob pair is
++  // 142 wide against 218, and centring that inside the 268 row put its left
++  // knob at x=100 where the other two sat at x=55. Three rows whose knobs sit
++  // on different columns read as three unrelated panels however neat each one
++  // is alone. Using the widest pair for all of them - and the inset that pair
++  // leaves - puts every left knob and every right knob on the same two columns,
++  // which is what the stack is for. The cluster without a widget simply keeps
++  // that width unused in the middle.
++  int widest_pair = 3 * knob_size + widget_margin;
++  int inset = juce::jmax(0, (width - widest_pair) / 2);
++  int pair_x = x + inset;
 +  left->setBounds(pair_x, y, knob_size, knob_size);
 +  if (widget) {
 +    widget->setBounds(pair_x + knob_size + widget_margin, y + label_height,
 +                      widget_width, juce::jmax(0, height - label_height));
 +  }
-+  right->setBounds(pair_x + pair_width - knob_size, y, knob_size, knob_size);
++  right->setBounds(pair_x + widest_pair - knob_size, y, knob_size, knob_size);
 +}
 +
  void OscillatorSection::resized() {
    if (getWidth() <= 0 || getHeight() <= 0)
      return;
-@@ -633,22 +670,67 @@
+@@ -633,22 +704,67 @@
    int knob_section_height = getKnobSectionHeight();
    int slider_overlap = getSliderOverlap();
    int overlap_with_space = getSliderOverlapWithSpace();
 -  int wave_section_height = getHeight() - 2 * widget_margin;
 -  if (distortion_phase_->isVisible())
 -    wave_section_height -= slider_width - slider_overlap - overlap_with_space;
+-
+-  int level_pan_x = title_width;
+-  int level_pan_width = getWidth() * kSectionWidthRatio;
+-  int top_row_width = level_pan_width - 2 * widget_margin;
+-  int knob_y = getHeight() - label_height - widget_margin - knob_section_height;
 +  // OpenSynth fork patch ----------------------------------------------------
 +  // The wavetable keeps its designed shape. Upstream sizes it from whatever
 +  // height is left over, so giving the oscillator a taller column stretches the
@@ -1315,11 +1379,7 @@
 +  int wave_frame_x = getWidth() - slider_width;
 +  int wavetable_x = title_width + widget_margin;
 +  int wavetable_width = wave_frame_x - wavetable_x + overlap_with_space;
- 
--  int level_pan_x = title_width;
--  int level_pan_width = getWidth() * kSectionWidthRatio;
--  int top_row_width = level_pan_width - 2 * widget_margin;
--  int knob_y = getHeight() - label_height - widget_margin - knob_section_height;
++
 +  // The bottom band spans the same usable width the rows above do. Upstream
 +  // sized LEVEL/PAN off kSectionWidthRatio because unison and phase shared the
 +  // row with it; as peer columns those two moved into their own rows, so the
@@ -1348,7 +1408,7 @@
  
    wavetable_->setBounds(wavetable_x, widget_margin, wavetable_width, wave_section_height);
    preset_selector_->setBounds(wavetable_x, widget_margin, wavetable_width, title_width - 2 * widget_margin);
-@@ -660,29 +742,61 @@
+@@ -660,29 +776,61 @@
    int edit_x = wavetable_->getRight() - text_height;
    edit_button_->setBounds(edit_x, widget_margin + wave_section_height - text_height, text_height, text_height);
  
@@ -1426,7 +1486,7 @@
    int browse_y = spectral_label_bounds.getY();
    prev_spectral_->setBounds(spectral_morph_amount_->getX(), browse_y, browse_width, browse_width);
    next_spectral_->setBounds(spectral_morph_amount_->getRight() - browse_width, browse_y,
-@@ -695,29 +809,31 @@
+@@ -695,29 +843,31 @@
    spectral_morph_type_text_->setBounds(spectral_label_bounds);
    spectral_morph_type_text_->setTextSize(label_text_height);
    int spectral_menu_x = prev_spectral_->getRight();
@@ -1657,7 +1717,47 @@
    placeKnobsInArea(Rectangle<int>(section2_x, 0, level_pan_width, getHeight()), { level_.get(), pan_.get() });
 --- a/src/interface/editor_sections/synth_section.cpp
 +++ b/src/interface/editor_sections/synth_section.cpp
-@@ -587,12 +587,21 @@
+@@ -266,6 +266,39 @@
+     sub_section->setSizeRatio(ratio);
+ }
+ 
++// OpenSynth fork patch --------------------------------------------------------
++// Fits a design-sized rectangle into an available one without distorting it.
++//
++// One scale factor for both axes, taken from whichever axis runs out first, so
++// the result always keeps the design's aspect. kFixed pins that factor at 1.0
++// (the design size, placed, not resized) and kFit is allowed to come down below
++// 1.0 but never above it - a panel given more room than it was designed for
++// keeps its size and gets more blank around it, rather than growing and
++// re-proportioning its own rows.
++//
++// The remainder is split evenly, so the panel ends up centred. That centred
++// blank is the point of the whole thing: it is what lets a section be moved into
++// a differently shaped slot without the slot's shape showing up as a distortion
++// inside the section.
++Rectangle<int> SynthSection::fitDesignSize(Rectangle<int> design, Rectangle<int> available,
++                                           DesignSizeScope scope) {
++  if (design.isEmpty() || available.isEmpty())
++    return available;
++
++  float width_ratio = available.getWidth() / (1.0f * design.getWidth());
++  float height_ratio = available.getHeight() / (1.0f * design.getHeight());
++
++  float scale = 1.0f;
++  if (scope == kFit)
++    scale = juce::jmin(width_ratio, height_ratio, 1.0f);
++
++  int width = juce::roundToInt(design.getWidth() * scale);
++  int height = juce::roundToInt(design.getHeight() * scale);
++  int x = available.getX() + (available.getWidth() - width) / 2;
++  int y = available.getY() + (available.getHeight() - height) / 2;
++  return Rectangle<int>(x, y, width, height);
++}
++
+ void SynthSection::paintKnobShadows(Graphics& g) {
+   for (auto& slider : slider_lookup_) {
+     if (slider.second->isVisible() && slider.second->getWidth() && slider.second->getHeight())
+@@ -587,12 +620,21 @@
  
  void SynthSection::placeJointControls(int x, int y, int width, int height,
                                        SynthSlider* left, SynthSlider* right, Component* widget) {
@@ -1681,6 +1781,78 @@
    }
    right->setBounds(x + width - width_control, y, width_control, height);
  }
+--- a/src/interface/editor_sections/synth_section.h
++++ b/src/interface/editor_sections/synth_section.h
+@@ -243,6 +243,56 @@
+     Rectangle<int> getLabelBackgroundBounds(Component* component, bool text_component = false) {
+       return getLabelBackgroundBounds(component->getBounds(), text_component);
+     }
++
++    // OpenSynth fork patch ----------------------------------------------------
++    // Design size, for panels that must not be re-proportioned by the rectangle
++    // they happen to be given.
++    //
++    // A SynthSection sizes itself out of getWidth()/getHeight() inside resized(),
++    // so handing one a rectangle is really handing it a new set of proportions:
++    // stretch it and the internal rows stretch with it, squash it and they
++    // squash. That is right for a section that is meant to fill a page, and
++    // wrong for a panel being moved into a slot of a different shape - which is
++    // where "why does it look squashed when I only moved it" comes from.
++    //
++    // So a section can declare the size it was designed at. fitDesignSize() then
++    // maps the available rectangle onto that design without distorting it: it
++    // scales by the smaller of the two ratios (so the design always fits) and
++    // centres what is left over. The leftover is deliberate blank rather than a
++    // stretched panel - the panel keeps its own proportions and the container
++    // keeps its own shape.
++    //
++    // scope: kFixed keeps the 1:1 design size and only positions it, which is
++    // what "just move it" means; the section is placed at its design size and
++    // any shortfall becomes blank margin. kFit additionally scales the whole
++    // section - size_ratio_ included, so the skin constants scale with it -
++    // when the available area is smaller than the design.
++    enum DesignSizeScope { kFixed, kFit };
++
++    // The size this section was designed at, or an empty rectangle if it has not
++    // declared one (in which case callers fall back to filling the space).
++    Rectangle<int> getDesignSize() const { return design_size_; }
++    void setDesignSize(Rectangle<int> design_size) { design_size_ = design_size; }
++    void setDesignSize(int width, int height) { design_size_ = Rectangle<int>(0, 0, width, height); }
++    bool hasDesignSize() const { return !design_size_.isEmpty(); }
++
++    // Places a design-sized rectangle inside `available` without distorting it.
++    // kFixed returns the design size at the centre of `available`; kFit scales
++    // the design down (never up past 1:1) until it fits, then centres it.
++    static Rectangle<int> fitDesignSize(Rectangle<int> design, Rectangle<int> available,
++                                        DesignSizeScope scope = kFixed);
++    void setDesignSizeScope(DesignSizeScope scope) { design_scope_ = scope; }
++    DesignSizeScope getDesignSizeScope() const { return design_scope_; }
++
++    // If this section declares a design size, applies it to `available` and
++    // returns the result; otherwise returns `available` untouched. The 1:1
++    // placement is what resized() implementations should use instead of
++    // setBounds(available).
++    Rectangle<int> resolveBounds(Rectangle<int> available) const {
++      if (!hasDesignSize())
++        return available;
++      return fitDesignSize(design_size_, available, design_scope_);
++    }
+     void drawLabel(Graphics& g, String text, Rectangle<int> component_bounds, bool text_component = false);
+     void drawLabelForComponent(Graphics& g, String text, Component* component, bool text_component = false) {
+       drawLabel(g, std::move(text), component->getBounds(), text_component);
+@@ -361,6 +411,12 @@
+     bool active_;
+     bool sideways_heading_;
+ 
++    // OpenSynth fork patch: the size this section was designed at, when it has
++    // one. Empty means "fill whatever rectangle you are given", which is what
++    // every section did before this existed.
++    Rectangle<int> design_size_;
++    DesignSizeScope design_scope_ = kFixed;
++
+     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SynthSection)
+ };
+ 
 --- a/src/interface/editor_sections/synthesis_interface.cpp
 +++ b/src/interface/editor_sections/synthesis_interface.cpp
 @@ -20,7 +20,6 @@
@@ -1702,7 +1874,7 @@
    setOpaque(false);
  }
  
-@@ -52,28 +47,78 @@
+@@ -52,28 +47,117 @@
    paintChildrenBackgrounds(g);
  }
  
@@ -1719,12 +1891,23 @@
 -  int width_left = (active_width - padding) / 2;
 -  int width_right = active_width - width_left;
 -  int right_x = width_left + padding;
+-
+-  int oscillator_margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
+-  int oscillator_height = 2 * (int)oscillators_[0]->getKnobSectionHeight() - oscillator_margin;
 +  int column_width = (getWidth() - 3 * padding) / 4;
-+  // Each oscillator sizes to its own content instead of filling the column.
-+  // Its wavetable is pinned to the 2.56:1 it is designed at and the control
-+  // clusters sit under it, so a stretched column would only add dead space.
-+  // OscillatorSection::resized() lays out against exactly this height; the
-+  // page keeps whatever is left underneath as body background.
++  // OpenSynth fork patch ------------------------------------------------------
++  // Each oscillator fills its column instead of stopping at its content height.
++  // Upstream stacked the three of them, so each row was short enough that its
++  // content filled it and the leftover was a few pixels of body background at
++  // the very bottom of the page. As four side-by-side columns on a page this
++  // short, the content (measured at 469) leaves ~55px of the 524 unwritten, and
++  // that gap reads as a hole under every column. So the wavetable absorbs the
++  // remainder: OscillatorSection::resized opens with
++  //     shape_height = jmax(getHeight() - kShapeSliderHeight - 2*kWidgetMargin, 0)
++  // i.e. the wavetable is whatever is left above the shape slider, which means
++  // handing the section the full column height grows the wave band to close the
++  // gap on its own. The band keeps its own aspect because it is drawn into that
++  // rectangle rather than sized from it.
 +  int title_width = (int) oscillators_[0]->getTitleWidth();
 +  int widget_margin = (int) oscillators_[0]->findValue(Skin::kWidgetMargin);
 +  int slider_width = (int) oscillators_[0]->getSliderWidth();
@@ -1732,43 +1915,64 @@
 +  int slider_extra = slider_width - slider_overlap + (slider_overlap - widget_margin);
 +  int knob_section_height = (int) oscillators_[0]->getKnobSectionHeight();
 +  int label_height = (int) oscillators_[0]->findValue(Skin::kLabelBackgroundHeight);
-+  // Mirror OscillatorSection::resized(): the wavetable runs from the title bar
-+  // to the shape slider, so the designed 2.56:1 gives the height of the wave
-+  // band, then the three control rows and the bottom band follow it. The section
-+  // is sized to exactly that, so nothing inside has to anchor to its own bottom
-+  // edge and the rows cannot collide with the band.
++  // Mirror OscillatorSection::resized() up to the control rows: the three knob
++  // clusters and the bottom band are all fixed height and sit under the wave, so
++  // their total is what the wavetable must leave room for. Below that the section
++  // wants whatever is left, which is exactly the column height.
 +  int wave_width = column_width - slider_width - title_width - widget_margin;
-+  int wave_height = juce::roundToInt((wave_width + widget_margin) / (350.0f / 137.0f));
++  int designed_wave_height = juce::roundToInt((wave_width + widget_margin) / (350.0f / 137.0f));
 +  int band_height = 4 * (int) widget_margin + knob_section_height + label_height;
-+  int tall = widget_margin + wave_height + slider_extra
-+             + 3 * knob_section_height + 2 * (int) widget_margin    // pitch / unison / phase rows + gaps
-+             + band_height                                         // level-pan / spectral-dist / destination
-+             + widget_margin;
-+  int oscillator_height = juce::jmin(tall, getHeight());
++  int fixed_content_height = widget_margin + slider_extra
++                             + 3 * knob_section_height + 2 * (int) widget_margin
++                             + band_height + widget_margin;
++  // Only stretch while there is something to gain and the wave stays at least as
++  // tall as it was designed - on a page too short for the fixed rows this falls
++  // back to the designed height and the section clips it, same as before.
++  int oscillator_height = getHeight();
++  if (oscillator_height - fixed_content_height < designed_wave_height)
++    oscillator_height = fixed_content_height + designed_wave_height;
 +  return Rectangle<int>(index * (column_width + padding), 0, column_width, oscillator_height);
 +}
- 
--  int oscillator_margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
--  int oscillator_height = 2 * (int)oscillators_[0]->getKnobSectionHeight() - oscillator_margin;
++
 +Rectangle<int> SynthesisInterface::filterBounds() {
-+  int padding = getPadding();
-+  int margin = oscillators_[0]->findValue(Skin::kWidgetMargin);
-+  int knob_section_height = (int) oscillators_[0]->getKnobSectionHeight();
- 
--  for (int i = 0; i < vital::kNumOscillators; ++i)
--    oscillators_[i]->setBounds(0, i * (oscillator_height + padding), getWidth(), oscillator_height);
-+  int column_width = (getWidth() - 3 * padding) / 4;
-+  int x = 3 * (column_width + padding);
 +  // OpenSynth fork patch ------------------------------------------------------
-+  // The filter column is capped, not stretched. FilterSection anchors its knob
-+  // row to its own bottom and divides the rest between a response curve and a
-+  // title strip, so handing it the full page height (524 here) grew the curve
-+  // until the CUTOFF/RESONANCE/DRIVE row hung off the bottom of the visible
-+  // area. Two knob rows is upstream's own size for a filter and the compact
-+  // answer asked for here: the knob row plus its labels take one, the curve the
-+  // other, and the column stops well short of the oscillators beside it.
-+  int filter_height = juce::jmin(getHeight(), 2 * knob_section_height - (int) margin);
-+  return Rectangle<int>(x, 0, getWidth() - x, filter_height);
++  // The filter column is a design-sized panel, not a stretchable one. It sits
++  // after the three oscillators and is deliberately a little narrower than they
++  // are, so it reads as a filter rather than as a fourth oscillator: upstream
++  // gives a filter 696, a hair under the whole half-page it had to itself, so a
++  // filter is meant to be wide, and ours only has a quarter column.
++  //
++  // The height is the full column, and the reason is in upstream's own resized():
++  //
++  //     int oscillator_height = 2 * knob_section_height - widget_margin;  // 137
++  //     ...
++  //     int filter_height = getHeight() - filter_y;                       // 508
++  //
++  // So 137 is the *oscillator* row height, not a filter height - upstream stacks
++  // three oscillator rows, a sample row and then hands the filter whatever is
++  // left (508 here). Our fork read that same 137 and used it for the filter,
++  // which is what squashed the column: at 137 the response curve came out 12px
++  // tall (measured), a sliver with the cutoff slider and the OSC/SUB routing
++  // buttons stacked on top of it.
++  //
++  // A filter is not sized to its content, it fills the space it is given -
++  // FilterSection::positionTopBottom() computes
++  //     response_height = H - 2*slider_width - title_width - knob_section_height
++  //                         + 2*slider_overlap_space + 2*slider_overlap
++  // and anchors the knob row to the bottom (knob_y = H - knob_section_height),
++  // so the curve is whatever the fixed rows leave over.
++  //
++  // Those two facts are why this is expressed as a design size now. The column
++  // is designed at 265 x <full page height>, and that size is handed to the
++  // section as its design size rather than being inferred from whatever
++  // rectangle it is given. Resizing the window, or moving the column to a slot
++  // of a different shape, then cannot re-proportion the filter's internals - the
++  // panel keeps its own proportions and any difference becomes blank around it.
++  int filter_width = 265;
++  int filter_height = getHeight();
++  int x = getWidth() - filter_width;
++  filter_design_size_ = Rectangle<int>(0, 0, filter_width, filter_height);
++  return Rectangle<int>(x, 0, filter_width, filter_height);
 +}
 +
 +void SynthesisInterface::setFilterTab(int index) {
@@ -1778,26 +1982,34 @@
 +  resized();
 +}
  
++void SynthesisInterface::resized() {
+   for (int i = 0; i < vital::kNumOscillators; ++i)
+-    oscillators_[i]->setBounds(0, i * (oscillator_height + padding), getWidth(), oscillator_height);
++    oscillators_[i]->setBounds(oscillatorBounds(i));
+ 
 -  int sample_y = oscillators_[vital::kNumOscillators - 1]->getBottom() + padding;
 -  int sample_height = sample_section_->getKnobSectionHeight();
 -  int filter_y = sample_y + sample_height + findValue(Skin::kLargePadding);
 -  int filter_height = getHeight() - filter_y;
-+void SynthesisInterface::resized() {
-+  for (int i = 0; i < vital::kNumOscillators; ++i)
-+    oscillators_[i]->setBounds(oscillatorBounds(i));
- 
+-
 -  sample_section_->setBounds(0, sample_y, getWidth(), sample_height);
 +  // Both filters share the one column; setFilterTab decides which is showing.
++  // The column is design-sized, so the section is told what it was designed at
++  // and placed by resolveBounds() rather than being handed the slot's rectangle
++  // directly - that is what keeps the filter's internals from being re-proportioned
++  // if the slot ever stops matching the design.
 +  Rectangle<int> filter_bounds = filterBounds();
-+  filter_section_1_->setBounds(filter_bounds);
-+  filter_section_2_->setBounds(filter_bounds);
++  for (FilterSection* filter : { filter_section_1_.get(), filter_section_2_.get() }) {
++    filter->setDesignSize(filter_design_size_);
++    filter->setBounds(filter->resolveBounds(filter_bounds));
++  }
  
 -  filter_section_1_->setBounds(0, filter_y, width_left, filter_height);
 -  filter_section_2_->setBounds(right_x, filter_y, width_right, filter_height);
    SynthSection::resized();
  }
  
-@@ -117,6 +162,15 @@
+@@ -117,6 +201,15 @@
    }
  }
  
@@ -1813,7 +2025,7 @@
  void SynthesisInterface::filterSerialSelected(FilterSection* section) {
    if (section == filter_section_1_.get())
      filter_section_2_->clearFilterInput();
-@@ -129,15 +183,3 @@
+@@ -129,15 +222,3 @@
    oscillators_[index]->toggleFilterInput(filter_index, on);
  }
  
@@ -1853,7 +2065,7 @@
      void filterSerialSelected(FilterSection* section) override;
      void oscInputToggled(FilterSection* section, int index, bool on) override;
      void sampleInputToggled(FilterSection* section, bool on) override;
-@@ -55,11 +52,31 @@
+@@ -55,11 +52,38 @@
      FilterSection* getFilterSection2() { return filter_section_2_.get(); }
      OscillatorSection* getOscillatorSection(int index) { return oscillators_[index].get(); }
  
@@ -1883,6 +2095,13 @@
 +    // OpenSynth fork patch: FILTER is one column with two pages, switched the
 +    // way ErraSynth's own filter column switches them.
 +    int filter_tab_ = 0;
++
++    // OpenSynth fork patch ----------------------------------------------------
++    // The filter column's design size, recorded by filterBounds() and handed to
++    // both FilterSections so they are placed at their own proportions instead of
++    // being re-proportioned by the rectangle they are given. See
++    // SynthSection::fitDesignSize.
++    Rectangle<int> filter_design_size_;
  
      JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SynthesisInterface)
  };

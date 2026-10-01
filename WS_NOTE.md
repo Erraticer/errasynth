@@ -18,6 +18,10 @@
 
 ## 当前状态
 
+🟢 **milestone-12 定案（2026-10-01）** — **UI 走自研 `Source/ui/ErraSynthEditor`，
+vital 分叉 UI 停止投入**。开关与默认值已全部核对指向自研（`OFF`）。
+详见文末 milestone-12（含判据、根因、工具、遗留）。**此后每次改动都要提交。**
+
 🟢 **milestone-3 完成（2026-09-30）** — **SAMPLE 独立 tab + 四列一行（OSC1|OSC2|OSC3|FILTER）
 + 调制带三竖列 + OSC 内部波形在上/三组旋钮堆叠**，验收四数字仍全绿。
 
@@ -513,3 +517,388 @@ OSC2/OSC3 的"空白"实为 OffOverlay（仅 OSC1 开启）；MATRIX 空白是 I
 - **S2**：滤波器列/OSC 列整体**半透明发灰**（比其它元素暗），原因待查。
 - **OSC 列下方空白**：OSC 高 466 < 页高 524，差 58px 空着。
 - **V1/V2**：OSC 横排四列 vs vital 竖叠三行 —— 版面取舍，未动。
+
+---
+
+## milestone-8 · S2 定性 + S3 修复（2026-09-30）
+
+commit：`d1b0ce2`（S3）。S2 判定为**上游行为**，不改代码。
+
+### S2 结案：OSC2/OSC3 发灰**不是 ReFace 的 bug**，是 vital 原生的"未启用"标记
+
+一开始以为是 ReFace 横排引入的半透明遮罩。查下来是 vital 自己的设计语言，
+证据链四条，全部可复现：
+
+**证据 1 — 引擎默认值**（`src/common/synth_parameters.cpp:639`）
+```cpp
+details_lookup_["osc_1_on"].default_value = 1.0f;   // 只有 OSC1 显式置 1
+details_lookup_["osc_2_destination"].default_value = 1.0f;
+details_lookup_["osc_3_destination"].default_value = 3.0f;
+```
+`osc_2_on` / `osc_3_on` **没有显式默认值**，落到 `synth_parameters.h:41` 的
+`mono_float default_value = 0.0f` —— OSC2/OSC3 引擎侧默认 OFF。
+
+**证据 2 — 状态链**
+```
+OscillatorSection 构造 (oscillator_section.cpp:494)
+  oscillator_on_ = make_unique<SynthButton>("osc_" + number + "_on")
+  setActivator(oscillator_on_.get())                       // :496
+    └─ SynthSection::setActivator (synth_section.cpp:520)
+         createOffOverlay()
+         setActive(activator_->getToggleStateValue().getValue())    // :527
+           └─ setActive(false) (synth_section.cpp:831)
+                off_overlay_->setVisible(!active)  → visible
+```
+OffOverlay 颜色 `synth_section.cpp:55`：`kBackground.withMultipliedAlpha(0.8f)`。
+
+**证据 3 — 像素量化**（逻辑坐标采样，皮肤理论值由十六进制直接换算）
+
+| 采样点 | 实测亮度 | 皮肤理论 | 判定 |
+|---|---|---|---|
+| OSC1 面板体 | 78.4 | `Body ff4c4f52` = **78.4** | ✅ 逐位吻合 |
+| OSC2 / OSC3 面板体 | 48.4 | Body + OffOverlay(bg@0.8) ≈ 46~53 | ✅ 命中灰罩 |
+| 页面底 / OSC3 空场 | 41.1 | `Background ff262a2d` = **41.1** | ✅ 逐位吻合 |
+| FLT 面板体 | 32.3 | `Widget Background ff1d2125` = **32.3** | ✅ 逐位吻合 |
+
+排除了 TTWT overlay（`oscillator_section.cpp:840` 只 setBounds 到 wavetable 范围，
+盖不住整列）。
+
+**证据 4 — vital 原版自己就长这样**（`_ws/_vital_osc_rows.png`）
+vital 1.5.5 原版 VOICE 页：OSC1 亮（power 紫点 + 波形高饱和），OSC2/OSC3
+同样整行发灰、power 灰点、波形暗淡。**横排只是把三行"未启用"并排暴露得更显眼。**
+
+**结论**：不修。方案 A（跟随引擎开关，用户点列顶紫点即恢复）建议采纳；
+若想让 init preset 四列同亮，应改 ReFace 的默认 preset 把 `osc_2_on`/`osc_3_on`
+置 1（方案 B），而不是动绘制层 —— 那会一并影响 vital 原版页观感。
+
+附带发现：`OffOverlay` 覆盖 section 全 bounds，所以 filter 关掉时滤波器列
+也会被罩（FILTER1 默认关），与 S2 同源。
+
+### S3 修复：ADVANCED 页 VOICE 面板塌陷（commit `d1b0ce2`）
+
+**症状**：`NOTE PRIORITY` / `VOICE OVERRIDE` 两行叠成一条虚线，
+`TUNE 0.000` 被左边缘切掉、`TRANSPOSE` 掉出面板。
+
+**根因**：milestone-6 我定的 `kMinSettingsRowHeight = 160` 是按 **display 面板**
+算的，但 ADVANCED 页里最高的其实是 **VoiceSettings**。它在固定高度的三个文本框
+下面还挂着 MPE 条 + TUNE/TRANSPOSE 旋钮行，`resized` 把剩下的高度三等分给前三个。
+面板 160 时，扣掉 title(32) + MPE(30) + TUNE 行(66) 和各道 margin(widget_margin=5)
+之后可分的只剩 **17px**，三等分再减 margin 就归零。
+
+探针实测（160 面板内）：
+```
+prio=5 37 278 0        <- 0 高
+tuning=0 0 0 0         <- 0 高
+tune=5 89 136 66       <- 挤到面板外沿
+```
+
+**改法**：`kMinSettingsRowHeight` 160 → **248**。
+248 = title(32) + 三个文本框(30×3) + MPE(30) + TUNE/TRANSPOSE 行(66) + 各自间距，
+即三等分不再塌陷的下限。
+
+改后探针实测：
+```
+self=0 276 288 248     panel 160 -> 248
+prio=5 37 278 30       <- 正常
+tune=5 177 136 66      <- 完全在面板内
+transpose=146 177 137 66
+```
+
+**代价**：ADVANCED 页 OSC 列上限 354 → 274（矮 80px）。VOICE / SAMPLE /
+EFFECTS / MATRIX 四页不受影响，已逐页截图确认。
+
+**前后对比**：`_ws/_s3_before_after.png`
+
+### 顺带修的验收脚本 bug
+
+`_acceptance.py` 的 `check_engine` 在两条提前返回路径上返回 **2-tuple**
+（`return False, "启动失败: ..."`），但 `main` 里按 `r1[2]` 取第三项 →
+`IndexError: tuple index out of range`。这个 bug 会**掩盖真实的检1 失败**：
+一旦控制口连不上，脚本不是报"控制口超时"而是崩在取值上。
+已补齐第三个元素（`return False, "启动失败: ...", "无法拉起被测二进制"`）。
+
+踩坑记录：`_acceptance.py` 的 `--exe` 要传 **Standalone 的 `.exe`**，
+传 VST3 的 `.vst3` 会得到 `WinError 193 不是有效的 Win32 应用程序`。
+
+### 未修（经确认为设计行为或低优先）
+
+- **ADVANCED 页数值文本右端截断**（`Round R…` / `Defau…`）：`TextSelector`
+  继承 `SynthSlider` 的绘制，长字符串超框时 clip 不缩放，属上游排版行为。
+- **V1/V2**：OSC 横排四列 vs vital 竖叠三行 —— 版面取舍，未动。
+
+> ~~**OSC 列下方 58px 空白**：ReFace 有意为之，不是漏排。~~
+> **已作废 —— 见 milestone-9，已按要求改掉。** 原注释说 OSC 按自身内容
+> 定高、"the page keeps whatever is left underneath as body background"，
+> 这个描述本身没写错，但"有意为之"是当时的推断：实质是上游把三个 OSC
+> 竖叠、每行都够矮所以内容正好填满，横排成四列后同一个"内容高"就撑不满
+> 524 的页面了。属于版面搬迁的遗留，不是设计意图。
+
+## milestone-9（VOICE 版面收尾：filter 收窄 + OSC 填空 + tab 钩子）
+
+### filter 收窄 325 → 265
+
+`filterBounds()` 原来是 `x = 3*(column_width+padding); width = getWidth()-x`，
+即"第四个整列"，和三个振荡器等宽，视觉上像第四个 OSC。
+
+改 `filter_width = 265` 右对齐。依据：上游
+（`vital-src/.../synthesis_interface.cpp:75`）给滤波器 `width_left =
+(active_width-padding)/2 ≈ 696` —— 几乎独占半页，说明滤波器**本来就该宽**。
+265 是在"只有四分之一列"约束下既收得进去、曲线又不糊的点。
+
+高度未动，仍是 `jmin(getHeight(), 2*knob_section_height - margin) = 137`。
+
+### OSC 列填满（去掉底部 ~55px 空白）
+
+`oscillatorBounds()` 原来是"按内容定高"：
+```
+int tall = ...; int oscillator_height = juce::jmin(tall, getHeight());
+```
+三列横排 + 页面 524 高时内容实测 469，底下剩 ~55px 没写。
+
+改成 `oscillator_height = getHeight()`。原理：`OscillatorSection::resized()`
+开头是
+```
+shape_height = jmax(getHeight() - kShapeSliderHeight - 2*kWidgetMargin, 0)
+```
+即 wavetable 吃"shape slider 以上的余量" —— 给满高度它就自己把波形带长上去
+填掉洞；波形带是按矩形内绘制而非按尺寸撑开，**不会被拉变形**。
+保护：`if (oscillator_height - fixed_content_height < designed_wave_height)`
+回退到设计高度（页面矮到固定行都放不下时），行为和以前一致。
+
+探针实测：
+```
+GEO osc0/1/2 = 0 0 325 524    <- 填满（原 466）
+GEO filter   = 1047 0 265 137  <- 收窄（原 x=987 w=325）
+```
+
+### tab 钩子 bug（抓图时暴露的真 bug）
+
+`full_interface.cpp` 的 `ERRA_SYNTH_TAB` 钩子抓 ADVANCED 页时**一直渲染
+VOICE**。根因：一次性标志在检查可用性之前就被设置：
+
+```cpp
+static bool selected = false;
+if (!selected) {
+  ...
+  selected = true;                 // <- 这里就烧掉了
+  if (header_ && index >= 0)
+    header_->selectTab(...);
+}
+```
+`resized()` 在界面装配期间会跑好几次，**首次跑时 `header_` 还没建好**，
+于是这次请求被一次"还做不到"的布局烧掉，之后 `selected` 恒真、不再重试。
+修法：把 `selected = true` 移到 `selectTab()` 成功之后，失败就下次再来。
+
+这是个**只影响抓图脚本、不影响产品**的 bug，但它会让人误判版面 —— 本轮
+filter/OSC 改完第一次抓图就是被它骗的（以为 ADVANCED 页没生效）。
+
+### 验证
+
+- 编译 `exit=0`
+- 验收 **PASS 2/2**：`controls=786 engineParams=808 version=0.4.0`（与基线一致）
+- 补丁 **43 文件**（37 改 + 6 新增），`setup-vital.sh --check` 全绿
+- 五页截图 `_ws/_fin_{VOICE,SAMPLE,EFFECTS,MATRIX,ADVANCED}.png` 逐页确认
+
+### 提交
+
+- `4852923` VOICE 版面: filter 收窄到 265，OSC 列填满去掉底部空白
+
+**注意补丁工作流的提交粒度**：`patches/vital-errasynth.patch` 是整棵 vital 树
+的快照，一次重生成会把所有未落盘的 vital 改动（含 tab 钩子修复）全部带上，
+**无法按源码文件拆 commit**。所以本轮 filter + OSC + tab 钩子三项改动进了
+同一个 commit，靠 commit 正文和本节区分。
+
+### `_ws/` 不进 git
+
+`.gitignore:38` 忽略 `_ws/`，所以 `_acceptance.py` 的 2-tuple 修复、探针脚本、
+抓图都**只存在本地**。这是有意的（工作脚本不外传），代价是换机时要重建。
+
+---
+
+## milestone-11 · VOICE 页 filter 列：从"被拉伸"到"设计尺寸"
+
+用户的问题不是某个像素，是一个感觉：
+
+> 为什么我们现在的模块看起来都会伸缩或者什么，是定义的问题吗，其实我们只是
+> 需要平移就可以了，甚至可以有空，但是很多地方比例看起来都不对了
+
+这个感觉是对的，而且根因查清楚了。
+
+### 根因：vital 里没有"尺寸"，只有"从可用空间算出来的尺寸"
+
+vital 的 section 不写死自己的尺寸，它写**公式**。filter 的例子
+（`filter_section.cpp:319`）：
+
+```cpp
+response_height = getHeight() - 2*slider_width - title_width - knob_section_height
+                    + 2*slider_overlap_space + 2*slider_overlap;
+int knob_y = getHeight() - knob_section_height;      // 锚在底边
+```
+
+所以 `setBounds()` 给一个 section 的**不是位置，是一套新的比例**。想"只挪一下"
+是做不到的：挪完它自己重排一遍。
+
+**更要命的第二层**：分叉里 `FullInterface::resized():499` 是 `setSizeRatio(1.0f)`
+（上游是按窗口算 ratio 的）。1.0 是分叉的**有意选择** —— 宽度锁死设计宽
+1400，高度不够的部分从下方各 band 里扣。这条决定了 `size_ratio_` 不能拿来
+当"把模块改小"的旋钮。
+
+### 一个被自己误导的判断
+
+中途我一度报告"filter 控件区是空白"，探针（`_m3vis.txt`）证明**判断错了**：
+
+```
+=== FILTER 2 H=524 W=265 self vis=1 showing=0 ===    ← 只有 FILTER 2 进了 paint
+drive      vis=1 showing=0 bounds=106,453,48,66
+```
+
+- 两个 filter 都在 `setVisible(true)`，**bounds 完全相同、互相叠着**
+- `SynthesisInterface::setFilterTab()` 是**死代码**，全树无人调用
+- `showing=0` 说明那次绘制发生在窗口上屏前的离屏渲染里
+
+所以那一列画的是 **FILTER 2**，FILTER 1 从没画过；"空白"其实是
+`Body=ff4c4f52` 被 overlay 压到灰度 45 vs 页面背景 41 —— 有 body，只是没有控件。
+移窗 / `InvalidateRect` / `UpdateWindow` 都改不动，因为问题不在重绘。
+
+顺带证实了另一件事：**给 filter 加 `resized()` 补丁没用**（`max` 恒 45），
+所以那条改动已回滚，`full_interface.cpp` 现在只有分叉原有内容。
+
+### 方案 ②：给 `SynthSection` 加"设计尺寸"
+
+新增（`synth_section.h` / `.cpp`）：
+
+```cpp
+enum DesignSizeScope { kFixed, kFit };
+Rectangle<int> getDesignSize() const;
+void setDesignSize(Rectangle<int> size);
+static Rectangle<int> fitDesignSize(Rectangle<int> design, Rectangle<int> available,
+                                    DesignSizeScope scope = kFixed);
+Rectangle<int> resolveBounds(Rectangle<int> available) const;
+```
+
+规则：
+
+| scope | 行为 |
+|---|---|
+| `kFixed` | 保持设计尺寸 1:1，只在容器里**居中**；余量就是留白 |
+| `kFit` | 单轴缩放系数（取较紧的一轴），**只缩不放**；仍居中 |
+
+关键点：**同一个系数作用在宽高两个轴上**，所以设计比例永远不破。
+这就是"平移 + 允许有空"的机制化 —— 模块保持自己的比例，容器保持自己的形状，
+两者不一样的部分成为留白，而不是变成模块内部的拉伸。
+
+第一个使用者是 filter 列（`synthesis_interface.cpp:filterBounds()`），
+把 `265 x getHeight()` 记成 `filter_design_size_`，`resized()` 里走
+`resolveBounds()` 而不是直接 `setBounds(slot)`。
+
+**当前像素零变化** —— 设计尺寸恰好等于槽位，`resolveBounds()` 是恒等变换。
+这是有意的：② 是基础设施，先不改变观感，只把"以后挪模块会不会变形"这件事
+从"每个模块单独算术"变成"给对设计尺寸"。
+
+### 验证
+
+- 编译 `exit=0`
+- 验收 **PASS 2/2**：`controls=786 engineParams=808 version=0.4.0`（与基线一致）
+- `fitDesignSize` 单测 `_ws/_test_designsize.py` **7/7 PASS**：
+  等尺寸恒等、宽槽居中留白、高槽垂直居中、kFixed 不压扁、kFit 只缩不放、
+  kFit 大槽不长过 1:1、非方形槽取较紧轴保比例
+- VOICE 页截图 `_ws/_m4_designsize_VOICE.png` 逐行亮度与改动前一致
+- 补丁 **44 文件**（43 → 44：`synth_section.h`/`.cpp` 新增 hunk），
+  `setup-vital.sh --check` **OK all 38 files patch cleanly**，反向应用 **RC=0**
+- `filter_section.cpp` 与基线 **byte-identical**（探针已全部清除）
+
+## milestone-12 · 定案：走自研 UI，vital 分叉 UI 停止投入（2026-10-01）
+
+### 决定
+
+**本线（以及 ErraSynth 产品）的 UI 走 `Source/ui/ErraSynthEditor`（自研），
+不再在 vital 分叉的 `src/interface/**` 上投入。**
+
+这不是偏好，是**架构定义**。补丁自身的头部注释就写死了：
+
+> "ErraSynth never draws that editor - **it has its own**"
+> `src/interface/**` 的改动是 "**dead code** kept alive **only to keep the build green**"
+> （让被弃用的 vital 编辑器在 JUCE 8 下仍能编译）
+
+### 判据（实测）
+
+| | 自研 UI | vital 分叉 UI |
+|---|---|---|
+| 代码量 | **14240 行 / 16 文件** | 补丁 44 文件中 `interface/` 占 **40 处标记** |
+| 定位 | **产品本体**（`PluginProcessor.cpp:1588-1593` 的 `#else` 分支，默认） | 死代码 / 参考实现 |
+| 版面定义 | `PanelLayouts.h` **显式列宽数组**，改数字即换版 | section 的 `resized()` **现算公式**，`setBounds()` = 换一套比例 |
+| 已踩坑 | FX 卡高度（1 处，且实为**设计取舍**） | P1–P10 / S1 / A1 / E2 共 **15+ 处** |
+| "建了没接线" | **零真 bug**（4 处零调用函数全是备用 API + 有意封存，**都有注释**） | `setFilterTab()` **真死代码**（`:139` 定义 / `:63` 声明 / 全树零调用），filter1/2 切不过来 |
+| filter 切换 | **完整接通**（`setActiveFilter` 在 `ModuleTrain.h:808` 被调 + `buildRows()` 重建行） | **坏着**（两 filter 叠同一 rect，只画 FILTER 2） |
+
+### 根因（回答"为什么挪个模块这么难"）
+
+vital 的 section 尺寸是**公式**，不是数据：
+
+```cpp
+void FilterSection::positionTopBottom() {
+  int knob_y = getHeight() - knob_section_height;   // 锚底边：高度一变，全部位置都变
+  ...
+}
+```
+⇒ 给 vital section `setBounds()` **给的不是位置，是一套新比例**。所以"只平移"在 vital 里
+**物理上做不到**——milestone-11 折腾 `fitDesignSize` 就是在跟这个公式搏斗。
+
+自研 UI 用 `PanelLayouts.h` 的**显式列宽数组**（`sourceColumnWidths() =
+{156,156,156,104,200,132}`）描述版面 ⇒ 改一个数字就换版面。**数据驱动 vs 公式驱动。**
+
+### 开关与默认值（已核对，全部指向自研）
+
+| 位置 | 值 | 说明 |
+|---|---|---|
+| `CMakeLists.txt:452` | `option(... OFF)` | **默认 OFF = 自研 UI**，无需改 |
+| `_ws/_configure_uv.ps1:33` | `$flag = "OFF"` | 默认已指向自研；`-OfficialUi On` 才切 vital |
+| `C:\osb_uv\CMakeCache.txt:230` | `OFF` | 已于 2026-10-01 从 `ON` 手动改回，并重建 |
+| `pack-release.sh:18` | 读 CMakeCache | 打包按实际构建值打，无需改 |
+| 分派点 | `Source/PluginProcessor.cpp:1588-1593` | `#if ERRA_SYNTH_OFFICIAL_UI` |
+
+> ⚠️ **曾经的不一致**：`_ws/_configure_uv_out.txt` 记录上次配置传的是 `ON`，
+> 而装机版是自研 —— 说明构建树与装机版一度不一致。现已统一为 `OFF`。
+
+### 成本：milestone-9/11 的部分工作对自研 UI 用不上
+
+`SynthSection::fitDesignSize` / `setDesignSize` / `DesignSizeScope`（commit `cd040aa`）
+是为 **vital section** 服务的基础设施，**自研 UI 用不到**。保留（不 revert），
+因为：① 代码无害且常驻编译；② 若将来用 vital 面板做参考实现仍需要。
+
+### 抓图/审查工具（自研 UI 专用）
+
+| 工具 | 用途 |
+|---|---|
+| `_ws/_probe_our_size.py` | **单进程** launch → 测量 → **PrintWindow** 抓图（自研 UI 1060×742 逻辑） |
+| `_ws/_OUR_UI_AUDIT.md` | 自研 UI 逐页实测审查（**第一份**针对自研 UI 的，此前所有审计都是 vital 版） |
+| `_ws/_DEADCODE_SCAN.md` | "建了没接线"整树扫描 + 假阳性白名单 |
+| `_ws/_F1_PLAN.md` | FX 卡高度的定性修正与方案 |
+
+> **抓自研 UI 必须用 `cap.capture()`（PrintWindow）**，不能用 `grab_screen_rect`：
+> 1060 逻辑宽 = 1593 物理，屏幕抓图会把屏外部分拍成黑色，会误判成"UI 被切"。
+> 且必须**同一进程**内 launch→capture（跨 shell 启动的 GUI 进程随 shell 回收）。
+
+### 遗留
+
+- `setFilterTab()`（vital 线）**不再修**——vital 面板不投入了。要修的是"自研 UI 里
+  filter 切换"是否完整，已确认**完整**。
+- **F1（FX 卡高度）建议结案**：`FxPedals.h:188-191` 明示 "2x2 face at all times ...
+  no room to expand into"，上下留白是设计语言；`fullCells_` 注释明示"留给下次改版"。
+- **D4（待确认）**：`PedalStrip` 有选中机制（`refreshSelection()` + `addMouseListener`），
+  但**没有任何消费者**读"当前选中是谁"（`selectedEffect()` 零调用）—— 疑似"点击联动"未完成。
+
+### 验证
+
+- 构建 `exit=0`、0 error（切到 `OFF` 后重建，1m46s）
+- exe 新时间戳 9,315,328 字节（vital 版为 10,519,040）
+- 窗口实测 1593×1114 物理 = **1060×742 逻辑**，与 `osui::metrics::kWidth/kHeight` 一致
+- 四页抓图：`_ws/_our_OSC.png` / `_our_FX.png` / `_our_MATRIX.png` / `_our_SETUP.png`
+
+### 遗留（milestone-11，供参考）
+
+- **`setFilterTab()` 仍是死代码**，两个 filter 仍叠在一起。它不影响当前观感
+  （FILTER 2 盖住 FILTER 1，型号相同所以看不出），但 filter1/filter2 切换
+  这个功能是无法工作的。要做得接上 header 的 filter 按钮。
+- `_ws/_shot_win.py` 新增：用 `PrintWindow` 抓**完整客户区**（`_shot_exe.py`
+  走屏幕抓图，窗口大于屏幕时右边会被裁掉 —— 2103 宽的窗口在 1707 宽的屏上）。
