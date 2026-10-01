@@ -1819,18 +1819,34 @@ void ErraSynthEditor::buildPages()
 
     // ---- SAMPLE ------------------------------------------------------------
     //  The sample engine used to be the fourth column of the OSC train, where
-    //  it had 104px, a stub picture and two dials - the rest of its ten
-    //  parameters were only reachable through the chips under it. It is a page
-    //  of its own now: a plain ParamPage, the same shape the SETUP overlay
-    //  uses, so nothing new had to be built to give it room. `sample_on` is
-    //  the panel's switch; everything else is the layout's rows. The editor
-    //  claims the same parameters here that the train used to claim for its
-    //  column, so the MORE catch-all on SETUP still does not grow a second
-    //  copy of them.
+    //  it had 104px, a picture and two dials - the rest of its ten parameters
+    //  were only reachable through the chips under it. It is a page of its own
+    //  now: a ParamPage, the same shape the SETUP overlay uses, so nothing new
+    //  had to be built to give it room. `sample_on` is the panel's switch;
+    //  everything else is the layout's rows. The editor claims the same
+    //  parameters here that the train used to claim for its column, so the MORE
+    //  catch-all on SETUP still does not grow a second copy of them.
+    //
+    //  The waveform comes back as the panel's header view. The train got it for
+    //  free - a column hosts an EngineView above its knobs - and a plain
+    //  ParamPage does not, which is how the first cut of this page shipped with
+    //  a blank half where the sample should have been. ParamPanel has carried
+    //  setHeaderView() all along for exactly this (an envelope curve, an LFO's
+    //  shape); the sample's peaks are the same kind of thing.
     {
         samplePage_ = new osui::ParamPage (proc_);
-        samplePage_->addPanel ("SAMPLE", osui::samplePageLayout(), osui::kAccentOsc,
-                               "sample_on");
+        auto& samplePanel = samplePage_->addPanel ("SAMPLE", osui::samplePageLayout(),
+                                                   osui::kAccentOsc, "sample_on");
+        // The waveform's height is a budget, not a preference. Natural height
+        // here is the panel header (~18) plus the picture and its gap plus three
+        // groups - a 32px switch row (PLAYBACK) and two 67px knob rows (PITCH,
+        // OUTPUT), each with its 12px caption - plus 4 of padding. kPageHeight
+        // is 311, so a picture of 84 lands on 311 exactly and the page's last
+        // caption gets shaved. 72 leaves about a dozen pixels of slack, which is
+        // what keeps OUTPUT's LEVEL/PAN labels fully drawn; a single waveform
+        // still reads its shape at this height.
+        samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_), 72);
+
         tabs_.addTab ("SAMPLE", osui::kPageBg, samplePage_, true);
 
         // Mirrors the train's old bookkeeping: the panel's switch, then every
