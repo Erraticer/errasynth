@@ -3067,6 +3067,424 @@
      reverb_->plug(reverb_wet, Reverb::kWet);
  
      SynthModule::init();
+--- /dev/null
++++ b/src/synthesis/modules/user_module_rack.cpp
+@@ -0,0 +1,235 @@
++/* Copyright 2013-2019 Matt Tytel
++ *
++ * vital is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * vital is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with vital.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "user_module_rack.h"
++
++#include "common.h"
++#include "poly_utils.h"
++
++#include <mutex>
++
++namespace vital {
++
++  UserModuleRack::UserModuleRack() : SynthModule(kNumInputs, 1), chain_(nullptr), stride_(0) {
++    for (int c = 0; c < UserModuleChain::kMaxChannels; ++c) {
++      in_pointers_[c] = nullptr;
++      out_pointers_[c] = nullptr;
++    }
++  }
++
++  UserModuleRack::~UserModuleRack() { }
++
++  void UserModuleRack::ensureBuffers(int samples_per_channel) {
++    if (samples_per_channel <= 0 || samples_per_channel == stride_)
++      return;
++
++    stride_ = samples_per_channel;
++    const int channels = UserModuleChain::kMaxChannels;
++    planar_in_.assign(static_cast<size_t>(channels) * samples_per_channel, 0.0f);
++    planar_out_.assign(static_cast<size_t>(channels) * samples_per_channel, 0.0f);
++
++    for (int c = 0; c < channels; ++c) {
++      in_pointers_[c] = planar_in_.data() + static_cast<size_t>(c) * samples_per_channel;
++      out_pointers_[c] = planar_out_.data() + static_cast<size_t>(c) * samples_per_channel;
++    }
++  }
++
++  void UserModuleRack::setOversampleAmount(int oversampling) {
++    SynthModule::setOversampleAmount(oversampling);
++
++    // Buffer sizes track the same rule the rest of the engine uses, and that
++    // rule is not "num_samples verbatim".  ProcessorRouter::process
++    // (framework/processor_router.cpp:76-82) hands each child
++    //     max(1, num_samples / my_oversample) * child->getOversampleAmount()
++    // samples, so at 2x oversampling this rack is asked for 256 while the
++    // Decimator just downstream is asked for 128.  Stride the planar buffers to
++    // match, or processWithInput() is handed a block it cannot hold.
++    //
++    // Nothing has to be resized by hand here.  A processor's own output is grown
++    // inside Processor::setOversampleAmount (framework/processor.h:164-173),
++    // which the SynthModule::setOversampleAmount call above reaches through
++    // ProcessorRouter, and the upstream output_total_ is grown by
++    // SoundEngine::setOversamplingAmount (synth_engine/sound_engine.cpp:259)
++    // *before* it calls us on line 264.  Reaching across into
++    // input(kAudio)->source to resize it would (a) be redundant and (b) collapse
++    // that ordering, reallocating a buffer another processor may still be
++    // reading -- which is the shape of a heap-corruption bug, not a fix for one.
++    const int samples = kMaxBufferSize * oversampling;
++    ensureBuffers(samples);
++
++    // Hand the chain the rate the engine is really running at.  getSampleRate()
++    // already includes the oversample factor (framework/processor.h:160-168
++    // multiplies it in on every setSampleRate/setOversampleAmount), so it must
++    // NOT be multiplied again here.  Getting this wrong is the difference
++    // between a user's 1 kHz filter sitting where they wrote it and sitting an
++    // octave down.
++    //
++    // chain_ is a std::atomic<UserModuleChain*> and std::atomic<T*> has no
++    // operator-> (only a conversion to T*), so `chain_->prepare()` does not
++    // compile -- it is a load, then a call.  One acquire load for the whole
++    // function also means the prepare and the getSampleRate above cannot
++    // disagree about which chain they are configuring.
++    UserModuleChain* chain = chain_.load(std::memory_order_acquire);
++    if (chain != nullptr)
++      chain->prepare(getSampleRate(), samples, getOversampleAmount());
++  }
++
++  void UserModuleRack::process(int num_samples) {
++    const Output* source = input(kAudio)->source;
++    if (source == nullptr) {
++      poly_float zero = poly_float(0.0f);
++      poly_float* audio_out = output()->buffer;
++      for (int i = 0; i < num_samples; ++i)
++        audio_out[i] = zero;
++      return;
++    }
++
++    processWithInput(source->buffer, num_samples);
++  }
++
++  void UserModuleRack::processWithInput(const poly_float* audio_in, int num_samples) {
++    poly_float* audio_out = output()->buffer;
++
++    // One acquire load, then work off the local: see setOversampleAmount() for
++    // why the atomic cannot be dereferenced directly, and why a single load is
++    // the honest reading of the contract (the chain is set on the message
++    // thread and must not change mid-block).
++    UserModuleChain* chain = chain_.load(std::memory_order_acquire);
++
++    // Nothing loaded (or the chain was detached): be a wire, not a mute.  A user
++    // module appearing and disappearing should never take the synth's output
++    // with it.
++    if (chain == nullptr) {
++      utils::copyBuffer(audio_out, audio_in, num_samples);
++      return;
++    }
++
++    if (num_samples > stride_.load(std::memory_order_acquire)) {
++      // Only reachable if something upstream bypassed setOversampleAmount.  Copy
++      // through rather than write past the planar buffers.
++      VITAL_ASSERT(false);
++      utils::copyBuffer(audio_out, audio_in, num_samples);
++      return;
++    }
++
++    // Deinterleave lanes 0/1 -> planar stereo.  See the header for why lanes 2/3
++    // are not a second pair of speakers.
++    float* in_l = in_pointers_[0];
++    float* in_r = in_pointers_[1];
++    for (int i = 0; i < num_samples; ++i) {
++      const poly_float value = audio_in[i];
++      in_l[i] = value[0];
++      in_r[i] = value[1];
++    }
++
++    chain->process(in_pointers_, out_pointers_, num_samples);
++
++    // Interleave back into lanes 0/1 and mirror onto 2/3, restoring the
++    // lane0 == lane2 / lane1 == lane3 invariant the voice mixer established.
++    float* out_l = out_pointers_[0];
++    float* out_r = out_pointers_[1];
++    for (int i = 0; i < num_samples; ++i) {
++      const float l = out_l[i];
++      const float r = out_r[i];
++      poly_float value = audio_in[i];
++      value.set(0, l);
++      value.set(1, r);
++      value.set(2, l);
++      value.set(3, r);
++      audio_out[i] = value;
++    }
++  }
++
++  void UserModuleRack::reset(poly_mask reset_mask) {
++    Processor::reset(reset_mask);
++    if (UserModuleChain* chain = chain_.load(std::memory_order_acquire))
++      chain->reset();
++  }
++
++  // ---- rack lookup by engine pointer ------------------------------------------
++  // See the long note in the header for why the key is an opaque engine pointer
++  // rather than a SoundEngine*.  Four slots is not a guess about how many plugins
++  // anyone runs: it is "one standalone, or a couple of instances in a host",
++  // which is what registering from init() has to cover.  The table is touched
++  // only from the message thread (init / destructor / the host's prepareToPlay),
++  // never from process(), so the mutex costs nothing that matters.
++  namespace {
++    constexpr int kMaxRegisteredEngines = 4;
++
++    struct RackRegistration {
++      const void* engine = nullptr;
++      UserModuleRack* rack = nullptr;
++    };
++
++    RackRegistration g_rack_registrations[kMaxRegisteredEngines];
++    std::mutex g_rack_registration_mutex;
++  }
++
++  void registerUserModuleRack(const void* engine, UserModuleRack* rack) {
++    if (engine == nullptr)
++      return;
++
++    std::lock_guard<std::mutex> lock(g_rack_registration_mutex);
++
++    // Re-registering the same engine overwrites: init() can run again if a host
++    // tears the engine down and rebuilds it without destroying the object.
++    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
++      if (g_rack_registrations[i].engine == engine) {
++        g_rack_registrations[i].rack = rack;
++        return;
++      }
++    }
++    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
++      if (g_rack_registrations[i].engine == nullptr) {
++        g_rack_registrations[i].engine = engine;
++        g_rack_registrations[i].rack = rack;
++        return;
++      }
++    }
++
++    // Out of slots.  Failing loudly beats silently handing the host a nullptr and
++    // letting it conclude user modules are unsupported; the assert is compiled
++    // out in release, which is the same trade every other VITAL_ASSERT makes.
++    VITAL_ASSERT(false);
++  }
++
++  void unregisterUserModuleRack(const void* engine) {
++    if (engine == nullptr)
++      return;
++
++    std::lock_guard<std::mutex> lock(g_rack_registration_mutex);
++    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
++      if (g_rack_registrations[i].engine == engine) {
++        g_rack_registrations[i].engine = nullptr;
++        g_rack_registrations[i].rack = nullptr;
++        return;
++      }
++    }
++  }
++
++  UserModuleRack* findUserModuleRack(const void* engine) {
++    if (engine == nullptr)
++      return nullptr;
++
++    std::lock_guard<std::mutex> lock(g_rack_registration_mutex);
++    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
++      if (g_rack_registrations[i].engine == engine)
++        return g_rack_registrations[i].rack;
++    }
++    return nullptr;
++  }
++
++} // namespace vital
+--- /dev/null
++++ b/src/synthesis/modules/user_module_rack.h
+@@ -0,0 +1,177 @@
++/* Copyright 2013-2019 Matt Tytel
++ *
++ * vital is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * vital is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with vital.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include "synth_module.h"
++
++#include <atomic>
++#include <vector>
++
++namespace vital {
++
++  // ==========================================================================
++  //  UserModuleRack — a place in the audio path for DSP the engine did not
++  //  ship with.
++  //
++  //  This file deliberately knows nothing about wasm, files, or user code.  It
++  //  knows one thing: that some other object can turn a block of planar float
++  //  audio into another block of planar float audio.  Whoever implements
++  //  UserModuleChain owns everything else — where the code comes from, how it
++  //  is compiled, how many modules are chained.  ErraSynth implements that
++  //  interface with a wasm runtime (see Source/usermod/); vital links no wasm
++  //  runtime at all, which is what keeps the engine buildable on its own.
++  //
++  //  Shapes, and why:
++  //
++  //  · UserModuleChain is *stereo* (2 channels).  A poly_float carries four
++  //    lanes, but at this point in the path they are two identical stereo
++  //    pairs, not four channels — VoiceHandler::combineAccumulatedOutputs()
++  //    (framework/voice_handler.cpp:246) folds lane 2/3 onto lane 0/1 with
++  //    utils::swapVoices(), and StereoEncoder only ever mixes lanes 0/1
++  //    (framework/operators.cpp:289 uses swapStereo).  So the rack deinter-
++  //    leaves lanes 0/1, runs the chain once, and mirrors the result back into
++  //    lanes 2/3.  Running the chain twice instead would advance every filter
++  //    and delay line inside it at double speed.
++  //
++  //  · process() forwards to processWithInput() with our input's buffer, the
++  //    same shape Reverb uses (effects/reverb.cpp:88).  It has to be that way:
++  //    the base ProcessorRouter::process() runs local_order_, and a module with
++  //    no sub-processors would silently pass nothing through.
++  // ==========================================================================
++
++  class UserModuleChain {
++    public:
++      static constexpr int kMaxChannels = 2;
++
++      virtual ~UserModuleChain() { }
++
++      // Message thread, before any audio reaches process().  sample_rate is the
++      // real processing rate (oversampling already folded in — see
++      // setOversampleAmount in the .cpp), max_block_size is the largest block
++      // that will arrive, and oversample_amount is passed along only so the
++      // implementation can report or size for it.
++      virtual void prepare(double sample_rate, int max_block_size, int oversample_amount) = 0;
++
++      // Audio thread.  audio_in/audio_out are arrays of kMaxChannels planar
++      // buffers of num_samples floats.  Must not allocate or free.
++      virtual void process(const float* const* audio_in, float* const* audio_out,
++                           int num_samples) = 0;
++
++      // Audio thread.  Drop all internal state (filter memories, delay lines).
++      virtual void reset() = 0;
++  };
++
++  class UserModuleRack : public SynthModule {
++    public:
++      enum {
++        kAudio,
++        kNumInputs
++      };
++
++      UserModuleRack();
++      virtual ~UserModuleRack();
++
++      virtual Processor* clone() const override { VITAL_ASSERT(false); return nullptr; }
++
++      // Message thread.  The rack stores the pointer and never takes ownership;
++      // the caller must call setChain(nullptr) (or clear it) before the chain
++      // dies.  Pass nullptr to disconnect, which makes the rack a pass-through.
++      //
++      // Calling this with a real chain also prepares it on the spot, if the
++      // engine has already announced its rate.  That ordering is the normal
++      // case and the reason this is not a plain assignment: the engine's
++      // oversampling is broadcast once during SoundEngine::init(), which has
++      // long since happened by the time a host builds a chain to hand over.  A
++      // chain that only got prepared on the next rate change would never be
++      // prepared at all.
++      void setChain(UserModuleChain* chain) {
++        // Release/acquire, not a plain assignment: the audio thread reads this
++        // every block while a host may be swapping it from the message thread.
++        // The caller still has to keep the chain alive until it has stored
++        // nullptr here — this orders the pointer, it does not own anything.
++        UserModuleChain* previous = chain_.exchange(chain, std::memory_order_acq_rel);
++
++        // Prepare only on a real change.  A host calls prepareToPlay() again
++        // every time the buffer size changes, and re-preparing would tear down
++        // and rebuild every loaded module for nothing.
++        if (chain != nullptr && chain != previous && stride_.load(std::memory_order_acquire) > 0)
++          chain->prepare(getSampleRate(), stride_.load(std::memory_order_relaxed),
++                         getOversampleAmount());
++      }
++      UserModuleChain* chain() const { return chain_.load(std::memory_order_acquire); }
++
++      void process(int num_samples) override;
++      void processWithInput(const poly_float* audio_in, int num_samples) override;
++      void setOversampleAmount(int oversampling) override;
++      void reset(poly_mask reset_mask) override;
++
++    private:
++      // Sized once in setOversampleAmount(); the audio thread only indexes it.
++      void ensureBuffers(int samples_per_channel);
++
++      // Written by the audio thread in setOversampleAmount() and read by the
++      // message thread in setChain(), hence atomic on both.
++      std::atomic<UserModuleChain*> chain_;
++      std::atomic<int> stride_;
++
++      // planar[channel * stride_ + i]; one allocation, channel-major.
++      std::vector<float> planar_in_;
++      std::vector<float> planar_out_;
++
++      // Non-const so they can be filled in place; passing float** to a
++      // const float* const* parameter is a standard qualification conversion.
++      float* in_pointers_[UserModuleChain::kMaxChannels];
++      float* out_pointers_[UserModuleChain::kMaxChannels];
++
++      JUCE_LEAK_DETECTOR(UserModuleRack)
++  };
++
++  // ---------------------------------------------------------------------------
++  //  Rack lookup (OpenSynth fork patch)
++  //
++  //  SoundEngine cannot be the handle for this even though it owns the rack, and
++  //  the reason is specific to this tree.  There are TWO classes called
++  //  vital::SoundEngine with DIFFERENT member layouts:
++  //
++  //    synthesis/effects_engine/sound_engine.h   upstream's, upsample based
++  //    synthesis/synth_engine/sound_engine.h     the fork's, decimator based
++  //
++  //  Which header a translation unit gets is an accident of the include path:
++  //  MSVC searches the including file's own directory first, so each
++  //  sound_engine.cpp sees its own class, while everything else in the project
++  //  (common/, interface/, plugin/, and ErraSynth's Source/) falls through to
++  //  whichever -I comes first -- effects_engine, because the include list is a
++  //  sorted glob.  Which IMPLEMENTATION is linked is a second, independent
++  //  accident: both objects sit in the same static archive and the linker pulls
++  //  whichever member it reaches first, so the other is never linked at all
++  //  (which is why the duplicate does not show up as a link error).
++  //
++  //  A host that reached the rack by including a SoundEngine header and calling
++  //  a member on it would therefore compile against one layout and run against
++  //  the other.  That is a heap corruption waiting to happen, and it is
++  //  pre-existing -- not something this patch should quietly depend on.
++  //
++  //  So the handle is the engine POINTER, used only as an identity key.  A host
++  //  that already holds the engine as an opaque pointer (VitalEngine::getEngine())
++  //  can look the rack up without seeing any SoundEngine at all.  Message thread
++  //  only: SoundEngine::init() and ~SoundEngine() are the only writers.
++  // ---------------------------------------------------------------------------
++  void registerUserModuleRack(const void* engine, UserModuleRack* rack);
++  void unregisterUserModuleRack(const void* engine);
++  UserModuleRack* findUserModuleRack(const void* engine);
++
++} // namespace vital
 --- a/src/synthesis/synth_engine/sound_engine.cpp
 +++ b/src/synthesis/synth_engine/sound_engine.cpp
 @@ -16,6 +16,9 @@
@@ -3079,7 +3497,83 @@
  #include "compressor_module.h"
  #include "flanger_module.h"
  #include "phaser_module.h"
-@@ -241,6 +244,13 @@
+@@ -27,11 +30,14 @@
+ #include "operators.h"
+ #include "reorderable_effect_chain.h"
+ #include "value_switch.h"
++// OpenSynth fork patch: user module rack (B2)
++#include "user_module_rack.h"
+ 
+ namespace vital {
+ 
+   SoundEngine::SoundEngine() : SynthModule(0, 1), voice_handler_(nullptr), effect_chain_(nullptr),
+-                               output_total_(nullptr), last_oversampling_amount_(-1), last_sample_rate_(-1),
++                               output_total_(nullptr),
++                               last_oversampling_amount_(-1), last_sample_rate_(-1),
+                                oversampling_(nullptr), legato_(nullptr), decimator_(nullptr), peak_meter_(nullptr) {
+     SoundEngine::init();
+     bps_ = data_->controls["beats_per_minute"];
+@@ -39,6 +45,10 @@
+   }
+ 
+   SoundEngine::~SoundEngine() {
++    // OpenSynth fork patch: the rack is owned by the processor map and dies with
++    // the router, which is after this body -- so drop the lookup entry first and
++    // no host can be handed a rack that is mid-destruction.
++    unregisterUserModuleRack(this);
+     voice_handler_->prepareDestroy();
+   }
+ 
+@@ -102,8 +112,34 @@
+     output_total_->plug(voice_handler_->getDirectOutput(), 1);
+     addProcessor(output_total_);
+ 
++    // OpenSynth fork patch -- user module rack, position B2.
++    //
++    // Sits between output_total_ and decimator_, which is the last point in the
++    // path that is still inside the oversampling domain (setOversamplingAmount()
++    // below propagates to it) and the last point before the decimator folds 2x
++    // back down to the output rate.  Everything upstream is already summed:
++    // effect chain plus the voice handler's dry path.
++    //
++    // The rack is a wire until someone calls setChain() on it, so a stock vital
++    // build behaves exactly as before.  The host gets at it through
++    // findUserModuleRack(getEngine()) -- see the registration below.
++    //
++    // It is a local, not a member: this class must keep the member layout of a
++    // stock vital SoundEngine (see the note in the header), and init() is the
++    // only place that needs the pointer directly.
++    UserModuleRack* user_rack = new UserModuleRack();
++    user_rack->plug(output_total_, UserModuleRack::kAudio);
++    addSubmodule(user_rack);
++    addProcessor(user_rack);
++
++    // OpenSynth fork patch: publish the rack so the host can find it without
++    // naming vital::SoundEngine (duplicated in this tree -- see the note in
++    // modules/user_module_rack.h).  Keyed on `this`, looked up with
++    // findUserModuleRack(getEngine()).
++    registerUserModuleRack(this, user_rack);
++
+     decimator_ = new Decimator(3);
+-    decimator_->plug(output_total_);
++    decimator_->plug(user_rack, 0);
+     addProcessor(decimator_);
+ 
+     StereoEncoder* decoder = new StereoEncoder(true);
+@@ -235,12 +271,26 @@
+     voice_handler_->setOversampleAmount(oversample);
+     effect_chain_->setOversampleAmount(oversample);
+     output_total_->setOversampleAmount(oversample);
++    // OpenSynth fork patch: the rack runs in the oversampled domain (B2), so it
++    // needs the same factor every other stage here gets.  It is what makes the
++    // sample rate it hands the user's DSP come out as the real processing rate
++    // rather than secretly being the output rate.  Looked up rather than cached
++    // in a member -- see the layout note in the header.
++    if (UserModuleRack* user_rack = findUserModuleRack(this))
++      user_rack->setOversampleAmount(oversample);
+     last_oversampling_amount_ = oversampling_amount;
+     last_sample_rate_ = sample_rate;
+   }
  
    void SoundEngine::process(int num_samples) {
      VITAL_ASSERT(num_samples <= output()->buffer_size);
@@ -3093,6 +3587,48 @@
  
      FloatVectorOperations::disableDenormalisedNumberSupport();
      voice_handler_->setLegato(legato_->value());
+--- a/src/synthesis/synth_engine/sound_engine.h
++++ b/src/synthesis/synth_engine/sound_engine.h
+@@ -31,6 +31,7 @@
+   class StereoMemory;
+   class SynthVoiceHandler;
+   class SynthLfo;
++  class UserModuleRack;
+   class Value;
+   class ValueSwitch;
+   class WaveFrame;
+@@ -97,6 +98,31 @@
+ 
+       void checkOversampling();
+ 
++      // OpenSynth fork patch -- user module rack.
++      // The rack is created and wired by init(), but the DSP behind it is the
++      // host's business: it is a wasm runtime in ErraSynth and nothing at all in
++      // a stock vital build, where the rack is simply a wire.  Whoever owns the
++      // chain calls UserModuleRack::setChain() on it from the message thread.
++      //
++      // Deliberately NOT exposed as a member accessor.  There are two classes
++      // named vital::SoundEngine in this tree with different layouts, and only
++      // one of them -- not necessarily this one -- is the class a given
++      // translation unit sees; an accessor here would compile against the wrong
++      // layout somewhere and corrupt the heap.  init() registers the rack by
++      // engine pointer instead; callers use findUserModuleRack(getEngine()).
++      // See the note in modules/user_module_rack.h.
++      //
++      // The rack is deliberately NOT a data member of this class either, for the
++      // same reason one step further: a member would shift every field declared
++      // after it, and several of those fields are reached through accessors that
++      // this header inlines (getOversamplingAmount() returns
++      // last_oversampling_amount_ directly).  The other SoundEngine definition
++      // inlines those same accessors at its own offsets, so moving the field
++      // would make one definition read another's bytes.  Keeping this class's
++      // layout byte-for-byte identical to a stock vital SoundEngine is worth the
++      // extra map lookup.  init() owns the rack's lifetime; find it by `this`.
++      // -- end OpenSynth fork patch
++
+     private:
+       void setOversamplingAmount(int oversampling_amount, int sample_rate);
+     
 --- a/src/unity_build/interface_editor_sections2.cpp
 +++ b/src/unity_build/interface_editor_sections2.cpp
 @@ -18,6 +18,7 @@
