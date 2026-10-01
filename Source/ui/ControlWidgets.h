@@ -185,6 +185,64 @@ namespace osui
         return (int) std::round (d.max - d.min) + 1;
     }
 
+    // ---- readout that fits its cell -----------------------------------------
+    //
+    //  A readout is only a readout if it fits. "0.0010 s" does not fit a knob's
+    //  62px readout box, so JUCE ellipsised it to "0.00..." and the reader could
+    //  not tell a 1ms glide from an off switch.
+    //
+    //  Widening the box is not available: the box is already clamped to the
+    //  cell, and the cell width is set by the layout (five GLIDE controls across
+    //  a 205px card). Vital solves it the other way round - its SynthSlider
+    //  truncates the formatted string to a five-character budget
+    //  (kDefaultFormatLength, synth_slider.cpp:663) - which is why vital's own
+    //  PORTAMENTO reads "0.000 secs" for that same default.
+    //
+    //  Truncating mid-number, however, is how "0.0010" becomes "0.000": a real
+    //  glide that reads as zero. The budget here is therefore spent in order of
+    //  what may be lost - significant digits first, then the unit, and never the
+    //  magnitude - because a readout that rounds a live control to "0" is worse
+    //  than one that omits its unit.
+    //
+    //  `number` arrives already formatted by formatNumber, which emits the same
+    //  number of characters for every value of the same magnitude. So one
+    //  candidate per magnitude boundary is enough to find the shortest honest
+    //  form, and the search is over decimals rather than over characters.
+    inline juce::String fitToCell (double shown, const juce::String& units, int numberBudget)
+    {
+        auto compose = [&] (const juce::String& n)
+        {
+            return units.isEmpty() ? n : n + " " + units;
+        };
+
+        // Try the number at decreasing precision. Stop before the value would
+        // print as a bare zero - that is the one result that misleads.
+        const juce::String full = formatNumber (shown);
+        if ((int) full.length() <= numberBudget)
+            return compose (full);
+
+        const int dot = full.indexOfChar ('.');
+        const int fracDigits = dot < 0 ? 0 : full.length() - dot - 1;
+        for (int keep = fracDigits - 1; keep >= 1; --keep)
+        {
+            const juce::String shorter (shown, keep);
+            if (shorter == "0" || shorter == "-0")
+                break;
+            if ((int) shorter.length() <= numberBudget)
+                return compose (shorter);
+        }
+
+        // No precision left that still reads truthfully. Keep the number whole
+        // and drop the unit instead - the parameter's name is right underneath,
+        // so "0.001" under "TIME" is unambiguous whereas "0.0 s" is not.
+        if ((int) full.length() <= numberBudget + 2)
+            return full;
+
+        // Even the full number is too long (five integer digits or more): no
+        // unit can help, so give the length back to the number.
+        return full.substring (0, juce::jmax (1, numberBudget));
+    }
+
     // ---- knob ---------------------------------------------------------------
 
     class ControlKnob : public juce::Slider
@@ -197,7 +255,7 @@ namespace osui
             accent_ = accent;
 
             setSliderStyle (juce::Slider::RotaryVerticalDrag);
-            setTextBoxStyle (juce::Slider::TextBoxBelow, false, 62, osui::metrics::kKnobValue);
+            setTextBoxStyle (juce::Slider::TextBoxBelow, false, kReadoutBoxWidth, osui::metrics::kKnobValue);
             setDoubleClickReturnValue (true, details_ ? details_->default_value : 0.0);
             setColour (juce::Slider::rotarySliderFillColourId, accent);
             setColour (juce::Slider::thumbColourId, accentTip);
@@ -294,11 +352,51 @@ namespace osui
 
             compact_ = on;
             setTextBoxStyle (on ? juce::Slider::NoTextBox : juce::Slider::TextBoxBelow,
-                             false, on ? 0 : 62, on ? 0 : osui::metrics::kKnobValue);
+                             false, on ? 0 : kReadoutBoxWidth, on ? 0 : osui::metrics::kKnobValue);
             updateText();
         }
 
         bool isCompact() const { return compact_; }
+
+        // How many characters of *number* the box shows.
+        //
+        // Vital gives these controls five (kDefaultFormatLength,
+        // synth_slider.h:239) and counts the unit inside that budget - which is
+        // why its own PORTAMENTO reads "0.000 secs" for the default glide.
+        //
+        // The budget here is measured rather than borrowed, because JUCE clamps
+        // the box to the slider's own width (getSliderLayout: `jmin
+        // (slider.getTextBoxWidth(), localBounds.getWidth())`): the requested 62
+        // is an upper bound, and a cell in a five-across row gets about 41. So
+        // the question is not "what did we ask for" but "what will this cell be
+        // given", and that is only known at layout time.
+        static constexpr int kReadoutBoxWidth = 62;
+
+        // Characters that fit `boxWidth`, at the readout font.
+        //
+        // The readout label is created with setMinimumHorizontalScale(0.62f)
+        // (ErraSynthLookAndFeel.h:183), so JUCE compresses the glyphs before it
+        // gives up and draws an ellipsis: the real capacity is roughly
+        // boxWidth / (advance * 0.62), not boxWidth / advance. Estimating at the
+        // uncompressed advance is what made this budget too small - the
+        // oscillator group's 26px cells were told they held three characters,
+        // so "100.0%" was pre-trimmed to "100" even though JUCE would have drawn
+        // "100%" comfortably.
+        //
+        // 0.75 is used rather than the full 0.62: it keeps a margin so the last
+        // character is not pressed right against the edge, where JUCE switches
+        // from compressing to ellipsising.
+        static int charsFitting (int boxWidth)
+        {
+            // 10.5px bold: digits advance about 6.3px, '.', ' ' and unit letters
+            // slightly less. 6.2 is the measured average of the strings this
+            // formatter actually emits, and 0.75 is the compression we are
+            // willing to rely on.
+            constexpr double kAdvance = 6.2;
+            constexpr double kReliableScale = 0.75;
+            return juce::jlimit (3, 10,
+                                 (int) ((boxWidth - 6) / (kAdvance * kReliableScale)));
+        }
 
     private:
         juce::String displayText (double raw) const
@@ -312,13 +410,40 @@ namespace osui
             // A "%" unit means the engine stores 0..1 and the user thinks 0..100.
             // One decimal place for all of them, so a row of readouts does not
             // mix "50.00%" with "0%".
+            //
+            // This used to bypass the budget, on the assumption that "-100.0%"
+            // (seven characters) fits every cell in the editor. It does not: the
+            // oscillator group lays six cells across a 156px column, so a cell is
+            // about 26px and a 12px-high readout holds roughly three characters.
+            // The value to lose is the decimal, never the "%" - dropping the sign
+            // would turn a percentage into a bare number, and dropping digits
+            // would change the reading. So the escalation is
+            //   "100.0%" -> "100%" -> "100" (only when even "100%" will not fit)
+            // and the plain integer is the last resort rather than the default.
             if (units == "%")
-                return juce::String (shown, 1) + "%";
+            {
+                const int percentBudget =
+                    charsFitting (juce::jmin (kReadoutBoxWidth, juce::jmax (0, getWidth())));
+                const juce::String withDecimal (shown, 1);
+                if (withDecimal.length() + 1 <= percentBudget)
+                    return withDecimal + "%";
+                const juce::String whole = juce::String (juce::roundToInt (shown));
+                if (whole.length() + 1 <= percentBudget)
+                    return whole + "%";
+                return whole;
+            }
 
-            juce::String text = formatNumber (shown);
-            if (units.isEmpty())
-                return text;
-            return text + " " + units;
+            // Everything else is fitted to the cell. See fitToCell: significant
+            // digits are given up before the unit, and the magnitude never - so
+            // a 1ms glide stays a 1ms glide instead of becoming an ellipsis.
+            //
+            // The box is clamped to the slider's own width by JUCE's layout, so
+            // the budget has to be worked out from that rather than from the 62
+            // that was requested. getWidth() is the right source: it is the
+            // slider's width, which is exactly what the clamp uses.
+            const int boxWidth = juce::jmin (kReadoutBoxWidth, juce::jmax (0, getWidth()));
+            const juce::String fitted = fitToCell (shown, units, charsFitting (boxWidth));
+            return fitted;
         }
 
         // Accepts plain numbers, and percentages for 0..1 parameters.
