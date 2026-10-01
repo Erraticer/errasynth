@@ -33,7 +33,13 @@ $sdk  = "C:\Program Files (x86)\Windows Kits\10"
 $sdkv = "10.0.26100.0"
 $env:INCLUDE = "$msvc\include;$sdk\Include\$sdkv\ucrt;$sdk\Include\$sdkv\shared;$sdk\Include\$sdkv\um;$sdk\Include\$sdkv\winrt;$sdk\Include\$sdkv\cppwinrt"
 $env:LIB     = "$msvc\lib\x64;$sdk\Lib\$sdkv\ucrt\x64;$sdk\Lib\$sdkv\um\x64"
-$env:PATH    = "$msvc\bin\Hostx64\x64;$env:PATH"
+# rc.exe and mt.exe live in the SDK's bin, not MSVC's.  The legacy _build.ps1 did
+# not add this and only worked because the caller's shell already had it (a VS
+# Developer prompt, or a session that inherited one).  Run from a plain
+# PowerShell and CMake's compiler test dies with
+#   RC Pass 1: command "rc /fo ..." failed  --rc=rc --mt=CMAKE_MT-NOTFOUND
+# which reads like a broken toolchain but is just a missing directory on PATH.
+$env:PATH    = "$msvc\bin\Hostx64\x64;$sdk\bin\$sdkv\x64;$env:PATH"
 $tools = "C:\Users\weixi\.workbuddy\binaries\python\envs\default\Scripts"
 $ninja = Join-Path $tools "ninja.exe"
 $cmake = Join-Path $tools "cmake.exe"
@@ -51,7 +57,7 @@ Start-Sleep -Seconds 2
 # --- configure if requested or if build tree does not exist yet ---
 if ($Configure -or -not (Test-Path (Join-Path $BuildTree "build.ninja"))) {
   "configure: cmake -G Ninja -S $repo -B $BuildTree -DCMAKE_BUILD_TYPE=Release" | Out-File -Append -Encoding ascii $Log
-  & $cmake -G Ninja -S $repo -B $BuildTree -DCMAKE_BUILD_TYPE=Release *&1 | Out-File -Append -Encoding ascii $Log
+  & $cmake -G Ninja -S $repo -B $BuildTree -DCMAKE_BUILD_TYPE=Release *>&1 | Out-File -Append -Encoding ascii $Log
   if ($LASTEXITCODE -ne 0) {
     "exit=$LASTEXITCODE (configure)" | Out-File -Append -Encoding ascii $Log
     exit $LASTEXITCODE
@@ -59,6 +65,11 @@ if ($Configure -or -not (Test-Path (Join-Path $BuildTree "build.ninja"))) {
 }
 
 # --- build ---
-& $ninja -j$Jobs -C $BuildTree $Target *&1 | Out-File -Append -Encoding ascii $Log
+# `-j $Jobs` must keep that space.  PowerShell 5.1 passes the unquoted token
+# `-j$Jobs` to a native exe with the variable swallowed, i.e. ninja receives a
+# bare `-j` and answers "ninja: fatal: invalid -j parameter" -- which reads like
+# a bad job count but is an argument-passing quirk.  The legacy _build.ps1 never
+# hit this because it wrote the literal `-j8`; parameterizing it exposed it.
+& $ninja -j $Jobs -C $BuildTree $Target *>&1 | Out-File -Append -Encoding ascii $Log
 "exit=$LASTEXITCODE" | Out-File -Append -Encoding ascii $Log
 exit $LASTEXITCODE

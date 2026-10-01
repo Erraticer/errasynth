@@ -43,3 +43,21 @@ scripts/_rt_save.fxp
 
 # patch backups taken before a regen
 patches/*.patch.bak-*
+
+# ---- per-line session scratch (module-api) ----
+# .workbuddy/scratch/ parks this line's own vital backups, A/B runs and GUI
+# probe shots.  Local-only by design: the vital snapshot inside is a copy of
+# D:/vital at one point in time, not a source of truth -- D:/vital plus
+# patches/vital-errasynth.patch are.
+.workbuddy/
+
+# response file and header probe written by the per-line syntax checks.
+# Both carry absolute machine paths.
+_inc.rsp
+_probe_*.cpp
+
+# third_party/wasmtime: the C API headers are committed -- they are what the
+# sources include, and they are 952 KB.  The 80 MB static body is not, and the
+# `*.lib` rule above already covers it.  Drop wasmtime.lib into
+# third_party/wasmtime/lib/ from the wasmtime release this tree was built
+# against before configuring.
