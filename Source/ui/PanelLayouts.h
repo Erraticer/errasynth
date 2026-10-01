@@ -124,6 +124,16 @@ namespace osui
         // and the prefix is what the row specs above are re-prefixed with when
         // that tab is active. `onParam` is likewise swapped for "<prefix>on".
         std::vector<std::pair<juce::String, std::string>> tabs;
+
+        // Drop the name-row chip for this column.
+        //
+        // Every column normally spends kTrainNameH at the top on a chip naming
+        // it ("OSC 1", "FILTER"). FILTER does not need one: its own tab strip
+        // already says FILTER 1 / FILTER 2, so a chip reading "FILTER" above it
+        // is a third label for the same thing. The row is still *reserved* (the
+        // column's own header skip is unconditional) so the picture still lines
+        // up with the oscillators' - only the chip is not drawn.
+        bool hideName = false;
     };
 
     inline ColumnSpec oscColumn (int index)
@@ -219,7 +229,10 @@ namespace osui
               { "OSC3", "osc_3_destination" },
               { "SMP",  "sample_destination" } },
             // The tabs own the index: the first is filter 1, the second filter 2.
-            { { "FILTER 1", "filter_1_" }, { "FILTER 2", "filter_2_" } } };
+            { { "FILTER 1", "filter_1_" }, { "FILTER 2", "filter_2_" } },
+            // No "FILTER" chip in the name row: the tab strip below it already
+            // says which filter is which. See ColumnSpec::hideName.
+            true };
     }
 
     // The FX filter lives on the FX page, with the rest of the effect chain.
