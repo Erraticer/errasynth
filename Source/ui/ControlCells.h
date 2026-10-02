@@ -528,10 +528,13 @@ namespace osui
               sw_ (proc, name, accent)
         {
             addAndMakeVisible (sw_);
-            // The pill is drawn by this cell, not by the button: the button is
-            // hit-testing only. See paintOverChildren.
+            // The pill is drawn by this cell (paintOverChildren) and so is the
+            // click: a hidden child is skipped by JUCE's hit testing, so the
+            // button could never receive one and the left button did nothing
+            // at all. The button is kept as the state holder and as the single
+            // place that writes the engine - its onClick - which mouseUp below
+            // drives. See mouseUp for the whole story.
             sw_.setInterceptsMouseClicks (true, false);
-            sw_.addMouseListener (this, false);
             sw_.setVisible (false);
             setChangeHandler ([this] { syncFromEngine(); repaint(); });
 
@@ -566,6 +569,31 @@ namespace osui
         {
             if (e.mods.isPopupMenu())
                 showMenu (this);
+        }
+
+        // The left button toggles the switch.
+        //
+        // It has to be done here rather than by the button: the button is
+        // hidden (see the constructor) and JUCE's hit testing skips hidden
+        // children, so it can never receive the click that would toggle it.
+        // setToggleState with sendNotification runs the button's own
+        // notifyClick -> onClick, which is the *only* place the engine is
+        // written - a second copy of that logic here would be one more thing
+        // to keep in step with syncFromEngine.
+        //
+        // The two bail-outs are JUCE Button's own: a right click belongs to
+        // the modulation menu opened in mouseDown, and a press that is
+        // released off the cell (dragged away, or a drop gesture) is not a
+        // click. Without the second one, dragging a modulator onto a switch
+        // would flip it on the way out.
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() || e.mouseWasDraggedSinceMouseDown()
+                || ! getLocalBounds().contains (e.getPosition()))
+                return;
+
+            sw_.setToggleState (! sw_.getToggleState(), juce::sendNotification);
+            repaint();
         }
 
         void paintOverChildren (juce::Graphics& g) override
