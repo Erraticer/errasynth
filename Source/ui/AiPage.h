@@ -436,7 +436,13 @@ public:
         box_.onRightClick = [this] { showForgetMenu(); };
         addAndMakeVisible (box_);
 
+        // Hidden until an address says otherwise. The badge exists to announce
+        // the exception: "openai-compatible" is what an address is when it is
+        // not that exception, and the sentence on the right already says so in
+        // words - a permanent 128px of the row spent repeating it is the reason
+        // this is conditional. See setCurrentUrl.
         addAndMakeVisible (badge_);
+        badge_.setVisible (false);
 
         addAndMakeVisible (save_);
         save_.setButtonText ("SAVE");
@@ -491,7 +497,21 @@ public:
         syncing_ = false;
 
         box_.setTooltip (id == 1 ? juce::String (kCustomNote) : entries_[(size_t) (id - 2)].note);
-        badge_.setDialect (osai::dialectForUrl (url.trim().toStdString()));
+
+        // Only a dialect the page has to translate for earns a badge. An
+        // OpenAI-compatible address is the norm - it is three of the five
+        // shipped entries, every saved one, and the fallback for anything
+        // unrecognised - so a badge for it is a constant, not information. The
+        // two that are not the norm differ for real (different auth header,
+        // different tool schema, max_tokens required), and for those the note
+        // says nothing at all, which is exactly where the badge belongs.
+        const auto dialect = osai::dialectForUrl (url.trim().toStdString());
+        badge_.setDialect (dialect);
+        badge_.setVisible (dialect != osai::Dialect::OpenAiCompat);
+
+        // The 128px the badge would have taken goes back to the sentence, so the
+        // row is laid out again here: setVisible on its own moves nothing.
+        resized();
 
         // The row's right-hand text follows the selection, because an empty
         // stretch where a sentence belongs reads as a broken layout. It also
@@ -521,8 +541,16 @@ public:
         // it, which is the failure the buttons had.
         box_.setBounds (r.removeFromLeft (juce::jmin (196, r.getWidth())));
         r.removeFromLeft (6);
-        badge_.setBounds (r.removeFromLeft (juce::jmin (128, r.getWidth())));
-        r.removeFromLeft (6);
+
+        // Same order whether or not the badge is there: when it is absent its
+        // own width and the gap after it simply do not come out of the row,
+        // which is what hands that space to the sentence.
+        if (badge_.isVisible())
+        {
+            badge_.setBounds (r.removeFromLeft (juce::jmin (128, r.getWidth())));
+            r.removeFromLeft (6);
+        }
+
         test_.setBounds (r.removeFromRight (52));
         r.removeFromRight (6);
         save_.setBounds (r.removeFromRight (54));

@@ -657,6 +657,58 @@ AI 页是**有条件**的（无 control server 就没有它）——排在最前
   折叠（可展开的把手）是更大的改动，且会引入"可见但我不需要"的中间态。
 - 音频生成那行（`openspeech.bytedance.com` + `seed-audio-1.0`）**按学博指示先不动**。
 
+## 方言徽章改为"只在例外时出现"（2026-10-02 本轮）
+
+### 起因（学博看图后提问）
+`openai-compatible` 徽章和它右边的说明文字在说同一件事：徽章是
+`dialectName(dialectForUrl(url))`，note 是 preset 手写的
+`DeepSeek - OpenAI-compatible, so it needs no separate protocol`。同一行里同一信息
+出现两次，其中一次还是常量。
+
+### 依据（为什么这是判断不是口味）
+- `openai-compatible` 是 5 个内置 preset 里 3 个的取值、全部自存连接的取值、
+  也是 `dialectForUrl` 的兜底 —— 占绝大多数的恒定值不承载信息，却常驻 128px。
+- 反过来 `anthropic` / `gemini` 是真差异（auth 头、tool schema、`max_tokens` 必填，
+  `AiProviderProtocol.h:140-152` 列了 4 条），而它们的 preset note
+  （"Anthropic's Claude models" / "Google's Gemini models"）**完全没提方言** ——
+  徽章恰好在这两处补位。
+- 结论：例外显示，常态隐藏；隐藏时宽度归说明文字。
+
+### 落地（1 文件，3 处）
+| 位置 | 改动 |
+|---|---|
+| `PresetRow` 构造 | `badge_.setVisible (false)` —— 判定之前不显示 |
+| `setCurrentUrl()` | 判一次 `dialectForUrl`，`setVisible (d != OpenAiCompat)`，末尾 `resized()`（`setVisible` 自己不动布局） |
+| `resized()` | 徽章可见时才 `removeFromLeft(128)` + 间隔 6，否则这 134px 直接归 note |
+
+### 验证（四层，全部实测）
+| 层 | 手段 | 结果 |
+|---|---|---|
+| 1 | `_ws/_syntax_check_tu.py Source/ControlServer_Read.cpp Source/ControlServer_Write.cpp Source/ui/ErraSynthEditor.cpp` | `3/3 OK`（`exit=0 errorC=0 object=True`） |
+| 2 | `D:/osb-ws_agent-preset` 增量构建 | 17 步 `exit=0`，三目标全链接（`ErraSynth_All`） |
+| 3 | 抓图 `_ws/_probe_badge.py`，**两条独立路线**：种文件（`_c_deepseek/_c_gemini/_c_anthropic.png`）与 `hook:` 环境变量（`_h_deepseek/_h_gemini.png`），对比图 `_c_final.png` | deepseek：**徽章消失**，note 左移 134px；gemini / anthropic：徽章出现 ✔ 两路线结论一致 |
+| 4 | `_ws/_ai_provider_test.exe` | `377/377 PASS`（协议层未被触碰） |
+
+### ⚠ 本轮踩到的四个坑（都写进下面的坑表）
+1. **单 TU 检查找错了 TU**：`_syntax_check_aiPage.py` 编的是 `ErraSynthEditor.cpp`，
+   而它**不包含 `AiPage.h`**（头链止于 `SubTabs.h`）⇒ 改 `AiPage.h` 后它是**假通过**。
+   真包含 `AiPage.h` 的是 `ControlServer_*.cpp`（各自为 `withDurationClause` 的措辞而 include）。
+   已写 `_ws/_syntax_check_tu.py`，接受 TU 列表。
+2. **bash 传正斜杠路径 ⇒ "source argument not found"**：ninja 借用行里是反斜杠，脚本必须先 `normpath`。
+3. **`Popen` 放在 `try` 之外 ⇒ 种入的 settings 不会被还原**（EXE 路径写错时暴露）。
+   "只在顺利时才跑的还原不是还原"，已把 launch 移进 `try`，`proc` 先置 None。
+   本次所幸种子值与学博真实配置逐字节相同，md5 仍 `054bae9b…`，无损失（已双次核对）。
+   **更好的结论**：这条路线本身就该少走 —— 脚本新增 `hook:<url>` 模式走
+   `ERRA_SYNTH_AI_ENDPOINT`（`AiPage.h:746`），**只改显示、不碰磁盘**，本次最终证据即用钩子抓的
+   （`settings untouched  md5 054bae9b…` 恒定）。文件路线留给钩子表达不了的状态。
+4. **抓图解释器必须带 PIL**：`binaries/python/versions/3.13.12` 没有 PIL，
+   用 `envs/default/Scripts/python.exe`（PIL 12.3.0 / 3.13.14）。
+
+### 未做 / 待裁决
+- **摘要行的 `[dialect]` 标记未动**：那是上一轮的裁决项。但展开态徽章现在只在例外时
+  出现，折叠态摘要反倒总带 `[openai-compatible]` —— 两处语义不再一致。
+  是否同样改成"只在例外时标"，等学博定。
+
 ## 已裁决（学博拍板，别回退）
 
 | 决策 | 结论 | 理由 |
