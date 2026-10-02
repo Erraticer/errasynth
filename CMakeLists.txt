@@ -462,7 +462,11 @@ foreach(m IN ITEMS
         juce_audio_basics juce_audio_devices juce_audio_formats
         juce_audio_processors juce_audio_utils juce_core juce_data_structures
         juce_dsp juce_events juce_graphics juce_gui_basics juce_gui_extra
-        juce_opengl)
+        juce_opengl
+        # the AI log's tool cards animate their own height; juce_animation is
+        # only linked into the main target, so the engine archives are untouched
+        # by it (see the note on erra_add_engine_library's module defines).
+        juce_animation)
     if(TARGET ${m})
         list(APPEND JUCE_MODULE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE/modules/$m")
     endif()
@@ -606,7 +610,7 @@ target_link_libraries(ErraSynth
             ErraSynthFilters ErraSynthProducers ErraSynthModulators ErraSynthDsp
             juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
             juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
-            juce::juce_audio_devices
+            juce::juce_audio_devices juce::juce_animation
             ErraSynthBinaryData
     PUBLIC juce::juce_recommended_config_flags)
 # NOTE: LTO flags removed for now - speeds up iteration and avoids LTCG link crashes.

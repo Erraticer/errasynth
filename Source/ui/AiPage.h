@@ -2,6 +2,12 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+// The log's tool cards animate their own height. JUCE 8's animation code runs
+// off the vblank of the display the component is on, which is the whole reason
+// to use it rather than a timer: the reveal lands on a frame boundary instead of
+// wherever 1/15s happens to fall.
+#include <juce_animation/juce_animation.h>
+
 #include "../ControlServer.h"
 #include "../FxBridge.h"
 #include "../ai/AIProvider.h"   // which dialect the configured endpoint speaks
@@ -16,6 +22,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -35,6 +42,174 @@ namespace osui
 // behind it are one "process" toggle away, so the how is available without
 // crowding out the what.
 
+// ---- the frosted backdrop ---------------------------------------------------
+//
+// The message area is not a flat fill any more, and the reason is not decoration.
+// A blur of a uniform field is the same uniform field: a glass panel over a plain
+// background is a tinted rectangle with a border, whatever you blur it with. So
+// the backdrop carries a texture, and the texture is the thing the glass erases.
+//
+// Grain rather than only a grid, because blur attenuates in proportion to feature
+// size. A 1px line at 5% alpha comes out of a radius-3 blur as a 7px band under
+// 1% - invisible. Fine grain keeps its contrast: it goes from "textured" to
+// "smooth", which is what frosted glass looks like next to whatever it covers.
+//
+// Three facts set the shape of this, all from the JUCE community rather than
+// assumed:
+//
+//  * JUCE's own ImageConvolutionKernel::createGaussianBlur is a CPU convolution.
+//    The forum measurement is ~1.3 FPS at radius 25 on a full-window image; the
+//    stack blurs people reach for instead are ~100x, and HISE's author still
+//    dropped them - "for anything bigger than 100x100px it is completely
+//    unusable". So the blurred thing here is one panel, not a window.
+//  * melatonin_blur is the usual recommendation and it is good code, but it is a
+//    JUCE module: adding it means adding JUCE_MODULE_AVAILABLE_melatonin_blur=1
+//    to erra_add_engine_library(), which recompiles the whole vital engine to buy
+//    an effect used on ~350x100 pixels. Its CachedBlur also blurs 1:1, i.e. at
+//    exactly the size we do not need.
+//  * The panel is drawn *under text*, so precision is worthless and the image can
+//    be built once. A blur that recomputes while the user watches is precisely
+//    what the forum threads warn about.
+namespace frosted
+{
+    constexpr int   kPitch      = 13;      // the grid, in canvas pixels
+    constexpr float kGridAlpha  = 0.050f;
+    constexpr int   kTile       = 64;      // the grain tile
+    constexpr float kGrainAlpha = 0.050f;
+
+    // Every fourth line is wider and a little brighter, the way ruled paper and
+    // every scope graticule is drawn. It is not decoration: the panel blurs a
+    // copy of this backdrop, and a 1px line every 13px cannot survive any blur
+    // worth the name. Simulated through the same four-pass box blur, that grid
+    // keeps 18% of its 11 levels at radius 1 and nothing at all from radius 2 up
+    // - so on a fine grid the panel measured 1.0 of contrast against the log's
+    // 11.3 and read as a plain inset rectangle, however correct the blur was.
+    // The coarse lines keep ~4 levels at radius 2, which is what makes "crisp
+    // outside, soft inside" legible.
+    constexpr int   kMajor      = kPitch * 4;
+    constexpr int   kMajorW     = 3;
+    constexpr float kMajorAlpha = 0.060f;
+
+    inline juce::Colour base() { return juce::Colour (0xff1b1e21); }
+
+    // Built once, from a fixed seed. A backdrop whose speckle was regenerated
+    // every time a message arrived would crawl, and a crawling background under
+    // a log is the one thing worse than a flat one.
+    inline const juce::Image& grain()
+    {
+        static const juce::Image tile = []
+        {
+            juce::Image img (juce::Image::ARGB, kTile, kTile, true);
+            juce::Graphics g (img);
+            juce::Random rng (0x45525241);          // "ERRA"
+
+            for (int y = 0; y < kTile; ++y)
+                for (int x = 0; x < kTile; ++x)
+                {
+                    const auto n = rng.nextFloat();
+                    if (n < 0.62f)
+                        continue;                       // most pixels are bare
+
+                    g.setColour (juce::Colours::white.withAlpha (kGrainAlpha * (n - 0.62f) / 0.38f));
+                    g.fillRect (x, y, 1, 1);
+                }
+
+            return img;
+        }();
+
+        return tile;
+    }
+
+    // The backdrop as it appears at canvas position (originX, originY) - both
+    // patterns are anchored to the canvas and not to this rectangle, so the same
+    // function paints the log and the small image a panel samples and the two
+    // cannot drift apart into "the glass is the wrong shade".
+    inline void paint (juce::Graphics& g, int w, int h, int originX, int originY)
+    {
+        g.fillAll (base());
+
+        g.setColour (juce::Colours::white.withAlpha (kGridAlpha));
+        for (int x = -(((originX % kPitch) + kPitch) % kPitch); x < w; x += kPitch)
+            g.fillRect (x, 0, 1, h);
+        for (int y = -(((originY % kPitch) + kPitch) % kPitch); y < h; y += kPitch)
+            g.fillRect (0, y, w, 1);
+
+        g.setColour (juce::Colours::white.withAlpha (kMajorAlpha));
+        for (int x = -(((originX % kMajor) + kMajor) % kMajor); x < w; x += kMajor)
+            g.fillRect (x, 0, kMajorW, h);
+        for (int y = -(((originY % kMajor) + kMajor) % kMajor); y < h; y += kMajor)
+            g.fillRect (0, y, w, kMajorW);
+
+        const auto& tile = grain();
+        for (int y = -(((originY % kTile) + kTile) % kTile); y < h; y += kTile)
+            for (int x = -(((originX % kTile) + kTile) % kTile); x < w; x += kTile)
+                g.drawImageAt (tile, x, y);
+    }
+
+    // A running-sum box blur: the cost is O(pixels) and not O(pixels x radius),
+    // because moving the window by one pixel is two additions rather than a
+    // fresh sum. Applied twice per axis - two box passes approximate a Gaussian
+    // closely enough that a third is invisible here, and this is the expensive
+    // half of the feature.
+    //
+    // The image is opaque, so the three channels can be summed on their own.
+    // Blurring straight-alpha pixels channel by channel would fringe, and there
+    // are no alpha edges in a backdrop to fringe.
+    inline void blur (juce::Image& img, int radius)
+    {
+        if (radius < 1)
+            return;
+
+        const int w = img.getWidth(), h = img.getHeight();
+        if (w < 2 || h < 2)
+            return;
+
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readWrite);
+        const int div = 2 * radius + 1;
+        std::vector<juce::Colour> line ((size_t) juce::jmax (w, h));
+
+        auto passAxis = [&] (bool horizontal)
+        {
+            const int n = horizontal ? w : h;
+            const int outer = horizontal ? h : w;
+
+            for (int o = 0; o < outer; ++o)
+            {
+                for (int i = 0; i < n; ++i)
+                    line[(size_t) i] = horizontal ? bd.getPixelColour (i, o)
+                                                  : bd.getPixelColour (o, i);
+
+                int r = 0, g = 0, b = 0;
+                for (int i = -radius; i <= radius; ++i)
+                {
+                    const auto c = line[(size_t) juce::jlimit (0, n - 1, i)];
+                    r += c.getRed(); g += c.getGreen(); b += c.getBlue();
+                }
+
+                for (int i = 0; i < n; ++i)
+                {
+                    const juce::Colour out ((juce::uint8) (r / div),
+                                            (juce::uint8) (g / div),
+                                            (juce::uint8) (b / div));
+                    if (horizontal) bd.setPixelColour (i, o, out);
+                    else            bd.setPixelColour (o, i, out);
+
+                    const auto drop = line[(size_t) juce::jlimit (0, n - 1, i - radius)];
+                    const auto take = line[(size_t) juce::jlimit (0, n - 1, i + radius + 1)];
+                    r += take.getRed()   - drop.getRed();
+                    g += take.getGreen() - drop.getGreen();
+                    b += take.getBlue()  - drop.getBlue();
+                }
+            }
+        };
+
+        passAxis (true);
+        passAxis (false);
+        passAxis (true);
+        passAxis (false);
+    }
+}
+
 // ---- the chat log ---------------------------------------------------------
 //  A chat, not a console dump. Each line is a typed row - what you asked, the
 //  answer, the tool steps in between, notes and errors - and the type decides
@@ -48,8 +223,10 @@ namespace osui
 //  the only event in the log with a beginning, an end, a duration and something
 //  of its own to show. So it gets a card: a caret, a state dot, the name and
 //  what it cost on one line, and, when opened, the arguments the model sent and
-//  what came back. The model's sentences are the answer; the card is the receipt.
-class AiLog : public juce::Component
+//  what came back, on a frosted panel. The model's sentences are the answer; the
+//  card is the receipt.
+class AiLog : public juce::Component,
+              private juce::Timer
 {
 public:
     enum class Kind { you, ai, step, note, error };
@@ -64,7 +241,12 @@ public:
 
     void clear()
     {
+        // A row owns its animator, so dropping the rows drops the animations.
+        // Nothing is unregistered here on purpose: the updater holds only weak
+        // references, so a row that dies mid-animation takes its entry with it
+        // (see ~Row for why that matters).
         rows_.clear();
+        syncBreath();
         layout();
     }
 
@@ -122,14 +304,16 @@ public:
         row->toolArgs = args;
         row->running = true;
         row->expanded = true;
+        row->expandT = 1.0f;          // a card born open has nothing to reveal
         row->text = name;             // what a plain step line would have said
 
         // One open card at a time. The panel is ~440px tall and the newest card
         // is the one being watched; cards left open behind it would push it off
         // the bottom, which would make watching the run impossible.
-        for (auto& r : rows_)
-            if (r->isCard() && ! r->running)
-                r->expanded = false;
+        if (! keepCardsOpen())
+            for (auto& r : rows_)
+                if (r->isCard() && ! r->running)
+                    r->animateTo (false);
 
         addRow (std::move (row));
     }
@@ -162,11 +346,16 @@ public:
         // card that flicked open and shut around a 2ms clamp would be movement
         // without information, while a failure is the one thing worth showing
         // without being asked.
-        card->expanded = failed || millis >= kStayOpenMs;
-        card->builtAtWidth = -1.0f;   // the header text changed under a fixed width
+        //
+        // The card animates open rather than appearing open, and that is the
+        // only place the 150ms is ever seen: beginTool sets a fresh card's
+        // progress straight to 1, because a card that is born running is already
+        // showing everything it has and has no earlier state to come from.
+        card->animateTo (keepCardsOpen() || failed || millis >= kStayOpenMs);
 
         layout();
         stickToBottom();
+        syncBreath();
         card->repaint();              // same bounds, different text
     }
 
@@ -182,7 +371,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff1b1e21));
+        g.fillAll (frosted::base());
     }
 
     void resized() override
@@ -203,12 +392,91 @@ private:
     static constexpr int kCaretW = 11;
     static constexpr int kDotD = 5;
 
+    // The frosted panel. kGlassBleed is the ring the blur is allowed to read
+    // past the panel's edge, so it has to be at least the radius or the border
+    // sees clamped pixels - which is the artefact the margin exists to avoid.
+    // They are separate numbers because the radius wants to be small: radius 2
+    // keeps the coarse grid lines at ~4 levels, radius 4 keeps nothing of them.
+    static constexpr int kGlassBleed = 4;
+    static constexpr int kGlassBlur = 2;
+    static constexpr float kGlassCorner = 5.0f;
+
     // A card that finished inside this was never seen running: both of its
     // queue lines drain in the same 1/15s tick, so the first state it is ever
     // painted in is "done". Opening it would be a card that appeared already
     // open, pushing the answer it belongs to off the bottom of a panel that is
     // only ~440px tall, to show arguments nobody waited for.
     static constexpr int kStayOpenMs = 400;
+
+    // How long the drawer takes. Short on purpose: the plugin shares a frame
+    // budget with the host, the JUCE forum's warning about plugins with a
+    // permanent animation is real, and an open/close is the only movement in
+    // here that is worth any of it.
+    static constexpr double kExpandMs = 150.0;
+
+    // The running mark's breath. Driven off the clock rather than by an
+    // animator - one timer for the log while a tool is in flight, the same shape
+    // ThinkingDots already uses below, instead of one vblank callback per card.
+    static constexpr int kPulseHz = 24;
+
+    // A reveal is a state a test cannot reliably click its way into. This build's
+    // window in the capture environment takes neither a posted WM_LBUTTONDOWN nor
+    // a real cursor click - measured against the previously installed exe too, so
+    // it is the environment rather than anything in here - and even where it did,
+    // the drawer runs for 150ms and a shot lands wherever it lands. So
+    // ERRA_SYNTH_AI_KEEPOPEN holds every finished card open, and
+    // ERRA_SYNTH_AI_EXPAND_MS stretches the animation until a burst can catch it
+    // in flight. Display only, the contract ERRA_SYNTH_TAB and ERRA_SYNTH_AI_SEND
+    // already keep: a state you cannot reliably reach by hand is a state you
+    // should be able to ask for.
+    static bool keepCardsOpen()
+    {
+        static const bool keep = std::getenv ("ERRA_SYNTH_AI_KEEPOPEN") != nullptr;
+        return keep;
+    }
+
+    static double expandMs()
+    {
+        static const double ms = []
+        {
+            if (const char* s = std::getenv ("ERRA_SYNTH_AI_EXPAND_MS"))
+                return juce::jmax (1.0, juce::String (s).getDoubleValue());
+            return kExpandMs;
+        }();
+        return ms;
+    }
+
+    // Declared here, ahead of Row, because Row's own methods call them and a
+    // nested class referring to members of its enclosing class that are declared
+    // later is a corner of the language MSVC has been known to disagree about.
+    //
+    // Every animator goes through one updater and unregisters itself when it
+    // finishes. The JUCE demo does that removal by hand and it matters: an
+    // updater keeps a finished animator in its queue and calls update() on it
+    // every vblank for as long as it is registered - i.e. once per card the user
+    // has ever opened.
+    void runAnimation (std::optional<juce::Animator>& slot, juce::ValueAnimatorBuilder builder)
+    {
+        forgetAnimations (slot);
+
+        slot = builder.build();
+        slot->start();
+
+        // The completion callback takes a strong reference on purpose: the
+        // updater stores only a weak one, so without it the animator could be
+        // collected while the updater is still iterating. ~Row takes the
+        // registration back before it dies, which is what breaks the cycle.
+        updater_.addAnimator (*slot, [this, anim = *slot] { updater_.removeAnimator (anim); });
+    }
+
+    void forgetAnimations (std::optional<juce::Animator>& slot)
+    {
+        if (slot.has_value())
+        {
+            updater_.removeAnimator (*slot);
+            slot.reset();
+        }
+    }
 
     struct Row : public juce::Component
     {
@@ -225,9 +493,66 @@ private:
 
         juce::TextLayout argsLayout, resultLayout;
         int headH = 0, argsH = 0, resultH = 0;
-        std::function<void()> onToggle;
+        std::function<void()> onToggle, onGeometryChanged;
+
+        // 0 = closed, 1 = fully open, and everything the open does is a function
+        // of it: the row's height, the caret's angle, how much of the panel is
+        // showing. One number rather than three animations that happen to run
+        // together is what makes it read as a single gesture.
+        float expandT = 0.0f;
+        std::optional<juce::Animator> expand_;
+        AiLog* owner = nullptr;
+
+        // The frosted panel, and the geometry it was built for. Built on demand
+        // and cached by that rectangle - see buildGlass.
+        juce::Image glass_;
+        juce::Rectangle<int> glassFor_;
+
+        ~Row() override
+        {
+            // The updater's completion callback holds a shared reference to the
+            // animation, so an animator outlives its row unless it is taken back
+            // here - and it would then keep calling a value-changed lambda whose
+            // `this` is gone. Unregistering drops that reference first.
+            if (owner != nullptr)
+                owner->forgetAnimations (expand_);
+        }
 
         bool isCard() const { return kind == Kind::step && toolName.isNotEmpty(); }
+
+        // A card's height, right now. Everything the detail block contains is
+        // laid out at its final position and simply clipped by the row's bounds
+        // while it is smaller - which is what makes the open a drawer rather than
+        // a reflow, and what lets the panel be built once for the full height and
+        // never rebuilt while the animation runs.
+        int detailFull() const { return argsH + 3 + resultH; }
+
+        // How many pixels of that the drawer has actually opened, in whole
+        // pixels, and the one number the height, the clip and the panel all read.
+        //
+        // Which of them asked is what went wrong first. paintDetail asked whether
+        // expandT was greater than zero, while the height asked what it rounded
+        // to - so a card whose animation ended a hair above zero, which is what
+        // an easing curve that lands on 1.0 eventually does in float, kept a live
+        // paintDetail over a row that had no room for it. The whole detail block
+        // was then drawn and clipped to the row, leaving the tops of the args and
+        // result glyphs peeking out under a card that otherwise looked closed,
+        // and it stayed that way: measured 4s after the turn, the sliver was
+        // still there. Rounding once makes "is there room" and "should I draw"
+        // the same question.
+        int revealed() const
+        {
+            if (! isCard())
+                return 0;
+            return juce::jmax (0, (int) std::lround ((float) detailFull() * expandT));
+        }
+
+        int heightNow() const
+        {
+            if (! isCard())
+                return headH + 6;
+            return headH + 6 + revealed();
+        }
 
         // The header, and - for a card that is open - the two blocks under it.
         // All three are built together because the row's height depends on all
@@ -255,7 +580,11 @@ private:
             headH = (int) std::ceil (layout.getHeight());
             argsH = resultH = 0;
 
-            if (isCard() && expanded)
+            // Measured while closing as well as while open, or the block would
+            // be torn out of the measured height the instant the fold starts and
+            // the drawer would close onto nothing: the text would vanish on frame
+            // one and the row would then shrink around an empty gap.
+            if (isCard() && (expanded || revealed() > 0))
             {
                 argsH = buildDetail (argsLayout, "args", toolArgs, width, failed);
                 resultH = buildDetail (resultLayout, "result", toolResult, width, failed);
@@ -335,47 +664,212 @@ private:
                 g.fillRoundedRectangle (r.toFloat().reduced (0.0f, 1.0f), 3.0f);
             }
 
-            g.setColour (caretColour());
-            juce::Path caret;
-            const float cx = (float) kCaretW * 0.5f;
-            if (expanded)
-                caret.addTriangle (cx - 4.0f, cy - 2.0f, cx + 4.0f, cy - 2.0f, cx, cy + 3.0f);
-            else
-                caret.addTriangle (cx - 2.0f, cy - 4.5f, cx - 2.0f, cy + 4.5f, cx + 3.5f, cy);
-            g.fillPath (caret);
+            drawCaret (g, cy);
+            drawStateDot (g, cy);
 
-            // Filled while it runs, hollow once it is over, hollow in red if it
-            // failed. This is the mark that still reads when the card is closed
-            // and the caret is doing nothing but pointing right.
-            const float dx = (float) kCaretW + 5.0f;
-            g.setColour (stateColour());
-            if (running)
-                g.fillEllipse (dx, cy - (float) kDotD * 0.5f, (float) kDotD, (float) kDotD);
-            else
-                g.drawEllipse (dx, cy - (float) kDotD * 0.5f, (float) kDotD, (float) kDotD, 1.0f);
-
-            if (expanded)
-            {
-                const int top = headH + 2;
-                const int detailH = argsH + 3 + resultH;
-
-                // A rule down the left of the detail block, so the arguments
-                // and the result read as belonging to the line above them
-                // rather than to the answer below.
-                if (detailH > 0)
-                {
-                    g.setColour (kBorder.withAlpha (0.7f));
-                    g.fillRect ((float) (kCardIndent - 11), (float) top, 2.0f, (float) detailH);
-                }
-
-                auto body = r.withTrimmedTop (top).withHeight (detailH)
-                             .withTrimmedLeft (kCardIndent).withTrimmedRight (8);
-                argsLayout.draw (g, body.removeFromTop (argsH).toFloat());
-                body.removeFromTop (3);
-                resultLayout.draw (g, body.removeFromTop (resultH).toFloat());
-            }
+            if (revealed() > 0)
+                paintDetail (g);
 
             layout.draw (g, head.withTrimmedLeft (kCardIndent).toFloat());
+        }
+
+        // One triangle, rotated by the same progress value that drives the
+        // height and the panel. The two shapes the old code switched between are
+        // gone: a caret that changes shape is a caret that changes shape, and a
+        // caret that turns is a lever being pulled.
+        void drawCaret (juce::Graphics& g, float cy) const
+        {
+            const float cx = (float) kCaretW * 0.5f;
+
+            juce::Path caret;
+            caret.addTriangle (cx - 2.0f, cy - 4.5f, cx - 2.0f, cy + 4.5f, cx + 3.5f, cy);
+            caret.applyTransform (juce::AffineTransform::rotation (
+                                      expandT * juce::MathConstants<float>::halfPi, cx, cy));
+
+            g.setColour (caretColour());
+            g.fillPath (caret);
+        }
+
+        // Filled while it runs, hollow once it is over, hollow in red if it
+        // failed. This is the mark that still reads when the card is closed and
+        // the caret is doing nothing but pointing right.
+        void drawStateDot (juce::Graphics& g, float cy) const
+        {
+            const float dx = (float) kCaretW + 5.0f;
+            const float top = cy - (float) kDotD * 0.5f;
+
+            if (! running)
+            {
+                g.setColour (stateColour());
+                g.drawEllipse (dx, top, (float) kDotD, (float) kDotD, 1.0f);
+                return;
+            }
+
+            // A ring expanding out of it on the same breath. A dot that only
+            // fades is a dot that could be a rendering fault; a dot with a ring
+            // has no other reading than "working".
+            const float a = 0.40f + 0.60f * pulse();
+
+            g.setColour (kAccentVoice.base.withAlpha (a));
+            g.fillEllipse (dx, top, (float) kDotD, (float) kDotD);
+            g.setColour (kAccentVoice.base.withAlpha (a * 0.30f));
+            g.drawEllipse (dx - 2.0f, top - 2.0f, (float) kDotD + 4.0f, (float) kDotD + 4.0f, 1.0f);
+        }
+
+        // A cosine off the wall clock, so there is no phase to keep anywhere and
+        // no state that can go stale while the page is hidden behind a tab.
+        float pulse() const
+        {
+            constexpr double kPeriodMs = 1100.0;
+            const double t = juce::Time::getMillisecondCounterHiRes() / kPeriodMs;
+            return (float) (0.5 - 0.5 * std::cos (t * juce::MathConstants<double>::twoPi));
+        }
+
+        // ---- the panel ------------------------------------------------------
+        //
+        // Where the frosted block goes: the detail area, widened by a little on
+        // the left so the rule sits inside it rather than on its edge. Empty
+        // whenever there is nothing to show, which is what makes every caller
+        // here free to ask without checking first.
+        juce::Rectangle<int> glassArea() const
+        {
+            // `expanded || revealed() > 0` and not just `expanded`: while the
+            // drawer is closing the panel is still on screen, and asking only
+            // whether it is *meant* to be open would pop it out on the first
+            // frame of the close.
+            if (! isCard() || ! (expanded || revealed() > 0) || detailFull() <= 0)
+                return {};
+
+            const int x = kCardIndent - 14;
+            const int w = getWidth() - x - 6;
+            if (w <= 16)
+                return {};
+
+            return { x, headH + 1, w, detailFull() + 4 };
+        }
+
+        // Once per geometry - on the open, on a width change, on a move. Never
+        // per frame: the animation clips this image rather than rebuilding it,
+        // which is the one decision that makes the effect affordable at all.
+        void buildGlass()
+        {
+            const auto area = glassArea();
+
+            if (area == glassFor_ && glass_.isValid())
+                return;
+
+            glassFor_ = area;
+            glass_ = {};
+
+            if (area.isEmpty())
+                return;
+
+            // The ring the blur reads past the panel's own edge. Without it the
+            // border would be blurred against whatever the image clamps to, and a
+            // hairline of the wrong shade is the one artefact a frosted panel
+            // cannot hide.
+            const auto padded = area.expanded (kGlassBleed);
+            glass_ = juce::Image (juce::Image::ARGB,
+                                  padded.getWidth(), padded.getHeight(), true);
+
+            {
+                juce::Graphics g (glass_);
+                // Authored at the panel's position on the canvas, so the grid
+                // lines up across the panel's edge and there is no seam.
+                frosted::paint (g, padded.getWidth(), padded.getHeight(),
+                                padded.getX() + getX(), padded.getY() + getY());
+            }
+
+            frosted::blur (glass_, kGlassBlur);
+        }
+
+        void paintDetail (juce::Graphics& g)
+        {
+            const auto area = glassArea();
+            if (area.isEmpty())
+                return;
+
+            buildGlass();
+
+            juce::Path shape;
+            shape.addRoundedRectangle (area.toFloat(), kGlassCorner);
+
+            {
+                juce::Graphics::ScopedSaveState save (g);
+                g.reduceClipRegion (shape);
+
+                if (glass_.isValid())
+                    g.drawImage (glass_, area.expanded (kGlassBleed).toFloat(),
+                                 juce::RectanglePlacement::stretchToFit);
+
+                // Glass is a blur with a thickness, and the tint is where the
+                // card's own state reaches the surface: a failed card's panel is
+                // very slightly red, a running one very slightly violet. The same
+                // information the dot carries, at the size of the panel instead of
+                // the size of a full stop - which is what stops the two being
+                // redundant.
+                g.setColour (frosted::base().withAlpha (0.30f));
+                g.fillPath (shape);
+                g.setColour (stateColour().withAlpha (0.05f));
+                g.fillPath (shape);
+
+                // The light catch along the top edge. This is the part that stops
+                // a rounded rectangle from reading as a hole cut in the log.
+                const auto top = (float) area.getY();
+                g.setGradientFill (juce::ColourGradient (
+                                       juce::Colours::white.withAlpha (0.06f * expandT),
+                                       (float) area.getCentreX(), top,
+                                       juce::Colours::transparentWhite,
+                                       (float) area.getCentreX(), top + 11.0f, false));
+                g.fillRect (area.withHeight (11));
+            }
+
+            // A rule down the left of the detail block, so the arguments and the
+            // result read as belonging to the line above them rather than to the
+            // answer below.
+            g.setColour (kBorder.withAlpha (0.7f * expandT));
+            g.fillRect ((float) (kCardIndent - 11), (float) (headH + 2), 2.0f,
+                        (float) detailFull());
+
+            // The hairline last, so the sheen sits inside it.
+            g.setColour (kBorder.withAlpha (0.55f * expandT));
+            g.strokePath (shape, juce::PathStrokeType (1.0f));
+
+            auto body = getLocalBounds().withTrimmedTop (headH + 2).withHeight (detailFull())
+                         .withTrimmedLeft (kCardIndent).withTrimmedRight (8);
+            argsLayout.draw (g, body.removeFromTop (argsH).toFloat());
+            body.removeFromTop (3);
+            resultLayout.draw (g, body.removeFromTop (resultH).toFloat());
+        }
+
+        // Opening and closing in one place, and always from wherever the panel
+        // currently is - so closing a card that is still opening reverses from
+        // the halfway point instead of snapping to the end and then starting.
+        void animateTo (bool open)
+        {
+            expanded = open;
+            builtAtWidth = -1.0f;      // the detail blocks go with the fold
+
+            const float target = open ? 1.0f : 0.0f;
+
+            if (owner == nullptr || juce::approximatelyEqual (expandT, target))
+            {
+                expandT = target;
+                return;
+            }
+
+            const float from = expandT;
+
+            owner->runAnimation (expand_,
+                                 juce::ValueAnimatorBuilder{}
+                                     .withDurationMs (expandMs())
+                                     .withEasing (juce::Easings::createEaseOut())
+                                     .withValueChangedCallback ([this, from, target] (float v)
+                                     {
+                                         expandT = from + (target - from) * v;
+                                         if (onGeometryChanged != nullptr)
+                                             onGeometryChanged();
+                                     }));
         }
 
         juce::Colour stateColour() const
@@ -438,16 +932,22 @@ private:
         return kBodyText;
     }
 
-    // Takes ownership, wires the click, and lays out - the three things every
-    // new row needs and the only three, so no caller can add one and forget one.
+    // Takes ownership, wires the click and the resize, and lays out - the things
+    // every new row needs, so no caller can add one and forget one.
     void addRow (std::unique_ptr<Row> row)
     {
         Row* raw = row.get();
-        row->onToggle = [this, raw] { toggle (raw); };
-        canvas_.addAndMakeVisible (*row);
+        raw->owner = this;
+        raw->onToggle = [this, raw] { toggle (raw); };
+        // Every frame the drawer moves, the rows under it move too, so the log
+        // has to be relaid out. This is setBounds, not re-wrapping: a row only
+        // re-measures its text when its width changes.
+        raw->onGeometryChanged = [this] { layout(); stickToBottom(); };
+        canvas_.addAndMakeVisible (*raw);
         rows_.push_back (std::move (row));
         layout();
         stickToBottom();
+        syncBreath();
     }
 
     void toggle (Row* row)
@@ -457,9 +957,37 @@ private:
         if (row == nullptr || ! row->isCard() || row->running)
             return;
 
-        row->expanded = ! row->expanded;
-        row->builtAtWidth = -1.0f;   // the detail blocks go with the fold
+        row->animateTo (! row->expanded);
         layout();
+    }
+
+    // The breath is on only while a card is actually running, which is to say
+    // while a tool call is in flight - a bounded, user-started window, the same
+    // one ThinkingDots runs for, and nothing at all the rest of the time.
+    void syncBreath()
+    {
+        bool want = false;
+        for (auto& r : rows_)
+            want = want || r->running;
+
+        if (want == breathOn_)
+            return;
+
+        breathOn_ = want;
+        want ? startTimerHz (kPulseHz) : stopTimer();
+    }
+
+    void timerCallback() override
+    {
+        // Hidden is not gone: a generation keeps running behind another tab.
+        // Skipping the repaint is the whole fix - the timer is bounded by the
+        // tool call, so this is a no-op for as long as one is in flight.
+        if (! isShowing())
+            return;
+
+        for (auto& r : rows_)
+            if (r->running)
+                r->repaint();
     }
 
     void layout()
@@ -477,16 +1005,20 @@ private:
             if (row->builtAtWidth != (float) w)
                 row->build ((float) w);
 
-            // An open card is its header plus the two blocks under it, and only
-            // the row knows those three numbers - so the height is asked for
-            // here rather than recomputed from the text, which is what the
-            // wrapping already did once.
-            const int h = row->headH + (row->isCard() && row->expanded
-                                            ? row->argsH + row->resultH + 9 : 6);
+            // An open card is its header plus as much of the detail block as the
+            // drawer has revealed, and only the row knows those numbers - so the
+            // height is asked for here rather than recomputed from the text,
+            // which is what the wrapping already did once.
+            const int h = row->heightNow();
             row->setBounds (10, y, w, h);
             y += h + 4;
         }
-        canvas_.setSize (w + 10, y + 6);
+
+        // The backdrop covers the whole viewport, not just the rows. A canvas
+        // that stopped at the last row would leave everything under it on the
+        // log's own flat fill, and a panel further up would be sampling a texture
+        // that is not there.
+        canvas_.setSize (w + 10, juce::jmax (y + 6, viewport_.getMaximumVisibleHeight()));
     }
 
     void stickToBottom()
@@ -495,10 +1027,26 @@ private:
                                                     - viewport_.getMaximumVisibleHeight()));
     }
 
+    // The scrolling surface, and the only thing in here that paints the
+    // backdrop. It is a component rather than a plain fill because the panel's
+    // blur has to have something to erase, and because both have to scroll with
+    // the text they belong to.
+    struct Backdrop : public juce::Component
+    {
+        void paint (juce::Graphics& g) override
+        {
+            frosted::paint (g, getWidth(), getHeight(), 0, 0);
+        }
+    };
+
+    // Declared before the rows on purpose: a row unregisters its animations from
+    // this updater on the way out, so it has to outlive them.
+    juce::VBlankAnimatorUpdater updater_ { this };
     juce::Viewport viewport_;
-    juce::Component canvas_;
+    Backdrop canvas_;
     std::vector<std::unique_ptr<Row>> rows_;
     bool showSteps_ = false;
+    bool breathOn_ = false;
 };
 //
 // The endpoint is an OpenAI-compatible /chat/completions URL. A local
