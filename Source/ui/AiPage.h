@@ -607,9 +607,9 @@ public:
             UiSettings::get().setAiSettingsOpen (open);
             applySettingsFold (open);
         };
-        // The stored preference is applied once here so the page opens in the
-        // state the user left it in, and never again from the constructor.
-        applySettingsFold (UiSettings::get().aiSettingsOpen());
+        // The stored preference is applied once, at the end of this constructor
+        // - not here, because the rows it hides have not been added yet. See
+        // the note down there.
 
         addChildComponent (summary_);
         summary_.setFont (labelFont (12.0f));
@@ -849,6 +849,15 @@ public:
             });
         }
 
+        // Last, once every child has been added. addAndMakeVisible is
+        // addChildComponent followed by setVisible (true), so a fold applied
+        // earlier in this constructor is undone by the next row that adds
+        // itself: that is how a page left folded came back with its dropdown
+        // showing and its note printed over the summary. Applying the stored
+        // state here - after the last add, before the timer - is what makes
+        // "folded" survive a restart.
+        applySettingsFold (UiSettings::get().aiSettingsOpen());
+
         startTimerHz (15);
     }
 
@@ -896,20 +905,31 @@ public:
     void applySettingsFold (bool open)
     {
         settingsOpen_ = open;
-        // Spelled as one array of Component pointers rather than a braced list:
-        // these are five different subclasses, and MSVC cannot deduce a common
-        // element type from a list that mixes TextEditors with a Label.
-        juce::Component* rows[] = { &endpointEditor_, &modelEditor_, &keyEditor_,
-                                    &genEndpointEditor_, &genModelEditor_,
+        // Everything the two connection rows are made of, not just the fields:
+        // the dropdown, its SAVE/TEST pair and its note line are that same
+        // block, and a fold that left them behind printed the note on top of
+        // the summary sent to replace it - two sentences in one line, one of
+        // them also 196px of a dropdown with nothing under it. Spelled as one
+        // array of Component pointers rather than a braced list: these are
+        // several different subclasses, and MSVC cannot deduce a common element
+        // type from a list that mixes TextEditors with Labels and a ComboBox.
+        juce::Component* rows[] = { &presets_, &endpointEditor_, &modelEditor_, &keyEditor_,
+                                    &genBox_, &genEndpointEditor_, &genModelEditor_,
                                     &genKeyEditor_, &genSeconds_, &genSecondsLabel_ };
         for (auto* c : rows)
             c->setVisible (open);
-        // The hint goes with the fields it explains, but only when it applies:
-        // unfolding on a configured page must not make it appear.
-        if (! open)
-            hint_.setVisible (false);
+
         refreshSummary();
         refreshHint();
+
+        // After refreshHint(), not before: ConnectionHint::set answers with
+        // setVisible (shown), so a hide issued first would be undone on the
+        // spot. The hint belongs to the fields it explains and goes when they
+        // do, but only while folded - unfolding on a page that is already
+        // configured must not make it appear, which the call above decides.
+        if (! open)
+            hint_.setVisible (false);
+
         resized();
         repaint();
     }

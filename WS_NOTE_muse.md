@@ -762,6 +762,53 @@ AI 页是**有条件**的（无 control server 就没有它）——排在最前
 传 `juce::sendNotificationSync`（枚举值 3）会被截断成 `true` 并报 **C4305**——行为对、警告在。
 写 `true`。（`dontSendNotification` = 0 恰好转成 `false` 不报，所以只有非 0 枚举会暴露这条。）
 
+## 折叠条：残留的下拉、叠字、以及"重启后收不起来"（2026-10-02 本轮）
+
+学博看图：`▸` 收起后**该收的没收**——`gemini` 下拉、SAVE/TEST、音效行的 `custom` 下拉都还在
+原位，而且 note 与折叠条摘要**叠印在同一行**（`Google's Gemini models` 压在
+`audio: https://openspeech.bytedance.com` 上）。磁盘上 `aiSettingsOpen=false`，
+所以那张图就是"上次收起 → 重启"的样子。
+
+### 三个根因（都是真缺陷，不是口味）
+
+1. **`applySettingsFold()` 的隐藏列表只写了输入框**（`endpointEditor_` … `genSecondsLabel_`），
+   漏掉同一块的 `presets_`（`box_` + `note_` + `save_` + `test_`）与本轮新加的 `genBox_`。
+   收起的只是"几个文本框"，下拉/按钮/note 全部留在展开时的 bounds 上 ⇒ 叠字与残留。
+   `genBox_` 是本轮加音效下拉时**新引入**的漏项，`presets_` 则一直是漏的。
+2. **折叠状态在构造函数里应用得太早**。原调用点在构造中段，而 `addAndMakeVisible` 的定义是
+   `addChildComponent + setVisible (true)` —— 它把刚设好的隐藏**逐个推翻**：`presets_`、
+   三个输入框、`genBox_`、`genSeconds_/_Label` 全在调用点之后。所以"上次退出时是折叠"的页面
+   启动后**恒为展开**。
+3. 顺带：`if (!open) hint_.setVisible(false)` 写在 `refreshHint()` **之前**，而
+   `ConnectionHint::set()` 内部就是 `setVisible (h.shown)` ⇒ 隐藏当场被撤销。学博的 endpoint
+   不空、hint 本就不显示，这个洞没被看见。
+
+### 修法（`Source/ui/AiPage.h`，1 文件）
+
+| 位置 | 改动 |
+|---|---|
+| `applySettingsFold()` | 隐藏列表补 `&presets_`、`&genBox_` —— 这一块的整件都在里面了 |
+| `applySettingsFold()` | 改到 `refreshSummary()/refreshHint()` **之后**才 `hint_.setVisible(false)`，注释写明原因 |
+| 构造函数 | 删掉中段那次 `applySettingsFold`，移到**末尾**（最后一个 `addAndMakeVisible` 之后、`startTimerHz(15)` 之前），注释写明 `addAndMakeVisible` 会覆盖可见性 |
+
+### 验证（四层，全部实测）
+
+| 层 | 手段 | 结果 |
+|---|---|---|
+| 1 | `_ws/_syntax_check_tu.py`（三个真包含 `AiPage.h` 的 TU） | `3/3 OK` |
+| 2 | `D:/osb-ws_agent-preset` 增量构建 | **0 warning / 0 error**，三目标全链接，`exit=0` |
+| 3 | 抓图 `_ws/_f_folded.png`（`fold:0`）/ `_ws/_f_open.png`（`fold:1`），对比图 `_ws/_f_compare.png` | 折叠：只剩 `▸ chat: … audio: …` 一行，**下拉/note/SAVE/TEST 全无、无叠字**，log 收回高度；展开：三行完整 ✔ |
+| 4 | `_ws/_ai_provider_test.exe` | `377/377 PASS` |
+
+抓图走 file 路线——**折叠状态没有环境钩子**（`aiSettingsOpen` 只在 settings.json 里），
+所以给 `_ws/_probe_badge.py` 加了 `fold:0|1` 参数，它**强制走 file 路线**，依然
+备份 → 种入 → 还原，两次 `settings restored md5 MATCH`（学博当前配置 `874782f5…`）。
+
+### 通用教训（给 main 侧与后续）
+**"折叠一块 UI"要按块隐藏，不能按控件类型列举**：任何后来加进这块的控件都会默默漏掉，
+而症状（残留 + 叠字）离原因很远。判据是"这块由谁组成"，不是"哪些是输入框"。
+另外**页面级的 `applySettingsFold` 只能在构造末尾调一次**（见根因 2）。
+
 ## 已裁决（学博拍板，别回退）
 
 | 决策 | 结论 | 理由 |
