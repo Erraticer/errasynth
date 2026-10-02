@@ -491,6 +491,19 @@ namespace osui
         for (int h : rowH)
             totalH += h + gap;
 
+        // A page that does not fill its own height leaves a dead strip at the
+        // bottom. The sample page is that case: once its picture moved beside
+        // the controls instead of above them, its single panel asked for 228 of
+        // the 311 it was given. The slack goes to the last row - for a
+        // single-panel page that is the panel itself, and the picture inside it
+        // then takes whatever the controls beside it do not.
+        const int visibleH = juce::jmax (100, viewport_.getMaximumVisibleHeight());
+        if (fillHeight_ && totalH < visibleH)
+        {
+            rowH.back() += visibleH - totalH;
+            totalH = visibleH;
+        }
+
         content_.setSize (visibleW, totalH);
 
         int y = gap;
@@ -1811,17 +1824,19 @@ void ErraSynthEditor::buildPages()
     //  shape); the sample's peaks are the same kind of thing.
     {
         samplePage_ = new osui::ParamPage (proc_);
+        // The page fills its own height and the picture sits beside the controls
+        // rather than above them. A top-mounted picture is a budget taken out of
+        // the one dimension this page cannot spare: three groups of dials
+        // already claim the full height, so every pixel the picture got came
+        // straight off the waveform's amplitude resolution - 41px of plot on a
+        // 311px page is a strip, not a picture. Beside them it takes the column
+        // the controls were leaving empty, and the full height along with it.
+        samplePage_->setFillHeight (true);
         auto& samplePanel = samplePage_->addPanel ("SAMPLE", osui::samplePageLayout(),
                                                    osui::kAccentOsc, "sample_on");
-        // The waveform's height is a budget, not a preference. Natural height
-        // here is the panel header (~18) plus the picture and its gap plus three
-        // groups - a 32px switch row (PLAYBACK) and two 67px knob rows (PITCH,
-        // OUTPUT), each with its 12px caption - plus 4 of padding. kPageHeight
-        // is 311, so a picture of 84 lands on 311 exactly and the page's last
-        // caption gets shaved. 72 leaves about a dozen pixels of slack, which is
-        // what keeps OUTPUT's LEVEL/PAN labels fully drawn; a single waveform
-        // still reads its shape at this height.
-        samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_), 72);
+        samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_),
+                                   osui::metrics::kSamplePictureW,
+                                   osui::ParamPanel::HeaderSide::Left);
 
         tabs_.addTab ("SAMPLE", osui::kPageBg, samplePage_, true);
 
@@ -2122,12 +2137,27 @@ void ErraSynthEditor::paint (juce::Graphics& g)
     }
 }
 
+// The sample slot reads whatever JUCE's basic formats cover, and the drop
+// target has to accept exactly that list - the reader is what turns away a file
+// that merely looks like audio. Kept beside the drag handling because the two
+// have to agree.
+static bool erraIsAudioFile (const juce::String& path)
+{
+    return path.endsWithIgnoreCase (".wav")
+        || path.endsWithIgnoreCase (".aiff")
+        || path.endsWithIgnoreCase (".aif")
+        || path.endsWithIgnoreCase (".flac")
+        || path.endsWithIgnoreCase (".ogg")
+        || path.endsWithIgnoreCase (".mp3");
+}
+
 bool ErraSynthEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (const auto& f : files)
         if (f.endsWithIgnoreCase (".fxp")
             || f.endsWithIgnoreCase (".SerumPreset")
-            || f.endsWithIgnoreCase (".vital"))
+            || f.endsWithIgnoreCase (".vital")
+            || erraIsAudioFile (f))
             return true;
     return false;
 }
@@ -2150,8 +2180,21 @@ void ErraSynthEditor::filesDropped (const juce::StringArray& files, int, int)
     repaint();
 
     for (const auto& f : files)
+    {
+        // An audio file goes into the sample slot, not through the importer.
+        // Deliberately not an import: the patch the user is working on stays
+        // exactly as it is and only the noise layer's sample changes - the same
+        // thing a drop on vital's own sample viewer does.
+        if (erraIsAudioFile (f))
+        {
+            const juce::File file (f);
+            proc_.loadSampleFile (file, file.getFileNameWithoutExtension());
+            continue;
+        }
+
         if (proc_.importPreset (juce::File (f)))
             break;
+    }
 
     bar_.refresh();
 }

@@ -195,6 +195,21 @@ namespace osui
             name_->repaint();
         }
 
+        // The bar is a `< name >` strip, not a wavetable one - the filter page
+        // already uses it for its model name, and the sample page uses it for
+        // the loaded file. The tooltips therefore have to be settable rather
+        // than baked into the constructor, which is what they were when the
+        // wavetable page was the only caller.
+        void setZoneTooltips (const juce::String& prev, const juce::String& name,
+                              const juce::String& next)
+        {
+            zones_[0]->setTooltip (prev);
+            name_->setTooltip (name);
+            zones_[2]->setTooltip (next);
+        }
+
+        void setName (juce::String text) { setWavetableName (std::move (text)); }
+
         void resized() override
         {
             auto r = getLocalBounds();
@@ -2259,22 +2274,56 @@ namespace osui
         explicit SampleView (ErraSynthAudioProcessor& p) : EngineView (p, kAccentOsc)
         {
             setTooltip ("The noise layer's sample, loaded from outside the preset");
+
+            // The name strip is made of child zones, and the base class turns
+            // clicks off for children as well as for itself - a picture whose
+            // only interactive part is the bar along its top edge needs the
+            // second argument left on.
+            setInterceptsMouseClicks (false, true);
+
+            addAndMakeVisible (bar_);
+            bar_.onPrev = [this] { stepSample (-1); };
+            bar_.onNext = [this] { stepSample (1); };
+            bar_.onBrowse = [this] { browseSamples(); };
+            bar_.setZoneTooltips ("Previous sample", "Sample list", "Next sample");
+
             syncFromEngine();
+        }
+
+        // The strip is only worth its 17 pixels when the view has the height to
+        // spare. In the OSC train's SMP tab the whole view is 58px tall, where
+        // the bar would take a third of it and leave the picture a sliver - so
+        // those columns get the waveform alone.
+        void resized() override
+        {
+            const bool showBar = getHeight() >= kBarMinHeight && getWidth() >= kBarMinWidth;
+            bar_.setVisible (showBar);
+            topInset_ = showBar ? kBarHeight + 2 : 0;
+
+            auto r = getLocalBounds().reduced (3);
+            if (showBar)
+            {
+                bar_.setBounds (r.removeFromTop (kBarHeight));
+                r.removeFromTop (2);
+            }
+            if (captionVisible_ && caption_.isNotEmpty())
+                r.removeFromTop ((int) kCaptionH);
+            plot_ = r.toFloat();
         }
 
         void syncFromEngine() override
         {
             // The playback position is read before every early return below.
-            // The cursor has to keep sweeping on ticks where the sample itself
+            // The playhead has to keep moving on ticks where the sample itself
             // has not changed - that is the whole difference between a playhead
             // and a marker. Same readout, same packed encoding and same idle
             // value (-1) as the LFO views above.
             const float phase = proc_.samplePhase();
-            if (phase != phase_)
-            {
-                phase_ = phase;
-                repaint();
-            }
+
+            // The trail advances on every tick, for the same reason: a highlight
+            // that only moved when the sample changed would sit still through
+            // the whole of a held note.
+            advanceTrail (phase);
 
             auto* sample = proc_.engine().getSample();
             if (sample == nullptr)
@@ -2318,14 +2367,20 @@ namespace osui
             if (name.isEmpty() && length <= 0)
             {
                 setCaption ("NO SAMPLE");
+                bar_.setName ("-");
             }
             else
             {
                 const juce::String ms (rate > 0 ? 1000.0 * length / rate : 0.0, 0);
-                setCaption ((name.isEmpty() ? juce::String ("SAMPLE") : name)
-                            + "   " + juce::String (length) + " @ "
+                const juce::String shown (name.isEmpty() ? juce::String ("SAMPLE") : name);
+                setCaption (shown + "   " + juce::String (length) + " @ "
                             + juce::String (rate / 1000.0, 1) + "k   " + ms + " ms");
+                bar_.setName (shown);
             }
+
+            // The peaks are new, so a trail describing the old ones means
+            // nothing - and its length has to match the new array anyway.
+            boost_.clear();
             repaint();
         }
 
@@ -2377,17 +2432,211 @@ namespace osui
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.0f));
 
+            // The played region, as a brightening of the waveform itself rather
+            // than a line drawn over it. Vital does the same, and the reason
+            // holds here: a line says where the playhead *is*, while the
+            // brightening says where it has *been* - which is what someone
+            // auditioning a sample is listening for. The waveform has the
+            // amplitude to carry it, so the highlight never has to cover the
+            // thing being measured, which is what the line used to do.
+            if (boost_.size() == peaks_.size())
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    const float amount = boost_[(size_t) i];
+                    if (amount <= 0.01f)
+                        continue;
+
+                    const float amp = ampAt (i);
+                    if (amp <= 0.01f)
+                        continue;
+
+                    const float x0 = xAt (i);
+                    const float x1 = (i + 1 < n) ? xAt (i + 1) : wave.getRight();
+                    const float h = amp * halfH * 2.0f;
+                    g.setColour (accent_.base.brighter (0.85f).withAlpha (0.60f * amount));
+                    g.fillRect (x0, midY - h * 0.5f, juce::jmax (1.0f, x1 - x0), h);
+                }
+            }
+
             if (! strip.isEmpty())
                 drawTimeAxis (g, strip, totalMs);
+        }
 
-            // The playhead, as a plain vertical line - the same one the LFO and
-            // envelope views sweep, so a moving line reads the same everywhere
-            // in this editor. Drawn over the full plot, ruler included, so the
-            // line also answers "where am I on the scale" without a second
-            // marker; phase_ of -1 means nothing is sounding and nothing is
-            // drawn at all.
-            drawTimeCursor (g, r, phase_ < 0.0f ? -1.0f
-                                                : r.getX() + r.getWidth() * phase_, accent_.base);
+        // ---- the played-region highlight ------------------------------------
+        //  Vital's mechanism, on a CPU: every segment loses a little of itself
+        //  each tick, and the segments the playhead crossed since the last tick
+        //  are set back to full. What is left is a comet tail that says both
+        //  "here" and "where it has been". The two numbers are vital's own -
+        //  SampleViewer's kBoostDecay and kSpeedDecayMult - so a sample half a
+        //  second long fades at the same rate here as it does there.
+        void advanceTrail (float phase)
+        {
+            if (boost_.size() != peaks_.size())
+                boost_.assign (peaks_.size(), 0.0f);
+
+            const bool playing = phase >= 0.0f && ! boost_.empty();
+            bool dirty = false;
+
+            if (playing && ! wasPlaying_)
+            {
+                // A fresh note: the playhead reappears wherever the sample
+                // starts, and the stretch between the old position and the new
+                // one was never played. Snap to it rather than light it up.
+                phase_ = phase;
+            }
+            wasPlaying_ = playing;
+
+            if (playing)
+            {
+                const float delta = std::abs (phase - phase_);
+                const float decay = juce::jlimit (kBoostDecay, 1.0f,
+                                                  1.0f - delta * kSpeedDecayMult);
+                for (auto& b : boost_)
+                    b *= decay;
+
+                const int n = (int) boost_.size();
+                const int from = juce::jlimit (0, n - 1, (int) (phase_ * (float) n));
+                const int to   = juce::jlimit (0, n - 1, (int) (phase  * (float) n));
+
+                if (to >= from)
+                {
+                    for (int i = from; i <= to; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                }
+                else
+                {
+                    // The loop wrapped under the playhead. The tail belongs to
+                    // both ends of the picture, not to the long stretch that
+                    // lies between them on screen.
+                    for (int i = from; i < n; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                    for (int i = 0; i <= to; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                }
+
+                phase_ = phase;
+                dirty = true;
+            }
+            else
+            {
+                // Nothing sounding. Let the tail die rather than freeze it - a
+                // frozen highlight claims the sample is still playing.
+                for (auto& b : boost_)
+                {
+                    if (b <= 0.0f)
+                        continue;
+                    b = (b * kBoostDecay < kBoostFloor) ? 0.0f : b * kBoostDecay;
+                    dirty = true;
+                }
+            }
+
+            if (dirty)
+                repaint();
+        }
+
+        // ---- the sample library ---------------------------------------------
+        //  Whatever folder the current sample came from. The page has no library
+        //  of its own the way the wavetables do, and inventing one would make
+        //  the arrows walk a folder nobody has ever put anything in. A sample
+        //  that arrived from the AI page or from a drop carries its own file, so
+        //  the folder is known; a fresh patch falls back to a folder under the
+        //  app's own data directory.
+        juce::File sampleDirectory() const
+        {
+            auto* sample = proc_.engine().getSample();
+            if (sample != nullptr)
+            {
+                const juce::File file (currentSamplePath());
+                if (file.getParentDirectory().isDirectory())
+                    return file.getParentDirectory();
+            }
+
+            auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                           .getChildFile ("ErraSynth").getChildFile ("Samples");
+            dir.createDirectory();
+            return dir;
+        }
+
+        juce::String currentSamplePath() const
+        {
+            auto* sample = proc_.engine().getSample();
+            return sample != nullptr ? juce::String (sample->getLastBrowsedFile())
+                                     : juce::String();
+        }
+
+        static juce::Array<juce::File> audioFilesIn (const juce::File& dir)
+        {
+            juce::Array<juce::File> files;
+            if (dir.isDirectory())
+                dir.findChildFiles (files, juce::File::findFiles, false,
+                                    "*.wav;*.aiff;*.aif;*.flac;*.ogg;*.mp3");
+            return files;
+        }
+
+        void loadSample (const juce::File& file)
+        {
+            proc_.loadSampleFile (file, file.getFileNameWithoutExtension());
+        }
+
+        void stepSample (int direction)
+        {
+            const auto files = audioFilesIn (sampleDirectory());
+            if (files.isEmpty())
+                return;
+
+            const juce::String current = currentSamplePath();
+            int index = -1;
+            for (int i = 0; i < files.size(); ++i)
+                if (files[i].getFullPathName() == current)
+                {
+                    index = i;
+                    break;
+                }
+
+            // No match means the current sample did not come from this folder -
+            // a preset's own sample, or one whose file has since moved. Falling
+            // in at the end makes the first press of either arrow land on the
+            // folder's first or last entry rather than doing nothing.
+            if (index < 0)
+                index = (direction > 0) ? 0 : files.size() - 1;
+            else
+                index = (index + direction + files.size()) % files.size();
+
+            loadSample (files[index]);
+        }
+
+        void browseSamples()
+        {
+            const auto files = audioFilesIn (sampleDirectory());
+            if (files.isEmpty())
+                return;
+
+            const juce::String current = currentSamplePath();
+            juce::PopupMenu menu;
+            for (int i = 0; i < files.size(); ++i)
+            {
+                // Column breaks keep a folder of a hundred one-shots from
+                // running off the bottom of the screen - the same shape the
+                // wavetable list uses.
+                if (i > 0 && i % 30 == 0)
+                    menu.addColumnBreak();
+                menu.addItem (i + 1, files[i].getFileName(), true,
+                              files[i].getFullPathName() == current);
+            }
+
+            // The callback outlives this function and therefore this view, so it
+            // holds a SafePointer rather than `this`.
+            juce::Component::SafePointer<SampleView> safe (this);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar_),
+                                [safe, files] (int result)
+                                {
+                                    if (safe == nullptr || result <= 0)
+                                        return;
+                                    const int index = result - 1;
+                                    if (index >= 0 && index < files.size())
+                                        safe->loadSample (files[(size_t) index]);
+                                });
         }
 
     private:
@@ -2467,6 +2716,13 @@ namespace osui
                         juce::Justification::centredRight, false);
         }
 
+        static constexpr int kBarHeight    = 17;      // matches WaveView's own bar
+        static constexpr int kBarMinHeight = 90;      // shorter: the picture goes alone
+        static constexpr int kBarMinWidth  = 150;
+        static constexpr float kBoostDecay = 0.9f;    // vital's SampleViewer numbers
+        static constexpr float kSpeedDecayMult = 5.0f;
+        static constexpr float kBoostFloor = 0.02f;   // below this a segment is spent
+
         static constexpr float kAxisStrip = 14.0f;          // spine + ticks + numbers
         static constexpr float kAxisTickH = 4.0f;           // how far a tick drops
         static constexpr float kAxisLabelH = 10.0f;         // the number's own box
@@ -2474,10 +2730,13 @@ namespace osui
         static constexpr float kAxisMinPlotH = 40.0f;       // shorter: no ruler at all
 
         std::vector<float> peaks_;
+        std::vector<float> boost_;   // the played-region highlight, one entry per peak
         int shownLength_ = -1;
         int shownRate_ = -1;
         juce::String shownName_;
-        float phase_ = -1.0f;        // the engine's position in the sample, -1 idle
+        float phase_ = 0.0f;         // the last tick's position: the trail's delta
+        bool wasPlaying_ = false;
+        WavetableBar bar_ { kAccentOsc.base };
     };
 
     // ========================================================================

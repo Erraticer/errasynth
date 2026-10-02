@@ -135,6 +135,14 @@ namespace osui
         // only makes sense for a page holding a single panel.
         void setGridColumns (int n) { gridCols_ = juce::jmax (1, n); }
 
+        // Grow the last row to reach the bottom of the page. Off by default:
+        // most pages are a scroll of panels that should keep their natural
+        // height, and stretching them would pull the groups apart for no
+        // reason. The sample page wants the opposite - its one panel *is* the
+        // page, and the picture inside it should get every pixel the panel is
+        // not using.
+        void setFillHeight (bool on) { fillHeight_ = on; resized(); }
+
         void syncFromEngine();
         void resized() override;
         void paint (juce::Graphics&) override;
@@ -157,6 +165,7 @@ namespace osui
         juce::OwnedArray<ParamPanel> panels_;
         std::vector<ParamPanel*> entries_;
         int gridCols_ = 1;
+        bool fillHeight_ = false;
     };
 
     // ---- the SETUP overlay ----------------------------------------------------

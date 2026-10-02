@@ -1170,8 +1170,8 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
     return true;
 }
 
-juce::String ErraSynthAudioProcessor::loadGeneratedSample (const juce::File& wav,
-                                                           const juce::String& name)
+juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
+                                                      const juce::String& name)
 {
     if (vital == nullptr)
         return "the engine is not ready";

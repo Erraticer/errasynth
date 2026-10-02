@@ -1948,7 +1948,7 @@ private:
         std::atomic<int> failed { 0 };
         juce::MessageManager::callAsync ([this, &r, &stem, &failed, &done]
         {
-            failed.store (processor_.loadGeneratedSample (r.file, stem).isNotEmpty() ? 1 : 0);
+            failed.store (processor_.loadSampleFile (r.file, stem).isNotEmpty() ? 1 : 0);
             done.store (true);
         });
         for (int i = 0; i < 600 && ! done.load() && ! threadShouldExit(); ++i)

@@ -185,6 +185,13 @@ namespace osui
         // controls have 48px, so a short panel degrades instead of overflowing.
         constexpr int kWaveView      = 64;   // oscillator wavetable
         constexpr int kSampleView    = 58;   // noise/sample waveform
+        // How wide the sample page puts its picture. That page is the one place
+        // the waveform gets a column of its own instead of a strip above the
+        // controls (see ParamPanel::HeaderSide), and the width is the page's
+        // decision: the three groups beside it need about 390 to keep PLAYBACK's
+        // four switches on one line, so the rest of the content's 1017 goes to
+        // the picture.
+        constexpr int kSamplePictureW = 620;
         constexpr int kShapeView     = 46;   // LFO / envelope shape
 
         // Preferred knob diameter. This is not a free parameter: it is what the
