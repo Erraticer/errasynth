@@ -959,6 +959,65 @@ AI 页是**有条件**的（无 control server 就没有它）——排在最前
   而它的**起始时刻抖动比窗口本身还宽** ⇒ 一次连拍最多命中 1 帧运行态。呼吸是时钟函数（1100ms 周期、24Hz），
   不是 animator，本轮以"机制 + 两态颜色证据"交付，**没有假装拍到脉冲**。
 
+## 构建基建对齐：`sync-build.sh` 装机归属检查（2026-10-02 本轮，提交 `0d177cf`）
+
+**背景是事故不是假设**：装机点 `D:/errasynth/` + AppData 的 `ErraSynth.vst3` bundle 是五条
+worktree **共享**的，而旧脚本末尾的 md5 **只校验它自己刚写过的目标** ⇒ 覆盖了谁都会打印
+`all destinations match`，**覆盖 100% 静默**。2026-10-02 **22:05 main 的一次 sync 把本线
+17:22 装好的构建盖掉了**，本线的 AI 抽屉 UI 在宿主里消失。（本线是 22:2x 自查发现的：
+装机点 exe md5 从 `34a07c56` 变成 `b876cce4` = 主线构建产物。）源码没丢，22:13 已还原装机产物。
+
+**做了什么**：`git checkout main -- sync-build.sh` 取 main `1c6e5ee` 那一份，**逐字节相同**
+（md5 `838311d0`，363 行）。**没改内容**（真源冻结在 main），**没 `git merge main`**。
+
+**新脚本的四条行为**：
+
+| 行为 | 说明 |
+|---|---|
+| 写 `INSTALLED.json` | `line`/`branch`/`head`/`dirty`/`slot`/`source_tree`/`build_tree`/`vst3_md5`/`took_over_from`/`installed_at`；**写在拷贝之后** ⇒ 失败的安装不会声称占住槽 |
+| 拒绝异线覆盖 | 槽被**别的线**占着 ⇒ `exit 3` + **零写入**，并打印两条出路 |
+| 老槽按内容认人 | 没 manifest 就拿已装的 VST3 二进制 md5 比对每个已知构建树的产物（**只靠 md5，不看 mtime** —— `cp` 不带 `-p`，备份文件的 mtime 是备份时刻） |
+| 新用法 | `--who` 只报告；`ERRA_OVERWRITE_FOREIGN=1` 明知故犯接管；`ERRA_INSTALL_SLOT=<名>` 分槽共存 |
+
+**本线实测（两条路都实跑，不是只读代码）**：
+
+- `bash sync-build.sh --who` → `occupant: ws/agent-preset (fingerprinted, no INSTALLED.json)`
+  + `build tree D:/osb-ws_agent-preset`；逐线保护状态里本线 = **yes**。
+  顺带证明**指纹路线对"构建树名 ≠ worktree 目录名"的本线有效**——`build_tree_for()` 由分支推导
+  （`main` → `C:/osb`，其余 → `D:/osb-<分支名 `/`→`_`>`），`ws/agent-preset` → `D:/osb-ws_agent-preset`，
+  本线命名正好符合。**这条命名因此从"习惯"变成"依赖"，不能改。**
+- **拒绝路径实跑**（伪装调用者即可安全触发 —— 门闸比的是 `LINE_NAME` vs 占用者，
+  且它在**任何写入之前**退出）：`ERRA_LINE=probe-foreign bash sync-build.sh` → `exit=3`，
+  且槽内三个 md5、备份目录计数（33）、`INSTALLED.json` 的有无、有没有多建槽 —— **全部没变**。
+- **还原完整性**：槽内 `ErraSynth.vst3` `f7cd625b` / `.dll` `e6d22a13` / `.exe` `34a07c56` /
+  AppData bundle vst3 `f7cd625b`，四项与本线构建树逐字节一致（main 是 `4731c7c8` / `d707289a` /
+  `b876cce4`）⇒ 还原的是**三个文件**，不是只还原了 exe。
+
+### ⚠ 给 main 侧的一条：门闸比的是**线名**，装的是 `ERRA_BUILD_TREE` 的内容，两者可以不一致
+
+`LINE_NAME` 取自脚本所在 worktree 的分支；**被装的内容**取自 `${ERRA_BUILD_TREE:-C:/osb}`。
+所以在 `ws/*` 线上**漏传 `ERRA_BUILD_TREE` 跑裸 `bash sync-build.sh`** 会这样：
+
+1. 占用者按指纹认出是本线 ⇒ `FOREIGN=false` ⇒ **门闸放行**；
+2. 但 `SRC` 落到 `C:/osb` ⇒ **装进去的是 main 的产物**（而且可能是陈的）；
+3. `INSTALLED.json` 写 `line: ws/agent-preset` 却 `build_tree: C:/osb` ⇒ **manifest 说谎**，
+   之后 `--who` 先读 manifest，会回答"是本线"。**这恰好就是这道检查要防的那类错误，换了个入口。**
+
+**建议**（本线不自行改，脚本冻结在 main）：门闸再加一条 ——
+`${ERRA_BUILD_TREE:-C:/osb}` ≠ `build_tree_for "$LINE_BRANCH"` 时拒绝或至少告警；
+或让 `--who` 在 manifest 的 `build_tree` 与其 `line` 推导出的树名不一致时显式点出来。
+
+### 以后本线装机（三步）
+
+1. **先判归属**：`bash sync-build.sh --who`；
+2. 是自己的槽 → `ERRA_BUILD_TREE="D:/osb-ws_agent-preset" bash sync-build.sh`
+   —— **`ERRA_BUILD_TREE` 每次都显式带**，理由见上；
+3. 被拒（异线占用）就看输出：要共存用 `ERRA_INSTALL_SLOT=muse`；
+   真要接管才 `ERRA_OVERWRITE_FOREIGN=1`（会先备份），**并在汇报里说明盖了谁**。
+
+回滚素材在 `D:/errasynth-archive/installed-backups/<时间戳>/`，按文件名对应回拷，
+`moduleinfo.json` 的目标在 `ErraSynth.vst3/Contents/Resources/`（**不在** `x86_64-win/`）。**那个目录别删。**
+
 ## 本线必守约束
 
 - **绝不碰 `D:/vital`**（全局串行资源，只有 WS-A 碰）。
