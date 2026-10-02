@@ -321,44 +321,14 @@ private:
     osai::FirstRunHint hint_;
 };
 
-// What the page decided the address speaks.
-//
-// The page has always known this - dialectForUrl answers it for every request -
-// and the folded summary line already prints it as "[anthropic]". What that
-// covers is the folded state, and it is the state nobody is in while they are
-// typing an address: when the settings are open the summary is hidden. So the
-// answer a user cannot otherwise get - "is an address the page has never seen
-// before a mistake?" - now has one here. It is not: anything unrecognised is
-// treated as OpenAI-compatible, which is exactly what the badge says. Not a
-// control, not clickable.
-class DialectBadge : public juce::Component
-{
-public:
-    void setDialect (osai::Dialect d)
-    {
-        if (d == d_)
-            return;
-        d_ = d;
-        repaint();
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        auto r = getLocalBounds().toFloat().reduced (0.5f);
-
-        g.setColour (kAccentVoice.base.withAlpha (0.10f));
-        g.fillRoundedRectangle (r, 3.0f);
-        g.setColour (kAccentVoice.base.withAlpha (0.40f));
-        g.drawRoundedRectangle (r, 3.0f, 1.0f);
-
-        g.setColour (kBodyText.withAlpha (0.80f));
-        g.setFont (labelFont (10.5f));
-        g.drawText (osai::dialectName (d_), getLocalBounds(), juce::Justification::centred, false);
-    }
-
-private:
-    osai::Dialect d_ = osai::Dialect::OpenAiCompat;
-};
+// A dialect badge used to stand where the dropdown's right-hand side is now.
+// It printed dialectName() for the address in the field, which made picking
+// "gemini" say gemini three times - in the box, in the badge, and again in the
+// note - at a cost of 128px on every row. What it covered that nothing else
+// does is a hand-typed address containing "claude" or "gemini" being read as
+// Anthropic or Gemini while the note still calls it OpenAI-compatible. That was
+// judged not worth the pixels; the dropdown already names what was picked.
+// Removed 2026-10-02.
 
 // A ComboBox that also reports a right-click.
 //
@@ -436,14 +406,6 @@ public:
         box_.onRightClick = [this] { showForgetMenu(); };
         addAndMakeVisible (box_);
 
-        // Hidden until an address says otherwise. The badge exists to announce
-        // the exception: "openai-compatible" is what an address is when it is
-        // not that exception, and the sentence on the right already says so in
-        // words - a permanent 128px of the row spent repeating it is the reason
-        // this is conditional. See setCurrentUrl.
-        addAndMakeVisible (badge_);
-        badge_.setVisible (false);
-
         addAndMakeVisible (save_);
         save_.setButtonText ("SAVE");
         save_.setTooltip ("Keep this address in the list, under its own name");
@@ -479,8 +441,8 @@ public:
         syncing_ = false;
     }
 
-    // Which entry the address in the field belongs to, the badge for it, and
-    // what the list's tooltip says about it. Separate from setEntries because
+    // Which entry the address in the field belongs to, and what the list's
+    // tooltip says about it. Separate from setEntries because
     // this one runs on every keystroke and only reads the list.
     void setCurrentUrl (const juce::String& url)
     {
@@ -497,21 +459,6 @@ public:
         syncing_ = false;
 
         box_.setTooltip (id == 1 ? juce::String (kCustomNote) : entries_[(size_t) (id - 2)].note);
-
-        // Only a dialect the page has to translate for earns a badge. An
-        // OpenAI-compatible address is the norm - it is three of the five
-        // shipped entries, every saved one, and the fallback for anything
-        // unrecognised - so a badge for it is a constant, not information. The
-        // two that are not the norm differ for real (different auth header,
-        // different tool schema, max_tokens required), and for those the note
-        // says nothing at all, which is exactly where the badge belongs.
-        const auto dialect = osai::dialectForUrl (url.trim().toStdString());
-        badge_.setDialect (dialect);
-        badge_.setVisible (dialect != osai::Dialect::OpenAiCompat);
-
-        // The 128px the badge would have taken goes back to the sentence, so the
-        // row is laid out again here: setVisible on its own moves nothing.
-        resized();
 
         // The row's right-hand text follows the selection, because an empty
         // stretch where a sentence belongs reads as a broken layout. It also
@@ -541,15 +488,6 @@ public:
         // it, which is the failure the buttons had.
         box_.setBounds (r.removeFromLeft (juce::jmin (196, r.getWidth())));
         r.removeFromLeft (6);
-
-        // Same order whether or not the badge is there: when it is absent its
-        // own width and the gap after it simply do not come out of the row,
-        // which is what hands that space to the sentence.
-        if (badge_.isVisible())
-        {
-            badge_.setBounds (r.removeFromLeft (juce::jmin (128, r.getWidth())));
-            r.removeFromLeft (6);
-        }
 
         test_.setBounds (r.removeFromRight (52));
         r.removeFromRight (6);
@@ -591,7 +529,6 @@ private:
 
     std::vector<Entry> entries_;
     ConnectionBox box_;
-    DialectBadge badge_;
     juce::TextButton save_ { "SAVE" }, test_ { "TEST" };
     juce::Label note_;
     bool syncing_ = false;
@@ -790,11 +727,58 @@ public:
         {
             UiSettings::get().setGenEndpoint (genEndpointEditor_.getText());
             refreshSummary();
+            // Which kind of place this address is follows the address, the same
+            // way the chat row's dropdown does: a typed address is never
+            // described by a pick that has stopped being true.
+            refreshGenCurrent();
         };
         genModelEditor_.onTextChange = [this]
         { UiSettings::get().setGenModel (genModelEditor_.getText()); };
         genKeyEditor_.onTextChange = [this]
         { UiSettings::get().setGenKey (genKeyEditor_.getText()); };
+
+        // The audio row leads with a dropdown of its own - two entries that are
+        // code, "local" and "custom", plus whatever one SAVE has kept.
+        //
+        // There is no TEST button on this row, deliberately: the chat row's test
+        // is one tiny request with a token cap, while testing an audio model
+        // means asking it to generate something, which is a different order of
+        // cost for the answer "does this address exist".
+        addAndMakeVisible (genBox_);
+        genBox_.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff1b1e21));
+        genBox_.setColour (juce::ComboBox::outlineColourId, kBorder);
+        genBox_.setColour (juce::ComboBox::textColourId, kBodyText);
+        genBox_.setColour (juce::ComboBox::arrowColourId, kAccentVoice.base);
+        genBox_.setColour (juce::ComboBox::focusedOutlineColourId, kAccentVoice.base.withAlpha (0.6f));
+        genBox_.setTooltip ("Where the sound-generation model lives");
+        genBox_.onChange = [this]
+        {
+            if (genSyncing_)
+                return;
+            const int id = genBox_.getSelectedId();
+            if (id == 2)
+            {
+                // "local" is the same address the chat row's local entry fills
+                // in - one machine, one convention, and a user whose server is
+                // somewhere else edits the field, which is right there. The key
+                // is left alone: a server on this machine authenticates nobody.
+                // true, not sendNotificationSync: TextEditor::setText takes a
+                // bool, and the enum truncates to one with a C4305.
+                genEndpointEditor_.setText (kLocalGenUrl, true);
+            }
+            else if (id > 2)
+            {
+                const auto& conns = UiSettings::get().genConnections();
+                const size_t i = (size_t) (id - 3);
+                if (i < conns.size())
+                {
+                    genEndpointEditor_.setText (conns[i].baseUrl, true);
+                    genModelEditor_.setText (conns[i].model, true);
+                }
+            }
+        };
+        genBox_.onRightClick = [this] { showGenForgetMenu(); };
+        refreshGenConnections();
 
         addAndMakeVisible (genSecondsLabel_);
         genSecondsLabel_.setText ("cap s", juce::dontSendNotification);
@@ -1016,7 +1000,102 @@ public:
         presets_.setCurrentUrl (endpointEditor_.getText().trim());
     }
 
-    // Keep the address currently in the field, so it can be picked next time.
+    // The audio row's list, read from the settings file for the same reason the
+    // chat one is: the file is what survives a launch, and a cache would be a
+    // second source of truth. A user who never saves anything gets an empty list
+    // and the two entries that are code.
+    //
+    // The ids are positional, so the whole list is rebuilt whenever it changes -
+    // an entry can be saved or forgotten at any moment, and an id that outlived
+    // its row would point at a different connection than the one it was handed
+    // out for.
+    void refreshGenConnections()
+    {
+        genSyncing_ = true;
+        genBox_.clear (juce::dontSendNotification);
+        genBox_.addItem ("custom - type an address below", 1);
+        genBox_.addItem ("local", 2);
+        int id = 3;
+        for (const auto& c : UiSettings::get().genConnections())
+            genBox_.addItem (c.label + "  (saved)", id++);
+        genSyncing_ = false;
+
+        refreshGenCurrent();
+    }
+
+    // Which entry the address in the field belongs to, derived rather than
+    // remembered - the address is the truth, and a stored selection would
+    // eventually disagree with it.
+    void refreshGenCurrent()
+    {
+        const juce::String url = genEndpointEditor_.getText().trim();
+
+        int id = 1;
+        if (isLocalUrl (url))
+            id = 2;
+        else if (url.isNotEmpty())
+        {
+            int i = 3;
+            for (const auto& c : UiSettings::get().genConnections())
+            {
+                if (url == c.baseUrl)
+                {
+                    id = i;
+                    break;
+                }
+                ++i;
+            }
+        }
+
+        genSyncing_ = true;
+        genBox_.setSelectedId (id, juce::dontSendNotification);
+        genSyncing_ = false;
+    }
+
+    // Anything on this machine reads as "local". It matches the host rather than
+    // the whole address, so a server on a second port - a normal thing to have -
+    // is not described as something it is not.
+    static bool isLocalUrl (const juce::String& url)
+    {
+        return url.startsWith ("http://127.0.0.1") || url.startsWith ("http://localhost")
+            || url.startsWith ("https://127.0.0.1") || url.startsWith ("https://localhost");
+    }
+
+    // The audio list's own way out, the same shape and for the same reason as
+    // the chat list's: an entry the user saved is edited where the entry is,
+    // rather than by a third button competing for the row's width.
+    void showGenForgetMenu()
+    {
+        const auto& conns = UiSettings::get().genConnections();
+        if (conns.empty())
+            return;                        // nothing of the user's is in the list
+
+        juce::PopupMenu menu;
+        juce::StringArray urls;
+        for (const auto& c : conns)
+        {
+            menu.addItem (urls.size() + 1, "forget  " + c.label);
+            urls.add (c.baseUrl);
+        }
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&genBox_),
+                            [safe = juce::Component::SafePointer<AiPage> (this), urls] (int choice)
+        {
+            if (safe != nullptr && choice > 0 && choice <= urls.size())
+            {
+                UiSettings::get().removeGenConnection (urls[choice - 1]);
+                safe->refreshGenConnections();
+            }
+        });
+    }
+
+    // Keep whatever the two rows point at, so it can be picked next time.
+    //
+    // One button, two lists. The rows are configured together - they are the two
+    // halves of "where does this page talk to" - and chosen apart, which is why
+    // the records are not merged into one: the chat model and the audio model
+    // are often two services on two machines, and a combined record would move
+    // one when the other was picked.
     //
     // The name is the address's own host rather than something typed, because
     // the address is the one part the user has certainly already supplied - and
@@ -1026,37 +1105,78 @@ public:
     void saveCurrentConnection()
     {
         const juce::String url = endpointEditor_.getText().trim();
-        if (url.isEmpty())
+        const juce::String audio = genEndpointEditor_.getText().trim();
+
+        if (url.isEmpty() && audio.isEmpty())
         {
-            presets_.setNote ("nothing to save - the address is empty", true);
+            presets_.setNote ("nothing to save - both addresses are empty", true);
             return;
         }
 
-        // A shipped address is already in the list; saving it again would add a
-        // second row that behaves identically and cannot be told apart.
-        for (const auto& p : osai::connectionPresets())
-            if (url == juce::String (p.baseUrl))
+        juce::StringArray said;
+
+        if (url.isNotEmpty())
+        {
+            // A shipped address is already in the list; saving it again would add
+            // a second row that behaves identically and cannot be told apart.
+            bool shipped = false;
+            for (const auto& p : osai::connectionPresets())
+                if (url == juce::String (p.baseUrl))
+                {
+                    said.add (juce::String ("chat already in the list as ") + p.label);
+                    shipped = true;
+                }
+
+            if (! shipped)
             {
-                presets_.setNote (juce::String ("already in the list as ") + p.label, false);
-                return;
+                UiSettings::AiConnection c;
+                c.label = juce::String (osai::connectionLabelForUrl (url.toStdString()));
+                if (c.label.isEmpty())
+                    c.label = "connection";
+                c.baseUrl = url;
+                c.model   = modelEditor_.getText().trim();
+
+                bool already = false;
+                for (const auto& e : UiSettings::get().aiConnections())
+                    if (e.baseUrl == url)
+                        already = true;
+
+                UiSettings::get().addAiConnection (c);
+                said.add ((already ? "updated " : "saved as ") + c.label);
             }
+        }
 
-        UiSettings::AiConnection c;
-        c.label = juce::String (osai::connectionLabelForUrl (url.toStdString()));
-        if (c.label.isEmpty())
-            c.label = "connection";
-        c.baseUrl = url;
-        c.model   = modelEditor_.getText().trim();
+        // An address on this machine is not saved: it is code. "local" is one of
+        // the two entries the dropdown always carries, so keeping a copy would
+        // make the same server appear twice under two names.
+        if (audio.isNotEmpty())
+        {
+            if (isLocalUrl (audio))
+            {
+                said.add ("audio is local, which the list already has");
+            }
+            else
+            {
+                UiSettings::AiConnection c;
+                c.label = juce::String (osai::connectionLabelForUrl (audio.toStdString()));
+                if (c.label.isEmpty())
+                    c.label = "audio connection";
+                c.baseUrl = audio;
+                c.model   = genModelEditor_.getText().trim();
 
-        bool already = false;
-        for (const auto& e : UiSettings::get().aiConnections())
-            if (e.baseUrl == url)
-                already = true;
+                bool already = false;
+                for (const auto& e : UiSettings::get().genConnections())
+                    if (e.baseUrl == audio)
+                        already = true;
 
-        UiSettings::get().addAiConnection (c);
+                UiSettings::get().addGenConnection (c);
+                said.add ((already ? "updated audio " : "saved audio as ") + c.label);
+            }
+        }
+
         refreshConnections();
-        presets_.setNote ((already ? "updated " : "saved as ") + c.label
-                              + " - it is in the list from now on", false);
+        refreshGenConnections();
+        presets_.setNote (said.joinIntoString (" - "), false);
     }
 
     // Hand the connection test's verdict back to the message thread. Defined
@@ -1190,29 +1310,13 @@ public:
         const juce::String chat = endpointEditor_.getText().trim();
         const juce::String gen = genEndpointEditor_.getText().trim();
 
-        // The [dialect] tag answers "did it understand my address?", which
-        // matters because the address decides whether the key travels as a
-        // bearer token or an x-api-key, and whether tools go out as OpenAI
-        // functions or Anthropic input_schemas. Reading it here beats inferring
-        // it from a 400.
-        //
-        // Kept deliberately, and not made redundant by the preset row: the
-        // presets fill a known address, but the field is a free-text box that
-        // accepts anything, and this is the only place that says which dialect
-        // an address was read as. A user who edits the address by hand - the
-        // case the presets do not cover - has no other way to see it, and the
-        // failure it predicts (a key sent the wrong way) reads as a server
-        // problem rather than a syntax one.
+        // The [dialect] tag used to follow the address here. It went with the
+        // badge: which dialect an address is read as is only ever a finding
+        // when the address is not OpenAI-compatible, and an unrecognised one
+        // is exactly the OpenAI-compatible fallback rather than a surprise. The
+        // dropdown names what was picked, which is what the line is for.
         juce::String s = "chat: ";
-        if (chat.isEmpty())
-        {
-            s << "not set";
-        }
-        else
-        {
-            s << chat;
-            s << " [" << osai::dialectName (osai::dialectForUrl (chat.toStdString())) << "]";
-        }
+        s << (chat.isEmpty() ? juce::String ("not set") : chat);
         s << "     audio: ";
         s << (gen.isEmpty() ? juce::String ("off") : gen);
         return s;
@@ -1289,6 +1393,14 @@ public:
             r.removeFromTop (3);
             auto genRow = r.removeFromTop (rowH);
             genRow.removeFromLeft (foldW + 4);      // clear of the disclosure
+            // The dropdown leads the row at the same fixed width the chat row's
+            // has, so the two are flush on the left and neither widens with the
+            // number of entries. What it costs the address field is about a
+            // fifth of it, and that is the field with room to spare:
+            // "https://openspeech.bytedance.com" is the longest shipped one and
+            // it still fits twice over.
+            genBox_.setBounds (genRow.removeFromLeft (juce::jmin (196, genRow.getWidth())));
+            genRow.removeFromLeft (6);
             // The cap field is a number, so it gets a number's width and sits where
             // the key does above; the label in front of it is what stops "8" from
             // being read as a port or a version.
@@ -1346,6 +1458,11 @@ private:
     static constexpr int kMaxRounds = 12;   // tool rounds per user message
     static constexpr int kMaxToolChars = 16000;
     static constexpr size_t kKeepMessages = 48;
+
+    // Where "local" points on the audio row. The chat row's local entry fills in
+    // the same address (see connectionPresets), so the plugin has one idea of
+    // where a server on this machine lives rather than one per row.
+    static constexpr const char* kLocalGenUrl = "http://127.0.0.1:8080";
 
     // ---- tool schema -------------------------------------------------------
 
@@ -2699,7 +2816,10 @@ private:
 
     juce::TextEditor endpointEditor_, modelEditor_, keyEditor_;
 
-    // The sound-generation connection and its ceiling.
+    // The sound-generation connection, the list it is picked from, and its
+    // ceiling.
+    ConnectionBox genBox_;
+    bool genSyncing_ = false;
     juce::TextEditor genEndpointEditor_, genModelEditor_, genKeyEditor_, genSeconds_;
     juce::Label genSecondsLabel_;
 
