@@ -809,6 +809,59 @@ AI 页是**有条件**的（无 control server 就没有它）——排在最前
 而症状（残留 + 叠字）离原因很远。判据是"这块由谁组成"，不是"哪些是输入框"。
 另外**页面级的 `applySettingsFold` 只能在构造末尾调一次**（见根因 2）。
 
+## 工具调用卡（A 方案）：一行灰字变成一张回执（2026-10-02 本轮）
+
+学博看 AI 页觉得"太朴素、不够科技感"，问开源 agent 有哪些可借鉴的 GUI/UX 模式。
+结论先说：**科技感在这个语境里 = 过程可见**（事件流 → 控件），不是装饰。AG-UI 协议的事件
+分类法（`RUN_STARTED` / `STEP_STARTED|FINISHED` / `TOOL_CALL_START|ARGS|RESULT|END` /
+`TEXT_MESSAGE_*` / `STATE_DELTA` / `INTERRUPT`）是词汇表；而本线**已有的 INTERRUPT（同意条）
+与 STATE 撤销（undo 快照）恰好是开源项目里最难做对的两块**。缺的只是中间一层：
+`TOOL_CALL` 的呈现。所以这一轮不是"上一套新东西"，是把已有语义从一行灰字里放出来。
+
+### 改了什么（`Source/ui/AiPage.h` 为主，1 文件 +228/−61）
+
+| 位置 | 改动 |
+|---|---|
+| `AiLog::Row` | 新增 `toolName/Args/Brief/Result`、`millis`、`running/failed/expanded/hover` 与两个明细 `TextLayout`；`heightFor` 改由行自报（`headH/argsH/resultH`） |
+| `AiLog::beginTool/finishTool` | 一次工具调用 = **两条队列线、一行卡片**：第二条改第一条建的那一行，不是再加一行（否则"模型请求了"说两遍，中间夹个箭头） |
+| 绘制 | 左侧 30px 装三个记号：状态色 caret（`▸/▾`，画的不打字，同 `FoldCaret`）、三态点（running 实心 accent / done 空心灰 / failed 空心红）、展开时 `args`/`result` 两块明细 + 一条左竖线 |
+| 展开规则 | running 一律展开；结束时 `failed \|\| millis >= 400ms`（`kStayOpenMs`）才留开；`beginTool` 把上一张收起 ⇒ **最多一张开着**（面板只有 ~440px） |
+| `describeResult` | 加 `values` 分支（多值读取原来只会说 "ok"）、`preset` 空名说 "none loaded" |
+| 卡片文案 | 空 brief 时**不画悬空箭头**（"→" 后面什么都没有比不说更糟） |
+| `UiSettings::aiShowProcess_` | 默认 `false → true`（理由：step 现在是一张带回执的卡，不再是灰色噪声） |
+
+### 为什么是两条队列线
+`executeTool` 走 `ControlServer::dispatchLocal`，而它是在**worker 线程**上调的（见
+`takeSnapshot`）⇒ 工具运行期间消息线程照常 15Hz 排空队列，running 态是真的看得见的。
+绝大多数工具 <1ms，两条线在同一次排空里落地、只以"已完成"被画出来——**running 态零成本**；
+真正为它存在的是秒级的那些（生成、扫描）。
+
+### 验证（五层，实测）
+1. 单 TU `_syntax_check_tu.py`（`ControlServer_Read/Write.cpp`、`ErraSynthEditor.cpp`）3/3 OK；
+2. `D:/osb-ws_agent-preset` 增量构建 **0 warning / 0 error**，三目标链接；
+3. 抓图 5 张（`_t_card/_t_cardopen/_t_cardfail/_t_slow_run/_t_slow_done.png`，放大拼接 `_t_cards.png`、`_t_slow.png`）：
+   折叠态 `▸ ○ get  0 ms →  osc_1_level=0.707, osc_2_level=0.707`；点击后展开（args + result + 竖线）；
+   失败卡红色 + 自动展开；**494ms 自动留开、246ms 自动收起**（阈值规则两侧都验到）；
+4. `_ai_provider_test.exe` 377/377 PASS；
+5. 装机 5/5 OK。
+
+### 没拍到的：running 态
+工具集里没有比"窗口出现所需的 2–3 秒"更慢的工具（vital 库扫描 30ms，serum2 首扫 494ms），
+所以截图上永远只看到完成态。**这是抓图手段的限制，不是功能缺失**——duration 那个数字本身
+只能来自 begin/finish 两条线。真要看 running，得用秒级的 `generate`。
+
+### 抓图基建（都在 gitignored 的 `_ws/`）
+- `_probe_badge.py` 新增 4 个参数：`send:<文本>`（走 `ERRA_SYNTH_AI_SEND`）、`wait:<秒>`、
+  `steps:0|1`（`aiShowProcess`，强制 file 路线）、`click:x,y`（**PostMessage**，不抢焦点；
+  客户端区与截图同为 1593×1093，截图量到的坐标可直接用）。
+- `_ai_stub_server.py` 新增 `card` / `cardfail` / `cardslow` 三种模式（两轮对话：先流式说一句，
+  再发一个真工具调用；第二轮靠对话里有没有 `role:"tool"` 判断）+ `STUB_LIBRARY`。
+- ⚠ **`send:` 参数必须加引号**：`send:look at the level` 不加引号会被 shell 拆成
+  `send:look` `at` `the` `level`，后面两个落进 `[model] [gen]` 位置参数——我因此两次把
+  `at` / `the` 种进了 settings（file 路线，已逐字节还原，md5 `6f7d6b14…` MATCH，无损失）。
+- 桩脚本原来会把 `Authorization` **原样打进日志**（含学博真 key 前缀）。已改成只打印
+  `yes(51 chars)` / `no`：一个被抓图用到"输出重定向到日志文件"的工具，不该是树下最该保密的地方。
+
 ## 已裁决（学博拍板，别回退）
 
 | 决策 | 结论 | 理由 |
@@ -819,6 +872,10 @@ AI 页是**有条件**的（无 control server 就没有它）——排在最前
 | 聊天连接与音效连接 | **两个独立列表，一个 SAVE 写两个** | 常常是两台机器上的两个服务，合成一条记录会让选聊天时顺带换掉音效 |
 | AI 页的 dock | **整块不显示，键盘留** | dock 的唯一职责是"被拖的来源"（`blocks_` + `chips_`），AI 页没有可落点的参数格子；256px 给对话记录（~160 → ~440px）。键盘是输入不是乐器，去 AI 页就是为了听 |
 | 页签顺序 | **AI 在最前**（也即默认落点） | 学博 2026-10-02 指定。函数内书写顺序 = 屏幕顺序，不用 insertIndex 魔数 |
+| 工具调用怎么显示 | **一张卡**（caret + 三态点 + name + 耗时 + 结果），默认折叠，**最多自动开一张** | 一次工具调用是日志里唯一有"开始/结束/时长/自己的内容"的事件；面板只有 ~440px，多张同开会把最新的那张顶下去 |
+| 卡片在跑的时候 | **一律展开并显示 args** | 秒级工具（生成、扫描）期间页面不该只是安静 |
+| 卡片跑完 | `failed \|\| >= 400ms` 才留开 | 2ms 的钳位卡闪开又合是"没有信息的动"；失败是唯一不需要请求就该给看的 |
+| `aiShowProcess` 默认值 | `false → true`（本轮）。**注意学博自己那份 `settings.json` 里存着 `false`**，所以他那台机器上要手动勾一次右下角的 `process` 才能看到卡 | 学博本轮明确要"默认可见"；但已存的值优先于默认值——不替他改配置文件 |
 
 > 一度考虑过删掉它（理由：P0 加了 4 个一键填充后用户已知自己选了什么，
 > 且与"信息最小化"偏好可能冲突）。**已否决**：一键填充覆盖不到手改地址的场景。

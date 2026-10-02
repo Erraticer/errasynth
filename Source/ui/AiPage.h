@@ -43,6 +43,12 @@ namespace osui
 //  changes), so a long answer reads as a paragraph instead of one clipped
 //  line. Step rows are stored even while hidden: flipping the toggle relayouts
 //  rather than losing history.
+//
+//  A tool call is the one row that is more than a line of text, because it is
+//  the only event in the log with a beginning, an end, a duration and something
+//  of its own to show. So it gets a card: a caret, a state dot, the name and
+//  what it cost on one line, and, when opened, the arguments the model sent and
+//  what came back. The model's sentences are the answer; the card is the receipt.
 class AiLog : public juce::Component
 {
 public:
@@ -69,10 +75,7 @@ public:
         auto row = std::make_unique<Row>();
         row->kind = kind;
         row->text = text;
-        canvas_.addAndMakeVisible (*row);
-        rows_.push_back (std::move (row));
-        layout();
-        stickToBottom();
+        addRow (std::move (row));
     }
 
     // Appends to the row already on screen instead of starting a new one.
@@ -94,6 +97,77 @@ public:
         rows_.back()->builtAtWidth = -1.0f;
         layout();
         stickToBottom();
+    }
+
+    // ---- tool cards ---------------------------------------------------------
+    //
+    // One tool call is two calls here and one row on screen: the second edits
+    // what the first created rather than adding a line under it, because a call
+    // and its outcome are one event, and two rows would say "the model asked"
+    // twice with an arrow in the middle.
+    //
+    // Why two at all: time. Most tools answer in well under a millisecond, so
+    // their card is created and completed inside a single drain of the page's
+    // queue and is only ever painted in its finished state - the running state
+    // costs nothing to have. The ones that take seconds (sound generation, a
+    // spectrum analysis, a preset scan) are what it is for: the card is on
+    // screen while the work is happening, with the arguments the model sent
+    // already visible, instead of the page going quiet and then printing a
+    // result with no account of where it came from.
+    void beginTool (const juce::String& name, const juce::String& args)
+    {
+        auto row = std::make_unique<Row>();
+        row->kind = Kind::step;
+        row->toolName = name;
+        row->toolArgs = args;
+        row->running = true;
+        row->expanded = true;
+        row->text = name;             // what a plain step line would have said
+
+        // One open card at a time. The panel is ~440px tall and the newest card
+        // is the one being watched; cards left open behind it would push it off
+        // the bottom, which would make watching the run impossible.
+        for (auto& r : rows_)
+            if (r->isCard() && ! r->running)
+                r->expanded = false;
+
+        addRow (std::move (row));
+    }
+
+    void finishTool (const juce::String& name, const juce::String& brief, int millis,
+                     bool failed, const juce::String& result)
+    {
+        Row* card = (! rows_.empty() && rows_.back()->isCard() && rows_.back()->running)
+                        ? rows_.back().get() : nullptr;
+
+        if (card == nullptr)
+        {
+            // Nothing open to close: the page was cleared mid-call, or the call
+            // outlived the turn that started it. The work did happen, so it
+            // gets a card of its own rather than a silence.
+            auto row = std::make_unique<Row>();
+            row->kind = Kind::step;
+            row->toolName = name.isNotEmpty() ? name : juce::String ("tool");
+            addRow (std::move (row));
+            card = rows_.back().get();
+        }
+
+        card->running = false;
+        card->failed = failed;
+        card->toolBrief = brief;
+        card->toolResult = result;
+        card->millis = millis;
+
+        // Open if it was on screen long enough to be read, or if it failed: a
+        // card that flicked open and shut around a 2ms clamp would be movement
+        // without information, while a failure is the one thing worth showing
+        // without being asked.
+        card->expanded = failed || millis >= kStayOpenMs;
+        card->builtAtWidth = -1.0f;   // the header text changed under a fixed width
+
+        layout();
+        stickToBottom();
+        card->repaint();              // same bounds, different text
     }
 
     void setShowSteps (bool on)
@@ -121,6 +195,21 @@ public:
     }
 
 private:
+    // A card's left gutter, and the two marks that live in it. The caret is
+    // drawn rather than typed for the same reason FoldCaret is: the theme has
+    // one font, and this is a glyph with states rather than a character. The
+    // shape says open or closed; the colour says how it went.
+    static constexpr int kCardIndent = 30;
+    static constexpr int kCaretW = 11;
+    static constexpr int kDotD = 5;
+
+    // A card that finished inside this was never seen running: both of its
+    // queue lines drain in the same 1/15s tick, so the first state it is ever
+    // painted in is "done". Opening it would be a card that appeared already
+    // open, pushing the answer it belongs to off the bottom of a panel that is
+    // only ~440px tall, to show arguments nobody waited for.
+    static constexpr int kStayOpenMs = 400;
+
     struct Row : public juce::Component
     {
         Kind kind = Kind::ai;
@@ -128,6 +217,21 @@ private:
         juce::TextLayout layout;
         float builtAtWidth = -1.0f;
 
+        // A tool card, when the name is set. An empty name means an ordinary
+        // step line, which is what append (Kind::step, ...) still produces.
+        juce::String toolName, toolArgs, toolBrief, toolResult;
+        int millis = -1;
+        bool running = false, failed = false, expanded = false, hover = false;
+
+        juce::TextLayout argsLayout, resultLayout;
+        int headH = 0, argsH = 0, resultH = 0;
+        std::function<void()> onToggle;
+
+        bool isCard() const { return kind == Kind::step && toolName.isNotEmpty(); }
+
+        // The header, and - for a card that is open - the two blocks under it.
+        // All three are built together because the row's height depends on all
+        // three, and the row is the only thing that knows them.
         void build (float width)
         {
             juce::AttributedString s;
@@ -137,25 +241,192 @@ private:
                                             juce::FontOptions (15.0f, juce::Font::bold));
                                   break;
                 case Kind::ai:    s.append (text, juce::FontOptions (15.0f));       break;
-                case Kind::step:  s.append (juce::String::fromUTF8 ("\xC2\xB7 ") + text, // middle dot
-                                            juce::FontOptions (11.5f));             break;
+                case Kind::step:  appendStep (s);                                   break;
                 case Kind::note:  s.append (text, juce::FontOptions (12.5f));       break;
                 case Kind::error: s.append (text, juce::FontOptions (13.5f));       break;
             }
-            s.setColour (colourOf (kind));
+            s.setColour (colourOf (kind, failed));
             s.setLineSpacing (kind == Kind::ai ? 4.0f : 2.0f);
-            layout.createLayout (s, width);
+
+            // A card's header starts after the caret and the dot, so it wraps
+            // 30px earlier than a plain row of the same width.
+            layout.createLayout (s, isCard() ? juce::jmax (40.0f, width - (float) kCardIndent)
+                                             : width);
+            headH = (int) std::ceil (layout.getHeight());
+            argsH = resultH = 0;
+
+            if (isCard() && expanded)
+            {
+                argsH = buildDetail (argsLayout, "args", toolArgs, width, failed);
+                resultH = buildDetail (resultLayout, "result", toolResult, width, failed);
+            }
+
             builtAtWidth = width;
+        }
+
+        // One labelled block of the detail area. Returns the height it needs so
+        // the row can size itself, rather than the caller keeping a second copy
+        // of the line height and of how far the text wrapped.
+        static int buildDetail (juce::TextLayout& tl, const char* label,
+                                const juce::String& body, float width, bool failed)
+        {
+            juce::AttributedString a;
+            a.append (juce::String (label) + "   ", juce::FontOptions (10.5f),
+                      kBodyText.withAlpha (0.30f));
+            a.append (body.isEmpty() ? juce::String ("-") : body, juce::FontOptions (11.0f),
+                      failed ? kDanger.withAlpha (0.85f) : kBodyText.withAlpha (0.50f));
+            a.setLineSpacing (2.0f);
+            tl.createLayout (a, juce::jmax (40.0f, width - (float) kCardIndent - 8.0f));
+            return (int) std::ceil (tl.getHeight());
+        }
+
+        // What ran, what it cost, what came of it - one line, and all three
+        // stay when the card is closed. None of the three can be guessed from
+        // the other two, and the reason to close a card is to see the answer
+        // around it, not to lose track of which tool produced it.
+        void appendStep (juce::AttributedString& s)
+        {
+            if (! isCard())
+            {
+                s.append (juce::String::fromUTF8 ("\xC2\xB7 ") + text, // middle dot
+                          juce::FontOptions (11.5f));
+                return;
+            }
+
+            s.append (toolName, juce::FontOptions (11.5f),
+                      failed ? kDanger.withAlpha (0.92f) : kBodyText.withAlpha (0.80f));
+
+            if (millis >= 0)
+                s.append ("   " + juce::String (millis) + " ms",
+                          juce::FontOptions (10.5f), kBodyText.withAlpha (0.34f));
+
+            // Nothing to say and nothing happening: no arrow either. An arrow
+            // with an empty brief on the other side of it is worse than the
+            // silence it was meant to fill - it reads as a result that failed
+            // to print.
+            if (running || toolBrief.isNotEmpty())
+                s.append (juce::String::fromUTF8 ("   \xE2\x86\x92   ")   // arrow
+                              + (running ? juce::String ("running") : toolBrief),
+                          juce::FontOptions (11.5f),
+                          failed ? kDanger
+                                 : (running ? kAccentVoice.base.withAlpha (0.85f)
+                                            : kBodyText.withAlpha (0.48f)));
         }
 
         void paint (juce::Graphics& g) override
         {
-            layout.draw (g, getLocalBounds().toFloat());
+            const auto r = getLocalBounds();
+            const auto head = r.withHeight (headH);
+
+            if (! isCard())
+            {
+                layout.draw (g, r.toFloat());
+                return;
+            }
+
+            const float cy = layout.getNumLines() > 0
+                                 ? layout.getLine (0).getLineBounds().getCentreY() : 8.0f;
+
+            // The whole row is the hit area, not the 11px triangle, so the
+            // hover has to say so: it brightens the card rather than the caret.
+            if (hover && ! running)
+            {
+                g.setColour (kBodyText.withAlpha (0.05f));
+                g.fillRoundedRectangle (r.toFloat().reduced (0.0f, 1.0f), 3.0f);
+            }
+
+            g.setColour (caretColour());
+            juce::Path caret;
+            const float cx = (float) kCaretW * 0.5f;
+            if (expanded)
+                caret.addTriangle (cx - 4.0f, cy - 2.0f, cx + 4.0f, cy - 2.0f, cx, cy + 3.0f);
+            else
+                caret.addTriangle (cx - 2.0f, cy - 4.5f, cx - 2.0f, cy + 4.5f, cx + 3.5f, cy);
+            g.fillPath (caret);
+
+            // Filled while it runs, hollow once it is over, hollow in red if it
+            // failed. This is the mark that still reads when the card is closed
+            // and the caret is doing nothing but pointing right.
+            const float dx = (float) kCaretW + 5.0f;
+            g.setColour (stateColour());
+            if (running)
+                g.fillEllipse (dx, cy - (float) kDotD * 0.5f, (float) kDotD, (float) kDotD);
+            else
+                g.drawEllipse (dx, cy - (float) kDotD * 0.5f, (float) kDotD, (float) kDotD, 1.0f);
+
+            if (expanded)
+            {
+                const int top = headH + 2;
+                const int detailH = argsH + 3 + resultH;
+
+                // A rule down the left of the detail block, so the arguments
+                // and the result read as belonging to the line above them
+                // rather than to the answer below.
+                if (detailH > 0)
+                {
+                    g.setColour (kBorder.withAlpha (0.7f));
+                    g.fillRect ((float) (kCardIndent - 11), (float) top, 2.0f, (float) detailH);
+                }
+
+                auto body = r.withTrimmedTop (top).withHeight (detailH)
+                             .withTrimmedLeft (kCardIndent).withTrimmedRight (8);
+                argsLayout.draw (g, body.removeFromTop (argsH).toFloat());
+                body.removeFromTop (3);
+                resultLayout.draw (g, body.removeFromTop (resultH).toFloat());
+            }
+
+            layout.draw (g, head.withTrimmedLeft (kCardIndent).toFloat());
+        }
+
+        juce::Colour stateColour() const
+        {
+            if (failed)  return kDanger;
+            if (running) return kAccentVoice.base.withAlpha (0.90f);
+            return kBodyText.withAlpha (0.34f);
+        }
+
+        juce::Colour caretColour() const
+        {
+            if (failed)  return kDanger.withAlpha (0.90f);
+            if (running) return kAccentVoice.base.withAlpha (0.75f);
+            return kBodyText.withAlpha (hover ? 0.62f : 0.40f);
+        }
+
+        // Anywhere on the row, not only on the triangle: an 11px marker is a
+        // thing to aim at, and the card is what opens.
+        void mouseDown (const juce::MouseEvent&) override
+        {
+            if (onToggle != nullptr)
+                onToggle();
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override
+        {
+            if (isCard())
+            {
+                hover = true;
+                repaint();
+            }
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hover)
+            {
+                hover = false;
+                repaint();
+            }
         }
     };
 
-    static juce::Colour colourOf (Kind kind)
+    static juce::Colour colourOf (Kind kind, bool failed)
     {
+        // A step that failed is the one case where a card's colour is decided
+        // by the outcome rather than by the kind: the point of turning red is
+        // that it is visible from across the list.
+        if (failed && (kind == Kind::step || kind == Kind::error))
+            return kDanger;
+
         switch (kind)
         {
             case Kind::you:   return kAccentVoice.base;
@@ -165,6 +436,30 @@ private:
             case Kind::error: return kDanger;
         }
         return kBodyText;
+    }
+
+    // Takes ownership, wires the click, and lays out - the three things every
+    // new row needs and the only three, so no caller can add one and forget one.
+    void addRow (std::unique_ptr<Row> row)
+    {
+        Row* raw = row.get();
+        row->onToggle = [this, raw] { toggle (raw); };
+        canvas_.addAndMakeVisible (*row);
+        rows_.push_back (std::move (row));
+        layout();
+        stickToBottom();
+    }
+
+    void toggle (Row* row)
+    {
+        // A card that is still running is already showing everything it has,
+        // and has nothing to open onto yet.
+        if (row == nullptr || ! row->isCard() || row->running)
+            return;
+
+        row->expanded = ! row->expanded;
+        row->builtAtWidth = -1.0f;   // the detail blocks go with the fold
+        layout();
     }
 
     void layout()
@@ -181,7 +476,13 @@ private:
             row->setVisible (true);
             if (row->builtAtWidth != (float) w)
                 row->build ((float) w);
-            const int h = (int) std::ceil (row->layout.getHeight()) + 6;
+
+            // An open card is its header plus the two blocks under it, and only
+            // the row knows those three numbers - so the height is asked for
+            // here rather than recomputed from the text, which is what the
+            // wrapping already did once.
+            const int h = row->headH + (row->isCard() && row->expanded
+                                            ? row->argsH + row->resultH + 9 : 6);
             row->setBounds (10, y, w, h);
             y += h + 4;
         }
@@ -1972,21 +2273,30 @@ private:
             if (osai::toolLeavesTrace (name))
                 pendingPartial_ = true;
 
+            pushToolStart (juce::String (name), juce::String (args.dump()));
+
             Json result;
             juce::String brief;
+            bool failed = false;
+            const double startedAt = juce::Time::getMillisecondCounterHiRes();
             try
             {
                 result = Json::parse (executeTool (name, args).toStdString());
                 brief = describeResult (result);
+                failed = hasKey (result, "error");
             }
             catch (const std::exception& e)
             {
                 result = Json { { "error", e.what() } };
                 brief = juce::String ("error: ") + e.what();
+                failed = true;
             }
 
-            push (AiLog::Kind::step, juce::String (name)
-                                       + juce::String::fromUTF8 (" \xE2\x86\x92 ") + brief); // arrow
+            // Timed around the call and nothing else: the number on the card is
+            // what the tool cost, not what the exchange that asked for it cost.
+            pushToolDone (juce::String (name), brief,
+                          (int) std::lround (juce::Time::getMillisecondCounterHiRes() - startedAt),
+                          failed, juce::String (result.dump()));
 
             std::string content = result.dump();
             if (content.size() > (size_t) kMaxToolChars)
@@ -2009,6 +2319,28 @@ private:
         }
         if (hasKey (result, "value"))
             return juce::String (result["value"].get<double>(), 3);
+        // A read of several controls answers with a map, and there is no one
+        // value to print: "ok" would be a card that says nothing about the
+        // thing it was asked to report. Bounded, because a read of forty names
+        // would otherwise be the whole panel.
+        if (hasKey (result, "values") && result["values"].is_object())
+        {
+            juce::String s;
+            int shown = 0;
+            const int total = (int) result["values"].size();
+            for (auto it = result["values"].begin();
+                 it != result["values"].end() && shown < 3; ++it, ++shown)
+            {
+                if (s.isNotEmpty())
+                    s << ", ";
+                s << juce::String (it.key()) << "="
+                  << (it.value().is_number() ? juce::String (it.value().get<double>(), 3)
+                                             : juce::String (it.value().dump()));
+            }
+            if (total > shown)
+                s << " (+" << juce::String (total - shown) << " more)";
+            return s.isNotEmpty() ? s : juce::String ("nothing");
+        }
         if (hasKey (result, "applied"))
             return juce::String (result["applied"].get<int>()) + " applied";
         if (hasKey (result, "reset"))
@@ -2021,7 +2353,13 @@ private:
         if (hasKey (result, "count"))
             return juce::String (result["count"].get<int>()) + " entries";
         if (hasKey (result, "preset"))
-            return juce::String (result["preset"].get<std::string>());
+        {
+            const std::string name = result["preset"].is_string()
+                                         ? result["preset"].get<std::string>() : std::string();
+            // The standalone has no preset loaded until one is loaded, and half
+            // an arrow with nothing after it says less than this does.
+            return name.empty() ? juce::String ("none loaded") : juce::String (name);
+        }
         if (hasKey (result, "skill"))
             return juce::String (osai::describeSkillLoad (
                 result["skill"].get<std::string>(), (std::size_t) result.value ("chars", 0)));
@@ -2705,10 +3043,17 @@ private:
         }
         for (const auto& line : lines)
         {
-            // A fragment of an answer still arriving joins the row above it; a
-            // finished line gets its own. Same queue, same thread - the only
-            // difference is whether the row on screen is still being written.
-            if (line.append)
+            // A tool call and its outcome are two queued lines and one row on
+            // screen: the second edits what the first created, so the log shows
+            // the call once, with what it cost and what it returned attached to
+            // it. An ordinary line still joins the one above it while it is
+            // still being written, or gets its own.
+            if (line.toolStage == 1)
+                log_.beginTool (line.toolName, line.toolArgs);
+            else if (line.toolStage == 2)
+                log_.finishTool (line.toolName, line.toolBrief, line.millis,
+                                 line.failed, line.toolResult);
+            else if (line.append)
                 log_.extendLast (line.text);
             else
                 log_.append (line.kind, line.text);
@@ -2724,6 +3069,44 @@ private:
     {
         const juce::ScopedLock sl (queueLock_);
         queue_.push_back ({ kind, text });
+    }
+
+    // A card holds three lines of detail at most, so there is no reason for the
+    // row to keep the whole tool result - a parameter dump can run to tens of
+    // kilobytes that will never be painted.
+    static juce::String clampForCard (const juce::String& s)
+    {
+        constexpr int kMax = 320;
+        return s.length() <= kMax
+                   ? s
+                   : s.substring (0, kMax) + juce::String::fromUTF8 ("\xE2\x80\xA6"); // ellipsis
+    }
+
+    // Queued before the tool runs, so a slow one is on screen while it is
+    // happening rather than after.
+    void pushToolStart (const juce::String& name, const juce::String& args)
+    {
+        Line l { AiLog::Kind::step, name };
+        l.toolStage = 1;
+        l.toolName = name;
+        l.toolArgs = clampForCard (args);
+        const juce::ScopedLock sl (queueLock_);
+        queue_.push_back (std::move (l));
+    }
+
+    // Queued when it is over, and lands on the row the start made.
+    void pushToolDone (const juce::String& name, const juce::String& brief, int millis,
+                       bool failed, const juce::String& result)
+    {
+        Line l { AiLog::Kind::step, name };
+        l.toolStage = 2;
+        l.toolName = name;
+        l.toolBrief = brief;
+        l.toolResult = clampForCard (result);
+        l.millis = millis;
+        l.failed = failed;
+        const juce::ScopedLock sl (queueLock_);
+        queue_.push_back (std::move (l));
     }
 
     // One fragment of an answer that is still arriving. Queued like everything
@@ -2870,7 +3253,20 @@ private:
     // single thread, so it cannot issue a second request while one is running.
     FxBridge genBridge_;
 
-    struct Line { AiLog::Kind kind; juce::String text; bool append = false; };
+    struct Line
+    {
+        AiLog::Kind kind;
+        juce::String text;
+        bool append = false;
+
+        // A tool card arrives as two lines - the call and its outcome - and the
+        // second one edits the row the first one made. Stage 0 is an ordinary
+        // line and is handled exactly as it always was.
+        int toolStage = 0;              // 1 = started, 2 = finished
+        juce::String toolName, toolArgs, toolBrief, toolResult;
+        int millis = 0;
+        bool failed = false;
+    };
     juce::CriticalSection queueLock_;
     std::deque<Line> queue_;
     juce::String statusLine_;

@@ -203,9 +203,11 @@ namespace osui
             genMaxSeconds_ = s; save();
         }
 
-        // The AI page's chat shows only the answer by default; the tool steps
-        // behind it appear when this is on. Off is the default because the
-        // steps are the how, and the answer is the what.
+        // The AI page's chat shows the tool steps behind the answer when this is
+        // on. On by default, which it was not while those steps were plain grey
+        // lines: a step is now a card with the call's name, how long it took and
+        // what came back, and that is the record of what changed the synth
+        // rather than noise around the prose. Turn it off for the answer alone.
         bool aiShowProcess() const { return aiShowProcess_; }
         void setAiShowProcess (bool on)
         {
@@ -384,7 +386,7 @@ namespace osui
         juce::String aiKey_;
         std::vector<AiConnection> aiConnections_;
         std::vector<AiConnection> genConnections_;
-        bool aiShowProcess_ = false;
+        bool aiShowProcess_ = true;
         bool aiSettingsOpen_ = true;
 
         juce::String genEndpoint_;
