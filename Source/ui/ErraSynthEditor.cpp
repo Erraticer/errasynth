@@ -1654,6 +1654,11 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     tabs_.setColour (juce::TabbedComponent::outlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible (tabs_);
 
+    // Registered before the pages exist, because selecting one of them is what
+    // this listens for: buildPages() puts the first tab up, and ERRA_SYNTH_TAB
+    // may select another before the window is ever shown.
+    tabs_.getTabbedButtonBar().addChangeListener (this);
+
     // The engine owns the keyboard state and processKeyboardEvents() turns it
     // into notes, so this component makes sound without going through the host.
     keyboard_.setColour (juce::MidiKeyboardComponent::whiteNoteColourId,       juce::Colour (0xffe6e9ea));
@@ -1711,6 +1716,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 ErraSynthEditor::~ErraSynthEditor()
 {
     stopTimer();
+    tabs_.getTabbedButtonBar().removeChangeListener (this);
     setLookAndFeel (nullptr);
 }
 
@@ -1731,6 +1737,24 @@ void ErraSynthEditor::buildPages()
     // offer a second, always-visible copy of all seventy of them.
     for (const auto& source : proc_.modulationSources())
         claim (osui::dockLayoutFor (source));
+
+    // ---- AI -----------------------------------------------------------------
+    //  First, because the tab order in this function is the tab order on
+    //  screen, and the page this instrument is now built around belongs at the
+    //  front of it - it is also the page the editor opens on.
+    //
+    //  A chat that can drive the synth. The model's tool calls go through the
+    //  same dispatcher the TCP clients use, so every guard that applies to a
+    //  script applies to it too; the page talks to the server object the
+    //  processor already owns, so without it there is nothing to offer and the
+    //  tab is simply absent. Being first is what makes this harmless rather
+    //  than awkward: with no control server the first tab is OSC again, not a
+    //  blank space where AI would have been.
+    if (auto* server = proc_.getControlServer())
+    {
+        aiPage_ = new osui::AiPage (proc_, *server);
+        tabs_.addTab ("AI", osui::kPageBg, aiPage_, true);
+    }
 
     // ---- OSC ---------------------------------------------------------------
     //  The train: four columns - OSC 1..3 and the merged FILTER pair - all on
@@ -1898,18 +1922,6 @@ void ErraSynthEditor::buildPages()
         pages_.push_back (&settingsPanel_->page());
     }
 
-    // ---- AI -----------------------------------------------------------------
-    //  A chat that can drive the synth. The model's tool calls go through the
-    //  same dispatcher the TCP clients use, so every guard that applies to a
-    //  script applies to it too; the page talks to the server object the
-    //  processor already owns, so without it there is nothing to offer and
-    //  the tab is simply absent.
-    if (auto* server = proc_.getControlServer())
-    {
-        aiPage_ = new osui::AiPage (proc_, *server);
-        tabs_.addTab ("AI", osui::kPageBg, aiPage_, true);
-    }
-
     // ---- USER MODULES -------------------------------------------------------
     //  The bench for the wasm module path: load a .wasm, turn its knobs, hear
     //  it. Unlike AI this tab is unconditional - it needs nothing but the
@@ -1964,6 +1976,29 @@ void ErraSynthEditor::timerCallback()
     }
 }
 
+bool ErraSynthEditor::dockAppliesToCurrentPage() const
+{
+    // Everything in the dock is used by dragging it: a curve or a chip onto a
+    // control, which is the one gesture the whole editor is arranged around.
+    // The AI page is a conversation - it has no control to drop onto, and the
+    // model's changes arrive as parameter moves rather than as cells - so on
+    // that page the dock is the source half of a gesture with nowhere to land,
+    // sitting on the one page whose entire content is a list that wants the
+    // height. 256px of instrument nobody can act on is not worth a scrollbar.
+    //
+    // The keyboard is not part of this decision. You go to the AI page to hear
+    // what it did, and that means keys under your fingers while you read.
+    return aiPage_ == nullptr || tabs_.getCurrentContentComponent() != aiPage_;
+}
+
+void ErraSynthEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
+{
+    // Only one thing is listened to, and it fires on every tab click: the band
+    // at the bottom changes with the page, so the layout has to be re-run.
+    if (source == &tabs_.getTabbedButtonBar())
+        resized();
+}
+
 void ErraSynthEditor::resized()
 {
     // The page is not "whatever is left over" any more. Bar, tabs, dock and
@@ -1983,7 +2018,18 @@ void ErraSynthEditor::resized()
     // rather than below it because it is part of the instrument, not part of
     // the input: everything that is edited is above the keys, and the keys are
     // the one strip that never has anything under it.
-    dock_.setBounds (r.removeFromBottom (osui::metrics::kDockHeight));
+    //
+    // Not every page wants it - see dockAppliesToCurrentPage() - and the band
+    // is only taken on the pages that do, so the page that does not want it
+    // gets the height rather than a hole the height of the dock. The keyboard
+    // is deliberately not part of this: it is the input rather than the
+    // instrument, and hearing what the model just did is the point of the page
+    // that hides the dock.
+    const bool dockHere = dockAppliesToCurrentPage();
+    dock_.setVisible (dockHere);
+
+    if (dockHere)
+        dock_.setBounds (r.removeFromBottom (osui::metrics::kDockHeight));
 
     r.setHeight (juce::jmax (120, r.getHeight()));
     tabs_.setBounds (r);

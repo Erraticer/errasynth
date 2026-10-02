@@ -605,11 +605,65 @@ worktree 一旦重建就没了。搬不搬由学博定（见文末选项）。
 
 Seeding 的 `aiConnections` 是 `openrouter.ai/api/v1` 与 `127.0.0.1:11434`，**没有复制学博的 key**。
 
+## AI 页去掉 dock；AI 成为第一个页签（2026-10-02 本轮）
+
+学博的观察：AI 页底部那三块（ENVELOPES / LFOs / RANDOMS）在这一页没用，**钢琴留下**，
+并且 **AI 要做第一个 tab**。
+
+### 依据（为什么这判断是对的，不是口味）
+
+- dock 在这个编辑器里的**唯一职责是"被拖的来源"** —— 曲线或芯片拖到参数格子上
+  （`ModSourceDock` 里 `blocks_` + `chips_`，后者就是 `MAC 1…VEL` 那排）。
+  AI 页**一个可落点的参数格子都没有**，所以那个手势在 AI 页无处落地。
+- dock 的代价是 **256px = 整窗 36.5%**（`kDockHeight` 常数推导，非目测），
+  而 AI 页的可用高度本来就是全部页面里最紧的（按 `AiPage::resized()` 逐行减，
+  对话记录只剩 ~160px，比 dock 还矮）。
+- 钢琴留下是因为性质不同：**键盘是"输入"，dock 是"乐器"**。去 AI 页就是为了听它做了什么。
+
+### 落地（2 文件 +71/−14）
+
+| 位置 | 改动 |
+|---|---|
+| `ErraSynthEditor.h` | 基类加 `private juce::ChangeListener`；声明 `changeListenerCallback` / `dockAppliesToCurrentPage` |
+| `ErraSynthEditor.cpp` | 构造里 `tabs_.getTabbedButtonBar().addChangeListener(this)`（**在 buildPages 之前**，这样 `ERRA_SYNTH_TAB` 选的页也算数）；析构 remove；`resized()` 只在需要时 `removeFromBottom(kDockHeight)` + `setVisible`；`buildPages()` 把 AI 段**移到最前** |
+
+**为什么用 ChangeListener**：`tabs_` 是裸 `juce::TabbedComponent` 而非子类，
+没有 `currentTabChanged` 可 override；但它的 `TabbedButtonBar` 继承 `ChangeBroadcaster`
+（JUCE `juce_TabbedButtonBar.h:162`），于是变更广播就是现成钩子。
+`sendChangeMessage` 是**异步**的，所以构造期不会在成员就绪前回调。
+
+**为什么移动代码而不是 `addTab(..., insertIndex=0)`**：本文件约定
+**函数内的书写顺序 = 屏幕上的页签顺序**；用魔数索引会把顺序藏起来，下一个改页签的人会踩。
+AI 段**不 claim 任何参数**（`claimed` 集合与它无关），所以移动零语义风险。
+AI 页**不在任何 sync 循环里**（`aiPage_` 只被创建，不 push 进 `pages_`/`modulePages_`… ），也无关。
+
+**为何"在最前"还顺带变成默认落点**：`TabbedComponent` 默认选 index 0 ⇒ 打开就是 AI。
+这正是"第一个 tab"的自然结果，不是额外加的行为。**若想开在 OSC，一行即可（未做，等学博定）。**
+AI 页是**有条件**的（无 control server 就没有它）——排在最前反而干净：没有它时第一个就是 OSC，
+不会留一个空位。
+
+### 验证
+
+| # | 判据 | 结果 |
+|---|---|---|
+| 1 | `_ws/_syntax_check_aiPage.py`（借 `C:/osb` 的 ninja 命令行编 `ErraSynthEditor.cpp`） | `exit=0 errorC=0 object=True` ✔ |
+| 2 | `D:/osb-ws_agent-preset` 增量构建三目标 | `sa=0 vst3=0 vst=0`，三日志 `errorC=0 LNK=0` ✔ |
+| 3 | AI 页抓图（默认落点） | AI 页签在最左且选中；**三块曲线全无**；钢琴在；对话区 ~160 → **~440px** ✔ |
+| 4 | OSC 页抓图（对照） | dock 完整（含 `MAC 1…VEL` 芯片行），键盘在 ⇒ **其它页零影响** ✔ |
+| 5 | `sync-build.sh` 装机 | 5 项 `OK` + `all destinations match`；备份 `20261002-135959` ✔ |
+
+### 未做 / 留给下轮
+- **没做折叠**。学博要的是"AI 页不需要"，做成"AI 页不出现、其它页原样"就够了；
+  折叠（可展开的把手）是更大的改动，且会引入"可见但我不需要"的中间态。
+- 音频生成那行（`openspeech.bytedance.com` + `seed-audio-1.0`）**按学博指示先不动**。
+
 ## 已裁决（学博拍板，别回退）
 
 | 决策 | 结论 | 理由 |
 |---|---|---|
 | `settingsSummary()` 的 `[anthropic]` 方言标记 | **留** | preset 只覆盖已知地址；输入框是自由文本，手改地址时这是唯一能看出"地址被读成哪个方言"的地方。它预测的失败（key 走错头）看起来像服务端问题，不像语法问题——正因如此才需要显式显示 |
+| AI 页的 dock | **整块不显示，键盘留** | dock 的唯一职责是"被拖的来源"（`blocks_` + `chips_`），AI 页没有可落点的参数格子；256px 给对话记录（~160 → ~440px）。键盘是输入不是乐器，去 AI 页就是为了听 |
+| 页签顺序 | **AI 在最前**（也即默认落点） | 学博 2026-10-02 指定。函数内书写顺序 = 屏幕顺序，不用 insertIndex 魔数 |
 
 > 一度考虑过删掉它（理由：P0 加了 4 个一键填充后用户已知自己选了什么，
 > 且与"信息最小化"偏好可能冲突）。**已否决**：一键填充覆盖不到手改地址的场景。
