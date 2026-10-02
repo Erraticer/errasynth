@@ -224,8 +224,15 @@ public:
     //  part is a vital::VoiceState (1 attack, 2 hold, 3 decay, 4 release) and
     //  the fraction is the position inside that stage. The view maps it onto
     //  the timeline it draws, exactly like vital's EnvelopeEditor does.
+    //
+    //  samplePhase decodes "sample_phase" the same way lfoPhase does - it is
+    //  written by the sample source with the same packed encoding, and is the
+    //  readout vital's own SampleViewer animates from. It is a position inside
+    //  the sample, 0..1, so the view multiplies it by the sample's length in
+    //  milliseconds rather than treating it as a cycle.
     float lfoPhase (int index);
     float envPhase (int index);
+    float samplePhase();
     bool voicesActive();       // at least one voice is sounding
 
     // ---- external control (see ControlServer.h) ----

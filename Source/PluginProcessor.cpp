@@ -448,6 +448,40 @@ float ErraSynthAudioProcessor::envPhase (int index)
     return phase;
 }
 
+float ErraSynthAudioProcessor::samplePhase()
+{
+    if (vital == nullptr)
+        return -1.0f;
+    auto* engine = vital->getEngine();
+    if (engine == nullptr)
+        return -1.0f;
+    const auto* status = engine->getStatusOutput ("sample_phase");
+    if (status == nullptr)
+        return -1.0f;
+
+    const float encoded = status->value()[0];
+    if (status->isClearValue (encoded))
+        return -1.0f;
+
+    // Same packed word as the LFO phases, so the same undo: the integer part is
+    // the playing voice and the fraction is the position times 0.9. The floor
+    // strips the voice, and it also makes a note-free but still-running sample
+    // decode unchanged - the sample source writes the word whether or not a key
+    // is held, and a bouncing sample is mirrored, so the position travels back
+    // down the same way vital's SampleViewer draws it.
+    const float fraction = encoded - std::floor (encoded);
+    const float phase = fraction * (1.0f / 0.9f);
+
+    // Exactly zero is the idle word, not a playhead resting on the first
+    // sample: the source holds sample_index_ at 0 with nothing playing, which
+    // is indistinguishable from "at the start" in the fraction. Vital's viewer
+    // draws nothing there for the same reason. A transient zero at a real
+    // sample start costs one poll of the cursor, not a wrong reading.
+    if (phase <= 0.0f)
+        return -1.0f;
+    return juce::jlimit (0.0f, 1.0f, phase);
+}
+
 bool ErraSynthAudioProcessor::voicesActive()
 {
     if (vital == nullptr)

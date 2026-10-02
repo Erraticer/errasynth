@@ -2264,6 +2264,18 @@ namespace osui
 
         void syncFromEngine() override
         {
+            // The playback position is read before every early return below.
+            // The cursor has to keep sweeping on ticks where the sample itself
+            // has not changed - that is the whole difference between a playhead
+            // and a marker. Same readout, same packed encoding and same idle
+            // value (-1) as the LFO views above.
+            const float phase = proc_.samplePhase();
+            if (phase != phase_)
+            {
+                phase_ = phase;
+                repaint();
+            }
+
             auto* sample = proc_.engine().getSample();
             if (sample == nullptr)
                 return;
@@ -2323,17 +2335,34 @@ namespace osui
             if (peaks_.empty() || r.getWidth() < 4.0f || r.getHeight() < 6.0f)
                 return;
 
+            const float totalMs = shownRate_ > 0
+                                ? 1000.0f * (float) shownLength_ / (float) shownRate_ : 0.0f;
+
+            // The ruler takes a strip off the bottom of the picture, and only
+            // when there is both something to scale and height to spare. The
+            // same view sorts into a dock tile a few dozen pixels high, where
+            // an axis would eat the waveform it is meant to describe.
+            auto wave = r;
+            juce::Rectangle<float> strip;
+            if (totalMs > 0.0f && r.getHeight() >= kAxisMinPlotH)
+            {
+                strip = r.withTop (r.getBottom() - kAxisStrip);
+                wave = r.withTrimmedBottom (kAxisStrip);
+            }
+
             const int n = (int) peaks_.size();
-            const float midY = r.getCentreY();
-            const float halfH = r.getHeight() * 0.46f;
+            const float midY = wave.getCentreY();
+            const float halfH = wave.getHeight() * 0.46f;
             auto ampAt = [&](int i) { return juce::jlimit (0.0f, 1.0f, peaks_[(size_t) i]); };
+            // The waveform and the ruler share this mapping, so a tick and the
+            // sample it labels line up by construction rather than by luck.
             auto xAt = [&](int i)
             {
-                return r.getX() + r.getWidth() * (float) i / (float) juce::jmax (1, n - 1);
+                return wave.getX() + wave.getWidth() * (float) i / (float) juce::jmax (1, n - 1);
             };
 
             g.setColour (osui::kBody.withAlpha (0.35f));
-            g.drawHorizontalLine ((int) midY, r.getX(), r.getRight());
+            g.drawHorizontalLine ((int) midY, wave.getX(), wave.getRight());
 
             juce::Path p;
             p.startNewSubPath (xAt (0), midY - ampAt (0) * halfH);
@@ -2347,13 +2376,108 @@ namespace osui
             g.fillPath (p);
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.0f));
+
+            if (! strip.isEmpty())
+                drawTimeAxis (g, strip, totalMs);
+
+            // The playhead, as a plain vertical line - the same one the LFO and
+            // envelope views sweep, so a moving line reads the same everywhere
+            // in this editor. Drawn over the full plot, ruler included, so the
+            // line also answers "where am I on the scale" without a second
+            // marker; phase_ of -1 means nothing is sounding and nothing is
+            // drawn at all.
+            drawTimeCursor (g, r, phase_ < 0.0f ? -1.0f
+                                                : r.getX() + r.getWidth() * phase_, accent_.base);
         }
 
     private:
+        // The scale under the waveform: round millisecond values, so that the
+        // numbers a player reads off the picture are the ones a person says out
+        // loud. A 1-2-5 ladder rather than an even division, for that reason.
+        static float niceStep (float totalMs, int maxDivs)
+        {
+            static constexpr float kLadder[] = { 1.0f, 2.0f, 5.0f, 10.0f, 20.0f, 25.0f, 50.0f,
+                                                 100.0f, 200.0f, 250.0f, 500.0f, 1000.0f,
+                                                 2000.0f, 2500.0f, 5000.0f, 10000.0f,
+                                                 20000.0f, 30000.0f, 60000.0f };
+            constexpr size_t kCount = sizeof (kLadder) / sizeof (kLadder[0]);
+            const float raw = totalMs / (float) juce::jmax (1, maxDivs);
+            for (size_t i = 0; i < kCount; ++i)
+                if (kLadder[i] >= raw)
+                    return kLadder[i];
+            return kLadder[kCount - 1];
+        }
+
+        // A spine along the waveform's bottom edge, a tick per step, and the
+        // numbers only when the spacing leaves room for them. Too narrow for
+        // the numbers, the ruler keeps its ticks and drops the text: unlabelled
+        // graduations still say "this is time", where overlapping digits say
+        // nothing at all.
+        void drawTimeAxis (juce::Graphics& g, juce::Rectangle<float> strip, float totalMs) const
+        {
+            if (totalMs <= 0.0f || strip.getWidth() < 32.0f)
+                return;
+
+            const int maxDivs = juce::jlimit (2, 12, (int) (strip.getWidth() / 88.0f));
+            const float step = niceStep (totalMs, maxDivs);
+            if (step <= 0.0f)
+                return;
+
+            const bool labels = step * (strip.getWidth() / totalMs) >= kAxisLabelMinSpacing;
+
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) strip.getY(), strip.getX(), strip.getRight());
+
+            constexpr int kMaxTicks = 16;
+            float tickX[kMaxTicks];
+            int tickCount = 0;
+            for (float t = 0.0f; t <= totalMs + 1.0e-3f && tickCount < kMaxTicks; t += step)
+                tickX[tickCount++] = strip.getX() + strip.getWidth() * (t / totalMs);
+
+            const float tickBot = strip.getY() + kAxisTickH;
+            g.setColour (osui::kBody.withAlpha (labels ? 0.5f : 0.38f));
+            for (int i = 0; i < tickCount; ++i)
+                g.drawVerticalLine ((int) tickX[i], strip.getY(), tickBot);
+
+            if (! labels)
+                return;
+
+            // The unit tag owns the right end, so a number that would land
+            // under it is dropped rather than drawn through it.
+            constexpr float kUnitW = 16.0f;
+            const float labelLimit = strip.getRight() - kUnitW;
+
+            g.setFont (osui::labelFont (8.5f));
+            g.setColour (osui::kBodyText.withAlpha (0.75f));
+            for (int i = 0; i < tickCount; ++i)
+            {
+                const juce::String text (juce::roundToInt (step * (float) i));
+                auto area = juce::Rectangle<float> (juce::jmax (20.0f, 6.0f * (float) text.length()),
+                                                    kAxisLabelH)
+                                .withCentre ({ tickX[i], tickBot + kAxisLabelH * 0.5f });
+                if (area.getRight() > labelLimit)
+                    continue;
+                if (area.getX() < strip.getX())
+                    area.setX (strip.getX());
+                g.drawText (text, area, juce::Justification::centred, false);
+            }
+
+            g.setColour (osui::kBodyText.withAlpha (0.5f));
+            g.drawText ("ms", strip.withTrimmedLeft (strip.getWidth() - kUnitW),
+                        juce::Justification::centredRight, false);
+        }
+
+        static constexpr float kAxisStrip = 14.0f;          // spine + ticks + numbers
+        static constexpr float kAxisTickH = 4.0f;           // how far a tick drops
+        static constexpr float kAxisLabelH = 10.0f;         // the number's own box
+        static constexpr float kAxisLabelMinSpacing = 34.0f;
+        static constexpr float kAxisMinPlotH = 40.0f;       // shorter: no ruler at all
+
         std::vector<float> peaks_;
         int shownLength_ = -1;
         int shownRate_ = -1;
         juce::String shownName_;
+        float phase_ = -1.0f;        // the engine's position in the sample, -1 idle
     };
 
     // ========================================================================
