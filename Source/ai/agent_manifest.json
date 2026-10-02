@@ -1,0 +1,44 @@
+{
+  "_comment": [
+    "The single source of truth for the agent's knowledge: which documents ship,",
+    "and which parameter family each one owns. Source/ai/AgentKnowledge.h reads",
+    "the index out of this, CMake compiles the files in with juce_add_binary_data,",
+    "and tools/validate_agent_docs.py checks it against the files before the build.",
+    "",
+    "Adding a document is two steps: put the .md where its type belongs, add a",
+    "line here. tools/gen_agent_embedded.py turns this list into the symbol table,",
+    "so no C++ changes and no hand-written symbol names.",
+    "",
+    "'scope' is the list of parameter prefixes the document owns. It is what the",
+    "drift check reads to answer 'the engine changed, which documents are now",
+    "lying?'. A trailing * is decorative - every entry is a prefix."
+  ],
+
+  "version": 1,
+
+  "docs": [
+    {
+      "id": "system",
+      "file": "prompts/system.md",
+      "type": "prompt"
+    },
+    {
+      "id": "oscillators",
+      "file": "skills/reference/oscillators.md",
+      "type": "reference",
+      "scope": ["osc_1_*", "osc_2_*", "osc_3_*", "sample_*"]
+    },
+    {
+      "id": "make_a_pad",
+      "file": "skills/howto/make_a_pad.md",
+      "type": "howto",
+      "scope": []
+    },
+    {
+      "id": "modulation",
+      "file": "skills/explanation/modulation.md",
+      "type": "explanation",
+      "scope": []
+    }
+  ]
+}

@@ -1,0 +1,535 @@
+# WS_NOTE · ErraSynth·Muse（ws/agent-preset）
+
+> 分支 `ws/agent-preset` ｜ worktree `D:\errasynth-ws\agent-preset` ｜ 合并顺序 2
+> 基线 `baseline-20260929` = `1d1419d`（worktree 开工时 HEAD，`git status` 干净）
+> 开工日期：2026-09-29
+
+## 本线目标（任务卡 WS-B，含原 WS-D）
+
+一个对话 agent 调两类工具：**控制参数**（generate_preset）／**调音频模型**
+（import_wavetable、generate_wavetable）。AI 走 **BYOK 云端 API**，验证闭环纯本地。
+
+| # | 交付物 | 状态 |
+|---|---|---|
+| 1 | `AIProviderLayer`（BYOK；OpenAI 兼容 + Anthropic + Gemini + 自定义 baseURL） | 🟢 **含 P0 易用性补齐 + L3 反馈层，四层验证全绿**；**待主控构建+装机** |
+| 2 | `generate_preset`（文字→预设 JSON，活参数白名单） | ⬜ 未开工 |
+| 3 | `import_wavetable`（任意音频→波表，MVP 零 API） | ⬜ 未开工 |
+| 4 | `generate_wavetable`（文生音频云 API→波表，后挂） | ⬜ 未开工 |
+| 5 | headless 渲染→音频分析→自动修正闭环 | ⬜ 未开工 |
+
+## 当前状态
+
+🟡 **in-progress（2026-10-01）** — 交付物① + P0 + L3（错误翻译/流式）+ L4（撤销）
++ **agent 知识层（L0 人格 / L1 领域文档 + 校验器 + `load_skill`）** 代码完成，
+离线四层自验 + **本线自建一次性构建树全量编过**，**未装机、未跑验收**。
+
+## 体验分层的推进顺序（学博已确认按此顺序做）
+
+| 层 | 内容 | 状态 |
+|---|---|---|
+| L1 连接层 | baseURL / model / key 填得进去 | 🟢 已提交（`d15eb91`） |
+| L3 反馈层 | 错误说人话 + 流式输出 | 🟢 已提交（`2fd6855`） |
+| **L4 可信层** | **撤销（`generate_preset` 的前置条件）** | 🟢 **本轮完成** |
+| L3 第二半 | 本轮改动汇总（"这次改了这 5 个"） | ⬜ |
+| L2 信任层 | 对话落盘、key 存放说明 | ⬜ |
+| L5 成果层 | 交付物②③④ | ⬜ |
+
+排序理由：**下面的层不成立，上面的层就没意义** —— 连不上的人用不到 `generate_preset`。
+而 L3 排在最前是因为它最便宜且立刻能被感知；L4 必须和②一起做，否则 AI 一次改十几个参数、
+用户按下去难听却没有撤销，第二次就不敢按了。
+
+## L3：从"会填"到"看得懂"（本轮）
+
+两件小事，都落在协议层（纯逻辑、可离线断言），`AiPage.h` 只加薄接线。
+
+### 1. 错误翻译（`describeFailure` / `describeUnreachable` / `describeNonJson`）
+
+原来直接把服务端原话甩给用户：
+
+```
+HTTP 401: {"error":{"message":"Incorrect API key provided: sk-...","type":"..."}}
+```
+
+问题不是难听，是**它指错了嫌疑人**：`Incorrect API key provided` 对过期 key、对别的服务的 key、
+对尾随换行的 key 都会出现，三种情况它都在指控用户。而且用户分不清哪半是诊断、哪半是管道。
+
+现在拆成三段，按人读的顺序拼：**发生了什么（用用户的词）→ 服务端自己的那句话 → 该做什么**。
+
+| 状态 | 用户看到的 |
+|---|---|
+| 401（付费地址） | `the key was rejected (401): Incorrect API key provided: sk-x` + `check the key for api.openai.com, or switch to a local server` |
+| 401（**本地**地址） | `this service wants a key (401)` + `paste a key for 127.0.0.1:8080` ← 本地不该指控用户 |
+| 404 | 报**实际请求的地址**（`.../v1/chat/completions`），因为补路径是 404 的常见原因 |
+| 429 | `too many requests, or the quota is used up (429)` + 指向 host 的套餐 |
+| 5xx | `the service failed (500)` + `this is on their side` |
+| 连不上 | 本地地址问"本地服务起了吗"，远程问"网络/地址" |
+| 200 非 JSON | `the address answered, but not like an API (not JSON)` + 指向代理/网页 |
+
+三个方言的 `error.message` 形状不同但位置相同，`serverMessage()` 统一挖；`detail`/`message`
+兜底那些不这么包的转发服务。**不搬错误类型串**（`invalid_request_error`）：那是服务端的词汇表，
+不是用户的；状态码保留，因为支持工单会问它。
+
+### 2. 流式输出（`feedStream` + `StreamState`）
+
+一次补全要几秒到几十秒，期间页面只能显示 `waiting for the model [...]...` ——
+**和"请求已经死了"长得一模一样**，唯一的分辨办法是再等更久，而那恰好是人最不擅长的。
+流式把这个歧义直接消掉：答案在被写出来的过程中就能读。
+
+解码器放协议层的理由和出门翻译一样：**纯逻辑，而且它错起来只在换成 Gemini 那天才看得见**。
+
+三个方言的差异，每一条都是坑：
+
+| 方言 | 坑 |
+|---|---|
+| OpenAI | 工具调用**分片**到达（按 index），`arguments` 是一段字符串，**必须拼完才是合法 JSON** |
+| Anthropic | 事件式；id/name 在 `content_block_start` 里只announce一次；arguments 走 `input_json_delta` 分片 |
+| Gemini | 整块 `parts` 到达 ⇒ arguments **必须赋值而不是追加**，否则重复一块就翻倍 |
+
+`StreamState::callAt(slot)` 按**provider 自己的 index** 索引，不按 vector 位置 ——
+Anthropic 的 index 数的是 *content block*，前面有个 text block 时工具调用是 block 1，
+按位置索引会把它塞到 slot 0 而顶掉文字。
+
+结束方式三家也不同：OpenAI `data: [DONE]`、Anthropic `message_stop`、Gemini 直接断。
+
+**非 SSE 回退**：服务器忽略 `stream: true` 时回一个普通 JSON 对象。此时 `sawEvent == false`，
+`AIProvider` 把整段 body 当普通回复重新解析 —— 所以「加了流式」不会让任何一台服务器丢答案。
+
+`AIProvider` 侧：`complete()` / `completeStreaming()` 都转发给私有的 `send(...)`，
+逐行读、按 `\n` 切帧、残行带到下一次读。`[DONE]`/`message_stop` 一到就主动结束，
+不等 socket close（否则每次回复白等一个往返）。
+
+UI 侧：`AiLog::extendLast()` —— **续写最后一行而不是新起一行**，否则逐词到达的答案会变成一列单词。
+队列的 `Line` 加了 `append` 标记走同一条消息线程通道。每轮 `sawDelta_` 清零，
+避免"流式 + 工具调用"时下一轮的文字被追加到上一轮已经显示的那段后面。
+
+## L4：撤销（本轮）
+
+### 两个已拍板的决定，和它们换来了什么
+
+| 决定 | 含义 | 换来什么 |
+|---|---|---|
+| **A2 粒度** | 一个用户请求 = 一步（不是每个 `set` 一步） | 一次预设十几个参数，用户按一次就回到原处；符合"我刚才让它做的事"的心智 |
+| **B2 结构** | 存**整份**参数快照 + 整份调制接线（不是"只记被改的前值"） | 才敢保证"撤销后和之前一模一样"——而这正是用户敢按按钮的唯一理由 |
+
+### 一个必须说清的语义：撤销回到"这一轮开始前"
+
+**不是**"只撤销模型自己写的那几个值"。用户在模型的这一轮之后手拧了一个旋钮，撤销会把它一起还原。
+这是全量快照的必然形状，也是 B2 的价格；换来的是"你不喜欢的那个预设不留一点自痕迹"。
+已写成断言（`undo: a control changed after the turn is put back too`），不是口头约定。
+
+### 覆盖边界（诚实清单）
+
+| 能还原 | 说明 |
+|---|---|
+| 控制表全部条目 | 走 `setMany`，**和 AI 写参数完全同一条路**（钳位、听觉保护、参数表都在里面） |
+| 调制接线（source→destination + 每条的 depth/bipolar/stereo/bypass/power） | 走 `mod disconnect` / `connect` / `set` |
+
+| 不能还原 | 为什么 | 怎么处理 |
+|---|---|---|
+| `library_wavetable_load` 载入的样本 | 样本存在引擎里，**没有任何控制名指向它** | `toolLeavesTrace()` 点名，撤销条显示 `(partial)`，日志里明说"那个波表还载着" |
+| `preset_load` 带进来的波表 | 同上（`importPreset` 会换波表） | 同上 |
+| `generate_sample` 生成的样本 | 同上 | 同上 |
+
+**为什么不用现成的 `getStateInformation` 全量 blob**：它带全部波表的采样数据，
+一份就几 MB（本方案几 KB），必须在消息线程取，而且是**整体替换**——它没法在动手前告诉你"我准备改 12 个值"，
+而那正是撤销条上那行字的用途。预设扫描用它是对的（要的就是"原封不动还原"），撤销不是同一个问题。
+
+### 一条最容易写错、也最贵的规则：接线按**名**还原，不按槽号
+
+槽号在矩阵被重接之后**就不代表同一个连接了**——`modulation_3_amount` 换个接线就是另一条。
+所以每条链接靠 `source`/`destination` 还原（`mod set` 接受成对寻址），而 `modulation_<n>_*`
+**只在重建后仍代表同一条时才按值写**。
+
+具体规则：重建把矩阵自下而上填满，所以它占用的槽是 `1..n`；这 `n` 个槽的旋钮交给 `mod set`，
+**n 以上**的槽保持空着、照常按值还原——顺手把"某个 connect 在空槽上留下的旋钮值"清掉。
+`_ws/_ai_provider_test.cpp` 里有个 `FakeEngine` 专门证明这条：**快照→改动→还原→逐字段比对相等**，
+三种场景（加链接 / 重接链接 / 清空矩阵）全部精确回到原样。
+
+### 快照是惰性的，所以"只问不做"的一轮不留按钮
+
+在**本轮第一个会改状态的工具**执行前才取快照（`toolMutates()` 分类 19 个工具）。
+只读的一轮从不取快照 ⇒ 不会因为问了一句"你能做什么"就冒出一个按下去没反应的撤销条。
+`run()` 收尾时与当前状态比对，**没有差异就不压栈**。
+
+### UI：`undoBar_`
+
+只在栈非空时出现（`addChildComponent`，和 `genBar_` 同一范式），所以它**在不在**本身就回答了
+"刚才那轮到底改了没有"。文案 `undo: 12 controls, 1 mod link`；模型还在跑时**禁用**
+（正在写的这一步还没写完，撤一半不是撤销）。栈上限 20 步。
+
+### ⚠ 本轮顺手抓到的**严重缺陷**：AI 页在第一次"纯文字回答"之后就死了
+
+不是我本轮引入的逻辑，是**我在 P0 那轮写的**。查 `stopping_` 时发现：
+
+`setStopping(false)` 只出现在 `run()` 的**尾部**，而 `run()` 有**两个 `return`**——
+其中一个正是"模型直接给文字、没有工具调用"这条**最常见的路径**。于是：
+
+```
+stopping_ 永远为真
+  → 按钮一直显示 STOP（哪怕线程早已结束）
+  → 下一次点击走 stopWork() 而不是 send()
+  → stopWork() 里 send_.setEnabled(false)
+  → 之后没有任何代码会重新启用它 ⇒ 页面永久不可用，直到重建插件窗口
+```
+
+而 `setStopping(false)` 上方原来的注释恰好写着"the button never stays on STOP"——**意图如此，实现没做到**。
+那些跳过清理的出口，正是没人会想到去测的那些。
+
+**修法**：把收尾（`abort()` / `setStopping(false)` / 定案撤销步）收进 `run()` 顶部的 RAII 守卫
+（局部结构体 `OnExit`），**四个出口一次覆盖**；控件那半边改走 `callAsync` 回消息线程
+（原来那句"能在工作线程里直接动控件"只是因为它几乎从不执行）。顺带把撤销条的启用状态也绑上。
+
+> 这个缺陷四层离线验证**全都测不到**——它们都不跑 UI。它落在主控的构建/装机/验收那一步。
+> 建议验收里加一条：**连续发两条纯文字消息**（不触发工具），确认按钮回到 SEND 且仍可发。
+
+## P0：让①从"能用"到"用户会填"
+
+评估①的**用户路径**后补的 4 件事（都在 `AiPage.h` + `AiProviderProtocol.h` 内）：
+
+| 补的东西 | 解决的用户问题 |
+|---|---|
+| `ConnectionHint` 空态引导面板 | 打开 AI 页看到一片空白输入框，不知道该填什么 |
+| `PresetRow`：4 个 provider 一键填充（local / openai / anthropic / gemini） | 要手打 baseURL + model + 前缀，四个都记不住 |
+| `TEST` 按钮（复用 `provider.complete()` 发一句 `hi`） | 填完不知道对不对，只能发一条真消息试错 |
+| `SEND` → `SEND/STOP` 双态按钮 | 模型慢的时候整个页面卡死，只能关窗口 |
+
+**关键设计**：presets 结构体**故意没有 key 字段**——一键填充只填地址和模型名，
+key 必须用户自己粘。省得"一键"把一个共享 key 填进别人的机器。
+
+### ⚠ P0 期间抓到并修掉的真实缺陷（STOP 不生效）
+
+`abort()` 第一版**真的不工作**，是新增的真实 socket 测试抓到的。排查过程与结论：
+
+| 步骤 | 观察 | 结论 |
+|---|---|---|
+| 1 | 新 live check：`abort()` 后仍等 8.5 s | 复现 |
+| 2 | 加时间戳探测 `createInputStream` | 阻塞 **30 s 全在这里**，`read()` 只用 0 ms |
+| 3 | 查 stub：`/slow` 把**响应头也拖到最后才发** | **stub 错了，不是代码错了** —— 真实 LLM 是"头立刻发、body 慢慢流" |
+| 4 | 修 stub（头先发），重测 | `createInputStream` **59 ms 返回**，阻塞确实在 `read()` |
+| 5 | 再测 `cancel()` | **104 ms 解除阻塞** —— JUCE 头文件没骗人 |
+
+**根因**：原来的"阻塞在 connect"是**测试桩的失真**。代码本身的 `cancel()` 机制从一开始就是对的。
+同时发现我一度引入的"分块读"改动**是错的方向**（`read()` 会返回 0，被当成 EOF 提前退出），
+已回退为 `readBody()`：分块读 + 块间查 `aborted_` 标志 + 收尾再查一次
+（避免"取消落在最后一个块"时把残缺 body 当完整回复交出去）。
+
+**留下来当资产的东西**：`_ws/_cancel_probe.cpp` —— 单独隔离验证
+"`createInputStream` 快不快 / `cancel()` 灵不灵"的探针。下次再怀疑停止机制，直接跑它，不用猜。
+
+## L0/L1：agent 的知识从 C++ 字符串搬到文档（2026-10-01 本轮）
+
+**问题**：`AiPage::systemPrompt()` 是一段 C++ 字符串字面量。写一段话没问题，写"调制规则 +
+每个振荡器的参数表 + 常见音色怎么做"就错了 —— 那句话**每次请求都要付费**（问不问它都要付）、
+改它要动两个人都在编的头文件、长过一屏之后没人分得清哪句还成立。`AiPage.h` 里那条指向
+"pitfalls 文件"的悬空注释就是活例：**知识写进注释，然后丢掉**。
+
+**方案**：知识搬到文件，问题变成"什么留在 prompt 里"。答案：**人格 + 索引**。
+
+| 层 | 内容 | 何时进 prompt |
+|---|---|---|
+| **L0 人格** | 模型**是**什么：工具词汇、单位、控制族 | 永远 |
+| **L1 领域文档** | 参数表 / 怎么做 / 音色配方 / 原理 | 模型**按名字要**的时候（`load_skill`） |
+
+常驻 prompt 的开销因此只随文档**条数**增长，**不随正文长度增长** —— 第十篇便宜，第一百篇也便宜。
+**不用向量检索**：模型读一份标题列表然后点名，是一个能被追责的决定；相似度检索的失败是无声的。
+
+四类文档，因为它们的**坏法不同**：
+
+| 类型 | 是什么 | 能机检到哪一步 |
+|---|---|---|
+| `reference` | 参数是什么（**必带 `scope`**） | **全文**：正文里反引号的参数名不在引擎参数表里就是 typo（`--params`） |
+| `howto` | 有序动作 | 结构可检，数值必须真实 |
+| `recipe` | 音色＝一组设定 | 值可校验 ⇒ 可回放 |
+| `explanation` | 原理 | **完全不能机检** ⇒ 最该少写的一类 |
+
+外加第五种 `prompt`＝人格，全树唯一一份。
+
+`Source/ai/agent_manifest.json` 是**单一真源**（文件、类型、scope）；`tools/gen_agent_embedded.py`
+按 JUCE 的符号规则**算出**符号（不手写）生成编进 exe 的表；`tools/validate_agent_docs.py` 是门禁，
+挂在构建里（`ErraSynthAgentDocs` 目标，`ErraSynth` 依赖它）——文档写错＝**构建期**报错并点名文件和原因，
+而不是运行期给个错答案。`load_skill` 在**本地**解析（不经过引擎）⇒ 只读、不进撤销栈；
+找不到时的错误信息里**列出真实存在的名字**（模型猜第二次时需要被告知）。
+
+### 顺带订正的三处事实错误（老 prompt 里本来就是错的）
+
+| 老写法 | 实际 |
+|---|---|
+| `distortion_type` 的 enum 写成 `bitcrush`/`hardclip`/`downsample`/`tube` | 真标签是 `Soft Clip` / `Hard Clip` / `Linear Fold` / `Sine Fold` / `Bit Crush` / `Down Sample`（**带空格**） |
+| `lfo_1_rate` | **`lfo_1_frequency`** |
+| "Levels are in dB" 一概而论 | `osc_1_level` 是 0..1、`filter_1_cutoff` 是半音（8..136）、**`filter_1_drive` 才是 dB** |
+
+> 还有一条容易搞错、写进 `reference` 里了：**`list` 报的是原始值**，UI 显示的是乘过的值
+> （`display_multiply`）。按 UI 看到的数字去写 `set` 会差一个系数。
+
+### ⚠ 本轮踩到的两个坑（都很贵，已写进 `docs/AGENT_PITFALLS.md`）
+
+1. **同名命名空间嵌套**：MSVC 把写在 `namespace a` **内部**的 `namespace a` 读作 `::a::a`，
+   **不是重开 `::a`**。生成表原来从 `AgentKnowledge.h` 的**中间**被包含（那时 `namespace agent`
+   还开着），整张表因此建到了 `agent::agent` 里 —— **编译零错，对 `docs()` 完全不可见**
+   （症状是调用处 `C3861`、`agent::embeddedDocs` 报 `C2039`）。**同一个坑第二次触发**：
+   在那个位置再包含 `BinaryData.h`，JUCE 的 `namespace BinaryData` 变成 `agent::BinaryData`，
+   **编译过、链接期才炸**。修法一处覆盖两个：生成表移到文件**末尾、`namespace agent` 之外**包含，
+   并在 `docs()` 前留前置声明。
+   > 排查中被三层假象带偏过：`cl /P` 的输出里声明**在**且括号完全平衡、`-showIncludes` 显示
+   > 头**确实被包含**、`__has_include` 一直报 YES（**它从来不是嫌疑人**）。真凶是被输出截断的
+   > 那条 `C1083`。
+
+2. **离线协议测试只编了 `#else` 分支**：协议测试的包含路径上**没有**生成表，所以它只走
+   降级分支 —— **340 条断言全绿，真实构建却一路 `C3861`**。两条路径必须**分别**有脚本覆盖，
+   这就是 `_ws/_probe_embedded.ps1` 存在的理由。
+
+### 自验（全绿）
+
+| 检查 | 结果 |
+|---|---|
+| 校验器（真实树，`--params`） | exit=0，`3 documents + persona` |
+| **校验器自身的 16 个坏 fixture** | **16/16 PASS**（`tools/verify_agent_docs.py`） |
+| 协议测试（离线） | **340/340 PASS**（原 254，本轮 +86） |
+| 真实 TU `ControlServer_Read.cpp` | exit=0，**看得见生成表** |
+| 内嵌文档探针 | 4 篇文档、persona 2758 字符、索引 619 字符，中文 UTF-8 正确 |
+| **全量构建**（`_ws/_cmake_probe`，本线自建一次性树） | **152 步，`ErraSynth_SharedCode.lib` 链接成功，exit=0** |
+
+> **fixture 测试第一跑就抓到它自己两个 fixture 在"因错误的原因通过"**：一个被 manifest 规则先
+> 拦下、从没走到它瞄的符号撞车检查；一个把可选字段整行删了而不是填个坏值。两条都显示为 PASS。
+> 教训写进了那个文件的头部：**断言报文的措辞，不只断言退出码**。
+
+## 构建/打包脚本对齐主线（2026-10-01 本轮，第二次提交）
+
+本线这三个脚本**自 fork 点 `835ee89` 起从未改动**（`git log 835ee89..HEAD -- <三个文件>` 为空），
+是**纯落后** —— 而主线那边有 **6 个提交**改过它们。所以同步 = 直接拿主线版，**不丢任何本线改动**。
+
+| 文件 | 本线旧 | 主线新 | 补上的东西 |
+|---|---|---|---|
+| `pack-release.sh` | 2479 B | 3818 B | `ERRA_BUILD_TREE` / `ERRA_SOURCE_TREE`；`_dirty` 与 `_officialui` 目录标记；版本戳记下来源树与产物树 |
+| `sync-build.sh` | 2540 B | 5021 B | 删掉重复的扁平安装目录；同步 `moduleinfo.json`；装机前按时间戳备份；MSVC 环境提示 |
+| `scripts/build-line.ps1` | 3157 B | 4476 B | SDK `bin` 进 `PATH`（`rc.exe`/`mt.exe` 在那里）；修 `*&1` → `*>&1`；显式先跑 `ErraSynthBinaryData` |
+
+三个文件与 `main` **逐字节一致**（`git hash-object` = `main` 的 blob id），工作树仍全 LF，
+`bash -n` 两个 shell 脚本通过、`build-line.ps1` PowerShell 解析通过（427 tokens）。
+
+> ⚠ **旧版 `sync-build.sh` 会带回一个已经修好的 bug**：它的 `FLAT_DIRS` 里还留着
+> `D:/Plugins/Erraticer/ErraSynth`。主线注释写明那是 **byte-identical 重复** ⇒
+> **FL Studio 会把插件列两次**（`ErraSynth` + `ErraSynth_2`）。主线已删并注明"不要加回来"。
+> 本线跑旧脚本会**原样复现**这个问题。
+
+> ⚠ **旧版 `pack-release.sh` 的版本戳陷阱**：产物路径**写死**成 `C:/osb`（主 checkout 的产物），
+> 但版本戳算的是**本线**的 `git rev-parse HEAD` ⇒ 会打出一个"**标签写着 `0d0b064`、内容却来自
+> 主 checkout**"的包，**而且不报错**。新版用 `ERRA_BUILD_TREE` / `ERRA_SOURCE_TREE` 把这两件事分开。
+
+按线构建入口：`build-line.ps1` 对 `ws/*` 分支会自动映射到
+`D:\osb-ws_agent-preset`（分支名 `/` → `_`），本线**尚未**用它出过 Release 树。
+
+## 环境侦察结论
+
+| 项 | 实测 |
+|---|---|
+| worktree HEAD | `0d0b064`（知识层）+ 本轮构建脚本同步，分支 `ws/agent-preset` |
+| JUCE | `D:\errasynth-ws\JUCE`（**8.0.6**）存在 ⇒ worktree 的 `${src}/../JUCE` 能解析，配置不会挂 |
+| `D:\vital` | 存在，非 git（本线不碰） |
+| 构建树 `C:\osb` | 存在，**当前配置指向主 checkout**（`-I` 里是 `...\2026-09-23-20-46-20\...`） |
+| 装机位置 | ⚠ **订正**：早先记的 `D:/Plugins/Erraticer/ErraSynth/` 是主线**已删掉**的字节级重复目录（会让 FL 列两次）。现在只有 `D:/errasynth`（扁平，dll/vst3/exe 并排）+ `%LOCALAPPDATA%\Programs\Common\VST3\ErraSynth.vst3`（bundle 形态） |
+| 构建/验收脚本 | ⚠ **订正**：早先记"不在 git 里"**不成立**。`pack-release.sh` / `sync-build.sh` / `scripts/build-line.ps1` 一直在 git 里（本线这三个**已对齐主线**，见上一节）；本线自建的 `_ws/` 才是脚手架（见下） |
+
+### ⚠ 本线实际动过的文件（务必只提交这些）
+
+**本轮（构建脚本对齐主线，2026-10-01 第二次提交）：**
+
+```
+ M  pack-release.sh                   `ERRA_BUILD_TREE` / `ERRA_SOURCE_TREE` / `_dirty` / `_officialui`
+ M  sync-build.sh                     删重复安装目录 + 同步 moduleinfo.json + 装机前按时间戳备份
+ M  scripts/build-line.ps1            SDK bin 进 PATH + 修 `*&1` 重定向 + 显式先跑 ErraSynthBinaryData
+ M  WS_NOTE.md                        本笔记
+```
+
+三个文件与 `main` **逐字节一致**，本线无独有改动（不是"我们的版本"，纯粹是滞后）。
+
+**上一轮（agent 知识层，2026-10-01，已提交 `0d0b064`）：**
+
+```
+ M  CMakeLists.txt                    文档 GLOB 进 BinaryData + 生成/校验两个目标
+ M  Source/ai/AiProviderProtocol.h    load_skill 的 schema 与两种回复
+ M  Source/ui/AiPage.h                systemPrompt() 三段拼装 + executeTool 的本地分支
+ A  Source/ai/AgentKnowledge.h        解析/索引/overlay/缓存（零 JUCE，用 std::string）
+ A  Source/ai/agent_manifest.json     单一真源（文件、类型、scope）
+ A  Source/ai/prompts/system.md       L0 人格
+ A  Source/ai/skills/{reference,howto,explanation}/*.md    L1 三篇
+ A  tools/gen_agent_embedded.py       manifest → 编译进 exe 的表
+ A  tools/validate_agent_docs.py      门禁（构建期自动跑）+ --params
+ A  tools/verify_agent_docs.py        门禁自身的 16 个坏 fixture（人工跑）
+ A  docs/AI_AGENT_KNOWLEDGE.md        方案 / 当前状态
+ A  docs/AGENT_DOC_AUTHORING.md       怎么加下一篇文档
+ A  docs/AGENT_PITFALLS.md            坑清单（补上 AiPage.h 那条悬空引用）
+ M  WS_NOTE.md                        本笔记（学博已裁决一起进库）
+```
+
+**前几轮（已提交）：** `Source/ui/AiPage.h`（P0 面板/按钮 + L3 流式 + L4 撤销条与快照）、
+`Source/ai/AiProviderProtocol.h`（P0 presets/guard/hint + L3 错误翻译 + 流式解码器 + L4 快照/差分/还原计划）、
+`Source/ai/AIProvider.h`（流式传输 + 错误翻译接线，`2fd6855`）。
+
+> ⚠ **订正**：本笔记早先写"`.gitignore` 未挡 `_ws/`"——**不成立**。`_ws/` 在第 38 行、
+> `releases/` 在第 4 行，**都已挡住**，`git add -A` 吃不进去。本次提交仍然逐个点名文件，
+> 不依赖这一点。
+
+`_ws/` 里的东西（本轮新增标 ★）：`_ai_provider_test.cpp/.ps1`（协议层 + **`FakeEngine` 端到端往返**）、
+`_ai_provider_juce_check.cpp/.ps1`、
+`_ai_live_check.cpp/.ps1`（**真实 socket**）、`_ai_stub_server.py`（OpenAI 兼容桩，含 **SSE chunked** 模式）、
+`_build_live_check.ps1`（不启停桩的纯编译版，便于迭代）、
+`_cancel_probe.cpp/.ps1`（**隔离探针**：查 connect 耗时 / cancel 是否真解除阻塞）、
+`_syntax_check_aiPage.py`，
+★ `_cmake_probe/`（**本线自建的一次性构建树**：`configure` + 全量 `ninja`，不碰 `C:\osb`）、
+★ `_build_probe.ps1`（带 MSVC 环境跑 `ninja`，从 bash 起会因为没设 `INCLUDE` 连 `<algorithm>` 都找不到）、
+★ `_probe_embedded.ps1`（**生成表真的到达 TU**：编一个含 `ai/AgentKnowledge.h` 的 TU 并**运行**它）、
+★ `_check_generated.ps1`（用构建树的真实命令行编一个真实 TU）、
+★ `_check_with_generated.py` / `_braces.py` / `_hasinc/`（排查命名空间坑时的一次性探针），
+以及它们的 log/obj/exe 产物。
+
+## 交付物① 做了什么（AIProviderLayer）
+
+现状：`AiPage::postChat()` 硬编码 OpenAI 兼容形态，无 Anthropic/Gemini。
+
+改动原则：**内部只保留一种形状**（OpenAI chat-completions，本来就是全项目最大公约数），
+Provider 层负责出去时翻译、回来时归一。
+
+| 文件 | 角色 |
+|---|---|
+| `Source/ai/AiProviderProtocol.h` | **纯逻辑，零 JUCE**：方言判定 / URL 拼接 / 请求翻译 / 回复归一。全三方言可离线测 |
+| `Source/ai/AIProvider.h` | 只有 JUCE 那半边：POST + 错误上报。一个 `AIProvider` 结构体，无虚函数 |
+| `Source/ui/AiPage.h` | `postChat()` 改为调 `provider.complete(body)`；`settingsSummary()` 显示识别到的方言 |
+
+要点：
+- **方言由地址决定，不加下拉框** —— 与既有 `AiPage::protocol()`（音频侧 SeedAudio/OpenAI 双方言）同一套规则，避免"同一事实两处可错"。
+- **key 一律走 header，绝不进 URL**（Anthropic `x-api-key`、Gemini `x-goog-api-key`）。
+  Gemini 本可用 `?key=`，故意不用：URL 是会被贴进日志和截图的那一半。
+- **model 只解析一次**再写进请求 —— 否则 body 与 Gemini 的路径可能不一致（那是伪装成拼写错误的 404）。
+- **默认端点行为逐字节不变**：`planFor` 的 OpenAI 分支复刻了原 `endpointUrl()` 的补后缀规则。
+  改这里会看起来像本地服务器的锅。
+  > ⚠ **例外（本轮起的例外，属有意）**：错误文案**不再是**逐字节的
+  > `could not reach <base>` / `HTTP <n>: <hint>`，已换成 `describeFailure` 的三段式。
+  > 这是学博拍板的 L3 改动，不是回退。请求本身（URL、header、body）仍然逐字节不变。
+
+## 自验证据（四层，全部通过）
+
+| 层 | 手段 | 结果 | 日志 |
+|---|---|---|---|
+| 协议层 | `_ws/_ai_provider_test.ps1`（cl 编译 + 运行，零网络零 key） | **RESULT: PASS (254/254)** | `_ws/_ai_provider_test.txt` |
+| 传输层 | `_ws/_ai_provider_juce_check.ps1`（`/c` 只编译，含 JUCE） | **exit=0，obj 已生成** | `_ws/_ai_provider_juce_check.txt` |
+| 集成层 | `_ws/_syntax_check_aiPage.py`（**借用 C:\osb 现成命令行**编译 `ErraSynthEditor.cpp`，输出到本地 scratch） | **exit=0，errorC=0，obj 已生成** | `_ws/_syntax_check_aiPage.txt` |
+| **真实 socket 层** | `_ws/_ai_live_check.ps1`（真链接 juce_core + 真 wininet，打 `_ai_stub_server.py`） | **PASS (19/19)**，4.5 s | `_ws/_ai_live_check.txt` |
+
+**L4 为什么只能在协议层证明**：撤销走的是 `ControlServer::dispatchLocal`（TCP JSON 行协议），
+不是 HTTP，所以 HTTP 桩碰不到它。协议层用 `FakeEngine` 把这条链路整段模拟出来
+——快照→改动→还原→**逐字段比对**，三种场景精确相等。离线测得到的到此为止；
+剩下没被覆盖的只有 `dispatchLocal` 本身（**和 AI 现有工具走的是同一个入口**）和 UI 接线，
+两者都要真实插件实例 ⇒ 属主控的构建/装机/验收。
+
+真实 socket 层测什么（这是唯一能推翻前三条的一层）：
+正常回复归一化 / 401 带出服务端原话 / 200 非 JSON 被识别为 JSON 错误 /
+空 key 打付费地址**在开 socket 前**就被拦 / **`abort()` 真的切断正在读的请求** /
+**abort 之后的下一个请求仍然正常**（停止标志不残留）/
+**流式回复分 3 片到达，且第一片落在 body 还在写的时候** /
+**服务器无视 `stream: true` 时整段回复仍被正确解析**。
+
+> 流式那条断言刻意不是"分了几片"—— 把整个 body 缓冲下来再解码同样会是 3 片。
+> 真正能区分"流式"和"缓冲"的是**第一片到达的时刻**，所以量的是它相对总耗时的位置。
+> 桩在帧之间 sleep 350 ms，两端相距够远，不是判断题。
+>
+> 桩按 **HTTP/1.1 chunked** 发 SSE（不是 Content-Length）—— 带 Content-Length 的响应，
+> 客户端有权等整个 body 到手再交付，WinINet 正是这么做的：那样桩就成了"最后一起到达"，
+> 测试也就测不出客户端到底有没有在流式读。
+
+> 这一层是**故意**写的：它一跑起来就抓到 `abort()` 不生效。详见上面 P0 那节。
+
+集成层两个必须知道的细节：
+1. **不写 `C:\osb` 一个字节** —— 只通过 `ninja -t commands` 读命令数据库，源指本 worktree、输出到 `_ws/_syntax_obj/`。
+2. **反证过**：在 `AiPage.h` 埋 `#error` → 检查确实报 `D:\errasynth-ws\agent-preset\Source\ui\AiPage.h(3) fatal error C1189`，
+   证明它读的是本 worktree 的文件，不是主 checkout 的。
+3. 唯一告警 `PanelLayouts.h(1) warning C4819` 是**既有**告警（该文件本线未碰）。
+
+### 手工跑真实桩（给主控或后续自查用）
+
+```
+# 1. 起桩（/slow 模式：头先发、body 一秒一字节）
+C:\Users\weixi\.workbuddy\binaries\python\envs\default\Scripts\python.exe -u _ws/_ai_stub_server.py 8099 slow
+
+# 2. 跑（stub 常驻时用纯编译脚本重编，不用每次启停桩）
+_ws/_build_live_check.ps1      # 只编译
+_ws/_ai_live_check.exe          # 只运行
+```
+
+桩的模式按路径分：`/v1/chat/completions` 正常、`/stream/...` **SSE chunked**（散文 3 帧 + 工具调用分 2 帧）、
+`/slow/...` 流式慢回、`/fail/...` 401、`/notjson/...` 200 HTML。
+`_cancel_probe.exe <timeout_ms> <path>` 可单独量 connect 耗时与 cancel 生效时间。
+
+> ⚠ 本线**没有**跑 `_acceptance.py`（786/808/22-22/exit=0）—— 那要构建+装机+占用实例，
+> 属主控串行职责。**合并前请主控跑**。
+
+## 待主控裁决 / 需要主控做的事
+
+1. **构建+装机+验收**：本线只写代码与离线验证，构建/装机/验收全局串行。
+   验收建议**加一条**，因为下面第 4 条的缺陷四层离线验证全都测不到：
+   **连续发两条纯文字消息**（不触发任何工具，例如"你能做什么"），确认按钮回到 SEND 且仍能发送。
+2. ~~**`_ws/` 别提交**~~ → **已核销，不用主控做**：`.gitignore` 第 38 行本来就有 `_ws/`（`releases/` 在第 4 行）。
+   早先这条笔记写的"没有 `_ws/` 规则"是错的。本次提交逐个点名文件，不依赖 `add -A`。
+3. **`C:\osb` 当前指向主 checkout**：构建本线前必须重新 configure 到 `D:\errasynth-ws\agent-preset`，
+   否则编的是 main 的源码（WS-A 的 `_configure.ps1` 已示范这个坑）。
+   > 本线这轮**没有**动 `C:\osb`：另建了一次性树 `_ws/_cmake_probe` 配到本 worktree，全量编过（152 步，
+   > lib 链接成功）。`C:\osb` 的状况没变，第 3 条仍然成立。
+4. **装机后手测撤销**（离线测不到的部分）：让 AI 改几个参数 → 撤销条应出现并显示数量 →
+   按下去参数回到原处；再发一条**纯提问**的消息 → 撤销条**不应**出现（那一轮没改东西）。
+5. **装机后手测知识层**（同样是离线测不到的，`docs/AI_AGENT_KNOWLEDGE.md` §14 定的两条）：
+   - 让 AI 请求一个**不存在**的文档名，确认错误信息里**列出了真实可用的名字**；
+   - 设 `ERRA_SYNTH_AGENT_DIR` 指向 `Source/ai`，改一篇文档里的一个字符 → **不重编译** → 插件里看到变化。
+     （这条专治"文档到底能不能改得动"的怀疑。）
+
+## 待挂 UI 入口清单（给 WS-A 合并后补挂）
+
+| 入口 | 现状 |
+|---|---|
+| AiPage → vital 第 5 tab | 等 WS-A 接缝（`header_section.cpp:163/165` + `full_interface.cpp:650`） |
+| 设置页（base URL / model / key） | 已存在于自研 UI；切到 vital UI 后需重挂 |
+| **P0 易用性面板**（空态引导 / 4 preset / TEST / SEND-STOP） | 已加在 `AiPage` 内，自研 UI 下立即可见；vital UI 下需随设置页一起重挂 |
+| **L4 撤销条**（`undoBar_`，仅在有可撤销步时出现） | 同上 |
+| **方言提示（`[anthropic]` 等）** | 已加在 `settingsSummary()`，自研 UI 下立即可见；vital UI 下需随设置页一起重挂 |
+
+## 本线遗留 / 未决
+
+1. **L3 还剩"改动汇总"**：AI 通过 `set`/`set_many` 改了十几个参数，界面旋钮会动，
+   但没有"本轮改了这 5 个"的汇总。撤消条已经知道改了几个（`undoCounts`），
+   这一步基本是把它显示出来，成本很低。
+2. **L4 的"暂存对比"没做**：本轮只做了撤销（学博拍板的是 A2+B2，问的都是撤销的粒度与结构）。
+   暂存 = "AI 提议、用户接受后才落地"，机制上就是同一套快照 + 一个待应用状态，
+   排在交付物②之后更自然。
+3. **L2 对话不落盘**：`convo_` 是内存 `std::array<Json,128>`（只保最近 `kKeepMessages` 条），
+   关窗口即失，用户调半小时的音色重开全丢。key 明文存 `%APPDATA%/ErraSynth/settings.json`。
+4. **撤销栈是会话内的**：不落盘，重开插件即清空。符合"撤销我刚才那一下"的心智，但如果
+   用户想跨会话回退到一个更早的状态，那是另一件事（预设/历史，属 L5）。
+5. **知识层：`load_skill` 的端到端往返没测**（本轮唯一没做的一条，记在方案 §13 P1 尾巴）。
+   现在验到的是"工具声明正确、本地执行正确、表真的到了编译单元"，
+   **没验的是"模型请求一篇文档 → 那篇文档回到对话里"**。需要桩里加一条脚本化 tool_call 响应，
+   属 P2 开头第一件。
+6. **知识层：`load_skill` 不进撤销栈这条没有回归**（方案 §14 的"L4 接线"行）。
+   机制上必然成立（它走的是 `executeTool` 里 `Json req;` **之前**的分支，根本不碰 `dispatchLocal`），
+   但"必然成立"和"测过"是两件事 —— 值得一条断言把它钉住。
+7. **知识层：漂移检测还没做**（方案 §6，属 P2）：删掉/改名一个引擎参数后，引用它的文档应被标出来。
+   现在只有 `--params` 这一半（正文里的名字必须存在于参数表）；
+   另一半是**反向**的：参数表变了，哪些文档的 `scope` 跟着失效。校验器已经留了 `scope` 字段，没接。
+8. 见面时的完整度：① 约 95%（含 P0+L3+L4）→ ②③④ 仍 0%，⑤ 仅 10%（工具循环已通，缺渲染闭环）。
+   **另有 agent 知识层（L0/L1）代码完成**，但它不改变"见面完整度"——见面的那台机器装的是旧二进制，
+   文档编在里面这件事**只有装过才成立**。
+
+## 已裁决（学博拍板，别回退）
+
+| 决策 | 结论 | 理由 |
+|---|---|---|
+| `settingsSummary()` 的 `[anthropic]` 方言标记 | **留** | preset 只覆盖已知地址；输入框是自由文本，手改地址时这是唯一能看出"地址被读成哪个方言"的地方。它预测的失败（key 走错头）看起来像服务端问题，不像语法问题——正因如此才需要显式显示 |
+
+> 一度考虑过删掉它（理由：P0 加了 4 个一键填充后用户已知自己选了什么，
+> 且与"信息最小化"偏好可能冲突）。**已否决**：一键填充覆盖不到手改地址的场景。
+
+## 本线必守约束
+
+- **绝不碰 `D:/vital`**（全局串行资源，只有 WS-A 碰）。
+- **绝不碰 `Source/Fxp*` `Serum2*` `Import*`**（WS-C 独占）⇒ 交付物③的波表管线走独立模块。
+- 改 `AiPage.h` 会重编整个引擎（坑 10，`CMakeLists.txt` 只显式列 4 个 .cpp）——新代码尽量落在
+  `Source/ai/` 独立头文件，`AiPage.h` 只加薄接线。
+- 19 个既有 AI 工具不改行为。

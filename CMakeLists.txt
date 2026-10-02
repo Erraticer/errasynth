@@ -220,7 +220,80 @@ file(GLOB ERRA_SYNTH_RESOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/tunings/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/skins/*")
-juce_add_binary_data(ErraSynthBinaryData SOURCES ${ERRA_SYNTH_RESOURCES})
+
+# ---- the AI agent's knowledge: its persona and the documents it can load ----
+#
+# Source/ai/prompts/system.md is the persona that goes in front of every request;
+# Source/ai/skills/**/*.md are the documents the model fetches by name through
+# load_skill. They are compiled in like any other resource because the agent runs
+# inside the plugin and has no filesystem of its own - docs/AI_AGENT_KNOWLEDGE.md
+# has the reasoning, including why "compiled in" does not mean "hard to change".
+#
+# Two consequences of juce_add_binary_data, both enforced by
+# tools/validate_agent_docs.py rather than remembered here:
+#   - the symbol comes from the *file name* with everything outside [A-Za-z0-9_]
+#     deleted, so `a-b.md` and `ab.md` collide, and so do
+#     skills/reference/x.md and skills/howto/x.md - both become `x_md`;
+#   - therefore base names must be unique across prompts/ and skills/, and the
+#     directories are only there to sort the documents into kinds.
+#
+# GLOB_RECURSE, not GLOB: the documents are filed in a subdirectory per type.
+# CONFIGURE_DEPENDS, which the resource list above deliberately does without,
+# because documents get added far more often than fonts do and nobody should have
+# to know that a new one needs a re-configure first.
+file(GLOB_RECURSE ERRA_AGENT_DOCS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/ai/prompts/*.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/ai/skills/*.md")
+
+juce_add_binary_data(ErraSynthBinaryData SOURCES
+    ${ERRA_SYNTH_RESOURCES} ${ERRA_AGENT_DOCS})
+
+# The table AgentKnowledge.h includes: one row per document, naming the symbol
+# juce_add_binary_data invented for it. Generated from Source/ai/agent_manifest.json
+# rather than written by hand, so that adding a document is "add the file, add a
+# line to the manifest" and never "and remember a symbol name".
+set(ERRA_AGENT_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/agent_knowledge")
+set(ERRA_AGENT_EMBEDDED_HEADER "${ERRA_AGENT_GENERATED_DIR}/AgentKnowledge_embedded.h")
+set(ERRA_AGENT_TOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools")
+
+# Python now appears twice in the build: generating that table, and validating the
+# documents before they are compiled. Both are single-file scripts with no
+# packages (tools/README.md). find_package is tried first because it knows about
+# virtualenvs; the find_program fallback is what a Windows developer actually has.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(NOT Python3_EXECUTABLE)
+    find_program(Python3_EXECUTABLE NAMES python python3 py)
+endif()
+
+if(NOT Python3_EXECUTABLE)
+    message(FATAL_ERROR
+        "Python 3 is required to build ErraSynth.\n"
+        "  tools/gen_agent_embedded.py     turns Source/ai/agent_manifest.json into "
+        "the table the AI page reads\n"
+        "  tools/validate_agent_docs.py    checks the knowledge documents\n"
+        "Install Python 3 (no packages needed) and re-run cmake.")
+endif()
+
+add_custom_command(
+    OUTPUT "${ERRA_AGENT_EMBEDDED_HEADER}"
+    COMMAND "${Python3_EXECUTABLE}" "${ERRA_AGENT_TOOLS_DIR}/gen_agent_embedded.py"
+            --out "${ERRA_AGENT_EMBEDDED_HEADER}"
+    DEPENDS "${ERRA_AGENT_TOOLS_DIR}/gen_agent_embedded.py"
+            "${ERRA_AGENT_TOOLS_DIR}/validate_agent_docs.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/ai/agent_manifest.json"
+            ${ERRA_AGENT_DOCS}
+    COMMENT "Generating AgentKnowledge_embedded.h from the agent manifest"
+    VERBATIM)
+
+# Always runs, and is cheap: it reads a handful of small text files. It is the
+# gate that turns "someone edited a document" into a build error *before* the
+# compile, where the message can name the file and the reason, instead of into a
+# wrong answer at run time - see docs/AI_AGENT_KNOWLEDGE.md, section 6.
+add_custom_target(ErraSynthAgentDocs
+    COMMAND "${Python3_EXECUTABLE}" "${ERRA_AGENT_TOOLS_DIR}/validate_agent_docs.py"
+    DEPENDS "${ERRA_AGENT_EMBEDDED_HEADER}"
+    COMMENT "Validating the AI agent's knowledge documents"
+    VERBATIM)
 
 # add every subdir of common/synthesis to the include path (vital uses flat includes)
 file(GLOB VITAL_COMMON_DIRS LIST_DIRECTORIES true "${VITAL_SRC}/src/common/*")
@@ -250,6 +323,14 @@ set(ERRA_SYNTH_LAYER_INCLUDES
     "${VITAL_SRC}/src/interface/wavetable/editors"
     "${VITAL_SRC}/src/interface/wavetable/overlays"
     "${VITAL_SRC}/third_party")
+
+# Where the generated AgentKnowledge_embedded.h lands. On the include path of
+# every target that compiles a source reaching Source/ai/AgentKnowledge.h, which
+# today means only the main target. The header itself copes with the file being
+# absent - __has_include in AgentKnowledge.h - so this path existing before the
+# generation has run is not a problem.
+list(APPEND ERRA_SYNTH_LAYER_INCLUDES "${ERRA_AGENT_GENERATED_DIR}")
+
 foreach(d ${VITAL_COMMON_DIRS} ${VITAL_SYNTH_DIRS})
     if(IS_DIRECTORY "${d}")
         list(APPEND ERRA_SYNTH_LAYER_INCLUDES "${d}")
@@ -565,3 +646,9 @@ target_link_libraries(ErraSynth PRIVATE
     ${ERRA_WASMTIME_LIB}
     # Windows system libraries wasmtime's static library needs.
     ws2_32 advapi32 userenv ntdll shell32 ole32 bcrypt)
+
+# The agent's documents are validated and their symbol table generated before
+# anything compiles. Only the main target needs the ordering edge: it is the only
+# one whose sources reach Source/ai/AgentKnowledge.h, and the path above is simply
+# empty until the generated header exists.
+add_dependencies(ErraSynth ErraSynthAgentDocs)
