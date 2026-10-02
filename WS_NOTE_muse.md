@@ -11,7 +11,8 @@
 
 | # | 交付物 | 状态 |
 |---|---|---|
-| 1 | `AIProviderLayer`（BYOK；OpenAI 兼容 + Anthropic + Gemini + 自定义 baseURL） | 🟢 **含 P0 易用性补齐 + L3 反馈层，四层验证全绿**；**待主控构建+装机** |
+| 1 | `AIProviderLayer`（BYOK；OpenAI 兼容 + Anthropic + Gemini + DeepSeek + 用户自存地址） | 🟢 **含 P0 易用性补齐 + L3 反馈层 + 连接选择器，四层验证全绿**；Muse 线已并入 main（`0980eb0`） |
+| 1b | **连接选择器**（4 个等分按钮 → 1 个下拉 + 方言徽章 + SAVE，连接成为用户数据） | 🟢 2026-10-02 本轮，见下节 |
 | 2 | `generate_preset`（文字→预设 JSON，活参数白名单） | ⬜ 未开工 |
 | 3 | `import_wavetable`（任意音频→波表，MVP 零 API） | ⬜ 未开工 |
 | 4 | `generate_wavetable`（文生音频云 API→波表，后挂） | ⬜ 未开工 |
@@ -19,9 +20,9 @@
 
 ## 当前状态
 
-🟡 **in-progress（2026-10-01）** — 交付物① + P0 + L3（错误翻译/流式）+ L4（撤销）
-+ **agent 知识层（L0 人格 / L1 领域文档 + 校验器 + `load_skill`）** 代码完成，
-离线四层自验 + **本线自建一次性构建树全量编过**，**未装机、未跑验收**。
+🟢 **2026-10-02** — Muse 线**已并入 main**（`0980eb0 merge: 合入 Muse 线…`），
+本线 HEAD 快进至 `0980eb0`。本轮新增**连接选择器**（见下节），三目标构建 + 装机 + 四张抓图已验证。
+（此前状态：交付物① + P0 + L3 + L4 + agent 知识层（L0 人格 / L1 领域文档 + 校验器 + `load_skill`）代码完成。）
 
 ## 体验分层的推进顺序（学博已确认按此顺序做）
 
@@ -493,6 +494,11 @@ _ws/_ai_live_check.exe          # 只运行
 
 ## 本线遗留 / 未决
 
+0. **`_ws/_ai_provider_test.cpp` 仍在 gitignored 目录**（1500 行 / 377 断言 / 纯离线，
+   本线唯一的 provider 回归网，worktree 重建即丢失）。搬进 `tools/` 与否待定，见上节。
+0b. **`sync-workspaces.sh prereqs` 只补 `wasmtime.lib`**，没补
+   `third_party/vst2sdk/pluginterfaces/`（有意 gitignore，VST2 SDK 不可再分发）
+   ⇒ 新 ws 线编不出 VST 目标。改脚本属冻结范围，**须 main 侧落地**。
 1. **L3 还剩"改动汇总"**：AI 通过 `set`/`set_many` 改了十几个参数，界面旋钮会动，
    但没有"本轮改了这 5 个"的汇总。撤消条已经知道改了几个（`undoCounts`），
    这一步基本是把它显示出来，成本很低。
@@ -516,6 +522,88 @@ _ws/_ai_live_check.exe          # 只运行
 8. 见面时的完整度：① 约 95%（含 P0+L3+L4）→ ②③④ 仍 0%，⑤ 仅 10%（工具循环已通，缺渲染闭环）。
    **另有 agent 知识层（L0/L1）代码完成**，但它不改变"见面完整度"——见面的那台机器装的是旧二进制，
    文档编在里面这件事**只有装过才成立**。
+
+## 连接选择器：4 个等分按钮 → 1 个下拉（2026-10-02 本轮，提交 `70b27ad`）
+
+学博原话：「这个是不是太不通用了，而且这么多 tab，我之前弄的 deepseek 的咋没了，再出一个方案」。
+**三个抱怨同一个根因**，都在 `Source/ai/AiProviderProtocol.h:745` `connectionPresets()` 与
+`Source/ui/AiPage.h` 的 `PresetRow`：
+
+| 抱怨 | 根因 |
+|---|---|
+| 不通用 | `connectionPresets()` 是**写死的常量数组**，就 4 条；加厂商 = 改 C++ 重编重装 |
+| 这么多 tab | `PresetRow::resized()` 把按钮**等分整行**（`each = (w-(n-1)*4)/n`），源码注释自己写着"固定宽度要么溢出窄窗口、要么留空" ⇒ **每加一个预设，四个一起变窄** |
+| deepseek 没了 | **它从来没进过那个列表**。代码里只有为它写的兼容注释（`AiPage.h:1449` `"content": null` 归一化、`AiPage.h:2242` tool_calls 边界裁剪会让 DeepSeek 整条拒绝），说明确实调通过 —— 靠的是「选 openai + 手填 `api.deepseek.com`」 |
+
+**关键事实（方案的立足点）**：`dialectForUrl()`（`AiProviderProtocol.h:70`）**按地址自动判方言** ——
+含 `anthropic`/`claude` → Anthropic；含 `googleapis`/`gemini` → Gemini；**其余一律 `OpenAiCompat`**。
+DeepSeek 走的就是最后一条 ⇒ **加它一行协议代码都不用写**，缺的只是一个"位置"。
+预设本来也只是"填地址的快捷方式"（原注释：*"A named address the user can click instead of typing one"*），
+却被做成了 4 个独占按钮。
+
+### 改了什么（3 文件，+491/−56）
+
+| 文件 | 改动 |
+|---|---|
+| `Source/ai/AiProviderProtocol.h` | ① `connectionPresets()` 加 **deepseek** 一条（4→5，纯数据）；② 新增纯函数 **`connectionLabelForUrl()`**（从地址推短名，供 SAVE 用；含 scheme/path/`www.`/`api.`/userinfo 剥除，**literal IP 与 localhost 保留端口**）；③ 订正过期注释（原文"Two of these are paid services"其实早就该是三条）；④ first-run 提示 "Pick a button above" → "Pick a connection above" |
+| `Source/ui/UiSettings.h` | 新增 `struct AiConnection{label,baseUrl,model}` + `aiConnections()/addAiConnection()/removeAiConnection()`，落盘 `settings.json` 的 `aiConnections` 数组；地址相同 = **替换**（一个地址就是一个连接）；**不存 key**（这是 profile 目录里的明文 JSON，连接是"地点"不是"凭据"） |
+| `Source/ui/AiPage.h` | `PresetRow` 重写：4 个等分 `TextButton` → **固定宽 `ComboBox`** + `DialectBadge` + `SAVE` + `TEST`；新增 `ConnectionBox`（ComboBox 子类，右键上报）；条目 = **内置 5 条 + 用户自存 N 条**；右键点列表 → 遗忘已存连接；AiPage 侧新增 `refreshConnections()` / `saveCurrentConnection()` |
+
+**四个细节值得记**：
+1. **"custom" 是列表第 1 项**，且在地址不匹配任何条目时被选中 —— 手打的地址读作它自己，
+   而不是"上次选的那个"。
+2. **徽章补的是折叠态的缺口**：折叠时 `settingsSummary()` 早就打 `[anthropic]` 这类方言标记
+   （见「已裁决」表），但**展开时 summary 是隐藏的** —— 而展开正是用户在改地址的时候。
+   徽章在这里，两者不重复。
+3. **右边那句 note 改成跟随选择**（原来是选的瞬间才写一次，启动时是空的，
+   一整条空档看着像布局坏了）。副作用正好是对的：**改地址会清掉上一次的 TEST 结论**
+   —— 那个结论本来就是关于旧地址的。
+4. **SAVE 不弹输入框**：名字从地址主机名推出来（`api.deepseek.com` → `deepseek.com`），
+   因为地址是用户唯一必然已经打过的东西；再要一个名字来描述同一件事，就是把存档做成表单。
+
+### 验证（四层，全部实测）
+
+| # | 验证 | 结果 |
+|---|---|---|
+| 1 | 离线协议测试 `_ws/_ai_provider_test.ps1` | **377/377 PASS**（原 340，本次 +37）。新增：5 条预设做**集合**断言（id 唯一、地址唯一）、`connectionLabelForUrl` 的 11 个 case、`keyIsRequiredFor("https://api.deepseek.com")` |
+| 2 | 单 TU 语法检查 `_ws/_syntax_check_aiPage.py` | `compile exit=0 errorC=0 object=True` |
+| 3 | **本线自建构建树冷启动**（`D:/osb-ws_agent-preset`，此前**不存在**） | 三目标 `ErraSynth_Standalone` / `_VST3` / `_VST` **全部 exit=0、error C 0**；`moduleinfo.json` **1414 B**（正常）；三产物新特征计数**完全一致**（`custom - type an address below` / `deepseek-chat` / `right-click the list to forget it` 各 1） |
+| 4 | 装机 + 抓图 | `sync-build.sh` 全目标 `OK` + `all destinations match`（备份 `D:/errasynth-archive/installed-backups/20261002-133833`）；**三张 PrintWindow 抓图**：`_ws/_ai_shot_local.png`（local + openai-compatible）、`_ai_shot_deepseek.png`（**deepseek + "DeepSeek - OpenAI-compatible…"**）、`_ai_shot_saved.png`（**`openrouter.ai  (saved)`** + "saved on this machine - right-click…"） |
+
+**抓图用的是自建树的 Standalone**（`PROBE_EXE=…`），不是 `C:/osb` 的产物 —— 见得是本次改动。
+
+### 本轮新发现（要给 main 侧）
+
+**★ `third_party/vst2sdk/pluginterfaces/` 是第二个"gitignore 的构建前置件"，而
+`sync-workspaces.sh prereqs` 只补 `wasmtime.lib`。**
+
+- 现象：本线冷构建 `-Target ErraSynth_VST` 直接失败
+  `juce_audio_plugin_client_VST2.cpp(98): fatal error C1083: pluginterfaces/vst2.x/aeffect.h`
+- 根因：`third_party/vst2sdk/.gitignore` **有意**挡掉 `pluginterfaces/`
+  （注释写明：VST2 SDK 头不得再分发，ErraSynth 是 GPLv3，发布它等于再分发 VST2 SDK；
+  只有编译出来的 `ErraSynth.dll` 可以发布）。所以它**永远不会进 git**。
+- ⇒ 一条**从没编过 VST2 的 ws 线**，`prereqs` 之后仍编不出 VST 目标 ⇒ 装不出完整包，
+  而 `sync-build.sh` 会因缺 `VST/ErraSynth.dll` 直接报 `missing build artefact`。
+- 本地规避（不改任何被跟踪文件）：从 main 的 worktree `cp -r` 过来（5 文件 97 KB）。
+- **建议给 `prereqs` 加第二项**（与 wasmtime.lib 同样对待：缺则从 main 拷，只在本地，不进 git）。
+
+**★ 本次的测试断言写在 gitignored 的 `_ws/_ai_provider_test.cpp` 里**，因此**不进这个提交**。
+上一轮已把文档校验器从 `_ws/` 搬到 `tools/verify_agent_docs.py`，本文件却一直留在 `_ws/`
+（1500 行、377 条断言、纯离线、不需要构建树）。**它是本线唯一覆盖 provider 决策的回归网**，
+worktree 一旦重建就没了。搬不搬由学博定（见文末选项）。
+
+### 一处需要报备的操作
+
+抓 `_ai_shot_saved.png` 要一个"settings.json 里有自存连接"的状态。做法是
+**备份 → 种入 → 抓图 → 逐字节还原**：
+
+```
+备份：%APPDATA%/ErraSynth/settings.json → _ws/_settings_backup.json（md5 e7d9c3c96b99a01f675830e4c84848f2）
+种入：_ws/_settings_probe_saved.json（两条自存连接，key 留空）
+还原：md5 与备份前**完全相同** ✔
+```
+
+Seeding 的 `aiConnections` 是 `openrouter.ai/api/v1` 与 `127.0.0.1:11434`，**没有复制学博的 key**。
 
 ## 已裁决（学博拍板，别回退）
 
