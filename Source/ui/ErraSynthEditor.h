@@ -456,7 +456,13 @@ class ErraSynthEditor : public juce::AudioProcessorEditor,
                         // take them, and those two are not siblings, so their
                         // common ancestor has to be the container. This is the
                         // whole reason the editor derives from it.
-                        public juce::DragAndDropContainer
+                        public juce::DragAndDropContainer,
+                        // Which page is on screen decides whether the dock is
+                        // part of the window at all - it is not, on the AI page -
+                        // and a plain juce::TabbedComponent has no
+                        // currentTabChanged to override. Its button bar is a
+                        // ChangeBroadcaster, so this is the hook.
+                        private juce::ChangeListener
 {
 public:
     explicit ErraSynthEditor (ErraSynthAudioProcessor&);
@@ -474,6 +480,11 @@ public:
 private:
     void timerCallback() override;
     void buildPages();
+
+    // The tab changed, and the bottom of the window depends on which one it is.
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    // False only for the AI page: nothing there can take a modulation drag.
+    bool dockAppliesToCurrentPage() const;
     void chooseAndImport();
     void showStatus();
     void openReport();

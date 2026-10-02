@@ -1,6 +1,9 @@
 #pragma once
 #include <juce_core/juce_core.h>
 
+#include <algorithm>
+#include <vector>
+
 // Where the editor keeps the few choices a user makes about the editor itself.
 //
 // There was no such place before this: nothing in the tree persisted a UI
@@ -71,6 +74,87 @@ namespace osui
             aiKey_ = s; save();
         }
 
+        // Connections the user has saved, on top of the ones the provider header
+        // ships.
+        //
+        // The built-in list is code, so it can only hold the services whoever
+        // wrote it thought of; every other OpenAI-compatible address - a
+        // work machine, a gateway, a service that did not exist yet - was
+        // reachable only by typing the address again next launch. These are the
+        // same three facts (label, address, model) kept as data.
+        //
+        // No key here on purpose: this file is plain JSON in the profile
+        // directory, and a connection is a place, not a credential.
+        struct AiConnection
+        {
+            juce::String label;
+            juce::String baseUrl;
+            juce::String model;
+        };
+
+        const std::vector<AiConnection>& aiConnections() const { return aiConnections_; }
+
+        // Adds, or replaces the entry that already points at the same address.
+        // An address is what identifies a connection, so saving one twice is an
+        // edit - otherwise the list would grow entries that behave identically
+        // and cannot be told apart.
+        void addAiConnection (const AiConnection& c)
+        {
+            for (auto& e : aiConnections_)
+                if (e.baseUrl == c.baseUrl)
+                {
+                    e = c;
+                    save();
+                    return;
+                }
+            aiConnections_.push_back (c);
+            save();
+        }
+
+        void removeAiConnection (const juce::String& baseUrl)
+        {
+            const auto before = aiConnections_.size();
+            aiConnections_.erase (std::remove_if (aiConnections_.begin(), aiConnections_.end(),
+                                                  [&baseUrl] (const AiConnection& c)
+                                                  { return c.baseUrl == baseUrl; }),
+                                  aiConnections_.end());
+            if (aiConnections_.size() != before)
+                save();
+        }
+
+        // The sound-generation connection keeps a list of its own, and one SAVE
+        // writes to both. They are saved together because they are configured
+        // together; they are chosen apart because they are often two services on
+        // two machines - a cloud chat model beside a local audio server, or the
+        // reverse. A single combined record would make picking a chat entry move
+        // the audio one as well, which is the kind of change that is noticed
+        // only when a sound comes out wrong.
+        const std::vector<AiConnection>& genConnections() const { return genConnections_; }
+
+        void addGenConnection (const AiConnection& c)
+        {
+            for (auto& e : genConnections_)
+                if (e.baseUrl == c.baseUrl)
+                {
+                    e = c;
+                    save();
+                    return;
+                }
+            genConnections_.push_back (c);
+            save();
+        }
+
+        void removeGenConnection (const juce::String& baseUrl)
+        {
+            const auto before = genConnections_.size();
+            genConnections_.erase (std::remove_if (genConnections_.begin(), genConnections_.end(),
+                                                   [&baseUrl] (const AiConnection& c)
+                                                   { return c.baseUrl == baseUrl; }),
+                                   genConnections_.end());
+            if (genConnections_.size() != before)
+                save();
+        }
+
         // The sound-generation model - a second, optional connection the AI page
         // may reach for when a sound cannot be synthesised.
         //
@@ -119,9 +203,11 @@ namespace osui
             genMaxSeconds_ = s; save();
         }
 
-        // The AI page's chat shows only the answer by default; the tool steps
-        // behind it appear when this is on. Off is the default because the
-        // steps are the how, and the answer is the what.
+        // The AI page's chat shows the tool steps behind the answer when this is
+        // on. On by default, which it was not while those steps were plain grey
+        // lines: a step is now a card with the call's name, how long it took and
+        // what came back, and that is the record of what changed the synth
+        // rather than noise around the prose. Turn it off for the answer alone.
         bool aiShowProcess() const { return aiShowProcess_; }
         void setAiShowProcess (bool on)
         {
@@ -181,8 +267,51 @@ namespace osui
                 aiModel_ = obj->getProperty ("aiModel").toString();
             if (obj->hasProperty ("aiKey"))
                 aiKey_ = obj->getProperty ("aiKey").toString();
+            // An array, so it is read element by element and an entry that lost
+            // its address on the way is dropped rather than kept as a row that
+            // fills in nothing.
+            if (obj->hasProperty ("aiConnections"))
+            {
+                if (const auto* arr = obj->getProperty ("aiConnections").getArray())
+                    for (const auto& v : *arr)
+                        if (const auto* o = v.getDynamicObject())
+                        {
+                            AiConnection c;
+                            c.label   = o->getProperty ("label").toString();
+                            c.baseUrl = o->getProperty ("baseUrl").toString();
+                            c.model   = o->getProperty ("model").toString();
+                            if (c.baseUrl.isNotEmpty())
+                            {
+                                if (c.label.isEmpty())
+                                    c.label = c.baseUrl;
+                                aiConnections_.push_back (c);
+                            }
+                        }
+            }
             if (obj->hasProperty ("aiShowProcess"))
                 aiShowProcess_ = (bool) obj->getProperty ("aiShowProcess");
+
+            // Read exactly like the chat list, and with the same tolerance: an
+            // entry whose address did not survive is dropped rather than kept as
+            // a row that fills in nothing.
+            if (obj->hasProperty ("genConnections"))
+            {
+                if (const auto* arr = obj->getProperty ("genConnections").getArray())
+                    for (const auto& v : *arr)
+                        if (const auto* o = v.getDynamicObject())
+                        {
+                            AiConnection c;
+                            c.label   = o->getProperty ("label").toString();
+                            c.baseUrl = o->getProperty ("baseUrl").toString();
+                            c.model   = o->getProperty ("model").toString();
+                            if (c.baseUrl.isNotEmpty())
+                            {
+                                if (c.label.isEmpty())
+                                    c.label = c.baseUrl;
+                                genConnections_.push_back (c);
+                            }
+                        }
+            }
             // Guards a default that is ON, which is why the test above matters:
             // an existing user's file has no such key, and reading it blind
             // would fold their settings away on the next launch.
@@ -213,6 +342,28 @@ namespace osui
             obj->setProperty ("aiEndpoint", aiEndpoint_);
             obj->setProperty ("aiModel", aiModel_);
             obj->setProperty ("aiKey", aiKey_);
+
+            juce::Array<juce::var> conns;
+            for (const auto& c : aiConnections_)
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("label", c.label);
+                o->setProperty ("baseUrl", c.baseUrl);
+                o->setProperty ("model", c.model);
+                conns.add (juce::var (o));
+            }
+            obj->setProperty ("aiConnections", conns);
+
+            juce::Array<juce::var> genConns;
+            for (const auto& c : genConnections_)
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("label", c.label);
+                o->setProperty ("baseUrl", c.baseUrl);
+                o->setProperty ("model", c.model);
+                genConns.add (juce::var (o));
+            }
+            obj->setProperty ("genConnections", genConns);
             obj->setProperty ("aiShowProcess", aiShowProcess_);
             obj->setProperty ("aiSettingsOpen", aiSettingsOpen_);
             obj->setProperty ("genEndpoint", genEndpoint_);
@@ -233,7 +384,9 @@ namespace osui
         juce::String aiEndpoint_ { "http://127.0.0.1:8080" };
         juce::String aiModel_ { "local" };
         juce::String aiKey_;
-        bool aiShowProcess_ = false;
+        std::vector<AiConnection> aiConnections_;
+        std::vector<AiConnection> genConnections_;
+        bool aiShowProcess_ = true;
         bool aiSettingsOpen_ = true;
 
         juce::String genEndpoint_;

@@ -11,7 +11,8 @@
 
 | # | 交付物 | 状态 |
 |---|---|---|
-| 1 | `AIProviderLayer`（BYOK；OpenAI 兼容 + Anthropic + Gemini + 自定义 baseURL） | 🟢 **含 P0 易用性补齐 + L3 反馈层，四层验证全绿**；**待主控构建+装机** |
+| 1 | `AIProviderLayer`（BYOK；OpenAI 兼容 + Anthropic + Gemini + DeepSeek + 用户自存地址） | 🟢 **含 P0 易用性补齐 + L3 反馈层 + 连接选择器，四层验证全绿**；Muse 线已并入 main（`0980eb0`） |
+| 1b | **连接选择器**（4 个等分按钮 → 1 个下拉 + 方言徽章 + SAVE，连接成为用户数据） | 🟢 2026-10-02 本轮，见下节 |
 | 2 | `generate_preset`（文字→预设 JSON，活参数白名单） | ⬜ 未开工 |
 | 3 | `import_wavetable`（任意音频→波表，MVP 零 API） | ⬜ 未开工 |
 | 4 | `generate_wavetable`（文生音频云 API→波表，后挂） | ⬜ 未开工 |
@@ -19,9 +20,9 @@
 
 ## 当前状态
 
-🟡 **in-progress（2026-10-01）** — 交付物① + P0 + L3（错误翻译/流式）+ L4（撤销）
-+ **agent 知识层（L0 人格 / L1 领域文档 + 校验器 + `load_skill`）** 代码完成，
-离线四层自验 + **本线自建一次性构建树全量编过**，**未装机、未跑验收**。
+🟢 **2026-10-02** — Muse 线**已并入 main**（`0980eb0 merge: 合入 Muse 线…`），
+本线 HEAD 快进至 `0980eb0`。本轮新增**连接选择器**（见下节），三目标构建 + 装机 + 四张抓图已验证。
+（此前状态：交付物① + P0 + L3 + L4 + agent 知识层（L0 人格 / L1 领域文档 + 校验器 + `load_skill`）代码完成。）
 
 ## 体验分层的推进顺序（学博已确认按此顺序做）
 
@@ -493,6 +494,11 @@ _ws/_ai_live_check.exe          # 只运行
 
 ## 本线遗留 / 未决
 
+0. **`_ws/_ai_provider_test.cpp` 仍在 gitignored 目录**（1500 行 / 377 断言 / 纯离线，
+   本线唯一的 provider 回归网，worktree 重建即丢失）。搬进 `tools/` 与否待定，见上节。
+0b. **`sync-workspaces.sh prereqs` 只补 `wasmtime.lib`**，没补
+   `third_party/vst2sdk/pluginterfaces/`（有意 gitignore，VST2 SDK 不可再分发）
+   ⇒ 新 ws 线编不出 VST 目标。改脚本属冻结范围，**须 main 侧落地**。
 1. **L3 还剩"改动汇总"**：AI 通过 `set`/`set_many` 改了十几个参数，界面旋钮会动，
    但没有"本轮改了这 5 个"的汇总。撤消条已经知道改了几个（`undoCounts`），
    这一步基本是把它显示出来，成本很低。
@@ -517,14 +523,500 @@ _ws/_ai_live_check.exe          # 只运行
    **另有 agent 知识层（L0/L1）代码完成**，但它不改变"见面完整度"——见面的那台机器装的是旧二进制，
    文档编在里面这件事**只有装过才成立**。
 
+## 连接选择器：4 个等分按钮 → 1 个下拉（2026-10-02 本轮，提交 `70b27ad`）
+
+学博原话：「这个是不是太不通用了，而且这么多 tab，我之前弄的 deepseek 的咋没了，再出一个方案」。
+**三个抱怨同一个根因**，都在 `Source/ai/AiProviderProtocol.h:745` `connectionPresets()` 与
+`Source/ui/AiPage.h` 的 `PresetRow`：
+
+| 抱怨 | 根因 |
+|---|---|
+| 不通用 | `connectionPresets()` 是**写死的常量数组**，就 4 条；加厂商 = 改 C++ 重编重装 |
+| 这么多 tab | `PresetRow::resized()` 把按钮**等分整行**（`each = (w-(n-1)*4)/n`），源码注释自己写着"固定宽度要么溢出窄窗口、要么留空" ⇒ **每加一个预设，四个一起变窄** |
+| deepseek 没了 | **它从来没进过那个列表**。代码里只有为它写的兼容注释（`AiPage.h:1449` `"content": null` 归一化、`AiPage.h:2242` tool_calls 边界裁剪会让 DeepSeek 整条拒绝），说明确实调通过 —— 靠的是「选 openai + 手填 `api.deepseek.com`」 |
+
+**关键事实（方案的立足点）**：`dialectForUrl()`（`AiProviderProtocol.h:70`）**按地址自动判方言** ——
+含 `anthropic`/`claude` → Anthropic；含 `googleapis`/`gemini` → Gemini；**其余一律 `OpenAiCompat`**。
+DeepSeek 走的就是最后一条 ⇒ **加它一行协议代码都不用写**，缺的只是一个"位置"。
+预设本来也只是"填地址的快捷方式"（原注释：*"A named address the user can click instead of typing one"*），
+却被做成了 4 个独占按钮。
+
+### 改了什么（3 文件，+491/−56）
+
+| 文件 | 改动 |
+|---|---|
+| `Source/ai/AiProviderProtocol.h` | ① `connectionPresets()` 加 **deepseek** 一条（4→5，纯数据）；② 新增纯函数 **`connectionLabelForUrl()`**（从地址推短名，供 SAVE 用；含 scheme/path/`www.`/`api.`/userinfo 剥除，**literal IP 与 localhost 保留端口**）；③ 订正过期注释（原文"Two of these are paid services"其实早就该是三条）；④ first-run 提示 "Pick a button above" → "Pick a connection above" |
+| `Source/ui/UiSettings.h` | 新增 `struct AiConnection{label,baseUrl,model}` + `aiConnections()/addAiConnection()/removeAiConnection()`，落盘 `settings.json` 的 `aiConnections` 数组；地址相同 = **替换**（一个地址就是一个连接）；**不存 key**（这是 profile 目录里的明文 JSON，连接是"地点"不是"凭据"） |
+| `Source/ui/AiPage.h` | `PresetRow` 重写：4 个等分 `TextButton` → **固定宽 `ComboBox`** + `DialectBadge` + `SAVE` + `TEST`；新增 `ConnectionBox`（ComboBox 子类，右键上报）；条目 = **内置 5 条 + 用户自存 N 条**；右键点列表 → 遗忘已存连接；AiPage 侧新增 `refreshConnections()` / `saveCurrentConnection()` |
+
+**四个细节值得记**：
+1. **"custom" 是列表第 1 项**，且在地址不匹配任何条目时被选中 —— 手打的地址读作它自己，
+   而不是"上次选的那个"。
+2. **徽章补的是折叠态的缺口**：折叠时 `settingsSummary()` 早就打 `[anthropic]` 这类方言标记
+   （见「已裁决」表），但**展开时 summary 是隐藏的** —— 而展开正是用户在改地址的时候。
+   徽章在这里，两者不重复。
+3. **右边那句 note 改成跟随选择**（原来是选的瞬间才写一次，启动时是空的，
+   一整条空档看着像布局坏了）。副作用正好是对的：**改地址会清掉上一次的 TEST 结论**
+   —— 那个结论本来就是关于旧地址的。
+4. **SAVE 不弹输入框**：名字从地址主机名推出来（`api.deepseek.com` → `deepseek.com`），
+   因为地址是用户唯一必然已经打过的东西；再要一个名字来描述同一件事，就是把存档做成表单。
+
+### 验证（四层，全部实测）
+
+| # | 验证 | 结果 |
+|---|---|---|
+| 1 | 离线协议测试 `_ws/_ai_provider_test.ps1` | **377/377 PASS**（原 340，本次 +37）。新增：5 条预设做**集合**断言（id 唯一、地址唯一）、`connectionLabelForUrl` 的 11 个 case、`keyIsRequiredFor("https://api.deepseek.com")` |
+| 2 | 单 TU 语法检查 `_ws/_syntax_check_aiPage.py` | `compile exit=0 errorC=0 object=True` |
+| 3 | **本线自建构建树冷启动**（`D:/osb-ws_agent-preset`，此前**不存在**） | 三目标 `ErraSynth_Standalone` / `_VST3` / `_VST` **全部 exit=0、error C 0**；`moduleinfo.json` **1414 B**（正常）；三产物新特征计数**完全一致**（`custom - type an address below` / `deepseek-chat` / `right-click the list to forget it` 各 1） |
+| 4 | 装机 + 抓图 | `sync-build.sh` 全目标 `OK` + `all destinations match`（备份 `D:/errasynth-archive/installed-backups/20261002-133833`）；**三张 PrintWindow 抓图**：`_ws/_ai_shot_local.png`（local + openai-compatible）、`_ai_shot_deepseek.png`（**deepseek + "DeepSeek - OpenAI-compatible…"**）、`_ai_shot_saved.png`（**`openrouter.ai  (saved)`** + "saved on this machine - right-click…"） |
+
+**抓图用的是自建树的 Standalone**（`PROBE_EXE=…`），不是 `C:/osb` 的产物 —— 见得是本次改动。
+
+### 本轮新发现（要给 main 侧）
+
+**★ `third_party/vst2sdk/pluginterfaces/` 是第二个"gitignore 的构建前置件"，而
+`sync-workspaces.sh prereqs` 只补 `wasmtime.lib`。**
+
+- 现象：本线冷构建 `-Target ErraSynth_VST` 直接失败
+  `juce_audio_plugin_client_VST2.cpp(98): fatal error C1083: pluginterfaces/vst2.x/aeffect.h`
+- 根因：`third_party/vst2sdk/.gitignore` **有意**挡掉 `pluginterfaces/`
+  （注释写明：VST2 SDK 头不得再分发，ErraSynth 是 GPLv3，发布它等于再分发 VST2 SDK；
+  只有编译出来的 `ErraSynth.dll` 可以发布）。所以它**永远不会进 git**。
+- ⇒ 一条**从没编过 VST2 的 ws 线**，`prereqs` 之后仍编不出 VST 目标 ⇒ 装不出完整包，
+  而 `sync-build.sh` 会因缺 `VST/ErraSynth.dll` 直接报 `missing build artefact`。
+- 本地规避（不改任何被跟踪文件）：从 main 的 worktree `cp -r` 过来（5 文件 97 KB）。
+- **建议给 `prereqs` 加第二项**（与 wasmtime.lib 同样对待：缺则从 main 拷，只在本地，不进 git）。
+
+**★ 本次的测试断言写在 gitignored 的 `_ws/_ai_provider_test.cpp` 里**，因此**不进这个提交**。
+上一轮已把文档校验器从 `_ws/` 搬到 `tools/verify_agent_docs.py`，本文件却一直留在 `_ws/`
+（1500 行、377 条断言、纯离线、不需要构建树）。**它是本线唯一覆盖 provider 决策的回归网**，
+worktree 一旦重建就没了。搬不搬由学博定（见文末选项）。
+
+### 一处需要报备的操作
+
+抓 `_ai_shot_saved.png` 要一个"settings.json 里有自存连接"的状态。做法是
+**备份 → 种入 → 抓图 → 逐字节还原**：
+
+```
+备份：%APPDATA%/ErraSynth/settings.json → _ws/_settings_backup.json（md5 e7d9c3c96b99a01f675830e4c84848f2）
+种入：_ws/_settings_probe_saved.json（两条自存连接，key 留空）
+还原：md5 与备份前**完全相同** ✔
+```
+
+Seeding 的 `aiConnections` 是 `openrouter.ai/api/v1` 与 `127.0.0.1:11434`，**没有复制学博的 key**。
+
+## AI 页去掉 dock；AI 成为第一个页签（2026-10-02 本轮）
+
+学博的观察：AI 页底部那三块（ENVELOPES / LFOs / RANDOMS）在这一页没用，**钢琴留下**，
+并且 **AI 要做第一个 tab**。
+
+### 依据（为什么这判断是对的，不是口味）
+
+- dock 在这个编辑器里的**唯一职责是"被拖的来源"** —— 曲线或芯片拖到参数格子上
+  （`ModSourceDock` 里 `blocks_` + `chips_`，后者就是 `MAC 1…VEL` 那排）。
+  AI 页**一个可落点的参数格子都没有**，所以那个手势在 AI 页无处落地。
+- dock 的代价是 **256px = 整窗 36.5%**（`kDockHeight` 常数推导，非目测），
+  而 AI 页的可用高度本来就是全部页面里最紧的（按 `AiPage::resized()` 逐行减，
+  对话记录只剩 ~160px，比 dock 还矮）。
+- 钢琴留下是因为性质不同：**键盘是"输入"，dock 是"乐器"**。去 AI 页就是为了听它做了什么。
+
+### 落地（2 文件 +71/−14）
+
+| 位置 | 改动 |
+|---|---|
+| `ErraSynthEditor.h` | 基类加 `private juce::ChangeListener`；声明 `changeListenerCallback` / `dockAppliesToCurrentPage` |
+| `ErraSynthEditor.cpp` | 构造里 `tabs_.getTabbedButtonBar().addChangeListener(this)`（**在 buildPages 之前**，这样 `ERRA_SYNTH_TAB` 选的页也算数）；析构 remove；`resized()` 只在需要时 `removeFromBottom(kDockHeight)` + `setVisible`；`buildPages()` 把 AI 段**移到最前** |
+
+**为什么用 ChangeListener**：`tabs_` 是裸 `juce::TabbedComponent` 而非子类，
+没有 `currentTabChanged` 可 override；但它的 `TabbedButtonBar` 继承 `ChangeBroadcaster`
+（JUCE `juce_TabbedButtonBar.h:162`），于是变更广播就是现成钩子。
+`sendChangeMessage` 是**异步**的，所以构造期不会在成员就绪前回调。
+
+**为什么移动代码而不是 `addTab(..., insertIndex=0)`**：本文件约定
+**函数内的书写顺序 = 屏幕上的页签顺序**；用魔数索引会把顺序藏起来，下一个改页签的人会踩。
+AI 段**不 claim 任何参数**（`claimed` 集合与它无关），所以移动零语义风险。
+AI 页**不在任何 sync 循环里**（`aiPage_` 只被创建，不 push 进 `pages_`/`modulePages_`… ），也无关。
+
+**为何"在最前"还顺带变成默认落点**：`TabbedComponent` 默认选 index 0 ⇒ 打开就是 AI。
+这正是"第一个 tab"的自然结果，不是额外加的行为。**若想开在 OSC，一行即可（未做，等学博定）。**
+AI 页是**有条件**的（无 control server 就没有它）——排在最前反而干净：没有它时第一个就是 OSC，
+不会留一个空位。
+
+### 验证
+
+| # | 判据 | 结果 |
+|---|---|---|
+| 1 | `_ws/_syntax_check_aiPage.py`（借 `C:/osb` 的 ninja 命令行编 `ErraSynthEditor.cpp`） | `exit=0 errorC=0 object=True` ✔ |
+| 2 | `D:/osb-ws_agent-preset` 增量构建三目标 | `sa=0 vst3=0 vst=0`，三日志 `errorC=0 LNK=0` ✔ |
+| 3 | AI 页抓图（默认落点） | AI 页签在最左且选中；**三块曲线全无**；钢琴在；对话区 ~160 → **~440px** ✔ |
+| 4 | OSC 页抓图（对照） | dock 完整（含 `MAC 1…VEL` 芯片行），键盘在 ⇒ **其它页零影响** ✔ |
+| 5 | `sync-build.sh` 装机 | 5 项 `OK` + `all destinations match`；备份 `20261002-135959` ✔ |
+
+### 未做 / 留给下轮
+- **没做折叠**。学博要的是"AI 页不需要"，做成"AI 页不出现、其它页原样"就够了；
+  折叠（可展开的把手）是更大的改动，且会引入"可见但我不需要"的中间态。
+- 音频生成那行（`openspeech.bytedance.com` + `seed-audio-1.0`）**按学博指示先不动**。
+
+## 方言徽章改为"只在例外时出现"（2026-10-02 本轮）
+
+### 起因（学博看图后提问）
+`openai-compatible` 徽章和它右边的说明文字在说同一件事：徽章是
+`dialectName(dialectForUrl(url))`，note 是 preset 手写的
+`DeepSeek - OpenAI-compatible, so it needs no separate protocol`。同一行里同一信息
+出现两次，其中一次还是常量。
+
+### 依据（为什么这是判断不是口味）
+- `openai-compatible` 是 5 个内置 preset 里 3 个的取值、全部自存连接的取值、
+  也是 `dialectForUrl` 的兜底 —— 占绝大多数的恒定值不承载信息，却常驻 128px。
+- 反过来 `anthropic` / `gemini` 是真差异（auth 头、tool schema、`max_tokens` 必填，
+  `AiProviderProtocol.h:140-152` 列了 4 条），而它们的 preset note
+  （"Anthropic's Claude models" / "Google's Gemini models"）**完全没提方言** ——
+  徽章恰好在这两处补位。
+- 结论：例外显示，常态隐藏；隐藏时宽度归说明文字。
+
+### 落地（1 文件，3 处）
+| 位置 | 改动 |
+|---|---|
+| `PresetRow` 构造 | `badge_.setVisible (false)` —— 判定之前不显示 |
+| `setCurrentUrl()` | 判一次 `dialectForUrl`，`setVisible (d != OpenAiCompat)`，末尾 `resized()`（`setVisible` 自己不动布局） |
+| `resized()` | 徽章可见时才 `removeFromLeft(128)` + 间隔 6，否则这 134px 直接归 note |
+
+### 验证（四层，全部实测）
+| 层 | 手段 | 结果 |
+|---|---|---|
+| 1 | `_ws/_syntax_check_tu.py Source/ControlServer_Read.cpp Source/ControlServer_Write.cpp Source/ui/ErraSynthEditor.cpp` | `3/3 OK`（`exit=0 errorC=0 object=True`） |
+| 2 | `D:/osb-ws_agent-preset` 增量构建 | 17 步 `exit=0`，三目标全链接（`ErraSynth_All`） |
+| 3 | 抓图 `_ws/_probe_badge.py`，**两条独立路线**：种文件（`_c_deepseek/_c_gemini/_c_anthropic.png`）与 `hook:` 环境变量（`_h_deepseek/_h_gemini.png`），对比图 `_c_final.png` | deepseek：**徽章消失**，note 左移 134px；gemini / anthropic：徽章出现 ✔ 两路线结论一致 |
+| 4 | `_ws/_ai_provider_test.exe` | `377/377 PASS`（协议层未被触碰） |
+
+### ⚠ 本轮踩到的四个坑（都写进下面的坑表）
+1. **单 TU 检查找错了 TU**：`_syntax_check_aiPage.py` 编的是 `ErraSynthEditor.cpp`，
+   而它**不包含 `AiPage.h`**（头链止于 `SubTabs.h`）⇒ 改 `AiPage.h` 后它是**假通过**。
+   真包含 `AiPage.h` 的是 `ControlServer_*.cpp`（各自为 `withDurationClause` 的措辞而 include）。
+   已写 `_ws/_syntax_check_tu.py`，接受 TU 列表。
+2. **bash 传正斜杠路径 ⇒ "source argument not found"**：ninja 借用行里是反斜杠，脚本必须先 `normpath`。
+3. **`Popen` 放在 `try` 之外 ⇒ 种入的 settings 不会被还原**（EXE 路径写错时暴露）。
+   "只在顺利时才跑的还原不是还原"，已把 launch 移进 `try`，`proc` 先置 None。
+   本次所幸种子值与学博真实配置逐字节相同，md5 仍 `054bae9b…`，无损失（已双次核对）。
+   **更好的结论**：这条路线本身就该少走 —— 脚本新增 `hook:<url>` 模式走
+   `ERRA_SYNTH_AI_ENDPOINT`（`AiPage.h:746`），**只改显示、不碰磁盘**，本次最终证据即用钩子抓的
+   （`settings untouched  md5 054bae9b…` 恒定）。文件路线留给钩子表达不了的状态。
+4. **抓图解释器必须带 PIL**：`binaries/python/versions/3.13.12` 没有 PIL，
+   用 `envs/default/Scripts/python.exe`（PIL 12.3.0 / 3.13.14）。
+
+### 未做 / 待裁决
+- **摘要行的 `[dialect]` 标记未动**：那是上一轮的裁决项。但展开态徽章现在只在例外时
+  出现，折叠态摘要反倒总带 `[openai-compatible]` —— 两处语义不再一致。
+  是否同样改成"只在例外时标"，等学博定。→ **已定：删**（见下节）。
+
+## 删掉方言标识；音效行有自己的下拉；SAVE 一次写两个列表（2026-10-02 本轮）
+
+### 起因（学博看 gemini 那张图）
+选中 gemini 时同一件事被说了三遍：下拉写 `gemini`、徽章写 `gemini`、note 写
+`Google's Gemini models`。学博的判断是那个"标识"不要了，**别的下拉也一并不要**。
+同一条消息里还有新要求：音效生成模型也要能自己填、也能接本地，下拉两项（本地 + 一个可填的）就够；
+并且聊天行那个 SAVE 也要能保存音效的。
+
+### 三处改动
+
+| # | 改什么 | 位置 |
+|---|---|---|
+| 1 | 删 `DialectBadge`（类 + `badge_` 成员 + 构造里的可见性 + `setCurrentUrl` 的判定与 resized 调用 + `resized` 的分支），128px 全部还给 note | `AiPage.h` |
+| 2 | `settingsSummary()` 去掉 `[dialect]` | `AiPage.h` |
+| 3 | 音效行加 `genBox_`（custom / local / 已存项）+ `saveCurrentConnection()` 双存 + 右键遗忘 | `AiPage.h`、`UiSettings.h` |
+
+### 依据：为什么这三件事是同一个判断
+- 徽章印的是 `dialectName()`，而下拉里已经是同一个名字、note 里是第三遍。
+  **一个取值占绝大多数的东西占了变数的位置，它就是噪声**：`openai-compatible` 是五个内置里
+  三个的取值、所有自存项的取值、以及一切未识别地址的兜底。
+- 随之失去的那个显示位（手打含 `claude` 的地址被读成 Anthropic，note 却仍说它 OpenAI 兼容）
+  **已明确接受**，是学博看图后拍的，不是漏掉。
+- 音效行与聊天行**同构**：地址是"地方"，地方应当被选而不是被重打。两行都走
+  `ConnectionBox` 形式、同为 196px 固定宽、左边缘对齐。
+- 音效的 `local` 填 `http://127.0.0.1:8080`，与聊天行 local 项**同一个地址**（`connectionPresets`）：
+  一台机器一套约定。地址不对就改输入框，它就在右边。key 不动（本机服务不认证谁）。
+
+### 音效连接的存储：为什么两个列表，而不是一条记录
+`UiSettings` 新增 `genConnections`（结构复用 `AiConnection`），与 `aiConnections` **并列**，
+而不是合并成一条"配置档"。理由：聊天模型与音效模型常常是两台机器上的两个服务
+（云端聊天 + 本地音效，或反过来），一条记录会让"选一个聊天项"顺带把音效也换掉——
+这种问题只在声音出来不对的时候才被发现。
+一个 SAVE 按钮同时写两个列表：**一起配置，分开选择**。本机地址不存（它就是 `local`，
+存了会让同一台机器以两个名字出现两次）。
+
+### 一处刻意的取舍
+音效行**没有 TEST 按钮**。聊天行的 TEST 是"带 token 上限的一次极小请求"；测音效模型意味着
+真的让它生成一段音频，代价不是一个量级。学博 2026-10-02 确认不加。
+
+### 验证（四层，全部实测）
+1. 单 TU 编译 `ControlServer_Read.cpp` / `ControlServer_Write.cpp` / `ErraSynthEditor.cpp` → `3/3 OK`；
+2. `D:/osb-ws_agent-preset` 增量构建 → **0 warning / 0 error**，三目标全链接，exit=0；
+3. 抓图三态（**全部走环境钩子，`settings untouched`，md5 始终 `ce31df1e…`**）：
+   `_u1_gemini.png`（聊天行无徽章，note 左移 134px）／`_u2_local.png`（音效下拉 = `local`，
+   端点被填成 `http://127.0.0.1:8080`）／`_u3_custom.png`（音效下拉 = custom，ByteDance 地址）；
+   对比图 `_ws/_u_compare2.png`；
+4. `_ws/_ai_provider_test.exe` → `377/377 PASS`。
+
+### ⚠ 本轮踩到的坑（已写进 skill）
+`juce::TextEditor::setText` 的第二个参数是 **`bool`**，不是 `NotificationType`。
+传 `juce::sendNotificationSync`（枚举值 3）会被截断成 `true` 并报 **C4305**——行为对、警告在。
+写 `true`。（`dontSendNotification` = 0 恰好转成 `false` 不报，所以只有非 0 枚举会暴露这条。）
+
+## 折叠条：残留的下拉、叠字、以及"重启后收不起来"（2026-10-02 本轮）
+
+学博看图：`▸` 收起后**该收的没收**——`gemini` 下拉、SAVE/TEST、音效行的 `custom` 下拉都还在
+原位，而且 note 与折叠条摘要**叠印在同一行**（`Google's Gemini models` 压在
+`audio: https://openspeech.bytedance.com` 上）。磁盘上 `aiSettingsOpen=false`，
+所以那张图就是"上次收起 → 重启"的样子。
+
+### 三个根因（都是真缺陷，不是口味）
+
+1. **`applySettingsFold()` 的隐藏列表只写了输入框**（`endpointEditor_` … `genSecondsLabel_`），
+   漏掉同一块的 `presets_`（`box_` + `note_` + `save_` + `test_`）与本轮新加的 `genBox_`。
+   收起的只是"几个文本框"，下拉/按钮/note 全部留在展开时的 bounds 上 ⇒ 叠字与残留。
+   `genBox_` 是本轮加音效下拉时**新引入**的漏项，`presets_` 则一直是漏的。
+2. **折叠状态在构造函数里应用得太早**。原调用点在构造中段，而 `addAndMakeVisible` 的定义是
+   `addChildComponent + setVisible (true)` —— 它把刚设好的隐藏**逐个推翻**：`presets_`、
+   三个输入框、`genBox_`、`genSeconds_/_Label` 全在调用点之后。所以"上次退出时是折叠"的页面
+   启动后**恒为展开**。
+3. 顺带：`if (!open) hint_.setVisible(false)` 写在 `refreshHint()` **之前**，而
+   `ConnectionHint::set()` 内部就是 `setVisible (h.shown)` ⇒ 隐藏当场被撤销。学博的 endpoint
+   不空、hint 本就不显示，这个洞没被看见。
+
+### 修法（`Source/ui/AiPage.h`，1 文件）
+
+| 位置 | 改动 |
+|---|---|
+| `applySettingsFold()` | 隐藏列表补 `&presets_`、`&genBox_` —— 这一块的整件都在里面了 |
+| `applySettingsFold()` | 改到 `refreshSummary()/refreshHint()` **之后**才 `hint_.setVisible(false)`，注释写明原因 |
+| 构造函数 | 删掉中段那次 `applySettingsFold`，移到**末尾**（最后一个 `addAndMakeVisible` 之后、`startTimerHz(15)` 之前），注释写明 `addAndMakeVisible` 会覆盖可见性 |
+
+### 验证（四层，全部实测）
+
+| 层 | 手段 | 结果 |
+|---|---|---|
+| 1 | `_ws/_syntax_check_tu.py`（三个真包含 `AiPage.h` 的 TU） | `3/3 OK` |
+| 2 | `D:/osb-ws_agent-preset` 增量构建 | **0 warning / 0 error**，三目标全链接，`exit=0` |
+| 3 | 抓图 `_ws/_f_folded.png`（`fold:0`）/ `_ws/_f_open.png`（`fold:1`），对比图 `_ws/_f_compare.png` | 折叠：只剩 `▸ chat: … audio: …` 一行，**下拉/note/SAVE/TEST 全无、无叠字**，log 收回高度；展开：三行完整 ✔ |
+| 4 | `_ws/_ai_provider_test.exe` | `377/377 PASS` |
+
+抓图走 file 路线——**折叠状态没有环境钩子**（`aiSettingsOpen` 只在 settings.json 里），
+所以给 `_ws/_probe_badge.py` 加了 `fold:0|1` 参数，它**强制走 file 路线**，依然
+备份 → 种入 → 还原，两次 `settings restored md5 MATCH`（学博当前配置 `874782f5…`）。
+
+### 通用教训（给 main 侧与后续）
+**"折叠一块 UI"要按块隐藏，不能按控件类型列举**：任何后来加进这块的控件都会默默漏掉，
+而症状（残留 + 叠字）离原因很远。判据是"这块由谁组成"，不是"哪些是输入框"。
+另外**页面级的 `applySettingsFold` 只能在构造末尾调一次**（见根因 2）。
+
+## 工具调用卡（A 方案）：一行灰字变成一张回执（2026-10-02 本轮）
+
+学博看 AI 页觉得"太朴素、不够科技感"，问开源 agent 有哪些可借鉴的 GUI/UX 模式。
+结论先说：**科技感在这个语境里 = 过程可见**（事件流 → 控件），不是装饰。AG-UI 协议的事件
+分类法（`RUN_STARTED` / `STEP_STARTED|FINISHED` / `TOOL_CALL_START|ARGS|RESULT|END` /
+`TEXT_MESSAGE_*` / `STATE_DELTA` / `INTERRUPT`）是词汇表；而本线**已有的 INTERRUPT（同意条）
+与 STATE 撤销（undo 快照）恰好是开源项目里最难做对的两块**。缺的只是中间一层：
+`TOOL_CALL` 的呈现。所以这一轮不是"上一套新东西"，是把已有语义从一行灰字里放出来。
+
+### 改了什么（`Source/ui/AiPage.h` 为主，1 文件 +228/−61）
+
+| 位置 | 改动 |
+|---|---|
+| `AiLog::Row` | 新增 `toolName/Args/Brief/Result`、`millis`、`running/failed/expanded/hover` 与两个明细 `TextLayout`；`heightFor` 改由行自报（`headH/argsH/resultH`） |
+| `AiLog::beginTool/finishTool` | 一次工具调用 = **两条队列线、一行卡片**：第二条改第一条建的那一行，不是再加一行（否则"模型请求了"说两遍，中间夹个箭头） |
+| 绘制 | 左侧 30px 装三个记号：状态色 caret（`▸/▾`，画的不打字，同 `FoldCaret`）、三态点（running 实心 accent / done 空心灰 / failed 空心红）、展开时 `args`/`result` 两块明细 + 一条左竖线 |
+| 展开规则 | running 一律展开；结束时 `failed \|\| millis >= 400ms`（`kStayOpenMs`）才留开；`beginTool` 把上一张收起 ⇒ **最多一张开着**（面板只有 ~440px） |
+| `describeResult` | 加 `values` 分支（多值读取原来只会说 "ok"）、`preset` 空名说 "none loaded" |
+| 卡片文案 | 空 brief 时**不画悬空箭头**（"→" 后面什么都没有比不说更糟） |
+| `UiSettings::aiShowProcess_` | 默认 `false → true`（理由：step 现在是一张带回执的卡，不再是灰色噪声） |
+
+### 为什么是两条队列线
+`executeTool` 走 `ControlServer::dispatchLocal`，而它是在**worker 线程**上调的（见
+`takeSnapshot`）⇒ 工具运行期间消息线程照常 15Hz 排空队列，running 态是真的看得见的。
+绝大多数工具 <1ms，两条线在同一次排空里落地、只以"已完成"被画出来——**running 态零成本**；
+真正为它存在的是秒级的那些（生成、扫描）。
+
+### 验证（五层，实测）
+1. 单 TU `_syntax_check_tu.py`（`ControlServer_Read/Write.cpp`、`ErraSynthEditor.cpp`）3/3 OK；
+2. `D:/osb-ws_agent-preset` 增量构建 **0 warning / 0 error**，三目标链接；
+3. 抓图 5 张（`_t_card/_t_cardopen/_t_cardfail/_t_slow_run/_t_slow_done.png`，放大拼接 `_t_cards.png`、`_t_slow.png`）：
+   折叠态 `▸ ○ get  0 ms →  osc_1_level=0.707, osc_2_level=0.707`；点击后展开（args + result + 竖线）；
+   失败卡红色 + 自动展开；**494ms 自动留开、246ms 自动收起**（阈值规则两侧都验到）；
+4. `_ai_provider_test.exe` 377/377 PASS；
+5. 装机 5/5 OK。
+
+### 没拍到的：running 态
+工具集里没有比"窗口出现所需的 2–3 秒"更慢的工具（vital 库扫描 30ms，serum2 首扫 494ms），
+所以截图上永远只看到完成态。**这是抓图手段的限制，不是功能缺失**——duration 那个数字本身
+只能来自 begin/finish 两条线。真要看 running，得用秒级的 `generate`。
+
+### 抓图基建（都在 gitignored 的 `_ws/`）
+- `_probe_badge.py` 新增 4 个参数：`send:<文本>`（走 `ERRA_SYNTH_AI_SEND`）、`wait:<秒>`、
+  `steps:0|1`（`aiShowProcess`，强制 file 路线）、`click:x,y`（**PostMessage**，不抢焦点；
+  客户端区与截图同为 1593×1093，截图量到的坐标可直接用）。
+- `_ai_stub_server.py` 新增 `card` / `cardfail` / `cardslow` 三种模式（两轮对话：先流式说一句，
+  再发一个真工具调用；第二轮靠对话里有没有 `role:"tool"` 判断）+ `STUB_LIBRARY`。
+- ⚠ **`send:` 参数必须加引号**：`send:look at the level` 不加引号会被 shell 拆成
+  `send:look` `at` `the` `level`，后面两个落进 `[model] [gen]` 位置参数——我因此两次把
+  `at` / `the` 种进了 settings（file 路线，已逐字节还原，md5 `6f7d6b14…` MATCH，无损失）。
+- 桩脚本原来会把 `Authorization` **原样打进日志**（含学博真 key 前缀）。已改成只打印
+  `yes(51 chars)` / `no`：一个被抓图用到"输出重定向到日志文件"的工具，不该是树下最该保密的地方。
+
 ## 已裁决（学博拍板，别回退）
 
 | 决策 | 结论 | 理由 |
 |---|---|---|
-| `settingsSummary()` 的 `[anthropic]` 方言标记 | **留** | preset 只覆盖已知地址；输入框是自由文本，手改地址时这是唯一能看出"地址被读成哪个方言"的地方。它预测的失败（key 走错头）看起来像服务端问题，不像语法问题——正因如此才需要显式显示 |
+| `settingsSummary()` 的 `[dialect]` 方言标记 | **删**（2026-10-02 学博改主意，原先记的是"留"） | 徽章删了之后再留着同一个标识，只是换了个地方重复；下拉里已经写着选中的名字。失去的是"手改地址被判成哪个方言"的唯一显示位，已明确接受 |
+| AI 页展开态的方言徽章 | **删**（2026-10-02） | 与下拉名、note 三重复，占 128px |
+| 音效行的测试按钮 | **不加** | 聊天行的 TEST 是一次极小请求；测音效模型要真的生成一段音频，代价不是一个量级 |
+| 聊天连接与音效连接 | **两个独立列表，一个 SAVE 写两个** | 常常是两台机器上的两个服务，合成一条记录会让选聊天时顺带换掉音效 |
+| AI 页的 dock | **整块不显示，键盘留** | dock 的唯一职责是"被拖的来源"（`blocks_` + `chips_`），AI 页没有可落点的参数格子；256px 给对话记录（~160 → ~440px）。键盘是输入不是乐器，去 AI 页就是为了听 |
+| 页签顺序 | **AI 在最前**（也即默认落点） | 学博 2026-10-02 指定。函数内书写顺序 = 屏幕顺序，不用 insertIndex 魔数 |
+| 工具调用怎么显示 | **一张卡**（caret + 三态点 + name + 耗时 + 结果），默认折叠，**最多自动开一张** | 一次工具调用是日志里唯一有"开始/结束/时长/自己的内容"的事件；面板只有 ~440px，多张同开会把最新的那张顶下去 |
+| 卡片在跑的时候 | **一律展开并显示 args** | 秒级工具（生成、扫描）期间页面不该只是安静 |
+| 卡片跑完 | `failed \|\| >= 400ms` 才留开 | 2ms 的钳位卡闪开又合是"没有信息的动"；失败是唯一不需要请求就该给看的 |
+| `aiShowProcess` 默认值 | `false → true`（本轮）。**注意学博自己那份 `settings.json` 里存着 `false`**，所以他那台机器上要手动勾一次右下角的 `process` 才能看到卡 | 学博本轮明确要"默认可见"；但已存的值优先于默认值——不替他改配置文件 |
 
 > 一度考虑过删掉它（理由：P0 加了 4 个一键填充后用户已知自己选了什么，
 > 且与"信息最小化"偏好可能冲突）。**已否决**：一键填充覆盖不到手改地址的场景。
+
+## 2026-10-02 17:2x：卡片开合成抽屉 + 明细上毛玻璃面板（提交 `a23fba7`）
+
+学博要的是 **AB 都做**（A = 卡片展开/收起加缓动 + 运行态呼吸；B = 明细块上毛玻璃）。
+
+### 动效：`juce_animation`，但**只链主目标**
+- `CMakeLists.txt` 两处：`JUCE_MODULE_DIRS` 列表加 `juce_animation`；`target_link_libraries(ErraSynth ...)` 加 `juce::juce_animation`。
+- ⚠ **绝不要**往 `erra_add_engine_library()` 的 `JUCE_MODULE_AVAILABLE_*` 里加它——那会改掉引擎的模块配置，
+  逼 7 个 vital archive 全量重编，为的只是一个 UI 动画。实测本线构建从 79 个目标降到 17 个。
+- 结构：`VBlankAnimatorUpdater updater_ { this };`（**声明在 `rows_` 之前**，行析构时要从它注销）+
+  `std::optional<juce::Animator> expand_`。`AnimatorUpdater::update()` 在 `Status::finished` 时调
+  `onComplete`，所以 `addAnimator(anim, cb)` 的 cb 就是摘除钩子；cb 按值捕获 animator（强引用）是**故意**的
+  （updater 只持 Weak），`~Row` 再 `removeAnimator` 断环。
+- **一个数 `expandT` 驱动全部**：行高、caret 转角（`rotation(expandT * halfPi)`）、面板显隐。
+  好处：从半途反向是自然的"从当前位置回去"，而不是"跳到终点再回来"。
+- `revealed()` = `lround(detailFull() * expandT)`，**行高、裁剪、面板三者共用这一个整数**。
+
+### 两个 bug（都是上一轮 `6ca5ea3` 的代码，靠抓图抓出来的）
+1. `build()` 只在 `expanded` 时量明细 ⇒ 收起的**第一帧**就把 args/result 抽走，抽屉往空气里收。
+   改成 `expanded || revealed() > 0`。
+2. ⚠ **`paintDetail` 用 `expandT > 0.0f` 判定，而行高用 `lround(...)`** ⇒ 缓动曲线在 float 里
+   落到 1.0 附近会留一个 ~1e-7 的残值：行高进位是 0（看起来完全收起），但 `paintDetail` 照画，
+   于是整个明细块被画出来、再被行边界裁掉，**在看着已收起的卡片下方露出 args/result 的字头**。
+   而且**不收敛**——转完 4 秒后那 3px 带还在（`y=403..405`）。统一成 `revealed() > 0` 即消失。
+   教训：**浮点状态 + 整数进位 = 必须让"有没有位置"和"该不该画"问同一个数**。
+
+### 毛玻璃：自己写 box blur，**不用 `melatonin_blur`**
+- 否决理由（两条都硬）：① 它是 JUCE module ⇒ 同样要 `JUCE_MODULE_AVAILABLE_*` ⇒ 全量重编引擎；
+  ② 它的 `CachedBlur` 是 **1:1** 尺寸（缓存整窗），为了读 350×100 的面板付整窗的钱，trade 不对。③ 许可证另说。
+- 自实现：`frosted::blur()` 四趟**行和 box blur**（O(pixels) 而非 O(pixels×radius)），
+  面板这个尺寸约 3ms。面板 = 越过边界 `kGlassBleed=4` 读一圈底图 + `kGlassBlur=2` 模糊，
+  **按最终尺寸建一次、由行边界裁剪**，动画期间永不重建。
+
+### ⚠ 关键物理：细网格**无法**被模糊"看见"
+- 底纹是 1px 线 / 13px 间距 / 5% 白 ⇒ 对比度 ~11 级。用同一个 box blur 模拟四趟：
+  **半径 1 只留 18%，半径 ≥2 全归零**。所以面板实测纹理 1.0 vs 日志 11.3——模糊是对的，
+  但"玻璃后面什么都没有可糊的"，读起来就是一个平的内嵌矩形。
+- 对照候选后选定**加一条粗网格**（`kMajor = kPitch*4 = 52`，宽 3px，alpha 0.060）：
+  半径 2 时粗线留 ~4 级。实测（`_g_glass_split.py`，按轴向分解）：
+  **日志列均值跨度 24.0 → 面板 5.1**，同 52px 间距 ⇒ "外面清晰、里面糊了"才成立。
+- 排错用的判据：**按轴向分解**能区分"模糊后的网格"（对比度进 row/col 均值）与"模糊后的颗粒"
+  （各向同性斑块，在均值里抵消）。一度以为看到的斑块是颗粒，分解后确认是网格。
+
+### 抓图基建（都在 gitignored 的 `_ws/`）
+- `_probe_badge.py` 新增通用 **`env:NAME=value`** 参数，把仅改显示的钩子传给被测进程。
+  （名字取通用式，下一个钩子不用再改脚本。）
+- 两个新钩子（**只改显示、不写盘**，与 `ERRA_SYNTH_TAB` 同契约）：
+  - `ERRA_SYNTH_AI_KEEPOPEN=1` → 跑完的卡一律留开；
+  - `ERRA_SYNTH_AI_EXPAND_MS=<ms>` → 拉长开合时长，好让连拍抓到中途帧。
+- 新脚本：`_g_crop.py`（裁剪+整数倍放大）、`_g_bands.py`（列文字带）、`_g_motion.py`（连拍轨迹）、
+  `_g_glass.py` / `_g_glass_split.py`（面板内外纹理对比）、`_g_dot.py`（状态点亮度/颜色）、
+  `_g_blur_sim.py` / `_g_blur_sim2.py`（模糊保留度模拟）。
+
+### ⚠⚠ 这个窗口在本机**不吃任何鼠标输入**（已做对照，别再重复试）
+- **PostMessage 的 `WM_LBUTTONDOWN`/`WM_MOUSEMOVE` 无效**（hover 只造成 2 个像素差，本应差 38 级）；
+  **真实光标点击也无效**（`SetCursorPos` + `mouse_event`）；用 `AttachThreadInput` 把窗口**提为前台后仍然无效**。
+- **对照组**：同一套点击打在上一版装机 exe（`D:/errasynth-archive/installed-backups/20261002-162752/`）
+  上表现**完全一致** ⇒ 是环境，不是某次改动的回归。
+- 编排结论：**要抓住一个鼠标到不了的状态，就加"仅改显示"的钩子**，别跟输入注入缠。
+- 坐标换算：`GetWindowRect`=1593×1093 @ (483,217)，`GetClientRect`=1593×1093，`ClientToScreen` 原点同
+  ⇒ **截图坐标 = 客户端坐标，标题栏 0px**（截图上那条"标题栏"是 JUCE 自绘的）。
+
+### 其它踩到的坑
+- ⚠ **PIL 只在隔离 venv 里**：`C:/Users/weixi/.workbuddy/binaries/python/envs/default/Scripts/python.exe`（PIL 12.3.0）。
+  managed 的 `versions/3.13.12/python.exe` **没有 PIL**，用它跑抓图脚本会 `ModuleNotFoundError`。
+- ⚠ **看图的 Read 工具会把 1593×1093 缩到 ~1083 宽**（×0.68）⇒ **图上量到的 y 不是真实像素 y**，
+  要 ×1.47 才是。我因此白裁了一次。量真实像素一律用 `_g_bands.py`，不要目测。
+- ⚠ `_g_bands.py` 取"最后一条带"会命中 **1~2px 的边框线**（面板描边、viewport 边），
+  它们**不随抽屉动** ⇒ 曾让一个正常工作的动画看起来完全静止。**只取高度 ≥8 的文字带**。
+- 连拍的 `clickdelay:` **默认 0.8s**，是"点完之后再等这么久才拍"⇒ 想抓动作必须显式给 `clickdelay:0` 或小值。
+- `_ai_stub_server.py` 的触发键是 **`"card" in path`**（内部再分 `cardslow` / `cardfail`），
+  所以端点不带 `card` 时**不会有工具调用**（走成普通散文回复）。库名可选 `serum` / `serum2` / `vital` / `errasynth`：
+  实测 `serum2` 扫 300 项 378ms（最慢）、`vital` 21 项 24ms、`serum` 几乎立刻。
+
+### 未能拍到的一处（诚实记录）
+- **运行态呼吸点的"呼吸"没单独拍到**。运行/完成两态**拍到了**（运行 = 紫 `rgb(137,112,202)` luma 150.3；
+  完成 = 灰 `rgb(103,107,109)` luma 106.3），但唯一够慢的工具只跑 378ms，
+  而它的**起始时刻抖动比窗口本身还宽** ⇒ 一次连拍最多命中 1 帧运行态。呼吸是时钟函数（1100ms 周期、24Hz），
+  不是 animator，本轮以"机制 + 两态颜色证据"交付，**没有假装拍到脉冲**。
+
+## 构建基建对齐：`sync-build.sh` 装机归属检查（2026-10-02 本轮，提交 `0d177cf`）
+
+**背景是事故不是假设**：装机点 `D:/errasynth/` + AppData 的 `ErraSynth.vst3` bundle 是五条
+worktree **共享**的，而旧脚本末尾的 md5 **只校验它自己刚写过的目标** ⇒ 覆盖了谁都会打印
+`all destinations match`，**覆盖 100% 静默**。2026-10-02 **22:05 main 的一次 sync 把本线
+17:22 装好的构建盖掉了**，本线的 AI 抽屉 UI 在宿主里消失。（本线是 22:2x 自查发现的：
+装机点 exe md5 从 `34a07c56` 变成 `b876cce4` = 主线构建产物。）源码没丢，22:13 已还原装机产物。
+
+**做了什么**：`git checkout main -- sync-build.sh` 取 main `1c6e5ee` 那一份，**逐字节相同**
+（md5 `838311d0`，363 行）。**没改内容**（真源冻结在 main），**没 `git merge main`**。
+
+**新脚本的四条行为**：
+
+| 行为 | 说明 |
+|---|---|
+| 写 `INSTALLED.json` | `line`/`branch`/`head`/`dirty`/`slot`/`source_tree`/`build_tree`/`vst3_md5`/`took_over_from`/`installed_at`；**写在拷贝之后** ⇒ 失败的安装不会声称占住槽 |
+| 拒绝异线覆盖 | 槽被**别的线**占着 ⇒ `exit 3` + **零写入**，并打印两条出路 |
+| 老槽按内容认人 | 没 manifest 就拿已装的 VST3 二进制 md5 比对每个已知构建树的产物（**只靠 md5，不看 mtime** —— `cp` 不带 `-p`，备份文件的 mtime 是备份时刻） |
+| 新用法 | `--who` 只报告；`ERRA_OVERWRITE_FOREIGN=1` 明知故犯接管；`ERRA_INSTALL_SLOT=<名>` 分槽共存 |
+
+**本线实测（两条路都实跑，不是只读代码）**：
+
+- `bash sync-build.sh --who` → `occupant: ws/agent-preset (fingerprinted, no INSTALLED.json)`
+  + `build tree D:/osb-ws_agent-preset`；逐线保护状态里本线 = **yes**。
+  顺带证明**指纹路线对"构建树名 ≠ worktree 目录名"的本线有效**——`build_tree_for()` 由分支推导
+  （`main` → `C:/osb`，其余 → `D:/osb-<分支名 `/`→`_`>`），`ws/agent-preset` → `D:/osb-ws_agent-preset`，
+  本线命名正好符合。**这条命名因此从"习惯"变成"依赖"，不能改。**
+- **拒绝路径实跑**（伪装调用者即可安全触发 —— 门闸比的是 `LINE_NAME` vs 占用者，
+  且它在**任何写入之前**退出）：`ERRA_LINE=probe-foreign bash sync-build.sh` → `exit=3`，
+  且槽内三个 md5、备份目录计数（33）、`INSTALLED.json` 的有无、有没有多建槽 —— **全部没变**。
+- **还原完整性**：槽内 `ErraSynth.vst3` `f7cd625b` / `.dll` `e6d22a13` / `.exe` `34a07c56` /
+  AppData bundle vst3 `f7cd625b`，四项与本线构建树逐字节一致（main 是 `4731c7c8` / `d707289a` /
+  `b876cce4`）⇒ 还原的是**三个文件**，不是只还原了 exe。
+
+### ⚠ 给 main 侧的一条：门闸比的是**线名**，装的是 `ERRA_BUILD_TREE` 的内容，两者可以不一致
+
+`LINE_NAME` 取自脚本所在 worktree 的分支；**被装的内容**取自 `${ERRA_BUILD_TREE:-C:/osb}`。
+所以在 `ws/*` 线上**漏传 `ERRA_BUILD_TREE` 跑裸 `bash sync-build.sh`** 会这样：
+
+1. 占用者按指纹认出是本线 ⇒ `FOREIGN=false` ⇒ **门闸放行**；
+2. 但 `SRC` 落到 `C:/osb` ⇒ **装进去的是 main 的产物**（而且可能是陈的）；
+3. `INSTALLED.json` 写 `line: ws/agent-preset` 却 `build_tree: C:/osb` ⇒ **manifest 说谎**，
+   之后 `--who` 先读 manifest，会回答"是本线"。**这恰好就是这道检查要防的那类错误，换了个入口。**
+
+**建议**（本线不自行改，脚本冻结在 main）：门闸再加一条 ——
+`${ERRA_BUILD_TREE:-C:/osb}` ≠ `build_tree_for "$LINE_BRANCH"` 时拒绝或至少告警；
+或让 `--who` 在 manifest 的 `build_tree` 与其 `line` 推导出的树名不一致时显式点出来。
+
+### 以后本线装机（三步）
+
+1. **先判归属**：`bash sync-build.sh --who`；
+2. 是自己的槽 → `ERRA_BUILD_TREE="D:/osb-ws_agent-preset" bash sync-build.sh`
+   —— **`ERRA_BUILD_TREE` 每次都显式带**，理由见上；
+3. 被拒（异线占用）就看输出：要共存用 `ERRA_INSTALL_SLOT=muse`；
+   真要接管才 `ERRA_OVERWRITE_FOREIGN=1`（会先备份），**并在汇报里说明盖了谁**。
+
+回滚素材在 `D:/errasynth-archive/installed-backups/<时间戳>/`，按文件名对应回拷，
+`moduleinfo.json` 的目标在 `ErraSynth.vst3/Contents/Resources/`（**不在** `x86_64-win/`）。**那个目录别删。**
 
 ## 本线必守约束
 
