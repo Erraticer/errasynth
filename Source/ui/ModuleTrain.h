@@ -30,6 +30,14 @@ namespace osui
 {
     namespace train
     {
+        // How much shorter the unison ladder is than the chip's own box, 3px of
+        // air top and bottom. It was 6 when chips were 24px; when the strip band
+        // dropped to 16 (see ModuleColumn::kTrainChipH) 6 left the ladder about
+        // 9px tall and its five bars read as one smudge. 4 keeps the top bar
+        // near 11px - the height the ladder was drawn at in the taller band -
+        // without welding it to the pill's outline.
+        static constexpr float kChipLadderInset = 4.0f;
+
         // One selectable chip at the bottom of a column, or in the name strip.
         class Chip : public juce::Component,
                      public juce::SettableTooltipClient
@@ -119,7 +127,8 @@ namespace osui
                     const int bars = juce::jmin (5, stack_);
                     const float blockW = (float) bars * barW + (float) (bars - 1) * barGap;
                     auto barsArea = textArea.removeFromLeft (2.0f + blockW + 3.0f);
-                    barsArea = barsArea.withSizeKeepingCentre (blockW, barsArea.getHeight() - 6.0f);
+                    barsArea = barsArea.withSizeKeepingCentre (blockW,
+                                                              barsArea.getHeight() - kChipLadderInset);
 
                     const float maxH = barsArea.getHeight();
                     for (int i = 0; i < bars; ++i)
@@ -807,6 +816,29 @@ namespace osui
             if (view_ != nullptr)
                 addAndMakeVisible (*view_);
 
+            // The frame bar belongs to the column now, not to the picture.
+            //
+            // It used to be WaveView's own child, pinned to the bottom of the
+            // view's bounds. That put it 12px above the view's edge and, more to
+            // the point, a full line above the filter's OSC1..SMP - those sit on
+            // the strip band the *column* reserves, which is outside the view.
+            // The bar could never reach them from inside the picture. On the
+            // column it lays on that same band (resized() below), so an
+            // oscillator's frame axis and the filter's routing chips land on one
+            // line across all four columns.
+            //
+            // Only an oscillator has a frame axis; dynamic_cast is the test for
+            // "does this view have one" - every other view (filter curve,
+            // envelope, LFO, sample) leaves waveView_ null and gets no bar.
+            if (auto* wave = dynamic_cast<WaveView*> (view_.get()))
+            {
+                waveView_ = wave;
+                frameBar_ = std::make_unique<WaveFrameBar> (proc_,
+                                                            wave->frameParamForBar());
+                frameBar_->setHorizontal (true);
+                addAndMakeVisible (*frameBar_);
+            }
+
             selectedGroup_ = firstNonEmptyGroup();
             refreshChips();
             syncTabState();
@@ -816,6 +848,18 @@ namespace osui
         {
             if (view_ != nullptr)
                 view_->syncFromEngine();
+
+            // After the view has synced: frameCount()/currentFrame() are what
+            // that call just wrote, so the bar follows the picture by exactly one
+            // poll - and a modulator hanging off the frame parameter moves both
+            // together, which is the whole point of driving the bar from the
+            // driven value rather than from the raw parameter.
+            if (frameBar_ != nullptr && waveView_ != nullptr)
+            {
+                frameBar_->setState (waveView_->frameCount(),
+                                     waveView_->currentFrame());
+                frameBar_->publishRect();
+            }
 
             if (onSwitch_ != nullptr)
                 onSwitch_->syncFromEngine();
@@ -922,10 +966,9 @@ namespace osui
             // an empty strip reads as margin rather than as a hole in the middle
             // of the column.
             //
-            // The frame bar is not placed here - WaveView owns it and lies it
-            // under its own plot, so it follows the picture wherever the picture
-            // is put and the column never has to know the bar runs horizontally
-            // now.
+            // The frame bar is not placed here: it takes the strip band below,
+            // with the filter's routing chips, so an oscillator's frame axis and
+            // the filter's OSC1..SMP share one line (see kTrainChipH).
             if (view_ != nullptr)
             {
                 const int pictureH = juce::jmin (r.getHeight(), kPictureMaxH);
@@ -940,36 +983,66 @@ namespace osui
                 }
             }
 
-            // The filter's input chips take their own thin strip against the
-            // picture's floor - routing is the question the picture raises, so
-            // the answer belongs on its bottom edge, above the group chips.
+            // The strip band: one row every column reserves, claimed by
+            // exactly one thing per column.
             //
-            // A plain group chip shares this strip when the column has input
-            // chips, right-aligned against the left-hand routing row. They are
-            // the two questions the picture raises - "what feeds this filter"
-            // and "which response am I shaping" - and answering them on one line
-            // is what stops the chip row from being a mostly-empty band of its
-            // own.
+            // It used to be the filter's alone, and privately: its OSC1..SMP sat
+            // on a 16px row of their own with a 3px gap above, and those 19px put
+            // every row under them - the TYPE | FORMANT strip and both knob rows
+            // - out of step with the oscillators'. Two halves of one train, out
+            // of step by a fifth of a row. Raising the routing chips into this
+            // band (which every column already reserved anyway) put the four
+            // columns' rows back on one grid; kTrainChipH is that band, a slot
+            // the bottom of which holds the bar and the chips (see kFrameBarH).
             //
-            // A group *tab* does not share it, and no longer sits here at all:
-            // it moved up into the name row. That row is kTrainInputH (16px)
-            // tall, and a tab is a pill with padding around an 11px label: put
-            // one in 16px and it is a squeezed box competing with the routing
-            // chips for the same line, which is exactly the segmented-control
-            // look the strip replaced the menu to avoid. So the routing row
-            // stays a routing row and the strip rides above it.
+            // What claims it depends on the column, never both:
+            //   - an oscillator spends it on its frame bar - the wavetable frame
+            //     axis, which belongs on the same line as the routing chips it
+            //     answers to;
+            //   - the filter spends it on its OSC1..SMP routing chips, with a
+            //     plain group chip sharing the line when the column has one;
+            //   - a column with neither (the oscillators' second axis is a tab
+            //     strip, which lives in the name row) leaves it blank.
+            // The band is reserved exactly once on every column, which is what
+            // keeps the group strip and the knob rows below at the same y across
+            // all four.
             auto chips = r.removeFromTop (kTrainChipH);
-            const bool chipsShareInputRow = ! inputChips_.isEmpty()
-                                            && groupChip_ != nullptr;
 
-            if (! inputChips_.isEmpty())
+            if (frameBar_ != nullptr)
             {
-                r.removeFromTop (kTrainGap);
-                auto strip = r.removeFromTop (kTrainInputH);
+                // The bar takes the band's *bottom*, with a hairline under it.
+                // Centring it in a 16px band would float it - the frame axis of
+                // a wavetable sits on the picture's floor, and the floor is the
+                // band's bottom edge. Two pixels of pad keep it from welding to
+                // the row below, which the chips on the filter column do not
+                // need (they are pills, and read apart from that row by their
+                // own outline). The rest of the band above the bar is blank by
+                // design: an oscillator with a picture always has its second
+                // axis as a tab strip, which lives in the name row, so there is
+                // no plain chip competing for these pixels. The guard is what
+                // makes that safe rather than merely true today.
+                auto bar = chips;
+                bar.removeFromBottom (kFrameBarGap);
+                frameBar_->setBounds (bar.removeFromBottom (kFrameBarH));
+            }
+            else if (! inputChips_.isEmpty())
+            {
+                // Inside this band, not on a row of its own. The chips keep the
+                // filter's own layout: the group chip reserves the right first
+                // (when there is one to share with), the routing chips divide
+                // what is left, so the two never overlap however wide the group
+                // name is. A tab strip takes the name row and is not placed
+                // here at all, so this is the plain-chip case only.
+                //
+                // The chips are laid along the band's bottom edge, on the same
+                // line as the bar on the oscillator column: a routing chip and
+                // a frame bar answer the same question - where in the module is
+                // this going - so they sit on the picture's floor together.
+                auto strip = chips;
+                strip.removeFromBottom (kFrameBarGap);
+                strip = strip.removeFromBottom (kFrameBarH);
+                const bool chipsShareInputRow = groupChip_ != nullptr;
 
-                // Reserve the group chip's column on the right first, then let
-                // the input chips divide what is left - so the two never
-                // overlap however wide the group name is.
                 if (chipsShareInputRow)
                 {
                     const int gw = juce::jmin (strip.getWidth() / 2,
@@ -982,19 +1055,47 @@ namespace osui
                     strip.removeFromRight (gw + kInputGroupGap);
                 }
 
+                // Widths are proportional to what each chip's label needs, not
+                // an equal split. An equal split gave every chip the same share
+                // and welded the outer two to the column's edges, which read as
+                // one long bar rather than as four buttons; in a 16px band the
+                // wasted width shows as four fat pills with their words lost in
+                // the middle. Asking each chip for its own width and handing out
+                // that ratio lets a short word like SMP take less than OSC1 and
+                // keeps the row reading as separate controls.
                 const int n = juce::jmax (1, inputChips_.size());
-                const int w = strip.getWidth() / n;
-                for (int i = 0; i < n; ++i)
-                    inputChips_[i]->setBounds (strip.getX() + i * w,
-                                               strip.getY(), w - 2, strip.getHeight());
-            }
+                auto widthOf = [](juce::Component* c)
+                {
+                    return juce::jmax (1, static_cast<train::Chip*> (c)->preferredWidth());
+                };
+                int want = 0;
+                for (auto* c : inputChips_)
+                    want += widthOf (c);
 
-            // Now the rest, straight down from the picture: chips, then the
-            // group row, then the fixed row. The group chip was placed with the
-            // input chips above when that row exists; only a column without one
-            // lays it out here.
-            if (! chipsShareInputRow)
+                const int avail = strip.getWidth() - (n - 1) * kChipGap;
+                int x = strip.getX();
+                for (int i = 0; i < n; ++i)
+                {
+                    // The last chip takes whatever is left, so rounding never
+                    // leaves a stray pixel at the right edge of the row.
+                    const int w = (i == n - 1)
+                                    ? (strip.getRight() - x)
+                                    : juce::roundToInt ((double) avail
+                                                        * (double) widthOf (inputChips_[i])
+                                                        / (double) want);
+                    inputChips_[i]->setBounds (x, strip.getY(), juce::jmax (1, w),
+                                               strip.getHeight());
+                    x += w + kChipGap;
+                }
+            }
+            else if (groupTabs_ == nullptr && groupChip_ != nullptr)
+            {
+                // The band is otherwise the plain chip's row, exactly as it was.
+                // A column whose second axis is a tab strip has no plain chip -
+                // the strip takes the name row - and lays nothing here, but the
+                // band stays reserved so the grid holds.
                 layoutChips (chips);
+            }
 
             // The group strip, on the row directly under the picture.
             //
@@ -1774,6 +1875,14 @@ namespace osui
         ErraSynthAudioProcessor& proc_;
         ColumnSpec spec_;
         std::unique_ptr<EngineView> view_;
+        // The frame bar, on the strip band with the routing chips (resized()).
+        // Owned here rather than by the view because it is a column-level row,
+        // not picture furniture - see the constructor. Null on every column
+        // without an oscillator picture.
+        std::unique_ptr<WaveFrameBar> frameBar_;
+        // Non-owning: view_ owns the view. Only set when that view is a WaveView,
+        // which is the same test the bar's existence is keyed off.
+        WaveView* waveView_ = nullptr;
         Accent accent_;
         std::unique_ptr<ControlSwitch> onSwitch_;
 
@@ -1810,8 +1919,36 @@ namespace osui
         static constexpr int kTrainGap = 3;
         static constexpr int kTrainPrimaryH = 46;   // dial 35 + caption 11
         static constexpr int kTrainSecondaryH = 38; // dial 27 + caption 11
-        static constexpr int kTrainChipH = 24;
-        static constexpr int kTrainInputH = 16;
+        // The strip band: the filter's routing chips on the column that has
+        // them, empty on the ones that do not.
+        //
+        // This is the row the filter's OSC1..SMP used to sit *under*: they had
+        // a 16px kTrainInputH row of their own, plus the 3px gap above it, and
+        // those 19px put every row under them - the TYPE | FORMANT strip and
+        // both knob rows - out of step with the oscillators'. One band, every
+        // column, same line: that is what makes four columns read as one grid.
+        // 16 and not 24: the band is a strip you read *across* - one frame axis
+        // on the oscillators, one routing row on the filter - and neither needs
+        // a full chip's height to say what it is. Taking 8px off it is what pays
+        // for the taller pictures below (see kPictureMaxH), and the two things
+        // it holds are built to shrink with it rather than merely fit: the
+        // chip's pill radius is half its height, and the unison ladder is
+        // measured from its own box (see kChipLadderInset), so a shorter band
+        // reads as the same two controls drawn tighter, not as two controls
+        // squashed into a row too small for them.
+        static constexpr int kTrainChipH = 16;
+        // What the band's bottom row is: the frame bar on an oscillator, the
+        // routing chips on the filter. Both are laid to this height so the two
+        // halves of the train sit on one line, and both are lifted by
+        // kFrameBarGap so they clear the row below them.
+        //
+        // kFrameBarH is deliberately shorter than kTrainChipH rather than equal
+        // to it: the band is the *slot*, and a 16px slot with a 14px control in
+        // it is what leaves the 2px of air that keeps the control off the group
+        // strip. Naming the two separately also means a chip drawn here and a
+        // bar drawn here can never be asked for different heights.
+        static constexpr int kFrameBarH   = 14;
+        static constexpr int kFrameBarGap = 2;
         // The group strip's row, under the picture.
         //
         // *Every* column with a second axis draws it here now: the oscillators'
@@ -1858,6 +1995,7 @@ namespace osui
         //
         //   3 margin + 17 bar + 2 gap + 11 caption + 2 margin-top
         //   + 70 plot + 2 margin + 1+12+1 frame bar + 3 margin       = 104
+        //   ... and 131 - 104 = 27 of headroom the box hands to the plot.
         //
         // The bar and the caption are the picture's own furniture and are paid
         // first, because at this height the strip is a real part of the cost -
@@ -1867,10 +2005,30 @@ namespace osui
         // read as a shape: a full cycle across 167px - 45 for a 4096-sample
         // frame at the top of the range - is a flat line at 40 and a wave at 70.
         //
+        // 123 and not 104: the routing chips used to own a 16px row plus its
+        // 3px gap on the filter column alone, and giving that row back to the
+        // strip band every column shares (see kTrainChipH) frees 19px under
+        // each picture. Spending them here - on the picture, which is the one
+        // part of a column with something to show in its spare room - is what
+        // keeps the strip row and the two knob rows where they were instead of
+        // floating them upward, and what makes the filter's picture and the
+        // oscillators' grow by the same amount, so their bottom edges stay
+        // level. 104 + 19 = 123, and the plot under the furniture grows 70 ->
+        // 89: a taller wave is the whole point of taking the row away from a
+        // chip strip.
+        //
         // It is a cap and not a request, so a column that is not given even this
         // much shrinks with the box instead of overflowing, and the two 56s
         // below are the floor it will not go under.
-        static constexpr int kPictureMaxH = 104;
+        // 131 and not 123: the strip band lost 8px of its own (see
+        // kTrainChipH), and that 8px is spent here, on the one part of a column
+        // with something to show in its spare room. The filter's picture and the
+        // oscillators' grow by the same amount because they are handed the same
+        // band from the same rectangle, so their bottom edges stay level - which
+        // is the property the whole grid rests on. 123 + 8 = 131, and the plot
+        // under the furniture grows 89 -> 97: a taller wave is the whole point
+        // of taking the height off a chip strip.
+        static constexpr int kPictureMaxH = 131;
 
         // Space around and between the group pills. Without it the row read as
         // one continuous bar rather than as separate buttons.

@@ -486,7 +486,6 @@ namespace osui
             bar_.onBrowse = [this] { browse(); };
             addAndMakeVisible (dimension_);
             dimension_.onClick = [this] { cycleView(); };
-            addAndMakeVisible (frameBar_);
             topInset_ = kBarH + 2;
             syncFromEngine();
         }
@@ -533,7 +532,8 @@ namespace osui
             auto* table = proc_.engine().getWavetable (osc_ - 1);
             if (table == nullptr)
             {
-                frameBar_.setState (0, 0);
+                barFrames_ = 0;
+                barFrame_ = 0;
                 return;
             }
 
@@ -541,7 +541,8 @@ namespace osui
             const int frames = (data != nullptr) ? data->num_frames : 0;
             if (frames <= 0)
             {
-                frameBar_.setState (0, 0);
+                barFrames_ = 0;
+                barFrame_ = 0;
                 return;
             }
 
@@ -560,8 +561,8 @@ namespace osui
             const float frameValue = engineDrivenValue (proc_, frameParam_, rawFrame);
 
             const int frame = juce::jlimit (0, frames - 1, juce::roundToInt (frameValue));
-            frameBar_.setState (frames, frame);
-            frameBar_.publishRect();
+            barFrames_ = frames;
+            barFrame_ = frame;
 
             // ---- SP: the spectrum is the whole picture ---------------------
             //  Spectrum view draws every harmonic of the current frame, not a
@@ -686,25 +687,15 @@ namespace osui
             if (captionVisible_ && caption_.isNotEmpty())
                 r.removeFromTop ((int) kCaptionH);
 
-            // The position bar lies under the picture, spanning its width,
-            // rather than standing down its right edge. It is the frame axis -
-            // one frame after another - so a horizontal travel matches what it
-            // means; vertical it read as a scrollbar for a picture that does
-            // not scroll, and it ate the width the waveform needed. Underneath,
-            // the picture keeps every pixel of its width and gives up 12px of
-            // height, and the bar is the same width as the shape it moves
-            // through. It is laid out before `plot_` is assigned so `plot_` -
-            // which the scrub and the badge both measure from - is the
-            // picture and never the bar.
-            //
-            // Below a certain height the strip would squeeze the picture into a
-            // sliver, so it is dropped there and the waveform takes the whole
-            // box, exactly as it did before the bar existed.
-            const bool barFits = r.getWidth() >= 60 && r.getHeight() >= 70;
-            frameBar_.setHorizontal (true);
-            frameBar_.setVisible (barFits);
-            if (barFits)
-                frameBar_.setBounds (r.removeFromBottom (kWaveFrameBarH).reduced (0, 1));
+            // The position bar no longer lives here. It was laid under the plot,
+            // 12px of the picture's height, and it could not go any lower - the
+            // view's own bounds stop above the column's strip band, and that
+            // band is where the filter's OSC1..SMP sit. The bar was therefore
+            // always a line short of the routing chips it belongs beside. The
+            // column owns it now and lays it on that band (ModuleColumn), level
+            // with OSC1..SMP across all four columns. The picture takes the 12px
+            // back: `plot_` is the whole remaining box, exactly as it was before
+            // the bar existed.
             plot_ = r.toFloat();
 
             const int bw = 26, bh = 13;
@@ -724,6 +715,23 @@ namespace osui
 
         void mouseDown (const juce::MouseEvent& e) override { scrubTo ((float) e.position.x); }
         void mouseDrag (const juce::MouseEvent& e) override { scrubTo ((float) e.position.x); }
+
+        // What the frame bar needs, and all it needs. The bar is no longer this
+        // view's child - it lives on the column's strip band, on the same line
+        // as the filter's routing chips - so the column drives it from these
+        // two numbers instead of reaching into the view. Both are the values
+        // syncFromEngine() has just written: frames is the table's frame count
+        // (0 = nothing to show), frame is the modulator-aware position the
+        // picture is actually drawn at, so the bar follows a modulator exactly
+        // as the picture does.
+        int frameCount() const { return barFrames_; }
+        int currentFrame() const { return barFrame_; }
+
+        // The engine parameter the bar writes when it is dragged. The bar is
+        // built by the column and needs the name the view already computed
+        // ("osc_N_wave_frame"); handing it out keeps the name in one place
+        // instead of the column rebuilding it from the oscillation number.
+        const std::string& frameParamForBar() const { return frameParam_; }
 
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
@@ -1364,14 +1372,18 @@ namespace osui
         }
 
         DimensionBadge dimension_;
-        WaveFrameBar frameBar_ { proc_, frameParam_ };
 
         static constexpr int kBarH = 17;
-        // The position bar's height, now that it lies under the picture. Tall
-        // enough for the handle to read as a block and for a drag to be worth
-        // aiming at, short enough that the waveform above it keeps its size.
-        static constexpr int kWaveFrameBarH = 12;
         int viewMode_ = -1;
+        // What the column reads to drive the frame bar it now owns. Kept apart
+        // from shownFrames_/shownFrame_ on purpose: those only move when the
+        // picture is rebuilt, and a single-frame table (or no table at all)
+        // returns early without touching them - so a bar driven from those would
+        // keep showing the last table's frame count. These are written on every
+        // path through syncFromEngine, which is what makes "no table" a value
+        // the bar can render instead of a stale one.
+        int barFrames_ = 0;
+        int barFrame_ = 0;
         int shownFrame_ = -1;
         int shownFrames_ = -1;
         int shownVersion_ = -1;

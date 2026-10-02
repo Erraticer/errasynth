@@ -1566,7 +1566,14 @@ namespace osui
     void ModSourceDock::resized()
     {
         auto r = getLocalBounds().reduced (osui::metrics::kDockPad, osui::metrics::kDockBlockPad);
-        r.removeFromTop (osui::metrics::kDockHeaderH);
+
+        // No header row. It carried the dock's own name and a line of instruction
+        // - "click a tab to edit that member - drag any chip onto a control" -
+        // and both were read once and then never again, while the 14px they cost
+        // came off the blocks on every frame. The chips below say what the dock
+        // is without being told, and the drag behaviour is what a chip on a
+        // modulation target *means*; a label explaining it is furniture, not
+        // information. The blocks take the room instead.
 
         // The chip strip comes off the bottom first, because it is one fixed row
         // and the blocks are the part that has to fit in what is left.
@@ -1586,16 +1593,6 @@ namespace osui
         // rather than as the last band of the page above it.
         g.setColour (osui::kBody.withAlpha (0.4f));
         g.fillRect (0, 0, getWidth(), 1);
-
-        auto header = getLocalBounds().reduced (osui::metrics::kDockPad, 0)
-                                     .removeFromTop (osui::metrics::kDockHeaderH);
-        g.setColour (osui::kBodyText.withAlpha (0.7f));
-        g.setFont (osui::labelFont (9.0f));
-        g.drawText ("MOD SOURCES", header, juce::Justification::centredLeft, false);
-
-        g.setColour (osui::kBodyText.withAlpha (0.45f));
-        g.drawText ("click a tab to edit that member   -   drag any chip onto a control",
-                    header, juce::Justification::centredRight, false);
     }
 }
 
