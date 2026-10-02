@@ -880,6 +880,85 @@ AI 页是**有条件**的（无 control server 就没有它）——排在最前
 > 一度考虑过删掉它（理由：P0 加了 4 个一键填充后用户已知自己选了什么，
 > 且与"信息最小化"偏好可能冲突）。**已否决**：一键填充覆盖不到手改地址的场景。
 
+## 2026-10-02 17:2x：卡片开合成抽屉 + 明细上毛玻璃面板（提交 `a23fba7`）
+
+学博要的是 **AB 都做**（A = 卡片展开/收起加缓动 + 运行态呼吸；B = 明细块上毛玻璃）。
+
+### 动效：`juce_animation`，但**只链主目标**
+- `CMakeLists.txt` 两处：`JUCE_MODULE_DIRS` 列表加 `juce_animation`；`target_link_libraries(ErraSynth ...)` 加 `juce::juce_animation`。
+- ⚠ **绝不要**往 `erra_add_engine_library()` 的 `JUCE_MODULE_AVAILABLE_*` 里加它——那会改掉引擎的模块配置，
+  逼 7 个 vital archive 全量重编，为的只是一个 UI 动画。实测本线构建从 79 个目标降到 17 个。
+- 结构：`VBlankAnimatorUpdater updater_ { this };`（**声明在 `rows_` 之前**，行析构时要从它注销）+
+  `std::optional<juce::Animator> expand_`。`AnimatorUpdater::update()` 在 `Status::finished` 时调
+  `onComplete`，所以 `addAnimator(anim, cb)` 的 cb 就是摘除钩子；cb 按值捕获 animator（强引用）是**故意**的
+  （updater 只持 Weak），`~Row` 再 `removeAnimator` 断环。
+- **一个数 `expandT` 驱动全部**：行高、caret 转角（`rotation(expandT * halfPi)`）、面板显隐。
+  好处：从半途反向是自然的"从当前位置回去"，而不是"跳到终点再回来"。
+- `revealed()` = `lround(detailFull() * expandT)`，**行高、裁剪、面板三者共用这一个整数**。
+
+### 两个 bug（都是上一轮 `6ca5ea3` 的代码，靠抓图抓出来的）
+1. `build()` 只在 `expanded` 时量明细 ⇒ 收起的**第一帧**就把 args/result 抽走，抽屉往空气里收。
+   改成 `expanded || revealed() > 0`。
+2. ⚠ **`paintDetail` 用 `expandT > 0.0f` 判定，而行高用 `lround(...)`** ⇒ 缓动曲线在 float 里
+   落到 1.0 附近会留一个 ~1e-7 的残值：行高进位是 0（看起来完全收起），但 `paintDetail` 照画，
+   于是整个明细块被画出来、再被行边界裁掉，**在看着已收起的卡片下方露出 args/result 的字头**。
+   而且**不收敛**——转完 4 秒后那 3px 带还在（`y=403..405`）。统一成 `revealed() > 0` 即消失。
+   教训：**浮点状态 + 整数进位 = 必须让"有没有位置"和"该不该画"问同一个数**。
+
+### 毛玻璃：自己写 box blur，**不用 `melatonin_blur`**
+- 否决理由（两条都硬）：① 它是 JUCE module ⇒ 同样要 `JUCE_MODULE_AVAILABLE_*` ⇒ 全量重编引擎；
+  ② 它的 `CachedBlur` 是 **1:1** 尺寸（缓存整窗），为了读 350×100 的面板付整窗的钱，trade 不对。③ 许可证另说。
+- 自实现：`frosted::blur()` 四趟**行和 box blur**（O(pixels) 而非 O(pixels×radius)），
+  面板这个尺寸约 3ms。面板 = 越过边界 `kGlassBleed=4` 读一圈底图 + `kGlassBlur=2` 模糊，
+  **按最终尺寸建一次、由行边界裁剪**，动画期间永不重建。
+
+### ⚠ 关键物理：细网格**无法**被模糊"看见"
+- 底纹是 1px 线 / 13px 间距 / 5% 白 ⇒ 对比度 ~11 级。用同一个 box blur 模拟四趟：
+  **半径 1 只留 18%，半径 ≥2 全归零**。所以面板实测纹理 1.0 vs 日志 11.3——模糊是对的，
+  但"玻璃后面什么都没有可糊的"，读起来就是一个平的内嵌矩形。
+- 对照候选后选定**加一条粗网格**（`kMajor = kPitch*4 = 52`，宽 3px，alpha 0.060）：
+  半径 2 时粗线留 ~4 级。实测（`_g_glass_split.py`，按轴向分解）：
+  **日志列均值跨度 24.0 → 面板 5.1**，同 52px 间距 ⇒ "外面清晰、里面糊了"才成立。
+- 排错用的判据：**按轴向分解**能区分"模糊后的网格"（对比度进 row/col 均值）与"模糊后的颗粒"
+  （各向同性斑块，在均值里抵消）。一度以为看到的斑块是颗粒，分解后确认是网格。
+
+### 抓图基建（都在 gitignored 的 `_ws/`）
+- `_probe_badge.py` 新增通用 **`env:NAME=value`** 参数，把仅改显示的钩子传给被测进程。
+  （名字取通用式，下一个钩子不用再改脚本。）
+- 两个新钩子（**只改显示、不写盘**，与 `ERRA_SYNTH_TAB` 同契约）：
+  - `ERRA_SYNTH_AI_KEEPOPEN=1` → 跑完的卡一律留开；
+  - `ERRA_SYNTH_AI_EXPAND_MS=<ms>` → 拉长开合时长，好让连拍抓到中途帧。
+- 新脚本：`_g_crop.py`（裁剪+整数倍放大）、`_g_bands.py`（列文字带）、`_g_motion.py`（连拍轨迹）、
+  `_g_glass.py` / `_g_glass_split.py`（面板内外纹理对比）、`_g_dot.py`（状态点亮度/颜色）、
+  `_g_blur_sim.py` / `_g_blur_sim2.py`（模糊保留度模拟）。
+
+### ⚠⚠ 这个窗口在本机**不吃任何鼠标输入**（已做对照，别再重复试）
+- **PostMessage 的 `WM_LBUTTONDOWN`/`WM_MOUSEMOVE` 无效**（hover 只造成 2 个像素差，本应差 38 级）；
+  **真实光标点击也无效**（`SetCursorPos` + `mouse_event`）；用 `AttachThreadInput` 把窗口**提为前台后仍然无效**。
+- **对照组**：同一套点击打在上一版装机 exe（`D:/errasynth-archive/installed-backups/20261002-162752/`）
+  上表现**完全一致** ⇒ 是环境，不是某次改动的回归。
+- 编排结论：**要抓住一个鼠标到不了的状态，就加"仅改显示"的钩子**，别跟输入注入缠。
+- 坐标换算：`GetWindowRect`=1593×1093 @ (483,217)，`GetClientRect`=1593×1093，`ClientToScreen` 原点同
+  ⇒ **截图坐标 = 客户端坐标，标题栏 0px**（截图上那条"标题栏"是 JUCE 自绘的）。
+
+### 其它踩到的坑
+- ⚠ **PIL 只在隔离 venv 里**：`C:/Users/weixi/.workbuddy/binaries/python/envs/default/Scripts/python.exe`（PIL 12.3.0）。
+  managed 的 `versions/3.13.12/python.exe` **没有 PIL**，用它跑抓图脚本会 `ModuleNotFoundError`。
+- ⚠ **看图的 Read 工具会把 1593×1093 缩到 ~1083 宽**（×0.68）⇒ **图上量到的 y 不是真实像素 y**，
+  要 ×1.47 才是。我因此白裁了一次。量真实像素一律用 `_g_bands.py`，不要目测。
+- ⚠ `_g_bands.py` 取"最后一条带"会命中 **1~2px 的边框线**（面板描边、viewport 边），
+  它们**不随抽屉动** ⇒ 曾让一个正常工作的动画看起来完全静止。**只取高度 ≥8 的文字带**。
+- 连拍的 `clickdelay:` **默认 0.8s**，是"点完之后再等这么久才拍"⇒ 想抓动作必须显式给 `clickdelay:0` 或小值。
+- `_ai_stub_server.py` 的触发键是 **`"card" in path`**（内部再分 `cardslow` / `cardfail`），
+  所以端点不带 `card` 时**不会有工具调用**（走成普通散文回复）。库名可选 `serum` / `serum2` / `vital` / `errasynth`：
+  实测 `serum2` 扫 300 项 378ms（最慢）、`vital` 21 项 24ms、`serum` 几乎立刻。
+
+### 未能拍到的一处（诚实记录）
+- **运行态呼吸点的"呼吸"没单独拍到**。运行/完成两态**拍到了**（运行 = 紫 `rgb(137,112,202)` luma 150.3；
+  完成 = 灰 `rgb(103,107,109)` luma 106.3），但唯一够慢的工具只跑 378ms，
+  而它的**起始时刻抖动比窗口本身还宽** ⇒ 一次连拍最多命中 1 帧运行态。呼吸是时钟函数（1100ms 周期、24Hz），
+  不是 animator，本轮以"机制 + 两态颜色证据"交付，**没有假装拍到脉冲**。
+
 ## 本线必守约束
 
 - **绝不碰 `D:/vital`**（全局串行资源，只有 WS-A 碰）。
