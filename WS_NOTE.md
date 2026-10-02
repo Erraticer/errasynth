@@ -1,535 +1,904 @@
-# WS_NOTE · ErraSynth·Muse（ws/agent-preset）
+# WS_NOTE · ErraSynth·ReFace（ws/ui-vendor）
 
-> 分支 `ws/agent-preset` ｜ worktree `D:\errasynth-ws\agent-preset` ｜ 合并顺序 2
-> 基线 `baseline-20260929` = `1d1419d`（worktree 开工时 HEAD，`git status` 干净）
+> 分支 `ws/ui-vendor` ｜ worktree `D:\errasynth-ws\ui-vendor` ｜ 合并顺序 1（枢纽）
+> 基线 `baseline-20260929` = `1d1419d`（worktree 现 HEAD，`git status` 干净）
 > 开工日期：2026-09-29
 
-## 本线目标（任务卡 WS-B，含原 WS-D）
+## 本线目标（任务卡 WS-A）
 
-一个对话 agent 调两类工具：**控制参数**（generate_preset）／**调音频模型**
-（import_wavetable、generate_wavetable）。AI 走 **BYOK 云端 API**，验证闭环纯本地。
-
-| # | 交付物 | 状态 |
-|---|---|---|
-| 1 | `AIProviderLayer`（BYOK；OpenAI 兼容 + Anthropic + Gemini + 自定义 baseURL） | 🟢 **含 P0 易用性补齐 + L3 反馈层，四层验证全绿**；**待主控构建+装机** |
-| 2 | `generate_preset`（文字→预设 JSON，活参数白名单） | ⬜ 未开工 |
-| 3 | `import_wavetable`（任意音频→波表，MVP 零 API） | ⬜ 未开工 |
-| 4 | `generate_wavetable`（文生音频云 API→波表，后挂） | ⬜ 未开工 |
-| 5 | headless 渲染→音频分析→自动修正闭环 | ⬜ 未开工 |
+1. **先修启动崩溃**：`-DERRA_SYNTH_OFFICIAL_UI=ON` 构建 → Standalone `0xC0000005`。
+   已定位到函数级：崩在 `ErraSynthAudioProcessorEditor::resized()` 内（标记 `R` 之后、
+   `R2` 之前），首选嫌疑 `gui_->setBounds()` → `FullInterface::resized()`
+   （`D:/vital/src/interface/editor_sections/full_interface.cpp:391`）首行
+   `checkShouldReposition(false)`（同文件 `:381`）。
+2. **一次一个文件搬运**：搬出 unity（`D:/vital/src/unity_build/interface_*.cpp`）+
+   搬进仓库 `Source/vital_ui/` 是同一动作。
+3. **第 5 个 tab 接缝**（给 AiPage 预留）：`header_section.cpp:163/165` + `full_interface.cpp:650`。
+4. **B/C 的 UI 入口补挂**：本线只留接缝，不实现别人功能。
 
 ## 当前状态
 
-🟡 **in-progress（2026-10-01）** — 交付物① + P0 + L3（错误翻译/流式）+ L4（撤销）
-+ **agent 知识层（L0 人格 / L1 领域文档 + 校验器 + `load_skill`）** 代码完成，
-离线四层自验 + **本线自建一次性构建树全量编过**，**未装机、未跑验收**。
+🟢 **milestone-12 定案（2026-10-01）** — **UI 走自研 `Source/ui/ErraSynthEditor`，
+vital 分叉 UI 停止投入**。开关与默认值已全部核对指向自研（`OFF`）。
+详见文末 milestone-12（含判据、根因、工具、遗留）。**此后每次改动都要提交。**
 
-## 体验分层的推进顺序（学博已确认按此顺序做）
+🟢 **milestone-3 完成（2026-09-30）** — **SAMPLE 独立 tab + 四列一行（OSC1|OSC2|OSC3|FILTER）
++ 调制带三竖列 + OSC 内部波形在上/三组旋钮堆叠**，验收四数字仍全绿。
 
-| 层 | 内容 | 状态 |
-|---|---|---|
-| L1 连接层 | baseURL / model / key 填得进去 | 🟢 已提交（`d15eb91`） |
-| L3 反馈层 | 错误说人话 + 流式输出 | 🟢 已提交（`2fd6855`） |
-| **L4 可信层** | **撤销（`generate_preset` 的前置条件）** | 🟢 **本轮完成** |
-| L3 第二半 | 本轮改动汇总（"这次改了这 5 个"） | ⬜ |
-| L2 信任层 | 对话落盘、key 存放说明 | ⬜ |
-| L5 成果层 | 交付物②③④ | ⬜ |
+| 项 | 结果 |
+|---|---|
+| 检1 引擎完整性 | `controls=786 engineParams=808` PASS |
+| 检2 预设往返 | `RESULT:PASS 项数=22 DIFF=0` PASS（milestone-3 期间跑过一次） |
+| 检3 构建洁净 | `末行='exit=0' errorC=0 errorLNK=0 Linking=有` PASS |
+| 探针 | 全部撤除（`grep -n "ERRA_SYNTH_GEOM\|fstream" full_interface.cpp` ⟹ clean） |
 
-排序理由：**下面的层不成立，上面的层就没意义** —— 连不上的人用不到 `generate_preset`。
-而 L3 排在最前是因为它最便宜且立刻能被感知；L4 必须和②一起做，否则 AI 一次改十几个参数、
-用户按下去难听却没有撤销，第二次就不敢按了。
+### 本段布局定案（milestone-3）
 
-## L3：从"会填"到"看得懂"（本轮）
+用户目标（逐条落定）：
+1. **SAMPLE 拆成独立 tab**（原来是 synthesis 页里的一块）⟹ `SampleInterface` 新页，
+   tab 顺序 `VOICE / SAMPLE / EFFECTS / MATRIX / ADVANCED`（`header_section.cpp:163-165`）。
+2. **OSC1 | OSC2 | OSC3 | FILTER 四列一行**（原版是三个 OSC 竖排 + 下面 FILTER 两开）。
+3. **FILTER 带 tab 切 F1/F2**（同屏问题用户后续自行处理）。
+4. **调制带 380 宽**（解法 A：`jlimit(320, 380, width/4)`，主区 936→952、四列各 235）。
+5. **OSC 内部：波形在上（钉 2.56:1），三组旋钮（PITCH/UNISON/PHASE）在波形下方纵向堆叠**。
 
-两件小事，都落在协议层（纯逻辑、可离线断言），`AiPage.h` 只加薄接线。
+**为什么三组必须堆叠而不是横排**：列宽 235 时，波形下方可用宽 ~179，三簇各需 `2×71=142` ⟹
+**横排放不下**（实测标签被截成 "PITC"/"UNI"）。改成三行纵向堆叠后，每行占满宽度，标签完整。
 
-### 1. 错误翻译（`describeFailure` / `describeUnreachable` / `describeNonJson`）
+**关键实现点**：
+- `oscillatorBounds()` / `filterBounds()` 移到 `SynthesisInterface`（新增），四列公式
+  `column_width = (getWidth() - 3 * padding) / 4`。
+- **OSC section 高度改为"内容自适应"**（不再是 `getHeight()` 撑满）：`tall` 公式
+  `margin + wave_h(2.56:1) + slider_extra + 3*knob_h + 2*margin + margin + knob_h + label_h + margin`
+  ⟹ 列宽 235 时 **OSC 高 ≈ 407**（实测探针 `osc0 x=0 w=235 h=406`）。
+- 新增 `OscillatorSection::placeOscillatorCluster`：**旋钮尺寸取自簇宽而非簇高**，且有 widget 时
+  两旋钮"靠拢居中"，绕开 `placeJointControls` 的 `width_control = height` 坑。
+- `paint()` 三行标签分别从各自控件 bounds 推导（不再假定同一行）。
+- SAMPLE 桥接：`synthesis_interface_->on_sample_input_toggled` → `sample_interface_->getSampleSection()
+  ->toggleFilterInput(...)`（因为 SAMPLE 页现在不在 `synthesis_interface_` 下了）。
 
-原来直接把服务端原话甩给用户：
+### milestone-2 状态（面板比例）
 
+🟢 **milestone-2 完成（2026-09-30 凌晨）** — 面板比例已定案，四页截图复验通过，探针全清，
+补丁同步，**验收四数字全绿**。
+
+| 验收项 | 结果 |
+|---|---|
+| 检1 引擎完整性 | `controls=786 engineParams=808` PASS |
+| 检2 预设往返 | `RESULT:PASS 项数=22 DIFF=0` PASS |
+| 检3 构建洁净 | `末行='exit=0' errorC=0 errorLNK=0 Linking=有` PASS |
+| 合计 | **ACCEPTANCE: PASS (3/3)** |
+
+### ★ 面板比例定案：`ratio` 钉死 1.0（这是本线最关键的结论）
+
+**症状**：切到 OFFICIAL_UI 后界面被放大、溢出窗口、右侧被顶出边界；改一版后又变成整体缩小 +
+左右留白，用户反馈"交互受影响"。
+
+**根因（两个叠加）**：
+
+1. `FullInterface::resized()` 原式 `ratio = (getWidth()/1400) × display_scale_`。而
+   `getDisplayScale()`（`synth_section.cpp:735-743`）= **`显示器scale × global/local`**。
+   本机 **Windows 150%** ⟹ `显示器scale = 1.5`；ErraSynth 又已按 DPI-aware 工作区定过 editor
+   逻辑尺寸 ⟹ **显示器 scale 被算了两次**，`ratio` 虚高，每页宽出 1.5×、界面被顶出右边界。
+2. 若改用高宽比 letterbox（`ratio = height_ratio`）：窗口 1400×943 vs 设计 1400×1060 ⟹
+   `ratio = 0.8896`，**整体缩到 89% + 左右各 77px 留白** —— 就是"变小了"的观感。
+   注意 vital 的 section 内部尺寸、命中区、旋钮半径全由 `ratio` 派生，**动 ratio = 间接拉伸一切**。
+
+**定案**：`ratio` 直接钉 **1.0**（vital 自身设计基准），不参与任何推导。
+`PluginEditor` 把窗口逻辑宽定为 **`kDefaultWindowWidth` = 1400**，于是 `ratio` 自然就是 1.0。
+高度装不下（设计 1060 vs 工作区 943）时，**从带高让位**（键盘带 → 调制带），不让宽度跟着缩。
+
+**实测几何（探针，已撤）**：
 ```
-HTTP 401: {"error":{"message":"Incorrect API key provided: sk-...","type":"..."}}
+ratio=1.0000 size=1400x943 gw=1400 gh=943 top=48 knob=71 kb=49 dock=240
+main=88,48 1302x535 | knob_y=587 | dock_y=658 | kb_y=898 h=45
 ```
+各带高全为设计值（48/71/240/49），主区 1302×535，**无溢出、无缩放**。
 
-问题不是难听，是**它指错了嫌疑人**：`Incorrect API key provided` 对过期 key、对别的服务的 key、
-对尾随换行的 key 都会出现，三种情况它都在指控用户。而且用户分不清哪半是诊断、哪半是管道。
+### milestone-3 增量（字体 + tab 钩子修复）
 
-现在拆成三段，按人读的顺序拼：**发生了什么（用用户的词）→ 服务端自己的那句话 → 该做什么**。
+**字体（`resources/skins/default.vitalskin`）**——注意 skin **不在补丁覆盖范围内**
+（补丁只 diff `$SRC/src` vs `$DST/src`；skin 在仓库根，`D:/vital` 里根本没有它）。
+改法：直接改 worktree 的 `resources/skins/default.vitalskin`（CMake:215 用它做
+`juce_add_binary_data`），**必须重编译**才生效（`skin.cpp:212` 读 `BinaryData::default_vitalskin`）。
 
-| 状态 | 用户看到的 |
-|---|---|
-| 401（付费地址） | `the key was rejected (401): Incorrect API key provided: sk-x` + `check the key for api.openai.com, or switch to a local server` |
-| 401（**本地**地址） | `this service wants a key (401)` + `paste a key for 127.0.0.1:8080` ← 本地不该指控用户 |
-| 404 | 报**实际请求的地址**（`.../v1/chat/completions`），因为补路径是 404 的常见原因 |
-| 429 | `too many requests, or the quota is used up (429)` + 指向 host 的套餐 |
-| 5xx | `the service failed (500)` + `this is on their side` |
-| 连不上 | 本地地址问"本地服务起了吗"，远程问"网络/地址" |
-| 200 非 JSON | `the address answered, but not like an API (not JSON)` + 指向代理/网页 |
-
-三个方言的 `error.message` 形状不同但位置相同，`serverMessage()` 统一挖；`detail`/`message`
-兜底那些不这么包的转发服务。**不搬错误类型串**（`invalid_request_error`）：那是服务端的词汇表，
-不是用户的；状态码保留，因为支持工单会问它。
-
-### 2. 流式输出（`feedStream` + `StreamState`）
-
-一次补全要几秒到几十秒，期间页面只能显示 `waiting for the model [...]...` ——
-**和"请求已经死了"长得一模一样**，唯一的分辨办法是再等更久，而那恰好是人最不擅长的。
-流式把这个歧义直接消掉：答案在被写出来的过程中就能读。
-
-解码器放协议层的理由和出门翻译一样：**纯逻辑，而且它错起来只在换成 Gemini 那天才看得见**。
-
-三个方言的差异，每一条都是坑：
-
-| 方言 | 坑 |
-|---|---|
-| OpenAI | 工具调用**分片**到达（按 index），`arguments` 是一段字符串，**必须拼完才是合法 JSON** |
-| Anthropic | 事件式；id/name 在 `content_block_start` 里只announce一次；arguments 走 `input_json_delta` 分片 |
-| Gemini | 整块 `parts` 到达 ⇒ arguments **必须赋值而不是追加**，否则重复一块就翻倍 |
-
-`StreamState::callAt(slot)` 按**provider 自己的 index** 索引，不按 vector 位置 ——
-Anthropic 的 index 数的是 *content block*，前面有个 text block 时工具调用是 block 1，
-按位置索引会把它塞到 slot 0 而顶掉文字。
-
-结束方式三家也不同：OpenAI `data: [DONE]`、Anthropic `message_stop`、Gemini 直接断。
-
-**非 SSE 回退**：服务器忽略 `stream: true` 时回一个普通 JSON 对象。此时 `sawEvent == false`，
-`AIProvider` 把整段 body 当普通回复重新解析 —— 所以「加了流式」不会让任何一台服务器丢答案。
-
-`AIProvider` 侧：`complete()` / `completeStreaming()` 都转发给私有的 `send(...)`，
-逐行读、按 `\n` 切帧、残行带到下一次读。`[DONE]`/`message_stop` 一到就主动结束，
-不等 socket close（否则每次回复白等一个往返）。
-
-UI 侧：`AiLog::extendLast()` —— **续写最后一行而不是新起一行**，否则逐词到达的答案会变成一列单词。
-队列的 `Line` 加了 `append` 标记走同一条消息线程通道。每轮 `sawDelta_` 清零，
-避免"流式 + 工具调用"时下一轮的文字被追加到上一轮已经显示的那段后面。
-
-## L4：撤销（本轮）
-
-### 两个已拍板的决定，和它们换来了什么
-
-| 决定 | 含义 | 换来什么 |
+| 键 | 原 | 现 |
 |---|---|---|
-| **A2 粒度** | 一个用户请求 = 一步（不是每个 `set` 一步） | 一次预设十几个参数，用户按一次就回到原处；符合"我刚才让它做的事"的心智 |
-| **B2 结构** | 存**整份**参数快照 + 整份调制接线（不是"只记被改的前值"） | 才敢保证"撤销后和之前一模一样"——而这正是用户敢按按钮的唯一理由 |
+| `Button Font Size`（顶层） | 11.0 | **10.0** |
+| `Modulation Font Size` | 11.0 | **9.0** |
+| `Text Component Font Size`（顶层） | 15.0 | **12.0** |
+| Oscillator `Button Font Size` | 14.0 | **11.0** |
+| Oscillator `Text Component Font Size` | 13.0 | **11.0** |
+| Sample `Button Font Size` | 14.0 | **12.0** |
+| Sample `Text Component Font Size` | 13.0 | **12.0** |
+| Modulation Matrix `Button Font Size` | 14.0 | **12.0** |
+| Preset Browser `Button Font Size` | 14.0 | **12.0** |
 
-### 一个必须说清的语义：撤销回到"这一轮开始前"
+`Label Height`（11.0）**未改** —— 它同时被代码用作布局尺寸（`getLabelBackgroundBounds` 等），
+改它会有布局位移风险。字号改完后 PITCH/UNISON/PHASE、OSC1/OSC3、ENV1/LFO1/RANDOM1
+全部完整可读。
 
-**不是**"只撤销模型自己写的那几个值"。用户在模型的这一轮之后手拧了一个旋钮，撤销会把它一起还原。
-这是全量快照的必然形状，也是 B2 的价格；换来的是"你不喜欢的那个预设不留一点自痕迹"。
-已写成断言（`undo: a control changed after the turn is put back too`），不是口头约定。
+**★ `PluginEditor.cpp` tab 钩子漏了 SAMPLE（本轮修）**——加 SAMPLE tab 时漏改这个测试钩子，
+导致 `ERRA_SYNTH_TAB=EFFECTS` 实际打开了 SAMPLE、`ADVANCED` 打开了 MATRIX。
+`PluginEditor.cpp:171` 的 `kTabNames[]` 从 4 项补到 5 项。**这是个教训**：
+加 tab 时要同步改的清单 = `header_section.cpp` 的 `setRange/setNames` + 这个 `kTabNames`。
 
-### 覆盖边界（诚实清单）
+**新增 `_ws/_check_baks.py`**——校验 `_bak_*.orig` 是上游基线而不是被误 `cp` 成改后版本。
+本轮**两次**踩到"整理时把 .orig 覆盖成改后版"的坑（第一次我手工发现，第二次靠这个脚本抓出），
+现在每次 regen 补丁前跑一遍。
 
-| 能还原 | 说明 |
-|---|---|
-| 控制表全部条目 | 走 `setMany`，**和 AI 写参数完全同一条路**（钳位、听觉保护、参数表都在里面） |
-| 调制接线（source→destination + 每条的 depth/bipolar/stereo/bypass/power） | 走 `mod disconnect` / `connect` / `set` |
+### milestone-3 已确认的"不是 bug"项（别再查一遍）
 
-| 不能还原 | 为什么 | 怎么处理 |
+- **EFFECTS 页左侧 10 个效果名 + 右侧空**：vital 正常设计。左侧是效果链顺序条
+  （`kEffectOrderWidthPercent = 0.2f`），Init Preset 下效果全关闭所以右侧不渲染控件。
+  已与 milestone-2 的 `_c_effects.png` 逐项对比确认。
+- **SAMPLE 页控件稀疏**：`SampleViewer::render`（`sample_viewer.cpp:111-116`）在
+  `sample_ == nullptr` 或 `sample_length == 0` 时**直接 return**，所以没加载采样时波形区是空的。
+  放大截图确认 `White Noise` 预设选择器 + PITCH 标签 + `‹` 按钮 + 波形基线**都已渲染**，
+  只是 `SampleSection::resized()` 按原版紧凑尺寸排布，放到 952×775 里集中在上方。
+
+### milestone-3 剩余待改
+
+| 问题 | 位置 | 性质 |
 |---|---|---|
-| `library_wavetable_load` 载入的样本 | 样本存在引擎里，**没有任何控制名指向它** | `toolLeavesTrace()` 点名，撤销条显示 `(partial)`，日志里明说"那个波表还载着" |
-| `preset_load` 带进来的波表 | 同上（`importPreset` 会换波表） | 同上 |
-| `generate_sample` 生成的样本 | 同上 | 同上 |
+| **VOICE 页 LEVEL/SPECTRAL 标签重叠** | `oscillator_section.cpp` 底部带 | 底部区（level/pan + spectral/distortion）仍按 `getHeight()` 底部锚定，与堆叠三行挤 |
+| **ADVANCED 页 OSC OPTIONS / UNISON 拉成竖条** | `oscillator_options_section` / `oscillator_unison_section` | 与 OSC 同款"内部按 `getHeight()` 自适应"问题，需内容自适应定高；`Unison` 标签还被裁成 `Uniso` |
 
-**为什么不用现成的 `getStateInformation` 全量 blob**：它带全部波表的采样数据，
-一份就几 MB（本方案几 KB），必须在消息线程取，而且是**整体替换**——它没法在动手前告诉你"我准备改 12 个值"，
-而那正是撤销条上那行字的用途。预设扫描用它是对的（要的就是"原封不动还原"），撤销不是同一个问题。
+### 已完成（milestone-3 增量）
 
-### 一条最容易写错、也最贵的规则：接线按**名**还原，不按槽号
+- **新增** `src/interface/editor_sections/sample_interface.{h,cpp}`（`SampleInterface` 独立页，
+  实现 `SampleSection::Listener`；登记进 `unity_build/interface_editor_sections2.cpp:21`）。
+- `synthesis_interface.{h,cpp}`：移除内嵌 `SampleSection`；新增 `oscillatorBounds` / `filterBounds` /
+  `setFilterTab` / `getFilterTab` / `on_sample_input_toggled` / `sampleInputToggled`；`resized()` 四列排布。
+- `oscillator_section.{h,cpp}`：波形钉 2.56:1、三组旋钮堆叠、`placeOscillatorCluster`、`paint()` 三行标签。
+- `modulation_interface.cpp`：`resized()` 改 ENV / LFO / RANDOM 三竖列 + 键盘调制占列底。
+- `header_section.cpp`：tab 范围 0..4、名称含 SAMPLE。
+- `full_interface.cpp`：SAMPLE 页构造 + 桥接 + `tabSelected` 索引后移 + `repaintSampleSection()`；
+  **临时 GEOM 探针（含 `#include <fstream>`）已撤除**。
+- `patches/vital-errasynth.patch` 重生成：**39 files / 39 headers / 51 marks**；
+  `scripts/setup-vital.sh --check` ⟹ `OK: all 33 files patch cleanly.`
+- `_ws/_acceptance.py`：检3 构建日志**回退查找 `_build_uv.txt`**（本 worktree 用 `_build_uv.ps1`）。
+- 截图：`_ws/_m_voice.png`（最终 VOICE 页）。
 
-槽号在矩阵被重接之后**就不代表同一个连接了**——`modulation_3_amount` 换个接线就是另一条。
-所以每条链接靠 `source`/`destination` 还原（`mod set` 接受成对寻址），而 `modulation_<n>_*`
-**只在重建后仍代表同一条时才按值写**。
+### 已完成（milestone-2 增量）
 
-具体规则：重建把矩阵自下而上填满，所以它占用的槽是 `1..n`；这 `n` 个槽的旋钮交给 `mod set`，
-**n 以上**的槽保持空着、照常按值还原——顺手把"某个 connect 在空槽上留下的旋钮值"清掉。
-`_ws/_ai_provider_test.cpp` 里有个 `FakeEngine` 专门证明这条：**快照→改动→还原→逐字段比对相等**，
-三种场景（加链接 / 重接链接 / 清空矩阵）全部精确回到原样。
+- `full_interface.cpp`：`resized()` 里 `ratio` 钉 1.0；带高改设计常量；短高让位逻辑（键盘 → 调制带）；
+  `selectTab(int)`。
+- `PluginEditor.{h,cpp}`：`getDesignWidth()`（= 1400，capped to 屏幕）/ `getDesignHeight()`
+  （= 工作区高 − toolbar，逻辑像素）；`resized()` 用 `s_sized_once` 一次性纠正窗口尺寸；
+  **18 个 WSMARK 探针 + RSZ/AREA 尺寸探针全部撤除**。
+- `patches/vital-errasynth.patch` 重生成：**33 files / 33 headers / 36 marks**；
+  `scripts/setup-vital.sh --check` ⟹ `OK: all 29 files patch cleanly.`
+- 四页截图（`_ws/_c_{voice,effects,matrix,advanced}.png`）复验：模块无遗漏、控件原生大小、
+  EFFECTS 页含第 10 个 Frequency Shifter 且零崩溃。
+- 探针清除后复跑：`exit=0` + `ALIVE after 30.1s` + 无标记文件。
 
-### 快照是惰性的，所以"只问不做"的一轮不留按钮
+### 已完成（milestone-1）
 
-在**本轮第一个会改状态的工具**执行前才取快照（`toolMutates()` 分类 19 个工具）。
-只读的一轮从不取快照 ⇒ 不会因为问了一句"你能做什么"就冒出一个按下去没反应的撤销条。
-`run()` 收尾时与当前状态比对，**没有差异就不压栈**。
+- 建本线工作区 `_ws/`：`_build_uv.ps1` / `_configure_uv.ps1` / `_acceptance.py` /
+  `_fxp_save_test.py` / `_win_capture.py` / `_shot_vital.py` / `_shot_uv.py` / `_probe_crash.py`。
+- 为 `D:\errasynth-ws\` 补两个 junction：`JUCE` → `serum-synth/JUCE`、
+  `vital-src` → `serum-synth/vital-src`（`CMakeLists.txt:7` 与 `:341/344` 按 `../JUCE` 找；
+  `scripts/regen-vital-patch.sh` 按 `../vital-src` 找。4 个 worktree 共用）。
+- **崩溃已定位并修复**：见下方"崩溃根因"。
+- **布局已按方案 A 重排**：`FullInterface::resized()` 改成四带结构 + `kDefaultWindowHeight` 820→1060。
+  完整说明、坐标、验证结果与待办见 **`UI_LAYOUT_MAP.md` §7**。
+- `Source/PluginEditor.cpp` 保留 18 个落盘标记（`C1–C10 / R1–R6 / T1–T2`），
+  **合并前需拆除**；另新增 `ERRA_SYNTH_TAB` 测试钩子（ON 版专有，用于切页取证）。
 
-### UI：`undoBar_`
+### 崩溃根因（已确证）
 
-只在栈非空时出现（`addChildComponent`，和 `genBar_` 同一范式），所以它**在不在**本身就回答了
-"刚才那轮到底改了没有"。文案 `undo: 12 controls, 1 mod link`；模型还在跑时**禁用**
-（正在写的这一步还没写完，撤一半不是撤销）。栈上限 20 步。
+`effects_interface.cpp:190` 循环 `vital::constants::kNumEffects`(=10) 索引 `effects_list_[]`，
+而构造函数只填了 9 格（`:81-89`）⟹ `effects_list_[9]` 未初始化野指针 ⟹ `0xC0000005`。
+`kNumEffects = 10` 是**我们的预留位策略**（`synth_constants.h:117` 追加 `kFrequencyShifter`），
+不是 bug。修法：数组值初始化 `= {}` + 两处判空（`:168` 与 `:192`），预留位保持留空。
+`effects_interface.cpp:168` 原本还直接索引 `effects_list_[order_index]`，而参数是*顺序*索引
+——9 个恒等序时碰巧正确，一并修正为过 `getEffectIndex()`。
 
-### ⚠ 本轮顺手抓到的**严重缺陷**：AI 页在第一次"纯文字回答"之后就死了
+### ★ 已发现的两个项目级问题（不只是本线的事）
 
-不是我本轮引入的逻辑，是**我在 P0 那轮写的**。查 `stopping_` 时发现：
+1. **每个 worktree 必须有自己的构建树。**
+   CMake 拒绝在既有 cache 里更换 source dir：
+   `CMake Error: The source "D:/errasynth-ws/ui-vendor/CMakeLists.txt" does not match
+   the source "...serum-synth/opensynth/CMakeLists.txt" used to generate cache.`
+   ⇒ 让所有 worktree 共用 `C:\osb` 做不到；来回切换等于每次全量重编。
+   本线用独立树 `C:\osb_uv`，`C:\osb` 保持指向主 checkout 不动（主控零成本）。
+2. **`CMakeLists.txt` 缺 `add_dependencies`（全文 0 处）。**
+   `erra_add_engine_library:355` 借了 `ErraSynthBinaryData` 的 include 目录，却没声明
+   构建顺序 ⇒ 空树首次构建时 ninja 可先编 `ErraSynthData`，报
+   `JuceHeader.h: C1083 cannot open include file 'BinaryData.h'`（本轮实测踩到）。
+   本线在 `_build_uv.ps1` 里先构建 `ErraSynthBinaryData` 绕过；
+   **正式修法是一行 `add_dependencies(${name} ErraSynthBinaryData)`，待主控定。**
 
-`setStopping(false)` 只出现在 `run()` 的**尾部**，而 `run()` 有**两个 `return`**——
-其中一个正是"模型直接给文字、没有工具调用"这条**最常见的路径**。于是：
+### 已排除的假设（本轮实测，别再走）
 
-```
-stopping_ 永远为真
-  → 按钮一直显示 STOP（哪怕线程早已结束）
-  → 下一次点击走 stopWork() 而不是 send()
-  → stopWork() 里 send_.setEnabled(false)
-  → 之后没有任何代码会重新启用它 ⇒ 页面永久不可用，直到重建插件窗口
-```
-
-而 `setStopping(false)` 上方原来的注释恰好写着"the button never stays on STOP"——**意图如此，实现没做到**。
-那些跳过清理的出口，正是没人会想到去测的那些。
-
-**修法**：把收尾（`abort()` / `setStopping(false)` / 定案撤销步）收进 `run()` 顶部的 RAII 守卫
-（局部结构体 `OnExit`），**四个出口一次覆盖**；控件那半边改走 `callAsync` 回消息线程
-（原来那句"能在工作线程里直接动控件"只是因为它几乎从不执行）。顺带把撤销条的启用状态也绑上。
-
-> 这个缺陷四层离线验证**全都测不到**——它们都不跑 UI。它落在主控的构建/装机/验收那一步。
-> 建议验收里加一条：**连续发两条纯文字消息**（不触发工具），确认按钮回到 SEND 且仍可发。
-
-## P0：让①从"能用"到"用户会填"
-
-评估①的**用户路径**后补的 4 件事（都在 `AiPage.h` + `AiProviderProtocol.h` 内）：
-
-| 补的东西 | 解决的用户问题 |
+| 假设 | 为何不成立 |
 |---|---|
-| `ConnectionHint` 空态引导面板 | 打开 AI 页看到一片空白输入框，不知道该填什么 |
-| `PresetRow`：4 个 provider 一键填充（local / openai / anthropic / gemini） | 要手打 baseURL + model + 前缀，四个都记不住 |
-| `TEST` 按钮（复用 `provider.complete()` 发一句 `hi`） | 填完不知道对不对，只能发一条真消息试错 |
-| `SEND` → `SEND/STOP` 双态按钮 | 模型慢的时候整个页面卡死，只能关窗口 |
+| `getDisplayForRect()` 返回 nullptr 解引用 | 其实现 `juce_Displays.cpp:48-72` 的初值 `maxArea = -1` 保证「有显示器就必命中」，只有 `displays` 为空才返回 null |
+| `getTopLevelComponent()` 返回 nullptr | JUCE 语义是「无父则返回 this」，永不返回 null |
+| `display_scale_` / `enable_redo_background_` 未初始化 | `full_interface.cpp:47-52` 初始化列表给了 `1.0f` / `true`；后者为 true ⇒ `resized()` 走完整路径，不 early return |
+| `AuthenticationSection` 崩 | 命令行有 `-DNO_AUTH=1` ⇒ `#if NDEBUG && !NO_AUTH` 整块不编译 |
+| `effects_interface_` 为 null 就返回 | 它只是让 `resized()` 提前 return；构造里必建（`full_interface.cpp:74`） |
 
-**关键设计**：presets 结构体**故意没有 key 字段**——一键填充只填地址和模型名，
-key 必须用户自己粘。省得"一键"把一个共享 key 填进别人的机器。
-
-### ⚠ P0 期间抓到并修掉的真实缺陷（STOP 不生效）
-
-`abort()` 第一版**真的不工作**，是新增的真实 socket 测试抓到的。排查过程与结论：
-
-| 步骤 | 观察 | 结论 |
-|---|---|---|
-| 1 | 新 live check：`abort()` 后仍等 8.5 s | 复现 |
-| 2 | 加时间戳探测 `createInputStream` | 阻塞 **30 s 全在这里**，`read()` 只用 0 ms |
-| 3 | 查 stub：`/slow` 把**响应头也拖到最后才发** | **stub 错了，不是代码错了** —— 真实 LLM 是"头立刻发、body 慢慢流" |
-| 4 | 修 stub（头先发），重测 | `createInputStream` **59 ms 返回**，阻塞确实在 `read()` |
-| 5 | 再测 `cancel()` | **104 ms 解除阻塞** —— JUCE 头文件没骗人 |
-
-**根因**：原来的"阻塞在 connect"是**测试桩的失真**。代码本身的 `cancel()` 机制从一开始就是对的。
-同时发现我一度引入的"分块读"改动**是错的方向**（`read()` 会返回 0，被当成 EOF 提前退出），
-已回退为 `readBody()`：分块读 + 块间查 `aborted_` 标志 + 收尾再查一次
-（避免"取消落在最后一个块"时把残缺 body 当完整回复交出去）。
-
-**留下来当资产的东西**：`_ws/_cancel_probe.cpp` —— 单独隔离验证
-"`createInputStream` 快不快 / `cancel()` 灵不灵"的探针。下次再怀疑停止机制，直接跑它，不用猜。
-
-## L0/L1：agent 的知识从 C++ 字符串搬到文档（2026-10-01 本轮）
-
-**问题**：`AiPage::systemPrompt()` 是一段 C++ 字符串字面量。写一段话没问题，写"调制规则 +
-每个振荡器的参数表 + 常见音色怎么做"就错了 —— 那句话**每次请求都要付费**（问不问它都要付）、
-改它要动两个人都在编的头文件、长过一屏之后没人分得清哪句还成立。`AiPage.h` 里那条指向
-"pitfalls 文件"的悬空注释就是活例：**知识写进注释，然后丢掉**。
-
-**方案**：知识搬到文件，问题变成"什么留在 prompt 里"。答案：**人格 + 索引**。
-
-| 层 | 内容 | 何时进 prompt |
-|---|---|---|
-| **L0 人格** | 模型**是**什么：工具词汇、单位、控制族 | 永远 |
-| **L1 领域文档** | 参数表 / 怎么做 / 音色配方 / 原理 | 模型**按名字要**的时候（`load_skill`） |
-
-常驻 prompt 的开销因此只随文档**条数**增长，**不随正文长度增长** —— 第十篇便宜，第一百篇也便宜。
-**不用向量检索**：模型读一份标题列表然后点名，是一个能被追责的决定；相似度检索的失败是无声的。
-
-四类文档，因为它们的**坏法不同**：
-
-| 类型 | 是什么 | 能机检到哪一步 |
-|---|---|---|
-| `reference` | 参数是什么（**必带 `scope`**） | **全文**：正文里反引号的参数名不在引擎参数表里就是 typo（`--params`） |
-| `howto` | 有序动作 | 结构可检，数值必须真实 |
-| `recipe` | 音色＝一组设定 | 值可校验 ⇒ 可回放 |
-| `explanation` | 原理 | **完全不能机检** ⇒ 最该少写的一类 |
-
-外加第五种 `prompt`＝人格，全树唯一一份。
-
-`Source/ai/agent_manifest.json` 是**单一真源**（文件、类型、scope）；`tools/gen_agent_embedded.py`
-按 JUCE 的符号规则**算出**符号（不手写）生成编进 exe 的表；`tools/validate_agent_docs.py` 是门禁，
-挂在构建里（`ErraSynthAgentDocs` 目标，`ErraSynth` 依赖它）——文档写错＝**构建期**报错并点名文件和原因，
-而不是运行期给个错答案。`load_skill` 在**本地**解析（不经过引擎）⇒ 只读、不进撤销栈；
-找不到时的错误信息里**列出真实存在的名字**（模型猜第二次时需要被告知）。
-
-### 顺带订正的三处事实错误（老 prompt 里本来就是错的）
-
-| 老写法 | 实际 |
-|---|---|
-| `distortion_type` 的 enum 写成 `bitcrush`/`hardclip`/`downsample`/`tube` | 真标签是 `Soft Clip` / `Hard Clip` / `Linear Fold` / `Sine Fold` / `Bit Crush` / `Down Sample`（**带空格**） |
-| `lfo_1_rate` | **`lfo_1_frequency`** |
-| "Levels are in dB" 一概而论 | `osc_1_level` 是 0..1、`filter_1_cutoff` 是半音（8..136）、**`filter_1_drive` 才是 dB** |
-
-> 还有一条容易搞错、写进 `reference` 里了：**`list` 报的是原始值**，UI 显示的是乘过的值
-> （`display_multiply`）。按 UI 看到的数字去写 `set` 会差一个系数。
-
-### ⚠ 本轮踩到的两个坑（都很贵，已写进 `docs/AGENT_PITFALLS.md`）
-
-1. **同名命名空间嵌套**：MSVC 把写在 `namespace a` **内部**的 `namespace a` 读作 `::a::a`，
-   **不是重开 `::a`**。生成表原来从 `AgentKnowledge.h` 的**中间**被包含（那时 `namespace agent`
-   还开着），整张表因此建到了 `agent::agent` 里 —— **编译零错，对 `docs()` 完全不可见**
-   （症状是调用处 `C3861`、`agent::embeddedDocs` 报 `C2039`）。**同一个坑第二次触发**：
-   在那个位置再包含 `BinaryData.h`，JUCE 的 `namespace BinaryData` 变成 `agent::BinaryData`，
-   **编译过、链接期才炸**。修法一处覆盖两个：生成表移到文件**末尾、`namespace agent` 之外**包含，
-   并在 `docs()` 前留前置声明。
-   > 排查中被三层假象带偏过：`cl /P` 的输出里声明**在**且括号完全平衡、`-showIncludes` 显示
-   > 头**确实被包含**、`__has_include` 一直报 YES（**它从来不是嫌疑人**）。真凶是被输出截断的
-   > 那条 `C1083`。
-
-2. **离线协议测试只编了 `#else` 分支**：协议测试的包含路径上**没有**生成表，所以它只走
-   降级分支 —— **340 条断言全绿，真实构建却一路 `C3861`**。两条路径必须**分别**有脚本覆盖，
-   这就是 `_ws/_probe_embedded.ps1` 存在的理由。
-
-### 自验（全绿）
-
-| 检查 | 结果 |
-|---|---|
-| 校验器（真实树，`--params`） | exit=0，`3 documents + persona` |
-| **校验器自身的 16 个坏 fixture** | **16/16 PASS**（`tools/verify_agent_docs.py`） |
-| 协议测试（离线） | **340/340 PASS**（原 254，本轮 +86） |
-| 真实 TU `ControlServer_Read.cpp` | exit=0，**看得见生成表** |
-| 内嵌文档探针 | 4 篇文档、persona 2758 字符、索引 619 字符，中文 UTF-8 正确 |
-| **全量构建**（`_ws/_cmake_probe`，本线自建一次性树） | **152 步，`ErraSynth_SharedCode.lib` 链接成功，exit=0** |
-
-> **fixture 测试第一跑就抓到它自己两个 fixture 在"因错误的原因通过"**：一个被 manifest 规则先
-> 拦下、从没走到它瞄的符号撞车检查；一个把可选字段整行删了而不是填个坏值。两条都显示为 PASS。
-> 教训写进了那个文件的头部：**断言报文的措辞，不只断言退出码**。
-
-## 构建/打包脚本对齐主线（2026-10-01 本轮，第二次提交）
-
-本线这三个脚本**自 fork 点 `835ee89` 起从未改动**（`git log 835ee89..HEAD -- <三个文件>` 为空），
-是**纯落后** —— 而主线那边有 **6 个提交**改过它们。所以同步 = 直接拿主线版，**不丢任何本线改动**。
-
-| 文件 | 本线旧 | 主线新 | 补上的东西 |
-|---|---|---|---|
-| `pack-release.sh` | 2479 B | 3818 B | `ERRA_BUILD_TREE` / `ERRA_SOURCE_TREE`；`_dirty` 与 `_officialui` 目录标记；版本戳记下来源树与产物树 |
-| `sync-build.sh` | 2540 B | 5021 B | 删掉重复的扁平安装目录；同步 `moduleinfo.json`；装机前按时间戳备份；MSVC 环境提示 |
-| `scripts/build-line.ps1` | 3157 B | 4476 B | SDK `bin` 进 `PATH`（`rc.exe`/`mt.exe` 在那里）；修 `*&1` → `*>&1`；显式先跑 `ErraSynthBinaryData` |
-
-三个文件与 `main` **逐字节一致**（`git hash-object` = `main` 的 blob id），工作树仍全 LF，
-`bash -n` 两个 shell 脚本通过、`build-line.ps1` PowerShell 解析通过（427 tokens）。
-
-> ⚠ **旧版 `sync-build.sh` 会带回一个已经修好的 bug**：它的 `FLAT_DIRS` 里还留着
-> `D:/Plugins/Erraticer/ErraSynth`。主线注释写明那是 **byte-identical 重复** ⇒
-> **FL Studio 会把插件列两次**（`ErraSynth` + `ErraSynth_2`）。主线已删并注明"不要加回来"。
-> 本线跑旧脚本会**原样复现**这个问题。
-
-> ⚠ **旧版 `pack-release.sh` 的版本戳陷阱**：产物路径**写死**成 `C:/osb`（主 checkout 的产物），
-> 但版本戳算的是**本线**的 `git rev-parse HEAD` ⇒ 会打出一个"**标签写着 `0d0b064`、内容却来自
-> 主 checkout**"的包，**而且不报错**。新版用 `ERRA_BUILD_TREE` / `ERRA_SOURCE_TREE` 把这两件事分开。
-
-按线构建入口：`build-line.ps1` 对 `ws/*` 分支会自动映射到
-`D:\osb-ws_agent-preset`（分支名 `/` → `_`），本线**尚未**用它出过 Release 树。
 
 ## 环境侦察结论
 
 | 项 | 实测 |
 |---|---|
-| worktree HEAD | `0d0b064`（知识层）+ 本轮构建脚本同步，分支 `ws/agent-preset` |
-| JUCE | `D:\errasynth-ws\JUCE`（**8.0.6**）存在 ⇒ worktree 的 `${src}/../JUCE` 能解析，配置不会挂 |
-| `D:\vital` | 存在，非 git（本线不碰） |
-| 构建树 `C:\osb` | 存在，**当前配置指向主 checkout**（`-I` 里是 `...\2026-09-23-20-46-20\...`） |
-| 装机位置 | ⚠ **订正**：早先记的 `D:/Plugins/Erraticer/ErraSynth/` 是主线**已删掉**的字节级重复目录（会让 FL 列两次）。现在只有 `D:/errasynth`（扁平，dll/vst3/exe 并排）+ `%LOCALAPPDATA%\Programs\Common\VST3\ErraSynth.vst3`（bundle 形态） |
-| 构建/验收脚本 | ⚠ **订正**：早先记"不在 git 里"**不成立**。`pack-release.sh` / `sync-build.sh` / `scripts/build-line.ps1` 一直在 git 里（本线这三个**已对齐主线**，见上一节）；本线自建的 `_ws/` 才是脚手架（见下） |
+| worktree HEAD | `1d1419d`，分支 `ws/ui-vendor`，`git status` 干净 |
+| 构建树 `C:\osb` | 存在，`CMAKE_GENERATOR=Ninja`、`CMAKE_BUILD_TYPE=Release` |
+| `ERRA_SYNTH_OFFICIAL_UI` | **`OFF`**（当前装机 = 自研 UI 版） |
+| `C:\osb` 的源目录 | `C:/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/opensynth`（**主 checkout，不是本 worktree**） |
+| 装机位置 | `D:/Plugins/Erraticer/ErraSynth/{ErraSynth.exe,.dll,.vst3}`（2026-09-29 21:45） |
+| `D:/vital` | 存在（`src/` + `third_party/`），**非 git** |
+| `D:/vital-snapshots/` | `vital-working-20260928-232418.tar.gz`（唯一兜底） |
+| `patches/vital-errasynth.patch` | 24 个文件条目；`synth_section.cpp` / `full_interface.cpp` **不在**补丁里 |
 
-### ⚠ 本线实际动过的文件（务必只提交这些）
+### 构建/验收脚本现状（★ 阻塞点）
 
-**本轮（构建脚本对齐主线，2026-10-01 第二次提交）：**
+`_build.ps1` / `_configure.ps1` / `_acceptance.py` / `_fxp_save_test.py` / `_win_capture.py`
+**只存在于旧工作区 `C:\Users\weixi\WorkBuddy\2026-09-24-09-08-58\`，都不在 git 里**
+（worktree 只有 `sync-build.sh` / `pack-release.sh`）。后果：
 
-```
- M  pack-release.sh                   `ERRA_BUILD_TREE` / `ERRA_SOURCE_TREE` / `_dirty` / `_officialui`
- M  sync-build.sh                     删重复安装目录 + 同步 moduleinfo.json + 装机前按时间戳备份
- M  scripts/build-line.ps1            SDK bin 进 PATH + 修 `*&1` 重定向 + 显式先跑 ErraSynthBinaryData
- M  WS_NOTE.md                        本笔记
-```
+1. `_configure.ps1:33` 硬编码 `$src = ...\2026-09-23-20-46-20\serum-synth\opensynth`（**主 checkout**）
+   ⇒ 直接跑它会把 **main 分支的源码**配进 `C:\osb`，本 worktree 的改动**根本不进构建**。
+2. `_acceptance.py:45` `REPO_TOOLS` 同样指向主 checkout 的 `tools/`。
+3. `scripts/regen-vital-patch.sh` 的 `SRC` 默认 `$ROOT/../vital-src`；在本 worktree 下解析为
+   `D:/errasynth-ws/vital-src`（**不存在**）⇒ 必须用 `VITAL_SRC=` 显式覆盖。
+4. `.gitignore` 未放行这些脚本 ⇒ 不能靠「复制进 worktree 再提交」长期解决。
 
-三个文件与 `main` **逐字节一致**，本线无独有改动（不是"我们的版本"，纯粹是滞后）。
+## 待挂 UI 入口清单（WS-A 合并后补挂用）
 
-**上一轮（agent 知识层，2026-10-01，已提交 `0d0b064`）：**
-
-```
- M  CMakeLists.txt                    文档 GLOB 进 BinaryData + 生成/校验两个目标
- M  Source/ai/AiProviderProtocol.h    load_skill 的 schema 与两种回复
- M  Source/ui/AiPage.h                systemPrompt() 三段拼装 + executeTool 的本地分支
- A  Source/ai/AgentKnowledge.h        解析/索引/overlay/缓存（零 JUCE，用 std::string）
- A  Source/ai/agent_manifest.json     单一真源（文件、类型、scope）
- A  Source/ai/prompts/system.md       L0 人格
- A  Source/ai/skills/{reference,howto,explanation}/*.md    L1 三篇
- A  tools/gen_agent_embedded.py       manifest → 编译进 exe 的表
- A  tools/validate_agent_docs.py      门禁（构建期自动跑）+ --params
- A  tools/verify_agent_docs.py        门禁自身的 16 个坏 fixture（人工跑）
- A  docs/AI_AGENT_KNOWLEDGE.md        方案 / 当前状态
- A  docs/AGENT_DOC_AUTHORING.md       怎么加下一篇文档
- A  docs/AGENT_PITFALLS.md            坑清单（补上 AiPage.h 那条悬空引用）
- M  WS_NOTE.md                        本笔记（学博已裁决一起进库）
-```
-
-**前几轮（已提交）：** `Source/ui/AiPage.h`（P0 面板/按钮 + L3 流式 + L4 撤销条与快照）、
-`Source/ai/AiProviderProtocol.h`（P0 presets/guard/hint + L3 错误翻译 + 流式解码器 + L4 快照/差分/还原计划）、
-`Source/ai/AIProvider.h`（流式传输 + 错误翻译接线，`2fd6855`）。
-
-> ⚠ **订正**：本笔记早先写"`.gitignore` 未挡 `_ws/`"——**不成立**。`_ws/` 在第 38 行、
-> `releases/` 在第 4 行，**都已挡住**，`git add -A` 吃不进去。本次提交仍然逐个点名文件，
-> 不依赖这一点。
-
-`_ws/` 里的东西（本轮新增标 ★）：`_ai_provider_test.cpp/.ps1`（协议层 + **`FakeEngine` 端到端往返**）、
-`_ai_provider_juce_check.cpp/.ps1`、
-`_ai_live_check.cpp/.ps1`（**真实 socket**）、`_ai_stub_server.py`（OpenAI 兼容桩，含 **SSE chunked** 模式）、
-`_build_live_check.ps1`（不启停桩的纯编译版，便于迭代）、
-`_cancel_probe.cpp/.ps1`（**隔离探针**：查 connect 耗时 / cancel 是否真解除阻塞）、
-`_syntax_check_aiPage.py`，
-★ `_cmake_probe/`（**本线自建的一次性构建树**：`configure` + 全量 `ninja`，不碰 `C:\osb`）、
-★ `_build_probe.ps1`（带 MSVC 环境跑 `ninja`，从 bash 起会因为没设 `INCLUDE` 连 `<algorithm>` 都找不到）、
-★ `_probe_embedded.ps1`（**生成表真的到达 TU**：编一个含 `ai/AgentKnowledge.h` 的 TU 并**运行**它）、
-★ `_check_generated.ps1`（用构建树的真实命令行编一个真实 TU）、
-★ `_check_with_generated.py` / `_braces.py` / `_hasinc/`（排查命名空间坑时的一次性探针），
-以及它们的 log/obj/exe 产物。
-
-## 交付物① 做了什么（AIProviderLayer）
-
-现状：`AiPage::postChat()` 硬编码 OpenAI 兼容形态，无 Anthropic/Gemini。
-
-改动原则：**内部只保留一种形状**（OpenAI chat-completions，本来就是全项目最大公约数），
-Provider 层负责出去时翻译、回来时归一。
-
-| 文件 | 角色 |
-|---|---|
-| `Source/ai/AiProviderProtocol.h` | **纯逻辑，零 JUCE**：方言判定 / URL 拼接 / 请求翻译 / 回复归一。全三方言可离线测 |
-| `Source/ai/AIProvider.h` | 只有 JUCE 那半边：POST + 错误上报。一个 `AIProvider` 结构体，无虚函数 |
-| `Source/ui/AiPage.h` | `postChat()` 改为调 `provider.complete(body)`；`settingsSummary()` 显示识别到的方言 |
-
-要点：
-- **方言由地址决定，不加下拉框** —— 与既有 `AiPage::protocol()`（音频侧 SeedAudio/OpenAI 双方言）同一套规则，避免"同一事实两处可错"。
-- **key 一律走 header，绝不进 URL**（Anthropic `x-api-key`、Gemini `x-goog-api-key`）。
-  Gemini 本可用 `?key=`，故意不用：URL 是会被贴进日志和截图的那一半。
-- **model 只解析一次**再写进请求 —— 否则 body 与 Gemini 的路径可能不一致（那是伪装成拼写错误的 404）。
-- **默认端点行为逐字节不变**：`planFor` 的 OpenAI 分支复刻了原 `endpointUrl()` 的补后缀规则。
-  改这里会看起来像本地服务器的锅。
-  > ⚠ **例外（本轮起的例外，属有意）**：错误文案**不再是**逐字节的
-  > `could not reach <base>` / `HTTP <n>: <hint>`，已换成 `describeFailure` 的三段式。
-  > 这是学博拍板的 L3 改动，不是回退。请求本身（URL、header、body）仍然逐字节不变。
-
-## 自验证据（四层，全部通过）
-
-| 层 | 手段 | 结果 | 日志 |
-|---|---|---|---|
-| 协议层 | `_ws/_ai_provider_test.ps1`（cl 编译 + 运行，零网络零 key） | **RESULT: PASS (254/254)** | `_ws/_ai_provider_test.txt` |
-| 传输层 | `_ws/_ai_provider_juce_check.ps1`（`/c` 只编译，含 JUCE） | **exit=0，obj 已生成** | `_ws/_ai_provider_juce_check.txt` |
-| 集成层 | `_ws/_syntax_check_aiPage.py`（**借用 C:\osb 现成命令行**编译 `ErraSynthEditor.cpp`，输出到本地 scratch） | **exit=0，errorC=0，obj 已生成** | `_ws/_syntax_check_aiPage.txt` |
-| **真实 socket 层** | `_ws/_ai_live_check.ps1`（真链接 juce_core + 真 wininet，打 `_ai_stub_server.py`） | **PASS (19/19)**，4.5 s | `_ws/_ai_live_check.txt` |
-
-**L4 为什么只能在协议层证明**：撤销走的是 `ControlServer::dispatchLocal`（TCP JSON 行协议），
-不是 HTTP，所以 HTTP 桩碰不到它。协议层用 `FakeEngine` 把这条链路整段模拟出来
-——快照→改动→还原→**逐字段比对**，三种场景精确相等。离线测得到的到此为止；
-剩下没被覆盖的只有 `dispatchLocal` 本身（**和 AI 现有工具走的是同一个入口**）和 UI 接线，
-两者都要真实插件实例 ⇒ 属主控的构建/装机/验收。
-
-真实 socket 层测什么（这是唯一能推翻前三条的一层）：
-正常回复归一化 / 401 带出服务端原话 / 200 非 JSON 被识别为 JSON 错误 /
-空 key 打付费地址**在开 socket 前**就被拦 / **`abort()` 真的切断正在读的请求** /
-**abort 之后的下一个请求仍然正常**（停止标志不残留）/
-**流式回复分 3 片到达，且第一片落在 body 还在写的时候** /
-**服务器无视 `stream: true` 时整段回复仍被正确解析**。
-
-> 流式那条断言刻意不是"分了几片"—— 把整个 body 缓冲下来再解码同样会是 3 片。
-> 真正能区分"流式"和"缓冲"的是**第一片到达的时刻**，所以量的是它相对总耗时的位置。
-> 桩在帧之间 sleep 350 ms，两端相距够远，不是判断题。
->
-> 桩按 **HTTP/1.1 chunked** 发 SSE（不是 Content-Length）—— 带 Content-Length 的响应，
-> 客户端有权等整个 body 到手再交付，WinINet 正是这么做的：那样桩就成了"最后一起到达"，
-> 测试也就测不出客户端到底有没有在流式读。
-
-> 这一层是**故意**写的：它一跑起来就抓到 `abort()` 不生效。详见上面 P0 那节。
-
-集成层两个必须知道的细节：
-1. **不写 `C:\osb` 一个字节** —— 只通过 `ninja -t commands` 读命令数据库，源指本 worktree、输出到 `_ws/_syntax_obj/`。
-2. **反证过**：在 `AiPage.h` 埋 `#error` → 检查确实报 `D:\errasynth-ws\agent-preset\Source\ui\AiPage.h(3) fatal error C1189`，
-   证明它读的是本 worktree 的文件，不是主 checkout 的。
-3. 唯一告警 `PanelLayouts.h(1) warning C4819` 是**既有**告警（该文件本线未碰）。
-
-### 手工跑真实桩（给主控或后续自查用）
-
-```
-# 1. 起桩（/slow 模式：头先发、body 一秒一字节）
-C:\Users\weixi\.workbuddy\binaries\python\envs\default\Scripts\python.exe -u _ws/_ai_stub_server.py 8099 slow
-
-# 2. 跑（stub 常驻时用纯编译脚本重编，不用每次启停桩）
-_ws/_build_live_check.ps1      # 只编译
-_ws/_ai_live_check.exe          # 只运行
-```
-
-桩的模式按路径分：`/v1/chat/completions` 正常、`/stream/...` **SSE chunked**（散文 3 帧 + 工具调用分 2 帧）、
-`/slow/...` 流式慢回、`/fail/...` 401、`/notjson/...` 200 HTML。
-`_cancel_probe.exe <timeout_ms> <path>` 可单独量 connect 耗时与 cancel 生效时间。
-
-> ⚠ 本线**没有**跑 `_acceptance.py`（786/808/22-22/exit=0）—— 那要构建+装机+占用实例，
-> 属主控串行职责。**合并前请主控跑**。
-
-## 待主控裁决 / 需要主控做的事
-
-1. **构建+装机+验收**：本线只写代码与离线验证，构建/装机/验收全局串行。
-   验收建议**加一条**，因为下面第 4 条的缺陷四层离线验证全都测不到：
-   **连续发两条纯文字消息**（不触发任何工具，例如"你能做什么"），确认按钮回到 SEND 且仍能发送。
-2. ~~**`_ws/` 别提交**~~ → **已核销，不用主控做**：`.gitignore` 第 38 行本来就有 `_ws/`（`releases/` 在第 4 行）。
-   早先这条笔记写的"没有 `_ws/` 规则"是错的。本次提交逐个点名文件，不依赖 `add -A`。
-3. **`C:\osb` 当前指向主 checkout**：构建本线前必须重新 configure 到 `D:\errasynth-ws\agent-preset`，
-   否则编的是 main 的源码（WS-A 的 `_configure.ps1` 已示范这个坑）。
-   > 本线这轮**没有**动 `C:\osb`：另建了一次性树 `_ws/_cmake_probe` 配到本 worktree，全量编过（152 步，
-   > lib 链接成功）。`C:\osb` 的状况没变，第 3 条仍然成立。
-4. **装机后手测撤销**（离线测不到的部分）：让 AI 改几个参数 → 撤销条应出现并显示数量 →
-   按下去参数回到原处；再发一条**纯提问**的消息 → 撤销条**不应**出现（那一轮没改东西）。
-5. **装机后手测知识层**（同样是离线测不到的，`docs/AI_AGENT_KNOWLEDGE.md` §14 定的两条）：
-   - 让 AI 请求一个**不存在**的文档名，确认错误信息里**列出了真实可用的名字**；
-   - 设 `ERRA_SYNTH_AGENT_DIR` 指向 `Source/ai`，改一篇文档里的一个字符 → **不重编译** → 插件里看到变化。
-     （这条专治"文档到底能不能改得动"的怀疑。）
-
-## 待挂 UI 入口清单（给 WS-A 合并后补挂）
-
-| 入口 | 现状 |
-|---|---|
-| AiPage → vital 第 5 tab | 等 WS-A 接缝（`header_section.cpp:163/165` + `full_interface.cpp:650`） |
-| 设置页（base URL / model / key） | 已存在于自研 UI；切到 vital UI 后需重挂 |
-| **P0 易用性面板**（空态引导 / 4 preset / TEST / SEND-STOP） | 已加在 `AiPage` 内，自研 UI 下立即可见；vital UI 下需随设置页一起重挂 |
-| **L4 撤销条**（`undoBar_`，仅在有可撤销步时出现） | 同上 |
-| **方言提示（`[anthropic]` 等）** | 已加在 `settingsSummary()`，自研 UI 下立即可见；vital UI 下需随设置页一起重挂 |
-
-## 本线遗留 / 未决
-
-1. **L3 还剩"改动汇总"**：AI 通过 `set`/`set_many` 改了十几个参数，界面旋钮会动，
-   但没有"本轮改了这 5 个"的汇总。撤消条已经知道改了几个（`undoCounts`），
-   这一步基本是把它显示出来，成本很低。
-2. **L4 的"暂存对比"没做**：本轮只做了撤销（学博拍板的是 A2+B2，问的都是撤销的粒度与结构）。
-   暂存 = "AI 提议、用户接受后才落地"，机制上就是同一套快照 + 一个待应用状态，
-   排在交付物②之后更自然。
-3. **L2 对话不落盘**：`convo_` 是内存 `std::array<Json,128>`（只保最近 `kKeepMessages` 条），
-   关窗口即失，用户调半小时的音色重开全丢。key 明文存 `%APPDATA%/ErraSynth/settings.json`。
-4. **撤销栈是会话内的**：不落盘，重开插件即清空。符合"撤销我刚才那一下"的心智，但如果
-   用户想跨会话回退到一个更早的状态，那是另一件事（预设/历史，属 L5）。
-5. **知识层：`load_skill` 的端到端往返没测**（本轮唯一没做的一条，记在方案 §13 P1 尾巴）。
-   现在验到的是"工具声明正确、本地执行正确、表真的到了编译单元"，
-   **没验的是"模型请求一篇文档 → 那篇文档回到对话里"**。需要桩里加一条脚本化 tool_call 响应，
-   属 P2 开头第一件。
-6. **知识层：`load_skill` 不进撤销栈这条没有回归**（方案 §14 的"L4 接线"行）。
-   机制上必然成立（它走的是 `executeTool` 里 `Json req;` **之前**的分支，根本不碰 `dispatchLocal`），
-   但"必然成立"和"测过"是两件事 —— 值得一条断言把它钉住。
-7. **知识层：漂移检测还没做**（方案 §6，属 P2）：删掉/改名一个引擎参数后，引用它的文档应被标出来。
-   现在只有 `--params` 这一半（正文里的名字必须存在于参数表）；
-   另一半是**反向**的：参数表变了，哪些文档的 `scope` 跟着失效。校验器已经留了 `scope` 字段，没接。
-8. 见面时的完整度：① 约 95%（含 P0+L3+L4）→ ②③④ 仍 0%，⑤ 仅 10%（工具循环已通，缺渲染闭环）。
-   **另有 agent 知识层（L0/L1）代码完成**，但它不改变"见面完整度"——见面的那台机器装的是旧二进制，
-   文档编在里面这件事**只有装过才成立**。
-
-## 已裁决（学博拍板，别回退）
-
-| 决策 | 结论 | 理由 |
+| 来源线 | 入口 | 现状 |
 |---|---|---|
-| `settingsSummary()` 的 `[anthropic]` 方言标记 | **留** | preset 只覆盖已知地址；输入框是自由文本，手改地址时这是唯一能看出"地址被读成哪个方言"的地方。它预测的失败（key 走错头）看起来像服务端问题，不像语法问题——正因如此才需要显式显示 |
+| WS-B · Muse | AiPage → vital 第 5 tab | 待 WS-B 提交；本线只留接缝 |
+| WS-B · Muse | 设置页（base URL / model / key） | 待 WS-B 提交 |
+| WS-C · Bridge | 工具栏 IMPORT + 全窗口拖放 | 已存在（`Source/PluginEditor.cpp:67-106`），切 ON 后需确认与新界面共存 |
+| WS-E · Forge | FX 轨道「自定义模块」类别 | 等 WS-A 合并后才启动 |
 
-> 一度考虑过删掉它（理由：P0 加了 4 个一键填充后用户已知自己选了什么，
-> 且与"信息最小化"偏好可能冲突）。**已否决**：一键填充覆盖不到手改地址的场景。
+## 关键约束（本线必守）
 
-## 本线必守约束
+- **`D:/vital` 是全局串行资源**：动它之前必须在 BRANCHES.md 登记（由主控记），改完必跑
+  `scripts/regen-vital-patch.sh`；25 处 `OpenSynth fork patch` 标记串**绝对不能改**。
+- **构建/装机/验收全局串行**：`_build.ps1:16` 会强杀 ErraSynth 进程，构建前须确认无实例在跑。
+- 装机由**主控**统一做，本线不自行装机。
+- `AiPage.h` 等大头文件一改就重编整个引擎（`CMakeLists.txt` 只显式列 4 个 .cpp）。
 
-- **绝不碰 `D:/vital`**（全局串行资源，只有 WS-A 碰）。
-- **绝不碰 `Source/Fxp*` `Serum2*` `Import*`**（WS-C 独占）⇒ 交付物③的波表管线走独立模块。
-- 改 `AiPage.h` 会重编整个引擎（坑 10，`CMakeLists.txt` 只显式列 4 个 .cpp）——新代码尽量落在
-  `Source/ai/` 独立头文件，`AiPage.h` 只加薄接线。
-- 19 个既有 AI 工具不改行为。
+## ★ vital 原版的四层布局硬约束（2026-09-30 实测确证）
+
+这一节是本线**最重要的认知**。"vital 的原版 UI 有其他布局不按预期" 的根因在这里 —— vital
+**没有布局系统，只有整体缩放系数**，任何改内部结构的尝试都会撞上下面四条。
+
+| # | 约束 | 位置 | 后果 |
+|---|---|---|---|
+| 1 | **单一缩放标量 `window_size`** | `standalone/synth_editor.cpp:70-74`、`synth_gui_interface.cpp:207-212`；`load_save.cpp:1687` 默认 `1.0f`（下限 `0.25f`） | 窗口尺寸 = `window_size × kDefaultWindowWidth(1400) × kDefaultWindowHeight(1060)` ⟹ **宽高比锁死 1400:1060，不能独立调宽或调高** |
+| 2 | **`kDefaultWindowHeight` 是布局基准** | `_backup_full_interface.cpp.orig:414-422` | `height_ratio = getHeight() / kDefaultWindowHeight`，改它 = 全局比例漂移 |
+| 3 | **各 section 内部按 `getHeight()` 自适应** | `oscillator_section.cpp:636` `wave_section_height = getHeight() - 2 * widget_margin` | **section 给高了，它内部的 wavetable 就被拉成竖条**（已实测崩坏） |
+| 4 | **窗口尺寸存盘** | `border_bounds_constrainer.cpp:63` 归一化写、`load_save.cpp:1687` 读回 | 手动改窗口大小会被下次启动还原 |
+
+**推论**：
+- `kDefaultWindowHeight = 820 + 240 = 1060` 里的 `+240` 是 ReFace 改造时加的（`synth_constants.h:43-50`
+  有注释），**污染了所有依赖 `kDefaultWindowWidth/Height` 的 8 处比例计算**。
+- 四列 OSC 想各给 331 宽（解法 B）**不可行**：1400 总宽下主区扣掉调制列后每列只有 ~207-235。
+- 想单独把窗口加宽到 1680 **也不可行**：约束 1 会把高度一起放大到 1272，超出屏幕。
+
+**与 `placeJointControls` 的坑**（`synth_section.cpp:588-598`）：
+```cpp
+int width_control = height;   // ← 旋钮宽度 = 传入高度
+```
+它是给**扁横条**（高 ≈ 旋钮尺寸 71）设计的。**给它一个大的 height，旋钮会变成 width×height 的
+巨方块**，直接爆掉布局。所以"把旋钮区撑满剩余高度"这条路是死的。
+
+## UI 布局拆解（2026-09-29，只读）
+
+详见 **`UI_LAYOUT_MAP.md`**（同目录）。三条要点：
+
+1. **`FullInterface` 是 vital UI 的架构根，section 无法脱离它独立存活。**
+   `open_gl_component.cpp:57-60` 取 `findParentComponentOfClass<FullInterface>()` 后**直接解引用
+   `getResizingScale()`，无 null 检查**；另有 40+ 处同类依赖（`synth_section.cpp:116-157` 的重绘与
+   弹窗转发、`oscillator_section.cpp` 11 处、`wavetable_3d.cpp`、`synth_preset_selector.cpp` 等）。
+   `OpenGLContext` 也是 `FullInterface` 自己 `attachTo(*this)`（`full_interface.cpp:246-251`）。
+   ⇒ **"把小模块搬进自研编辑器"= 先造一个 `FullInterface` 替身**，代价远超收益。
+2. **正确做法是"改布局"而不是"搬模块"**：保留 `FullInterface` 当宿主，重写它的 `resized()`
+   （`full_interface.cpp:405-565`），把各 section 摆到我们 UI 的槽位。改动面集中在一处。
+3. **vital 骨架**：顶栏 48px / 左 `extra_mod` 竖条 / 中央 `main_bounds`（≈702px，**四页共用同一矩形**，
+   切 tab 只 `setVisible`）/ 右 `modulation_interface_` / 底部 voice + portamento + bend + keyboard。
+   自研侧已有 1:1 槽位：OSC ↔ `synthesis_interface_`、FX ↔ `effects_interface_`、
+   MATRIX ↔ `modulation_matrix_`、SETUP ↔ `master_controls_interface_`、ModDock ↔ `modulation_interface_`。
+
+## milestone-4：调制带横排（2026-09-30）
+
+**目标**：ENV / LFO / RANDOM 从"右侧 380 宽竖列、三组上下堆叠"改为**整宽横幅、三列横排**，
+位置在旋钮行与键盘带之间（= vital 原版位置）。用户确认"理解 A"。
+
+**改动**（3 个文件）：
+
+| 文件 | 改动 |
+|---|---|
+| `modulation_interface.cpp` `resized()` | 三竖列 → 三横行 + 第四列键盘调制网格（上下各半） |
+| `modulation_interface.cpp` `paintBackground()` | body/border 从"按三竖列推导"重写为按列推导 |
+| `full_interface.cpp` `resized()` | 调制带从右侧竖列 → 底部整横幅；主区宽度回收 380 |
+
+**关键数值**（实测 `_geom.txt`，window 1400×943）：
+
+| 带 | y 范围 | 高 |
+|---|---|---|
+| header | 0 → 48 | 48 |
+| main_bounds | 48 → 572 | 524 |
+| knob row | 582 → 653 | 71 |
+| **modulation band** | **663 → 894** | **231** |
+| keyboard | 894 → 943 | 49 |
+
+主区宽 **1312**（原 952，+360）；列宽 328（原 235，+93）。OSC 波形宽 328−18.5−32−5.5 = 272，
+2.56:1 ⟹ 高 109（原 ~70）。
+
+**三个坑（都踩了）**：
+
+1. **调制带与键盘带 y 重合**（都是 894，171 高越出窗口）。
+   根因：`knob_y = keyboard_y - voice_padding - knob_section_height` 是**从下往上倒推**，
+   窗口矮时 `knob_y` 又被 `main_bounds.getBottom()` 顶高，两套锚定打架。
+   **修法**：改成**从上往下推** —— `knob_y = main_bounds.getBottom() + kb_gap`，
+   `modulation_y = knob_y + knob_section_height + kb_gap`，并加 `over_bottom` 兜底压缩。
+2. **调制带高度拍脑袋**：初版 `2.5 × knob_section_height = 178` 不够，ENV 的
+   `ATTACK/…/RELEASE` 与 LFO 的 `SMOOTH` 标签被切。
+   根因：曲线编辑器把旋钮行**锚定到自己下边缘**（`knob_y = getHeight() - knob_section_height`），
+   178 高时波形只剩 ~35px 且标签溢出。
+   **修法**：改成**按内容推导** ——
+   `title_width + slider_width + 2 × label_height + knob_section_height + 68`。
+3. **section 拿到满带高时标签仍被切**：`ModulationInterface::resized()` 里给 section 的高度
+   要**减去一个 `kLabelBackgroundHeight`**（标签由 `getLabelBackgroundBounds` 画在旋钮区
+   下边缘内，`background_y = bounds.getBottom() - label_height + label_offset`）。
+   注意：**`getLabelBackgroundBounds` 里旋钮标注是内嵌的，不是溢出的** ——
+   早先判断"标签溢出到父容器"是错的。
+
+**遗留（不在本次范围）**：LFO 的 `SMOOTH` 标签用 `kTextComponentLabelOffset`，
+比常规 `kLabelOffset` 更靠下，在 231 高下仍被切一半。属 LFO 既存问题，竖列方案下同样存在。
+
+**验收**：`controls=786 engineParams=808` ✅ / 预设往返 `22/22 DIFF=0` ✅ /
+`exit=0 errorC=0 errorLNK=0` ✅ / 探针全撤 ✅ → **PASS 3/3**。
+补丁重生成 33 文件 all cleanly applies。
+
+---
+
+## milestone-5 · 全五页布局排查（只读，2026-09-30）
+
+**方法**：不再靠截图肉眼判断 —— 加一个**只读几何探针**（临时头文件 `_survey_probe.h`，
+`ERRA_SYNTH_GEOM=1` 时把每个组件 bounds 按 parent 空间打到 txt），再写
+`_audit_layout2.py` **自动**检测越界 / 独立控件重叠 / 底部空置。跑一次拿到
+`_survey_inst.txt`（8728 行，15 个顶层块），把**五页全部**灌进来。
+
+**探针要项**（重要）：探针只 dump，不改任何布局；末尾顺手加了 `ERRA_SYNTH_TAB`
+（接受页名或索引）让 `_shot_uv.py --tab NAME` 真正能到 SAMPLE..ADVANCED ——
+脚本注释说"a click cannot be posted to a JUCE component"，此前这个变量在源码里
+**并不存在**（脚本一直在空转）。排查完**探针全删**，`ERRA_SYNTH_TAB` 保留为正式实现。
+
+**自动化比人眼多找到的**：
+
+| # | 页 | 问题 | 根因 | 严重度 | 归属 |
+|---|---|---|---|---|---|
+| S1 | SAMPLE | `tune_` 落在 **x=-215**（屏外，完全不可见）；`transpose_` 被拉成 491×491 | `placeJointControls` 的 **`int width_control = height;`**：`sample_section.cpp:228` 传了 height=491 给一个 249 宽的容器 | **高** | 上游既存 |
+| A1 | ADVANCED | `DISPLAY`/`ANALYSIS` 面板底=624 > 524，**溢出 100px**（只剩标题条） | `master_controls_interface.cpp:625-630` `display_height` 未按剩余高度夹紧 | **高** | 上游既存 |
+| E2 | EFFECTS | 列表第 10 项 `Frequency` 被底部旋钮行截断 | 列表按固定行数铺，未减底部旋钮行高度 | 中 | 上游既存 |
+| P1 | VOICE | OSC 列高 466 vs FILTER 524 → 前三列矮 58px | `synthesis_interface.cpp:88` `jmin(tall, getHeight())` 与 filter 的"撑满"策略不一致 | 中 | **本次引入** |
+| P5 | 全局 | `MacroKnobSection` 高 560 > 父 519，宏 4+ 被切 | extra_mod 高度未约束 | 中 | 上游既存 |
+| P2/P3/P4/P6 | VOICE | LFO `phase_` 压旋钮 9px / filter `resonance_` 溢 4px / `cutoff_` 压旋钮 9px / preset 条超宽 4px | 详见 `_VOICE_LAYOUT_AUDIT.md` | 低 | 上游既存（P6 本次） |
+
+**判为「非缺陷」并白名单化的**：`OffOverlay` 全盖（section 关闭遮罩）、标签内嵌旋钮、
+VU 叠推子、波表背景叠按钮、tab 条叠 section、`InvisibleSlider` 叠 `UnisonViewer`、
+**MATRIX 页 24 行超 524**（在 `ModulationViewport` 内滚动，800+ 条最初误报全部剔除）。
+
+**截图复核**（`_shot_uv.py --tab NAME`，五页全套）：S1、A1、E2 全部**肉眼证实**；
+OSC2/OSC3 的"空白"实为 OffOverlay（仅 OSC1 开启）；MATRIX 空白是 Init 预设无路由。
+
+**收尾**：探针 + dump 块全删（`grep _survey_probe` clean），`ERRA_SYNTH_TAB` 保留。
+验收 `controls=786 engineParams=808` / `exit=0 errorC=0 errorLNK=0` → **PASS 2/2（--skip-fxp）**；
+补丁重生 **33 文件 all cleanly applies**；`_check_baks.py` → **7 个备份全 PASS**。
+
+**产出**：`_ws/_ALLPAGE_LAYOUT_AUDIT.md`（五页总表）、`_ws/_VOICE_LAYOUT_AUDIT.md`（VOICE 详版）、
+`_ws/_survey_inst.txt`（全量几何）、`_ws/_audit_layout2.py`（viewport-aware 审计器）。
+
+---
+
+## milestone-6 · P0 布局修复（S1 + A1，2026-09-30）
+
+用户圈定先修 P0（两个"控件失踪/被切"级问题）。
+
+### S1 · SAMPLE 页 tune_ 跑出屏幕
+
+**两处改动**（治本 + 治标）：
+
+1. **治本** `synth_section.cpp::placeJointControls`：
+   `int width_control = height;` → `int width_control = juce::jmin(height, width / 2);`
+   两方块并排，边长不可能超过容器一半。widget 宽度一并 `jmax(0, ...)`。
+   **这是本项目最大的布局地雷**，从此所有调用点都受保护。
+2. **治标** `sample_section.cpp::resized`：传给它的 height 从"容器剩余全部高"（491）
+   改为 `jmin(text_component_height, knob_section_height)`（= 71，一个标准旋钮行高）。
+   上游 SampleSection 只有一行高，两者本是同一个数；ReFab 拉成整页高后才分家。
+
+### A1 · ADVANCED 页 DISPLAY/ANALYSIS 溢出 100px
+
+**根因链比初判更深**：
+1. `full_interface.cpp:659` 让 ADVANCED 页 3 个 `OscillatorAdvancedSection`
+   **复用 VOICE 页 OSC 的 bounds**（325×466）。
+2. `settings_top = 466 + 10 = 476`，页面高 524 → **只剩 48px** 给下方四个设置面板。
+3. 上游给 `DisplaySettings` 固定 144 高、从不校验 → 溢出 100px。
+
+**改法**：
+- `master_controls_interface.h` 加 `kMinSettingsRowHeight = 160` +
+  静态 `getSettingsRowBounds(page_height)`。
+- `full_interface.cpp::resized`：用该值反推 OSC 列的高度上限
+  （`page_height - 160 - large_padding`），把 466 压下来再交给 ADVANCED 页。
+- `master_controls_interface.cpp::resized`：`settings_top` 取
+  `jmin(under_columns, jmax(padding, page_height - kMinSettingsRowHeight))` 双保险；
+  `display_height` 用 `jlimit(0, 剩余高, 理想高)` 夹紧。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| S1 截图 | transpose/tune/量化按钮完整并排在 PITCH 下方 ✅ |
+| A1 截图 | VOICE TUNING / DISPLAY / ANALYSIS 全部展开无溢出 ✅ |
+| VOICE 回归 | 像素差异 bbox 仅 1px、均值差 **0.000** ✅ |
+| 引擎 | `controls=786 engineParams=808` ✅ |
+| 构建 | `exit=0 errorC=0 errorLNK=0` ✅ |
+| 补丁 | **33 文件 all cleanly applies** ✅ |
+| 备份 | 7 个 `_bak_*.orig` 全为上游基线 ✅ |
+
+### 新记录（不在 P0）
+
+- **S2**：SAMPLE 页整页背景比 VOICE 暗约 11%，transpose/tune 呈半透明灰。
+  `SampleSection` 的 `active_` 默认 true、无人调 `setActive`，理论上不该有遮罩 —— **待查**。
+- **S3**：ADVANCED 页左上 `tune_` 数值与 TRANSPOSE 标签视觉重叠（列变矮后更明显），
+  属 `placeJointControls` 家族，留待 P1。
+
+---
+
+## milestone-7 · VOICE 页对照 vital 原版 + 调制带/滤波修复（2026-09-30）
+
+### 抓到 vital 原版截图
+
+`_shot_vital.py` 一直报 "no window appeared within 45s"，不是环境问题：
+脚本里 `cap.window("ErraSynth", pid=...)` 的**窗口标题写死成 ErraSynth**，
+而 vital 原版 standalone 的标题是 `Vital`。加 `--title`（默认 "Vital"）后一次抓到。
+
+第二个坑：**从 PowerShell 一次性启动的 GUI 进程会随该会话结束被回收**，
+"先启动、再抓图"分两条命令做只会拍到空桌面。新脚本 `_shot_exe.py` 在同一进程内
+完成「启动 → 等主窗口（按最小尺寸过滤掉 splash）→ 置顶 → 抓图」。
+
+| 文件 | 内容 |
+|---|---|
+| `_vital_orig.png` | vital 1.5.5 原版 VOICE 页（1637×959 物理） |
+| `_shot_exe.py` | 任意 exe 启动+抓图（`--exe --title --out --minw --minh`） |
+| `_VOICE_VITAL_VS_OURS.md` | 逐项差异表 |
+
+### 版面差异（结构级，非 bug）
+
+| | vital 原版 | 我们的 ReFace |
+|---|---|---|
+| OSC | 全宽竖叠 3 行 + SAMPLER 一条 | 四等宽横排（OSC1/2/3 + 滤波器列） |
+| OSC 尺寸 | 全宽 ≈1336 × 每行 ≈133 | 每列 ≈325 × 466 |
+| 调制区 | 页面**右侧整列** | 页面**下方全宽横带** |
+| FILTER 1/2 | SAMPLER 之下半宽并排，各 137 高 | 第 4 列，单列切换，原撑满全页 |
+
+这是 ReFace 的有意改造（`full_interface.cpp` 注释写明：放右侧会让页面窄 380）。
+
+### 真正修的（内部排布没跟上新容器）
+
+| # | 问题 | 根因 | 改法 |
+|---|---|---|---|
+| V4/V5 | 调制带三列错位：LFO 的 MODE 文字（"Trigger"）压在 tab 标签上 | `modulation_interface.cpp` 把曲线编辑器的 x 放在 0，**和 tab 条（0..68）完全重叠**；上游是 `x = mod_width` | 编辑器让开 tab 条宽度（`x = mod_width, w = column_width - mod_width`），并把三条 tab 条 `toFront(false)` |
+| V7 | 滤波器列撑满 524 高 → 曲线过大、CUTOFF/DRIVE 旋钮行被挤出可见区 | `filterBounds()` 返回 `getHeight()` | 限高到上游值 `2 * knob_section_height - margin` = **137** |
+| — | `oscillatorBounds()` 末尾**重复 return** 死代码 | — | 删 |
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| 编译 | `exit=0 errorC=0 errorLNK=0` ✅ |
+| 验收 | `controls=786 engineParams=808`，PASS 2/2 ✅ |
+| 调制带截图 | ENV1/2/3、LFO1-4、RANDOM1/2 tab 与旋钮全部清晰不重叠 ✅ |
+| 滤波器截图 | 列高 137（原 524），曲线+旋钮行完整 ✅ |
+| 补丁 | **43 文件 all cleanly applies** ✅ |
+| 备份 | 全部 `_bak_*.orig` 为上游基线 ✅ |
+
+### 顺手清掉的隐患
+
+`regen-vital-patch.sh` 一度产出 **45 文件**，多出的两个是
+`src/interface/editor_sections/_bak_master_controls_interface.cpp.orig`
+和 `_bak_synth_section.cpp.orig` —— 上一轮做 S1/A1 备份时**误 cp 进了 vital 源码树**，
+被补丁当成正常源码收进去。已移到 `_ws/`（`_ws` 里原本缺这两个），vital 树现 0 残留。
+
+另外给 `master_controls_interface.{h,cpp}`、`sample_section.cpp` 补上了
+`OpenSynth fork patch` 标记 —— 它们之前只有说明性注释，`regen` 的 unmarked 检查
+会把它们列出来（现在剩下的 unmarked 全是 banner 里声明的机械 JUCE 8 适配文件）。
+
+### 待办
+
+- **S2**：滤波器列/OSC 列整体**半透明发灰**（比其它元素暗），原因待查。
+- **OSC 列下方空白**：OSC 高 466 < 页高 524，差 58px 空着。
+- **V1/V2**：OSC 横排四列 vs vital 竖叠三行 —— 版面取舍，未动。
+
+---
+
+## milestone-8 · S2 定性 + S3 修复（2026-09-30）
+
+commit：`d1b0ce2`（S3）。S2 判定为**上游行为**，不改代码。
+
+### S2 结案：OSC2/OSC3 发灰**不是 ReFace 的 bug**，是 vital 原生的"未启用"标记
+
+一开始以为是 ReFace 横排引入的半透明遮罩。查下来是 vital 自己的设计语言，
+证据链四条，全部可复现：
+
+**证据 1 — 引擎默认值**（`src/common/synth_parameters.cpp:639`）
+```cpp
+details_lookup_["osc_1_on"].default_value = 1.0f;   // 只有 OSC1 显式置 1
+details_lookup_["osc_2_destination"].default_value = 1.0f;
+details_lookup_["osc_3_destination"].default_value = 3.0f;
+```
+`osc_2_on` / `osc_3_on` **没有显式默认值**，落到 `synth_parameters.h:41` 的
+`mono_float default_value = 0.0f` —— OSC2/OSC3 引擎侧默认 OFF。
+
+**证据 2 — 状态链**
+```
+OscillatorSection 构造 (oscillator_section.cpp:494)
+  oscillator_on_ = make_unique<SynthButton>("osc_" + number + "_on")
+  setActivator(oscillator_on_.get())                       // :496
+    └─ SynthSection::setActivator (synth_section.cpp:520)
+         createOffOverlay()
+         setActive(activator_->getToggleStateValue().getValue())    // :527
+           └─ setActive(false) (synth_section.cpp:831)
+                off_overlay_->setVisible(!active)  → visible
+```
+OffOverlay 颜色 `synth_section.cpp:55`：`kBackground.withMultipliedAlpha(0.8f)`。
+
+**证据 3 — 像素量化**（逻辑坐标采样，皮肤理论值由十六进制直接换算）
+
+| 采样点 | 实测亮度 | 皮肤理论 | 判定 |
+|---|---|---|---|
+| OSC1 面板体 | 78.4 | `Body ff4c4f52` = **78.4** | ✅ 逐位吻合 |
+| OSC2 / OSC3 面板体 | 48.4 | Body + OffOverlay(bg@0.8) ≈ 46~53 | ✅ 命中灰罩 |
+| 页面底 / OSC3 空场 | 41.1 | `Background ff262a2d` = **41.1** | ✅ 逐位吻合 |
+| FLT 面板体 | 32.3 | `Widget Background ff1d2125` = **32.3** | ✅ 逐位吻合 |
+
+排除了 TTWT overlay（`oscillator_section.cpp:840` 只 setBounds 到 wavetable 范围，
+盖不住整列）。
+
+**证据 4 — vital 原版自己就长这样**（`_ws/_vital_osc_rows.png`）
+vital 1.5.5 原版 VOICE 页：OSC1 亮（power 紫点 + 波形高饱和），OSC2/OSC3
+同样整行发灰、power 灰点、波形暗淡。**横排只是把三行"未启用"并排暴露得更显眼。**
+
+**结论**：不修。方案 A（跟随引擎开关，用户点列顶紫点即恢复）建议采纳；
+若想让 init preset 四列同亮，应改 ReFace 的默认 preset 把 `osc_2_on`/`osc_3_on`
+置 1（方案 B），而不是动绘制层 —— 那会一并影响 vital 原版页观感。
+
+附带发现：`OffOverlay` 覆盖 section 全 bounds，所以 filter 关掉时滤波器列
+也会被罩（FILTER1 默认关），与 S2 同源。
+
+### S3 修复：ADVANCED 页 VOICE 面板塌陷（commit `d1b0ce2`）
+
+**症状**：`NOTE PRIORITY` / `VOICE OVERRIDE` 两行叠成一条虚线，
+`TUNE 0.000` 被左边缘切掉、`TRANSPOSE` 掉出面板。
+
+**根因**：milestone-6 我定的 `kMinSettingsRowHeight = 160` 是按 **display 面板**
+算的，但 ADVANCED 页里最高的其实是 **VoiceSettings**。它在固定高度的三个文本框
+下面还挂着 MPE 条 + TUNE/TRANSPOSE 旋钮行，`resized` 把剩下的高度三等分给前三个。
+面板 160 时，扣掉 title(32) + MPE(30) + TUNE 行(66) 和各道 margin(widget_margin=5)
+之后可分的只剩 **17px**，三等分再减 margin 就归零。
+
+探针实测（160 面板内）：
+```
+prio=5 37 278 0        <- 0 高
+tuning=0 0 0 0         <- 0 高
+tune=5 89 136 66       <- 挤到面板外沿
+```
+
+**改法**：`kMinSettingsRowHeight` 160 → **248**。
+248 = title(32) + 三个文本框(30×3) + MPE(30) + TUNE/TRANSPOSE 行(66) + 各自间距，
+即三等分不再塌陷的下限。
+
+改后探针实测：
+```
+self=0 276 288 248     panel 160 -> 248
+prio=5 37 278 30       <- 正常
+tune=5 177 136 66      <- 完全在面板内
+transpose=146 177 137 66
+```
+
+**代价**：ADVANCED 页 OSC 列上限 354 → 274（矮 80px）。VOICE / SAMPLE /
+EFFECTS / MATRIX 四页不受影响，已逐页截图确认。
+
+**前后对比**：`_ws/_s3_before_after.png`
+
+### 顺带修的验收脚本 bug
+
+`_acceptance.py` 的 `check_engine` 在两条提前返回路径上返回 **2-tuple**
+（`return False, "启动失败: ..."`），但 `main` 里按 `r1[2]` 取第三项 →
+`IndexError: tuple index out of range`。这个 bug 会**掩盖真实的检1 失败**：
+一旦控制口连不上，脚本不是报"控制口超时"而是崩在取值上。
+已补齐第三个元素（`return False, "启动失败: ...", "无法拉起被测二进制"`）。
+
+踩坑记录：`_acceptance.py` 的 `--exe` 要传 **Standalone 的 `.exe`**，
+传 VST3 的 `.vst3` 会得到 `WinError 193 不是有效的 Win32 应用程序`。
+
+### 未修（经确认为设计行为或低优先）
+
+- **ADVANCED 页数值文本右端截断**（`Round R…` / `Defau…`）：`TextSelector`
+  继承 `SynthSlider` 的绘制，长字符串超框时 clip 不缩放，属上游排版行为。
+- **V1/V2**：OSC 横排四列 vs vital 竖叠三行 —— 版面取舍，未动。
+
+> ~~**OSC 列下方 58px 空白**：ReFace 有意为之，不是漏排。~~
+> **已作废 —— 见 milestone-9，已按要求改掉。** 原注释说 OSC 按自身内容
+> 定高、"the page keeps whatever is left underneath as body background"，
+> 这个描述本身没写错，但"有意为之"是当时的推断：实质是上游把三个 OSC
+> 竖叠、每行都够矮所以内容正好填满，横排成四列后同一个"内容高"就撑不满
+> 524 的页面了。属于版面搬迁的遗留，不是设计意图。
+
+## milestone-9（VOICE 版面收尾：filter 收窄 + OSC 填空 + tab 钩子）
+
+### filter 收窄 325 → 265
+
+`filterBounds()` 原来是 `x = 3*(column_width+padding); width = getWidth()-x`，
+即"第四个整列"，和三个振荡器等宽，视觉上像第四个 OSC。
+
+改 `filter_width = 265` 右对齐。依据：上游
+（`vital-src/.../synthesis_interface.cpp:75`）给滤波器 `width_left =
+(active_width-padding)/2 ≈ 696` —— 几乎独占半页，说明滤波器**本来就该宽**。
+265 是在"只有四分之一列"约束下既收得进去、曲线又不糊的点。
+
+高度未动，仍是 `jmin(getHeight(), 2*knob_section_height - margin) = 137`。
+
+### OSC 列填满（去掉底部 ~55px 空白）
+
+`oscillatorBounds()` 原来是"按内容定高"：
+```
+int tall = ...; int oscillator_height = juce::jmin(tall, getHeight());
+```
+三列横排 + 页面 524 高时内容实测 469，底下剩 ~55px 没写。
+
+改成 `oscillator_height = getHeight()`。原理：`OscillatorSection::resized()`
+开头是
+```
+shape_height = jmax(getHeight() - kShapeSliderHeight - 2*kWidgetMargin, 0)
+```
+即 wavetable 吃"shape slider 以上的余量" —— 给满高度它就自己把波形带长上去
+填掉洞；波形带是按矩形内绘制而非按尺寸撑开，**不会被拉变形**。
+保护：`if (oscillator_height - fixed_content_height < designed_wave_height)`
+回退到设计高度（页面矮到固定行都放不下时），行为和以前一致。
+
+探针实测：
+```
+GEO osc0/1/2 = 0 0 325 524    <- 填满（原 466）
+GEO filter   = 1047 0 265 137  <- 收窄（原 x=987 w=325）
+```
+
+### tab 钩子 bug（抓图时暴露的真 bug）
+
+`full_interface.cpp` 的 `ERRA_SYNTH_TAB` 钩子抓 ADVANCED 页时**一直渲染
+VOICE**。根因：一次性标志在检查可用性之前就被设置：
+
+```cpp
+static bool selected = false;
+if (!selected) {
+  ...
+  selected = true;                 // <- 这里就烧掉了
+  if (header_ && index >= 0)
+    header_->selectTab(...);
+}
+```
+`resized()` 在界面装配期间会跑好几次，**首次跑时 `header_` 还没建好**，
+于是这次请求被一次"还做不到"的布局烧掉，之后 `selected` 恒真、不再重试。
+修法：把 `selected = true` 移到 `selectTab()` 成功之后，失败就下次再来。
+
+这是个**只影响抓图脚本、不影响产品**的 bug，但它会让人误判版面 —— 本轮
+filter/OSC 改完第一次抓图就是被它骗的（以为 ADVANCED 页没生效）。
+
+### 验证
+
+- 编译 `exit=0`
+- 验收 **PASS 2/2**：`controls=786 engineParams=808 version=0.4.0`（与基线一致）
+- 补丁 **43 文件**（37 改 + 6 新增），`setup-vital.sh --check` 全绿
+- 五页截图 `_ws/_fin_{VOICE,SAMPLE,EFFECTS,MATRIX,ADVANCED}.png` 逐页确认
+
+### 提交
+
+- `4852923` VOICE 版面: filter 收窄到 265，OSC 列填满去掉底部空白
+
+**注意补丁工作流的提交粒度**：`patches/vital-errasynth.patch` 是整棵 vital 树
+的快照，一次重生成会把所有未落盘的 vital 改动（含 tab 钩子修复）全部带上，
+**无法按源码文件拆 commit**。所以本轮 filter + OSC + tab 钩子三项改动进了
+同一个 commit，靠 commit 正文和本节区分。
+
+### `_ws/` 不进 git
+
+`.gitignore:38` 忽略 `_ws/`，所以 `_acceptance.py` 的 2-tuple 修复、探针脚本、
+抓图都**只存在本地**。这是有意的（工作脚本不外传），代价是换机时要重建。
+
+---
+
+## milestone-11 · VOICE 页 filter 列：从"被拉伸"到"设计尺寸"
+
+用户的问题不是某个像素，是一个感觉：
+
+> 为什么我们现在的模块看起来都会伸缩或者什么，是定义的问题吗，其实我们只是
+> 需要平移就可以了，甚至可以有空，但是很多地方比例看起来都不对了
+
+这个感觉是对的，而且根因查清楚了。
+
+### 根因：vital 里没有"尺寸"，只有"从可用空间算出来的尺寸"
+
+vital 的 section 不写死自己的尺寸，它写**公式**。filter 的例子
+（`filter_section.cpp:319`）：
+
+```cpp
+response_height = getHeight() - 2*slider_width - title_width - knob_section_height
+                    + 2*slider_overlap_space + 2*slider_overlap;
+int knob_y = getHeight() - knob_section_height;      // 锚在底边
+```
+
+所以 `setBounds()` 给一个 section 的**不是位置，是一套新的比例**。想"只挪一下"
+是做不到的：挪完它自己重排一遍。
+
+**更要命的第二层**：分叉里 `FullInterface::resized():499` 是 `setSizeRatio(1.0f)`
+（上游是按窗口算 ratio 的）。1.0 是分叉的**有意选择** —— 宽度锁死设计宽
+1400，高度不够的部分从下方各 band 里扣。这条决定了 `size_ratio_` 不能拿来
+当"把模块改小"的旋钮。
+
+### 一个被自己误导的判断
+
+中途我一度报告"filter 控件区是空白"，探针（`_m3vis.txt`）证明**判断错了**：
+
+```
+=== FILTER 2 H=524 W=265 self vis=1 showing=0 ===    ← 只有 FILTER 2 进了 paint
+drive      vis=1 showing=0 bounds=106,453,48,66
+```
+
+- 两个 filter 都在 `setVisible(true)`，**bounds 完全相同、互相叠着**
+- `SynthesisInterface::setFilterTab()` 是**死代码**，全树无人调用
+- `showing=0` 说明那次绘制发生在窗口上屏前的离屏渲染里
+
+所以那一列画的是 **FILTER 2**，FILTER 1 从没画过；"空白"其实是
+`Body=ff4c4f52` 被 overlay 压到灰度 45 vs 页面背景 41 —— 有 body，只是没有控件。
+移窗 / `InvalidateRect` / `UpdateWindow` 都改不动，因为问题不在重绘。
+
+顺带证实了另一件事：**给 filter 加 `resized()` 补丁没用**（`max` 恒 45），
+所以那条改动已回滚，`full_interface.cpp` 现在只有分叉原有内容。
+
+### 方案 ②：给 `SynthSection` 加"设计尺寸"
+
+新增（`synth_section.h` / `.cpp`）：
+
+```cpp
+enum DesignSizeScope { kFixed, kFit };
+Rectangle<int> getDesignSize() const;
+void setDesignSize(Rectangle<int> size);
+static Rectangle<int> fitDesignSize(Rectangle<int> design, Rectangle<int> available,
+                                    DesignSizeScope scope = kFixed);
+Rectangle<int> resolveBounds(Rectangle<int> available) const;
+```
+
+规则：
+
+| scope | 行为 |
+|---|---|
+| `kFixed` | 保持设计尺寸 1:1，只在容器里**居中**；余量就是留白 |
+| `kFit` | 单轴缩放系数（取较紧的一轴），**只缩不放**；仍居中 |
+
+关键点：**同一个系数作用在宽高两个轴上**，所以设计比例永远不破。
+这就是"平移 + 允许有空"的机制化 —— 模块保持自己的比例，容器保持自己的形状，
+两者不一样的部分成为留白，而不是变成模块内部的拉伸。
+
+第一个使用者是 filter 列（`synthesis_interface.cpp:filterBounds()`），
+把 `265 x getHeight()` 记成 `filter_design_size_`，`resized()` 里走
+`resolveBounds()` 而不是直接 `setBounds(slot)`。
+
+**当前像素零变化** —— 设计尺寸恰好等于槽位，`resolveBounds()` 是恒等变换。
+这是有意的：② 是基础设施，先不改变观感，只把"以后挪模块会不会变形"这件事
+从"每个模块单独算术"变成"给对设计尺寸"。
+
+### 验证
+
+- 编译 `exit=0`
+- 验收 **PASS 2/2**：`controls=786 engineParams=808 version=0.4.0`（与基线一致）
+- `fitDesignSize` 单测 `_ws/_test_designsize.py` **7/7 PASS**：
+  等尺寸恒等、宽槽居中留白、高槽垂直居中、kFixed 不压扁、kFit 只缩不放、
+  kFit 大槽不长过 1:1、非方形槽取较紧轴保比例
+- VOICE 页截图 `_ws/_m4_designsize_VOICE.png` 逐行亮度与改动前一致
+- 补丁 **44 文件**（43 → 44：`synth_section.h`/`.cpp` 新增 hunk），
+  `setup-vital.sh --check` **OK all 38 files patch cleanly**，反向应用 **RC=0**
+- `filter_section.cpp` 与基线 **byte-identical**（探针已全部清除）
+
+## milestone-12 · 定案：走自研 UI，vital 分叉 UI 停止投入（2026-10-01）
+
+### 决定
+
+**本线（以及 ErraSynth 产品）的 UI 走 `Source/ui/ErraSynthEditor`（自研），
+不再在 vital 分叉的 `src/interface/**` 上投入。**
+
+这不是偏好，是**架构定义**。补丁自身的头部注释就写死了：
+
+> "ErraSynth never draws that editor - **it has its own**"
+> `src/interface/**` 的改动是 "**dead code** kept alive **only to keep the build green**"
+> （让被弃用的 vital 编辑器在 JUCE 8 下仍能编译）
+
+### 判据（实测）
+
+| | 自研 UI | vital 分叉 UI |
+|---|---|---|
+| 代码量 | **14240 行 / 16 文件** | 补丁 44 文件中 `interface/` 占 **40 处标记** |
+| 定位 | **产品本体**（`PluginProcessor.cpp:1588-1593` 的 `#else` 分支，默认） | 死代码 / 参考实现 |
+| 版面定义 | `PanelLayouts.h` **显式列宽数组**，改数字即换版 | section 的 `resized()` **现算公式**，`setBounds()` = 换一套比例 |
+| 已踩坑 | FX 卡高度（1 处，且实为**设计取舍**） | P1–P10 / S1 / A1 / E2 共 **15+ 处** |
+| "建了没接线" | **零真 bug**（4 处零调用函数全是备用 API + 有意封存，**都有注释**） | `setFilterTab()` **真死代码**（`:139` 定义 / `:63` 声明 / 全树零调用），filter1/2 切不过来 |
+| filter 切换 | **完整接通**（`setActiveFilter` 在 `ModuleTrain.h:808` 被调 + `buildRows()` 重建行） | **坏着**（两 filter 叠同一 rect，只画 FILTER 2） |
+
+### 根因（回答"为什么挪个模块这么难"）
+
+vital 的 section 尺寸是**公式**，不是数据：
+
+```cpp
+void FilterSection::positionTopBottom() {
+  int knob_y = getHeight() - knob_section_height;   // 锚底边：高度一变，全部位置都变
+  ...
+}
+```
+⇒ 给 vital section `setBounds()` **给的不是位置，是一套新比例**。所以"只平移"在 vital 里
+**物理上做不到**——milestone-11 折腾 `fitDesignSize` 就是在跟这个公式搏斗。
+
+自研 UI 用 `PanelLayouts.h` 的**显式列宽数组**（`sourceColumnWidths() =
+{156,156,156,104,200,132}`）描述版面 ⇒ 改一个数字就换版面。**数据驱动 vs 公式驱动。**
+
+### 开关与默认值（已核对，全部指向自研）
+
+| 位置 | 值 | 说明 |
+|---|---|---|
+| `CMakeLists.txt:452` | `option(... OFF)` | **默认 OFF = 自研 UI**，无需改 |
+| `_ws/_configure_uv.ps1:33` | `$flag = "OFF"` | 默认已指向自研；`-OfficialUi On` 才切 vital |
+| `C:\osb_uv\CMakeCache.txt:230` | `OFF` | 已于 2026-10-01 从 `ON` 手动改回，并重建 |
+| `pack-release.sh:18` | 读 CMakeCache | 打包按实际构建值打，无需改 |
+| 分派点 | `Source/PluginProcessor.cpp:1588-1593` | `#if ERRA_SYNTH_OFFICIAL_UI` |
+
+> ⚠️ **曾经的不一致**：`_ws/_configure_uv_out.txt` 记录上次配置传的是 `ON`，
+> 而装机版是自研 —— 说明构建树与装机版一度不一致。现已统一为 `OFF`。
+
+### 成本：milestone-9/11 的部分工作对自研 UI 用不上
+
+`SynthSection::fitDesignSize` / `setDesignSize` / `DesignSizeScope`（commit `cd040aa`）
+是为 **vital section** 服务的基础设施，**自研 UI 用不到**。保留（不 revert），
+因为：① 代码无害且常驻编译；② 若将来用 vital 面板做参考实现仍需要。
+
+### 抓图/审查工具（自研 UI 专用）
+
+| 工具 | 用途 |
+|---|---|
+| `_ws/_probe_our_size.py` | **单进程** launch → 测量 → **PrintWindow** 抓图（自研 UI 1060×742 逻辑） |
+| `_ws/_OUR_UI_AUDIT.md` | 自研 UI 逐页实测审查（**第一份**针对自研 UI 的，此前所有审计都是 vital 版） |
+| `_ws/_DEADCODE_SCAN.md` | "建了没接线"整树扫描 + 假阳性白名单 |
+| `_ws/_F1_PLAN.md` | FX 卡高度的定性修正与方案 |
+
+> **抓自研 UI 必须用 `cap.capture()`（PrintWindow）**，不能用 `grab_screen_rect`：
+> 1060 逻辑宽 = 1593 物理，屏幕抓图会把屏外部分拍成黑色，会误判成"UI 被切"。
+> 且必须**同一进程**内 launch→capture（跨 shell 启动的 GUI 进程随 shell 回收）。
+
+### 遗留
+
+- `setFilterTab()`（vital 线）**不再修**——vital 面板不投入了。要修的是"自研 UI 里
+  filter 切换"是否完整，已确认**完整**。
+- **F1（FX 卡高度）建议结案**：`FxPedals.h:188-191` 明示 "2x2 face at all times ...
+  no room to expand into"，上下留白是设计语言；`fullCells_` 注释明示"留给下次改版"。
+- **D4（待确认）**：`PedalStrip` 有选中机制（`refreshSelection()` + `addMouseListener`），
+  但**没有任何消费者**读"当前选中是谁"（`selectedEffect()` 零调用）—— 疑似"点击联动"未完成。
+
+### 验证
+
+- 构建 `exit=0`、0 error（切到 `OFF` 后重建，1m46s）
+- exe 新时间戳 9,315,328 字节（vital 版为 10,519,040）
+- 窗口实测 1593×1114 物理 = **1060×742 逻辑**，与 `osui::metrics::kWidth/kHeight` 一致
+- 四页抓图：`_ws/_our_OSC.png` / `_our_FX.png` / `_our_MATRIX.png` / `_our_SETUP.png`
+
+### 遗留（milestone-11，供参考）
+
+- **`setFilterTab()` 仍是死代码**，两个 filter 仍叠在一起。它不影响当前观感
+  （FILTER 2 盖住 FILTER 1，型号相同所以看不出），但 filter1/filter2 切换
+  这个功能是无法工作的。要做得接上 header 的 filter 按钮。
+- `_ws/_shot_win.py` 新增：用 `PrintWindow` 抓**完整客户区**（`_shot_exe.py`
+  走屏幕抓图，窗口大于屏幕时右边会被裁掉 —— 2103 宽的窗口在 1707 宽的屏上）。
