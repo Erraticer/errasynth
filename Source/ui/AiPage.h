@@ -18,6 +18,7 @@
 #include <memory>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace osui
@@ -320,25 +321,127 @@ private:
     osai::FirstRunHint hint_;
 };
 
-// A row of one-click starting points. Clicking one fills the two text fields and
-// never the key: two of the four are paid services, and a key is the user's.
+// What the page decided the address speaks.
+//
+// The page has always known this - dialectForUrl answers it for every request -
+// and the folded summary line already prints it as "[anthropic]". What that
+// covers is the folded state, and it is the state nobody is in while they are
+// typing an address: when the settings are open the summary is hidden. So the
+// answer a user cannot otherwise get - "is an address the page has never seen
+// before a mistake?" - now has one here. It is not: anything unrecognised is
+// treated as OpenAI-compatible, which is exactly what the badge says. Not a
+// control, not clickable.
+class DialectBadge : public juce::Component
+{
+public:
+    void setDialect (osai::Dialect d)
+    {
+        if (d == d_)
+            return;
+        d_ = d;
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+
+        g.setColour (kAccentVoice.base.withAlpha (0.10f));
+        g.fillRoundedRectangle (r, 3.0f);
+        g.setColour (kAccentVoice.base.withAlpha (0.40f));
+        g.drawRoundedRectangle (r, 3.0f, 1.0f);
+
+        g.setColour (kBodyText.withAlpha (0.80f));
+        g.setFont (labelFont (10.5f));
+        g.drawText (osai::dialectName (d_), getLocalBounds(), juce::Justification::centred, false);
+    }
+
+private:
+    osai::Dialect d_ = osai::Dialect::OpenAiCompat;
+};
+
+// A ComboBox that also reports a right-click.
+//
+// The saved connections need a way out of the list, and a third button in the
+// row would compete for the width the dropdown was introduced to save. A
+// right-click on the list is where a list's own entries are edited, and it
+// costs no pixels at all.
+class ConnectionBox : public juce::ComboBox
+{
+public:
+    std::function<void()> onRightClick;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            if (onRightClick)
+                onRightClick();
+            return;
+        }
+        juce::ComboBox::mouseDown (e);
+    }
+};
+
+// Where the page talks, chosen from a list rather than from a row of buttons.
+//
+// The buttons this replaces were one per provider and split the row between
+// them, so the row got narrower with every provider added - six of them would
+// be unreadable - and the list could only grow by editing C++ and rebuilding.
+// What is here instead is one dropdown of named addresses: the built-ins from
+// the provider header, plus whatever the user has saved. A dropdown has one
+// width no matter how many entries it holds, which is the whole point.
+//
+// It never carries the key: a key is the user's, and a preset that filled one
+// in would either be someone else's or a placeholder that fails worse than an
+// empty field does.
 class PresetRow : public juce::Component
 {
 public:
-    std::function<void (const osai::ConnectionPreset&)> onPick;
+    // One line of the list. `builtin` decides whether it can be forgotten:
+    // the shipped entries are code, and forgetting one would only bring it back
+    // on the next launch.
+    struct Entry
+    {
+        juce::String label, baseUrl, model, note;
+        bool builtin = false;
+        bool needsKey = false;
+    };
+
+    std::function<void (const Entry&)> onPick;
+    std::function<void()> onTest;
+    std::function<void()> onSave;
+    std::function<void (const juce::String&)> onForget;   // by address
 
     PresetRow()
     {
-        int i = 0;
-        for (const auto& p : osai::connectionPresets())
+        // Item 1 is always "custom": it is what the box shows when the address
+        // in the field is not one of the entries, so a hand-typed address reads
+        // as itself rather than as whatever was picked last.
+        box_.addItem ("custom - type an address below", 1);
+        box_.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff1b1e21));
+        box_.setColour (juce::ComboBox::outlineColourId, kBorder);
+        box_.setColour (juce::ComboBox::textColourId, kBodyText);
+        box_.setColour (juce::ComboBox::arrowColourId, kAccentVoice.base);
+        box_.setColour (juce::ComboBox::focusedOutlineColourId, kAccentVoice.base.withAlpha (0.6f));
+        box_.setTooltip (kCustomNote);
+        box_.onChange = [this]
         {
-            auto* b = new juce::TextButton (p.label);
-            buttons_.push_back (b);
-            addAndMakeVisible (b);
-            b->setTooltip (p.note);
-            b->onClick = [this, i] { if (onPick) onPick (osai::connectionPresets()[(size_t) i]); };
-            ++i;
-        }
+            const int i = box_.getSelectedId() - 2;
+            if (syncing_ || i < 0 || i >= (int) entries_.size())
+                return;                   // "custom" is a label, not a choice
+            if (onPick)
+                onPick (entries_[(size_t) i]);
+        };
+        box_.onRightClick = [this] { showForgetMenu(); };
+        addAndMakeVisible (box_);
+
+        addAndMakeVisible (badge_);
+
+        addAndMakeVisible (save_);
+        save_.setButtonText ("SAVE");
+        save_.setTooltip ("Keep this address in the list, under its own name");
+        save_.onClick = [this] { if (onSave) onSave(); };
 
         addAndMakeVisible (test_);
         test_.setButtonText ("TEST");
@@ -352,7 +455,50 @@ public:
         addAndMakeVisible (note_);
     }
 
-    std::function<void()> onTest;
+    // Rebuilt rather than appended to: an entry can be saved or forgotten at
+    // any time, and a ComboBox id is a position - so the two have to be
+    // re-derived together or the ids end up pointing at the wrong rows.
+    void setEntries (std::vector<Entry> entries)
+    {
+        entries_ = std::move (entries);
+
+        syncing_ = true;
+        box_.clear (juce::dontSendNotification);
+        box_.addItem ("custom - type an address below", 1);
+        for (int i = 0; i < (int) entries_.size(); ++i)
+        {
+            const auto& e = entries_[(size_t) i];
+            box_.addItem (e.builtin ? e.label : e.label + "  (saved)", i + 2);
+        }
+        syncing_ = false;
+    }
+
+    // Which entry the address in the field belongs to, the badge for it, and
+    // what the list's tooltip says about it. Separate from setEntries because
+    // this one runs on every keystroke and only reads the list.
+    void setCurrentUrl (const juce::String& url)
+    {
+        int id = 1;
+        for (int i = 0; i < (int) entries_.size(); ++i)
+            if (entries_[(size_t) i].baseUrl == url)
+            {
+                id = i + 2;
+                break;
+            }
+
+        syncing_ = true;
+        box_.setSelectedId (id, juce::dontSendNotification);
+        syncing_ = false;
+
+        box_.setTooltip (id == 1 ? juce::String (kCustomNote) : entries_[(size_t) (id - 2)].note);
+        badge_.setDialect (osai::dialectForUrl (url.trim().toStdString()));
+
+        // The row's right-hand text follows the selection, because an empty
+        // stretch where a sentence belongs reads as a broken layout. It also
+        // means a connection test's verdict is cleared by the next edit of the
+        // address - which is right: the verdict was about the old one.
+        setNote (id == 1 ? juce::String (kCustomNote) : entries_[(size_t) (id - 2)].note, false);
+    }
 
     void setNote (const juce::String& s, bool bad)
     {
@@ -369,30 +515,58 @@ public:
     void resized() override
     {
         auto r = getLocalBounds();
-        test_.setBounds (r.removeFromRight (52));
-        r.removeFromRight (8);
-        auto noteArea = r.removeFromRight (juce::jmin (260, r.getWidth() / 2));
-        note_.setBounds (noteArea);
 
-        // The buttons take what is left and split it evenly: four fixed widths
-        // would either overflow a narrow editor or leave a gap in a wide one.
-        const int n = (int) buttons_.size();
-        if (n > 0 && r.getWidth() > 0)
-        {
-            const int each = (r.getWidth() - (n - 1) * 4) / n;
-            for (int i = 0; i < n; ++i)
-            {
-                auto b = r.removeFromLeft (i == n - 1 ? r.getWidth() : each);
-                buttons_[(size_t) i]->setBounds (b);
-                r.removeFromLeft (4);
-            }
-        }
+        // Fixed widths, in this order, and nothing is split proportionally:
+        // that is what stops a seventh connection from narrowing the six before
+        // it, which is the failure the buttons had.
+        box_.setBounds (r.removeFromLeft (juce::jmin (196, r.getWidth())));
+        r.removeFromLeft (6);
+        badge_.setBounds (r.removeFromLeft (juce::jmin (128, r.getWidth())));
+        r.removeFromLeft (6);
+        test_.setBounds (r.removeFromRight (52));
+        r.removeFromRight (6);
+        save_.setBounds (r.removeFromRight (54));
+        r.removeFromRight (10);
+        note_.setBounds (r);
     }
 
 private:
-    std::vector<juce::TextButton*> buttons_;
-    juce::TextButton test_ { "TEST" };
+    static constexpr const char* kCustomNote =
+        "any address the page does not already know is treated as OpenAI-compatible";
+
+    void showForgetMenu()
+    {
+        juce::PopupMenu menu;
+        juce::StringArray urls;          // parallel to the ids handed to the menu
+        for (int i = 0; i < (int) entries_.size(); ++i)
+        {
+            const auto& e = entries_[(size_t) i];
+            if (e.builtin)
+                continue;
+            menu.addItem (urls.size() + 1, "forget  " + e.label);
+            urls.add (e.baseUrl);
+        }
+
+        if (urls.isEmpty())
+            return;                      // nothing of the user's is in the list
+
+        // The address is captured by value and the component by SafePointer:
+        // the menu outlives this call, and an entry list that changed while it
+        // was open would make a positional id point at the wrong row.
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&box_),
+                            [safe = juce::Component::SafePointer<PresetRow> (this), urls] (int choice)
+        {
+            if (safe != nullptr && choice > 0 && choice <= urls.size() && safe->onForget)
+                safe->onForget (urls[choice - 1]);
+        });
+    }
+
+    std::vector<Entry> entries_;
+    ConnectionBox box_;
+    DialectBadge badge_;
+    juce::TextButton save_ { "SAVE" }, test_ { "TEST" };
     juce::Label note_;
+    bool syncing_ = false;
 };
 
 class AiPage : public juce::Component,
@@ -478,33 +652,44 @@ public:
         summary_.setJustificationType (juce::Justification::centredLeft);
         summary_.setInterceptsMouseClicks (false, false);
 
-        // ---- the starting points, above the fields they fill in ----
+        // ---- the connections, above the fields they fill in ----
         //
-        // There is one field a user cannot guess (the address) and three of the
-        // four things they might point at have a fixed address, so the shortest
-        // path from "AI tab" to "a reply" is a button. The row sits above the
-        // fields rather than beside them so the click and its effect are in the
-        // same column of the page.
+        // There is one field a user cannot guess (the address) and most of the
+        // services they might point at have a fixed address, so the shortest
+        // path from "AI tab" to "a reply" is a list they pick from. The row
+        // sits above the fields rather than beside them so the choice and its
+        // effect are in the same column of the page.
         addAndMakeVisible (presets_);
-        presets_.onPick = [this] (const osai::ConnectionPreset& p)
+        presets_.onPick = [this] (const PresetRow::Entry& p)
         {
-            // Only the two fields the preset actually knows. The key is left
-            // exactly as it was: two of these are paid services and a key that
-            // appeared on a button press would be the wrong person's.
-            endpointEditor_.setText (juce::String (p.baseUrl), juce::dontSendNotification);
-            modelEditor_.setText (juce::String (p.model), juce::dontSendNotification);
+            // Only the two fields the entry actually knows. The key is left
+            // exactly as it was: most of these are paid services and a key that
+            // appeared on a menu pick would be the wrong person's.
+            endpointEditor_.setText (p.baseUrl, juce::dontSendNotification);
+            modelEditor_.setText (p.model, juce::dontSendNotification);
             // setText with dontSendNotification skips onTextChange, so the
             // settings file and the summary have to be told by hand - otherwise
-            // the click looks like it worked and is forgotten on the next launch.
-            UiSettings::get().setAiEndpoint (juce::String (p.baseUrl));
-            UiSettings::get().setAiModel (juce::String (p.model));
+            // the pick looks like it worked and is forgotten on the next launch.
+            UiSettings::get().setAiEndpoint (p.baseUrl);
+            UiSettings::get().setAiModel (p.model);
             refreshSummary();
             refreshHint();
-            presets_.setNote (juce::String (p.note)
+            presets_.setCurrentUrl (p.baseUrl);
+            presets_.setNote (p.note
                                   + (p.needsKey ? " - paste your key" : " - no key needed"),
                               false);
         };
         presets_.onTest = [this] { testConnection(); };
+        presets_.onSave = [this] { saveCurrentConnection(); };
+        presets_.onForget = [this] (const juce::String& url)
+        {
+            // The list is the settings file's, so forgetting is too: this is the
+            // one thing about a connection that is not a preference.
+            const juce::String gone = url;
+            UiSettings::get().removeAiConnection (gone);
+            refreshConnections();
+            presets_.setNote ("forgot " + gone, false);
+        };
 
         addChildComponent (hint_);
 
@@ -532,11 +717,19 @@ public:
         // and a test must not depend on (or spend) the user's cloud account.
         if (const char* forced = std::getenv ("ERRA_SYNTH_AI_ENDPOINT"))
             endpointEditor_.setText (juce::String (forced), juce::dontSendNotification);
+        // The list is built after the fields, because the field is what decides
+        // which entry reads as selected - and after the test hook, so a forced
+        // endpoint is reflected rather than the shipped one.
+        refreshConnections();
         endpointEditor_.onTextChange = [this]
         {
             UiSettings::get().setAiEndpoint (endpointEditor_.getText());
             refreshSummary();
             refreshHint();
+            // Typing an address that is in the list has to select it, and one
+            // that is not has to fall back to "custom" - otherwise the box keeps
+            // showing a service the page is no longer pointing at.
+            presets_.setCurrentUrl (endpointEditor_.getText().trim());
         };
         modelEditor_.onTextChange = [this]
         { UiSettings::get().setAiModel (modelEditor_.getText()); };
@@ -755,6 +948,89 @@ public:
         repaint();
     }
 
+    // Rebuild the connection list: the shipped addresses, then the ones the
+    // user saved.
+    //
+    // The shipped set comes from the protocol header, which is the same list
+    // dialectForUrl and the key guard consult - so an address can never be
+    // offered here and then not be understood by the request builder. The saved
+    // ones are read from the settings file rather than cached, because the file
+    // is what survives a launch and a cache would be a second source of truth.
+    void refreshConnections()
+    {
+        std::vector<PresetRow::Entry> entries;
+        entries.reserve (osai::connectionPresets().size()
+                         + UiSettings::get().aiConnections().size());
+
+        for (const auto& p : osai::connectionPresets())
+        {
+            PresetRow::Entry e;
+            e.label    = p.label;
+            e.baseUrl  = p.baseUrl;
+            e.model    = p.model;
+            e.note     = p.note;
+            e.builtin  = true;
+            e.needsKey = p.needsKey;
+            entries.push_back (e);
+        }
+
+        for (const auto& c : UiSettings::get().aiConnections())
+        {
+            PresetRow::Entry e;
+            e.label   = c.label;
+            e.baseUrl = c.baseUrl;
+            e.model   = c.model;
+            e.note    = "saved on this machine - right-click the list to forget it";
+            entries.push_back (e);
+        }
+
+        presets_.setEntries (std::move (entries));
+        presets_.setCurrentUrl (endpointEditor_.getText().trim());
+    }
+
+    // Keep the address currently in the field, so it can be picked next time.
+    //
+    // The name is the address's own host rather than something typed, because
+    // the address is the one part the user has certainly already supplied - and
+    // asking for a second name to describe the same thing is how a save button
+    // turns into a form. A name that collides is not an error: one address is
+    // one connection, so saving over it is an edit.
+    void saveCurrentConnection()
+    {
+        const juce::String url = endpointEditor_.getText().trim();
+        if (url.isEmpty())
+        {
+            presets_.setNote ("nothing to save - the address is empty", true);
+            return;
+        }
+
+        // A shipped address is already in the list; saving it again would add a
+        // second row that behaves identically and cannot be told apart.
+        for (const auto& p : osai::connectionPresets())
+            if (url == juce::String (p.baseUrl))
+            {
+                presets_.setNote (juce::String ("already in the list as ") + p.label, false);
+                return;
+            }
+
+        UiSettings::AiConnection c;
+        c.label = juce::String (osai::connectionLabelForUrl (url.toStdString()));
+        if (c.label.isEmpty())
+            c.label = "connection";
+        c.baseUrl = url;
+        c.model   = modelEditor_.getText().trim();
+
+        bool already = false;
+        for (const auto& e : UiSettings::get().aiConnections())
+            if (e.baseUrl == url)
+                already = true;
+
+        UiSettings::get().addAiConnection (c);
+        refreshConnections();
+        presets_.setNote ((already ? "updated " : "saved as ") + c.label
+                              + " - it is in the list from now on", false);
+    }
+
     // Hand the connection test's verdict back to the message thread. Defined
     // here rather than lower down because the lambda inside testConnection
     // names it, and a member function is not visible to a lambda whose body is
@@ -935,10 +1211,9 @@ public:
         const int foldW = 20;
         const int rowH = 24;
 
-        // The starting points and the explanation belong to the connection
-        // block, so they appear and disappear with it - a row of preset
-        // buttons on its own, with no fields under it, would be a row of
-        // buttons that visibly does nothing.
+        // The connection list and the explanation belong to the connection
+        // block, so they appear and disappear with it - a list on its own, with
+        // no fields under it, would be a control that visibly does nothing.
         if (settingsOpen_)
         {
             auto presetRow = r.removeFromTop (rowH);

@@ -721,14 +721,19 @@ inline Json parseReplyFor (Dialect d, const Json& raw)
 
 // ---- starting points -----------------------------------------------------
 
-// A named address the user can click instead of typing one.
+// A named address the user can pick instead of typing one.
 //
 // This exists because the page's only required field was a URL, and a URL is
 // the one part of an AI setup that cannot be guessed: the field shipped with
-// 127.0.0.1:8080 in it and nothing said what had to be listening there. Four
-// one-click starts turn "go read a README" into "click the one you have".
+// 127.0.0.1:8080 in it and nothing said what had to be listening there. Named
+// addresses turn "go read a README" into "pick the one you have".
 //
-// What a preset deliberately does NOT carry is a key. Two of these are paid
+// The list is deliberately a set of *addresses*, not of providers: what decides
+// how a request is built is the address (see dialectForUrl), so a service added
+// here is added with no protocol code at all - which is why DeepSeek, Moonshot,
+// OpenRouter, a LAN box and a local llama.cpp all need nothing beyond an entry.
+//
+// What a preset deliberately does NOT carry is a key. Most of these are paid
 // services, and a key baked into a preset would be either someone else's
 // (which is theft) or a placeholder that fails with a worse error than an empty
 // field does. So the key is always the user's own, typed once.
@@ -749,6 +754,8 @@ inline const std::vector<ConnectionPreset>& connectionPresets()
           "a server on this machine: llama.cpp, Ollama or LM Studio" },
         { "openai", "openai", "https://api.openai.com", "gpt-4o-mini", true,
           "OpenAI, or anything else that speaks the same shape" },
+        { "deepseek", "deepseek", "https://api.deepseek.com", "deepseek-chat", true,
+          "DeepSeek - OpenAI-compatible, so it needs no separate protocol" },
         { "anthropic", "anthropic", "https://api.anthropic.com", "claude-sonnet-4-5", true,
           "Anthropic's Claude models" },
         { "gemini", "gemini", "https://generativelanguage.googleapis.com", "gemini-2.0-flash", true,
@@ -763,6 +770,74 @@ inline const ConnectionPreset* findPreset (const std::string& id)
         if (id == p.id)
             return &p;
     return nullptr;
+}
+
+// A short name for an address, for a user who has just saved one.
+//
+// Saving a connection asks for a name, and the one thing the user has certainly
+// already typed is the address - so the name is derived from it rather than
+// typed twice. The host is the part that names a service, so that is what
+// survives: the scheme, the path and a leading "www."/"api." are what make two
+// spellings of one service look like two.
+//
+// Two cases keep more than the bare host, because there the rest *is* the
+// identity:
+//   * a port, when the host is localhost or a literal IP - 127.0.0.1:8080 and
+//     127.0.0.1:11434 are different servers, while api.openai.com:443 is not a
+//     different service from api.openai.com;
+//   * anything that reduces to nothing (an address with no host at all), which
+//     comes back as it went in rather than as an empty string the caller would
+//     have to invent a fallback for.
+//
+// Pure std::string, no JUCE, so the offline test can pin every case above.
+inline std::string connectionLabelForUrl (const std::string& baseUrl)
+{
+    std::string s = toLowerCopy (baseUrl);
+
+    // Trim: a pasted address very often arrives with a space or a newline on
+    // one end, and "\nhttps://api.openai.com" would otherwise name nothing.
+    std::size_t b = s.find_first_not_of (" \t\r\n");
+    if (b == std::string::npos)
+        return std::string();
+    s = s.substr (b, s.find_last_not_of (" \t\r\n") - b + 1);
+
+    const std::size_t scheme = s.find ("://");
+    if (scheme != std::string::npos)
+        s = s.substr (scheme + 3);
+
+    // Everything from the first '/' on is the path, which never names a service.
+    const std::size_t slash = s.find ('/');
+    if (slash != std::string::npos)
+        s = s.substr (0, slash);
+
+    // user@host - the user part is not the name either.
+    const std::size_t at = s.find ('@');
+    if (at != std::string::npos)
+        s = s.substr (at + 1);
+
+    if (s.empty())
+        return std::string();
+
+    const std::size_t colon = s.find (':');
+    const std::string host = (colon == std::string::npos) ? s : s.substr (0, colon);
+    const std::string port = (colon == std::string::npos) ? std::string() : s.substr (colon + 1);
+
+    const bool literal = (host == "localhost")
+                         || (host.find_first_not_of ("0123456789.[]") == std::string::npos);
+
+    std::string out = host;
+    if (literal && ! port.empty())
+        out += ":" + port;
+
+    if (! literal)
+    {
+        if (out.rfind ("www.", 0) == 0)
+            out = out.substr (4);
+        if (out.rfind ("api.", 0) == 0)
+            out = out.substr (4);
+    }
+
+    return out.empty() ? s : out;
 }
 
 // What the page should say before the user has ever connected anything.
@@ -795,7 +870,8 @@ inline FirstRunHint firstRunHintFor (const std::string& endpoint, const std::str
     h.shown = true;
     h.title = "No model is connected yet";
     h.body = "This page drives the synth through an AI model that you supply - the plugin\n"
-             "does not ship one. Pick a button above, or start a local server and click local:\n"
+             "does not ship one. Pick a connection above, or start a local server and pick\n"
+             "local:\n"
              "\n"
              "    llama-server -hf ggml-org/gemma-3-4b-it-GGUF --port 8080\n"
              "\n"
