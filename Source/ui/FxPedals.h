@@ -16,11 +16,11 @@
 //  The FX pedalboard.
 //
 //  One train of ten pedals in the engine's real chain order. Every pedal
-//  carries its own controls: a 2x2 face of the effect's primary knobs while
-//  it is unselected, and - when clicked - the pedal widens to take the room
-//  the others give up and lays every parameter of the effect out in a grid
-//  of up to four rows. Nothing is hidden behind a second panel any more:
-//  what a pedal does is written on the pedal.
+//  carries its own controls: the effect's four primary knobs, one to a row
+//  inside a recessed face. No pedal opens - the strip gives all ten the same
+//  width, so there is nothing to open into, and a board is read across rather
+//  than unfolded. Nothing is hidden behind a second panel either: what a
+//  pedal does is written on the pedal.
 //
 //  Dragging a pedal onto another slot really reorders the signal chain: the
 //  engine already holds the chain order as the single parameter
@@ -165,11 +165,35 @@ namespace fxpedals
 
         void paint (juce::Graphics& g) override
         {
-            auto r = getLocalBounds().toFloat().reduced (1.5f);
-            g.setColour (on_ ? accent_ : osui::kPageBg.brighter (0.10f));
-            g.fillEllipse (r);
-            g.setColour (accent_.withAlpha (on_ ? 0.9f : 0.30f));
-            g.drawEllipse (r, 1.0f);
+            auto socket = getLocalBounds().toFloat().reduced (0.5f);
+
+            // A socket first, then the lamp inside it. The socket is what keeps
+            // a bypassed pedal reading as a pedal whose light is out rather
+            // than as one with a hole where a light should be - and a chain
+            // with the last few effects off is mostly this case, so it has to
+            // still look like hardware.
+            g.setColour (osui::kPageBg.darker (0.45f));
+            g.fillEllipse (socket);
+            g.setColour (osui::kBody.withAlpha (0.40f));
+            g.drawEllipse (socket, 1.0f);
+
+            const auto lamp = socket.reduced (2.0f);
+            g.setColour (on_ ? accent_ : osui::kWidgetBg.brighter (0.18f));
+            g.fillEllipse (lamp);
+
+            if (on_)
+            {
+                // One highlight in the top left. It is the whole difference
+                // between a lit lamp and a flat coloured disc.
+                g.setColour (juce::Colours::white.withAlpha (0.38f));
+                g.fillEllipse (lamp.getX() + lamp.getWidth() * 0.20f,
+                               lamp.getY() + lamp.getHeight() * 0.16f,
+                               lamp.getWidth() * 0.32f,
+                               lamp.getHeight() * 0.32f);
+            }
+
+            g.setColour (on_ ? accent_.brighter (0.20f) : accent_.withAlpha (0.30f));
+            g.drawEllipse (lamp, 1.0f);
         }
 
         void mouseDown (const juce::MouseEvent&) override
@@ -187,14 +211,15 @@ namespace fxpedals
     };
 
     // ---- one pedal ----------------------------------------------------------
-    //  Every pedal shows its 2x2 face at all times and selection is just a
-    //  highlight - the strip gives all pedals the same width, so there is no
-    //  room to expand into. The full parameter grid is still built and kept
-    //  hidden (a future layout will use it again); hidden cells cost nothing
-    //  at sync time because they are never laid out. No mouse handling of
-    //  its own: the strip listens on every pedal and decides between a click
-    //  (select) and a drag (reorder) from the gesture, which keeps the state
-    //  machine in one place. The LED keeps its own click.
+    //  Every pedal shows its four primary knobs at all times, stacked one to a
+    //  row in a recessed face, and selection is just a highlight - the strip
+    //  gives all pedals the same width, so there is no room to expand into.
+    //  The full parameter grid is still built and kept hidden (a future layout
+    //  will use it again); hidden cells cost nothing at sync time because they
+    //  are never laid out. No mouse handling of its own: the strip listens on
+    //  every pedal and decides between a click (select) and a drag (reorder)
+    //  from the gesture, which keeps the state machine in one place. The LED
+    //  keeps its own click.
     class FxPedal : public juce::Component,
                     public juce::SettableTooltipClient
     {
@@ -293,11 +318,27 @@ namespace fxpedals
             auto full = getLocalBounds().toFloat().reduced (0.5f);
             g.setColour (osui::kWidgetBg);
             g.fillRoundedRectangle (full, 6.0f);
+
             if (selected_)
             {
                 g.setColour (spec_.accent.base.withAlpha (0.10f));
                 g.fillRoundedRectangle (full, 6.0f);
             }
+
+            // The well the knobs sit in. Ten equal cards in a row read as a
+            // table; ten boxes with a recessed face in them read as a board of
+            // pedals, and this recess is the whole of the difference. Drawn
+            // from the same rectangle resized() laid the grid into, so the
+            // face and the frame around it cannot drift apart.
+            if (! body_.isEmpty())
+            {
+                const auto well = body_.toFloat();
+                g.setColour (osui::kPageBg.darker (0.30f));
+                g.fillRoundedRectangle (well, 4.0f);
+                g.setColour (osui::kBody.withAlpha (0.28f));
+                g.drawRoundedRectangle (well, 4.0f, 1.0f);
+            }
+
             g.setColour (spec_.accent.base.withAlpha (selected_ ? 0.95f : 0.35f));
             g.drawRoundedRectangle (full, 6.0f, selected_ ? 1.5f : 1.0f);
         }
@@ -306,13 +347,29 @@ namespace fxpedals
         {
             auto r = getLocalBounds();
             if (led_ != nullptr)
-                led_->setBounds (juce::Rectangle<int> (12, 12).withX (r.getCentreX() - 6).withY (5));
-            name_.setBounds (r.removeFromBottom (24).reduced (3, 2));
-            auto body = r.withTrimmedTop (18);
+                led_->setBounds (juce::Rectangle<int> (kLedSize, kLedSize)
+                                     .withX (r.getCentreX() - kLedSize / 2)
+                                     .withY (kLedTop));
+            name_.setBounds (r.removeFromBottom (kNameH).reduced (3, 2));
+
+            // The inset face the knobs sit in. It is the same rectangle the
+            // grid is laid into, not a second guess at it - paint() draws the
+            // well from this member rather than re-deriving it, so the two
+            // cannot drift apart after a resize.
+            body_ = r.withTrimmedTop (kWellTop).reduced (kWellPad, 0);
 
             if (spec_.layout == nullptr)
                 return;
-            layoutGrid (faceCells_, body, 2, 46);
+
+            // One knob to a row, four rows, each as tall as a good knob cell.
+            //
+            // The face used to be 2x2 at a row height of 46, which spends 11
+            // on the caption and 12 on the readout and leaves a 23px dial -
+            // under the 30 the theme calls the smallest a dial can still be
+            // aimed at. Four rows of kGoodCellH instead put a 44px dial's
+            // worth of height behind every knob; the width caps it a little
+            // below that, which is the honest cost of ten pedals side by side.
+            layoutGrid (faceCells_, body_, kFaceColumns, osui::metrics::kGoodCellH);
         }
 
     private:
@@ -322,7 +379,20 @@ namespace fxpedals
             SyncCell* sync = nullptr;
         };
 
+        // The column count fullCells_ would be laid out with if a future layout
+        // brings the expanded grid back; the live face uses kFaceColumns below.
         static constexpr int kFullColumns = 4;
+
+        // ---- the pedal's own vertical budget ---------------------------------
+        //  Stated once so resized() and paint() agree: the LED band on top,
+        //  the control well in the middle, the name plate at the bottom.
+        static constexpr int kLedSize   = 14;
+        static constexpr int kLedTop    = 3;    // LED centre sits in the top band
+        static constexpr int kWellTop   = 20;   // top of the inset face
+        static constexpr int kWellPad   = 5;    // horizontal inset of the face
+        static constexpr int kNameH     = 24;   // the name plate
+        static constexpr int kFaceColumns = 1;  // four knobs, top to bottom
+
         void buildCell (const std::string& name, std::vector<Cell>& into)
         {
             if (! hasEngineControl (proc_, name))
@@ -397,6 +467,7 @@ namespace fxpedals
         const fxpedals::PedalSpec& spec_;
         std::unique_ptr<FxLed> led_;
         juce::Label name_;
+        juce::Rectangle<int> body_;   // the well, set in resized(), read in paint()
         std::vector<Cell> faceCells_;
         std::vector<Cell> fullCells_;
         juce::OwnedArray<juce::Component> cells_;
