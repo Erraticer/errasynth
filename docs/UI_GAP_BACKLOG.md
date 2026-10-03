@@ -27,9 +27,42 @@
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
 | O-0 | **重复控件 bug**：`filter_1/2_model`、`filter_1/2_style` 同时出现在 OSC 页滤波器图的名条 **和** SETUP→MORE 的 4 个下拉里 —— 编辑器没 claim 这 4 个名字 | — | 4 行 | P0（是 bug 不是设计） | ⬜ |
-| O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | 🚧 **进行中** |
+| O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | 🚧 **进行中** —— 方案 A 探针已跑通到「差一处空指针」，见下 |
 
 已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、模型/风格切换（滤波器图上的名条 `< Analog : 12dB >` 就是编辑器）。
+
+### O-1 探针结论（方案 A = 复用 vital 的 `WavetableEditSection`）
+
+报告：`_ws/WT_EDITOR_PROBE.md`（含完整实测日志、耦合面普查表、补丁代码、复现步骤）。
+
+| 问题 | 答案 |
+|---|---|
+| 能跑起来吗 | 构造 ✅ / Skin ✅ / GL 3.2 (GLSL 1.50) ✅ / 全部 shader ✅ / 全树 `initOpenGlComponents` ✅ —— **只有"画"炸** |
+| 崩在哪 | `OpenGlComponent::setViewPort` 里写死的 `FullInterface` 祖先假设（`open_gl_component.cpp:57`），紧接 `:100` 的 `setScissorBounds` 同一写法。**全树无保护解引用共 6 处，子树里只有这 2 处** |
+| 补丁面 | **1 个文件 / 4 个函数**（`open_gl_component.cpp`：两个函数各 2 处 + 两个匿名 ns helper 加 root 形参） |
+| 补丁锚点 | `OpenGLContext::getTargetComponent()`（**不是** `getTopLevelComponent()`，后者仍带窗口屏幕坐标）。对 vital 正常路径**逐位不变**，因为 `full_interface.cpp:253` 就是 `attachTo(*this)` |
+
+### ⚠ O-1 落地前置（不写下来一定会踩）
+
+1. **`src/interface/**` 不再是 dead code。** `patches/vital-errasynth.patch` 的 banner 现写着
+   "ErraSynth never draws that editor - it has its own - so those hunks are dead code kept alive
+   only to keep the build green"。A 方案落地后这句话就**变成假话**，`patches/README.md:68` 的
+   "用 grep 找标记"清单也同时失真。banner 由 `scripts/regen-vital-patch.sh` 的 heredoc 生成
+   ⇒ **要改脚本 + README**，否则下一个人会被误导。
+2. **改 `D:/vital` 必须回写 patch。** `D:/vital` = `vital-src` 快照 + `patches/vital-errasynth.patch`；
+   `scripts/setup-vital.sh --force` 会 `rm -rf D:/vital` 重建。**直接改树而不回写 patch 的编辑
+   下次重建就静默蒸发。** 正确流程：改树 → 打 `// OpenSynth fork patch` 标记 →
+   `scripts/regen-vital-patch.sh` → `scripts/setup-vital.sh --check`。
+3. **A 不白拿的东西**（要自己接，不吹）："Save to Wavetables"、Exit 按钮、
+   6 个弹出菜单 helper、overlay 的迷你控制面板与 overlay 配色。
+
+> 顺带排掉两条错路，别再试：**插一个空 `FullInterface` 祖先**——`getResizingScale()`
+> 全树只有一个声明且**非虚**（`full_interface.h:157`），默认构造不给 `width_`/`resized_width_`
+> 赋值 ⇒ 除零。**旧草案"退到 `getTopLevelComponent()`"**——会带进窗口屏幕坐标，已作废。
+>
+> 另：`wavetable_3d.cpp:202/659` 看起来像下一个崩点，但 **`WavetableEditSection` 不持有
+> `Wavetable3d`**（那个 3D 视图属 `OscillatorSection`）。将来若搬 `OscillatorSection`，
+> `:659` 会变成新的必补项。
 
 ---
 
