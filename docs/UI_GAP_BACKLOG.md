@@ -38,7 +38,7 @@
 | 问题 | 答案 |
 |---|---|
 | 能跑起来吗 | 构造 ✅ / Skin ✅ / GL 3.2 (GLSL 1.50) ✅ / 全部 shader ✅ / 全树 `initOpenGlComponents` ✅ —— **只有"画"炸** |
-| 崩在哪 | `OpenGlComponent::setViewPort` 里写死的 `FullInterface` 祖先假设（`open_gl_component.cpp:57`），紧接 `:100` 的 `setScissorBounds` 同一写法。**全树无保护解引用共 6 处，子树里只有这 2 处** |
+| 崩在哪 | `OpenGlComponent::setViewPort` 里写死的 `FullInterface` 祖先假设（`open_gl_component.cpp:57`），紧接 `:100` 的 `setScissorBounds` 同一写法。全树 `findParentComponentOfClass<FullInterface>` 共 32 处，其中**无 null 保护的 7 处**，子树里只有这 2 处 |
 | 补丁面 | **1 个文件 / 4 个函数**（`open_gl_component.cpp`：两个函数各 2 处 + 两个匿名 ns helper 加 root 形参） |
 | 补丁锚点 | `OpenGLContext::getTargetComponent()`（**不是** `getTopLevelComponent()`，后者仍带窗口屏幕坐标）。对 vital 正常路径**逐位不变**，因为 `full_interface.cpp:253` 就是 `attachTo(*this)` |
 
