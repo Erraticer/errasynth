@@ -20,6 +20,7 @@ namespace osui
 class AiPage;   // defined in AiPage.h, owned by the tabs
 class FxPedalsPage;   // defined in FxPedals.h, owned by the tabs
 class UserModulesPage;   // defined in UserModulesPage.h, owned by the tabs
+class WavetableEditorOverlay;   // see WavetableEditorOverlay.h
 }
 
 // ============================================================================
@@ -529,6 +530,11 @@ private:
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;
     // Same overlay shape, for the former VOICE and MIX tab contents.
     std::unique_ptr<osui::SettingsOverlay> settingsPanel_;
+    // Vital's own wavetable editor, parented to oscillator 1, created only when
+    // ERRA_SYNTH_WT_EDIT is set.  Forward-declared above, so it can be a
+    // unique_ptr here; its destructor is therefore reached from the .cpp, where
+    // the type is complete.
+    std::unique_ptr<osui::WavetableEditorOverlay> wtEditorProbe_;
     std::unique_ptr<juce::FileChooser> chooser_;
     bool draggingOver_ = false;
     // ERRA_SYNTH_REPORT=1 shows the report as soon as an import has written one.

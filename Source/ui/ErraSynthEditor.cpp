@@ -3,6 +3,7 @@
 #include "FxPedals.h"
 #include "ImportReport.h"
 #include "UserModulesPage.h"
+#include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
 // ============================================================================
@@ -1708,6 +1709,24 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     if (std::getenv ("ERRA_SYNTH_SETUP") != nullptr)
         openSettings();
 
+    // ERRA_SYNTH_WT_EDIT=1 puts Vital's own wavetable editor over the whole
+    // editor, editing oscillator 1.  It is the host for the open_gl_component.cpp
+    // fork patch and the only thing in the tree that walks that path, so it
+    // stays until a real affordance replaces it (backlog O-1b).  It writes what
+    // happened to a file rather than pretending to be a feature - see
+    // WavetableEditorOverlay.h for what it has to redo by hand.
+    if (const char* wtEdit = std::getenv ("ERRA_SYNTH_WT_EDIT"))
+    {
+        // The value picks how much of it to switch on, so one build can answer
+        // "the context came up" and "a frame was drawn" separately - see
+        // WavetableEditorOverlay::Mode.
+        const int mode = juce::jlimit (1, 3, std::atoi (wtEdit));
+        wtEditorProbe_ = std::make_unique<osui::WavetableEditorOverlay> (
+            0, proc_.engine().getWavetableCreator (0), mode);
+        addAndMakeVisible (*wtEditorProbe_);
+        wtEditorProbe_->toFront (true);
+    }
+
     // The editor is the size its layout says it is. kWidth and kHeight are both
     // arithmetic over the parts above them (see ErraSynthTheme.h), so they are
     // derived and not chosen here, and the window is pinned to them: a resizable
@@ -2059,6 +2078,12 @@ void ErraSynthEditor::resized()
     // underneath is out of reach while the setup is being edited.
     if (settingsPanel_ != nullptr)
         settingsPanel_->setBounds (getLocalBounds());
+
+    // PROBE. Does double duty: it is the overlay's bounds, and it is the point
+    // at which the section's GL components can be initialised, which the
+    // context may have got to first.
+    if (wtEditorProbe_ != nullptr)
+        wtEditorProbe_->setBounds (getLocalBounds());
 }
 
 // ---- modulation drag, seen from the container ------------------------------

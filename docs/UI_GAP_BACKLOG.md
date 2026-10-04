@@ -27,34 +27,41 @@
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
 | O-0 | **重复控件 bug**：`filter_1/2_model`、`filter_1/2_style` 同时出现在 OSC 页滤波器图的名条 **和** SETUP→MORE 的 4 个下拉里 —— 编辑器没 claim 这 4 个名字 | — | 4 行 | P0（是 bug 不是设计） | ⬜ |
-| O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | 🚧 **进行中** —— 方案 A 探针已跑通到「差一处空指针」，见下 |
+| O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | ✅ **方案 A 已验证可行** —— 渲染实测 900+ 帧无 fault，见下 |
+| O-1b | **波表编辑器还没有入口。** 宿主 `Source/ui/WavetableEditorOverlay.*` 现在只能靠 `ERRA_SYNTH_WT_EDIT=1` 起来，OSC 页上没有可点的东西。要定的：从哪打开（点 OSC 页的波表显示？还是独立覆盖层？）、编辑哪个 OSC（现在**硬编码 0**）、以及 A 不白拿的那几件（"Save to Wavetables" / Exit 按钮 / 6 个弹出菜单 helper / overlay 配色） | `Source/ui/WavetableEditorOverlay.*`、`Source/ui/ErraSynthEditor.cpp` | 待定调 | P1 | ⬜ **等 erra 定调** |
 
 已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、模型/风格切换（滤波器图上的名条 `< Analog : 12dB >` 就是编辑器）。
 
-### O-1 探针结论（方案 A = 复用 vital 的 `WavetableEditSection`）
+### O-1 结论（方案 A = 复用 vital 的 `WavetableEditSection`）—— ✅ 已验证
 
-报告：`_ws/WT_EDITOR_PROBE.md`（含完整实测日志、耦合面普查表、补丁代码、复现步骤）。
+报告：`_ws/WT_EDITOR_PROBE.md`（完整实测日志、耦合面普查表、补丁代码、复现步骤）。
+复现：`python _ws/_wt_verify.py`（`--log-only` 不抢前台）。画面：`_ws/shots_wt/mode1_screen.png`。
 
 | 问题 | 答案 |
 |---|---|
-| 能跑起来吗 | 构造 ✅ / Skin ✅ / GL 3.2 (GLSL 1.50) ✅ / 全部 shader ✅ / 全树 `initOpenGlComponents` ✅ —— **只有"画"炸** |
+| 能跑起来吗 | 构造 ✅ / Skin ✅ / GL 3.2 (GLSL 1.50) ✅ / 全部 shader ✅ / 全树 `initOpenGlComponents` ✅ / **渲染 ✅** |
+| 实测 | 补丁前：**第 1 帧崩** `0xC0000005`。补丁后：**900+ 帧无 fault**，画面是 vital 波表编辑器本体（波形显示 + `In1` 名条 + 键盘 + `WaveSource` 列表），坐标无错位 |
 | 崩在哪 | `OpenGlComponent::setViewPort` 里写死的 `FullInterface` 祖先假设（`open_gl_component.cpp:57`），紧接 `:100` 的 `setScissorBounds` 同一写法。全树 `findParentComponentOfClass<FullInterface>` 共 32 处，其中**无 null 保护的 7 处**，子树里只有这 2 处 |
-| 补丁面 | **1 个文件 / 4 个函数**（`open_gl_component.cpp`：两个函数各 2 处 + 两个匿名 ns helper 加 root 形参） |
-| 补丁锚点 | `OpenGLContext::getTargetComponent()`（**不是** `getTopLevelComponent()`，后者仍带窗口屏幕坐标）。对 vital 正常路径**逐位不变**，因为 `full_interface.cpp:253` 就是 `attachTo(*this)` |
+| 补丁面 | **1 个文件 / 4 个函数**（`open_gl_component.cpp`：两个函数各 2 处 + 两个匿名 ns helper 加 `anchor` 形参）——已进 `patches/vital-errasynth.patch` |
+| 补丁锚点 | `OpenGLContext::getTargetComponent()`（**不是** `getTopLevelComponent()`，后者仍带窗口屏幕坐标）。对 vital 正常路径**逐位不变**，因为 `full_interface.cpp:253` 就是 `attachTo(*this)`；且 fork 早已把 `display_scale_` 钉成 1.0 / `resized_width_` 钉成 `width_`（`full_interface.cpp:448`/`:462`），正是无 FullInterface 时用的那一对值 |
 
-### ⚠ O-1 落地前置（不写下来一定会踩）
+### ⚠ O-1 落地前置（两条都已办）
 
-1. **`src/interface/**` 不再是 dead code。** `patches/vital-errasynth.patch` 的 banner 现写着
-   "ErraSynth never draws that editor - it has its own - so those hunks are dead code kept alive
-   only to keep the build green"。A 方案落地后这句话就**变成假话**，`patches/README.md:68` 的
-   "用 grep 找标记"清单也同时失真。banner 由 `scripts/regen-vital-patch.sh` 的 heredoc 生成
-   ⇒ **要改脚本 + README**，否则下一个人会被误导。
-2. **改 `D:/vital` 必须回写 patch。** `D:/vital` = `vital-src` 快照 + `patches/vital-errasynth.patch`；
-   `scripts/setup-vital.sh --force` 会 `rm -rf D:/vital` 重建。**直接改树而不回写 patch 的编辑
-   下次重建就静默蒸发。** 正确流程：改树 → 打 `// OpenSynth fork patch` 标记 →
-   `scripts/regen-vital-patch.sh` → `scripts/setup-vital.sh --check`。
+1. ✅ **`src/interface/**` 不再是 dead code —— banner 已改。** `scripts/regen-vital-patch.sh` 的 heredoc
+   与 `patches/README.md` 都已重写：删掉"ErraSynth never draws that editor … dead code"那句，
+   改成"marked 的是真行为，其中 `open_gl_component.cpp` 就在自研编辑器的活路径上"。
+   ⚠ 顺带发现 **README 早就失真**：它写着"14 patches / no functional changes"，而实际是
+   **48 文件**、且含 `frequency_shifter`（新效果器）、`user_module_rack`（新模块）这类**改音频**的东西。
+   已一并改正并明确标注"engine is not untouched"。
+2. ✅ **改 `D:/vital` 必须回写 patch —— 已按流程走。** `D:/vital` = `vital-src` 快照 +
+   `patches/vital-errasynth.patch`；`scripts/setup-vital.sh --force` 会 `rm -rf D:/vital` 重建。
+   本次：改树 → 打 `// OpenSynth fork patch` 标记 → `regen-vital-patch.sh` → `setup-vital.sh --check`
+   （`all 40 files patch cleanly`）。
+   ⚠ `--check` 在 WorkBuddy 的 agent shell 里**退出码是 1**：`rm` 被沙箱 shim 拦（`mktemp -d` 返回
+   `C:\...\Temp/tmp.xxx` 混合路径，shim 报 `embedded drive prefix`），trap 里的清理失败污染了退出码。
+   **脚本没改**（那是 agent 环境的事，你自己终端里是 0）；但用它做 `&&` 串联时要当心。
 3. **A 不白拿的东西**（要自己接，不吹）："Save to Wavetables"、Exit 按钮、
-   6 个弹出菜单 helper、overlay 的迷你控制面板与 overlay 配色。
+   6 个弹出菜单 helper、overlay 的迷你控制面板与 overlay 配色。—— 已记成 **O-1b**。
 
 > 顺带排掉两条错路，别再试：**插一个空 `FullInterface` 祖先**——`getResizingScale()`
 > 全树只有一个声明且**非虚**（`full_interface.h:157`），默认构造不给 `width_`/`resized_width_`
@@ -137,6 +144,7 @@
 | 调制器 / 宏数量 | 与 vital 逐个相等 |
 | 键盘 / 预设条 / 示波器+频谱 / 调制拖拽 / 右键调制菜单 / 效果链拖拽重排 | 全都在 |
 | 引擎未接线能力 | 138 个槽里只有 2 个死槽 |
+| `FullInterface` 祖先耦合（`open_gl_component.cpp:57`/`:100`，2026-10-04 已修） | 已补丁。全树 32 处引用里**无 null 保护的只有 7 处**，`WavetableEditSection` 子树里只有那 2 处；其余 24 处都写了 `if (parent)`（最坏是功能哑，不是崩）。**别再重扫这 32 处** |
 
 ---
 

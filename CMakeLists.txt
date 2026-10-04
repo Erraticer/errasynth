@@ -58,6 +58,17 @@ target_sources(ErraSynth PRIVATE
     # the ErraSynth editor: every control on it is generated from the engine's
     # parameter table, so no parameter can be left without one
     Source/ui/ErraSynthEditor.cpp
+    # ERRA_SYNTH_WT_EDIT=1: hosts Vital's own wavetable editor inside our
+    # editor.  Its own translation unit, because it has to pull in Vital's
+    # interface headers and those do `using namespace juce` / `juce::gl`.
+    # Kept because it is the reproduction for the open_gl_component.cpp fork
+    # patch - nothing else in the tree instantiates that path.  See the banner
+    # in Source/ui/WavetableEditorOverlay.h.
+    Source/ui/WavetableEditorOverlay.cpp
+    # Turns a fault in that GL path into a nameable address. Separate TU because
+    # windows.h declares a GDI Rectangle and Vital's headers do `using namespace
+    # juce`.
+    Source/ui/WavetableFaultTrap.cpp
 
     # ---- user modules: wasm DSP the engine did not ship with ----
     # The vital-side wire is src/synthesis/modules/user_module_rack.* (compiled
@@ -650,6 +661,22 @@ target_link_libraries(ErraSynth PRIVATE
     ${ERRA_WASMTIME_LIB}
     # Windows system libraries wasmtime's static library needs.
     ws2_32 advapi32 userenv ntdll shell32 ole32 bcrypt)
+
+# A link map, so a fault address captured by the SEH handler in
+# WavetableEditorOverlay.cpp can be turned back into a function name. One
+# address is the difference between "Vital's render path does not fit here" and
+# "one call was missing", and guessing between those costs far more than a map
+# file. It stays in the build tree only - sync-build.sh copies binaries by name,
+# so this never reaches D:/errasynth or the VST3 bundle.
+# On the per-format targets, not on `ErraSynth`: juce_add_plugin builds the
+# executable for each format as its own target (ErraSynth_Standalone, _VST3,
+# _VST) and `ErraSynth` itself only aggregates them - the option set on it is
+# silently dropped, which is why the first attempt produced no map at all.
+foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
+    if (TARGET ${erra_format_target})
+        target_link_options(${erra_format_target} PRIVATE "/MAP")
+    endif ()
+endforeach ()
 
 # The agent's documents are validated and their symbol table generated before
 # anything compiles. Only the main target needs the ordering edge: it is the only
