@@ -62,7 +62,8 @@
 namespace osui
 {
     class WavetableEditorOverlay : public juce::Component,
-                                   private juce::OpenGLRenderer
+                                   private juce::OpenGLRenderer,
+                                   private juce::Timer
     {
     public:
         // How much of the machinery to turn on. This is how "it crashes" was
@@ -76,7 +77,12 @@ namespace osui
         enum Mode { kFull = 1, kNoRender = 2, kNoSection = 3 };
 
         // `oscIndex` is 0-based, matching getWavetableCreator()/getWavetable().
-        WavetableEditorOverlay (int oscIndex, WavetableCreator* creator, int mode = kFull);
+        // `synth` is handed straight to the section, which needs it because the
+        // resynthesize menu item upstream finds its synth by walking up to a
+        // SynthGuiInterface - a class this host does not have. SynthBase is a
+        // global class (src/common/synth_base.h:43), not a vital:: one.
+        WavetableEditorOverlay (int oscIndex, WavetableCreator* creator,
+                                SynthBase* synth, int mode = kFull);
 
         ~WavetableEditorOverlay() override;
 
@@ -97,6 +103,13 @@ namespace osui
         // rather than shown on top of it.
         std::function<void()> onClose;
 
+        // The section's own "Save As Wavetable" menu item upstream asks the
+        // FullInterface ancestor to do the saving. There is none here, so the
+        // section hands the request back out through this instead, with its own
+        // 0-based oscillator index. Left unset the item stays inert, which is
+        // what it did before this hook existed.
+        std::function<void (int)> onSaveWavetable;
+
         // Read by the probe so it can report what happened without a console.
         static void writeProbeLog (const juce::String& line);
 
@@ -107,10 +120,30 @@ namespace osui
 
         bool keyPressed (const juce::KeyPress&) override;
         void mouseDoubleClick (const juce::MouseEvent&) override;
+        // Not a feature: a probe aid. This object already listens to the whole
+        // section subtree (see the constructor), so every mouse-down that lands
+        // anywhere in the editor arrives here, and reporting which component it
+        // hit and where is what tells "the click missed the button" apart from
+        // "the click landed and nothing answered".
+        void mouseDown (const juce::MouseEvent&) override;
+        void timerCallback() override;
 
         void startContext();
         void initSectionIfReady();
+        void publishButtonGeometry();
         void report (bool ok, const juce::String& message);
+
+        // The section's menu button, and every other menu it opens, asks the
+        // FullInterface ancestor above it to do the showing - and this host is
+        // not one, so the request used to end as a silent no-op and the button
+        // did nothing at all. The fork patch lets a host answer instead
+        // (SynthSection::hostPopupSelector) and this is that answer: a plain
+        // PopupMenu at the button's own corner, the same one the OSC page's
+        // table menu opens, so the editor's menu matches the rest of this UI.
+        void showHostPopupSelector (juce::Component* source, juce::Point<int> position,
+                                    const PopupItems& options,
+                                    std::function<void (int)> callback,
+                                    std::function<void ()> cancel);
 
         juce::OpenGLContext context_;
         std::unique_ptr<OpenGlWrapper> openGl_;
@@ -122,6 +155,16 @@ namespace osui
         int mode_ = kFull;
         int frames_ = 0;
         bool faulted_ = false;
+        juce::String lastButtonGeometry_;
+        int republishes_ = 0;
+
+        // Kept so a menu item's effect can be read off both ends of the same
+        // pointer. The section's creator and the engine's slot are the same
+        // object (asserted in the constructor), so if the two reads ever
+        // disagree the difference is in the read, not in the object - and that
+        // is a fact worth printing rather than reasoning about.
+        SynthBase* synth_ = nullptr;
+        int oscIndex_ = 0;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WavetableEditorOverlay)
     };

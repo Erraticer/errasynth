@@ -2223,7 +2223,7 @@ void ErraSynthEditor::openWavetableEditor (int oscIndex, int mode)
         return;
 
     wtEditor_ = std::make_unique<osui::WavetableEditorOverlay> (
-        oscIndex, proc_.engine().getWavetableCreator (oscIndex), mode);
+        oscIndex, proc_.engine().getWavetableCreator (oscIndex), &proc_.engine(), mode);
 
     // Escape and the closing double click both arrive from the overlay's own
     // event handlers, and JUCE keeps using a component after one of those
@@ -2238,6 +2238,28 @@ void ErraSynthEditor::openWavetableEditor (int oscIndex, int mode)
             if (safe != nullptr)
                 safe->closeWavetableEditor();
         });
+    };
+
+    // The editor's own "Save As Wavetable" item reaches for the FullInterface
+    // ancestor to do the saving, and there is none - so the section hands the
+    // request back out here. It goes through the same helper the picture's right
+    // click menu uses, which is what makes the two writes agree on the folder and
+    // on never replacing an existing library entry.
+    wtEditor_->onSaveWavetable = [this] (int index)
+    {
+        auto* creator = proc_.engine().getWavetableCreator (index);
+        auto* table = proc_.engine().getWavetable (index);
+        if (creator == nullptr || table == nullptr)
+            return;
+
+        const juce::File file = osui::saveWavetableToLibrary (creator,
+                                                             juce::String (table->getName()));
+        if (! file.existsAsFile())
+            return;
+
+        if (osui::moddrag::traceEnabled())
+            osui::moddrag::trace ("wteditsave  osc " + juce::String (index + 1) + "  file "
+                                  + file.getFileName());
     };
 
     addAndMakeVisible (*wtEditor_);

@@ -29,7 +29,7 @@
 | O-0 | ~~**重复控件 bug**：`filter_1/2_model`、`filter_1/2_style` 同时出现在 OSC 页滤波器图的名条 **和** SETUP→MORE 的 4 个下拉里 —— 编辑器没 claim 这 4 个名字~~ | — | 4 行 | P0（是 bug 不是设计） | ✅ **已修**（`ErraSynthEditor.cpp:1852-1864`；实测 MORE 7 → 0） |
 | O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | ✅ **方案 A 已验证可行** —— 渲染实测 900+ 帧无 fault，见下 |
 | O-1b | ✅ **波表编辑器已接入 OSC 页**：**双击**任一振荡器的波表图打开（单击/拖拽仍是「scrub 帧」，Serum 的手势），**ESC 或再双击**关闭；编辑的是**被双击的那个 OSC**（不再硬编码 0）。仍要自接的：`Save to Wavetables`、6 个弹出菜单 helper、overlay 迷你控制面板与配色 | `Visualisers.h`(`WaveView`)、`ModuleTrain.h`(`ModuleColumn`/`ModuleTrainPage`)、`ErraSynthEditor.{h,cpp}`、`WavetableEditorOverlay.{h,cpp}` | 见下 | P1 | ✅ **已实现** |
-| O-1c | **覆盖层里那一份**「未接的边角」（**不是** O-4）：`WavetableEditSection` **自带**一个菜单按钮，5 项里 3 项本来就通（Import Wavetable / Export Wavetable / Export to .wav —— `FileChooser` 与 `stateToJson` 都在编辑器内部）；断的 2 项是 **`Save As Wavetable`**（找 `FullInterface::saveWavetable`）与 **`Synthesize Preset to Table`**（找 `SynthGuiInterface`），两者在这个宿主里都指向不存在的类。另加 6 个弹出菜单 helper 与 overlay 配色。⚠ 与 O-4 是**两处不同的菜单**：O-4 是自研 OSC 页波表图的右键菜单（已做），这里是 vital 编辑器**内部**那条按钮链 | `/d/vital/.../wavetable_edit_section.cpp:86-95/405-420/570-577` | 中 | P3 | ⬜ |
+| O-1c | **覆盖层里那一份**「未接的边角」（**不是** O-4）。实测后的真实清单是 **3 个死控件 + 1 处菜单耦合 + 2 处配色**，不是原先写的「2 项 + 6 helper」：① `saveAsWavetable()` 找 `FullInterface`，无则**静默**；② `exit_button_`（✕）**台账漏记**，同样找 `FullInterface`；③ `resynthesizeToWavetable()` 找 `SynthGuiInterface`（本产品的 `ErraSynthAudioProcessorEditor` **本身**就是 `SynthGuiInterface`，所以它靠树就能走通 —— 但宿主改为**直接交 synth**，因为宿主手上那个才是权威）；④ **`SynthSection::showPopupSelector` 也找 `FullInterface`** —— 这才是 ①②③ **点都点不到**的原因（菜单按钮点了什么都不弹，静默）；⑤⑥ 两处 overlay 配色守卫（`wavetable_component_overlay.cpp:27`、`wave_source_overlay.cpp:112`）。⚠ 与 O-4 是**两处不同的菜单**：O-4 是自研 OSC 页波表图的右键菜单（已做），这里是 vital 编辑器**内部**那条按钮链 | `/d/vital/src/interface/editor_sections/wavetable_edit_section.cpp:86-97/408-419/688-713`、`synth_section.cpp:116-160`、`wavetable/overlays/*.cpp` | 中 | P3 | ✅ **已修**（两个新钩子 `SynthSection::hostPopupSelector` + `WavetableEditSection::setHostSynth/setHostSaveWavetableCallback/setHostCloseCallback`；宿主用原生 `juce::PopupMenu` 弹在按钮旁 —— 与 O-4 同一套观感。**实测 3/3 PASS**，见下） |
 
 | O-2 | ~~**`transpose_quantize` 表达不了取值**：参数表里它是 `0..8191` 且 `string_lookup == nullptr`（`synth_parameters.cpp:519`），而 `isSwitch`/`isChoice` 都要求有字符串表（`ControlWidgets.h:173-181`）⇒ 落进 `KnobCell`，成了「0..8191 的旋钮」~~ | `src/interface/editor_components/transpose_quantize.*` | 新控件 | P1 | ✅ **已修**（`QuantizeCell`/`QuantizeCallOut`，几何照搬 vital、类不搬；实测点 0/4/7 + Global Snap 写到 **4241**） |
 | O-3 | **没有 Text to Wavetable**（vital：`ttwt_` 文本输入 + `ttwt_settings_` 语言菜单 + `ttwt_error_text_`，`oscillator_section.cpp:465-492`）。`grep -rni "ttwt" Source/ui/` 零命中。**它需要联网**（错误文案就是 "Check internet connection"）⇒ 要不要搬是产品决定 | `src/interface/editor_sections/oscillator_section.cpp:465-492` | 独立立项 | P2 | ⬜ |
@@ -86,7 +86,8 @@
    与 `patches/README.md` 都已重写：删掉"ErraSynth never draws that editor … dead code"那句，
    改成"marked 的是真行为，其中 `open_gl_component.cpp` 就在自研编辑器的活路径上"。
    ⚠ 顺带发现 **README 早就失真**：它写着"14 patches / no functional changes"，而实际是
-   **48 文件**、且含 `frequency_shifter`（新效果器）、`user_module_rack`（新模块）这类**改音频**的东西。
+   **44 文件（52 个 `--- ` 头 = 44 改 + 8 新）**、且含 `frequency_shifter`（新效果器）、
+   `user_module_rack`（新模块）这类**改音频**的东西。
    已一并改正并明确标注"engine is not untouched"。
 2. ✅ **改 `D:/vital` 必须回写 patch —— 已按流程走。** `D:/vital` = `vital-src` 快照 +
    `patches/vital-errasynth.patch`；`scripts/setup-vital.sh --force` 会 `rm -rf D:/vital` 重建。
@@ -127,6 +128,51 @@
 5. **`Component::keyPressed` 返回 `bool`**（不是 `void`）；另外 `PostMessage(WM_LBUTTONDOWN)`
    送不进 JUCE（列表控件与这里都是），驱动 GUI 手势**必须**真实鼠标事件
    （`SetForegroundWindow` + `SetCursorPos` + `mouse_event`），即会短暂抢前台。
+
+### O-1c 实现（vital 编辑器内部那条按钮链）—— ✅ 3/3 实测 PASS
+
+复现：`python _ws/_wt_menu.py`（`--item save|resynth|exit` 分开跑）。画面：
+`_ws/shots_wtmenu/`（`menu_open_save.png` 里原生菜单与 5 项俱全）、配色 A/B
+`colour_BEFORE_guards.png` / `colour_AFTER_guards.png`，基线 `_ws/shots_wt/BASELINE_preO1c_mode1_*.png`。
+
+验收输出（真鼠标点按钮 → 键盘选菜单项 → 从**引擎侧**读数）：
+
+```
+save     PASS   wteditsave osc 1 file Init 5.vitaltable / 文件回读 11153 B，name 'Init' 与 section 一致
+resynth  PASS   engine wavetables before [('Init',1),...] → after [('Resynthesize',2),...]
+exit     PASS   mousedown 1179,139 on Exit + probe overlay destroyed
+```
+
+**修法**：vital 侧 2 个新钩子（都不设值时与上游逐位一致）——
+`SynthSection::hostPopupSelector`（`SynthSection::showPopupSelector` 走不到 `FullInterface` 时改问宿主）
+与 `WavetableEditSection::setHostSynth / setHostSaveWavetableCallback / setHostCloseCallback`。
+宿主侧用**原生 `juce::PopupMenu`** 弹在菜单按钮旁，与 O-4 同一套观感。
+
+七个不写下来就会重踩的点：
+
+1. **★★ 控制端口必须自发现，绝不能写死 9765。** 这台机器上 **FL Studio（`FL64.exe`）挂着两个
+   ErraSynth VST3 实例，长期占着 9765 与 9766**，于是被测的 standalone 落到 9767。写死 9765
+   的读数会**全部答在 FL 里那个实例上**，读到的是「改动之前」的状态 —— 与「功能坏了」长得一模一样。
+   本轮就被这条骗了一整轮：`resynth FAIL` 是假的。真判据是 `{"cmd":"hello"}` 回的 `pid` 必须等于
+   本次 launch 的 pid（`_wt_menu.py` 的 `port_for()`），并且 `taskkill /IM ErraSynth.exe`
+   **杀不掉 FL**（映像名不同），所以「sweep 干净」不能当作端口也干净。
+2. **宿主发布的是逻辑坐标**，应用非 per-monitor DPI aware（自认 1060×727，DPI aware 读作 1593×1093）。
+   直接把发布值喂给 `SetCursorPos` 会落在窗口外，而且**静默**（点击根本没送达）。
+   所以 `publishButtonGeometry()` 连 `origin` 与 `scale` 一起发，探针换算后再点。
+   同理：`resized()` 里 `getScreenPosition()` 还是 `(0,0)`，必须**上屏后重发**（`timerCallback`）。
+3. **键盘驱动 JUCE 菜单要用 `PostMessageW` 直投菜单窗，`keybd_event` 不行。** 菜单窗拿不到前台
+   （`SetForegroundWindow` 被拒），键会落到主窗，而「键落在被 modal 挡住的窗口」= JUCE 的
+   `inputAttemptWhenModal` → `dismissMenu`。实测菜单活到第一次按键为止。
+4. **`MenuWindow::selectNextItem` 在无高亮时从 `items[0]` 起**（`juce_PopupMenu.cpp:1248-1257`），
+   且菜单弹在按钮下方、光标不落在菜单上 ⇒ 选第 i 项要按 **i+1** 次 ↓。
+5. **vital 自己的菜单不是原生窗口** —— `FullInterface::popupSelector` 用的是
+   `SinglePopupSelector : public SynthSection`，画在 FullInterface **内部**。所以「`EnumWindows` 求差
+   判菜单」在真 vital 里原理上测不到；只有宿主改用真 `PopupMenu` 之后这套检测才成立。
+6. **`PopupItems` 的 id 0 就是 `kCancelled`**，而 `juce::PopupMenu` 回调的 0 也是「没选」——
+   两条语义撞车，必须重编号再映射回去，否则某一项与「取消」不可区分（又一种静默失败）。
+7. **库的「不覆盖同名」规则改的是文件名不是表名**：第二次保存落成 `Init 3.vitaltable`，表内
+   `name` 仍是 `Init`。拿文件名比表名会报假 FAIL。真判据是文件内 `name` 与 **section 当场持有的表名**
+   （宿主日志 `after item 1: section table X`）一致。
 
 ### O-2 / O-4 实现（2026-10-04）—— 都是实测，不是推断
 
@@ -229,7 +275,7 @@
 | 调制器 / 宏数量 | 与 vital 逐个相等 |
 | 键盘 / 预设条 / 示波器+频谱 / 调制拖拽 / 右键调制菜单 / 效果链拖拽重排 | 全都在 |
 | 引擎未接线能力 | 138 个槽里只有 2 个死槽 |
-| `FullInterface` 祖先耦合（`open_gl_component.cpp:57`/`:100`，2026-10-04 已修） | 已补丁。全树 32 处引用里**无 null 保护的只有 7 处**，`WavetableEditSection` 子树里只有那 2 处；其余 24 处都写了 `if (parent)`（最坏是功能哑，不是崩）。**别再重扫这 32 处** |
+| `FullInterface` / `SynthGuiInterface` 祖先耦合（`open_gl_component.cpp:57`/`:100`，2026-10-04 已修；O-1c 又修 4 处） | 已补丁。全树 32 处引用里**无 null 保护的只有 7 处**，`WavetableEditSection` 子树里只有那 2 处（那 2 处是**崩**）。⚠ **但「有 `if (parent)` 保护」≠「没问题」：** 其余那些写的是「没有祖先就什么都不做」，也就是**哑**。O-1c 就在这一档里认出了真问题 —— `SynthSection::showPopupSelector` 的 `if (parent)` 让编辑器的菜单按钮**点了什么都不弹**，而 3 个控件全挂在这个菜单后面。**别再重扫这 32 处**；要重扫的是「哑掉的那几处还有没有别的影响面」 |
 
 ---
 

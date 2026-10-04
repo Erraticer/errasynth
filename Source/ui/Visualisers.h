@@ -15,6 +15,7 @@
 #include "fourier_transform.h"      // vital::FFT<>: same transform WaveFrame uses
 #include "line_generator.h"
 #include "wavetable.h"
+#include "wavetable_creator.h"       // saveWavetableToLibrary: creator->stateToJson()
 #include "file_source.h"            // FileSource::kWaveBlend: the resynthesis fade
 #include "sample_source.h"
 #include "json/json.h"              // the nlohmann json vendored with vital
@@ -155,6 +156,49 @@ namespace osui
         bool captionVisible_ = true;
         int topInset_ = 0;
     };
+
+    // ---- writing a table into the library folder ---------------------------
+    //
+    //  Two callers do it: the picture's right click menu, and Vital's own
+    //  editor's "Save As Wavetable" - which in this host has no FullInterface to
+    //  hand the job to, so the editor asks us instead (O-1c). They share this
+    //  rather than keep two copies because "never overwrite" is the rule that
+    //  cannot be got wrong twice: there is no name field and no overwrite prompt
+    //  here, so silently replacing a library entry is a way to lose work that
+    //  cannot be undone. A collision takes the next free suffix instead, and both
+    //  callers trace which one landed.
+    //
+    //  Returns the file that was written, or a default File() if nothing was.
+    inline juce::File saveWavetableToLibrary (WavetableCreator* creator,
+                                             const juce::String& tableName)
+    {
+        if (creator == nullptr)
+            return {};
+
+        // The library's own folder, because that is what the arrows, the name
+        // menu and the browser all read: a table saved anywhere else would be
+        // saved out of reach.
+        auto dir = ErraSynthAudioProcessor::erraSynthWavetablesDir();
+        if (! dir.isDirectory())
+            dir.createDirectory();
+
+        juce::String stem = tableName.trim();
+        if (stem.isEmpty())
+            stem = "Untitled";
+        // The name is also what the library shows and the frame bar prints, so
+        // it may not be able to name a folder or a sibling.
+        stem = juce::File::createLegalFileName (stem);
+
+        juce::File file = dir.getChildFile (stem).withFileExtension (".vitaltable");
+        for (int n = 2; file.existsAsFile() && n < 1000; ++n)
+            file = dir.getChildFile (stem + " " + juce::String (n))
+                       .withFileExtension (".vitaltable");
+
+        if (! file.replaceWithText (juce::String (creator->stateToJson().dump())))
+            return {};
+
+        return file;
+    }
 
     // ---- the `< name >` strips' shared menu plumbing -----------------------
     //
@@ -1431,30 +1475,11 @@ namespace osui
             if (creator == nullptr || table == nullptr)
                 return;
 
-            // The library's own folder, because that is what the arrows, the
-            // name menu and the browser above all read: a table saved anywhere
-            // else would be saved out of reach.
-            auto dir = ErraSynthAudioProcessor::erraSynthWavetablesDir();
-            if (! dir.isDirectory())
-                dir.createDirectory();
-
-            juce::String stem = juce::String (table->getName()).trim();
-            if (stem.isEmpty())
-                stem = "Untitled";
-            // The name is also what the library shows and the frame bar prints,
-            // so it may not be able to name a folder or a sibling.
-            stem = juce::File::createLegalFileName (stem);
-
-            // Never overwrite. This has no name field and no overwrite prompt,
-            // and silently replacing a library entry is a way to lose work that
-            // cannot be undone - so a collision takes the next free suffix and
-            // the trace says which one landed.
-            juce::File file = dir.getChildFile (stem).withFileExtension (".vitaltable");
-            for (int n = 2; file.existsAsFile() && n < 1000; ++n)
-                file = dir.getChildFile (stem + " " + juce::String (n))
-                           .withFileExtension (".vitaltable");
-
-            if (! file.replaceWithText (juce::String (creator->stateToJson().dump())))
+            // Shared with Vital's own editor's "Save As Wavetable" - see
+            // saveWavetableToLibrary above for the folder and the no-overwrite
+            // rule, which is the one that has to be identical in both places.
+            juce::File file = saveWavetableToLibrary (creator, juce::String (table->getName()));
+            if (! file.existsAsFile())
                 return;
 
             // The scan is cached on first use, and the whole point of saving
