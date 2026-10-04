@@ -35,11 +35,11 @@
 | O-3 | **没有 Text to Wavetable**（vital：`ttwt_` 文本输入 + `ttwt_settings_` 语言菜单 + `ttwt_error_text_`，`oscillator_section.cpp:465-492`）。`grep -rni "ttwt" Source/ui/` 零命中。**它需要联网**（错误文案就是 "Check internet connection"）⇒ 要不要搬是产品决定 | `src/interface/editor_sections/oscillator_section.cpp:465-492` | 独立立项 | P2 | ⬜ |
 | O-4 | ~~**没有波表文件操作，也没有波表图右键菜单**~~ | `src/interface/editor_components/wavetable_3d.cpp:273`（右键菜单）| 中 | P2 | ✅ **已修**（`WaveView` 右键 → Load Wavetable File… / Save to Wavetables / Synthesize Preset to Table / Browse Library；实测三项） |
 | O-5 | ~~**滤波器 model/style 只能逐级步进，没有跳转菜单**：名条 ◀▶ 走 `step()`（跨 model 回绕），vital 有 `FilterSection::setFilterSelected(menu_id)` 的 model+style 子菜单。是 O-0 的另一半——补 claim 只去掉重复，不给出「直接选」~~ | `src/interface/editor_sections/filter_section.cpp:502` | 小 | P2 | ✅ **已修**（名条 `onBrowse` → `chooseModel()`，model 一级 / style 二级；实测点选写到 (2,1)） |
-| **O-6** | **波表图没有拖放导入**（2026-10-04 复查**新发现**，旧审计只字未提）。vital 的 `Wavetable3d` **自己是 `FileDragAndDropTarget`**：拖 `.wav` 到图上 → `fileDragEnter/Move` → `updateDraggingPosition(x,y)` 按 y 划**三个投放区**（上 3/8 = `kWavetableSplice`、中 = `kVocoded`、下 3/8 = `kPitched`），落下时 `audioFileLoaded` → `listener->loadAudioAsWavetable(name, stream, drag_load_style_)`，并渲染 `import_overlay_` + 三段文字。我们只有**编辑器级**的 `ErraSynthEditor::filesDropped`，而它把音频文件送进 **sample 槽**（`proc_.loadSampleFile`，是 `SampleViewer` 的行为）⇒ **丢到 OSC 波表图上不会变成波表**。⚠ 波表**编辑器**里补不了：`WaveSourceEditor::audioFileLoaded` 只写 `dragging_audio_file_ = false;`，什么都不导 | `src/interface/editor_components/wavetable_3d.{h,cpp}:129/261-300/700-720`、`wavetable_creator.h`（`AudioFileLoadStyle`）| 中 | P2 | ⬜ |
-| **O-7** | **波表右键没有 Copy / Paste / Initialize**（vital 右键 7 项，我们 4 项）。旧审计把这 3 项**主动判为「属编辑不属文件操作」而排除**；按「零遗漏」口径它们是缺口。`respondToMenuCallback` 侧：`kCopy` → `stateToJson()` 进**系统剪贴板**；`kPaste` → 从剪贴板读回（`hasMatchingSystemClipboard()` 校验）；`kInit` → `loadDefaultWavetable()`。`grep -rn '"Copy"\|"Paste"\|"Initialize"' src/interface/wavetable/` **零命中** ⇒ vital 的编辑器里也补不了，只有 OSC 页右键一条路。⚠ 部分绕行：`kInit` 的等价物能从波表库浏览里选 `Init.vitaltable`；Copy/Paste 没有等价物 | `src/interface/editor_components/wavetable_3d.cpp:261-278`、`:618-660` | 小 | P3 | ⬜ |
-| **O-8** | **`distortion_phase` 常显**（旧审计已记为「形态差异」，仍未修）。vital：构造即 `setVisible(false)`，再由 `setDistortionPhaseVisible(SynthOscillator::usesDistortionPhase(type))` 按**失真类型**开关 —— 只有 `kSync / kFormant / kQuantize / kBend / kSqueeze / kPulseWidth` 6 型需要它。我们是 `PanelLayouts.h:158` 的**静态条目**（MORPH 组 7 项、其余组 6 项）⇒ 对不需要的类型是个**转了没反应**的旋钮。修法要动 MORPH 网格：**跳过隐藏格**而不是留空 | `src/interface/editor_sections/oscillator_section.cpp:356-361/982/1087/1302`、`src/synthesis/producers/synth_oscillator.cpp:1198` | 中 | P2 | ⬜ |
+| **O-6** | **波表图没有拖放导入**（2026-10-04 复查**新发现**，旧审计只字未提）。vital 的 `Wavetable3d` **自己是 `FileDragAndDropTarget`**：拖 `.wav` 到图上 → `fileDragEnter/Move` → `updateDraggingPosition(x,y)` 按 y 划**三个投放区**（上 3/8 = `kWavetableSplice`、中 = `kVocoded`、下 3/8 = `kPitched`），落下时 `audioFileLoaded` → `listener->loadAudioAsWavetable(name, stream, drag_load_style_)`，并渲染 `import_overlay_` + 三段文字。我们只有**编辑器级**的 `ErraSynthEditor::filesDropped`，而它把音频文件送进 **sample 槽**（`proc_.loadSampleFile`，是 `SampleViewer` 的行为）⇒ **丢到 OSC 波表图上不会变成波表**。⚠ 波表**编辑器**里补不了：`WaveSourceEditor::audioFileLoaded` 只写 `dragging_audio_file_ = false;`，什么都不导 | `src/interface/editor_components/wavetable_3d.{h,cpp}:129/261-300/700-720`、`wavetable_creator.h`（`AudioFileLoadStyle`）| 中 | P2 | ✅ **已修**（`690140c`）—— `WaveView` 自己实现 `FileDragAndDropTarget`，按 `plot_` 的 y 划三区。**真 OLE 拖放实测 PASS**，见下 |
+| **O-7** | **波表右键没有 Copy / Paste / Initialize**（vital 右键 7 项，我们 4 项）。旧审计把这 3 项**主动判为「属编辑不属文件操作」而排除**；按「零遗漏」口径它们是缺口。`respondToMenuCallback` 侧：`kCopy` → `stateToJson()` 进**系统剪贴板**；`kPaste` → 从剪贴板读回（`hasMatchingSystemClipboard()` 校验）；`kInit` → `loadDefaultWavetable()`。`grep -rn '"Copy"\|"Paste"\|"Initialize"' src/interface/wavetable/` **零命中** ⇒ vital 的编辑器里也补不了，只有 OSC 页右键一条路。⚠ 部分绕行：`kInit` 的等价物能从波表库浏览里选 `Init.vitaltable`；Copy/Paste 没有等价物 | `src/interface/editor_components/wavetable_3d.cpp:261-278`、`:618-660` | 小 | P3 | ✅ **已修**（`690140c`）—— 右键加 Copy / Paste（有匹配才出现）/ Initialize。**5 轴实测 PASS**，见下 |
+| **O-8** | **`distortion_phase` 常显**（旧审计已记为「形态差异」，仍未修）。vital：构造即 `setVisible(false)`，再由 `setDistortionPhaseVisible(SynthOscillator::usesDistortionPhase(type))` 按**失真类型**开关 —— 只有 `kSync / kFormant / kQuantize / kBend / kSqueeze / kPulseWidth` 6 型需要它。我们是 `PanelLayouts.h:158` 的**静态条目**（MORPH 组 7 项、其余组 6 项）⇒ 对不需要的类型是个**转了没反应**的旋钮。修法要动 MORPH 网格：**跳过隐藏格**而不是留空 | `src/interface/editor_sections/oscillator_section.cpp:356-361/982/1087/1302`、`src/synthesis/producers/synth_oscillator.cpp:1198` | 中 | P2 | ✅ **已修**（`690140c`）—— `ModuleTrain` 按 `distortion_type` 条件显隐，**13/13 类型实测 PASS**，见下。⚠ 只留空位不重排（`layoutRow` 按 `size()` 计数） |
 
-已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、**波表库浏览（帧条 ◀▶ + 点名单弹分组菜单）**、**双击波表图开编辑器**、**`destination` 的滤波列 chips**、**滤波器 model/style 的逐级步进 + 点名单弹 model/style 两级菜单**（O-5 已补）、**`transpose_quantize` 的 12 键音阶键盘 + Global Snap**（O-2 已补）、**波表图右键的文件菜单**（O-4 已补）、**vital 的两个纯视觉件 `UnisonViewer`/`SpreadVisualizer`**（vital 自己就 `setInterceptsMouseClicks(false,false)`，才算视觉缺口不算交互缺口）。
+已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、**波表库浏览（帧条 ◀▶ + 点名单弹分组菜单）**、**双击波表图开编辑器**、**`destination` 的滤波列 chips**、**滤波器 model/style 的逐级步进 + 点名单弹 model/style 两级菜单**（O-5 已补）、**`transpose_quantize` 的 12 键音阶键盘 + Global Snap**（O-2 已补）、**波表图右键的文件菜单**（O-4 已补）、**波表图的拖放导入三分区**（O-6 已补）、**波表右键的 Copy / Paste / Initialize**（O-7 已补）、**`distortion_phase` 按失真类型条件显隐**（O-8 已补）、**vital 的两个纯视觉件 `UnisonViewer`/`SpreadVisualizer`**（vital 自己就 `setInterceptsMouseClicks(false,false)`，才算视觉缺口不算交互缺口）。
 
 ### ★★ 2026-10-04 二次复查：「OSC 交互完全没遗漏了吗」→ **不是**
 
@@ -48,7 +48,7 @@
 | 口径 | 结论 |
 |---|---|
 | **参数覆盖** | ✅ **29/29 完整**。重跑 `python tools/param_coverage.py`：`DRAWN IN 'MORE' 22`，**22 条全是 `compressor`(1) / `filter`(13) / `sub`(8)，一条 `osc_*` 都没有** |
-| **可交互功能** | ❌ **仍差 4 项**：O-6（拖放导入，**本次新发现**）、O-7（Copy/Paste/Initialize）、O-8（`distortion_phase` 常显）、O-3（Text to Wavetable） |
+| **可交互功能** | ✅ **已闭合到只剩 1 项**：O-6（拖放导入）、O-7（Copy/Paste/Initialize）、O-8（`distortion_phase` 常显）均已于 `690140c` 修复并实测（见下节）；**仅剩 O-3（Text to Wavetable）** —— 需联网，是产品决定、非工程量 |
 
 复查方法：**从 vital 源码正向枚举**（`oscillator_section.cpp` 构造的 34 处 `add*` +
 `oscillator_advanced_section.cpp` + `wavetable_3d.cpp`），逐个对照，**不信 12:45 那份旧表** ——
@@ -227,6 +227,85 @@ exit     PASS   mousedown 1179,139 on Exit + probe overlay destroyed
 > 另：`wavetable_3d.cpp:202/659` 看起来像下一个崩点，但 **`WavetableEditSection` 不持有
 > `Wavetable3d`**（那个 3D 视图属 `OscillatorSection`）。将来若搬 `OscillatorSection`，
 > `:659` 会变成新的必补项。
+
+### O-6 / O-7 / O-8 实现（2026-10-04，`690140c`）—— 三件都是**真手势**实测
+
+复现：`python _ws/_osc_o8.py`（拖旋钮 + 像素判定）／`python _ws/_osc_o7.py`（右键菜单 + 系统剪贴板）／
+`python _ws/_osc_o6.py`（真 OLE 拖放）。画面：`_ws/shots_morph/`、`_ws/shots_o7/`、
+`_ws/shots_o6/`（含 `compare_overlay.png`，拖动中三分区高亮）。
+
+| 项 | 落点 | 验收数据（真手势 → 从引擎/系统观测面读数） |
+|---|---|---|
+| O-8 显隐 | `ModuleTrain.h` `cellShown()` + `syncDistortionPhase()` | 13 个失真类型逐个数**格内亮点**：6 个需要它的（`Sync/Formant/Quantize/Bend/Squeeze/Pulse`）全 **416**；7 个不需要的全 **0** |
+| O-8 是活控件 | — | 拖动轴：`type=0` 不动（`+0.5000 → +0.5000`）、`type=1` 动（`+0.5000 → +0.6600`）|
+| O-7 Copy | `Visualisers.h` `copyTable()` | 系统剪贴板得 **11153 B** 合法 JSON（`name=Init`、1 组、`version=99999.9.9`）|
+| O-7 Paste 条件 | `hasMatchingClipboard()` 守卫 | 剪贴板为空/不匹配时菜单**矮 33px**（264 → 297，正好一个 item）⇒ 条件项真的按内容出现 |
+| O-7 Paste | `pasteTable()` | 贴手写 line-generator 表后 Copy 报 `name=probe-line`，且像素变了 |
+| O-7 round-trip | — | 贴回原 JSON → **逐字节相同** |
+| O-7 Initialize | `initializeTable()` | 回到 `Init`，且与**启动态逐字节相同** |
+| O-6 三分区 | `WaveView : FileDragAndDropTarget` + `importAudioFile()` | 三轮放手带与实到分区逐轮对上：`[421,475,367] → wavetable splice`、`[367,475,421] → vocode`、`[367,421,475] → pitch splice` |
+| O-6 切法 | `creator->initFromAudioFile(..., style, FileSource::kFreqInterpolate)` | 三表**内容互不相同**（判据 `len(set(json)) == 3`）⇒ 三种 `AudioFileLoadStyle` 真的走了不同分支。⚠ **别拿字节数当判据** —— 两次复跑字节数是 `44255/44266/44265` 与 `44255/44266/44266`，长度会撞，内容不会 |
+
+trace：`wtdrop osc 1 file <name> zone <zone> samples <n>` / `wtcopy osc 1 bytes 11153` /
+`wtpaste osc 1 name 'probe-line'` / `wtinit osc 1 name 'Init'`。
+
+**O-8 的两条纪律（都在验收侧，"实现是对的但测不出来"）**：
+
+1. **★ 拖动旋钮要落在 cell 高的 `0.30`，不能落中心。** `ControlKnob` 是 `juce::Slider`
+   配 `setTextBoxStyle(TextBoxBelow, …)`（`ControlWidgets.h:247-249`）⇒ **cell 上半是旋钮表盘、
+   下半是可编辑读数框**。按在读数框上会**开始文本编辑并吞掉拖动**。同一格实测：
+   `0.30 → MOVED`、`0.50 → unchanged`、`0.85 → unchanged`。
+   诊断脚本 `_ws/_o8_drag_probe.py --fracs 0.30 0.50 0.70 0.85`。
+2. **`SetForegroundWindow` 要先 ALT 点按解锁**，否则对不拥有前台的脚本进程必被拒
+   （`focus() -> False` 是常态）。正确写法在 `_ws/_click_probe.py` 的 `force_foreground`
+   （`keybd_event(VK_MENU,0,0,0)` + `(…,2,0)` → `BringWindowToTop` → `SetForegroundWindow`），
+   本轮并入了共享的 `_filter_menu.focus()`。按下前再补一次 `MOUSEEVENTF_MOVE` 微动
+   —— JUCE 要有一次 move 才建 drag。
+
+**O-7 的两条纪律**：
+
+1. **`copyTable()` 与 vital 的 `kCopy` 逐字同源** —— 都是
+   `stateToJson().dump()`（vital 侧是 `wavetable_edit_section.h:146` 的 `getWavetableJson()`）。
+   vital 的 `kPaste` 是 `clear() → jsonToState() → reset()`，而 `jsonToState` 两个分支
+   **内部各自先 `clear()`**（line 分支走 `initFromLineGenerator`，其第一句就是 `clear()`，
+   `wavetable_creator.cpp:288`）⇒ 我们**不加**显式 `clear()` 与 vital 等价。
+2. **没有「读当前波表 JSON」的控制命令** ⇒ 观测面只能用**系统剪贴板**
+   （`CF_UNICODETEXT`，Python 直读直写）。菜单项索引：Copy=2 / Paste=3 / Initialize=4。
+
+**O-6 的三条纪律**：
+
+1. **判定按 `plot_` 的 y，不是 cell 的 y。** `WaveView::resized`（`Visualisers.h:772+`）=
+   `getLocalBounds().reduced(3)` → 取 `kBarH=17` 的选择条（`:1942`）→ 2px → 若
+   `captionVisible_ && caption_.isNotEmpty()` 取 `kCaptionH=11.0f`（`:150`）。
+   **`WaveView` 恒有 caption**（`setCaption(position)`，`:767`）⇒ `py = vy+3+17+2+11`、
+   `ph = vh-2*3-17-2-11`。三分界就是 `plot_` 高的 3/8 与 5/8。
+2. **不能用 `fxp2vital::wavetableToJson`**（`FxpVitalConverter.h:182`）—— 它**不带 style**，
+   而 O-6 的全部意义就是三种切法。必须调 `WavetableCreator::initFromAudioFile(buf, n, sr, style, fade)`
+   （`wavetable_creator.h:61/:195` 是 public）。另：`AudioFormatReader::read` 是**四参**
+   （`read(dest, startSample, numSamples, readerIndex)` —— 第 2 参不是 `numSamples`）。
+3. **我们的编辑器级 `filesDropped` 是有意设计**（`ErraSynthEditor.cpp:2337` 把音频送进 sample 槽），
+   别去改它；O-6 是**另开**一个投放目标。`WaveSourceEditor::audioFileLoaded`
+   （`wavetable/editors/wave_source_editor.cpp:292`）只写 `dragging_audio_file_ = false;`
+   ⇒ 波表**编辑器**里补不了，只在 OSC 页。
+
+**O-6 验收侧清单（真 OLE 拖放 —— 不写下来下次要从零重推）**：
+
+- (a) 剪贴板放真 `CF_HDROP`（`DROPFILES` 头 + UTF-16 文件列表 + 空名，`fWide=True`）；
+- (b) `ole32.OleGetClipboard` 拿剪贴板自己的 `IDataObject`；
+- (c) 自写 `IDropSource`（ctypes vtable），`QueryContinueDrag` 在 `STATE["mode"]=="drop"` 时返回
+  `DRAGDROP_S_DROP (0x00040100)`。`DoDragDrop` 是**模态循环**，跑在**子进程**里，父进程读它的 stdout。
+- **★ 前提：调用线程必须拥有前台窗口。** 否则 OLE 拖放窗口的 `SetCapture` 被拒 → 消息队列空转 →
+  `QueryContinueDrag` **一次不被调**、`DoDragDrop` **永不返回**。解法：子进程先
+  `CreateWindowExW` 造 260×160 的 `WS_POPUP|WS_EX_TOOLWINDOW` 窗口并置前台，
+  **且 LEFTDOWN 必须落在该窗口内**（否则编辑器夺回前台，`capture=0`）。
+  成功后第一行日志就是 `[qcd] #2 keys=0x1 (MK_LBUTTON) mode=drag`。
+- **`qi {0000012B-…}` 不是错误** —— 那是 `IDropSourceNotify`（Win8+ 可选，`oleidl.h:3835`），
+  不是 `IDropSource` `{00000121-…}`（`oleidl.h:3567`）。拒绝它不影响流程。
+- **截图时序**：`hover …` 必须**停稳后**再打印，否则父进程抓到的是上一档，overlay 上的标签会"反"。
+
+> 施工面很小：O-6/O-7 全在 `Source/ui/Visualisers.h`，O-8 全在 `Source/ui/ModuleTrain.h`。
+> **不在 Muse 线冲突面**（那条线改 `AiPage.h` / `ErraSynthEditor.{h,cpp}` / `CMakeLists.txt`），
+> 所以这三件不加深后续合并冲突。
 
 ---
 
