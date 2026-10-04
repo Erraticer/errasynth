@@ -1848,6 +1848,21 @@ void ErraSynthEditor::buildPages()
         // the MORE catch-all and grows a second, always-visible copy there.
         for (int i = 1; i <= 3; ++i)
             claimed.insert ("osc_" + std::to_string (i) + "_view_2d");
+
+        // The filter pair's `< model : style >` strip owns filter_N_model and
+        // filter_N_style for the same reason and by the same route: the strip is
+        // drawn by the picture, so neither name is a row in filterPairColumn()
+        // and the loop above cannot see them. Unclaimed they fell through to
+        // MORE as two dropdowns per filter - which is precisely the duplicate
+        // the pair was taken out of the TYPE group to avoid (PanelLayouts.h,
+        // filterPairColumn). Measured before the claim, --live reported
+        // "filter 4 filter_1_model, filter_1_style, filter_2_model,
+        // filter_2_style" and 7 names in MORE; the four are what this removes.
+        for (int i = 1; i <= 2; ++i)
+        {
+            claimed.insert ("filter_" + std::to_string (i) + "_model");
+            claimed.insert ("filter_" + std::to_string (i) + "_style");
+        }
     }
 
     // ---- SAMPLE ------------------------------------------------------------

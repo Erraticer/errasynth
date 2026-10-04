@@ -155,6 +155,42 @@ namespace osui
         int topInset_ = 0;
     };
 
+    // ---- the `< name >` strips' shared menu plumbing -----------------------
+    //
+    //  Every bar in this file opens the same kind of menu: a possibly long list
+    //  anchored to the bar's name pill, chosen by 1-based item id, broken into a
+    //  fresh column every kMenuColumnBreak entries so a folder of a hundred
+    //  names does not run off the bottom of the screen.
+    //
+    //  What the three of them also share is the part that is easy to get wrong.
+    //  showMenuAsync, not showMenu - the synchronous call throws the result away,
+    //  so a click closes the menu and changes nothing. And the callback outlives
+    //  the call that set it up: a view here lives and dies with the page it is
+    //  on, so the result has to arrive through a SafePointer rather than through
+    //  `this`, or a menu still open when its page is torn down writes into freed
+    //  memory. Both of those were bugs once; neither should have to be
+    //  rediscovered per bar.
+    inline constexpr int kMenuColumnBreak = 30;
+
+    // `owner` is the view the bar belongs to, and `onChosen` is handed that same
+    // view rather than a captured `this` - so a caller cannot forget the guard,
+    // because there is nothing to capture. `onChosen` is taken as a deduced
+    // callable rather than a std::function: a lambda does not deduce to one, and
+    // asking every caller to spell the type out is how a helper stops being
+    // worth having.
+    template <typename Owner, typename OnChosen>
+    inline void showBarMenu (juce::Component& bar, juce::PopupMenu menu, Owner* owner,
+                             OnChosen onChosen)
+    {
+        juce::Component::SafePointer<Owner> safe (owner);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar),
+                            [safe, onChosen] (int result)
+                            {
+                                if (safe != nullptr && result > 0)
+                                    onChosen (*safe, result);
+                            });
+    }
+
     // The `< name >` strip along a WaveView's top edge. The arrows step through
     // the synth's own wavetable library in sorted order; the name opens a menu
     // grouped by the library's top-level folders. A separate component so its
@@ -1256,7 +1292,7 @@ namespace osui
                 juce::PopupMenu& menu = groups[rel.contains ("/")
                     ? rel.upToFirstOccurrenceOf ("/", false, false)
                     : juce::String ("Root")];
-                if (menu.getNumItems() > 0 && menu.getNumItems() % 30 == 0)
+                if (menu.getNumItems() > 0 && menu.getNumItems() % kMenuColumnBreak == 0)
                     menu.addColumnBreak();
                 menu.addItem ((int) i + 1,
                               rel.contains ("/") ? rel.fromFirstOccurrenceOf ("/", false, false) : rel,
@@ -1268,24 +1304,17 @@ namespace osui
                 top.addSubMenu (entry.first, entry.second, true, nullptr,
                                 entry.first == currentGroup);
 
-            // showMenuAsync, not showMenu: the synchronous call throws the
-            // result away, so a click on any of these items did nothing at all
-            // - the menu closed and the table never changed. Item ids are the
-            // table index + 1, which is how they were added above.
-            //
-            // The callback outlives this function and therefore this component
-            // could be gone by the time it runs, so it holds a SafePointer
-            // rather than `this` (a browser is torn down with its page).
-            juce::Component::SafePointer<WaveView> safe (this);
-            top.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar_),
-                               [safe] (int result)
-                               {
-                                   if (safe == nullptr || result <= 0)
-                                       return;
-                                   const int index = result - 1;
-                                   if (index >= 0 && index < (int) safe->tables_.size())
-                                       safe->loadTable (safe->tables_[(size_t) index]);
-                               });
+            // Item ids are the table index + 1, which is how they were added
+            // above. The folder grouping is this bar's own contribution; the
+            // showMenuAsync-and-SafePointer half is showBarMenu's, along with
+            // the reason it has to be that way.
+            showBarMenu (bar_, std::move (top), this,
+                         [] (WaveView& v, int result)
+                         {
+                             const int index = result - 1;
+                             if (index < (int) v.tables_.size())
+                                 v.loadTable (v.tables_[(size_t) index]);
+                         });
         }
 
         void loadTable (const juce::File& file)
@@ -2649,24 +2678,21 @@ namespace osui
                 // Column breaks keep a folder of a hundred one-shots from
                 // running off the bottom of the screen - the same shape the
                 // wavetable list uses.
-                if (i > 0 && i % 30 == 0)
+                if (i > 0 && i % kMenuColumnBreak == 0)
                     menu.addColumnBreak();
                 menu.addItem (i + 1, files[i].getFileName(), true,
                               files[i].getFullPathName() == current);
             }
 
-            // The callback outlives this function and therefore this view, so it
-            // holds a SafePointer rather than `this`.
-            juce::Component::SafePointer<SampleView> safe (this);
-            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar_),
-                                [safe, files] (int result)
-                                {
-                                    if (safe == nullptr || result <= 0)
-                                        return;
-                                    const int index = result - 1;
-                                    if (index >= 0 && index < files.size())
-                                        safe->loadSample (files[(size_t) index]);
-                                });
+            // The list is flat here - a sample folder is not the tree the
+            // wavetable library is - so all this bar brings is the file list.
+            showBarMenu (bar_, std::move (menu), this,
+                         [files] (SampleView& v, int result)
+                         {
+                             const int index = result - 1;
+                             if (index < files.size())
+                                 v.loadSample (files[(size_t) index]);
+                         });
         }
 
     private:
@@ -3134,11 +3160,17 @@ namespace osui
             setTooltip ("Which way the filter points, from its own settings");
 
             // The `< Analog : 24dB >` strip: the same selector vital puts on
-            // its filter title line, stepping model and style in one motion.
-            // It replaces the model/style dropdowns the TYPE group used to
-            // carry - the picture itself is the model's identity.
+            // its filter title line. The arrows step model and style in one
+            // motion, the way vital's do; the name opens the full list behind
+            // them, which is the part stepping cannot reach - Analog to Comb is
+            // five styles of travel when what you have in mind is Comb.
             bar_.onPrev = [this] { step (-1); };
             bar_.onNext = [this] { step (1); };
+            bar_.onBrowse = [this] { chooseModel(); };
+            // The bar is the shared `< name >` strip; its default tooltips say
+            // "wavetable", which is wrong on a filter's.
+            bar_.setZoneTooltips ("Previous filter model", "Filter model list",
+                                  "Next filter model");
             addAndMakeVisible (bar_);
             setInterceptsMouseClicks (false, true);
             topInset_ = kBarH + 2;
@@ -3270,6 +3302,65 @@ namespace osui
             return s;
         }
 
+        // One write path for anything that picks a model/style pair, so the
+        // strip's arrows and the list behind its name cannot come to disagree
+        // about which two parameters carry the choice.
+        void applyModelStyle (int model, int style)
+        {
+            proc_.setControlValue (prefix_ + "model", (vital::mono_float) model);
+            proc_.setControlValue (prefix_ + "style", (vital::mono_float) style);
+            syncFromEngine();
+        }
+
+        // What the strip's name opens. Two levels - model, then that model's
+        // styles - because the style list is model-dependent (analog five,
+        // diode two, comb six) and a flat list of the pairs would read as
+        // twenty-eight unrelated names, losing the one fact the pair is built
+        // on. Ticks at both levels, so the menu answers "where am I" as well as
+        // "what else is there".
+        void chooseModel()
+        {
+            const int models = filterdraw::numModels();
+            if (models <= 0)
+                return;
+
+            const int currentModel =
+                juce::jlimit (0, models - 1,
+                              juce::roundToInt (engineRawValue (proc_, prefix_ + "model")));
+            const int currentStyle =
+                juce::jlimit (0, filterdraw::numStyles (currentModel) - 1,
+                              juce::roundToInt (engineRawValue (proc_, prefix_ + "style")));
+
+            juce::PopupMenu top;
+            for (int model = 0; model < models; ++model)
+            {
+                juce::PopupMenu styles;
+                for (int style = 0; style < filterdraw::numStyles (model); ++style)
+                    styles.addItem (kItemBase * model + style + 1,
+                                    filterdraw::styleName (model, style), true,
+                                    model == currentModel && style == currentStyle);
+
+                top.addSubMenu (modelName (model), styles, true, nullptr,
+                                model == currentModel);
+            }
+
+            showBarMenu (bar_, std::move (top), this,
+                         [] (FilterResponseView& v, int result)
+                         {
+                             const int id = result - 1;
+                             const int model = id / kItemBase;
+                             const int style = id % kItemBase;
+                             if (model < filterdraw::numModels()
+                                 && style < filterdraw::numStyles (model))
+                                 v.applyModelStyle (model, style);
+                         });
+        }
+
+        // Item ids carry the pair rather than a running count, so nothing has to
+        // survive between building the menu and reading the answer. One more
+        // than the longest style list (comb's six), with room to spare.
+        static constexpr int kItemBase = 16;
+
         // One notch through the model/style pair, vital's prev/next semantics:
         // the styles run out into the next model and wrap around the last.
         void step (int direction)
@@ -3294,9 +3385,7 @@ namespace osui
                 style = filterdraw::numStyles (model) - 1;
             }
 
-            proc_.setControlValue (prefix_ + "model", (vital::mono_float) model);
-            proc_.setControlValue (prefix_ + "style", (vital::mono_float) style);
-            syncFromEngine();
+            applyModelStyle (model, style);
         }
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override

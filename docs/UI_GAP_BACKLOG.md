@@ -26,22 +26,31 @@
 
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
-| O-0 | **重复控件 bug**：`filter_1/2_model`、`filter_1/2_style` 同时出现在 OSC 页滤波器图的名条 **和** SETUP→MORE 的 4 个下拉里 —— 编辑器没 claim 这 4 个名字 | — | 4 行 | P0（是 bug 不是设计） | ⬜ |
+| O-0 | ~~**重复控件 bug**：`filter_1/2_model`、`filter_1/2_style` 同时出现在 OSC 页滤波器图的名条 **和** SETUP→MORE 的 4 个下拉里 —— 编辑器没 claim 这 4 个名字~~ | — | 4 行 | P0（是 bug 不是设计） | ✅ **已修**（`ErraSynthEditor.cpp:1852-1864`；实测 MORE 7 → 0） |
 | O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | ✅ **方案 A 已验证可行** —— 渲染实测 900+ 帧无 fault，见下 |
 | O-1b | ✅ **波表编辑器已接入 OSC 页**：**双击**任一振荡器的波表图打开（单击/拖拽仍是「scrub 帧」，Serum 的手势），**ESC 或再双击**关闭；编辑的是**被双击的那个 OSC**（不再硬编码 0）。仍要自接的：`Save to Wavetables`、6 个弹出菜单 helper、overlay 迷你控制面板与配色 | `Visualisers.h`(`WaveView`)、`ModuleTrain.h`(`ModuleColumn`/`ModuleTrainPage`)、`ErraSynthEditor.{h,cpp}`、`WavetableEditorOverlay.{h,cpp}` | 见下 | P1 | ✅ **已实现** |
 
 | O-2 | **`transpose_quantize` 表达不了取值**：参数表里它是 `0..8191` 且 `string_lookup == nullptr`（`synth_parameters.cpp:519`），而 `isSwitch`/`isChoice` 都要求有字符串表（`ControlWidgets.h:173-181`）⇒ 落进 `KnobCell`，成了「0..8191 的旋钮」。引擎语义是**13 位音阶掩码**（`poly_utils.h:615-671`：bit0-11 各半音、bit12 = global）。vital 用 `TransposeQuantizeCallOut`＝**12 键键盘 + Global Snap** 开关 | `src/interface/editor_components/transpose_quantize.*` | 新控件 | P1 | ⬜ |
 | O-3 | **没有 Text to Wavetable**（vital：`ttwt_` 文本输入 + `ttwt_settings_` 语言菜单 + `ttwt_error_text_`，`oscillator_section.cpp:465-492`）。`grep -rni "ttwt" Source/ui/` 零命中。**它需要联网**（错误文案就是 "Check internet connection"）⇒ 要不要搬是产品决定 | `src/interface/editor_sections/oscillator_section.cpp:465-492` | 独立立项 | P2 | ⬜ |
 | O-4 | **没有波表文件操作，也没有波表图右键菜单**：载入任意 `.wav`/`.vitaltable`、`Save to Wavetables`、`Resynthesize to Wavetable`。我们的 `WaveView::mouseDown` 不查 `e.mods.isPopupMenu()`；`browse()` 的菜单只能选库内已有文件 | `src/interface/editor_components/wavetable_3d.cpp:273`（右键菜单）| 中 | P2 | ⬜ |
-| O-5 | **滤波器 model/style 只能逐级步进，没有跳转菜单**：名条 ◀▶ 走 `step()`（跨 model 回绕），vital 有 `FilterSection::setFilterSelected(menu_id)` 的 model+style 子菜单。是 O-0 的另一半——补 claim 只去掉重复，不给出「直接选」 | `src/interface/editor_sections/filter_section.cpp:502` | 小 | P2 | ⬜ |
+| O-5 | ~~**滤波器 model/style 只能逐级步进，没有跳转菜单**：名条 ◀▶ 走 `step()`（跨 model 回绕），vital 有 `FilterSection::setFilterSelected(menu_id)` 的 model+style 子菜单。是 O-0 的另一半——补 claim 只去掉重复，不给出「直接选」~~ | `src/interface/editor_sections/filter_section.cpp:502` | 小 | P2 | ✅ **已修**（名条 `onBrowse` → `chooseModel()`，model 一级 / style 二级；实测点选写到 (2,1)） |
 
-已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、**波表库浏览（帧条 ◀▶ + 点名单弹分组菜单）**、**双击波表图开编辑器**、**`destination` 的滤波列 chips**、**滤波器 model/style 的逐级步进**（跳转缺失另见 O-5）、**vital 的两个纯视觉件 `UnisonViewer`/`SpreadVisualizer`**（vital 自己就 `setInterceptsMouseClicks(false,false)`，才算视觉缺口不算交互缺口）。
+已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、**波表库浏览（帧条 ◀▶ + 点名单弹分组菜单）**、**双击波表图开编辑器**、**`destination` 的滤波列 chips**、**滤波器 model/style 的逐级步进 + 点名单弹 model/style 两级菜单**（O-5 已补）、**vital 的两个纯视觉件 `UnisonViewer`/`SpreadVisualizer`**（vital 自己就 `setInterceptsMouseClicks(false,false)`，才算视觉缺口不算交互缺口）。
+
+> **三条名条现在共用一个弹层件**：`showBarMenu()`（`Visualisers.h:158-204`）。波表名条、SAMPLE 名条、滤波器名条各只剩「菜单怎么拼」，`showMenuAsync` + `SafePointer` + 每 30 项断列的纪律收在一处 —— 那两条此前**各错过一次**（`showMenu` 丢结果、回调活得比宿主长），不该再各错一遍。
 
 > **参数覆盖不是功能覆盖 —— 复查请分两套口径。** `_ws/OSC_VS_VITAL_AUDIT.md`（2026-10-04）
 > 逐条对过：引擎 `osc_parameter_list` 的 **29 个 `osc_N_*` 全部有落点（29/29，零缺口）**，
-> 但可交互件仍差 O-2/O-3/O-4。⚠ `tools/param_coverage.py` 报的「`osc_N_view_2d` 在 MORE 里」
-> 是**离线模式的假阳性**：徽章是画在图片上的按钮而不是 layout 条目，编辑器在
-> `ErraSynthEditor.cpp:1849-1850` 手工 claim 了它，工具看不见。**别再据此当成缺口。**
+> 但可交互件仍差 O-2/O-3/O-4。
+>
+> ✅ **`tools/param_coverage.py` 的假阳性已治本**（2026-10-04，随 O-0 一起）。它此前
+> **定义了 `EDITOR` 却从未使用**，看不见编辑器在 `ErraSynthEditor.cpp` 里手写的 claim，
+> 于是把 `osc_N_view_2d`（画在图片上的徽章）和 filter 的 model/style 全报成「在 MORE 里」
+> —— 一个号称"诚实分母"的工具，对唯一要它查的那件事持续说谎，也恰好让它无法验收 O-0。
+> 现在它解析那两处循环（`editor_claim()`，只认实际用到的两种写法：字面量 + `1..N` 计数循环）。
+> `--live` 实测 **MORE 7 → 0**；`named by layouts` 443 → 451（+8 = 3 个徽章 + 4 个 filter
+> + `sample_on`，最后这个本就同时算在面板开关里，所以和 786 的配平关系不变）。
+> **往后新增手工 claim 会自动被算进去；这张表里的状态可以信 `--live` 的数字了。**
 
 ### O-1 结论（方案 A = 复用 vital 的 `WavetableEditSection`）—— ✅ 已验证
 
