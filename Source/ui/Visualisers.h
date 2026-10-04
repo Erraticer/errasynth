@@ -558,7 +558,8 @@ namespace osui
     //  "wave frame" parameter picks the frame, and dragging the picture moves
     //  it - the gesture Serum and Vital both use.
     // ========================================================================
-    class WaveView : public EngineView
+    class WaveView : public EngineView,
+                     public juce::FileDragAndDropTarget
     {
     public:
         WaveView (ErraSynthAudioProcessor& p, int oscNumber)
@@ -847,6 +848,147 @@ namespace osui
                 onEditRequest (osc_ - 1);
         }
 
+        // ---- dropping an audio file on the picture ---------------------------
+        //  Vital's wavetable picture is a FileDragAndDropTarget itself
+        //  (wavetable_3d.h:129-140), and which *kind* of table you get depends on
+        //  where you let go: the top three eighths of the picture splice the file
+        //  as it stands, the middle vocodes it, and the bottom three eighths
+        //  pitch it (updateDraggingPosition, wavetable_3d.cpp:711-720). Nothing
+        //  else in either project offers that gesture - the wavetable editor's
+        //  own file-drop handler is a stub that only clears a flag
+        //  (WaveSourceEditor::audioFileLoaded, wave_source_editor.cpp:292) - so
+        //  without this there is no way to bring a sample into a table except by
+        //  the frame-slicing conversion the file menu already does.
+        //
+        //  The three conversions are not written here: initFromAudioFile()
+        //  dispatches to vital's own spliced / vocoded / pitched generators
+        //  (wavetable_creator.cpp:195). This decides which one, and feeds it the
+        //  samples.
+        enum DropZone
+        {
+            kZoneNone = -1,
+            kZoneSplice,
+            kZoneVocode,
+            kZonePitch
+        };
+
+        bool isInterestedInFileDrag (const juce::StringArray& files) override
+        {
+            // Only what initFromAudioFile can read as samples. A .vitaltable is
+            // deliberately not accepted here even though loadTable() reads one:
+            // this gesture is vital's, and vital hands the file straight to the
+            // audio-file path, which would find no samples in a JSON document.
+            for (const auto& f : files)
+                if (f.endsWithIgnoreCase (".wav") || f.endsWithIgnoreCase (".aif")
+                    || f.endsWithIgnoreCase (".aiff") || f.endsWithIgnoreCase (".flac")
+                    || f.endsWithIgnoreCase (".ogg"))
+                    return true;
+            return false;
+        }
+
+        void fileDragEnter (const juce::StringArray&, int, int y) override { setDropZone (zoneFor (y)); }
+        void fileDragMove  (const juce::StringArray&, int, int y) override { setDropZone (zoneFor (y)); }
+        void fileDragExit  (const juce::StringArray&) override { setDropZone (kZoneNone); }
+
+        void filesDropped (const juce::StringArray& files, int, int y) override
+        {
+            // The band is re-derived from the drop point rather than read from
+            // dropZone_: a fileDragExit that never arrived must not be able to
+            // leave the wrong conversion armed.
+            const int zone = zoneFor (y);
+            setDropZone (kZoneNone);
+
+            if (! files.isEmpty())
+                importAudioFile (juce::File (files[0]), zone);
+        }
+
+        // Measured against the picture, not the component. The selector bar and
+        // the caption line sit above plot_, and counting them in would move
+        // every boundary up for a drop aimed at the drawn waveform.
+        int zoneFor (int y) const
+        {
+            if (plot_.getHeight() <= 1.0f)
+                return kZoneVocode;
+
+            const float rel = juce::jlimit (0.0f, 1.0f,
+                                            ((float) y - plot_.getY()) / plot_.getHeight());
+            if (rel < 3.0f / 8.0f)
+                return kZoneSplice;
+            if (rel > 5.0f / 8.0f)
+                return kZonePitch;
+            return kZoneVocode;
+        }
+
+        static const char* zoneName (int zone)
+        {
+            switch (zone)
+            {
+                case kZoneSplice: return "wavetable splice";
+                case kZonePitch:  return "pitch splice";
+                default:          return "vocode";
+            }
+        }
+
+        void setDropZone (int zone)
+        {
+            if (zone == dropZone_)
+                return;
+            dropZone_ = zone;
+            repaint();
+        }
+
+        void importAudioFile (const juce::File& file, int zone)
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+            if (reader == nullptr || reader->lengthInSamples <= 0)
+                return;
+
+            // One channel, because one is all initFromAudioFile takes: vital reads
+            // every channel and then hands over getReadPointer(0)
+            // (WavetableEditSection::loadAudioAsWavetable, wavetable_edit_section
+            // .cpp:670). The cap is a guard on a very long file - the generator
+            // slices the buffer into 2048-sample frames, and doing that to a
+            // half-hour recording would block the message thread.
+            const int numSamples = (int) juce::jmin<juce::int64> (
+                reader->lengthInSamples, (juce::int64) (1 << 24));
+
+            std::vector<float> buffer ((size_t) numSamples, 0.0f);
+            float* channel[1] = { buffer.data() };
+            // Four arguments: this JUCE's AudioFormatReader::read() has no
+            // fillLeftoverChannelsWithCopies, which is why FxpVitalConverter's
+            // own read is spelled the same way (FxpVitalConverter.h:199).
+            reader->read (&channel[0], 1, 0, numSamples);
+
+            const auto style = zone == kZoneSplice ? WavetableCreator::kWavetableSplice
+                             : zone == kZonePitch  ? WavetableCreator::kPitched
+                                                   : WavetableCreator::kVocoded;
+
+            creator->clear();
+            // kFreqInterpolate is what vital hands a plain audio file. The other
+            // fade styles only arrive with the metadata a .vitaltable carries,
+            // and a dropped wav has none (getFadeStyleFromWavetableString,
+            // wavetable_edit_section.cpp:53).
+            creator->initFromAudioFile (buffer.data(), numSamples, (int) reader->sampleRate,
+                                        style, FileSource::kFreqInterpolate);
+            creator->setName (file.getFileNameWithoutExtension().toStdString());
+            creator->render();
+
+            shownVersion_ = -1;
+            shownName_ = juce::String();
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtdrop  osc " + juce::String (osc_) + "  file "
+                                + file.getFileName() + "  zone " + zoneName (zone)
+                                + "  samples " + juce::String (numSamples));
+        }
+
         // What the frame bar needs, and all it needs. The bar is no longer this
         // view's child - it lives on the column's strip band, on the same line
         // as the filter's routing chips - so the column drives it from these
@@ -871,6 +1013,46 @@ namespace osui
         const std::string& frameParamForBar() const { return frameParam_; }
 
     protected:
+        // The drop zones, drawn only while a file is over the picture. Vital
+        // tints the whole thing and lights one caption; the bands are drawn
+        // instead, because a tint says *which* conversion is armed but not where
+        // the boundary lies - and the boundary is the whole gesture: a drop
+        // twenty pixels lower vocodes instead of splicing.
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            if (dropZone_ < 0 || plot_.isEmpty())
+                return;
+
+            const float band = plot_.getHeight() * 3.0f / 8.0f;
+
+            struct Zone
+            {
+                juce::Rectangle<float> area;
+                const char* label;
+                int zone;
+            };
+            const Zone zones[] =
+            {
+                { plot_.withHeight (band),                              "Wavetable Splice", kZoneSplice },
+                { plot_.withTrimmedTop (band).withTrimmedBottom (band), "Vocode",           kZoneVocode },
+                { plot_.withTop (plot_.getBottom() - band),             "Pitch Splice",     kZonePitch  },
+            };
+
+            g.setColour (osui::kTextBg.withAlpha (0.78f));
+            g.fillRect (plot_);
+
+            for (const auto& z : zones)
+            {
+                const bool hot = z.zone == dropZone_;
+                const auto body = z.area.reduced (2.0f);
+
+                g.setColour ((hot ? accent_.base : osui::kBody).withAlpha (hot ? 0.95f : 0.40f));
+                g.drawRect (body, hot ? 2.0f : 1.0f);
+                g.setFont (juce::FontOptions (hot ? 12.0f : 11.0f, juce::Font::bold));
+                g.drawText (z.label, body.toNearestInt(), juce::Justification::centred, false);
+            }
+        }
+
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
             if (r.getWidth() < 4.0f || r.getHeight() < 6.0f)
@@ -1413,6 +1595,9 @@ namespace osui
         {
             kLoadFile = 1,
             kSaveToWavetables,
+            kCopy,
+            kPaste,
+            kInitialize,
             kResynthesize,
             kBrowseLibrary
         };
@@ -1422,6 +1607,16 @@ namespace osui
             juce::PopupMenu menu;
             menu.addItem (kLoadFile, "Load Wavetable File...");
             menu.addItem (kSaveToWavetables, "Save to Wavetables");
+            menu.addSeparator();
+            menu.addItem (kCopy, "Copy");
+            // Offered only when there is something to paste - vital gates the
+            // same item on hasMatchingSystemClipboard() (wavetable_3d.cpp:267),
+            // and an item that is there but does nothing half the time is worse
+            // than one that is not there.
+            if (hasMatchingClipboard())
+                menu.addItem (kPaste, "Paste");
+            menu.addSeparator();
+            menu.addItem (kInitialize, "Initialize");
             menu.addSeparator();
             menu.addItem (kResynthesize, "Synthesize Preset to Table");
             menu.addSeparator();
@@ -1438,6 +1633,9 @@ namespace osui
                              {
                                  case kLoadFile:          v.chooseTableFile();      break;
                                  case kSaveToWavetables:  v.saveToWavetables();     break;
+                                 case kCopy:              v.copyTable();            break;
+                                 case kPaste:             v.pasteTable();           break;
+                                 case kInitialize:        v.initializeTable();      break;
                                  case kResynthesize:      v.resynthesizeToTable();  break;
                                  case kBrowseLibrary:     v.browse();               break;
                                  default: break;
@@ -1491,6 +1689,101 @@ namespace osui
             if (moddrag::traceEnabled())
                 moddrag::trace ("wtsave  osc " + juce::String (osc_) + "  file "
                                 + file.getFileName());
+        }
+
+        // ---- the three edits vital puts beside the file operations ----------
+        //  Vital's Wavetable3d carries Copy / Paste / Initialize in the same
+        //  right-click menu (wavetable_3d.cpp:264-270). An earlier audit left
+        //  them out on the reasoning that they are edits, not file operations.
+        //  That is true, and it is also the whole problem: the menu is the only
+        //  place either project offers them - the wavetable editor has none of
+        //  the three (grep '"Copy"\|"Paste"\|"Initialize"' over vital's
+        //  src/interface/wavetable/ comes back empty) - so leaving them off the
+        //  picture menu is not deferring them to somewhere better, it is not
+        //  having them.
+        //
+        //  None of the three is a second implementation of anything. The engine's
+        //  own serialisation is what a library file holds: stateToJson() is what
+        //  saveToWavetables() writes out, jsonToState() is what loadTable() reads
+        //  in, and vital's loadDefaultWavetable() is one call to init()
+        //  (wavetable_edit_section.cpp:567). The clipboard is system-wide text,
+        //  so a table copied in Vital inside the DAW pastes here, and the other
+        //  way round.
+        void copyTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            const juce::String text (creator->stateToJson().dump());
+            juce::SystemClipboard::copyTextToClipboard (text);
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtcopy  osc " + juce::String (osc_) + "  bytes "
+                                + juce::String (text.length()));
+        }
+
+        // Whether Paste is worth offering. The clipboard holds whatever was
+        // copied last - usually not a wavetable at all - so the test is the same
+        // one the paste itself makes.
+        bool hasMatchingClipboard() const
+        {
+            const juce::String text = juce::SystemClipboard::getTextFromClipboard();
+            if (text.isEmpty())
+                return false;
+
+            const nlohmann::json wt = nlohmann::json::parse (text.toStdString(),
+                                                             nullptr, false);
+            return ! wt.is_discarded() && WavetableCreator::isValidJson (wt);
+        }
+
+        void pasteTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            const juce::String text = juce::SystemClipboard::getTextFromClipboard();
+            if (text.isEmpty())
+                return;
+
+            // Parsed with exceptions off: throwing on ordinary clipboard text
+            // would be using an exception for a case that is not exceptional.
+            const nlohmann::json wt = nlohmann::json::parse (text.toStdString(),
+                                                             nullptr, false);
+            if (wt.is_discarded() || ! WavetableCreator::isValidJson (wt))
+                return;
+
+            creator->jsonToState (wt);
+
+            // The picture is keyed off the table version and the name, and a
+            // paste can land on a table with the same frame count and the same
+            // name as the one it replaces; without this the picture would keep
+            // showing the old table's trace.
+            shownVersion_ = -1;
+            shownName_ = juce::String();
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtpaste  osc " + juce::String (osc_) + "  name '"
+                                + juce::String (creator->getName()) + "'");
+        }
+
+        void initializeTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            creator->init();
+
+            shownVersion_ = -1;
+            shownName_ = juce::String();
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtinit  osc " + juce::String (osc_) + "  name '"
+                                + juce::String (creator->getName()) + "'");
         }
 
         // Vital's own resynthesis (wavetable_edit_section.cpp:683-706): play the
@@ -1648,6 +1941,11 @@ namespace osui
 
         static constexpr int kBarH = 17;
         int viewMode_ = -1;
+        // The band the pointer is over while a file is dragged across the
+        // picture, or kZoneNone when no drag is in progress. Only the overlay
+        // reads it: the drop itself re-derives the band from the final y, so a
+        // drag that leaves without a fileDragExit cannot arm the wrong one.
+        int dropZone_ = kZoneNone;
         // What the column reads to drive the frame bar it now owns. Kept apart
         // from shownFrames_/shownFrame_ on purpose: those only move when the
         // picture is rebuilt, and a single-frame table (or no table at all)

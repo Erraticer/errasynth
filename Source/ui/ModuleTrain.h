@@ -878,6 +878,11 @@ namespace osui
                 for (auto& c : group.row.cells)
                     c.sync->syncFromEngine();
 
+            // After the cells have synced: the distortion type this reads is one
+            // of them, and a sync that ran first would show the slider one poll
+            // behind the type that just arrived with the preset.
+            syncDistortionPhase();
+
             const bool on = activeOn();
             if (on != moduleOn_)
             {
@@ -1182,7 +1187,7 @@ namespace osui
             {
                 const bool isCurrent = groupSpec != nullptr && &candidate == groupSpec;
                 for (auto& c : candidate.row.cells)
-                    c.comp->setVisible (isCurrent);
+                    c.comp->setVisible (isCurrent && cellShown (c));
             }
         }
 
@@ -1883,6 +1888,47 @@ namespace osui
                                 knob->setCaptionFollowsEnum (prefix + "distortion_type",
                                                              digits - 1);
                         }
+        }
+
+        // The one cell in the whole train whose existence depends on another
+        // parameter's value: the oscillator's DISTORTION PHASE slider.
+        //
+        // Vital hides the same slider for every distortion type that does not
+        // read it - setDistortionPhaseVisible(usesDistortionPhase(type)), called
+        // from oscillator_section.cpp:982 (the whole-state load) and :1087 (a
+        // type picked from the menu). usesDistortionPhase (synth_oscillator.cpp
+        // :1198) names the six that do: Sync, Formant, Quantize, Bend, Squeeze,
+        // Pulse Width. In DistortionType that is exactly 1..6 (kSync ..
+        // kPulseWidth, synth_oscillator.h:116-131), so the test is a range
+        // rather than a list of six names that could drift apart from the enum.
+        //
+        // Hiding is *all* this does. layoutRow() counts cells, not visible ones,
+        // so the grid keeps its shape and only the slider's own square goes
+        // blank - which is why this needs no change to the shared layout code.
+        // Vital reflows the row instead. That would mean teaching every group's
+        // layout to skip cells, for one cell in one group - and it would slide
+        // the six sliders beside it sideways under the reader's hand the moment
+        // the distortion type changed, which is worse than a gap.
+        bool cellShown (const Cell& c) const
+        {
+            constexpr size_t kSuffix = 16;   // strlen("distortion_phase")
+            if (c.name.size() <= kSuffix
+                || c.name.compare (c.name.size() - kSuffix, kSuffix, "distortion_phase") != 0)
+                return true;
+
+            const std::string prefix = c.name.substr (0, c.name.size() - kSuffix);
+            const int type = juce::roundToInt (engineRawValue (proc_, prefix + "distortion_type"));
+            return type >= 1 && type <= 6;
+        }
+
+        // The poll is what catches a distortion-type change. The type is written
+        // by this column's own menu, by automation, or by a preset load, and
+        // none of those three paths report back to the slider that has to follow
+        // it - the same reason every other cell in the row reads itself here.
+        void syncDistortionPhase()
+        {
+            for (auto& c : currentGroup().cells)
+                c.comp->setVisible (cellShown (c));
         }
 
         static void matrix (juce::Component* comp, const std::function<void()>& fn)
