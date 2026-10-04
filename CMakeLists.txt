@@ -69,6 +69,10 @@ target_sources(ErraSynth PRIVATE
     # windows.h declares a GDI Rectangle and Vital's headers do `using namespace
     # juce`.
     Source/ui/WavetableFaultTrap.cpp
+    # O-3's speech side: the speech engine Windows already ships, behind a
+    # plain-C++ seam and its own translation unit for the same reason as the
+    # line above - <sapi.h> pulls in <windows.h>.
+    Source/ui/SapiSpeech.cpp
 
     # ---- user modules: wasm DSP the engine did not ship with ----
     # The vital-side wire is src/synthesis/modules/user_module_rack.* (compiled
@@ -660,7 +664,11 @@ target_compile_definitions(ErraSynth PRIVATE WASM_API_EXTERN= WASI_API_EXTERN=)
 target_link_libraries(ErraSynth PRIVATE
     ${ERRA_WASMTIME_LIB}
     # Windows system libraries wasmtime's static library needs.
-    ws2_32 advapi32 userenv ntdll shell32 ole32 bcrypt)
+    ws2_32 advapi32 userenv ntdll shell32 ole32 bcrypt
+    # sapi: ISpVoice/ISpStream for O-3's Text to Wavetable (SapiSpeech.cpp). It
+    # is also what defines CLSID_SpVoice, CLSID_SpStream and SPDFID_WaveFormatEx,
+    # so the bridge gets to name them instead of spelling the GUIDs out.
+    sapi)
 
 # A link map, so a fault address captured by the SEH handler in
 # WavetableEditorOverlay.cpp can be turned back into a function name. One

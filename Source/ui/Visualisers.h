@@ -20,6 +20,7 @@
 #include "sample_source.h"
 #include "json/json.h"              // the nlohmann json vendored with vital
 #include "FxpVitalConverter.h"      // fxp2vital::wavetableToJson: .wav -> engine JSON
+#include "SapiSpeech.h"             // O-3: the system voice, behind a no-JUCE seam
 
 // ============================================================================
 //  Engine views.
@@ -583,7 +584,44 @@ namespace osui
             bar_.onBrowse = [this] { browse(); };
             addAndMakeVisible (dimension_);
             dimension_.onClick = [this] { cycleView(); };
-            topInset_ = kBarH + 2;
+
+            // ---- O-3: Text to Wavetable ---------------------------------
+            //  Vital's oscillator carries a text field on the wavetable picture:
+            //  type a sentence and press return, and the sentence becomes a
+            //  table (oscillator_section.cpp:1050-1077). That implementation
+            //  asks a server for the rendered waveform, and the server's URL
+            //  prefix and Firebase credentials are empty strings *upstream*
+            //  (oscillator_section.cpp:137, authentication.h:59-61) - so as
+            //  shipped, the field can only ever answer "Error rendering speech.
+            //  Check internet connection". This is the same feature without the
+            //  network: the speech engine Windows already ships renders the
+            //  sentence, and the table is built by
+            //  initFromAudioFile(..., kTtwt, ...) - the very call the drop
+            //  gesture above already uses for a vocoded file. Half of Vital's
+            //  TTWT was always local; this is that half with a local front end.
+            ttwt_.setMultiLine (false, false);
+            ttwt_.setReturnKeyStartsNewLine (false);
+            ttwt_.setTextToShowWhenEmpty ("Text to Wavetable...",
+                                          osui::kBodyText.withAlpha (0.42f));
+            ttwt_.setFont (osui::labelFont (11.0f));
+            ttwt_.setJustification (juce::Justification::centredLeft);
+            ttwt_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+            ttwt_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
+            ttwt_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
+            ttwt_.setColour (juce::TextEditor::focusedOutlineColourId,
+                             accent_.base.withAlpha (0.75f));
+            // Vital caps the sentence at 100 characters (kMaxTTWTLength,
+            // oscillator_section.cpp:70). Past that the table is longer than
+            // anyone will scrub through and the wait is all down to the voice.
+            ttwt_.setInputRestrictions (100);
+            ttwt_.onReturnKey = [this] { synthesizeFromText(); };
+            ttwt_.onEscapeKey = [this] { ttwt_.clear(); ttwt_.giveAwayKeyboardFocus(); };
+            addAndMakeVisible (ttwt_);
+
+            // Both strips are above the caption, so both count: the caption has
+            // to clear the selector bar *and* the text field to sit under the
+            // right picture (EngineView::paint honours this).
+            topInset_ = kBarH + 2 + kTtwtH + 2;
             syncFromEngine();
         }
 
@@ -593,6 +631,15 @@ namespace osui
             // needs its rectangle on every sync, including the single-frame
             // tables and the SP path that return below.
             bar_.publishNameRect();
+
+            // O-3: and the text field's rectangle, for the same reason the bar
+            // publishes its own - a child with no layout entry is not derivable
+            // from the view's rectangle by a test, and this one is not even the
+            // last strip under the bar. Sent from here rather than from
+            // resized() because at layout time the screen origin is not settled
+            // yet; see the badge's note in resized() for what that costs.
+            if (moddrag::traceEnabled() && isShowing() && ttwt_.isShowing())
+                moddrag::trace ("ttwt  screen " + ttwt_.getScreenBounds().toString());
 
             // The view mode is read first, before any early return: which
             // picture gets drawn is a property of the control, not of the
@@ -778,6 +825,15 @@ namespace osui
             auto r = getLocalBounds().reduced (3);
             bar_.setBounds (r.removeFromTop (kBarH));
             r.removeFromTop (2);
+
+            // O-3's Text to Wavetable field, directly under the selector bar and
+            // above the caption, so the two strips that are about *the table*
+            // read as one header and the picture keeps the rest. It costs the
+            // waveform 16px of 131; measured against the alternative (a dialog
+            // that covers the picture it is about) that is the cheap one.
+            ttwt_.setBounds (r.removeFromTop (kTtwtH));
+            r.removeFromTop (2);
+
             // Only reserve the caption line when there is a caption to draw.
             // A single-frame table leaves it empty, and those 11px go to the
             // picture instead of to a blank strip.
@@ -949,6 +1005,27 @@ namespace osui
             if (reader == nullptr || reader->lengthInSamples <= 0)
                 return;
 
+            const auto style = zone == kZoneSplice ? WavetableCreator::kWavetableSplice
+                             : zone == kZonePitch  ? WavetableCreator::kPitched
+                                                   : WavetableCreator::kVocoded;
+
+            const int numSamples = applySamples (*creator, *reader, style,
+                                                 file.getFileNameWithoutExtension());
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtdrop  osc " + juce::String (osc_) + "  file "
+                                + file.getFileName() + "  zone " + zoneName (zone)
+                                + "  samples " + juce::String (numSamples));
+        }
+
+        // Hand a reader's samples to the engine's own table generator. Shared by
+        // the drop gesture above and by O-3's text synthesis below, which differ
+        // only in where the samples come from and which conversion they ask for;
+        // a second copy of this is how the "kFreqInterpolate because there is no
+        // metadata" reasoning ends up true in one place and stale in the other.
+        int applySamples (WavetableCreator& creator, juce::AudioFormatReader& reader,
+                          WavetableCreator::AudioFileLoadStyle style, const juce::String& name)
+        {
             // One channel, because one is all initFromAudioFile takes: vital reads
             // every channel and then hands over getReadPointer(0)
             // (WavetableEditSection::loadAudioAsWavetable, wavetable_edit_section
@@ -956,37 +1033,29 @@ namespace osui
             // slices the buffer into 2048-sample frames, and doing that to a
             // half-hour recording would block the message thread.
             const int numSamples = (int) juce::jmin<juce::int64> (
-                reader->lengthInSamples, (juce::int64) (1 << 24));
+                reader.lengthInSamples, (juce::int64) (1 << 24));
 
             std::vector<float> buffer ((size_t) numSamples, 0.0f);
             float* channel[1] = { buffer.data() };
             // Four arguments: this JUCE's AudioFormatReader::read() has no
             // fillLeftoverChannelsWithCopies, which is why FxpVitalConverter's
             // own read is spelled the same way (FxpVitalConverter.h:199).
-            reader->read (&channel[0], 1, 0, numSamples);
+            reader.read (&channel[0], 1, 0, numSamples);
 
-            const auto style = zone == kZoneSplice ? WavetableCreator::kWavetableSplice
-                             : zone == kZonePitch  ? WavetableCreator::kPitched
-                                                   : WavetableCreator::kVocoded;
-
-            creator->clear();
+            creator.clear();
             // kFreqInterpolate is what vital hands a plain audio file. The other
             // fade styles only arrive with the metadata a .vitaltable carries,
             // and a dropped wav has none (getFadeStyleFromWavetableString,
             // wavetable_edit_section.cpp:53).
-            creator->initFromAudioFile (buffer.data(), numSamples, (int) reader->sampleRate,
-                                        style, FileSource::kFreqInterpolate);
-            creator->setName (file.getFileNameWithoutExtension().toStdString());
-            creator->render();
+            creator.initFromAudioFile (buffer.data(), numSamples, (int) reader.sampleRate,
+                                       style, FileSource::kFreqInterpolate);
+            creator.setName (name.toStdString());
+            creator.render();
 
             shownVersion_ = -1;
             shownName_ = juce::String();
             syncFromEngine();
-
-            if (moddrag::traceEnabled())
-                moddrag::trace ("wtdrop  osc " + juce::String (osc_) + "  file "
-                                + file.getFileName() + "  zone " + zoneName (zone)
-                                + "  samples " + juce::String (numSamples));
+            return numSamples;
         }
 
         // What the frame bar needs, and all it needs. The bar is no longer this
@@ -1598,6 +1667,7 @@ namespace osui
             kCopy,
             kPaste,
             kInitialize,
+            kTextToWavetable,
             kResynthesize,
             kBrowseLibrary
         };
@@ -1618,6 +1688,11 @@ namespace osui
             menu.addSeparator();
             menu.addItem (kInitialize, "Initialize");
             menu.addSeparator();
+            // O-3. Beside "Synthesize Preset to Table" because it is the same
+            // kind of thing - both fill the table from something that is not a
+            // file already on disk - and Vital puts its own text item on the
+            // line above its resynthesize one (wavetable_3d.cpp:273-274).
+            menu.addItem (kTextToWavetable, "Text to Wavetable...");
             menu.addItem (kResynthesize, "Synthesize Preset to Table");
             menu.addSeparator();
             menu.addItem (kBrowseLibrary, "Browse Library");
@@ -1636,6 +1711,7 @@ namespace osui
                                  case kCopy:              v.copyTable();            break;
                                  case kPaste:             v.pasteTable();           break;
                                  case kInitialize:        v.initializeTable();      break;
+                                 case kTextToWavetable:   v.showTextToWavetable();  break;
                                  case kResynthesize:      v.resynthesizeToTable();  break;
                                  case kBrowseLibrary:     v.browse();               break;
                                  default: break;
@@ -1786,6 +1862,134 @@ namespace osui
                                 + juce::String (creator->getName()) + "'");
         }
 
+        // ---- O-3: Text to Wavetable -----------------------------------------
+        //  The field itself is on the view (see the constructor); this is the
+        //  menu's way in, for a user who went looking in the same place Vital
+        //  puts it (wavetable_3d.cpp:273).
+        void showTextToWavetable()
+        {
+            ttwt_.grabKeyboardFocus();
+            ttwt_.selectAll();
+        }
+
+        void synthesizeFromText()
+        {
+            const juce::String sentence = ttwt_.getText().trim();
+            if (sentence.isEmpty() || ttwtBusy_)
+                return;
+
+            if (! erraSapiAvailable())
+            {
+                setCaption ("No speech voice installed");
+                repaint();
+                return;
+            }
+
+            ttwtBusy_ = true;
+            ttwt_.setEnabled (false);
+            setCaption ("Synthesizing...");
+            repaint();
+
+            // A second of blocking COM in there, so it runs on a worker and comes
+            // back through the message queue. SafePointer because the editor can
+            // be closed while the voice is still talking, and this view would be
+            // gone by the time it answers.
+            juce::Component::SafePointer<WaveView> safe (this);
+            const std::string utf8 = sentence.toStdString();
+
+            juce::Thread::launch ([safe, utf8]
+            {
+                unsigned char* data = nullptr;
+                unsigned int size = 0;
+                const bool ok = erraSapiSynthesizeWav (utf8.c_str(), &data, &size);
+
+                juce::MessageManager::callAsync ([safe, ok, data, size]
+                {
+                    if (safe == nullptr)
+                    {
+                        erraSapiFree (data);   // the view is gone; nobody else can
+                        return;
+                    }
+                    safe->synthesisFinished (data, size, ok);
+                });
+            });
+        }
+
+        void synthesisFinished (unsigned char* data, unsigned int size, bool ok)
+        {
+            ttwtBusy_ = false;
+            ttwt_.setEnabled (true);
+
+            // Copied out before the free, so the wav the worker produced does not
+            // have to outlive the message that hands it over.
+            const juce::MemoryBlock wav (data, (size_t) size);
+            erraSapiFree (data);
+
+            if (! ok || wav.getSize() < 44)   // 44 = a bare RIFF header
+            {
+                // The reason goes to the trace, not to the caption: the caption
+                // is 11px of accent type and the message is an HRESULT.
+                if (moddrag::traceEnabled())
+                    moddrag::trace ("wtttwfail  " + juce::String (erraSapiLastError()));
+
+                setCaption ("Speech synthesis failed");
+                repaint();
+                return;
+            }
+
+            if (! importWavBytes (wav.getData(), (size_t) wav.getSize(),
+                                  WavetableCreator::kTtwt, "TTWT"))
+                setCaption ("Speech to wavetable failed");
+
+            repaint();
+        }
+
+        // A wav in memory, through the same generator the drop gesture uses for
+        // a wav on disk. kTtwt is the one conversion no drop can reach: it is the
+        // vocoded generator with the pitch tracker's period cap lowered for
+        // speech (wavetable_creator.cpp:242-250), which is what makes a spoken
+        // sentence come out as a table instead of as noise.
+        bool importWavBytes (const void* data, size_t size,
+                             WavetableCreator::AudioFileLoadStyle style, const juce::String& name)
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return false;
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            // This JUCE's createReaderFor takes the stream by unique_ptr and owns
+            // it; there is no (stream, deleteStreamIfOpeningFails) overload here,
+            // which is also why the reader - not this function - is what keeps
+            // the wav alive. keepInternalCopy=true because the bytes handed in
+            // belong to the caller (a MemoryBlock in synthesisFinished) and that
+            // object is gone by the time the reader is read again.
+            auto stream = std::make_unique<juce::MemoryInputStream> (data, size, true);
+            std::unique_ptr<juce::AudioFormatReader> reader (
+                formats.createReaderFor (std::move (stream)));
+            if (reader == nullptr || reader->lengthInSamples <= 0)
+            {
+                // Distinguishable from "the voice failed", which is why this is
+                // its own line: the caller above already traced that one.
+                if (moddrag::traceEnabled())
+                    moddrag::trace ("wtttwfail  unreadable wav: "
+                                    + juce::String ((int) size) + " bytes, "
+                                    + juce::String (reader == nullptr ? 0 : (int) reader->lengthInSamples)
+                                    + " samples, "
+                                    + juce::String (reader == nullptr ? 0.0 : reader->sampleRate)
+                                    + " Hz");
+                return false;
+            }
+
+            applySamples (*creator, *reader, style, name);
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtttw  osc " + juce::String (osc_) + "  bytes "
+                                + juce::String ((int) size) + "  name " + name);
+
+            return true;
+        }
+
         // Vital's own resynthesis (wavetable_edit_section.cpp:683-706): play the
         // current patch and cut a table from the result. Four seconds at note 16
         // are its numbers, not tunables - the note sets the window the pitch
@@ -1868,6 +2072,13 @@ namespace osui
         std::unique_ptr<juce::FileChooser> chooser_;
         WavetableBar bar_ { kAccentOsc.base };
 
+        // O-3: the sentence field. A TextEditor rather than a Label because it
+        // takes the keyboard - an IME included - with no plumbing of our own.
+        juce::TextEditor ttwt_;
+        // True from the return key until the worker answers, so a second press
+        // cannot stack a second synthesis on a field that is already busy.
+        bool ttwtBusy_ = false;
+
         // The view switch, sitting on the plot's bottom-left corner the way
         // Vital's dimension badge does. It is a child component rather than a
         // spot on the waveform so its hover reads as a button and its click
@@ -1940,6 +2151,10 @@ namespace osui
         DimensionBadge dimension_;
 
         static constexpr int kBarH = 17;
+
+        // O-3: the Text to Wavetable field's own line. 16 is about the smallest
+        // a TextEditor takes before its caret and its descenders clip.
+        static constexpr int kTtwtH = 16;
         int viewMode_ = -1;
         // The band the pointer is over while a file is dragged across the
         // picture, or kZoneNone when no drag is in progress. Only the overlay
