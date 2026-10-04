@@ -1482,7 +1482,21 @@ namespace osui
 
                 Cell cell;
                 cell.name = name;
-                if (isSwitch (*d))
+
+                // `*_transpose_quantize` is a 13-bit semitone mask with no label
+                // table, so the two rules below both decline it and it would be
+                // built as a knob reading 0..8191 - a shape that cannot say
+                // which notes are snapped. It gets the keyboard cell instead.
+                // Matched by suffix rather than by name so the sample module's
+                // twin is covered by the same branch.
+                if (juce::String (name).endsWith ("transpose_quantize"))
+                {
+                    auto* c = new QuantizeCell (proc_, name, accent_.base);
+                    cell.comp = c;
+                    cell.sync = c;
+                    cells_.add (c);
+                }
+                else if (isSwitch (*d))
                 {
                     auto* c = new SwitchCell (proc_, name, accent_.base);
                     cell.comp = c;

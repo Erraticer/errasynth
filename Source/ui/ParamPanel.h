@@ -79,7 +79,17 @@ namespace osui
                     // them the same is what forced every panel to be tall.
                     int ideal = osui::metrics::kShortCellH;
 
-                    if (isSwitch (*d))
+                    // See ModuleTrain::buildRow: `*_transpose_quantize` is a
+                    // 13-bit semitone mask with no label table, so both rules
+                    // below decline it. Without this branch it is a knob reading
+                    // 0..8191, which is not a shape that can express the value.
+                    if (juce::String (name).endsWith ("transpose_quantize"))
+                    {
+                        auto* c = new QuantizeCell (proc, name, accent.base);
+                        comp = c;
+                        sync = c;
+                    }
+                    else if (isSwitch (*d))
                     {
                         auto* c = new SwitchCell (proc, name, accent.base);
                         comp = c;

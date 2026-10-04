@@ -29,13 +29,28 @@
 | O-0 | ~~**重复控件 bug**：`filter_1/2_model`、`filter_1/2_style` 同时出现在 OSC 页滤波器图的名条 **和** SETUP→MORE 的 4 个下拉里 —— 编辑器没 claim 这 4 个名字~~ | — | 4 行 | P0（是 bug 不是设计） | ✅ **已修**（`ErraSynthEditor.cpp:1852-1864`；实测 MORE 7 → 0） |
 | O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | ✅ **方案 A 已验证可行** —— 渲染实测 900+ 帧无 fault，见下 |
 | O-1b | ✅ **波表编辑器已接入 OSC 页**：**双击**任一振荡器的波表图打开（单击/拖拽仍是「scrub 帧」，Serum 的手势），**ESC 或再双击**关闭；编辑的是**被双击的那个 OSC**（不再硬编码 0）。仍要自接的：`Save to Wavetables`、6 个弹出菜单 helper、overlay 迷你控制面板与配色 | `Visualisers.h`(`WaveView`)、`ModuleTrain.h`(`ModuleColumn`/`ModuleTrainPage`)、`ErraSynthEditor.{h,cpp}`、`WavetableEditorOverlay.{h,cpp}` | 见下 | P1 | ✅ **已实现** |
+| O-1c | **覆盖层里那一份**「未接的边角」（**不是** O-4）：`WavetableEditSection` **自带**一个菜单按钮，5 项里 3 项本来就通（Import Wavetable / Export Wavetable / Export to .wav —— `FileChooser` 与 `stateToJson` 都在编辑器内部）；断的 2 项是 **`Save As Wavetable`**（找 `FullInterface::saveWavetable`）与 **`Synthesize Preset to Table`**（找 `SynthGuiInterface`），两者在这个宿主里都指向不存在的类。另加 6 个弹出菜单 helper 与 overlay 配色。⚠ 与 O-4 是**两处不同的菜单**：O-4 是自研 OSC 页波表图的右键菜单（已做），这里是 vital 编辑器**内部**那条按钮链 | `/d/vital/.../wavetable_edit_section.cpp:86-95/405-420/570-577` | 中 | P3 | ⬜ |
 
-| O-2 | **`transpose_quantize` 表达不了取值**：参数表里它是 `0..8191` 且 `string_lookup == nullptr`（`synth_parameters.cpp:519`），而 `isSwitch`/`isChoice` 都要求有字符串表（`ControlWidgets.h:173-181`）⇒ 落进 `KnobCell`，成了「0..8191 的旋钮」。引擎语义是**13 位音阶掩码**（`poly_utils.h:615-671`：bit0-11 各半音、bit12 = global）。vital 用 `TransposeQuantizeCallOut`＝**12 键键盘 + Global Snap** 开关 | `src/interface/editor_components/transpose_quantize.*` | 新控件 | P1 | ⬜ |
+| O-2 | ~~**`transpose_quantize` 表达不了取值**：参数表里它是 `0..8191` 且 `string_lookup == nullptr`（`synth_parameters.cpp:519`），而 `isSwitch`/`isChoice` 都要求有字符串表（`ControlWidgets.h:173-181`）⇒ 落进 `KnobCell`，成了「0..8191 的旋钮」~~ | `src/interface/editor_components/transpose_quantize.*` | 新控件 | P1 | ✅ **已修**（`QuantizeCell`/`QuantizeCallOut`，几何照搬 vital、类不搬；实测点 0/4/7 + Global Snap 写到 **4241**） |
 | O-3 | **没有 Text to Wavetable**（vital：`ttwt_` 文本输入 + `ttwt_settings_` 语言菜单 + `ttwt_error_text_`，`oscillator_section.cpp:465-492`）。`grep -rni "ttwt" Source/ui/` 零命中。**它需要联网**（错误文案就是 "Check internet connection"）⇒ 要不要搬是产品决定 | `src/interface/editor_sections/oscillator_section.cpp:465-492` | 独立立项 | P2 | ⬜ |
-| O-4 | **没有波表文件操作，也没有波表图右键菜单**：载入任意 `.wav`/`.vitaltable`、`Save to Wavetables`、`Resynthesize to Wavetable`。我们的 `WaveView::mouseDown` 不查 `e.mods.isPopupMenu()`；`browse()` 的菜单只能选库内已有文件 | `src/interface/editor_components/wavetable_3d.cpp:273`（右键菜单）| 中 | P2 | ⬜ |
+| O-4 | ~~**没有波表文件操作，也没有波表图右键菜单**~~ | `src/interface/editor_components/wavetable_3d.cpp:273`（右键菜单）| 中 | P2 | ✅ **已修**（`WaveView` 右键 → Load Wavetable File… / Save to Wavetables / Synthesize Preset to Table / Browse Library；实测三项） |
 | O-5 | ~~**滤波器 model/style 只能逐级步进，没有跳转菜单**：名条 ◀▶ 走 `step()`（跨 model 回绕），vital 有 `FilterSection::setFilterSelected(menu_id)` 的 model+style 子菜单。是 O-0 的另一半——补 claim 只去掉重复，不给出「直接选」~~ | `src/interface/editor_sections/filter_section.cpp:502` | 小 | P2 | ✅ **已修**（名条 `onBrowse` → `chooseModel()`，model 一级 / style 二级；实测点选写到 (2,1)） |
 
-已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、**波表库浏览（帧条 ◀▶ + 点名单弹分组菜单）**、**双击波表图开编辑器**、**`destination` 的滤波列 chips**、**滤波器 model/style 的逐级步进 + 点名单弹 model/style 两级菜单**（O-5 已补）、**vital 的两个纯视觉件 `UnisonViewer`/`SpreadVisualizer`**（vital 自己就 `setInterceptsMouseClicks(false,false)`，才算视觉缺口不算交互缺口）。
+已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、**波表库浏览（帧条 ◀▶ + 点名单弹分组菜单）**、**双击波表图开编辑器**、**`destination` 的滤波列 chips**、**滤波器 model/style 的逐级步进 + 点名单弹 model/style 两级菜单**（O-5 已补）、**`transpose_quantize` 的 12 键音阶键盘 + Global Snap**（O-2 已补）、**波表图右键的文件菜单**（O-4 已补）、**vital 的两个纯视觉件 `UnisonViewer`/`SpreadVisualizer`**（vital 自己就 `setInterceptsMouseClicks(false,false)`，才算视觉缺口不算交互缺口）。
+
+> **O-2 的两条纪律**（否则会白干）：① **不能搬 vital 的 `TransposeQuantizeCallOut`/`TransposeQuantizeButton`**
+> —— 它们继承 `SynthSection`，构造里 `setSkinOverride(Skin::kOscillator)`、`paint` 走
+> `parent_->findColour(...)`，搬进自研宿主会重演 O-1 那个 FullInterface 耦合。**只抄几何常量**
+> （`transpose_quantize.cpp:24-59`：7 白 5 黑、`kPaddingRatio=0.03`、`kOuterPaddingRatio=0.11`、
+> 黑键抬高 `0.866`）。② 分派按**名字后缀**判断（`endsWith("transpose_quantize")`），
+> 一次覆盖 `osc_N_` / `sample_` / `sub_` 三处；两处建 cell 的地方
+> （`ModuleTrain::buildRow` 与 `ParamPanel`）都要加，否则 SAMPLE 页仍是旧旋钮。
+>
+> **O-4 的两条纪律**：① `Save to Wavetables` **不覆盖同名文件**（本处没有命名框也没有覆盖确认，
+> 静默替换掉别人库里的文件是不可撤销的），撞名取 ` 2`/` 3`；② `Synthesize Preset to Table`
+> **不要去找 `SynthGuiInterface`**（`HeadlessSynth::getGuiInterface()` 恒返回 `nullptr`），
+> 直接调 `proc_.engine().renderAudioForResynthesis()` —— `VitalEngine : HeadlessSynth : SynthBase`
+> 本来就有这个公开方法（`synth_base.h:87`）。
 
 > **三条名条现在共用一个弹层件**：`showBarMenu()`（`Visualisers.h:158-204`）。波表名条、SAMPLE 名条、滤波器名条各只剩「菜单怎么拼」，`showMenuAsync` + `SafePointer` + 每 30 项断列的纪律收在一处 —— 那两条此前**各错过一次**（`showMenu` 丢结果、回调活得比宿主长），不该再各错一遍。
 
@@ -113,6 +128,25 @@
    送不进 JUCE（列表控件与这里都是），驱动 GUI 手势**必须**真实鼠标事件
    （`SetForegroundWindow` + `SetCursorPos` + `mouse_event`），即会短暂抢前台。
 
+### O-2 / O-4 实现（2026-10-04）—— 都是实测，不是推断
+
+复现：`python _ws/_quant_probe.py --pick 0 4 7 --global-snap`、
+`python _ws/_tablemenu_probe.py --click-frac 0.315`（`0.113` = Load、`0.610` = Synthesize）。
+画面：`_ws/shots_quant/`、`_ws/shots_table/`。
+
+| 项 | 落点 | 验收数据 |
+|---|---|---|
+| O-2 控件 | `ControlCells.h` `QuantizeCell` + `QuantizeCallOut` + `layoutQuantizeKeys()` | 点键 0/4/7 + Global Snap → **控制端口读回 4241**（= bit0+bit4+bit7+bit12；图上亮的正是 1/3/5 号白键 = C 大三和弦） |
+| O-2 分派 | `ModuleTrain.h::buildRow` + `ParamPanel.h`（按名字后缀，两处都要加） | SAMPLE 页 PITCH 行第三个也变成键盘（`_ws/shots_table/sample_page.png`） |
+| O-4 菜单 | `Visualisers.h` `WaveView::showTableMenu()` + 三个 action | 右键弹 350×168 菜单（4 项 + 2 分隔） |
+| O-4 保存 | `saveToWavetables()` | trace `wtsave osc 1 file Init.vitaltable`；文件真的落盘且是合法 JSON（`groups`/`name`/`version` 齐全，1 组） |
+| O-4 重合成 | `resynthesizeToTable()` | trace `wtresynth osc 1 samples 192000`（4s@48k）；引擎表由 `Init`/1 帧 → **`Resynthesize`/257 帧** |
+| O-4 载入 | `chooseTableFile()` | 弹出原生 `#32770` 对话框，标题正是 **"Load a wavetable"** |
+
+**两条只能靠真鼠标才能验的事实**：① 量化控件是「小预览 + 点开弹出」两层，
+弹出层是 `CallOutBox`（自己的顶层窗口，`PrintWindow` 看不见），判定要 `EnumWindows` 按 pid 求差；
+② `CallOutBox` 有 LookAndFeel 边框，**窗口矩形推不出键的位置**，所以键心由程序自己发布
+（`quantkey`/`quantglobal`，从 `paint()` 发而不是 `resized()` —— 后者跑的时候盒子还没摆位）。
 
 > 顺带排掉两条错路，别再试：**插一个空 `FullInterface` 祖先**——`getResizingScale()`
 > 全树只有一个声明且**非虚**（`full_interface.h:157`），默认构造不给 `width_`/`resized_width_`

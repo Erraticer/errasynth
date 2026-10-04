@@ -504,6 +504,405 @@ namespace osui
         bool compact_ = false;
     };
 
+    // ---- the transpose snap keyboard ---------------------------------------
+    //
+    //  `transpose_quantize` - and the sample module's twin - is a 13-bit mask,
+    //  not a number: bits 0..11 are the semitones TRANSPOSE may land on, bit 12
+    //  is "snap globally". Its ValueDetails has no label table
+    //  (`string_lookup` is null, synth_parameters.cpp:519), so isSwitch() and
+    //  isChoice() both decline it and it used to be drawn as a knob reading
+    //  0..8191. A dial cannot express "snap to these four notes"; this can.
+    //
+    //  Vital draws the same parameter the same way - twelve dots in the cell
+    //  that open a call-out holding a twelve-key keyboard and a Global Snap
+    //  pill (transpose_quantize.{h,cpp}). Only the key *positions* are taken
+    //  from it. The classes are not: they inherit SynthSection and paint their
+    //  colours from a FullInterface parent, which does not exist in this host -
+    //  the same coupling the render anchor patch exists to survive. The geometry
+    //  is shared between the preview and the call-out, so the two agree.
+    inline constexpr int kQuantizeKeys = 12;
+    inline constexpr int kQuantizeGlobalBit = kQuantizeKeys;               // bit 12
+    inline constexpr int kQuantizeMax = (1 << (kQuantizeKeys + 1)) - 1;    // 8191
+
+    // Vital's key layout (transpose_quantize.cpp:24-59) transcribed: seven white
+    // keys, five black, the octave's missing black key at pair 2 (between E and
+    // F), the black row raised by 0.866 of a key and the white row hung below
+    // it. `area` is the band the keys are centred in.
+    inline void layoutQuantizeKeys (juce::Rectangle<float>* bounds, juce::Rectangle<float> area)
+    {
+        constexpr int kWhiteKeys = 7;
+        constexpr int kMissingBlackKey = 2;
+        constexpr float kHeightDifferenceMult = 0.86602540378f;
+        constexpr float kPaddingRatio = 0.03f;
+        constexpr float kOuterPaddingRatio = 0.11f;
+
+        const float width = area.getWidth();
+        const float inner = width * kPaddingRatio;
+        const float outer = width * kOuterPaddingRatio;
+        const float key = (width - (kWhiteKeys - 1) * inner - 2.0f * outer) / kWhiteKeys;
+        const float yMid = area.getY() + (area.getHeight() - key) * 0.5f;
+        const float offset = kHeightDifferenceMult * (key + inner);
+        const float yBlack = yMid - offset * 0.5f;
+        const float yWhite = yBlack + offset;
+
+        for (int i = 0; i < kWhiteKeys; ++i)
+        {
+            int index = 2 * i;
+            if (i > kMissingBlackKey)
+                --index;
+            bounds[index] = { area.getX() + outer + (key + inner) * (float) i,
+                              yWhite, key, key };
+        }
+
+        const float blackOffset = (key + inner) * 0.5f;
+        for (int i = 0; i < kWhiteKeys - 1; ++i)
+        {
+            if (i == kMissingBlackKey)
+                continue;
+            int index = 2 * i;
+            if (i < kMissingBlackKey)
+                ++index;
+            bounds[index] = { area.getX() + outer + blackOffset + (key + inner) * (float) i,
+                              yBlack, key, key };
+        }
+    }
+
+    inline int quantizeMaskFromEngine (float raw)
+    {
+        return juce::jlimit (0, kQuantizeMax, juce::roundToInt (raw));
+    }
+
+    inline bool quantizeBit (int mask, int index)
+    {
+        return (mask & (1 << index)) != 0;
+    }
+
+    // The keyboard you actually edit on. A call-out because the cell cannot
+    // offer the room: twelve keys that can be aimed at need far more than the
+    // ~43px a train cell is given, which is why vital opens one too rather than
+    // drawing the keyboard in place.
+    class QuantizeCallOut : public juce::Component
+    {
+    public:
+        QuantizeCallOut (ErraSynthAudioProcessor& proc, std::string name, juce::Colour accent)
+            : proc_ (proc), name_ (std::move (name)), accent_ (accent)
+        {
+            const int mask = quantizeMaskFromEngine (engineRawValue (proc_, name_));
+            for (int i = 0; i < kQuantizeKeys; ++i)
+                selected_[i] = quantizeBit (mask, i);
+            global_ = quantizeBit (mask, kQuantizeGlobalBit);
+
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            setWantsKeyboardFocus (false);
+        }
+
+        // Fired after every write so the cell's preview follows along while the
+        // keyboard is still open.
+        std::function<void()> onChanged;
+
+        void resized() override
+        {
+            auto r = getLocalBounds().toFloat().reduced (3.0f);
+            title_ = r.removeFromTop (16.0f);
+            globalPill_ = r.removeFromBottom (24.0f).reduced (0.0f, 2.0f);
+            layoutQuantizeKeys (keys_, r);
+            publishPending_ = true;
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            publishGeometry();
+
+            auto full = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (osui::kTextBg);
+            g.fillRoundedRectangle (full, 5.0f);
+            g.setColour (osui::kBody.withAlpha (0.75f));
+            g.drawRoundedRectangle (full, 5.0f, 1.0f);
+
+            // Vital's own title, so the same control reads the same in both.
+            g.setColour (osui::kHeadingText);
+            g.setFont (osui::labelFont (11.0f));
+            g.drawText ("TRANSPOSE SNAP", title_.toNearestInt(), juce::Justification::centred, false);
+
+            const juce::Colour on = global_ ? accent_.brighter (0.35f) : accent_;
+            for (int i = 0; i < kQuantizeKeys; ++i)
+            {
+                g.setColour (selected_[i] ? on : osui::kArcUnselect);
+                g.fillEllipse (keys_[i]);
+            }
+
+            // The key under the pointer, lit by brightening its own fill rather
+            // than by a colour of its own - the same way hover reads elsewhere.
+            if (hover_ >= 0)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.4f));
+                g.fillEllipse (keys_[hover_]);
+            }
+
+            // Global Snap as the pill every switch in this file is drawn as. A
+            // TextButton here would be the one LookAndFeel in the window that is
+            // not ours, and it would have to be styled back to this anyway.
+            const float corner = globalPill_.getHeight() * 0.5f;
+            juce::Colour fill = global_ ? accent_ : osui::kArcUnselect;
+            if (globalHot_)
+                fill = fill.brighter (0.25f);
+
+            g.setColour (fill.withAlpha (global_ ? 1.0f : 0.75f));
+            g.fillRoundedRectangle (globalPill_, corner);
+            g.setColour (global_ ? accent_.brighter (0.6f) : osui::kBody);
+            g.drawRoundedRectangle (globalPill_, corner, 1.2f);
+
+            g.setColour (global_ ? osui::kPageBg : osui::kBodyText);
+            g.setFont (osui::labelFont (juce::jmin (11.0f, globalPill_.getHeight() * 0.62f)));
+            g.drawText (global_ ? "GLOBAL SNAP ON" : "GLOBAL SNAP OFF",
+                        globalPill_.toNearestInt(), juce::Justification::centred, false);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (globalPill_.contains (e.position))
+            {
+                global_ = ! global_;
+                write();
+                repaint();
+                return;
+            }
+
+            const int key = keyAt (e.position);
+            if (key < 0)
+                return;
+
+            // A press fixes the direction for the whole stroke, which is how
+            // vital's keyboard behaves: dragging across the keys paints them all
+            // the way the first one was set, instead of flipping each in turn.
+            paintingOn_ = ! selected_[key];
+            selected_[key] = paintingOn_;
+            write();
+            repaint();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            const int key = keyAt (e.position);
+            if (key < 0 || selected_[key] == paintingOn_)
+                return;
+            selected_[key] = paintingOn_;
+            write();
+            repaint();
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const int key = keyAt (e.position);
+            const bool hot = globalPill_.contains (e.position);
+            if (key == hover_ && hot == globalHot_)
+                return;
+            hover_ = key;
+            globalHot_ = hot;
+            repaint();
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hover_ < 0 && ! globalHot_)
+                return;
+            hover_ = -1;
+            globalHot_ = false;
+            repaint();
+        }
+
+    private:
+        // Where the keys actually landed, on screen. Published from paint()
+        // rather than resized() because a call-out is its own top-level window
+        // with a LookAndFeel border around this component: neither the window
+        // rectangle nor the local geometry alone says where a key is, and the
+        // keys are what a test has to aim at. resized() runs while the box is
+        // still being placed, so the screen origin is not settled there yet.
+        void publishGeometry()
+        {
+            if (! publishPending_)
+                return;
+            publishPending_ = false;
+
+            if (! moddrag::traceEnabled())
+                return;
+
+            for (int i = 0; i < kQuantizeKeys; ++i)
+                moddrag::trace ("quantkey  param " + juce::String (name_)
+                                + "  index " + juce::String (i)
+                                + "  centre "
+                                + juce::String (keys_[i].getCentreX() + (float) getScreenX(), 1)
+                                + " " + juce::String (keys_[i].getCentreY() + (float) getScreenY(), 1));
+            moddrag::trace ("quantglobal  param " + juce::String (name_)
+                            + "  centre "
+                            + juce::String (globalPill_.getCentreX() + (float) getScreenX(), 1)
+                            + " " + juce::String (globalPill_.getCentreY() + (float) getScreenY(), 1));
+            moddrag::trace ("quantcallout  param " + juce::String (name_)
+                            + "  screen " + getScreenBounds().toString());
+        }
+
+        // Vital's hit test: a key answers only inside its own dot, so the gap
+        // between keys is not a target (transpose_quantize.cpp:203-217).
+        int keyAt (juce::Point<float> p) const
+        {
+            const float r2 = keys_[0].getWidth() * keys_[0].getWidth() * 0.25f;
+            for (int i = 0; i < kQuantizeKeys; ++i)
+                if (p.getDistanceSquaredFrom (keys_[i].getCentre()) <= r2)
+                    return i;
+            return -1;
+        }
+
+        void write()
+        {
+            int mask = 0;
+            for (int i = 0; i < kQuantizeKeys; ++i)
+                if (selected_[i])
+                    mask |= 1 << i;
+            if (global_)
+                mask |= 1 << kQuantizeGlobalBit;
+
+            proc_.setControlValue (name_, (vital::mono_float) mask);
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("quantmask  param " + juce::String (name_)
+                                + "  value " + juce::String (mask)
+                                + "  global " + juce::String (global_ ? 1 : 0));
+
+            if (onChanged != nullptr)
+                onChanged();
+        }
+
+        ErraSynthAudioProcessor& proc_;
+        std::string name_;
+        juce::Colour accent_;
+        bool selected_[kQuantizeKeys] = {};
+        bool global_ = false;
+        bool paintingOn_ = true;
+        int hover_ = -1;
+        bool globalHot_ = false;
+        bool publishPending_ = true;
+        juce::Rectangle<float> keys_[kQuantizeKeys];
+        juce::Rectangle<float> title_, globalPill_;
+    };
+
+    // The cell in the row: the same twelve keys at whatever size the row gives
+    // it. Small by construction - a train cell is ~43px wide - so it is a
+    // readout of which notes are snapped, and the click that opens the keyboard
+    // is where the editing happens.
+    class QuantizeCell : public juce::Component,
+                         public SyncCell,
+                         public moddrag::ModDropTarget,
+                         public juce::SettableTooltipClient
+    {
+    public:
+        QuantizeCell (ErraSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
+            : moddrag::ModDropTarget (proc, *this, name, accent),
+              proc_ (proc), name_ (name), accent_ (accent)
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            caption_.setText (shortParamName (name), juce::dontSendNotification);
+            caption_.setJustificationType (juce::Justification::centred);
+            caption_.setColour (juce::Label::textColourId, osui::kBodyText);
+            caption_.setFont (osui::labelFont (10.0f));
+            caption_.setMinimumHorizontalScale (0.5f);
+            caption_.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (caption_);
+
+            if (const auto* d = detailsFor (name))
+                setTooltip (juce::String (d->display_name) + ": snap TRANSPOSE to the "
+                            "semitones you pick, and open the keyboard to choose them");
+            else
+                setTooltip ("Snap TRANSPOSE to the semitones you pick");
+
+            syncFromEngine();
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
+            layoutQuantizeKeys (keys_, r.toFloat().reduced (1.0f, 0.0f));
+        }
+
+        void syncFromEngine() override
+        {
+            mask_ = quantizeMaskFromEngine (engineRawValue (proc_, name_));
+
+            // Aiming source, not debugging: this cell is a child with no layout
+            // entry of its own, so nothing else in the trace says where to click
+            // it. Published from the poll rather than from resized(), because
+            // only here is the screen rectangle settled - resized() runs while
+            // the column is still being placed.
+            if (moddrag::traceEnabled())
+            {
+                const juce::String rect = getScreenBounds().toString();
+                if (rect != tracedRect_)
+                {
+                    tracedRect_ = rect;
+                    moddrag::trace ("quantrect  param " + juce::String (name_)
+                                    + "  screen " + rect
+                                    + "  value " + juce::String (mask_));
+                }
+            }
+
+            repaint();
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu())
+            {
+                showMenu (this);
+                return;
+            }
+
+            // Vital's own proportions (transpose_quantize.cpp:222-226): four
+            // times the button's width, 0.6 of that in height. Floored and
+            // capped so a narrow train cell still gets a keyboard you can aim
+            // at and a wide panel cell does not get a comically large one.
+            const int w = juce::jlimit (200, 340, getWidth() * 4);
+            const int h = juce::roundToInt (w * 0.6f);
+
+            auto* callout = new QuantizeCallOut (proc_, name_, accent_);
+            callout->setSize (w, h);
+
+            juce::Component::SafePointer<QuantizeCell> safe (this);
+            callout->onChanged = [safe] { if (safe != nullptr) safe->syncFromEngine(); };
+
+            juce::CallOutBox::launchAsynchronously (
+                std::unique_ptr<juce::Component> (callout), getScreenBounds(), nullptr);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const bool global = quantizeBit (mask_, kQuantizeGlobalBit);
+            juce::Colour on = global ? accent_.brighter (0.35f) : accent_;
+            if (dropHot())
+                on = on.brighter (0.3f);
+
+            for (int i = 0; i < kQuantizeKeys; ++i)
+            {
+                g.setColour (quantizeBit (mask_, i) ? on : osui::kArcUnselect);
+                g.fillEllipse (keys_[i]);
+            }
+        }
+
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
+        }
+
+    private:
+        ErraSynthAudioProcessor& proc_;
+        std::string name_;
+        juce::Colour accent_;
+        int mask_ = 0;
+        juce::String tracedRect_;
+        juce::Rectangle<float> keys_[kQuantizeKeys];
+        juce::Label caption_;
+    };
+
     // ---- one switch with a caption -----------------------------------------
     //
     //  A switch has to *look* like a switch. Vital draws each of these as a

@@ -15,6 +15,7 @@
 #include "fourier_transform.h"      // vital::FFT<>: same transform WaveFrame uses
 #include "line_generator.h"
 #include "wavetable.h"
+#include "file_source.h"            // FileSource::kWaveBlend: the resynthesis fade
 #include "sample_source.h"
 #include "json/json.h"              // the nlohmann json vendored with vital
 #include "FxpVitalConverter.h"      // fxp2vital::wavetableToJson: .wav -> engine JSON
@@ -766,6 +767,17 @@ namespace osui
 
         void mouseDown (const juce::MouseEvent& e) override
         {
+            // The right button is the table's file menu. Vital puts the same
+            // actions on its own wavetable picture (wavetable_3d.cpp:273), and
+            // the picture is where the table is - the library menu on the name
+            // strip can only reach tables that are already in the library, so
+            // without this there is no way to bring one in or take one out.
+            if (e.mods.isPopupMenu())
+            {
+                showTableMenu();
+                return;
+            }
+
             // The second press of a double click is the editor's opening
             // gesture, not another scrub. Without this the frame jumps to
             // wherever that press landed a frame before the editor opens, so a
@@ -1347,6 +1359,165 @@ namespace osui
             syncFromEngine();
         }
 
+        // ---- the table's own file operations ---------------------------------
+        //  Right-clicking the picture. Vital's Wavetable3d carries the same
+        //  short list (wavetable_3d.cpp:273); the three that are about the file
+        //  are here, and its Copy/Paste/Initialize are not - those are edits,
+        //  not file operations, and the editor that opens on a double click
+        //  already owns editing.
+        enum TableMenu
+        {
+            kLoadFile = 1,
+            kSaveToWavetables,
+            kResynthesize,
+            kBrowseLibrary
+        };
+
+        void showTableMenu()
+        {
+            juce::PopupMenu menu;
+            menu.addItem (kLoadFile, "Load Wavetable File...");
+            menu.addItem (kSaveToWavetables, "Save to Wavetables");
+            menu.addSeparator();
+            menu.addItem (kResynthesize, "Synthesize Preset to Table");
+            menu.addSeparator();
+            menu.addItem (kBrowseLibrary, "Browse Library");
+
+            // Anchored on the view, because that is what was right-clicked - the
+            // library menu's own bar is a strip at the top edge and a menu there
+            // for a click down here would read as belonging to the wrong thing.
+            // The launch and the lifetime guard are showBarMenu's; see its banner.
+            showBarMenu (*this, std::move (menu), this,
+                         [] (WaveView& v, int result)
+                         {
+                             switch (result)
+                             {
+                                 case kLoadFile:          v.chooseTableFile();      break;
+                                 case kSaveToWavetables:  v.saveToWavetables();     break;
+                                 case kResynthesize:      v.resynthesizeToTable();  break;
+                                 case kBrowseLibrary:     v.browse();               break;
+                                 default: break;
+                             }
+                         });
+        }
+
+        void chooseTableFile()
+        {
+            // A .vitaltable is the library's own format and a .wav is what
+            // almost every third-party table ships as - the two loadTable()
+            // already knows how to read, so the picker offers exactly those.
+            chooser_ = std::make_unique<juce::FileChooser> (
+                "Load a wavetable",
+                ErraSynthAudioProcessor::erraSynthWavetablesDir(),
+                "*.wav;*.vitaltable");
+
+            juce::Component::SafePointer<WaveView> safe (this);
+            chooser_->launchAsync (juce::FileBrowserComponent::openMode
+                                       | juce::FileBrowserComponent::canSelectFiles,
+                                   [safe] (const juce::FileChooser& fc)
+                                   {
+                                       if (safe == nullptr)
+                                           return;
+                                       const juce::File file = fc.getResult();
+                                       if (file.existsAsFile())
+                                           safe->loadTable (file);
+                                   });
+        }
+
+        void saveToWavetables()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            auto* table = proc_.engine().getWavetable (osc_ - 1);
+            if (creator == nullptr || table == nullptr)
+                return;
+
+            // The library's own folder, because that is what the arrows, the
+            // name menu and the browser above all read: a table saved anywhere
+            // else would be saved out of reach.
+            auto dir = ErraSynthAudioProcessor::erraSynthWavetablesDir();
+            if (! dir.isDirectory())
+                dir.createDirectory();
+
+            juce::String stem = juce::String (table->getName()).trim();
+            if (stem.isEmpty())
+                stem = "Untitled";
+            // The name is also what the library shows and the frame bar prints,
+            // so it may not be able to name a folder or a sibling.
+            stem = juce::File::createLegalFileName (stem);
+
+            // Never overwrite. This has no name field and no overwrite prompt,
+            // and silently replacing a library entry is a way to lose work that
+            // cannot be undone - so a collision takes the next free suffix and
+            // the trace says which one landed.
+            juce::File file = dir.getChildFile (stem).withFileExtension (".vitaltable");
+            for (int n = 2; file.existsAsFile() && n < 1000; ++n)
+                file = dir.getChildFile (stem + " " + juce::String (n))
+                           .withFileExtension (".vitaltable");
+
+            if (! file.replaceWithText (juce::String (creator->stateToJson().dump())))
+                return;
+
+            // The scan is cached on first use, and the whole point of saving
+            // into the library is that the new file is reachable - so the cache
+            // is dropped rather than left to age.
+            scanned_ = false;
+            tables_.clear();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtsave  osc " + juce::String (osc_) + "  file "
+                                + file.getFileName());
+        }
+
+        // Vital's own resynthesis (wavetable_edit_section.cpp:683-706): play the
+        // current patch and cut a table from the result. Four seconds at note 16
+        // are its numbers, not tunables - the note sets the window the pitch
+        // tracker is given and the length is what the tracker needs to settle.
+        void resynthesizeToTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            constexpr float kSeconds = 4.0f;
+            constexpr int kNote = 16;
+
+            const int sampleRate = proc_.engine().getSampleRate();
+            if (sampleRate <= 0)
+                return;
+
+            const int totalSamples = juce::roundToInt ((float) sampleRate * kSeconds);
+            if (totalSamples <= 0)
+                return;
+
+            std::vector<float> audio ((size_t) totalSamples, 0.0f);
+            proc_.engine().renderAudioForResynthesis (audio.data(), totalSamples, kNote);
+
+            creator->clear();
+            creator->initFromAudioFile (audio.data(), totalSamples, sampleRate,
+                                        WavetableCreator::kPitched, FileSource::kWaveBlend);
+            creator->setName ("Resynthesize");
+
+            // The pitch tracker's window is one cycle of the note it was played
+            // at; without this it keeps the default 2048-sample window and
+            // tracks a different harmonic than the one the note names.
+            if (auto* group = creator->getGroup (0))
+                if (auto* source = dynamic_cast<FileSource*> (group->getComponent (0)))
+                    source->setWindowSize ((double) sampleRate
+                            / (double) vital::utils::midiNoteToFrequency ((vital::mono_float) kNote));
+
+            creator->render();
+
+            // The engine bumps its table version, so syncFromEngine() rebuilds
+            // the picture; the shown-frame guard is cleared too because the new
+            // table can land on the same frame count as the old one.
+            shownVersion_ = -1;
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtresynth  osc " + juce::String (osc_) + "  samples "
+                                + juce::String (totalSamples));
+        }
+
         void scrubTo (float x)
         {
             if (shownFrames_ <= 1 || plot_.getWidth() <= 1.0f)
@@ -1374,6 +1545,9 @@ namespace osui
         std::vector<float> fftBuffer_;
         std::vector<juce::File> tables_;
         bool scanned_ = false;
+        // Held, not created on the stack: launchAsync() returns immediately and
+        // the browser is still reading this object when it does.
+        std::unique_ptr<juce::FileChooser> chooser_;
         WavetableBar bar_ { kAccentOsc.base };
 
         // The view switch, sitting on the plot's bottom-left corner the way
