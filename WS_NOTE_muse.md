@@ -1082,9 +1082,43 @@ worktree **共享**的，而旧脚本末尾的 md5 **只校验它自己刚写过
   先例，不为此引入 `AlertWindow`。
 - **`OPEN` 用 `revealToUser()` 而不启动编辑器**：关联程序是用户的决定，且 reveal 在没有关联时仍有效。
 
-### 验证链
+### 验证链（全部实跑）
 
-单 TU 3/3（`ControlServer_Read/Write/Generate.cpp`）→ 离线断言 **424/424** → 增量构建 → 抓图 → 装机。
+| 步骤 | 结果 |
+|---|---|
+| 单 TU 语法检查 | **3/3 OK**（`ControlServer_Read/Write/Generate.cpp`）|
+| 离线断言 | **424/424 PASS**（原 377，本轮 +47）|
+| 增量构建 | exit 0，**0 error**。首轮 1 个 `warning C4267` 来自 `D:\vital\...\modulation_manager.cpp`（**不是本线代码**），因快进带入新 vital patch 而重编；**第二次构建 0 warning**（`ninja: no work to do`）|
+| 抓图 | 设置区第三行 `notes: empty - the agent writes here when it learns something about you` + `OPEN` / `CLEAR`，与上面两行左对齐 |
+| 注入端到端 | 本地探针桩截获请求体：**22 个工具**（含 `read_note`/`write_note`），system prompt 顺序 `persona(0) < notes(3147) < index(3776) < live(4128)`，笔记原文完整出现 |
+| 写入端到端 | 桩返回一次 `write_note` 调用 → 文件被创建（内容 `\nZZWROTE the user calls it a wobble bass\n`），UI 同步变成 `notes: 2 lines` |
+| 装机 | `ERRA_INSTALL_SLOT=muse` → **5/5 OK**，槽 `muse` = `ws/agent-preset @ 0fe1c11` |
+
+提交 **`0fe1c11`**（5 files, +614 −29）。
+
+### 装机：本轮首次走 muse 槽
+
+装机点当时被 **main 占着**（`INSTALLED.json` 记 `installed_at 2026-10-04T19:00:56`），按新约**分槽共存**：
+
+```
+ERRA_INSTALL_SLOT=muse ERRA_BUILD_TREE="D:/osb-ws_agent-preset" bash sync-build.sh
+```
+
+落到：
+
+- flat dir：**`D:/errasynth-muse/`** —— main 的 `D:/errasynth` 未被触碰
+- bundle：**`.../VST3/ErraSynth-muse.vst3/`** —— main 的 `ErraSynth.vst3` 未被触碰
+- `backup -> (nothing installed yet, skipped)`：muse 槽是新建的，没有旧物可备份
+
+**宿主里从此有两个插件**：`ErraSynth`（main）和 `ErraSynth-muse`（本线）。
+要接管共享槽才用 `ERRA_OVERWRITE_FOREIGN=1`（会先备份，汇报里要说明盖了谁）。
+
+### 本轮新增的 `_ws` 工具
+
+- `_ws/_notes_probe.py`：一次性 OpenAI 兼容桩，**把请求体写到文件** —— 现成的 `_ai_stub_server.py`
+  只记 method / auth / model / tools，看不到 body，而"笔记有没有进 system message"正是一个
+  关于 body 的问题。`PROBE_WRITE=1` 时第一轮返回一次 `write_note` 调用，用来验写入闭环。
+- `_ws/_notes_fixture.md`：注入验证用的两行假笔记。
 
 ### 踩到的坑
 
