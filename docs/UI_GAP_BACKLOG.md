@@ -32,14 +32,14 @@
 | O-1c | **覆盖层里那一份**「未接的边角」（**不是** O-4）。实测后的真实清单是 **3 个死控件 + 1 处菜单耦合 + 2 处配色**，不是原先写的「2 项 + 6 helper」：① `saveAsWavetable()` 找 `FullInterface`，无则**静默**；② `exit_button_`（✕）**台账漏记**，同样找 `FullInterface`；③ `resynthesizeToWavetable()` 找 `SynthGuiInterface`（本产品的 `ErraSynthAudioProcessorEditor` **本身**就是 `SynthGuiInterface`，所以它靠树就能走通 —— 但宿主改为**直接交 synth**，因为宿主手上那个才是权威）；④ **`SynthSection::showPopupSelector` 也找 `FullInterface`** —— 这才是 ①②③ **点都点不到**的原因（菜单按钮点了什么都不弹，静默）；⑤⑥ 两处 overlay 配色守卫（`wavetable_component_overlay.cpp:27`、`wave_source_overlay.cpp:112`）。⚠ 与 O-4 是**两处不同的菜单**：O-4 是自研 OSC 页波表图的右键菜单（已做），这里是 vital 编辑器**内部**那条按钮链 | `/d/vital/src/interface/editor_sections/wavetable_edit_section.cpp:86-97/408-419/688-713`、`synth_section.cpp:116-160`、`wavetable/overlays/*.cpp` | 中 | P3 | ✅ **已修**（两个新钩子 `SynthSection::hostPopupSelector` + `WavetableEditSection::setHostSynth/setHostSaveWavetableCallback/setHostCloseCallback`；宿主用原生 `juce::PopupMenu` 弹在按钮旁 —— 与 O-4 同一套观感。**实测 3/3 PASS**，见下） |
 
 | O-2 | ~~**`transpose_quantize` 表达不了取值**：参数表里它是 `0..8191` 且 `string_lookup == nullptr`（`synth_parameters.cpp:519`），而 `isSwitch`/`isChoice` 都要求有字符串表（`ControlWidgets.h:173-181`）⇒ 落进 `KnobCell`，成了「0..8191 的旋钮」~~ | `src/interface/editor_components/transpose_quantize.*` | 新控件 | P1 | ✅ **已修**（`QuantizeCell`/`QuantizeCallOut`，几何照搬 vital、类不搬；实测点 0/4/7 + Global Snap 写到 **4241**） |
-| O-3 | ~~**没有 Text to Wavetable**（vital：`ttwt_` 文本输入 + `ttwt_settings_` 语言菜单 + `ttwt_error_text_`，`oscillator_section.cpp:465-492`）。`grep -rni "ttwt" Source/ui/` 零命中。**它需要联网**（错误文案就是 "Check internet connection"）⇒ 要不要搬是产品决定~~ ⚠ **"需要联网"只对 vital 那份实现成立，不是这个功能的性质**：上游的 URL 前缀与 Firebase 凭据**本身就是空串**（`oscillator_section.cpp:137`、`authentication.h:59-61`）⇒ 它**发布版也永远只回那句错误文案**。本产品改用 **Windows 自带的 SAPI**（`ISpVoice` + `ISpStream`）在本地渲染句子，不联网、不加第三方库、不增安装包体积（`sapi.lib` 只带进 GUID 数据，见下「无新增 DLL 依赖」） | `src/interface/editor_sections/oscillator_section.cpp:465-492`；自研落点 `Source/ui/SapiSpeech.{h,cpp}` + `Visualisers.h`(`WaveView`) | 独立立项 | P2 | ✅ **已修**（`a22145c`）—— 每个振荡器的选择条下加 16px 文本条，回车 → 后台线程合成 → `initFromAudioFile(..., kTtwt, ...)`。**真手势 + 两条独立量测实测 PASS**，见下 |
+| O-3 | ~~**没有 Text to Wavetable**（vital：`ttwt_` 文本输入 + `ttwt_settings_` 语言菜单 + `ttwt_error_text_`，`oscillator_section.cpp:465-492`）。`grep -rni "ttwt" Source/ui/` 零命中。**它需要联网**（错误文案就是 "Check internet connection"）⇒ 要不要搬是产品决定~~ ⚠ **"需要联网"只对 vital 那份实现成立，不是这个功能的性质**：上游的 URL 前缀与 Firebase 凭据**本身就是空串**（`oscillator_section.cpp:137`、`authentication.h:59-61`）⇒ 它**发布版也永远只回那句错误文案**。本产品改用 **Windows 自带的 SAPI**（`ISpVoice` + `ISpStream`）在本地渲染句子，不联网、不加第三方库、不增安装包体积（`sapi.lib` 只带进 GUID 数据，见下「无新增 DLL 依赖」） | `src/interface/editor_sections/oscillator_section.cpp:465-492`；自研落点 `Source/ui/SapiSpeech.{h,cpp}` + `Visualisers.h`(`WaveView`) | 独立立项 | P2 | ✅ **已修**（`a22145c`；入口于 `f3a7ae6` 改为右键菜单浮层）—— 波表图右键 → **Text to Wavetable...** → 浮层输入 → 回车 → 后台线程合成 → `initFromAudioFile(..., kTtwt, ...)`。**真手势 + 两条独立量测实测 PASS**，见下 |
 | O-4 | ~~**没有波表文件操作，也没有波表图右键菜单**~~ | `src/interface/editor_components/wavetable_3d.cpp:273`（右键菜单）| 中 | P2 | ✅ **已修**（`WaveView` 右键 → Load Wavetable File… / Save to Wavetables / Synthesize Preset to Table / Browse Library；实测三项） |
 | O-5 | ~~**滤波器 model/style 只能逐级步进，没有跳转菜单**：名条 ◀▶ 走 `step()`（跨 model 回绕），vital 有 `FilterSection::setFilterSelected(menu_id)` 的 model+style 子菜单。是 O-0 的另一半——补 claim 只去掉重复，不给出「直接选」~~ | `src/interface/editor_sections/filter_section.cpp:502` | 小 | P2 | ✅ **已修**（名条 `onBrowse` → `chooseModel()`，model 一级 / style 二级；实测点选写到 (2,1)） |
 | **O-6** | **波表图没有拖放导入**（2026-10-04 复查**新发现**，旧审计只字未提）。vital 的 `Wavetable3d` **自己是 `FileDragAndDropTarget`**：拖 `.wav` 到图上 → `fileDragEnter/Move` → `updateDraggingPosition(x,y)` 按 y 划**三个投放区**（上 3/8 = `kWavetableSplice`、中 = `kVocoded`、下 3/8 = `kPitched`），落下时 `audioFileLoaded` → `listener->loadAudioAsWavetable(name, stream, drag_load_style_)`，并渲染 `import_overlay_` + 三段文字。我们只有**编辑器级**的 `ErraSynthEditor::filesDropped`，而它把音频文件送进 **sample 槽**（`proc_.loadSampleFile`，是 `SampleViewer` 的行为）⇒ **丢到 OSC 波表图上不会变成波表**。⚠ 波表**编辑器**里补不了：`WaveSourceEditor::audioFileLoaded` 只写 `dragging_audio_file_ = false;`，什么都不导 | `src/interface/editor_components/wavetable_3d.{h,cpp}:129/261-300/700-720`、`wavetable_creator.h`（`AudioFileLoadStyle`）| 中 | P2 | ✅ **已修**（`690140c`）—— `WaveView` 自己实现 `FileDragAndDropTarget`，按 `plot_` 的 y 划三区。**真 OLE 拖放实测 PASS**，见下 |
 | **O-7** | **波表右键没有 Copy / Paste / Initialize**（vital 右键 7 项，我们 4 项）。旧审计把这 3 项**主动判为「属编辑不属文件操作」而排除**；按「零遗漏」口径它们是缺口。`respondToMenuCallback` 侧：`kCopy` → `stateToJson()` 进**系统剪贴板**；`kPaste` → 从剪贴板读回（`hasMatchingSystemClipboard()` 校验）；`kInit` → `loadDefaultWavetable()`。`grep -rn '"Copy"\|"Paste"\|"Initialize"' src/interface/wavetable/` **零命中** ⇒ vital 的编辑器里也补不了，只有 OSC 页右键一条路。⚠ 部分绕行：`kInit` 的等价物能从波表库浏览里选 `Init.vitaltable`；Copy/Paste 没有等价物 | `src/interface/editor_components/wavetable_3d.cpp:261-278`、`:618-660` | 小 | P3 | ✅ **已修**（`690140c`）—— 右键加 Copy / Paste（有匹配才出现）/ Initialize。**5 轴实测 PASS**，见下 |
 | **O-8** | **`distortion_phase` 常显**（旧审计已记为「形态差异」，仍未修）。vital：构造即 `setVisible(false)`，再由 `setDistortionPhaseVisible(SynthOscillator::usesDistortionPhase(type))` 按**失真类型**开关 —— 只有 `kSync / kFormant / kQuantize / kBend / kSqueeze / kPulseWidth` 6 型需要它。我们是 `PanelLayouts.h:158` 的**静态条目**（MORPH 组 7 项、其余组 6 项）⇒ 对不需要的类型是个**转了没反应**的旋钮。修法要动 MORPH 网格：**跳过隐藏格**而不是留空 | `src/interface/editor_sections/oscillator_section.cpp:356-361/982/1087/1302`、`src/synthesis/producers/synth_oscillator.cpp:1198` | 中 | P2 | ✅ **已修**（`690140c`）—— `ModuleTrain` 按 `distortion_type` 条件显隐，**13/13 类型实测 PASS**，见下。⚠ 只留空位不重排（`layoutRow` 按 `size()` 计数） |
 
-已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、**波表库浏览（帧条 ◀▶ + 点名单弹分组菜单）**、**双击波表图开编辑器**、**`destination` 的滤波列 chips**、**滤波器 model/style 的逐级步进 + 点名单弹 model/style 两级菜单**（O-5 已补）、**`transpose_quantize` 的 12 键音阶键盘 + Global Snap**（O-2 已补）、**波表图右键的文件菜单**（O-4 已补）、**波表图的拖放导入三分区**（O-6 已补）、**波表右键的 Copy / Paste / Initialize**（O-7 已补）、**`distortion_phase` 按失真类型条件显隐**（O-8 已补）、**波表图上的 Text to Wavetable 文本框（本地 SAPI，不联网）**（O-3 已补）、**vital 的两个纯视觉件 `UnisonViewer`/`SpreadVisualizer`**（vital 自己就 `setInterceptsMouseClicks(false,false)`，才算视觉缺口不算交互缺口）。
+已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、**波表库浏览（帧条 ◀▶ + 点名单弹分组菜单）**、**双击波表图开编辑器**、**`destination` 的滤波列 chips**、**滤波器 model/style 的逐级步进 + 点名单弹 model/style 两级菜单**（O-5 已补）、**`transpose_quantize` 的 12 键音阶键盘 + Global Snap**（O-2 已补）、**波表图右键的文件菜单**（O-4 已补）、**波表图的拖放导入三分区**（O-6 已补）、**波表右键的 Copy / Paste / Initialize**（O-7 已补）、**`distortion_phase` 按失真类型条件显隐**（O-8 已补）、**波表图右键菜单的 Text to Wavetable 浮层（本地 SAPI，不联网）**（O-3 已补）、**vital 的两个纯视觉件 `UnisonViewer`/`SpreadVisualizer`**（vital 自己就 `setInterceptsMouseClicks(false,false)`，才算视觉缺口不算交互缺口）。
 
 ### ★★ 2026-10-04 二次复查：「OSC 交互完全没遗漏了吗」→ **不是**
 
@@ -48,7 +48,7 @@
 | 口径 | 结论 |
 |---|---|
 | **参数覆盖** | ✅ **29/29 完整**。重跑 `python tools/param_coverage.py`：`DRAWN IN 'MORE' 22`，**22 条全是 `compressor`(1) / `filter`(13) / `sub`(8)，一条 `osc_*` 都没有** |
-| **可交互功能** | ✅ **已闭合**：O-6（拖放导入）、O-7（Copy/Paste/Initialize）、O-8（`distortion_phase` 常显）于 `690140c`，O-3（Text to Wavetable）于 `a22145c` —— 全部真手势实测（见下节）。⚠ 复查时那句「O-3 需联网、是产品决定」**作废**：需联网的是 vital 的实现（且上游凭据为空 ⇒ 它自己也做不到），本产品用系统 SAPI 本地合成，联网这一条不成立 |
+| **可交互功能** | ✅ **已闭合**：O-6（拖放导入）、O-7（Copy/Paste/Initialize）、O-8（`distortion_phase` 常显）于 `690140c`，O-3（Text to Wavetable）于 `a22145c`、入口改为菜单浮层于 `f3a7ae6` —— 全部真手势实测（见下节）。⚠ 复查时那句「O-3 需联网、是产品决定」**作废**：需联网的是 vital 的实现（且上游凭据为空 ⇒ 它自己也做不到），本产品用系统 SAPI 本地合成，联网这一条不成立 |
 
 复查方法：**从 vital 源码正向枚举**（`oscillator_section.cpp` 构造的 34 处 `add*` +
 `oscillator_advanced_section.cpp` + `wavetable_3d.cpp`），逐个对照，**不信 12:45 那份旧表** ——
@@ -307,23 +307,63 @@ trace：`wtdrop osc 1 file <name> zone <zone> samples <n>` / `wtcopy osc 1 bytes
 > **不在 Muse 线冲突面**（那条线改 `AiPage.h` / `ErraSynthEditor.{h,cpp}` / `CMakeLists.txt`），
 > 所以这三件不加深后续合并冲突。
 
-### O-3 实现（2026-10-04，`a22145c`）—— 系统语音，真手势实测
+### O-3 实现（2026-10-04，`a22145c` → 入口 `f3a7ae6`）—— 系统语音，真手势实测
 
-复现：`python _ws/_osc_o3.py`（打字 → 合成 → 波表）／`python _ws/_osc_o3_frame.py`
-（在波表图上真点击 scrub 帧 + 两条独立量测）／`python _ws/_vst3_load.py`（**装机 VST3** 的可加载性与依赖面）。
-画面：`_ws/shots_o3/`（含 `pair_osc3.png` 的改动前后对比）、`_ws/shots_o3frame/`。
+复现：`python _ws/_osc_o3.py`（右键菜单 → 浮层 → 合成 → 波表）／
+`python _ws/_osc_o3_frame.py`（同一入口 + 在波表图上真点击 scrub 帧 + 两条独立量测）／
+`python _ws/_vst3_load.py`（**装机 VST3** 的可加载性与依赖面）。
+画面：`_ws/shots_o3/`（含 `o3_pair.png` 四格：菜单 / 空浮层 / 有字浮层 / 换表后）、
+`_ws/shots_o3frame/`。
 
 | 项 | 落点 | 验收数据（真手势 → 从引擎/系统观测面读数） |
 |---|---|---|
-| 文本框存在 | `Visualisers.h` 构造 + `syncFromEngine()` 发 `ttwt  screen x y w h` | OSC3 的框落在 `(673, 222, 248, 16)`；三个振荡器各发一条 |
-| 字符进框 | 真点击落焦 + 逐字符 `WM_CHAR` | 框内亮度 `148.91 → 173.86`（变了）⇒ 「你好世界」在框里（对比图右侧可见）|
-| 全链通 | `erraSapiSynthesizeWav`（后台）→ `importWavBytes` → `initFromAudioFile(..., kTtwt, ...)` | `wtttw  osc 3  bytes 75640  name TTWT`；名条 `Init`→`TTWT`；caption `FRAME 1 / 257` |
-| **表里有内容** | 在图上真点击 scrub 帧（`scrubTo`：`rel = (x-plot_.getX())/plot_.getWidth()`）| 帧 1/129/221 的**墨迹 y 标准差** = `1.12 / 4.69 / 1.12` px |
-| **两条量测一致** | 同一次运行 dump 出 `spoken.wav`，逐 100ms RMS 独立算一遍 | 帧 1 ↔ bucket 0 `rms 1`（静音）、帧 129 ↔ bucket 8 `rms 1558`（有声）、帧 221 ↔ bucket 14 `rms 0`（尾静音）—— 三点全「agree」 |
+| 入口在菜单里 | 右键波表图 → `WaveView::mouseDown` 的 `isPopupMenu()` 分支 → `showTableMenu()` | 菜单弹出（`350x297`，7 行）；`Text to Wavetable...` 在 `Initialize` 与 `Synthesize Preset to Table` 之间 |
+| 浮层按需出现 | 菜单项 → `showTextToWavetable()` → `TtwtPrompt` 覆盖 `plot_` | `ttwtprompt  screen x y w h  field x y w h` trace；OSC1 的 field 落在 `(158, 264, 230, 22)`（逻辑） |
+| 字符进框 | 真点击落焦（浮层自带 focus）+ 逐字符 `WM_CHAR` | 框内亮度 `153.97 → 165.87`（空框 vs 有字，**同框相比**）⇒「你好世界」在框里 |
+| 全链通 | `erraSapiSynthesizeWav`（后台）→ `importWavBytes` → `initFromAudioFile(..., kTtwt, ...)` | `wtttw  osc 1  bytes 75640  name TTWT`；名条 `Init`→`TTWT`；caption `FRAME 1 / 257` |
+| **表里有内容** | 在图上真点击 scrub 帧（`scrubTo`：`rel = (x-plot_.getX())/plot_.getWidth()`）| 帧 0/128/220 的**墨迹 y 标准差** = `0.82 / 4.20 / 0.82` px |
+| **两条量测一致** | 同一次运行 dump 出 `spoken.wav`，逐 100ms RMS 独立算一遍 | 帧 0 ↔ bucket 0 `rms 1`（静音）、帧 128 ↔ bucket 8 `rms 1558`（有声）、帧 220 ↔ bucket 14 `rms 0`（尾静音）—— 三点全「agree」 |
+| 浮层会收掉 | 回车提交后自收；Esc 收；点别处收 | 换表后的截图里浮层已不在，波形区恢复且已是 TTWT 的帧 |
 | 等价性 | C++ 桥 vs 上一轮已验证的 **Python 探针**输出 | 同一句话、同一台机器 ⇒ `md5 9575b5d611ea0a6e4ac0f5807548815f`，`cmp` **逐字节相同**（75640 B，含 44 B RIFF 头 + 75594 B data）|
 | 装机 VST3 | `_vst3_load.py` 加载**已装机** bundle + 问工厂 | 加载成功、`GetPluginFactory` 导出、`countClasses = 3`、`release()` 归零；4 个 SAPI GUID 与 `CoInitializeEx`/`CoCreateInstance` **都在镜像里** |
 | **无新增依赖** | 与 `sync-build.sh` 安装前的备份比**导入表** | 41 → 41 个 DLL，**对称差为空**；`sapi.dll` **不是**导入项（GUID 由 `sapi.lib` 作数据带进、COM 运行期查注册表）⇒ 改这条链接**不会**让 DAW 少一个能加载的理由 |
-| 描述符未变 | 与备份的 `moduleinfo.json` 比 | `md5 a5ea3741a006b829a8a846f784673a5b`，**逐字节相同**（3 个类、CID 与 0.4.0 一致）|
+| 描述符未变 | 与备份的 `moduleinfo.json` 比 | 1414 B、Version 0.4.0、3 个类；**`f3a7ae6` 装机后重验：与改动前逐字节相同**（本轮 `CMakeLists.txt` 另有他人改动，故这条重跑过）|
+
+**★ 入口修订（`f3a7ae6`）—— 从常驻文本框改成菜单浮层**
+
+第一版（`a22145c`）在每个振荡器的选择条下放了一条**常驻**的 16px 文本框，等于把波表图
+131px 里的 16px 永久让给一个绝大多数时候是空的控件。erra 的判断是「这个不算常用功能」——
+于是改成**只有菜单要它的时候才出现**的浮层，右键菜单成为唯一入口（顺带把 `plot_` 从 79px
+还给 95px，`kTtwtH` 与 `topInset_` 里那一段一起删掉）。
+
+**为什么是自绘浮层，不是 `juce::CallOutBox` / `AlertWindow`**：那两个都挂在桌面上，而**桌面
+组件不继承编辑器的 LookAndFeel**（`ErraSynthEditor.cpp:1625` 是 `setLookAndFeel(&laf_)` 设在
+编辑器自身、不是全局），所以它们会以 juce 默认的 V4 浅色皮肤出现在一片近黑的面板上。
+自绘的 `paint()` 没有这个问题，而且作为子组件它随视图一起销毁、不会活过视图。
+**这个判断当场就有旁证**：右键菜单自己正是桌面窗口，实测渲染为**浅色**（见 `shots_o3/10_menu.png`）——
+同一个坑，菜单那边是既有的、本轮没去动。
+
+**两个坑（第一个只在运行时暴露，第二个编译期就报）**：
+
+1. **`visibilityChanged()` 是在 `setVisible()` 内部同步调用的**，此时组件还没经由 peer
+   变成 "showing"，直接 `grabKeyboardFocus()` 是**空操作** —— 浮层会起来却没有光标，
+   看起来像「输入框坏了」。⇒ 聚焦必须**延后一个消息**（`MessageManager::callAsync` +
+   `Component::SafePointer`）。这也是为什么"回车能出表"这条链里，焦点这一步不能省。
+2. **`juce::Component` 没有 `hide()`**（那是别的框架的写法），是 `setVisible(false)`。
+   编译器直接报 `C2039: "hide": 不是 ... 的成员`，不会静默。
+
+**三处交互细节（都写在代码注释里了）**：右键弹菜单前先收掉浮层；浮层可见时点别处
+**只收浮层、不 scrub 帧**（否则会移动用户看不见的那张表）；Esc 关闭、回车提交后自收，
+调用方不必管。
+
+**验收脚本的一个自省**：`_osc_o3.py` 原来把「before」截图放在**右键之前**，于是
+「字段像素变化」比的其实是**波表图的一角 vs 输入框**——结论对（字符确实进框了），
+但推理不成立。改成在**浮层出现后、打字前**拍空框，同框相比才是那条判据该有的样子。
+
+**菜单项定位为什么不写死比例**：菜单项高、分隔高、总高都由 juce 的 LookAndFeel 与显示器
+缩放决定，写死一个比例在换机器/换 DPI 后必错。脚本改成**从截图的文字行剖面量**（菜单是
+深底浅字，一行文字就是一段连续的亮像素），并且**从底部数第 3 行**取目标 —— 这样剪贴板里
+恰好有波表、菜单多出一个 `Paste` 项时，索引自动跟着走，不需要分支。
 
 **架构纪律（与 O-1c 同源）**：SAPI 走 **plain-C++ seam + 独立 TU**（`SapiSpeech.{h,cpp}`），
 理由与既有的 `WavetableFaultTrap` 一模一样 —— `<sapi.h>` 会拖进 `<windows.h>`，其 GDI `Rectangle`
