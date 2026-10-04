@@ -359,6 +359,163 @@ namespace osui
         Zone* name_ = nullptr;
     };
 
+    // ---- O-3: the sentence field the table menu opens ----------------------
+    //
+    //  An overlay, not a strip. The field is only ever wanted in the moment
+    //  the menu has just asked for it, and a permanent one costs the picture
+    //  16px of its 131 to say nothing the rest of the time. Vital draws its own
+    //  over the wavetable picture (ttwt_overlay_ / ttwt_,
+    //  oscillator_section.cpp:465-492) for the same reason: the field is about
+    //  the picture underneath it, so it belongs on top of it, not beside it.
+    //
+    //  Self-drawn rather than a juce::CallOutBox or an AlertWindow - both are
+    //  added to the desktop, and a desktop component does not inherit the
+    //  editor's LookAndFeel (ErraSynthEditor.cpp:1625 sets it on the editor, not
+    //  globally), so either would come up in the stock V4 light skin on a
+    //  near-black panel. Its own paint() has no such problem, and being a child
+    //  means it dies with the view rather than outliving it.
+    class TtwtPrompt : public juce::Component
+    {
+    public:
+        //  Handed the trimmed, non-empty sentence. Committing hides the prompt,
+        //  so the caller never has to put it away itself.
+        std::function<void (const juce::String&)> onCommit;
+
+        explicit TtwtPrompt (juce::Colour accent) : accent_ (accent)
+        {
+            field_.setMultiLine (false, false);
+            field_.setReturnKeyStartsNewLine (false);
+            field_.setTextToShowWhenEmpty ("type a sentence, then return",
+                                           osui::kBodyText.withAlpha (0.42f));
+            field_.setFont (osui::labelFont (12.0f));
+            field_.setJustification (juce::Justification::centredLeft);
+            field_.setColour (juce::TextEditor::backgroundColourId,
+                              juce::Colour (kFieldBg));
+            field_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
+            field_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
+            field_.setColour (juce::TextEditor::focusedOutlineColourId,
+                              accent_.withAlpha (0.9f));
+            field_.setColour (juce::TextEditor::highlightColourId,
+                              accent_.withAlpha (0.35f));
+            //  Vital caps the sentence at 100 characters (kMaxTTWTLength,
+            //  oscillator_section.cpp:70). Past that the table is longer than
+            //  anyone will scrub through and the wait is all down to the voice.
+            field_.setInputRestrictions (100);
+            field_.onReturnKey = [this] { commit(); };
+            field_.onEscapeKey = [this] { setVisible (false); };
+            addAndMakeVisible (field_);
+
+            title_.setText ("TEXT TO WAVETABLE", juce::dontSendNotification);
+            title_.setFont (osui::labelFont (9.5f));
+            title_.setColour (juce::Label::textColourId, accent_.withAlpha (0.9f));
+            title_.setJustificationType (juce::Justification::centredLeft);
+            title_.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (title_);
+
+            hint_.setText ("return builds the table      esc closes",
+                           juce::dontSendNotification);
+            hint_.setFont (osui::labelFont (9.5f));
+            hint_.setColour (juce::Label::textColourId,
+                             osui::kBodyText.withAlpha (0.45f));
+            hint_.setJustificationType (juce::Justification::centredLeft);
+            hint_.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (hint_);
+        }
+
+        //  Focus arrives with visibility, so the caller only has to say "show
+        //  it" - a prompt you then have to click into would be a worse field
+        //  than the strip this replaced. Select-all so a second sentence can be
+        //  typed straight over the first.
+        void visibilityChanged() override
+        {
+            if (! isVisible())
+                return;
+
+            field_.selectAll();
+            publishRect();
+
+            //  Deferred by one message: visibilityChanged() runs inside
+            //  setVisible(), and a component that has only just become visible
+            //  is not yet "showing" through its peer - grabKeyboardFocus() on
+            //  such a component is a no-op, and the field would come up with no
+            //  caret at all.
+            juce::Component::SafePointer<TtwtPrompt> safe (this);
+            juce::MessageManager::callAsync ([safe]
+            {
+                if (safe != nullptr)
+                    safe->field_.grabKeyboardFocus();
+            });
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat();
+            g.setColour (osui::kPageBg.withAlpha (0.95f));
+            g.fillRoundedRectangle (r, 4.0f);
+            g.setColour (accent_.withAlpha (0.65f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (9, 7);
+            const int titleH = 12, gap = 5, hintH = 11;
+
+            //  The field sits in the middle of whatever height the picture left
+            //  us, so a single-frame table - which reserves no caption line -
+            //  does not leave the text hugging the top edge.
+            auto col = r.withSizeKeepingCentre (r.getWidth(),
+                                                titleH + gap + kFieldH + gap + hintH);
+            title_.setBounds (col.removeFromTop (titleH));
+            col.removeFromTop (gap);
+            field_.setBounds (col.removeFromTop (kFieldH));
+            col.removeFromTop (gap);
+            hint_.setBounds (col.removeFromTop (hintH));
+
+            //  Published from layout rather than from the view's sync: this is
+            //  only ever on screen after the menu has closed, long after every
+            //  layout has settled, so the stale-origin trap the name pill has to
+            //  dodge does not apply. Sent again from visibilityChanged() because
+            //  the common case - show, at a size that has not changed since the
+            //  last hide - reaches no resized() at all.
+            if (isVisible())
+                publishRect();
+        }
+
+    private:
+        //  The field's screen rectangle, for the test that drives this: it is
+        //  the only place a character can land, and it is not derivable from the
+        //  view's rectangle.
+        void publishRect()
+        {
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("ttwtprompt  screen " + getScreenBounds().toString()
+                                + "  field " + field_.getScreenBounds().toString());
+        }
+
+        void commit()
+        {
+            const juce::String sentence = field_.getText().trim();
+            if (sentence.isEmpty())
+                return;
+
+            //  Hidden first: setVisible(false) runs visibilityChanged() and
+            //  hands focus back, but the sentence is a copy by then and the
+            //  callback is free to put a "Synthesizing..." caption on the
+            //  picture.
+            setVisible (false);
+            if (onCommit)
+                onCommit (sentence);
+        }
+
+        static constexpr int kFieldH = 22;
+        static constexpr juce::uint32 kFieldBg = 0xff1b1e21;   // the old strip's fill
+
+        juce::Colour accent_;
+        juce::TextEditor field_;
+        juce::Label title_, hint_;
+    };
+
     // The wavetable position bar along a WaveView's right edge - the same
     // control Vital hangs off its wavetable's side.
     //
@@ -577,7 +734,8 @@ namespace osui
             setInterceptsMouseClicks (true, true);
             setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
             setTooltip ("Drag left and right to scrub the wavetable frame; "
-                        "click the badge to change the view");
+                        "click the badge to change the view; "
+                        "right-click the picture for the table menu");
             addAndMakeVisible (bar_);
             bar_.onPrev = [this] { step (-1); };
             bar_.onNext = [this] { step (1); };
@@ -586,42 +744,32 @@ namespace osui
             dimension_.onClick = [this] { cycleView(); };
 
             // ---- O-3: Text to Wavetable ---------------------------------
-            //  Vital's oscillator carries a text field on the wavetable picture:
-            //  type a sentence and press return, and the sentence becomes a
-            //  table (oscillator_section.cpp:1050-1077). That implementation
-            //  asks a server for the rendered waveform, and the server's URL
-            //  prefix and Firebase credentials are empty strings *upstream*
-            //  (oscillator_section.cpp:137, authentication.h:59-61) - so as
-            //  shipped, the field can only ever answer "Error rendering speech.
-            //  Check internet connection". This is the same feature without the
-            //  network: the speech engine Windows already ships renders the
-            //  sentence, and the table is built by
+            //  The entry point is the picture's own right-click menu; the field
+            //  it opens is the overlay declared below, shown on demand and gone
+            //  again as soon as the sentence is committed. See TtwtPrompt for
+            //  why it is not a permanent strip.
+            //
+            //  Vital's oscillator carries the same field on its wavetable
+            //  picture: type a sentence and press return, and the sentence
+            //  becomes a table (oscillator_section.cpp:1050-1077). That
+            //  implementation asks a server for the rendered waveform, and the
+            //  server's URL prefix and Firebase credentials are empty strings
+            //  *upstream* (oscillator_section.cpp:137, authentication.h:59-61) -
+            //  so as shipped, its field can only ever answer "Error rendering
+            //  speech. Check internet connection". This is the same feature
+            //  without the network: the speech engine Windows already ships
+            //  renders the sentence, and the table is built by
             //  initFromAudioFile(..., kTtwt, ...) - the very call the drop
             //  gesture above already uses for a vocoded file. Half of Vital's
             //  TTWT was always local; this is that half with a local front end.
-            ttwt_.setMultiLine (false, false);
-            ttwt_.setReturnKeyStartsNewLine (false);
-            ttwt_.setTextToShowWhenEmpty ("Text to Wavetable...",
-                                          osui::kBodyText.withAlpha (0.42f));
-            ttwt_.setFont (osui::labelFont (11.0f));
-            ttwt_.setJustification (juce::Justification::centredLeft);
-            ttwt_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
-            ttwt_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
-            ttwt_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
-            ttwt_.setColour (juce::TextEditor::focusedOutlineColourId,
-                             accent_.base.withAlpha (0.75f));
-            // Vital caps the sentence at 100 characters (kMaxTTWTLength,
-            // oscillator_section.cpp:70). Past that the table is longer than
-            // anyone will scrub through and the wait is all down to the voice.
-            ttwt_.setInputRestrictions (100);
-            ttwt_.onReturnKey = [this] { synthesizeFromText(); };
-            ttwt_.onEscapeKey = [this] { ttwt_.clear(); ttwt_.giveAwayKeyboardFocus(); };
-            addAndMakeVisible (ttwt_);
+            addChildComponent (prompt_);
+            prompt_.onCommit = [this] (const juce::String& sentence)
+                               { synthesizeSentence (sentence); };
 
-            // Both strips are above the caption, so both count: the caption has
-            // to clear the selector bar *and* the text field to sit under the
-            // right picture (EngineView::paint honours this).
-            topInset_ = kBarH + 2 + kTtwtH + 2;
+            // The selector bar is the only strip now, so it alone is what the
+            // caption has to clear to sit under the right picture
+            // (EngineView::paint honours this).
+            topInset_ = kBarH + 2;
             syncFromEngine();
         }
 
@@ -631,15 +779,6 @@ namespace osui
             // needs its rectangle on every sync, including the single-frame
             // tables and the SP path that return below.
             bar_.publishNameRect();
-
-            // O-3: and the text field's rectangle, for the same reason the bar
-            // publishes its own - a child with no layout entry is not derivable
-            // from the view's rectangle by a test, and this one is not even the
-            // last strip under the bar. Sent from here rather than from
-            // resized() because at layout time the screen origin is not settled
-            // yet; see the badge's note in resized() for what that costs.
-            if (moddrag::traceEnabled() && isShowing() && ttwt_.isShowing())
-                moddrag::trace ("ttwt  screen " + ttwt_.getScreenBounds().toString());
 
             // The view mode is read first, before any early return: which
             // picture gets drawn is a property of the control, not of the
@@ -826,14 +965,6 @@ namespace osui
             bar_.setBounds (r.removeFromTop (kBarH));
             r.removeFromTop (2);
 
-            // O-3's Text to Wavetable field, directly under the selector bar and
-            // above the caption, so the two strips that are about *the table*
-            // read as one header and the picture keeps the rest. It costs the
-            // waveform 16px of 131; measured against the alternative (a dialog
-            // that covers the picture it is about) that is the cheap one.
-            ttwt_.setBounds (r.removeFromTop (kTtwtH));
-            r.removeFromTop (2);
-
             // Only reserve the caption line when there is a caption to draw.
             // A single-frame table leaves it empty, and those 11px go to the
             // picture instead of to a blank strip.
@@ -850,6 +981,12 @@ namespace osui
             // back: `plot_` is the whole remaining box, exactly as it was before
             // the bar existed.
             plot_ = r.toFloat();
+
+            // O-3's sentence field covers the picture rather than taking a strip
+            // of it: it is visible only while the menu has just asked for it, so
+            // it can afford to sit on top of the thing it is about, and the
+            // waveform keeps every pixel the rest of the time.
+            prompt_.setBounds (plot_.toNearestInt());
 
             const int bw = 26, bh = 13;
             dimension_.setBounds ((int) plot_.getX() + 2, (int) plot_.getBottom() - bh - 2,
@@ -875,7 +1012,18 @@ namespace osui
             // without this there is no way to bring one in or take one out.
             if (e.mods.isPopupMenu())
             {
+                prompt_.setVisible (false);   // the menu is the next thing on screen
                 showTableMenu();
+                return;
+            }
+
+            // O-3: a press anywhere outside the sentence prompt puts the prompt
+            // away, and does only that. The press is aimed at dismissing the
+            // thing covering the picture, so letting it ALSO scrub a frame
+            // behind the prompt would move the table the user cannot see.
+            if (prompt_.isVisible())
+            {
+                prompt_.setVisible (false);
                 return;
             }
 
@@ -1863,18 +2011,19 @@ namespace osui
         }
 
         // ---- O-3: Text to Wavetable -----------------------------------------
-        //  The field itself is on the view (see the constructor); this is the
-        //  menu's way in, for a user who went looking in the same place Vital
-        //  puts it (wavetable_3d.cpp:273).
+        //  The menu's way in. The field itself is the overlay declared above and
+        //  is shown only while it is wanted, so this is show-and-focus rather
+        //  than a dialog. It is now the only entry point, which is why the
+        //  picture's right-click menu carries it in the same place Vital puts
+        //  its own (wavetable_3d.cpp:273).
         void showTextToWavetable()
         {
-            ttwt_.grabKeyboardFocus();
-            ttwt_.selectAll();
+            prompt_.setVisible (true);
+            prompt_.toFront (false);
         }
 
-        void synthesizeFromText()
+        void synthesizeSentence (const juce::String& sentence)
         {
-            const juce::String sentence = ttwt_.getText().trim();
             if (sentence.isEmpty() || ttwtBusy_)
                 return;
 
@@ -1886,7 +2035,6 @@ namespace osui
             }
 
             ttwtBusy_ = true;
-            ttwt_.setEnabled (false);
             setCaption ("Synthesizing...");
             repaint();
 
@@ -1918,7 +2066,6 @@ namespace osui
         void synthesisFinished (unsigned char* data, unsigned int size, bool ok)
         {
             ttwtBusy_ = false;
-            ttwt_.setEnabled (true);
 
             // Copied out before the free, so the wav the worker produced does not
             // have to outlive the message that hands it over.
@@ -2072,9 +2219,10 @@ namespace osui
         std::unique_ptr<juce::FileChooser> chooser_;
         WavetableBar bar_ { kAccentOsc.base };
 
-        // O-3: the sentence field. A TextEditor rather than a Label because it
+        // O-3: the sentence field, shown over the picture only while the table
+        // menu has asked for it. A TextEditor rather than a Label because it
         // takes the keyboard - an IME included - with no plumbing of our own.
-        juce::TextEditor ttwt_;
+        TtwtPrompt prompt_ { kAccentOsc.base };
         // True from the return key until the worker answers, so a second press
         // cannot stack a second synthesis on a field that is already busy.
         bool ttwtBusy_ = false;
@@ -2152,9 +2300,6 @@ namespace osui
 
         static constexpr int kBarH = 17;
 
-        // O-3: the Text to Wavetable field's own line. 16 is about the smallest
-        // a TextEditor takes before its caret and its descenders clip.
-        static constexpr int kTtwtH = 16;
         int viewMode_ = -1;
         // The band the pointer is over while a file is dragged across the
         // picture, or kZoneNone when no drag is in progress. Only the overlay
