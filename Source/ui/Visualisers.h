@@ -728,8 +728,32 @@ namespace osui
                                 + "  mode " + dimensionName (viewMode_));
         }
 
-        void mouseDown (const juce::MouseEvent& e) override { scrubTo ((float) e.position.x); }
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            // The second press of a double click is the editor's opening
+            // gesture, not another scrub. Without this the frame jumps to
+            // wherever that press landed a frame before the editor opens, so a
+            // double click near the edge of the picture looks like it moved the
+            // wavetable. The first press still scrubs - it has to, a double
+            // click starts as a single one and there is no way to know yet.
+            if (e.getNumberOfClicks() >= 2)
+                return;
+
+            scrubTo ((float) e.position.x);
+        }
         void mouseDrag (const juce::MouseEvent& e) override { scrubTo ((float) e.position.x); }
+
+        // Double click opens the wavetable editor. The single click is already
+        // spoken for - it scrubs the frame, which is the gesture Serum and
+        // Vital both use - so the editor has to take the second one. The
+        // argument is the oscillator index, 0-based, the same indexing
+        // getWavetableCreator() and getWavetable() use: the view knows its own
+        // number and the column above it does not.
+        void mouseDoubleClick (const juce::MouseEvent&) override
+        {
+            if (onEditRequest != nullptr)
+                onEditRequest (osc_ - 1);
+        }
 
         // What the frame bar needs, and all it needs. The bar is no longer this
         // view's child - it lives on the column's strip band, on the same line
@@ -741,6 +765,12 @@ namespace osui
         // as the picture does.
         int frameCount() const { return barFrames_; }
         int currentFrame() const { return barFrame_; }
+
+        // Fired on a double click, with this view's oscillator index (0-based).
+        // The page that owns the view installs it - see
+        // ModuleTrainPage::setWavetableEditHandler - because only the editor
+        // knows how to open the wavetable editor and what to open it on.
+        std::function<void (int)> onEditRequest;
 
         // The engine parameter the bar writes when it is dragged. The bar is
         // built by the column and needs the name the view already computed

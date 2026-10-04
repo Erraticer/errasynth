@@ -12,9 +12,15 @@
 //  regression in the patch would surface as a crash in somebody's DAW rather
 //  than in a build.  `python _ws/_wt_verify.py` is the one-line verdict.
 //
-//  Not a shipping feature yet: where the editor opens from is a UI decision
-//  (backlog O-1b), and until that exists this is only reachable with
-//  ERRA_SYNTH_WT_EDIT=1.
+//  Not a probe-only path any more: it opens by double clicking an oscillator's
+//  picture on the OSC page.  The single click there already scrubs the frame -
+//  the gesture Serum and Vital both use - so the editor takes the second one;
+//  see WaveView::onEditRequest and ModuleTrainPage::setWavetableEditHandler.
+//  Escape, or a second double click, closes it.
+//
+//  ERRA_SYNTH_WT_EDIT=1 still forces it open on oscillator 1 and still picks
+//  how much of it to switch on (Mode below).  That is the regression path for
+//  the fork patch, not the way in.
 //
 //  Why it is possible at all:
 //    * the class is already compiled into this binary.  CMakeLists.txt builds
@@ -82,6 +88,15 @@ namespace osui
         // out for good.
         std::function<void (bool, juce::String)> onGlState;
 
+        // The user asked to leave - Escape, or a second double click. The
+        // editor owns this object's lifetime, so it decides what "leave" means;
+        // this class only reports the gesture. No button is drawn for it
+        // because the GL context paints with component painting switched off
+        // (setComponentPaintingEnabled(false), full_interface.cpp:250), so a
+        // JUCE child here would be covered by the section's own GL output
+        // rather than shown on top of it.
+        std::function<void()> onClose;
+
         // Read by the probe so it can report what happened without a console.
         static void writeProbeLog (const juce::String& line);
 
@@ -89,6 +104,9 @@ namespace osui
         void newOpenGLContextCreated() override;
         void renderOpenGL() override;
         void openGLContextClosing() override;
+
+        bool keyPressed (const juce::KeyPress&) override;
+        void mouseDoubleClick (const juce::MouseEvent&) override;
 
         void startContext();
         void initSectionIfReady();

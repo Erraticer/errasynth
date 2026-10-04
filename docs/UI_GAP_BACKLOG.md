@@ -28,7 +28,7 @@
 |---|---|---|---|---|---|
 | O-0 | **重复控件 bug**：`filter_1/2_model`、`filter_1/2_style` 同时出现在 OSC 页滤波器图的名条 **和** SETUP→MORE 的 4 个下拉里 —— 编辑器没 claim 这 4 个名字 | — | 4 行 | P0（是 bug 不是设计） | ⬜ |
 | O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | ✅ **方案 A 已验证可行** —— 渲染实测 900+ 帧无 fault，见下 |
-| O-1b | **波表编辑器还没有入口。** 宿主 `Source/ui/WavetableEditorOverlay.*` 现在只能靠 `ERRA_SYNTH_WT_EDIT=1` 起来，OSC 页上没有可点的东西。要定的：从哪打开（点 OSC 页的波表显示？还是独立覆盖层？）、编辑哪个 OSC（现在**硬编码 0**）、以及 A 不白拿的那几件（"Save to Wavetables" / Exit 按钮 / 6 个弹出菜单 helper / overlay 配色） | `Source/ui/WavetableEditorOverlay.*`、`Source/ui/ErraSynthEditor.cpp` | 待定调 | P1 | ⬜ **等 erra 定调** |
+| O-1b | ✅ **波表编辑器已接入 OSC 页**：**双击**任一振荡器的波表图打开（单击/拖拽仍是「scrub 帧」，Serum 的手势），**ESC 或再双击**关闭；编辑的是**被双击的那个 OSC**（不再硬编码 0）。仍要自接的：`Save to Wavetables`、6 个弹出菜单 helper、overlay 迷你控制面板与配色 | `Visualisers.h`(`WaveView`)、`ModuleTrain.h`(`ModuleColumn`/`ModuleTrainPage`)、`ErraSynthEditor.{h,cpp}`、`WavetableEditorOverlay.{h,cpp}` | 见下 | P1 | ✅ **已实现** |
 
 已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、模型/风格切换（滤波器图上的名条 `< Analog : 12dB >` 就是编辑器）。
 
@@ -60,8 +60,39 @@
    ⚠ `--check` 在 WorkBuddy 的 agent shell 里**退出码是 1**：`rm` 被沙箱 shim 拦（`mktemp -d` 返回
    `C:\...\Temp/tmp.xxx` 混合路径，shim 报 `embedded drive prefix`），trap 里的清理失败污染了退出码。
    **脚本没改**（那是 agent 环境的事，你自己终端里是 0）；但用它做 `&&` 串联时要当心。
-3. **A 不白拿的东西**（要自己接，不吹）："Save to Wavetables"、Exit 按钮、
-   6 个弹出菜单 helper、overlay 的迷你控制面板与 overlay 配色。—— 已记成 **O-1b**。
+3. **A 不白拿的东西**：入口见下面的 O-1b。仍需自接："Save to Wavetables"、
+   6 个弹出菜单 helper、overlay 的迷你控制面板与 overlay 配色。
+
+### O-1b 实现（双击 OSC 页的波表图）—— ✅ 已实测
+
+复现：`python _ws/_wt_entry.py --real`（`--close-via double|escape` 顺带测关闭；
+默认的 post 模式**不抢前台**，但 PostMessage 送不进 JUCE —— 见下）。画面：`_ws/shots_wt/entry_real.png`。
+
+回调链：`WaveView::onEditRequest`（带自己的 0-based 振荡器号）→ `ModuleColumn` 转发
+→ `ModuleTrainPage::setWavetableEditHandler` → `ErraSynthEditor::openWavetableEditor(osc)`
+→ `WavetableEditorOverlay`。**打开是运行时的**（不再只在构造期由 env 起），关闭走
+`onClose` → `callAsync` → `closeWavetableEditor()`。
+
+四个不写下来就会重踩的点：
+
+1. **手势只能取双击。** `WaveView` 的单击/拖拽已经是"scrub 帧"（Serum 与 vital 的既定手势），
+   抢不得。双击顺手消掉了它自己的副作用：`mouseDown` 里 `if (e.getNumberOfClicks() >= 2) return;`
+   —— 否则双击的**第二下**也会 scrub 一次，画面会先跳一下才被覆盖层盖住。
+2. **覆盖层上放不了 JUCE 按钮。** GL 宿主是 `setComponentPaintingEnabled(false)`
+   （`full_interface.cpp:250`），整棵组件树的软件绘制被跳过，而 `renderOpenGlComponents`
+   只在 `renderOpenGL()` 里后画 —— 任何非 vital 的 JUCE 子组件都会被 GL 输出盖住。
+   所以关闭走 **ESC + 再双击**，不做 CLOSE 按钮。
+3. **鼠标事件不冒泡**，必须监听整棵子树。`section_` 是一棵组件树，双击落在它的子组件上
+   时 `WavetableEditorOverlay::mouseDoubleClick` 根本不会响（实测：第一版双击开得起来、
+   关不掉）。修法是 `section_->addMouseListener (this, true)` —— 旁听不拦截，section 自己的
+   控件照常工作。
+4. **`onClose` 不能同步删除自己。** 它从 overlay 自己的 mouse/key 回调里进来，而 JUCE
+   在那之后还要用这个组件（listener 扇出、mouse-up 处理）。所以 `callAsync` + `SafePointer`
+   回到消息队列再 `closeWavetableEditor()`。
+5. **`Component::keyPressed` 返回 `bool`**（不是 `void`）；另外 `PostMessage(WM_LBUTTONDOWN)`
+   送不进 JUCE（列表控件与这里都是），驱动 GUI 手势**必须**真实鼠标事件
+   （`SetForegroundWindow` + `SetCursorPos` + `mouse_event`），即会短暂抢前台。
+
 
 > 顺带排掉两条错路，别再试：**插一个空 `FullInterface` 祖先**——`getResizingScale()`
 > 全树只有一个声明且**非虚**（`full_interface.h:157`），默认构造不给 `width_`/`resized_width_`

@@ -492,6 +492,15 @@ private:
     void closeReport();
     void openSettings();
     void closeSettings();
+
+    // Vital's own wavetable editor over the whole editor, on one oscillator.
+    // `oscIndex` is 0-based (getWavetableCreator's indexing). `mode` is
+    // WavetableEditorOverlay::Mode, spelled as an int so this header does not
+    // have to include a Vital header to name the enum; 1 is the real thing and
+    // the value every caller wants. Opening when one is already open is a
+    // no-op - the overlay belongs to one oscillator at a time.
+    void openWavetableEditor (int oscIndex, int mode = 1);
+    void closeWavetableEditor();
     void setDropHintVisible (bool on);
 
     // Opens a page by the name on its tab. A connection's menu offers to take
@@ -530,11 +539,13 @@ private:
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;
     // Same overlay shape, for the former VOICE and MIX tab contents.
     std::unique_ptr<osui::SettingsOverlay> settingsPanel_;
-    // Vital's own wavetable editor, parented to oscillator 1, created only when
-    // ERRA_SYNTH_WT_EDIT is set.  Forward-declared above, so it can be a
-    // unique_ptr here; its destructor is therefore reached from the .cpp, where
-    // the type is complete.
-    std::unique_ptr<osui::WavetableEditorOverlay> wtEditorProbe_;
+    // Vital's own wavetable editor, over the whole editor and on one
+    // oscillator at a time. Opened by double clicking an oscillator's picture
+    // on the OSC page (ModuleTrainPage::setWavetableEditHandler), or forced
+    // open by ERRA_SYNTH_WT_EDIT for the GL patch's regression test.
+    // Forward-declared above, so it can be a unique_ptr here; its destructor is
+    // therefore reached from the .cpp, where the type is complete.
+    std::unique_ptr<osui::WavetableEditorOverlay> wtEditor_;
     std::unique_ptr<juce::FileChooser> chooser_;
     bool draggingOver_ = false;
     // ERRA_SYNTH_REPORT=1 shows the report as soon as an import has written one.

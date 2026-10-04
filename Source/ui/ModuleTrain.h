@@ -837,6 +837,15 @@ namespace osui
                                                             wave->frameParamForBar());
                 frameBar_->setHorizontal (true);
                 addAndMakeVisible (*frameBar_);
+
+                // Forwarded at call time, not captured: the page installs its
+                // handler after the columns exist (setWavetableEditHandler), so
+                // anything captured here would be an empty function forever.
+                wave->onEditRequest = [this] (int osc)
+                {
+                    if (onWavetableEdit != nullptr)
+                        onWavetableEdit (osc);
+                };
             }
 
             selectedGroup_ = firstNonEmptyGroup();
@@ -929,6 +938,12 @@ namespace osui
                 for (auto& c : group.row.cells)
                     matrix (c.comp, fn);
         }
+
+        // Double clicking this column's picture. Only an oscillator column has
+        // one that means this - see the dynamic_cast in the constructor, which
+        // is the same test: a filter curve or a sample waveform has no
+        // wavetable to edit. The index is 0-based.
+        std::function<void (int)> onWavetableEdit;
 
         void resized() override
         {
@@ -2104,6 +2119,16 @@ namespace osui
         {
             for (auto& c : columns_)
                 c->setShowInMatrixHandler (fn);
+        }
+
+        // Double clicking an oscillator's picture asks the editor to open the
+        // wavetable editor on it. `fn` takes the 0-based oscillator index. The
+        // handler is passed by value rather than captured so a later install
+        // replaces it - the same shape as setShowInMatrixHandler above.
+        void setWavetableEditHandler (std::function<void (int)> fn)
+        {
+            for (auto& c : columns_)
+                c->onWavetableEdit = fn;
         }
 
         void resized() override

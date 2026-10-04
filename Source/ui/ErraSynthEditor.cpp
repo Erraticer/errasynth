@@ -1709,22 +1709,17 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     if (std::getenv ("ERRA_SYNTH_SETUP") != nullptr)
         openSettings();
 
-    // ERRA_SYNTH_WT_EDIT=1 puts Vital's own wavetable editor over the whole
-    // editor, editing oscillator 1.  It is the host for the open_gl_component.cpp
-    // fork patch and the only thing in the tree that walks that path, so it
-    // stays until a real affordance replaces it (backlog O-1b).  It writes what
-    // happened to a file rather than pretending to be a feature - see
-    // WavetableEditorOverlay.h for what it has to redo by hand.
+    // ERRA_SYNTH_WT_EDIT=1 forces Vital's own wavetable editor open on
+    // oscillator 1.  It is the host for the open_gl_component.cpp fork patch
+    // and the only thing in the tree that walks that path, so it stays as that
+    // patch's regression test even though the editor now also opens from a
+    // double click on the OSC page (see openWavetableEditor below).
     if (const char* wtEdit = std::getenv ("ERRA_SYNTH_WT_EDIT"))
     {
         // The value picks how much of it to switch on, so one build can answer
         // "the context came up" and "a frame was drawn" separately - see
         // WavetableEditorOverlay::Mode.
-        const int mode = juce::jlimit (1, 3, std::atoi (wtEdit));
-        wtEditorProbe_ = std::make_unique<osui::WavetableEditorOverlay> (
-            0, proc_.engine().getWavetableCreator (0), mode);
-        addAndMakeVisible (*wtEditorProbe_);
-        wtEditorProbe_->toFront (true);
+        openWavetableEditor (0, juce::jlimit (1, 3, std::atoi (wtEdit)));
     }
 
     // The editor is the size its layout says it is. kWidth and kHeight are both
@@ -1801,6 +1796,12 @@ void ErraSynthEditor::buildPages()
         auto* page = new osui::ModuleTrainPage (proc_);
         tabs_.addTab ("OSC", osui::kPageBg, page, true);
         trainPages_.push_back (page);
+
+        // Double clicking an oscillator's picture opens the wavetable editor on
+        // that oscillator. The view knows its own index and this does not, which
+        // is why the index travels with the callback - see
+        // WaveView::onEditRequest.
+        page->setWavetableEditHandler ([this] (int osc) { openWavetableEditor (osc); });
 
         // Same bookkeeping the panel pages do: the catch-all on the SETUP
         // overlay must not offer a second copy of anything the train placed.
@@ -2079,11 +2080,12 @@ void ErraSynthEditor::resized()
     if (settingsPanel_ != nullptr)
         settingsPanel_->setBounds (getLocalBounds());
 
-    // PROBE. Does double duty: it is the overlay's bounds, and it is the point
-    // at which the section's GL components can be initialised, which the
-    // context may have got to first.
-    if (wtEditorProbe_ != nullptr)
-        wtEditorProbe_->setBounds (getLocalBounds());
+    // Same shape as the settings overlay. This one is created after the editor
+    // already has its size when it is opened by a double click, but the
+    // ERRA_SYNTH_WT_EDIT path builds it during construction - before setSize -
+    // so both callers need the bounds set here as well.
+    if (wtEditor_ != nullptr)
+        wtEditor_->setBounds (getLocalBounds());
 }
 
 // ---- modulation drag, seen from the container ------------------------------
@@ -2194,6 +2196,56 @@ void ErraSynthEditor::closeSettings()
         return;
 
     settingsPanel_->setVisible (false);
+    repaint();
+}
+
+void ErraSynthEditor::openWavetableEditor (int oscIndex, int mode)
+{
+    // One at a time. The overlay binds an oscillator's WavetableCreator at
+    // construction, so a second request is the same one - and rebuilding it
+    // would tear a GL context down and put another one up for no visible gain.
+    if (wtEditor_ != nullptr)
+        return;
+
+    wtEditor_ = std::make_unique<osui::WavetableEditorOverlay> (
+        oscIndex, proc_.engine().getWavetableCreator (oscIndex), mode);
+
+    // Escape and the closing double click both arrive from the overlay's own
+    // event handlers, and JUCE keeps using a component after one of those
+    // returns - so the overlay cannot be destroyed inside it. Hop back to the
+    // message queue and take it down from there. The SafePointer covers the
+    // other half: this editor can be gone by the time the queue runs.
+    juce::Component::SafePointer<ErraSynthEditor> safe (this);
+    wtEditor_->onClose = [safe]
+    {
+        juce::MessageManager::callAsync ([safe]
+        {
+            if (safe != nullptr)
+                safe->closeWavetableEditor();
+        });
+    };
+
+    addAndMakeVisible (*wtEditor_);
+    wtEditor_->setBounds (getLocalBounds());
+    wtEditor_->toFront (true);
+
+    // Escape only reaches keyPressed while the overlay holds the focus, and the
+    // section's controls are all click-driven, so nothing else wants it.
+    wtEditor_->grabKeyboardFocus();
+
+    repaint();
+}
+
+void ErraSynthEditor::closeWavetableEditor()
+{
+    if (wtEditor_ == nullptr)
+        return;
+
+    // Hide first: the destructor detaches the GL context, and a frame of the
+    // editor left on screen while that happens reads as a flash of the page
+    // underneath.
+    wtEditor_->setVisible (false);
+    wtEditor_.reset();
     repaint();
 }
 
