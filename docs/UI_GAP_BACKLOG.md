@@ -336,12 +336,20 @@ trace：`wtdrop osc 1 file <name> zone <zone> samples <n>` / `wtcopy osc 1 bytes
 于是改成**只有菜单要它的时候才出现**的浮层，右键菜单成为唯一入口（顺带把 `plot_` 从 79px
 还给 95px，`kTtwtH` 与 `topInset_` 里那一段一起删掉）。
 
-**为什么是自绘浮层，不是 `juce::CallOutBox` / `AlertWindow`**：那两个都挂在桌面上，而**桌面
-组件不继承编辑器的 LookAndFeel**（`ErraSynthEditor.cpp:1625` 是 `setLookAndFeel(&laf_)` 设在
-编辑器自身、不是全局），所以它们会以 juce 默认的 V4 浅色皮肤出现在一片近黑的面板上。
+**为什么是自绘浮层，不是 `juce::CallOutBox` / `AlertWindow`**：那两个作为桌面浮动窗口时
+**没有 target component ⇒ 不继承编辑器的 LookAndFeel**（`ErraSynthEditor.cpp:1625` 是
+`setLookAndFeel(&laf_)` 设在编辑器自身、不是全局；JUCE 的 LF 查找链只有「自身 → parent 链 →
+default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 浅色皮肤出现在一片近黑的面板上。
 自绘的 `paint()` 没有这个问题，而且作为子组件它随视图一起销毁、不会活过视图。
-**这个判断当场就有旁证**：右键菜单自己正是桌面窗口，实测渲染为**浅色**（见 `shots_o3/10_menu.png`）——
-同一个坑，菜单那边是既有的、本轮没去动。
+
+> ⚠ **2026-10-04 复核修正**：这里原写「旁证：右键菜单实测为浅色」——**那是错的**，
+> 当时看图误判、没采样。实际采样（`shots_o3/10_menu.png`，(300,540)/(400,700)/(240,505)
+> 同值）菜单体是 `(50, 62, 68)` **深色**：`Visualisers.h:232` 的
+> `showMenuAsync (Options().withTargetComponent (&bar))` 会让 `MenuWindow` 对 target 组件
+> `setLookAndFeel` ⇒ **带 target 的 `PopupMenu` 跟主题**。所以「菜单深色」不是反例，
+> 恰恰是「有 target 就继承、无 target 才落到默认」的**对照证据**。
+> 另注：`CallOutBox`/`AlertWindow` 落 V4 浅色这条是**代码推断、本轮未实测**（我们选了自绘，
+> 没去触发它们）。教训：**判颜色要采样像素，别靠肉眼**。
 
 **两个坑（第一个只在运行时暴露，第二个编译期就报）**：
 
