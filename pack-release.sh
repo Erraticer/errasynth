@@ -15,8 +15,12 @@ ART="${ERRA_BUILD_TREE:-C:/osb}/ErraSynth_artefacts/Release"
 # and packing from main needs no extra arguments.
 SRC_TREE="${ERRA_SOURCE_TREE:-$ROOT}"
 
+# Where the JUCE licence text lives (JUCE sits beside the project, not inside it).
+JUCE_DIR="${ERRA_JUCE_DIR:-$(dirname "$ROOT")/JUCE}"
+
 VERSION=$(sed -n 's/^project(ErraSynth VERSION \(.*\))$/\1/p' "$SRC_TREE/CMakeLists.txt" | head -1)
 HASH=$(git -C "$SRC_TREE" rev-parse --short HEAD)
+FULL_HASH=$(git -C "$SRC_TREE" rev-parse HEAD)
 BRANCH=$(git -C "$SRC_TREE" rev-parse --abbrev-ref HEAD)
 DATE=$(date +%Y-%m-%d)
 
@@ -32,11 +36,12 @@ fi
 # Which editor got built into these artefacts. Two builds of the same commit
 # differ only by this, so the folder has to say which one it is or the two are
 # indistinguishable a week later.
-UI=$(grep -m1 '^ERRA_SYNTH_OFFICIAL_UI:' "$(dirname "$ART")/../CMakeCache.txt" 2>/dev/null \
-     | sed 's/.*=//' || true)
-case "${UI:-OFF}" in
-  ON|1|TRUE|true) UI_TAG="_officialui" ;;
-  *)              UI_TAG="" ;;
+CACHE="$(dirname "$ART")/../CMakeCache.txt"
+UI_RAW=$(grep -m1 '^ERRA_SYNTH_OFFICIAL_UI:' "$CACHE" 2>/dev/null | sed 's/.*=//' || true)
+BUILD_TYPE=$(grep -m1 '^CMAKE_BUILD_TYPE:' "$CACHE" 2>/dev/null | sed 's/.*=//' || true)
+case "${UI_RAW:-OFF}" in
+  ON|1|TRUE|true) UI_TAG="_officialui"; UI_NAME="vital editor (vital's FullInterface)" ;;
+  *)              UI_TAG="";            UI_NAME="ErraSynth editor (Source/ui/ErraSynthEditor)" ;;
 esac
 DIR="$ROOT/releases/ErraSynth_v${VERSION}_${HASH}_${DATE}${UI_TAG}${DIRTY}"
 
@@ -58,14 +63,42 @@ cp "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" "$DIR/VST3/Erra
 cp "$ART/VST/ErraSynth.dll"       "$DIR/VST/"
 cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
 
+# ---- licence texts -----------------------------------------------------------
+# A folder you cannot hand to a stranger is not a release. GPLv3 §6 requires the
+# licence and the corresponding source to travel with the binary; OFL 1.1 and
+# Apache-2.0 require the same for the five fonts baked into it. Copy them all.
+LICE="$DIR/licences"
+mkdir -p "$LICE"
+
+MISSING_LICENCES=""
+copy_licence() {  # <source file> <name inside licences/>
+  if [ -f "$1" ]; then
+    cp "$1" "$LICE/$2"
+  else
+    echo "WARNING: licence text not found: $1"
+    MISSING_LICENCES="$MISSING_LICENCES $2"
+  fi
+}
+
+copy_licence "$SRC_TREE/LICENSE"                                 "GPLv3.txt"
+copy_licence "$SRC_TREE/NOTICE.md"                               "NOTICE.md"
+copy_licence "$JUCE_DIR/LICENSE.md"                              "JUCE-AGPLv3.md"
+copy_licence "$SRC_TREE/resources/fonts/OFL.txt"                 "OFL-1.1.txt"
+copy_licence "$SRC_TREE/resources/fonts/Apache-2.0.txt"          "Apache-2.0.txt"
+copy_licence "$SRC_TREE/third_party/wasmtime/LICENSE"            "wasmtime-Apache-2.0-LLVM-exception.txt"
+copy_licence "$SRC_TREE/Source/third_party/zstd/LICENSE"         "zstd-BSD-Datadog.txt"
+copy_licence "$SRC_TREE/Source/third_party/zstd/ZSTD_LICENSE"    "zstd-BSD-Meta.txt"
+
 BUILD_TIME=$(date "+%Y-%m-%d %H:%M")
 cat > "$DIR/VERSION.txt" <<EOF
 ErraSynth release
 version:    $VERSION
 git commit: $HASH ($BRANCH)${DIRTY:+  [working tree had uncommitted changes]}
 built:      $BUILD_TIME
-source:     $SRC_TREE
-artefacts:  $ART
+interface:  $UI_NAME  (ERRA_SYNTH_OFFICIAL_UI=${UI_RAW:-OFF})
+config:     ${BUILD_TYPE:-unknown}
+source:     see SOURCE.md in this folder
+licences:   see licences/ in this folder
 EOF
 
 cat > "$DIR/README.txt" <<'EOF'
@@ -92,7 +125,92 @@ Vital preset folders so the AI page can browse and import from them.
 AI page (bring your own key): any OpenAI-compatible endpoint works.
 Enter the endpoint / model / API key on the AI tab; keys stay on your
 machine. Everything the AI changes is applied immediately.
+
+
+Licensing
+---------
+ErraSynth is free software under the GNU GPL version 3. It embeds JUCE 8
+(AGPLv3) and is built on a fork of vital (GPLv3), plus the fonts and
+libraries listed in licences/. See:
+  licences/GPLv3.txt      ErraSynth itself
+  licences/NOTICE.md      everything else, component by component
+  SOURCE.md               where the source for this exact build comes from
+Distributing this folder means distributing those licences with it - leave
+the licences/ folder where it is.
 EOF
+
+# ---- SOURCE.md ---------------------------------------------------------------
+# GPLv3 §6 and AGPLv3 both say the recipient of a binary must be able to get the
+# source. Say where, and say honestly what is missing when a bare tarball cannot
+# be rebuilt on its own.
+SOURCE_URL="${ERRA_SOURCE_URL:-}"
+if [ -n "$SOURCE_URL" ]; then
+  SOURCE_HOW="This build was published from $SOURCE_URL. Get the exact revision with:
+
+    git clone $SOURCE_URL
+    git checkout $FULL_HASH"
+else
+  SOURCE_HOW="No public download URL was recorded for this build (pass
+ERRA_SOURCE_URL=<url> to pack-release.sh to embed one next time). If you were
+handed this folder without the source, then whoever gave it to you is required
+by the GPLv3 to make the corresponding source available to you - ask them, or
+use the contact that came with the folder."
+fi
+
+cat > "$DIR/SOURCE.md" <<EOF
+# Source for this build
+
+ErraSynth is GPLv3, and JUCE 8 is AGPLv3. Both licences say that whoever gets
+these binaries must also be able to get the source they were built from. This
+file records which revision this is and how to rebuild it.
+
+## Exact revision
+
+| | |
+|---|---|
+| project | ErraSynth $VERSION |
+| branch | $BRANCH |
+| commit | $FULL_HASH (\`$HASH\`) |
+| built | $BUILD_TIME |
+| interface | $UI_NAME |
+| config | ${BUILD_TYPE:-unknown} (ERRA_SYNTH_OFFICIAL_UI=${UI_RAW:-OFF}) |
+
+## How to get it
+
+$SOURCE_HOW
+
+## What a bare copy of the source still needs
+
+The project's own source is not enough to reproduce these binaries. The build
+also needs the components below, which are deliberately not committed here:
+
+| Component | Why it is missing | Where to get it |
+|---|---|---|
+| vital (engine) | upstream, GPLv3 | the vital project by Matt Tytel, plus \`patches/vital-errasynth.patch\` from this repo (apply with \`scripts/setup-vital.sh\`) |
+| JUCE 8.0.6 | vendored next to the project, not inside it | the JUCE repository, tag 8.0.6 |
+| wasmtime 49.0.1 static lib | \`*.lib\` is gitignored, 84 MB | see \`third_party/wasmtime/README.md\` for the exact upstream zip |
+| VST2 SDK headers | Steinberg forbids redistribution | supply your own; only needed for the VST2 format |
+
+See \`README.md\` in the source tree for the full build instructions.
+EOF
+
+# Optional: attach the project's own source as a tarball. Off by default because
+# it is large and, as the table above says, not sufficient on its own - turning it
+# on is a convenience, not a compliance substitute.
+if [ "${ERRA_RELEASE_SOURCE:-0}" = "1" ]; then
+  mkdir -p "$DIR/source"
+  git -C "$SRC_TREE" archive --format=tar.gz \
+      --prefix="ErraSynth-${HASH}/" -o "$DIR/source/ErraSynth-${HASH}-source.tar.gz" HEAD
+  echo "source archive attached: $(du -h "$DIR/source/ErraSynth-${HASH}-source.tar.gz" | cut -f1)"
+fi
 
 echo "Packed: $DIR"
 ls -lR "$DIR"
+
+if [ -n "$MISSING_LICENCES" ]; then
+  echo
+  echo "*** INCOMPLETE: these licence texts were not found and are NOT in the package:"
+  for m in $MISSING_LICENCES; do echo "      licences/$m"; done
+  echo "    Ship it anyway only if you know why they are absent."
+  exit 2
+fi
