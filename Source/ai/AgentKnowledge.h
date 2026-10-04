@@ -495,6 +495,40 @@ inline DirStamp stampOf (const std::string& dir)
     return stamp;
 }
 
+// One file, whole. Shared by the overlay walk above and by the notes reader
+// below, because both want the same thing from a file that may not be there:
+// the text, or a plain "no". The return value distinguishes "could not read"
+// from "read, and it was empty" - the overlay wants the first to skip the
+// document and the second to keep it.
+inline bool readWholeFile (const std::filesystem::path& path, std::string& out)
+{
+    out.clear();
+
+    std::error_code code;
+    const auto size = std::filesystem::file_size (path, code);
+    if (code)
+        return false;
+
+    out.assign ((std::size_t) size, '\0');
+    std::FILE* file = nullptr;
+#if defined(_MSC_VER)
+    if (fopen_s (&file, path.string().c_str(), "rb") != 0)
+        file = nullptr;
+#else
+    file = std::fopen (path.string().c_str(), "rb");
+#endif
+    if (file == nullptr)
+    {
+        out.clear();
+        return false;
+    }
+
+    const std::size_t read = std::fread (&out[0], 1, out.size(), file);
+    std::fclose (file);
+    out.resize (read);
+    return true;
+}
+
 inline std::vector<Doc> fromOverlay (const std::string& dir)
 {
     std::vector<std::pair<std::string, std::filesystem::path>> found;
@@ -508,7 +542,7 @@ inline std::vector<Doc> fromOverlay (const std::string& dir)
     {
         std::string text;
         if (! readWholeFile (item.second, text))
-            continue;
+            continue;       // vanished between the walk and the read
         out.push_back (parseDoc (text, item.first));
     }
     return out;
@@ -763,6 +797,181 @@ inline std::string skillText (const std::string& id)
 inline std::string availableNames()
 {
     return nameList (docs());
+}
+
+// ---- the user's own notes -----------------------------------------------
+//
+// The third source, and the only one the user owns. The persona and the skills
+// are compiled in and ship with the version; the notes are a markdown file on
+// the user's disk that the agent appends to and the user can open in any
+// editor. Every other thing the agent knows is a build artifact. This is the
+// one part of its education a user can read, correct or throw away.
+//
+// They are resident - in front of the model on every call - like the persona
+// and unlike the skills. A skill arrives when the model asks for it, which only
+// helps a model that already knows to ask; a note has to be there before it
+// decides anything, or the correction it carries is gone the moment the
+// conversation is trimmed. So notes cost prompt budget every call, which is
+// affordable only because a note is a sentence rather than a manual - the rule
+// write_note's own description states.
+//
+// The path arrives as a std::string rather than being worked out here: this
+// header has no JUCE, and where the user's Documents folder is is a JUCE
+// question. Keeping it a parameter is also what lets the clipping and the
+// injection shape be asserted offline, in _ws/_ai_provider_test.cpp.
+
+struct NoteLimits
+{
+    std::size_t maxLines = 200;
+    std::size_t maxBytes = 25u * 1024u;
+};
+
+// What read_note asks for: high enough that a file a person wrote is never cut,
+// low enough that the tool cannot become a way to pour an arbitrary file into
+// the conversation.
+inline NoteLimits wholeNotes()
+{
+    return NoteLimits { 1000000u, 64u * 1024u };
+}
+
+struct Notes
+{
+    std::string body;        // the part that goes in front of the model
+    std::size_t bytes = 0;   // the whole file, for the page to describe
+    std::size_t lines = 0;
+    bool present = false;
+    bool truncated = false;
+};
+
+// The first `maxLines` lines or the first `maxBytes` bytes, whichever comes
+// first, always cut on a line boundary. Half a sentence of a preference is
+// worse than none: the model would act on the half it can see.
+//
+// A first line longer than the whole byte budget is kept anyway. A note file
+// with one enormous line is a user who pasted something, and handing over
+// nothing would leave the agent with no notes and no idea that any exist.
+inline std::string clipNotes (const std::string& text, NoteLimits limits, bool& truncated)
+{
+    truncated = false;
+
+    std::size_t lines = 0;
+    std::size_t at = 0;
+    while (at < text.size())
+    {
+        const std::size_t eol = text.find ('\n', at);
+        const std::size_t end = eol == std::string::npos ? text.size() : eol + 1;
+
+        if (lines > 0 && (lines >= limits.maxLines || end > limits.maxBytes))
+        {
+            truncated = true;
+            return text.substr (0, at);
+        }
+
+        ++lines;
+        at = end;
+    }
+
+    return text;
+}
+
+inline Notes loadNotes (const std::string& path, NoteLimits limits = NoteLimits())
+{
+    Notes notes;
+    if (path.empty())
+        return notes;
+
+    std::string text;
+    if (! detail::readWholeFile (std::filesystem::path (path), text))
+        return notes;
+
+    notes.present = true;
+    notes.bytes = text.size();
+    for (char c : text)
+        if (c == '\n')
+            ++notes.lines;
+    if (! text.empty() && text.back() != '\n')
+        ++notes.lines;
+
+    notes.body = clipNotes (text, limits, notes.truncated);
+    return notes;
+}
+
+// The wrapping the model sees. It says where the notes came from and who they
+// belong to, because the file is the user's and can be edited behind the
+// agent's back: a note the user rewrote has to beat one the agent remembers
+// writing, and the only way that happens is if the model is told to let it.
+inline std::string formatNotes (const Notes& notes)
+{
+    if (detail::trim (notes.body).empty())
+        return std::string();
+
+    std::string out =
+        "What you have learned about how this user works, from notes you wrote in "
+        "earlier sessions. They are reference rather than orders: if a note "
+        "contradicts what the user is asking for now, their request wins and you "
+        "should fix the note. Append with write_note when you learn something "
+        "durable about them - a word they use for a sound, a preference they had "
+        "to repeat, a folder they keep their material in. One sentence per note, "
+        "and never parameter values: presets are the truth for those, so a copy "
+        "here only goes stale.\n";
+
+    if (notes.truncated)
+        out += "\n(Your notes are longer than what you were given here. read_note "
+               "returns the whole file.)\n";
+
+    out += "\n";
+    out += notes.body;
+    return out;
+}
+
+// write_note's landing: appended, never rewritten. The file is shared with the
+// user, who may have written in it by hand, so a tool that could replace the
+// whole thing would be one bad turn away from deleting their work.
+inline bool appendNote (const std::string& path, const std::string& text, std::string& error)
+{
+    error.clear();
+
+    if (path.empty())
+    {
+        error = "no notes file is configured";
+        return false;
+    }
+
+    const std::filesystem::path file (path);
+    std::error_code code;
+    const std::filesystem::path parent = file.parent_path();
+    if (! parent.empty())
+        std::filesystem::create_directories (parent, code);
+
+    std::FILE* handle = nullptr;
+#if defined(_MSC_VER)
+    if (fopen_s (&handle, file.string().c_str(), "ab") != 0)
+        handle = nullptr;
+#else
+    handle = std::fopen (file.string().c_str(), "ab");
+#endif
+    if (handle == nullptr)
+    {
+        error = "the notes file could not be opened for writing";
+        return false;
+    }
+
+    // A blank line between entries, so two appends do not run together into one
+    // paragraph the model then reads as a single thought.
+    std::string block = "\n";
+    block += text;
+    if (block.back() != '\n')
+        block += '\n';
+
+    const std::size_t written = std::fwrite (block.data(), 1, block.size(), handle);
+    std::fclose (handle);
+
+    if (written != block.size())
+    {
+        error = "the notes file could not be written in full";
+        return false;
+    }
+    return true;
 }
 
 }   // namespace agent

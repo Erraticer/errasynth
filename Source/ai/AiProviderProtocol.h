@@ -1493,16 +1493,25 @@ inline std::string feedStream (Dialect d, StreamState& st, const std::string& ra
 // Whether a tool can change engine state.
 //
 // Everything else either only reads (`list`, `get`, `mod_list`, `preset`,
-// `preset_list`, `library_*`, `load_skill`) or is transient: the `note_*` pair
-// and `sound_off` make a sound and are over. A snapshot taken around one of
-// those would be a step that undoes nothing, which is worse than no step - it
-// would put a button on screen that does nothing visible when pressed.
+// `preset_list`, `library_*`, `load_skill`, `read_note`) or is transient: the
+// `note_*` pair and `sound_off` make a sound and are over. A snapshot taken
+// around one of those would be a step that undoes nothing, which is worse than
+// no step - it would put a button on screen that does nothing visible when
+// pressed.
 //
-// `load_skill` is the one read that is not a control server command at all: it
-// reads a document compiled into the plugin. It is listed in the comment above
-// rather than in the body below because the body enumerates what *does* mutate -
-// which is the shorter list, and the one a new tool has to be considered
-// against. There is an assertion in _ws/_ai_provider_test.cpp holding this.
+// `load_skill` and `write_note` are the two that never reach the control server
+// at all: one reads a document compiled into the plugin, the other appends to a
+// file on the user's disk. Neither is in the body below, because the body
+// enumerates what *does* mutate engine state - the shorter list, and the one a
+// new tool has to be considered against.
+//
+// `write_note` is the subtle one and the reason this comment is long. It does
+// change something, but not the engine: the undo stack is a snapshot of the
+// control table and the matrix, so restoring it could not bring a deleted note
+// back and must not pretend to. Leaving it out of the body is what keeps that
+// guarantee honest - the notes are the user's file, and the way to take one
+// back is to open the file and delete the line. There is an assertion in
+// _ws/_ai_provider_test.cpp holding all of this.
 inline bool toolMutates (const std::string& name)
 {
     return name == "set" || name == "set_many" || name == "reset"
@@ -1881,6 +1890,105 @@ inline Json unknownSkillReply (const std::string& asked, const std::string& avai
 inline std::string describeSkillLoad (const std::string& id, std::size_t size)
 {
     return id + " (" + std::to_string (size) + " chars)";
+}
+
+// ---- the user's own notes ------------------------------------------------
+//
+// Two tools over one markdown file, off the same shelf as load_skill: what they
+// read and write is not engine state, so neither ever reaches the control
+// server. The schemas live here so they can be asserted without a plugin, and
+// because this is where the wording a model reads belongs - a sentence about how
+// to use the notes sits beside the other sentences the model is given.
+//
+// read_note exists even though the notes are already in front of the model:
+// what it is handed is clipped at a line count, and this is how it sees the rest
+// without the user having to notice the cut and say something.
+
+inline Json readNoteTool()
+{
+    Json function = Json::object();
+    function["name"] = "read_note";
+    function["description"] =
+        "Read the whole file of notes you keep about this user. An excerpt is "
+        "already in your instructions, so call this only when they say it was cut "
+        "short, or when the user asks what you have written down. Takes no "
+        "arguments.";
+    function["parameters"] = Json { { "type", "object" },
+                                    { "properties", Json::object() },
+                                    { "required", Json::array() } };
+
+    Json tool = Json::object();
+    tool["type"] = "function";
+    tool["function"] = function;
+    return tool;
+}
+
+inline Json writeNoteTool()
+{
+    Json property = Json::object();
+    property["type"] = "string";
+    property["description"] = "one sentence: a preference or a word they use, not a log";
+
+    Json properties = Json::object();
+    properties["text"] = property;
+
+    Json parameters = Json::object();
+    parameters["type"] = "object";
+    parameters["properties"] = properties;
+    parameters["required"] = Json::array ({ "text" });
+
+    Json function = Json::object();
+    function["name"] = "write_note";
+    function["description"] =
+        "Append one short note about this user to the file you keep about them. "
+        "Write when you learn something durable and about *them*: a word they use "
+        "for a sound, a correction they had to make twice, a folder they keep "
+        "their material in. Not a log of what you just did - that is the "
+        "conversation, and it is discarded on purpose. Not parameter values - "
+        "presets are the truth for those, and a copy here goes stale the moment "
+        "one is edited. One sentence per call; the user can read and edit the "
+        "file.";
+    function["parameters"] = parameters;
+
+    Json tool = Json::object();
+    tool["type"] = "function";
+    tool["function"] = function;
+    return tool;
+}
+
+// What read_note hands back. The same fields as skillLoadedReply so the page can
+// describe either with one branch, and `note` is what tells them apart.
+inline Json noteReadReply (const std::string& text, bool present)
+{
+    return Json { { "note", present ? "read" : "empty" },
+                  { "chars", (int) text.size() },
+                  { "text", text } };
+}
+
+inline Json noteWrittenReply (const std::string& added)
+{
+    return Json { { "note", "written" },
+                  { "chars", (int) added.size() },
+                  { "text", added } };
+}
+
+// The shape of every refusal a write can hit: no file configured, no permission,
+// a disk that filled up. Same `error` key as unknownSkillReply, so the model has
+// one kind of failure to handle rather than two.
+inline Json noteErrorReply (const std::string& message)
+{
+    return Json { { "error", message } };
+}
+
+// The one line the log shows for a note round, in the shape describeSkillLoad
+// established and for the same reason: the offline test can pin the wording.
+inline std::string describeNoteResult (const std::string& kind, std::size_t size)
+{
+    if (kind == "written")
+        return "note appended (" + std::to_string (size) + " chars)";
+    if (kind == "empty")
+        return "no notes yet";
+    return "notes (" + std::to_string (size) + " chars)";
 }
 
 }  // namespace osai

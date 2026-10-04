@@ -1651,6 +1651,26 @@ public:
                 UiSettings::get().setGenMaxSeconds (n);
         };
 
+        // ---- the notes row ----
+        // The agent keeps a file of what it has learned about this user, and
+        // this row is the whole of its interface: how much is in it, a way to
+        // open it, and a way to throw it away. Reading and editing happen in the
+        // user's own editor, which is the point of it being a file rather than
+        // another field.
+        addAndMakeVisible (notesLabel_);
+        notesLabel_.setFont (labelFont (11.5f));
+        notesLabel_.setColour (juce::Label::textColourId, kOffText);
+
+        addAndMakeVisible (notesOpen_);
+        notesOpen_.setTooltip ("Open the agent's notes about you in your file manager");
+        notesOpen_.onClick = [this] { openNotes(); };
+
+        addAndMakeVisible (notesClear_);
+        notesClear_.setTooltip ("Delete every note the agent has written; asks twice");
+        notesClear_.onClick = [this] { clearNotes(); };
+
+        refreshNotesRow();
+
         // ---- the consent bar ----
         // Only visible while a request is waiting. The model cannot call the
         // service on its own: it asks, this appears, and nothing is sent until
@@ -1764,7 +1784,8 @@ public:
         // type from a list that mixes TextEditors with Labels and a ComboBox.
         juce::Component* rows[] = { &presets_, &endpointEditor_, &modelEditor_, &keyEditor_,
                                     &genBox_, &genEndpointEditor_, &genModelEditor_,
-                                    &genKeyEditor_, &genSeconds_, &genSecondsLabel_ };
+                                    &genKeyEditor_, &genSeconds_, &genSecondsLabel_,
+                                    &notesLabel_, &notesOpen_, &notesClear_ };
         for (auto* c : rows)
             c->setVisible (open);
 
@@ -2280,6 +2301,19 @@ public:
             genModelEditor_.setBounds (genRow.removeFromRight (180));
             genRow.removeFromRight (6);
             genEndpointEditor_.setBounds (genRow);
+
+            // The notes row, indented to the same left edge as the fields above
+            // it. It belongs to the same block because it is configured in the
+            // same breath - the file is where the model is pointed, and pointing
+            // it somewhere else is the same kind of decision as the address is.
+            r.removeFromTop (3);
+            auto notesRow = r.removeFromTop (rowH);
+            notesRow.removeFromLeft (foldW + 4);
+            notesClear_.setBounds (notesRow.removeFromRight (64));
+            notesRow.removeFromRight (6);
+            notesOpen_.setBounds (notesRow.removeFromRight (64));
+            notesRow.removeFromRight (10);
+            notesLabel_.setBounds (notesRow);
         }
 
         r.removeFromTop (4);
@@ -2453,6 +2487,12 @@ private:
             // be asserted offline like every other request shape. It never
             // reaches the control server: what it reads is compiled in.
             osai::loadSkillTool(),
+
+            // The notes, off the same shelf and for the same reason - the file
+            // belongs to the user rather than to the engine, so these never
+            // reach the control server either.
+            osai::readNoteTool(),
+            osai::writeNoteTool(),
         });
     }
 
@@ -2911,6 +2951,9 @@ private:
         if (hasKey (result, "skill"))
             return juce::String (osai::describeSkillLoad (
                 result["skill"].get<std::string>(), (std::size_t) result.value ("chars", 0)));
+        if (hasKey (result, "note"))
+            return juce::String (osai::describeNoteResult (
+                result["note"].get<std::string>(), (std::size_t) result.value ("chars", 0)));
         return "ok";
     }
 
@@ -2938,6 +2981,13 @@ private:
             // about which document was actually opened.
             return juce::String (osai::skillLoadedReply (doc->id, doc->body).dump());
         }
+
+        // The notes, answered here for load_skill's reason: what they touch is
+        // the user's file, not the engine, and the control server has never
+        // heard of it. write_note is the only tool in this page that puts
+        // anything on disk, and it only ever appends.
+        if (name == "read_note" || name == "write_note")
+            return runNoteTool (name, args);
 
         Json req;
         auto opt = [&] (const char* key)
@@ -3484,12 +3534,153 @@ private:
         juce::String s = juce::String (agent::corePersona());
         s += "\n\n";
 
+        // The user's notes, before the index rather than after it. They are
+        // about this person, and a general document about how to make a pad has
+        // to be read in the light of "when they say bass they mean sub bass" -
+        // not the other way round.
+        const juce::String notes
+            = juce::String (agent::formatNotes (agent::loadNotes (notesPath())));
+        if (notes.isNotEmpty())
+            s += notes + "\n\n";
+
         const juce::String index = juce::String (agent::skillIndex());
         if (index.isNotEmpty())
             s += index + "\n";
 
         s += liveState();
         return s;
+    }
+
+    // ---- the user's notes --------------------------------------------------
+    //
+    // One markdown file, written by the agent through write_note and readable by
+    // the user in any editor. It lives under Documents/ErraSynth rather than in
+    // AppData on purpose: half the value of a file the agent writes for itself
+    // is that the user can find it, read it and delete a line, and a path under
+    // AppData is one nobody ever opens.
+    //
+    // The file is read once per request on the worker thread and never cached,
+    // so a line the user edits takes effect on the next message instead of on
+    // the next restart. A note file is a few hundred bytes; that is cheaper than
+    // deciding when a cache is stale.
+
+    juce::File notesFile() const
+    {
+        // ERRA_SYNTH_AI_NOTES points the notes somewhere else, on the same
+        // contract as ERRA_SYNTH_TAB: it changes what is shown and where the
+        // agent writes, never what a shipped plugin would do, and its only
+        // reader is a test. "The file I have been appending to all week" is a
+        // state a test cannot type its way into.
+        if (const char* elsewhere = std::getenv ("ERRA_SYNTH_AI_NOTES"))
+            return juce::File (juce::String (elsewhere));
+
+        return processor_.erraSynthContentDir()
+                   .getChildFile ("agent-notes")
+                   .getChildFile ("mine.md");
+    }
+
+    // The path in the form the JUCE-free layer takes it.
+    std::string notesPath() const { return notesFile().getFullPathName().toStdString(); }
+
+    // Runs on the worker thread, from the tool loop.
+    juce::String runNoteTool (const std::string& name, const Json& args)
+    {
+        const std::string path = notesPath();
+
+        if (name == "read_note")
+        {
+            // wholeNotes() rather than the resident budget: this call is the
+            // model saying it wants everything, and this is the one place it
+            // pays for that.
+            const agent::Notes notes = agent::loadNotes (path, agent::wholeNotes());
+            return juce::String (osai::noteReadReply (notes.body, notes.present).dump());
+        }
+
+        const std::string text = args.count ("text") != 0 && args["text"].is_string()
+                                     ? args["text"].get<std::string>()
+                                     : std::string();
+
+        // An empty append is a turn that believes it recorded something and did
+        // not, so it is refused rather than written as a blank line the user
+        // then has to wonder about.
+        if (juce::String (text).trim().isEmpty())
+            return juce::String (osai::noteErrorReply (
+                "write_note needs some text: write the note as one sentence").dump());
+
+        std::string error;
+        if (! agent::appendNote (path, text, error))
+            return juce::String (osai::noteErrorReply (error).dump());
+
+        // The row that counts the lines is refreshed on the message thread, so
+        // the file is read once rather than twice.
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer (this)]
+        {
+            if (safe != nullptr)
+                safe->refreshNotesRow();
+        });
+
+        return juce::String (osai::noteWrittenReply (text).dump());
+    }
+
+    // ---- the notes row in SETUP -------------------------------------------
+
+    void refreshNotesRow()
+    {
+        const juce::File file = notesFile();
+        if (! file.existsAsFile())
+        {
+            notesLabel_.setText ("notes: empty - the agent writes here when it learns "
+                                 "something about you",
+                                 juce::dontSendNotification);
+            notesClear_.setEnabled (false);
+            return;
+        }
+
+        // Counted the same way the agent's own reader counts it, so the number
+        // on screen is the number of lines in the file the user is about to
+        // open - not a second opinion about how many notes there are.
+        const int lines = (int) agent::loadNotes (notesPath()).lines;
+        notesLabel_.setText ("notes: " + juce::String (lines) + (lines == 1 ? " line" : " lines"),
+                             juce::dontSendNotification);
+        notesClear_.setEnabled (true);
+    }
+
+    // OPEN reveals rather than launches: what an .md file should open in is the
+    // user's decision, and revealing is the one action that still does something
+    // when nothing is associated with the extension. The file is created empty
+    // first, so that revealing it lands on a file the user can type into rather
+    // than on a folder where they have to make one.
+    void openNotes()
+    {
+        const juce::File file = notesFile();
+        file.getParentDirectory().createDirectory();
+        if (! file.existsAsFile())
+            file.create();
+        refreshNotesRow();
+        file.revealToUser();
+    }
+
+    // Two presses, because there is no undo for this one: the file is the only
+    // copy of what the agent has learned, and the button sits one click away
+    // from the fields the user is typing in. The first press arms it, the timer
+    // below disarms it again, so a click meant for something else deletes
+    // nothing.
+    void clearNotes()
+    {
+        if (! notesFile().existsAsFile())
+            return;
+
+        if (clearArmedUntil_ == 0)
+        {
+            clearArmedUntil_ = juce::Time::getMillisecondCounter() + 3000;
+            notesClear_.setButtonText ("SURE?");
+            return;
+        }
+
+        clearArmedUntil_ = 0;
+        notesClear_.setButtonText ("CLEAR");
+        notesFile().deleteFile();
+        refreshNotesRow();
     }
 
     // The part that cannot be a document, because it differs between requests:
@@ -3582,6 +3773,15 @@ private:
 
     void timerCallback() override
     {
+        // The CLEAR button's arming window, counted down here because this timer
+        // is already running - a second timer for one button would be a thread
+        // spent on a stopwatch.
+        if (clearArmedUntil_ != 0 && juce::Time::getMillisecondCounter() >= clearArmedUntil_)
+        {
+            clearArmedUntil_ = 0;
+            notesClear_.setButtonText ("CLEAR");
+        }
+
         std::deque<Line> lines;
         juce::String status;
         {
@@ -3773,6 +3973,13 @@ private:
     bool genSyncing_ = false;
     juce::TextEditor genEndpointEditor_, genModelEditor_, genKeyEditor_, genSeconds_;
     juce::Label genSecondsLabel_;
+
+    // What the agent has written down about this user, how to get at it, and how
+    // to get rid of it. clearArmedUntil_ is the CLEAR button's confirmation
+    // window - non-zero means the next press really deletes.
+    juce::Label notesLabel_;
+    juce::TextButton notesOpen_ { "OPEN" }, notesClear_ { "CLEAR" };
+    juce::uint32 clearArmedUntil_ = 0;
 
     // ---- the consent gate ----
     //  A generation request that is waiting on the user. The worker thread puts

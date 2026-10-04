@@ -1024,4 +1024,73 @@ worktree **共享**的，而旧脚本末尾的 md5 **只校验它自己刚写过
 - **绝不碰 `Source/Fxp*` `Serum2*` `Import*`**（WS-C 独占）⇒ 交付物③的波表管线走独立模块。
 - 改 `AiPage.h` 会重编整个引擎（坑 10，`CMakeLists.txt` 只显式列 4 个 .cpp）——新代码尽量落在
   `Source/ai/` 独立头文件，`AiPage.h` 只加薄接线。
-- 19 个既有 AI 工具不改行为。
+- 既有 AI 工具的行为不改；本线只**新增**工具（本轮 2 个：`read_note` / `write_note`）。
+
+---
+
+## 2026-10-04 · 内置 agent 的"笔记"层（第一版）
+
+**起因**：agent 的知识全部编译进 exe（persona + skills），用户改不了，也没法沉淀
+"这个人说 bass 指的是 sub bass" 这类偏好。市面的做法（Claude Code 的 auto memory、`AGENTS.md`）
+是**让 agent 自己维护一份 markdown**，本线按同一形态做第一版。
+
+### 先做的同步：`--ff-only`，不是 `git merge main`
+
+本线 HEAD `21ca484`（10-02）落后 main **19 个提交**；本线**独有提交 = 0**。
+于是 `git merge --ff-only main` → 纯快进到 `de299bc`，**零冲突、不产生 merge commit**。
+这符合 main 侧"别 merge main（会把 main 的 UI 改动带进你的线）"的约束 ——
+这里不是把 main 合进本线，是**把本线的指针前移**，本线独有 = 0 所以"带上 main 的改动"
+这件事在 ff 下是空操作。**快进前先验 `git rev-list --count main..HEAD` 必须为 0**，
+否则改走别的路（真 merge）要先问 main 侧。
+
+带进来的 5 个新源文件（`WavetableEditorOverlay.cpp` / `WavetableFaultTrap.cpp` / 两个头）与
+`CMakeLists.txt +27` 会触发 **reconfigure**，所以本轮构建不是常态的"17 个目标"。
+
+### 结构：三层，按**来源**切（不按深度、不按时间）
+
+| 层 | 谁写 | 位置 | 常驻？ |
+|---|---|---|---|
+| persona + skills | 官方 | 编译进 exe | persona 常驻 / skills 只进索引 |
+| **notes（本轮新增）** | agent 写、用户可改 | `Documents/ErraSynth/agent-notes/mine.md` | **常驻**（前 200 行 / 25 KB） |
+
+**为什么 notes 必须常驻**：`load_skill` 是"模型知道自己要问，才去拿"；笔记是"模型在决定任何事
+之前就得知道"。按需加载等于 —— 那条纠正在会话被裁剪的那一刻就没了。
+
+### 改动面（5 个文件；AI 底座两个与 main 零冲突）
+
+- `Source/ai/AgentKnowledge.h`（无 JUCE）：`NoteLimits` / `Notes` / `clipNotes` / `loadNotes` /
+  `formatNotes` / `appendNote`；顺带把 `fromOverlay` 里的读文件抽成 `detail::readWholeFile` 复用。
+  **路径以 `std::string` 传入**，不在这一层算 —— Documents 在哪是 JUCE 问题；参数化才让截断规则
+  可以在离线测试里断言。
+- `Source/ai/AiProviderProtocol.h`：`readNoteTool` / `writeNoteTool` / `noteReadReply` /
+  `noteWrittenReply` / `noteErrorReply` / `describeNoteResult`。
+- `Source/ui/AiPage.h`：工具表注册两个 + `executeTool` 分支（与 `load_skill` 并列，**不走 ControlServer**）
+  + `systemPrompt()` 注入（**persona 之后、skills 索引之前** —— 个人偏好要压过通用知识）
+  + 设置区第三行（`OPEN` / `CLEAR`）+ `ERRA_SYNTH_AI_NOTES` 环境钩子。
+- `Source/ai/prompts/system.md`：persona 补一段"什么时候该写下来"。
+- `_ws/_ai_provider_test.cpp`：断言 **377 → 424**。
+
+### 刻意的取舍
+
+- **`write_note` 只追加，不覆盖**。文件是用户和 agent 共用的；能整篇重写的工具，离删掉用户手写
+  的内容只差一次糟糕的回合。
+- **`write_note` 不进 `toolMutates()`**。它改的是磁盘不是引擎；undo 快照是控制表 + 调制矩阵，
+  restore 拿不回一条被删的笔记，**也不该假装能**。测试里为此单列断言并写明理由。
+- **两份预算**：常驻注入 200 行 / 25 KB；`read_note` 用 `wholeNotes()`（100 万行 / 64 KB）。
+  截断**永远落在行边界**，且**首行超预算时仍保留**（否则用户粘贴一整段 → "有笔记但注入为空"）。
+- **`CLEAR` 两次点击**（第一次变 `SURE?`，3 秒后由已有 15 Hz timer 撤销）。项目里没有任何模态确认框
+  先例，不为此引入 `AlertWindow`。
+- **`OPEN` 用 `revealToUser()` 而不启动编辑器**：关联程序是用户的决定，且 reveal 在没有关联时仍有效。
+
+### 验证链
+
+单 TU 3/3（`ControlServer_Read/Write/Generate.cpp`）→ 离线断言 **424/424** → 增量构建 → 抓图 → 装机。
+
+### 踩到的坑
+
+- `_ws/_ai_provider_test.ps1` **不能通过 PowerShell 工具直接 `&` 运行**（执行策略拒绝；且工具不回显
+  stdout，表现是"exit 1 + 毫无输出 + exe 根本没生成 + 日志还是旧的"）。改用
+  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <脚本> -Log <文件>` 子进程调用。
+- 断言 `appendNote` 后的行数写错一次：条目之间会插一个空行，所以两条内容 = **3 行**，不是 2。
+  连带把设置区的行数改成走同一个 `agent::loadNotes().lines`，让屏幕上的数字和用户打开文件看到的
+  行数一致。
