@@ -64,18 +64,30 @@ cat > "$tmp" <<'BANNER'
 # script or the tree and regenerate. The DSP, parameter and load/save changes
 # are marked in place with an "OpenSynth fork patch" comment, so
 #   grep -rn "OpenSynth fork patch" <tree>/src
-# lists them. Two kinds of change it does not list, and neither is an accident:
+# lists them. Three kinds of change it does not list:
 #
-#   - src/synthesis/effects/frequency_shifter.* and the matching module are new
-#     files, so the whole file is the fork's.
-#   - src/interface/** is patched mechanically so that the *unmodified* vital
-#     editor still compiles against JUCE 8 (removed Font::getGlyphPositions,
-#     glBindBufferBase moving to juce::gl, virtual override drift). ErraSynth
-#     never draws that editor - it has its own - so those hunks are dead code
-#     kept alive only to keep the build green, and they are left unmarked.
+#   - src/synthesis/effects/frequency_shifter.*, src/synthesis/modules/
+#     user_module_rack.* and src/interface/editor_sections/sample_interface.*
+#     are new files, so the whole file is the fork's.
+#   - the *unmarked* src/interface/** hunks are mechanical: the unmodified vital
+#     editor has to keep compiling against JUCE 8 (removed
+#     Font::getGlyphPositions, glBindBufferBase moving to juce::gl, virtual
+#     override drift). Those are dead code kept alive only to keep the build
+#     green, and they are deliberately left unmarked.
 #
 # Which means the authoritative list of what this patch touches is the one the
 # script prints while generating it, not a grep. See "-- unmarked" there.
+#
+# One thing *is* worth stating twice, because it used to be the opposite:
+#
+#   src/interface/** is not inert any more. Its marked hunks are real
+#   behaviour. Most of them only run in the vital-panel build
+#   (ERRA_SYNTH_OFFICIAL_UI=ON), but open_gl_component.cpp is on the live path
+#   of ErraSynth's *own* editor - it hosts vital's WavetableEditSection
+#   (Source/ui/WavetableEditorOverlay.h), where no FullInterface sits above the
+#   section, so the render anchor has to come from the OpenGL context instead.
+#   Do not re-add the "ErraSynth never draws that editor" line; it is no longer
+#   true and never was for this file.
 
 BANNER
 
