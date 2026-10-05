@@ -808,32 +808,56 @@ namespace moddrag
         return c;
     }
 
-    // Below this the collar is not worth offering a gesture on, and the number
-    // is measured rather than chosen. The two tiers the editor actually
-    // produces, read back from the collar trace, are:
+    // Below this the collar is not worth offering a gesture on.
     //
-    //   a page dial, in a 52px cell, resolves to 29 across - an ordinary
-    //   amount knob, and the collar is a hair over one pixel of it;
-    //   a dock cell in the dim tier resolves to 23 - and its whole collar is
-    //   under a pixel, which is a band nobody can aim at.
+    // It used to be 26, on the reading that the 23 tier's collar was "under a
+    // pixel, which is a band nobody can aim at". That reading was wrong twice
+    // over. The pixel count was the *ink* - rim minus hub, 0.36px - while what
+    // a press has to land in is the grab band, and the trace says that is 1.67px
+    // (grab 6.33 8.00). And 23 is not a corner of the editor: a census of the
+    // OSC page, taken off the `dest` dump the app publishes, puts 35 of its 50
+    // dials in the 23 and 15 tiers - every TRANSPOSE, TUNE, PAN, LEVEL, UNISON
+    // and every filter dial among them. A gate at 26 handed the gesture to the
+    // envelope, LFO and RANDOM knobs alone, and made the small dials read as a
+    // feature that does not work.
     //
-    // 26 is the midpoint of that gap, and the first value tried (30) was one
-    // above the *larger* of the two, which turned the whole feature off.
-    static constexpr float kCollarMinDialSize = 26.0f;
+    // What sets the floor is not taste, it is collarOf(): rim only overtakes hub
+    // down to about 19 across, below which the collar has no width to have.
+    // 22 admits the 23 tier and still refuses the 15 one.
+    static constexpr float kCollarMinDialSize = 22.0f;
 
     // Where the grabbable part of the collar starts, as a fraction of the way in
     // from its outer edge. See collarGrabInner.
     static constexpr float kCollarGrabInnerFraction = 0.25f;
 
-    // How far off a band a press may land and still count as aimed at it.
+    // How far off a band a press may land and still count as aimed at it -
+    // held as a length along the ring, not as an angle.
     //
     // The collar is a ring and a band occupies only part of it, so without this
     // a press on the empty stretch - where nothing is drawn and nothing was
     // meant - would be taken as a grab merely for being nearer to one band than
-    // to another. That is why the probe measures a distance in radians rather
-    // than letting "nearest wins" decide: nearest is not the same as aimed at.
-    // 0.30 is about 17 degrees, a comfortable pointing error at arm's length.
-    static constexpr float kCollarAimRadians = 0.30f;
+    // to another. That is why the probe measures a distance rather than letting
+    // "nearest wins" decide: nearest is not the same as aimed at.
+    //
+    // An angle is not a length, though. The 17 degrees this used to be is 2.8px
+    // of arc at the radius a page dial draws its bands at, and 2.1px at the
+    // radius a 23px dial does - so a fixed angle made the small dials the gate
+    // above had just admitted the *harder* ones to hit, which is the opposite of
+    // what admitting them was for. A fixed arc length gives every dial the same
+    // pointing error in the units the hand works in.
+    //
+    // 2.8px is the old 0.30 radians re-expressed at the page dial's band radius
+    // (2.8 / 9.28 = 0.302), so nothing the large dials already do moves.
+    static constexpr float kCollarAimArcPixels = 2.8f;
+
+    inline float collarAimRadians (float bandRadius)
+    {
+        if (bandRadius < 1.0f)
+            return juce::MathConstants<float>::pi;
+
+        return juce::jlimit (0.12f, juce::MathConstants<float>::halfPi,
+                             kCollarAimArcPixels / bandRadius);
+    }
 
     // How far inside the collar a press may land and still be a grab.
     //
