@@ -445,10 +445,31 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 ## 调制器（ENV / LFO / RANDOM）+ dock
 
 **结论：对等，且"三族同屏可对比"优于 vital**（`ModDock.h:29-39` 有论证）。ENV/LFO/RND/MACRO = 6/8/4/4，与 vital 逐个相等。
+参数层同样对等：引擎 `lfo_N_*` 共 **96 个 = 12 × 8**，12 个尾名与 `PanelLayouts.h:354` 的 `lfoLayout` **逐字一致**，实测 **MORE 0**（`_ws/_coverage_out.txt`）。2026-10-05 逐件复查**交互层**时找出**一条真缺口**（P-4，已修）。
 
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
 | P-3 | `sync` / `tempo` / `frequency` 三个常驻格没有联动隐藏 —— 选 Seconds 后 tempo 格仍可写，写了没效果 | `tempo_selector.cpp:56-62/89-113`（5 模式枚举，选中后隐藏不相干滑块） | 小 | P3 | ⬜ |
+| P-4 | **LFO 曲线没有 smooth 开关**：`LineGenerator::setSmooth()` 改的是引擎 `render()` 出来的曲线**本身**，且写进 preset 的 `smooth` 字段（`data["smooth"] = smooth_`）⇒ 别人的 patch 里带 smooth，我们的编辑器**看得见、改不了**（自研只在 caption 里**读** `line_->smooth()`，全树零 `setSmooth`）。vital 在 LFO 面板标题栏放了个半正弦图标的 `OpenGlShapeButton`（`lfo_section.cpp:167-173`） | `src/interface/editor_sections/lfo_section.cpp:167-173/334-335`、`src/common/line_generator.h:41`、`line_generator.cpp:183-184/128` | 小 | **P0（丢的是能力，不是便利）** | ✅ **已修**（`93a101a`），见下 |
+
+### P-4 实现（2026-10-05，`93a101a`）—— 真鼠标 + 引擎侧读回
+
+落点：**曲线视图自己的 caption 行右端**（11px 高、整行可点），左半仍是 `N PT`。这行是**从 `plot_` 里切出来**的、不是盖上去的 —— saw 的最后一个点就在右上角，盖上去正好压住它，**抓不到的 handle 等于形状再也改不了**。代价是 plot 61px（原 72），比留一个死角划算。
+
+图标画的就是开关选的那条插值：**关 = 直线，开 = 引擎真正用的抬余弦**（`LineGenerator::smoothTransition`），所以 11px 里不需要文字标签。`commit()` 里把「`render()` + 回读 + caption + 轨迹」抽成 `afterEdit(tag)`，切换走 `setSmooth()`（它自己 render）→ `afterEdit("smooth")`，**一次手势一次 render**。
+
+| 观测面 | 结果 |
+|---|---|
+| 控件存在且可定位 | 切换前 dock 发布 `curveswitch screen 808 527 30 11  smooth 0  renders 6` |
+| 一次真点击 | `smooth 1`、`renders 7`（**正好 +1** ⇒ `setSmooth` 真的跑了，不是只重画） |
+| 形状**为何**变 | 画面变 **5214/46184 px（11.29%）**，而引擎报的 3 个点、2 个 power **逐字节未变** ⇒ 变的是插值，不是 handle 动了 |
+| 可逆 | 再点一次 → `smooth 0`、`renders 8`，画面与初始**逐像素相同**（0/46184，mean 0.00）。**单向 latch 也能骗过上面两条，这条防它** |
+| 引擎完整性 | `_acceptance.py --skip-fxp` → `PASS (2/2)` `controls=786 engineParams=808 version=0.4.0`（开关不是参数，计数不变，符合预期） |
+| 三产物 | 特征串 `curveswitch` 1/1/1；O-3 的 `ttwtprompt` 仍 1/1/1 |
+
+复现 `python _ws/_lfo_smooth.py`；画面 `_ws/shots_lfo_smooth/lfo_smooth_sheet.png`（四格：直线 → 空的开关 → 同点变 S 曲线 → 点亮的开关）。
+
+⚠ **判据陷阱（我第一版就写错）**：trace 是**追加**的，`findall` 拿到的是全部历史行，前后长度必然不同 ⇒ 会报「点变了」的**假 FAIL**。要比的是**每个点索引的最新值**（`_lfo_smooth.engine_shape()`）。
 
 ---
 
