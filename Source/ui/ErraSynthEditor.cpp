@@ -1040,7 +1040,9 @@ namespace osui
         };
 
         const Layout main = splitSourceTier (source, kind, layout, true, isContinuous);
-        const Layout rest = splitSourceTier (source, kind, layout, false);
+        // The same veto on the dim pass, so a name the main row refused lands
+        // here instead of falling off both tiers - see splitSourceTier.
+        const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
 
         // fitColumns is off and an explicit column count is supplied instead. The
         // block's width is fixed at a third of the dock, so there is nothing for

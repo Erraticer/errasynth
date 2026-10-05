@@ -429,6 +429,16 @@ namespace osui
     // keep the main row continuous: a dropdown in a 56px cell shows the first
     // letter of its own value and nothing else, so it belongs in the band where
     // the caption carries the meaning.
+    //
+    // A name the main row vetoes still belongs somewhere. Being on the primary
+    // list means the layout expects it to be reachable, so when the main row
+    // cannot take it the dim band is the only place left and the veto has to
+    // fall through rather than drop it. Without that, a choice that is also on
+    // the primary list is refused twice over - the main row will not have it
+    // (it is not continuous) and the dim row skips it (it is on the list) - and
+    // `lfo_N_tempo` and `random_N_style` / `_stereo` end up with no cell at all.
+    // That is the one case the note above ("a parameter can be dim but it cannot
+    // be absent") did not actually cover.
     inline Layout splitSourceTier (const std::string& source, const juce::String& family,
                                    const Layout& layout, bool primary,
                                    const std::function<bool (const std::string&)>& accepts = {})
@@ -446,7 +456,7 @@ namespace osui
             const std::string tail = param.substr (source.size() + 1);
             for (const auto& t : tails)
                 if (t == tail)
-                    return primary;
+                    return primary || (accepts != nullptr && ! accepts (param));
             return ! primary;
         };
 
@@ -454,7 +464,10 @@ namespace osui
             for (const auto& name : group.params)
                 if ((int) picked.size() < limit
                     && wanted (name)
-                    && (accepts == nullptr || accepts (name)))
+                    // The veto picks the row rather than removing the parameter:
+                    // on the dim pass a name only got this far because the main
+                    // row refused it, which is exactly the name the band wants.
+                    && (! primary || accepts == nullptr || accepts (name)))
                     picked.push_back (name);
 
         if (picked.empty())

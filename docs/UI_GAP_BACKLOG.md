@@ -444,15 +444,15 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 
 ## 调制器（ENV / LFO / RANDOM）+ dock
 
-**结论：参数层对等（96/96），渲染层**不是**—— 有 12 个参数被 tier 规则吞掉（P-5）。** ENV/LFO/RND/MACRO = 6/8/4/4，与 vital 逐个相等。`ModDock.h:29-39` 论证的「三族同屏可对比」仍优于 vital。
+**结论：参数层对等（96/96）；渲染层**曾经**不是 —— 20 个参数实例被 tier 规则吞掉（P-5），2026-10-05 全部补上（P-5 → ✅）。** ENV/LFO/RND/MACRO = 6/8/4/4，与 vital 逐个相等。`ModDock.h:29-39` 论证的「三族同屏可对比」仍优于 vital。
 参数层：引擎 `lfo_N_*` 共 **96 个 = 12 × 8**，12 个尾名与 `PanelLayouts.h:354` 的 `lfoLayout` **逐字一致**，实测 **MORE 0**（`_ws/_coverage_out.txt`）。
-⚠ **但 `MORE 0` 只证明「被 layout 提名过」，不证明「真的画出来了」**（判据盲区，见 P-5）。2026-10-05 实拍 dock 后，交互/渲染层共 **2 条真缺口**：P-4（已修）、**P-5（未修）**。
+⚠ **但 `MORE 0` 只证明「被 layout 提名过」，不证明「真的画出来了」**（判据盲区，见 P-5）。2026-10-05 实拍 dock 后，交互/渲染层共 **2 条真缺口**：P-4 ✅、P-5 ✅（同日修完）。
 
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
-| P-3 | `sync` 与 `frequency` 两格没有联动隐藏 —— 选 Seconds 时 `frequency`（秒）才对，选 Tempo 时该轮到 `tempo`；现在两格常驻。⚠ **原描述（2026-10-05 前）写的是「三格」并断言「选 Seconds 后 tempo 格仍可写」—— 前提是错的，`tempo` 格根本不存在（见 P-5）** | `tempo_selector.cpp:56-62/89-113`（5 模式枚举，选中后隐藏不相干滑块） | 小 | P3 | ⬜ **并被 P-5 阻塞**（要联动，先得有个格） |
+| P-3 | ★ **`sync` 决定谁有效，而三组参数全都常驻**：`sync = Seconds` 时只有 `frequency` 有效；`Tempo / Tempo Dotted / Tempo Triplets` 时轮到 `tempo`（**引擎此时完全丢弃 `frequency`**，`operators.cpp:337-343`）；`Keytrack` 时是 `keytrack_transpose` + `keytrack_tune`。vital 做成**一格三用**（`TempoSelector::setValue` 对三组分别 `setVisible`，`tempo_selector.cpp:56-62`），我们这边是 **4 个常驻格**（`FREQ` 主行 / `KEYTRK TUNE` 主行 / `TEMPO` 暗行 / `KEYTRK TRANS` 暗行）⇒ 在 **Tempo 模式（引擎默认）**下 `FREQ` 是死格，`KEYTRK` 两格也是死格。⚠ **原描述（2026-10-05 前）写的是「三格」并断言「选 Seconds 后 tempo 格仍可写」—— 前提是错的，那时 `tempo` 格根本不存在（P-5）** | `tempo_selector.cpp:56-62`（5 模式枚举，选中后隐藏不相干滑块）、`operators.cpp:337-343` | 中 | P3 | ⬜ 未做（P-5 已解阻；这一项问的是「谁**该**显示」，不是「谁没有格」） |
 | P-4 | **LFO 曲线没有 smooth 开关**：`LineGenerator::setSmooth()` 改的是引擎 `render()` 出来的曲线**本身**，且写进 preset 的 `smooth` 字段（`data["smooth"] = smooth_`）⇒ 别人的 patch 里带 smooth，我们的编辑器**看得见、改不了**（自研只在 caption 里**读** `line_->smooth()`，全树零 `setSmooth`）。vital 在 LFO 面板标题栏放了个半正弦图标的 `OpenGlShapeButton`（`lfo_section.cpp:167-173`） | `src/interface/editor_sections/lfo_section.cpp:167-173/334-335`、`src/common/line_generator.h:41`、`line_generator.cpp:183-184/128` | 小 | **P0（丢的是能力，不是便利）** | ✅ **已修**（`93a101a`），见下 |
-| P-5 | ★★ **`lfo_N_tempo` ×8 与 `random_N_style` ×4 根本没有格** —— 参数**被两条 tier 规则同时拒收**，不是形态差异、是**无 UI**。vital 的 `TempoSelector`（`1/4` + 音符图标那格）就是 `sync`+`tempo` 合成的一格；自研这边 `tempo` 连影子都没有 | `tempo_selector.cpp:36-70`（一格里画 sync 图标 + tempo 数值）、`lfo_module.cpp:42`（`createTempoSyncSwitch`） | 中 | **P0（丢能力）** | ⬜ **未修**，见下 |
+| P-5 | ★★ **`lfo_N_tempo` ×8 + `random_N_tempo` ×4 + `random_N_style` ×4 + `random_N_stereo` ×4 = 20 个实例根本没有格**（原记录只列了 LFO `tempo` 与 RND `style`；实拍补齐了 RND 的 `tempo` / `stereo`）—— 参数**被两条 tier 规则同时拒收**：主行轮 `accepts`（不是连续量）否决它，暗行轮 `wanted()` 又因为它在 `primaryTails` 里而返回 false ⇒ **两个 tier 都不要它**。不是形态差异、是**无 UI** | `tempo_selector.cpp:36-70`（一格里画 sync 图标 + tempo 数值）、`lfo_module.cpp:42`、`random_lfo_module.cpp:31-33` | 中 | **P0（丢能力）** | ✅ **已修**（2026-10-05），见下 |
 
 ### P-4 实现（2026-10-05，`93a101a`）—— 真鼠标 + 引擎侧读回
 
@@ -473,7 +473,7 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 
 ⚠ **判据陷阱（我第一版就写错）**：trace 是**追加**的，`findall` 拿到的是全部历史行，前后长度必然不同 ⇒ 会报「点变了」的**假 FAIL**。要比的是**每个点索引的最新值**（`_lfo_smooth.engine_shape()`）。
 
-### ★★ P-5 证据与机制（2026-10-05，**未修**）—— 实拍 dock，不是推断
+### ★★ P-5 证据与机制（2026-10-05）—— 实拍 dock，不是推断；**同日已修**
 
 erra 拿 vital 的 LFO 面板截图问「**这个地方（`Trigger` / MODE + `1/4` ♪ / TEMPO）我们有吗**」。
 答案：**MODE 那一格有（且显示同一个值），TEMPO 那一格没有** —— 而这不是排版差异，是 `tempo` 参数**压根没有控件**。
@@ -548,6 +548,49 @@ poly_float result = utils::maskLoad(tempo_adjusted, input(kFrequency)->at(0), fr
 `_ws/LFO_PANEL_VS_VITAL.md`，实拍对照图 `_ws/shots_lfo_panel/panel_pair.png`。
 
 **⚠ 这条也暴露了 `param_coverage.py` 的判据盲区**：它的口径是「参数是否被某个 layout 提名」，`tempo` / `style` 都在 `lfoLayout` / `randomLayout` 里 ⇒ 报 **MORE 0**。**提名 ≠ 渲染**（后面还有 `primaryTails` / `accepts` / `limit` 三道筛）。以后拿 `MORE 0` 当「UI 全覆盖」的证据时，要补一句「不含 tier 规则吞掉的」。
+
+### ✅ P-5 实现（2026-10-05）—— 修规则，不删数据
+
+改的是那两条规则的**接缝**，不是把 `tempo` / `style` 从 `primaryTails` 里划掉。划掉也能修，但那样「这些参数值得上主行」这条信息就永久丢了 —— 而它是对的：`tempo` 确实该在主行，只是主行**收不下**它（不是连续量，一个 56px 的下拉只会显示首字母）。所以让 veto **降档**而不是**抹除**：
+
+```cpp
+// PanelLayouts.h  splitSourceTier  —— 主行轮不变，暗行轮接住被否决的白名单成员
+for (const auto& t : tails)
+    if (t == tail)
+        return primary || (accepts != nullptr && ! accepts (param));
+// 收选过滤只在主行生效（暗行不按类型筛）
+&& (! primary || accepts == nullptr || accepts (name))
+```
+
+```cpp
+// ErraSynthEditor.cpp  同一个 veto 传给暗行轮，否则暗行无从知道谁被主行拒了
+const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
+```
+
+**为什么不是「放行 choice 上主行」**：主行是**旋钮**的语言（连续量），暗行是**模式/选择**的语言（caption + 胶囊下拉）。`sync` / `sync_type` / `smooth_mode` / `stereo` 本来就在暗行，把 `tempo` / `style` 放到它们旁边才是自洽的；放主行还会挤掉一个真正的旋钮。
+
+**改前 / 改后（实拍，`ERRA_SYNTH_DOCK` 冷启动零点击）**
+
+| block | 改前 | 改后 |
+|---|---|---|
+| LFO 1 主行 | 6 格 FREQ / PHASE / SMOOTH TIME / DELAY TIME / FADE TIME / KEYTRK TUNE | **不变** |
+| LFO 1 暗行 | 5 格 SYNC TYPE / SYNC / SMOOTH MODE / STEREO / KEYTRK TRANS | **6 格**，`TEMPO`(1/2) 插在 SYNC 后 |
+| RANDOM 1 主行 | 3 格 FREQ / KEYTRK TRANS / KEYTRK TUNE | **不变**（留 3 个空位，见 P-3） |
+| RANDOM 1 暗行 | 2 格 SYNC TYPE / SYNC | **5 格**，`TEMPO`(1/4) / `STYLE`(Perl…) / `STEREO`(Off) 补入 |
+| ENV 1 | 6 + 3 | **不变**（回归对照） |
+
+**验收（不只截图）**
+
+| 观测面 | 结果 |
+|---|---|
+| 三个产物同源 | `Standalone` 16:19:10 / `VST3` 16:19:15 / `VST` 16:19:20，`error C` = 0、`LNK` = 0 |
+| 单 TU 语法 | `_ws/_syntax_check_tu.py Source/ui/ErraSynthEditor.cpp` → `1/1 OK` |
+| 格子在屏上 | `_ws/_dock_shot.py` 实拍，逐格点名（上表） |
+| 暗行格**能改引擎**（switch） | `_ws/_dock_tier.py`：点 RANDOM 暗行 `STEREO` 格 → `random_1_stereo` 0 → 1，**再点一次 → 0**（防单向 latch） |
+| 暗行格**能改引擎**（choice） | 同脚本：点 LFO 暗行 `TEMPO` 格 → 弹出 13 项音符时值菜单（'menu' 窗口 +132 高），当前选中 `1/2` 与引擎 `lfo_1_tempo = 7` 一致 |
+| 证据图 | `_ws/shots_gap/tier_pair.png`（改前 LFO 暗行 / 改后 LFO / 改后 RANDOM / 弹出的 tempo 表）+ `tempo_menu.png` |
+
+⚠ 探针两个坐标坑（已修，见技能 6.38）：trace 的 `screen` 是**屏幕逻辑坐标**（×scale 即可，**不能**再加 `client_origin`，否则整体偏出目标 ~200px）；`ERRA_SYNTH_DOCK` 的成员号是 **0-based**（`setSelected(member - 1)`），而 RANDOM 家族的第 0 个成员是 **`ALL`**——它没有自己的参数，"RND 1" 会打开一个空暗行，要点 RND 1 得传 `RND 2`。
 
 **修法（三选一，等 erra 定）**
 
