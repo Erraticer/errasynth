@@ -1128,3 +1128,62 @@ ERRA_INSTALL_SLOT=muse ERRA_BUILD_TREE="D:/osb-ws_agent-preset" bash sync-build.
 - 断言 `appendNote` 后的行数写错一次：条目之间会插一个空行，所以两条内容 = **3 行**，不是 2。
   连带把设置区的行数改成走同一个 `agent::loadNotes().lines`，让屏幕上的数字和用户打开文件看到的
   行数一致。
+
+---
+
+## 2026-10-05 流式出字被截断（"切界面才出全"）
+
+### 症状
+AI 答案在屏幕上停在半路，切页 / 动窗口之后才补全。
+
+### 根因（实证，非推断）
+`AiLog::layout()` 里 `Row::setBounds` 是刷新行的**唯一**触发器，而
+`Component::setBounds` 在 x/y/w/h 全不变时**直接 return**
+（`juce_Component.cpp:1105`，`if (wasMoved || wasResized)`）。
+`extendLast()` 把流式片段追加到**已经在屏幕上的那一行**，行高通常不变
+（20 个词的折行和 21 个词一样高）⇒ 不要求重绘 ⇒ 落在当前末行、且在该行建立之后
+追加的内容**全部不可见**。
+`finishTool` 里有一句显式 `card->repaint();  // same bounds, different text`，
+`extendLast` 漏了 —— 同一类 bug，两个调用点只修了一个。
+
+### 修法
+`AiLog::layout()` 中 `build()` 之后加 `row->repaint()`（"重新量过 = 文本变了"）。
+放**唯一的咽喉点**而非调用点，将来任何就地改行的工具都不会再漏。开销有界：
+抽屉动画帧不重建（宽度未变），所以不额外重绘。
+
+### 实证方法（本轮的关键）
+**不能用 `PrintWindow`** —— 它要求窗口自我渲染，而被测的正是"窗口会不会自我渲染"。
+改用 `_win_capture.grab_screen_rect()`（屏幕 DC 的 BitBlt，人眼看到的就是它）拍 A，
+再 `RedrawWindow(hwnd, RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW)` 拍 B。
+- 修前：A 停在 `tok063`，其后 6 个片段 + 整个 60 字尾词全丢，**10170 px 不同**
+- 修后：**76 px**，且全在 SEND 按钮边框上（修前的实验里它同样存在、被大差异框盖住 ⇒ 与本改动无关）
+
+### 自己给自己挖的三个坑
+1. 桩在标记词后多发了一个 `\n`：那会**新增一行**、行高变化、触发重绘，bug 把自己藏起来（A == B 假阴性）。
+2. 标记词只发**一片**：若它整片落在未满的行内就正好是 bug 条件，但跨行就会触发重绘。
+   改成切 12 片、每片 3 字，保证尾部必有内容落在"未满的一行"上。
+3. 抓图前必须等 `client_size > 100` 再解析窗口：standalone 的顶层窗口**先创建后定尺寸**，
+   而 `window()` 按面积取最大 —— 全是 0 面积时取到的是枚举顺序第一个。
+
+### 同类的第二例（未处理，报给 main）
+第一次实验落错页（当时显示 OSC 而非 AI），顺手拍到 **OSC 页的 `MAC 1` 宏标签
+只在强制重绘后出现**（8420 px）。同一类"文本变了没让人重绘"。不在本线修 ——
+那段在 `ErraSynthEditor.cpp`，是 main 正在高频改的文件。
+
+### 同步状态：阻塞
+本线独有 3 提交（`0fe1c11` / `9a5d2bc` / `5357714`）、main 领先 19 ⇒
+**`--ff-only` 用不了**（那是"独有 = 0"时的办法）。
+且 main 已自己做了**另一版 L2**（`01f6b6a`：用户在 `Documents/ErraSynth/Agent/skills`
+写文档、按 id 合并覆盖内置集、按需 `load_skill` 取），与本线的笔记层
+（agent 写、常驻注入、`read_note`/`write_note`）在 `AgentKnowledge.h` **必冲突**：
+两边都新增了 `readWholeFile`、都改了 `docs()` 与文件尾部。两者其实互补
+（用户自己的资料 vs agent 记的用户偏好），但需要裁决谁留 / 怎么并。
+
+### 本轮新增的 `_ws` 工具
+- `_ws/_stream_stale.py`：SSE 桩 + **屏幕 BitBlt 的 A/B 对比**（见上）。
+  `PROBE_TAB` 指定落页（默认 AI —— 不加时默认落点不是 AI 页，见下）；
+  `PROBE_TOKENS` / `PROBE_PIECES` / `PROBE_MARKER` 控制流量。
+
+### 顺带发现
+`ERRA_SYNTH_TAB` 不设时**默认落点不是 AI 页**（`tabs_.addTab("AI", ...)` 确实是第 0 个，
+但实测显示 OSC）。抓 AI 页的图要显式 `ERRA_SYNTH_TAB=AI`。
