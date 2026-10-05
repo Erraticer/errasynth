@@ -166,6 +166,14 @@ namespace osui
             // readout a modulator is swinging is no place to measure from.
             setAnchor ([this] { return basePosition(); });
 
+            // The collar, i.e. the band a connection is drawn in, is also where
+            // it is retuned. The knob asks the geometry question and this
+            // answers the rest - see ControlKnob::setCollarHandlers for why the
+            // split falls there.
+            knob_.setCollarHandlers ([this] (float a) { return collarProbe (a); },
+                                     [this] (int i) { setCollarHover (i); },
+                                     [this] (int i, double v, bool commit) { setCollarAmount (i, v, commit); });
+
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
             caption_.setColour (juce::Label::textColourId, osui::kBodyText);
@@ -233,7 +241,8 @@ namespace osui
             {
                 if (link.destination != destination())
                     continue;
-                pending.push_back ({ moddrag::colourForSource (link.source), link.amount,
+                pending.push_back ({ link.slot, link.source,
+                                     moddrag::colourForSource (link.source), link.amount,
                                      link.bipolar, link.bypassed });
             }
 
@@ -241,25 +250,48 @@ namespace osui
             {
                 pending_ = std::move (pending);
                 repaint();
+
+                // Once, when the set of connections here actually changes - not
+                // on every tick. A cell that is modulated is a small minority of
+                // the screen, but "small minority of five hundred cells, twenty
+                // times a second" is still a log nobody can read.
+                publishCollar();
             }
         }
 
         void paintOverChildren (juce::Graphics& g) override
         {
-            if (! pending_.empty())
+            // The anchor is the *base* position, not where the dial is this
+            // instant: once the live readout landed (see ControlKnob) the dial
+            // itself moves with the modulator, and a band drawn from the moving
+            // value would chase it around the collar.
+            const double anchor = basePosition();
+
+            std::vector<moddrag::ModRing> rings;
+            rings.reserve (pending_.size() + 1);
+
+            for (int i = 0; i < (int) pending_.size(); ++i)
             {
-                // The anchor is the *base* position, not where the dial is this
-                // instant: once the live readout landed (see ControlKnob) the
-                // dial itself moves with the modulator, and a band drawn from
-                // the moving value would chase it around the collar.
-                const double anchor = basePosition();
+                const auto& p = pending_[(size_t) i];
+                auto ring = moddrag::makeModRing (p.colour, anchor, p.amount,
+                                                  p.bipolar, p.bypassed);
+                ring.hot = (i == collarHover_);      // the band a press would take
+                rings.push_back (ring);
+            }
 
-                std::vector<moddrag::ModRing> rings;
-                rings.reserve (pending_.size());
-                for (const auto& p : pending_)
-                    rings.push_back (moddrag::makeModRing (p.colour, anchor, p.amount,
-                                                           p.bipolar, p.bypassed));
+            // What a source still in the air would land as. There is no
+            // connection to read yet, so the only place this can come from is the
+            // drag itself - see ModDropTarget::incomingAmount.
+            if (hasIncoming())
+            {
+                auto preview = moddrag::makeModRing (moddrag::colourForSource (incomingSource()),
+                                                     anchor, incomingAmount(), false, false);
+                preview.preview = true;
+                rings.push_back (preview);
+            }
 
+            if (! rings.empty())
+            {
                 // The rectangle drawRotarySlider() was actually given, not the
                 // dial component's own bounds. A slider reserves room for its
                 // readout before painting, so the two differ by the height of
@@ -295,8 +327,14 @@ namespace osui
     private:
         // One connection on this knob, minus the part that only the paint can
         // know.
+        //
+        // The slot and the source are carried because the collar needs to write
+        // the amount back, and a connection is addressed by its slot and named
+        // by its source - not by the index it happens to sit at in this list.
         struct Pending
         {
+            int slot = 0;
+            std::string source;
             juce::Colour colour;
             double amount = 0.0;
             bool bipolar = false;
@@ -304,7 +342,8 @@ namespace osui
 
             bool operator== (const Pending& o) const
             {
-                return colour == o.colour && amount == o.amount
+                return slot == o.slot && source == o.source && colour == o.colour
+                    && amount == o.amount
                     && bipolar == o.bipolar && bypassed == o.bypassed;
             }
             bool operator!= (const Pending& o) const { return ! (*this == o); }
@@ -329,10 +368,174 @@ namespace osui
             return hi > lo ? juce::jlimit (0.0, 1.0, (knob_.baseValue() - lo) / (hi - lo)) : 0.0;
         }
 
+        // ---- A: the collar, i.e. the band a connection is drawn in, as a
+        //         control in its own right -------------------------------------
+        //  Which band a press at this point along the sweep would take hold of.
+        //  Picked by angle rather than by radius, because three lanes live inside
+        //  two pixels and a press cannot be aimed at one of them - but it can be
+        //  aimed at a place on the sweep, which is what the hand has to go on
+        //  anyway. Nearest band wins, ties going to the one drawn outermost,
+        //  which the iteration order already gives us.
+        //
+        //  Nearest is not the same as aimed at, though - see
+        //  kCollarAimRadians - so a press past the end of every band answers
+        //  "nothing here" and the dial keeps it.
+        //
+        //  A band that is currently flat - amount zero, so nothing is drawn -
+        //  is still returned, provided the press is where that band sits. It has
+        //  to be: the collar is the only way back up from zero without a trip to
+        //  the matrix.
+        moddrag::CollarHit collarProbe (float angle01) const
+        {
+            moddrag::CollarHit hit;
+            if (pending_.empty())
+                return hit;
+
+            const auto sweep = knob_.getRotaryParameters();
+            const float span = sweep.endAngleRadians - sweep.startAngleRadians;
+            const float press = sweep.startAngleRadians + angle01 * span;
+            const double anchor = basePosition();
+
+            float best = 0.0f;
+            bool have = false;
+            for (int i = 0; i < (int) pending_.size(); ++i)
+            {
+                const auto& p = pending_[(size_t) i];
+                const auto ring = moddrag::makeModRing (p.colour, anchor, p.amount,
+                                                        p.bipolar, p.bypassed);
+                const float lo = sweep.startAngleRadians
+                               + juce::jmin (ring.from, ring.to) * span;
+                const float hi = sweep.startAngleRadians
+                               + juce::jmax (ring.from, ring.to) * span;
+                const float d = press < lo ? lo - press : (press > hi ? press - hi : 0.0f);
+
+                if (! have || d < best)
+                {
+                    have = true;
+                    best = d;
+                    hit.index = i;
+                    hit.amount = p.amount;
+                }
+            }
+
+            // Nearest is not the same as aimed at. A press on the empty stretch
+            // of the ring - past the end of every band - is a press on the dial,
+            // and must fall through to the dial's own drag rather than being
+            // claimed here for being closer to one band than to another.
+            if (! have || best > moddrag::kCollarAimRadians)
+                return moddrag::CollarHit {};
+
+            return hit;
+        }
+
+        // The drag that follows the grab. Written to the engine, and to the local
+        // copy as well, because the band has to follow the hand: a write through
+        // the normal change handler would rebuild this list from the engine's
+        // last poll and pull the band back out from under the finger. The 20Hz
+        // tick settles the two afterwards.
+        //
+        // `commit` is the release. Only then is the change handler allowed to
+        // run, which is what tells the host the state moved and lets this cell
+        // re-read the engine - by which time the engine already holds this value,
+        // so the band does not move.
+        void setCollarAmount (int index, double amount, bool commit)
+        {
+            if (index < 0 || index >= (int) pending_.size())
+                return;
+
+            auto& p = pending_[(size_t) index];
+            p.amount = juce::jlimit (-1.0, 1.0, amount);
+            setAmount (p.slot, p.amount, commit);
+            repaint();
+        }
+
+        void setCollarHover (int index)
+        {
+            if (index == collarHover_)
+                return;
+            collarHover_ = index;
+            repaint();
+
+            // Refreshed on the way in, because a dial that has scrolled or been
+            // re-laid out since the connection was made has moved, and the
+            // coordinates published back then no longer point at its collar.
+            if (index >= 0)
+                publishCollar();
+        }
+
+        // Where a test should press to take hold of each band, and how big the
+        // dial resolved. Published because the collar is a couple of pixels wide
+        // and its position depends on where the dial is sitting, which nothing
+        // outside this cell can work out. Same contract as the curve editor's
+        // handle dump: only while a trace is on.
+        //
+        // The dial's own rectangle and the band the grab covers are in the line
+        // too, so that "how much of this knob does the collar take away" is a
+        // measurement a test can make rather than a claim in a comment.
+        void publishCollar()
+        {
+            if (! moddrag::traceEnabled() || pending_.empty())
+                return;
+
+            const auto localDial = knob_.getLookAndFeel().getSliderLayout (knob_).sliderBounds
+                                 + knob_.getPosition();
+            const auto geo = moddrag::collarOf (localDial);
+            if (! geo.valid)
+                return;
+
+            const auto dial = knob_.localPointToGlobal (localDial.getTopLeft());
+            const auto sweep = knob_.getRotaryParameters();
+            const float span = sweep.endAngleRadians - sweep.startAngleRadians;
+            const float grabInner = moddrag::collarGrabInner (geo);
+
+            // Midway through what a press can actually take hold of, not midway
+            // through the band that is drawn. The two are not the same - the grab
+            // is biased outward and is wider than the ink - and aiming at the
+            // drawn band's centre put the published point half a pixel inside the
+            // grab, which is enough to miss when it is rounded to whole pixels.
+            const float r = (grabInner + geo.body) * 0.5f;
+
+            juce::String line ("collar     " + juce::String (destination())
+                               + "  size " + juce::String (geo.size, 1)
+                               + "  draggable "
+                               + juce::String (geo.size >= moddrag::kCollarMinDialSize ? 1 : 0)
+                               + "  dial " + juce::String (dial.x) + " " + juce::String (dial.y)
+                               + " " + juce::String (localDial.getWidth())
+                               + " " + juce::String (localDial.getHeight())
+                               + "  grab " + juce::String (grabInner, 2)
+                               + " " + juce::String (geo.body, 2)
+                               + "  rings " + juce::String ((int) pending_.size()));
+
+            for (int i = 0; i < (int) pending_.size(); ++i)
+            {
+                const auto& p = pending_[(size_t) i];
+                const auto ring = moddrag::makeModRing (p.colour, basePosition(), p.amount,
+                                                        p.bipolar, p.bypassed);
+                const float a = sweep.startAngleRadians
+                              + (ring.from + ring.to) * 0.5f * span;
+
+                // getPointOnCircumference, not cos/sin. JUCE's rotary angles are
+                // measured from twelve o'clock and run clockwise - its own
+                // getAngleToPoint is the inverse of this call and not of atan2 -
+                // so placing the point with cos/sin puts it a quarter turn away
+                // from the band it is supposed to be aiming at. It lands inside
+                // the collar, which is why the press still looks plausible, and
+                // then finds no band.
+                const auto point = geo.centre.getPointOnCircumference (r, a);
+                const auto screen = knob_.localPointToGlobal (point.roundToInt());
+
+                line << "  grab" << i << " " << screen.x << " " << screen.y
+                     << " amount " << juce::String (p.amount, 3);
+            }
+
+            moddrag::trace (line);
+        }
+
         // While a modulator owns the dial, a small tick marks the base value it
         // swings around - the position the readout returns to when the
-        // modulator lets go. Mirrors the geometry paintModulationRing resolves
-        // from the same slider layout, so the tick sits inside the same collar.
+        // modulator lets go. Its geometry comes from collarOf(), the same call
+        // paintModulationRing makes, so the tick sits inside the collar that was
+        // actually drawn.
         void paintBaseTick (juce::Graphics& g)
         {
             if (! knob_.modulated())
@@ -340,8 +543,8 @@ namespace osui
 
             const auto dial = knob_.getLookAndFeel().getSliderLayout (knob_).sliderBounds
                             + knob_.getPosition();
-            const float size = juce::jmin ((float) dial.getWidth(), (float) dial.getHeight(), 94.0f);
-            if (size < 14.0f)
+            const auto geo = moddrag::collarOf (dial);
+            if (! geo.valid)
                 return;
 
             const auto sweep = knob_.getRotaryParameters();
@@ -349,15 +552,12 @@ namespace osui
             const float angle = sweep.startAngleRadians + (float) basePosition() * span;
             const auto dir = juce::Point<float> (std::cos (angle), std::sin (angle));
 
-            const float thickness = juce::jmax (2.0f, size * 0.052f);
-            const float arcRadius = size * 0.5f - thickness * 0.5f;
-            const auto centre = dial.getCentre().toFloat();
-            const float r0 = arcRadius - thickness * 1.4f;
-            const float r1 = arcRadius + thickness * 0.4f;
+            const float r0 = geo.arcRadius - geo.thickness * 1.4f;
+            const float r1 = geo.arcRadius + geo.thickness * 0.4f;
 
             juce::Path tick;
-            tick.startNewSubPath (centre + dir * r0);
-            tick.lineTo (centre + dir * r1);
+            tick.startNewSubPath (geo.centre + dir * r0);
+            tick.lineTo (geo.centre + dir * r1);
             g.setColour (juce::Colours::white.withAlpha (0.85f));
             g.strokePath (tick, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
@@ -366,6 +566,7 @@ namespace osui
         ControlKnob knob_;
         juce::Label caption_;
         std::vector<Pending> pending_;
+        int collarHover_ = -1;       // the band a press would take hold of
 
         // The enum parameter the caption echoes, and its last shown value so
         // the 20 Hz poll only touches the label on a real change.

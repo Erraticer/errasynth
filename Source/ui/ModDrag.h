@@ -245,6 +245,38 @@ namespace moddrag
         return sourceLabel (source);
     }
 
+    // ---- B: how deep a connection goes, decided in the same gesture ---------
+    //  A drag that ends on a control has already travelled half the window to get
+    //  there, and that travel says nothing about how deep the modulation should
+    //  be. What does say something is the travel *after* the source lands: keep
+    //  pulling once it is on the dial and the depth answers the hand, let go and
+    //  it is committed. Vital charges the same idea to a second knob; this
+    //  charges it to the gesture that was already in the air.
+    //
+    //  The midband is what keeps it honest. The cell's midline is the engine's
+    //  own default, so a hand that lands on a control and stops - which is what
+    //  aiming at one looks like - releases exactly the depth the control would
+    //  have had without any of this. Only the half-cell above and below the
+    //  midline is a reading.
+    //
+    //  Note what bounds this gesture from above, because it is not a taste
+    //  decision: the depth can only be set while the pointer is still inside the
+    //  target, and the target is one cell. A drag that leaves the cell before
+    //  the button comes up dropped nothing, exactly as it would have without any
+    //  of this. So the whole tuning range is half a cell in each direction, and
+    //  the sensitivity below is chosen to make that span worth having rather
+    //  than to make a pixel mean a fixed amount of anything.
+    //
+    //  Declared here, above ModDropTarget, because that class is the one that
+    //  reads them; the geometry below could not see them yet.
+    static constexpr float kAmountDeadZonePixels = 6.0f;
+
+    //  One whole unit of amount per this many pixels either side of the midline.
+    //  40 makes the half-cell a page dial has to give worth about 0.45 either
+    //  way, and the half-cell a dock cell has worth about 0.22. Halving it to 80
+    //  was tried first - the gesture ran out of cell before it ran out of hand.
+    static constexpr float kAmountPixelsPerUnit = 40.0f;
+
     // ---- a control a source can be dropped on -------------------------------
     class ModDropTarget : public juce::DragAndDropTarget
     {
@@ -271,14 +303,24 @@ namespace moddrag
         // to know where the drops can land without starting a drag.
         bool acceptsDrop() { return isDestination(); }
 
-        void itemDragEnter (const SourceDetails&) override
+        void itemDragEnter (const SourceDetails& d) override
         {
             trace ("  enter      " + juce::String (paramName_) + " (hot)");
             setHot (true);
+            beginIncoming (d);
         }
 
-        void itemDragMove (const SourceDetails&) override { setHot (true); }
-        void itemDragExit (const SourceDetails&) override { setHot (false); }
+        void itemDragMove (const SourceDetails& d) override
+        {
+            setHot (true);
+            updateIncoming (d);
+        }
+
+        void itemDragExit (const SourceDetails&) override
+        {
+            setHot (false);
+            clearIncoming();
+        }
 
         void itemDropped (const SourceDetails& d) override
         {
@@ -287,11 +329,19 @@ namespace moddrag
             const juce::String source = sourceIn (d.description);
             if (source.isEmpty() || ! isDestination())
             {
+                clearIncoming();
                 trace ("  dropped    REJECTED source=" + source + " dest=" + juce::String (paramName_));
                 return;
             }
 
-            const int slot = connect (source.toStdString(), defaultAmountFor());
+            // How deep it lands is the base unless the hand kept travelling
+            // after the source arrived; then it is what that travel asked for.
+            // See kAmountArmPixels.
+            const double amount = incoming_ ? incomingAmount_ : defaultAmountFor();
+            const bool tuned = incomingArmed_;
+            clearIncoming();
+
+            const int slot = connect (source.toStdString(), amount);
             if (slot <= 0)                       // all 64 slots taken
             {
                 trace ("  dropped    NO SLOT for " + source + " -> " + juce::String (paramName_));
@@ -299,7 +349,18 @@ namespace moddrag
             }
 
             trace ("  dropped    " + source + " -> " + juce::String (paramName_)
-                   + "  slot " + juce::String (slot));
+                   + "  slot " + juce::String (slot)
+                   + "  amount " + juce::String (amount, 3)
+                   + "  base " + juce::String (incomingBase_, 3)
+                   + "  dead " + juce::String (kAmountDeadZonePixels, 1)
+                   + "  unit " + juce::String (kAmountPixelsPerUnit, 1)
+                   + "  off " + juce::String (incomingTravel_, 1)
+                   + "  armed " + juce::String (tuned ? 1 : 0));
+
+            // The connection is finished now - amount written, bipolar undone -
+            // so this is the first moment a refresh can be trusted to see it.
+            if (changed_)
+                changed_();
 
             if (onDropped_)
                 onDropped_ (source.toStdString(), slot);
@@ -318,7 +379,13 @@ namespace moddrag
                 return 0;
 
             const std::string slotName = "modulation_" + std::to_string (slot);
-            proc_.setControlValue (slotName + "_amount", (vital::mono_float) amount);
+
+            // Silent on purpose. The notification belongs to whoever finishes the
+            // connection, because the engine hands a fresh one over bipolar and
+            // this function undoes that two lines down: notifying from here would
+            // rebuild the cell from a connection that still reads bipolar, and
+            // draw it that way until the next 20Hz tick.
+            setAmount (slot, amount, false);
 
             // One direction, explicitly. The engine leaves a fresh connection
             // bipolar, which would turn "spend the remaining travel" into a
@@ -335,6 +402,25 @@ namespace moddrag
         double defaultAmountFor() const
         {
             return defaultAmount (anchor_ ? anchor_() : -1.0);
+        }
+
+        // ---- writing a connection's depth -----------------------------------
+        //  The one place that knows how a modulation amount is named. The menu,
+        //  a fresh drop and a drag of the collar all come through here, so none
+        //  of them can drift from the engine's spelling of it.
+        //
+        //  `notify` exists for the collar: while a hand is on it the band has to
+        //  follow the hand, and a change handler that rebuilds this cell from the
+        //  engine would pull the band back to whatever the poll last saw. The
+        //  cell holds its own copy for the duration and lets the 20Hz tick
+        //  settle it afterwards.
+        void setAmount (int slot, double amount, bool notify = true)
+        {
+            const std::string slotName = "modulation_" + std::to_string (slot);
+            proc_.setControlValue (slotName + "_amount",
+                                   (vital::mono_float) juce::jlimit (-1.0, 1.0, amount));
+            if (notify && changed_)
+                changed_();
         }
 
         // ---- right click ----------------------------------------------------
@@ -423,7 +509,7 @@ namespace moddrag
                         const float v = stops[i];
                         add (amounts, juce::String (v, 2), true,
                              std::abs (link.amount - v) < 0.005f,
-                             [write, slotName, v] { write (slotName, "amount", v); });
+                             [this, slot = link.slot, v] { setAmount (slot, (double) v); });
                     }
                     sub.addSubMenu ("Amount", amounts);
 
@@ -502,6 +588,14 @@ namespace moddrag
         juce::Colour dropAccent() const { return accent_; }
         const std::string& destination() const { return paramName_; }
 
+        // What a source currently in the air over this control would land as.
+        // Only meaningful while the drag is over it - the cell uses it to draw
+        // the connection that has not been made yet, which is the only way the
+        // depth can be read before the hand lets go.
+        bool hasIncoming() const { return incoming_; }
+        const std::string& incomingSource() const { return incomingSource_; }
+        double incomingAmount() const { return incomingAmount_; }
+
         // The cell needs the engine back to read the connections that point at
         // it; holding a second reference in the cell would be a second thing to
         // keep in step.
@@ -525,12 +619,89 @@ namespace moddrag
     private:
         bool isDestination() { return proc_.isModulationDestination (paramName_); }
 
+        // ---- the drag in the air over this control --------------------------
+        void beginIncoming (const SourceDetails& d)
+        {
+            const juce::String source = sourceIn (d.description);
+            if (source.isEmpty() || ! isDestination())
+                return;
+
+            incoming_ = true;
+            incomingSource_ = source.toStdString();
+            incomingBase_ = defaultAmountFor();
+            incomingMidline_ = (float) host_.getHeight() * 0.5f;
+            incomingTravel_ = 0.0f;
+            incomingAmount_ = incomingBase_;
+            incomingArmed_ = false;
+            updateIncoming (d);
+        }
+
+        void updateIncoming (const SourceDetails& d)
+        {
+            if (! incoming_)
+                return;
+
+            // Where the pointer is *inside the cell*, not how far it has come
+            // since it crossed the edge. The chips are in the dock and the
+            // controls are above them, but not directly above: a drag crosses a
+            // cell's edge at whatever height its diagonal happens to reach it,
+            // and that bearing says nothing at all about how deep the modulation
+            // should be. Measuring from the midline is the same reading for the
+            // same landing, whichever way the hand came in.
+            //
+            // Up is deeper, the same way round as every dial in the plugin and
+            // the same way round as a RotaryVerticalDrag turns its value.
+            const float past = incomingMidline_ - (float) d.localPosition.y;
+            incomingTravel_ = past;
+
+            if (std::abs (past) < kAmountDeadZonePixels)
+            {
+                // Aiming, not asking: put it back to the default rather than
+                // leaving the last reading showing.
+                if (incomingArmed_)
+                {
+                    incomingArmed_ = false;
+                    incomingAmount_ = incomingBase_;
+                    repaintHost();
+                }
+                return;
+            }
+
+            const double amount = incomingBase_ + (double) past / kAmountPixelsPerUnit;
+            const double clamped = juce::jlimit (-1.0, 1.0, amount);
+            if (incomingArmed_ && std::abs (clamped - incomingAmount_) < 1.0e-4)
+                return;
+
+            incomingArmed_ = true;
+            incomingAmount_ = clamped;
+            repaintHost();
+        }
+
+        void clearIncoming()
+        {
+            if (! incoming_)
+                return;
+            incoming_ = false;
+            incomingSource_.clear();
+            incomingArmed_ = false;
+            repaintHost();
+        }
+
+        // A cell that is not on screen has nothing to redraw, and a repaint on
+        // one that is invisible is how a drag across a scrolled-away page would
+        // still cost a frame each time.
+        void repaintHost()
+        {
+            if (host_.isShowing())
+                host_.repaint();
+        }
+
         void setHot (bool on)
         {
             if (hot_ == on)
                 return;
             hot_ = on;
-            host_.repaint();
+            repaintHost();
         }
 
         void setHint (bool on)
@@ -538,7 +709,7 @@ namespace moddrag
             if (hint_ == on)
                 return;
             hint_ = on;
-            host_.repaint();
+            repaintHost();
         }
 
         ErraSynthAudioProcessor& proc_;
@@ -551,6 +722,16 @@ namespace moddrag
         std::function<void()> showInMatrix_;
         bool hot_ = false;
         bool hint_ = false;
+
+        // The source currently in the air over this control, and the depth the
+        // travel since it arrived has asked for. See kAmountArmPixels.
+        bool incoming_ = false;
+        std::string incomingSource_;
+        double incomingBase_ = 0.0;     // the engine's default for this anchor
+        float incomingMidline_ = 0.0f;  // the cell's half height
+        float incomingTravel_ = 0.0f;   // signed: + is above the midline, deeper
+        double incomingAmount_ = 0.0;
+        bool incomingArmed_ = false;
     };
 
     // ---- the band a connection draws on its control --------------------------
@@ -570,12 +751,125 @@ namespace moddrag
         float to = 0.0f;
         bool bypassed = false;
 
+        // A connection that has not been made yet - what a source being dragged
+        // over this control would land as, if the hand let go here. Drawn
+        // quieter, because "would" and "does" must not look the same.
+        bool preview = false;
+
+        // The band under the pointer, i.e. the one a press here would take hold
+        // of. Drawn heavier, because a collar two pixels wide has no other way
+        // of saying "this one".
+        bool hot = false;
+
         bool operator== (const ModRing& o) const
         {
             return colour == o.colour && from == o.from && to == o.to
-                && bypassed == o.bypassed;
+                && bypassed == o.bypassed && preview == o.preview && hot == o.hot;
         }
         bool operator!= (const ModRing& o) const { return ! (*this == o); }
+    };
+
+    // ---- the collar a connection is drawn in, and grabbed in ----------------
+    //  One place resolves this, and it has to be one: it used to be two - the
+    //  painter and the base tick - and that is how a band ended up drawn outside
+    //  a dial that was never that big, twice. Adding a third caller (the hit
+    //  test that lets the collar be dragged) would have made it three.
+    //
+    //  Mirrors ErraSynthLookAndFeel::drawRotarySlider, because everything here
+    //  has to fit inside a body that call has already painted.
+    struct CollarGeometry
+    {
+        juce::Point<float> centre;
+        float size = 0.0f;              // the dial's resolved diameter
+        float thickness = 0.0f;         // the value arc's stroke width
+        float arcRadius = 0.0f;         // where the value arc runs
+        float body = 0.0f;              // the painted body's radius
+        float rim = 0.0f;               // outer edge of the collar
+        float hub = 0.0f;               // inner edge of the collar
+        bool valid = false;
+    };
+
+    inline CollarGeometry collarOf (juce::Rectangle<int> knobArea)
+    {
+        CollarGeometry c;
+        c.size = juce::jmin (juce::jmin ((float) knobArea.getWidth(),
+                                         (float) knobArea.getHeight()), 94.0f);
+        if (c.size < 14.0f)
+            return c;
+
+        c.centre    = knobArea.getCentre().toFloat();
+        c.thickness = juce::jmax (2.0f, c.size * 0.052f);
+        c.arcRadius = c.size * 0.5f - c.thickness * 0.5f;
+        c.body      = c.arcRadius - c.thickness * 0.5f
+                    - juce::jmax (1.5f, c.size * 0.02f);
+        c.rim       = c.body - juce::jmax (1.4f, c.size * 0.018f);
+        c.hub       = c.body * 0.78f;
+        c.valid     = c.rim > c.hub;
+        return c;
+    }
+
+    // Below this the collar is not worth offering a gesture on, and the number
+    // is measured rather than chosen. The two tiers the editor actually
+    // produces, read back from the collar trace, are:
+    //
+    //   a page dial, in a 52px cell, resolves to 29 across - an ordinary
+    //   amount knob, and the collar is a hair over one pixel of it;
+    //   a dock cell in the dim tier resolves to 23 - and its whole collar is
+    //   under a pixel, which is a band nobody can aim at.
+    //
+    // 26 is the midpoint of that gap, and the first value tried (30) was one
+    // above the *larger* of the two, which turned the whole feature off.
+    static constexpr float kCollarMinDialSize = 26.0f;
+
+    // Where the grabbable part of the collar starts, as a fraction of the way in
+    // from its outer edge. See collarGrabInner.
+    static constexpr float kCollarGrabInnerFraction = 0.25f;
+
+    // How far off a band a press may land and still count as aimed at it.
+    //
+    // The collar is a ring and a band occupies only part of it, so without this
+    // a press on the empty stretch - where nothing is drawn and nothing was
+    // meant - would be taken as a grab merely for being nearer to one band than
+    // to another. That is why the probe measures a distance in radians rather
+    // than letting "nearest wins" decide: nearest is not the same as aimed at.
+    // 0.30 is about 17 degrees, a comfortable pointing error at arm's length.
+    static constexpr float kCollarAimRadians = 0.30f;
+
+    // How far inside the collar a press may land and still be a grab.
+    //
+    // Biased outward, because the hand comes at a ring from outside it. The
+    // innermost quarter of the band is skipped, and that is a bigger deal than
+    // the pixel count suggests: hub is 0.78 of the body, so the collar covers
+    // 1 - 0.78^2, about 39% of a dial's *area*, and every one of those square
+    // pixels is a press that deepens the modulation instead of turning the
+    // knob. Trimming the quarters that are furthest from where the hand aims is
+    // the only budget available - the band itself has to stay covered, or
+    // pressing on the band drawn right there would fall through to the dial.
+    inline float collarGrabInner (const CollarGeometry& c)
+    {
+        return c.hub + (c.rim - c.hub) * kCollarGrabInnerFraction;
+    }
+
+    // Where each band sits across the collar. Outermost first, so a band's index
+    // is its lane.
+    inline float collarLaneRadius (const CollarGeometry& c, int index, int count)
+    {
+        const int lanes = juce::jlimit (1, 3, count);
+        const float laneW = (c.rim - c.hub) / (float) lanes;
+        const float bandW = juce::jmax (1.4f, juce::jmin (laneW * 0.62f, c.thickness * 0.86f));
+        return juce::jmax (c.hub + bandW * 0.5f, c.rim - ((float) index + 0.5f) * laneW);
+    }
+
+    // ---- A: which connection a press in the collar takes hold of ------------
+    //  `index` is into whatever list the cell keeps, -1 for "nothing here", and
+    //  `amount` is where that connection sits now - the number a drag from here
+    //  starts from.
+    struct CollarHit
+    {
+        int index = -1;
+        double amount = 0.0;
+
+        bool found() const { return index >= 0; }
     };
 
     // Where a source would take the control it is sitting on.
@@ -639,19 +933,12 @@ namespace moddrag
         if (rings.empty())
             return;
 
-        const float size = juce::jmin (juce::jmin ((float) knobArea.getWidth(),
-                                                  (float) knobArea.getHeight()), 94.0f);
-        if (size < 14.0f)
+        const auto geo = collarOf (knobArea);
+        if (! geo.valid)
             return;
 
-        // Mirrors ErraSynthLookAndFeel::drawRotarySlider, because the collar has
-        // to fit inside a body that call has already painted.
-        const float centreX = (float) knobArea.getCentreX();
-        const float centreY = (float) knobArea.getCentreY();
-        const float thickness = juce::jmax (2.0f, size * 0.052f);
-        const float arcRadius = size * 0.5f - thickness * 0.5f;
-        const float bodyRadius = arcRadius - thickness * 0.5f
-                               - juce::jmax (1.5f, size * 0.02f);
+        const float centreX = geo.centre.x;
+        const float centreY = geo.centre.y;
         const float span = endAngle - startAngle;
 
         // Resolved before the lanes are counted, so every band drawn is the
@@ -676,15 +963,16 @@ namespace moddrag
             return;
 
         // The collar runs from just under the body's border down to just above
-        // the tip of the hand.
-        const float rim   = bodyRadius - juce::jmax (1.4f, size * 0.018f);
-        const float hub   = bodyRadius * 0.78f;
+        // the tip of the hand. Its geometry - and the grab band the hit test
+        // uses - comes from collarOf(), so the two can only agree.
+        const float rim   = geo.rim;
+        const float hub   = geo.hub;
         const int   lanes = juce::jlimit (1, 3, (int) bands.size());
-        const float laneW = (rim - hub) / (float) lanes;
 
         // Thin enough to leave the recess showing between lanes, thick enough to
         // read as a mark rather than as a seam.
-        const float bandW = juce::jmax (1.4f, juce::jmin (laneW * 0.62f, thickness * 0.86f));
+        const float laneW = (rim - hub) / (float) lanes;
+        const float bandW = juce::jmax (1.4f, juce::jmin (laneW * 0.62f, geo.thickness * 0.86f));
 
         const juce::Colour recess (oslaf::kRotaryBody.darker (0.5f));
 
@@ -708,8 +996,7 @@ namespace moddrag
             // Outermost first. Anything past the cap stacks against the hub
             // rather than running off the dial: nothing is hidden, and a count
             // that high is what the matrix page is for.
-            const float r = juce::jmax (hub + bandW * 0.5f,
-                                        rim - ((float) i + 0.5f) * laneW);
+            const float r = collarLaneRadius (geo, i, (int) bands.size());
 
             juce::Path p;
             p.addCentredArc (centreX, centreY, r, r, 0.0f, band.a0, band.a1, true);
@@ -724,8 +1011,12 @@ namespace moddrag
                                                 .withMultipliedBrightness (0.85f)
                                    : ring.colour.withMultipliedBrightness (1.12f);
 
-            g.setColour (ink.withAlpha (ring.bypassed ? 0.42f : 0.95f));
-            g.strokePath (p, juce::PathStrokeType (bandW, juce::PathStrokeType::curved,
+            // And a preview is quieter still: it is a connection that does not
+            // exist yet, and it must not read as one that does.
+            const float w = ring.hot ? bandW * 1.7f : bandW;
+            const float alpha = ring.preview ? 0.40f : (ring.bypassed ? 0.42f : 0.95f);
+            g.setColour (ink.withAlpha (alpha));
+            g.strokePath (p, juce::PathStrokeType (w, juce::PathStrokeType::curved,
                                                    juce::PathStrokeType::rounded));
         }
     }
