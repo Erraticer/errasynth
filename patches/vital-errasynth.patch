@@ -226,6 +226,162 @@
      { "sub_on", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
        ValueDetails::kIndexed, false, "", "Sub Switch", strings::kOffOnNames },
      { "sub_direct_out", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
+@@ -346,6 +399,155 @@
+       ValueDetails::kIndexed, false, "", "MPE Enabled", strings::kOffOnNames },
+     { "view_spectrogram", 0x000803, 0.0, 2.0, 0.0, 0.0, 1.0,
+       ValueDetails::kIndexed, false, "", "View Spectrogram", strings::kOffOnNames },
++    // ErraSynth fork patch (WS-E / S4 road A) — user-module parameter slots.
++    //
++    // A user wasm module's own controls can be modulation targets only if
++    // their names exist in this table: createBaseModControl() reads
++    // Parameters::getDetails(name).default_value as its first act, and the
++    // GUI only opens a drag on names Parameters::isParameter() accepts.
++    //
++    // One slot per (chain position, module parameter) rather than one set bound
++    // to 'the selected module': a selection is UI state the engine cannot see,
++    // so a preset could not record which module a cable belonged to.  Position
++    // (not load order) is the index, because wasm_module_chain supports removing
++    // a module from the middle and load order would renumber everything after it.
++    //
++    // Values are normalised 0..1; WasmModuleChain maps a slot to the module's own
++    // range via UserParamInfo::fromNormalized().  Slots exist whether or not a
++    // module is loaded — load_save.cpp drops a modulation connection whose
++    // destination cannot be found, so they must be registered unconditionally.
++    //
++    // 0x000902: next value in the fork band, per the rule stated above this table
++    // ('never reuse 0x000900 or lower').  Sorting is by (version_added, name), so
++    // these land after every existing parameter and no index shifts.
++    { "user_mod_1_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 1", nullptr },
++    { "user_mod_1_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 2", nullptr },
++    { "user_mod_1_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 3", nullptr },
++    { "user_mod_1_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 4", nullptr },
++    { "user_mod_1_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 5", nullptr },
++    { "user_mod_1_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 6", nullptr },
++    { "user_mod_1_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 7", nullptr },
++    { "user_mod_1_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 8", nullptr },
++    { "user_mod_2_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 1", nullptr },
++    { "user_mod_2_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 2", nullptr },
++    { "user_mod_2_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 3", nullptr },
++    { "user_mod_2_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 4", nullptr },
++    { "user_mod_2_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 5", nullptr },
++    { "user_mod_2_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 6", nullptr },
++    { "user_mod_2_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 7", nullptr },
++    { "user_mod_2_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 8", nullptr },
++    { "user_mod_3_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 1", nullptr },
++    { "user_mod_3_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 2", nullptr },
++    { "user_mod_3_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 3", nullptr },
++    { "user_mod_3_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 4", nullptr },
++    { "user_mod_3_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 5", nullptr },
++    { "user_mod_3_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 6", nullptr },
++    { "user_mod_3_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 7", nullptr },
++    { "user_mod_3_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 8", nullptr },
++    { "user_mod_4_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 1", nullptr },
++    { "user_mod_4_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 2", nullptr },
++    { "user_mod_4_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 3", nullptr },
++    { "user_mod_4_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 4", nullptr },
++    { "user_mod_4_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 5", nullptr },
++    { "user_mod_4_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 6", nullptr },
++    { "user_mod_4_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 7", nullptr },
++    { "user_mod_4_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 8", nullptr },
++    { "user_mod_5_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 1", nullptr },
++    { "user_mod_5_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 2", nullptr },
++    { "user_mod_5_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 3", nullptr },
++    { "user_mod_5_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 4", nullptr },
++    { "user_mod_5_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 5", nullptr },
++    { "user_mod_5_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 6", nullptr },
++    { "user_mod_5_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 7", nullptr },
++    { "user_mod_5_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 8", nullptr },
++    { "user_mod_6_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 1", nullptr },
++    { "user_mod_6_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 2", nullptr },
++    { "user_mod_6_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 3", nullptr },
++    { "user_mod_6_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 4", nullptr },
++    { "user_mod_6_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 5", nullptr },
++    { "user_mod_6_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 6", nullptr },
++    { "user_mod_6_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 7", nullptr },
++    { "user_mod_6_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 8", nullptr },
++    { "user_mod_7_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 1", nullptr },
++    { "user_mod_7_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 2", nullptr },
++    { "user_mod_7_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 3", nullptr },
++    { "user_mod_7_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 4", nullptr },
++    { "user_mod_7_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 5", nullptr },
++    { "user_mod_7_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 6", nullptr },
++    { "user_mod_7_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 7", nullptr },
++    { "user_mod_7_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 8", nullptr },
++    { "user_mod_8_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 1", nullptr },
++    { "user_mod_8_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 2", nullptr },
++    { "user_mod_8_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 3", nullptr },
++    { "user_mod_8_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 4", nullptr },
++    { "user_mod_8_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 5", nullptr },
++    { "user_mod_8_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 6", nullptr },
++    { "user_mod_8_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 7", nullptr },
++    { "user_mod_8_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 8", nullptr },
+   };
+ 
+   const ValueDetails ValueDetailsLookup::env_parameter_list[] = {
 --- a/src/interface/editor_components/equalizer_response.cpp
 +++ b/src/interface/editor_components/equalizer_response.cpp
 @@ -162,7 +162,7 @@
@@ -3620,7 +3776,7 @@
 +} // namespace vital
 --- /dev/null
 +++ b/src/synthesis/modules/user_module_rack.h
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,199 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -3696,6 +3852,28 @@
 +
 +      // Audio thread.  Drop all internal state (filter memories, delay lines).
 +      virtual void reset() = 0;
++
++      // Audio thread, once per block, called by UserModuleRack as it pushes the
++      // parameter-slot values down.  module_index is a position in the chain and
++      // param_index is that module's own parameter index; normalized_value is
++      // 0..1, the same domain the modulation system works in, and the
++      // implementation maps it into the parameter's real range.
++      //
++      // Deliberately audio thread only.  Resolving module_index needs the
++      // authoritative chain order, which lives on the audio thread — a caller
++      // that wants to move a user module's control from the UI already has
++      // UserModuleHost::setParameter, which is message-thread and safe.
++      //
++      // Deliberately NOT pure virtual.  This source tree is built by five
++      // worktrees at once, so a pure virtual here would stop every other line's
++      // Source from compiling until it too grew an override.  A no-op default
++      // keeps the addition additive: a chain that never overrides it simply
++      // never hears about slots, which is exactly what a stock vital wants.
++      virtual void setParameter(int module_index, int param_index, float normalized_value) {
++        (void) module_index;
++        (void) param_index;
++        (void) normalized_value;
++      }
 +  };
 +
 +  class UserModuleRack : public SynthModule {

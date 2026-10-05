@@ -19,7 +19,7 @@ worktree**：tools/ 与本线 `_build.txt` 都取自本线，不会误用主 che
     ERRA_BUILD_LOG  构建日志                       (默认 <repo>/_build.txt)
 
 三件套 = 本项目验收铁律，缺一不可（每步改完构建都要跑）:
-  检1 引擎完整性   hello.controls == 786  且  hello.engineParams == 808
+  检1 引擎完整性   hello.controls == 786  且  hello.engineParams == 872
   检2 预设往返     _fxp_save_test.py 输出 RESULT: PASS（22/22）
   检3 构建洁净     _build.txt 末行含 exit=0；全文 0 个 error C / error LNK；出现过 Linking
 
@@ -29,9 +29,9 @@ worktree**：tools/ 与本线 `_build.txt` 都取自本线，不会误用主 che
   排除出构建，编译链接都正常，但 SoundEngine 拿不到可用的 process(int) 入口，
   osc_* / sample_* / sub_* 全族 102 个控件**从未被创建**。构建日志一切正常，
   只有运行期活控件数掉了 —— 没有任何报错指向它。
-  ⇒ 786 = 运行期活控件 map 的大小；808 = 静态参数表的大小。**两个数都不能少**：
-    掉 786 = 引擎功能性回归（控件没建出来）；掉 808 = 参数表被改小。
-  ⇒ 本项目铁律：**构建成功 ≠ 功能完整**，必须跑这一关。786/808 任一不符立刻回滚该步。
+  ⇒ 786 = 运行期活控件 map 的大小；872 = 静态参数表的大小（808 + S4.1 的 64 槽）。
+    **两个数都不能少**：掉 786 = 引擎功能性回归（控件没建出来）；掉 872 = 参数表被改小。
+  ⇒ 本项目铁律：**构建成功 ≠ 功能完整**，必须跑这一关。786/872 任一不符立刻回滚该步。
 
 ★ --exe 说明
   只影响检1 的被测二进制。检2 由 `_fxp_save_test.py` 自己按它内部的 EXE 常量启动实例
@@ -58,9 +58,15 @@ DEFAULT_EXE = os.environ.get("ERRA_EXE") or r"D:/Plugins/Erraticer/ErraSynth/Err
 FXPTEST = os.path.join(HERE, "_fxp_save_test.py")
 BUILDLOG = os.environ.get("ERRA_BUILD_LOG") or os.path.join(REPO, "_build.txt")
 
-# 权威数字（0.4.0）。786 = 运行期活控件；808 = 静态参数表。
+# 权威数字（0.4.0 + WS-E S4.1）。786 = 运行期活控件；808 + 64 = 872 = 静态参数表。
+#
+# 872 的来源：S4.1 往 parameter_list 末尾追加了 8 个链位 x 8 个参数 = 64 个
+# 用户模块参数槽（user_mod_<k>_param_<j>，synth_parameters.cpp），供调制系统
+# 把 LFO/ENV/Macro 拖到用户 wasm 模块的控件上。槽只进参数表、还没建控件，
+# 所以 engineParams +64 而 controls 不动 —— 这正是 S4.1 该有的形状。
+# S4.2 建槽后 controls 会 786 -> 850。
 WANT_CONTROLS = 786
-WANT_ENGINE_PARAMS = 808
+WANT_ENGINE_PARAMS = 872
 
 # _fxp_save_test.py 的 CHECKS 项数。改了该脚本的 CHECKS 就要同步改这里。
 EXPECTED_FXP_CHECKS = 22
