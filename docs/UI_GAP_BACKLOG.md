@@ -444,13 +444,15 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 
 ## 调制器（ENV / LFO / RANDOM）+ dock
 
-**结论：对等，且"三族同屏可对比"优于 vital**（`ModDock.h:29-39` 有论证）。ENV/LFO/RND/MACRO = 6/8/4/4，与 vital 逐个相等。
-参数层同样对等：引擎 `lfo_N_*` 共 **96 个 = 12 × 8**，12 个尾名与 `PanelLayouts.h:354` 的 `lfoLayout` **逐字一致**，实测 **MORE 0**（`_ws/_coverage_out.txt`）。2026-10-05 逐件复查**交互层**时找出**一条真缺口**（P-4，已修）。
+**结论：参数层对等（96/96），渲染层**不是**—— 有 12 个参数被 tier 规则吞掉（P-5）。** ENV/LFO/RND/MACRO = 6/8/4/4，与 vital 逐个相等。`ModDock.h:29-39` 论证的「三族同屏可对比」仍优于 vital。
+参数层：引擎 `lfo_N_*` 共 **96 个 = 12 × 8**，12 个尾名与 `PanelLayouts.h:354` 的 `lfoLayout` **逐字一致**，实测 **MORE 0**（`_ws/_coverage_out.txt`）。
+⚠ **但 `MORE 0` 只证明「被 layout 提名过」，不证明「真的画出来了」**（判据盲区，见 P-5）。2026-10-05 实拍 dock 后，交互/渲染层共 **2 条真缺口**：P-4（已修）、**P-5（未修）**。
 
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
-| P-3 | `sync` / `tempo` / `frequency` 三个常驻格没有联动隐藏 —— 选 Seconds 后 tempo 格仍可写，写了没效果 | `tempo_selector.cpp:56-62/89-113`（5 模式枚举，选中后隐藏不相干滑块） | 小 | P3 | ⬜ |
+| P-3 | `sync` 与 `frequency` 两格没有联动隐藏 —— 选 Seconds 时 `frequency`（秒）才对，选 Tempo 时该轮到 `tempo`；现在两格常驻。⚠ **原描述（2026-10-05 前）写的是「三格」并断言「选 Seconds 后 tempo 格仍可写」—— 前提是错的，`tempo` 格根本不存在（见 P-5）** | `tempo_selector.cpp:56-62/89-113`（5 模式枚举，选中后隐藏不相干滑块） | 小 | P3 | ⬜ **并被 P-5 阻塞**（要联动，先得有个格） |
 | P-4 | **LFO 曲线没有 smooth 开关**：`LineGenerator::setSmooth()` 改的是引擎 `render()` 出来的曲线**本身**，且写进 preset 的 `smooth` 字段（`data["smooth"] = smooth_`）⇒ 别人的 patch 里带 smooth，我们的编辑器**看得见、改不了**（自研只在 caption 里**读** `line_->smooth()`，全树零 `setSmooth`）。vital 在 LFO 面板标题栏放了个半正弦图标的 `OpenGlShapeButton`（`lfo_section.cpp:167-173`） | `src/interface/editor_sections/lfo_section.cpp:167-173/334-335`、`src/common/line_generator.h:41`、`line_generator.cpp:183-184/128` | 小 | **P0（丢的是能力，不是便利）** | ✅ **已修**（`93a101a`），见下 |
+| P-5 | ★★ **`lfo_N_tempo` ×8 与 `random_N_style` ×4 根本没有格** —— 参数**被两条 tier 规则同时拒收**，不是形态差异、是**无 UI**。vital 的 `TempoSelector`（`1/4` + 音符图标那格）就是 `sync`+`tempo` 合成的一格；自研这边 `tempo` 连影子都没有 | `tempo_selector.cpp:36-70`（一格里画 sync 图标 + tempo 数值）、`lfo_module.cpp:41`（`createTempoSyncSwitch`） | 中 | **P0（丢能力）** | ⬜ **未修**，见下 |
 
 ### P-4 实现（2026-10-05，`93a101a`）—— 真鼠标 + 引擎侧读回
 
@@ -470,6 +472,65 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 复现 `python _ws/_lfo_smooth.py`；画面 `_ws/shots_lfo_smooth/lfo_smooth_sheet.png`（四格：直线 → 空的开关 → 同点变 S 曲线 → 点亮的开关）。
 
 ⚠ **判据陷阱（我第一版就写错）**：trace 是**追加**的，`findall` 拿到的是全部历史行，前后长度必然不同 ⇒ 会报「点变了」的**假 FAIL**。要比的是**每个点索引的最新值**（`_lfo_smooth.engine_shape()`）。
+
+### ★★ P-5 证据与机制（2026-10-05，**未修**）—— 实拍 dock，不是推断
+
+erra 拿 vital 的 LFO 面板截图问「**这个地方（`Trigger` / MODE + `1/4` ♪ / TEMPO）我们有吗**」。
+答案：**MODE 那一格有（且显示同一个值），TEMPO 那一格没有** —— 而这不是排版差异，是 `tempo` 参数**压根没有控件**。
+
+复现：`python _ws/_lfo_panel_shot.py` → `_ws/shots_lfo_panel/00_window.png`；对比图 `_ws/shots_lfo_panel/tempo_pair.png`。
+
+**自研 LFO block 实拍（8 个 LFO 都一样）**
+
+| tier | 格数 | 逐格 | 对应参数 |
+|---|---|---|---|
+| 主行（旋钮） | 6 | `FREQ` / `PHASE` / `SMOOTH TIME` / `DELAY TIME` / `FADE TIME` / `KEYTRK TUNE` | frequency / phase / smooth_time / delay_time / fade_time / keytrack_tune |
+| 暗行（dim） | 5 | `SYNC TYPE`(Trig▾) / `SYNC`(Te▾) / `SMOOTH MODE`(On) / `STEREO` / `KEYTRK TRANS` | sync_type / sync / smooth_mode / stereo / keytrack_transpose |
+
+12 个参数里只有 **11 个**上了屏 —— 缺的正是 **`tempo`**。
+
+**机制：`PanelLayouts.h` 的两条规则打架，参数掉进缝里**
+
+```cpp
+// :398  primaryTails("LFO") —— 「谁该上主行」
+lfo { "frequency", "tempo", "phase", "smooth_time",
+      "delay_time", "fade_time", "keytrack_tune" };      // ← tempo 在里面
+// :437  limit = primary ? kDockMainColumns(=6) : 无限
+// :440  wanted()：尾名 ∈ tails ⇒ return primary
+//              （即：主行轮「要」，暗行轮「不要」）
+// :457  && (accepts == nullptr || accepts (name))
+// :1036 accepts = isContinuous = 不是 choice、不是 switch
+//            isChoice = lookup != nullptr && (max - min) > 1
+```
+
+- `lfo_N_tempo` 的 `string_lookup = kSyncedFrequencyNames`（`Freeze/32/1/…/1/4/…/1/64`，max−min = 12）⇒ **是 choice**
+  ⇒ 主行轮 `accepts` **否决**它（设计意图：56px 的下拉只显示首字母，放主行没意义，代码注释在 `:1029-1035`）；
+- 但它的尾名**在** `primaryTails` 里 ⇒ 暗行轮 `wanted()` 返回 `!primary` = **false**，**也不收**；
+- ⇒ **两个 tier 都不要它** ⇒ 没有格。
+
+`primaryTails("LFO")` 有 **7** 个尾名而 `kDockMainColumns = 6`，本来就会挤掉一个 —— 但挤掉的是「最后一名」，`tempo` 不是被挤掉的，它是**被 `accepts` 判出局、又被 tails 挡在暗行外**。`PanelLayouts.h:423-425` 那句「a parameter can be dim but it **cannot be absent**」被这条组合违反了。
+
+**两处交叉验证（同一机制，不同家族）**
+
+| block | primaryTails | 主行实拍 | 暗行实拍 | 缺谁 |
+|---|---|---|---|---|
+| `LFO 1` | 7 个（含 tempo） | 6 格 | 5 格 | **`tempo`** |
+| `RANDOMs` | 6 个（含 tempo / style / stereo） | 3 格（FREQ / KEYTRK TRANS / KEYTRK TUNE） | 2 格（SYNC TYPE / SYNC） | **`style`**（+`tempo`；`stereo` 是 2 值 switch，同判） |
+
+两个 block 的主/暗行逐格都能被同一套规则推出来（顺序、`accepts`、`limit` 全对得上），所以这是机制、不是我看走眼。
+
+**影响（是能力，不是便利）**
+
+- LFO 的 `sync` 选 **Tempo / Tempo Dotted / Tempo Triplets** 后，速度由 **`tempo`**（音符时值）决定 —— 而 `tempo` 无格 ⇒ **这三种模式下速度调不了**（只有 preset 带进来的值有效）。
+- RANDOM 的 **`style`** 无格 ⇒ **波形风格（Perlin / S&H / Sine …）选不了**，只能吃默认。
+
+**⚠ 这条也暴露了 `param_coverage.py` 的判据盲区**：它的口径是「参数是否被某个 layout 提名」，`tempo` / `style` 都在 `lfoLayout` / `randomLayout` 里 ⇒ 报 **MORE 0**。**提名 ≠ 渲染**（后面还有 `primaryTails` / `accepts` / `limit` 三道筛）。以后拿 `MORE 0` 当「UI 全覆盖」的证据时，要补一句「不含 tier 规则吞掉的」。
+
+**修法（三选一，等 erra 定）**
+
+- **A**：`primaryTails` 里删掉 `tempo` / `style` ⇒ 它们落到暗行，与 `sync` 相邻（最贴 vital 的语义：`TempoSelector` 就是把 sync+tempo 画在一起）。改动 2 行。
+- **B**：`accepts` 放行「在 tails 里但放得下」的 choice ⇒ 但主行 6 列已被 7 个 tails 中的连续项占满，等于换个人掉缝里，不解决。
+- **C**：把 `sync` + `tempo` 合成一个 `ChoiceCell` 那样的复合格（照 vital）⇒ 最贴参考实现，但要新写控件。
 
 ---
 
@@ -502,7 +563,7 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 | `compressor_low_band_unused` / `delay_time` / 12 个 `filter_N_*_input` / `filter_fx_filter_input` | 参数表里有、本 build 不创建（共 22 条），在线报告已单列 |
 | `osc_N_view_2d` ×3 | 由 `WaveView` 的 2D/3D/SP 徽章拥有，`ErraSynthEditor.cpp:1830` 运行时已 claim（离线工具看不到这段簿记，故虚报） |
 | FX 116 参数接线 | `named-but-absent: 0` |
-| 调制器 / 宏数量 | 与 vital 逐个相等 |
+| 调制器 / 宏数量 | 与 vital 逐个相等。⚠ **但「数量相等」≠「每个都有格」** —— `lfo_N_tempo` ×8 与 `random_N_style` ×4 在 dock 上**没有控件**（P-5，参数被 tier 规则吞掉）。数格数才对，别只数参数 |
 | 键盘 / 预设条 / 示波器+频谱 / 调制拖拽 / 右键调制菜单 / 效果链拖拽重排 | 全都在 |
 | 引擎未接线能力 | 138 个槽里只有 2 个死槽 |
 | `FullInterface` / `SynthGuiInterface` 祖先耦合（`open_gl_component.cpp:57`/`:100`，2026-10-04 已修；O-1c 又修 4 处） | 已补丁。全树 32 处引用里**无 null 保护的只有 7 处**，`WavetableEditSection` 子树里只有那 2 处（那 2 处是**崩**）。⚠ **但「有 `if (parent)` 保护」≠「没问题」：** 其余那些写的是「没有祖先就什么都不做」，也就是**哑**。O-1c 就在这一档里认出了真问题 —— `SynthSection::showPopupSelector` 的 `if (parent)` 让编辑器的菜单按钮**点了什么都不弹**，而 3 个控件全挂在这个菜单后面。**别再重扫这 32 处**；要重扫的是「哑掉的那几处还有没有别的影响面」 |
@@ -514,7 +575,7 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 | ID | 事项 | 位置 |
 |---|---|---|
 | C-1 | 零引用死代码：`LfoShapeView`、`MacroBarView` | `Source/ui/Visualisers.h:1629`、`:2864` |
-| C-2 | 密集格里的下拉标签截断（`OVERSAMP` / `SPECTROG` / dock 里的 `Te ▾`） | `Source/ui/ControlWidgets.h:533` 有既有注释，属可读性 |
+| C-2 | 密集格里的下拉标签截断（`OVERSAMP` / `SPECTROG` / dock 里的 `Te ▾` = "Tempo"） | `Source/ui/ControlWidgets.h:533` 有既有注释，属可读性。⚠ `Te ▾` 那格的**邻居 `tempo` 连格都没有**（P-5）—— 别把这块当纯可读性问题 |
 | C-3 | `UI_LAYOUT_MAP.md` 已过时且方向错误（待办全是 vital 线的） | 建议改名或标注废弃 |
 | C-4 | `Source/ui/ErraSynthEditor.cpp:1900-1903` 注释断言 "scope needs nothing" 与事实不符（组件不会自发重绘） | 要么补 `scope_.repaint()`，要么改注释 |
 
