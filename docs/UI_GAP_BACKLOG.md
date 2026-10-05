@@ -452,7 +452,7 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 |---|---|---|---|---|---|
 | P-3 | `sync` 与 `frequency` 两格没有联动隐藏 —— 选 Seconds 时 `frequency`（秒）才对，选 Tempo 时该轮到 `tempo`；现在两格常驻。⚠ **原描述（2026-10-05 前）写的是「三格」并断言「选 Seconds 后 tempo 格仍可写」—— 前提是错的，`tempo` 格根本不存在（见 P-5）** | `tempo_selector.cpp:56-62/89-113`（5 模式枚举，选中后隐藏不相干滑块） | 小 | P3 | ⬜ **并被 P-5 阻塞**（要联动，先得有个格） |
 | P-4 | **LFO 曲线没有 smooth 开关**：`LineGenerator::setSmooth()` 改的是引擎 `render()` 出来的曲线**本身**，且写进 preset 的 `smooth` 字段（`data["smooth"] = smooth_`）⇒ 别人的 patch 里带 smooth，我们的编辑器**看得见、改不了**（自研只在 caption 里**读** `line_->smooth()`，全树零 `setSmooth`）。vital 在 LFO 面板标题栏放了个半正弦图标的 `OpenGlShapeButton`（`lfo_section.cpp:167-173`） | `src/interface/editor_sections/lfo_section.cpp:167-173/334-335`、`src/common/line_generator.h:41`、`line_generator.cpp:183-184/128` | 小 | **P0（丢的是能力，不是便利）** | ✅ **已修**（`93a101a`），见下 |
-| P-5 | ★★ **`lfo_N_tempo` ×8 与 `random_N_style` ×4 根本没有格** —— 参数**被两条 tier 规则同时拒收**，不是形态差异、是**无 UI**。vital 的 `TempoSelector`（`1/4` + 音符图标那格）就是 `sync`+`tempo` 合成的一格；自研这边 `tempo` 连影子都没有 | `tempo_selector.cpp:36-70`（一格里画 sync 图标 + tempo 数值）、`lfo_module.cpp:41`（`createTempoSyncSwitch`） | 中 | **P0（丢能力）** | ⬜ **未修**，见下 |
+| P-5 | ★★ **`lfo_N_tempo` ×8 与 `random_N_style` ×4 根本没有格** —— 参数**被两条 tier 规则同时拒收**，不是形态差异、是**无 UI**。vital 的 `TempoSelector`（`1/4` + 音符图标那格）就是 `sync`+`tempo` 合成的一格；自研这边 `tempo` 连影子都没有 | `tempo_selector.cpp:36-70`（一格里画 sync 图标 + tempo 数值）、`lfo_module.cpp:42`（`createTempoSyncSwitch`） | 中 | **P0（丢能力）** | ⬜ **未修**，见下 |
 
 ### P-4 实现（2026-10-05，`93a101a`）—— 真鼠标 + 引擎侧读回
 
@@ -523,6 +523,29 @@ lfo { "frequency", "tempo", "phase", "smooth_time",
 
 - LFO 的 `sync` 选 **Tempo / Tempo Dotted / Tempo Triplets** 后，速度由 **`tempo`**（音符时值）决定 —— 而 `tempo` 无格 ⇒ **这三种模式下速度调不了**（只有 preset 带进来的值有效）。
 - RANDOM 的 **`style`** 无格 ⇒ **波形风格（Perlin / S&H / Sine …）选不了**，只能吃默认。
+
+**★★ 而且引擎默认就在 Tempo 模式 —— 所以是「开箱速率不可调」，不只是「某个模式下调不了」**（2026-10-05 补，源码链）
+
+```cpp
+// synth_module.cpp:253  createTempoSyncSwitch 里 sync 的初值就是 1
+cr::Value* sync = new cr::Value(1.0f);      // kFrequencySyncNames[1] = "Tempo"
+// lfo_module.cpp:42/49   速率先过这层选择器，才接到 LFO
+Output* frequency = createTempoSyncSwitch(prefix_, free_frequency->owner,
+                                          beats_per_second_, true, input(kMidi));
+lfo_->plug(frequency, SynthLfo::kFrequency);
+// operators.cpp:337-343  TempoChooser::process —— 二选一，互斥
+poly_mask frequency_mask = poly_float::equal(sync, kFrequencyMode);     // 仅 Seconds
+poly_float tempo_adjusted = triplet_mult * dotted_mult * tempo_value;   // 时值 × BPM
+poly_float result = utils::maskLoad(tempo_adjusted, input(kFrequency)->at(0), frequency_mask);
+```
+
+⇒ 默认 `sync = Tempo` ⇒ LFO 速率 = `tempo` × BPM，`lfo_N_frequency` **被完全丢弃**；而 `tempo` 没有格、
+`FREQ` 格却仍常驻且可写（P-3）⇒ **默认状态下 LFO 速度是调不了的**，除非先去 `SYNC` 格把模式切成 Seconds
+（那已经是换一种同步模式，不是「调速度」）。实拍佐证：`_ws/shots_lfo_panel/00_window.png` 里
+`SYNC` 显示 `Te…`(Tempo)、`FREQ` 显示 `0.5 s`（冷启动零点击）。
+
+**整块面板的逐件对照**（顶栏那 6 个件、`phase` 条的形态差异、5 件取舍的判据）见
+`_ws/LFO_PANEL_VS_VITAL.md`，实拍对照图 `_ws/shots_lfo_panel/panel_pair.png`。
 
 **⚠ 这条也暴露了 `param_coverage.py` 的判据盲区**：它的口径是「参数是否被某个 layout 提名」，`tempo` / `style` 都在 `lfoLayout` / `randomLayout` 里 ⇒ 报 **MORE 0**。**提名 ≠ 渲染**（后面还有 `primaryTails` / `accepts` / `limit` 三道筛）。以后拿 `MORE 0` 当「UI 全覆盖」的证据时，要补一句「不含 tier 规则吞掉的」。
 
