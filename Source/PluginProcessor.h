@@ -285,10 +285,10 @@ public:
     static const juce::File& vitalPresetsDir();
 
     // The synth's own content tree under Documents (Presets / Wavetables /
-    // Skins / Modules), created on first use - the default home for SAVE and
-    // the preset browser, the fourth AI library, the future skin loader, and
-    // the folder the user module scan reads.  Machine state stays in AppData;
-    // this is what a user backs up.
+    // Skins / Modules / Agent), created on first use - the default home for SAVE
+    // and the preset browser, the fourth AI library, the future skin loader, the
+    // folder the user module scan reads, and the AI's user-written knowledge.
+    // Machine state stays in AppData; this is what a user backs up.
     static const juce::File& erraSynthContentDir();
     static const juce::File& erraSynthPresetsDir();
     static const juce::File& erraSynthWavetablesDir();
@@ -297,6 +297,16 @@ public:
     // created from here: an empty folder is the correct state for a user who
     // has not written a module yet.
     static const juce::File& erraSynthModulesDir();
+    // The AI's knowledge the *user* wrote: one .md per document, the file name
+    // being the id.  Documents here are merged over the ones compiled into the
+    // binary, so a user can add a document the build never had or replace one
+    // it did (Source/ai/AgentKnowledge.h decides which wins).
+    //
+    // Created empty with the rest of the tree, because an empty folder named
+    // after the feature is the only manual this gets: `Agent\skills` sitting
+    // beside their presets is something a user can work out for themselves,
+    // where the same folder under AppData would be hidden by default.
+    static const juce::File& erraSynthAgentSkillsDir();
     // The modules this build ships, found beside whichever binary is running
     // (standalone exe / VST2 dll / VST3 bundle).  A same-named file in
     // erraSynthModulesDir() overrides one here, so this folder is what the user

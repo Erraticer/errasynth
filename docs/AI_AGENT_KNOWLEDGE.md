@@ -1,7 +1,12 @@
-# AI Agent 知识库（L0/L1）落地方案 — v2
+# AI Agent 知识库（L0/L1/L2）落地方案 — v2
 
-状态：设计稿，未动代码。
-适用线：`ws/agent-preset`（worktree `D:/errasynth-ws/agent-preset`）。
+状态：**设计稿，但 L0/L1/L2 三层都已落地**（本文保留的是裁决理由与落地记录，不是待办）。
+- L0 + L1（§8/§9/§10）→ `0d0b064`，已在 `main`。
+- L2 用户覆盖层（§2.1）→ `main`，2026-10-05，落地记录在 §13 P3。
+- 原始适用线：`ws/agent-preset`（worktree `D:/errasynth-ws/agent-preset`）；**L1/L2 现在随 `main`**。
+- ⚠️ 那条线另有一个并存设计：**"记忆"（notes）**，路径 `Documents/ErraSynth/agent-notes/mine.md`，
+  与 L2 的 `Agent/skills` 拼法不一致 —— 合并前的统一建议见 §2.1 末尾。
+
 基线：`Source/ui/AiPage.h` @ `945db2d`（2425 行）。
 v1 存档：`git log -- docs/AI_AGENT_KNOWLEDGE.md`。
 
@@ -77,7 +82,42 @@ v1 存档：`git log -- docs/AI_AGENT_KNOWLEDGE.md`。
 |---|---|---|---|---|
 | L0 | 人格与硬规则 | `Source/ai/prompts/system.md` | 开发者 | 随发版 |
 | **L1** | 领域文档（四类，见 §3） | `Source/ai/skills/**/*.md` | 开发者 | **随发版，编入 exe** ← 已裁决 |
-| L2 | 用户 / 团队覆盖层 | `Documents/ErraSynth/Agent/skills/**/*.md` | 用户 | 随时，不入库 |
+| **L2** | 用户 / 团队覆盖层 | `Documents/ErraSynth/Agent/skills/**/*.md` | 用户 | 随时，不入库 ← **已落地**（§2.1） |
+
+### 2.1 L2 已实现（2026-10-05）
+
+`Source/ai/AgentKnowledge.h` 的 `docs()` 现在把三个来源合成一个集合：
+
+| 来源 | 作用 |
+|---|---|
+| 编入的 `AgentKnowledge_embedded.h` | 出厂集 |
+| `ERRA_SYNTH_AGENT_DIR` | **整体替换**出厂集（开发钩子，§7） |
+| `Documents/ErraSynth/Agent/skills/**/*.md` | **按 id 合并**到前两者之上（`mergeById`） |
+
+四条实现规则，每条都对应一个"不这么做就会静默出错"的场景：
+
+1. **文件名即 id。** 官方文档有 `validate_agent_docs.py` 强制 `name:` 等于文件名（§5），
+   用户目录**没有任何校验器**。所以运行时读取的文件名**覆盖** `name:` 字段 ——
+   否则一个叫 `notes.md` 的文件可以声明自己是 `oscillators`，悄悄替换一篇参考文档；
+   而且两个文件声明同一个名字时，谁赢取决于目录遍历顺序，那不是一条能讲清的规则。
+2. **`type: prompt` 被跳过，且用户文档不能顶替人格。** 人格是开发者的声音，编在二进制里。
+   文档可以增加助手知道的东西，不能决定它是谁。第二句是必要的：id 就是文件名，
+   所以一个内容目录里名为 `system.md` 的普通文档本来会把整个人格换成自己
+   ——`mergeById` 里那条 `fromUser` 守卫拦的正是这个。
+3. **递归扫描。** 用户可以用子目录整理。
+4. **热重载按 文件数 + 最新 mtime + 名字指纹(XOR)** 判断。第三个是必需的：
+   **改名既不改变文件数也不改变任何时间戳**，而这一层里文件名就是 id ⇒
+   改名是用户最可能做的编辑，也是"计数 + 时间"指纹唯一看不见的一种。
+
+一个会话里每次请求都会重新指纹两个目录（每次 readdir + 每个文档一次 stat，
+几十个文件的量级），相对同一次调用要去发的那个 HTTP 请求可以忽略。
+
+**还有一个命名冲突要处理**：`ws/agent-preset` 那条线实现了"记忆"（notes），
+路径是 `Documents/ErraSynth/agent-notes/mine.md`。和本节的 `Agent/skills` 放一起，
+用户的目录树里会同时出现 `agent-notes` 和 `Agent` 两个同义不同拼法的顶层目录。
+建议统一到 `Agent\`（与 `Presets`/`Wavetables`/`Skins`/`Modules`/`Generated` 同为
+首字母大写）：技能在 `Agent\skills\`，记忆在 `Agent\notes.md`。
+那条线合并前改动成本最低（文件夹还没随任何版本发出去）。
 
 ### "编入 exe" 为什么不等于"不灵活"
 
@@ -500,14 +540,28 @@ namespace agent
         std::vector<std::string> scope;    // 参数前缀，供漂移检测
         int version = 1;
 
+        // 合并之后，只有这个标记还能说明一篇文档是从哪一层活下来的。
+        // 用户层的文档为 true；UI 想给用户自己的文档做标记也读它。
+        bool fromUser = false;
+
         bool isPersona() const;            // type == "prompt"
     };
 
     // 生成表 / 空兜底的唯一入口，声明在此，定义在文件末尾
     const RawDoc* embeddedDocs (std::size_t& count);
 
-    // 全部内嵌文档，进程内解析一次（开发钩子下按 mtime 失效，见 §7）
+    // L0+L1(+L2) 的合成结果：出厂/overlay 打底，用户层按 id 合并其上（§2.1）。
+    // 每次调用都会重新指纹两个目录，所以用户在插件运行时写文件也立刻生效。
     const std::vector<Doc>& docs();
+
+    // 用户层的目录。由应用侧设置（路径是 JUCE 的问题，这个头文件刻意无 JUCE），
+    // 空 = 没有用户层 —— 离线测试就是这一种。
+    void setUserDocsDir (const std::string& dir);
+    std::string userDocsDir();
+
+    // 两个集合按 id 合成：layer 里 id 已存在的替换，不存在的追加。
+    // 用户文档不能顶替人格（§2.1 规则 2）。
+    std::vector<Doc> mergeById (std::vector<Doc> base, const std::vector<Doc>& layer);
 
     // L0
     std::string corePersona();
@@ -528,12 +582,18 @@ namespace agent
 
 实现要点，三条都不是装饰：
 
-- **`docs()` 的缓存带失效**：overlay 模式下用 `DirStamp`（一次遍历同时拿到文件集与最新
-  mtime）比对，变了就重读；非 overlay 模式只解析一次。`corePersona()` 在完全没有文档时
-  返回一段诚实的短兜底——工具 schema 仍然把能力描述给模型，它只是没有礼貌。
+- **`docs()` 的缓存带失效**：两个来源各按自己的证据失效 —— 出厂/overlay 用 `DirStamp`
+  比对（一次遍历同时拿到文件集与最新 mtime），用户层除了文件数和 mtime **还要看名字
+  指纹**（改名对前两者都不可见，而这一层文件名就是 id，见 §2.1 规则 4）。
+  非 overlay 模式只解析一次。`corePersona()` 在完全没有文档时返回一段诚实的短兜底
+  —— 工具 schema 仍然把能力描述给模型，它只是没有礼貌。
 - **`splitFrontmatter` 对"无头"和"未闭合头"两种情况都把原文当正文**，不丢内容。
+  用户目录里丢一个没有头的 `.md` 进去是很正常的事，它应该仍然能被加载。
 - **`splitScope` 接受 `scope: []`**（空列表）与 `scope: a_*, b_*` 两种写法，C++ 侧与
   `validate_agent_docs.py` 的 `split_scope` 保持一致。
+- **离线测试是 `_ws/_ai_provider_test.cpp`**（含 L2 的合并、文件名即 id、人格守卫、
+  改名热重载四组断言）。⚠️ `_ws/` 被 gitignore，所以它**不在任何版本控制里** ——
+  一条改了 `Source/ai/**` 的支线合并时，带不上它的测试。建议把它挪到受跟踪的路径。
 
 **nlohmann 3.1.2 注意**：本项目 vendor 的是 3.1.2，**没有 `contains()`**，判键用 `count()`
 （`AiPage.h` 里 `hasKey()` 的由来，即过去那条悬空注释指向的坑）。`AgentKnowledge.h` 本身
@@ -624,7 +684,30 @@ this folder for the format (a small --- header, then the text).
 ### P3 — 二级检索 + 覆盖层
 
 13. 文档 >20 篇时加 `list_skills(keyword)`（§9.4）。
-14. L2 `Documents/ErraSynth/Agent/skills/`，同名覆盖 L1（按 `id` 比，不按路径）。
+14. ~~L2 `Documents/ErraSynth/Agent/skills/`，同名覆盖 L1（按 `id` 比，不按路径）。~~ → **已完成 2026-10-05**，见下方落地记录。
+
+#### 第 14 条落地记录
+
+改动落在四个文件：`Source/ai/AgentKnowledge.h`（`mergeById` / `fromUser` / `userLayerFrom` /
+双向失效的 `docs()`）、`Source/PluginProcessor.{h,cpp}`（`erraSynthAgentSkillsDir()` +
+构造期 `agent::setUserDocsDir`）、`_ws/_ai_provider_test.cpp`（+27 断言）。
+
+四条规则（文件名即 id / 用户不能顶替人格 / 递归 / 名字指纹失效）与理由见 §2.1。
+
+**验证**：
+
+| 层 | 结果 |
+|---|---|
+| 离线 | `_ws/_ai_provider_test.cpp` **403/403 PASS**（协议层其余部分一并回归） |
+| 构建 | 增量构建 `exit=0`，`error C` / `error LNK` / `warning C` 全 0 |
+| 运行时 · 目录 | 把整个 `Documents\ErraSynth\Agent` 挪走 → 跑一次插件 → `Agent\skills` 被重建（空） |
+| 运行时 · 真到模型 | 放一篇 `user_layer_probe.md` 进该目录 → 用 `_ws/_ai_body_stub.py`（抓请求体的 OpenAI 兼容 stub）+ `ERRA_SYNTH_AI_ENDPOINT` / `ERRA_SYNTH_AI_SEND` 钩子跑装机版 → **请求体的 system message 里，`user_layer_probe` 与三篇出厂文档并列出现** |
+| 运行时 · 文件名即 id | 改名成 `renamed_probe.md` 后再跑 → 索引里跟着变成 `renamed_probe` |
+
+⚠️ **测试文件的归属**：`_ws/_ai_provider_test.cpp` 是这一层唯一的离线回归，而 `_ws/` 在
+`.gitignore` 里。把它的 notes 部分剥掉时（那一半属于 `ws/agent-preset` 那条线）暴露了一个
+结构性问题：**一条改了 `Source/ai/**` 的支线合并时，带不上它自己的测试**。建议把它移到
+受跟踪的路径（`tools/` 或 `tests/`），由 `CMakeLists` 或脚本挂一个 target。
 
 ### P4 — 分发（可选）
 

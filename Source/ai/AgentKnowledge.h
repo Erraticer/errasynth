@@ -22,6 +22,24 @@
 // of that pair are in docs/AI_AGENT_KNOWLEDGE.md, which is also where the
 // naming rules and the drift check are written down.
 //
+// The same documents can also be written by the user, which is the second half
+// of the design and the reason this file has a merge in it. There are three
+// sources, and they stack:
+//
+//   the compiled-in table   comes from agent_manifest.json, ships in the binary
+//   ERRA_SYNTH_AGENT_DIR    replaces the table outright, for authoring
+//   Documents/ErraSynth/Agent/skills   the user's own, merged on top by id
+//
+// The first two answer "where does the knowledge come from"; the third answers
+// "who else may write it". A user document with a new id is added to the index;
+// one whose id matches a compiled-in document replaces it. It cannot replace
+// the persona - see mergeById.
+//
+// That the user's half lives in Documents and not in AppData is deliberate and
+// is the same call Presets and Skins make: it is the user's material, it should
+// be visible, editable, deletable and backed up without being told where to
+// look. See the layer table in docs/AI_AGENT_KNOWLEDGE.md.
+//
 // Deliberately free of JUCE, like AiProviderProtocol.h beside it: everything
 // here is string work over std::string, so the frontmatter parser and the index
 // can be asserted without a plugin, a socket or a build tree. The offline test
@@ -33,7 +51,9 @@
 // the case in that offline test - this header still compiles and simply has no
 // documents, so the parser below can be tested on its own.
 
+#include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -64,6 +84,12 @@ struct Doc
     std::string body;    // everything after the header
     std::vector<std::string> scope;   // parameter prefixes this document owns
     int version = 1;
+
+    // Which layer this copy came from. The user's version of a document wins
+    // over the compiled-in one, and once the two have been merged by id the
+    // only way to tell which of them survived is to record it here. The tests
+    // assert on it; a UI that wants to mark the user's own documents will too.
+    bool fromUser = false;
 
     bool isPersona() const { return type == "prompt"; }
 };
@@ -301,6 +327,46 @@ inline std::string nameList (const std::vector<Doc>& docs)
     return out;
 }
 
+// Two document sets becoming one, and the whole of the layering is in here.
+//
+// A document in `layer` whose id already exists in `base` replaces it; one
+// whose id is new is appended, so nothing the developer wrote is lost by the
+// user having written something. That is the difference between this and the
+// ERRA_SYNTH_AGENT_DIR hook further down, which hands back its directory
+// instead of the compiled-in set - "add my own" against "I am editing the
+// knowledge itself".
+//
+// Order matters for exactly one thing: the index the model reads lists
+// documents in this order, so the user's additions land at the end and a
+// replaced document keeps its place among its neighbours.
+inline std::vector<Doc> mergeById (std::vector<Doc> base, const std::vector<Doc>& layer)
+{
+    for (const Doc& doc : layer)
+    {
+        const auto it = std::find_if (base.begin(), base.end(),
+                                      [&doc] (const Doc& existing) { return existing.id == doc.id; });
+
+        // A user document does not get to take over the persona, however it
+        // names itself.
+        //
+        // The id is the file name in the user layer, so a file called
+        // `system.md` written as anything *except* `type: prompt` would replace
+        // the assistant's entire set of instructions with itself - reading the
+        // persona's id out of the index without ever declaring it as one, which
+        // is exactly the hole the `type: prompt` rule closes from the other
+        // side. Skipping the document means the worst a file in a content
+        // folder can do to the persona is nothing at all.
+        if (it != base.end() && it->isPersona() && doc.fromUser)
+            continue;
+
+        if (it == base.end())
+            base.push_back (doc);
+        else
+            *it = doc;
+    }
+    return base;
+}
+
 // ---- where the documents come from --------------------------------------
 //
 // Two sources, and one environment variable between them. In a shipped build
@@ -330,17 +396,25 @@ inline std::string overlayDir()
 struct DirStamp
 {
     std::size_t files = 0;
+    std::size_t names = 0;
     std::filesystem::file_time_type newest {};
 
     bool operator== (const DirStamp& other) const
     {
-        return files == other.files && newest == other.newest;
+        return files == other.files && names == other.names && newest == other.newest;
     }
 };
 
-// Walk the overlay directory, collecting *.md and a cheap fingerprint of the
-// whole tree in one pass. Rebuilding the document set is the point of the
-// hook, so the walk is not extra work - only the comparison is.
+// Walk a directory, collecting *.md and a cheap fingerprint of the whole tree
+// in one pass. Rebuilding the document set is the point of the hook, so the
+// walk is not extra work - only the comparison is.
+//
+// `names` is not decoration. A rename changes neither the count nor any
+// timestamp, so a stamp built from those two alone reports "unchanged" for a
+// directory whose *ids* have all moved - and in the user layer the file name is
+// the id, which makes a rename the single most likely edit there is. XOR of a
+// per-file hash keeps the sum independent of the order the walk happens to
+// return, so a directory that did not change cannot look changed either.
 inline void collect (const std::filesystem::path& root, DirStamp& stamp,
                      std::vector<std::pair<std::string, std::filesystem::path>>& found)
 {
@@ -364,8 +438,51 @@ inline void collect (const std::filesystem::path& root, DirStamp& stamp,
             stamp.newest = written;
 
         const std::string id = it->path().stem().string();
+
+        std::size_t hash = 1469598103934665603ULL;   // FNV-1a, over the name alone
+        for (char c : id)
+        {
+            hash ^= (unsigned char) c;
+            hash *= 1099511628211ULL;
+        }
+        stamp.names ^= hash;
+
         found.emplace_back (id, it->path());
     }
+}
+
+// One file's bytes, or false and `text` untouched. Binary mode, because the
+// character count the validator enforces is the file's length and not the
+// platform's idea of how many bytes a line takes.
+//
+// On Windows the handle is opened with the wide path. std::filesystem::path
+// keeps the text as UTF-16 there, and going back through .string() would
+// convert it to the native code page - which turns any document under a user
+// name, or a Documents folder, that is not ASCII into a path that opens
+// nothing. The failure is silent and total: no documents, no error.
+inline bool readWholeFile (const std::filesystem::path& file, std::string& text)
+{
+    std::error_code code;
+    const auto size = std::filesystem::file_size (file, code);
+    if (code)
+        return false;
+
+    text.assign ((std::size_t) size, '\0');
+
+    std::FILE* handle = nullptr;
+#if defined(_MSC_VER)
+    if (_wfopen_s (&handle, file.c_str(), L"rb") != 0)
+        handle = nullptr;
+#else
+    handle = std::fopen (file.string().c_str(), "rb");
+#endif
+    if (handle == nullptr)
+        return false;
+
+    const std::size_t read = std::fread (&text[0], 1, text.size(), handle);
+    std::fclose (handle);
+    text.resize (read);
+    return true;
 }
 
 inline DirStamp stampOf (const std::string& dir)
@@ -389,31 +506,99 @@ inline std::vector<Doc> fromOverlay (const std::string& dir)
     std::vector<Doc> out;
     for (const auto& item : found)
     {
-        std::error_code code;
-        const auto size = std::filesystem::file_size (item.second, code);
-        if (code)
+        std::string text;
+        if (! readWholeFile (item.second, text))
             continue;
-
-        std::string text ((std::size_t) size, '\0');
-        std::FILE* file = nullptr;
-#if defined(_MSC_VER)
-        if (fopen_s (&file, item.second.string().c_str(), "rb") != 0)
-            file = nullptr;
-#else
-        file = std::fopen (item.second.string().c_str(), "rb");
-#endif
-        if (file == nullptr)
-            continue;
-        const std::size_t read = std::fread (&text[0], 1, text.size(), file);
-        std::fclose (file);
-        text.resize (read);
-
         out.push_back (parseDoc (text, item.first));
     }
     return out;
 }
 
+// ---- the user's layer ----------------------------------------------------
+//
+// Two rules, and both exist for the same reason: tools/validate_agent_docs.py
+// stands between the compiled-in documents and the model, and there is nothing
+// at all between a file the user dropped into Documents five seconds ago and
+// the model. So the runtime has to be the one that cannot be surprised.
+//
+//   1. **The file name is the id.** `name:` is read by parseDoc and then
+//      overwritten here. If the header won, a file called `notes.md` could
+//      declare itself `oscillators` and quietly replace a reference document,
+//      and two files claiming one name would be decided by whichever order the
+//      directory walk returned - which is not a rule anybody can reason about.
+//      Taking the stem means the index the model is shown always names a file
+//      the user can see in the folder.
+//
+//   2. **`type: prompt` is skipped.** The persona is the developer's voice and
+//      it ships in the binary. A document in a content folder is allowed to add
+//      to what the assistant knows, not to decide who it is.
+//
+// Reading the file name also settles the naming question L1 answers with a
+// validator: a document the user copied out of the plugin's own set already has
+// `name:` equal to its stem, so it needs no change on the way in.
+inline std::vector<Doc> userLayerFrom (const std::string& dir)
+{
+    std::vector<std::pair<std::string, std::filesystem::path>> found;
+    DirStamp stamp;
+
+    // u8path, not path: the string arrives from juce::String::toStdString(),
+    // which is UTF-8, while std::filesystem::path(std::string) reads its input
+    // as the native code page. On a machine whose user name or Documents folder
+    // is not ASCII the second one produces a different directory, and the layer
+    // silently reads nothing.
+    collect (std::filesystem::u8path (dir), stamp, found);
+
+    std::vector<Doc> out;
+    for (const auto& item : found)
+    {
+        if (item.first.empty())
+            continue;
+
+        std::string text;
+        if (! readWholeFile (item.second, text))
+            continue;
+
+        Doc doc = parseDoc (text, item.first);
+        if (doc.isPersona())
+            continue;
+
+        doc.id = item.first;
+        doc.fromUser = true;
+        out.push_back (std::move (doc));
+    }
+    return out;
+}
+
+inline DirStamp userStampOf (const std::string& dir)
+{
+    DirStamp stamp;
+    std::vector<std::pair<std::string, std::filesystem::path>> found;
+    collect (std::filesystem::u8path (dir), stamp, found);
+    return stamp;
+}
+
+// Where the user's layer is. A function-local static in an inline function, so
+// there is one slot for the process rather than one per translation unit.
+inline std::string& userDirSlot()
+{
+    static std::string dir;
+    return dir;
+}
+
 }   // namespace detail
+
+// The user layer's directory: Documents/ErraSynth/Agent/skills in a real
+// install, empty in anything that has not set it - which includes the offline
+// test, and is what makes "no user layer" the behaviour a build without a
+// Documents folder gets rather than a case to guard.
+//
+// The application sets this, because the path is a JUCE question and this
+// header is deliberately JUCE-free. Called once from the plugin's constructor,
+// before any request can exist; docs() reads it from the chat worker thread and
+// does not synchronise, on the grounds that a second writer would be a bug and
+// not a state to tolerate.
+inline void setUserDocsDir (const std::string& dir) { detail::userDirSlot() = dir; }
+inline std::string userDocsDir() { return detail::userDirSlot(); }
 
 // The compiled-in table's one entry point. Declared here, defined at the bottom
 // of this file - either by the generated table or, when there is none to
@@ -421,35 +606,124 @@ inline std::vector<Doc> fromOverlay (const std::string& dir)
 // scope, which is not a stylistic choice; see the note at the bottom.
 inline const RawDoc* embeddedDocs (std::size_t& count);
 
-// The document set, parsed once. Called from the chat worker thread while a
-// request is being built, never from the audio thread.
+namespace detail
+{
+
+// The two halves of the document set, each re-read on its own evidence.
+//
+// Two functions rather than one because they watch different things. The base
+// moves when the compiled-in table has not been read yet, or when the
+// environment points at a directory whose *contents* changed; the user layer
+// moves when a file under Documents appears, is renamed, is edited or is
+// deleted. A single combined condition would have to be the union of both, and
+// would then rebuild the compiled-in set every time the user saved a file.
+//
+// Both report "the file was re-read", and that is the whole contract: the
+// caller only needs to know whether what it is holding is still current.
+
+inline bool reloadBase (std::vector<Doc>& out)
+{
+    static bool loaded = false;
+    static bool wasOverlay = false;
+    static DirStamp stamp;
+
+    // `wasOverlay` is not bookkeeping. Without it, turning the environment
+    // variable on while it pointed at an empty directory would compare two
+    // default stamps, call the set unchanged, and leave the compiled-in
+    // documents in place - the overlay silently doing nothing, which is the
+    // one failure mode a hook like this must not have.
+    const bool overlay = overlayRequested();
+
+    if (! overlay)
+    {
+        if (loaded && ! wasOverlay)
+            return false;
+
+        std::size_t count = 0;
+        const RawDoc* raw = embeddedDocs (count);
+        out = parseDocs (raw, count);
+        loaded = true;
+        wasOverlay = false;
+        return true;
+    }
+
+    const std::string dir = overlayDir();
+    const DirStamp now = stampOf (dir);
+
+    if (loaded && wasOverlay && now == stamp)
+        return false;
+
+    out = fromOverlay (dir);
+    stamp = now;
+    loaded = true;
+    wasOverlay = true;
+    return true;
+}
+
+inline bool reloadUser (std::vector<Doc>& out)
+{
+    static bool loaded = false;
+    static std::string source;
+    static DirStamp stamp;
+
+    const std::string current = userDirSlot();
+
+    // No directory configured - the offline test, and any build that never
+    // called setUserDocsDir. Clearing rather than skipping means a slot that is
+    // emptied at runtime takes its documents with it instead of leaving the
+    // last read set behind.
+    if (current.empty())
+    {
+        if (loaded && source.empty())
+            return false;
+
+        out.clear();
+        source.clear();
+        stamp = DirStamp();
+        loaded = true;
+        return true;
+    }
+
+    const DirStamp fingerprint = userStampOf (current);
+
+    if (loaded && current == source && fingerprint == stamp)
+        return false;
+
+    out = userLayerFrom (current);
+    source = current;
+    stamp = fingerprint;
+    loaded = true;
+    return true;
+}
+
+}   // namespace detail
+
+// The document set: the compiled-in documents, or the environment overlay that
+// replaces them, with the user's own layer merged on top by id.
+//
+// Called from the chat worker thread while a request is being built, and
+// several times within one request (the persona, the index, a load_skill body).
+// Each call therefore fingerprints both directories - a readdir and a stat per
+// document, over the tens of files a knowledge set holds, which is nothing
+// beside the HTTP request the same call is there to serve.
+//
+// Never called from the audio thread.
 inline const std::vector<Doc>& docs()
 {
+    static std::vector<Doc> base;
+    static std::vector<Doc> user;
     static std::vector<Doc> cache;
-    static bool loaded = false;
-    static detail::DirStamp stamp;
+    static bool built = false;
 
-    if (! detail::overlayRequested())
+    const bool baseMoved = detail::reloadBase (base);
+    const bool userMoved = detail::reloadUser (user);
+
+    if (! built || baseMoved || userMoved)
     {
-        if (! loaded)
-        {
-            std::size_t count = 0;
-            const RawDoc* raw = embeddedDocs (count);
-            cache = parseDocs (raw, count);
-            loaded = true;
-        }
-        return cache;
+        cache = mergeById (base, user);
+        built = true;
     }
 
-    const std::string dir = detail::overlayDir();
-    const detail::DirStamp now = detail::stampOf (dir);
-
-    if (! loaded || ! (now == stamp))
-    {
-        cache = detail::fromOverlay (dir);
-        stamp = now;
-        loaded = true;
-    }
     return cache;
 }
 

@@ -5,6 +5,7 @@
 #include "FxpImporter.h"
 #include "FxpVitalConverter.h"
 #include "ui/UiSettings.h"
+#include "ai/AgentKnowledge.h"  // the user half of the AI's knowledge lives in Documents
 #include "FxpExporter.h"
 #include "Serum2Importer.h"
 #include "Serum2Converter.h"
@@ -108,6 +109,18 @@ ErraSynthAudioProcessor::ErraSynthAudioProcessor()
     // no file IO in the constructor: host scanners instantiate plugins in a sandbox
     // and any exception here silently kills the scan (learned the hard way).
     vital = std::make_unique<VitalEngine> (*this);
+
+    // The AI knowledge layer's user half, resolved once - and the one file IO
+    // that does happen here, deliberately: the content tree is already built by
+    // the lastPresetDir member initialiser before this body runs, so the folder
+    // is a child of a directory that exists by now.
+    //
+    // Here rather than in AiPage even though AiPage is the only reader today:
+    // the path has to be set before any request can exist, and "the page that
+    // happens to read it also sets it" is a promise that breaks the first time
+    // something else reads the documents.  AgentKnowledge.h is JUCE-free on
+    // purpose, so the path cannot be worked out in there either.
+    agent::setUserDocsDir (erraSynthAgentSkillsDir().getFullPathName().toStdString());
 
     // one host-visible parameter per engine control (794 of them), the same way
     // Vital's own plugin exposes them - so the DAW can automate anything the GUI can
@@ -765,10 +778,10 @@ const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
 }
 
 // The synth's own content tree under Documents, laid out the way the Serum /
-// Vital libraries are: Presets, Wavetables, Skins, Modules. Created on first
-// use and re-derived if Documents ever moves. Machine state (settings, instance
-// cards, traces) stays in AppData; this tree is the user's content, the
-// thing a backup copies and a release later ships factory material into.
+// Vital libraries are: Presets, Wavetables, Skins, Modules, Agent. Created on
+// first use and re-derived if Documents ever moves. Machine state (settings,
+// instance cards, traces) stays in AppData; this tree is the user's content,
+// the thing a backup copies and a release later ships factory material into.
 const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
 {
     static juce::File dir;
@@ -832,6 +845,24 @@ const juce::File& ErraSynthAudioProcessor::erraSynthModulesDir()
     const juce::File f = erraSynthContentDir().getChildFile ("Modules");
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
+    return dir;
+}
+
+// The AI's user layer: documents the user writes themselves, laid out beside
+// their presets rather than hidden in AppData.  Same reasoning as Modules - it
+// is content, it belongs in the tree a backup copies, and the user has to be
+// able to open it, edit it and delete it without being told where to look.
+//
+// Agent/skills is created even though it starts empty, and that is the point:
+// an empty folder named after the feature is the only documentation it gets.
+const juce::File& ErraSynthAudioProcessor::erraSynthAgentSkillsDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("Agent").getChildFile ("skills");
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    if (! dir.isDirectory())
+        dir.createDirectory();
     return dir;
 }
 
