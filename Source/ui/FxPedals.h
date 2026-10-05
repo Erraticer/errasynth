@@ -16,19 +16,22 @@
 //  The FX pedalboard.
 //
 //  One train of ten pedals in the engine's real chain order. Every pedal
-//  carries its own controls: a 2x2 face of the effect's primary knobs while
-//  it is unselected, and - when clicked - the pedal widens to take the room
-//  the others give up and lays every parameter of the effect out in a grid
-//  of up to four rows. Nothing is hidden behind a second panel any more:
-//  what a pedal does is written on the pedal.
+//  carries its own controls: the effect's four primary knobs, one to a row
+//  inside a recessed face. No pedal opens - the strip gives all ten the same
+//  width, so there is nothing to open into, and a board is read across rather
+//  than unfolded. Nothing is hidden behind a second panel either: what a
+//  pedal does is written on the pedal.
 //
 //  Dragging a pedal onto another slot really reorders the signal chain: the
 //  engine already holds the chain order as the single parameter
 //  "effect_chain_order" (a Lehmer code over the ten effects, see
 //  serum_tables and vital's ReorderableEffectChain), so a drag just writes a
-//  new code through setControlValue() like any other control. FILTER FX is
-//  edited on the OSC page, so its pedal is a signpost - narrow, not
-//  draggable - and selecting it offers the jump instead of knobs.
+//  new code through setControlValue() like any other control.
+//
+//  Every pedal is edited here. FILTER FX used to be the exception - a narrow,
+//  undraggable signpost whose controls lived on the OSC page - which made the
+//  one effect you could not edit on the effects page. It has its layout now
+//  and behaves like the other nine: select it, drag it, turn its knobs.
 //
 //  The order codec below mirrors vital::utils::encodeOrderToFloat /
 //  decodeFloatToOrder exactly; the import path (FxpVitalFx) writes codes the
@@ -84,33 +87,32 @@ namespace fxpedals
         const char* prefix;
         Accent accent;
         Layout (*layout)();
-        bool onOscPage;     // FILTER FX: edited on the OSC page, not here
         std::vector<const char*> face;  // the 2x2 shown on an unselected pedal
     };
 
     inline const std::vector<PedalSpec>& pedalSpecs()
     {
         static const std::vector<PedalSpec> specs = {
-            { "DIST",  "distortion",        "distortion_",        kAccentDistort, distortionLayout,        false,
+            { "DIST",  "distortion",        "distortion_",        kAccentDistort, distortionLayout,
               { "distortion_drive", "distortion_mix", "distortion_filter_cutoff", "distortion_filter_resonance" } },
-            { "CHOR",  "chorus",            "chorus_",            kAccentFx,      chorusLayout,            false,
+            { "CHOR",  "chorus",            "chorus_",            kAccentFx,      chorusLayout,
               { "chorus_frequency", "chorus_feedback", "chorus_voices", "chorus_dry_wet" } },
-            { "FLAN",  "flanger",           "flanger_",           kAccentFx,      flangerLayout,           false,
+            { "FLAN",  "flanger",           "flanger_",           kAccentFx,      flangerLayout,
               { "flanger_frequency", "flanger_feedback", "flanger_mod_depth", "flanger_dry_wet" } },
-            { "PHAS",  "phaser",            "phaser_",            kAccentFx,      phaserLayout,            false,
+            { "PHAS",  "phaser",            "phaser_",            kAccentFx,      phaserLayout,
               { "phaser_frequency", "phaser_feedback", "phaser_mod_depth", "phaser_dry_wet" } },
-            { "COMP",  "compressor",        "compressor_",        kAccentComp,    compressorLayout,        false,
+            { "COMP",  "compressor",        "compressor_",        kAccentComp,    compressorLayout,
               { "compressor_attack", "compressor_release", "compressor_mix", "compressor_enabled_bands" } },
-            { "EQ",    "eq",                "eq_",                kAccentEq,      equalizerLayout,         false,
+            { "EQ",    "eq",                "eq_",                kAccentEq,      equalizerLayout,
               { "eq_low_gain", "eq_band_gain", "eq_high_gain", "eq_band_cutoff" } },
-            { "DELAY", "delay",             "delay_",             kAccentDelay,   delayLayout,             false,
+            { "DELAY", "delay",             "delay_",             kAccentDelay,   delayLayout,
               { "delay_frequency", "delay_feedback", "delay_dry_wet", "delay_filter_cutoff" } },
-            { "REV",   "reverb",            "reverb_",            kAccentReverb,  reverbLayout,            false,
+            { "REV",   "reverb",            "reverb_",            kAccentReverb,  reverbLayout,
               { "reverb_decay_time", "reverb_size", "reverb_stereo_width", "reverb_dry_wet" } },
-            { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentFx,      frequencyShifterLayout,  false,
+            { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentFx,      frequencyShifterLayout,
               { "frequency_shifter_shift", "frequency_shifter_feedback", "frequency_shifter_width", "frequency_shifter_dry_wet" } },
-            { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFx,      nullptr,                 true,
-              {} },
+            { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFx,      filterFxLayout,
+              { "filter_fx_cutoff", "filter_fx_resonance", "filter_fx_drive", "filter_fx_mix" } },
         };
         return specs;
     }
@@ -163,11 +165,35 @@ namespace fxpedals
 
         void paint (juce::Graphics& g) override
         {
-            auto r = getLocalBounds().toFloat().reduced (1.5f);
-            g.setColour (on_ ? accent_ : osui::kPageBg.brighter (0.10f));
-            g.fillEllipse (r);
-            g.setColour (accent_.withAlpha (on_ ? 0.9f : 0.30f));
-            g.drawEllipse (r, 1.0f);
+            auto socket = getLocalBounds().toFloat().reduced (0.5f);
+
+            // A socket first, then the lamp inside it. The socket is what keeps
+            // a bypassed pedal reading as a pedal whose light is out rather
+            // than as one with a hole where a light should be - and a chain
+            // with the last few effects off is mostly this case, so it has to
+            // still look like hardware.
+            g.setColour (osui::kPageBg.darker (0.45f));
+            g.fillEllipse (socket);
+            g.setColour (osui::kBody.withAlpha (0.40f));
+            g.drawEllipse (socket, 1.0f);
+
+            const auto lamp = socket.reduced (2.0f);
+            g.setColour (on_ ? accent_ : osui::kWidgetBg.brighter (0.18f));
+            g.fillEllipse (lamp);
+
+            if (on_)
+            {
+                // One highlight in the top left. It is the whole difference
+                // between a lit lamp and a flat coloured disc.
+                g.setColour (juce::Colours::white.withAlpha (0.38f));
+                g.fillEllipse (lamp.getX() + lamp.getWidth() * 0.20f,
+                               lamp.getY() + lamp.getHeight() * 0.16f,
+                               lamp.getWidth() * 0.32f,
+                               lamp.getHeight() * 0.32f);
+            }
+
+            g.setColour (on_ ? accent_.brighter (0.20f) : accent_.withAlpha (0.30f));
+            g.drawEllipse (lamp, 1.0f);
         }
 
         void mouseDown (const juce::MouseEvent&) override
@@ -185,14 +211,15 @@ namespace fxpedals
     };
 
     // ---- one pedal ----------------------------------------------------------
-    //  Every pedal shows its 2x2 face at all times and selection is just a
-    //  highlight - the strip gives all pedals the same width, so there is no
-    //  room to expand into. The full parameter grid is still built and kept
-    //  hidden (a future layout will use it again); hidden cells cost nothing
-    //  at sync time because they are never laid out. No mouse handling of
-    //  its own: the strip listens on every pedal and decides between a click
-    //  (select) and a drag (reorder) from the gesture, which keeps the state
-    //  machine in one place. The LED keeps its own click.
+    //  Every pedal shows its four primary knobs at all times, stacked one to a
+    //  row in a recessed face, and selection is just a highlight - the strip
+    //  gives all pedals the same width, so there is no room to expand into.
+    //  The full parameter grid is still built and kept hidden (a future layout
+    //  will use it again); hidden cells cost nothing at sync time because they
+    //  are never laid out. No mouse handling of its own: the strip listens on
+    //  every pedal and decides between a click (select) and a drag (reorder)
+    //  from the gesture, which keeps the state machine in one place. The LED
+    //  keeps its own click.
     class FxPedal : public juce::Component,
                     public juce::SettableTooltipClient
     {
@@ -224,8 +251,7 @@ namespace fxpedals
             }
 
             setTooltip (juce::String (spec.title)
-                        + (spec.onOscPage ? juce::String (" - edited on the OSC page")
-                                          : juce::String (" - click to select, drag to reorder")));
+                        + " - click to select, drag to reorder");
 
             // The expanded grid has no stage in the current layout; keep the
             // cells (cheap, invisible, zero-sized) for the next redesign.
@@ -234,12 +260,16 @@ namespace fxpedals
         }
 
         int effectIndex() const { return fxpedals::chainEffectIndex (spec_.vitalName); }
-        bool draggable() const { return ! spec_.onOscPage; }
+        // Every pedal on this page is draggable: the one exception used to be
+        // FILTER FX, which was edited on the OSC train and drew a signpost
+        // here instead of knobs. That column is gone, FILTER FX is a pedal
+        // like the rest, and PedalSpec::onOscPage went with the column.
+        bool draggable() const { return true; }
         const char* title() const { return spec_.title; }
 
         // For the strip's test trace: where the LED sits on screen, asked of
-        // the LED itself rather than re-derived, or (-1, -1) on a pedal that
-        // has none (the FILTER FX signpost).
+        // the LED itself rather than re-derived, or (-1, -1) on a pedal whose
+        // module has no "*_on" control in the engine and therefore no LED.
         juce::Point<int> ledScreenPoint() const
         {
             return led_ != nullptr ? led_->getScreenBounds().getCentre()
@@ -288,11 +318,27 @@ namespace fxpedals
             auto full = getLocalBounds().toFloat().reduced (0.5f);
             g.setColour (osui::kWidgetBg);
             g.fillRoundedRectangle (full, 6.0f);
+
             if (selected_)
             {
                 g.setColour (spec_.accent.base.withAlpha (0.10f));
                 g.fillRoundedRectangle (full, 6.0f);
             }
+
+            // The well the knobs sit in. Ten equal cards in a row read as a
+            // table; ten boxes with a recessed face in them read as a board of
+            // pedals, and this recess is the whole of the difference. Drawn
+            // from the same rectangle resized() laid the grid into, so the
+            // face and the frame around it cannot drift apart.
+            if (! body_.isEmpty())
+            {
+                const auto well = body_.toFloat();
+                g.setColour (osui::kPageBg.darker (0.30f));
+                g.fillRoundedRectangle (well, 4.0f);
+                g.setColour (osui::kBody.withAlpha (0.28f));
+                g.drawRoundedRectangle (well, 4.0f, 1.0f);
+            }
+
             g.setColour (spec_.accent.base.withAlpha (selected_ ? 0.95f : 0.35f));
             g.drawRoundedRectangle (full, 6.0f, selected_ ? 1.5f : 1.0f);
         }
@@ -301,13 +347,29 @@ namespace fxpedals
         {
             auto r = getLocalBounds();
             if (led_ != nullptr)
-                led_->setBounds (juce::Rectangle<int> (12, 12).withX (r.getCentreX() - 6).withY (5));
-            name_.setBounds (r.removeFromBottom (24).reduced (3, 2));
-            auto body = r.withTrimmedTop (18);
+                led_->setBounds (juce::Rectangle<int> (kLedSize, kLedSize)
+                                     .withX (r.getCentreX() - kLedSize / 2)
+                                     .withY (kLedTop));
+            name_.setBounds (r.removeFromBottom (kNameH).reduced (3, 2));
 
-            if (spec_.onOscPage || spec_.layout == nullptr)
+            // The inset face the knobs sit in. It is the same rectangle the
+            // grid is laid into, not a second guess at it - paint() draws the
+            // well from this member rather than re-deriving it, so the two
+            // cannot drift apart after a resize.
+            body_ = r.withTrimmedTop (kWellTop).reduced (kWellPad, 0);
+
+            if (spec_.layout == nullptr)
                 return;
-            layoutGrid (faceCells_, body, 2, 46);
+
+            // One knob to a row, four rows, each as tall as a good knob cell.
+            //
+            // The face used to be 2x2 at a row height of 46, which spends 11
+            // on the caption and 12 on the readout and leaves a 23px dial -
+            // under the 30 the theme calls the smallest a dial can still be
+            // aimed at. Four rows of kGoodCellH instead put a 44px dial's
+            // worth of height behind every knob; the width caps it a little
+            // below that, which is the honest cost of ten pedals side by side.
+            layoutGrid (faceCells_, body_, kFaceColumns, osui::metrics::kGoodCellH);
         }
 
     private:
@@ -317,7 +379,20 @@ namespace fxpedals
             SyncCell* sync = nullptr;
         };
 
+        // The column count fullCells_ would be laid out with if a future layout
+        // brings the expanded grid back; the live face uses kFaceColumns below.
         static constexpr int kFullColumns = 4;
+
+        // ---- the pedal's own vertical budget ---------------------------------
+        //  Stated once so resized() and paint() agree: the LED band on top,
+        //  the control well in the middle, the name plate at the bottom.
+        static constexpr int kLedSize   = 14;
+        static constexpr int kLedTop    = 3;    // LED centre sits in the top band
+        static constexpr int kWellTop   = 20;   // top of the inset face
+        static constexpr int kWellPad   = 5;    // horizontal inset of the face
+        static constexpr int kNameH     = 24;   // the name plate
+        static constexpr int kFaceColumns = 1;  // four knobs, top to bottom
+
         void buildCell (const std::string& name, std::vector<Cell>& into)
         {
             if (! hasEngineControl (proc_, name))
@@ -392,6 +467,7 @@ namespace fxpedals
         const fxpedals::PedalSpec& spec_;
         std::unique_ptr<FxLed> led_;
         juce::Label name_;
+        juce::Rectangle<int> body_;   // the well, set in resized(), read in paint()
         std::vector<Cell> faceCells_;
         std::vector<Cell> fullCells_;
         juce::OwnedArray<juce::Component> cells_;
@@ -546,8 +622,13 @@ namespace fxpedals
             return 0;
         }
 
-        // Widths: the signpost (FILTER FX) stays narrow and the pedals share
-        // what is left equally, so the whole chain always fits the strip.
+        // The chain shares the strip equally, so it always fits.
+        //
+        // There used to be a second width here: FILTER FX was a narrow signpost
+        // (kSignpostW) that could not be dragged because its controls lived on
+        // the OSC train. That column is gone and FILTER FX is an ordinary
+        // pedal, so every entry takes the same width and the whole loop below
+        // is a straight division.
         void layoutPedals()
         {
             dumpedSlots_ = false;   // whatever was published no longer holds
@@ -556,28 +637,17 @@ namespace fxpedals
                 return;
             const int gap = 5;
             const int pad = 4;
-            int dragCount = 0;
-            int taken = pad * 2 + gap * (n - 1);
-            for (int idx : chain_)
-            {
-                if (pedalAt (idx).draggable())
-                    ++dragCount;
-                else
-                    taken += kSignpostW;
-            }
-            const int pedalW = dragCount > 0
-                ? juce::jmax (kPedalW, (getWidth() - taken) / dragCount)
-                : kPedalW;
+            const int taken = pad * 2 + gap * (n - 1);
+            const int pedalW = juce::jmax (kPedalW, (getWidth() - taken) / n);
 
             int x = pad;
             slots_.clear();
             for (int i = 0; i < n; ++i)
             {
                 auto& ped = pedalAt (chain_[(size_t) i]);
-                const int w = ped.draggable() ? pedalW : kSignpostW;
-                ped.setBounds (x, 0, w, getHeight());
-                slots_.push_back ({ (float) x, (float) w });
-                x += w + gap;
+                ped.setBounds (x, 0, pedalW, getHeight());
+                slots_.push_back ({ (float) x, (float) pedalW });
+                x += pedalW + gap;
             }
         }
 
@@ -652,7 +722,6 @@ namespace fxpedals
         struct Slot { float x; float w; };
 
         static constexpr int kPedalW      = 80;   // the equal-width face
-        static constexpr int kSignpostW   = 56;   // FILTER FX
 
         ErraSynthAudioProcessor& proc_;
         std::function<void (int)> onSelect_;
@@ -672,30 +741,10 @@ namespace fxpedals
     public:
         FxPedalsPage (ErraSynthAudioProcessor& p, std::function<void()> jumpToOsc)
         {
+            juce::ignoreUnused (jumpToOsc);
             strip_ = std::make_unique<PedalStrip> (p,
-                                                   [this] (int idx) { showSignpost (idx); });
+                                                   [this] (int idx) { selectionChanged (idx); });
             addAndMakeVisible (*strip_);
-            jumpToOsc_ = std::move (jumpToOsc);
-
-            note_.setText ("FILTER FX is edited on the OSC page - it is the last column "
-                           "of the source train there. Its slot in this chain moves with "
-                           "the pedals around it.",
-                           juce::dontSendNotification);
-            note_.setJustificationType (juce::Justification::centredLeft);
-            note_.setColour (juce::Label::textColourId, osui::kBodyText);
-            note_.setFont (osui::labelFont (11.0f));
-            note_.setMinimumHorizontalScale (0.6f);
-            addAndMakeVisible (note_);
-
-            jump_.setButtonText ("OPEN OSC PAGE");
-            jump_.onClick = [this]
-            {
-                if (jumpToOsc_ != nullptr)
-                    jumpToOsc_();
-            };
-            addAndMakeVisible (jump_);
-            jump_.setVisible (false);
-            note_.setVisible (false);
         }
 
         void syncFromEngine()
@@ -715,29 +764,18 @@ namespace fxpedals
 
         void resized() override
         {
-            auto r = getLocalBounds().reduced (8, 6);
-            auto bottom = r.removeFromBottom (32);
-            strip_->setBounds (r);
-
-            jump_.setBounds (juce::Rectangle<int> (140, 26)
-                                 .withRightX (bottom.getRight())
-                                 .withY (bottom.getCentreY() - 13));
-            note_.setBounds (bottom.removeFromLeft (jump_.getX() - 8 - bottom.getX()));
+            strip_->setBounds (getLocalBounds().reduced (8, 6));
         }
 
         void paint (juce::Graphics& g) override { g.fillAll (osui::kPageBg); }
 
     private:
-        void showSignpost (int effectIndex)
-        {
-            const bool isNote = effectIndex == fxpedals::chainEffectIndex ("filter_fx");
-            note_.setVisible (isNote);
-            jump_.setVisible (isNote);
-        }
+        // Selecting a pedal used to toggle a note and a jump button when the
+        // selection was the FILTER FX signpost. Every pedal carries its own
+        // controls now, so there is nothing left to toggle - the hook stays
+        // because PedalStrip wants a callback.
+        void selectionChanged (int) {}
 
         std::unique_ptr<PedalStrip> strip_;
-        juce::Label note_;
-        juce::TextButton jump_;
-        std::function<void()> jumpToOsc_;
     };
 }

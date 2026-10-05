@@ -176,7 +176,7 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
             juce::WaitableEvent done;
             juce::MessageManager::callAsync ([this, &r, &stem, &swapError, &done]
             {
-                swapError = processor.loadGeneratedSample (r.file, stem);
+                swapError = processor.loadSampleFile (r.file, stem);
                 done.signal();
             });
             if (! done.wait (30000))

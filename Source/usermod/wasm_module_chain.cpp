@@ -114,6 +114,53 @@ bool WasmModuleChain::removeModule(int id) {
   return false;
 }
 
+bool WasmModuleChain::moveModule(int id, int new_index) {
+  std::lock_guard<std::mutex> lock(api_mutex_);
+  error_.clear();
+
+  size_t from = owned_.size();
+  for (size_t i = 0; i < owned_.size(); ++i) {
+    if (owned_[i]->id() == id) {
+      from = i;
+      break;
+    }
+  }
+  if (from == owned_.size()) {
+    error_ = "no module with id=" + std::to_string(id);
+    return false;
+  }
+  // A module already on its way out must not be shuffled: the audio thread would
+  // move it only to detach it a block later, and the UI order it is about to
+  // lose is the one owned_ would have to be corrected against.
+  if (owned_[from]->isRemoveRequested())
+    return true;
+
+  const int target = std::max(0, std::min(new_index, static_cast<int>(owned_.size()) - 1));
+  if (target == static_cast<int>(from))
+    return true;
+
+  // Queue first, reorder second: on a full queue nothing has happened yet, so
+  // there is nothing to roll back and the two orders cannot drift apart.
+  UserModuleHost* raw = owned_[from].get();
+
+  Command command;
+  command.kind  = kCmdMove;
+  command.host  = raw;
+  command.index = target;
+  if (!pushCommand(command)) {
+    error_ = "command queue full (audio thread not consuming?), try again";
+    return false;
+  }
+
+  // owned_ is the order the rack lists, and it is message-thread only, so it
+  // moves in step with active_ here.  Without this the cards would snap back to
+  // the old order on the next rebuild.
+  std::unique_ptr<UserModuleHost> host = std::move(owned_[from]);
+  owned_.erase(owned_.begin() + from);
+  owned_.insert(owned_.begin() + target, std::move(host));
+  return true;
+}
+
 int WasmModuleChain::collectGarbage() {
   std::lock_guard<std::mutex> lock(api_mutex_);
   const uint64_t blocks = block_count_.load(std::memory_order_acquire);
@@ -192,7 +239,23 @@ bool WasmModuleChain::popCommand(Command& out) {
 void WasmModuleChain::applyCommands() {
   Command command;
   while (popCommand(command)) {
-    if (command.kind != kCmdAdd || command.host == nullptr)
+    if (command.host == nullptr)
+      continue;
+
+    if (command.kind == kCmdMove) {
+      const auto it = std::find(active_.begin(), active_.end(), command.host);
+      if (it == active_.end())
+        continue;   // it faded out before the move got here - nothing to move
+      UserModuleHost* host = *it;
+      active_.erase(it);
+      int index = command.index;
+      if (index < 0 || index > static_cast<int>(active_.size()))
+        index = static_cast<int>(active_.size());
+      active_.insert(active_.begin() + index, host);   // reserved: no alloc
+      continue;
+    }
+
+    if (command.kind != kCmdAdd)
       continue;
     if (active_.size() >= static_cast<size_t>(kMaxModules))
       continue;   // capacity guard

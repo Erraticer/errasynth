@@ -56,6 +56,12 @@ patches/*.patch.bak-*
 _inc.rsp
 _probe_*.cpp
 
+# ---- factory modules (faust/) ----
+# Only the dependency tree is ignored. out/*.wasm and out/*.json ARE committed:
+# faust/README.md explains why (installing or packing must not require node
+# plus a 31 MB toolchain on the target machine).
+faust/node_modules/
+
 # third_party/wasmtime: the C API headers are committed -- they are what the
 # sources include, and they are 952 KB.  The 80 MB static body is not, and the
 # `*.lib` rule above already covers it.  Drop wasmtime.lib into

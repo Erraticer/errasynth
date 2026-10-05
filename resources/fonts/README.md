@@ -44,24 +44,37 @@ vital ships `fonts/LICENSE`, and it is the **Apache 2.0** text — which covers
 Droid Sans Mono only. The OFL text for Lato and Montserrat is missing there too,
 so this gap was inherited rather than introduced.
 
-## The gap: no licence text is committed
+## The licence texts are committed here
 
-Nothing in this repo contains the Apache 2.0 or the OFL 1.1 text, and both
-licences require the text to be distributed with the font:
+Both texts now sit next to the fonts:
 
-- **OFL 1.1** (Lato, Montserrat) permits redistribution only if the licence is
-  distributed with the Font Software — and "Font Software" includes a font
-  *embedded in a binary*. These fonts are compiled into the plugin (see the
-  note below), so this obligation applies to the **released binary**, not just to
-  the source tree.
-- **Apache 2.0** (Droid Sans Mono) requires recipients to get a copy of the
+| file | licence | source |
+|---|---|---|
+| `OFL.txt` | SIL Open Font License 1.1 (Lato, Montserrat) | <https://openfontlicense.org> |
+| `Apache-2.0.txt` | Apache License 2.0 (Droid Sans Mono) | <https://www.apache.org/licenses/LICENSE-2.0.txt> |
+
+Both are the verbatim upstream texts. The only edit is that the OFL file drops
+the five leading lines of the official template — the `Copyright (c) <dates>,
+<Copyright Holder> … with Reserved Font Name <…>` block is a placeholder for the
+font's own author to fill in, and this file is neither Lato's nor Montserrat's
+notice. Everything from "This Font Software is licensed under…" onward is
+unchanged.
+
+Both licences require the text to be distributed with the font, and the font
+counts as being distributed when it is **embedded in a binary** — which is the
+case here, since all five are compiled into the plugin and one of the release
+formats is a single DLL:
+
+- **OFL 1.1** (Lato, Montserrat) permits redistribution only if the licence
+  accompanies the Font Software, and defines Font Software to include a font
+  embedded in a binary.
+- **Apache 2.0** (Droid Sans Mono) requires recipients to receive a copy of the
   licence, and any `NOTICE` file to be preserved.
 
-**To finish this:** add `OFL.txt` here with the SIL Open Font License 1.1 text
-(from <https://openfontlicense.org> / <https://scripts.sil.org/OFL>), plus
-`Apache-2.0.txt` for Droid Sans Mono, and make sure both end up inside the
-release packages as well as in the repo. Until then the fonts are only
-unambiguously redistributable by whoever keeps the licence text alongside them.
+So both texts have to travel with the **released binary**, not just with the
+source tree. `pack-release.sh` copies them into every release folder under
+`licences/`, together with the other component licences — see `NOTICE.md` at the
+repo root for the full list.
 
 Two details to keep in mind if these fonts are ever modified:
 
@@ -77,6 +90,11 @@ Two details to keep in mind if these fonts are ever modified:
 the plugin binary (and picked up only on a re-configure). That is harmless for a
 text file, but it means the filenames here are load-bearing — the BinaryData
 symbol names are derived from them, so do not rename the font files.
+
+The two licence texts above are inside that glob, so they end up in the binary
+too. That is about 16 KB of text and is arguably where a font licence belongs
+anyway; the copies in `licences/` of a release folder are what the recipient is
+actually meant to read.
 
 *Licence strings read out of the font `name` tables, and md5s compared, on
 2026-09-29.*

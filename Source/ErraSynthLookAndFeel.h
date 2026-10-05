@@ -187,12 +187,40 @@ public:
     // A dropdown sits in the same narrow cell as a knob readout, and a
     // parameter's values are words ("Unison", "Positive", "Analog"), so the
     // default size clips them. Smaller face, and allow it to compress.
+    //
+    // The face is set again in positionComboBoxText below, which runs on every
+    // resize and is the one that actually wins - keep the two in step.
     juce::Label* createComboBoxTextBox (juce::ComboBox& box) override
     {
         auto* label = juce::LookAndFeel_V4::createComboBoxTextBox (box);
         label->setFont (juce::FontOptions (10.0f));
         label->setMinimumHorizontalScale (0.62f);
         return label;
+    }
+
+    // The stock V4 body fights both of the things above: it reserves a flat 30px
+    // for the arrow (drawComboBox draws ours in the right ~15px), and it calls
+    // getComboBoxFont(), whose jmin(16, height * 0.85) throws away the 10px face
+    // createComboBoxTextBox just asked for. A dock cell is ~57px wide, so the
+    // text area came out 23px under a 16px face and every value that was not a
+    // single letter was ellipsised - "Tempo" showed as "T...".
+    //
+    // Cells that really are wide (a page, the AI panel) keep the stock layout, so
+    // nothing already readable changes size; only the narrow ones take the
+    // compact rule.
+    void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
+    {
+        if (box.getWidth() >= 100)
+        {
+            juce::LookAndFeel_V4::positionComboBoxText (box, label);
+            return;
+        }
+
+        constexpr int kArrowW = 17;      // our arrow lives in the right ~15px
+        label.setBounds (3, 1,
+                         juce::jmax (14, box.getWidth() - 3 - kArrowW),
+                         box.getHeight() - 2);
+        label.setFont (juce::FontOptions (10.0f));
     }
 
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override

@@ -1,9 +1,13 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
+#include <functional>
 #include <string>
 #include "PluginProcessor.h"
 #include "ErraSynthTheme.h"
+// The collar a modulation is drawn in, and the geometry that decides where it
+// is. One direction only - ModDrag.h does not know about this file.
+#include "ModDrag.h"
 
 // ============================================================================
 //  Parameter controls for the ErraSynth editor.
@@ -358,6 +362,111 @@ namespace osui
 
         bool isCompact() const { return compact_; }
 
+        // ---- the collar: retuning a connection on the control itself ---------
+        //  A connection can already be *seen* on the dial - that is what the
+        //  collar is for - but seeing it is not the same as being able to change
+        //  it without leaving the control. This is the rest of it: press in the
+        //  band and drag up or down and the modulation deepens or shallows.
+        //
+        //  Vital hands this job to a second, separate knob it floats over the
+        //  control. That knob needs a place to live, and here there is none: a
+        //  dock cell is 57x34 and already holds a dial and a caption. What there
+        //  is instead is a ring of the dial that nothing else is using - the
+        //  collar the bands are drawn in - so the gesture goes there.
+        //
+        //  The decisions are the cell's: it owns the connections, their colours
+        //  and the anchor the bands are measured from. What this class owns is
+        //  the geometry, because it is the only thing that knows which rectangle
+        //  the dial was actually given. So the order is: geometry first (is this
+        //  press in the collar at all, and is the dial big enough to have one),
+        //  then the cell. A press the collar does not claim is never reported to
+        //  the cell, and the dial's own drag is untouched - which is the whole
+        //  reason this is not built on intercepting the cell's mouse events.
+        // `apply` is told whether the drag is over. While it is not, the cell
+        // must hold the amount itself and keep quiet to the change handler - see
+        // ModDropTarget::setAmount - and the last call, with `commit` set, is
+        // what settles it.
+        void setCollarHandlers (std::function<moddrag::CollarHit (float)> probe,
+                                std::function<void (int)> hover,
+                                std::function<void (int, double, bool)> apply)
+        {
+            collarProbe_ = std::move (probe);
+            collarHover_ = std::move (hover);
+            collarApply_ = std::move (apply);
+        }
+
+        // One whole unit of amount per this many pixels of drag. Deliberately the
+        // same order as the dial's own travel, so the hand does not have to learn
+        // a second sensitivity for the same knob.
+        static constexpr float kCollarPixelsPerUnit = 100.0f;
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            // Left only. A right press in the collar is still the modulation
+            // menu, which the cell opens from its own listener.
+            if (e.mods.isLeftButtonDown() && claimCollar (e.getPosition()))
+                return;
+
+            juce::Slider::mouseDown (e);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (collarGrabbed_)
+            {
+                // Up is deeper, matching the dial underneath and every other
+                // knob in the plugin.
+                const double amount = juce::jlimit (-1.0, 1.0, collarStart_
+                        + (double) (-e.getDistanceFromDragStartY()) / kCollarPixelsPerUnit);
+                if (std::abs (amount - collarAmount_) > 1.0e-4)
+                {
+                    collarAmount_ = amount;
+                    if (collarApply_)
+                        collarApply_ (collarGrabbedIndex_, amount, false);
+                }
+                return;
+            }
+
+            juce::Slider::mouseDrag (e);
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (collarGrabbed_)
+            {
+                collarGrabbed_ = false;
+                if (collarApply_)
+                    collarApply_ (collarGrabbedIndex_, collarAmount_, true);
+                collarGrabbedIndex_ = -1;
+                return;
+            }
+
+            juce::Slider::mouseUp (e);
+        }
+
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            // The dial's double-click returns it to its default value. In the
+            // collar that would reset a value the user was not aiming at.
+            moddrag::CollarGeometry geo;
+            if (inCollar (e.getPosition(), &geo))
+                return;
+
+            juce::Slider::mouseDoubleClick (e);
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            updateHover (e.getPosition());
+            juce::Slider::mouseMove (e);
+        }
+
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            setHoverIndex (-1);
+            juce::Slider::mouseExit (e);
+        }
+
         // How many characters of *number* the box shows.
         //
         // Vital gives these controls five (kDefaultFormatLength,
@@ -469,6 +578,106 @@ namespace osui
             return fromDisplayed (input, *details_);
         }
 
+        // Whether a point lands in the collar, and where the collar is. Answers
+        // the geometry question alone, so the press, the hover and the
+        // double-click can all ask it without any of them claiming anything.
+        bool inCollar (juce::Point<int> local, moddrag::CollarGeometry* out)
+        {
+            const auto geo = moddrag::collarOf (
+                                 getLookAndFeel().getSliderLayout (*this).sliderBounds);
+            if (out != nullptr)
+                *out = geo;
+            if (! geo.valid || geo.size < moddrag::kCollarMinDialSize)
+                return false;
+
+            const float r = (local.toFloat() - geo.centre).getDistanceFromOrigin();
+            return r <= geo.body && r >= moddrag::collarGrabInner (geo);
+        }
+
+        // Where a point sits across the dial's sweep, 0..1. The collar picks a
+        // band by angle - lanes are a pixel apart, angles are not - so this is
+        // the whole of what the cell gets to decide with.
+        //
+        // getAngleToPoint, not atan2. JUCE measures a rotary slider's angles
+        // from twelve o'clock, clockwise, and this call is the inverse of the
+        // getPointOnCircumference that every arc in this project is drawn with.
+        // A hand-rolled atan2 here reads a quarter turn out from the band the
+        // user is looking at.
+        float sweepPosition (const moddrag::CollarGeometry& geo, juce::Point<int> local) const
+        {
+            const auto sweep = getRotaryParameters();
+            const float span = std::abs (sweep.endAngleRadians - sweep.startAngleRadians);
+            if (span < 1.0e-4f)
+                return 0.0f;
+
+            const float twoPi = juce::MathConstants<float>::twoPi;
+            float a = geo.centre.getAngleToPoint (local.toFloat()) - sweep.startAngleRadians;
+            a = std::fmod (a + twoPi * 4.0f, twoPi);
+            return juce::jlimit (0.0f, 1.0f, a / span);
+        }
+
+        bool claimCollar (juce::Point<int> local)
+        {
+            moddrag::CollarGeometry geo;
+            const bool inside = inCollar (local, &geo);
+
+            // Published for the same reason the collar's own geometry is: the
+            // band is a couple of pixels wide and whether a press landed in it
+            // is not something a screenshot can answer.
+            const float r = (local.toFloat() - geo.centre).getDistanceFromOrigin();
+            const float sweep01 = inside ? sweepPosition (geo, local) : -1.0f;
+
+            moddrag::CollarHit hit;
+            if (inside && collarProbe_ != nullptr)
+                hit = collarProbe_ (sweep01);
+
+            moddrag::trace ("collarGrab " + juce::String (name_)
+                            + "  size " + juce::String (geo.size, 1)
+                            + "  band " + juce::String (moddrag::collarGrabInner (geo), 2)
+                            + " " + juce::String (geo.body, 2)
+                            + "  r " + juce::String (r, 2)
+                            + "  inside " + juce::String (inside ? 1 : 0)
+                            + "  sweep " + juce::String (sweep01, 3)
+                            + "  hit " + juce::String (hit.index));
+
+            if (! inside || ! hit.found())
+                return false;
+
+            collarGrabbed_ = true;
+            collarGrabbedIndex_ = hit.index;
+            collarStart_ = hit.amount;
+            collarAmount_ = hit.amount;
+            return true;
+        }
+
+        void updateHover (juce::Point<int> local)
+        {
+            if (collarProbe_ == nullptr || collarGrabbed_)
+                return;
+
+            moddrag::CollarGeometry geo;
+            int index = -1;
+            if (inCollar (local, &geo))
+            {
+                const auto hit = collarProbe_ (sweepPosition (geo, local));
+                if (hit.found())
+                    index = hit.index;
+            }
+            setHoverIndex (index);
+        }
+
+        void setHoverIndex (int index)
+        {
+            if (index == collarHoverIndex_)
+                return;
+
+            collarHoverIndex_ = index;
+            setMouseCursor (index >= 0 ? juce::MouseCursor::UpDownResizeCursor
+                                       : juce::MouseCursor::NormalCursor);
+            if (collarHover_)
+                collarHover_ (index);
+        }
+
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;
@@ -477,6 +686,15 @@ namespace osui
         bool compact_ = false;
         float baseValue_ = 0.0f;     // the engine's own value, modulation excluded
         bool live_ = false;          // a modulator is currently moving the readout
+
+        std::function<moddrag::CollarHit (float)> collarProbe_;
+        std::function<void (int)> collarHover_;       // -1 = nothing under the pointer
+        std::function<void (int, double, bool)> collarApply_;
+        bool collarGrabbed_ = false;
+        int collarGrabbedIndex_ = -1;
+        int collarHoverIndex_ = -1;
+        double collarStart_ = 0.0;    // the amount the grab started from
+        double collarAmount_ = 0.0;
     };
 
     // ---- dropdown -----------------------------------------------------------

@@ -81,9 +81,11 @@ namespace osui
 
     // ---- the source train (page ①) ------------------------------------------
     //
-    //  The OSC page is six vertical columns - OSC 1..3, FILTER 1..2 and
-    //  FILTER FX - all visible at once, Serum-style. (The SAMPLE column that
-    //  used to sit fourth became a page of its own; see samplePageLayout.) A column is not a
+    //  The OSC page is four vertical columns - OSC 1..3 and FILTER 1..2 - all
+    //  visible at once, Serum-style. Two modules that used to ride here have
+    //  moved out to pages of their own: the SAMPLE engine (see
+    //  samplePageLayout) and FILTER FX, which is an effect and now lives on the
+    //  FX page with the rest of the chain (see filterFxLayout). A column is not a
     //  ParamPanel: it is one fixed row of primary knobs, a chip-selected row of
     //  secondary knobs, and a picture above both. These specs describe that; the
     //  widget that consumes them lives in ModuleTrain.h.
@@ -122,6 +124,16 @@ namespace osui
         // and the prefix is what the row specs above are re-prefixed with when
         // that tab is active. `onParam` is likewise swapped for "<prefix>on".
         std::vector<std::pair<juce::String, std::string>> tabs;
+
+        // Drop the name-row chip for this column.
+        //
+        // Every column normally spends kTrainNameH at the top on a chip naming
+        // it ("OSC 1", "FILTER"). FILTER does not need one: its own tab strip
+        // already says FILTER 1 / FILTER 2, so a chip reading "FILTER" above it
+        // is a third label for the same thing. The row is still *reserved* (the
+        // column's own header skip is unconditional) so the picture still lines
+        // up with the oscillators' - only the chip is not drawn.
+        bool hideName = false;
     };
 
     inline ColumnSpec oscColumn (int index)
@@ -217,45 +229,73 @@ namespace osui
               { "OSC3", "osc_3_destination" },
               { "SMP",  "sample_destination" } },
             // The tabs own the index: the first is filter 1, the second filter 2.
-            { { "FILTER 1", "filter_1_" }, { "FILTER 2", "filter_2_" } } };
+            { { "FILTER 1", "filter_1_" }, { "FILTER 2", "filter_2_" } },
+            // No "FILTER" chip in the name row: the tab strip below it already
+            // says which filter is which. See ColumnSpec::hideName.
+            true };
     }
 
-    inline ColumnSpec filterFxColumn()
+    // The FX filter lives on the FX page, with the rest of the effect chain.
+    // It used to ride the source train as its sixth column, which made it the
+    // one effect you could edit without leaving the OSC page and the one pedal
+    // on the FX page you could not edit at all - a signpost pointing back. An
+    // effect belongs with the effects, and the train it left is four columns
+    // that can breathe.
+    //
+    // Two groups, not three. The column's third row (BLEND) was the same
+    // parameter the TYPE group's blend_transpose reads from, and the pedal card
+    // draws a wide grid rather than one fixed row, so the group split that made
+    // sense at 132px does not have to be carried over.
+    inline Layout filterFxLayout()
     {
-        // Prefix-free, like oscColumn: ModuleColumn::buildRows stamps it.
-        return { "FILTER FX", "filter_fx_on",
-            { "blend", "mix", "drive" },
-            {
-                { "TYPE",    { "style", "model", "blend_transpose" } },
-                // Eight parameters in a 132px column: at the width-derived five
-                // per row each dial would be 26px and its caption unreadable.
-                // Three per row gives 44px dials and three honest rows.
-                { "TONE",    { "cutoff", "resonance", "keytrack", "formant_x",
-                               "formant_y", "formant_transpose",
-                               "formant_resonance", "formant_spread" }, 3 },
-            } };
+        return {
+            { "TYPE", { "filter_fx_style", "filter_fx_model",
+                        "filter_fx_blend", "filter_fx_blend_transpose" }, 2 },
+            { "TONE", { "filter_fx_cutoff", "filter_fx_resonance",
+                        "filter_fx_keytrack", "filter_fx_formant_x",
+                        "filter_fx_formant_y", "filter_fx_formant_transpose",
+                        "filter_fx_formant_resonance", "filter_fx_formant_spread" }, 4 },
+            { "OUTPUT", { "filter_fx_drive", "filter_fx_mix" }, 2 },
+        };
     }
 
     // The source train used to be seven columns: OSC 1..3, SAMPLE, the merged
     // FILTER pair and FILTER FX. The SAMPLE column is gone - the sample engine
-    // has a page of its own now (samplePageLayout, below) - so the train is the
-    // six columns that are actually sources you layer: three oscillators, the
-    // two-in-one filter, and the fx module.
+    // has a page of its own now (samplePageLayout, below) - and FILTER FX moved
+    // to the FX page (filterFxLayout, above), so the train is the four columns
+    // that are actually sources you layer: three oscillators and the two-in-one
+    // filter.
     inline std::vector<ColumnSpec> sourceColumns()
     {
         return { oscColumn (1), oscColumn (2), oscColumn (3),
-                 filterPairColumn(), filterFxColumn() };
+                 filterPairColumn() };
     }
 
-    // The train is a fixed 1054px wide at the window's design size, so these are
-    // proportions rather than a sketch: three oscillators carry the most knobs,
-    // the single filter column carries both filters, and the fx module needs
-    // room for a two-chip group row. The SAMPLE column's 104px went to the
-    // oscillators when it left, so each grows by 34 - they have the widest rows
-    // (six knobs) and were the ones the old split starved.
+    // The train is a fixed 1054px wide at the window's design size, and these
+    // are the widths before the leftover is shared out, so the arithmetic that
+    // matters is "sketch total + slack = 1054". The oscillators are the only
+    // columns wideCount() counts, so they take every spare pixel; the filter
+    // column keeps whatever it is given here.
+    //
+    // The filter's width is set by its header, not its knobs. Its strip packs
+    // two module tabs (FILTER 1 / FILTER 2) and, inside the active one, the
+    // TYPE | FORMANT group pills, so it needs about twice what an oscillator's
+    // strip needs. Measured (2026-10-01, labelFont 10/11px): each tab asks
+    // gmin + pad, where gmin = 2 * (widest group name + 2*4) = 98 for
+    // TYPE/FORMANT, giving 130px per tab, so ("FILTER 1" + gap + "FILTER 2")
+    // = 130 + 4 + 130 = 264. The column hands the strip w - 2, so the column
+    // has to be 266 - at the old 214 the two tabs came to 268 and tabRects()
+    // clipped the second one, which is the overlap this width exists to stop.
+    //
+    // 266 * 3 would leave nothing for the oscillators, so the three of them
+    // share what is left: 246 * 3 + 266 + 3 gaps * 4 = 1016, leaving 38 to
+    // split three ways, so each oscillator lands on 258 (down from 276). The
+    // oscillators' own strips are single-row (WAVETABLE | UNISON | MORPH with
+    // no group line), so they need far less header width than the filter does
+    // and can afford the trade.
     inline std::vector<int> sourceColumnWidths()
     {
-        return { 190, 190, 190, 200, 132 };
+        return { 246, 246, 246, 266 };
     }
 
     // The MIX page is where the routing controls live once the train takes the
@@ -389,6 +429,16 @@ namespace osui
     // keep the main row continuous: a dropdown in a 56px cell shows the first
     // letter of its own value and nothing else, so it belongs in the band where
     // the caption carries the meaning.
+    //
+    // A name the main row vetoes still belongs somewhere. Being on the primary
+    // list means the layout expects it to be reachable, so when the main row
+    // cannot take it the dim band is the only place left and the veto has to
+    // fall through rather than drop it. Without that, a choice that is also on
+    // the primary list is refused twice over - the main row will not have it
+    // (it is not continuous) and the dim row skips it (it is on the list) - and
+    // `lfo_N_tempo` and `random_N_style` / `_stereo` end up with no cell at all.
+    // That is the one case the note above ("a parameter can be dim but it cannot
+    // be absent") did not actually cover.
     inline Layout splitSourceTier (const std::string& source, const juce::String& family,
                                    const Layout& layout, bool primary,
                                    const std::function<bool (const std::string&)>& accepts = {})
@@ -406,7 +456,7 @@ namespace osui
             const std::string tail = param.substr (source.size() + 1);
             for (const auto& t : tails)
                 if (t == tail)
-                    return primary;
+                    return primary || (accepts != nullptr && ! accepts (param));
             return ! primary;
         };
 
@@ -414,7 +464,10 @@ namespace osui
             for (const auto& name : group.params)
                 if ((int) picked.size() < limit
                     && wanted (name)
-                    && (accepts == nullptr || accepts (name)))
+                    // The veto picks the row rather than removing the parameter:
+                    // on the dim pass a name only got this far because the main
+                    // row refused it, which is exactly the name the band wants.
+                    && (! primary || accepts == nullptr || accepts (name)))
                     picked.push_back (name);
 
         if (picked.empty())

@@ -129,7 +129,14 @@ namespace osui
         //  Money is the only reason these numbers are these numbers. Every pixel
         //  the dock takes comes off the pages, and a page needs ~350px under its
         //  view row before the densest module has to scroll.
-        constexpr int kDockHeaderH     = 14;
+        //  No kDockHeaderH here. The dock used to carry a 14px header row with
+        //  its own name on it ("MOD SOURCES") and a line of drag instructions;
+        //  both were read once and never again, and the 14px came off the blocks
+        //  on every frame. The header is gone, so the constant is gone with it -
+        //  leaving it behind as an unused 14 would be a number the next reader
+        //  has to prove is dead. The money argument above still governs what is
+        //  left: kDockHeight is 14 smaller than it was, and those 14px go back
+        //  to the pages.
         constexpr int kDockPad         = 6;
         constexpr int kDockGap         = 5;
 
@@ -152,7 +159,7 @@ namespace osui
         constexpr int kDockChipH       = 26;   // the MACRO / PERF strip
         constexpr int kDockChipGap     = 3;
 
-        constexpr int kDockHeight  = kDockBlockPad + kDockHeaderH + kDockBlockH
+        constexpr int kDockHeight  = kDockBlockPad + kDockBlockH
                                    + kDockBlockGap + kDockChipH + kDockBlockPad;
 
         // ---- a module page with a pinned view row ---------------------------
@@ -178,6 +185,13 @@ namespace osui
         // controls have 48px, so a short panel degrades instead of overflowing.
         constexpr int kWaveView      = 64;   // oscillator wavetable
         constexpr int kSampleView    = 58;   // noise/sample waveform
+        // How wide the sample page puts its picture. That page is the one place
+        // the waveform gets a column of its own instead of a strip above the
+        // controls (see ParamPanel::HeaderSide), and the width is the page's
+        // decision: the three groups beside it need about 390 to keep PLAYBACK's
+        // four switches on one line, so the rest of the content's 1017 goes to
+        // the picture.
+        constexpr int kSamplePictureW = 620;
         constexpr int kShapeView     = 46;   // LFO / envelope shape
 
         // Preferred knob diameter. This is not a free parameter: it is what the
@@ -235,12 +249,14 @@ namespace osui
         //
         //  Where 310.5 comes from, for the densest things that have to fit:
         //
-        //    OSC train   name 26 + gap 3+4 + pad 2+2 + picture 104 + gap 3
-        //                + input chips 16 + gap 3 + chips 24 + gap 3
-        //                + secondary row 38 + gap 3 + primary row 46   = 277
-        //                (picture 104 = 3 + 17+2+11 + 2%2.0 -3 rounding + 70 plot
-        //                 + 1+12+1 of frame bar + 3 margin; 70 is the cap at the
-        //                 widest column, and the cap is what a column can reach)
+        //    OSC train   name 26 + gap 3+4 + pad 2+2 + picture 123 + gap 3
+        //                + chips 24 + gap 3
+        //                + secondary row 38 + gap 3 + primary row 46   = 314
+        //                (picture 123 = 3 + 17+2+11 + 2%2.0 -3 rounding + 89 plot
+        //                 + 1+12+1 of frame bar + 3 margin; the plot grew from 70
+        //                 to 89 when the filter's private 16px routing row went
+        //                 back into the strip band every column shares, and the
+        //                 cap is what a column can reach at the widest column)
         //    FX page     header 22 + row of 2 view cells 140 + gap 6
         //                + panel header 22 + MIX header 12 + knobs 67   = 269
         //    MATRIX page header 20 + 7 real rows of 34 + padding 4       = 262

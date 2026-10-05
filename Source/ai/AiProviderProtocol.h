@@ -1,0 +1,1886 @@
+#pragma once
+
+// ErraSynth's AI-provider layer, protocol half.
+//
+// The AI page speaks one dialect internally - OpenAI's chat-completions shape -
+// because that is what it was written against and what every local server
+// (llama.cpp, Ollama, LM Studio) and most relay services already implement. The
+// job of this file is to keep that internal shape and translate it on the way
+// out and on the way back for the providers that do not speak it.
+//
+// It is deliberately free of JUCE. Everything here is JSON in, JSON out, or
+// string assembly, so all three dialects can be exercised without a plugin
+// instance, a socket or an API key - which is the only way to test them
+// honestly. The transport that actually posts these plans lives in AIProvider.h,
+// and the offline round-trip test is _ws/_ai_provider_test.cpp.
+
+#include "json/json.h"
+
+#include <cctype>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace osai
+{
+
+using Json = nlohmann::json;
+
+// ---- which provider is this address? ------------------------------------
+
+// Chosen from the address rather than from a field beside it.
+//
+// There is exactly one correct answer for a given URL and the URL is already on
+// screen, so a provider dropdown would be a second place to be wrong about the
+// same fact. This is the same reasoning the sound-generation side already uses
+// to pick its protocol (AiPage::protocol()), so the page keeps one rule for
+// "which service am I talking to", not two.
+//
+// Anything unrecognised is treated as OpenAI-compatible, which keeps the field
+// usable for any service that speaks it - that is the whole point of taking
+// OpenAI's shape as the internal one.
+enum class Dialect
+{
+    OpenAiCompat,
+    Anthropic,
+    Gemini
+};
+
+inline std::string toLowerCopy (std::string s)
+{
+    for (auto& c : s)
+        c = (char) std::tolower ((unsigned char) c);
+    return s;
+}
+
+inline bool contains (const std::string& hay, const char* needle)
+{
+    return hay.find (needle) != std::string::npos;
+}
+
+// Spelled out rather than done with a length constant: the first version of
+// this file used one and got "/v1beta" wrong by two characters, which silently
+// produced /v1beta/v1beta/... and a 404 that looked like the user's typo.
+inline bool endsWith (const std::string& s, const std::string& suffix)
+{
+    return s.size() >= suffix.size()
+           && s.compare (s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+inline Dialect dialectForUrl (const std::string& baseUrl)
+{
+    const std::string u = toLowerCopy (baseUrl);
+
+    if (contains (u, "anthropic") || contains (u, "claude"))
+        return Dialect::Anthropic;
+
+    if (contains (u, "generativelanguage.googleapis.com")
+        || contains (u, "googleapis") || contains (u, "gemini"))
+        return Dialect::Gemini;
+
+    return Dialect::OpenAiCompat;
+}
+
+inline const char* dialectName (Dialect d)
+{
+    switch (d)
+    {
+        case Dialect::Anthropic: return "anthropic";
+        case Dialect::Gemini:    return "gemini";
+        default:                 return "openai-compatible";
+    }
+}
+
+// ---- the plan: one request, fully resolved ------------------------------
+//
+// A plan is everything the transport needs and nothing it has to decide: the
+// URL to hit, the headers to send (auth included) and the body. Building it is
+// pure, so the test can assert the wiring of all three dialects - paths, auth
+// headers, tool schemas - without a network. `error`, when set, is a message
+// worth showing the user as-is ("set a model name for Gemini"), and the
+// transport turns it into a thrown exception rather than posting a bad request.
+struct HttpPlan
+{
+    std::string url;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string body;
+    std::string error;
+};
+
+inline std::string rstripSlashes (std::string s)
+{
+    while (! s.empty() && s.back() == '/')
+        s.pop_back();
+    return s;
+}
+
+// ---- OpenAI-compatible --------------------------------------------------
+
+// Kept byte-for-byte the same rule the AI page used before this layer existed,
+// because the default endpoint is a local server and a silent change to its
+// path would be a regression that looks like the user's fault.
+inline std::string openAiUrl (const std::string& baseUrl)
+{
+    std::string e = rstripSlashes (baseUrl);
+    if (e.empty())
+        return e;
+
+    if (! endsWith (e, "/chat/completions"))
+    {
+        if (endsWith (e, "/v1"))
+            e += "/chat/completions";
+        else
+            e += "/v1/chat/completions";
+    }
+    return e;
+}
+
+// ---- Anthropic Messages API --------------------------------------------
+
+// Anthropic differs from OpenAI's shape in four ways that matter here:
+//   1. the system prompt is a top-level string, not a message with role system;
+//   2. tool schemas are {name, description, input_schema} with no "function"
+//      wrapper and no "type":"function" tag;
+//   3. an assistant turn's tool calls are content blocks of type tool_use whose
+//      `input` is a JSON *object* (OpenAI sends `arguments` as a JSON *string*),
+//      and a tool's answer is a tool_result block that must travel in a *user*
+//      message, carrying the id of the call it answers;
+//   4. max_tokens is required.
+//
+// The role rewrite is why the messages are rebuilt rather than passed through:
+// an OpenAI transcript and an Anthropic one are not the same list with the names
+// changed, they group tool results differently.
+inline Json anthropicMessages (const Json& messages, std::string& systemOut)
+{
+    Json out = Json::array();
+
+    auto appendToLast = [&out] (Json block)
+    {
+        out.back()["content"].push_back (std::move (block));
+    };
+
+    for (const auto& m : messages)
+    {
+        const std::string role = m.value ("role", std::string());
+        const bool hasContent = m.count ("content") != 0 && m["content"].is_string();
+        const std::string text = hasContent ? m["content"].get<std::string>() : std::string();
+
+        if (role == "system")
+        {
+            if (! text.empty())
+            {
+                if (! systemOut.empty())
+                    systemOut += "\n\n";
+                systemOut += text;
+            }
+            continue;
+        }
+
+        if (role == "tool")
+        {
+            Json block = { { "type", "tool_result" },
+                           { "tool_use_id", m.value ("tool_call_id", std::string()) },
+                           { "content", text } };
+
+            // Consecutive tool answers merge into one user turn. Anthropic
+            // expects the replies to a turn's calls to arrive together, and a
+            // transcript from the tool loop has one "tool" message per call.
+            if (! out.empty() && out.back().value ("role", std::string()) == "user"
+                && out.back().count ("content") != 0 && out.back()["content"].is_array()
+                && ! out.back()["content"].empty()
+                && out.back()["content"][0].value ("type", std::string()) == "tool_result")
+                appendToLast (std::move (block));
+            else
+                out.push_back (Json { { "role", "user" }, { "content", Json::array ({ std::move (block) }) } });
+            continue;
+        }
+
+        const bool isAssistant = (role == "assistant");
+        const bool hasTools = isAssistant && m.count ("tool_calls") != 0
+                              && m["tool_calls"].is_array() && ! m["tool_calls"].empty();
+
+        if (! hasTools)
+        {
+            out.push_back (Json { { "role", isAssistant ? "assistant" : "user" },
+                                  { "content", text } });
+            continue;
+        }
+
+        Json blocks = Json::array();
+        if (! text.empty())
+            blocks.push_back (Json { { "type", "text" }, { "text", text } });
+
+        for (const auto& call : m["tool_calls"])
+        {
+            const Json& fn = call.count ("function") != 0 ? call["function"] : Json::object();
+            Json input = Json::object();
+            if (fn.count ("arguments") != 0 && fn["arguments"].is_string())
+            {
+                try { input = Json::parse (fn["arguments"].get<std::string>()); }
+                catch (const std::exception&) { input = Json::object(); }
+            }
+            blocks.push_back (Json { { "type", "tool_use" },
+                                     { "id", call.value ("id", std::string()) },
+                                     { "name", fn.value ("name", std::string()) },
+                                     { "input", input } });
+        }
+
+        out.push_back (Json { { "role", "assistant" }, { "content", std::move (blocks) } });
+    }
+
+    return out;
+}
+
+inline Json anthropicTools (const Json& canonicalTools)
+{
+    Json out = Json::array();
+    for (const auto& t : canonicalTools)
+    {
+        const Json& fn = t.count ("function") != 0 ? t["function"] : t;
+        Json entry = { { "name", fn.value ("name", std::string()) },
+                       { "description", fn.value ("description", std::string()) } };
+        if (fn.count ("parameters") != 0 && fn["parameters"].is_object())
+            entry["input_schema"] = fn["parameters"];
+        out.push_back (std::move (entry));
+    }
+    return out;
+}
+
+inline Json anthropicToolChoice (const Json& canonical)
+{
+    if (canonical.is_string())
+    {
+        const std::string s = canonical.get<std::string>();
+        if (s == "auto")     return Json { { "type", "auto" } };
+        if (s == "required") return Json { { "type", "any" } };
+        if (s == "none")     return Json { { "type", "none" } };
+    }
+    if (canonical.is_object())
+        return canonical;               // already in Anthropic's shape
+    return Json();
+}
+
+inline Json buildAnthropicBody (const Json& canonical)
+{
+    std::string system;
+    Json messages = anthropicMessages (canonical.count ("messages") != 0
+                                           ? canonical["messages"] : Json::array(), system);
+
+    Json body = { { "model", canonical.value ("model", std::string()) },
+                  { "max_tokens", 4096 },
+                  { "messages", std::move (messages) } };
+
+    if (! system.empty())
+        body["system"] = system;
+
+    if (canonical.count ("tools") != 0 && canonical["tools"].is_array() && ! canonical["tools"].empty())
+    {
+        body["tools"] = anthropicTools (canonical["tools"]);
+        if (canonical.count ("tool_choice") != 0)
+        {
+            Json tc = anthropicToolChoice (canonical["tool_choice"]);
+            if (! tc.is_null())
+                body["tool_choice"] = std::move (tc);
+        }
+    }
+
+    if (canonical.count ("temperature") != 0)
+        body["temperature"] = canonical["temperature"];
+
+    // Streaming is the same field name as OpenAI's on this dialect, which is a
+    // coincidence worth taking rather than translating: the canonical request
+    // already says it, so it only has to survive the rebuild.
+    if (canonical.count ("stream") != 0 && canonical["stream"].is_boolean()
+        && canonical["stream"].get<bool>())
+        body["stream"] = true;
+
+    return body;
+}
+
+// Anthropic answers with a content-block array. Only two block types are ever
+// produced by a chat turn - text and tool_use - and both have to be folded back
+// into the one assistant message the page already knows how to store, with
+// `arguments` re-serialised to the JSON string OpenAI uses.
+inline Json parseAnthropicReply (const Json& raw)
+{
+    std::string text;
+    Json toolCalls = Json::array();
+
+    if (raw.count ("content") != 0 && raw["content"].is_array())
+    {
+        for (const auto& block : raw["content"])
+        {
+            const std::string type = block.value ("type", std::string());
+            if (type == "text")
+            {
+                if (! text.empty()) text += "\n";
+                text += block.value ("text", std::string());
+            }
+            else if (type == "tool_use")
+            {
+                Json input = block.count ("input") != 0 ? block["input"] : Json::object();
+                toolCalls.push_back (Json {
+                    { "id", block.value ("id", std::string()) },
+                    { "type", "function" },
+                    { "function", { { "name", block.value ("name", std::string()) },
+                                    { "arguments", input.dump() } } } });
+            }
+        }
+    }
+
+    Json message = { { "role", "assistant" }, { "content", text } };
+    if (! toolCalls.empty())
+        message["tool_calls"] = std::move (toolCalls);
+
+    std::string finish = "stop";
+    if (raw.value ("stop_reason", std::string()) == "tool_use")
+        finish = "tool_calls";
+
+    return Json { { "choices", Json::array ({ Json { { "message", std::move (message) },
+                                                      { "finish_reason", finish } } }) } };
+}
+
+// ---- Gemini generateContent --------------------------------------------
+
+// Gemini needs everything renamed, and two of the renames carry a trap:
+//   * roles are user/model, not user/assistant;
+//   * a function call has no id at all - a result is matched to its call by
+//     *name*. So the transcript cannot be translated message by message: the
+//     id -> name mapping has to be collected from the assistant turns as they
+//     go past, or every tool answer would come back as an unknown function.
+//   * a functionResponse's `response` must be an object, while OpenAI's tool
+//     content is a JSON *string*.
+//   * tool parameter schemas are OpenAPI-shaped: types are upper-case, and
+//     keywords Gemini does not know (additionalProperties, $schema) are
+//     rejected rather than ignored.
+inline std::string upperType (const std::string& t)
+{
+    std::string u = t;
+    for (auto& c : u) c = (char) std::toupper ((unsigned char) c);
+    return u;
+}
+
+inline Json geminiSchema (const Json& schema)
+{
+    if (! schema.is_object())
+        return schema;
+
+    Json out = Json::object();
+    for (auto it = schema.begin(); it != schema.end(); ++it)
+    {
+        const std::string key = it.key();
+        if (key == "additionalProperties" || key == "$schema" || key == "default"
+            || key == "title")
+            continue;                                  // not in Gemini's Schema
+
+        if (key == "type" && it.value().is_string())
+            out["type"] = upperType (it.value().get<std::string>());
+        else if (key == "properties" && it.value().is_object())
+        {
+            Json props = Json::object();
+            for (auto p = it.value().begin(); p != it.value().end(); ++p)
+                props[p.key()] = geminiSchema (p.value());
+            out["properties"] = std::move (props);
+        }
+        else if (key == "items")
+            out["items"] = geminiSchema (it.value());
+        else
+            out[key] = it.value();
+    }
+    return out;
+}
+
+inline Json geminiContents (const Json& messages)
+{
+    Json out = Json::array();
+    std::vector<std::pair<std::string, std::string>> idToName;   // tool_call_id -> function name
+
+    auto appendParts = [&out] (Json parts)
+    {
+        for (auto& p : parts)
+            out.back()["parts"].push_back (std::move (p));
+    };
+
+    auto lastRoleIs = [&out] (const char* role)
+    {
+        return ! out.empty() && out.back().value ("role", std::string()) == role;
+    };
+
+    for (const auto& m : messages)
+    {
+        const std::string role = m.value ("role", std::string());
+        const bool hasContent = m.count ("content") != 0 && m["content"].is_string();
+        const std::string text = hasContent ? m["content"].get<std::string>() : std::string();
+
+        if (role == "system")
+            continue;                                  // handled as systemInstruction
+
+        if (role == "tool")
+        {
+            const std::string id = m.value ("tool_call_id", std::string());
+            std::string name;
+            for (const auto& pair : idToName)
+                if (pair.first == id) { name = pair.second; break; }
+
+            Json payload = Json::object();
+            if (! text.empty())
+            {
+                try
+                {
+                    Json parsed = Json::parse (text);
+                    payload = parsed.is_object() ? parsed : Json { { "result", parsed } };
+                }
+                catch (const std::exception&) { payload = Json { { "result", text } }; }
+            }
+
+            Json part = Json { { "functionResponse",
+                                 { { "name", name }, { "response", std::move (payload) } } } };
+
+            // Answers to one turn's calls belong in a single user turn, same as
+            // on the Anthropic side and for the same reason.
+            if (lastRoleIs ("user"))
+                appendParts (Json::array ({ std::move (part) }));
+            else
+                out.push_back (Json { { "role", "user" }, { "parts", Json::array ({ std::move (part) }) } });
+            continue;
+        }
+
+        const bool isModel = (role == "assistant");
+        const bool hasTools = isModel && m.count ("tool_calls") != 0
+                              && m["tool_calls"].is_array() && ! m["tool_calls"].empty();
+
+        Json parts = Json::array();
+        if (! text.empty())
+            parts.push_back (Json { { "text", text } });
+
+        if (hasTools)
+        {
+            for (const auto& call : m["tool_calls"])
+            {
+                const Json& fn = call.count ("function") != 0 ? call["function"] : Json::object();
+                Json args = Json::object();
+                if (fn.count ("arguments") != 0 && fn["arguments"].is_string())
+                {
+                    try { args = Json::parse (fn["arguments"].get<std::string>()); }
+                    catch (const std::exception&) { args = Json::object(); }
+                }
+                const std::string name = fn.value ("name", std::string());
+                idToName.push_back ({ call.value ("id", std::string()), name });
+                parts.push_back (Json { { "functionCall", { { "name", name }, { "args", std::move (args) } } } });
+            }
+        }
+
+        if (parts.empty())
+            continue;
+
+        out.push_back (Json { { "role", isModel ? "model" : "user" }, { "parts", std::move (parts) } });
+    }
+
+    return out;
+}
+
+inline Json geminiTools (const Json& canonicalTools)
+{
+    Json decls = Json::array();
+    for (const auto& t : canonicalTools)
+    {
+        const Json& fn = t.count ("function") != 0 ? t["function"] : t;
+        Json entry = { { "name", fn.value ("name", std::string()) },
+                       { "description", fn.value ("description", std::string()) } };
+        if (fn.count ("parameters") != 0 && fn["parameters"].is_object())
+            entry["parameters"] = geminiSchema (fn["parameters"]);
+        decls.push_back (std::move (entry));
+    }
+    return Json::array ({ Json { { "functionDeclarations", std::move (decls) } } });
+}
+
+inline Json buildGeminiBody (const Json& canonical)
+{
+    Json body = Json::object();
+
+    std::string system;
+    for (const auto& m : canonical.count ("messages") != 0 ? canonical["messages"] : Json::array())
+        if (m.value ("role", std::string()) == "system" && m.count ("content") != 0 && m["content"].is_string())
+        {
+            if (! system.empty()) system += "\n\n";
+            system += m["content"].get<std::string>();
+        }
+
+    if (! system.empty())
+        body["systemInstruction"] = Json { { "parts", Json::array ({ Json { { "text", system } } }) } };
+
+    body["contents"] = geminiContents (canonical.count ("messages") != 0
+                                           ? canonical["messages"] : Json::array());
+
+    if (canonical.count ("tools") != 0 && canonical["tools"].is_array() && ! canonical["tools"].empty())
+    {
+        body["tools"] = geminiTools (canonical["tools"]);
+
+        const std::string mode = canonical.count ("tool_choice") != 0 && canonical["tool_choice"].is_string()
+                                     ? canonical["tool_choice"].get<std::string>() : std::string();
+        if (mode == "auto" || mode == "required" || mode == "none")
+            body["toolConfig"] = Json { { "functionCallingConfig",
+                                          { { "mode", mode == "required" ? "ANY"
+                                                    : mode == "none" ? "NONE" : "AUTO" } } } };
+    }
+
+    Json gen = Json::object();
+    if (canonical.count ("temperature") != 0)
+        gen["temperature"] = canonical["temperature"];
+    if (! gen.empty())
+        body["generationConfig"] = std::move (gen);
+
+    return body;
+}
+
+// Gemini's functionCall carries no id, so one is minted here. It only has to be
+// unique within the transcript and stable across the round trip - the tool loop
+// echoes it back verbatim, and the next request matches by name anyway.
+inline Json parseGeminiReply (const Json& raw)
+{
+    std::string text;
+    Json toolCalls = Json::array();
+    int minted = 0;
+
+    if (raw.count ("candidates") != 0 && raw["candidates"].is_array() && ! raw["candidates"].empty())
+    {
+        const Json& cand = raw["candidates"][0];
+        if (cand.count ("content") != 0 && cand["content"].count ("parts") != 0
+            && cand["content"]["parts"].is_array())
+        {
+            for (const auto& part : cand["content"]["parts"])
+            {
+                if (part.count ("text") != 0 && part["text"].is_string())
+                {
+                    if (! text.empty()) text += "\n";
+                    text += part["text"].get<std::string>();
+                }
+                else if (part.count ("functionCall") != 0)
+                {
+                    const Json& fc = part["functionCall"];
+                    Json args = fc.count ("args") != 0 ? fc["args"] : Json::object();
+                    toolCalls.push_back (Json {
+                        { "id", "call_" + std::to_string (++minted) },
+                        { "type", "function" },
+                        { "function", { { "name", fc.value ("name", std::string()) },
+                                        { "arguments", args.dump() } } } });
+                }
+            }
+        }
+    }
+
+    Json message = { { "role", "assistant" }, { "content", text } };
+    if (! toolCalls.empty())
+        message["tool_calls"] = std::move (toolCalls);
+
+    return Json { { "choices", Json::array ({ Json { { "message", std::move (message) },
+                                                      { "finish_reason", "stop" } } }) } };
+}
+
+// ---- assembling a plan ---------------------------------------------------
+
+inline std::string geminiUrl (const std::string& baseUrl, const std::string& model)
+{
+    std::string e = rstripSlashes (baseUrl);
+    if (e.empty())
+        return e;
+
+    if (contains (e, ":generateContent"))
+        return e;                                  // the user pasted the whole path
+
+    if (endsWith (e, "/v1beta"))
+        return e + "/models/" + model + ":generateContent";
+    if (endsWith (e, "/models"))
+        return e + "/" + model + ":generateContent";
+
+    return e + "/v1beta/models/" + model + ":generateContent";
+}
+
+// The streaming twin of the above. Gemini selects SSE with a query parameter
+// and changes the method in the path, so unlike the other two dialects it cannot
+// be asked for with a field in the body - which is why this is a separate
+// function and not a flag the caller could forget to translate.
+inline std::string geminiStreamUrl (const std::string& baseUrl, const std::string& model)
+{
+    std::string e = geminiUrl (baseUrl, model);
+    if (e.empty())
+        return e;
+
+    // Swapped rather than rebuilt, so a user who pasted a whole
+    // ":generateContent" path is streamed as well instead of being posted to a
+    // non-streaming endpoint that would answer with one plain object.
+    const std::string method = ":generateContent";
+    const size_t at = e.rfind (method);
+    if (at != std::string::npos)
+        e.replace (at, method.size(), ":streamGenerateContent");
+
+    if (e.find ("alt=sse") == std::string::npos)
+        e += (e.find ('?') == std::string::npos ? "?alt=sse" : "&alt=sse");
+
+    return e;
+}
+
+// One function to build any provider's request. `baseUrl` is what the user
+// typed, `apiKey` may be empty for a local endpoint.
+//
+// `stream` is a parameter rather than something the caller leaves in the
+// canonical request, because only two of the three dialects take it as a field:
+// Gemini selects it through the URL, and a caller that set "stream": true on the
+// body and forgot the URL would get one whole reply from a service that never
+// got the message. Passing it here makes that mistake unconstructable.
+inline HttpPlan planFor (const std::string& baseUrl,
+                         const std::string& model,
+                         const std::string& apiKey,
+                         const Json& canonical,
+                         bool stream = false)
+{
+    HttpPlan plan;
+    plan.headers.push_back ({ "Content-Type", "application/json" });
+    plan.headers.push_back ({ "Accept", stream ? "text/event-stream" : "application/json" });
+
+    // The model is resolved once and written into the request here, so the name
+    // in the body and the name in Gemini's URL cannot disagree. To the user they
+    // are one field, and a mismatch would surface as a 404 that reads like a
+    // typo in a name they typed correctly.
+    const std::string resolved = ! model.empty() ? model
+                                                 : canonical.value ("model", std::string());
+
+    Json req = canonical;
+    if (! resolved.empty())
+        req["model"] = resolved;
+
+    // Set or cleared here from the one flag, so a request rebuilt from a
+    // transcript that happened to record "stream": true cannot silently ask for
+    // a stream on a non-streaming call.
+    if (stream)
+        req["stream"] = true;
+    else
+        req.erase ("stream");
+
+    switch (dialectForUrl (baseUrl))
+    {
+        case Dialect::Anthropic:
+        {
+            if (resolved.empty())
+            {
+                plan.error = "set a model name (e.g. claude-sonnet-4-5) for Anthropic";
+                return plan;
+            }
+            plan.url = rstripSlashes (baseUrl);
+            if (! endsWith (plan.url, "/v1/messages"))
+                plan.url += "/v1/messages";
+
+            // The key goes in a header, never in the URL: a URL is the half of a
+            // request that ends up in logs and screenshots.
+            if (! apiKey.empty())
+                plan.headers.push_back ({ "x-api-key", apiKey });
+            plan.headers.push_back ({ "anthropic-version", "2023-06-01" });
+            plan.body = buildAnthropicBody (req).dump();
+            break;
+        }
+
+        case Dialect::Gemini:
+        {
+            if (resolved.empty())
+            {
+                plan.error = "set a model name (e.g. gemini-2.0-flash) for Gemini";
+                return plan;
+            }
+            plan.url = stream ? geminiStreamUrl (baseUrl, resolved)
+                              : geminiUrl (baseUrl, resolved);
+            if (! apiKey.empty())
+                plan.headers.push_back ({ "x-goog-api-key", apiKey });
+            plan.body = buildGeminiBody (req).dump();
+            break;
+        }
+
+        case Dialect::OpenAiCompat:
+        default:
+        {
+            plan.url = openAiUrl (baseUrl);
+            if (! apiKey.empty())
+                plan.headers.push_back ({ "Authorization", "Bearer " + apiKey });
+            plan.body = req.dump();
+            break;
+        }
+    }
+
+    return plan;
+}
+
+// The inverse: turn whatever came back into the one shape the page stores.
+inline Json parseReplyFor (Dialect d, const Json& raw)
+{
+    switch (d)
+    {
+        case Dialect::Anthropic: return parseAnthropicReply (raw);
+        case Dialect::Gemini:    return parseGeminiReply (raw);
+        default:                 return raw;
+    }
+}
+
+// ---- starting points -----------------------------------------------------
+
+// A named address the user can pick instead of typing one.
+//
+// This exists because the page's only required field was a URL, and a URL is
+// the one part of an AI setup that cannot be guessed: the field shipped with
+// 127.0.0.1:8080 in it and nothing said what had to be listening there. Named
+// addresses turn "go read a README" into "pick the one you have".
+//
+// The list is deliberately a set of *addresses*, not of providers: what decides
+// how a request is built is the address (see dialectForUrl), so a service added
+// here is added with no protocol code at all - which is why DeepSeek, Moonshot,
+// OpenRouter, a LAN box and a local llama.cpp all need nothing beyond an entry.
+//
+// What a preset deliberately does NOT carry is a key. Most of these are paid
+// services, and a key baked into a preset would be either someone else's
+// (which is theft) or a placeholder that fails with a worse error than an empty
+// field does. So the key is always the user's own, typed once.
+struct ConnectionPreset
+{
+    const char* id;            // stable, so a test can name what it expects
+    const char* label;         // what the button says
+    const char* baseUrl;       // the field's new value
+    const char* model;         // the field's new value
+    bool needsKey;             // whether an empty key is certainly a mistake
+    const char* note;          // one line of what the service is
+};
+
+inline const std::vector<ConnectionPreset>& connectionPresets()
+{
+    static const std::vector<ConnectionPreset> presets {
+        { "local", "local", "http://127.0.0.1:8080", "local", false,
+          "a server on this machine: llama.cpp, Ollama or LM Studio" },
+        { "openai", "openai", "https://api.openai.com", "gpt-4o-mini", true,
+          "OpenAI, or anything else that speaks the same shape" },
+        { "deepseek", "deepseek", "https://api.deepseek.com", "deepseek-chat", true,
+          "DeepSeek - OpenAI-compatible, so it needs no separate protocol" },
+        { "anthropic", "anthropic", "https://api.anthropic.com", "claude-sonnet-4-5", true,
+          "Anthropic's Claude models" },
+        { "gemini", "gemini", "https://generativelanguage.googleapis.com", "gemini-2.0-flash", true,
+          "Google's Gemini models" },
+    };
+    return presets;
+}
+
+inline const ConnectionPreset* findPreset (const std::string& id)
+{
+    for (const auto& p : connectionPresets())
+        if (id == p.id)
+            return &p;
+    return nullptr;
+}
+
+// A short name for an address, for a user who has just saved one.
+//
+// Saving a connection asks for a name, and the one thing the user has certainly
+// already typed is the address - so the name is derived from it rather than
+// typed twice. The host is the part that names a service, so that is what
+// survives: the scheme, the path and a leading "www."/"api." are what make two
+// spellings of one service look like two.
+//
+// Two cases keep more than the bare host, because there the rest *is* the
+// identity:
+//   * a port, when the host is localhost or a literal IP - 127.0.0.1:8080 and
+//     127.0.0.1:11434 are different servers, while api.openai.com:443 is not a
+//     different service from api.openai.com;
+//   * anything that reduces to nothing (an address with no host at all), which
+//     comes back as it went in rather than as an empty string the caller would
+//     have to invent a fallback for.
+//
+// Pure std::string, no JUCE, so the offline test can pin every case above.
+inline std::string connectionLabelForUrl (const std::string& baseUrl)
+{
+    std::string s = toLowerCopy (baseUrl);
+
+    // Trim: a pasted address very often arrives with a space or a newline on
+    // one end, and "\nhttps://api.openai.com" would otherwise name nothing.
+    std::size_t b = s.find_first_not_of (" \t\r\n");
+    if (b == std::string::npos)
+        return std::string();
+    s = s.substr (b, s.find_last_not_of (" \t\r\n") - b + 1);
+
+    const std::size_t scheme = s.find ("://");
+    if (scheme != std::string::npos)
+        s = s.substr (scheme + 3);
+
+    // Everything from the first '/' on is the path, which never names a service.
+    const std::size_t slash = s.find ('/');
+    if (slash != std::string::npos)
+        s = s.substr (0, slash);
+
+    // user@host - the user part is not the name either.
+    const std::size_t at = s.find ('@');
+    if (at != std::string::npos)
+        s = s.substr (at + 1);
+
+    if (s.empty())
+        return std::string();
+
+    const std::size_t colon = s.find (':');
+    const std::string host = (colon == std::string::npos) ? s : s.substr (0, colon);
+    const std::string port = (colon == std::string::npos) ? std::string() : s.substr (colon + 1);
+
+    const bool literal = (host == "localhost")
+                         || (host.find_first_not_of ("0123456789.[]") == std::string::npos);
+
+    std::string out = host;
+    if (literal && ! port.empty())
+        out += ":" + port;
+
+    if (! literal)
+    {
+        if (out.rfind ("www.", 0) == 0)
+            out = out.substr (4);
+        if (out.rfind ("api.", 0) == 0)
+            out = out.substr (4);
+    }
+
+    return out.empty() ? s : out;
+}
+
+// What the page should say before the user has ever connected anything.
+//
+// Returned as data rather than written into the paint code so the wording can
+// be asserted offline: this is the first thing a new user reads, and it is the
+// only place that explains the page talks to a model they have to supply.
+struct FirstRunHint
+{
+    bool shown = false;        // false once something is configured: never nag
+    std::string title;
+    std::string body;
+};
+
+inline FirstRunHint firstRunHintFor (const std::string& endpoint, const std::string& model,
+                                     const std::string& apiKey)
+{
+    (void) model;
+    (void) apiKey;
+
+    FirstRunHint h;
+
+    // A configured endpoint is the user having answered this question already.
+    // The endpoint is the last of the three fields anyone fills in, so it is the
+    // honest signal for "this page has been set up" - a model name can arrive
+    // from a preset without the user having connected anything.
+    if (! endpoint.empty())
+        return h;
+
+    h.shown = true;
+    h.title = "No model is connected yet";
+    h.body = "This page drives the synth through an AI model that you supply - the plugin\n"
+             "does not ship one. Pick a connection above, or start a local server and pick\n"
+             "local:\n"
+             "\n"
+             "    llama-server -hf ggml-org/gemma-3-4b-it-GGUF --port 8080\n"
+             "\n"
+             "Whatever you point it at is the only thing that sees your sound.";
+    return h;
+}
+
+// Whether an empty key is certainly a mistake for this address.
+//
+// Asked of the presets rather than of the hostname, so the two answers cannot
+// drift: the list above is the only place that knows which of these addresses
+// is a paid service. Used to refuse a request before spending it - the address
+// already said the key was missing.
+// Matches on the address the preset itself offers, so the two cannot drift.
+//
+// Deliberately a substring test on the lower-cased URL: a user who pasted
+// ".../v1/chat/completions" onto the end has still pointed at the same paid
+// service, and refusing them for a trailing path would be wrong.
+inline bool keyIsRequiredFor (const std::string& baseUrl)
+{
+    const std::string u = toLowerCopy (baseUrl);
+    for (const auto& p : connectionPresets())
+    {
+        if (! p.needsKey || p.baseUrl == nullptr)
+            continue;
+        if (u.find (toLowerCopy (p.baseUrl)) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+// The smallest possible request, for the page's connection test. No tools, one
+// turn, and a token cap so a "test" cannot turn into a bill: the question being
+// asked is "does this address answer at all", not "is the model good".
+inline Json testRequestBody (const std::string& model)
+{
+    Json body;
+    body["model"] = model.empty() ? std::string ("local") : model;
+    body["messages"] = Json::array ({ Json { { "role", "user" }, { "content", "hi" } } });
+    body["max_tokens"] = 8;
+    return body;
+}
+
+// ---- when it fails -------------------------------------------------------
+//
+// Every failure the transport can hit arrives as two things: a status code and
+// whatever the service said about it. Showing the raw pair -
+//
+//     HTTP 401: {"error":{"message":"Incorrect API key provided: sk-...","type":"..."}}
+//
+// - is what the page used to do, and it is the worst of both halves: the user
+// cannot tell which part is the diagnosis and which is plumbing, and the part
+// that matters looks like the part that does not. It also names the wrong
+// culprit often enough to matter: "Incorrect API key provided" arrives for an
+// expired key, a key for another service, and a key pasted with a trailing
+// newline, and it reads like an accusation in all three.
+//
+// So the two halves are separated and put back together in the order a person
+// reads: what happened, in the user's terms; then the service's own sentence,
+// because it is the most specific thing available; then - only where it is not
+// obvious - what to do. All of it is decided here rather than in the page
+// because it is a pure function of the response, and a message that cannot be
+// asserted offline is a message that drifts.
+//
+// Deliberately no error *codes* in the user's half beyond the number itself.
+// The number is what a support thread asks for, so it stays; the type strings
+// ("invalid_request_error", "INVALID_ARGUMENT") do not, because they are the
+// service's vocabulary, not the user's.
+
+// The service's own words, dug out of whichever envelope it used. Returns ""
+// when the body was not JSON or carried no sentence - which is the signal to
+// say only what the status code already says.
+//
+// All three dialects nest the sentence the same way ("error": {"message": ...}),
+// and the fallbacks below cover the ones that do not, which is why relying on
+// the coincidence is safe rather than lucky.
+inline std::string serverMessage (const std::string& body)
+{
+    Json j;
+    try
+    {
+        j = Json::parse (body);
+    }
+    catch (const std::exception&)
+    {
+        return {};
+    }
+
+    if (! j.is_object())
+        return {};
+
+    if (j.count ("error") != 0)
+    {
+        const Json& e = j["error"];
+        if (e.is_object() && e.count ("message") != 0 && e["message"].is_string())
+            return e["message"].get<std::string>();
+        if (e.is_string())
+            return e.get<std::string>();
+    }
+
+    for (const char* key : { "message", "detail", "error_description" })
+        if (j.count (key) != 0 && j[key].is_string())
+            return j[key].get<std::string>();
+
+    return {};
+}
+
+// "https://api.openai.com/v1/chat/completions" -> "api.openai.com". Kept so the
+// advice can name the host the user is actually talking to: "check your key" is
+// not actionable when three services are configured and only one is failing.
+inline std::string hostOf (const std::string& url)
+{
+    size_t start = url.find ("://");
+    start = (start == std::string::npos) ? 0 : start + 3;
+    const size_t end = url.find ('/', start);
+    return url.substr (start, end == std::string::npos ? std::string::npos : end - start);
+}
+
+// Squeezed onto one line and cut short. A minified JSON error can be a page of
+// text, and dropping all of it into the chat buries the first clause, which is
+// the only one that says what happened.
+inline std::string condense (std::string s, size_t limit = 220)
+{
+    for (auto& c : s)
+        if (c == '\n' || c == '\r' || c == '\t')
+            c = ' ';
+
+    std::string out;
+    bool lastWasSpace = false;
+    for (const char c : s)
+    {
+        if (c == ' ')
+        {
+            if (lastWasSpace)
+                continue;
+            lastWasSpace = true;
+        }
+        else
+        {
+            lastWasSpace = false;
+        }
+        out += c;
+    }
+
+    while (! out.empty() && out.back() == ' ')
+        out.pop_back();
+
+    if (out.size() > limit)
+        out = out.substr (0, limit) + "...";
+
+    return out;
+}
+
+// What to show for a reply that arrived and said no.
+//
+// `url` is the address the request actually went to, not the base the user
+// typed. The two differ by the path this layer appends, and that path is the
+// usual reason a 404 happens - so a message that names the base would be
+// pointing at the wrong half of the address.
+inline std::string describeFailure (int status, const std::string& body, const std::string& url)
+{
+    const std::string host = hostOf (url);
+    const bool paid = keyIsRequiredFor (url);
+
+    std::string lead;
+    std::string advice;
+
+    switch (status)
+    {
+        case 400:
+            lead = "the request was refused (400)";
+            break;
+
+        case 401:
+            lead = paid ? "the key was rejected (401)" : "this service wants a key (401)";
+            advice = paid ? "check the key for " + host + ", or switch to a local server"
+                          : "paste a key for " + host;
+            break;
+
+        case 403:
+            lead = "the key is not allowed to do that (403)";
+            advice = "the model may need billing enabled on " + host;
+            break;
+
+        case 404:
+            lead = "nothing is served at that address (404)";
+            advice = "the request went to " + url;
+            break;
+
+        case 413:
+            lead = "the conversation is too long for this model (413)";
+            advice = "send a shorter message, or start a new chat";
+            break;
+
+        case 422:
+            lead = "the service understood the request and refused it (422)";
+            break;
+
+        case 429:
+            lead = "too many requests, or the quota is used up (429)";
+            advice = "wait a moment, or check the plan on " + host;
+            break;
+
+        default:
+            if (status >= 500)
+            {
+                lead = "the service failed (" + std::to_string (status) + ")";
+                advice = "this is on their side - try again in a moment";
+            }
+            else
+            {
+                lead = "the request failed (HTTP " + std::to_string (status) + ")";
+            }
+            break;
+    }
+
+    const std::string said = condense (serverMessage (body));
+    if (! said.empty())
+        lead += ": " + said;
+
+    if (! advice.empty())
+        lead += "\n" + advice;
+
+    return lead;
+}
+
+// What to show when nothing answered at all.
+//
+// Not a status: this is the socket never connecting, which for the page's
+// default address means "the local server is not running" far more often than
+// anything else - so that is what the second line asks about. Getting this one
+// right matters more than the others, because it is the first failure every new
+// user hits.
+inline std::string describeUnreachable (const std::string& url)
+{
+    const std::string host = hostOf (url);
+    const bool local = host.rfind ("127.0.0.1", 0) == 0 || host.rfind ("localhost", 0) == 0
+                       || host.rfind ("[::1]", 0) == 0;
+
+    if (local)
+        return "could not reach " + host + "\nis a local server running on that port?";
+    return "could not reach " + host + "\ncheck the address, and whether this machine is online";
+}
+
+// What to show when something answered 200 and it was not JSON.
+//
+// Almost always a proxy, a captive portal or a web page rather than an API. The
+// advice says so, because "not JSON" on its own reads as the synth having
+// mis-parsed a good reply - which sends the user looking in the wrong place.
+inline std::string describeNonJson (const std::string& body)
+{
+    std::string s = "the address answered, but not like an API (not JSON)";
+
+    const std::string head = condense (body, 120);
+    if (! head.empty())
+        s += "\nit said: " + head;
+
+    s += "\ncheck that the address is the API root, not a web page or a proxy";
+    return s;
+}
+
+// ---- reading an answer as it arrives -------------------------------------
+
+// A chat completion takes seconds to tens of seconds to produce. Until it
+// arrives the page has nothing to show but "waiting", which is indistinguishable
+// from a request that has died - and the only way to tell is to wait longer,
+// which is exactly what a person is worst at. Streaming removes the ambiguity:
+// the answer is readable while it is being written, so "is it still working?"
+// stops being a question the user has to hold.
+//
+// The decoding lives here, beside the outbound translation and for the same
+// reason: it is pure, and it is the part that can be wrong in a way nobody sees
+// until the day they point the synth at Gemini. `feedStream` takes one line of
+// the response body and returns whatever text came with it; everything else it
+// keeps in the StreamState.
+//
+// The three dialects stream differently, and each difference is a trap:
+//
+//   * OpenAI sends `data: {...}` chunks whose `delta` carries the incremental
+//     text. Tool calls arrive in *fragments* keyed by index, and `arguments` is
+//     a string that is only valid JSON once every fragment has been joined -
+//     which is the thing a naive reader gets wrong and only notices when a tool
+//     call arrives long enough to be split.
+//   * Anthropic sends named events. Text arrives as `text_delta` and a tool
+//     call's arguments as `input_json_delta` fragments; the call's id and name
+//     are announced once, in the `content_block_start` that precedes them.
+//   * Gemini sends whole `parts` per chunk - text and functionCall alike - so
+//     its arguments are complete on arrival and must be *assigned*, not
+//     appended, or a second chunk would double them.
+//
+// All three end differently too: OpenAI sends `data: [DONE]`, Anthropic sends a
+// `message_stop` event, and Gemini simply stops.
+
+struct StreamToolCall
+{
+    int slot = -1;        // the provider's own index for this call
+    std::string id;       // may be announced late, on OpenAI
+    std::string name;
+    std::string args;     // fragments joined in arrival order
+};
+
+struct StreamState
+{
+    std::string text;                    // the prose so far
+    std::vector<StreamToolCall> calls;   // in the order the provider introduced them
+    std::string finish;                  // the provider's stop reason, verbatim
+    bool sawEvent = false;               // false -> this body was not SSE at all
+    bool done = false;                   // [DONE] or message_stop seen
+
+    // Keyed by the provider's index rather than by a vector position, because
+    // Anthropic's index counts *content blocks* - so a transcript whose tool
+    // call follows a text block would otherwise leave a hole at slot 0 and
+    // every later call would land one place too early.
+    StreamToolCall& callAt (int slot)
+    {
+        for (auto& c : calls)
+            if (c.slot == slot)
+                return c;
+        calls.push_back (StreamToolCall { slot, {}, {}, {} });
+        return calls.back();
+    }
+
+    // The same canonical assistant message the non-streamed path produces, so
+    // nothing above this point can tell the two apart.
+    Json message() const
+    {
+        Json m = { { "role", "assistant" }, { "content", text } };
+
+        Json out = Json::array();
+        for (const auto& c : calls)
+        {
+            if (c.name.empty() && c.args.empty())
+                continue;      // announced but never filled: not a call
+
+            out.push_back (Json { { "id", c.id.empty() ? ("call_" + std::to_string (out.size() + 1)) : c.id },
+                                  { "type", "function" },
+                                  { "function", { { "name", c.name },
+                                                  { "arguments", c.args.empty() ? "{}" : c.args } } } });
+        }
+
+        if (! out.empty())
+            m["tool_calls"] = std::move (out);
+
+        return m;
+    }
+
+    Json reply() const
+    {
+        Json m = message();
+
+        // Decided by what is in the message rather than by the provider's own
+        // word for it, so an Anthropic "tool_use" and an OpenAI "tool_calls"
+        // come out the same - which is what the tool loop above reads.
+        std::string f = "stop";
+        if (m.count ("tool_calls") != 0)
+            f = "tool_calls";
+        else if (finish == "length" || finish == "max_tokens")
+            f = "length";
+
+        return Json { { "choices", Json::array ({ Json { { "message", std::move (m) },
+                                                          { "finish_reason", f } } }) } };
+    }
+};
+
+inline std::string feedOpenAiStream (StreamState& st, const Json& chunk)
+{
+    if (chunk.count ("choices") == 0 || ! chunk["choices"].is_array() || chunk["choices"].empty())
+        return {};
+
+    const Json& c0 = chunk["choices"][0];
+
+    if (c0.count ("finish_reason") != 0 && c0["finish_reason"].is_string())
+        st.finish = c0["finish_reason"].get<std::string>();
+
+    if (c0.count ("delta") == 0 || ! c0["delta"].is_object())
+        return {};
+
+    const Json& d = c0["delta"];
+
+    std::string added;
+    if (d.count ("content") != 0 && d["content"].is_string())
+        added = d["content"].get<std::string>();
+
+    if (d.count ("tool_calls") != 0 && d["tool_calls"].is_array())
+    {
+        for (const auto& tc : d["tool_calls"])
+        {
+            if (! tc.is_object())
+                continue;
+
+            StreamToolCall& call = st.callAt (tc.value ("index", 0));
+
+            // The id arrives with the first fragment and is not repeated; the
+            // name may arrive whole with it or in pieces beside it, so both are
+            // appended rather than assigned.
+            if (call.id.empty() && tc.count ("id") != 0 && tc["id"].is_string())
+                call.id = tc["id"].get<std::string>();
+
+            if (tc.count ("function") == 0 || ! tc["function"].is_object())
+                continue;
+
+            const Json& fn = tc["function"];
+            if (fn.count ("name") != 0 && fn["name"].is_string())
+                call.name += fn["name"].get<std::string>();
+            if (fn.count ("arguments") != 0 && fn["arguments"].is_string())
+                call.args += fn["arguments"].get<std::string>();
+        }
+    }
+
+    st.text += added;
+    return added;
+}
+
+inline std::string feedAnthropicStream (StreamState& st, const Json& ev)
+{
+    const std::string type = ev.value ("type", std::string());
+
+    if (type == "message_stop")
+    {
+        st.done = true;
+        return {};
+    }
+
+    if (type == "content_block_start")
+    {
+        const Json& cb = ev.count ("content_block") != 0 ? ev["content_block"] : Json::object();
+        if (cb.is_object() && cb.value ("type", std::string()) == "tool_use")
+        {
+            StreamToolCall& call = st.callAt (ev.value ("index", 0));
+            call.id = cb.value ("id", std::string());
+            call.name = cb.value ("name", std::string());
+        }
+        return {};
+    }
+
+    if (type == "content_block_delta")
+    {
+        const Json& d = ev.count ("delta") != 0 ? ev["delta"] : Json::object();
+        if (! d.is_object())
+            return {};
+
+        const std::string kind = d.value ("type", std::string());
+
+        if (kind == "text_delta")
+        {
+            const std::string t = d.value ("text", std::string());
+            st.text += t;
+            return t;
+        }
+
+        if (kind == "input_json_delta")
+        {
+            // Arguments, not prose: joined onto the call this block belongs to
+            // and never shown.
+            st.callAt (ev.value ("index", 0)).args += d.value ("partial_json", std::string());
+        }
+        return {};
+    }
+
+    if (type == "message_delta")
+    {
+        const Json& d = ev.count ("delta") != 0 ? ev["delta"] : Json::object();
+        if (d.is_object() && d.count ("stop_reason") != 0 && d["stop_reason"].is_string())
+            st.finish = d["stop_reason"].get<std::string>();
+        return {};
+    }
+
+    // message_start, content_block_stop, ping, and anything added later: the
+    // types that carry no text. Ignored rather than rejected, so a new event
+    // type in the API does not break the stream.
+    return {};
+}
+
+inline std::string feedGeminiStream (StreamState& st, const Json& chunk)
+{
+    if (chunk.count ("candidates") == 0 || ! chunk["candidates"].is_array() || chunk["candidates"].empty())
+        return {};
+
+    const Json& cand = chunk["candidates"][0];
+
+    if (cand.count ("finishReason") != 0 && cand["finishReason"].is_string())
+        st.finish = cand["finishReason"].get<std::string>();
+
+    if (cand.count ("content") == 0 || ! cand["content"].is_object()
+        || cand["content"].count ("parts") == 0 || ! cand["content"]["parts"].is_array())
+        return {};
+
+    std::string added;
+    int slot = 0;
+
+    for (const auto& part : cand["content"]["parts"])
+    {
+        if (! part.is_object())
+            continue;
+
+        if (part.count ("text") != 0 && part["text"].is_string())
+        {
+            added += part["text"].get<std::string>();
+            continue;
+        }
+
+        if (part.count ("functionCall") != 0 && part["functionCall"].is_object())
+        {
+            const Json& fc = part["functionCall"];
+            StreamToolCall& call = st.callAt (slot++);
+            call.name = fc.value ("name", std::string());
+            // Assigned, not appended: the object arrives whole, so appending
+            // would double it if the same call were ever resent.
+            call.args = (fc.count ("args") != 0 ? fc["args"] : Json::object()).dump();
+        }
+    }
+
+    st.text += added;
+    return added;
+}
+
+// One line of the response body in; whatever text it carried out.
+//
+// Lines that are not ours are ignored rather than treated as errors. SSE has
+// blank separators between events, `:` comments (proxies send keep-alives as
+// ":ping"), and an `event:` name that only repeats the type the JSON payload
+// already carries.
+//
+// A line that is not `data:` at all is the signal for "this body is not SSE",
+// which the caller reads back through `sawEvent` - a server that ignores the
+// streaming request answers with one plain JSON object, and that has to be
+// re-parsed as an ordinary reply rather than come out empty.
+inline std::string feedStream (Dialect d, StreamState& st, const std::string& rawLine)
+{
+    std::string line = rawLine;
+    if (! line.empty() && line.back() == '\r')
+        line.pop_back();
+
+    if (line.empty() || line[0] == ':')
+        return {};
+    if (line.rfind ("event:", 0) == 0)
+        return {};
+    if (line.rfind ("data:", 0) != 0)
+        return {};
+
+    std::string payload = line.substr (5);
+    const size_t first = payload.find_first_not_of (' ');
+    if (first == std::string::npos)
+        return {};
+    payload = payload.substr (first);
+
+    if (payload == "[DONE]")
+    {
+        st.done = true;
+        return {};
+    }
+
+    Json chunk;
+    try
+    {
+        chunk = Json::parse (payload);
+    }
+    catch (const std::exception&)
+    {
+        return {};      // a frame that was cut off mid-write; nothing to read
+    }
+
+    // Set only once a chunk has parsed, so it means "this really is a stream" -
+    // which is exactly what the caller uses to decide whether the body has to
+    // be decoded a second time as a plain reply.
+    st.sawEvent = true;
+
+    switch (d)
+    {
+        case Dialect::Anthropic: return feedAnthropicStream (st, chunk);
+        case Dialect::Gemini:    return feedGeminiStream (st, chunk);
+        default:                 return feedOpenAiStream (st, chunk);
+    }
+}
+
+// ---- putting the engine back the way it was ------------------------------
+//
+// The AI can change a great deal in one turn: a preset is a dozen controls or
+// more, and a usable one usually wires modulation as well. That is the point of
+// it - and it is also why undo has to exist before the feature that writes
+// presets is worth shipping. A user who cannot get back to where they were will
+// not press the button a second time.
+//
+// The restore is assembled out of the same commands the AI writes with: undo is
+// not a private path into the engine, it is `setMany` and `mod connect/set`
+// issued on the user's behalf. Two consequences, both wanted:
+//
+//   * clamping, the audible guards and the parameter table apply to an undo
+//     exactly as they apply to the change, because it is the same code;
+//   * none of this needs a plugin instance, a socket or the audio thread - a
+//     snapshot is JSON in, a restore plan is JSON out.
+//
+// The engine can already be snapshotted whole, through
+// ErraSynthAudioProcessor::getStateInformation, and preset scanning uses exactly
+// that to put the live sound back afterwards. That is deliberately not what this
+// uses. The blob carries every wavetable's samples, so one snapshot is megabytes
+// where this is a few kilobytes, and it is cheap enough here to take one per
+// turn and keep a stack of them. It also has to be taken on the message thread,
+// and it restores by wholesale replacement rather than by naming what changed -
+// so it cannot report what an undo will do before doing it, which is what the
+// button's label is for.
+//
+// What undo does promise, and this is worth being exact about, is a return to
+// the state the turn started in - not "back out the model's edits". A knob the
+// user turned by hand after the turn is inside that window and is put back with
+// everything else. Any full-state undo has that shape; it is the price of the
+// guarantee that a preset you did not like leaves nothing of itself behind.
+//
+// A snapshot covers every control and the modulation wiring. What it cannot put
+// back is state the control table does not address by name: the samples behind a
+// loaded wavetable, a generated sample, and the wavetables a preset brings with
+// it. toolLeavesTrace() names those tools, so the page can say so rather than
+// promise an undo more complete than it is.
+//
+// Connections are restored by source/destination pair, never by slot number:
+// `mod set` resolves a pair to wherever it currently sits, so the numbering is
+// free to differ afterwards without any of this going wrong.
+
+// Whether a tool can change engine state.
+//
+// Everything else either only reads (`list`, `get`, `mod_list`, `preset`,
+// `preset_list`, `library_*`, `load_skill`) or is transient: the `note_*` pair
+// and `sound_off` make a sound and are over. A snapshot taken around one of
+// those would be a step that undoes nothing, which is worse than no step - it
+// would put a button on screen that does nothing visible when pressed.
+//
+// `load_skill` is the one read that is not a control server command at all: it
+// reads a document compiled into the plugin. It is listed in the comment above
+// rather than in the body below because the body enumerates what *does* mutate -
+// which is the shorter list, and the one a new tool has to be considered
+// against. There is an assertion in _ws/_ai_provider_test.cpp holding this.
+inline bool toolMutates (const std::string& name)
+{
+    return name == "set" || name == "set_many" || name == "reset"
+        || name == "mod_connect" || name == "mod_disconnect"
+        || name == "preset_load"
+        || name == "library_wavetable_load" || name == "generate_sample";
+}
+
+// Mutating tools whose effect outlives the values they set.
+//
+// Each of these puts something into the engine that no control names, so
+// restoring the table leaves it behind: the samples loaded into a wavetable
+// slot, a generated sample, and the wavetables a preset carries with it. A step
+// containing one is marked rather than quietly presenting itself as complete.
+inline bool toolLeavesTrace (const std::string& name)
+{
+    return name == "preset_load"
+        || name == "library_wavetable_load" || name == "generate_sample";
+}
+
+// A modulation slot's own knobs, named by slot number. 1-based here, because
+// that is how every command on the wire names them.
+inline bool isModulationParam (const std::string& name)
+{
+    return name.rfind ("modulation_", 0) == 0;
+}
+
+// The slot number inside a modulation parameter's name, or 0 if the name is not
+// one of them.
+inline int modulationSlotOf (const std::string& name)
+{
+    if (! isModulationParam (name))
+        return 0;
+
+    const std::size_t start = sizeof ("modulation_") - 1;
+    const std::size_t end = name.find ('_', start);
+    if (end == std::string::npos || end == start)
+        return 0;
+
+    int slot = 0;
+    for (std::size_t i = start; i < end; ++i)
+    {
+        if (name[i] < '0' || name[i] > '9')
+            return 0;
+        slot = slot * 10 + (name[i] - '0');
+    }
+    return slot;
+}
+
+// One moment of engine state: every control's value, and every modulation link.
+struct UndoSnapshot
+{
+    Json params = Json::object();       // control name -> value
+    Json connections = Json::array();   // the wiring, in slot order
+};
+
+// Build a snapshot from the two replies that between them describe the state:
+// `list`'s {count, params:[{name, value, ...}]} and `mod`'s {connections:[...]}.
+//
+// The per-link knobs arrive two different ways. `mod list` reports amount,
+// bipolar, stereo and bypass per connection; `power` is only an ordinary control
+// named by slot. Reading all of them here, while both replies describe the same
+// instant, is what lets the slot-to-pair mapping be taken once and then thrown
+// away - everything downstream addresses a link by name.
+inline UndoSnapshot snapshotFromReplies (const Json& listReply, const Json& modReply)
+{
+    UndoSnapshot s;
+
+    if (listReply.is_object())
+    {
+        const auto params = listReply.find ("params");
+        if (params != listReply.end() && params->is_array())
+        {
+            for (const auto& entry : *params)
+            {
+                if (! entry.is_object())
+                    continue;               // nothing here to name or to restore
+                const auto n = entry.find ("name");
+                const auto v = entry.find ("value");
+                if (n == entry.end() || ! n->is_string())
+                    continue;
+                // A control with no value is one the engine does not currently
+                // own; there is nothing to put back.
+                if (v == entry.end() || ! v->is_number())
+                    continue;
+                s.params[n->get<std::string>()] = v->get<double>();
+            }
+        }
+    }
+
+    if (modReply.is_object())
+    {
+        const auto conns = modReply.find ("connections");
+        if (conns != modReply.end() && conns->is_array())
+        {
+            for (const auto& c : *conns)
+            {
+                if (! c.is_object())
+                    continue;
+                const std::string src = c.value ("source", std::string());
+                const std::string dst = c.value ("destination", std::string());
+                if (src.empty() || dst.empty())
+                    continue;               // an empty slot is not a link
+
+                Json link;
+                link["source"] = src;
+                link["destination"] = dst;
+                link["amount"] = c.value ("amount", 0.0);
+                link["bipolar"] = c.value ("bipolar", false);
+                link["stereo"] = c.value ("stereo", false);
+                link["bypass"] = c.value ("bypass", false);
+
+                // Only the slot number is needed from the reply, and only to
+                // find `power`. Absent, the link is still restorable: the other
+                // four knobs come from the reply itself.
+                const auto idx = c.find ("index");
+                if (idx != c.end() && idx->is_number())
+                {
+                    const std::string slot = std::to_string (idx->get<int>() + 1);
+                    const auto p = s.params.find ("modulation_" + slot + "_power");
+                    link["power"] = p != s.params.end() ? *p : Json (0.0);
+                }
+                else
+                {
+                    link["power"] = 0.0;
+                }
+
+                s.connections.push_back (std::move (link));
+            }
+        }
+    }
+
+    return s;
+}
+
+// The wiring as "source<TAB>destination" keys, so two snapshots can be compared
+// without caring about anything else their replies happened to carry.
+inline std::vector<std::string> connectionKeys (const Json& connections)
+{
+    std::vector<std::string> out;
+    if (! connections.is_array())
+        return out;
+
+    for (const auto& c : connections)
+    {
+        if (! c.is_object())
+            continue;
+        out.push_back (c.value ("source", std::string()) + "\t"
+                       + c.value ("destination", std::string()));
+    }
+    return out;
+}
+
+inline bool connectionsDiffer (const Json& before, const Json& after)
+{
+    return connectionKeys (before) != connectionKeys (after);
+}
+
+// Everything an undo has to send, in the order it has to be sent, plus the
+// counts the button's label needs - which are the counts of what it will
+// actually write, not of everything the snapshot holds.
+struct RestorePlan
+{
+    std::vector<Json> commands;
+    std::size_t controls = 0;
+    std::size_t links = 0;
+    bool empty() const noexcept { return commands.empty(); }
+};
+
+// What to send to get from `now` back to `before`.
+//
+// Two rules here are the difference between "usually right" and "right":
+//
+//   * the matrix is rebuilt as pairs, and the knobs of the slots it lands in are
+//     put back by `mod set` rather than by writing `modulation_<n>_...`. A slot
+//     number stops meaning anything the moment the matrix is rewired -
+//     modulation_3_amount is a different link afterwards - whereas a
+//     source/destination pair means the same thing either way. The rebuild fills
+//     the matrix from the bottom, so the slots it occupies are 1..n and those
+//     are the ones the setMany must leave alone. Above n the matrix is empty, so
+//     a snapshot value written there is harmless and is what clears the knobs an
+//     earlier connect left behind on a slot that is wired to nothing now.
+//
+//   * controls are written only where they differ. Writing the whole table back
+//     would be a few hundred host notifications to undo a two-knob change, and
+//     it would make an undo of a round that changed nothing indistinguishable
+//     from one that did.
+inline RestorePlan restorePlan (const UndoSnapshot& before, const UndoSnapshot& now)
+{
+    RestorePlan plan;
+    const bool rewire = connectionsDiffer (before.connections, now.connections);
+
+    if (rewire)
+    {
+        // Clear first, so the slots the old wiring held are free for the new
+        // one. Reconnecting over a full matrix would fail on the last few.
+        if (now.connections.is_array())
+        {
+            for (const auto& c : now.connections)
+            {
+                if (! c.is_object())
+                    continue;
+                plan.commands.push_back (Json {
+                    { "cmd", "mod" }, { "action", "disconnect" },
+                    { "source", c.value ("source", std::string()) },
+                    { "destination", c.value ("destination", std::string()) } });
+            }
+        }
+
+        if (before.connections.is_array())
+        {
+            for (const auto& c : before.connections)
+            {
+                if (! c.is_object())
+                    continue;
+                const std::string src = c.value ("source", std::string());
+                const std::string dst = c.value ("destination", std::string());
+                if (src.empty() || dst.empty())
+                    continue;
+
+                plan.commands.push_back (Json {
+                    { "cmd", "mod" }, { "action", "connect" },
+                    { "source", src }, { "destination", dst } });
+                plan.commands.push_back (Json {
+                    { "cmd", "mod" }, { "action", "set" },
+                    { "source", src }, { "destination", dst },
+                    { "amount", c.value ("amount", 0.0) },
+                    { "bipolar", c.value ("bipolar", false) },
+                    { "stereo", c.value ("stereo", false) },
+                    { "bypass", c.value ("bypass", false) },
+                    { "power", c.value ("power", 0.0) } });
+                ++plan.links;
+            }
+        }
+    }
+
+    const std::size_t rebuiltSlots = before.connections.is_array()
+                                         ? before.connections.size() : 0;
+
+    Json values = Json::object();
+    if (before.params.is_object())
+    {
+        for (auto it = before.params.begin(); it != before.params.end(); ++it)
+        {
+            const std::string name = it.key();
+
+            // The matrix was rewired, so these knobs were already put back by
+            // pair. By number they would land on whichever link occupies that
+            // slot now, which is not the link this snapshot meant.
+            if (rewire && modulationSlotOf (name) > 0
+                && (std::size_t) modulationSlotOf (name) <= rebuiltSlots)
+                continue;
+
+            const auto current = now.params.is_object() ? now.params.find (name)
+                                                        : now.params.end();
+            if (current != now.params.end() && *current == it.value())
+                continue;                   // already the value it had
+
+            values[name] = it.value();
+            ++plan.controls;
+        }
+    }
+
+    if (! values.empty())
+        plan.commands.push_back (Json { { "cmd", "setMany" }, { "values", values } });
+
+    return plan;
+}
+
+// Just the counts, as a noun phrase: "12 controls, 1 mod link". Empty when there
+// is nothing to undo.
+//
+// Separate from the label below because two places say this - the button
+// ("undo: ...") and the log line the undo leaves behind ("undone: ...") - and
+// they must not be allowed to count differently.
+inline std::string undoCounts (std::size_t controls, std::size_t links)
+{
+    if (controls == 0 && links == 0)
+        return {};
+
+    std::string s;
+    if (controls > 0)
+        s += std::to_string (controls) + (controls == 1 ? " control" : " controls");
+    if (links > 0)
+    {
+        if (controls > 0)
+            s += ", ";
+        s += std::to_string (links) + (links == 1 ? " mod link" : " mod links");
+    }
+    return s;
+}
+
+// What the undo button says. Empty means there is nothing to undo, which is also
+// how the page knows to hide the button - the two cannot disagree, because both
+// come from the same counts.
+//
+// `partial` is set when one of the round's tools left something behind that no
+// control names. The word is short on purpose; the tooltip is where the
+// explanation goes, because a button that has to be read twice is a button that
+// does not get pressed.
+inline std::string undoLabel (std::size_t controls, std::size_t links, bool partial)
+{
+    const std::string counts = undoCounts (controls, links);
+    if (counts.empty())
+        return {};
+    return "undo: " + counts + (partial ? " (partial)" : "");
+}
+
+// ---- the knowledge documents --------------------------------------------
+//
+// `load_skill` is a tool in name only. It never reaches the control server,
+// because what it reads is compiled into the plugin rather than living in the
+// engine - which is also why toolMutates() below has to be told about it.
+//
+// The schema and the two replies are here, in the protocol half, for the same
+// reason every other request and response shape is: they are JSON, so a test
+// can assert them without a plugin, a socket or a key. The page supplies the
+// text; this file decides what the model is told about it.
+
+// Built field by field rather than as one nested brace initialiser, because the
+// nested form has five levels of braces in the `parameters` branch and a missing
+// one there is not a compile error anybody reads easily. The result is the same
+// object the page's tool() helper produces - nlohmann keeps its keys in a
+// std::map, so the serialised order is identical either way.
+inline Json loadSkillTool()
+{
+    Json property = Json::object();
+    property["type"] = "string";
+    property["description"] = "document name exactly as the index spells it";
+
+    Json properties = Json::object();
+    properties["name"] = property;
+
+    Json parameters = Json::object();
+    parameters["type"] = "object";
+    parameters["properties"] = properties;
+    parameters["required"] = Json::array ({ "name" });
+
+    Json function = Json::object();
+    function["name"] = "load_skill";
+    function["description"] =
+        "Load one document by name and get its full text back. The index in your "
+        "instructions says what each one covers. Load the matching one before you "
+        "start setting parameters: it carries the concrete recipes, the ranges and "
+        "the units for that family, and the mistakes that usually happen there. "
+        "Loading one again costs nothing, so load it rather than guessing a "
+        "parameter name.";
+    function["parameters"] = parameters;
+
+    Json tool = Json::object();
+    tool["type"] = "function";
+    tool["function"] = function;
+    return tool;
+}
+
+// What the model gets back. `chars` is there so the page can describe the round
+// in one line instead of echoing the whole document into the log.
+inline Json skillLoadedReply (const std::string& id, const std::string& text)
+{
+    return Json { { "skill", id }, { "chars", (int) text.size() }, { "text", text } };
+}
+
+// The same shape as the control server's `unknown control: x`, because that is
+// the shape the model already knows how to recover from: the names it is allowed
+// to use are in the message, so its next call can be right.
+inline Json unknownSkillReply (const std::string& asked, const std::string& available)
+{
+    std::string message = "unknown skill: " + asked;
+    message += available.empty() ? "; no documents are available in this build"
+                                 : "; available: " + available;
+    return Json { { "error", message } };
+}
+
+// The one line the log shows for a load. It lives here rather than in the page
+// so the offline test can pin the wording.
+inline std::string describeSkillLoad (const std::string& id, std::size_t size)
+{
+    return id + " (" + std::to_string (size) + " chars)";
+}
+
+}  // namespace osai

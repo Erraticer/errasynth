@@ -20,6 +20,7 @@ namespace osui
 class AiPage;   // defined in AiPage.h, owned by the tabs
 class FxPedalsPage;   // defined in FxPedals.h, owned by the tabs
 class UserModulesPage;   // defined in UserModulesPage.h, owned by the tabs
+class WavetableEditorOverlay;   // see WavetableEditorOverlay.h
 }
 
 // ============================================================================
@@ -84,8 +85,9 @@ namespace osui
         void showSaveMenu();
         void startSave (int formatChoice);
 
-        // Every loadable preset in lastPresetDir, name order. The browser and
-        // the prev/next arrows walk the same list.
+        // Every loadable preset in the library (Documents\ErraSynth\Presets,
+        // scanned recursively), name order. The browser and the prev/next
+        // arrows walk the same list, and so does the AI's `preset list`.
         std::vector<juce::File> scanPresets() const;
         void showBrowser();
         void stepPreset (int delta);
@@ -135,6 +137,14 @@ namespace osui
         // only makes sense for a page holding a single panel.
         void setGridColumns (int n) { gridCols_ = juce::jmax (1, n); }
 
+        // Grow the last row to reach the bottom of the page. Off by default:
+        // most pages are a scroll of panels that should keep their natural
+        // height, and stretching them would pull the groups apart for no
+        // reason. The sample page wants the opposite - its one panel *is* the
+        // page, and the picture inside it should get every pixel the panel is
+        // not using.
+        void setFillHeight (bool on) { fillHeight_ = on; resized(); }
+
         void syncFromEngine();
         void resized() override;
         void paint (juce::Graphics&) override;
@@ -157,6 +167,7 @@ namespace osui
         juce::OwnedArray<ParamPanel> panels_;
         std::vector<ParamPanel*> entries_;
         int gridCols_ = 1;
+        bool fillHeight_ = false;
     };
 
     // ---- the SETUP overlay ----------------------------------------------------
@@ -447,7 +458,13 @@ class ErraSynthEditor : public juce::AudioProcessorEditor,
                         // take them, and those two are not siblings, so their
                         // common ancestor has to be the container. This is the
                         // whole reason the editor derives from it.
-                        public juce::DragAndDropContainer
+                        public juce::DragAndDropContainer,
+                        // Which page is on screen decides whether the dock is
+                        // part of the window at all - it is not, on the AI page -
+                        // and a plain juce::TabbedComponent has no
+                        // currentTabChanged to override. Its button bar is a
+                        // ChangeBroadcaster, so this is the hook.
+                        private juce::ChangeListener
 {
 public:
     explicit ErraSynthEditor (ErraSynthAudioProcessor&);
@@ -465,12 +482,26 @@ public:
 private:
     void timerCallback() override;
     void buildPages();
+
+    // The tab changed, and the bottom of the window depends on which one it is.
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    // False only for the AI page: nothing there can take a modulation drag.
+    bool dockAppliesToCurrentPage() const;
     void chooseAndImport();
     void showStatus();
     void openReport();
     void closeReport();
     void openSettings();
     void closeSettings();
+
+    // Vital's own wavetable editor over the whole editor, on one oscillator.
+    // `oscIndex` is 0-based (getWavetableCreator's indexing). `mode` is
+    // WavetableEditorOverlay::Mode, spelled as an int so this header does not
+    // have to include a Vital header to name the enum; 1 is the real thing and
+    // the value every caller wants. Opening when one is already open is a
+    // no-op - the overlay belongs to one oscillator at a time.
+    void openWavetableEditor (int oscIndex, int mode = 1);
+    void closeWavetableEditor();
     void setDropHintVisible (bool on);
 
     // Opens a page by the name on its tab. A connection's menu offers to take
@@ -509,6 +540,13 @@ private:
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;
     // Same overlay shape, for the former VOICE and MIX tab contents.
     std::unique_ptr<osui::SettingsOverlay> settingsPanel_;
+    // Vital's own wavetable editor, over the whole editor and on one
+    // oscillator at a time. Opened by double clicking an oscillator's picture
+    // on the OSC page (ModuleTrainPage::setWavetableEditHandler), or forced
+    // open by ERRA_SYNTH_WT_EDIT for the GL patch's regression test.
+    // Forward-declared above, so it can be a unique_ptr here; its destructor is
+    // therefore reached from the .cpp, where the type is complete.
+    std::unique_ptr<osui::WavetableEditorOverlay> wtEditor_;
     std::unique_ptr<juce::FileChooser> chooser_;
     bool draggingOver_ = false;
     // ERRA_SYNTH_REPORT=1 shows the report as soon as an import has written one.

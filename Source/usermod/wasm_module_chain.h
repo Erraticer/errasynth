@@ -77,6 +77,16 @@ class WasmModuleChain : public vital::UserModuleChain {
   // detach once the fade has finished.
   bool removeModule(int id);
 
+  // Moves a module to a new position in the chain.  new_index is clamped to the
+  // range of slots that exist; a move to where it already is does nothing.
+  //
+  // Order is audible here and nowhere else: the modules are serial, so a rack
+  // UI that only re-drew its cards would be lying about the signal.  The move
+  // is applied at a block boundary like every other structural change, and it
+  // costs no fade - a module keeps its own state and gain, it only starts seeing
+  // a different input.
+  bool moveModule(int id, int new_index);
+
   // Frees modules the audio thread has already detached.  Call periodically.
   // Returns how many were destroyed.
   int collectGarbage();
@@ -105,7 +115,7 @@ class WasmModuleChain : public vital::UserModuleChain {
   std::string describe() const;
 
  private:
-  enum CmdKind { kCmdAdd };
+  enum CmdKind { kCmdAdd, kCmdMove };
 
   struct Command {
     CmdKind         kind = kCmdAdd;

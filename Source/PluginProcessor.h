@@ -2,6 +2,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 // ================= Vital engine (GPLv3, (c) Matt Tytel) =================
@@ -107,14 +108,17 @@ public:
     //  from and makes it audible.
     //
     //  It is deliberately not an import. An import installs a whole preset; a
-    //  generated clip is one new sound source dropped into whatever the user is
-    //  already building, so the preset stays and only the sample changes.
+    //  sample is one new sound source dropped into whatever the user is already
+    //  building, so the preset stays and only the sample changes. Its first
+    //  caller was the AI page, but nothing about it is specific to generated
+    //  audio: the sample page's name strip and the editor's file drop go in
+    //  through this same door.
     //
     //  Message thread only - it swaps a buffer the audio thread reads, and it
     //  spins on the engine's own hand-off exactly like a preset load does. See
     //  the note above importFxp about why no extra lock belongs around this.
     //  Returns "" on success or the reason it failed.
-    juce::String loadGeneratedSample (const juce::File& wav, const juce::String& name);
+    juce::String loadSampleFile (const juce::File& wav, const juce::String& name);
 
     // Where generated clips are written: Documents/ErraSynth/Generated. Inside
     // the content tree so it is covered by whatever backs that up, and its own
@@ -224,8 +228,15 @@ public:
     //  part is a vital::VoiceState (1 attack, 2 hold, 3 decay, 4 release) and
     //  the fraction is the position inside that stage. The view maps it onto
     //  the timeline it draws, exactly like vital's EnvelopeEditor does.
+    //
+    //  samplePhase decodes "sample_phase" the same way lfoPhase does - it is
+    //  written by the sample source with the same packed encoding, and is the
+    //  readout vital's own SampleViewer animates from. It is a position inside
+    //  the sample, 0..1, so the view multiplies it by the sample's length in
+    //  milliseconds rather than treating it as a cycle.
     float lfoPhase (int index);
     float envPhase (int index);
+    float samplePhase();
     bool voicesActive();       // at least one voice is sounding
 
     // ---- external control (see ControlServer.h) ----
@@ -241,6 +252,29 @@ public:
     //  being closed and reopened.  Null until the engine has been prepared.
     errasynth::WasmModuleChain* getUserModuleChain() const { return userChain.get(); }
 
+    // A module the project asked for that is not on disk right now.
+    //
+    // Nothing is loaded for it, but the project's claim is remembered rather
+    // than dropped: a module that has moved is far more common than one that has
+    // been deleted, and the saved knob values are still the user's work.  The
+    // rack draws these as cards that can be pointed at a new file.
+    struct MissingUserModule
+    {
+        juce::String path;    // where the module was when the project was saved
+        juce::String name;
+        juce::String reason;  // "file not found" / the loader's own complaint
+        std::vector<std::pair<juce::String, float>> params;   // keyed by address
+    };
+
+    std::vector<MissingUserModule> missingUserModules() const;   // message thread
+    // Forgets one entry, so it is not written back on the next save.
+    void discardMissingUserModule (const juce::String& path);
+    // Points a missing entry at a file the user chose, loads it, and re-applies
+    // whatever saved addresses the new module actually has.  Returns a line to
+    // show the user - always, because "loaded but matched none of the saved
+    // settings" is an outcome, not a success.
+    juce::String relocateMissingUserModule (const juce::String& path, const juce::File& wasm);
+
     // Serum's external wavetable / noise library (".../Serum Presets"). A preset
     // only stores a reference into it, so the folder has to be located at import.
     // Serum 2 has its own library, laid out the same way. Vital's is the native
@@ -251,13 +285,56 @@ public:
     static const juce::File& vitalPresetsDir();
 
     // The synth's own content tree under Documents (Presets / Wavetables /
-    // Skins), created on first use - the default home for SAVE and the
-    // preset browser, the fourth AI library, and the future skin loader.
+    // Samples / Skins / Modules / Agent), created on first use - the home for
+    // the preset library and the sample browser, the fourth AI library, the
+    // folder the user module scan reads, and the AI's user-written knowledge.
     // Machine state stays in AppData; this is what a user backs up.
     static const juce::File& erraSynthContentDir();
     static const juce::File& erraSynthPresetsDir();
     static const juce::File& erraSynthWavetablesDir();
+    // Where the sample browser starts when the current patch has no sample of
+    // its own, and where anything the synth records lands.  A sample is content
+    // the user made, like a wavetable, so it lives in the tree a backup copies
+    // rather than beside the machine's settings - which is where this pointed
+    // before, and meant a user who backed up their content lost their samples.
+    static const juce::File& erraSynthSamplesDir();
     static const juce::File& erraSynthSkinsDir();
+    // One .wasm + a same-named .json beside it.  Scanned on demand, never
+    // created from here: an empty folder is the correct state for a user who
+    // has not written a module yet.
+    static const juce::File& erraSynthModulesDir();
+    // The AI's knowledge the *user* wrote: one .md per document, the file name
+    // being the id.  Documents here are merged over the ones compiled into the
+    // binary, so a user can add a document the build never had or replace one
+    // it did (Source/ai/AgentKnowledge.h decides which wins).
+    //
+    // Created empty with the rest of the tree, because an empty folder named
+    // after the feature is the only manual this gets: `Agent\skills` sitting
+    // beside their presets is something a user can work out for themselves,
+    // where the same folder under AppData would be hidden by default.
+    static const juce::File& erraSynthAgentSkillsDir();
+    // The modules this build ships, found beside whichever binary is running
+    // (standalone exe / VST2 dll / VST3 bundle).  A same-named file in
+    // erraSynthModulesDir() overrides one here, so this folder is what the user
+    // replaces rather than edits.
+    //
+    // Returns an empty File when the platform or the install gives no answer -
+    // callers must treat that as "no factory modules", never as a reason to
+    // fall back to a Documents path.
+    static const juce::File& erraSynthFactoryModulesDir();
+
+    // Every loadable preset in the user's library, recursively, in display-name
+    // order.  One implementation on purpose: the editor's browser and the AI's
+    // `preset list` each walked the folder themselves and so disagreed about what
+    // the library even is.
+    static std::vector<juce::File> scanPresetLibrary();
+
+    // What the browser and the AI call a preset: its path relative to the
+    // library, minus the extension.  Subfolders are part of the name because the
+    // library is scanned recursively and both the Serum 2 and Vital packs
+    // contain something called "Bass" - a bare file name would make two
+    // different presets indistinguishable in the menu.
+    static juce::String presetDisplayName (const juce::File& preset);
 
 private:
     void setUpHostParameters();                // one ValueBridge per engine control
@@ -265,6 +342,12 @@ private:
     void ensureControlServer();
     void attachUserModuleChain();              // message thread; must follow ensureVitalReady
     void detachUserModuleChain();              // message thread; must precede userChain's death
+
+    // The wasm rack rides inside the host's state blob, after the engine state:
+    // two length-prefixed strings rather than one, so a project saved before the
+    // rack existed still reads back byte for byte as it always did.
+    juce::String userModulesToJson() const;
+    void userModulesFromJson (const juce::String& json);   // message thread
     bool failImport (const juce::String& why);
     bool succeedImport (const juce::String& what);
 
@@ -272,6 +355,10 @@ private:
 
     std::unique_ptr<VitalEngine> vital;
     std::unique_ptr<errasynth::WasmModuleChain> userChain;
+    // Written by userModulesFromJson (which the host may call off the message
+    // thread) and read by the rack UI's timer, so it gets a lock of its own.
+    mutable juce::CriticalSection missingModulesLock;
+    std::vector<MissingUserModule> missingModules;
     bool vitalInitialised = false;
     bool inPresetLoad = false;                 // suppress host writes while loading
     double lastRate = 0.0;

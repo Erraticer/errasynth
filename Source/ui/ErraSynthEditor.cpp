@@ -3,6 +3,7 @@
 #include "FxPedals.h"
 #include "ImportReport.h"
 #include "UserModulesPage.h"
+#include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
 // ============================================================================
@@ -128,25 +129,25 @@ namespace osui
 
     std::vector<juce::File> PresetBar::scanPresets() const
     {
-        juce::Array<juce::File> found;
-        proc_.lastPresetDir.findChildFiles (found, juce::File::findFiles, false,
-                                            "*.fxp;*.SerumPreset;*.vital;*.errasynth");
-
-        std::vector<juce::File> out;
-        out.reserve ((size_t) found.size());
-        for (const auto& f : found)
-            out.push_back (f);
-        std::sort (out.begin(), out.end(),
-                   [] (const juce::File& a, const juce::File& b)
-                   { return a.getFileName().compareNatural (b.getFileName()) < 0; });
-        return out;
+        // The library, not "wherever the last save or load happened to be".
+        // This list has to be the one the AI's `preset list` sees, and it has to
+        // survive the user opening a preset from outside the library - which
+        // used to move lastPresetDir and silently empty the browser.
+        return ErraSynthAudioProcessor::scanPresetLibrary();
     }
 
     static int presetIndexOf (const std::vector<juce::File>& list, const juce::String& name)
     {
+        // The engine's preset name is usually the bare file name while the
+        // library names a preset "Serum2/Bass", so accept either - otherwise the
+        // current entry loses its tick after every load.
         for (int i = 0; i < (int) list.size(); ++i)
-            if (list[(size_t) i].getFileNameWithoutExtension() == name)
+        {
+            const juce::File& f = list[(size_t) i];
+            if (ErraSynthAudioProcessor::presetDisplayName (f) == name
+                || f.getFileNameWithoutExtension() == name)
                 return i;
+        }
         return -1;
     }
 
@@ -172,7 +173,8 @@ namespace osui
         const auto list = scanPresets();
         if (list.empty())
         {
-            status_.setText ("no presets in " + proc_.lastPresetDir.getFullPathName(),
+            status_.setText ("no presets in "
+                                 + ErraSynthAudioProcessor::erraSynthPresetsDir().getFullPathName(),
                              juce::dontSendNotification);
             return;
         }
@@ -181,7 +183,8 @@ namespace osui
         juce::PopupMenu menu;
         for (int i = 0; i < (int) list.size(); ++i)
         {
-            const juce::String name = list[(size_t) i].getFileNameWithoutExtension();
+            const juce::String name =
+                ErraSynthAudioProcessor::presetDisplayName (list[(size_t) i]);
             menu.addItem (i + 1, name, true, name == current);
             if (i % 20 == 19)
                 menu.addColumnBreak();
@@ -490,6 +493,19 @@ namespace osui
         int totalH = gap;
         for (int h : rowH)
             totalH += h + gap;
+
+        // A page that does not fill its own height leaves a dead strip at the
+        // bottom. The sample page is that case: once its picture moved beside
+        // the controls instead of above them, its single panel asked for 228 of
+        // the 311 it was given. The slack goes to the last row - for a
+        // single-panel page that is the panel itself, and the picture inside it
+        // then takes whatever the controls beside it do not.
+        const int visibleH = juce::jmax (100, viewport_.getMaximumVisibleHeight());
+        if (fillHeight_ && totalH < visibleH)
+        {
+            rowH.back() += visibleH - totalH;
+            totalH = visibleH;
+        }
 
         content_.setSize (visibleW, totalH);
 
@@ -1026,7 +1042,9 @@ namespace osui
         };
 
         const Layout main = splitSourceTier (source, kind, layout, true, isContinuous);
-        const Layout rest = splitSourceTier (source, kind, layout, false);
+        // The same veto on the dim pass, so a name the main row refused lands
+        // here instead of falling off both tiers - see splitSourceTier.
+        const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
 
         // fitColumns is off and an explicit column count is supplied instead. The
         // block's width is fixed at a third of the dock, so there is nothing for
@@ -1566,7 +1584,14 @@ namespace osui
     void ModSourceDock::resized()
     {
         auto r = getLocalBounds().reduced (osui::metrics::kDockPad, osui::metrics::kDockBlockPad);
-        r.removeFromTop (osui::metrics::kDockHeaderH);
+
+        // No header row. It carried the dock's own name and a line of instruction
+        // - "click a tab to edit that member - drag any chip onto a control" -
+        // and both were read once and then never again, while the 14px they cost
+        // came off the blocks on every frame. The chips below say what the dock
+        // is without being told, and the drag behaviour is what a chip on a
+        // modulation target *means*; a label explaining it is furniture, not
+        // information. The blocks take the room instead.
 
         // The chip strip comes off the bottom first, because it is one fixed row
         // and the blocks are the part that has to fit in what is left.
@@ -1586,16 +1611,6 @@ namespace osui
         // rather than as the last band of the page above it.
         g.setColour (osui::kBody.withAlpha (0.4f));
         g.fillRect (0, 0, getWidth(), 1);
-
-        auto header = getLocalBounds().reduced (osui::metrics::kDockPad, 0)
-                                     .removeFromTop (osui::metrics::kDockHeaderH);
-        g.setColour (osui::kBodyText.withAlpha (0.7f));
-        g.setFont (osui::labelFont (9.0f));
-        g.drawText ("MOD SOURCES", header, juce::Justification::centredLeft, false);
-
-        g.setColour (osui::kBodyText.withAlpha (0.45f));
-        g.drawText ("click a tab to edit that member   -   drag any chip onto a control",
-                    header, juce::Justification::centredRight, false);
     }
 }
 
@@ -1657,6 +1672,11 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     tabs_.setColour (juce::TabbedComponent::outlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible (tabs_);
 
+    // Registered before the pages exist, because selecting one of them is what
+    // this listens for: buildPages() puts the first tab up, and ERRA_SYNTH_TAB
+    // may select another before the window is ever shown.
+    tabs_.getTabbedButtonBar().addChangeListener (this);
+
     // The engine owns the keyboard state and processKeyboardEvents() turns it
     // into notes, so this component makes sound without going through the host.
     keyboard_.setColour (juce::MidiKeyboardComponent::whiteNoteColourId,       juce::Colour (0xffe6e9ea));
@@ -1693,6 +1713,19 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     if (std::getenv ("ERRA_SYNTH_SETUP") != nullptr)
         openSettings();
 
+    // ERRA_SYNTH_WT_EDIT=1 forces Vital's own wavetable editor open on
+    // oscillator 1.  It is the host for the open_gl_component.cpp fork patch
+    // and the only thing in the tree that walks that path, so it stays as that
+    // patch's regression test even though the editor now also opens from a
+    // double click on the OSC page (see openWavetableEditor below).
+    if (const char* wtEdit = std::getenv ("ERRA_SYNTH_WT_EDIT"))
+    {
+        // The value picks how much of it to switch on, so one build can answer
+        // "the context came up" and "a frame was drawn" separately - see
+        // WavetableEditorOverlay::Mode.
+        openWavetableEditor (0, juce::jlimit (1, 3, std::atoi (wtEdit)));
+    }
+
     // The editor is the size its layout says it is. kWidth and kHeight are both
     // arithmetic over the parts above them (see ErraSynthTheme.h), so they are
     // derived and not chosen here, and the window is pinned to them: a resizable
@@ -1714,6 +1747,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 ErraSynthEditor::~ErraSynthEditor()
 {
     stopTimer();
+    tabs_.getTabbedButtonBar().removeChangeListener (this);
     setLookAndFeel (nullptr);
 }
 
@@ -1735,40 +1769,43 @@ void ErraSynthEditor::buildPages()
     for (const auto& source : proc_.modulationSources())
         claim (osui::dockLayoutFor (source));
 
+    // ---- AI -----------------------------------------------------------------
+    //  First, because the tab order in this function is the tab order on
+    //  screen, and the page this instrument is now built around belongs at the
+    //  front of it - it is also the page the editor opens on.
+    //
+    //  A chat that can drive the synth. The model's tool calls go through the
+    //  same dispatcher the TCP clients use, so every guard that applies to a
+    //  script applies to it too; the page talks to the server object the
+    //  processor already owns, so without it there is nothing to offer and the
+    //  tab is simply absent. Being first is what makes this harmless rather
+    //  than awkward: with no control server the first tab is OSC again, not a
+    //  blank space where AI would have been.
+    if (auto* server = proc_.getControlServer())
+    {
+        aiPage_ = new osui::AiPage (proc_, *server);
+        tabs_.addTab ("AI", osui::kPageBg, aiPage_, true);
+    }
+
     // ---- OSC ---------------------------------------------------------------
-    //  The train: six columns - OSC 1..3, FILTER 1..2, FILTER FX - all on
+    //  The train: four columns - OSC 1..3 and the merged FILTER pair - all on
     //  screen at once, each with its own picture, a fixed row of primary knobs
-    //  and a chip-selected row of secondary ones. (The SAMPLE column that used
-    //  to sit between OSC 3 and FILTER became a page of its own - see below.)
-    //  The old shape kept four
-    //  pictures pinned and switched the knobs behind a tab strip, which worked
-    //  only because every module's knobs got the page's full width; the column
-    //  layout buys the filters into the same glance as the oscillators, and the
-    //  fixed-n row arithmetic in ModuleColumn is what makes 27px cells legible.
-    //  The routing controls (`*_destination`) live behind the SETUP
+    //  and a chip-selected row of secondary ones. SAMPLE and FILTER FX each
+    //  used to take a column here and have both moved out to pages of their
+    //  own; what is left is the set of modules you actually layer into a voice.
+    //  The fixed-n row arithmetic in ModuleColumn is what makes 27px cells
+    //  legible. The routing controls (`*_destination`) live behind the SETUP
     //  overlay, next to the other patch-wide controls.
     {
         auto* page = new osui::ModuleTrainPage (proc_);
         tabs_.addTab ("OSC", osui::kPageBg, page, true);
         trainPages_.push_back (page);
 
-        // The FILTER FX column doubles as the jump button into the FX page,
-        // counting the chain's switched-on effects so the button is a summary
-        // and not just a door. FILTER FX itself is edited on the train, so it
-        // does not count itself.
-        page->setFxFxJumpHandler ([this] { showPage ("FX"); },
-                                  [this]
-                                  {
-                                      int on = 0;
-                                      for (const auto& pedal : osui::fxpedals::pedalSpecs())
-                                      {
-                                          if (pedal.onOscPage)
-                                              continue;
-                                          if (osui::engineRawValue (proc_, pedal.prefix + std::string ("on")) >= 0.5f)
-                                              ++on;
-                                      }
-                                      return on;
-                                  });
+        // Double clicking an oscillator's picture opens the wavetable editor on
+        // that oscillator. The view knows its own index and this does not, which
+        // is why the index travels with the callback - see
+        // WaveView::onEditRequest.
+        page->setWavetableEditHandler ([this] (int osc) { openWavetableEditor (osc); });
 
         // Same bookkeeping the panel pages do: the catch-all on the SETUP
         // overlay must not offer a second copy of anything the train placed.
@@ -1815,22 +1852,55 @@ void ErraSynthEditor::buildPages()
         // the MORE catch-all and grows a second, always-visible copy there.
         for (int i = 1; i <= 3; ++i)
             claimed.insert ("osc_" + std::to_string (i) + "_view_2d");
+
+        // The filter pair's `< model : style >` strip owns filter_N_model and
+        // filter_N_style for the same reason and by the same route: the strip is
+        // drawn by the picture, so neither name is a row in filterPairColumn()
+        // and the loop above cannot see them. Unclaimed they fell through to
+        // MORE as two dropdowns per filter - which is precisely the duplicate
+        // the pair was taken out of the TYPE group to avoid (PanelLayouts.h,
+        // filterPairColumn). Measured before the claim, --live reported
+        // "filter 4 filter_1_model, filter_1_style, filter_2_model,
+        // filter_2_style" and 7 names in MORE; the four are what this removes.
+        for (int i = 1; i <= 2; ++i)
+        {
+            claimed.insert ("filter_" + std::to_string (i) + "_model");
+            claimed.insert ("filter_" + std::to_string (i) + "_style");
+        }
     }
 
     // ---- SAMPLE ------------------------------------------------------------
     //  The sample engine used to be the fourth column of the OSC train, where
-    //  it had 104px, a stub picture and two dials - the rest of its ten
-    //  parameters were only reachable through the chips under it. It is a page
-    //  of its own now: a plain ParamPage, the same shape the SETUP overlay
-    //  uses, so nothing new had to be built to give it room. `sample_on` is
-    //  the panel's switch; everything else is the layout's rows. The editor
-    //  claims the same parameters here that the train used to claim for its
-    //  column, so the MORE catch-all on SETUP still does not grow a second
-    //  copy of them.
+    //  it had 104px, a picture and two dials - the rest of its ten parameters
+    //  were only reachable through the chips under it. It is a page of its own
+    //  now: a ParamPage, the same shape the SETUP overlay uses, so nothing new
+    //  had to be built to give it room. `sample_on` is the panel's switch;
+    //  everything else is the layout's rows. The editor claims the same
+    //  parameters here that the train used to claim for its column, so the MORE
+    //  catch-all on SETUP still does not grow a second copy of them.
+    //
+    //  The waveform comes back as the panel's header view. The train got it for
+    //  free - a column hosts an EngineView above its knobs - and a plain
+    //  ParamPage does not, which is how the first cut of this page shipped with
+    //  a blank half where the sample should have been. ParamPanel has carried
+    //  setHeaderView() all along for exactly this (an envelope curve, an LFO's
+    //  shape); the sample's peaks are the same kind of thing.
     {
         samplePage_ = new osui::ParamPage (proc_);
-        samplePage_->addPanel ("SAMPLE", osui::samplePageLayout(), osui::kAccentOsc,
-                               "sample_on");
+        // The page fills its own height and the picture sits beside the controls
+        // rather than above them. A top-mounted picture is a budget taken out of
+        // the one dimension this page cannot spare: three groups of dials
+        // already claim the full height, so every pixel the picture got came
+        // straight off the waveform's amplitude resolution - 41px of plot on a
+        // 311px page is a strip, not a picture. Beside them it takes the column
+        // the controls were leaving empty, and the full height along with it.
+        samplePage_->setFillHeight (true);
+        auto& samplePanel = samplePage_->addPanel ("SAMPLE", osui::samplePageLayout(),
+                                                   osui::kAccentOsc, "sample_on");
+        samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_),
+                                   osui::metrics::kSamplePictureW,
+                                   osui::ParamPanel::HeaderSide::Left);
+
         tabs_.addTab ("SAMPLE", osui::kPageBg, samplePage_, true);
 
         // Mirrors the train's old bookkeeping: the panel's switch, then every
@@ -1846,11 +1916,11 @@ void ErraSynthEditor::buildPages()
     // ---- FX ----------------------------------------------------------------
     //  The pedalboard. The chain across the top is the real signal order -
     //  it reads the engine's effect_chain_order and a drag rewrites it - and
-    //  the two-row card under it carries the selected effect's controls, cut
-    //  from the same panel layouts the old sub-tabbed page used so no
-    //  parameter list is maintained twice.
+    //  the card under it carries the selected effect's controls, cut from the
+    //  panel layouts in PanelLayouts.h so no parameter list is maintained
+    //  twice. Every one of the ten effects is edited here, FILTER FX included.
     {
-        auto* page = new osui::FxPedalsPage (proc_, [this] { tabs_.setCurrentTabIndex (0); });
+        auto* page = new osui::FxPedalsPage (proc_, nullptr);
         tabs_.addTab ("FX", osui::kPageBg, page, true);
         fxPedalPages_.push_back (page);
 
@@ -1904,18 +1974,6 @@ void ErraSynthEditor::buildPages()
         // The editor's sync/drag loops walk pages_; the overlay's page rides
         // along so its knobs keep tracking the engine while it is open.
         pages_.push_back (&settingsPanel_->page());
-    }
-
-    // ---- AI -----------------------------------------------------------------
-    //  A chat that can drive the synth. The model's tool calls go through the
-    //  same dispatcher the TCP clients use, so every guard that applies to a
-    //  script applies to it too; the page talks to the server object the
-    //  processor already owns, so without it there is nothing to offer and
-    //  the tab is simply absent.
-    if (auto* server = proc_.getControlServer())
-    {
-        aiPage_ = new osui::AiPage (proc_, *server);
-        tabs_.addTab ("AI", osui::kPageBg, aiPage_, true);
     }
 
     // ---- USER MODULES -------------------------------------------------------
@@ -1972,6 +2030,29 @@ void ErraSynthEditor::timerCallback()
     }
 }
 
+bool ErraSynthEditor::dockAppliesToCurrentPage() const
+{
+    // Everything in the dock is used by dragging it: a curve or a chip onto a
+    // control, which is the one gesture the whole editor is arranged around.
+    // The AI page is a conversation - it has no control to drop onto, and the
+    // model's changes arrive as parameter moves rather than as cells - so on
+    // that page the dock is the source half of a gesture with nowhere to land,
+    // sitting on the one page whose entire content is a list that wants the
+    // height. 256px of instrument nobody can act on is not worth a scrollbar.
+    //
+    // The keyboard is not part of this decision. You go to the AI page to hear
+    // what it did, and that means keys under your fingers while you read.
+    return aiPage_ == nullptr || tabs_.getCurrentContentComponent() != aiPage_;
+}
+
+void ErraSynthEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
+{
+    // Only one thing is listened to, and it fires on every tab click: the band
+    // at the bottom changes with the page, so the layout has to be re-run.
+    if (source == &tabs_.getTabbedButtonBar())
+        resized();
+}
+
 void ErraSynthEditor::resized()
 {
     // The page is not "whatever is left over" any more. Bar, tabs, dock and
@@ -1991,7 +2072,18 @@ void ErraSynthEditor::resized()
     // rather than below it because it is part of the instrument, not part of
     // the input: everything that is edited is above the keys, and the keys are
     // the one strip that never has anything under it.
-    dock_.setBounds (r.removeFromBottom (osui::metrics::kDockHeight));
+    //
+    // Not every page wants it - see dockAppliesToCurrentPage() - and the band
+    // is only taken on the pages that do, so the page that does not want it
+    // gets the height rather than a hole the height of the dock. The keyboard
+    // is deliberately not part of this: it is the input rather than the
+    // instrument, and hearing what the model just did is the point of the page
+    // that hides the dock.
+    const bool dockHere = dockAppliesToCurrentPage();
+    dock_.setVisible (dockHere);
+
+    if (dockHere)
+        dock_.setBounds (r.removeFromBottom (osui::metrics::kDockHeight));
 
     r.setHeight (juce::jmax (120, r.getHeight()));
     tabs_.setBounds (r);
@@ -2006,6 +2098,13 @@ void ErraSynthEditor::resized()
     // underneath is out of reach while the setup is being edited.
     if (settingsPanel_ != nullptr)
         settingsPanel_->setBounds (getLocalBounds());
+
+    // Same shape as the settings overlay. This one is created after the editor
+    // already has its size when it is opened by a double click, but the
+    // ERRA_SYNTH_WT_EDIT path builds it during construction - before setSize -
+    // so both callers need the bounds set here as well.
+    if (wtEditor_ != nullptr)
+        wtEditor_->setBounds (getLocalBounds());
 }
 
 // ---- modulation drag, seen from the container ------------------------------
@@ -2119,6 +2218,78 @@ void ErraSynthEditor::closeSettings()
     repaint();
 }
 
+void ErraSynthEditor::openWavetableEditor (int oscIndex, int mode)
+{
+    // One at a time. The overlay binds an oscillator's WavetableCreator at
+    // construction, so a second request is the same one - and rebuilding it
+    // would tear a GL context down and put another one up for no visible gain.
+    if (wtEditor_ != nullptr)
+        return;
+
+    wtEditor_ = std::make_unique<osui::WavetableEditorOverlay> (
+        oscIndex, proc_.engine().getWavetableCreator (oscIndex), &proc_.engine(), mode);
+
+    // Escape and the closing double click both arrive from the overlay's own
+    // event handlers, and JUCE keeps using a component after one of those
+    // returns - so the overlay cannot be destroyed inside it. Hop back to the
+    // message queue and take it down from there. The SafePointer covers the
+    // other half: this editor can be gone by the time the queue runs.
+    juce::Component::SafePointer<ErraSynthEditor> safe (this);
+    wtEditor_->onClose = [safe]
+    {
+        juce::MessageManager::callAsync ([safe]
+        {
+            if (safe != nullptr)
+                safe->closeWavetableEditor();
+        });
+    };
+
+    // The editor's own "Save As Wavetable" item reaches for the FullInterface
+    // ancestor to do the saving, and there is none - so the section hands the
+    // request back out here. It goes through the same helper the picture's right
+    // click menu uses, which is what makes the two writes agree on the folder and
+    // on never replacing an existing library entry.
+    wtEditor_->onSaveWavetable = [this] (int index)
+    {
+        auto* creator = proc_.engine().getWavetableCreator (index);
+        auto* table = proc_.engine().getWavetable (index);
+        if (creator == nullptr || table == nullptr)
+            return;
+
+        const juce::File file = osui::saveWavetableToLibrary (creator,
+                                                             juce::String (table->getName()));
+        if (! file.existsAsFile())
+            return;
+
+        if (osui::moddrag::traceEnabled())
+            osui::moddrag::trace ("wteditsave  osc " + juce::String (index + 1) + "  file "
+                                  + file.getFileName());
+    };
+
+    addAndMakeVisible (*wtEditor_);
+    wtEditor_->setBounds (getLocalBounds());
+    wtEditor_->toFront (true);
+
+    // Escape only reaches keyPressed while the overlay holds the focus, and the
+    // section's controls are all click-driven, so nothing else wants it.
+    wtEditor_->grabKeyboardFocus();
+
+    repaint();
+}
+
+void ErraSynthEditor::closeWavetableEditor()
+{
+    if (wtEditor_ == nullptr)
+        return;
+
+    // Hide first: the destructor detaches the GL context, and a frame of the
+    // editor left on screen while that happens reads as a flash of the page
+    // underneath.
+    wtEditor_->setVisible (false);
+    wtEditor_.reset();
+    repaint();
+}
+
 void ErraSynthEditor::paint (juce::Graphics& g)
 {
     g.fillAll (osui::kBackground);
@@ -2130,12 +2301,27 @@ void ErraSynthEditor::paint (juce::Graphics& g)
     }
 }
 
+// The sample slot reads whatever JUCE's basic formats cover, and the drop
+// target has to accept exactly that list - the reader is what turns away a file
+// that merely looks like audio. Kept beside the drag handling because the two
+// have to agree.
+static bool erraIsAudioFile (const juce::String& path)
+{
+    return path.endsWithIgnoreCase (".wav")
+        || path.endsWithIgnoreCase (".aiff")
+        || path.endsWithIgnoreCase (".aif")
+        || path.endsWithIgnoreCase (".flac")
+        || path.endsWithIgnoreCase (".ogg")
+        || path.endsWithIgnoreCase (".mp3");
+}
+
 bool ErraSynthEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (const auto& f : files)
         if (f.endsWithIgnoreCase (".fxp")
             || f.endsWithIgnoreCase (".SerumPreset")
-            || f.endsWithIgnoreCase (".vital"))
+            || f.endsWithIgnoreCase (".vital")
+            || erraIsAudioFile (f))
             return true;
     return false;
 }
@@ -2158,8 +2344,21 @@ void ErraSynthEditor::filesDropped (const juce::StringArray& files, int, int)
     repaint();
 
     for (const auto& f : files)
+    {
+        // An audio file goes into the sample slot, not through the importer.
+        // Deliberately not an import: the patch the user is working on stays
+        // exactly as it is and only the noise layer's sample changes - the same
+        // thing a drop on vital's own sample viewer does.
+        if (erraIsAudioFile (f))
+        {
+            const juce::File file (f);
+            proc_.loadSampleFile (file, file.getFileNameWithoutExtension());
+            continue;
+        }
+
         if (proc_.importPreset (juce::File (f)))
             break;
+    }
 
     bar_.refresh();
 }

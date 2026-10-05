@@ -1,0 +1,654 @@
+# UI 缺口台账 —— 自研 UI vs vital 原生
+
+> 来源：`_ws/ALL_MODULE_AUDIT.md`（2026-10-03，`main @ 14cace5`）、`_ws/FX_VS_VITAL_AUDIT.md`
+> 口径：**在线权威普查**（standalone 同进程起控制端口 `cmd:list`）—— 786 个真实控件。
+> 离线工具（`tools/param_coverage.py`）会虚报约 20 条，**以在线数为准**。
+> 用法：做完一项把「状态」改成 `✅ 已修 <commit>`。新增缺口直接在对应模块下追加，ID 用 `<模块字母>-<序号>`。
+
+## 结论一句话
+
+**接线层面已满分**：786 个控件零遗漏、零幽灵（`named-but-absent = 0`）。
+差距全在**「看得见」和「够得着」**。
+
+| | 数值 |
+|---|---|
+| 在线控件 | 786 |
+| layout 点名的幽灵参数 | 0 |
+| 引擎 138 个 DSP 槽里的死槽 | 2（`vocal_tract` 的 kTongueHeight / kTonguePosition） |
+| 调制器数量（ENV/LFO/RND/MACRO/MATRIX） | 6/8/4/4/64，与 vital 逐个相等 |
+
+---
+
+## OSC 页（源列车）
+
+现状：4 列 —— OSC1/2/3 + 合并 FILTER 列，列宽 `{246,246,246,266}`（`Source/ui/PanelLayouts.h:296-299`，实测每列落到 258）。
+每列 = 一张 `WaveView`（3D / 2D / SP 三视图 + 拖拽 scrub + 帧条）+ 主旋钮行 + chip 切换的次级旋钮组。
+
+| ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| O-0 | ~~**重复控件 bug**：`filter_1/2_model`、`filter_1/2_style` 同时出现在 OSC 页滤波器图的名条 **和** SETUP→MORE 的 4 个下拉里 —— 编辑器没 claim 这 4 个名字~~ | — | 4 行 | P0（是 bug 不是设计） | ✅ **已修**（`ErraSynthEditor.cpp:1852-1864`；实测 MORE 7 → 0） |
+| O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | ✅ **方案 A 已验证可行** —— 渲染实测 900+ 帧无 fault，见下 |
+| O-1b | ✅ **波表编辑器已接入 OSC 页**：**双击**任一振荡器的波表图打开（单击/拖拽仍是「scrub 帧」，Serum 的手势），**ESC 或再双击**关闭；编辑的是**被双击的那个 OSC**（不再硬编码 0）。仍要自接的：`Save to Wavetables`、6 个弹出菜单 helper、overlay 迷你控制面板与配色 | `Visualisers.h`(`WaveView`)、`ModuleTrain.h`(`ModuleColumn`/`ModuleTrainPage`)、`ErraSynthEditor.{h,cpp}`、`WavetableEditorOverlay.{h,cpp}` | 见下 | P1 | ✅ **已实现** |
+| O-1c | **覆盖层里那一份**「未接的边角」（**不是** O-4）。实测后的真实清单是 **3 个死控件 + 1 处菜单耦合 + 2 处配色**，不是原先写的「2 项 + 6 helper」：① `saveAsWavetable()` 找 `FullInterface`，无则**静默**；② `exit_button_`（✕）**台账漏记**，同样找 `FullInterface`；③ `resynthesizeToWavetable()` 找 `SynthGuiInterface`（本产品的 `ErraSynthAudioProcessorEditor` **本身**就是 `SynthGuiInterface`，所以它靠树就能走通 —— 但宿主改为**直接交 synth**，因为宿主手上那个才是权威）；④ **`SynthSection::showPopupSelector` 也找 `FullInterface`** —— 这才是 ①②③ **点都点不到**的原因（菜单按钮点了什么都不弹，静默）；⑤⑥ 两处 overlay 配色守卫（`wavetable_component_overlay.cpp:27`、`wave_source_overlay.cpp:112`）。⚠ 与 O-4 是**两处不同的菜单**：O-4 是自研 OSC 页波表图的右键菜单（已做），这里是 vital 编辑器**内部**那条按钮链 | `/d/vital/src/interface/editor_sections/wavetable_edit_section.cpp:86-97/408-419/688-713`、`synth_section.cpp:116-160`、`wavetable/overlays/*.cpp` | 中 | P3 | ✅ **已修**（两个新钩子 `SynthSection::hostPopupSelector` + `WavetableEditSection::setHostSynth/setHostSaveWavetableCallback/setHostCloseCallback`；宿主用原生 `juce::PopupMenu` 弹在按钮旁 —— 与 O-4 同一套观感。**实测 3/3 PASS**，见下） |
+
+| O-2 | ~~**`transpose_quantize` 表达不了取值**：参数表里它是 `0..8191` 且 `string_lookup == nullptr`（`synth_parameters.cpp:519`），而 `isSwitch`/`isChoice` 都要求有字符串表（`ControlWidgets.h:173-181`）⇒ 落进 `KnobCell`，成了「0..8191 的旋钮」~~ | `src/interface/editor_components/transpose_quantize.*` | 新控件 | P1 | ✅ **已修**（`QuantizeCell`/`QuantizeCallOut`，几何照搬 vital、类不搬；实测点 0/4/7 + Global Snap 写到 **4241**） |
+| O-3 | ~~**没有 Text to Wavetable**（vital：`ttwt_` 文本输入 + `ttwt_settings_` 语言菜单 + `ttwt_error_text_`，`oscillator_section.cpp:465-492`）。`grep -rni "ttwt" Source/ui/` 零命中。**它需要联网**（错误文案就是 "Check internet connection"）⇒ 要不要搬是产品决定~~ ⚠ **"需要联网"只对 vital 那份实现成立，不是这个功能的性质**：上游的 URL 前缀与 Firebase 凭据**本身就是空串**（`oscillator_section.cpp:137`、`authentication.h:59-61`）⇒ 它**发布版也永远只回那句错误文案**。本产品改用 **Windows 自带的 SAPI**（`ISpVoice` + `ISpStream`）在本地渲染句子，不联网、不加第三方库、不增安装包体积（`sapi.lib` 只带进 GUID 数据，见下「无新增 DLL 依赖」） | `src/interface/editor_sections/oscillator_section.cpp:465-492`；自研落点 `Source/ui/SapiSpeech.{h,cpp}` + `Visualisers.h`(`WaveView`) | 独立立项 | P2 | ✅ **已修**（`a22145c`；入口于 `f3a7ae6` 改为右键菜单浮层）—— 波表图右键 → **Text to Wavetable...** → 浮层输入 → 回车 → 后台线程合成 → `initFromAudioFile(..., kTtwt, ...)`。**真手势 + 两条独立量测实测 PASS**，见下 |
+| O-4 | ~~**没有波表文件操作，也没有波表图右键菜单**~~ | `src/interface/editor_components/wavetable_3d.cpp:273`（右键菜单）| 中 | P2 | ✅ **已修**（`WaveView` 右键 → Load Wavetable File… / Save to Wavetables / Synthesize Preset to Table / Browse Library；实测三项） |
+| O-5 | ~~**滤波器 model/style 只能逐级步进，没有跳转菜单**：名条 ◀▶ 走 `step()`（跨 model 回绕），vital 有 `FilterSection::setFilterSelected(menu_id)` 的 model+style 子菜单。是 O-0 的另一半——补 claim 只去掉重复，不给出「直接选」~~ | `src/interface/editor_sections/filter_section.cpp:502` | 小 | P2 | ✅ **已修**（名条 `onBrowse` → `chooseModel()`，model 一级 / style 二级；实测点选写到 (2,1)） |
+| **O-6** | **波表图没有拖放导入**（2026-10-04 复查**新发现**，旧审计只字未提）。vital 的 `Wavetable3d` **自己是 `FileDragAndDropTarget`**：拖 `.wav` 到图上 → `fileDragEnter/Move` → `updateDraggingPosition(x,y)` 按 y 划**三个投放区**（上 3/8 = `kWavetableSplice`、中 = `kVocoded`、下 3/8 = `kPitched`），落下时 `audioFileLoaded` → `listener->loadAudioAsWavetable(name, stream, drag_load_style_)`，并渲染 `import_overlay_` + 三段文字。我们只有**编辑器级**的 `ErraSynthEditor::filesDropped`，而它把音频文件送进 **sample 槽**（`proc_.loadSampleFile`，是 `SampleViewer` 的行为）⇒ **丢到 OSC 波表图上不会变成波表**。⚠ 波表**编辑器**里补不了：`WaveSourceEditor::audioFileLoaded` 只写 `dragging_audio_file_ = false;`，什么都不导 | `src/interface/editor_components/wavetable_3d.{h,cpp}:129/261-300/700-720`、`wavetable_creator.h`（`AudioFileLoadStyle`）| 中 | P2 | ✅ **已修**（`690140c`）—— `WaveView` 自己实现 `FileDragAndDropTarget`，按 `plot_` 的 y 划三区。**真 OLE 拖放实测 PASS**，见下 |
+| **O-7** | **波表右键没有 Copy / Paste / Initialize**（vital 右键 7 项，我们 4 项）。旧审计把这 3 项**主动判为「属编辑不属文件操作」而排除**；按「零遗漏」口径它们是缺口。`respondToMenuCallback` 侧：`kCopy` → `stateToJson()` 进**系统剪贴板**；`kPaste` → 从剪贴板读回（`hasMatchingSystemClipboard()` 校验）；`kInit` → `loadDefaultWavetable()`。`grep -rn '"Copy"\|"Paste"\|"Initialize"' src/interface/wavetable/` **零命中** ⇒ vital 的编辑器里也补不了，只有 OSC 页右键一条路。⚠ 部分绕行：`kInit` 的等价物能从波表库浏览里选 `Init.vitaltable`；Copy/Paste 没有等价物 | `src/interface/editor_components/wavetable_3d.cpp:261-278`、`:618-660` | 小 | P3 | ✅ **已修**（`690140c`）—— 右键加 Copy / Paste（有匹配才出现）/ Initialize。**5 轴实测 PASS**，见下 |
+| **O-8** | **`distortion_phase` 常显**（旧审计已记为「形态差异」，仍未修）。vital：构造即 `setVisible(false)`，再由 `setDistortionPhaseVisible(SynthOscillator::usesDistortionPhase(type))` 按**失真类型**开关 —— 只有 `kSync / kFormant / kQuantize / kBend / kSqueeze / kPulseWidth` 6 型需要它。我们是 `PanelLayouts.h:158` 的**静态条目**（MORPH 组 7 项、其余组 6 项）⇒ 对不需要的类型是个**转了没反应**的旋钮。修法要动 MORPH 网格：**跳过隐藏格**而不是留空 | `src/interface/editor_sections/oscillator_section.cpp:356-361/982/1087/1302`、`src/synthesis/producers/synth_oscillator.cpp:1198` | 中 | P2 | ✅ **已修**（`690140c`）—— `ModuleTrain` 按 `distortion_type` 条件显隐，**13/13 类型实测 PASS**，见下。⚠ 只留空位不重排（`layoutRow` 按 `size()` 计数） |
+
+已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、**波表库浏览（帧条 ◀▶ + 点名单弹分组菜单）**、**双击波表图开编辑器**、**`destination` 的滤波列 chips**、**滤波器 model/style 的逐级步进 + 点名单弹 model/style 两级菜单**（O-5 已补）、**`transpose_quantize` 的 12 键音阶键盘 + Global Snap**（O-2 已补）、**波表图右键的文件菜单**（O-4 已补）、**波表图的拖放导入三分区**（O-6 已补）、**波表右键的 Copy / Paste / Initialize**（O-7 已补）、**`distortion_phase` 按失真类型条件显隐**（O-8 已补）、**波表图右键菜单的 Text to Wavetable 浮层（本地 SAPI，不联网）**（O-3 已补）、**vital 的两个纯视觉件 `UnisonViewer`/`SpreadVisualizer`**（vital 自己就 `setInterceptsMouseClicks(false,false)`，才算视觉缺口不算交互缺口）。
+
+### ★★ 2026-10-04 二次复查：「OSC 交互完全没遗漏了吗」→ **不是**
+
+口径必须分开，混起来就会答错：
+
+| 口径 | 结论 |
+|---|---|
+| **参数覆盖** | ✅ **29/29 完整**。重跑 `python tools/param_coverage.py`：`DRAWN IN 'MORE' 22`，**22 条全是 `compressor`(1) / `filter`(13) / `sub`(8)，一条 `osc_*` 都没有** |
+| **可交互功能** | ✅ **已闭合**：O-6（拖放导入）、O-7（Copy/Paste/Initialize）、O-8（`distortion_phase` 常显）于 `690140c`，O-3（Text to Wavetable）于 `a22145c`、入口改为菜单浮层于 `f3a7ae6` —— 全部真手势实测（见下节）。⚠ 复查时那句「O-3 需联网、是产品决定」**作废**：需联网的是 vital 的实现（且上游凭据为空 ⇒ 它自己也做不到），本产品用系统 SAPI 本地合成，联网这一条不成立 |
+
+复查方法：**从 vital 源码正向枚举**（`oscillator_section.cpp` 构造的 34 处 `add*` +
+`oscillator_advanced_section.cpp` + `wavetable_3d.cpp`），逐个对照，**不信 12:45 那份旧表** ——
+那份写在 `4b9d893`，早于 O-1c（`143fcbf`），且表里根本没有「编辑器内部按钮链」这一维。
+
+复查中被重新钉死的两件事（**别再当缺口**）：
+
+- **`dimension_button_` 不是缺的参数**。它是 `SynthButton("osc_N_dimension")` —— 一个**文字标签**
+  （点击时只 `setText(kWavetableDimensionNames[...])`），真正写参数的是
+  `dimension_value_ = SynthSlider("osc_N_view_2d")`，而且 `setVisible(false)`。
+  所以 vital 的视图切换 = 会循环的文字按钮 → `osc_N_view_2d`；我们的徽章写同一参数 ⇒ 对等。
+  旧审计结论对，但只说「指的是不存在的控制」不够精确：**标签 + 隐藏载体是两个对象**。
+- **`unison_viewer_` / `spread_visualizer_` 仍是纯视觉**，vital 自己就
+  `setInterceptsMouseClicks(false, false)` ⇒ 算视觉缺口不算交互缺口。
+
+> **O-2 的两条纪律**（否则会白干）：① **不能搬 vital 的 `TransposeQuantizeCallOut`/`TransposeQuantizeButton`**
+> —— 它们继承 `SynthSection`，构造里 `setSkinOverride(Skin::kOscillator)`、`paint` 走
+> `parent_->findColour(...)`，搬进自研宿主会重演 O-1 那个 FullInterface 耦合。**只抄几何常量**
+> （`transpose_quantize.cpp:24-59`：7 白 5 黑、`kPaddingRatio=0.03`、`kOuterPaddingRatio=0.11`、
+> 黑键抬高 `0.866`）。② 分派按**名字后缀**判断（`endsWith("transpose_quantize")`），
+> 一次覆盖 `osc_N_` / `sample_` / `sub_` 三处；两处建 cell 的地方
+> （`ModuleTrain::buildRow` 与 `ParamPanel`）都要加，否则 SAMPLE 页仍是旧旋钮。
+>
+> **O-4 的两条纪律**：① `Save to Wavetables` **不覆盖同名文件**（本处没有命名框也没有覆盖确认，
+> 静默替换掉别人库里的文件是不可撤销的），撞名取 ` 2`/` 3`；② `Synthesize Preset to Table`
+> **不要去找 `SynthGuiInterface`**（`HeadlessSynth::getGuiInterface()` 恒返回 `nullptr`），
+> 直接调 `proc_.engine().renderAudioForResynthesis()` —— `VitalEngine : HeadlessSynth : SynthBase`
+> 本来就有这个公开方法（`synth_base.h:87`）。
+
+> **三条名条现在共用一个弹层件**：`showBarMenu()`（`Visualisers.h:158-204`）。波表名条、SAMPLE 名条、滤波器名条各只剩「菜单怎么拼」，`showMenuAsync` + `SafePointer` + 每 30 项断列的纪律收在一处 —— 那两条此前**各错过一次**（`showMenu` 丢结果、回调活得比宿主长），不该再各错一遍。
+
+> **参数覆盖不是功能覆盖 —— 复查请分两套口径。** `_ws/OSC_VS_VITAL_AUDIT.md`（2026-10-04）
+> 逐条对过：引擎 `osc_parameter_list` 的 **29 个 `osc_N_*` 全部有落点（29/29，零缺口）**，
+> 但可交互件当时仍差 O-2/O-3/O-4（**四件现已全部补齐**）。
+>
+> ✅ **`tools/param_coverage.py` 的假阳性已治本**（2026-10-04，随 O-0 一起）。它此前
+> **定义了 `EDITOR` 却从未使用**，看不见编辑器在 `ErraSynthEditor.cpp` 里手写的 claim，
+> 于是把 `osc_N_view_2d`（画在图片上的徽章）和 filter 的 model/style 全报成「在 MORE 里」
+> —— 一个号称"诚实分母"的工具，对唯一要它查的那件事持续说谎，也恰好让它无法验收 O-0。
+> 现在它解析那两处循环（`editor_claim()`，只认实际用到的两种写法：字面量 + `1..N` 计数循环）。
+> `--live` 实测 **MORE 7 → 0**；`named by layouts` 443 → 451（+8 = 3 个徽章 + 4 个 filter
+> + `sample_on`，最后这个本就同时算在面板开关里，所以和 786 的配平关系不变）。
+> **往后新增手工 claim 会自动被算进去；这张表里的状态可以信 `--live` 的数字了。**
+
+### O-1 结论（方案 A = 复用 vital 的 `WavetableEditSection`）—— ✅ 已验证
+
+报告：`_ws/WT_EDITOR_PROBE.md`（完整实测日志、耦合面普查表、补丁代码、复现步骤）。
+复现：`python _ws/_wt_verify.py`（`--log-only` 不抢前台）。画面：`_ws/shots_wt/mode1_screen.png`。
+
+| 问题 | 答案 |
+|---|---|
+| 能跑起来吗 | 构造 ✅ / Skin ✅ / GL 3.2 (GLSL 1.50) ✅ / 全部 shader ✅ / 全树 `initOpenGlComponents` ✅ / **渲染 ✅** |
+| 实测 | 补丁前：**第 1 帧崩** `0xC0000005`。补丁后：**900+ 帧无 fault**，画面是 vital 波表编辑器本体（波形显示 + `In1` 名条 + 键盘 + `WaveSource` 列表），坐标无错位 |
+| 崩在哪 | `OpenGlComponent::setViewPort` 里写死的 `FullInterface` 祖先假设（`open_gl_component.cpp:57`），紧接 `:100` 的 `setScissorBounds` 同一写法。全树 `findParentComponentOfClass<FullInterface>` 共 32 处，其中**无 null 保护的 7 处**，子树里只有这 2 处 |
+| 补丁面 | **1 个文件 / 4 个函数**（`open_gl_component.cpp`：两个函数各 2 处 + 两个匿名 ns helper 加 `anchor` 形参）——已进 `patches/vital-errasynth.patch` |
+| 补丁锚点 | `OpenGLContext::getTargetComponent()`（**不是** `getTopLevelComponent()`，后者仍带窗口屏幕坐标）。对 vital 正常路径**逐位不变**，因为 `full_interface.cpp:253` 就是 `attachTo(*this)`；且 fork 早已把 `display_scale_` 钉成 1.0 / `resized_width_` 钉成 `width_`（`full_interface.cpp:448`/`:462`），正是无 FullInterface 时用的那一对值 |
+
+### ⚠ O-1 落地前置（两条都已办）
+
+1. ✅ **`src/interface/**` 不再是 dead code —— banner 已改。** `scripts/regen-vital-patch.sh` 的 heredoc
+   与 `patches/README.md` 都已重写：删掉"ErraSynth never draws that editor … dead code"那句，
+   改成"marked 的是真行为，其中 `open_gl_component.cpp` 就在自研编辑器的活路径上"。
+   ⚠ 顺带发现 **README 早就失真**：它写着"14 patches / no functional changes"，而实际是
+   **44 文件（52 个 `--- ` 头 = 44 改 + 8 新）**、且含 `frequency_shifter`（新效果器）、
+   `user_module_rack`（新模块）这类**改音频**的东西。
+   已一并改正并明确标注"engine is not untouched"。
+2. ✅ **改 `D:/vital` 必须回写 patch —— 已按流程走。** `D:/vital` = `vital-src` 快照 +
+   `patches/vital-errasynth.patch`；`scripts/setup-vital.sh --force` 会 `rm -rf D:/vital` 重建。
+   本次：改树 → 打 `// OpenSynth fork patch` 标记 → `regen-vital-patch.sh` → `setup-vital.sh --check`
+   （`all 40 files patch cleanly`）。
+   ⚠ `--check` 在 WorkBuddy 的 agent shell 里**退出码是 1**：`rm` 被沙箱 shim 拦（`mktemp -d` 返回
+   `C:\...\Temp/tmp.xxx` 混合路径，shim 报 `embedded drive prefix`），trap 里的清理失败污染了退出码。
+   **脚本没改**（那是 agent 环境的事，你自己终端里是 0）；但用它做 `&&` 串联时要当心。
+3. **A 不白拿的东西**：入口见下面的 O-1b。仍需自接："Save to Wavetables"、
+   6 个弹出菜单 helper、overlay 的迷你控制面板与 overlay 配色。
+
+### O-1b 实现（双击 OSC 页的波表图）—— ✅ 已实测
+
+复现：`python _ws/_wt_entry.py --real`（`--close-via double|escape` 顺带测关闭；
+默认的 post 模式**不抢前台**，但 PostMessage 送不进 JUCE —— 见下）。画面：`_ws/shots_wt/entry_real.png`。
+
+回调链：`WaveView::onEditRequest`（带自己的 0-based 振荡器号）→ `ModuleColumn` 转发
+→ `ModuleTrainPage::setWavetableEditHandler` → `ErraSynthEditor::openWavetableEditor(osc)`
+→ `WavetableEditorOverlay`。**打开是运行时的**（不再只在构造期由 env 起），关闭走
+`onClose` → `callAsync` → `closeWavetableEditor()`。
+
+四个不写下来就会重踩的点：
+
+1. **手势只能取双击。** `WaveView` 的单击/拖拽已经是"scrub 帧"（Serum 与 vital 的既定手势），
+   抢不得。双击顺手消掉了它自己的副作用：`mouseDown` 里 `if (e.getNumberOfClicks() >= 2) return;`
+   —— 否则双击的**第二下**也会 scrub 一次，画面会先跳一下才被覆盖层盖住。
+2. **覆盖层上放不了 JUCE 按钮。** GL 宿主是 `setComponentPaintingEnabled(false)`
+   （`full_interface.cpp:250`），整棵组件树的软件绘制被跳过，而 `renderOpenGlComponents`
+   只在 `renderOpenGL()` 里后画 —— 任何非 vital 的 JUCE 子组件都会被 GL 输出盖住。
+   所以关闭走 **ESC + 再双击**，不做 CLOSE 按钮。
+3. **鼠标事件不冒泡**，必须监听整棵子树。`section_` 是一棵组件树，双击落在它的子组件上
+   时 `WavetableEditorOverlay::mouseDoubleClick` 根本不会响（实测：第一版双击开得起来、
+   关不掉）。修法是 `section_->addMouseListener (this, true)` —— 旁听不拦截，section 自己的
+   控件照常工作。
+4. **`onClose` 不能同步删除自己。** 它从 overlay 自己的 mouse/key 回调里进来，而 JUCE
+   在那之后还要用这个组件（listener 扇出、mouse-up 处理）。所以 `callAsync` + `SafePointer`
+   回到消息队列再 `closeWavetableEditor()`。
+5. **`Component::keyPressed` 返回 `bool`**（不是 `void`）；另外 `PostMessage(WM_LBUTTONDOWN)`
+   送不进 JUCE（列表控件与这里都是），驱动 GUI 手势**必须**真实鼠标事件
+   （`SetForegroundWindow` + `SetCursorPos` + `mouse_event`），即会短暂抢前台。
+
+### O-1c 实现（vital 编辑器内部那条按钮链）—— ✅ 3/3 实测 PASS
+
+复现：`python _ws/_wt_menu.py`（`--item save|resynth|exit` 分开跑）。画面：
+`_ws/shots_wtmenu/`（`menu_open_save.png` 里原生菜单与 5 项俱全）、配色 A/B
+`colour_BEFORE_guards.png` / `colour_AFTER_guards.png`，基线 `_ws/shots_wt/BASELINE_preO1c_mode1_*.png`。
+
+验收输出（真鼠标点按钮 → 键盘选菜单项 → 从**引擎侧**读数）：
+
+```
+save     PASS   wteditsave osc 1 file Init 5.vitaltable / 文件回读 11153 B，name 'Init' 与 section 一致
+resynth  PASS   engine wavetables before [('Init',1),...] → after [('Resynthesize',2),...]
+exit     PASS   mousedown 1179,139 on Exit + probe overlay destroyed
+```
+
+**修法**：vital 侧 2 个新钩子（都不设值时与上游逐位一致）——
+`SynthSection::hostPopupSelector`（`SynthSection::showPopupSelector` 走不到 `FullInterface` 时改问宿主）
+与 `WavetableEditSection::setHostSynth / setHostSaveWavetableCallback / setHostCloseCallback`。
+宿主侧用**原生 `juce::PopupMenu`** 弹在菜单按钮旁，与 O-4 同一套观感。
+
+七个不写下来就会重踩的点：
+
+1. **★★ 控制端口必须自发现，绝不能写死 9765。** 这台机器上 **FL Studio（`FL64.exe`）挂着两个
+   ErraSynth VST3 实例，长期占着 9765 与 9766**，于是被测的 standalone 落到 9767。写死 9765
+   的读数会**全部答在 FL 里那个实例上**，读到的是「改动之前」的状态 —— 与「功能坏了」长得一模一样。
+   本轮就被这条骗了一整轮：`resynth FAIL` 是假的。真判据是 `{"cmd":"hello"}` 回的 `pid` 必须等于
+   本次 launch 的 pid（`_wt_menu.py` 的 `port_for()`），并且 `taskkill /IM ErraSynth.exe`
+   **杀不掉 FL**（映像名不同），所以「sweep 干净」不能当作端口也干净。
+2. **宿主发布的是逻辑坐标**，应用非 per-monitor DPI aware（自认 1060×727，DPI aware 读作 1593×1093）。
+   直接把发布值喂给 `SetCursorPos` 会落在窗口外，而且**静默**（点击根本没送达）。
+   所以 `publishButtonGeometry()` 连 `origin` 与 `scale` 一起发，探针换算后再点。
+   同理：`resized()` 里 `getScreenPosition()` 还是 `(0,0)`，必须**上屏后重发**（`timerCallback`）。
+3. **键盘驱动 JUCE 菜单要用 `PostMessageW` 直投菜单窗，`keybd_event` 不行。** 菜单窗拿不到前台
+   （`SetForegroundWindow` 被拒），键会落到主窗，而「键落在被 modal 挡住的窗口」= JUCE 的
+   `inputAttemptWhenModal` → `dismissMenu`。实测菜单活到第一次按键为止。
+4. **`MenuWindow::selectNextItem` 在无高亮时从 `items[0]` 起**（`juce_PopupMenu.cpp:1248-1257`），
+   且菜单弹在按钮下方、光标不落在菜单上 ⇒ 选第 i 项要按 **i+1** 次 ↓。
+5. **vital 自己的菜单不是原生窗口** —— `FullInterface::popupSelector` 用的是
+   `SinglePopupSelector : public SynthSection`，画在 FullInterface **内部**。所以「`EnumWindows` 求差
+   判菜单」在真 vital 里原理上测不到；只有宿主改用真 `PopupMenu` 之后这套检测才成立。
+6. **`PopupItems` 的 id 0 就是 `kCancelled`**，而 `juce::PopupMenu` 回调的 0 也是「没选」——
+   两条语义撞车，必须重编号再映射回去，否则某一项与「取消」不可区分（又一种静默失败）。
+7. **库的「不覆盖同名」规则改的是文件名不是表名**：第二次保存落成 `Init 3.vitaltable`，表内
+   `name` 仍是 `Init`。拿文件名比表名会报假 FAIL。真判据是文件内 `name` 与 **section 当场持有的表名**
+   （宿主日志 `after item 1: section table X`）一致。
+
+### O-2 / O-4 实现（2026-10-04）—— 都是实测，不是推断
+
+复现：`python _ws/_quant_probe.py --pick 0 4 7 --global-snap`、
+`python _ws/_tablemenu_probe.py --click-frac 0.315`（`0.113` = Load、`0.610` = Synthesize）。
+画面：`_ws/shots_quant/`、`_ws/shots_table/`。
+
+| 项 | 落点 | 验收数据 |
+|---|---|---|
+| O-2 控件 | `ControlCells.h` `QuantizeCell` + `QuantizeCallOut` + `layoutQuantizeKeys()` | 点键 0/4/7 + Global Snap → **控制端口读回 4241**（= bit0+bit4+bit7+bit12；图上亮的正是 1/3/5 号白键 = C 大三和弦） |
+| O-2 分派 | `ModuleTrain.h::buildRow` + `ParamPanel.h`（按名字后缀，两处都要加） | SAMPLE 页 PITCH 行第三个也变成键盘（`_ws/shots_table/sample_page.png`） |
+| O-4 菜单 | `Visualisers.h` `WaveView::showTableMenu()` + 三个 action | 右键弹 350×168 菜单（4 项 + 2 分隔） |
+| O-4 保存 | `saveToWavetables()` | trace `wtsave osc 1 file Init.vitaltable`；文件真的落盘且是合法 JSON（`groups`/`name`/`version` 齐全，1 组） |
+| O-4 重合成 | `resynthesizeToTable()` | trace `wtresynth osc 1 samples 192000`（4s@48k）；引擎表由 `Init`/1 帧 → **`Resynthesize`/257 帧** |
+| O-4 载入 | `chooseTableFile()` | 弹出原生 `#32770` 对话框，标题正是 **"Load a wavetable"** |
+
+**两条只能靠真鼠标才能验的事实**：① 量化控件是「小预览 + 点开弹出」两层，
+弹出层是 `CallOutBox`（自己的顶层窗口，`PrintWindow` 看不见），判定要 `EnumWindows` 按 pid 求差；
+② `CallOutBox` 有 LookAndFeel 边框，**窗口矩形推不出键的位置**，所以键心由程序自己发布
+（`quantkey`/`quantglobal`，从 `paint()` 发而不是 `resized()` —— 后者跑的时候盒子还没摆位）。
+
+> 顺带排掉两条错路，别再试：**插一个空 `FullInterface` 祖先**——`getResizingScale()`
+> 全树只有一个声明且**非虚**（`full_interface.h:157`），默认构造不给 `width_`/`resized_width_`
+> 赋值 ⇒ 除零。**旧草案"退到 `getTopLevelComponent()`"**——会带进窗口屏幕坐标，已作废。
+>
+> 另：`wavetable_3d.cpp:202/659` 看起来像下一个崩点，但 **`WavetableEditSection` 不持有
+> `Wavetable3d`**（那个 3D 视图属 `OscillatorSection`）。将来若搬 `OscillatorSection`，
+> `:659` 会变成新的必补项。
+
+### O-6 / O-7 / O-8 实现（2026-10-04，`690140c`）—— 三件都是**真手势**实测
+
+复现：`python _ws/_osc_o8.py`（拖旋钮 + 像素判定）／`python _ws/_osc_o7.py`（右键菜单 + 系统剪贴板）／
+`python _ws/_osc_o6.py`（真 OLE 拖放）。画面：`_ws/shots_morph/`、`_ws/shots_o7/`、
+`_ws/shots_o6/`（含 `compare_overlay.png`，拖动中三分区高亮）。
+
+| 项 | 落点 | 验收数据（真手势 → 从引擎/系统观测面读数） |
+|---|---|---|
+| O-8 显隐 | `ModuleTrain.h` `cellShown()` + `syncDistortionPhase()` | 13 个失真类型逐个数**格内亮点**：6 个需要它的（`Sync/Formant/Quantize/Bend/Squeeze/Pulse`）全 **416**；7 个不需要的全 **0** |
+| O-8 是活控件 | — | 拖动轴：`type=0` 不动（`+0.5000 → +0.5000`）、`type=1` 动（`+0.5000 → +0.6600`）|
+| O-7 Copy | `Visualisers.h` `copyTable()` | 系统剪贴板得 **11153 B** 合法 JSON（`name=Init`、1 组、`version=99999.9.9`）|
+| O-7 Paste 条件 | `hasMatchingClipboard()` 守卫 | 剪贴板为空/不匹配时菜单**矮 33px**（264 → 297，正好一个 item）⇒ 条件项真的按内容出现 |
+| O-7 Paste | `pasteTable()` | 贴手写 line-generator 表后 Copy 报 `name=probe-line`，且像素变了 |
+| O-7 round-trip | — | 贴回原 JSON → **逐字节相同** |
+| O-7 Initialize | `initializeTable()` | 回到 `Init`，且与**启动态逐字节相同** |
+| O-6 三分区 | `WaveView : FileDragAndDropTarget` + `importAudioFile()` | 三轮放手带与实到分区逐轮对上：`[421,475,367] → wavetable splice`、`[367,475,421] → vocode`、`[367,421,475] → pitch splice` |
+| O-6 切法 | `creator->initFromAudioFile(..., style, FileSource::kFreqInterpolate)` | 三表**内容互不相同**（判据 `len(set(json)) == 3`）⇒ 三种 `AudioFileLoadStyle` 真的走了不同分支。⚠ **别拿字节数当判据** —— 两次复跑字节数是 `44255/44266/44265` 与 `44255/44266/44266`，长度会撞，内容不会 |
+
+trace：`wtdrop osc 1 file <name> zone <zone> samples <n>` / `wtcopy osc 1 bytes 11153` /
+`wtpaste osc 1 name 'probe-line'` / `wtinit osc 1 name 'Init'`。
+
+**O-8 的两条纪律（都在验收侧，"实现是对的但测不出来"）**：
+
+1. **★ 拖动旋钮要落在 cell 高的 `0.30`，不能落中心。** `ControlKnob` 是 `juce::Slider`
+   配 `setTextBoxStyle(TextBoxBelow, …)`（`ControlWidgets.h:247-249`）⇒ **cell 上半是旋钮表盘、
+   下半是可编辑读数框**。按在读数框上会**开始文本编辑并吞掉拖动**。同一格实测：
+   `0.30 → MOVED`、`0.50 → unchanged`、`0.85 → unchanged`。
+   诊断脚本 `_ws/_o8_drag_probe.py --fracs 0.30 0.50 0.70 0.85`。
+2. **`SetForegroundWindow` 要先 ALT 点按解锁**，否则对不拥有前台的脚本进程必被拒
+   （`focus() -> False` 是常态）。正确写法在 `_ws/_click_probe.py` 的 `force_foreground`
+   （`keybd_event(VK_MENU,0,0,0)` + `(…,2,0)` → `BringWindowToTop` → `SetForegroundWindow`），
+   本轮并入了共享的 `_filter_menu.focus()`。按下前再补一次 `MOUSEEVENTF_MOVE` 微动
+   —— JUCE 要有一次 move 才建 drag。
+
+**O-7 的两条纪律**：
+
+1. **`copyTable()` 与 vital 的 `kCopy` 逐字同源** —— 都是
+   `stateToJson().dump()`（vital 侧是 `wavetable_edit_section.h:146` 的 `getWavetableJson()`）。
+   vital 的 `kPaste` 是 `clear() → jsonToState() → reset()`，而 `jsonToState` 两个分支
+   **内部各自先 `clear()`**（line 分支走 `initFromLineGenerator`，其第一句就是 `clear()`，
+   `wavetable_creator.cpp:288`）⇒ 我们**不加**显式 `clear()` 与 vital 等价。
+2. **没有「读当前波表 JSON」的控制命令** ⇒ 观测面只能用**系统剪贴板**
+   （`CF_UNICODETEXT`，Python 直读直写）。菜单项索引：Copy=2 / Paste=3 / Initialize=4。
+
+**O-6 的三条纪律**：
+
+1. **判定按 `plot_` 的 y，不是 cell 的 y。** `WaveView::resized`（`Visualisers.h:772+`）=
+   `getLocalBounds().reduced(3)` → 取 `kBarH=17` 的选择条（`:1942`）→ 2px → 若
+   `captionVisible_ && caption_.isNotEmpty()` 取 `kCaptionH=11.0f`（`:150`）。
+   **`WaveView` 恒有 caption**（`setCaption(position)`，`:767`）⇒ `py = vy+3+17+2+11`、
+   `ph = vh-2*3-17-2-11`。三分界就是 `plot_` 高的 3/8 与 5/8。
+2. **不能用 `fxp2vital::wavetableToJson`**（`FxpVitalConverter.h:182`）—— 它**不带 style**，
+   而 O-6 的全部意义就是三种切法。必须调 `WavetableCreator::initFromAudioFile(buf, n, sr, style, fade)`
+   （`wavetable_creator.h:61/:195` 是 public）。另：`AudioFormatReader::read` 是**四参**
+   （`read(dest, startSample, numSamples, readerIndex)` —— 第 2 参不是 `numSamples`）。
+3. **我们的编辑器级 `filesDropped` 是有意设计**（`ErraSynthEditor.cpp:2337` 把音频送进 sample 槽），
+   别去改它；O-6 是**另开**一个投放目标。`WaveSourceEditor::audioFileLoaded`
+   （`wavetable/editors/wave_source_editor.cpp:292`）只写 `dragging_audio_file_ = false;`
+   ⇒ 波表**编辑器**里补不了，只在 OSC 页。
+
+**O-6 验收侧清单（真 OLE 拖放 —— 不写下来下次要从零重推）**：
+
+- (a) 剪贴板放真 `CF_HDROP`（`DROPFILES` 头 + UTF-16 文件列表 + 空名，`fWide=True`）；
+- (b) `ole32.OleGetClipboard` 拿剪贴板自己的 `IDataObject`；
+- (c) 自写 `IDropSource`（ctypes vtable），`QueryContinueDrag` 在 `STATE["mode"]=="drop"` 时返回
+  `DRAGDROP_S_DROP (0x00040100)`。`DoDragDrop` 是**模态循环**，跑在**子进程**里，父进程读它的 stdout。
+- **★ 前提：调用线程必须拥有前台窗口。** 否则 OLE 拖放窗口的 `SetCapture` 被拒 → 消息队列空转 →
+  `QueryContinueDrag` **一次不被调**、`DoDragDrop` **永不返回**。解法：子进程先
+  `CreateWindowExW` 造 260×160 的 `WS_POPUP|WS_EX_TOOLWINDOW` 窗口并置前台，
+  **且 LEFTDOWN 必须落在该窗口内**（否则编辑器夺回前台，`capture=0`）。
+  成功后第一行日志就是 `[qcd] #2 keys=0x1 (MK_LBUTTON) mode=drag`。
+- **`qi {0000012B-…}` 不是错误** —— 那是 `IDropSourceNotify`（Win8+ 可选，`oleidl.h:3835`），
+  不是 `IDropSource` `{00000121-…}`（`oleidl.h:3567`）。拒绝它不影响流程。
+- **截图时序**：`hover …` 必须**停稳后**再打印，否则父进程抓到的是上一档，overlay 上的标签会"反"。
+
+> 施工面很小：O-6/O-7 全在 `Source/ui/Visualisers.h`，O-8 全在 `Source/ui/ModuleTrain.h`。
+> **不在 Muse 线冲突面**（那条线改 `AiPage.h` / `ErraSynthEditor.{h,cpp}` / `CMakeLists.txt`），
+> 所以这三件不加深后续合并冲突。
+
+### O-3 实现（2026-10-04，`a22145c` → 入口 `f3a7ae6`）—— 系统语音，真手势实测
+
+复现：`python _ws/_osc_o3.py`（右键菜单 → 浮层 → 合成 → 波表）／
+`python _ws/_osc_o3_frame.py`（同一入口 + 在波表图上真点击 scrub 帧 + 两条独立量测）／
+`python _ws/_vst3_load.py`（**装机 VST3** 的可加载性与依赖面）。
+画面：`_ws/shots_o3/`（含 `o3_pair.png` 四格：菜单 / 空浮层 / 有字浮层 / 换表后）、
+`_ws/shots_o3frame/`。
+
+| 项 | 落点 | 验收数据（真手势 → 从引擎/系统观测面读数） |
+|---|---|---|
+| 入口在菜单里 | 右键波表图 → `WaveView::mouseDown` 的 `isPopupMenu()` 分支 → `showTableMenu()` | 菜单弹出（`350x297`，7 行）；`Text to Wavetable...` 在 `Initialize` 与 `Synthesize Preset to Table` 之间 |
+| 浮层按需出现 | 菜单项 → `showTextToWavetable()` → `TtwtPrompt` 覆盖 `plot_` | `ttwtprompt  screen x y w h  field x y w h` trace；OSC1 的 field 落在 `(158, 264, 230, 22)`（逻辑） |
+| 字符进框 | 真点击落焦（浮层自带 focus）+ 逐字符 `WM_CHAR` | 框内亮度 `153.97 → 165.87`（空框 vs 有字，**同框相比**）⇒「你好世界」在框里 |
+| 全链通 | `erraSapiSynthesizeWav`（后台）→ `importWavBytes` → `initFromAudioFile(..., kTtwt, ...)` | `wtttw  osc 1  bytes 75640  name TTWT`；名条 `Init`→`TTWT`；caption `FRAME 1 / 257` |
+| **表里有内容** | 在图上真点击 scrub 帧（`scrubTo`：`rel = (x-plot_.getX())/plot_.getWidth()`）| 帧 0/128/220 的**墨迹 y 标准差** = `0.82 / 4.20 / 0.82` px |
+| **两条量测一致** | 同一次运行 dump 出 `spoken.wav`，逐 100ms RMS 独立算一遍 | 帧 0 ↔ bucket 0 `rms 1`（静音）、帧 128 ↔ bucket 8 `rms 1558`（有声）、帧 220 ↔ bucket 14 `rms 0`（尾静音）—— 三点全「agree」 |
+| 浮层会收掉 | 回车提交后自收；Esc 收；点别处收 | 换表后的截图里浮层已不在，波形区恢复且已是 TTWT 的帧 |
+| 等价性 | C++ 桥 vs 上一轮已验证的 **Python 探针**输出 | 同一句话、同一台机器 ⇒ `md5 9575b5d611ea0a6e4ac0f5807548815f`，`cmp` **逐字节相同**（75640 B，含 44 B RIFF 头 + 75594 B data）|
+| 装机 VST3 | `_vst3_load.py` 加载**已装机** bundle + 问工厂 | 加载成功、`GetPluginFactory` 导出、`countClasses = 3`、`release()` 归零；4 个 SAPI GUID 与 `CoInitializeEx`/`CoCreateInstance` **都在镜像里** |
+| **无新增依赖** | 与 `sync-build.sh` 安装前的备份比**导入表** | 41 → 41 个 DLL，**对称差为空**；`sapi.dll` **不是**导入项（GUID 由 `sapi.lib` 作数据带进、COM 运行期查注册表）⇒ 改这条链接**不会**让 DAW 少一个能加载的理由 |
+| 描述符未变 | 与备份的 `moduleinfo.json` 比 | 1414 B、Version 0.4.0、3 个类；**`f3a7ae6` 装机后重验：与改动前逐字节相同**（本轮 `CMakeLists.txt` 另有他人改动，故这条重跑过）|
+
+**★ 入口修订（`f3a7ae6`）—— 从常驻文本框改成菜单浮层**
+
+第一版（`a22145c`）在每个振荡器的选择条下放了一条**常驻**的 16px 文本框，等于把波表图
+131px 里的 16px 永久让给一个绝大多数时候是空的控件。erra 的判断是「这个不算常用功能」——
+于是改成**只有菜单要它的时候才出现**的浮层，右键菜单成为唯一入口（顺带把 `plot_` 从 79px
+还给 95px，`kTtwtH` 与 `topInset_` 里那一段一起删掉）。
+
+**为什么是自绘浮层，不是 `juce::CallOutBox` / `AlertWindow`**：那两个作为桌面浮动窗口时
+**没有 target component ⇒ 不继承编辑器的 LookAndFeel**（`ErraSynthEditor.cpp:1625` 是
+`setLookAndFeel(&laf_)` 设在编辑器自身、不是全局；JUCE 的 LF 查找链只有「自身 → parent 链 →
+default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 浅色皮肤出现在一片近黑的面板上。
+自绘的 `paint()` 没有这个问题，而且作为子组件它随视图一起销毁、不会活过视图。
+
+> ⚠ **2026-10-04 复核修正**：这里原写「旁证：右键菜单实测为浅色」——**那是错的**，
+> 当时看图误判、没采样。实际采样（`shots_o3/10_menu.png`，(300,540)/(400,700)/(240,505)
+> 同值）菜单体是 `(50, 62, 68)` **深色**：`Visualisers.h:232` 的
+> `showMenuAsync (Options().withTargetComponent (&bar))` 会让 `MenuWindow` 对 target 组件
+> `setLookAndFeel` ⇒ **带 target 的 `PopupMenu` 跟主题**。所以「菜单深色」不是反例，
+> 恰恰是「有 target 就继承、无 target 才落到默认」的**对照证据**。
+> 另注：`CallOutBox`/`AlertWindow` 落 V4 浅色这条是**代码推断、本轮未实测**（我们选了自绘，
+> 没去触发它们）。教训：**判颜色要采样像素，别靠肉眼**。
+
+**两个坑（第一个只在运行时暴露，第二个编译期就报）**：
+
+1. **`visibilityChanged()` 是在 `setVisible()` 内部同步调用的**，此时组件还没经由 peer
+   变成 "showing"，直接 `grabKeyboardFocus()` 是**空操作** —— 浮层会起来却没有光标，
+   看起来像「输入框坏了」。⇒ 聚焦必须**延后一个消息**（`MessageManager::callAsync` +
+   `Component::SafePointer`）。这也是为什么"回车能出表"这条链里，焦点这一步不能省。
+2. **`juce::Component` 没有 `hide()`**（那是别的框架的写法），是 `setVisible(false)`。
+   编译器直接报 `C2039: "hide": 不是 ... 的成员`，不会静默。
+
+**三处交互细节（都写在代码注释里了）**：右键弹菜单前先收掉浮层；浮层可见时点别处
+**只收浮层、不 scrub 帧**（否则会移动用户看不见的那张表）；Esc 关闭、回车提交后自收，
+调用方不必管。
+
+**验收脚本的一个自省**：`_osc_o3.py` 原来把「before」截图放在**右键之前**，于是
+「字段像素变化」比的其实是**波表图的一角 vs 输入框**——结论对（字符确实进框了），
+但推理不成立。改成在**浮层出现后、打字前**拍空框，同框相比才是那条判据该有的样子。
+
+**菜单项定位为什么不写死比例**：菜单项高、分隔高、总高都由 juce 的 LookAndFeel 与显示器
+缩放决定，写死一个比例在换机器/换 DPI 后必错。脚本改成**从截图的文字行剖面量**（菜单是
+深底浅字，一行文字就是一段连续的亮像素），并且**从底部数第 3 行**取目标 —— 这样剪贴板里
+恰好有波表、菜单多出一个 `Paste` 项时，索引自动跟着走，不需要分支。
+
+**架构纪律（与 O-1c 同源）**：SAPI 走 **plain-C++ seam + 独立 TU**（`SapiSpeech.{h,cpp}`），
+理由与既有的 `WavetableFaultTrap` 一模一样 —— `<sapi.h>` 会拖进 `<windows.h>`，其 GDI `Rectangle`
+与 vital 头的 `using namespace juce` 落进同一 TU 会把**每个** `juce::Rectangle<int>` 变成 C2872
+歧义（60+ 错，没有一条是真正在编的东西）。头文件两侧都不含 JUCE。
+`CMakeLists.txt` 只在**主目标** `ErraSynth` 上加源文件与 `sapi` 链接，**没碰**
+`erra_add_engine_library` 的模块宏 —— 构建日志只有 **5 步**、7 个引擎 archive **零重编**。
+合成跑在 `juce::Thread::launch` 的 worker 里（自持 COM apartment），回 `MessageManager::callAsync`，
+用 `Component::SafePointer` 防「编辑器关掉了语音还在说」。
+
+**★ 写 WAV 的两个坑（各耗掉一轮构建；与上一轮 Python 探针同一处，C++ 侧又踩一遍）**：
+
+1. **`ISpStream::SetBaseStream` + `SPDFID_WaveFormatEx` 写的是裸 PCM，不套 RIFF 壳。**
+   那个 format id 的意思只是「流里的字节是这种格式」，**不是**「套一个 WAV 容器」。
+   实测写出 **75594 字节、文件头全是 `\x00`**，`AudioFormatReader` 报 `0 samples`。
+   ⇒ 必须用 `ISpStream::BindToFile(tempFile, SPFM_CREATE_ALWAYS, ...)` + 读回 + `DeleteFileW`。
+   （旁证：75594 正是今天真 RIFF 里的 `data` 尺寸 —— 当时缺的恰好是那 46 字节容器。）
+2. **`BindToFile` 的格式参数不能为 `null`。** `null` 意为「从**已存在的**文件读格式」，
+   对新建文件无效 —— 而且 SAPI **不在 `BindToFile` 报错，会一路拖到一步之后的 `Speak`**
+   才回 `SPERR_UNSUPPORTED_FORMAT (0x80045003)`（`sperror.h:38`），读起来像「这个机器不支持这个格式」。
+   ⇒ 必须显式给 `WAVEFORMATEX`（22050 Hz / 16-bit / mono）。
+
+**★ 验收侧的三个坑（"实现是对的但会测错"）**：
+
+1. **`FRAME 1 / 257` 不构成内容证据。** 257 是 `kNumOscillatorWaveFrames`
+   （`synth_constants.h:27`）这个**常数** —— `initFromVocodedAudioFile` 无条件往 0 与 256 两个位置插关键帧，
+   **静音缓冲同样得到 257**。（`getFirstNonZeroSample` 在全零时返回 0 而不是 `num_samples`，
+   所以「全静音 ⇒ 帧数坍缩」这条推理也不成立。）本轮差点拿它当证据，写到一半查源才发现。
+2. **「逐列墨迹跨度」是错的指标。** 曲线是细线，无论幅度多大，单列里它都只占 2–4 行 ⇒
+   平线与元音帧都报「约 4px」，指标看不见它要看见的东西。**正确的是墨迹 y 的标准差**
+   （平线每列同一行 ⇒ 1.1px；振荡帧铺开 ⇒ 4.7px）。
+3. **`_acceptance.py` 的「检3 构建洁净」要求日志里出现过 `Linking`** ⇒ `ninja: no work to do`
+   的日志会被判 FAIL。本轮提交后源码字节未变、产物已最新，于是 `touch Source/ui/SapiSpeech.cpp`
+   （**只改 mtime、内容不变 ⇒ `git status` 仍干净**）逼一次真重链，拿到诚实的日志。
+
+**与 Muse 线的冲突面**：O-1c 已经把 `ErraSynthEditor.{h,cpp}` 与 `CMakeLists.txt` 放进冲突面，
+**O-3 又落在 `CMakeLists.txt`**（`target_sources` + `target_link_libraries` 各一行）。
+下次合 Muse **必须 `merge`**，别用 `git checkout main -- CMakeLists.txt`。
+
+---
+
+## FX 页（踏板板）
+
+现状：10 个踏板，顶栏是真实信号顺序（读 `effect_chain_order`，拖拽改写），每踏板一个 LED 开关。
+
+| ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| F-1 | 10/10 个效果**都没有专属可视化**（自研 `FxPedals.h` 781 行全文无曲线绘制，唯一图形是 LED） | DIST 454+136 / CHOR 249+201 / FLAN 135 / PHAS 144 / **COMP 172（可拖拽三频段）** / **EQ 162+87** / DELAY·REV 420 | 大 | P1 | ⬜ |
+| F-2 | 116 个参数里 **76 个在 UI 上完全没有入口**（每踏板只露 `spec.face` 的 4 个旋钮；`fullCells_` 已建好但 `setVisible(false)` 封存，而 `claimedParams()` 又把 116 个名字全登记成"已认领"→ 不会掉进 MORE） | vital 每踏板全参数可及 | 中 | P1 | ⬜ |
+
+已对齐：116 个参数**逐个存在**，`named-but-absent: 0`。DIST 的 `amount/phase/spread` vital 自己也不摆；COMP 的 `low_band_unused`、DELAY 的 `delay_time` 是废弃/迁移名，本 build 不创建。
+
+> 便宜的点：`fullCells_` 已经建好了，F-2 只差一个"展开"开关 + 重排。
+
+---
+
+## MATRIX 页
+
+现状：64 行 × 5 控件（amount / power / bipolar / stereo / bypass），视口滚动，空槽折叠。
+
+| ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| M-1 | 行内**不能指派**源与目标 —— `src`/`dst` 是只读 `juce::Label`（`ErraSynthEditor.cpp:565-568`），建线唯一途径是从 dock 拖到目标控件 | `modulation_matrix.cpp:328/336` 两个 `ModulationSelector` 下拉（vital 的主要建线方式） | 小~中 | P1 | ⬜ |
+| M-2 | 没有 **modulated remap 曲线**编辑（vital 有 `grid_size_x/y` + 涂改曲线 + `MOD REMAP n`）—— 这些不是引擎参数而是引擎状态，**引擎支持**（`synthesis/modules/modulation_connection_processor.h:48-50` `processAudioRateRemapped`） | `modulation_matrix.cpp` | 中 | P1 | ⬜ |
+| M-3 | 没有实时调制读数（vital `ModulationMeterReadouts` + 每行 meter） | `modulation_manager.cpp:403/511` | 小 | P2 | ⬜ |
+
+已对齐：320 个控件全接（64 行 × 5）；旋钮上的调制环有（`ControlWidgets.h:345`）。
+
+---
+
+## 调制器（ENV / LFO / RANDOM）+ dock
+
+**结论：参数层对等（96/96）；渲染层**曾经**不是 —— 20 个参数实例被 tier 规则吞掉（P-5），2026-10-05 全部补上（P-5 → ✅）。** ENV/LFO/RND/MACRO = 6/8/4/4，与 vital 逐个相等。`ModDock.h:29-39` 论证的「三族同屏可对比」仍优于 vital。
+参数层：引擎 `lfo_N_*` 共 **96 个 = 12 × 8**，12 个尾名与 `PanelLayouts.h:354` 的 `lfoLayout` **逐字一致**，实测 **MORE 0**（`_ws/_coverage_out.txt`）。
+⚠ **但 `MORE 0` 只证明「被 layout 提名过」，不证明「真的画出来了」**（判据盲区，见 P-5）。2026-10-05 实拍 dock 后，交互/渲染层共 **2 条真缺口**：P-4 ✅、P-5 ✅（同日修完）。
+
+| ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| P-3 | ★ **`sync` 决定谁有效，而三组参数全都常驻**：`sync = Seconds` 时只有 `frequency` 有效；`Tempo / Tempo Dotted / Tempo Triplets` 时轮到 `tempo`（**引擎此时完全丢弃 `frequency`**，`operators.cpp:337-343`）；`Keytrack` 时是 `keytrack_transpose` + `keytrack_tune`。vital 做成**一格三用**（`TempoSelector::setValue` 对三组分别 `setVisible`，`tempo_selector.cpp:56-62`），我们这边是 **4 个常驻格**（`FREQ` 主行 / `KEYTRK TUNE` 主行 / `TEMPO` 暗行 / `KEYTRK TRANS` 暗行）⇒ 在 **Tempo 模式（引擎默认）**下 `FREQ` 是死格，`KEYTRK` 两格也是死格。⚠ **原描述（2026-10-05 前）写的是「三格」并断言「选 Seconds 后 tempo 格仍可写」—— 前提是错的，那时 `tempo` 格根本不存在（P-5）** | `tempo_selector.cpp:56-62`（5 模式枚举，选中后隐藏不相干滑块）、`operators.cpp:337-343` | 中 | P3 | ⬜ 未做（P-5 已解阻；这一项问的是「谁**该**显示」，不是「谁没有格」） |
+| P-4 | **LFO 曲线没有 smooth 开关**：`LineGenerator::setSmooth()` 改的是引擎 `render()` 出来的曲线**本身**，且写进 preset 的 `smooth` 字段（`data["smooth"] = smooth_`）⇒ 别人的 patch 里带 smooth，我们的编辑器**看得见、改不了**（自研只在 caption 里**读** `line_->smooth()`，全树零 `setSmooth`）。vital 在 LFO 面板标题栏放了个半正弦图标的 `OpenGlShapeButton`（`lfo_section.cpp:167-173`） | `src/interface/editor_sections/lfo_section.cpp:167-173/334-335`、`src/common/line_generator.h:41`、`line_generator.cpp:183-184/128` | 小 | **P0（丢的是能力，不是便利）** | ✅ **已修**（`93a101a`），见下 |
+| P-5 | ★★ **`lfo_N_tempo` ×8 + `random_N_tempo` ×4 + `random_N_style` ×4 + `random_N_stereo` ×4 = 20 个实例根本没有格**（原记录只列了 LFO `tempo` 与 RND `style`；实拍补齐了 RND 的 `tempo` / `stereo`）—— 参数**被两条 tier 规则同时拒收**：主行轮 `accepts`（不是连续量）否决它，暗行轮 `wanted()` 又因为它在 `primaryTails` 里而返回 false ⇒ **两个 tier 都不要它**。不是形态差异、是**无 UI** | `tempo_selector.cpp:36-70`（一格里画 sync 图标 + tempo 数值）、`lfo_module.cpp:42`、`random_lfo_module.cpp:31-33` | 中 | **P0（丢能力）** | ✅ **已修**（2026-10-05），见下 |
+
+### P-4 实现（2026-10-05，`93a101a`）—— 真鼠标 + 引擎侧读回
+
+落点：**曲线视图自己的 caption 行右端**（11px 高、整行可点），左半仍是 `N PT`。这行是**从 `plot_` 里切出来**的、不是盖上去的 —— saw 的最后一个点就在右上角，盖上去正好压住它，**抓不到的 handle 等于形状再也改不了**。代价是 plot 61px（原 72），比留一个死角划算。
+
+图标画的就是开关选的那条插值：**关 = 直线，开 = 引擎真正用的抬余弦**（`LineGenerator::smoothTransition`），所以 11px 里不需要文字标签。`commit()` 里把「`render()` + 回读 + caption + 轨迹」抽成 `afterEdit(tag)`，切换走 `setSmooth()`（它自己 render）→ `afterEdit("smooth")`，**一次手势一次 render**。
+
+| 观测面 | 结果 |
+|---|---|
+| 控件存在且可定位 | 切换前 dock 发布 `curveswitch screen 808 527 30 11  smooth 0  renders 6` |
+| 一次真点击 | `smooth 1`、`renders 7`（**正好 +1** ⇒ `setSmooth` 真的跑了，不是只重画） |
+| 形状**为何**变 | 画面变 **5214/46184 px（11.29%）**，而引擎报的 3 个点、2 个 power **逐字节未变** ⇒ 变的是插值，不是 handle 动了 |
+| 可逆 | 再点一次 → `smooth 0`、`renders 8`，画面与初始**逐像素相同**（0/46184，mean 0.00）。**单向 latch 也能骗过上面两条，这条防它** |
+| 引擎完整性 | `_acceptance.py --skip-fxp` → `PASS (2/2)` `controls=786 engineParams=808 version=0.4.0`（开关不是参数，计数不变，符合预期） |
+| 三产物 | 特征串 `curveswitch` 1/1/1；O-3 的 `ttwtprompt` 仍 1/1/1 |
+
+复现 `python _ws/_lfo_smooth.py`；画面 `_ws/shots_lfo_smooth/lfo_smooth_sheet.png`（四格：直线 → 空的开关 → 同点变 S 曲线 → 点亮的开关）。
+
+⚠ **判据陷阱（我第一版就写错）**：trace 是**追加**的，`findall` 拿到的是全部历史行，前后长度必然不同 ⇒ 会报「点变了」的**假 FAIL**。要比的是**每个点索引的最新值**（`_lfo_smooth.engine_shape()`）。
+
+### ★★ P-5 证据与机制（2026-10-05）—— 实拍 dock，不是推断；**同日已修**
+
+erra 拿 vital 的 LFO 面板截图问「**这个地方（`Trigger` / MODE + `1/4` ♪ / TEMPO）我们有吗**」。
+答案：**MODE 那一格有（且显示同一个值），TEMPO 那一格没有** —— 而这不是排版差异，是 `tempo` 参数**压根没有控件**。
+
+复现：`python _ws/_lfo_panel_shot.py` → `_ws/shots_lfo_panel/00_window.png`；对比图 `_ws/shots_lfo_panel/tempo_pair.png`。
+
+**自研 LFO block 实拍（8 个 LFO 都一样）**
+
+| tier | 格数 | 逐格 | 对应参数 |
+|---|---|---|---|
+| 主行（旋钮） | 6 | `FREQ` / `PHASE` / `SMOOTH TIME` / `DELAY TIME` / `FADE TIME` / `KEYTRK TUNE` | frequency / phase / smooth_time / delay_time / fade_time / keytrack_tune |
+| 暗行（dim） | 5 | `SYNC TYPE`(Trig▾) / `SYNC`(Te▾) / `SMOOTH MODE`(On) / `STEREO` / `KEYTRK TRANS` | sync_type / sync / smooth_mode / stereo / keytrack_transpose |
+
+12 个参数里只有 **11 个**上了屏 —— 缺的正是 **`tempo`**。
+
+**机制：`PanelLayouts.h` 的两条规则打架，参数掉进缝里**
+
+```cpp
+// :398  primaryTails("LFO") —— 「谁该上主行」
+lfo { "frequency", "tempo", "phase", "smooth_time",
+      "delay_time", "fade_time", "keytrack_tune" };      // ← tempo 在里面
+// :437  limit = primary ? kDockMainColumns(=6) : 无限
+// :440  wanted()：尾名 ∈ tails ⇒ return primary
+//              （即：主行轮「要」，暗行轮「不要」）
+// :457  && (accepts == nullptr || accepts (name))
+// :1036 accepts = isContinuous = 不是 choice、不是 switch
+//            isChoice = lookup != nullptr && (max - min) > 1
+```
+
+- `lfo_N_tempo` 的 `string_lookup = kSyncedFrequencyNames`（`Freeze/32/1/…/1/4/…/1/64`，max−min = 12）⇒ **是 choice**
+  ⇒ 主行轮 `accepts` **否决**它（设计意图：56px 的下拉只显示首字母，放主行没意义，代码注释在 `:1029-1035`）；
+- 但它的尾名**在** `primaryTails` 里 ⇒ 暗行轮 `wanted()` 返回 `!primary` = **false**，**也不收**；
+- ⇒ **两个 tier 都不要它** ⇒ 没有格。
+
+`primaryTails("LFO")` 有 **7** 个尾名而 `kDockMainColumns = 6`，本来就会挤掉一个 —— 但挤掉的是「最后一名」，`tempo` 不是被挤掉的，它是**被 `accepts` 判出局、又被 tails 挡在暗行外**。`PanelLayouts.h:423-425` 那句「a parameter can be dim but it **cannot be absent**」被这条组合违反了。
+
+**两处交叉验证（同一机制，不同家族）**
+
+| block | primaryTails | 主行实拍 | 暗行实拍 | 缺谁 |
+|---|---|---|---|---|
+| `LFO 1` | 7 个（含 tempo） | 6 格 | 5 格 | **`tempo`** |
+| `RANDOMs` | 6 个（含 tempo / style / stereo） | 3 格（FREQ / KEYTRK TRANS / KEYTRK TUNE） | 2 格（SYNC TYPE / SYNC） | **`style`**（+`tempo`；`stereo` 是 2 值 switch，同判） |
+
+两个 block 的主/暗行逐格都能被同一套规则推出来（顺序、`accepts`、`limit` 全对得上），所以这是机制、不是我看走眼。
+
+**影响（是能力，不是便利）**
+
+- LFO 的 `sync` 选 **Tempo / Tempo Dotted / Tempo Triplets** 后，速度由 **`tempo`**（音符时值）决定 —— 而 `tempo` 无格 ⇒ **这三种模式下速度调不了**（只有 preset 带进来的值有效）。
+- RANDOM 的 **`style`** 无格 ⇒ **波形风格（Perlin / S&H / Sine …）选不了**，只能吃默认。
+
+**★★ 而且引擎默认就在 Tempo 模式 —— 所以是「开箱速率不可调」，不只是「某个模式下调不了」**（2026-10-05 补，源码链）
+
+```cpp
+// synth_module.cpp:253  createTempoSyncSwitch 里 sync 的初值就是 1
+cr::Value* sync = new cr::Value(1.0f);      // kFrequencySyncNames[1] = "Tempo"
+// lfo_module.cpp:42/49   速率先过这层选择器，才接到 LFO
+Output* frequency = createTempoSyncSwitch(prefix_, free_frequency->owner,
+                                          beats_per_second_, true, input(kMidi));
+lfo_->plug(frequency, SynthLfo::kFrequency);
+// operators.cpp:337-343  TempoChooser::process —— 二选一，互斥
+poly_mask frequency_mask = poly_float::equal(sync, kFrequencyMode);     // 仅 Seconds
+poly_float tempo_adjusted = triplet_mult * dotted_mult * tempo_value;   // 时值 × BPM
+poly_float result = utils::maskLoad(tempo_adjusted, input(kFrequency)->at(0), frequency_mask);
+```
+
+⇒ 默认 `sync = Tempo` ⇒ LFO 速率 = `tempo` × BPM，`lfo_N_frequency` **被完全丢弃**；而 `tempo` 没有格、
+`FREQ` 格却仍常驻且可写（P-3）⇒ **默认状态下 LFO 速度是调不了的**，除非先去 `SYNC` 格把模式切成 Seconds
+（那已经是换一种同步模式，不是「调速度」）。实拍佐证：`_ws/shots_lfo_panel/00_window.png` 里
+`SYNC` 显示 `Te…`(Tempo)、`FREQ` 显示 `0.5 s`（冷启动零点击）。
+
+**整块面板的逐件对照**（顶栏那 6 个件、`phase` 条的形态差异、5 件取舍的判据）见
+`_ws/LFO_PANEL_VS_VITAL.md`，实拍对照图 `_ws/shots_lfo_panel/panel_pair.png`。
+
+**⚠ 这条也暴露了 `param_coverage.py` 的判据盲区**：它的口径是「参数是否被某个 layout 提名」，`tempo` / `style` 都在 `lfoLayout` / `randomLayout` 里 ⇒ 报 **MORE 0**。**提名 ≠ 渲染**（后面还有 `primaryTails` / `accepts` / `limit` 三道筛）。以后拿 `MORE 0` 当「UI 全覆盖」的证据时，要补一句「不含 tier 规则吞掉的」。
+
+### ✅ P-5 实现（2026-10-05）—— 修规则，不删数据
+
+改的是那两条规则的**接缝**，不是把 `tempo` / `style` 从 `primaryTails` 里划掉。划掉也能修，但那样「这些参数值得上主行」这条信息就永久丢了 —— 而它是对的：`tempo` 确实该在主行，只是主行**收不下**它（不是连续量，一个 56px 的下拉只会显示首字母）。所以让 veto **降档**而不是**抹除**：
+
+```cpp
+// PanelLayouts.h  splitSourceTier  —— 主行轮不变，暗行轮接住被否决的白名单成员
+for (const auto& t : tails)
+    if (t == tail)
+        return primary || (accepts != nullptr && ! accepts (param));
+// 收选过滤只在主行生效（暗行不按类型筛）
+&& (! primary || accepts == nullptr || accepts (name))
+```
+
+```cpp
+// ErraSynthEditor.cpp  同一个 veto 传给暗行轮，否则暗行无从知道谁被主行拒了
+const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
+```
+
+**为什么不是「放行 choice 上主行」**：主行是**旋钮**的语言（连续量），暗行是**模式/选择**的语言（caption + 胶囊下拉）。`sync` / `sync_type` / `smooth_mode` / `stereo` 本来就在暗行，把 `tempo` / `style` 放到它们旁边才是自洽的；放主行还会挤掉一个真正的旋钮。
+
+**改前 / 改后（实拍，`ERRA_SYNTH_DOCK` 冷启动零点击）**
+
+| block | 改前 | 改后 |
+|---|---|---|
+| LFO 1 主行 | 6 格 FREQ / PHASE / SMOOTH TIME / DELAY TIME / FADE TIME / KEYTRK TUNE | **不变** |
+| LFO 1 暗行 | 5 格 SYNC TYPE / SYNC / SMOOTH MODE / STEREO / KEYTRK TRANS | **6 格**，`TEMPO`(1/2) 插在 SYNC 后 |
+| RANDOM 1 主行 | 3 格 FREQ / KEYTRK TRANS / KEYTRK TUNE | **不变**（留 3 个空位，见 P-3） |
+| RANDOM 1 暗行 | 2 格 SYNC TYPE / SYNC | **5 格**，`TEMPO`(1/4) / `STYLE`(Perl…) / `STEREO`(Off) 补入 |
+| ENV 1 | 6 + 3 | **不变**（回归对照） |
+
+**验收（不只截图）**
+
+| 观测面 | 结果 |
+|---|---|
+| 三个产物同源 | `Standalone` 16:19:10 / `VST3` 16:19:15 / `VST` 16:19:20，`error C` = 0、`LNK` = 0 |
+| 单 TU 语法 | `_ws/_syntax_check_tu.py Source/ui/ErraSynthEditor.cpp` → `1/1 OK` |
+| 格子在屏上 | `_ws/_dock_shot.py` 实拍，逐格点名（上表） |
+| 暗行格**能改引擎**（switch） | `_ws/_dock_tier.py`：点 RANDOM 暗行 `STEREO` 格 → `random_1_stereo` 0 → 1，**再点一次 → 0**（防单向 latch） |
+| 暗行格**能改引擎**（choice） | 同脚本：点 LFO 暗行 `TEMPO` 格 → 弹出 13 项音符时值菜单（'menu' 窗口 +132 高），当前选中 `1/2` 与引擎 `lfo_1_tempo = 7` 一致 |
+| 证据图 | `_ws/shots_gap/tier_pair.png`（改前 LFO 暗行 / 改后 LFO / 改后 RANDOM / 弹出的 tempo 表）+ `tempo_menu.png` |
+
+⚠ 探针两个坐标坑（已修，见技能 6.38）：trace 的 `screen` 是**屏幕逻辑坐标**（×scale 即可，**不能**再加 `client_origin`，否则整体偏出目标 ~200px）；`ERRA_SYNTH_DOCK` 的成员号是 **0-based**（`setSelected(member - 1)`），而 RANDOM 家族的第 0 个成员是 **`ALL`**——它没有自己的参数，"RND 1" 会打开一个空暗行，要点 RND 1 得传 `RND 2`。
+
+**修法（三选一，等 erra 定）**
+
+- **A**：`primaryTails` 里删掉 `tempo` / `style` ⇒ 它们落到暗行，与 `sync` 相邻（最贴 vital 的语义：`TempoSelector` 就是把 sync+tempo 画在一起）。改动 2 行。
+- **B**：`accepts` 放行「在 tails 里但放得下」的 choice ⇒ 但主行 6 列已被 7 个 tails 中的连续项占满，等于换个人掉缝里，不解决。
+- **C**：把 `sync` + `tempo` 合成一个 `ChoiceCell` 那样的复合格（照 vital）⇒ 最贴参考实现，但要新写控件。
+
+---
+
+## SETUP 覆盖层 + 全局区
+
+现状：6 个 ParamPanel（VOICE / PORTAMENTO / WHEELS / GLOBAL / DISPLAY / MIX）+ MORE 兜底 + ANALYSIS（示波器 + 频谱）+ LIBRARY 三目录框。
+
+| ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| S-1 | 没有输出电平表（自研全 UI 零电平表，grep `levelMeter\|PeakMeter\|getMagnitude` 在 `Source/ui/` 全空） | `volume_section.cpp:55-60` `PeakMeterViewer` 左右各一 | 小 | P2 | ⬜ |
+| S-2 | 预设浏览器深度：单目录弹窗列表 vs vital 全屏浏览器（分类/搜索/收藏，1075+1401 行） | `preset_browser.cpp`、`popup_browser.cpp` | 大 | P2 | ⬜ |
+
+已对齐（曾误判成缺口）：屏幕键盘（`ErraSynthEditor.h:518` `MidiKeyboardComponent`）、预设条（点名弹列表 / `‹ ›` / SAVE 三格式 / 导入报告 / 控制端口显示）、分析视图（示波器 + 频谱，位置不同能力相同）。
+`tuning` / `frequency_display` / `skin` 本 fork 引擎表里根本没有 → 不适用。
+
+---
+
+## 自研独有（vital 无对立面，不算缺口）
+
+- **MODULES 页**：wasm 用户模块台（load / collect / 每模块卡 + 旋钮 + 说明），运行在效果链之后、输出抽取之前。净增能力。
+- **AI 页**：3833 行，默认落地页 + 首个 tab，工具调用卡 + 毛玻璃抽屉 + 本地库目录。工作归 Muse 线（`ws/agent-preset`）。
+
+---
+
+## 下一轮别再重扫（白名单）
+
+| 项 | 为什么不是缺口 |
+|---|---|
+| `sub_*` 8 个参数（看着像"整个 SUB 模块没 UI"） | legacy：vital 0.5.0 起 sub 即 OSC 3，引擎只做迁移读取（`load_save.cpp:736-737` 把 `sub_on` 迁到 `osc_3_on`），合成侧零引用 |
+| `compressor_low_band_unused` / `delay_time` / 12 个 `filter_N_*_input` / `filter_fx_filter_input` | 参数表里有、本 build 不创建（共 22 条），在线报告已单列 |
+| `osc_N_view_2d` ×3 | 由 `WaveView` 的 2D/3D/SP 徽章拥有，`ErraSynthEditor.cpp:1830` 运行时已 claim（离线工具看不到这段簿记，故虚报） |
+| FX 116 参数接线 | `named-but-absent: 0` |
+| 调制器 / 宏数量 | 与 vital 逐个相等。⚠ **但「数量相等」≠「每个都有格」** —— `lfo_N_tempo` ×8 与 `random_N_style` ×4 在 dock 上**没有控件**（P-5，参数被 tier 规则吞掉）。数格数才对，别只数参数 |
+| 键盘 / 预设条 / 示波器+频谱 / 调制拖拽 / 右键调制菜单 / 效果链拖拽重排 | 全都在 |
+| 引擎未接线能力 | 138 个槽里只有 2 个死槽 |
+| `FullInterface` / `SynthGuiInterface` 祖先耦合（`open_gl_component.cpp:57`/`:100`，2026-10-04 已修；O-1c 又修 4 处） | 已补丁。全树 32 处引用里**无 null 保护的只有 7 处**，`WavetableEditSection` 子树里只有那 2 处（那 2 处是**崩**）。⚠ **但「有 `if (parent)` 保护」≠「没问题」：** 其余那些写的是「没有祖先就什么都不做」，也就是**哑**。O-1c 就在这一档里认出了真问题 —— `SynthSection::showPopupSelector` 的 `if (parent)` 让编辑器的菜单按钮**点了什么都不弹**，而 3 个控件全挂在这个菜单后面。**别再重扫这 32 处**；要重扫的是「哑掉的那几处还有没有别的影响面」 |
+
+---
+
+## 顺手要清的（P3）
+
+| ID | 事项 | 位置 |
+|---|---|---|
+| C-1 | 零引用死代码：`LfoShapeView`、`MacroBarView` | `Source/ui/Visualisers.h:1629`、`:2864` |
+| C-2 | 密集格里的下拉标签截断（`OVERSAMP` / `SPECTROG` / dock 里的 `Te ▾` = "Tempo"） | `Source/ui/ControlWidgets.h:533` 有既有注释，属可读性。⚠ `Te ▾` 那格的**邻居 `tempo` 连格都没有**（P-5）—— 别把这块当纯可读性问题 |
+| C-3 | `UI_LAYOUT_MAP.md` 已过时且方向错误（待办全是 vital 线的） | 建议改名或标注废弃 |
+| C-4 | `Source/ui/ErraSynthEditor.cpp:1900-1903` 注释断言 "scope needs nothing" 与事实不符（组件不会自发重绘） | 要么补 `scope_.repaint()`，要么改注释 |
+
+## 已确认的非问题（别再当 bug 修）
+
+- FX 卡上下留白是**设计语言**（`FxPedals.h:188-191`）；`fullCells_` **有意封存**（`:230-234` "留给下次改版"）。
+- 4 处零调用函数全是**备用 API**（都有注释）：`ParamPanel::setHeaderView`、`FilterResponseView::activeFilter`/`setShowsOtherFilter`、`FxPedal::selectedEffect`。
+- PORTAMENTO 的 SCALE/FORCE/LEGATO 灰圆盘是**开关**（`isSwitch()` 判定 → `ParamPanel.h:82` 交 `SwitchCell`），不是没接线的旋钮。
+- SETUP 的 OUTPUT 示波器是零幅值直线：`oscilloscope_memory_` 只在新音符按下或触发周期到点才 copy（`/d/vital/src/common/synth_base.cpp:645/671`），**上游行为**。
+- `PedalStrip` 选中"无消费者"是错的：`FxPedals.h:675-676` → `:733-735` 点亮 FILTER-FX 提示条 + 跳转按钮。

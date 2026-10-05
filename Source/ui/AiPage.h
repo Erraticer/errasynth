@@ -2,8 +2,16 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+// The log's tool cards animate their own height. JUCE 8's animation code runs
+// off the vblank of the display the component is on, which is the whole reason
+// to use it rather than a timer: the reveal lands on a frame boundary instead of
+// wherever 1/15s happens to fall.
+#include <juce_animation/juce_animation.h>
+
 #include "../ControlServer.h"
 #include "../FxBridge.h"
+#include "../ai/AIProvider.h"   // which dialect the configured endpoint speaks
+#include "../ai/AgentKnowledge.h"   // the persona and the loadable documents
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"          // moddrag::trace, so a test can find the gate's buttons
 #include "UiSettings.h"
@@ -12,8 +20,13 @@
 #include <atomic>
 #include <cmath>
 #include <deque>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace osui
 {
@@ -29,6 +42,174 @@ namespace osui
 // behind it are one "process" toggle away, so the how is available without
 // crowding out the what.
 
+// ---- the frosted backdrop ---------------------------------------------------
+//
+// The message area is not a flat fill any more, and the reason is not decoration.
+// A blur of a uniform field is the same uniform field: a glass panel over a plain
+// background is a tinted rectangle with a border, whatever you blur it with. So
+// the backdrop carries a texture, and the texture is the thing the glass erases.
+//
+// Grain rather than only a grid, because blur attenuates in proportion to feature
+// size. A 1px line at 5% alpha comes out of a radius-3 blur as a 7px band under
+// 1% - invisible. Fine grain keeps its contrast: it goes from "textured" to
+// "smooth", which is what frosted glass looks like next to whatever it covers.
+//
+// Three facts set the shape of this, all from the JUCE community rather than
+// assumed:
+//
+//  * JUCE's own ImageConvolutionKernel::createGaussianBlur is a CPU convolution.
+//    The forum measurement is ~1.3 FPS at radius 25 on a full-window image; the
+//    stack blurs people reach for instead are ~100x, and HISE's author still
+//    dropped them - "for anything bigger than 100x100px it is completely
+//    unusable". So the blurred thing here is one panel, not a window.
+//  * melatonin_blur is the usual recommendation and it is good code, but it is a
+//    JUCE module: adding it means adding JUCE_MODULE_AVAILABLE_melatonin_blur=1
+//    to erra_add_engine_library(), which recompiles the whole vital engine to buy
+//    an effect used on ~350x100 pixels. Its CachedBlur also blurs 1:1, i.e. at
+//    exactly the size we do not need.
+//  * The panel is drawn *under text*, so precision is worthless and the image can
+//    be built once. A blur that recomputes while the user watches is precisely
+//    what the forum threads warn about.
+namespace frosted
+{
+    constexpr int   kPitch      = 13;      // the grid, in canvas pixels
+    constexpr float kGridAlpha  = 0.050f;
+    constexpr int   kTile       = 64;      // the grain tile
+    constexpr float kGrainAlpha = 0.050f;
+
+    // Every fourth line is wider and a little brighter, the way ruled paper and
+    // every scope graticule is drawn. It is not decoration: the panel blurs a
+    // copy of this backdrop, and a 1px line every 13px cannot survive any blur
+    // worth the name. Simulated through the same four-pass box blur, that grid
+    // keeps 18% of its 11 levels at radius 1 and nothing at all from radius 2 up
+    // - so on a fine grid the panel measured 1.0 of contrast against the log's
+    // 11.3 and read as a plain inset rectangle, however correct the blur was.
+    // The coarse lines keep ~4 levels at radius 2, which is what makes "crisp
+    // outside, soft inside" legible.
+    constexpr int   kMajor      = kPitch * 4;
+    constexpr int   kMajorW     = 3;
+    constexpr float kMajorAlpha = 0.060f;
+
+    inline juce::Colour base() { return juce::Colour (0xff1b1e21); }
+
+    // Built once, from a fixed seed. A backdrop whose speckle was regenerated
+    // every time a message arrived would crawl, and a crawling background under
+    // a log is the one thing worse than a flat one.
+    inline const juce::Image& grain()
+    {
+        static const juce::Image tile = []
+        {
+            juce::Image img (juce::Image::ARGB, kTile, kTile, true);
+            juce::Graphics g (img);
+            juce::Random rng (0x45525241);          // "ERRA"
+
+            for (int y = 0; y < kTile; ++y)
+                for (int x = 0; x < kTile; ++x)
+                {
+                    const auto n = rng.nextFloat();
+                    if (n < 0.62f)
+                        continue;                       // most pixels are bare
+
+                    g.setColour (juce::Colours::white.withAlpha (kGrainAlpha * (n - 0.62f) / 0.38f));
+                    g.fillRect (x, y, 1, 1);
+                }
+
+            return img;
+        }();
+
+        return tile;
+    }
+
+    // The backdrop as it appears at canvas position (originX, originY) - both
+    // patterns are anchored to the canvas and not to this rectangle, so the same
+    // function paints the log and the small image a panel samples and the two
+    // cannot drift apart into "the glass is the wrong shade".
+    inline void paint (juce::Graphics& g, int w, int h, int originX, int originY)
+    {
+        g.fillAll (base());
+
+        g.setColour (juce::Colours::white.withAlpha (kGridAlpha));
+        for (int x = -(((originX % kPitch) + kPitch) % kPitch); x < w; x += kPitch)
+            g.fillRect (x, 0, 1, h);
+        for (int y = -(((originY % kPitch) + kPitch) % kPitch); y < h; y += kPitch)
+            g.fillRect (0, y, w, 1);
+
+        g.setColour (juce::Colours::white.withAlpha (kMajorAlpha));
+        for (int x = -(((originX % kMajor) + kMajor) % kMajor); x < w; x += kMajor)
+            g.fillRect (x, 0, kMajorW, h);
+        for (int y = -(((originY % kMajor) + kMajor) % kMajor); y < h; y += kMajor)
+            g.fillRect (0, y, w, kMajorW);
+
+        const auto& tile = grain();
+        for (int y = -(((originY % kTile) + kTile) % kTile); y < h; y += kTile)
+            for (int x = -(((originX % kTile) + kTile) % kTile); x < w; x += kTile)
+                g.drawImageAt (tile, x, y);
+    }
+
+    // A running-sum box blur: the cost is O(pixels) and not O(pixels x radius),
+    // because moving the window by one pixel is two additions rather than a
+    // fresh sum. Applied twice per axis - two box passes approximate a Gaussian
+    // closely enough that a third is invisible here, and this is the expensive
+    // half of the feature.
+    //
+    // The image is opaque, so the three channels can be summed on their own.
+    // Blurring straight-alpha pixels channel by channel would fringe, and there
+    // are no alpha edges in a backdrop to fringe.
+    inline void blur (juce::Image& img, int radius)
+    {
+        if (radius < 1)
+            return;
+
+        const int w = img.getWidth(), h = img.getHeight();
+        if (w < 2 || h < 2)
+            return;
+
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readWrite);
+        const int div = 2 * radius + 1;
+        std::vector<juce::Colour> line ((size_t) juce::jmax (w, h));
+
+        auto passAxis = [&] (bool horizontal)
+        {
+            const int n = horizontal ? w : h;
+            const int outer = horizontal ? h : w;
+
+            for (int o = 0; o < outer; ++o)
+            {
+                for (int i = 0; i < n; ++i)
+                    line[(size_t) i] = horizontal ? bd.getPixelColour (i, o)
+                                                  : bd.getPixelColour (o, i);
+
+                int r = 0, g = 0, b = 0;
+                for (int i = -radius; i <= radius; ++i)
+                {
+                    const auto c = line[(size_t) juce::jlimit (0, n - 1, i)];
+                    r += c.getRed(); g += c.getGreen(); b += c.getBlue();
+                }
+
+                for (int i = 0; i < n; ++i)
+                {
+                    const juce::Colour out ((juce::uint8) (r / div),
+                                            (juce::uint8) (g / div),
+                                            (juce::uint8) (b / div));
+                    if (horizontal) bd.setPixelColour (i, o, out);
+                    else            bd.setPixelColour (o, i, out);
+
+                    const auto drop = line[(size_t) juce::jlimit (0, n - 1, i - radius)];
+                    const auto take = line[(size_t) juce::jlimit (0, n - 1, i + radius + 1)];
+                    r += take.getRed()   - drop.getRed();
+                    g += take.getGreen() - drop.getGreen();
+                    b += take.getBlue()  - drop.getBlue();
+                }
+            }
+        };
+
+        passAxis (true);
+        passAxis (false);
+        passAxis (true);
+        passAxis (false);
+    }
+}
+
 // ---- the chat log ---------------------------------------------------------
 //  A chat, not a console dump. Each line is a typed row - what you asked, the
 //  answer, the tool steps in between, notes and errors - and the type decides
@@ -37,7 +218,15 @@ namespace osui
 //  changes), so a long answer reads as a paragraph instead of one clipped
 //  line. Step rows are stored even while hidden: flipping the toggle relayouts
 //  rather than losing history.
-class AiLog : public juce::Component
+//
+//  A tool call is the one row that is more than a line of text, because it is
+//  the only event in the log with a beginning, an end, a duration and something
+//  of its own to show. So it gets a card: a caret, a state dot, the name and
+//  what it cost on one line, and, when opened, the arguments the model sent and
+//  what came back, on a frosted panel. The model's sentences are the answer; the
+//  card is the receipt.
+class AiLog : public juce::Component,
+              private juce::Timer
 {
 public:
     enum class Kind { you, ai, step, note, error };
@@ -52,7 +241,12 @@ public:
 
     void clear()
     {
+        // A row owns its animator, so dropping the rows drops the animations.
+        // Nothing is unregistered here on purpose: the updater holds only weak
+        // references, so a row that dies mid-animation takes its entry with it
+        // (see ~Row for why that matters).
         rows_.clear();
+        syncBreath();
         layout();
     }
 
@@ -63,10 +257,106 @@ public:
         auto row = std::make_unique<Row>();
         row->kind = kind;
         row->text = text;
-        canvas_.addAndMakeVisible (*row);
-        rows_.push_back (std::move (row));
+        addRow (std::move (row));
+    }
+
+    // Appends to the row already on screen instead of starting a new one.
+    //
+    // This is what a streaming answer needs: it arrives a few words at a time,
+    // and a row per fragment would read as a column of single words. A row is
+    // re-measured only when its width changes, and a row being extended keeps
+    // the width it was given - so the layout has to be told, or the new text
+    // would be laid out against nothing and never appear.
+    void extendLast (const juce::String& more)
+    {
+        if (rows_.empty() || rows_.back()->kind != Kind::ai)
+        {
+            append (Kind::ai, more);
+            return;
+        }
+
+        rows_.back()->text += more;
+        rows_.back()->builtAtWidth = -1.0f;
         layout();
         stickToBottom();
+    }
+
+    // ---- tool cards ---------------------------------------------------------
+    //
+    // One tool call is two calls here and one row on screen: the second edits
+    // what the first created rather than adding a line under it, because a call
+    // and its outcome are one event, and two rows would say "the model asked"
+    // twice with an arrow in the middle.
+    //
+    // Why two at all: time. Most tools answer in well under a millisecond, so
+    // their card is created and completed inside a single drain of the page's
+    // queue and is only ever painted in its finished state - the running state
+    // costs nothing to have. The ones that take seconds (sound generation, a
+    // spectrum analysis, a preset scan) are what it is for: the card is on
+    // screen while the work is happening, with the arguments the model sent
+    // already visible, instead of the page going quiet and then printing a
+    // result with no account of where it came from.
+    void beginTool (const juce::String& name, const juce::String& args)
+    {
+        auto row = std::make_unique<Row>();
+        row->kind = Kind::step;
+        row->toolName = name;
+        row->toolArgs = args;
+        row->running = true;
+        row->expanded = true;
+        row->expandT = 1.0f;          // a card born open has nothing to reveal
+        row->text = name;             // what a plain step line would have said
+
+        // One open card at a time. The panel is ~440px tall and the newest card
+        // is the one being watched; cards left open behind it would push it off
+        // the bottom, which would make watching the run impossible.
+        if (! keepCardsOpen())
+            for (auto& r : rows_)
+                if (r->isCard() && ! r->running)
+                    r->animateTo (false);
+
+        addRow (std::move (row));
+    }
+
+    void finishTool (const juce::String& name, const juce::String& brief, int millis,
+                     bool failed, const juce::String& result)
+    {
+        Row* card = (! rows_.empty() && rows_.back()->isCard() && rows_.back()->running)
+                        ? rows_.back().get() : nullptr;
+
+        if (card == nullptr)
+        {
+            // Nothing open to close: the page was cleared mid-call, or the call
+            // outlived the turn that started it. The work did happen, so it
+            // gets a card of its own rather than a silence.
+            auto row = std::make_unique<Row>();
+            row->kind = Kind::step;
+            row->toolName = name.isNotEmpty() ? name : juce::String ("tool");
+            addRow (std::move (row));
+            card = rows_.back().get();
+        }
+
+        card->running = false;
+        card->failed = failed;
+        card->toolBrief = brief;
+        card->toolResult = result;
+        card->millis = millis;
+
+        // Open if it was on screen long enough to be read, or if it failed: a
+        // card that flicked open and shut around a 2ms clamp would be movement
+        // without information, while a failure is the one thing worth showing
+        // without being asked.
+        //
+        // The card animates open rather than appearing open, and that is the
+        // only place the 150ms is ever seen: beginTool sets a fresh card's
+        // progress straight to 1, because a card that is born running is already
+        // showing everything it has and has no earlier state to come from.
+        card->animateTo (keepCardsOpen() || failed || millis >= kStayOpenMs);
+
+        layout();
+        stickToBottom();
+        syncBreath();
+        card->repaint();              // same bounds, different text
     }
 
     void setShowSteps (bool on)
@@ -81,7 +371,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff1b1e21));
+        g.fillAll (frosted::base());
     }
 
     void resized() override
@@ -94,6 +384,100 @@ public:
     }
 
 private:
+    // A card's left gutter, and the two marks that live in it. The caret is
+    // drawn rather than typed for the same reason FoldCaret is: the theme has
+    // one font, and this is a glyph with states rather than a character. The
+    // shape says open or closed; the colour says how it went.
+    static constexpr int kCardIndent = 30;
+    static constexpr int kCaretW = 11;
+    static constexpr int kDotD = 5;
+
+    // The frosted panel. kGlassBleed is the ring the blur is allowed to read
+    // past the panel's edge, so it has to be at least the radius or the border
+    // sees clamped pixels - which is the artefact the margin exists to avoid.
+    // They are separate numbers because the radius wants to be small: radius 2
+    // keeps the coarse grid lines at ~4 levels, radius 4 keeps nothing of them.
+    static constexpr int kGlassBleed = 4;
+    static constexpr int kGlassBlur = 2;
+    static constexpr float kGlassCorner = 5.0f;
+
+    // A card that finished inside this was never seen running: both of its
+    // queue lines drain in the same 1/15s tick, so the first state it is ever
+    // painted in is "done". Opening it would be a card that appeared already
+    // open, pushing the answer it belongs to off the bottom of a panel that is
+    // only ~440px tall, to show arguments nobody waited for.
+    static constexpr int kStayOpenMs = 400;
+
+    // How long the drawer takes. Short on purpose: the plugin shares a frame
+    // budget with the host, the JUCE forum's warning about plugins with a
+    // permanent animation is real, and an open/close is the only movement in
+    // here that is worth any of it.
+    static constexpr double kExpandMs = 150.0;
+
+    // The running mark's breath. Driven off the clock rather than by an
+    // animator - one timer for the log while a tool is in flight, the same shape
+    // ThinkingDots already uses below, instead of one vblank callback per card.
+    static constexpr int kPulseHz = 24;
+
+    // A reveal is a state a test cannot reliably click its way into. This build's
+    // window in the capture environment takes neither a posted WM_LBUTTONDOWN nor
+    // a real cursor click - measured against the previously installed exe too, so
+    // it is the environment rather than anything in here - and even where it did,
+    // the drawer runs for 150ms and a shot lands wherever it lands. So
+    // ERRA_SYNTH_AI_KEEPOPEN holds every finished card open, and
+    // ERRA_SYNTH_AI_EXPAND_MS stretches the animation until a burst can catch it
+    // in flight. Display only, the contract ERRA_SYNTH_TAB and ERRA_SYNTH_AI_SEND
+    // already keep: a state you cannot reliably reach by hand is a state you
+    // should be able to ask for.
+    static bool keepCardsOpen()
+    {
+        static const bool keep = std::getenv ("ERRA_SYNTH_AI_KEEPOPEN") != nullptr;
+        return keep;
+    }
+
+    static double expandMs()
+    {
+        static const double ms = []
+        {
+            if (const char* s = std::getenv ("ERRA_SYNTH_AI_EXPAND_MS"))
+                return juce::jmax (1.0, juce::String (s).getDoubleValue());
+            return kExpandMs;
+        }();
+        return ms;
+    }
+
+    // Declared here, ahead of Row, because Row's own methods call them and a
+    // nested class referring to members of its enclosing class that are declared
+    // later is a corner of the language MSVC has been known to disagree about.
+    //
+    // Every animator goes through one updater and unregisters itself when it
+    // finishes. The JUCE demo does that removal by hand and it matters: an
+    // updater keeps a finished animator in its queue and calls update() on it
+    // every vblank for as long as it is registered - i.e. once per card the user
+    // has ever opened.
+    void runAnimation (std::optional<juce::Animator>& slot, juce::ValueAnimatorBuilder builder)
+    {
+        forgetAnimations (slot);
+
+        slot = builder.build();
+        slot->start();
+
+        // The completion callback takes a strong reference on purpose: the
+        // updater stores only a weak one, so without it the animator could be
+        // collected while the updater is still iterating. ~Row takes the
+        // registration back before it dies, which is what breaks the cycle.
+        updater_.addAnimator (*slot, [this, anim = *slot] { updater_.removeAnimator (anim); });
+    }
+
+    void forgetAnimations (std::optional<juce::Animator>& slot)
+    {
+        if (slot.has_value())
+        {
+            updater_.removeAnimator (*slot);
+            slot.reset();
+        }
+    }
+
     struct Row : public juce::Component
     {
         Kind kind = Kind::ai;
@@ -101,6 +485,78 @@ private:
         juce::TextLayout layout;
         float builtAtWidth = -1.0f;
 
+        // A tool card, when the name is set. An empty name means an ordinary
+        // step line, which is what append (Kind::step, ...) still produces.
+        juce::String toolName, toolArgs, toolBrief, toolResult;
+        int millis = -1;
+        bool running = false, failed = false, expanded = false, hover = false;
+
+        juce::TextLayout argsLayout, resultLayout;
+        int headH = 0, argsH = 0, resultH = 0;
+        std::function<void()> onToggle, onGeometryChanged;
+
+        // 0 = closed, 1 = fully open, and everything the open does is a function
+        // of it: the row's height, the caret's angle, how much of the panel is
+        // showing. One number rather than three animations that happen to run
+        // together is what makes it read as a single gesture.
+        float expandT = 0.0f;
+        std::optional<juce::Animator> expand_;
+        AiLog* owner = nullptr;
+
+        // The frosted panel, and the geometry it was built for. Built on demand
+        // and cached by that rectangle - see buildGlass.
+        juce::Image glass_;
+        juce::Rectangle<int> glassFor_;
+
+        ~Row() override
+        {
+            // The updater's completion callback holds a shared reference to the
+            // animation, so an animator outlives its row unless it is taken back
+            // here - and it would then keep calling a value-changed lambda whose
+            // `this` is gone. Unregistering drops that reference first.
+            if (owner != nullptr)
+                owner->forgetAnimations (expand_);
+        }
+
+        bool isCard() const { return kind == Kind::step && toolName.isNotEmpty(); }
+
+        // A card's height, right now. Everything the detail block contains is
+        // laid out at its final position and simply clipped by the row's bounds
+        // while it is smaller - which is what makes the open a drawer rather than
+        // a reflow, and what lets the panel be built once for the full height and
+        // never rebuilt while the animation runs.
+        int detailFull() const { return argsH + 3 + resultH; }
+
+        // How many pixels of that the drawer has actually opened, in whole
+        // pixels, and the one number the height, the clip and the panel all read.
+        //
+        // Which of them asked is what went wrong first. paintDetail asked whether
+        // expandT was greater than zero, while the height asked what it rounded
+        // to - so a card whose animation ended a hair above zero, which is what
+        // an easing curve that lands on 1.0 eventually does in float, kept a live
+        // paintDetail over a row that had no room for it. The whole detail block
+        // was then drawn and clipped to the row, leaving the tops of the args and
+        // result glyphs peeking out under a card that otherwise looked closed,
+        // and it stayed that way: measured 4s after the turn, the sliver was
+        // still there. Rounding once makes "is there room" and "should I draw"
+        // the same question.
+        int revealed() const
+        {
+            if (! isCard())
+                return 0;
+            return juce::jmax (0, (int) std::lround ((float) detailFull() * expandT));
+        }
+
+        int heightNow() const
+        {
+            if (! isCard())
+                return headH + 6;
+            return headH + 6 + revealed();
+        }
+
+        // The header, and - for a card that is open - the two blocks under it.
+        // All three are built together because the row's height depends on all
+        // three, and the row is the only thing that knows them.
         void build (float width)
         {
             juce::AttributedString s;
@@ -110,25 +566,361 @@ private:
                                             juce::FontOptions (15.0f, juce::Font::bold));
                                   break;
                 case Kind::ai:    s.append (text, juce::FontOptions (15.0f));       break;
-                case Kind::step:  s.append (juce::String::fromUTF8 ("\xC2\xB7 ") + text, // middle dot
-                                            juce::FontOptions (11.5f));             break;
+                case Kind::step:  appendStep (s);                                   break;
                 case Kind::note:  s.append (text, juce::FontOptions (12.5f));       break;
                 case Kind::error: s.append (text, juce::FontOptions (13.5f));       break;
             }
-            s.setColour (colourOf (kind));
+            s.setColour (colourOf (kind, failed));
             s.setLineSpacing (kind == Kind::ai ? 4.0f : 2.0f);
-            layout.createLayout (s, width);
+
+            // A card's header starts after the caret and the dot, so it wraps
+            // 30px earlier than a plain row of the same width.
+            layout.createLayout (s, isCard() ? juce::jmax (40.0f, width - (float) kCardIndent)
+                                             : width);
+            headH = (int) std::ceil (layout.getHeight());
+            argsH = resultH = 0;
+
+            // Measured while closing as well as while open, or the block would
+            // be torn out of the measured height the instant the fold starts and
+            // the drawer would close onto nothing: the text would vanish on frame
+            // one and the row would then shrink around an empty gap.
+            if (isCard() && (expanded || revealed() > 0))
+            {
+                argsH = buildDetail (argsLayout, "args", toolArgs, width, failed);
+                resultH = buildDetail (resultLayout, "result", toolResult, width, failed);
+            }
+
             builtAtWidth = width;
+        }
+
+        // One labelled block of the detail area. Returns the height it needs so
+        // the row can size itself, rather than the caller keeping a second copy
+        // of the line height and of how far the text wrapped.
+        static int buildDetail (juce::TextLayout& tl, const char* label,
+                                const juce::String& body, float width, bool failed)
+        {
+            juce::AttributedString a;
+            a.append (juce::String (label) + "   ", juce::FontOptions (10.5f),
+                      kBodyText.withAlpha (0.30f));
+            a.append (body.isEmpty() ? juce::String ("-") : body, juce::FontOptions (11.0f),
+                      failed ? kDanger.withAlpha (0.85f) : kBodyText.withAlpha (0.50f));
+            a.setLineSpacing (2.0f);
+            tl.createLayout (a, juce::jmax (40.0f, width - (float) kCardIndent - 8.0f));
+            return (int) std::ceil (tl.getHeight());
+        }
+
+        // What ran, what it cost, what came of it - one line, and all three
+        // stay when the card is closed. None of the three can be guessed from
+        // the other two, and the reason to close a card is to see the answer
+        // around it, not to lose track of which tool produced it.
+        void appendStep (juce::AttributedString& s)
+        {
+            if (! isCard())
+            {
+                s.append (juce::String::fromUTF8 ("\xC2\xB7 ") + text, // middle dot
+                          juce::FontOptions (11.5f));
+                return;
+            }
+
+            s.append (toolName, juce::FontOptions (11.5f),
+                      failed ? kDanger.withAlpha (0.92f) : kBodyText.withAlpha (0.80f));
+
+            if (millis >= 0)
+                s.append ("   " + juce::String (millis) + " ms",
+                          juce::FontOptions (10.5f), kBodyText.withAlpha (0.34f));
+
+            // Nothing to say and nothing happening: no arrow either. An arrow
+            // with an empty brief on the other side of it is worse than the
+            // silence it was meant to fill - it reads as a result that failed
+            // to print.
+            if (running || toolBrief.isNotEmpty())
+                s.append (juce::String::fromUTF8 ("   \xE2\x86\x92   ")   // arrow
+                              + (running ? juce::String ("running") : toolBrief),
+                          juce::FontOptions (11.5f),
+                          failed ? kDanger
+                                 : (running ? kAccentVoice.base.withAlpha (0.85f)
+                                            : kBodyText.withAlpha (0.48f)));
         }
 
         void paint (juce::Graphics& g) override
         {
-            layout.draw (g, getLocalBounds().toFloat());
+            const auto r = getLocalBounds();
+            const auto head = r.withHeight (headH);
+
+            if (! isCard())
+            {
+                layout.draw (g, r.toFloat());
+                return;
+            }
+
+            const float cy = layout.getNumLines() > 0
+                                 ? layout.getLine (0).getLineBounds().getCentreY() : 8.0f;
+
+            // The whole row is the hit area, not the 11px triangle, so the
+            // hover has to say so: it brightens the card rather than the caret.
+            if (hover && ! running)
+            {
+                g.setColour (kBodyText.withAlpha (0.05f));
+                g.fillRoundedRectangle (r.toFloat().reduced (0.0f, 1.0f), 3.0f);
+            }
+
+            drawCaret (g, cy);
+            drawStateDot (g, cy);
+
+            if (revealed() > 0)
+                paintDetail (g);
+
+            layout.draw (g, head.withTrimmedLeft (kCardIndent).toFloat());
+        }
+
+        // One triangle, rotated by the same progress value that drives the
+        // height and the panel. The two shapes the old code switched between are
+        // gone: a caret that changes shape is a caret that changes shape, and a
+        // caret that turns is a lever being pulled.
+        void drawCaret (juce::Graphics& g, float cy) const
+        {
+            const float cx = (float) kCaretW * 0.5f;
+
+            juce::Path caret;
+            caret.addTriangle (cx - 2.0f, cy - 4.5f, cx - 2.0f, cy + 4.5f, cx + 3.5f, cy);
+            caret.applyTransform (juce::AffineTransform::rotation (
+                                      expandT * juce::MathConstants<float>::halfPi, cx, cy));
+
+            g.setColour (caretColour());
+            g.fillPath (caret);
+        }
+
+        // Filled while it runs, hollow once it is over, hollow in red if it
+        // failed. This is the mark that still reads when the card is closed and
+        // the caret is doing nothing but pointing right.
+        void drawStateDot (juce::Graphics& g, float cy) const
+        {
+            const float dx = (float) kCaretW + 5.0f;
+            const float top = cy - (float) kDotD * 0.5f;
+
+            if (! running)
+            {
+                g.setColour (stateColour());
+                g.drawEllipse (dx, top, (float) kDotD, (float) kDotD, 1.0f);
+                return;
+            }
+
+            // A ring expanding out of it on the same breath. A dot that only
+            // fades is a dot that could be a rendering fault; a dot with a ring
+            // has no other reading than "working".
+            const float a = 0.40f + 0.60f * pulse();
+
+            g.setColour (kAccentVoice.base.withAlpha (a));
+            g.fillEllipse (dx, top, (float) kDotD, (float) kDotD);
+            g.setColour (kAccentVoice.base.withAlpha (a * 0.30f));
+            g.drawEllipse (dx - 2.0f, top - 2.0f, (float) kDotD + 4.0f, (float) kDotD + 4.0f, 1.0f);
+        }
+
+        // A cosine off the wall clock, so there is no phase to keep anywhere and
+        // no state that can go stale while the page is hidden behind a tab.
+        float pulse() const
+        {
+            constexpr double kPeriodMs = 1100.0;
+            const double t = juce::Time::getMillisecondCounterHiRes() / kPeriodMs;
+            return (float) (0.5 - 0.5 * std::cos (t * juce::MathConstants<double>::twoPi));
+        }
+
+        // ---- the panel ------------------------------------------------------
+        //
+        // Where the frosted block goes: the detail area, widened by a little on
+        // the left so the rule sits inside it rather than on its edge. Empty
+        // whenever there is nothing to show, which is what makes every caller
+        // here free to ask without checking first.
+        juce::Rectangle<int> glassArea() const
+        {
+            // `expanded || revealed() > 0` and not just `expanded`: while the
+            // drawer is closing the panel is still on screen, and asking only
+            // whether it is *meant* to be open would pop it out on the first
+            // frame of the close.
+            if (! isCard() || ! (expanded || revealed() > 0) || detailFull() <= 0)
+                return {};
+
+            const int x = kCardIndent - 14;
+            const int w = getWidth() - x - 6;
+            if (w <= 16)
+                return {};
+
+            return { x, headH + 1, w, detailFull() + 4 };
+        }
+
+        // Once per geometry - on the open, on a width change, on a move. Never
+        // per frame: the animation clips this image rather than rebuilding it,
+        // which is the one decision that makes the effect affordable at all.
+        void buildGlass()
+        {
+            const auto area = glassArea();
+
+            if (area == glassFor_ && glass_.isValid())
+                return;
+
+            glassFor_ = area;
+            glass_ = {};
+
+            if (area.isEmpty())
+                return;
+
+            // The ring the blur reads past the panel's own edge. Without it the
+            // border would be blurred against whatever the image clamps to, and a
+            // hairline of the wrong shade is the one artefact a frosted panel
+            // cannot hide.
+            const auto padded = area.expanded (kGlassBleed);
+            glass_ = juce::Image (juce::Image::ARGB,
+                                  padded.getWidth(), padded.getHeight(), true);
+
+            {
+                juce::Graphics g (glass_);
+                // Authored at the panel's position on the canvas, so the grid
+                // lines up across the panel's edge and there is no seam.
+                frosted::paint (g, padded.getWidth(), padded.getHeight(),
+                                padded.getX() + getX(), padded.getY() + getY());
+            }
+
+            frosted::blur (glass_, kGlassBlur);
+        }
+
+        void paintDetail (juce::Graphics& g)
+        {
+            const auto area = glassArea();
+            if (area.isEmpty())
+                return;
+
+            buildGlass();
+
+            juce::Path shape;
+            shape.addRoundedRectangle (area.toFloat(), kGlassCorner);
+
+            {
+                juce::Graphics::ScopedSaveState save (g);
+                g.reduceClipRegion (shape);
+
+                if (glass_.isValid())
+                    g.drawImage (glass_, area.expanded (kGlassBleed).toFloat(),
+                                 juce::RectanglePlacement::stretchToFit);
+
+                // Glass is a blur with a thickness, and the tint is where the
+                // card's own state reaches the surface: a failed card's panel is
+                // very slightly red, a running one very slightly violet. The same
+                // information the dot carries, at the size of the panel instead of
+                // the size of a full stop - which is what stops the two being
+                // redundant.
+                g.setColour (frosted::base().withAlpha (0.30f));
+                g.fillPath (shape);
+                g.setColour (stateColour().withAlpha (0.05f));
+                g.fillPath (shape);
+
+                // The light catch along the top edge. This is the part that stops
+                // a rounded rectangle from reading as a hole cut in the log.
+                const auto top = (float) area.getY();
+                g.setGradientFill (juce::ColourGradient (
+                                       juce::Colours::white.withAlpha (0.06f * expandT),
+                                       (float) area.getCentreX(), top,
+                                       juce::Colours::transparentWhite,
+                                       (float) area.getCentreX(), top + 11.0f, false));
+                g.fillRect (area.withHeight (11));
+            }
+
+            // A rule down the left of the detail block, so the arguments and the
+            // result read as belonging to the line above them rather than to the
+            // answer below.
+            g.setColour (kBorder.withAlpha (0.7f * expandT));
+            g.fillRect ((float) (kCardIndent - 11), (float) (headH + 2), 2.0f,
+                        (float) detailFull());
+
+            // The hairline last, so the sheen sits inside it.
+            g.setColour (kBorder.withAlpha (0.55f * expandT));
+            g.strokePath (shape, juce::PathStrokeType (1.0f));
+
+            auto body = getLocalBounds().withTrimmedTop (headH + 2).withHeight (detailFull())
+                         .withTrimmedLeft (kCardIndent).withTrimmedRight (8);
+            argsLayout.draw (g, body.removeFromTop (argsH).toFloat());
+            body.removeFromTop (3);
+            resultLayout.draw (g, body.removeFromTop (resultH).toFloat());
+        }
+
+        // Opening and closing in one place, and always from wherever the panel
+        // currently is - so closing a card that is still opening reverses from
+        // the halfway point instead of snapping to the end and then starting.
+        void animateTo (bool open)
+        {
+            expanded = open;
+            builtAtWidth = -1.0f;      // the detail blocks go with the fold
+
+            const float target = open ? 1.0f : 0.0f;
+
+            if (owner == nullptr || juce::approximatelyEqual (expandT, target))
+            {
+                expandT = target;
+                return;
+            }
+
+            const float from = expandT;
+
+            owner->runAnimation (expand_,
+                                 juce::ValueAnimatorBuilder{}
+                                     .withDurationMs (expandMs())
+                                     .withEasing (juce::Easings::createEaseOut())
+                                     .withValueChangedCallback ([this, from, target] (float v)
+                                     {
+                                         expandT = from + (target - from) * v;
+                                         if (onGeometryChanged != nullptr)
+                                             onGeometryChanged();
+                                     }));
+        }
+
+        juce::Colour stateColour() const
+        {
+            if (failed)  return kDanger;
+            if (running) return kAccentVoice.base.withAlpha (0.90f);
+            return kBodyText.withAlpha (0.34f);
+        }
+
+        juce::Colour caretColour() const
+        {
+            if (failed)  return kDanger.withAlpha (0.90f);
+            if (running) return kAccentVoice.base.withAlpha (0.75f);
+            return kBodyText.withAlpha (hover ? 0.62f : 0.40f);
+        }
+
+        // Anywhere on the row, not only on the triangle: an 11px marker is a
+        // thing to aim at, and the card is what opens.
+        void mouseDown (const juce::MouseEvent&) override
+        {
+            if (onToggle != nullptr)
+                onToggle();
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override
+        {
+            if (isCard())
+            {
+                hover = true;
+                repaint();
+            }
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hover)
+            {
+                hover = false;
+                repaint();
+            }
         }
     };
 
-    static juce::Colour colourOf (Kind kind)
+    static juce::Colour colourOf (Kind kind, bool failed)
     {
+        // A step that failed is the one case where a card's colour is decided
+        // by the outcome rather than by the kind: the point of turning red is
+        // that it is visible from across the list.
+        if (failed && (kind == Kind::step || kind == Kind::error))
+            return kDanger;
+
         switch (kind)
         {
             case Kind::you:   return kAccentVoice.base;
@@ -138,6 +930,64 @@ private:
             case Kind::error: return kDanger;
         }
         return kBodyText;
+    }
+
+    // Takes ownership, wires the click and the resize, and lays out - the things
+    // every new row needs, so no caller can add one and forget one.
+    void addRow (std::unique_ptr<Row> row)
+    {
+        Row* raw = row.get();
+        raw->owner = this;
+        raw->onToggle = [this, raw] { toggle (raw); };
+        // Every frame the drawer moves, the rows under it move too, so the log
+        // has to be relaid out. This is setBounds, not re-wrapping: a row only
+        // re-measures its text when its width changes.
+        raw->onGeometryChanged = [this] { layout(); stickToBottom(); };
+        canvas_.addAndMakeVisible (*raw);
+        rows_.push_back (std::move (row));
+        layout();
+        stickToBottom();
+        syncBreath();
+    }
+
+    void toggle (Row* row)
+    {
+        // A card that is still running is already showing everything it has,
+        // and has nothing to open onto yet.
+        if (row == nullptr || ! row->isCard() || row->running)
+            return;
+
+        row->animateTo (! row->expanded);
+        layout();
+    }
+
+    // The breath is on only while a card is actually running, which is to say
+    // while a tool call is in flight - a bounded, user-started window, the same
+    // one ThinkingDots runs for, and nothing at all the rest of the time.
+    void syncBreath()
+    {
+        bool want = false;
+        for (auto& r : rows_)
+            want = want || r->running;
+
+        if (want == breathOn_)
+            return;
+
+        breathOn_ = want;
+        want ? startTimerHz (kPulseHz) : stopTimer();
+    }
+
+    void timerCallback() override
+    {
+        // Hidden is not gone: a generation keeps running behind another tab.
+        // Skipping the repaint is the whole fix - the timer is bounded by the
+        // tool call, so this is a no-op for as long as one is in flight.
+        if (! isShowing())
+            return;
+
+        for (auto& r : rows_)
+            if (r->running)
+                r->repaint();
     }
 
     void layout()
@@ -154,11 +1004,21 @@ private:
             row->setVisible (true);
             if (row->builtAtWidth != (float) w)
                 row->build ((float) w);
-            const int h = (int) std::ceil (row->layout.getHeight()) + 6;
+
+            // An open card is its header plus as much of the detail block as the
+            // drawer has revealed, and only the row knows those numbers - so the
+            // height is asked for here rather than recomputed from the text,
+            // which is what the wrapping already did once.
+            const int h = row->heightNow();
             row->setBounds (10, y, w, h);
             y += h + 4;
         }
-        canvas_.setSize (w + 10, y + 6);
+
+        // The backdrop covers the whole viewport, not just the rows. A canvas
+        // that stopped at the last row would leave everything under it on the
+        // log's own flat fill, and a panel further up would be sampling a texture
+        // that is not there.
+        canvas_.setSize (w + 10, juce::jmax (y + 6, viewport_.getMaximumVisibleHeight()));
     }
 
     void stickToBottom()
@@ -167,10 +1027,26 @@ private:
                                                     - viewport_.getMaximumVisibleHeight()));
     }
 
+    // The scrolling surface, and the only thing in here that paints the
+    // backdrop. It is a component rather than a plain fill because the panel's
+    // blur has to have something to erase, and because both have to scroll with
+    // the text they belong to.
+    struct Backdrop : public juce::Component
+    {
+        void paint (juce::Graphics& g) override
+        {
+            frosted::paint (g, getWidth(), getHeight(), 0, 0);
+        }
+    };
+
+    // Declared before the rows on purpose: a row unregisters its animations from
+    // this updater on the way out, so it has to outlive them.
+    juce::VBlankAnimatorUpdater updater_ { this };
     juce::Viewport viewport_;
-    juce::Component canvas_;
+    Backdrop canvas_;
     std::vector<std::unique_ptr<Row>> rows_;
     bool showSteps_ = false;
+    bool breathOn_ = false;
 };
 //
 // The endpoint is an OpenAI-compatible /chat/completions URL. A local
@@ -217,6 +1093,296 @@ public:
     bool hitTest (int, int) override { return true; }
 };
 
+// The first thing a new user reads, and the only place that says the page needs
+// a model they have to supply. Three lines of monospace in a panel, no buttons:
+// the buttons that answer it are the provider row directly above, so the panel
+// does not need any of its own.
+//
+// It hides itself the moment an endpoint is typed, which is the point - a hint
+// that stays after it has been taken is a nag.
+class ConnectionHint : public juce::Component
+{
+public:
+    void paint (juce::Graphics& g) override
+    {
+        if (! hint_.shown)
+            return;
+
+        auto r = getLocalBounds().toFloat();
+        g.setColour (kWidgetBg.withAlpha (0.55f));
+        g.fillRoundedRectangle (r, 5.0f);
+        g.setColour (kBorder.withAlpha (0.8f));
+        g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+
+        r = r.reduced (10.0f, 8.0f);
+
+        g.setColour (kHeadingText.withAlpha (0.92f));
+        g.setFont (valueFont (12.5f));
+        g.drawText (juce::String (hint_.title), r.removeFromTop (17.0f),
+                    juce::Justification::centredLeft, true);
+
+        // The body is fixed text and is laid out line by line rather than
+        // wrapped: it contains a command, and a command that reflows with the
+        // window width stops being copyable.
+        g.setColour (kBodyText.withAlpha (0.72f));
+        g.setFont (labelFont (11.5f));
+        const juce::String body (hint_.body);
+        int y = r.getY();
+        for (const auto& line : juce::StringArray::fromLines (body))
+        {
+            // Anything indented is the command; the same string, told apart by
+            // its own leading spaces, needs no second field to say which it is.
+            // It is drawn in the value face rather than a monospace one because
+            // the theme has no monospace and inventing a second font family for
+            // one line would be the only place in the plugin that used it.
+            const bool isCommand = line.startsWith ("    ") && line.trim().isNotEmpty();
+            g.setColour (isCommand ? kAccentVoice.base.withAlpha (0.95f)
+                                   : kBodyText.withAlpha (0.72f));
+            g.setFont (isCommand ? valueFont (11.5f) : labelFont (11.5f));
+            g.drawText (line, r.getX(), y, r.getWidth(), 15, juce::Justification::centredLeft, true);
+            y += 15;
+            if (y > r.getBottom() - 2)
+                break;
+        }
+    }
+
+    // The panel is exactly as tall as its own text, so the caller can lay it out
+    // without keeping a second copy of the line height.
+    static int heightFor (const osai::FirstRunHint& h)
+    {
+        if (! h.shown)
+            return 0;
+        return 16 + 17 + 6 + juce::StringArray::fromLines (juce::String (h.body)).size() * 15;
+    }
+
+    void set (const osai::FirstRunHint& h)
+    {
+        const bool changed = h.shown != hint_.shown
+                             || h.title != hint_.title
+                             || h.body != hint_.body;
+        hint_ = h;
+        setVisible (h.shown);
+        if (changed)
+            repaint();
+    }
+
+private:
+    osai::FirstRunHint hint_;
+};
+
+// A dialect badge used to stand where the dropdown's right-hand side is now.
+// It printed dialectName() for the address in the field, which made picking
+// "gemini" say gemini three times - in the box, in the badge, and again in the
+// note - at a cost of 128px on every row. What it covered that nothing else
+// does is a hand-typed address containing "claude" or "gemini" being read as
+// Anthropic or Gemini while the note still calls it OpenAI-compatible. That was
+// judged not worth the pixels; the dropdown already names what was picked.
+// Removed 2026-10-02.
+
+// A ComboBox that also reports a right-click.
+//
+// The saved connections need a way out of the list, and a third button in the
+// row would compete for the width the dropdown was introduced to save. A
+// right-click on the list is where a list's own entries are edited, and it
+// costs no pixels at all.
+class ConnectionBox : public juce::ComboBox
+{
+public:
+    std::function<void()> onRightClick;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            if (onRightClick)
+                onRightClick();
+            return;
+        }
+        juce::ComboBox::mouseDown (e);
+    }
+};
+
+// Where the page talks, chosen from a list rather than from a row of buttons.
+//
+// The buttons this replaces were one per provider and split the row between
+// them, so the row got narrower with every provider added - six of them would
+// be unreadable - and the list could only grow by editing C++ and rebuilding.
+// What is here instead is one dropdown of named addresses: the built-ins from
+// the provider header, plus whatever the user has saved. A dropdown has one
+// width no matter how many entries it holds, which is the whole point.
+//
+// It never carries the key: a key is the user's, and a preset that filled one
+// in would either be someone else's or a placeholder that fails worse than an
+// empty field does.
+class PresetRow : public juce::Component
+{
+public:
+    // One line of the list. `builtin` decides whether it can be forgotten:
+    // the shipped entries are code, and forgetting one would only bring it back
+    // on the next launch.
+    struct Entry
+    {
+        juce::String label, baseUrl, model, note;
+        bool builtin = false;
+        bool needsKey = false;
+    };
+
+    std::function<void (const Entry&)> onPick;
+    std::function<void()> onTest;
+    std::function<void()> onSave;
+    std::function<void (const juce::String&)> onForget;   // by address
+
+    PresetRow()
+    {
+        // Item 1 is always "custom": it is what the box shows when the address
+        // in the field is not one of the entries, so a hand-typed address reads
+        // as itself rather than as whatever was picked last.
+        box_.addItem ("custom - type an address below", 1);
+        box_.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff1b1e21));
+        box_.setColour (juce::ComboBox::outlineColourId, kBorder);
+        box_.setColour (juce::ComboBox::textColourId, kBodyText);
+        box_.setColour (juce::ComboBox::arrowColourId, kAccentVoice.base);
+        box_.setColour (juce::ComboBox::focusedOutlineColourId, kAccentVoice.base.withAlpha (0.6f));
+        box_.setTooltip (kCustomNote);
+        box_.onChange = [this]
+        {
+            const int i = box_.getSelectedId() - 2;
+            if (syncing_ || i < 0 || i >= (int) entries_.size())
+                return;                   // "custom" is a label, not a choice
+            if (onPick)
+                onPick (entries_[(size_t) i]);
+        };
+        box_.onRightClick = [this] { showForgetMenu(); };
+        addAndMakeVisible (box_);
+
+        addAndMakeVisible (save_);
+        save_.setButtonText ("SAVE");
+        save_.setTooltip ("Keep this address in the list, under its own name");
+        save_.onClick = [this] { if (onSave) onSave(); };
+
+        addAndMakeVisible (test_);
+        test_.setButtonText ("TEST");
+        test_.setTooltip ("Send one tiny request to check the address answers");
+        test_.onClick = [this] { if (onTest) onTest(); };
+
+        note_.setFont (labelFont (11.5f));
+        note_.setColour (juce::Label::textColourId, kOffText);
+        note_.setJustificationType (juce::Justification::centredLeft);
+        note_.setInterceptsMouseClicks (false, false);
+        addAndMakeVisible (note_);
+    }
+
+    // Rebuilt rather than appended to: an entry can be saved or forgotten at
+    // any time, and a ComboBox id is a position - so the two have to be
+    // re-derived together or the ids end up pointing at the wrong rows.
+    void setEntries (std::vector<Entry> entries)
+    {
+        entries_ = std::move (entries);
+
+        syncing_ = true;
+        box_.clear (juce::dontSendNotification);
+        box_.addItem ("custom - type an address below", 1);
+        for (int i = 0; i < (int) entries_.size(); ++i)
+        {
+            const auto& e = entries_[(size_t) i];
+            box_.addItem (e.builtin ? e.label : e.label + "  (saved)", i + 2);
+        }
+        syncing_ = false;
+    }
+
+    // Which entry the address in the field belongs to, and what the list's
+    // tooltip says about it. Separate from setEntries because
+    // this one runs on every keystroke and only reads the list.
+    void setCurrentUrl (const juce::String& url)
+    {
+        int id = 1;
+        for (int i = 0; i < (int) entries_.size(); ++i)
+            if (entries_[(size_t) i].baseUrl == url)
+            {
+                id = i + 2;
+                break;
+            }
+
+        syncing_ = true;
+        box_.setSelectedId (id, juce::dontSendNotification);
+        syncing_ = false;
+
+        box_.setTooltip (id == 1 ? juce::String (kCustomNote) : entries_[(size_t) (id - 2)].note);
+
+        // The row's right-hand text follows the selection, because an empty
+        // stretch where a sentence belongs reads as a broken layout. It also
+        // means a connection test's verdict is cleared by the next edit of the
+        // address - which is right: the verdict was about the old one.
+        setNote (id == 1 ? juce::String (kCustomNote) : entries_[(size_t) (id - 2)].note, false);
+    }
+
+    void setNote (const juce::String& s, bool bad)
+    {
+        note_.setText (s, juce::dontSendNotification);
+        note_.setColour (juce::Label::textColourId, bad ? kDanger : kOffText);
+    }
+
+    void setBusy (bool on)
+    {
+        test_.setEnabled (! on);
+        test_.setButtonText (on ? "..." : "TEST");
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+
+        // Fixed widths, in this order, and nothing is split proportionally:
+        // that is what stops a seventh connection from narrowing the six before
+        // it, which is the failure the buttons had.
+        box_.setBounds (r.removeFromLeft (juce::jmin (196, r.getWidth())));
+        r.removeFromLeft (6);
+
+        test_.setBounds (r.removeFromRight (52));
+        r.removeFromRight (6);
+        save_.setBounds (r.removeFromRight (54));
+        r.removeFromRight (10);
+        note_.setBounds (r);
+    }
+
+private:
+    static constexpr const char* kCustomNote =
+        "any address the page does not already know is treated as OpenAI-compatible";
+
+    void showForgetMenu()
+    {
+        juce::PopupMenu menu;
+        juce::StringArray urls;          // parallel to the ids handed to the menu
+        for (int i = 0; i < (int) entries_.size(); ++i)
+        {
+            const auto& e = entries_[(size_t) i];
+            if (e.builtin)
+                continue;
+            menu.addItem (urls.size() + 1, "forget  " + e.label);
+            urls.add (e.baseUrl);
+        }
+
+        if (urls.isEmpty())
+            return;                      // nothing of the user's is in the list
+
+        // The address is captured by value and the component by SafePointer:
+        // the menu outlives this call, and an entry list that changed while it
+        // was open would make a positional id point at the wrong row.
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&box_),
+                            [safe = juce::Component::SafePointer<PresetRow> (this), urls] (int choice)
+        {
+            if (safe != nullptr && choice > 0 && choice <= urls.size() && safe->onForget)
+                safe->onForget (urls[choice - 1]);
+        });
+    }
+
+    std::vector<Entry> entries_;
+    ConnectionBox box_;
+    juce::TextButton save_ { "SAVE" }, test_ { "TEST" };
+    juce::Label note_;
+    bool syncing_ = false;
+};
+
 class AiPage : public juce::Component,
                private juce::Thread,
                private juce::Timer
@@ -261,7 +1427,15 @@ public:
 
         addAndMakeVisible (send_);
         send_.setButtonText ("SEND");
-        send_.onClick = [this] { send(); };
+        send_.onClick = [this]
+        {
+            // One button, two jobs, and which job is decided by the same fact
+            // that drew the label: whether there is work to stop.
+            if (stopping_ || isThreadRunning())
+                stopWork();
+            else
+                send();
+        };
 
         // The disclosure for the two connection rows. The caret is painted from
         // the toggle state rather than being a text glyph, and the same triangle
@@ -282,15 +1456,56 @@ public:
             UiSettings::get().setAiSettingsOpen (open);
             applySettingsFold (open);
         };
-        // The stored preference is applied once here so the page opens in the
-        // state the user left it in, and never again from the constructor.
-        applySettingsFold (UiSettings::get().aiSettingsOpen());
+        // The stored preference is applied once, at the end of this constructor
+        // - not here, because the rows it hides have not been added yet. See
+        // the note down there.
 
         addChildComponent (summary_);
         summary_.setFont (labelFont (12.0f));
         summary_.setColour (juce::Label::textColourId, kOffText);
         summary_.setJustificationType (juce::Justification::centredLeft);
         summary_.setInterceptsMouseClicks (false, false);
+
+        // ---- the connections, above the fields they fill in ----
+        //
+        // There is one field a user cannot guess (the address) and most of the
+        // services they might point at have a fixed address, so the shortest
+        // path from "AI tab" to "a reply" is a list they pick from. The row
+        // sits above the fields rather than beside them so the choice and its
+        // effect are in the same column of the page.
+        addAndMakeVisible (presets_);
+        presets_.onPick = [this] (const PresetRow::Entry& p)
+        {
+            // Only the two fields the entry actually knows. The key is left
+            // exactly as it was: most of these are paid services and a key that
+            // appeared on a menu pick would be the wrong person's.
+            endpointEditor_.setText (p.baseUrl, juce::dontSendNotification);
+            modelEditor_.setText (p.model, juce::dontSendNotification);
+            // setText with dontSendNotification skips onTextChange, so the
+            // settings file and the summary have to be told by hand - otherwise
+            // the pick looks like it worked and is forgotten on the next launch.
+            UiSettings::get().setAiEndpoint (p.baseUrl);
+            UiSettings::get().setAiModel (p.model);
+            refreshSummary();
+            refreshHint();
+            presets_.setCurrentUrl (p.baseUrl);
+            presets_.setNote (p.note
+                                  + (p.needsKey ? " - paste your key" : " - no key needed"),
+                              false);
+        };
+        presets_.onTest = [this] { testConnection(); };
+        presets_.onSave = [this] { saveCurrentConnection(); };
+        presets_.onForget = [this] (const juce::String& url)
+        {
+            // The list is the settings file's, so forgetting is too: this is the
+            // one thing about a connection that is not a preference.
+            const juce::String gone = url;
+            UiSettings::get().removeAiConnection (gone);
+            refreshConnections();
+            presets_.setNote ("forgot " + gone, false);
+        };
+
+        addChildComponent (hint_);
 
         // The three connection fields. The endpoint may be a base URL (the
         // /v1/chat/completions suffix is added for you) or the full path.
@@ -316,10 +1531,19 @@ public:
         // and a test must not depend on (or spend) the user's cloud account.
         if (const char* forced = std::getenv ("ERRA_SYNTH_AI_ENDPOINT"))
             endpointEditor_.setText (juce::String (forced), juce::dontSendNotification);
+        // The list is built after the fields, because the field is what decides
+        // which entry reads as selected - and after the test hook, so a forced
+        // endpoint is reflected rather than the shipped one.
+        refreshConnections();
         endpointEditor_.onTextChange = [this]
         {
             UiSettings::get().setAiEndpoint (endpointEditor_.getText());
             refreshSummary();
+            refreshHint();
+            // Typing an address that is in the list has to select it, and one
+            // that is not has to fall back to "custom" - otherwise the box keeps
+            // showing a service the page is no longer pointing at.
+            presets_.setCurrentUrl (endpointEditor_.getText().trim());
         };
         modelEditor_.onTextChange = [this]
         { UiSettings::get().setAiModel (modelEditor_.getText()); };
@@ -352,11 +1576,58 @@ public:
         {
             UiSettings::get().setGenEndpoint (genEndpointEditor_.getText());
             refreshSummary();
+            // Which kind of place this address is follows the address, the same
+            // way the chat row's dropdown does: a typed address is never
+            // described by a pick that has stopped being true.
+            refreshGenCurrent();
         };
         genModelEditor_.onTextChange = [this]
         { UiSettings::get().setGenModel (genModelEditor_.getText()); };
         genKeyEditor_.onTextChange = [this]
         { UiSettings::get().setGenKey (genKeyEditor_.getText()); };
+
+        // The audio row leads with a dropdown of its own - two entries that are
+        // code, "local" and "custom", plus whatever one SAVE has kept.
+        //
+        // There is no TEST button on this row, deliberately: the chat row's test
+        // is one tiny request with a token cap, while testing an audio model
+        // means asking it to generate something, which is a different order of
+        // cost for the answer "does this address exist".
+        addAndMakeVisible (genBox_);
+        genBox_.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff1b1e21));
+        genBox_.setColour (juce::ComboBox::outlineColourId, kBorder);
+        genBox_.setColour (juce::ComboBox::textColourId, kBodyText);
+        genBox_.setColour (juce::ComboBox::arrowColourId, kAccentVoice.base);
+        genBox_.setColour (juce::ComboBox::focusedOutlineColourId, kAccentVoice.base.withAlpha (0.6f));
+        genBox_.setTooltip ("Where the sound-generation model lives");
+        genBox_.onChange = [this]
+        {
+            if (genSyncing_)
+                return;
+            const int id = genBox_.getSelectedId();
+            if (id == 2)
+            {
+                // "local" is the same address the chat row's local entry fills
+                // in - one machine, one convention, and a user whose server is
+                // somewhere else edits the field, which is right there. The key
+                // is left alone: a server on this machine authenticates nobody.
+                // true, not sendNotificationSync: TextEditor::setText takes a
+                // bool, and the enum truncates to one with a C4305.
+                genEndpointEditor_.setText (kLocalGenUrl, true);
+            }
+            else if (id > 2)
+            {
+                const auto& conns = UiSettings::get().genConnections();
+                const size_t i = (size_t) (id - 3);
+                if (i < conns.size())
+                {
+                    genEndpointEditor_.setText (conns[i].baseUrl, true);
+                    genModelEditor_.setText (conns[i].model, true);
+                }
+            }
+        };
+        genBox_.onRightClick = [this] { showGenForgetMenu(); };
+        refreshGenConnections();
 
         addAndMakeVisible (genSecondsLabel_);
         genSecondsLabel_.setText ("cap s", juce::dontSendNotification);
@@ -397,8 +1668,19 @@ public:
         genDeny_.setButtonText ("USE SYNTH");
         genDeny_.onClick = [this] { resolveGeneration (false); };
 
+        // ---- the undo bar ----
+        // Visible only while there is a turn to take back, for the same reason
+        // the consent bar is: a permanent button would have to say what it would
+        // undo, and "nothing" is not a state worth a button. It also means the
+        // bar's presence is itself the answer to "did it change anything?".
+        addChildComponent (undoBar_);
+        undoBar_.setTooltip ("Put every control and modulation link back the way that turn found them");
+        undoBar_.onClick = [this] { doUndo(); };
+
         push (AiLog::Kind::note,
               "I can read and change any parameter and wire the modulation matrix.");
+
+        refreshHint();
 
         // ERRA_SYNTH_AI_SEND puts the first message straight into the loop, the
         // same way ERRA_SYNTH_TAB lands on a page: a state a test cannot
@@ -415,6 +1697,15 @@ public:
                     safe->send();
             });
         }
+
+        // Last, once every child has been added. addAndMakeVisible is
+        // addChildComponent followed by setVisible (true), so a fold applied
+        // earlier in this constructor is undone by the next row that adds
+        // itself: that is how a page left folded came back with its dropdown
+        // showing and its note printed over the summary. Applying the stored
+        // state here - after the last add, before the timer - is what makes
+        // "folded" survive a restart.
+        applySettingsFold (UiSettings::get().aiSettingsOpen());
 
         startTimerHz (15);
     }
@@ -435,6 +1726,14 @@ public:
             }
         }
         genBridge_.cancel();
+
+        // A connection test may be parked on a socket; the thread owns its own
+        // provider, so joining is the only way to be sure it is done touching
+        // this page before the members below it are destroyed.
+        if (testThread_.joinable())
+            testThread_.join();
+
+        chatProvider_.abort();      // in case a stop never came
         stopThread (9000);
         stopTimer();
     }
@@ -455,15 +1754,31 @@ public:
     void applySettingsFold (bool open)
     {
         settingsOpen_ = open;
-        // Spelled as one array of Component pointers rather than a braced list:
-        // these are five different subclasses, and MSVC cannot deduce a common
-        // element type from a list that mixes TextEditors with a Label.
-        juce::Component* rows[] = { &endpointEditor_, &modelEditor_, &keyEditor_,
-                                    &genEndpointEditor_, &genModelEditor_,
+        // Everything the two connection rows are made of, not just the fields:
+        // the dropdown, its SAVE/TEST pair and its note line are that same
+        // block, and a fold that left them behind printed the note on top of
+        // the summary sent to replace it - two sentences in one line, one of
+        // them also 196px of a dropdown with nothing under it. Spelled as one
+        // array of Component pointers rather than a braced list: these are
+        // several different subclasses, and MSVC cannot deduce a common element
+        // type from a list that mixes TextEditors with Labels and a ComboBox.
+        juce::Component* rows[] = { &presets_, &endpointEditor_, &modelEditor_, &keyEditor_,
+                                    &genBox_, &genEndpointEditor_, &genModelEditor_,
                                     &genKeyEditor_, &genSeconds_, &genSecondsLabel_ };
         for (auto* c : rows)
             c->setVisible (open);
+
         refreshSummary();
+        refreshHint();
+
+        // After refreshHint(), not before: ConnectionHint::set answers with
+        // setVisible (shown), so a hide issued first would be undone on the
+        // spot. The hint belongs to the fields it explains and goes when they
+        // do, but only while folded - unfolding on a page that is already
+        // configured must not make it appear, which the call above decides.
+        if (! open)
+            hint_.setVisible (false);
+
         resized();
         repaint();
     }
@@ -502,6 +1817,360 @@ public:
         summary_.setText (settingsSummary(), juce::dontSendNotification);
     }
 
+    // Show the first-run explanation when, and only when, it still applies.
+    // The wording is decided in the protocol layer so it can be asserted
+    // offline; this only measures it and hands it to the component.
+    void refreshHint()
+    {
+        hint_.set (osai::firstRunHintFor (endpointEditor_.getText().trim().toStdString(),
+                                          modelEditor_.getText().trim().toStdString(),
+                                          keyEditor_.getText().toStdString()));
+        resized();
+        repaint();
+    }
+
+    // Rebuild the connection list: the shipped addresses, then the ones the
+    // user saved.
+    //
+    // The shipped set comes from the protocol header, which is the same list
+    // dialectForUrl and the key guard consult - so an address can never be
+    // offered here and then not be understood by the request builder. The saved
+    // ones are read from the settings file rather than cached, because the file
+    // is what survives a launch and a cache would be a second source of truth.
+    void refreshConnections()
+    {
+        std::vector<PresetRow::Entry> entries;
+        entries.reserve (osai::connectionPresets().size()
+                         + UiSettings::get().aiConnections().size());
+
+        for (const auto& p : osai::connectionPresets())
+        {
+            PresetRow::Entry e;
+            e.label    = p.label;
+            e.baseUrl  = p.baseUrl;
+            e.model    = p.model;
+            e.note     = p.note;
+            e.builtin  = true;
+            e.needsKey = p.needsKey;
+            entries.push_back (e);
+        }
+
+        for (const auto& c : UiSettings::get().aiConnections())
+        {
+            PresetRow::Entry e;
+            e.label   = c.label;
+            e.baseUrl = c.baseUrl;
+            e.model   = c.model;
+            e.note    = "saved on this machine - right-click the list to forget it";
+            entries.push_back (e);
+        }
+
+        presets_.setEntries (std::move (entries));
+        presets_.setCurrentUrl (endpointEditor_.getText().trim());
+    }
+
+    // The audio row's list, read from the settings file for the same reason the
+    // chat one is: the file is what survives a launch, and a cache would be a
+    // second source of truth. A user who never saves anything gets an empty list
+    // and the two entries that are code.
+    //
+    // The ids are positional, so the whole list is rebuilt whenever it changes -
+    // an entry can be saved or forgotten at any moment, and an id that outlived
+    // its row would point at a different connection than the one it was handed
+    // out for.
+    void refreshGenConnections()
+    {
+        genSyncing_ = true;
+        genBox_.clear (juce::dontSendNotification);
+        genBox_.addItem ("custom - type an address below", 1);
+        genBox_.addItem ("local", 2);
+        int id = 3;
+        for (const auto& c : UiSettings::get().genConnections())
+            genBox_.addItem (c.label + "  (saved)", id++);
+        genSyncing_ = false;
+
+        refreshGenCurrent();
+    }
+
+    // Which entry the address in the field belongs to, derived rather than
+    // remembered - the address is the truth, and a stored selection would
+    // eventually disagree with it.
+    void refreshGenCurrent()
+    {
+        const juce::String url = genEndpointEditor_.getText().trim();
+
+        int id = 1;
+        if (isLocalUrl (url))
+            id = 2;
+        else if (url.isNotEmpty())
+        {
+            int i = 3;
+            for (const auto& c : UiSettings::get().genConnections())
+            {
+                if (url == c.baseUrl)
+                {
+                    id = i;
+                    break;
+                }
+                ++i;
+            }
+        }
+
+        genSyncing_ = true;
+        genBox_.setSelectedId (id, juce::dontSendNotification);
+        genSyncing_ = false;
+    }
+
+    // Anything on this machine reads as "local". It matches the host rather than
+    // the whole address, so a server on a second port - a normal thing to have -
+    // is not described as something it is not.
+    static bool isLocalUrl (const juce::String& url)
+    {
+        return url.startsWith ("http://127.0.0.1") || url.startsWith ("http://localhost")
+            || url.startsWith ("https://127.0.0.1") || url.startsWith ("https://localhost");
+    }
+
+    // The audio list's own way out, the same shape and for the same reason as
+    // the chat list's: an entry the user saved is edited where the entry is,
+    // rather than by a third button competing for the row's width.
+    void showGenForgetMenu()
+    {
+        const auto& conns = UiSettings::get().genConnections();
+        if (conns.empty())
+            return;                        // nothing of the user's is in the list
+
+        juce::PopupMenu menu;
+        juce::StringArray urls;
+        for (const auto& c : conns)
+        {
+            menu.addItem (urls.size() + 1, "forget  " + c.label);
+            urls.add (c.baseUrl);
+        }
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&genBox_),
+                            [safe = juce::Component::SafePointer<AiPage> (this), urls] (int choice)
+        {
+            if (safe != nullptr && choice > 0 && choice <= urls.size())
+            {
+                UiSettings::get().removeGenConnection (urls[choice - 1]);
+                safe->refreshGenConnections();
+            }
+        });
+    }
+
+    // Keep whatever the two rows point at, so it can be picked next time.
+    //
+    // One button, two lists. The rows are configured together - they are the two
+    // halves of "where does this page talk to" - and chosen apart, which is why
+    // the records are not merged into one: the chat model and the audio model
+    // are often two services on two machines, and a combined record would move
+    // one when the other was picked.
+    //
+    // The name is the address's own host rather than something typed, because
+    // the address is the one part the user has certainly already supplied - and
+    // asking for a second name to describe the same thing is how a save button
+    // turns into a form. A name that collides is not an error: one address is
+    // one connection, so saving over it is an edit.
+    void saveCurrentConnection()
+    {
+        const juce::String url = endpointEditor_.getText().trim();
+        const juce::String audio = genEndpointEditor_.getText().trim();
+
+        if (url.isEmpty() && audio.isEmpty())
+        {
+            presets_.setNote ("nothing to save - both addresses are empty", true);
+            return;
+        }
+
+        juce::StringArray said;
+
+        if (url.isNotEmpty())
+        {
+            // A shipped address is already in the list; saving it again would add
+            // a second row that behaves identically and cannot be told apart.
+            bool shipped = false;
+            for (const auto& p : osai::connectionPresets())
+                if (url == juce::String (p.baseUrl))
+                {
+                    said.add (juce::String ("chat already in the list as ") + p.label);
+                    shipped = true;
+                }
+
+            if (! shipped)
+            {
+                UiSettings::AiConnection c;
+                c.label = juce::String (osai::connectionLabelForUrl (url.toStdString()));
+                if (c.label.isEmpty())
+                    c.label = "connection";
+                c.baseUrl = url;
+                c.model   = modelEditor_.getText().trim();
+
+                bool already = false;
+                for (const auto& e : UiSettings::get().aiConnections())
+                    if (e.baseUrl == url)
+                        already = true;
+
+                UiSettings::get().addAiConnection (c);
+                said.add ((already ? "updated " : "saved as ") + c.label);
+            }
+        }
+
+        // An address on this machine is not saved: it is code. "local" is one of
+        // the two entries the dropdown always carries, so keeping a copy would
+        // make the same server appear twice under two names.
+        if (audio.isNotEmpty())
+        {
+            if (isLocalUrl (audio))
+            {
+                said.add ("audio is local, which the list already has");
+            }
+            else
+            {
+                UiSettings::AiConnection c;
+                c.label = juce::String (osai::connectionLabelForUrl (audio.toStdString()));
+                if (c.label.isEmpty())
+                    c.label = "audio connection";
+                c.baseUrl = audio;
+                c.model   = genModelEditor_.getText().trim();
+
+                bool already = false;
+                for (const auto& e : UiSettings::get().genConnections())
+                    if (e.baseUrl == audio)
+                        already = true;
+
+                UiSettings::get().addGenConnection (c);
+                said.add ((already ? "updated audio " : "saved audio as ") + c.label);
+            }
+        }
+
+        refreshConnections();
+        refreshGenConnections();
+        presets_.setNote (said.joinIntoString (" - "), false);
+    }
+
+    // Hand the connection test's verdict back to the message thread. Defined
+    // here rather than lower down because the lambda inside testConnection
+    // names it, and a member function is not visible to a lambda whose body is
+    // parsed before the enclosing class is complete.
+    void applyTestVerdict (const juce::String& note, bool bad)
+    {
+        if (testThread_.joinable())
+            testThread_.join();
+
+        // A long server error is worth reading but not worth pushing the row
+        // off the page, so it is shortened to the part that names the problem.
+        juce::String shown = note.replaceCharacter ('\n', ' ');
+        if (shown.length() > 90)
+            shown = shown.substring (0, 90) + "...";
+
+        presets_.setNote (shown, bad);
+        presets_.setBusy (false);
+    }
+
+    // One tiny request, on a worker thread, to answer "does this address
+    // answer". It reuses the same provider and the same error text as a real
+    // turn, so what the test shows is what the first real message will show -
+    // a test with its own path to the server would be testing that path.
+    void testConnection()
+    {
+        if (testThread_.joinable())
+            return;                        // one at a time; the button is disabled meanwhile
+
+        const juce::String url = endpointEditor_.getText().trim();
+        const juce::String model = modelEditor_.getText().trim();
+        const juce::String key = keyEditor_.getText().trim();
+
+        if (url.isEmpty())
+        {
+            presets_.setNote ("nothing to test - fill the address first", true);
+            return;
+        }
+
+        presets_.setBusy (true);
+        presets_.setNote ("asking " + url + " ...", false);
+
+        testThread_ = std::thread ([this, url, model, key]
+        {
+            juce::String note;
+            bool bad = false;
+            const juce::uint32 t0 = juce::Time::getMillisecondCounter();
+
+            try
+            {
+                osai::AIProvider p (url);
+                p.model = model;
+                p.apiKey = key;
+                p.complete (osai::testRequestBody (model.toStdString()));
+                const juce::uint32 ms = juce::Time::getMillisecondCounter() - t0;
+                note = "ok - " + juce::String (p.name()) + " answered in "
+                       + juce::String ((int) ms) + " ms";
+            }
+            catch (const std::exception& e)
+            {
+                note = juce::String (e.what());
+                bad = true;
+            }
+
+            // Back to the message thread, which is where every widget lives.
+            //
+            // The hop goes through a std::function rather than a second lambda
+            // reaching through SafePointer: an inner lambda here cannot name a
+            // member whose body the compiler has not finished reading, and MSVC
+            // reports that as "not a member" even when it plainly is.
+            //
+            // Safety comes from waiting on the thread in the destructor instead
+            // of from a weakened pointer: testThread_ is joined before any
+            // member below it is destroyed, so by the time this can run on a
+            // dead page the join has already happened.
+            auto* self = this;
+            std::function<void()> post = [self, note, bad]
+            {
+                self->applyTestVerdict (note, bad);
+            };
+            juce::MessageManager::callAsync (post);
+        });
+    }
+
+    // Stop: ask the worker to exit, then cut the socket it is parked on.
+    //
+    // Two steps because one is not enough. signalThreadShouldExit() is only
+    // read at the top of each round of the tool loop, so on its own it would
+    // wait out the request already in flight - which on a slow model is the
+    // exact wait the user pressed the button to avoid. Cancelling the live
+    // stream makes that read return at once.
+    void stopWork()
+    {
+        signalThreadShouldExit();
+        chatProvider_.abort();
+
+        // A worker parked on the consent gate is not reading anything, so the
+        // abort above cannot reach it; releasing the gate is what lets it see
+        // the exit flag.
+        {
+            const juce::ScopedLock sl (genLock_);
+            if (genPending_ != nullptr && ! genAnswered_)
+            {
+                genAnswered_ = true;
+                genApproved_ = false;
+                genAnswer_.signal();
+            }
+        }
+
+        setStatus ("stopping...");
+        send_.setEnabled (false);          // until the worker is really gone
+    }
+
+    // The one button, switched between its two jobs.
+    void setStopping (bool on)
+    {
+        if (on == stopping_)
+            return;
+        stopping_ = on;
+        send_.setButtonText (on ? "STOP" : "SEND");
+        send_.setEnabled (true);
+        undoBar_.setEnabled (! on);
+    }
+
     // One line that survives the fold: which chat model and which audio model
     // are pointed at. Built from the live fields, so it cannot disagree with
     // them, and built to a fixed shape so its length does not shift the layout.
@@ -510,6 +2179,11 @@ public:
         const juce::String chat = endpointEditor_.getText().trim();
         const juce::String gen = genEndpointEditor_.getText().trim();
 
+        // The [dialect] tag used to follow the address here. It went with the
+        // badge: which dialect an address is read as is only ever a finding
+        // when the address is not OpenAI-compatible, and an unrecognised one
+        // is exactly the OpenAI-compatible fallback rather than a surprise. The
+        // dropdown names what was picked, which is what the line is for.
         juce::String s = "chat: ";
         s << (chat.isEmpty() ? juce::String ("not set") : chat);
         s << "     audio: ";
@@ -538,6 +2212,30 @@ public:
         const int foldW = 20;
         const int rowH = 24;
 
+        // The connection list and the explanation belong to the connection
+        // block, so they appear and disappear with it - a list on its own, with
+        // no fields under it, would be a control that visibly does nothing.
+        if (settingsOpen_)
+        {
+            auto presetRow = r.removeFromTop (rowH);
+            presetRow.removeFromLeft (foldW + 4);
+            presets_.setBounds (presetRow);
+
+            // The hint is exactly as tall as its own text and is absent once
+            // there is an endpoint, so the log reclaims its height afterwards.
+            const int hintH = ConnectionHint::heightFor (
+                osai::firstRunHintFor (endpointEditor_.getText().trim().toStdString(),
+                                       modelEditor_.getText().trim().toStdString(),
+                                       keyEditor_.getText().toStdString()));
+            if (hintH > 0)
+            {
+                r.removeFromTop (4);
+                auto hintArea = r.removeFromTop (hintH);
+                hintArea.removeFromLeft (foldW + 4);
+                hint_.setBounds (hintArea);
+            }
+        }
+
         if (! settingsOpen_)
         {
             auto strip = r.removeFromTop (rowH);
@@ -564,6 +2262,14 @@ public:
             r.removeFromTop (3);
             auto genRow = r.removeFromTop (rowH);
             genRow.removeFromLeft (foldW + 4);      // clear of the disclosure
+            // The dropdown leads the row at the same fixed width the chat row's
+            // has, so the two are flush on the left and neither widens with the
+            // number of entries. What it costs the address field is about a
+            // fifth of it, and that is the field with room to spare:
+            // "https://openspeech.bytedance.com" is the longest shipped one and
+            // it still fits twice over.
+            genBox_.setBounds (genRow.removeFromLeft (juce::jmin (196, genRow.getWidth())));
+            genRow.removeFromLeft (6);
             // The cap field is a number, so it gets a number's width and sits where
             // the key does above; the label in front of it is what stops "8" from
             // being read as a port or a version.
@@ -594,6 +2300,13 @@ public:
             bar.removeFromRight (10);
             genBar_.setBounds (bar);
         }
+        // The undo bar only exists while there is a turn to take back, so it
+        // takes no room otherwise - same bargain as the consent bar above it.
+        if (undoBar_.isVisible())
+        {
+            r.removeFromBottom (3);
+            undoBar_.setBounds (r.removeFromBottom (26));
+        }
         r.removeFromBottom (3);
 
         auto inputRow = r.removeFromBottom (32);
@@ -615,10 +2328,17 @@ private:
     static constexpr int kMaxToolChars = 16000;
     static constexpr size_t kKeepMessages = 48;
 
+    // Where "local" points on the audio row. The chat row's local entry fills in
+    // the same address (see connectionPresets), so the plugin has one idea of
+    // where a server on this machine lives rather than one per row.
+    static constexpr const char* kLocalGenUrl = "http://127.0.0.1:8080";
+
     // ---- tool schema -------------------------------------------------------
 
     // nlohmann here is the 3.1.2 vital vendors, which predates contains():
-    // membership is asked with count() (see the pitfalls file).
+    // membership is asked with count(). docs/AGENT_PITFALLS.md collects this and
+    // the rest of the traps in this corner of the tree - that file exists because
+    // this comment used to point at nothing.
     static bool hasKey (const Json& object, const char* key) { return object.count (key) != 0; }
 
     static Json pStr (const char* desc) { return { {"type", "string"}, {"description", desc} }; }
@@ -728,7 +2448,195 @@ private:
                                             "is enforced") },
                          { "name", pStr ("optional short file name stem") } },
                   Json { "prompt" }),
+
+            // Built in the protocol header rather than here, so the schema can
+            // be asserted offline like every other request shape. It never
+            // reaches the control server: what it reads is compiled in.
+            osai::loadSkillTool(),
         });
+    }
+
+    // ---- undo --------------------------------------------------------------
+    //
+    // One step per turn, holding the state the turn started in: the whole
+    // control table and the whole matrix, not a list of the values the model
+    // happened to write.
+    //
+    // Both of those are the point rather than the implementation. One step per
+    // turn is what the user asked for - "the thing I just had it do" - where one
+    // step per control would be a dozen presses to get back from a preset. And a
+    // whole snapshot is what makes the guarantee exact: a list of what the model
+    // wrote cannot promise the sound it left is gone, because the controls a
+    // preset touches are not all named in its tool calls, and a modulation knob
+    // it set belongs to a slot that a later rewire hands to a different link.
+    //
+    // The snapshot is taken lazily, right before the first tool of the turn that
+    // can change anything, so a turn that only reads never takes one - which is
+    // what keeps a plain question from leaving an undo button behind.
+
+    struct UndoStep
+    {
+        osai::UndoSnapshot before;
+        std::size_t controls = 0;   // counts of what this step will write back,
+        std::size_t links = 0;      // as measured when the turn ended
+        bool partial = false;       // the turn also left something no control names
+    };
+
+    // Both replies describe the same instant, which is why a snapshot can be
+    // assembled out of them and why the slot numbers in one agree with the
+    // controls in the other.
+    bool takeSnapshot (osai::UndoSnapshot& out)
+    {
+        try
+        {
+            const Json list = Json::parse (
+                server_.dispatchLocal ("{\"cmd\":\"list\"}").toStdString());
+            const Json mod = Json::parse (
+                server_.dispatchLocal ("{\"cmd\":\"mod\",\"action\":\"list\"}").toStdString());
+            out = osai::snapshotFromReplies (list, mod);
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
+
+        // An empty map is not a snapshot of a synthesizer: every engine has
+        // hundreds of controls. It means the reply was not what this thinks it
+        // was, and restoring it would write nothing while reporting success.
+        return out.params.is_object() && ! out.params.empty();
+    }
+
+    // Runs on the worker thread, from the tool loop.
+    void beginUndoStep()
+    {
+        pending_ = osai::UndoSnapshot();
+        pendingPartial_ = false;
+        havePending_ = takeSnapshot (pending_);
+    }
+
+    // Runs on the worker thread, on every exit from run() - the normal end, a
+    // stop, and a throw.
+    //
+    // All three need it, and the stop is the one that matters most: the changes
+    // a stopped turn made are already in the engine, and a user who stopped it
+    // is exactly the user who wants them back.
+    void finishUndoStep()
+    {
+        if (! havePending_)
+            return;
+        havePending_ = false;
+
+        osai::UndoSnapshot now;
+        if (! takeSnapshot (now))
+            return;             // cannot tell what changed, so claim nothing
+
+        const osai::RestorePlan plan = osai::restorePlan (pending_, now);
+        const std::size_t controls = plan.controls;
+        const std::size_t links = plan.links;
+        if (osai::undoCounts (controls, links).empty())
+            return;             // the turn changed nothing worth a button
+
+        {
+            const juce::ScopedLock sl (undoLock_);
+            undoStack_.push_back ({ std::move (pending_), controls, links, pendingPartial_ });
+            while ((int) undoStack_.size() > kMaxUndoSteps)
+                undoStack_.erase (undoStack_.begin());
+        }
+
+        // Back to the message thread, where every widget lives.
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer (this)]
+        {
+            if (safe != nullptr)
+                safe->refreshUndoBar();
+        });
+    }
+
+    // Rebuilt from the top of the stack. Message thread only.
+    void refreshUndoBar()
+    {
+        std::string label;
+        {
+            const juce::ScopedLock sl (undoLock_);
+            if (! undoStack_.empty())
+            {
+                const UndoStep& top = undoStack_.back();
+                label = osai::undoLabel (top.controls, top.links, top.partial);
+            }
+        }
+
+        undoBar_.setButtonText (juce::String (label));
+        undoBar_.setVisible (! label.empty());
+
+        // Not while a turn is running: the step this would take back is still
+        // being written, and half of it has not happened yet.
+        undoBar_.setEnabled (! stopping_);
+
+        resized();
+    }
+
+    void doUndo()
+    {
+        // Held across the whole thing, so a step cannot be pushed underneath the
+        // one being read. It costs the worker nothing: the bar is disabled while
+        // it runs, so there is no turn in flight to push one.
+        const juce::ScopedLock sl (undoLock_);
+        if (undoStack_.empty())
+            return;
+
+        const std::size_t controls = undoStack_.back().controls;
+        const std::size_t links = undoStack_.back().links;
+        const bool partial = undoStack_.back().partial;
+
+        osai::UndoSnapshot now;
+        if (! takeSnapshot (now))
+        {
+            push (AiLog::Kind::error,
+                  "could not read the current state, so nothing was undone");
+            return;
+        }
+
+        // Against the state now, not the state at the end of the turn: the user
+        // has been free to turn knobs since, and an undo that rewrote values
+        // already back where they belong would be work with nothing to show.
+        const osai::RestorePlan plan = osai::restorePlan (undoStack_.back().before, now);
+        undoStack_.pop_back();
+
+        int applied = 0, refused = 0;
+        for (const auto& command : plan.commands)
+        {
+            bool accepted = false;
+            try
+            {
+                const Json reply = Json::parse (
+                    server_.dispatchLocal (juce::String (command.dump())).toStdString());
+                accepted = reply.value ("ok", true);
+            }
+            catch (const std::exception&)
+            {
+                accepted = false;
+            }
+
+            // One command failing does not abandon the rest: they are mostly
+            // independent, and a half-restored sound is worse than a whole one
+            // with one value missing.
+            accepted ? ++applied : ++refused;
+        }
+
+        if (refused == 0)
+            push (AiLog::Kind::note,
+                  "undone: " + juce::String (osai::undoCounts (controls, links)));
+        else
+            push (AiLog::Kind::error,
+                  "undo: the engine refused " + juce::String (refused) + " of "
+                      + juce::String (applied + refused) + " changes");
+
+        if (partial)
+            push (AiLog::Kind::note,
+                  "the wavetable or sample that turn loaded is still loaded");
+
+        // Safely called with the lock held above: it is recursive, and it takes
+        // it again only to read one string under the same guard.
+        refreshUndoBar();
     }
 
     // ---- conversation ------------------------------------------------------
@@ -737,7 +2645,10 @@ private:
     {
         if (isThreadRunning())
         {
-            push (AiLog::Kind::note, "still working on the previous request...");
+            // The button is showing STOP in this state, so this is only reached
+            // by the env hook or a race - but it stays a no-op rather than a
+            // queue, because a second request is never what was meant.
+            push (AiLog::Kind::note, "still working - press STOP to abandon it");
             return;
         }
 
@@ -752,19 +2663,68 @@ private:
         model_ = modelEditor_.getText().trim();
         key_ = keyEditor_.getText().trim();
 
+        // The worker's provider, kept as a member so stopWork() can reach the
+        // socket it is blocked on. Rebuilt in place per request because the
+        // address can change between two of them - and in place rather than by
+        // assignment, because the critical section inside it makes the provider
+        // non-copyable, which is the correct trade: the lock is what lets
+        // stopWork() cancel a stream belonging to this thread.
+        chatProvider_.baseUrl = endpointBase_;
+        chatProvider_.model = model_;
+        chatProvider_.apiKey = key_;
+
         appendConvo (Json { { "role", "user" }, { "content", text.toStdString() } });
         push (AiLog::Kind::you, text);
         setStatus ("thinking...");
+        setStopping (true);
         startThread();
     }
 
     void run() override
     {
+        // Everything that has to happen however the turn ends, as one guard
+        // rather than as calls at each exit.
+        //
+        // This is not tidiness. There are four ways out of the loop below and
+        // two of them are `return`s, and the button reset used to sit after the
+        // loop - so a turn that ended in a plain answer never reached it. The
+        // page then went on showing STOP with no thread behind it, and the next
+        // press took the stop path, which disables the send button and leaves it
+        // that way: unusable until the plugin window is rebuilt. The exits that
+        // skip the cleanup are exactly the ones nobody thinks to test.
+        struct OnExit
+        {
+            AiPage& page;
+
+            ~OnExit()
+            {
+                page.chatProvider_.abort();     // in case a stop never came
+                page.finishUndoStep();
+
+                // The widget half goes to the message thread, which is where
+                // every widget lives - and is what the old direct call got away
+                // with only because it so rarely ran.
+                juce::MessageManager::callAsync (
+                    [safe = juce::Component::SafePointer<AiPage> (&page)]
+                    {
+                        if (safe != nullptr)
+                            safe->setStopping (false);
+                    });
+            }
+        } onExit { *this };
+
         try
         {
             for (int round = 0; round < kMaxRounds && ! threadShouldExit(); ++round)
             {
+                // Cleared per round, because each round's answer is its own row:
+                // a round that streams and then calls a tool must not have the
+                // next round's prose appended to the text it already showed.
+                sawDelta_ = false;
                 Json response = postChat();
+
+                if (threadShouldExit())
+                    break;
 
                 if (! response.count ("choices") || response["choices"].empty())
                     throw std::runtime_error ("no choices in the response");
@@ -789,7 +2749,14 @@ private:
                     = message.count ("content") != 0 && message["content"].is_string()
                         ? message["content"].get<std::string>() : std::string();
                 appendConvo (Json { { "role", "assistant" }, { "content", content } });
-                push (AiLog::Kind::ai, juce::String (content));
+
+                // A streamed answer is already on screen, a fragment at a time.
+                // Pushing it here as well would print the whole reply a second
+                // time - which is exactly what happens with a server that
+                // ignored the streaming request, and nothing else.
+                if (! sawDelta_)
+                    push (AiLog::Kind::ai, juce::String (content));
+
                 setStatus ("idle");
                 return;
             }
@@ -802,9 +2769,23 @@ private:
         }
         catch (const std::exception& e)
         {
-            push (AiLog::Kind::error, juce::String (e.what()));
-            setStatus ("error");
+            // A stop tears the socket down, which surfaces here as a read
+            // failure. Reporting that as an error would blame the server for
+            // something the user did, so the exit flag is checked first.
+            if (threadShouldExit())
+            {
+                push (AiLog::Kind::note, "stopped");
+            }
+            else
+            {
+                push (AiLog::Kind::error, juce::String (e.what()));
+                setStatus ("error");
+                return;
+            }
         }
+
+        // The abort and the button reset are in the guard at the top of this
+        // function, because two of the four exits are `return`s above this line.
     }
 
     void runToolCalls (const Json& calls)
@@ -829,21 +2810,41 @@ private:
                 args = Json::object();
             }
 
+            // Before the first tool of the turn that can write, remember what
+            // the engine looked like. Here rather than at the top of the turn
+            // because that is what makes the step's window exact: a turn that
+            // reads and then writes takes its snapshot at the write, not at the
+            // question. The trace flag is set after, since starting a step
+            // clears it.
+            if (osai::toolMutates (name) && ! havePending_)
+                beginUndoStep();
+            if (osai::toolLeavesTrace (name))
+                pendingPartial_ = true;
+
+            pushToolStart (juce::String (name), juce::String (args.dump()));
+
             Json result;
             juce::String brief;
+            bool failed = false;
+            const double startedAt = juce::Time::getMillisecondCounterHiRes();
             try
             {
                 result = Json::parse (executeTool (name, args).toStdString());
                 brief = describeResult (result);
+                failed = hasKey (result, "error");
             }
             catch (const std::exception& e)
             {
                 result = Json { { "error", e.what() } };
                 brief = juce::String ("error: ") + e.what();
+                failed = true;
             }
 
-            push (AiLog::Kind::step, juce::String (name)
-                                       + juce::String::fromUTF8 (" \xE2\x86\x92 ") + brief); // arrow
+            // Timed around the call and nothing else: the number on the card is
+            // what the tool cost, not what the exchange that asked for it cost.
+            pushToolDone (juce::String (name), brief,
+                          (int) std::lround (juce::Time::getMillisecondCounterHiRes() - startedAt),
+                          failed, juce::String (result.dump()));
 
             std::string content = result.dump();
             if (content.size() > (size_t) kMaxToolChars)
@@ -866,6 +2867,28 @@ private:
         }
         if (hasKey (result, "value"))
             return juce::String (result["value"].get<double>(), 3);
+        // A read of several controls answers with a map, and there is no one
+        // value to print: "ok" would be a card that says nothing about the
+        // thing it was asked to report. Bounded, because a read of forty names
+        // would otherwise be the whole panel.
+        if (hasKey (result, "values") && result["values"].is_object())
+        {
+            juce::String s;
+            int shown = 0;
+            const int total = (int) result["values"].size();
+            for (auto it = result["values"].begin();
+                 it != result["values"].end() && shown < 3; ++it, ++shown)
+            {
+                if (s.isNotEmpty())
+                    s << ", ";
+                s << juce::String (it.key()) << "="
+                  << (it.value().is_number() ? juce::String (it.value().get<double>(), 3)
+                                             : juce::String (it.value().dump()));
+            }
+            if (total > shown)
+                s << " (+" << juce::String (total - shown) << " more)";
+            return s.isNotEmpty() ? s : juce::String ("nothing");
+        }
         if (hasKey (result, "applied"))
             return juce::String (result["applied"].get<int>()) + " applied";
         if (hasKey (result, "reset"))
@@ -878,7 +2901,16 @@ private:
         if (hasKey (result, "count"))
             return juce::String (result["count"].get<int>()) + " entries";
         if (hasKey (result, "preset"))
-            return juce::String (result["preset"].get<std::string>());
+        {
+            const std::string name = result["preset"].is_string()
+                                         ? result["preset"].get<std::string>() : std::string();
+            // The standalone has no preset loaded until one is loaded, and half
+            // an arrow with nothing after it says less than this does.
+            return name.empty() ? juce::String ("none loaded") : juce::String (name);
+        }
+        if (hasKey (result, "skill"))
+            return juce::String (osai::describeSkillLoad (
+                result["skill"].get<std::string>(), (std::size_t) result.value ("chars", 0)));
         return "ok";
     }
 
@@ -886,6 +2918,27 @@ private:
 
     juce::String executeTool (const std::string& name, const Json& args)
     {
+        // Answered here rather than by the control server, because what it reads
+        // is a document compiled into the plugin instead of engine state. It
+        // returns before the dispatcher is reached, and it changes nothing -
+        // which is why toolMutates() in AiProviderProtocol.h leaves it out.
+        if (name == "load_skill")
+        {
+            const std::string wanted = args.count ("name") != 0 && args["name"].is_string()
+                                           ? args["name"].get<std::string>()
+                                           : std::string();
+            const agent::Doc* doc = agent::findDoc (agent::docs(), wanted);
+
+            if (doc == nullptr)
+                return juce::String (osai::unknownSkillReply (wanted,
+                                                              agent::availableNames()).dump());
+
+            // The document's own id, not what was asked for: the two differ only
+            // in case, and answering with the canonical one keeps the log honest
+            // about which document was actually opened.
+            return juce::String (osai::skillLoadedReply (doc->id, doc->body).dump());
+        }
+
         Json req;
         auto opt = [&] (const char* key)
         { return args.count (key) != 0 && ! args[key].is_null(); };
@@ -1221,7 +3274,7 @@ private:
         std::atomic<int> failed { 0 };
         juce::MessageManager::callAsync ([this, &r, &stem, &failed, &done]
         {
-            failed.store (processor_.loadGeneratedSample (r.file, stem).isNotEmpty() ? 1 : 0);
+            failed.store (processor_.loadSampleFile (r.file, stem).isNotEmpty() ? 1 : 0);
             done.store (true);
         });
         for (int i = 0; i < 600 && ! done.load() && ! threadShouldExit(); ++i)
@@ -1367,6 +3420,17 @@ private:
 
     // ---- HTTP --------------------------------------------------------------
 
+    // The model call.
+    //
+    // What is assembled here is the *canonical* request - OpenAI's shape - and
+    // the provider layer (Source/ai/) turns it into whatever the configured
+    // address actually speaks, then turns the answer back into the same shape.
+    // Which dialect that is follows from the address alone, so a local llama.cpp
+    // server, DeepSeek, Anthropic and Gemini are all this one code path.
+    //
+    // The default endpoint is a local OpenAI-compatible server, and for it the
+    // request and the error messages are byte-for-byte what they were before the
+    // layer existed - a silent change there would read as the server's fault.
     Json postChat()
     {
         trimConvo();
@@ -1383,56 +3447,58 @@ private:
                       { "tool_choice", "auto" },
                       { "temperature", 0.4 } };
 
-        juce::String headers = "Content-Type: application/json\r\nAccept: application/json\r\n";
-        if (key_.isNotEmpty())
-            headers += "Authorization: Bearer " + key_ + "\r\n";
+        // The member, not a local: stopWork() needs a handle on whatever
+        // socket this is about to block on, and a stack copy would be
+        // unreachable from the message thread.
+        setStatus (juce::String ("waiting for the model [") + chatProvider_.name() + "]...");
 
-        setStatus ("waiting for the model...");
-        int status = 0;
-        juce::URL url = endpointUrl().withPOSTData (juce::String (body.dump()));
-
-        std::unique_ptr<juce::InputStream> stream (
-            url.createInputStream (juce::URL::InputStreamOptions (
-                                       juce::URL::ParameterHandling::inPostData)
-                                       .withExtraHeaders (headers)
-                                       .withConnectionTimeoutMs (10000)
-                                       .withStatusCode (&status)));
-
-        if (stream == nullptr)
-            throw std::runtime_error ("could not reach " + endpointBase_.toStdString());
-
-        const juce::String text = stream->readEntireStreamAsString();
-        if (status >= 400)
+        // Read as it arrives rather than in one piece. The provider hands each
+        // fragment over on this thread - the worker's - and the queue carries it
+        // to the log, so nothing here touches the UI.
+        //
+        // A fragment is a complete JSON string on the wire, so it is complete
+        // UTF-8 and can be shown without waiting for the next one. That matters
+        // for the languages this page is actually used in: a fragment-per-
+        // character would be a mess of replacement glyphs if it were not.
+        return chatProvider_.completeStreaming (body, [this] (const std::string& piece)
         {
-            // The body of an error carries the useful half - the server's own
-            // message about what was wrong with the request.
-            juce::String hint = text.length() > 300 ? text.substring (0, 300) : text;
-            throw std::runtime_error ("HTTP " + std::to_string (status) + ": "
-                                      + hint.toStdString());
-        }
-
-        return Json::parse (text.toStdString());
+            sawDelta_ = true;
+            pushDelta (juce::String::fromUTF8 (piece.c_str(), (int) piece.size()));
+        });
     }
 
-    juce::URL endpointUrl() const
-    {
-        juce::String e = endpointBase_;
-        while (e.endsWithChar ('/'))
-            e = e.dropLastCharacters (1);
-        if (! e.endsWith ("/chat/completions"))
-        {
-            if (e.endsWith ("/v1"))
-                e += "/chat/completions";
-            else
-                e += "/v1/chat/completions";
-        }
-        return juce::URL (e);
-    }
-
+    // Three parts, and the split is the point.
+    //
+    // The persona and the index are documents now - Source/ai/prompts/system.md
+    // and the headers of Source/ai/skills/** - so the agent's education can be
+    // written, reviewed and versioned without editing C++. Only the *index* goes
+    // in front of the model on every call; the documents themselves arrive
+    // through load_skill when it decides it needs one. That is what keeps this
+    // string tied to the number of documents rather than to how much has been
+    // written about them.
+    //
+    // See docs/AI_AGENT_KNOWLEDGE.md, and tools/validate_agent_docs.py for the
+    // rules the documents are held to.
     juce::String systemPrompt() const
     {
-        // Keep it small: the tools let the model fetch whatever it needs, so
-        // the fixed context only carries what it cannot ask for in one call.
+        juce::String s = juce::String (agent::corePersona());
+        s += "\n\n";
+
+        const juce::String index = juce::String (agent::skillIndex());
+        if (index.isNotEmpty())
+            s += index + "\n";
+
+        s += liveState();
+        return s;
+    }
+
+    // The part that cannot be a document, because it differs between requests:
+    // which preset is loaded, how much modulation is already wired, and whether
+    // a sound-generation service is reachable. Kept as its own method so that
+    // moving the fixed text out of here could not quietly take any of it along -
+    // there is an assertion on each of the three in _ws/_ai_provider_test.cpp.
+    juce::String liveState() const
+    {
         juce::String mods = "none";
         try
         {
@@ -1477,46 +3543,7 @@ private:
                                   "ask the user to connect one unless they ask you why a sound is "
                                   "missing.");
 
-        return juce::String (
-                   "You are the AI assistant inside ErraSynth, a subtractive synthesizer "
-                   "with 3 oscillators, a sample player, 2 filters, filter FX, 9 effects, "
-                   "envelopes, LFOs, random generators, macros and a modulation matrix. "
-                   "You control it entirely through tools; every set/mod_connect is applied "
-                   "immediately and echoed to the user.\n"
-                   "Think like a bold sound designer: when asked for a sound, shape "
-                   "several related parameters, wire modulation (an envelope or LFO "
-                   "into a destination) for movement. One timid set is rarely a "
-                   "finished sound; preset_load one and read its values with "
-                   "list, then build on them.\n"
-                   "Three on-disk libraries are browsable with the library_* tools: "
-                   "serum, serum2 and vital (the user points SETUP at the folders; "
-                   "empty means the usual Documents location), plus the synth's "
-                   "own Documents/ErraSynth tree (library 'errasynth') where saved "
-                   "presets and user wavetables live. Browse with "
-                   "library_list / library_wavetables, put a table into an "
-                   "oscillator with library_wavetable_load, and study a preset "
-                   "without loading it via library_preset_read.\n"
-                   "Control families (use as list prefixes): osc_1_ osc_2_ osc_3_ "
-                   "sample_ filter_1_ filter_2_ distortion_ chorus_ phaser_ flanger_ "
-                   "eq_ compressor_ delay_ reverb_ env_1_ .. env_6_ lfo_1_ .. lfo_8_ "
-                   "random_ macro_ voice_ portamento_ polyphony_.\n"
-                   "Reply in the language the user is writing in. Chinese in, Chinese "
-                   "out; English in, English out. The parameter names, enum labels and "
-                   "tool names stay English whatever the prose does, because those are "
-                   "the literal strings the synth accepts.\n"
-                   "Always read before writing: use list (a prefix narrows it) to see "
-                   "ranges, units and enum labels - a numeric value must fit the range, "
-                   "enum choices are written as label, not value. Levels are in dB. "
-                   "Keep prose short.\n"
-                   "Parameter names are snake_case with a slot number: osc_1_level, "
-                   "osc_1_transpose, filter_1_cutoff, env_1_attack, lfo_1_rate, "
-                   "distortion_drive, distortion_mix, reverb_size. Effect types are "
-                   "enums set by label, e.g. set distortion_type by label: bitcrush, "
-                   "downsample, tube, hardclip. If a set returns 'unknown "
-                   "control', stop guessing: list with a shorter prefix (e.g. "
-                   "'distortion', 'osc_1_') to find the real name first.\n"
-                   "Current preset: ")
-             + presetName + ". Modulation: " + mods + ".\n" + genLine;
+        return "Current preset: " + presetName + ". Modulation: " + mods + ".\n" + genLine;
     }
 
     // ---- conversation storage ----------------------------------------------
@@ -1563,7 +3590,22 @@ private:
             status.swapWith (statusLine_);
         }
         for (const auto& line : lines)
-            log_.append (line.kind, line.text);
+        {
+            // A tool call and its outcome are two queued lines and one row on
+            // screen: the second edits what the first created, so the log shows
+            // the call once, with what it cost and what it returned attached to
+            // it. An ordinary line still joins the one above it while it is
+            // still being written, or gets its own.
+            if (line.toolStage == 1)
+                log_.beginTool (line.toolName, line.toolArgs);
+            else if (line.toolStage == 2)
+                log_.finishTool (line.toolName, line.toolBrief, line.millis,
+                                 line.failed, line.toolResult);
+            else if (line.append)
+                log_.extendLast (line.text);
+            else
+                log_.append (line.kind, line.text);
+        }
         const bool running = status.contains ("thinking") || status.contains ("working");
         dots_.setVisible (running);
         dots_.setRunning (running);
@@ -1577,6 +3619,53 @@ private:
         queue_.push_back ({ kind, text });
     }
 
+    // A card holds three lines of detail at most, so there is no reason for the
+    // row to keep the whole tool result - a parameter dump can run to tens of
+    // kilobytes that will never be painted.
+    static juce::String clampForCard (const juce::String& s)
+    {
+        constexpr int kMax = 320;
+        return s.length() <= kMax
+                   ? s
+                   : s.substring (0, kMax) + juce::String::fromUTF8 ("\xE2\x80\xA6"); // ellipsis
+    }
+
+    // Queued before the tool runs, so a slow one is on screen while it is
+    // happening rather than after.
+    void pushToolStart (const juce::String& name, const juce::String& args)
+    {
+        Line l { AiLog::Kind::step, name };
+        l.toolStage = 1;
+        l.toolName = name;
+        l.toolArgs = clampForCard (args);
+        const juce::ScopedLock sl (queueLock_);
+        queue_.push_back (std::move (l));
+    }
+
+    // Queued when it is over, and lands on the row the start made.
+    void pushToolDone (const juce::String& name, const juce::String& brief, int millis,
+                       bool failed, const juce::String& result)
+    {
+        Line l { AiLog::Kind::step, name };
+        l.toolStage = 2;
+        l.toolName = name;
+        l.toolBrief = brief;
+        l.toolResult = clampForCard (result);
+        l.millis = millis;
+        l.failed = failed;
+        const juce::ScopedLock sl (queueLock_);
+        queue_.push_back (std::move (l));
+    }
+
+    // One fragment of an answer that is still arriving. Queued like everything
+    // else so the log is only ever touched on the message thread - the worker
+    // calls this from inside its read loop, once per fragment.
+    void pushDelta (const juce::String& piece)
+    {
+        const juce::ScopedLock sl (queueLock_);
+        queue_.push_back ({ AiLog::Kind::ai, piece, true });
+    }
+
     void setStatus (const juce::String& s)
     {
         const juce::ScopedLock sl (queueLock_);
@@ -1585,6 +3674,20 @@ private:
 
     ErraSynthAudioProcessor& processor_;
     ControlServer& server_;
+
+    // The worker's connection, and the handle stopWork() cancels it through.
+    // Owned here rather than built inside postChat() so a STOP arriving while
+    // the read is blocked has something to reach.
+    osai::AIProvider chatProvider_;
+
+    // Whether the round just posted streamed anything. Set from the provider's
+    // delta callback and read in run() - both on the worker thread, so it needs
+    // no lock and no atomic.
+    bool sawDelta_ = false;
+
+    // The connection test runs on its own thread so a dead address cannot make
+    // the editor unresponsive for the whole ten-second connect timeout.
+    std::thread testThread_;
 
     // Three dots pulsing in sequence while a request is in flight. The timer
     // only runs while the dots are visible; pumpCycle flips it from whatever
@@ -1620,6 +3723,42 @@ private:
     juce::TextEditor input_;
     juce::TextButton send_ { "SEND" };
 
+    // The same button, wearing the other label while there is something to
+    // stop. One button rather than two, because the two are never both useful:
+    // a SEND that queues behind a running request is the thing this replaces.
+    bool stopping_ = false;
+
+    // ---- undo state ---------------------------------------------------------
+    //
+    // The stack is the one thing on this page the two threads share: a turn
+    // pushes to it where it ends, on the worker, and the button takes from it on
+    // the message thread. Everything else - the log, the status line - goes
+    // through the queue the timer drains, which is the same idea with a lock
+    // around it.
+    juce::CriticalSection undoLock_;
+    std::vector<UndoStep> undoStack_;
+
+    // Bounded because a snapshot is the whole control table, and because the
+    // steps anyone actually reaches for are the last two or three. Twenty is
+    // about a session's worth of turns with something to take back.
+    static constexpr int kMaxUndoSteps = 20;
+
+    // The turn in flight, live only while it is running and touched only by the
+    // worker thread - the tool loop takes it, the end of the turn reads it.
+    // Nothing on the message thread sees these until the step is pushed.
+    osai::UndoSnapshot pending_;
+    bool havePending_ = false;
+    bool pendingPartial_ = false;
+
+    // Visible only while there is a step to take back; see refreshUndoBar().
+    juce::TextButton undoBar_;
+
+    // The four starting points and the connection test.
+    PresetRow presets_;
+
+    // The first-run explanation, laid out above the connection fields.
+    ConnectionHint hint_;
+
     // The disclosure for the connection rows and the line shown in their place
     // when they are folded away.
     FoldCaret settingsFold_;
@@ -1628,7 +3767,10 @@ private:
 
     juce::TextEditor endpointEditor_, modelEditor_, keyEditor_;
 
-    // The sound-generation connection and its ceiling.
+    // The sound-generation connection, the list it is picked from, and its
+    // ceiling.
+    ConnectionBox genBox_;
+    bool genSyncing_ = false;
     juce::TextEditor genEndpointEditor_, genModelEditor_, genKeyEditor_, genSeconds_;
     juce::Label genSecondsLabel_;
 
@@ -1659,7 +3801,20 @@ private:
     // single thread, so it cannot issue a second request while one is running.
     FxBridge genBridge_;
 
-    struct Line { AiLog::Kind kind; juce::String text; };
+    struct Line
+    {
+        AiLog::Kind kind;
+        juce::String text;
+        bool append = false;
+
+        // A tool card arrives as two lines - the call and its outcome - and the
+        // second one edits the row the first one made. Stage 0 is an ordinary
+        // line and is handled exactly as it always was.
+        int toolStage = 0;              // 1 = started, 2 = finished
+        juce::String toolName, toolArgs, toolBrief, toolResult;
+        int millis = 0;
+        bool failed = false;
+    };
     juce::CriticalSection queueLock_;
     std::deque<Line> queue_;
     juce::String statusLine_;

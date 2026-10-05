@@ -15,9 +15,12 @@
 #include "fourier_transform.h"      // vital::FFT<>: same transform WaveFrame uses
 #include "line_generator.h"
 #include "wavetable.h"
+#include "wavetable_creator.h"       // saveWavetableToLibrary: creator->stateToJson()
+#include "file_source.h"            // FileSource::kWaveBlend: the resynthesis fade
 #include "sample_source.h"
 #include "json/json.h"              // the nlohmann json vendored with vital
 #include "FxpVitalConverter.h"      // fxp2vital::wavetableToJson: .wav -> engine JSON
+#include "SapiSpeech.h"             // O-3: the system voice, behind a no-JUCE seam
 
 // ============================================================================
 //  Engine views.
@@ -155,6 +158,85 @@ namespace osui
         int topInset_ = 0;
     };
 
+    // ---- writing a table into the library folder ---------------------------
+    //
+    //  Two callers do it: the picture's right click menu, and Vital's own
+    //  editor's "Save As Wavetable" - which in this host has no FullInterface to
+    //  hand the job to, so the editor asks us instead (O-1c). They share this
+    //  rather than keep two copies because "never overwrite" is the rule that
+    //  cannot be got wrong twice: there is no name field and no overwrite prompt
+    //  here, so silently replacing a library entry is a way to lose work that
+    //  cannot be undone. A collision takes the next free suffix instead, and both
+    //  callers trace which one landed.
+    //
+    //  Returns the file that was written, or a default File() if nothing was.
+    inline juce::File saveWavetableToLibrary (WavetableCreator* creator,
+                                             const juce::String& tableName)
+    {
+        if (creator == nullptr)
+            return {};
+
+        // The library's own folder, because that is what the arrows, the name
+        // menu and the browser all read: a table saved anywhere else would be
+        // saved out of reach.
+        auto dir = ErraSynthAudioProcessor::erraSynthWavetablesDir();
+        if (! dir.isDirectory())
+            dir.createDirectory();
+
+        juce::String stem = tableName.trim();
+        if (stem.isEmpty())
+            stem = "Untitled";
+        // The name is also what the library shows and the frame bar prints, so
+        // it may not be able to name a folder or a sibling.
+        stem = juce::File::createLegalFileName (stem);
+
+        juce::File file = dir.getChildFile (stem).withFileExtension (".vitaltable");
+        for (int n = 2; file.existsAsFile() && n < 1000; ++n)
+            file = dir.getChildFile (stem + " " + juce::String (n))
+                       .withFileExtension (".vitaltable");
+
+        if (! file.replaceWithText (juce::String (creator->stateToJson().dump())))
+            return {};
+
+        return file;
+    }
+
+    // ---- the `< name >` strips' shared menu plumbing -----------------------
+    //
+    //  Every bar in this file opens the same kind of menu: a possibly long list
+    //  anchored to the bar's name pill, chosen by 1-based item id, broken into a
+    //  fresh column every kMenuColumnBreak entries so a folder of a hundred
+    //  names does not run off the bottom of the screen.
+    //
+    //  What the three of them also share is the part that is easy to get wrong.
+    //  showMenuAsync, not showMenu - the synchronous call throws the result away,
+    //  so a click closes the menu and changes nothing. And the callback outlives
+    //  the call that set it up: a view here lives and dies with the page it is
+    //  on, so the result has to arrive through a SafePointer rather than through
+    //  `this`, or a menu still open when its page is torn down writes into freed
+    //  memory. Both of those were bugs once; neither should have to be
+    //  rediscovered per bar.
+    inline constexpr int kMenuColumnBreak = 30;
+
+    // `owner` is the view the bar belongs to, and `onChosen` is handed that same
+    // view rather than a captured `this` - so a caller cannot forget the guard,
+    // because there is nothing to capture. `onChosen` is taken as a deduced
+    // callable rather than a std::function: a lambda does not deduce to one, and
+    // asking every caller to spell the type out is how a helper stops being
+    // worth having.
+    template <typename Owner, typename OnChosen>
+    inline void showBarMenu (juce::Component& bar, juce::PopupMenu menu, Owner* owner,
+                             OnChosen onChosen)
+    {
+        juce::Component::SafePointer<Owner> safe (owner);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar),
+                            [safe, onChosen] (int result)
+                            {
+                                if (safe != nullptr && result > 0)
+                                    onChosen (*safe, result);
+                            });
+    }
+
     // The `< name >` strip along a WaveView's top edge. The arrows step through
     // the synth's own wavetable library in sorted order; the name opens a menu
     // grouped by the library's top-level folders. A separate component so its
@@ -194,6 +276,21 @@ namespace osui
             name_->text = std::move (text);
             name_->repaint();
         }
+
+        // The bar is a `< name >` strip, not a wavetable one - the filter page
+        // already uses it for its model name, and the sample page uses it for
+        // the loaded file. The tooltips therefore have to be settable rather
+        // than baked into the constructor, which is what they were when the
+        // wavetable page was the only caller.
+        void setZoneTooltips (const juce::String& prev, const juce::String& name,
+                              const juce::String& next)
+        {
+            zones_[0]->setTooltip (prev);
+            name_->setTooltip (name);
+            zones_[2]->setTooltip (next);
+        }
+
+        void setName (juce::String text) { setWavetableName (std::move (text)); }
 
         void resized() override
         {
@@ -260,6 +357,163 @@ namespace osui
         juce::Colour accent_;
         juce::OwnedArray<Zone> zones_;
         Zone* name_ = nullptr;
+    };
+
+    // ---- O-3: the sentence field the table menu opens ----------------------
+    //
+    //  An overlay, not a strip. The field is only ever wanted in the moment
+    //  the menu has just asked for it, and a permanent one costs the picture
+    //  16px of its 131 to say nothing the rest of the time. Vital draws its own
+    //  over the wavetable picture (ttwt_overlay_ / ttwt_,
+    //  oscillator_section.cpp:465-492) for the same reason: the field is about
+    //  the picture underneath it, so it belongs on top of it, not beside it.
+    //
+    //  Self-drawn rather than a juce::CallOutBox or an AlertWindow - both are
+    //  added to the desktop, and a desktop component does not inherit the
+    //  editor's LookAndFeel (ErraSynthEditor.cpp:1625 sets it on the editor, not
+    //  globally), so either would come up in the stock V4 light skin on a
+    //  near-black panel. Its own paint() has no such problem, and being a child
+    //  means it dies with the view rather than outliving it.
+    class TtwtPrompt : public juce::Component
+    {
+    public:
+        //  Handed the trimmed, non-empty sentence. Committing hides the prompt,
+        //  so the caller never has to put it away itself.
+        std::function<void (const juce::String&)> onCommit;
+
+        explicit TtwtPrompt (juce::Colour accent) : accent_ (accent)
+        {
+            field_.setMultiLine (false, false);
+            field_.setReturnKeyStartsNewLine (false);
+            field_.setTextToShowWhenEmpty ("type a sentence, then return",
+                                           osui::kBodyText.withAlpha (0.42f));
+            field_.setFont (osui::labelFont (12.0f));
+            field_.setJustification (juce::Justification::centredLeft);
+            field_.setColour (juce::TextEditor::backgroundColourId,
+                              juce::Colour (kFieldBg));
+            field_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
+            field_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
+            field_.setColour (juce::TextEditor::focusedOutlineColourId,
+                              accent_.withAlpha (0.9f));
+            field_.setColour (juce::TextEditor::highlightColourId,
+                              accent_.withAlpha (0.35f));
+            //  Vital caps the sentence at 100 characters (kMaxTTWTLength,
+            //  oscillator_section.cpp:70). Past that the table is longer than
+            //  anyone will scrub through and the wait is all down to the voice.
+            field_.setInputRestrictions (100);
+            field_.onReturnKey = [this] { commit(); };
+            field_.onEscapeKey = [this] { setVisible (false); };
+            addAndMakeVisible (field_);
+
+            title_.setText ("TEXT TO WAVETABLE", juce::dontSendNotification);
+            title_.setFont (osui::labelFont (9.5f));
+            title_.setColour (juce::Label::textColourId, accent_.withAlpha (0.9f));
+            title_.setJustificationType (juce::Justification::centredLeft);
+            title_.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (title_);
+
+            hint_.setText ("return builds the table      esc closes",
+                           juce::dontSendNotification);
+            hint_.setFont (osui::labelFont (9.5f));
+            hint_.setColour (juce::Label::textColourId,
+                             osui::kBodyText.withAlpha (0.45f));
+            hint_.setJustificationType (juce::Justification::centredLeft);
+            hint_.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (hint_);
+        }
+
+        //  Focus arrives with visibility, so the caller only has to say "show
+        //  it" - a prompt you then have to click into would be a worse field
+        //  than the strip this replaced. Select-all so a second sentence can be
+        //  typed straight over the first.
+        void visibilityChanged() override
+        {
+            if (! isVisible())
+                return;
+
+            field_.selectAll();
+            publishRect();
+
+            //  Deferred by one message: visibilityChanged() runs inside
+            //  setVisible(), and a component that has only just become visible
+            //  is not yet "showing" through its peer - grabKeyboardFocus() on
+            //  such a component is a no-op, and the field would come up with no
+            //  caret at all.
+            juce::Component::SafePointer<TtwtPrompt> safe (this);
+            juce::MessageManager::callAsync ([safe]
+            {
+                if (safe != nullptr)
+                    safe->field_.grabKeyboardFocus();
+            });
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat();
+            g.setColour (osui::kPageBg.withAlpha (0.95f));
+            g.fillRoundedRectangle (r, 4.0f);
+            g.setColour (accent_.withAlpha (0.65f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (9, 7);
+            const int titleH = 12, gap = 5, hintH = 11;
+
+            //  The field sits in the middle of whatever height the picture left
+            //  us, so a single-frame table - which reserves no caption line -
+            //  does not leave the text hugging the top edge.
+            auto col = r.withSizeKeepingCentre (r.getWidth(),
+                                                titleH + gap + kFieldH + gap + hintH);
+            title_.setBounds (col.removeFromTop (titleH));
+            col.removeFromTop (gap);
+            field_.setBounds (col.removeFromTop (kFieldH));
+            col.removeFromTop (gap);
+            hint_.setBounds (col.removeFromTop (hintH));
+
+            //  Published from layout rather than from the view's sync: this is
+            //  only ever on screen after the menu has closed, long after every
+            //  layout has settled, so the stale-origin trap the name pill has to
+            //  dodge does not apply. Sent again from visibilityChanged() because
+            //  the common case - show, at a size that has not changed since the
+            //  last hide - reaches no resized() at all.
+            if (isVisible())
+                publishRect();
+        }
+
+    private:
+        //  The field's screen rectangle, for the test that drives this: it is
+        //  the only place a character can land, and it is not derivable from the
+        //  view's rectangle.
+        void publishRect()
+        {
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("ttwtprompt  screen " + getScreenBounds().toString()
+                                + "  field " + field_.getScreenBounds().toString());
+        }
+
+        void commit()
+        {
+            const juce::String sentence = field_.getText().trim();
+            if (sentence.isEmpty())
+                return;
+
+            //  Hidden first: setVisible(false) runs visibilityChanged() and
+            //  hands focus back, but the sentence is a copy by then and the
+            //  callback is free to put a "Synthesizing..." caption on the
+            //  picture.
+            setVisible (false);
+            if (onCommit)
+                onCommit (sentence);
+        }
+
+        static constexpr int kFieldH = 22;
+        static constexpr juce::uint32 kFieldBg = 0xff1b1e21;   // the old strip's fill
+
+        juce::Colour accent_;
+        juce::TextEditor field_;
+        juce::Label title_, hint_;
     };
 
     // The wavetable position bar along a WaveView's right edge - the same
@@ -462,7 +716,8 @@ namespace osui
     //  "wave frame" parameter picks the frame, and dragging the picture moves
     //  it - the gesture Serum and Vital both use.
     // ========================================================================
-    class WaveView : public EngineView
+    class WaveView : public EngineView,
+                     public juce::FileDragAndDropTarget
     {
     public:
         WaveView (ErraSynthAudioProcessor& p, int oscNumber)
@@ -479,14 +734,41 @@ namespace osui
             setInterceptsMouseClicks (true, true);
             setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
             setTooltip ("Drag left and right to scrub the wavetable frame; "
-                        "click the badge to change the view");
+                        "click the badge to change the view; "
+                        "right-click the picture for the table menu");
             addAndMakeVisible (bar_);
             bar_.onPrev = [this] { step (-1); };
             bar_.onNext = [this] { step (1); };
             bar_.onBrowse = [this] { browse(); };
             addAndMakeVisible (dimension_);
             dimension_.onClick = [this] { cycleView(); };
-            addAndMakeVisible (frameBar_);
+
+            // ---- O-3: Text to Wavetable ---------------------------------
+            //  The entry point is the picture's own right-click menu; the field
+            //  it opens is the overlay declared below, shown on demand and gone
+            //  again as soon as the sentence is committed. See TtwtPrompt for
+            //  why it is not a permanent strip.
+            //
+            //  Vital's oscillator carries the same field on its wavetable
+            //  picture: type a sentence and press return, and the sentence
+            //  becomes a table (oscillator_section.cpp:1050-1077). That
+            //  implementation asks a server for the rendered waveform, and the
+            //  server's URL prefix and Firebase credentials are empty strings
+            //  *upstream* (oscillator_section.cpp:137, authentication.h:59-61) -
+            //  so as shipped, its field can only ever answer "Error rendering
+            //  speech. Check internet connection". This is the same feature
+            //  without the network: the speech engine Windows already ships
+            //  renders the sentence, and the table is built by
+            //  initFromAudioFile(..., kTtwt, ...) - the very call the drop
+            //  gesture above already uses for a vocoded file. Half of Vital's
+            //  TTWT was always local; this is that half with a local front end.
+            addChildComponent (prompt_);
+            prompt_.onCommit = [this] (const juce::String& sentence)
+                               { synthesizeSentence (sentence); };
+
+            // The selector bar is the only strip now, so it alone is what the
+            // caption has to clear to sit under the right picture
+            // (EngineView::paint honours this).
             topInset_ = kBarH + 2;
             syncFromEngine();
         }
@@ -522,29 +804,19 @@ namespace osui
                 repaint();
             }
 
-            // The play sweep is checked before any early return: the cursor has
-            // to keep moving (or stop) even on a tick where nothing about the
-            // wavetable changed. One sweep every 1.6 s - a wavetable has no time
-            // axis of its own, so this is a "the display is live and the engine
-            // is sounding" pointer, not a measurement.
-            const bool playing = proc_.voicesActive();
-            float sweep = -1.0f;
-            if (playing && plot_.getWidth() > 4.0f)
-            {
-                const double period = 1600.0;
-                const double phase = std::fmod (juce::Time::getMillisecondCounterHiRes(), period) / period;
-                sweep = plot_.getX() + plot_.getWidth() * (float) phase;
-            }
-            if (sweep != sweepX_)
-            {
-                sweepX_ = sweep;
-                repaint();
-            }
+            // There is no play sweep here. A wavetable has no time axis of its
+            // own - one 1.6 s cursor sliding across the picture said "the engine
+            // is sounding" and nothing else, and it read as a scrub handle the
+            // reader could not grab. Vital's own wavetable picture has no such
+            // line, and the frame axis is already carried by the position bar
+            // underneath. The envelope and LFO views keep their cursors: those
+            // pictures *do* have a time axis.
 
             auto* table = proc_.engine().getWavetable (osc_ - 1);
             if (table == nullptr)
             {
-                frameBar_.setState (0, 0);
+                barFrames_ = 0;
+                barFrame_ = 0;
                 return;
             }
 
@@ -552,7 +824,8 @@ namespace osui
             const int frames = (data != nullptr) ? data->num_frames : 0;
             if (frames <= 0)
             {
-                frameBar_.setState (0, 0);
+                barFrames_ = 0;
+                barFrame_ = 0;
                 return;
             }
 
@@ -571,8 +844,8 @@ namespace osui
             const float frameValue = engineDrivenValue (proc_, frameParam_, rawFrame);
 
             const int frame = juce::jlimit (0, frames - 1, juce::roundToInt (frameValue));
-            frameBar_.setState (frames, frame);
-            frameBar_.publishRect();
+            barFrames_ = frames;
+            barFrame_ = frame;
 
             // ---- SP: the spectrum is the whole picture ---------------------
             //  Spectrum view draws every harmonic of the current frame, not a
@@ -691,32 +964,29 @@ namespace osui
             auto r = getLocalBounds().reduced (3);
             bar_.setBounds (r.removeFromTop (kBarH));
             r.removeFromTop (2);
+
             // Only reserve the caption line when there is a caption to draw.
             // A single-frame table leaves it empty, and those 11px go to the
             // picture instead of to a blank strip.
             if (captionVisible_ && caption_.isNotEmpty())
                 r.removeFromTop ((int) kCaptionH);
 
-            // The position bar lies under the picture, spanning its width,
-            // rather than standing down its right edge. It is the frame axis -
-            // one frame after another - so a horizontal travel matches what it
-            // means; vertical it read as a scrollbar for a picture that does
-            // not scroll, and it ate the width the waveform needed. Underneath,
-            // the picture keeps every pixel of its width and gives up 12px of
-            // height, and the bar is the same width as the shape it moves
-            // through. It is laid out before `plot_` is assigned so `plot_` -
-            // which the scrub, the sweep and the badge all measure from - is the
-            // picture and never the bar.
-            //
-            // Below a certain height the strip would squeeze the picture into a
-            // sliver, so it is dropped there and the waveform takes the whole
-            // box, exactly as it did before the bar existed.
-            const bool barFits = r.getWidth() >= 60 && r.getHeight() >= 70;
-            frameBar_.setHorizontal (true);
-            frameBar_.setVisible (barFits);
-            if (barFits)
-                frameBar_.setBounds (r.removeFromBottom (kWaveFrameBarH).reduced (0, 1));
+            // The position bar no longer lives here. It was laid under the plot,
+            // 12px of the picture's height, and it could not go any lower - the
+            // view's own bounds stop above the column's strip band, and that
+            // band is where the filter's OSC1..SMP sit. The bar was therefore
+            // always a line short of the routing chips it belongs beside. The
+            // column owns it now and lays it on that band (ModuleColumn), level
+            // with OSC1..SMP across all four columns. The picture takes the 12px
+            // back: `plot_` is the whole remaining box, exactly as it was before
+            // the bar existed.
             plot_ = r.toFloat();
+
+            // O-3's sentence field covers the picture rather than taking a strip
+            // of it: it is visible only while the menu has just asked for it, so
+            // it can afford to sit on top of the thing it is about, and the
+            // waveform keeps every pixel the rest of the time.
+            prompt_.setBounds (plot_.toNearestInt());
 
             const int bw = 26, bh = 13;
             dimension_.setBounds ((int) plot_.getX() + 2, (int) plot_.getBottom() - bh - 2,
@@ -733,10 +1003,273 @@ namespace osui
                                 + "  mode " + dimensionName (viewMode_));
         }
 
-        void mouseDown (const juce::MouseEvent& e) override { scrubTo ((float) e.position.x); }
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            // The right button is the table's file menu. Vital puts the same
+            // actions on its own wavetable picture (wavetable_3d.cpp:273), and
+            // the picture is where the table is - the library menu on the name
+            // strip can only reach tables that are already in the library, so
+            // without this there is no way to bring one in or take one out.
+            if (e.mods.isPopupMenu())
+            {
+                prompt_.setVisible (false);   // the menu is the next thing on screen
+                showTableMenu();
+                return;
+            }
+
+            // O-3: a press anywhere outside the sentence prompt puts the prompt
+            // away, and does only that. The press is aimed at dismissing the
+            // thing covering the picture, so letting it ALSO scrub a frame
+            // behind the prompt would move the table the user cannot see.
+            if (prompt_.isVisible())
+            {
+                prompt_.setVisible (false);
+                return;
+            }
+
+            // The second press of a double click is the editor's opening
+            // gesture, not another scrub. Without this the frame jumps to
+            // wherever that press landed a frame before the editor opens, so a
+            // double click near the edge of the picture looks like it moved the
+            // wavetable. The first press still scrubs - it has to, a double
+            // click starts as a single one and there is no way to know yet.
+            if (e.getNumberOfClicks() >= 2)
+                return;
+
+            scrubTo ((float) e.position.x);
+        }
         void mouseDrag (const juce::MouseEvent& e) override { scrubTo ((float) e.position.x); }
 
+        // Double click opens the wavetable editor. The single click is already
+        // spoken for - it scrubs the frame, which is the gesture Serum and
+        // Vital both use - so the editor has to take the second one. The
+        // argument is the oscillator index, 0-based, the same indexing
+        // getWavetableCreator() and getWavetable() use: the view knows its own
+        // number and the column above it does not.
+        void mouseDoubleClick (const juce::MouseEvent&) override
+        {
+            if (onEditRequest != nullptr)
+                onEditRequest (osc_ - 1);
+        }
+
+        // ---- dropping an audio file on the picture ---------------------------
+        //  Vital's wavetable picture is a FileDragAndDropTarget itself
+        //  (wavetable_3d.h:129-140), and which *kind* of table you get depends on
+        //  where you let go: the top three eighths of the picture splice the file
+        //  as it stands, the middle vocodes it, and the bottom three eighths
+        //  pitch it (updateDraggingPosition, wavetable_3d.cpp:711-720). Nothing
+        //  else in either project offers that gesture - the wavetable editor's
+        //  own file-drop handler is a stub that only clears a flag
+        //  (WaveSourceEditor::audioFileLoaded, wave_source_editor.cpp:292) - so
+        //  without this there is no way to bring a sample into a table except by
+        //  the frame-slicing conversion the file menu already does.
+        //
+        //  The three conversions are not written here: initFromAudioFile()
+        //  dispatches to vital's own spliced / vocoded / pitched generators
+        //  (wavetable_creator.cpp:195). This decides which one, and feeds it the
+        //  samples.
+        enum DropZone
+        {
+            kZoneNone = -1,
+            kZoneSplice,
+            kZoneVocode,
+            kZonePitch
+        };
+
+        bool isInterestedInFileDrag (const juce::StringArray& files) override
+        {
+            // Only what initFromAudioFile can read as samples. A .vitaltable is
+            // deliberately not accepted here even though loadTable() reads one:
+            // this gesture is vital's, and vital hands the file straight to the
+            // audio-file path, which would find no samples in a JSON document.
+            for (const auto& f : files)
+                if (f.endsWithIgnoreCase (".wav") || f.endsWithIgnoreCase (".aif")
+                    || f.endsWithIgnoreCase (".aiff") || f.endsWithIgnoreCase (".flac")
+                    || f.endsWithIgnoreCase (".ogg"))
+                    return true;
+            return false;
+        }
+
+        void fileDragEnter (const juce::StringArray&, int, int y) override { setDropZone (zoneFor (y)); }
+        void fileDragMove  (const juce::StringArray&, int, int y) override { setDropZone (zoneFor (y)); }
+        void fileDragExit  (const juce::StringArray&) override { setDropZone (kZoneNone); }
+
+        void filesDropped (const juce::StringArray& files, int, int y) override
+        {
+            // The band is re-derived from the drop point rather than read from
+            // dropZone_: a fileDragExit that never arrived must not be able to
+            // leave the wrong conversion armed.
+            const int zone = zoneFor (y);
+            setDropZone (kZoneNone);
+
+            if (! files.isEmpty())
+                importAudioFile (juce::File (files[0]), zone);
+        }
+
+        // Measured against the picture, not the component. The selector bar and
+        // the caption line sit above plot_, and counting them in would move
+        // every boundary up for a drop aimed at the drawn waveform.
+        int zoneFor (int y) const
+        {
+            if (plot_.getHeight() <= 1.0f)
+                return kZoneVocode;
+
+            const float rel = juce::jlimit (0.0f, 1.0f,
+                                            ((float) y - plot_.getY()) / plot_.getHeight());
+            if (rel < 3.0f / 8.0f)
+                return kZoneSplice;
+            if (rel > 5.0f / 8.0f)
+                return kZonePitch;
+            return kZoneVocode;
+        }
+
+        static const char* zoneName (int zone)
+        {
+            switch (zone)
+            {
+                case kZoneSplice: return "wavetable splice";
+                case kZonePitch:  return "pitch splice";
+                default:          return "vocode";
+            }
+        }
+
+        void setDropZone (int zone)
+        {
+            if (zone == dropZone_)
+                return;
+            dropZone_ = zone;
+            repaint();
+        }
+
+        void importAudioFile (const juce::File& file, int zone)
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+            if (reader == nullptr || reader->lengthInSamples <= 0)
+                return;
+
+            const auto style = zone == kZoneSplice ? WavetableCreator::kWavetableSplice
+                             : zone == kZonePitch  ? WavetableCreator::kPitched
+                                                   : WavetableCreator::kVocoded;
+
+            const int numSamples = applySamples (*creator, *reader, style,
+                                                 file.getFileNameWithoutExtension());
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtdrop  osc " + juce::String (osc_) + "  file "
+                                + file.getFileName() + "  zone " + zoneName (zone)
+                                + "  samples " + juce::String (numSamples));
+        }
+
+        // Hand a reader's samples to the engine's own table generator. Shared by
+        // the drop gesture above and by O-3's text synthesis below, which differ
+        // only in where the samples come from and which conversion they ask for;
+        // a second copy of this is how the "kFreqInterpolate because there is no
+        // metadata" reasoning ends up true in one place and stale in the other.
+        int applySamples (WavetableCreator& creator, juce::AudioFormatReader& reader,
+                          WavetableCreator::AudioFileLoadStyle style, const juce::String& name)
+        {
+            // One channel, because one is all initFromAudioFile takes: vital reads
+            // every channel and then hands over getReadPointer(0)
+            // (WavetableEditSection::loadAudioAsWavetable, wavetable_edit_section
+            // .cpp:670). The cap is a guard on a very long file - the generator
+            // slices the buffer into 2048-sample frames, and doing that to a
+            // half-hour recording would block the message thread.
+            const int numSamples = (int) juce::jmin<juce::int64> (
+                reader.lengthInSamples, (juce::int64) (1 << 24));
+
+            std::vector<float> buffer ((size_t) numSamples, 0.0f);
+            float* channel[1] = { buffer.data() };
+            // Four arguments: this JUCE's AudioFormatReader::read() has no
+            // fillLeftoverChannelsWithCopies, which is why FxpVitalConverter's
+            // own read is spelled the same way (FxpVitalConverter.h:199).
+            reader.read (&channel[0], 1, 0, numSamples);
+
+            creator.clear();
+            // kFreqInterpolate is what vital hands a plain audio file. The other
+            // fade styles only arrive with the metadata a .vitaltable carries,
+            // and a dropped wav has none (getFadeStyleFromWavetableString,
+            // wavetable_edit_section.cpp:53).
+            creator.initFromAudioFile (buffer.data(), numSamples, (int) reader.sampleRate,
+                                       style, FileSource::kFreqInterpolate);
+            creator.setName (name.toStdString());
+            creator.render();
+
+            shownVersion_ = -1;
+            shownName_ = juce::String();
+            syncFromEngine();
+            return numSamples;
+        }
+
+        // What the frame bar needs, and all it needs. The bar is no longer this
+        // view's child - it lives on the column's strip band, on the same line
+        // as the filter's routing chips - so the column drives it from these
+        // two numbers instead of reaching into the view. Both are the values
+        // syncFromEngine() has just written: frames is the table's frame count
+        // (0 = nothing to show), frame is the modulator-aware position the
+        // picture is actually drawn at, so the bar follows a modulator exactly
+        // as the picture does.
+        int frameCount() const { return barFrames_; }
+        int currentFrame() const { return barFrame_; }
+
+        // Fired on a double click, with this view's oscillator index (0-based).
+        // The page that owns the view installs it - see
+        // ModuleTrainPage::setWavetableEditHandler - because only the editor
+        // knows how to open the wavetable editor and what to open it on.
+        std::function<void (int)> onEditRequest;
+
+        // The engine parameter the bar writes when it is dragged. The bar is
+        // built by the column and needs the name the view already computed
+        // ("osc_N_wave_frame"); handing it out keeps the name in one place
+        // instead of the column rebuilding it from the oscillation number.
+        const std::string& frameParamForBar() const { return frameParam_; }
+
     protected:
+        // The drop zones, drawn only while a file is over the picture. Vital
+        // tints the whole thing and lights one caption; the bands are drawn
+        // instead, because a tint says *which* conversion is armed but not where
+        // the boundary lies - and the boundary is the whole gesture: a drop
+        // twenty pixels lower vocodes instead of splicing.
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            if (dropZone_ < 0 || plot_.isEmpty())
+                return;
+
+            const float band = plot_.getHeight() * 3.0f / 8.0f;
+
+            struct Zone
+            {
+                juce::Rectangle<float> area;
+                const char* label;
+                int zone;
+            };
+            const Zone zones[] =
+            {
+                { plot_.withHeight (band),                              "Wavetable Splice", kZoneSplice },
+                { plot_.withTrimmedTop (band).withTrimmedBottom (band), "Vocode",           kZoneVocode },
+                { plot_.withTop (plot_.getBottom() - band),             "Pitch Splice",     kZonePitch  },
+            };
+
+            g.setColour (osui::kTextBg.withAlpha (0.78f));
+            g.fillRect (plot_);
+
+            for (const auto& z : zones)
+            {
+                const bool hot = z.zone == dropZone_;
+                const auto body = z.area.reduced (2.0f);
+
+                g.setColour ((hot ? accent_.base : osui::kBody).withAlpha (hot ? 0.95f : 0.40f));
+                g.drawRect (body, hot ? 2.0f : 1.0f);
+                g.setFont (juce::FontOptions (hot ? 12.0f : 11.0f, juce::Font::bold));
+                g.drawText (z.label, body.toNearestInt(), juce::Justification::centred, false);
+            }
+        }
+
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
             if (r.getWidth() < 4.0f || r.getHeight() < 6.0f)
@@ -749,9 +1282,6 @@ namespace osui
                 case kWave2d:
                 default:        drawWave2d (g, r);    break;
             }
-            // The sweep is a "the engine is sounding" pointer and belongs on
-            // every view; it is drawn last so it reads over the picture.
-            drawTimeCursor (g, r, sweepX_, accent_.base);
         }
 
     private:
@@ -923,17 +1453,24 @@ namespace osui
 
             // The frame the control points at is the one you are listening to;
             // mark it so the stack is a picture of a position, not a texture.
-            if (! wave_.empty())
+            //
+            // This reads allFrames_, NOT wave_. wave_ is the 2D cache and the
+            // 3D branch above clears it: the guard used to be `! wave_.empty()`,
+            // which is false on every 3D tick, so the highlight line was written
+            // but never once drawn. The data it needs is already here - frame
+            // `shownFrame_` of the stack being drawn.
+            const int frame = juce::jlimit (0, frames - 1, shownFrame_);
+            if (! allFrames_[(size_t) frame].empty())
             {
-                const int frame = juce::jlimit (0, frames - 1, shownFrame_);
+                const auto& buf = allFrames_[(size_t) frame];
                 const float frameT = frames > 1 ? (float) frame / (float) (frames - 1) : 0.0f;
                 juce::Path p;
                 const int steps = juce::jmax (2, (int) r.getWidth());
                 for (int i = 0; i < steps; ++i)
                 {
                     const float waveT = (float) i / (float) (steps - 1);
-                    const float v = juce::jlimit (-1.0f, 1.0f, wave_[(size_t) juce::jlimit (
-                        0, (int) wave_.size() - 1, (int) ((int64_t) i * wave_.size() / steps))]);
+                    const float v = juce::jlimit (-1.0f, 1.0f, buf[(size_t) juce::jlimit (
+                        0, (int) buf.size() - 1, (int) ((int64_t) i * buf.size() / steps))]);
                     const float x = startX + frameT * frameRangeX + waveT * waveRangeX;
                     const float y = startY + frameT * frameRangeY + waveT * waveRangeY - waveHeight * v;
                     if (i == 0)
@@ -1210,7 +1747,7 @@ namespace osui
                 juce::PopupMenu& menu = groups[rel.contains ("/")
                     ? rel.upToFirstOccurrenceOf ("/", false, false)
                     : juce::String ("Root")];
-                if (menu.getNumItems() > 0 && menu.getNumItems() % 30 == 0)
+                if (menu.getNumItems() > 0 && menu.getNumItems() % kMenuColumnBreak == 0)
                     menu.addColumnBreak();
                 menu.addItem ((int) i + 1,
                               rel.contains ("/") ? rel.fromFirstOccurrenceOf ("/", false, false) : rel,
@@ -1222,24 +1759,17 @@ namespace osui
                 top.addSubMenu (entry.first, entry.second, true, nullptr,
                                 entry.first == currentGroup);
 
-            // showMenuAsync, not showMenu: the synchronous call throws the
-            // result away, so a click on any of these items did nothing at all
-            // - the menu closed and the table never changed. Item ids are the
-            // table index + 1, which is how they were added above.
-            //
-            // The callback outlives this function and therefore this component
-            // could be gone by the time it runs, so it holds a SafePointer
-            // rather than `this` (a browser is torn down with its page).
-            juce::Component::SafePointer<WaveView> safe (this);
-            top.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar_),
-                               [safe] (int result)
-                               {
-                                   if (safe == nullptr || result <= 0)
-                                       return;
-                                   const int index = result - 1;
-                                   if (index >= 0 && index < (int) safe->tables_.size())
-                                       safe->loadTable (safe->tables_[(size_t) index]);
-                               });
+            // Item ids are the table index + 1, which is how they were added
+            // above. The folder grouping is this bar's own contribution; the
+            // showMenuAsync-and-SafePointer half is showBarMenu's, along with
+            // the reason it has to be that way.
+            showBarMenu (bar_, std::move (top), this,
+                         [] (WaveView& v, int result)
+                         {
+                             const int index = result - 1;
+                             if (index < (int) v.tables_.size())
+                                 v.loadTable (v.tables_[(size_t) index]);
+                         });
         }
 
         void loadTable (const juce::File& file)
@@ -1272,6 +1802,391 @@ namespace osui
             syncFromEngine();
         }
 
+        // ---- the table's own file operations ---------------------------------
+        //  Right-clicking the picture. Vital's Wavetable3d carries the same
+        //  short list (wavetable_3d.cpp:273); the three that are about the file
+        //  are here, and its Copy/Paste/Initialize are not - those are edits,
+        //  not file operations, and the editor that opens on a double click
+        //  already owns editing.
+        enum TableMenu
+        {
+            kLoadFile = 1,
+            kSaveToWavetables,
+            kCopy,
+            kPaste,
+            kInitialize,
+            kTextToWavetable,
+            kResynthesize,
+            kBrowseLibrary
+        };
+
+        void showTableMenu()
+        {
+            juce::PopupMenu menu;
+            menu.addItem (kLoadFile, "Load Wavetable File...");
+            menu.addItem (kSaveToWavetables, "Save to Wavetables");
+            menu.addSeparator();
+            menu.addItem (kCopy, "Copy");
+            // Offered only when there is something to paste - vital gates the
+            // same item on hasMatchingSystemClipboard() (wavetable_3d.cpp:267),
+            // and an item that is there but does nothing half the time is worse
+            // than one that is not there.
+            if (hasMatchingClipboard())
+                menu.addItem (kPaste, "Paste");
+            menu.addSeparator();
+            menu.addItem (kInitialize, "Initialize");
+            menu.addSeparator();
+            // O-3. Beside "Synthesize Preset to Table" because it is the same
+            // kind of thing - both fill the table from something that is not a
+            // file already on disk - and Vital puts its own text item on the
+            // line above its resynthesize one (wavetable_3d.cpp:273-274).
+            menu.addItem (kTextToWavetable, "Text to Wavetable...");
+            menu.addItem (kResynthesize, "Synthesize Preset to Table");
+            menu.addSeparator();
+            menu.addItem (kBrowseLibrary, "Browse Library");
+
+            // Anchored on the view, because that is what was right-clicked - the
+            // library menu's own bar is a strip at the top edge and a menu there
+            // for a click down here would read as belonging to the wrong thing.
+            // The launch and the lifetime guard are showBarMenu's; see its banner.
+            showBarMenu (*this, std::move (menu), this,
+                         [] (WaveView& v, int result)
+                         {
+                             switch (result)
+                             {
+                                 case kLoadFile:          v.chooseTableFile();      break;
+                                 case kSaveToWavetables:  v.saveToWavetables();     break;
+                                 case kCopy:              v.copyTable();            break;
+                                 case kPaste:             v.pasteTable();           break;
+                                 case kInitialize:        v.initializeTable();      break;
+                                 case kTextToWavetable:   v.showTextToWavetable();  break;
+                                 case kResynthesize:      v.resynthesizeToTable();  break;
+                                 case kBrowseLibrary:     v.browse();               break;
+                                 default: break;
+                             }
+                         });
+        }
+
+        void chooseTableFile()
+        {
+            // A .vitaltable is the library's own format and a .wav is what
+            // almost every third-party table ships as - the two loadTable()
+            // already knows how to read, so the picker offers exactly those.
+            chooser_ = std::make_unique<juce::FileChooser> (
+                "Load a wavetable",
+                ErraSynthAudioProcessor::erraSynthWavetablesDir(),
+                "*.wav;*.vitaltable");
+
+            juce::Component::SafePointer<WaveView> safe (this);
+            chooser_->launchAsync (juce::FileBrowserComponent::openMode
+                                       | juce::FileBrowserComponent::canSelectFiles,
+                                   [safe] (const juce::FileChooser& fc)
+                                   {
+                                       if (safe == nullptr)
+                                           return;
+                                       const juce::File file = fc.getResult();
+                                       if (file.existsAsFile())
+                                           safe->loadTable (file);
+                                   });
+        }
+
+        void saveToWavetables()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            auto* table = proc_.engine().getWavetable (osc_ - 1);
+            if (creator == nullptr || table == nullptr)
+                return;
+
+            // Shared with Vital's own editor's "Save As Wavetable" - see
+            // saveWavetableToLibrary above for the folder and the no-overwrite
+            // rule, which is the one that has to be identical in both places.
+            juce::File file = saveWavetableToLibrary (creator, juce::String (table->getName()));
+            if (! file.existsAsFile())
+                return;
+
+            // The scan is cached on first use, and the whole point of saving
+            // into the library is that the new file is reachable - so the cache
+            // is dropped rather than left to age.
+            scanned_ = false;
+            tables_.clear();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtsave  osc " + juce::String (osc_) + "  file "
+                                + file.getFileName());
+        }
+
+        // ---- the three edits vital puts beside the file operations ----------
+        //  Vital's Wavetable3d carries Copy / Paste / Initialize in the same
+        //  right-click menu (wavetable_3d.cpp:264-270). An earlier audit left
+        //  them out on the reasoning that they are edits, not file operations.
+        //  That is true, and it is also the whole problem: the menu is the only
+        //  place either project offers them - the wavetable editor has none of
+        //  the three (grep '"Copy"\|"Paste"\|"Initialize"' over vital's
+        //  src/interface/wavetable/ comes back empty) - so leaving them off the
+        //  picture menu is not deferring them to somewhere better, it is not
+        //  having them.
+        //
+        //  None of the three is a second implementation of anything. The engine's
+        //  own serialisation is what a library file holds: stateToJson() is what
+        //  saveToWavetables() writes out, jsonToState() is what loadTable() reads
+        //  in, and vital's loadDefaultWavetable() is one call to init()
+        //  (wavetable_edit_section.cpp:567). The clipboard is system-wide text,
+        //  so a table copied in Vital inside the DAW pastes here, and the other
+        //  way round.
+        void copyTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            const juce::String text (creator->stateToJson().dump());
+            juce::SystemClipboard::copyTextToClipboard (text);
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtcopy  osc " + juce::String (osc_) + "  bytes "
+                                + juce::String (text.length()));
+        }
+
+        // Whether Paste is worth offering. The clipboard holds whatever was
+        // copied last - usually not a wavetable at all - so the test is the same
+        // one the paste itself makes.
+        bool hasMatchingClipboard() const
+        {
+            const juce::String text = juce::SystemClipboard::getTextFromClipboard();
+            if (text.isEmpty())
+                return false;
+
+            const nlohmann::json wt = nlohmann::json::parse (text.toStdString(),
+                                                             nullptr, false);
+            return ! wt.is_discarded() && WavetableCreator::isValidJson (wt);
+        }
+
+        void pasteTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            const juce::String text = juce::SystemClipboard::getTextFromClipboard();
+            if (text.isEmpty())
+                return;
+
+            // Parsed with exceptions off: throwing on ordinary clipboard text
+            // would be using an exception for a case that is not exceptional.
+            const nlohmann::json wt = nlohmann::json::parse (text.toStdString(),
+                                                             nullptr, false);
+            if (wt.is_discarded() || ! WavetableCreator::isValidJson (wt))
+                return;
+
+            creator->jsonToState (wt);
+
+            // The picture is keyed off the table version and the name, and a
+            // paste can land on a table with the same frame count and the same
+            // name as the one it replaces; without this the picture would keep
+            // showing the old table's trace.
+            shownVersion_ = -1;
+            shownName_ = juce::String();
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtpaste  osc " + juce::String (osc_) + "  name '"
+                                + juce::String (creator->getName()) + "'");
+        }
+
+        void initializeTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            creator->init();
+
+            shownVersion_ = -1;
+            shownName_ = juce::String();
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtinit  osc " + juce::String (osc_) + "  name '"
+                                + juce::String (creator->getName()) + "'");
+        }
+
+        // ---- O-3: Text to Wavetable -----------------------------------------
+        //  The menu's way in. The field itself is the overlay declared above and
+        //  is shown only while it is wanted, so this is show-and-focus rather
+        //  than a dialog. It is now the only entry point, which is why the
+        //  picture's right-click menu carries it in the same place Vital puts
+        //  its own (wavetable_3d.cpp:273).
+        void showTextToWavetable()
+        {
+            prompt_.setVisible (true);
+            prompt_.toFront (false);
+        }
+
+        void synthesizeSentence (const juce::String& sentence)
+        {
+            if (sentence.isEmpty() || ttwtBusy_)
+                return;
+
+            if (! erraSapiAvailable())
+            {
+                setCaption ("No speech voice installed");
+                repaint();
+                return;
+            }
+
+            ttwtBusy_ = true;
+            setCaption ("Synthesizing...");
+            repaint();
+
+            // A second of blocking COM in there, so it runs on a worker and comes
+            // back through the message queue. SafePointer because the editor can
+            // be closed while the voice is still talking, and this view would be
+            // gone by the time it answers.
+            juce::Component::SafePointer<WaveView> safe (this);
+            const std::string utf8 = sentence.toStdString();
+
+            juce::Thread::launch ([safe, utf8]
+            {
+                unsigned char* data = nullptr;
+                unsigned int size = 0;
+                const bool ok = erraSapiSynthesizeWav (utf8.c_str(), &data, &size);
+
+                juce::MessageManager::callAsync ([safe, ok, data, size]
+                {
+                    if (safe == nullptr)
+                    {
+                        erraSapiFree (data);   // the view is gone; nobody else can
+                        return;
+                    }
+                    safe->synthesisFinished (data, size, ok);
+                });
+            });
+        }
+
+        void synthesisFinished (unsigned char* data, unsigned int size, bool ok)
+        {
+            ttwtBusy_ = false;
+
+            // Copied out before the free, so the wav the worker produced does not
+            // have to outlive the message that hands it over.
+            const juce::MemoryBlock wav (data, (size_t) size);
+            erraSapiFree (data);
+
+            if (! ok || wav.getSize() < 44)   // 44 = a bare RIFF header
+            {
+                // The reason goes to the trace, not to the caption: the caption
+                // is 11px of accent type and the message is an HRESULT.
+                if (moddrag::traceEnabled())
+                    moddrag::trace ("wtttwfail  " + juce::String (erraSapiLastError()));
+
+                setCaption ("Speech synthesis failed");
+                repaint();
+                return;
+            }
+
+            if (! importWavBytes (wav.getData(), (size_t) wav.getSize(),
+                                  WavetableCreator::kTtwt, "TTWT"))
+                setCaption ("Speech to wavetable failed");
+
+            repaint();
+        }
+
+        // A wav in memory, through the same generator the drop gesture uses for
+        // a wav on disk. kTtwt is the one conversion no drop can reach: it is the
+        // vocoded generator with the pitch tracker's period cap lowered for
+        // speech (wavetable_creator.cpp:242-250), which is what makes a spoken
+        // sentence come out as a table instead of as noise.
+        bool importWavBytes (const void* data, size_t size,
+                             WavetableCreator::AudioFileLoadStyle style, const juce::String& name)
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return false;
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            // This JUCE's createReaderFor takes the stream by unique_ptr and owns
+            // it; there is no (stream, deleteStreamIfOpeningFails) overload here,
+            // which is also why the reader - not this function - is what keeps
+            // the wav alive. keepInternalCopy=true because the bytes handed in
+            // belong to the caller (a MemoryBlock in synthesisFinished) and that
+            // object is gone by the time the reader is read again.
+            auto stream = std::make_unique<juce::MemoryInputStream> (data, size, true);
+            std::unique_ptr<juce::AudioFormatReader> reader (
+                formats.createReaderFor (std::move (stream)));
+            if (reader == nullptr || reader->lengthInSamples <= 0)
+            {
+                // Distinguishable from "the voice failed", which is why this is
+                // its own line: the caller above already traced that one.
+                if (moddrag::traceEnabled())
+                    moddrag::trace ("wtttwfail  unreadable wav: "
+                                    + juce::String ((int) size) + " bytes, "
+                                    + juce::String (reader == nullptr ? 0 : (int) reader->lengthInSamples)
+                                    + " samples, "
+                                    + juce::String (reader == nullptr ? 0.0 : reader->sampleRate)
+                                    + " Hz");
+                return false;
+            }
+
+            applySamples (*creator, *reader, style, name);
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtttw  osc " + juce::String (osc_) + "  bytes "
+                                + juce::String ((int) size) + "  name " + name);
+
+            return true;
+        }
+
+        // Vital's own resynthesis (wavetable_edit_section.cpp:683-706): play the
+        // current patch and cut a table from the result. Four seconds at note 16
+        // are its numbers, not tunables - the note sets the window the pitch
+        // tracker is given and the length is what the tracker needs to settle.
+        void resynthesizeToTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            constexpr float kSeconds = 4.0f;
+            constexpr int kNote = 16;
+
+            const int sampleRate = proc_.engine().getSampleRate();
+            if (sampleRate <= 0)
+                return;
+
+            const int totalSamples = juce::roundToInt ((float) sampleRate * kSeconds);
+            if (totalSamples <= 0)
+                return;
+
+            std::vector<float> audio ((size_t) totalSamples, 0.0f);
+            proc_.engine().renderAudioForResynthesis (audio.data(), totalSamples, kNote);
+
+            creator->clear();
+            creator->initFromAudioFile (audio.data(), totalSamples, sampleRate,
+                                        WavetableCreator::kPitched, FileSource::kWaveBlend);
+            creator->setName ("Resynthesize");
+
+            // The pitch tracker's window is one cycle of the note it was played
+            // at; without this it keeps the default 2048-sample window and
+            // tracks a different harmonic than the one the note names.
+            if (auto* group = creator->getGroup (0))
+                if (auto* source = dynamic_cast<FileSource*> (group->getComponent (0)))
+                    source->setWindowSize ((double) sampleRate
+                            / (double) vital::utils::midiNoteToFrequency ((vital::mono_float) kNote));
+
+            creator->render();
+
+            // The engine bumps its table version, so syncFromEngine() rebuilds
+            // the picture; the shown-frame guard is cleared too because the new
+            // table can land on the same frame count as the old one.
+            shownVersion_ = -1;
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtresynth  osc " + juce::String (osc_) + "  samples "
+                                + juce::String (totalSamples));
+        }
+
         void scrubTo (float x)
         {
             if (shownFrames_ <= 1 || plot_.getWidth() <= 1.0f)
@@ -1299,7 +2214,18 @@ namespace osui
         std::vector<float> fftBuffer_;
         std::vector<juce::File> tables_;
         bool scanned_ = false;
+        // Held, not created on the stack: launchAsync() returns immediately and
+        // the browser is still reading this object when it does.
+        std::unique_ptr<juce::FileChooser> chooser_;
         WavetableBar bar_ { kAccentOsc.base };
+
+        // O-3: the sentence field, shown over the picture only while the table
+        // menu has asked for it. A TextEditor rather than a Label because it
+        // takes the keyboard - an IME included - with no plumbing of our own.
+        TtwtPrompt prompt_ { kAccentOsc.base };
+        // True from the return key until the worker answers, so a second press
+        // cannot stack a second synthesis on a field that is already busy.
+        bool ttwtBusy_ = false;
 
         // The view switch, sitting on the plot's bottom-left corner the way
         // Vital's dimension badge does. It is a child component rather than a
@@ -1371,14 +2297,24 @@ namespace osui
         }
 
         DimensionBadge dimension_;
-        WaveFrameBar frameBar_ { proc_, frameParam_ };
 
         static constexpr int kBarH = 17;
-        // The position bar's height, now that it lies under the picture. Tall
-        // enough for the handle to read as a block and for a drag to be worth
-        // aiming at, short enough that the waveform above it keeps its size.
-        static constexpr int kWaveFrameBarH = 12;
+
         int viewMode_ = -1;
+        // The band the pointer is over while a file is dragged across the
+        // picture, or kZoneNone when no drag is in progress. Only the overlay
+        // reads it: the drop itself re-derives the band from the final y, so a
+        // drag that leaves without a fileDragExit cannot arm the wrong one.
+        int dropZone_ = kZoneNone;
+        // What the column reads to drive the frame bar it now owns. Kept apart
+        // from shownFrames_/shownFrame_ on purpose: those only move when the
+        // picture is rebuilt, and a single-frame table (or no table at all)
+        // returns early without touching them - so a bar driven from those would
+        // keep showing the last table's frame count. These are written on every
+        // path through syncFromEngine, which is what makes "no table" a value
+        // the bar can render instead of a stale one.
+        int barFrames_ = 0;
+        int barFrame_ = 0;
         int shownFrame_ = -1;
         int shownFrames_ = -1;
         int shownVersion_ = -1;
@@ -1389,7 +2325,6 @@ namespace osui
         float tracedValue_ = -1.0e9f;
         juce::String shownName_;
         juce::String tracedName_;
-        float sweepX_ = -1.0f;
     };
 
     // ========================================================================
@@ -1717,8 +2652,67 @@ namespace osui
             setInterceptsMouseClicks (true, false);
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
             setTooltip ("Drag a handle to reshape this LFO - double-click the line to add "
-                        "one, right-click a handle to remove it or flip the shape");
+                        "one, right-click a handle to remove it or flip the shape. "
+                        "The curve in the top right switches the interpolation between a "
+                        "straight line and the engine's smooth curve");
+            // The caption row belongs to this view rather than to the base class. It
+            // carries the smooth switch, and the only place this view is used is a
+            // dock tile that turns the base caption off for every curve it shows -
+            // so the row is drawn here, and stays reachable whatever the tile
+            // decides about captions.
+            captionVisible_ = false;
             syncFromEngine();
+        }
+
+        // The row the switch lives in comes out of the plot rather than being drawn
+        // over it. For a saw the last point sits in the top right corner - exactly
+        // where an overlay would have to go - and a handle that cannot be grabbed is
+        // a shape that can no longer be edited. Eleven pixels off a 61px plot costs
+        // less than a dead corner.
+        void resized() override
+        {
+            plot_ = getLocalBounds().toFloat().reduced (3.0f);
+            captionArea_ = plot_.removeFromTop (kCaptionH);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            EngineView::paint (g);
+
+            // What the shape is made of on the left, how it is interpolated on the
+            // right - the second half of the sentence is the part the base class had
+            // no room for.
+            g.setColour (accent_.base.withAlpha (0.9f));
+            g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+            g.drawText (captionText(), captionArea_.reduced (5.0f, 0.0f).withTrimmedRight (kSwitchW),
+                        juce::Justification::centredLeft, false);
+
+            const auto box = smoothSwitchRect().reduced (1.5f, 1.5f);
+            const bool on = line_ != nullptr && line_->smooth();
+
+            g.setColour (on ? accent_.base.withAlpha (0.20f) : osui::kTextBg);
+            g.fillRoundedRectangle (box, 2.5f);
+            g.setColour ((on ? accent_.base : osui::kBody).withAlpha (on ? 0.95f : 0.45f));
+            g.drawRoundedRectangle (box, 2.5f, 1.0f);
+
+            // The icon is the interpolation the switch selects: a straight line when
+            // it is off, and the raised cosine the engine applies when it is on
+            // (LineGenerator::smoothTransition). A glyph that answers "what does this
+            // do" is the only kind of label that fits in eleven pixels.
+            const auto curve = box.reduced (4.0f, 2.5f);
+            constexpr int kSteps = 20;
+            juce::Path p;
+            for (int i = 0; i <= kSteps; ++i)
+            {
+                const float t = (float) i / (float) kSteps;
+                const float y = on ? 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * t)
+                                   : t;
+                const juce::Point<float> at (curve.getX() + curve.getWidth() * t,
+                                             curve.getBottom() - curve.getHeight() * y);
+                if (i == 0) p.startNewSubPath (at);
+                else        p.lineTo (at);
+            }
+            g.strokePath (p, juce::PathStrokeType (1.2f));
         }
 
         void syncFromEngine() override
@@ -1794,6 +2788,20 @@ namespace osui
                             + juce::String (juce::roundToInt (plot.getHeight()))
                             + "  points " + juce::String (count)
                             + "  drawn " + juce::String ((int) points_.size())
+                            + "  renders " + juce::String (line_->getRenderCount()));
+
+            // The switch, for the same reason the handles are published: it is a
+            // control inside this view, and a caller that only has the plot
+            // rectangle cannot work out where the caption row put it. The state
+            // travels with the rectangle so a test reads the engine's answer and
+            // not the one it was hoping for.
+            const auto sw = smoothSwitchRect().translated (origin.x, origin.y);
+            moddrag::trace ("curveswitch screen "
+                            + juce::String (juce::roundToInt (sw.getX())) + " "
+                            + juce::String (juce::roundToInt (sw.getY())) + " "
+                            + juce::String (juce::roundToInt (sw.getWidth())) + " "
+                            + juce::String (juce::roundToInt (sw.getHeight()))
+                            + "  smooth " + (line_->smooth() ? "1" : "0")
                             + "  renders " + juce::String (line_->getRenderCount()));
 
             auto dump = [&] (const juce::String& kind, int index, juce::Point<float> centre,
@@ -1891,6 +2899,16 @@ namespace osui
 
             const auto pos = e.position;
             gestureScreen_ = e.getScreenPosition();
+
+            // The smooth switch lives in the caption row, above the plot, so it
+            // cannot collide with a handle - checked before the plot logic all the
+            // same, because a press there is a press on a control and not an
+            // attempt to reshape anything.
+            if (! e.mods.isPopupMenu() && smoothSwitchRect().contains (pos))
+            {
+                toggleSmooth();
+                return;
+            }
 
             // The second press of a double-click must not arm anything. A power
             // handle sits on the line at the middle of its segment, and the
@@ -2027,7 +3045,9 @@ namespace osui
             if (line_ == nullptr || points_.empty())
                 return;
 
-            const int hover = hitPoint (e.position) >= 0 || hitPower (e.position) >= 0 ? 1 : 0;
+            const int hover = smoothSwitchRect().contains (e.position)
+                                  || hitPoint (e.position) >= 0
+                                  || hitPower (e.position) >= 0 ? 1 : 0;
             if (hover != hover_)
             {
                 hover_ = hover;
@@ -2062,6 +3082,22 @@ namespace osui
             }
         }
 
+        // The switch is a shape property rather than a parameter: it selects the
+        // interpolation LineGenerator renders with - the same smoothTransition the
+        // engine applies to a value - and it travels in the preset's "smooth"
+        // field. Vital puts it on a button in the panel's own title bar; this view
+        // has no title bar of its own, so it sits in the caption row.
+        void toggleSmooth()
+        {
+            if (line_ == nullptr)
+                return;
+
+            // setSmooth() re-renders, so this gesture costs one render rather than
+            // the two a render() inside commit() would make of it.
+            line_->setSmooth (! line_->smooth());
+            afterEdit ("smooth");
+        }
+
         void commit()
         {
             if (line_ == nullptr)
@@ -2070,6 +3106,13 @@ namespace osui
             // render() is what the audio thread reads next block, so this is the
             // edit landing rather than a cache being refreshed.
             line_->render();
+            afterEdit ("edit");
+        }
+
+        // What every edit owes once the engine holds the new shape: the read-back
+        // the drawing is made of, the caption beside the switch, and the trail.
+        void afterEdit (const char* tag)
+        {
             readCurve();
             shownRender_ = line_->getRenderCount();
             setCaption (juce::String (points_.size()) + " PT"
@@ -2078,10 +3121,10 @@ namespace osui
 
             // The edit trail. A drag is a dozen commits and the useful question
             // when one does not land is which of them never ran, which a
-            // screenshot cannot answer - so every commit says what the engine now
+            // screenshot cannot answer - so every edit says what the engine now
             // holds, plot rectangle included. Nothing is written unless tracing
             // was asked for.
-            traceEngine ("edit");
+            traceEngine (tag);
         }
 
         // One line: where the plot is, and what the engine holds underneath it.
@@ -2224,6 +3267,27 @@ namespace osui
                                 });
         }
 
+        // The caption row, in two halves: the text the base class used to draw, and
+        // the switch it had nowhere to put. Both are computed from the engine at
+        // paint time rather than from a cached string, so a preset load that flips
+        // smooth shows up on the next frame without being wired for.
+        juce::String captionText() const
+        {
+            const int count = line_ != nullptr ? line_->getNumPoints() : 0;
+            return juce::String (count) + " PT"
+                   + (line_ != nullptr && line_->smooth() ? "  SMOOTH" : "");
+        }
+
+        // The click target is the whole caption row's right end, not the drawn box
+        // inside it: an 11px row is already the smallest thing on this panel and
+        // there is no reason to make its control smaller than the row that holds
+        // it. The drawn box is this rect reduced, in paint().
+        juce::Rectangle<float> smoothSwitchRect() const
+        {
+            auto row = captionArea_;
+            return row.removeFromRight (kSwitchW);
+        }
+
         LineGenerator* line_ = nullptr;
         int lfo_ = 0;
         std::vector<std::pair<float, float>> points_;
@@ -2238,6 +3302,11 @@ namespace osui
         int activePoint_ = -1;
         int activePower_ = -1;
         int hover_ = 0;
+        // The caption row the switch lives in, and its width at the right end of
+        // that row. Empty until the first resized(), which is why the switch rect
+        // is asked for rather than computed from the bounds each time.
+        juce::Rectangle<float> captionArea_;
+        static constexpr float kSwitchW = 30.0f;
         juce::Point<float> powerDragStart_;
         float powerDragStartPower_ = 0.0f;
     };
@@ -2255,11 +3324,57 @@ namespace osui
         explicit SampleView (ErraSynthAudioProcessor& p) : EngineView (p, kAccentOsc)
         {
             setTooltip ("The noise layer's sample, loaded from outside the preset");
+
+            // The name strip is made of child zones, and the base class turns
+            // clicks off for children as well as for itself - a picture whose
+            // only interactive part is the bar along its top edge needs the
+            // second argument left on.
+            setInterceptsMouseClicks (false, true);
+
+            addAndMakeVisible (bar_);
+            bar_.onPrev = [this] { stepSample (-1); };
+            bar_.onNext = [this] { stepSample (1); };
+            bar_.onBrowse = [this] { browseSamples(); };
+            bar_.setZoneTooltips ("Previous sample", "Sample list", "Next sample");
+
             syncFromEngine();
+        }
+
+        // The strip is only worth its 17 pixels when the view has the height to
+        // spare. In the OSC train's SMP tab the whole view is 58px tall, where
+        // the bar would take a third of it and leave the picture a sliver - so
+        // those columns get the waveform alone.
+        void resized() override
+        {
+            const bool showBar = getHeight() >= kBarMinHeight && getWidth() >= kBarMinWidth;
+            bar_.setVisible (showBar);
+            topInset_ = showBar ? kBarHeight + 2 : 0;
+
+            auto r = getLocalBounds().reduced (3);
+            if (showBar)
+            {
+                bar_.setBounds (r.removeFromTop (kBarHeight));
+                r.removeFromTop (2);
+            }
+            if (captionVisible_ && caption_.isNotEmpty())
+                r.removeFromTop ((int) kCaptionH);
+            plot_ = r.toFloat();
         }
 
         void syncFromEngine() override
         {
+            // The playback position is read before every early return below.
+            // The playhead has to keep moving on ticks where the sample itself
+            // has not changed - that is the whole difference between a playhead
+            // and a marker. Same readout, same packed encoding and same idle
+            // value (-1) as the LFO views above.
+            const float phase = proc_.samplePhase();
+
+            // The trail advances on every tick, for the same reason: a highlight
+            // that only moved when the sample changed would sit still through
+            // the whole of a held note.
+            advanceTrail (phase);
+
             auto* sample = proc_.engine().getSample();
             if (sample == nullptr)
                 return;
@@ -2302,14 +3417,20 @@ namespace osui
             if (name.isEmpty() && length <= 0)
             {
                 setCaption ("NO SAMPLE");
+                bar_.setName ("-");
             }
             else
             {
                 const juce::String ms (rate > 0 ? 1000.0 * length / rate : 0.0, 0);
-                setCaption ((name.isEmpty() ? juce::String ("SAMPLE") : name)
-                            + "   " + juce::String (length) + " @ "
+                const juce::String shown (name.isEmpty() ? juce::String ("SAMPLE") : name);
+                setCaption (shown + "   " + juce::String (length) + " @ "
                             + juce::String (rate / 1000.0, 1) + "k   " + ms + " ms");
+                bar_.setName (shown);
             }
+
+            // The peaks are new, so a trail describing the old ones means
+            // nothing - and its length has to match the new array anyway.
+            boost_.clear();
             repaint();
         }
 
@@ -2319,17 +3440,34 @@ namespace osui
             if (peaks_.empty() || r.getWidth() < 4.0f || r.getHeight() < 6.0f)
                 return;
 
+            const float totalMs = shownRate_ > 0
+                                ? 1000.0f * (float) shownLength_ / (float) shownRate_ : 0.0f;
+
+            // The ruler takes a strip off the bottom of the picture, and only
+            // when there is both something to scale and height to spare. The
+            // same view sorts into a dock tile a few dozen pixels high, where
+            // an axis would eat the waveform it is meant to describe.
+            auto wave = r;
+            juce::Rectangle<float> strip;
+            if (totalMs > 0.0f && r.getHeight() >= kAxisMinPlotH)
+            {
+                strip = r.withTop (r.getBottom() - kAxisStrip);
+                wave = r.withTrimmedBottom (kAxisStrip);
+            }
+
             const int n = (int) peaks_.size();
-            const float midY = r.getCentreY();
-            const float halfH = r.getHeight() * 0.46f;
+            const float midY = wave.getCentreY();
+            const float halfH = wave.getHeight() * 0.46f;
             auto ampAt = [&](int i) { return juce::jlimit (0.0f, 1.0f, peaks_[(size_t) i]); };
+            // The waveform and the ruler share this mapping, so a tick and the
+            // sample it labels line up by construction rather than by luck.
             auto xAt = [&](int i)
             {
-                return r.getX() + r.getWidth() * (float) i / (float) juce::jmax (1, n - 1);
+                return wave.getX() + wave.getWidth() * (float) i / (float) juce::jmax (1, n - 1);
             };
 
             g.setColour (osui::kBody.withAlpha (0.35f));
-            g.drawHorizontalLine ((int) midY, r.getX(), r.getRight());
+            g.drawHorizontalLine ((int) midY, wave.getX(), wave.getRight());
 
             juce::Path p;
             p.startNewSubPath (xAt (0), midY - ampAt (0) * halfH);
@@ -2343,13 +3481,309 @@ namespace osui
             g.fillPath (p);
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.0f));
+
+            // The played region, as a brightening of the waveform itself rather
+            // than a line drawn over it. Vital does the same, and the reason
+            // holds here: a line says where the playhead *is*, while the
+            // brightening says where it has *been* - which is what someone
+            // auditioning a sample is listening for. The waveform has the
+            // amplitude to carry it, so the highlight never has to cover the
+            // thing being measured, which is what the line used to do.
+            if (boost_.size() == peaks_.size())
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    const float amount = boost_[(size_t) i];
+                    if (amount <= 0.01f)
+                        continue;
+
+                    const float amp = ampAt (i);
+                    if (amp <= 0.01f)
+                        continue;
+
+                    const float x0 = xAt (i);
+                    const float x1 = (i + 1 < n) ? xAt (i + 1) : wave.getRight();
+                    const float h = amp * halfH * 2.0f;
+                    g.setColour (accent_.base.brighter (0.85f).withAlpha (0.60f * amount));
+                    g.fillRect (x0, midY - h * 0.5f, juce::jmax (1.0f, x1 - x0), h);
+                }
+            }
+
+            if (! strip.isEmpty())
+                drawTimeAxis (g, strip, totalMs);
+        }
+
+        // ---- the played-region highlight ------------------------------------
+        //  Vital's mechanism, on a CPU: every segment loses a little of itself
+        //  each tick, and the segments the playhead crossed since the last tick
+        //  are set back to full. What is left is a comet tail that says both
+        //  "here" and "where it has been". The two numbers are vital's own -
+        //  SampleViewer's kBoostDecay and kSpeedDecayMult - so a sample half a
+        //  second long fades at the same rate here as it does there.
+        void advanceTrail (float phase)
+        {
+            if (boost_.size() != peaks_.size())
+                boost_.assign (peaks_.size(), 0.0f);
+
+            const bool playing = phase >= 0.0f && ! boost_.empty();
+            bool dirty = false;
+
+            if (playing && ! wasPlaying_)
+            {
+                // A fresh note: the playhead reappears wherever the sample
+                // starts, and the stretch between the old position and the new
+                // one was never played. Snap to it rather than light it up.
+                phase_ = phase;
+            }
+            wasPlaying_ = playing;
+
+            if (playing)
+            {
+                const float delta = std::abs (phase - phase_);
+                const float decay = juce::jlimit (kBoostDecay, 1.0f,
+                                                  1.0f - delta * kSpeedDecayMult);
+                for (auto& b : boost_)
+                    b *= decay;
+
+                const int n = (int) boost_.size();
+                const int from = juce::jlimit (0, n - 1, (int) (phase_ * (float) n));
+                const int to   = juce::jlimit (0, n - 1, (int) (phase  * (float) n));
+
+                if (to >= from)
+                {
+                    for (int i = from; i <= to; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                }
+                else
+                {
+                    // The loop wrapped under the playhead. The tail belongs to
+                    // both ends of the picture, not to the long stretch that
+                    // lies between them on screen.
+                    for (int i = from; i < n; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                    for (int i = 0; i <= to; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                }
+
+                phase_ = phase;
+                dirty = true;
+            }
+            else
+            {
+                // Nothing sounding. Let the tail die rather than freeze it - a
+                // frozen highlight claims the sample is still playing.
+                for (auto& b : boost_)
+                {
+                    if (b <= 0.0f)
+                        continue;
+                    b = (b * kBoostDecay < kBoostFloor) ? 0.0f : b * kBoostDecay;
+                    dirty = true;
+                }
+            }
+
+            if (dirty)
+                repaint();
+        }
+
+        // ---- the sample library ---------------------------------------------
+        //  Whatever folder the current sample came from. The page has no library
+        //  of its own the way the wavetables do, and inventing one would make
+        //  the arrows walk a folder nobody has ever put anything in. A sample
+        //  that arrived from the AI page or from a drop carries its own file, so
+        //  the folder is known; a fresh patch falls back to Samples\ under the
+        //  content tree, which is where the README tells a user to put one.
+        juce::File sampleDirectory() const
+        {
+            auto* sample = proc_.engine().getSample();
+            if (sample != nullptr)
+            {
+                const juce::File file (currentSamplePath());
+                if (file.getParentDirectory().isDirectory())
+                    return file.getParentDirectory();
+            }
+
+            // Content, not machine state: this used to point under AppData, so a
+            // user who backed up Documents\ErraSynth - the one folder the README
+            // tells them to back up - lost every sample they had recorded.
+            return ErraSynthAudioProcessor::erraSynthSamplesDir();
+        }
+
+        juce::String currentSamplePath() const
+        {
+            auto* sample = proc_.engine().getSample();
+            return sample != nullptr ? juce::String (sample->getLastBrowsedFile())
+                                     : juce::String();
+        }
+
+        static juce::Array<juce::File> audioFilesIn (const juce::File& dir)
+        {
+            juce::Array<juce::File> files;
+            if (dir.isDirectory())
+                dir.findChildFiles (files, juce::File::findFiles, false,
+                                    "*.wav;*.aiff;*.aif;*.flac;*.ogg;*.mp3");
+            return files;
+        }
+
+        void loadSample (const juce::File& file)
+        {
+            proc_.loadSampleFile (file, file.getFileNameWithoutExtension());
+        }
+
+        void stepSample (int direction)
+        {
+            const auto files = audioFilesIn (sampleDirectory());
+            if (files.isEmpty())
+                return;
+
+            const juce::String current = currentSamplePath();
+            int index = -1;
+            for (int i = 0; i < files.size(); ++i)
+                if (files[i].getFullPathName() == current)
+                {
+                    index = i;
+                    break;
+                }
+
+            // No match means the current sample did not come from this folder -
+            // a preset's own sample, or one whose file has since moved. Falling
+            // in at the end makes the first press of either arrow land on the
+            // folder's first or last entry rather than doing nothing.
+            if (index < 0)
+                index = (direction > 0) ? 0 : files.size() - 1;
+            else
+                index = (index + direction + files.size()) % files.size();
+
+            loadSample (files[index]);
+        }
+
+        void browseSamples()
+        {
+            const auto files = audioFilesIn (sampleDirectory());
+            if (files.isEmpty())
+                return;
+
+            const juce::String current = currentSamplePath();
+            juce::PopupMenu menu;
+            for (int i = 0; i < files.size(); ++i)
+            {
+                // Column breaks keep a folder of a hundred one-shots from
+                // running off the bottom of the screen - the same shape the
+                // wavetable list uses.
+                if (i > 0 && i % kMenuColumnBreak == 0)
+                    menu.addColumnBreak();
+                menu.addItem (i + 1, files[i].getFileName(), true,
+                              files[i].getFullPathName() == current);
+            }
+
+            // The list is flat here - a sample folder is not the tree the
+            // wavetable library is - so all this bar brings is the file list.
+            showBarMenu (bar_, std::move (menu), this,
+                         [files] (SampleView& v, int result)
+                         {
+                             const int index = result - 1;
+                             if (index < files.size())
+                                 v.loadSample (files[(size_t) index]);
+                         });
         }
 
     private:
+        // The scale under the waveform: round millisecond values, so that the
+        // numbers a player reads off the picture are the ones a person says out
+        // loud. A 1-2-5 ladder rather than an even division, for that reason.
+        static float niceStep (float totalMs, int maxDivs)
+        {
+            static constexpr float kLadder[] = { 1.0f, 2.0f, 5.0f, 10.0f, 20.0f, 25.0f, 50.0f,
+                                                 100.0f, 200.0f, 250.0f, 500.0f, 1000.0f,
+                                                 2000.0f, 2500.0f, 5000.0f, 10000.0f,
+                                                 20000.0f, 30000.0f, 60000.0f };
+            constexpr size_t kCount = sizeof (kLadder) / sizeof (kLadder[0]);
+            const float raw = totalMs / (float) juce::jmax (1, maxDivs);
+            for (size_t i = 0; i < kCount; ++i)
+                if (kLadder[i] >= raw)
+                    return kLadder[i];
+            return kLadder[kCount - 1];
+        }
+
+        // A spine along the waveform's bottom edge, a tick per step, and the
+        // numbers only when the spacing leaves room for them. Too narrow for
+        // the numbers, the ruler keeps its ticks and drops the text: unlabelled
+        // graduations still say "this is time", where overlapping digits say
+        // nothing at all.
+        void drawTimeAxis (juce::Graphics& g, juce::Rectangle<float> strip, float totalMs) const
+        {
+            if (totalMs <= 0.0f || strip.getWidth() < 32.0f)
+                return;
+
+            const int maxDivs = juce::jlimit (2, 12, (int) (strip.getWidth() / 88.0f));
+            const float step = niceStep (totalMs, maxDivs);
+            if (step <= 0.0f)
+                return;
+
+            const bool labels = step * (strip.getWidth() / totalMs) >= kAxisLabelMinSpacing;
+
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) strip.getY(), strip.getX(), strip.getRight());
+
+            constexpr int kMaxTicks = 16;
+            float tickX[kMaxTicks];
+            int tickCount = 0;
+            for (float t = 0.0f; t <= totalMs + 1.0e-3f && tickCount < kMaxTicks; t += step)
+                tickX[tickCount++] = strip.getX() + strip.getWidth() * (t / totalMs);
+
+            const float tickBot = strip.getY() + kAxisTickH;
+            g.setColour (osui::kBody.withAlpha (labels ? 0.5f : 0.38f));
+            for (int i = 0; i < tickCount; ++i)
+                g.drawVerticalLine ((int) tickX[i], strip.getY(), tickBot);
+
+            if (! labels)
+                return;
+
+            // The unit tag owns the right end, so a number that would land
+            // under it is dropped rather than drawn through it.
+            constexpr float kUnitW = 16.0f;
+            const float labelLimit = strip.getRight() - kUnitW;
+
+            g.setFont (osui::labelFont (8.5f));
+            g.setColour (osui::kBodyText.withAlpha (0.75f));
+            for (int i = 0; i < tickCount; ++i)
+            {
+                const juce::String text (juce::roundToInt (step * (float) i));
+                auto area = juce::Rectangle<float> (juce::jmax (20.0f, 6.0f * (float) text.length()),
+                                                    kAxisLabelH)
+                                .withCentre ({ tickX[i], tickBot + kAxisLabelH * 0.5f });
+                if (area.getRight() > labelLimit)
+                    continue;
+                if (area.getX() < strip.getX())
+                    area.setX (strip.getX());
+                g.drawText (text, area, juce::Justification::centred, false);
+            }
+
+            g.setColour (osui::kBodyText.withAlpha (0.5f));
+            g.drawText ("ms", strip.withTrimmedLeft (strip.getWidth() - kUnitW),
+                        juce::Justification::centredRight, false);
+        }
+
+        static constexpr int kBarHeight    = 17;      // matches WaveView's own bar
+        static constexpr int kBarMinHeight = 90;      // shorter: the picture goes alone
+        static constexpr int kBarMinWidth  = 150;
+        static constexpr float kBoostDecay = 0.9f;    // vital's SampleViewer numbers
+        static constexpr float kSpeedDecayMult = 5.0f;
+        static constexpr float kBoostFloor = 0.02f;   // below this a segment is spent
+
+        static constexpr float kAxisStrip = 14.0f;          // spine + ticks + numbers
+        static constexpr float kAxisTickH = 4.0f;           // how far a tick drops
+        static constexpr float kAxisLabelH = 10.0f;         // the number's own box
+        static constexpr float kAxisLabelMinSpacing = 34.0f;
+        static constexpr float kAxisMinPlotH = 40.0f;       // shorter: no ruler at all
+
         std::vector<float> peaks_;
+        std::vector<float> boost_;   // the played-region highlight, one entry per peak
         int shownLength_ = -1;
         int shownRate_ = -1;
         juce::String shownName_;
+        float phase_ = 0.0f;         // the last tick's position: the trail's delta
+        bool wasPlaying_ = false;
+        WavetableBar bar_ { kAccentOsc.base };
     };
 
     // ========================================================================
@@ -2717,11 +4151,17 @@ namespace osui
             setTooltip ("Which way the filter points, from its own settings");
 
             // The `< Analog : 24dB >` strip: the same selector vital puts on
-            // its filter title line, stepping model and style in one motion.
-            // It replaces the model/style dropdowns the TYPE group used to
-            // carry - the picture itself is the model's identity.
+            // its filter title line. The arrows step model and style in one
+            // motion, the way vital's do; the name opens the full list behind
+            // them, which is the part stepping cannot reach - Analog to Comb is
+            // five styles of travel when what you have in mind is Comb.
             bar_.onPrev = [this] { step (-1); };
             bar_.onNext = [this] { step (1); };
+            bar_.onBrowse = [this] { chooseModel(); };
+            // The bar is the shared `< name >` strip; its default tooltips say
+            // "wavetable", which is wrong on a filter's.
+            bar_.setZoneTooltips ("Previous filter model", "Filter model list",
+                                  "Next filter model");
             addAndMakeVisible (bar_);
             setInterceptsMouseClicks (false, true);
             topInset_ = kBarH + 2;
@@ -2853,6 +4293,65 @@ namespace osui
             return s;
         }
 
+        // One write path for anything that picks a model/style pair, so the
+        // strip's arrows and the list behind its name cannot come to disagree
+        // about which two parameters carry the choice.
+        void applyModelStyle (int model, int style)
+        {
+            proc_.setControlValue (prefix_ + "model", (vital::mono_float) model);
+            proc_.setControlValue (prefix_ + "style", (vital::mono_float) style);
+            syncFromEngine();
+        }
+
+        // What the strip's name opens. Two levels - model, then that model's
+        // styles - because the style list is model-dependent (analog five,
+        // diode two, comb six) and a flat list of the pairs would read as
+        // twenty-eight unrelated names, losing the one fact the pair is built
+        // on. Ticks at both levels, so the menu answers "where am I" as well as
+        // "what else is there".
+        void chooseModel()
+        {
+            const int models = filterdraw::numModels();
+            if (models <= 0)
+                return;
+
+            const int currentModel =
+                juce::jlimit (0, models - 1,
+                              juce::roundToInt (engineRawValue (proc_, prefix_ + "model")));
+            const int currentStyle =
+                juce::jlimit (0, filterdraw::numStyles (currentModel) - 1,
+                              juce::roundToInt (engineRawValue (proc_, prefix_ + "style")));
+
+            juce::PopupMenu top;
+            for (int model = 0; model < models; ++model)
+            {
+                juce::PopupMenu styles;
+                for (int style = 0; style < filterdraw::numStyles (model); ++style)
+                    styles.addItem (kItemBase * model + style + 1,
+                                    filterdraw::styleName (model, style), true,
+                                    model == currentModel && style == currentStyle);
+
+                top.addSubMenu (modelName (model), styles, true, nullptr,
+                                model == currentModel);
+            }
+
+            showBarMenu (bar_, std::move (top), this,
+                         [] (FilterResponseView& v, int result)
+                         {
+                             const int id = result - 1;
+                             const int model = id / kItemBase;
+                             const int style = id % kItemBase;
+                             if (model < filterdraw::numModels()
+                                 && style < filterdraw::numStyles (model))
+                                 v.applyModelStyle (model, style);
+                         });
+        }
+
+        // Item ids carry the pair rather than a running count, so nothing has to
+        // survive between building the menu and reading the answer. One more
+        // than the longest style list (comb's six), with room to spare.
+        static constexpr int kItemBase = 16;
+
         // One notch through the model/style pair, vital's prev/next semantics:
         // the styles run out into the next model and wrap around the last.
         void step (int direction)
@@ -2877,9 +4376,7 @@ namespace osui
                 style = filterdraw::numStyles (model) - 1;
             }
 
-            proc_.setControlValue (prefix_ + "model", (vital::mono_float) model);
-            proc_.setControlValue (prefix_ + "style", (vital::mono_float) style);
-            syncFromEngine();
+            applyModelStyle (model, style);
         }
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override

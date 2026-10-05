@@ -5,18 +5,30 @@
 # script or the tree and regenerate. The DSP, parameter and load/save changes
 # are marked in place with an "OpenSynth fork patch" comment, so
 #   grep -rn "OpenSynth fork patch" <tree>/src
-# lists them. Two kinds of change it does not list, and neither is an accident:
+# lists them. Three kinds of change it does not list:
 #
-#   - src/synthesis/effects/frequency_shifter.* and the matching module are new
-#     files, so the whole file is the fork's.
-#   - src/interface/** is patched mechanically so that the *unmodified* vital
-#     editor still compiles against JUCE 8 (removed Font::getGlyphPositions,
-#     glBindBufferBase moving to juce::gl, virtual override drift). ErraSynth
-#     never draws that editor - it has its own - so those hunks are dead code
-#     kept alive only to keep the build green, and they are left unmarked.
+#   - src/synthesis/effects/frequency_shifter.*, src/synthesis/modules/
+#     user_module_rack.* and src/interface/editor_sections/sample_interface.*
+#     are new files, so the whole file is the fork's.
+#   - the *unmarked* src/interface/** hunks are mechanical: the unmodified vital
+#     editor has to keep compiling against JUCE 8 (removed
+#     Font::getGlyphPositions, glBindBufferBase moving to juce::gl, virtual
+#     override drift). Those are dead code kept alive only to keep the build
+#     green, and they are deliberately left unmarked.
 #
 # Which means the authoritative list of what this patch touches is the one the
 # script prints while generating it, not a grep. See "-- unmarked" there.
+#
+# One thing *is* worth stating twice, because it used to be the opposite:
+#
+#   src/interface/** is not inert any more. Its marked hunks are real
+#   behaviour. Most of them only run in the vital-panel build
+#   (ERRA_SYNTH_OFFICIAL_UI=ON), but open_gl_component.cpp is on the live path
+#   of ErraSynth's *own* editor - it hosts vital's WavetableEditSection
+#   (Source/ui/WavetableEditorOverlay.h), where no FullInterface sits above the
+#   section, so the render anchor has to come from the OpenGL context instead.
+#   Do not re-add the "ErraSynth never draws that editor" line; it is no longer
+#   true and never was for this file.
 
 --- a/src/common/load_save.cpp
 +++ b/src/common/load_save.cpp
@@ -300,6 +312,124 @@
 +  juce::gl::glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
    glDisable(GL_BLEND);
  }
+--- a/src/interface/editor_components/open_gl_component.cpp
++++ b/src/interface/editor_components/open_gl_component.cpp
+@@ -21,9 +21,16 @@
+ #include "skin.h"
+ 
+ namespace {
+-  Rectangle<int> getGlobalBounds(Component* component, Rectangle<int> bounds) {
++  // OpenSynth fork patch ------------------------------------------------------
++  // Both walks used to stop at the nearest FullInterface, because that was the
++  // only component the OpenGL context was ever attached to. They now stop at
++  // the render anchor instead (see getRenderAnchor below), which is that same
++  // FullInterface in the stock plugin - so on that path the term added here is
++  // always already false and the arithmetic is unchanged.
++  // ---------------------------------------------------------------------------
++  Rectangle<int> getGlobalBounds(Component* component, Rectangle<int> bounds, Component* anchor) {
+     Component* parent = component->getParentComponent();
+-    while (parent && dynamic_cast<FullInterface*>(component) == nullptr) {
++    while (parent && dynamic_cast<FullInterface*>(component) == nullptr && component != anchor) {
+       bounds = bounds + component->getPosition();
+       component = parent;
+       parent = component->getParentComponent();
+@@ -32,9 +39,9 @@
+     return bounds;
+   }
+ 
+-  Rectangle<int> getGlobalVisibleBounds(Component* component, Rectangle<int> visible_bounds) {
++  Rectangle<int> getGlobalVisibleBounds(Component* component, Rectangle<int> visible_bounds, Component* anchor) {
+     Component* parent = component->getParentComponent();
+-    while (parent && dynamic_cast<FullInterface*>(parent) == nullptr) {
++    while (parent && dynamic_cast<FullInterface*>(parent) == nullptr && parent != anchor) {
+       visible_bounds = visible_bounds + component->getPosition();
+       parent->getLocalBounds().intersectRectangle(visible_bounds);
+       component = parent;
+@@ -43,6 +50,29 @@
+ 
+     return visible_bounds + component->getPosition();
+   }
++
++  // OpenSynth fork patch ------------------------------------------------------
++  // "Nearest FullInterface ancestor" is no longer the only way to host this
++  // renderer. ErraSynth draws vital's WavetableEditSection inside its own editor
++  // (Source/ui/WavetableEditorOverlay.h), where nothing above the section is a
++  // FullInterface - findParentComponentOfClass returned null and both callers
++  // below dereferenced it. Fall back to the component the OpenGL context is
++  // attached to instead.
++  //
++  // That fallback is not a guess: in the stock plugin OpenGLContext::
++  // getTargetComponent() *is* the FullInterface, because full_interface.cpp
++  // attaches the context to itself, so this returns the old pointer verbatim
++  // there. And in this host it is the value the numbers were already pinned to
++  // anyway - ErraSynth's fork pins display_scale_ to 1.0 and resized_width_ to
++  // width_ (full_interface.cpp:448 and :462), which is exactly the scale == 1.0f
++  // / resize_scale == 1.0f pair used when there is no FullInterface.
++  // ---------------------------------------------------------------------------
++  Component* getRenderAnchor(FullInterface* full_interface, OpenGlWrapper& open_gl) {
++    if (full_interface != nullptr)
++      return full_interface;
++
++    return open_gl.context.getTargetComponent();
++  }
+ }
+ 
+ OpenGlComponent::OpenGlComponent(String name) : Component(name), only_bottom_corners_(false),
+@@ -55,17 +85,25 @@
+ 
+ bool OpenGlComponent::setViewPort(Component* component, Rectangle<int> bounds, OpenGlWrapper& open_gl) {
+   FullInterface* top_level = component->findParentComponentOfClass<FullInterface>();
++  Component* anchor = getRenderAnchor(top_level, open_gl);
++  if (anchor == nullptr)
++    return false;
++
+   float scale = open_gl.display_scale;
+-  float resize_scale = top_level->getResizingScale();
++  // OpenSynth fork patch: no FullInterface means no HiDPI down-scaling to undo,
++  // and the fork pins getResizingScale() to 1.0 in the host we do support
++  // (resized_width_ == width_, full_interface.cpp:462), so 1.0 is the value this
++  // has in both places rather than a placeholder.
++  float resize_scale = top_level != nullptr ? top_level->getResizingScale() : 1.0f;
+   float render_scale = 1.0f;
+   if (scale == 1.0f)
+     render_scale *= open_gl.context.getRenderingScale();
+ 
+   float gl_scale = render_scale * resize_scale;
+ 
+-  Rectangle<int> top_level_bounds = top_level->getBounds();
+-  Rectangle<int> global_bounds = getGlobalBounds(component, bounds);
+-  Rectangle<int> visible_bounds = getGlobalVisibleBounds(component, bounds);
++  Rectangle<int> top_level_bounds = anchor->getBounds();
++  Rectangle<int> global_bounds = getGlobalBounds(component, bounds, anchor);
++  Rectangle<int> visible_bounds = getGlobalVisibleBounds(component, bounds, anchor);
+ 
+   glViewport(gl_scale * global_bounds.getX(),
+              std::ceil(scale * render_scale * top_level_bounds.getHeight()) - gl_scale * global_bounds.getBottom(),
+@@ -98,16 +136,21 @@
+     return;
+ 
+   FullInterface* top_level = component->findParentComponentOfClass<FullInterface>();
++  Component* anchor = getRenderAnchor(top_level, open_gl);
++  if (anchor == nullptr)
++    return;
++
+   float scale = open_gl.display_scale;
+-  float resize_scale = top_level->getResizingScale();
++  // OpenSynth fork patch: same fallback as setViewPort above.
++  float resize_scale = top_level != nullptr ? top_level->getResizingScale() : 1.0f;
+   float render_scale = 1.0f;
+   if (scale == 1.0f)
+     render_scale *= open_gl.context.getRenderingScale();
+ 
+   float gl_scale = render_scale * resize_scale;
+ 
+-  Rectangle<int> top_level_bounds = top_level->getBounds();
+-  Rectangle<int> visible_bounds = getGlobalVisibleBounds(component, bounds);
++  Rectangle<int> top_level_bounds = anchor->getBounds();
++  Rectangle<int> visible_bounds = getGlobalVisibleBounds(component, bounds, anchor);
+ 
+   if (visible_bounds.getHeight() > 0 && visible_bounds.getWidth() > 0) {
+     glScissor(gl_scale * visible_bounds.getX(),
 --- a/src/interface/editor_sections/distortion_section.cpp
 +++ b/src/interface/editor_sections/distortion_section.cpp
 @@ -250,22 +250,22 @@
@@ -1717,7 +1847,18 @@
    placeKnobsInArea(Rectangle<int>(section2_x, 0, level_pan_width, getHeight()), { level_.get(), pan_.get() });
 --- a/src/interface/editor_sections/synth_section.cpp
 +++ b/src/interface/editor_sections/synth_section.cpp
-@@ -266,6 +266,39 @@
+@@ -137,6 +137,10 @@
+   FullInterface* parent = findParentComponentOfClass<FullInterface>();
+   if (parent)
+     parent->popupSelector(source, position, options, callback, cancel);
++  // OpenSynth fork patch: no FullInterface above us does not have to mean no
++  // menu at all - see hostPopupSelector in synth_section.h.
++  else if (hostPopupSelector)
++    hostPopupSelector(source, position, options, callback, cancel);
+ }
+ 
+ void SynthSection::showDualPopupSelector(Component* source, Point<int> position, int width,
+@@ -266,6 +270,39 @@
      sub_section->setSizeRatio(ratio);
  }
  
@@ -1757,7 +1898,7 @@
  void SynthSection::paintKnobShadows(Graphics& g) {
    for (auto& slider : slider_lookup_) {
      if (slider.second->isVisible() && slider.second->getWidth() && slider.second->getHeight())
-@@ -587,12 +620,21 @@
+@@ -587,12 +624,21 @@
  
  void SynthSection::placeJointControls(int x, int y, int width, int height,
                                        SynthSlider* left, SynthSlider* right, Component* widget) {
@@ -1783,7 +1924,37 @@
  }
 --- a/src/interface/editor_sections/synth_section.h
 +++ b/src/interface/editor_sections/synth_section.h
-@@ -243,6 +243,56 @@
+@@ -159,6 +159,29 @@
+     static constexpr double kTransposeMouseSensitivity = 0.2;
+     static constexpr float kJointLabelBorderRatioX = 0.05f;
+ 
++    // --- OpenSynth fork patch: a host that renders the skin itself ----------
++    //  Two places in interface/wavetable/ only colour themselves when they can
++    //  find a SynthGuiInterface ancestor, because that is the only host vital
++    //  ships. A host that is not SynthGuiInterface but has still applied a real
++    //  Skin to the tree (SynthSection::setSkinValues) - the fork's own wavetable
++    //  editor overlay - can resolve those same colours, and would otherwise draw
++    //  its curves, bars and the controls background with no colour at all. That
++    //  host sets this true while it is up and false again when it goes away.
++    //  Default false, so upstream and every existing caller behave as before.
++    static inline bool hostRendersSkin = false;
++
++    // --- OpenSynth fork patch: a host that shows the popups itself ----------
++    //  showPopupSelector() and its siblings route through FullInterface, the
++    //  only host vital ships. With no such ancestor above it, each one is a
++    //  silent no-op - no menu, no error - so the control that asked for one
++    //  looks broken. A host that has no FullInterface but does have a window
++    //  can answer here instead; the fork's wavetable editor overlay does, with
++    //  a plain PopupMenu. Unset (nullptr, the default) keeps upstream and
++    //  every existing caller byte for byte the same.
++    static inline std::function<void(Component*, Point<int>, const PopupItems&,
++                                     std::function<void(int)>, std::function<void()>)>
++        hostPopupSelector = nullptr;
++
+     static constexpr int kDefaultBodyRounding = 4;
+     static constexpr int kDefaultLabelHeight = 10;
+     static constexpr int kDefaultLabelBackgroundHeight = 16;
+@@ -243,6 +266,56 @@
      Rectangle<int> getLabelBackgroundBounds(Component* component, bool text_component = false) {
        return getLabelBackgroundBounds(component->getBounds(), text_component);
      }
@@ -1840,7 +2011,7 @@
      void drawLabel(Graphics& g, String text, Rectangle<int> component_bounds, bool text_component = false);
      void drawLabelForComponent(Graphics& g, String text, Component* component, bool text_component = false) {
        drawLabel(g, std::move(text), component->getBounds(), text_component);
-@@ -361,6 +411,12 @@
+@@ -361,6 +434,12 @@
      bool active_;
      bool sideways_heading_;
  
@@ -2105,6 +2276,122 @@
  
      JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SynthesisInterface)
  };
+--- a/src/interface/editor_sections/wavetable_edit_section.cpp
++++ b/src/interface/editor_sections/wavetable_edit_section.cpp
+@@ -25,6 +25,7 @@
+ #include "oscillator_section.h"
+ #include "synth_slider.h"
+ #include "synth_gui_interface.h"
++#include "synth_base.h"          // OpenSynth fork patch: host_synth_ fallback
+ #include "text_look_and_feel.h"
+ #include "utils.h"
+ #include "wavetable_playhead_info.h"
+@@ -572,6 +573,10 @@
+   FullInterface* parent = findParentComponentOfClass<FullInterface>();
+   if (parent)
+     parent->saveWavetable(index_);
++  // OpenSynth fork patch: a host that is not FullInterface saves it itself -
++  // see setHostSaveWavetableCallback in the header.
++  else if (host_save_wavetable_)
++    host_save_wavetable_(index_);
+ }
+ 
+ void WavetableEditSection::importWavetable() {
+@@ -684,15 +689,18 @@
+   static constexpr float kResynthesizeTime = 4.0f;
+   static constexpr int kResynthesizeNote = 16;
+ 
++  // OpenSynth fork patch: this host has no SynthGuiInterface to walk up to, but
++  // it does hand the synth over directly - see setHostSynth in the header.
+   SynthGuiInterface* synth_interface = findParentComponentOfClass<SynthGuiInterface>();
+-  if (synth_interface == nullptr)
++  SynthBase* synth = synth_interface ? synth_interface->getSynth() : host_synth_;
++  if (synth == nullptr)
+     return;
+ 
+-  int sample_rate = synth_interface->getSynth()->getSampleRate();
++  int sample_rate = synth->getSampleRate();
+   int total_samples = sample_rate * kResynthesizeTime;
+   std::unique_ptr<float[]> data = std::make_unique<float[]>(total_samples);
+ 
+-  synth_interface->getSynth()->renderAudioForResynthesis(data.get(), total_samples, kResynthesizeNote);
++  synth->renderAudioForResynthesis(data.get(), total_samples, kResynthesizeNote);
+   clear();
+   wavetable_creator_->initFromAudioFile(data.get(), total_samples, sample_rate,
+                                         WavetableCreator::kPitched, FileSource::kWaveBlend);
+@@ -711,6 +719,10 @@
+     FullInterface* parent = findParentComponentOfClass<FullInterface>();
+     if (parent)
+       parent->hideWavetableEditSection();
++    // OpenSynth fork patch: no FullInterface here, so the exit button was a
++    // dead control in this host - see setHostCloseCallback in the header.
++    else if (host_close_)
++      host_close_();
+   }
+   else if (clicked_button == frequency_amplitude_settings_.get()) {
+     PopupItems options;
+--- a/src/interface/editor_sections/wavetable_edit_section.h
++++ b/src/interface/editor_sections/wavetable_edit_section.h
+@@ -32,6 +32,10 @@
+ class BarRenderer;
+ class WavetablePlayheadInfo;
+ 
++// SynthBase is a global class - it is declared outside the (already closed)
++// namespace vital block in src/common/synth_base.h:39-43.
++class SynthBase;
++
+ class WavetableEditSection : public SynthSection,
+                              public PresetSelector::Listener,
+                              WavetableOrganizer::Listener,
+@@ -102,6 +106,34 @@
+     void nextClicked() override;
+     void textMouseDown(const MouseEvent& e) override;
+ 
++    // --- OpenSynth fork patch: host hooks -----------------------------------
++    //  saveAsWavetable(), resynthesizeToWavetable() and the exit button each
++    //  find their host by walking up the component tree for FullInterface or
++    //  SynthGuiInterface, and do nothing when there is none. This fork's editor
++    //  is neither class, so it hands the same three things over directly here.
++    //  Left unset - upstream, and every existing caller - each of the three
++    //  keeps its walk and its old outcome.
++    void setHostSaveWavetableCallback(std::function<void(int)> callback) {
++      host_save_wavetable_ = std::move(callback);
++    }
++
++    void setHostCloseCallback(std::function<void()> callback) {
++      host_close_ = std::move(callback);
++    }
++
++    void setHostSynth(SynthBase* synth) { host_synth_ = synth; }
++
++    // The host drives the menu and exit buttons from a screenshot test, and
++    // both are private here - so it has to be able to ask where they are rather
++    // than re-derive their bounds from resized()'s arithmetic.
++    Rectangle<int> getMenuButtonBounds() const {
++      return menu_button_ ? menu_button_->getBounds() : Rectangle<int>();
++    }
++
++    Rectangle<int> getExitButtonBounds() const {
++      return exit_button_ ? exit_button_->getBounds() : Rectangle<int>();
++    }
++
+     void loadDefaultWavetable();
+     void saveAsWavetable();
+     void importWavetable();
+@@ -168,6 +200,13 @@
+ 
+     Slider* wave_frame_slider_;
+ 
++    // OpenSynth fork patch: filled in by a host that is not FullInterface or
++    // SynthGuiInterface - see setHostSaveWavetableCallback above. Empty/null for
++    // upstream, where the component-tree walk is the only route.
++    std::function<void(int)> host_save_wavetable_;
++    std::function<void()> host_close_;
++    SynthBase* host_synth_ = nullptr;
++
+     vital::WaveFrame compute_frame_;
+     WavetableCreator* wavetable_creator_;
+     std::map<WavetableComponent*, WavetableComponentFactory::ComponentType> type_lookup_;
 --- a/src/interface/look_and_feel/fonts.cpp
 +++ b/src/interface/look_and_feel/fonts.cpp
 @@ -28,10 +28,13 @@
@@ -2153,6 +2440,32 @@
    };
  
    const std::string kSyncedFrequencyNames[] = {
+--- a/src/interface/wavetable/overlays/wave_source_overlay.cpp
++++ b/src/interface/wavetable/overlays/wave_source_overlay.cpp
+@@ -109,7 +109,9 @@
+ 
+ void WaveSourceOverlay::resized() {
+   WavetableComponentOverlay::resized();
+-  if (findParentComponentOfClass<SynthGuiInterface>() == nullptr)
++  // OpenSynth fork patch: a host that applied the Skin itself resolves these
++  // colours just as well - see SynthSection::hostRendersSkin.
++  if (findParentComponentOfClass<SynthGuiInterface>() == nullptr && !SynthSection::hostRendersSkin)
+     return;
+ 
+   Colour line_color = findColour(Skin::kWidgetPrimary1, true);
+--- a/src/interface/wavetable/overlays/wavetable_component_overlay.cpp
++++ b/src/interface/wavetable/overlays/wavetable_component_overlay.cpp
+@@ -24,7 +24,9 @@
+   static constexpr float kTextHeightRatio = 0.6f;
+   static constexpr int kMaxLines = WavetableComponentOverlay::ControlsBackground::kMaxLines;
+ 
+-  if (findParentComponentOfClass<SynthGuiInterface>() == nullptr)
++  // OpenSynth fork patch: a host that applied the Skin itself resolves these
++  // colours just as well - see SynthSection::hostRendersSkin.
++  if (findParentComponentOfClass<SynthGuiInterface>() == nullptr && !SynthSection::hostRendersSkin)
+     return;
+ 
+   background_.setColor(findColour(Skin::kBody, true));
 --- /dev/null
 +++ b/src/synthesis/effects/frequency_shifter.cpp
 @@ -0,0 +1,325 @@

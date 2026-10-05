@@ -75,11 +75,27 @@ namespace osui
         // The module's own name comes off the front of a caption, so a cell in
         // the CHORUS panel reads "RATE" rather than "CHORUS RATE". The rule
         // below drops one leading token, which is right for every module whose
-        // name is a single word. The frequency shifter's name is two, so it is
-        // taken off here and the generic drop is skipped for it - without this
-        // its captions read "SHIFTER FEEDBACK" and are ellipsised in the cell.
-        const juce::String twoWordPrefix ("frequency_shifter_");
-        const bool prefixStripped = full.startsWith (twoWordPrefix);
+        // name is a single word. A module whose name is two words has to be
+        // taken off here as a whole, because the generic rule would drop only
+        // the first word and leave the second glued to the parameter:
+        //   frequency_shifter_feedback -> "SHIFTER FEEDBACK" (should be FEEDBACK)
+        //   filter_fx_style            -> "FX STYLE"         (should be STYLE)
+        // Both were ellipsised or run together in a narrow cell. The list is a
+        // plain prefix test rather than a lookup so adding a module costs one
+        // string, not a branch.
+        static constexpr const char* kTwoWordModulePrefixes[] = {
+            "frequency_shifter_",
+            "filter_fx_",
+        };
+
+        const juce::String twoWordPrefix ([] (const juce::String& s)
+        {
+            for (const char* p : kTwoWordModulePrefixes)
+                if (s.startsWith (p))
+                    return juce::String (p);
+            return juce::String();
+        } (full));
+        const bool prefixStripped = twoWordPrefix.isNotEmpty();
         if (prefixStripped)
             full = full.substring (twoWordPrefix.length());
 
@@ -150,6 +166,14 @@ namespace osui
             // readout a modulator is swinging is no place to measure from.
             setAnchor ([this] { return basePosition(); });
 
+            // The collar, i.e. the band a connection is drawn in, is also where
+            // it is retuned. The knob asks the geometry question and this
+            // answers the rest - see ControlKnob::setCollarHandlers for why the
+            // split falls there.
+            knob_.setCollarHandlers ([this] (float a) { return collarProbe (a); },
+                                     [this] (int i) { setCollarHover (i); },
+                                     [this] (int i, double v, bool commit) { setCollarAmount (i, v, commit); });
+
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
             caption_.setColour (juce::Label::textColourId, osui::kBodyText);
@@ -217,7 +241,8 @@ namespace osui
             {
                 if (link.destination != destination())
                     continue;
-                pending.push_back ({ moddrag::colourForSource (link.source), link.amount,
+                pending.push_back ({ link.slot, link.source,
+                                     moddrag::colourForSource (link.source), link.amount,
                                      link.bipolar, link.bypassed });
             }
 
@@ -225,25 +250,48 @@ namespace osui
             {
                 pending_ = std::move (pending);
                 repaint();
+
+                // Once, when the set of connections here actually changes - not
+                // on every tick. A cell that is modulated is a small minority of
+                // the screen, but "small minority of five hundred cells, twenty
+                // times a second" is still a log nobody can read.
+                publishCollar();
             }
         }
 
         void paintOverChildren (juce::Graphics& g) override
         {
-            if (! pending_.empty())
+            // The anchor is the *base* position, not where the dial is this
+            // instant: once the live readout landed (see ControlKnob) the dial
+            // itself moves with the modulator, and a band drawn from the moving
+            // value would chase it around the collar.
+            const double anchor = basePosition();
+
+            std::vector<moddrag::ModRing> rings;
+            rings.reserve (pending_.size() + 1);
+
+            for (int i = 0; i < (int) pending_.size(); ++i)
             {
-                // The anchor is the *base* position, not where the dial is this
-                // instant: once the live readout landed (see ControlKnob) the
-                // dial itself moves with the modulator, and a band drawn from
-                // the moving value would chase it around the collar.
-                const double anchor = basePosition();
+                const auto& p = pending_[(size_t) i];
+                auto ring = moddrag::makeModRing (p.colour, anchor, p.amount,
+                                                  p.bipolar, p.bypassed);
+                ring.hot = (i == collarHover_);      // the band a press would take
+                rings.push_back (ring);
+            }
 
-                std::vector<moddrag::ModRing> rings;
-                rings.reserve (pending_.size());
-                for (const auto& p : pending_)
-                    rings.push_back (moddrag::makeModRing (p.colour, anchor, p.amount,
-                                                           p.bipolar, p.bypassed));
+            // What a source still in the air would land as. There is no
+            // connection to read yet, so the only place this can come from is the
+            // drag itself - see ModDropTarget::incomingAmount.
+            if (hasIncoming())
+            {
+                auto preview = moddrag::makeModRing (moddrag::colourForSource (incomingSource()),
+                                                     anchor, incomingAmount(), false, false);
+                preview.preview = true;
+                rings.push_back (preview);
+            }
 
+            if (! rings.empty())
+            {
                 // The rectangle drawRotarySlider() was actually given, not the
                 // dial component's own bounds. A slider reserves room for its
                 // readout before painting, so the two differ by the height of
@@ -279,8 +327,14 @@ namespace osui
     private:
         // One connection on this knob, minus the part that only the paint can
         // know.
+        //
+        // The slot and the source are carried because the collar needs to write
+        // the amount back, and a connection is addressed by its slot and named
+        // by its source - not by the index it happens to sit at in this list.
         struct Pending
         {
+            int slot = 0;
+            std::string source;
             juce::Colour colour;
             double amount = 0.0;
             bool bipolar = false;
@@ -288,7 +342,8 @@ namespace osui
 
             bool operator== (const Pending& o) const
             {
-                return colour == o.colour && amount == o.amount
+                return slot == o.slot && source == o.source && colour == o.colour
+                    && amount == o.amount
                     && bipolar == o.bipolar && bypassed == o.bypassed;
             }
             bool operator!= (const Pending& o) const { return ! (*this == o); }
@@ -313,10 +368,174 @@ namespace osui
             return hi > lo ? juce::jlimit (0.0, 1.0, (knob_.baseValue() - lo) / (hi - lo)) : 0.0;
         }
 
+        // ---- A: the collar, i.e. the band a connection is drawn in, as a
+        //         control in its own right -------------------------------------
+        //  Which band a press at this point along the sweep would take hold of.
+        //  Picked by angle rather than by radius, because three lanes live inside
+        //  two pixels and a press cannot be aimed at one of them - but it can be
+        //  aimed at a place on the sweep, which is what the hand has to go on
+        //  anyway. Nearest band wins, ties going to the one drawn outermost,
+        //  which the iteration order already gives us.
+        //
+        //  Nearest is not the same as aimed at, though - see
+        //  kCollarAimRadians - so a press past the end of every band answers
+        //  "nothing here" and the dial keeps it.
+        //
+        //  A band that is currently flat - amount zero, so nothing is drawn -
+        //  is still returned, provided the press is where that band sits. It has
+        //  to be: the collar is the only way back up from zero without a trip to
+        //  the matrix.
+        moddrag::CollarHit collarProbe (float angle01) const
+        {
+            moddrag::CollarHit hit;
+            if (pending_.empty())
+                return hit;
+
+            const auto sweep = knob_.getRotaryParameters();
+            const float span = sweep.endAngleRadians - sweep.startAngleRadians;
+            const float press = sweep.startAngleRadians + angle01 * span;
+            const double anchor = basePosition();
+
+            float best = 0.0f;
+            bool have = false;
+            for (int i = 0; i < (int) pending_.size(); ++i)
+            {
+                const auto& p = pending_[(size_t) i];
+                const auto ring = moddrag::makeModRing (p.colour, anchor, p.amount,
+                                                        p.bipolar, p.bypassed);
+                const float lo = sweep.startAngleRadians
+                               + juce::jmin (ring.from, ring.to) * span;
+                const float hi = sweep.startAngleRadians
+                               + juce::jmax (ring.from, ring.to) * span;
+                const float d = press < lo ? lo - press : (press > hi ? press - hi : 0.0f);
+
+                if (! have || d < best)
+                {
+                    have = true;
+                    best = d;
+                    hit.index = i;
+                    hit.amount = p.amount;
+                }
+            }
+
+            // Nearest is not the same as aimed at. A press on the empty stretch
+            // of the ring - past the end of every band - is a press on the dial,
+            // and must fall through to the dial's own drag rather than being
+            // claimed here for being closer to one band than to another.
+            if (! have || best > moddrag::kCollarAimRadians)
+                return moddrag::CollarHit {};
+
+            return hit;
+        }
+
+        // The drag that follows the grab. Written to the engine, and to the local
+        // copy as well, because the band has to follow the hand: a write through
+        // the normal change handler would rebuild this list from the engine's
+        // last poll and pull the band back out from under the finger. The 20Hz
+        // tick settles the two afterwards.
+        //
+        // `commit` is the release. Only then is the change handler allowed to
+        // run, which is what tells the host the state moved and lets this cell
+        // re-read the engine - by which time the engine already holds this value,
+        // so the band does not move.
+        void setCollarAmount (int index, double amount, bool commit)
+        {
+            if (index < 0 || index >= (int) pending_.size())
+                return;
+
+            auto& p = pending_[(size_t) index];
+            p.amount = juce::jlimit (-1.0, 1.0, amount);
+            setAmount (p.slot, p.amount, commit);
+            repaint();
+        }
+
+        void setCollarHover (int index)
+        {
+            if (index == collarHover_)
+                return;
+            collarHover_ = index;
+            repaint();
+
+            // Refreshed on the way in, because a dial that has scrolled or been
+            // re-laid out since the connection was made has moved, and the
+            // coordinates published back then no longer point at its collar.
+            if (index >= 0)
+                publishCollar();
+        }
+
+        // Where a test should press to take hold of each band, and how big the
+        // dial resolved. Published because the collar is a couple of pixels wide
+        // and its position depends on where the dial is sitting, which nothing
+        // outside this cell can work out. Same contract as the curve editor's
+        // handle dump: only while a trace is on.
+        //
+        // The dial's own rectangle and the band the grab covers are in the line
+        // too, so that "how much of this knob does the collar take away" is a
+        // measurement a test can make rather than a claim in a comment.
+        void publishCollar()
+        {
+            if (! moddrag::traceEnabled() || pending_.empty())
+                return;
+
+            const auto localDial = knob_.getLookAndFeel().getSliderLayout (knob_).sliderBounds
+                                 + knob_.getPosition();
+            const auto geo = moddrag::collarOf (localDial);
+            if (! geo.valid)
+                return;
+
+            const auto dial = knob_.localPointToGlobal (localDial.getTopLeft());
+            const auto sweep = knob_.getRotaryParameters();
+            const float span = sweep.endAngleRadians - sweep.startAngleRadians;
+            const float grabInner = moddrag::collarGrabInner (geo);
+
+            // Midway through what a press can actually take hold of, not midway
+            // through the band that is drawn. The two are not the same - the grab
+            // is biased outward and is wider than the ink - and aiming at the
+            // drawn band's centre put the published point half a pixel inside the
+            // grab, which is enough to miss when it is rounded to whole pixels.
+            const float r = (grabInner + geo.body) * 0.5f;
+
+            juce::String line ("collar     " + juce::String (destination())
+                               + "  size " + juce::String (geo.size, 1)
+                               + "  draggable "
+                               + juce::String (geo.size >= moddrag::kCollarMinDialSize ? 1 : 0)
+                               + "  dial " + juce::String (dial.x) + " " + juce::String (dial.y)
+                               + " " + juce::String (localDial.getWidth())
+                               + " " + juce::String (localDial.getHeight())
+                               + "  grab " + juce::String (grabInner, 2)
+                               + " " + juce::String (geo.body, 2)
+                               + "  rings " + juce::String ((int) pending_.size()));
+
+            for (int i = 0; i < (int) pending_.size(); ++i)
+            {
+                const auto& p = pending_[(size_t) i];
+                const auto ring = moddrag::makeModRing (p.colour, basePosition(), p.amount,
+                                                        p.bipolar, p.bypassed);
+                const float a = sweep.startAngleRadians
+                              + (ring.from + ring.to) * 0.5f * span;
+
+                // getPointOnCircumference, not cos/sin. JUCE's rotary angles are
+                // measured from twelve o'clock and run clockwise - its own
+                // getAngleToPoint is the inverse of this call and not of atan2 -
+                // so placing the point with cos/sin puts it a quarter turn away
+                // from the band it is supposed to be aiming at. It lands inside
+                // the collar, which is why the press still looks plausible, and
+                // then finds no band.
+                const auto point = geo.centre.getPointOnCircumference (r, a);
+                const auto screen = knob_.localPointToGlobal (point.roundToInt());
+
+                line << "  grab" << i << " " << screen.x << " " << screen.y
+                     << " amount " << juce::String (p.amount, 3);
+            }
+
+            moddrag::trace (line);
+        }
+
         // While a modulator owns the dial, a small tick marks the base value it
         // swings around - the position the readout returns to when the
-        // modulator lets go. Mirrors the geometry paintModulationRing resolves
-        // from the same slider layout, so the tick sits inside the same collar.
+        // modulator lets go. Its geometry comes from collarOf(), the same call
+        // paintModulationRing makes, so the tick sits inside the collar that was
+        // actually drawn.
         void paintBaseTick (juce::Graphics& g)
         {
             if (! knob_.modulated())
@@ -324,8 +543,8 @@ namespace osui
 
             const auto dial = knob_.getLookAndFeel().getSliderLayout (knob_).sliderBounds
                             + knob_.getPosition();
-            const float size = juce::jmin ((float) dial.getWidth(), (float) dial.getHeight(), 94.0f);
-            if (size < 14.0f)
+            const auto geo = moddrag::collarOf (dial);
+            if (! geo.valid)
                 return;
 
             const auto sweep = knob_.getRotaryParameters();
@@ -333,15 +552,12 @@ namespace osui
             const float angle = sweep.startAngleRadians + (float) basePosition() * span;
             const auto dir = juce::Point<float> (std::cos (angle), std::sin (angle));
 
-            const float thickness = juce::jmax (2.0f, size * 0.052f);
-            const float arcRadius = size * 0.5f - thickness * 0.5f;
-            const auto centre = dial.getCentre().toFloat();
-            const float r0 = arcRadius - thickness * 1.4f;
-            const float r1 = arcRadius + thickness * 0.4f;
+            const float r0 = geo.arcRadius - geo.thickness * 1.4f;
+            const float r1 = geo.arcRadius + geo.thickness * 0.4f;
 
             juce::Path tick;
-            tick.startNewSubPath (centre + dir * r0);
-            tick.lineTo (centre + dir * r1);
+            tick.startNewSubPath (geo.centre + dir * r0);
+            tick.lineTo (geo.centre + dir * r1);
             g.setColour (juce::Colours::white.withAlpha (0.85f));
             g.strokePath (tick, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
@@ -350,6 +566,7 @@ namespace osui
         ControlKnob knob_;
         juce::Label caption_;
         std::vector<Pending> pending_;
+        int collarHover_ = -1;       // the band a press would take hold of
 
         // The enum parameter the caption echoes, and its last shown value so
         // the 20 Hz poll only touches the label on a real change.
@@ -488,6 +705,405 @@ namespace osui
         bool compact_ = false;
     };
 
+    // ---- the transpose snap keyboard ---------------------------------------
+    //
+    //  `transpose_quantize` - and the sample module's twin - is a 13-bit mask,
+    //  not a number: bits 0..11 are the semitones TRANSPOSE may land on, bit 12
+    //  is "snap globally". Its ValueDetails has no label table
+    //  (`string_lookup` is null, synth_parameters.cpp:519), so isSwitch() and
+    //  isChoice() both decline it and it used to be drawn as a knob reading
+    //  0..8191. A dial cannot express "snap to these four notes"; this can.
+    //
+    //  Vital draws the same parameter the same way - twelve dots in the cell
+    //  that open a call-out holding a twelve-key keyboard and a Global Snap
+    //  pill (transpose_quantize.{h,cpp}). Only the key *positions* are taken
+    //  from it. The classes are not: they inherit SynthSection and paint their
+    //  colours from a FullInterface parent, which does not exist in this host -
+    //  the same coupling the render anchor patch exists to survive. The geometry
+    //  is shared between the preview and the call-out, so the two agree.
+    inline constexpr int kQuantizeKeys = 12;
+    inline constexpr int kQuantizeGlobalBit = kQuantizeKeys;               // bit 12
+    inline constexpr int kQuantizeMax = (1 << (kQuantizeKeys + 1)) - 1;    // 8191
+
+    // Vital's key layout (transpose_quantize.cpp:24-59) transcribed: seven white
+    // keys, five black, the octave's missing black key at pair 2 (between E and
+    // F), the black row raised by 0.866 of a key and the white row hung below
+    // it. `area` is the band the keys are centred in.
+    inline void layoutQuantizeKeys (juce::Rectangle<float>* bounds, juce::Rectangle<float> area)
+    {
+        constexpr int kWhiteKeys = 7;
+        constexpr int kMissingBlackKey = 2;
+        constexpr float kHeightDifferenceMult = 0.86602540378f;
+        constexpr float kPaddingRatio = 0.03f;
+        constexpr float kOuterPaddingRatio = 0.11f;
+
+        const float width = area.getWidth();
+        const float inner = width * kPaddingRatio;
+        const float outer = width * kOuterPaddingRatio;
+        const float key = (width - (kWhiteKeys - 1) * inner - 2.0f * outer) / kWhiteKeys;
+        const float yMid = area.getY() + (area.getHeight() - key) * 0.5f;
+        const float offset = kHeightDifferenceMult * (key + inner);
+        const float yBlack = yMid - offset * 0.5f;
+        const float yWhite = yBlack + offset;
+
+        for (int i = 0; i < kWhiteKeys; ++i)
+        {
+            int index = 2 * i;
+            if (i > kMissingBlackKey)
+                --index;
+            bounds[index] = { area.getX() + outer + (key + inner) * (float) i,
+                              yWhite, key, key };
+        }
+
+        const float blackOffset = (key + inner) * 0.5f;
+        for (int i = 0; i < kWhiteKeys - 1; ++i)
+        {
+            if (i == kMissingBlackKey)
+                continue;
+            int index = 2 * i;
+            if (i < kMissingBlackKey)
+                ++index;
+            bounds[index] = { area.getX() + outer + blackOffset + (key + inner) * (float) i,
+                              yBlack, key, key };
+        }
+    }
+
+    inline int quantizeMaskFromEngine (float raw)
+    {
+        return juce::jlimit (0, kQuantizeMax, juce::roundToInt (raw));
+    }
+
+    inline bool quantizeBit (int mask, int index)
+    {
+        return (mask & (1 << index)) != 0;
+    }
+
+    // The keyboard you actually edit on. A call-out because the cell cannot
+    // offer the room: twelve keys that can be aimed at need far more than the
+    // ~43px a train cell is given, which is why vital opens one too rather than
+    // drawing the keyboard in place.
+    class QuantizeCallOut : public juce::Component
+    {
+    public:
+        QuantizeCallOut (ErraSynthAudioProcessor& proc, std::string name, juce::Colour accent)
+            : proc_ (proc), name_ (std::move (name)), accent_ (accent)
+        {
+            const int mask = quantizeMaskFromEngine (engineRawValue (proc_, name_));
+            for (int i = 0; i < kQuantizeKeys; ++i)
+                selected_[i] = quantizeBit (mask, i);
+            global_ = quantizeBit (mask, kQuantizeGlobalBit);
+
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            setWantsKeyboardFocus (false);
+        }
+
+        // Fired after every write so the cell's preview follows along while the
+        // keyboard is still open.
+        std::function<void()> onChanged;
+
+        void resized() override
+        {
+            auto r = getLocalBounds().toFloat().reduced (3.0f);
+            title_ = r.removeFromTop (16.0f);
+            globalPill_ = r.removeFromBottom (24.0f).reduced (0.0f, 2.0f);
+            layoutQuantizeKeys (keys_, r);
+            publishPending_ = true;
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            publishGeometry();
+
+            auto full = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (osui::kTextBg);
+            g.fillRoundedRectangle (full, 5.0f);
+            g.setColour (osui::kBody.withAlpha (0.75f));
+            g.drawRoundedRectangle (full, 5.0f, 1.0f);
+
+            // Vital's own title, so the same control reads the same in both.
+            g.setColour (osui::kHeadingText);
+            g.setFont (osui::labelFont (11.0f));
+            g.drawText ("TRANSPOSE SNAP", title_.toNearestInt(), juce::Justification::centred, false);
+
+            const juce::Colour on = global_ ? accent_.brighter (0.35f) : accent_;
+            for (int i = 0; i < kQuantizeKeys; ++i)
+            {
+                g.setColour (selected_[i] ? on : osui::kArcUnselect);
+                g.fillEllipse (keys_[i]);
+            }
+
+            // The key under the pointer, lit by brightening its own fill rather
+            // than by a colour of its own - the same way hover reads elsewhere.
+            if (hover_ >= 0)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.4f));
+                g.fillEllipse (keys_[hover_]);
+            }
+
+            // Global Snap as the pill every switch in this file is drawn as. A
+            // TextButton here would be the one LookAndFeel in the window that is
+            // not ours, and it would have to be styled back to this anyway.
+            const float corner = globalPill_.getHeight() * 0.5f;
+            juce::Colour fill = global_ ? accent_ : osui::kArcUnselect;
+            if (globalHot_)
+                fill = fill.brighter (0.25f);
+
+            g.setColour (fill.withAlpha (global_ ? 1.0f : 0.75f));
+            g.fillRoundedRectangle (globalPill_, corner);
+            g.setColour (global_ ? accent_.brighter (0.6f) : osui::kBody);
+            g.drawRoundedRectangle (globalPill_, corner, 1.2f);
+
+            g.setColour (global_ ? osui::kPageBg : osui::kBodyText);
+            g.setFont (osui::labelFont (juce::jmin (11.0f, globalPill_.getHeight() * 0.62f)));
+            g.drawText (global_ ? "GLOBAL SNAP ON" : "GLOBAL SNAP OFF",
+                        globalPill_.toNearestInt(), juce::Justification::centred, false);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (globalPill_.contains (e.position))
+            {
+                global_ = ! global_;
+                write();
+                repaint();
+                return;
+            }
+
+            const int key = keyAt (e.position);
+            if (key < 0)
+                return;
+
+            // A press fixes the direction for the whole stroke, which is how
+            // vital's keyboard behaves: dragging across the keys paints them all
+            // the way the first one was set, instead of flipping each in turn.
+            paintingOn_ = ! selected_[key];
+            selected_[key] = paintingOn_;
+            write();
+            repaint();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            const int key = keyAt (e.position);
+            if (key < 0 || selected_[key] == paintingOn_)
+                return;
+            selected_[key] = paintingOn_;
+            write();
+            repaint();
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const int key = keyAt (e.position);
+            const bool hot = globalPill_.contains (e.position);
+            if (key == hover_ && hot == globalHot_)
+                return;
+            hover_ = key;
+            globalHot_ = hot;
+            repaint();
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hover_ < 0 && ! globalHot_)
+                return;
+            hover_ = -1;
+            globalHot_ = false;
+            repaint();
+        }
+
+    private:
+        // Where the keys actually landed, on screen. Published from paint()
+        // rather than resized() because a call-out is its own top-level window
+        // with a LookAndFeel border around this component: neither the window
+        // rectangle nor the local geometry alone says where a key is, and the
+        // keys are what a test has to aim at. resized() runs while the box is
+        // still being placed, so the screen origin is not settled there yet.
+        void publishGeometry()
+        {
+            if (! publishPending_)
+                return;
+            publishPending_ = false;
+
+            if (! moddrag::traceEnabled())
+                return;
+
+            for (int i = 0; i < kQuantizeKeys; ++i)
+                moddrag::trace ("quantkey  param " + juce::String (name_)
+                                + "  index " + juce::String (i)
+                                + "  centre "
+                                + juce::String (keys_[i].getCentreX() + (float) getScreenX(), 1)
+                                + " " + juce::String (keys_[i].getCentreY() + (float) getScreenY(), 1));
+            moddrag::trace ("quantglobal  param " + juce::String (name_)
+                            + "  centre "
+                            + juce::String (globalPill_.getCentreX() + (float) getScreenX(), 1)
+                            + " " + juce::String (globalPill_.getCentreY() + (float) getScreenY(), 1));
+            moddrag::trace ("quantcallout  param " + juce::String (name_)
+                            + "  screen " + getScreenBounds().toString());
+        }
+
+        // Vital's hit test: a key answers only inside its own dot, so the gap
+        // between keys is not a target (transpose_quantize.cpp:203-217).
+        int keyAt (juce::Point<float> p) const
+        {
+            const float r2 = keys_[0].getWidth() * keys_[0].getWidth() * 0.25f;
+            for (int i = 0; i < kQuantizeKeys; ++i)
+                if (p.getDistanceSquaredFrom (keys_[i].getCentre()) <= r2)
+                    return i;
+            return -1;
+        }
+
+        void write()
+        {
+            int mask = 0;
+            for (int i = 0; i < kQuantizeKeys; ++i)
+                if (selected_[i])
+                    mask |= 1 << i;
+            if (global_)
+                mask |= 1 << kQuantizeGlobalBit;
+
+            proc_.setControlValue (name_, (vital::mono_float) mask);
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("quantmask  param " + juce::String (name_)
+                                + "  value " + juce::String (mask)
+                                + "  global " + juce::String (global_ ? 1 : 0));
+
+            if (onChanged != nullptr)
+                onChanged();
+        }
+
+        ErraSynthAudioProcessor& proc_;
+        std::string name_;
+        juce::Colour accent_;
+        bool selected_[kQuantizeKeys] = {};
+        bool global_ = false;
+        bool paintingOn_ = true;
+        int hover_ = -1;
+        bool globalHot_ = false;
+        bool publishPending_ = true;
+        juce::Rectangle<float> keys_[kQuantizeKeys];
+        juce::Rectangle<float> title_, globalPill_;
+    };
+
+    // The cell in the row: the same twelve keys at whatever size the row gives
+    // it. Small by construction - a train cell is ~43px wide - so it is a
+    // readout of which notes are snapped, and the click that opens the keyboard
+    // is where the editing happens.
+    class QuantizeCell : public juce::Component,
+                         public SyncCell,
+                         public moddrag::ModDropTarget,
+                         public juce::SettableTooltipClient
+    {
+    public:
+        QuantizeCell (ErraSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
+            : moddrag::ModDropTarget (proc, *this, name, accent),
+              proc_ (proc), name_ (name), accent_ (accent)
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            caption_.setText (shortParamName (name), juce::dontSendNotification);
+            caption_.setJustificationType (juce::Justification::centred);
+            caption_.setColour (juce::Label::textColourId, osui::kBodyText);
+            caption_.setFont (osui::labelFont (10.0f));
+            caption_.setMinimumHorizontalScale (0.5f);
+            caption_.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (caption_);
+
+            if (const auto* d = detailsFor (name))
+                setTooltip (juce::String (d->display_name) + ": snap TRANSPOSE to the "
+                            "semitones you pick, and open the keyboard to choose them");
+            else
+                setTooltip ("Snap TRANSPOSE to the semitones you pick");
+
+            syncFromEngine();
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
+            layoutQuantizeKeys (keys_, r.toFloat().reduced (1.0f, 0.0f));
+        }
+
+        void syncFromEngine() override
+        {
+            mask_ = quantizeMaskFromEngine (engineRawValue (proc_, name_));
+
+            // Aiming source, not debugging: this cell is a child with no layout
+            // entry of its own, so nothing else in the trace says where to click
+            // it. Published from the poll rather than from resized(), because
+            // only here is the screen rectangle settled - resized() runs while
+            // the column is still being placed.
+            if (moddrag::traceEnabled())
+            {
+                const juce::String rect = getScreenBounds().toString();
+                if (rect != tracedRect_)
+                {
+                    tracedRect_ = rect;
+                    moddrag::trace ("quantrect  param " + juce::String (name_)
+                                    + "  screen " + rect
+                                    + "  value " + juce::String (mask_));
+                }
+            }
+
+            repaint();
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu())
+            {
+                showMenu (this);
+                return;
+            }
+
+            // Vital's own proportions (transpose_quantize.cpp:222-226): four
+            // times the button's width, 0.6 of that in height. Floored and
+            // capped so a narrow train cell still gets a keyboard you can aim
+            // at and a wide panel cell does not get a comically large one.
+            const int w = juce::jlimit (200, 340, getWidth() * 4);
+            const int h = juce::roundToInt (w * 0.6f);
+
+            auto* callout = new QuantizeCallOut (proc_, name_, accent_);
+            callout->setSize (w, h);
+
+            juce::Component::SafePointer<QuantizeCell> safe (this);
+            callout->onChanged = [safe] { if (safe != nullptr) safe->syncFromEngine(); };
+
+            juce::CallOutBox::launchAsynchronously (
+                std::unique_ptr<juce::Component> (callout), getScreenBounds(), nullptr);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const bool global = quantizeBit (mask_, kQuantizeGlobalBit);
+            juce::Colour on = global ? accent_.brighter (0.35f) : accent_;
+            if (dropHot())
+                on = on.brighter (0.3f);
+
+            for (int i = 0; i < kQuantizeKeys; ++i)
+            {
+                g.setColour (quantizeBit (mask_, i) ? on : osui::kArcUnselect);
+                g.fillEllipse (keys_[i]);
+            }
+        }
+
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
+        }
+
+    private:
+        ErraSynthAudioProcessor& proc_;
+        std::string name_;
+        juce::Colour accent_;
+        int mask_ = 0;
+        juce::String tracedRect_;
+        juce::Rectangle<float> keys_[kQuantizeKeys];
+        juce::Label caption_;
+    };
+
     // ---- one switch with a caption -----------------------------------------
     //
     //  A switch has to *look* like a switch. Vital draws each of these as a
@@ -512,10 +1128,13 @@ namespace osui
               sw_ (proc, name, accent)
         {
             addAndMakeVisible (sw_);
-            // The pill is drawn by this cell, not by the button: the button is
-            // hit-testing only. See paintOverChildren.
+            // The pill is drawn by this cell (paintOverChildren) and so is the
+            // click: a hidden child is skipped by JUCE's hit testing, so the
+            // button could never receive one and the left button did nothing
+            // at all. The button is kept as the state holder and as the single
+            // place that writes the engine - its onClick - which mouseUp below
+            // drives. See mouseUp for the whole story.
             sw_.setInterceptsMouseClicks (true, false);
-            sw_.addMouseListener (this, false);
             sw_.setVisible (false);
             setChangeHandler ([this] { syncFromEngine(); repaint(); });
 
@@ -550,6 +1169,31 @@ namespace osui
         {
             if (e.mods.isPopupMenu())
                 showMenu (this);
+        }
+
+        // The left button toggles the switch.
+        //
+        // It has to be done here rather than by the button: the button is
+        // hidden (see the constructor) and JUCE's hit testing skips hidden
+        // children, so it can never receive the click that would toggle it.
+        // setToggleState with sendNotification runs the button's own
+        // notifyClick -> onClick, which is the *only* place the engine is
+        // written - a second copy of that logic here would be one more thing
+        // to keep in step with syncFromEngine.
+        //
+        // The two bail-outs are JUCE Button's own: a right click belongs to
+        // the modulation menu opened in mouseDown, and a press that is
+        // released off the cell (dragged away, or a drop gesture) is not a
+        // click. Without the second one, dragging a modulator onto a switch
+        // would flip it on the way out.
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() || e.mouseWasDraggedSinceMouseDown()
+                || ! getLocalBounds().contains (e.getPosition()))
+                return;
+
+            sw_.setToggleState (! sw_.getToggleState(), juce::sendNotification);
+            repaint();
         }
 
         void paintOverChildren (juce::Graphics& g) override

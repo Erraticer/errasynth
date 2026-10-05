@@ -45,6 +45,15 @@ denominator. Run it as
 
 It needs the plugin open and nothing else; expect the MORE count to drop by
 about twenty when you add the flag, because that is the size of the gap.
+
+A SECOND BLIND SPOT, fixed 2026-10-04. `EDITOR` used to be defined here and
+never read, so the editor's own hand-written claims - the controls drawn *on* a
+picture rather than listed in a layout, which only `ErraSynthEditor.cpp` names -
+were invisible. Every one of them was reported as living in MORE, which is how
+`osc_N_view_2d` spent three months documented as a known false positive, and
+how the filter strip's model/style pair came to be reported as a duplicate
+while the claim that removes the duplicate was being written. See
+`editor_claim()`. With it parsed, `--live` on 0.4.0 reports MORE 0.
 """
 
 import argparse
@@ -235,6 +244,42 @@ def train_claim(text, claimed):
                 claimed.setdefault(pre + tail, set()).add(call)
 
 
+# What the editor claims by hand, which is the half of the picture
+# PanelLayouts.h cannot see. Two controls are drawn *on* a picture rather than
+# listed in a layout - WaveView's view badge, and the filter pair's model/style
+# strip - so the editor names them itself, in claimed.insert() calls that no
+# layout function contains.
+#
+# Until this was parsed the report counted all of them as landing in MORE, which
+# is how `osc_N_view_2d` came to be reported as a duplicate for a control that
+# has exactly one home (the 0.4.0 report, "osc 3 ..."). The filter strip's
+# model/style pair then repeated the same false positive, and the report denied
+# a claim the code plainly makes - so a tool advertised as the honest
+# denominator was quietly wrong about the one thing it is for.
+#
+# Only the two shapes the editor actually writes are understood: a counted loop
+# that stamps 1..N into a stem+tail pair, and a bare literal. It stays this
+# small on purpose - a general C++ parser would be a second place to be wrong.
+LOOP_CLAIM = re.compile(
+    r"for\s*\(\s*int\s+i\s*=\s*(\d+)\s*;\s*i\s*<=\s*(\d+)\s*;\s*\+\+i\s*\)\s*"
+    r"(?:\{(.*?)\}|([^;{}]*;))", re.S)
+STEM_CLAIM = re.compile(
+    r'claimed\.insert\s*\(\s*"([^"]*)"\s*\+\s*std::to_string\s*\(\s*i\s*\)\s*'
+    r'\+\s*"([^"]*)"\s*\)')
+PLAIN_CLAIM = re.compile(r'claimed\.insert\s*\(\s*"([^"]+)"\s*\)\s*;')
+
+
+def editor_claim(text, claimed):
+    """Expand the editor's hand-written claims into the name set."""
+    for lo, hi, braced, bare in LOOP_CLAIM.findall(text):
+        for stem, tail in STEM_CLAIM.findall(braced or bare):
+            for i in range(int(lo), int(hi) + 1):
+                claimed.setdefault("%s%d%s" % (stem, i, tail), set()).add("editor")
+
+    for name in PLAIN_CLAIM.findall(text):
+        claimed.setdefault(name, set()).add("editor")
+
+
 # What the local `p` (or the `prefix` argument) expands to. The effect layouts
 # all hold a literal; the indexed ones build it from their index argument.
 def prefixes_for(func, arg, local_p):
@@ -300,6 +345,7 @@ def layout_claim():
                 claimed.setdefault(name, set()).add(func)
 
     train_claim(text, claimed)
+    editor_claim(uncommented(read(EDITOR)), claimed)
 
     return claimed, unknown
 
