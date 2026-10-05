@@ -20,10 +20,13 @@
 //  added while a note is held does not click, that an unloaded module leaves the
 //  dry signal exactly as it found it.  That is still what it is for.
 //
-//  What it gained is a home.  A module lives in Documents\ErraSynth\Modules as
-//  a .wasm with a same-named .json beside it; the page reads that folder instead
-//  of making the user navigate to it, and the rack rides inside the host's state
-//  so a project brings its modules back when it is reopened.
+//  What it gained is a home.  A module lives as a .wasm with a same-named .json
+//  beside it, in one of two folders: Documents\ErraSynth\Modules for what the
+//  user writes, and a Modules folder beside the plugin binary for what this
+//  build ships.  Both are read as one list; on a name clash the user's copy
+//  wins, which is what makes a shipped module a starting point rather than a
+//  fixed part.  The rack rides inside the host's state, so a project brings its
+//  modules back when it is reopened.
 //
 //  It is header-only like every other page here, and follows the same two rules
 //  the rest of this UI does:
@@ -87,6 +90,12 @@ namespace osui
                            "They run after the effect chain and before the output decimator, "
                            "so they see the oversampled signal.",
                            juce::dontSendNotification);
+            // The origin suffixes are short enough to read at a glance and too
+            // short to explain themselves, so the explanation lives here.
+            hint_.setTooltip ("factory - shipped with this build, found beside the plugin binary.\n"
+                              "user - Documents\\ErraSynth\\Modules.\n"
+                              "Same name in both: the user's copy wins, and is marked "
+                              "\"overrides factory\".");
             addAndMakeVisible (hint_);
 
             empty_.setFont (osui::labelFont (12.0f));
@@ -114,6 +123,8 @@ namespace osui
             int h = metrics::kPanelGap;
             for (auto& card : cards_)
                 h += card->getHeight() + metrics::kPanelGap;
+            for (auto& card : missingCards_)
+                h += card->getCardHeight() + metrics::kPanelGap;
             return juce::jmax (180, h);
         }
 
@@ -124,7 +135,7 @@ namespace osui
             auto top = area.removeFromTop (26);
             loadButton_.setBounds (top.removeFromLeft (110).reduced (0, 2));
             top.removeFromLeft (6);
-            availableBox_.setBounds (top.removeFromLeft (180).reduced (0, 2));
+            availableBox_.setBounds (top.removeFromLeft (240).reduced (0, 2));
             top.removeFromLeft (6);
             refreshButton_.setBounds (top.removeFromLeft (78).reduced (0, 2));
             collectButton_.setBounds (top.removeFromRight (80).reduced (0, 2));
@@ -140,7 +151,7 @@ namespace osui
 
             // lay the cards out inside the (possibly wider) content component
             auto inner = content_.getLocalBounds().reduced (2);
-            if (cards_.empty())
+            if (cards_.empty() && missingCards_.empty())
             {
                 empty_.setBounds (inner);
             }
@@ -149,6 +160,12 @@ namespace osui
                 empty_.setBounds ({});
                 for (auto& card : cards_)
                     card->setBounds (inner.removeFromTop (card->getHeight())
+                                          .withTrimmedBottom (metrics::kPanelGap));
+                // Missing modules go last: they are what the rack could not
+                // restore, not what it is running, and a card that does nothing
+                // should not sit among the ones that do.
+                for (auto& card : missingCards_)
+                    card->setBounds (inner.removeFromTop (card->getCardHeight())
                                           .withTrimmedBottom (metrics::kPanelGap));
             }
         }
@@ -163,22 +180,72 @@ namespace osui
         class ModuleCard : public juce::Component
         {
         public:
-            ModuleCard (errasynth::UserModuleHost& host, std::function<void (int)> onRemove)
-                : host_ (host), onRemove_ (std::move (onRemove)), id_ (host.id())
+            ModuleCard (errasynth::UserModuleHost& host, int position, int chainSize,
+                        std::function<void (int)> onRemove,
+                        std::function<void (int, int)> onNudge)
+                : host_ (host),
+                  onRemove_ (std::move (onRemove)),
+                  onNudge_ (std::move (onNudge)),
+                  id_ (host.id())
             {
                 const auto& info = host_.info();
                 title_.setText (juce::String (info.name.empty() ? "user module" : info.name)
                                     + "   #" + juce::String (id_)
-                                    + "   " + juce::String ((int) host_.numParameters()) + " params",
+                                    + "   " + juce::String ((int) host_.numParameters()) + " params"
+                                    + "   (" + juce::String (position + 1)
+                                    + " of " + juce::String (chainSize) + ")",
                                 juce::dontSendNotification);
                 title_.setFont (osui::valueFont (11.0f));
                 title_.setColour (juce::Label::textColourId, osui::kHeadingText);
                 title_.setJustificationType (juce::Justification::centredLeft);
                 addAndMakeVisible (title_);
 
+                // The loader reports non-fatal problems: an env symbol the host
+                // could not register, a JSON channel count that disagrees with
+                // the wasm.  None of them stop the module running - which is
+                // exactly why they have to be on screen.  A warning nobody can
+                // read is a behaviour difference nobody can explain.
+                const auto& w = host_.warnings();
+                if (! w.empty())
+                {
+                    juce::String text;
+                    for (size_t i = 0; i < w.size(); ++i)
+                        text << (i ? juce::String ("   |   ") : juce::String())
+                             << juce::String (w[i]);
+
+                    warning_.setText (juce::String ((int) w.size())
+                                          + (w.size() == 1 ? " warning: " : " warnings: ")
+                                          + text,
+                                      juce::dontSendNotification);
+                    warning_.setFont (osui::labelFont (9.5f));
+                    // Amber rather than the error red: this module works, it just
+                    // is not doing quite what its JSON says.
+                    warning_.setColour (juce::Label::textColourId, juce::Colour (0xffe8a33d));
+                    warning_.setJustificationType (juce::Justification::centredLeft);
+                    warning_.setTooltip (text);   // the label truncates; the tooltip does not
+                    addAndMakeVisible (warning_);
+                    hasWarnings_ = true;
+                }
+
                 remove_.setButtonText ("REMOVE");
                 remove_.onClick = [this] { if (onRemove_) onRemove_ (id_); };
                 addAndMakeVisible (remove_);
+
+                // Order is audible, so the rack has to be able to change it.  Two
+                // arrows rather than a drag: a chain is at most eight long, and a
+                // button is reachable with a keyboard and provable from a script,
+                // which a drag is not.  Disabled at the ends so the card never
+                // offers a move that does nothing.
+                auto makeArrow = [this] (juce::TextButton& b, const char* glyph,
+                                         int delta, bool enabled)
+                {
+                    b.setButtonText (juce::String (juce::CharPointer_UTF8 (glyph)));
+                    b.setEnabled (enabled);
+                    b.onClick = [this, delta] { if (onNudge_) onNudge_ (id_, delta); };
+                    addAndMakeVisible (b);
+                };
+                makeArrow (up_,   "\xe2\x96\xb2", -1, position > 0);
+                makeArrow (down_, "\xe2\x96\xbc", +1, position + 1 < chainSize);
 
                 // One rotary per Faust UI parameter.  Colours are left at the
                 // LookAndFeel's; this page has no accent of its own and inventing
@@ -219,7 +286,17 @@ namespace osui
 
                 auto header = area.removeFromTop (18);
                 remove_.setBounds (header.removeFromRight (72).reduced (0, 1));
+                header.removeFromRight (4);
+                down_.setBounds (header.removeFromRight (24).reduced (0, 1));
+                header.removeFromRight (2);
+                up_.setBounds (header.removeFromRight (24).reduced (0, 1));
                 title_.setBounds (header);
+
+                if (hasWarnings_)
+                {
+                    area.removeFromBottom (2);
+                    warning_.setBounds (area.removeFromBottom (13));
+                }
 
                 if (knobs_.empty())
                     return;
@@ -264,18 +341,119 @@ namespace osui
 
             int moduleId() const { return id_; }
 
-            // Comfortably fits a header row plus one row of knobs and captions.
-            static constexpr int kCardHeight = 96;
+            // Comfortably fits a header row plus one row of knobs and captions;
+            // a module that loaded with warnings needs one line more.
+            static constexpr int kCardHeight        = 96;
+            static constexpr int kWarningCardHeight = 112;
+
+            int getCardHeight() const { return hasWarnings_ ? kWarningCardHeight : kCardHeight; }
 
         private:
             errasynth::UserModuleHost& host_;
-            std::function<void (int)>  onRemove_;
+            std::function<void (int)>    onRemove_;
+            std::function<void (int, int)> onNudge_;
             int                        id_ = -1;
+            bool                       hasWarnings_ = false;
 
             juce::TextButton remove_;
+            juce::TextButton up_, down_;      // move within the chain
             juce::Label      title_;
+            juce::Label      warning_;
             std::vector<std::unique_ptr<juce::Slider>> knobs_;
             std::vector<std::unique_ptr<juce::Label>>  captions_;
+        };
+
+        // ---- one module the project wanted and did not get ---------------------
+        //
+        //  Drawn where the module's own card would have been.  It is deliberately
+        //  inert and grey: nothing here is running, and the two buttons are the
+        //  only honest actions left.  The saved knob values live behind RELOCATE,
+        //  which is the whole reason to point the slot at a file rather than
+        //  start over - a module that has moved is far more common than one that
+        //  has been deleted.
+        class MissingCard : public juce::Component
+        {
+        public:
+            MissingCard (ErraSynthAudioProcessor::MissingUserModule info,
+                         std::function<void (const juce::String&)> onRelocate,
+                         std::function<void (const juce::String&)> onDiscard)
+                : info_ (std::move (info)),
+                  onRelocate_ (std::move (onRelocate)),
+                  onDiscard_ (std::move (onDiscard))
+            {
+                title_.setText (info_.name + "   MISSING"
+                                    + (info_.params.empty()
+                                           ? juce::String()
+                                           : "   -   " + juce::String ((int) info_.params.size())
+                                                 + " saved setting"
+                                                 + (info_.params.size() == 1 ? "" : "s") + " kept"),
+                                juce::dontSendNotification);
+                title_.setFont (osui::valueFont (11.0f));
+                title_.setColour (juce::Label::textColourId, osui::kHeadingText.withAlpha (0.75f));
+                title_.setJustificationType (juce::Justification::centredLeft);
+                addAndMakeVisible (title_);
+
+                // The reason and the path on one line: between them they are the
+                // only thing that tells the user whether to hunt for a file or
+                // stop looking, and the tooltip carries them in full when the
+                // label runs out of room.
+                detail_.setText (info_.reason + "   " + info_.path, juce::dontSendNotification);
+                detail_.setFont (osui::labelFont (9.5f));
+                detail_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.65f));
+                detail_.setJustificationType (juce::Justification::centredLeft);
+                detail_.setTooltip (info_.reason + "\n" + info_.path);
+                addAndMakeVisible (detail_);
+
+                relocate_.setButtonText ("RELOCATE");
+                relocate_.onClick = [this] { if (onRelocate_) onRelocate_ (info_.path); };
+                addAndMakeVisible (relocate_);
+
+                discard_.setButtonText ("DISCARD");
+                discard_.onClick = [this] { if (onDiscard_) onDiscard_ (info_.path); };
+                addAndMakeVisible (discard_);
+            }
+
+            void resized() override
+            {
+                auto area = getLocalBounds().reduced (8, 6);
+
+                auto header = area.removeFromTop (18);
+                discard_.setBounds (header.removeFromRight (72).reduced (0, 1));
+                header.removeFromRight (4);
+                relocate_.setBounds (header.removeFromRight (84).reduced (0, 1));
+                title_.setBounds (header);
+
+                area.removeFromTop (4);
+                detail_.setBounds (area.removeFromTop (13));
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                auto r = getLocalBounds().toFloat().reduced (0.5f);
+
+                // Faded fill and a dashed edge: this card is a placeholder, and
+                // the dashes say "something is missing here" without needing a
+                // colour that would read as an error.
+                g.setColour (osui::kWidgetBg.withAlpha (0.45f));
+                g.fillRoundedRectangle (r, 5.0f);
+
+                juce::Path outline;
+                outline.addRoundedRectangle (r, 5.0f);
+                const float dashes[] = { 4.0f, 3.0f };
+                juce::PathStrokeType (1.0f).createDashedStroke (outline, outline, dashes, 2);
+                g.setColour (osui::kBody.withAlpha (0.45f));
+                g.fillPath (outline);
+            }
+
+            static constexpr int kCardHeight = 62;
+            int getCardHeight() const { return kCardHeight; }
+
+        private:
+            ErraSynthAudioProcessor::MissingUserModule info_;
+            std::function<void (const juce::String&)> onRelocate_, onDiscard_;
+
+            juce::Label      title_, detail_;
+            juce::TextButton relocate_, discard_;
         };
 
         // -----------------------------------------------------------------------
@@ -284,15 +462,48 @@ namespace osui
             return proc_.getUserModuleChain();
         }
 
+        // status_ is the chain's own one-line description, repainted 12 times a
+        // second.  Anything a load reports has to outlive that tick, or it is
+        // on screen for about 80 ms and the user never sees why nothing loaded -
+        // which is exactly how a deliberately broken module (missing .json, a
+        // symbol outside the host's libm whitelist) turns into "it just does
+        // nothing".  hold() wins until the hold expires; after that the chain
+        // takes the line back.
+        void hold (const juce::String& message)
+        {
+            status_.setText (message, juce::dontSendNotification);
+            statusHoldUntil_ = juce::Time::getMillisecondCounter() + 6000;
+        }
+
+        void statusFromChain()
+        {
+            auto* c = chain();
+
+            if (c == nullptr)
+            {
+                status_.setText ("audio engine not ready", juce::dontSendNotification);
+                return;
+            }
+
+            if (juce::Time::getMillisecondCounter() < statusHoldUntil_)
+                return;   // a recent hold() still owns the line
+
+            status_.setText (juce::String (c->describe()), juce::dontSendNotification);
+        }
+
         void timerCallback() override
         {
             auto* c = chain();
 
             // A module can leave the chain without this page asking (it faded out
-            // after a REMOVE, or collectGarbage() ran).  Owned count is the cheap
-            // signal; when it moves, every card is rebuilt.
+            // after a REMOVE, or collectGarbage() ran), and a project load can
+            // change what the rack is missing.  Either count moving means the
+            // cards no longer describe the rack, so both are watched here rather
+            // than only where a change is expected.
             const int owned = (c != nullptr) ? c->ownedModuleCount() : 0;
-            if (owned != lastOwnedCount_)
+            const int missing = (int) proc_.missingUserModules().size();
+
+            if (owned != lastOwnedCount_ || missing != lastMissingCount_)
             {
                 rebuild();
                 return;
@@ -301,13 +512,13 @@ namespace osui
             for (auto& card : cards_)
                 card->syncFromEngine();
 
-            if (c != nullptr)
-                status_.setText (juce::String (c->describe()), juce::dontSendNotification);
+            statusFromChain();
         }
 
         void rebuild()
         {
             cards_.clear();
+            missingCards_.clear();
             content_.removeAllChildren();
             content_.addAndMakeVisible (empty_);
 
@@ -316,88 +527,220 @@ namespace osui
 
             if (c != nullptr)
             {
-                for (auto& entry : c->modules())
+                // The chain's own order, which is the order the audio runs in -
+                // cards drawn in any other order would be a picture of something
+                // that is not happening.
+                const auto list = c->modules();
+                const int size = (int) list.size();
+
+                for (int i = 0; i < size; ++i)
                 {
                     auto card = std::make_unique<ModuleCard> (
-                        *entry.second, [this] (int id)
+                        *list[(size_t) i].second, i, size,
+                        [this] (int id)
                         {
                             if (auto* ch = chain())
                                 ch->removeModule (id);
                             rebuild();
-                        });
-                    card->setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()), ModuleCard::kCardHeight);
+                        },
+                        [this] (int id, int delta) { nudge (id, delta); });
+                    card->setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()),
+                                   card->getCardHeight());
                     content_.addAndMakeVisible (*card);
                     cards_.push_back (std::move (card));
                 }
-                status_.setText (juce::String (c->describe()), juce::dontSendNotification);
-            }
-            else
-            {
-                status_.setText ("audio engine not ready", juce::dontSendNotification);
             }
 
+            const auto missing = proc_.missingUserModules();
+            lastMissingCount_ = (int) missing.size();
+
+            for (const auto& m : missing)
+            {
+                auto card = std::make_unique<MissingCard> (
+                    m,
+                    [this] (const juce::String& path) { relocateMissing (path); },
+                    [this] (const juce::String& path)
+                    {
+                        proc_.discardMissingUserModule (path);
+                        hold ("forgotten: " + juce::File (path).getFileName());
+                        rebuild();
+                    });
+                card->setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()),
+                               card->getCardHeight());
+                content_.addAndMakeVisible (*card);
+                missingCards_.push_back (std::move (card));
+            }
+
+            statusFromChain();
             resized();
             repaint();
         }
 
-        // ---- the Modules folder ------------------------------------------------
+        // Move one step along the chain.  The index is read from the same list
+        // the cards were built from, so the arrows act on the order on screen.
+        void nudge (int id, int delta)
+        {
+            auto* c = chain();
+            if (c == nullptr)
+                return;
+
+            const auto list = c->modules();
+            int index = -1;
+            for (int i = 0; i < (int) list.size(); ++i)
+                if (list[(size_t) i].first == id)
+                {
+                    index = i;
+                    break;
+                }
+
+            if (index < 0)
+                return;
+
+            const int target = index + delta;
+            if (target < 0 || target >= (int) list.size())
+                return;
+
+            const juce::String name (list[(size_t) index].second->info().name);
+
+            if (! c->moveModule (id, target))
+                hold ("move failed: " + juce::String (c->lastError()));
+            else
+                hold (name + " moved to position " + juce::String (target + 1)
+                      + " of " + juce::String ((int) list.size()));
+
+            rebuild();
+        }
+
+        // Point a slot the project could not restore at a file that exists.  The
+        // outcome is always shown, including the partial one: a replacement that
+        // matched none of the saved addresses loaded fine and silently kept none
+        // of the user's settings, and that is worth knowing.
+        void relocateMissing (const juce::String& path)
+        {
+            relocateTarget_ = path;
+
+            relocateChooser_ = std::make_unique<juce::FileChooser> (
+                "Point this slot at a module (.wasm beside .json)",
+                ErraSynthAudioProcessor::erraSynthModulesDir(),
+                "*.wasm");
+
+            relocateChooser_->launchAsync (juce::FileBrowserComponent::openMode |
+                                           juce::FileBrowserComponent::canSelectFiles,
+                                           [this] (const juce::FileChooser& fc)
+            {
+                const juce::File file = fc.getResult();
+                if (file == juce::File())
+                    return;
+
+                hold (proc_.relocateMissingUserModule (relocateTarget_, file));
+                rebuild();
+            });
+        }
+
+        // ---- the two Modules folders -------------------------------------------
         //
-        //  Documents\ErraSynth\Modules is where a user is told to put a .wasm, so
-        //  the page reads it directly instead of making them navigate there every
-        //  time.  The scan is never cached: it is a handful of directory entries,
-        //  and a file dropped in while the synth is open should show up.
+        //  There are two places a module can live, and they are read as one list:
+        //
+        //    factory  beside the binary that is running - what this build ships
+        //    user     Documents\ErraSynth\Modules      - what the user wrote
+        //
+        //  Same name in both means the user's copy wins.  That is the whole point
+        //  of shipping modules as files rather than compiling them in: a factory
+        //  module is a starting point a user can replace, not a fixed part.
+        //
+        //  The scan is never cached: it is a handful of directory entries, and a
+        //  file dropped in while the synth is open should show up.
+
+        enum class ModuleOrigin { factory, user };
 
         struct AvailableModule
         {
             juce::File   wasm;
             juce::String name;
-            bool         complete = true;   // a .json sits beside it
+            bool         complete = true;    // a .json sits beside it
+            ModuleOrigin origin   = ModuleOrigin::user;
+            bool         overrides = false;  // a user module shadowing a factory one
         };
 
         static constexpr int kPlaceholderId = 1;
         static constexpr int kFirstItemId   = 2;
 
+        void collectFrom (const juce::File& dir, ModuleOrigin origin)
+        {
+            if (! dir.isDirectory())
+                return;   // an absent factory folder is normal, not an error
+
+            for (const auto& entry : juce::RangedDirectoryIterator (
+                                         dir, false, "*.wasm", juce::File::findFiles))
+            {
+                const juce::File wasm = entry.getFile();
+
+                AvailableModule m;
+                m.wasm = wasm;
+                m.name = wasm.getFileNameWithoutExtension();
+                // The metadata JSON is not optional - the DSP state size lives
+                // in it - so an unpaired .wasm is listed but flagged rather than
+                // hidden: the user should see the file they dropped, and see why
+                // it cannot be used.
+                m.complete = wasm.withFileExtension ("json").existsAsFile();
+                m.origin   = origin;
+
+                auto it = std::find_if (available_.begin(), available_.end(),
+                                        [&m] (const AvailableModule& o)
+                                        { return o.name.equalsIgnoreCase (m.name); });
+
+                if (it == available_.end())
+                {
+                    available_.push_back (std::move (m));
+                }
+                else if (origin == ModuleOrigin::user)
+                {
+                    // The user's copy wins, but the fact that it displaced a
+                    // factory one is worth saying: that is the difference between
+                    // "mine" and "mine, replacing the built-in one".
+                    m.overrides = true;
+                    *it = std::move (m);
+                }
+                // A factory file can never land on a user one here - factory is
+                // collected first, so by the time user runs, factory is the only
+                // thing it can find.
+            }
+        }
+
         void scanModulesDir()
         {
             available_.clear();
 
-            const juce::File dir = ErraSynthAudioProcessor::erraSynthModulesDir();
-            if (dir.isDirectory())
-            {
-                for (const auto& entry : juce::RangedDirectoryIterator (
-                                             dir, false, "*.wasm", juce::File::findFiles))
-                {
-                    const juce::File wasm = entry.getFile();
-
-                    AvailableModule m;
-                    m.wasm = wasm;
-                    m.name = wasm.getFileNameWithoutExtension();
-                    // The metadata JSON is not optional - the DSP state size
-                    // lives in it - so an unpaired .wasm is listed but flagged
-                    // rather than hidden: the user should see the file they
-                    // dropped, and see why it cannot be used.
-                    m.complete = wasm.withFileExtension ("json").existsAsFile();
-                    available_.push_back (std::move (m));
-                }
-            }
+            collectFrom (ErraSynthAudioProcessor::erraSynthFactoryModulesDir(), ModuleOrigin::factory);
+            collectFrom (ErraSynthAudioProcessor::erraSynthModulesDir(),        ModuleOrigin::user);
 
             std::sort (available_.begin(), available_.end(),
                        [] (const AvailableModule& a, const AvailableModule& b)
                        { return a.name.compareIgnoreCase (b.name) < 0; });
 
             // Rebuilt wholesale on every scan.  The placeholder carries the count
-            // and is not selectable, so the box always reads as a folder summary
+            // and is not selectable, so the box always reads as a list summary
             // rather than as a chosen module.
             availableBox_.clear (juce::dontSendNotification);
-            availableBox_.addItem ("From Modules folder (" + juce::String ((int) available_.size()) + ")",
+            availableBox_.addItem ("Available modules (" + juce::String ((int) available_.size()) + ")",
                                    kPlaceholderId);
             availableBox_.setItemEnabled (kPlaceholderId, false);
 
             for (int i = 0; i < (int) available_.size(); ++i)
             {
                 const auto& m = available_[(size_t) i];
-                availableBox_.addItem (m.name + (m.complete ? juce::String() : "  (no .json)"),
-                                       kFirstItemId + i);
+
+                juce::String label = m.name;
+
+                if (m.origin == ModuleOrigin::factory)
+                    label << "   " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + " factory";
+                else if (m.overrides)
+                    label << "   " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + " user, overrides factory";
+
+                if (! m.complete)
+                    label << "  (no .json)";
+
+                availableBox_.addItem (label, kFirstItemId + i);
             }
 
             availableBox_.setSelectedId (kPlaceholderId, juce::dontSendNotification);
@@ -428,13 +771,13 @@ namespace osui
         {
             if (chain() == nullptr)
             {
-                status_.setText ("engine not ready - cannot load yet", juce::dontSendNotification);
+                hold ("engine not ready - cannot load yet");
                 return;
             }
 
             if (! wasmFile.existsAsFile())
             {
-                status_.setText ("missing: " + wasmFile.getFileName(), juce::dontSendNotification);
+                hold ("missing: " + wasmFile.getFileName());
                 return;
             }
 
@@ -444,7 +787,7 @@ namespace osui
             const juce::File json = wasmFile.withFileExtension ("json");
             if (! json.existsAsFile())
             {
-                status_.setText ("missing metadata: " + json.getFileName(), juce::dontSendNotification);
+                hold ("missing metadata: " + json.getFileName());
                 return;
             }
 
@@ -452,18 +795,16 @@ namespace osui
             if (! host->loadFromFile (wasmFile.getFullPathName().toStdString(),
                                       json.getFullPathName().toStdString()))
             {
-                status_.setText ("load failed: " + juce::String (host->lastError()),
-                                 juce::dontSendNotification);
+                hold ("load failed: " + juce::String (host->lastError()));
                 return;
             }
 
             auto* c = chain();
             const int id = (c != nullptr) ? c->addModule (std::move (host)) : -1;
             if (id < 0)
-                status_.setText ("add failed: " + juce::String (c ? c->lastError() : "no chain"),
-                                 juce::dontSendNotification);
+                hold ("add failed: " + juce::String (c ? c->lastError() : "no chain"));
             else
-                status_.setText ("added module #" + juce::String (id), juce::dontSendNotification);
+                hold ("added module #" + juce::String (id));
 
             rebuild();
         }
@@ -472,7 +813,7 @@ namespace osui
         {
             if (chain() == nullptr)
             {
-                status_.setText ("engine not ready - cannot load yet", juce::dontSendNotification);
+                hold ("engine not ready - cannot load yet");
                 return;
             }
 
@@ -510,9 +851,14 @@ namespace osui
         juce::Label      empty_;
 
         std::unique_ptr<juce::FileChooser> chooser_;
-        std::vector<std::unique_ptr<ModuleCard>> cards_;
-        std::vector<AvailableModule> available_;   // what the Modules folder holds now
+        std::unique_ptr<juce::FileChooser> relocateChooser_;   // why: the two pickers answer different questions
+        juce::String                       relocateTarget_;    // the missing entry the picker is for
+        std::vector<std::unique_ptr<ModuleCard>>  cards_;
+        std::vector<std::unique_ptr<MissingCard>> missingCards_;
+        std::vector<AvailableModule> available_;   // what the Modules folders hold now
         int lastOwnedCount_ = -1;
+        int lastMissingCount_ = -1;
+        juce::uint32 statusHoldUntil_ = 0;         // see hold() / statusFromChain()
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UserModulesPage)
     };

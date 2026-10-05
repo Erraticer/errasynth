@@ -22,6 +22,15 @@
 
 #include <juce_dsp/juce_dsp.h>
 
+// erraSynthFactoryModulesDir() asks the OS which file this plugin was loaded
+// from.  juce::File::getSpecialLocation (currentApplicationFile) cannot answer
+// that inside a host - it is the host's exe.  Same NOMINMAX as SapiSpeech.cpp,
+// which includes this header in the same binary.
+#if JUCE_WINDOWS
+ #define NOMINMAX
+ #include <windows.h>
+#endif
+
 // ================= VitalEngine =================
 VitalEngine::VitalEngine (ErraSynthAudioProcessor& owner) : owner_ (owner) {}
 
@@ -823,6 +832,41 @@ const juce::File& ErraSynthAudioProcessor::erraSynthModulesDir()
     const juce::File f = erraSynthContentDir().getChildFile ("Modules");
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
+    return dir;
+}
+
+// Factory modules ship beside whichever binary is running: the standalone exe,
+// the VST2 dll, or the VST3 bundle.  Only the OS can say which of those it is -
+// inside a host, juce::File::currentApplicationFile is the *host's* exe, so JUCE
+// has no answer here.
+//
+// The folder is deliberately not created when absent.  An install that ships no
+// factory modules is a valid install; creating an empty folder would turn "not
+// shipped" into "shipped, empty", and the override rule would then report on a
+// folder that was only ever a side effect.
+const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
+{
+    static const juce::File dir = []
+    {
+#if JUCE_WINDOWS
+        HMODULE module = nullptr;
+        // FROM_ADDRESS wants an address inside *this* module.  The function's own
+        // address is the shortest way to say that; the UNCHANGED_REFCOUNT flag
+        // means nothing has to be released afterwards.
+        if (::GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                                      | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                  reinterpret_cast<LPCWSTR> (&erraSynthFactoryModulesDir),
+                                  &module) != 0)
+        {
+            wchar_t path[4096] = {};
+            if (::GetModuleFileNameW (module, path, (DWORD) (sizeof (path) / sizeof (path[0]))) > 0)
+                return juce::File (juce::String (path))
+                           .getParentDirectory()
+                           .getChildFile ("Modules");
+        }
+#endif
+        return juce::File();
+    }();
     return dir;
 }
 
@@ -1719,6 +1763,14 @@ juce::String ErraSynthAudioProcessor::userModulesToJson() const
 
 void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
 {
+    // A project states its whole rack, so this call restates the list of things
+    // it could not find as well: entries from the previously loaded project must
+    // not survive into this one.
+    {
+        const juce::ScopedLock sl (missingModulesLock);
+        missingModules.clear();
+    }
+
     if (json.isEmpty())
         return;   // a project saved before the rack existed
 
@@ -1737,6 +1789,29 @@ void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
     const minijson::Value* modules = root.find ("modules");
     if (modules == nullptr || ! modules->isArr())
         return;
+
+    // Everything the project asked for and did not get, with enough of the claim
+    // kept to offer it back: where it was, what it was called, and the knob
+    // values, keyed by address so they stay meaningful across a recompile.
+    auto remember = [this] (const minijson::Value& mod, const juce::String& path,
+                            const juce::String& reason)
+    {
+        MissingUserModule m;
+        m.path   = path;
+        m.name   = juce::String (mod.strOr ("name", ""));
+        if (m.name.isEmpty())
+            m.name = juce::File (path).getFileNameWithoutExtension();
+        m.reason = reason;
+
+        if (const minijson::Value* params = mod.find ("params"))
+            if (params->isObj())
+                for (const auto& kv : params->fields)
+                    if (kv.second != nullptr && kv.second->isNum())
+                        m.params.emplace_back (juce::String (kv.first), (float) kv.second->number);
+
+        const juce::ScopedLock sl (missingModulesLock);
+        missingModules.push_back (std::move (m));
+    };
 
     int restored = 0, missing = 0;
 
@@ -1757,6 +1832,7 @@ void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
         if (! wasm.existsAsFile() || ! meta.existsAsFile())
         {
             ++missing;
+            remember (*mod, path, "file not found");
             traceImport ("user modules: missing " + path);
             continue;
         }
@@ -1765,7 +1841,11 @@ void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
         if (! host->loadFromFile (wasm.getFullPathName().toStdString(),
                                   meta.getFullPathName().toStdString()))
         {
+            // The file is there but will not load.  Same card either way: from
+            // the user's seat both mean "this slot needs a working module", and
+            // the reason line is what tells the two apart.
             ++missing;
+            remember (*mod, path, juce::String (host->lastError()));
             traceImport ("user modules: load failed " + path + " - "
                          + juce::String (host->lastError()));
             continue;
@@ -1784,6 +1864,91 @@ void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
     if (restored > 0 || missing > 0)
         traceImport ("user modules: restored " + juce::String (restored)
                      + ", missing " + juce::String (missing));
+}
+
+std::vector<ErraSynthAudioProcessor::MissingUserModule>
+ErraSynthAudioProcessor::missingUserModules() const
+{
+    const juce::ScopedLock sl (missingModulesLock);
+    return missingModules;
+}
+
+void ErraSynthAudioProcessor::discardMissingUserModule (const juce::String& path)
+{
+    const juce::ScopedLock sl (missingModulesLock);
+    for (auto it = missingModules.begin(); it != missingModules.end(); ++it)
+        if (it->path == path)
+        {
+            missingModules.erase (it);
+            return;
+        }
+}
+
+juce::String ErraSynthAudioProcessor::relocateMissingUserModule (const juce::String& path,
+                                                                 const juce::File& wasm)
+{
+    auto* chain = getUserModuleChain();
+    if (chain == nullptr)
+        return "engine not ready - cannot relocate yet";
+
+    if (! wasm.existsAsFile())
+        return "missing: " + wasm.getFileName();
+
+    const juce::File meta = wasm.withFileExtension ("json");
+    if (! meta.existsAsFile())
+        return "missing metadata: " + meta.getFileName();
+
+    // Take the claim out under the lock, but build the new module outside it -
+    // wasmtime instantiation is slow, and the UI's timer reads this list.
+    MissingUserModule claim;
+    {
+        const juce::ScopedLock sl (missingModulesLock);
+        bool found = false;
+        for (const auto& m : missingModules)
+            if (m.path == path)
+            {
+                claim = m;
+                found = true;
+                break;
+            }
+        if (! found)
+            return "no such missing module";
+    }
+
+    auto host = std::make_unique<errasynth::UserModuleHost>();
+    if (! host->loadFromFile (wasm.getFullPathName().toStdString(),
+                              meta.getFullPathName().toStdString()))
+        return "load failed: " + juce::String (host->lastError());
+
+    // The replacement is usually a different build of the same module but not
+    // always the same module.  Apply by address, count what took, and say so:
+    // "5/5 restored" and "0/5 restored" are different outcomes and a silent
+    // success for the second one is how a wrong file goes unnoticed.
+    int applied = 0;
+    for (const auto& kv : claim.params)
+        if (host->setParameterByName (kv.first.toStdString(), kv.second))
+            ++applied;
+
+    const int id = chain->addModule (std::move (host));
+    if (id < 0)
+        return "add failed: " + juce::String (chain->lastError());
+
+    {
+        const juce::ScopedLock sl (missingModulesLock);
+        for (auto it = missingModules.begin(); it != missingModules.end(); ++it)
+            if (it->path == path)
+            {
+                missingModules.erase (it);
+                break;
+            }
+    }
+
+    traceImport ("user modules: relocated " + path + " -> " + wasm.getFullPathName());
+
+    juce::String report = "relocated to " + wasm.getFileName();
+    if (! claim.params.empty())
+        report << " - " << applied << "/" << (int) claim.params.size() << " settings restored";
+    return report;
 }
 
 void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)

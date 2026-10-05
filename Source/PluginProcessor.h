@@ -2,6 +2,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 // ================= Vital engine (GPLv3, (c) Matt Tytel) =================
@@ -251,6 +252,29 @@ public:
     //  being closed and reopened.  Null until the engine has been prepared.
     errasynth::WasmModuleChain* getUserModuleChain() const { return userChain.get(); }
 
+    // A module the project asked for that is not on disk right now.
+    //
+    // Nothing is loaded for it, but the project's claim is remembered rather
+    // than dropped: a module that has moved is far more common than one that has
+    // been deleted, and the saved knob values are still the user's work.  The
+    // rack draws these as cards that can be pointed at a new file.
+    struct MissingUserModule
+    {
+        juce::String path;    // where the module was when the project was saved
+        juce::String name;
+        juce::String reason;  // "file not found" / the loader's own complaint
+        std::vector<std::pair<juce::String, float>> params;   // keyed by address
+    };
+
+    std::vector<MissingUserModule> missingUserModules() const;   // message thread
+    // Forgets one entry, so it is not written back on the next save.
+    void discardMissingUserModule (const juce::String& path);
+    // Points a missing entry at a file the user chose, loads it, and re-applies
+    // whatever saved addresses the new module actually has.  Returns a line to
+    // show the user - always, because "loaded but matched none of the saved
+    // settings" is an outcome, not a success.
+    juce::String relocateMissingUserModule (const juce::String& path, const juce::File& wasm);
+
     // Serum's external wavetable / noise library (".../Serum Presets"). A preset
     // only stores a reference into it, so the folder has to be located at import.
     // Serum 2 has its own library, laid out the same way. Vital's is the native
@@ -273,6 +297,15 @@ public:
     // created from here: an empty folder is the correct state for a user who
     // has not written a module yet.
     static const juce::File& erraSynthModulesDir();
+    // The modules this build ships, found beside whichever binary is running
+    // (standalone exe / VST2 dll / VST3 bundle).  A same-named file in
+    // erraSynthModulesDir() overrides one here, so this folder is what the user
+    // replaces rather than edits.
+    //
+    // Returns an empty File when the platform or the install gives no answer -
+    // callers must treat that as "no factory modules", never as a reason to
+    // fall back to a Documents path.
+    static const juce::File& erraSynthFactoryModulesDir();
 
 private:
     void setUpHostParameters();                // one ValueBridge per engine control
@@ -293,6 +326,10 @@ private:
 
     std::unique_ptr<VitalEngine> vital;
     std::unique_ptr<errasynth::WasmModuleChain> userChain;
+    // Written by userModulesFromJson (which the host may call off the message
+    // thread) and read by the rack UI's timer, so it gets a lock of its own.
+    mutable juce::CriticalSection missingModulesLock;
+    std::vector<MissingUserModule> missingModules;
     bool vitalInitialised = false;
     bool inPresetLoad = false;                 // suppress host writes while loading
     double lastRate = 0.0;

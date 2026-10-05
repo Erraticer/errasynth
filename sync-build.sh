@@ -188,6 +188,16 @@ VST2_SRC="$SRC/VST/ErraSynth.dll"
 EXE_SRC="$SRC/Standalone/ErraSynth.exe"
 # Destination 3 is the standard VST3 bundle form.
 
+# ---- factory modules -------------------------------------------------------
+#  What this build ships, as files *beside* the binary rather than compiled in
+#  (faust/README.md has the reasoning).  They come from the source tree, not the
+#  build tree: faust/build.mjs makes them, ninja knows nothing about them.
+#
+#  Every installed format needs its own copy.  The plugin locates them by asking
+#  the OS which file it was loaded from, and the standalone exe, the VST2 dll
+#  and the VST3 bundle are three different answers - so three Modules folders.
+MODULES_SRC="$SOURCE_TREE/faust/out"
+
 for f in "$VST3_SRC" "$MODULEINFO_SRC" "$VST2_SRC" "$EXE_SRC"; do
   if [ ! -f "$f" ]; then
     echo "ERROR: missing build artefact: $f" >&2
@@ -199,6 +209,18 @@ for f in "$VST3_SRC" "$MODULEINFO_SRC" "$VST2_SRC" "$EXE_SRC"; do
     exit 1
   fi
 done
+
+# Factory modules are not a build artefact - ninja never sees them - so a missing
+# folder means "not built yet", not "something is broken".  Warn and install
+# without them rather than refusing the whole sync: everything else is fine, and
+# a build with no factory modules is a valid build.
+MODULES_AVAILABLE=0
+if ls "$MODULES_SRC"/*.wasm >/dev/null 2>&1; then
+  MODULES_AVAILABLE=1
+else
+  echo "WARN: no factory modules in $MODULES_SRC - installing without them." >&2
+  echo "      build them first:  cd faust && node build.mjs" >&2
+fi
 
 # --- ownership gate ---------------------------------------------------------
 # Before anything is written. A slot is "foreign" when the occupant is a
@@ -259,6 +281,14 @@ backup() { # src -> keeps filename, flattened with a dir tag
   [ -f "$src" ] || return 0
   cp -f "$src" "$BACKUP_DIR/${tag}_$(basename "$src")" && backed_up=$((backed_up+1))
 }
+# Factory modules are a folder, so the file-level helper above cannot see them.
+backup_modules() { # dir + tag -> the dated backup keeps the folder as <tag>_Modules
+  local dir="$1" tag="$2"
+  [ -d "$dir/Modules" ] || return 0
+  mkdir -p "$BACKUP_DIR/${tag}_Modules"
+  cp -f "$dir/Modules/"*.wasm "$dir/Modules/"*.json "$BACKUP_DIR/${tag}_Modules/" 2>/dev/null || true
+  backed_up=$((backed_up+1))
+}
 copy_flat() {
   local dir="$1"
   mkdir -p "$dir"
@@ -272,12 +302,26 @@ copy_flat() {
   echo "  -> $dir"
 }
 
+# Factory modules: a folder rather than a fixed file set, so it gets its own
+# helper.  The previous generation is cleared first - a module deleted upstream
+# would otherwise linger and stay loadable, which is worse than a stale one that
+# gets overwritten.  Only .wasm/.json are removed; anything else in there is not
+# ours to delete.
+install_modules() { # destination folder
+  local dir="$1"
+  mkdir -p "$dir"
+  rm -f "$dir"/*.wasm "$dir"/*.json
+  cp -f "$MODULES_SRC"/*.wasm "$MODULES_SRC"/*.json "$dir"/ 2>/dev/null || true
+  echo "  -> $dir ($(ls "$dir"/*.wasm 2>/dev/null | wc -l | tr -d ' ') factory modules)"
+}
+
 for d in "${FLAT_DIRS[@]}"; do
   tag=$(echo "$d" | sed 's#^[A-Za-z]:/##; s#/#_#g')
   backup "$d/ErraSynth.vst3" "$tag"
   backup "$d/ErraSynth.dll"  "$tag"
   backup "$d/ErraSynth.exe"  "$tag"
   backup "$d/INSTALLED.json" "$tag"
+  backup_modules "$d" "$tag"
 done
 # The bundle tag carries the slot: backups from two slots live in one archive
 # folder, and a bare "appdata-vst3bundle" would not say which one it came from.
@@ -285,6 +329,7 @@ BUNDLE_TAG="appdata-vst3bundle"
 [ -n "$SLOT" ] && BUNDLE_TAG="appdata-vst3bundle-$SLOT"
 backup "$BUNDLE_DIR/ErraSynth.vst3" "$BUNDLE_TAG"
 backup "$(dirname "$BUNDLE_DIR")/Resources/moduleinfo.json" "$BUNDLE_TAG"
+backup_modules "$BUNDLE_DIR" "$BUNDLE_TAG"
 if [ "$backed_up" -gt 0 ]; then
   echo "  backup -> $BACKUP_DIR  ($backed_up files; rollback = copy back by name)"
 else
@@ -305,6 +350,12 @@ cp -f "$MODULEINFO_SRC" "$BUNDLE_RES_DIR/moduleinfo.json"
 echo "  -> $BUNDLE_DIR (VST3 bundle)"
 echo "  -> $BUNDLE_RES_DIR/moduleinfo.json (bundle descriptor)"
 
+# Factory modules, one folder per installed format (see MODULES_SRC above).
+if [ "$MODULES_AVAILABLE" = 1 ]; then
+  for d in "${FLAT_DIRS[@]}"; do install_modules "$d/Modules"; done
+  install_modules "$BUNDLE_DIR/Modules"
+fi
+
 # --- record the new occupant -------------------------------------------------
 # Written last, after the copy, so a failed install never claims the slot. This
 # is the file the next line's sync reads instead of guessing.
@@ -318,6 +369,9 @@ echo "  -> $BUNDLE_RES_DIR/moduleinfo.json (bundle descriptor)"
   printf '  "source_tree": "%s",\n'  "$SOURCE_TREE"
   printf '  "build_tree": "%s",\n'   "${ERRA_BUILD_TREE:-C:/osb}"
   printf '  "vst3_md5": "%s",\n'     "$(md5sum "$VST3_SRC" | cut -d' ' -f1)"
+  # How many factory modules this install carries - the number a bug report
+  # about "the modules tab is empty" needs first.
+  printf '  "factory_modules": %s,\n' "$(ls "$MODULES_SRC"/*.wasm 2>/dev/null | wc -l | tr -d ' ')"
   # Who held the slot before this run, if anyone. Lets a later reader see that
   # an install displaced another line rather than being the first one in.
   if [ -n "$OCCUPANT" ] && [ "$OCCUPANT" != "$LINE_NAME" ]; then
@@ -352,6 +406,16 @@ for d in "${FLAT_DIRS[@]}"; do
 done
 check "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3"
 check "$MODULEINFO_SRC" "$BUNDLE_RES_DIR/moduleinfo.json"
+if [ "$MODULES_AVAILABLE" = 1 ]; then
+  for d in "${FLAT_DIRS[@]}"; do
+    for m in "$MODULES_SRC"/*.wasm "$MODULES_SRC"/*.json; do
+      check "$m" "$d/Modules/$(basename "$m")"
+    done
+  done
+  for m in "$MODULES_SRC"/*.wasm "$MODULES_SRC"/*.json; do
+    check "$m" "$BUNDLE_DIR/Modules/$(basename "$m")"
+  done
+fi
 
 echo
 if [ "$fail" -eq 0 ]; then

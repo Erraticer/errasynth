@@ -63,6 +63,27 @@ cp "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" "$DIR/VST3/Erra
 cp "$ART/VST/ErraSynth.dll"       "$DIR/VST/"
 cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
 
+# ---- factory modules ---------------------------------------------------------
+# Shipped as files beside the binary rather than compiled in (faust/README.md
+# has the reasoning: a wasm module is executable content, so keeping it a file
+# keeps its licence, its size and its update cycle separate from the plugin's).
+#
+# They go into *each* format folder, because the plugin finds them by asking the
+# OS which file it was loaded from: a copied VST3 folder carries its own
+# Modules/, and that is the point of the layout.
+MODULES_SRC="$SRC_TREE/faust/out"
+MODULE_COUNT=0
+if ls "$MODULES_SRC"/*.wasm >/dev/null 2>&1; then
+  for d in VST3 VST Standalone; do
+    mkdir -p "$DIR/$d/Modules"
+    cp "$MODULES_SRC"/*.wasm "$MODULES_SRC"/*.json "$DIR/$d/Modules/"
+  done
+  MODULE_COUNT=$(ls "$MODULES_SRC"/*.wasm | wc -l | tr -d ' ')
+else
+  echo "WARNING: no factory modules in $MODULES_SRC"
+  echo "         build them first:  cd faust && node build.mjs"
+fi
+
 # ---- licence texts -----------------------------------------------------------
 # A folder you cannot hand to a stranger is not a release. GPLv3 §6 requires the
 # licence and the corresponding source to travel with the binary; OFL 1.1 and
@@ -99,6 +120,9 @@ interface:  $UI_NAME  (ERRA_SYNTH_OFFICIAL_UI=${UI_RAW:-OFF})
 config:     ${BUILD_TYPE:-unknown}
 source:     see SOURCE.md in this folder
 licences:   see licences/ in this folder
+modules:    $MODULE_COUNT factory module(s), in a Modules/ folder beside each
+            format's binary - keep them together, the plugin looks next to
+            itself for them
 EOF
 
 cat > "$DIR/README.txt" <<'EOF'
