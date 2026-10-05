@@ -58,14 +58,17 @@ DEFAULT_EXE = os.environ.get("ERRA_EXE") or r"D:/Plugins/Erraticer/ErraSynth/Err
 FXPTEST = os.path.join(HERE, "_fxp_save_test.py")
 BUILDLOG = os.environ.get("ERRA_BUILD_LOG") or os.path.join(REPO, "_build.txt")
 
-# 权威数字（0.4.0 + WS-E S4.1）。786 = 运行期活控件；808 + 64 = 872 = 静态参数表。
+# 权威数字（0.4.0 + WS-E S4.1 + S4.2）。850 = 运行期活控件；872 = 静态参数表。
 #
 # 872 的来源：S4.1 往 parameter_list 末尾追加了 8 个链位 x 8 个参数 = 64 个
 # 用户模块参数槽（user_mod_<k>_param_<j>，synth_parameters.cpp），供调制系统
-# 把 LFO/ENV/Macro 拖到用户 wasm 模块的控件上。槽只进参数表、还没建控件，
-# 所以 engineParams +64 而 controls 不动 —— 这正是 S4.1 该有的形状。
-# S4.2 建槽后 controls 会 786 -> 850。
-WANT_CONTROLS = 786
+# 把 LFO/ENV/Macro 拖到用户 wasm 模块的控件上。
+#
+# 850 的来源：S4.2 让 UserModuleRack 对这 64 个名字逐个调 createBaseModControl()
+# （user_module_rack.cpp:buildParameterSlots），每个槽因此多出一个 control
+# （cr::Value 基础值）—— 786 + 64 = 850。同一批槽也进了调制目的地表，
+# mono destinations 441 -> 505。
+WANT_CONTROLS = 850
 WANT_ENGINE_PARAMS = 872
 
 # _fxp_save_test.py 的 CHECKS 项数。改了该脚本的 CHECKS 就要同步改这里。
@@ -100,7 +103,10 @@ def check_engine(exe, osx):
     try:
         proc = subprocess.Popen([exe], stdout=DEVNULL, stderr=DEVNULL)
     except OSError as exc:
-        return False, "启动失败: %s" % exc
+        # Three-tuple on every exit path.  A short tuple here used to surface as
+        # "IndexError: tuple index out of range" in main(), which hid the real
+        # message (usually a mistyped --exe path) behind a parser crash.
+        return False, "启动失败: %s（exe 路径对吗？）" % exc, "无法启动被测二进制"
 
     client = None
     try:
@@ -116,12 +122,12 @@ def check_engine(exe, osx):
                 time.sleep(0.5)
 
         if client is None:
-            return False, "控制口未就绪（连接超时，pid=%s）" % proc.pid
+            return False, "控制口未就绪（连接超时，pid=%s）" % proc.pid, "控制口未就绪"
 
         try:
             h = client.hello()
         except Exception as exc:
-            return False, "hello 调用失败: %s" % exc
+            return False, "hello 调用失败: %s" % exc, "hello 调用失败"
 
         controls = h.get("controls")
         engine = h.get("engineParams")
@@ -231,7 +237,7 @@ def main(argv):
     except Exception as exc:
         r1 = (False, "客户端导入失败", str(exc))
     results.append({"id": 1, "name": "引擎完整性", "ok": r1[0],
-                    "detail": r1[1], "reason": r1[2]})
+                    "detail": r1[1], "reason": r1[2] if len(r1) > 2 else r1[1]})
 
     # 检2
     if skip_fxp:
