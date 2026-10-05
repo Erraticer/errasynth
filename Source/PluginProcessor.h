@@ -261,13 +261,18 @@ public:
     static const juce::File& vitalPresetsDir();
 
     // The synth's own content tree under Documents (Presets / Wavetables /
-    // Skins), created on first use - the default home for SAVE and the
-    // preset browser, the fourth AI library, and the future skin loader.
-    // Machine state stays in AppData; this is what a user backs up.
+    // Skins / Modules), created on first use - the default home for SAVE and
+    // the preset browser, the fourth AI library, the future skin loader, and
+    // the folder the user module scan reads.  Machine state stays in AppData;
+    // this is what a user backs up.
     static const juce::File& erraSynthContentDir();
     static const juce::File& erraSynthPresetsDir();
     static const juce::File& erraSynthWavetablesDir();
     static const juce::File& erraSynthSkinsDir();
+    // One .wasm + a same-named .json beside it.  Scanned on demand, never
+    // created from here: an empty folder is the correct state for a user who
+    // has not written a module yet.
+    static const juce::File& erraSynthModulesDir();
 
 private:
     void setUpHostParameters();                // one ValueBridge per engine control
@@ -275,6 +280,12 @@ private:
     void ensureControlServer();
     void attachUserModuleChain();              // message thread; must follow ensureVitalReady
     void detachUserModuleChain();              // message thread; must precede userChain's death
+
+    // The wasm rack rides inside the host's state blob, after the engine state:
+    // two length-prefixed strings rather than one, so a project saved before the
+    // rack existed still reads back byte for byte as it always did.
+    juce::String userModulesToJson() const;
+    void userModulesFromJson (const juce::String& json);   // message thread
     bool failImport (const juce::String& why);
     bool succeedImport (const juce::String& what);
 

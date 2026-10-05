@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -13,11 +14,16 @@
 //  USER MODULES — the tab where a patch can be extended with DSP the engine did
 //  not ship with.
 //
-//  This page is deliberately a bench rather than a product surface: load a
-//  .wasm, turn its knobs, hear it.  It exists so the audio path can be checked
-//  by ear for the things assertions cannot check — that a knob changes the
-//  sound, that a module added while a note is held does not click, that an
-//  unloaded module leaves the dry signal exactly as it found it.
+//  This page started as a bench rather than a product surface: load a .wasm,
+//  turn its knobs, hear it - so the audio path can be checked by ear for the
+//  things assertions cannot check: that a knob changes the sound, that a module
+//  added while a note is held does not click, that an unloaded module leaves the
+//  dry signal exactly as it found it.  That is still what it is for.
+//
+//  What it gained is a home.  A module lives in Documents\ErraSynth\Modules as
+//  a .wasm with a same-named .json beside it; the page reads that folder instead
+//  of making the user navigate to it, and the rack rides inside the host's state
+//  so a project brings its modules back when it is reopened.
 //
 //  It is header-only like every other page here, and follows the same two rules
 //  the rest of this UI does:
@@ -45,6 +51,18 @@ namespace osui
 
             loadButton_.onClick = [this] { loadModuleViaChooser(); };
             addAndMakeVisible (loadButton_);
+
+            // The Modules folder is the one place a user is told to put a .wasm,
+            // so it gets a picker of its own: LOAD .WASM is for coming in from
+            // anywhere, this is for a file already sitting where it belongs.
+            // Re-scanned, never cached - a file dropped in while the synth is
+            // open should show up, and a stale list is wrong rather than slow.
+            availableBox_.setTextWhenNothingSelected ("From Modules folder");
+            availableBox_.onChange = [this] { loadFromAvailableBox(); };
+            addAndMakeVisible (availableBox_);
+
+            refreshButton_.onClick = [this] { scanModulesDir(); };
+            addAndMakeVisible (refreshButton_);
 
             // collectGarbage() is what actually frees a removed module (after the
             // audio thread has confirmed it detached).  Exposing it here means a
@@ -82,6 +100,7 @@ namespace osui
             viewport_.setColour (juce::ScrollBar::thumbColourId, osui::kBody.withAlpha (0.4f));
             addAndMakeVisible (viewport_);
 
+            scanModulesDir();   // fill the folder picker before the first paint
             rebuild();
             startTimerHz (12);
         }
@@ -103,9 +122,14 @@ namespace osui
             auto area = getLocalBounds().reduced (10, 8);
 
             auto top = area.removeFromTop (26);
-            loadButton_.setBounds (top.removeFromLeft (120).reduced (0, 2));
-            collectButton_.setBounds (top.removeFromRight (90).reduced (0, 2));
-            status_.setBounds (top.reduced (8, 0));
+            loadButton_.setBounds (top.removeFromLeft (110).reduced (0, 2));
+            top.removeFromLeft (6);
+            availableBox_.setBounds (top.removeFromLeft (180).reduced (0, 2));
+            top.removeFromLeft (6);
+            refreshButton_.setBounds (top.removeFromLeft (78).reduced (0, 2));
+            collectButton_.setBounds (top.removeFromRight (80).reduced (0, 2));
+            if (top.getWidth() > 20)
+                status_.setBounds (top.reduced (8, 0));
 
             area.removeFromTop (4);
             hint_.setBounds (area.removeFromTop (18));
@@ -316,56 +340,159 @@ namespace osui
             repaint();
         }
 
-        void loadModuleViaChooser()
+        // ---- the Modules folder ------------------------------------------------
+        //
+        //  Documents\ErraSynth\Modules is where a user is told to put a .wasm, so
+        //  the page reads it directly instead of making them navigate there every
+        //  time.  The scan is never cached: it is a handful of directory entries,
+        //  and a file dropped in while the synth is open should show up.
+
+        struct AvailableModule
         {
-            auto* c = chain();
-            if (c == nullptr)
+            juce::File   wasm;
+            juce::String name;
+            bool         complete = true;   // a .json sits beside it
+        };
+
+        static constexpr int kPlaceholderId = 1;
+        static constexpr int kFirstItemId   = 2;
+
+        void scanModulesDir()
+        {
+            available_.clear();
+
+            const juce::File dir = ErraSynthAudioProcessor::erraSynthModulesDir();
+            if (dir.isDirectory())
+            {
+                for (const auto& entry : juce::RangedDirectoryIterator (
+                                             dir, false, "*.wasm", juce::File::findFiles))
+                {
+                    const juce::File wasm = entry.getFile();
+
+                    AvailableModule m;
+                    m.wasm = wasm;
+                    m.name = wasm.getFileNameWithoutExtension();
+                    // The metadata JSON is not optional - the DSP state size
+                    // lives in it - so an unpaired .wasm is listed but flagged
+                    // rather than hidden: the user should see the file they
+                    // dropped, and see why it cannot be used.
+                    m.complete = wasm.withFileExtension ("json").existsAsFile();
+                    available_.push_back (std::move (m));
+                }
+            }
+
+            std::sort (available_.begin(), available_.end(),
+                       [] (const AvailableModule& a, const AvailableModule& b)
+                       { return a.name.compareIgnoreCase (b.name) < 0; });
+
+            // Rebuilt wholesale on every scan.  The placeholder carries the count
+            // and is not selectable, so the box always reads as a folder summary
+            // rather than as a chosen module.
+            availableBox_.clear (juce::dontSendNotification);
+            availableBox_.addItem ("From Modules folder (" + juce::String ((int) available_.size()) + ")",
+                                   kPlaceholderId);
+            availableBox_.setItemEnabled (kPlaceholderId, false);
+
+            for (int i = 0; i < (int) available_.size(); ++i)
+            {
+                const auto& m = available_[(size_t) i];
+                availableBox_.addItem (m.name + (m.complete ? juce::String() : "  (no .json)"),
+                                       kFirstItemId + i);
+            }
+
+            availableBox_.setSelectedId (kPlaceholderId, juce::dontSendNotification);
+        }
+
+        void loadFromAvailableBox()
+        {
+            const int id = availableBox_.getSelectedId();
+            if (id < kFirstItemId)
+                return;
+
+            const int index = id - kFirstItemId;
+            if (index < 0 || index >= (int) available_.size())
+                return;
+
+            loadModuleFile (available_[(size_t) index].wasm);
+
+            // Snap back to the folder summary: the box reports the folder, the
+            // loaded rack below reports what is in the chain.
+            availableBox_.setSelectedId (kPlaceholderId, juce::dontSendNotification);
+        }
+
+        // ---- loading -----------------------------------------------------------
+
+        // The one place a module actually joins the chain.  Both the folder picker
+        // and the .wasm chooser end here, so they cannot drift apart.
+        void loadModuleFile (const juce::File& wasmFile)
+        {
+            if (chain() == nullptr)
             {
                 status_.setText ("engine not ready - cannot load yet", juce::dontSendNotification);
                 return;
             }
 
+            if (! wasmFile.existsAsFile())
+            {
+                status_.setText ("missing: " + wasmFile.getFileName(), juce::dontSendNotification);
+                return;
+            }
+
+            // The metadata JSON is not optional: without it the DSP state size is
+            // unknown and the memory layout cannot be laid out safely.  Same
+            // directory, same stem, as Faust emits them.
+            const juce::File json = wasmFile.withFileExtension ("json");
+            if (! json.existsAsFile())
+            {
+                status_.setText ("missing metadata: " + json.getFileName(), juce::dontSendNotification);
+                return;
+            }
+
+            auto host = std::make_unique<errasynth::UserModuleHost>();
+            if (! host->loadFromFile (wasmFile.getFullPathName().toStdString(),
+                                      json.getFullPathName().toStdString()))
+            {
+                status_.setText ("load failed: " + juce::String (host->lastError()),
+                                 juce::dontSendNotification);
+                return;
+            }
+
+            auto* c = chain();
+            const int id = (c != nullptr) ? c->addModule (std::move (host)) : -1;
+            if (id < 0)
+                status_.setText ("add failed: " + juce::String (c ? c->lastError() : "no chain"),
+                                 juce::dontSendNotification);
+            else
+                status_.setText ("added module #" + juce::String (id), juce::dontSendNotification);
+
+            rebuild();
+        }
+
+        void loadModuleViaChooser()
+        {
+            if (chain() == nullptr)
+            {
+                status_.setText ("engine not ready - cannot load yet", juce::dontSendNotification);
+                return;
+            }
+
+            // Opens in the Modules folder rather than the home directory: it is
+            // where a module is meant to live, so it is where the user is most
+            // likely to be looking.
             chooser_ = std::make_unique<juce::FileChooser> (
                 "Load a user module (.wasm beside .json)",
-                juce::File::getSpecialLocation (juce::File::userHomeDirectory),
+                ErraSynthAudioProcessor::erraSynthModulesDir(),
                 "*.wasm");
 
             chooser_->launchAsync (juce::FileBrowserComponent::openMode |
                                    juce::FileBrowserComponent::canSelectFiles,
                                    [this] (const juce::FileChooser& fc)
             {
-                auto file = fc.getResult();
+                const juce::File file = fc.getResult();
                 if (file == juce::File())
                     return;
 
-                // The metadata JSON is not optional: without it the DSP state
-                // size is unknown and the memory layout cannot be laid out
-                // safely.  Same directory, same stem, as Faust emits them.
-                auto json = file.withFileExtension ("json");
-                if (!json.existsAsFile())
-                {
-                    status_.setText ("missing metadata: " + json.getFileName(), juce::dontSendNotification);
-                    return;
-                }
-
-                auto host = std::make_unique<errasynth::UserModuleHost>();
-                if (!host->loadFromFile (file.getFullPathName().toStdString(),
-                                         json.getFullPathName().toStdString()))
-                {
-                    status_.setText ("load failed: " + juce::String (host->lastError()),
-                                     juce::dontSendNotification);
-                    return;
-                }
-
-                auto* c2 = chain();
-                const int id = (c2 != nullptr) ? c2->addModule (std::move (host)) : -1;
-                if (id < 0)
-                    status_.setText ("add failed: " + juce::String (c2 ? c2->lastError() : "no chain"),
-                                     juce::dontSendNotification);
-                else
-                    status_.setText ("added module #" + juce::String (id), juce::dontSendNotification);
-
-                rebuild();
+                loadModuleFile (file);
             });
         }
 
@@ -375,13 +502,16 @@ namespace osui
         juce::Component content_;
 
         juce::TextButton loadButton_    { "LOAD .WASM" };
+        juce::TextButton refreshButton_ { "REFRESH" };
         juce::TextButton collectButton_ { "COLLECT" };
+        juce::ComboBox   availableBox_;
         juce::Label      status_;
         juce::Label      hint_;
         juce::Label      empty_;
 
         std::unique_ptr<juce::FileChooser> chooser_;
         std::vector<std::unique_ptr<ModuleCard>> cards_;
+        std::vector<AvailableModule> available_;   // what the Modules folder holds now
         int lastOwnedCount_ = -1;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UserModulesPage)

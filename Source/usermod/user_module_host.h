@@ -187,6 +187,14 @@ class UserModuleHost {
   const std::vector<std::string>& warnings() const { return warnings_; }
   std::string describe() const;
 
+  // 来源路径：loadFromFile 成功时记下。
+  //
+  // 存档写的是**它**，不是 wasm 字节 —— 工程因此不膨胀，也不必随工程再分发
+  // 一份可执行内容。代价是文件可能不在（换机器、用户挪走），加载端必须能
+  // 跳过缺失项而不是拒绝打开工程（见 PluginProcessor::userModulesFromJson）。
+  const std::string& sourcePath() const { return source_path_; }
+  void setSourcePath(std::string path) { source_path_ = std::move(path); }
+
  private:
   struct Channel;
 
@@ -239,6 +247,7 @@ class UserModuleHost {
 
   std::string              error_;
   std::vector<std::string> warnings_;
+  std::string              source_path_;   // 见 sourcePath()
 };
 
 }  // namespace errasynth
