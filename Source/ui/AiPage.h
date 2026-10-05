@@ -1003,7 +1003,30 @@ private:
             }
             row->setVisible (true);
             if (row->builtAtWidth != (float) w)
+            {
                 row->build ((float) w);
+
+                // Re-measured means the text changed, and that is the only
+                // thing that repaints a row - setBounds below is a no-op when
+                // none of x, y, w or h moves (juce_Component.cpp: it returns
+                // unless wasMoved || wasResized). A streamed answer extending
+                // the row it is already in is exactly that case: the text grows
+                // and the row does not, because a wrapped line made of 20 words
+                // is the same height with 21. So without this, everything typed
+                // onto the current last line stayed invisible - the row had it,
+                // the screen did not - until something unrelated invalidated
+                // the window. That is the report: "the reply sometimes comes
+                // out incomplete, and switching pages completes it", and a page
+                // switch is precisely a full invalidate. Measured: with 70
+                // fragments on a stub, the last six and the whole tail word
+                // were missing from the screen and appeared in full after one
+                // RedrawWindow.
+                //
+                // Here rather than at the callers: this is the one place that
+                // knows a row's text was read again, so a future tool that
+                // edits a row in place cannot forget it.
+                row->repaint();
+            }
 
             // An open card is its header plus as much of the detail block as the
             // drawer has revealed, and only the row knows those numbers - so the
