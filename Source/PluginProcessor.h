@@ -285,13 +285,19 @@ public:
     static const juce::File& vitalPresetsDir();
 
     // The synth's own content tree under Documents (Presets / Wavetables /
-    // Skins / Modules / Agent), created on first use - the default home for SAVE
-    // and the preset browser, the fourth AI library, the future skin loader, the
+    // Samples / Skins / Modules / Agent), created on first use - the home for
+    // the preset library and the sample browser, the fourth AI library, the
     // folder the user module scan reads, and the AI's user-written knowledge.
     // Machine state stays in AppData; this is what a user backs up.
     static const juce::File& erraSynthContentDir();
     static const juce::File& erraSynthPresetsDir();
     static const juce::File& erraSynthWavetablesDir();
+    // Where the sample browser starts when the current patch has no sample of
+    // its own, and where anything the synth records lands.  A sample is content
+    // the user made, like a wavetable, so it lives in the tree a backup copies
+    // rather than beside the machine's settings - which is where this pointed
+    // before, and meant a user who backed up their content lost their samples.
+    static const juce::File& erraSynthSamplesDir();
     static const juce::File& erraSynthSkinsDir();
     // One .wasm + a same-named .json beside it.  Scanned on demand, never
     // created from here: an empty folder is the correct state for a user who
@@ -316,6 +322,19 @@ public:
     // callers must treat that as "no factory modules", never as a reason to
     // fall back to a Documents path.
     static const juce::File& erraSynthFactoryModulesDir();
+
+    // Every loadable preset in the user's library, recursively, in display-name
+    // order.  One implementation on purpose: the editor's browser and the AI's
+    // `preset list` each walked the folder themselves and so disagreed about what
+    // the library even is.
+    static std::vector<juce::File> scanPresetLibrary();
+
+    // What the browser and the AI call a preset: its path relative to the
+    // library, minus the extension.  Subfolders are part of the name because the
+    // library is scanned recursively and both the Serum 2 and Vital packs
+    // contain something called "Bass" - a bare file name would make two
+    // different presets indistinguishable in the menu.
+    static juce::String presetDisplayName (const juce::File& preset);
 
 private:
     void setUpHostParameters();                // one ValueBridge per engine control

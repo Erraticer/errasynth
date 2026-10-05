@@ -129,25 +129,25 @@ namespace osui
 
     std::vector<juce::File> PresetBar::scanPresets() const
     {
-        juce::Array<juce::File> found;
-        proc_.lastPresetDir.findChildFiles (found, juce::File::findFiles, false,
-                                            "*.fxp;*.SerumPreset;*.vital;*.errasynth");
-
-        std::vector<juce::File> out;
-        out.reserve ((size_t) found.size());
-        for (const auto& f : found)
-            out.push_back (f);
-        std::sort (out.begin(), out.end(),
-                   [] (const juce::File& a, const juce::File& b)
-                   { return a.getFileName().compareNatural (b.getFileName()) < 0; });
-        return out;
+        // The library, not "wherever the last save or load happened to be".
+        // This list has to be the one the AI's `preset list` sees, and it has to
+        // survive the user opening a preset from outside the library - which
+        // used to move lastPresetDir and silently empty the browser.
+        return ErraSynthAudioProcessor::scanPresetLibrary();
     }
 
     static int presetIndexOf (const std::vector<juce::File>& list, const juce::String& name)
     {
+        // The engine's preset name is usually the bare file name while the
+        // library names a preset "Serum2/Bass", so accept either - otherwise the
+        // current entry loses its tick after every load.
         for (int i = 0; i < (int) list.size(); ++i)
-            if (list[(size_t) i].getFileNameWithoutExtension() == name)
+        {
+            const juce::File& f = list[(size_t) i];
+            if (ErraSynthAudioProcessor::presetDisplayName (f) == name
+                || f.getFileNameWithoutExtension() == name)
                 return i;
+        }
         return -1;
     }
 
@@ -173,7 +173,8 @@ namespace osui
         const auto list = scanPresets();
         if (list.empty())
         {
-            status_.setText ("no presets in " + proc_.lastPresetDir.getFullPathName(),
+            status_.setText ("no presets in "
+                                 + ErraSynthAudioProcessor::erraSynthPresetsDir().getFullPathName(),
                              juce::dontSendNotification);
             return;
         }
@@ -182,7 +183,8 @@ namespace osui
         juce::PopupMenu menu;
         for (int i = 0; i < (int) list.size(); ++i)
         {
-            const juce::String name = list[(size_t) i].getFileNameWithoutExtension();
+            const juce::String name =
+                ErraSynthAudioProcessor::presetDisplayName (list[(size_t) i]);
             menu.addItem (i + 1, name, true, name == current);
             if (i % 20 == 19)
                 menu.addColumnBreak();

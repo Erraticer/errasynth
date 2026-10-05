@@ -114,31 +114,28 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
     {
         // The AI page's study loop: list the user's preset library, load one
         // as a reference, then read its values with list/get. Same import
-        // machinery as cmd "import", just addressed by name in lastPresetDir.
+        // machinery as cmd "import", just addressed by name in the library.
         if (request.count ("action"))
         {
             const std::string action = request["action"].get<std::string>();
 
             if (action == "list")
             {
-                const juce::File dir = processor.lastPresetDir;
+                const juce::File dir = ErraSynthAudioProcessor::erraSynthPresetsDir();
                 if (! dir.isDirectory())
                     return fail ("preset dir does not exist: " + dir.getFullPathName());
 
-                static const char* kExts[] = { ".fxp", ".vital", ".json", ".errasynth", ".SerumPreset" };
+                // One scanner for the whole program (scanPresetLibrary): the
+                // browser and this command have to agree on what the library is,
+                // or the AI studies a folder the user cannot see.
+                const auto library = ErraSynthAudioProcessor::scanPresetLibrary();
+
                 Json files = Json::array();
-                for (const auto& ext : kExts)
-                {
-                    juce::Array<juce::File> found;
-                    dir.findChildFiles (found, juce::File::findFiles, false,
-                                        "*" + juce::String (ext));
-                    for (auto& f : found)
-                        files.push_back (Json { { "name", f.getFileName().toStdString() },
-                                                { "bytes", (int64) f.getSize() } });
-                }
-                std::sort (files.begin(), files.end(),
-                           [] (const Json& a, const Json& b)
-                           { return a["name"] < b["name"]; });
+                for (const auto& f : library)
+                    files.push_back (Json {
+                        { "name", ErraSynthAudioProcessor::presetDisplayName (f).toStdString() },
+                        { "path", f.getRelativePathFrom (dir).toStdString() },
+                        { "bytes", (int64) f.getSize() } });
 
                 Json b;
                 b["dir"] = dir.getFullPathName().toStdString();
@@ -151,7 +148,22 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 const juce::String name (request.value ("name", std::string()));
                 if (name.isEmpty())
                     return fail ("missing 'name'");
-                const juce::File file = processor.lastPresetDir.getChildFile (name);
+
+                // The library, not lastPresetDir: a name from `list` is a path
+                // relative to the library and means nothing anywhere else.
+                const juce::File library = ErraSynthAudioProcessor::erraSynthPresetsDir();
+                juce::File file = library.getChildFile (name);
+                if (! file.existsAsFile())
+                {
+                    // `list` reports a name without its extension, so accept that
+                    // rather than making every caller reconstruct it.
+                    static const char* kExts[] = { ".fxp", ".SerumPreset", ".vital", ".errasynth" };
+                    for (const char* ext : kExts)
+                    {
+                        const juce::File candidate = library.getChildFile (name + ext);
+                        if (candidate.existsAsFile()) { file = candidate; break; }
+                    }
+                }
                 if (! file.existsAsFile())
                     return fail ("no such preset: " + name);
 
@@ -187,23 +199,13 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 if (request.count ("count") && request["count"].is_number())
                     limit = std::clamp (request["count"].get<int>(), 1, 25);
 
-                const juce::File dir = processor.lastPresetDir;
+                const juce::File dir = ErraSynthAudioProcessor::erraSynthPresetsDir();
                 if (! dir.isDirectory())
                     return fail ("preset dir does not exist: " + dir.getFullPathName());
 
-                static const char* kExts[] = { ".fxp", ".vital", ".json", ".errasynth", ".SerumPreset" };
-                std::vector<juce::File> files;
-                for (const auto& ext : kExts)
-                {
-                    juce::Array<juce::File> found;
-                    dir.findChildFiles (found, juce::File::findFiles, false,
-                                        "*" + juce::String (ext));
-                    for (auto& f : found)
-                        files.push_back (f);
-                }
-                std::sort (files.begin(), files.end(),
-                           [] (const juce::File& a, const juce::File& b)
-                           { return a.getFileName().compareNatural (b.getFileName()) < 0; });
+                // Same scanner as the browser and `list`, so a batch study and a
+                // hand-picked one see the same presets in the same order.
+                std::vector<juce::File> files = ErraSynthAudioProcessor::scanPresetLibrary();
                 if ((int) files.size() > limit)
                     files.resize ((size_t) limit);
 
@@ -241,7 +243,10 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                             if (! processor.importPreset (f))
                                 continue;
                             Json entry;
-                            entry["file"] = f.getFileName().toStdString();
+                            // The same token `list` calls "name", so a preset is
+                            // identified the same way everywhere.  A bare file
+                            // name would collide across the library's subfolders.
+                            entry["file"] = ErraSynthAudioProcessor::presetDisplayName (f).toStdString();
                             entry["preset"] = processor.engine().getPresetName().toStdString();
                             Json diff = Json::object();
                             for (const char* n : kPrint)

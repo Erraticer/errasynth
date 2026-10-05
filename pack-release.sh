@@ -138,10 +138,33 @@ ErraSynth - installation
 
 3. Standalone/ErraSynth.exe  ->  run from anywhere, double-click to start.
 
-First launch creates your content folders automatically:
-  %APPDATA%\ErraSynth\     machine state (settings, logs)
-  Documents\ErraSynth\     your content (Presets, Wavetables, Skins)
-Saved presets and AI-browsed presets live in Documents\ErraSynth.
+First launch creates your content folders automatically. There is no
+installer step for these - loading the plugin once is enough.
+
+  %APPDATA%\ErraSynth\      machine state: settings, logs. Nothing here is
+                            worth keeping if you move to another machine.
+
+  Documents\ErraSynth\      your content. This is the folder to back up;
+                            it is the only one holding material you made.
+
+    Presets\                your preset library. Scanned recursively, so
+                            subfolders are fine and are shown as part of
+                            the preset name.
+    Wavetables\             wavetables.
+    Modules\                your own DSP effects, one <name>.wasm plus a
+                            same-named <name>.json beside it. Two factory
+                            modules ship in a Modules\ folder next to the
+                            plugin binary; a module of the same name here
+                            takes precedence.
+    Agent\skills\           plain .md files that steer the built-in AI:
+                            your own skills and notes. Edit them in any
+                            text editor; they take effect on the next
+                            message. This folder starts empty on purpose.
+    Generated\              audio the AI wrote for you. Created the first
+                            time it writes any.
+    Skins\                  reserved. Not read by this version yet.
+
+Everything the synth reads or writes for you stays inside those two trees.
 
 Optional: SETUP > LIBRARY lets you point at your Serum 1 / Serum 2 /
 Vital preset folders so the AI page can browse and import from them.

@@ -85,8 +85,9 @@ namespace osui
         void showSaveMenu();
         void startSave (int formatChoice);
 
-        // Every loadable preset in lastPresetDir, name order. The browser and
-        // the prev/next arrows walk the same list.
+        // Every loadable preset in the library (Documents\ErraSynth\Presets,
+        // scanned recursively), name order. The browser and the prev/next
+        // arrows walk the same list, and so does the AI's `preset list`.
         std::vector<juce::File> scanPresets() const;
         void showBrowser();
         void stepPreset (int delta);

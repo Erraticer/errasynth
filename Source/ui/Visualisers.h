@@ -3590,8 +3590,8 @@ namespace osui
         //  of its own the way the wavetables do, and inventing one would make
         //  the arrows walk a folder nobody has ever put anything in. A sample
         //  that arrived from the AI page or from a drop carries its own file, so
-        //  the folder is known; a fresh patch falls back to a folder under the
-        //  app's own data directory.
+        //  the folder is known; a fresh patch falls back to Samples\ under the
+        //  content tree, which is where the README tells a user to put one.
         juce::File sampleDirectory() const
         {
             auto* sample = proc_.engine().getSample();
@@ -3602,10 +3602,10 @@ namespace osui
                     return file.getParentDirectory();
             }
 
-            auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                           .getChildFile ("ErraSynth").getChildFile ("Samples");
-            dir.createDirectory();
-            return dir;
+            // Content, not machine state: this used to point under AppData, so a
+            // user who backed up Documents\ErraSynth - the one folder the README
+            // tells them to back up - lost every sample they had recorded.
+            return ErraSynthAudioProcessor::erraSynthSamplesDir();
         }
 
         juce::String currentSamplePath() const

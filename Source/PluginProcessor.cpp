@@ -778,10 +778,11 @@ const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
 }
 
 // The synth's own content tree under Documents, laid out the way the Serum /
-// Vital libraries are: Presets, Wavetables, Skins, Modules, Agent. Created on
-// first use and re-derived if Documents ever moves. Machine state (settings,
-// instance cards, traces) stays in AppData; this tree is the user's content,
-// the thing a backup copies and a release later ships factory material into.
+// Vital libraries are: Presets, Wavetables, Samples, Skins, Modules, Agent.
+// Created on first use and re-derived if Documents ever moves. Machine state
+// (settings, instance cards, traces) stays in AppData; this tree is the user's
+// content - the thing a backup copies and a release later ships factory
+// material into.
 const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
 {
     static juce::File dir;
@@ -796,7 +797,7 @@ const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
         // createDirectory() on an existing folder is the one thing to avoid
         if (! dir.isDirectory())
             dir.createDirectory();
-        for (const char* sub : { "Presets", "Wavetables", "Skins", "Modules" })
+        for (const char* sub : { "Presets", "Wavetables", "Samples", "Skins", "Modules" })
         {
             const juce::File f = dir.getChildFile (sub);
             if (! f.isDirectory())
@@ -821,6 +822,20 @@ const juce::File& ErraSynthAudioProcessor::erraSynthWavetablesDir()
 {
     static juce::File dir;
     const juce::File f = erraSynthContentDir().getChildFile ("Wavetables");
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    return dir;
+}
+
+// Samples are content, not machine state.  The sample browser used to fall back
+// to a folder under AppData, which meant a user who backed up their content -
+// the one thing the README tells them to back up - lost every sample they had
+// ever recorded.  It is created with the rest of the tree so the folder exists
+// to be found before the user has anything to put in it.
+const juce::File& ErraSynthAudioProcessor::erraSynthSamplesDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("Samples");
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
     return dir;
@@ -899,6 +914,59 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
         return juce::File();
     }();
     return dir;
+}
+
+// The preset library, defined once.  Two things about it are not obvious and
+// both were wrong before:
+//
+//   * It is scanned recursively.  A "library" folder is subfolders all the way
+//     down - the Serum 1, Serum 2 and Vital packs each keep their own - so a
+//     top-level-only scan of this folder finds exactly nothing.  Pointing the
+//     browser at the library and seeing the library are not the same change.
+//
+//   * A preset is *named* by its path relative to the library.  Two packs can
+//     both contain a "Bass", and a menu of bare file names would offer two
+//     identical entries with no way to tell which is which.
+namespace
+{
+    const char* const kPresetExtensions[] =
+        { ".fxp", ".SerumPreset", ".vital", ".errasynth" };
+}
+
+juce::String ErraSynthAudioProcessor::presetDisplayName (const juce::File& preset)
+{
+    juce::String rel = preset.getRelativePathFrom (erraSynthPresetsDir());
+
+    // A preset opened from outside the library keeps its bare file name: it is a
+    // legitimate thing to load, it just has no place in the library's naming.
+    if (rel.isEmpty() || rel.startsWith ("..") || juce::File::isAbsolutePath (rel))
+        rel = preset.getFileName();
+
+    // Strip only an extension we actually list.  A dot in a folder name is not
+    // an extension, and upToLastOccurrenceOf cannot tell the difference.
+    for (const char* ext : kPresetExtensions)
+        if (rel.endsWithIgnoreCase (ext))
+            return rel.dropLastCharacters (juce::String (ext).length());
+
+    return rel;
+}
+
+std::vector<juce::File> ErraSynthAudioProcessor::scanPresetLibrary()
+{
+    juce::Array<juce::File> found;
+    for (const char* ext : kPresetExtensions)
+        erraSynthPresetsDir().findChildFiles (found, juce::File::findFiles,
+                                             true, juce::String ("*") + ext);
+
+    std::vector<juce::File> out;
+    out.reserve ((size_t) found.size());
+    for (const auto& f : found)
+        out.push_back (f);
+
+    std::sort (out.begin(), out.end(),
+               [] (const juce::File& a, const juce::File& b)
+               { return presetDisplayName (a).compareNatural (presetDisplayName (b)) < 0; });
+    return out;
 }
 
 // Generated material gets its own folder rather than sharing Wavetables or
