@@ -451,7 +451,8 @@ inline void collect (const std::filesystem::path& root, DirStamp& stamp,
     }
 }
 
-// One file's bytes, or false and `text` untouched. Binary mode, because the
+// One file's bytes, or false and `text` untouched. Shared by the overlay walk,
+// the user layer and the notes reader below. Binary mode, because the
 // character count the validator enforces is the file's length and not the
 // platform's idea of how many bytes a line takes.
 //
@@ -493,40 +494,6 @@ inline DirStamp stampOf (const std::string& dir)
     collect (root / "prompts", stamp, found);
     collect (root / "skills", stamp, found);
     return stamp;
-}
-
-// One file, whole. Shared by the overlay walk above and by the notes reader
-// below, because both want the same thing from a file that may not be there:
-// the text, or a plain "no". The return value distinguishes "could not read"
-// from "read, and it was empty" - the overlay wants the first to skip the
-// document and the second to keep it.
-inline bool readWholeFile (const std::filesystem::path& path, std::string& out)
-{
-    out.clear();
-
-    std::error_code code;
-    const auto size = std::filesystem::file_size (path, code);
-    if (code)
-        return false;
-
-    out.assign ((std::size_t) size, '\0');
-    std::FILE* file = nullptr;
-#if defined(_MSC_VER)
-    if (fopen_s (&file, path.string().c_str(), "rb") != 0)
-        file = nullptr;
-#else
-    file = std::fopen (path.string().c_str(), "rb");
-#endif
-    if (file == nullptr)
-    {
-        out.clear();
-        return false;
-    }
-
-    const std::size_t read = std::fread (&out[0], 1, out.size(), file);
-    std::fclose (file);
-    out.resize (read);
-    return true;
 }
 
 inline std::vector<Doc> fromOverlay (const std::string& dir)
