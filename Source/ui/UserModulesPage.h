@@ -1116,11 +1116,24 @@ namespace osui
         {
             auto* c = chain();
 
+            // This is the only place in the program that runs it.  A removed
+            // module is flagged and muted by removeModule(), but the actual free
+            // waits for the audio thread to confirm it detached, and only
+            // collectGarbage() takes it off the chain after that.  Without the
+            // call here a REMOVE leaves the module in the chain for ever: the
+            // owned count below never moves, so the cards are never rebuilt and
+            // the card sits there looking like a failed delete, while the module
+            // keeps occupying one of the eight slots although it stopped
+            // running.  Cheap when there is nothing to collect - one lock and a
+            // size check.
+            if (c != nullptr)
+                c->collectGarbage();
+
             // A module can leave the chain without this page asking (it faded out
-            // after a REMOVE, or collectGarbage() ran), and a project load can
-            // change what the rack is missing.  Either count moving means the
-            // cards no longer describe the rack, so both are watched here rather
-            // than only where a change is expected.
+            // after a REMOVE), and a project load can change what the rack is
+            // missing.  Either count moving means the cards no longer describe
+            // the rack, so both are watched here rather than only where a change
+            // is expected.
             const int owned = (c != nullptr) ? c->ownedModuleCount() : 0;
             const int missing = (int) proc_.missingUserModules().size();
 
