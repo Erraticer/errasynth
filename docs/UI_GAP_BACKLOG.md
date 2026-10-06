@@ -417,20 +417,42 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 
 现状：10 个踏板，顶栏是真实信号顺序（读 `effect_chain_order`，拖拽改写），每踏板一个 LED 开关。
 面是 2×2（168px），下面的**细节带**（125px）装选中踏板的整个 Layout（`c608a44`）；
-带图的踏板（见 F-1a/F-1b）把格宽封顶 96，右侧让出 286px 放一张可拖的图。
+带图的踏板（`view != none`，见 F-1a/F-1b/F-1e/F-1f/F-1g）把格宽封顶 96，
+右侧让出的宽度**不是常数**：`viewW = 988 − gridW − 6`，`gridW = min(cw, 96) × cols + 4 × (cols − 1)`，
+`cw = (988 − 4 × (cols − 1)) / cols`（`FxPedals.h:778-804`，`988` 是 1036 扣掉 44px 名牌再左右各让 2，
+且 `cw` 是 **C++ 整除**）。于是 4 列 ⇒ 586px（DIST）、5 列 ⇒ 486、6 列 ⇒ 386（EQ）、7 列 ⇒ 286
+（CHOR/DELAY/REV/**F.FX**，实测 `view 748 0 286 125`）；**11 列 ⇒ 986 格宽 ⇒ viewW = −4**，低于 `kViewMinW = 80`。
+所以 11 列的 COMP **装不下图**（这是算术）。⚠ 但 COMP 现在就是 `PedalView::none`
+（`FxPedals.h:111` 的默认值 —— `PedalSpec` 里没写的都取它），
+**根本不建 view**，它自报的 `view 0 0 0 0` 是"没有 view"的空矩形 —— 不是 0 宽那一支
+（那一支要 `view_ != nullptr`，且会印成 `view <right> <y> 0 <h>`）。
 
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
-| F-1 | 10/10 个效果**都没有专属可视化**（自研 `FxPedals.h` 781 行全文无曲线绘制，唯一图形是 LED） | DIST 454+136 / CHOR 249+201 / FLAN 135 / PHAS 144 / **COMP 172（可拖拽三频段）** / **EQ 162+87** / DELAY·REV 420 | 大 | P1 | 🔶 **3/10 已有**（F-1a…F-1d） |
-| F-1a | **F.FX 的滤波响应曲线**：286×125，落在细节带右侧，可直接拖（横 cutoff / 竖 resonance） | `distortion_section.h:42-54` | 中 | P1 | ✅ `861226c` 曲线 + `e68165a` 手势 |
+| F-1 | 10/10 个效果**都没有专属可视化**（自研 `FxPedals.h` 781 行全文无曲线绘制，唯一图形是 LED） | DIST 454+136 / CHOR 249+201 / FLAN 135 / PHAS 144 / **COMP 172（可拖拽三频段）** / **EQ 162+87** / DELAY·REV 420 | 大 | P1 | 🔶 **6/10 已有**（F-1a、F-1b、F-1e、F-1f、F-1g —— 10 个踏板里 6 个有图；剩 4 个见 F-1c/F-1d，其中 COMP 是**装不下**） |
+| F-1a | **F.FX 的滤波响应曲线**：286×125（F.FX = 7 列，实测 `view 748 0 286 125`），落在细节带右侧，可直接拖（横 cutoff / 竖 resonance） | `distortion_section.h:42-54` | 中 | P1 | ✅ `861226c` 曲线 + `e68165a` 手势 |
 | F-1b | **DELAY / CHOR 的通带**：286×125，可直接拖（横 cutoff / 竖 spread）。两者共用 vital 的 `DelayFilterViewer`，所以一个 `FxBandResponseView` 供两个踏板 | `delay_section.h:64-93`、`delay.h:35-37` | 中 | P1 | ✅ `2b14747`（`_ws/_fx_band_view.py` 两踏板全绿） |
-| F-1c | **DIST 的滤波响应**：图形同 F-1a，但形状不在参数里 —— `distortion_section.cpp:218-235` 的 `mix` 写死 1.0、形状来自 `filter_state_.style`（GLSL shader） | 同 F-1a | 中 | P2 | ⛔ **刻意没做**：要画就得把 shader 算式重写成软件版 |
-| F-1d | FLAN / PHAS / REV / COMP / EQ / SHIFT 的专属可视化 | FLAN 135 / PHAS 144 / REV 420 / **COMP 172（可拖拽三频段）** / **EQ 162+87** | 大 | P2 | ⬜ |
+| F-1c | **DIST 的滤波响应**（**不是**它的整形曲线 —— 那条是 F-1e）：图形同 F-1a，但形状不在参数里 —— `distortion_section.cpp:218-235` 的 `mix` 写死 1.0、形状来自 `filter_state_.style`（GLSL shader） | 同 F-1a | 中 | P2 | ⛔ **刻意没做**：要画就得把 shader 算式重写成软件版 |
+| F-1d | FLAN / PHAS / SHIFT / COMP 的专属可视化 | FLAN 135 / PHAS 144；2 列（下） | 大 | P2 | ⬜ —— 但四者**各有各的堵点**：FLAN/PHAS 与 F-1c 同病（`FlangerResponse`/`PhaserResponse` 是 GLSL shader，靠 transform feedback 读引擎真实输出）；SHIFT（6 列，和 EQ 一样有 386px 地方）是**没有 vital 参照** —— vital 没有频移器的响应图，得自己设计；**COMP 是装不下**（11 列 ⇒ viewW −4）。另：四个踏板目前都是 `PedalView::none`，图不是"半成品"，是没开工 |
+| F-1e | **DIST 的传递曲线**：586×125，可直接拖（竖直 = drive，且**只有**这一根轴，因为图的横轴是波形而不是参数）。六个整形器逐行照抄 vital 的 `getDrivenValue`，**驱动器标度**也照抄 `getDriveValue` —— bitCrush 的 drive 是步长、downSample 是周期，各自刻度不同，所以画的是 shaper 本身而不是它的近似 | `synthesis/effects/distortion.cpp:78-93`、`distortion.h:44-85` | 中 | P1 | ✅ `80168ce`（`_ws/_fx_views3.py` DIST 全绿：type 0→4 重画 5122px / 同 type 写两次 0px；横拖 0 条手势行、画面 0px；竖拖 6 事件逐条对上） |
+| F-1f | **EQ 的三段堆栈**：386×125，可直接拖（按**最近手柄**取段，横 cutoff / 竖 gain）。mode 开关的语义按 vital 挂按钮的位置取：低段 ⇒ 12dB 高通、中段 ⇒ **notch**、高段 ⇒ 12dB 低通 | `equalizer_section.cpp:45-64,280-289` | 中 | P1 | ✅ `80168ce`（三条 band 自报 hz 与参数逐个一致；mode 0→1 重画 1176px；按在 band 1 上抓的就是 band 1） |
+| F-1g | **REV 的两条 shelf**：286×125，同样可拖。vital 交给 `EqualizerResponse` 的**只有**两条 shelf（`reverb_pre_*` 不进图），所以是两条对角、不是四个角；两个 shelf 增益都是 −6..0（只衰减） | `reverb_section.cpp:81-82` | 中 | P1 | ✅ `80168ce` |
 | F-2 | 116 个参数里 **76 个在 UI 上完全没有入口** | vital 每踏板全参数可及 | 中 | P1 | ✅ `c608a44` 细节带上屏，借 `addChildComponent` 复用 `fullCells_` ⇒ **116 个全部可达**（最宽的 COMP 19 参数 = 11 列，容量 22，无需分段选择器） |
 
 已对齐：116 个参数**逐个存在**，`named-but-absent: 0`。DIST 的 `amount/phase/spread` vital 自己也不摆；COMP 的 `low_band_unused`、DELAY 的 `delay_time` 是废弃/迁移名，本 build 不创建。
 
 > 便宜的点：`fullCells_` 已经建好了，F-2 只差一个"展开"开关 + 重排。
+
+**图的形状也验过，不只是"图会变"**：`_ws/_fx_views3.py` 证的是**接线**（参数一动就重画）——画噪声的图也能全绿。
+`_ws/_fx_shape_check.py` 把**开着效果**拍下的那三张图的笔画从像素里读回来，逐列对**本仓库自己重抄的**
+`filterdraw::shelfDb`/`peakDb`（`Visualisers.h:4159,4172`）与 `FxDistortionView::shape`（`Visualisers.h:5749`）：
+EQ 最差 **0.8px**（533/571 列）、REV **0.7px**（395/421）、DIST **1.7px = 满量程 0.020**（869/872）；
+再加两组地标 —— "shelf 到端点必须到自己的增益""每个手柄点必须落在它旋钮的 (hz, gain) 上"（`Visualisers.h:5304-5320` 原话是
+"the marker and the number cannot come apart"），五个手柄中心实测都在 **0.61px / 0.62dB** 以内。
+两条标尺纪律（都被骗过，记下来别再踩）：**x 必须用图自己画的十进网格线来标定** —— 截图比 app 公布的矩形**左偏 ~2.3px**，
+在钟形 Q≈4.75 的斜坡上就是 1.8dB；**y 反过来不能**用画出来的 0dB 线，因为 `drawHorizontalLine((int) yForDb(...))`
+是**先取整到逻辑像素再乘 DPI**（`Visualisers.h:5272`）—— 真 0dB 在 64.1 物理 px，取整后落 63.1，
+**实测在 62–63**（高约 1.5px），拿它标定会把对的曲线判成错的。
 
 ---
 
