@@ -1755,6 +1755,41 @@ public:
 
     ~AiPage() override
     {
+        // Order is the whole fix here, and it is worth stating as a rule because
+        // this destructor runs on the message thread - the thread the host pumps
+        // its own messages on. Every step that can *release* a blocked worker has
+        // to run before any step that *waits* for one, or the wait is a frozen
+        // host. Removing the plugin from a rack used to freeze FL Studio for
+        // minutes, and this is why: the waits below had no release in front of
+        // them that could reach a thread parked on a socket. The generation
+        // bridge only set a flag a blocked read cannot see, the chat abort was
+        // issued after the joins rather than before them, and the connection
+        // test's provider was a local object nobody outside its own thread held.
+        //
+        //   1. cut the sockets. All three cancel by closing the live stream,
+        //      which is the only thing a read already blocked on it can see.
+        //   2. release the consent gate, or the generation worker stays parked
+        //      on a question nobody can answer any more.
+        //   3. only then wait.
+        genBridge_->cancel();
+        chatProvider_.abort();      // in case a stop never came
+
+        {
+            std::shared_ptr<osai::AIProvider> testing;
+            {
+                const juce::ScopedLock sl (testProviderLock_);
+                testing = testProvider_.lock();
+            }
+
+            // Off this thread on purpose, and for the same reason FxBridge does
+            // it: abort() takes the internal lock the connect path holds, so
+            // calling it inline could wait out a connect - on the message
+            // thread, which is the freeze being removed. The shared_ptr is the
+            // keep-alive; nothing waits for this thread.
+            if (testing != nullptr)
+                juce::Thread::launch ([testing] { testing->abort(); });
+        }
+
         // A worker parked on the consent gate has to be let go before the join,
         // or stopThread waits out its whole timeout on a question nobody can
         // answer any more. Answering it "declined" is honest: the user never
@@ -1768,16 +1803,26 @@ public:
                 genAnswer_.signal();
             }
         }
-        genBridge_.cancel();
 
         // A connection test may be parked on a socket; the thread owns its own
         // provider, so joining is the only way to be sure it is done touching
-        // this page before the members below it are destroyed.
+        // this page before the members below it are destroyed. The abort above
+        // is what makes this join return promptly instead of at the socket
+        // timeout.
         if (testThread_.joinable())
             testThread_.join();
 
-        chatProvider_.abort();      // in case a stop never came
-        stopThread (9000);
+        // Above the chat provider's socket timeout (10 s, AIProvider.h), and
+        // that is the point of the number. stopThread() does not just give up
+        // when it runs out - it kills the thread (juce_Thread.cpp:229-241, whose
+        // own comment calls it "very bad karma ... bound to be locks and events
+        // left in silly states"), and a thread killed mid-socket-read is the
+        // shape that turns a wait into a deadlock. With the abort above landing,
+        // this returns in well under a second; the generous ceiling is there so
+        // that the one case the abort cannot reach - a worker still inside
+        // createInputStream, waiting for response headers - exits on its own
+        // timeout instead of being shot in the head one second early.
+        stopThread (15000);
         stopTimer();
     }
 
@@ -2139,14 +2184,36 @@ public:
             bool bad = false;
             const juce::uint32 t0 = juce::Time::getMillisecondCounter();
 
+            // On the heap, and published, because this is the only handle anyone
+            // outside this thread can reach while the request is in flight - and
+            // the destructor needs one, or its join waits on the socket.
+            auto p = std::make_shared<osai::AIProvider> (url);
+            p->model = model;
+            p->apiKey = key;
+
+            {
+                const juce::ScopedLock sl (testProviderLock_);
+                testProvider_ = p;
+            }
+            // Withdrawn before p is destroyed, on every exit path: declared
+            // after the publish so it is destroyed before the shared_ptr it
+            // names, which is what stops the destructor from upgrading into a
+            // provider that is already being torn down.
+            struct Withdraw
+            {
+                AiPage& page;
+                ~Withdraw()
+                {
+                    const juce::ScopedLock sl (page.testProviderLock_);
+                    page.testProvider_.reset();
+                }
+            } withdraw { *this };
+
             try
             {
-                osai::AIProvider p (url);
-                p.model = model;
-                p.apiKey = key;
-                p.complete (osai::testRequestBody (model.toStdString()));
+                p->complete (osai::testRequestBody (model.toStdString()));
                 const juce::uint32 ms = juce::Time::getMillisecondCounter() - t0;
-                note = "ok - " + juce::String (p.name()) + " answered in "
+                note = "ok - " + juce::String (p->name()) + " answered in "
                        + juce::String ((int) ms) + " ms";
             }
             catch (const std::exception& e)
@@ -2162,14 +2229,16 @@ public:
             // member whose body the compiler has not finished reading, and MSVC
             // reports that as "not a member" even when it plainly is.
             //
-            // Safety comes from waiting on the thread in the destructor instead
-            // of from a weakened pointer: testThread_ is joined before any
-            // member below it is destroyed, so by the time this can run on a
-            // dead page the join has already happened.
-            auto* self = this;
-            std::function<void()> post = [self, note, bad]
+            // The page is held weakly, and that is not decoration. Joining this
+            // thread stops it running, but a call it already posted still runs
+            // afterwards, on a page that may be gone - waiting for a thread is
+            // not the same as cancelling what it has already sent. Reaching
+            // presets_ through a dead page is a crash rather than a wrong note.
+            auto page = juce::Component::SafePointer (this);
+            std::function<void()> post = [page, note, bad]
             {
-                self->applyTestVerdict (note, bad);
+                if (page != nullptr)
+                    page->applyTestVerdict (note, bad);
             };
             juce::MessageManager::callAsync (post);
         });
@@ -3302,7 +3371,7 @@ private:
                                    .getChildFile (stem + ".wav");
 
         juce::String whyNot;
-        if (! genBridge_.start (prefs.genEndpoint(), prefs.genModel(), prefs.genKey(),
+        if (! genBridge_->start (prefs.genEndpoint(), prefs.genModel(), prefs.genKey(),
                                 promptForService (prompt, seconds), seconds, out, whyNot,
                                 protocol()))
         {
@@ -3318,20 +3387,20 @@ private:
         // bridge's own socket timeout so a slow-but-working render is not cut
         // off here, which would look like the service failing.
         const double began = juce::Time::getMillisecondCounterHiRes();
-        while (genBridge_.isRunning()
+        while (genBridge_->isRunning()
                && juce::Time::getMillisecondCounterHiRes() - began < 320000.0
                && ! threadShouldExit())
             juce::Thread::sleep (50);
 
-        if (genBridge_.isRunning())
+        if (genBridge_->isRunning())
         {
-            genBridge_.cancel();
+            genBridge_->cancel();
             Json e;
             e["error"] = "the sound-generation service did not answer in time";
             return e;
         }
 
-        const FxBridge::Result r = genBridge_.takeResult();
+        const FxBridge::Result r = genBridge_->takeResult();
         if (! r.ok)
         {
             Json e;
@@ -3912,6 +3981,18 @@ private:
     // the editor unresponsive for the whole ten-second connect timeout.
     std::thread testThread_;
 
+    // The provider that test thread is asking through, published so the
+    // destructor has something to cut. Without it the test's request is
+    // reachable from nowhere, and the join in the destructor can only wait out
+    // whatever the socket does - on the message thread. Weak, because the test
+    // thread owns it; the destructor upgrades it under the lock and keeps the
+    // result alive on the thread that aborts it.
+    //
+    // Declared after testThread_ so it is destroyed before it, the same
+    // ordering argument the comment inside the test lambda makes.
+    juce::CriticalSection testProviderLock_;
+    std::weak_ptr<osai::AIProvider> testProvider_;
+
     // Three dots pulsing in sequence while a request is in flight. The timer
     // only runs while the dots are visible; pumpCycle flips it from whatever
     // status text is about to land in the status label.
@@ -4029,7 +4110,13 @@ private:
 
     // The fetch worker. One job at a time by construction: the tool loop is a
     // single thread, so it cannot issue a second request while one is running.
-    FxBridge genBridge_;
+    // The audio-generation worker. Held by shared_ptr, not by value, and that is
+    // a requirement of the class rather than a preference: the worker keeps
+    // itself alive for as long as a request runs, which is what lets destroying
+    // this page return at once instead of waiting out the generation socket's
+    // 300-second response timeout on the message thread. A bridge held by value
+    // refuses to start at all (FxBridge::start checks).
+    std::shared_ptr<FxBridge> genBridge_ = std::make_shared<FxBridge>();
 
     struct Line
     {

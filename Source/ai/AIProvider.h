@@ -107,6 +107,14 @@ private:
     Json send (const Json& canonical, bool stream,
                const std::function<void (const std::string&)>* onDelta) const
     {
+        // Cleared here, at the top, and not when the stream is published - see
+        // the note there for why those are different moments and why the
+        // difference cost a teardown delay.
+        {
+            const juce::ScopedLock sl (streamLock_);
+            aborted_ = false;
+        }
+
         const std::string base = baseUrl.trim().toStdString();
         if (base.empty())
             throw std::runtime_error ("no AI endpoint is configured - fill it in at the top of the page");
@@ -153,12 +161,22 @@ private:
 
         // Published so abort() has something to cancel while the read is
         // blocked, and withdrawn on every exit path - including a throw out of
-        // readBody() or readStream() below. The flag is cleared on the way in,
-        // so one abort does not poison the next request.
+        // readBody() or readStream() below.
+        //
+        // Note what is deliberately NOT done here: the flag is not cleared. It
+        // used to be, and that silently ate an abort that arrived while the
+        // connect was still in progress. createInputStream does not return until
+        // the response headers arrive, so a service that accepts the connection
+        // and then says nothing parks the worker inside that call for the whole
+        // socket timeout - and abort() can do nothing about it, because live_ is
+        // still null and there is no stream to cancel. Clearing the flag on the
+        // way out of that window threw away the request to stop, and the read
+        // then ran to its own timeout. The flag is cleared at the top of send()
+        // instead, which is where "this request has not been aborted yet" really
+        // starts being true.
         {
             const juce::ScopedLock sl (streamLock_);
             live_ = webStream;
-            aborted_ = false;
         }
         struct Withdraw
         {
@@ -169,6 +187,12 @@ private:
                 p.live_ = nullptr;
             }
         } withdraw { *this };
+
+        // An abort that arrived during the connect is honoured here rather than
+        // after one more read. The stream exists now, but there is no reason to
+        // use it.
+        if (wasAborted())
+            throw std::runtime_error ("stopped");
 
         // A streamed reply is decoded as it is read, so `streamed` already holds
         // the answer by the time this returns. Both paths hand back the raw body

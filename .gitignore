@@ -38,6 +38,13 @@ _refactor_baseline/
 _ws/
 # per-line build log written by scripts/build-line.ps1
 _build.txt
+# ...and any named log the same script is given with -Log
+_build*.txt
+# scratch extraction the zip packer makes while it verifies an archive.
+# Lives here rather than beside the package: a desktop folder is somebody's
+# working area, and a 28-file extraction appearing in it is a mess they did
+# not ask for.
+_zt_scratch/
 # scratch preset written by scripts/_fxp_save_test.py
 scripts/_rt_save.fxp
 
