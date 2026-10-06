@@ -417,13 +417,20 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 
 现状：10 个踏板，顶栏是真实信号顺序（读 `effect_chain_order`，拖拽改写），每踏板一个 LED 开关。
 面是 2×2（168px），下面的**细节带**（125px）装选中踏板的整个 Layout（`c608a44`）；
-带图的踏板（`view != none`，见 F-1a/F-1b/F-1e/F-1f/F-1g）把格宽封顶 96，
-右侧让出的宽度**不是常数**：`viewW = 988 − gridW − 6`，`gridW = min(cw, 96) × cols + 4 × (cols − 1)`，
-`cw = (988 − 4 × (cols − 1)) / cols`（`FxPedals.h:778-804`，`988` 是 1036 扣掉 44px 名牌再左右各让 2，
+带图的踏板（`view != none`，见 F-1a/F-1b/F-1e/F-1f/F-1g/F-1d-1）先按 `kCellMaxW = 96` 封顶格宽，
+右侧让出的宽度**不是常数**：`viewW = 988 − gridW − 6`，`gridW = capped × cols + 4 × (cols − 1)`，
+`cw = (988 − 4 × (cols − 1)) / cols`（`FxPedals.h:795-835`，`988` 是 1036 扣掉 44px 名牌再左右各让 2，
 且 `cw` 是 **C++ 整除**）。于是 4 列 ⇒ 586px（DIST）、5 列 ⇒ 486（FLAN）、6 列 ⇒ 386（PHAS/EQ/SHIFT）、
-7 列 ⇒ 286（CHOR/DELAY/REV/**F.FX**，实测 `view 748 0 286 125`）；
-**11 列 ⇒ 986 格宽 ⇒ viewW = −4**，低于 `kViewMinW = 80`。
-所以 11 列的 COMP **装不下图**（这是算术）。⚠ 但 COMP 现在就是 `PedalView::none`
+7 列 ⇒ 286（CHOR/DELAY/REV/**F.FX**，实测 `view 748 0 286 125`）；这些列的 `cw` 本来就在 96 以下，
+**一趟封顶就够，实测宽度一个都没动**（`_fx_views3.py` 回归：586/386/286 全等）——
+**封顶是上限，不是每一列都会赶上它**。
+**11 列 ⇒ 986 格宽 ⇒ viewW = −4**，封顶救不了（COMP 的 `cw = 86 < 96`），所以加了第二道下探：
+`while (capped > kCellMinW=37 && viewW < kViewMinW=80) --capped` —— 逐格往下让，直到够画或触底。
+COMP 走 86 → **78** ⇒ `gridW = 78×11 + 40 = 898` ⇒ **viewW = 84**，而
+`dial = min(cw, rh − 11 − 12) = min(78, 37) = 37` —— **和 86 时一模一样**（高度先触底，横向让 8px 不疼），
+所以这条窄化是**零成本**的，而且**对任何"cols 多到一张图都塞不下"的踏板通用**（不是给 COMP 硬编码 78）。
+⚠ 触底 37 仍不够就**不画**：`view_->setBounds(..., 0, height)`，view 仍被拥有、仍每帧同步，只是没像素。
+⚠ 「没图」有**两态**、别和上面触底那支混：剩下三个没图的踏板是 `PedalView::none`
 （`FxPedals.h:111` 的默认值 —— `PedalSpec` 里没写的都取它），
 **根本不建 view**，它自报的 `view 0 0 0 0` 是"没有 view"的空矩形 —— 不是 0 宽那一支
 （那一支要 `view_ != nullptr`，且会印成 `view <right> <y> 0 <h>`）。
@@ -432,21 +439,26 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 （`FxPedals.h:696-702` 对 `groups_` 逐组调 `columnsFor`，`:875` 是 `(n + kRows − 1) / kRows`）。
 用总数算会把 FLAN 算成 4 列 ⇒ 586，实际 `[3,4,1]` ⇒ `ceil(3/2)+ceil(4/2)+ceil(1/2)` = `2+2+1` = **5** 列 ⇒ **486**。
 按组求和能一次对上全部 6 个实测值（DIST 4⇒586、EQ 6⇒386、REV 7⇒286、CHOR 7⇒286、
-DELAY 7⇒286、COMP 11⇒−4），**这是这条式子唯一的验证方式**。
+DELAY 7⇒286、COMP 11⇒−4），**这是这条式子唯一的验证方式**（COMP 那个 −4 是"封顶前"的读数；加上下探 ⇒ **84**）。
 
-⚠ **COMP 的 −4 是可修的、而且不要钱**：把它的格宽**只对 COMP** 封顶到 **78**（它现在 `cw = 86`），
-`gridW = 78 × 11 + 40 = 898` ⇒ `viewW = 84`；而旋钮尺寸
-`dial = min(cw, rh − 11 − 12) = min(78, 60 − 23 = 37) = 37`，**与现在的 86 一模一样**
-—— 高度先触底，横向让 8px 一格都不疼。86→78 之间每一档 `dial` 都是 37（`_ws` 里算过）。
+⚠ **COMP 的 −4 已修（`1513613`）**：窄化不是"只对 COMP 硬编码 78"，而是上面那条通用的
+`while (capped > kCellMinW) --capped`；COMP 恰好落在 86 → **78** ⇒ `viewW = 84`，而
+`dial = min(cw, rh − 11 − 12) = min(78, 60 − 23 = 37) = 37`，**与 86 时一模一样**
+（高度先触底，横向让 8px 一格都不疼；86→78 之间每一档 `dial` 都是 37）。
+图是三段**上下堆**（vital 那张是"三段并排 + 实时电平表"，我们这块 84×125 是**竖长**的），
+每帧自报 `fxcomp band N lower L lower_ratio LR upper U upper_ratio UR on O running R` 一行；
+**不含 band 的 `gain`**（它在音频路上确实活着 —— `dbToMagnitude`，`compressor.cpp:123-138,291-294`
+—— 但那是**电平不是形状**，vital 自己的编辑器也不画它）。
+验收 `_ws/_fx_comp_check.py` PASS：三段最差 **1.67 / 1.15 / 1.40 dB**，六个膝点 ≤ **0.63 dB**。
 
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
-| F-1 | 10/10 个效果**都没有专属可视化**（自研 `FxPedals.h` 781 行全文无曲线绘制，唯一图形是 LED） | DIST 454+136 / CHOR 249+201 / FLAN 135 / PHAS 144 / **COMP 172（可拖拽三频段）** / **EQ 162+87** / DELAY·REV 420 | 大 | P1 | 🔶 **6/10 已有**（F-1a、F-1b、F-1e、F-1f、F-1g —— 10 个踏板里 6 个有图；剩 4 个见 F-1c/F-1d，其中 COMP 是**装不下**） |
+| F-1 | 10/10 个效果**都没有专属可视化**（自研 `FxPedals.h` 781 行全文无曲线绘制，唯一图形是 LED） | DIST 454+136 / CHOR 249+201 / FLAN 135 / PHAS 144 / **COMP 172（可拖拽三频段）** / **EQ 162+87** / DELAY·REV 420 | 大 | P1 | 🔶 **7/10 已有**（F-1a、F-1b、F-1e、F-1f、F-1g、F-1d-1 —— 10 个踏板里 7 个有图；剩 3 个见 F-1c/F-1d） |
 | F-1a | **F.FX 的滤波响应曲线**：286×125（F.FX = 7 列，实测 `view 748 0 286 125`），落在细节带右侧，可直接拖（横 cutoff / 竖 resonance） | `distortion_section.h:42-54` | 中 | P1 | ✅ `861226c` 曲线 + `e68165a` 手势 |
 | F-1b | **DELAY / CHOR 的通带**：286×125，可直接拖（横 cutoff / 竖 spread）。两者共用 vital 的 `DelayFilterViewer`，所以一个 `FxBandResponseView` 供两个踏板 | `delay_section.h:64-93`、`delay.h:35-37` | 中 | P1 | ✅ `2b14747`（`_ws/_fx_band_view.py` 两踏板全绿） |
 | F-1c | **DIST 的滤波响应**（**不是**它的整形曲线 —— 那条是 F-1e）：图形同 F-1a，但形状不在参数里 —— `distortion_section.cpp:218-235` 的 `mix` 写死 1.0、形状来自 `filter_state_.style`（GLSL shader） | 同 F-1a | 中 | P2 | ⛔ **刻意没做**：要画就得把 shader 算式重写成软件版。⚠ 与 F-1d 的 FLAN/PHAS **同一份活儿**（`kFilterResponseVertexShader` 的 Comb/Phase 两支，`shaders.cpp:239-270`、`:472-496`）—— 移植一次，三处受益 |
-| F-1d | FLAN / PHAS / SHIFT / COMP 的专属可视化 | FLAN 135 / PHAS 144；2 列（下） | 大 | P2 | ⬜ 四个都是 `PedalView::none` —— **不是半成品，是没开工**。堵点**各不相同**，已逐个调研（见下三行 F-1d-1/2/3 + F-1h） |
-| F-1d-1 | **COMP**：vital 的 `CompressorEditor` 是**纯 CPU 算术**（quad + `getCompressedDb` 四行，`compressor_editor.cpp:705-712`），**没有 GLSL** | `compressor_editor.cpp:294-362` | 中 | P1 | ⬜ **唯一堵点是版面**，而它不要钱：格宽封顶 86→**78** ⇒ viewW **84**、`dial` 仍 **37**。见上面「COMP 的 −4 是可修的」。图要自己定形（vital 那张是"三段并排 + 实时电平表"，我们要的 84×125 是**竖长**的，三段**上下堆**比并排合适；电平表要 `compressor_low_input` 这类 statusOutput，可以不画） |
+| F-1d | FLAN / PHAS / SHIFT 的专属可视化 | FLAN 135 / PHAS 144；2 列（下） | 大 | P2 | ⬜ **三个**都是 `PedalView::none` —— **不是半成品，是没开工**。堵点**各不相同**，已逐个调研（见下两行 F-1d-2/3 + F-1h） |
+| F-1d-1 | ✅ **COMP 已做**：`FxCompressorView` 三段**上下堆**、可直接拖。vital 的 `CompressorEditor` 本是**纯 CPU 算术**（quad + `getCompressedDb` 四行，`compressor_editor.cpp:705-712`），**没有 GLSL**，所以是**照抄**不是移植 | `compressor_editor.cpp:294-362`、`:705-712` | 中 | P1 | ✅ `1513613` —— 版面的堵点由上面那条**通用下探**解开（86→**78** ⇒ viewW **84**、`dial` 仍 **37**），验收 `_ws/_fx_comp_check.py` PASS（三段最差 **1.67 / 1.15 / 1.40 dB**，膝点 ≤ **0.63 dB**）。图要自己定形（vital 那张是"三段并排 + 实时电平表"，我们要的 84×125 是**竖长**的，三段**上下堆**比并排合适；电平表要 `compressor_low_input` 这类 statusOutput，可以不画） |
 | F-1d-2 | **FLAN / PHAS**：两个"shader"是**闭式复数算式**，不是逐像素着色 —— `FlangerResponse`/`PhaserResponse` 都是 `OpenGlLineRenderer`（`flanger_section.h:30`），曲线由**顶点着色器**在 `kResolution` 个点上求值后经 transform feedback 读回（`flanger_section.cpp:172-192`）。**无像素级效果、无迭代状态**，只是把同一个算式算 512 次 | `shaders.cpp:239-270`（comb）、`:472-496`（phaser）；uniform 源：`comb_filter.cpp:142-188` + `comb_filter.h:77-81`；`phaser_filter.cpp:59-73` + `phaser_filter.h:49-53` | 中 | P1 | ⬜ 移植 = **照抄成 C++ 循环**。引擎音效就调同一个 `setupFilter`（`effects/phaser.cpp:33-35` 把 feedback→kResonance、blend→kPassBlend、cutoff→kMidiCutoff）⇒ **图与声音同源**，不是两套近似。地方已有：FLAN **486**、PHAS **386**。⚠ 两条 y 轴不同：shader 用 `kMinDb = −30 / kMaxDb = 20`（`shaders.cpp:51-52`），`fxview` 用 −48..24 ⇒ 要么另配一套 `yForDb`，要么折算 |
 | F-1d-3 | **SHIFT**：vital **没有**频移器的响应图，得自己设计 | 无 | 中 | P2 | ⬜ 地方已有 **386px**。可算的量：`shift_hz = clamp(shift,−1,1) × clamp(range,0,20000)`（`D:/vital/.../frequency_shifter.cpp:134-135`，`range` 存 log2(Hz)，见 `SerumTables.h:1516` 的注释）；`direction`/`width` 决定右声道被拉向镜像那一侧多少。**候选**：画一条理想谐波梳 → 平移 `shift_hz` 的另一条（灰=输入、accent=输出），直接显示"加常数 Hz 而不是乘比例"。**这是设计题，不是移植，要 erra 定** |
 | F-1e | **DIST 的传递曲线**：586×125，可直接拖（竖直 = drive，且**只有**这一根轴，因为图的横轴是波形而不是参数）。六个整形器逐行照抄 vital 的 `getDrivenValue`，**驱动器标度**也照抄 `getDriveValue` —— bitCrush 的 drive 是步长、downSample 是周期，各自刻度不同，所以画的是 shaper 本身而不是它的近似 | `synthesis/effects/distortion.cpp:78-93`、`distortion.h:44-85` | 中 | P1 | ✅ `80168ce`（`_ws/_fx_views3.py` DIST 全绿：type 0→4 重画 5122px / 同 type 写两次 0px；横拖 0 条手势行、画面 0px；竖拖 6 事件逐条对上） |
