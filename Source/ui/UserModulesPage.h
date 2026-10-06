@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "ErraSynthTheme.h"
+#include "ModDrag.h"
 #include "PluginProcessor.h"
 #include "wasm_module_chain.h"
 
@@ -43,6 +45,22 @@
 // ============================================================================
 namespace osui
 {
+    // ---- the engine's spelling of a parameter slot, in one place -------------
+    //  UserModuleRack builds these names in D:/vital, the control port takes them
+    //  as strings, and this page has to drop onto exactly the same ones. A second
+    //  spelling living here would present as "the drag does nothing", with no
+    //  error printed anywhere.
+    //
+    //  POSITION, not identity: slot m belongs to whichever module currently sits
+    //  at chain position m, so moving a module moves its slots and a connection
+    //  made before the move keeps pointing at the position it was made against.
+    //  That is the gap this project calls P2 - not something this page can fix.
+    inline std::string userModSlotName (int position, int paramIndex)
+    {
+        return "user_mod_" + std::to_string (position + 1)
+             + "_param_" + std::to_string (paramIndex + 1);
+    }
+
     class UserModulesPage : public juce::Component,
                             private juce::Timer
     {
@@ -176,16 +194,60 @@ namespace osui
         }
 
     private:
+        // ---- a module knob a modulation source can be dropped on -------------
+        //  The engine has accepted these names as destinations since S4.2:
+        //  UserModuleRack calls createBaseModControl() for all 64 of them, so
+        //  isModulationDestination(), the control port's mod_connect and the
+        //  editor's drag guard already agree that they exist. What was missing was
+        //  a control to drop onto - this page drew plain juce::Sliders, and a
+        //  plain Slider is not a ModDropTarget. The drag was correct and had
+        //  nowhere to land.
+        //
+        //  Subclassed rather than wrapped, so knobs_ can stay a
+        //  vector<unique_ptr<juce::Slider>>: an extra owning component around
+        //  every dial would add a second lifetime to keep straight for nothing.
+        class SlotKnob : public juce::Slider,
+                         public moddrag::ModDropTarget
+        {
+        public:
+            SlotKnob (ErraSynthAudioProcessor& proc, const std::string& name,
+                      juce::Colour accent)
+                : juce::Slider (juce::Slider::RotaryHorizontalVerticalDrag,
+                                juce::Slider::NoTextBox),
+                  moddrag::ModDropTarget (proc, *this, name, accent)
+            {
+            }
+
+            // The ring is the whole of what tells the user a drop can land here.
+            // Without it the feature works and looks exactly like one that does
+            // not - the failure mode this project has already paid for once on the
+            // engine side.
+            void paint (juce::Graphics& g) override
+            {
+                juce::Slider::paint (g);
+
+                if (! dropHint() && ! dropHot())
+                    return;
+
+                g.setColour (dropAccent().withAlpha (dropHot() ? 0.95f : 0.35f));
+                g.drawEllipse (getLocalBounds().toFloat().reduced (1.0f),
+                               dropHot() ? 2.0f : 1.0f);
+            }
+        };
+
         // ---- one loaded module -------------------------------------------------
         class ModuleCard : public juce::Component
         {
         public:
-            ModuleCard (errasynth::UserModuleHost& host, int position, int chainSize,
+            ModuleCard (ErraSynthAudioProcessor& proc,
+                        errasynth::UserModuleHost& host, int position, int chainSize,
                         std::function<void (int)> onRemove,
                         std::function<void (int, int)> onNudge)
-                : host_ (host),
+                : proc_ (proc),
+                  host_ (host),
                   onRemove_ (std::move (onRemove)),
                   onNudge_ (std::move (onNudge)),
+                  position_ (position),
                   id_ (host.id())
             {
                 const auto& info = host_.info();
@@ -247,26 +309,54 @@ namespace osui
                 makeArrow (up_,   "\xe2\x96\xb2", -1, position > 0);
                 makeArrow (down_, "\xe2\x96\xbc", +1, position + 1 < chainSize);
 
-                // One rotary per Faust UI parameter.  Colours are left at the
-                // LookAndFeel's; this page has no accent of its own and inventing
-                // one would imply a category the module does not have.
+                // One rotary per Faust UI parameter.  The dial itself is left at
+                // the LookAndFeel's colours; this page has no accent of its own
+                // and inventing one would imply a category the module does not
+                // have.  The accent passed in is only ever drawn as the drop
+                // ring, so it says "modulation", which is true of every dial
+                // here, rather than "category", which is true of none.
                 for (int i = 0; i < host_.numParameters(); ++i)
                 {
                     const auto& p = host_.parameterInfo (i);
+                    const std::string slotName = userModSlotName (position_, i);
 
-                    auto knob = std::make_unique<juce::Slider> (juce::Slider::RotaryHorizontalVerticalDrag,
-                                                                juce::Slider::NoTextBox);
+                    auto knob = std::make_unique<SlotKnob> (proc_, slotName,
+                                                            osui::kAccentMatrix.base);
                     knob->setRange ((double) p.min, (double) p.max, (double) juce::jmax (1e-6f, p.step));
                     knob->setValue ((double) host_.pendingValue (i), juce::dontSendNotification);
                     knob->setDoubleClickReturnValue (true, (double) p.init);
                     knob->setTooltip (juce::String (p.label.empty() ? p.address : p.label)
-                                          + "   [" + juce::String (p.min, 3) + " .. " + juce::String (p.max, 3) + "]");
+                                          + "   [" + juce::String (p.min, 3) + " .. " + juce::String (p.max, 3) + "]"
+                                          + "   -   " + juce::String (slotName)
+                                          + " (drag a modulator onto it)");
 
                     const int index = i;
-                    knob->onValueChange = [this, index, knobPtr = knob.get()]
+                    knob->onValueChange = [this, index, slotName, info = p,
+                                           knobPtr = knob.get()]
                     {
-                        host_.setParameter (index, (float) knobPtr->getValue());
+                        const float value = (float) knobPtr->getValue();
+                        host_.setParameter (index, value);
+
+                        // ★ The slot's BASE is the knob's position, not the other
+                        //   way round.  Without this line a drop would modulate
+                        //   from 0 and throw the knob's setting away the moment a
+                        //   source landed on it; with it, the drop swings around
+                        //   where the user left the dial - which is what the same
+                        //   gesture does everywhere else in this plugin.
+                        //   The slot is a 0..1 parameter (synth_parameters.cpp),
+                        //   so the normalised value is what setControlValue wants.
+                        proc_.setControlValue (slotName,
+                                               (vital::mono_float) info.toNormalized (value));
                     };
+
+                    // Seed the base from the value the module initialised the
+                    // parameter to, so the first drop swings around the sound the
+                    // user already has instead of snapping it to 0.  Harmless
+                    // while nothing is connected: pushSlotValues() skips a slot
+                    // with no connection, so this alone changes no audio.
+                    proc_.setControlValue (slotName,
+                                           (vital::mono_float) p.toNormalized ((float) host_.pendingValue (i)));
+
                     addAndMakeVisible (*knob);
                     knobs_.push_back (std::move (knob));
 
@@ -278,6 +368,10 @@ namespace osui
                     addAndMakeVisible (*caption);
                     captions_.push_back (std::move (caption));
                 }
+
+                // One flag per parameter: whether its slot had a modulation
+                // connection as of the last timer tick.  See syncFromEngine().
+                slotWasConnected_.assign (knobs_.size(), false);
             }
 
             void resized() override
@@ -331,12 +425,52 @@ namespace osui
             // would look like the user turning a knob.
             void syncFromEngine()
             {
+                dumpDestsOnce();
+
                 for (int i = 0; i < (int) knobs_.size(); ++i)
                 {
                     const float v = host_.pendingValue (i);
                     if (std::abs ((float) knobs_[(size_t) i]->getValue() - v) > 1e-6f)
                         knobs_[(size_t) i]->setValue ((double) v, juce::dontSendNotification);
                 }
+
+                // ★ A disconnected slot stops being pushed - UserModuleRack::
+                //   pushSlotValues only speaks for a slot while something is
+                //   connected to it, which is what keeps an idle slot from
+                //   dragging every dial down to its 0 default.  The cost is that
+                //   the module keeps the last modulated value forever, so the dial
+                //   on screen would go on lying about the sound.  Pull the module
+                //   back to the dial the moment the connection goes away.
+                for (int i = 0; i < (int) knobs_.size(); ++i)
+                {
+                    const bool live = proc_.engine().getNumModulations (
+                                          userModSlotName (position_, i)) > 0;
+
+                    if (slotWasConnected_[(size_t) i] && ! live)
+                        host_.setParameter (i, (float) knobs_[(size_t) i]->getValue());
+
+                    slotWasConnected_[(size_t) i] = live;
+                }
+            }
+
+            // The dump every other page that owns drop targets already does, for
+            // the same reason ParamPanel gives: a test finds a target by reading
+            // its rectangle instead of deriving the layout through three levels
+            // of arithmetic and getting it wrong.  Deferred to the first timer
+            // tick that finds the card showing, because before that the
+            // rectangles are not on screen yet and the dump would be a lie.
+            void dumpDestsOnce()
+            {
+                if (dumpedDests_ || ! moddrag::traceEnabled() || ! isShowing())
+                    return;
+
+                dumpedDests_ = true;
+                for (auto& k : knobs_)
+                    if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (k.get()))
+                        if (target->acceptsDrop())
+                            moddrag::trace ("dest        "
+                                            + juce::String (target->destination())
+                                            + "  screen " + k->getScreenBounds().toString());
             }
 
             int moduleId() const { return id_; }
@@ -349,11 +483,15 @@ namespace osui
             int getCardHeight() const { return hasWarnings_ ? kWarningCardHeight : kCardHeight; }
 
         private:
+            ErraSynthAudioProcessor&    proc_;
             errasynth::UserModuleHost& host_;
             std::function<void (int)>    onRemove_;
             std::function<void (int, int)> onNudge_;
+            int                        position_ = 0;
             int                        id_ = -1;
             bool                       hasWarnings_ = false;
+            bool                       dumpedDests_ = false;
+            std::vector<bool>          slotWasConnected_;   // per parameter
 
             juce::TextButton remove_;
             juce::TextButton up_, down_;      // move within the chain
@@ -536,7 +674,7 @@ namespace osui
                 for (int i = 0; i < size; ++i)
                 {
                     auto card = std::make_unique<ModuleCard> (
-                        *list[(size_t) i].second, i, size,
+                        proc_, *list[(size_t) i].second, i, size,
                         [this] (int id)
                         {
                             if (auto* ch = chain())
