@@ -19,6 +19,7 @@ pixels with (0, 0) at the client's top-left corner, so a logical screen rect
 lands in the bitmap at logical * scale - client origin.
 """
 import ctypes
+import time
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -160,14 +161,42 @@ def dpi_scale(hwnd=None):
 
 
 def scale_for(hwnd):
-    """The desktop scale, taken from the window frame rather than the client.
+    """The logical->physical factor, as `client width / EDITOR_W`.
 
-    The client height is not a reliable yardstick: the standalone build draws
-    its own title strip inside the client area, so the height varies while the
-    width does not. The width is fixed by the editor's layout, which is why the
-    scale is derived from it.
+    It is NOT the system DPI scale and it is not read from the frame: it is a
+    ratio taken from the live client width, which means **it is only meaningful
+    once the window has stopped being built**.  Read too early it returns
+    whatever fraction the frame happened to have, and every coordinate derived
+    from it lands somewhere else with no error anywhere - measured, twice:
+    192/1060 = 0.1811, from a probe that accepted `client_size > 100` as "laid
+    out", after which twelve clicks in a row all aimed at nothing.
+
+    So: call `settled_scale()` rather than this, unless you have already
+    established the width is final.  The height is deliberately not used - the
+    standalone draws its own title strip inside the client area, so the height
+    moves while the width does not.
     """
     return dpi_scale(hwnd)
+
+
+def settled_scale(hwnd, deadline=60.0, quiet=1.0):
+    """`scale_for()` once the client width has held still for `quiet` seconds.
+
+    Returns the scale, or None if the width never settled - which the caller
+    must treat as a failure.  Falling back to an unsettled scale is how a probe
+    ends up measuring a window that was never the window.
+    """
+    end = time.time() + deadline
+    prev, since = None, None
+    while time.time() < end:
+        w, h = client_size(hwnd)
+        if w == prev:
+            if since is not None and time.time() - since >= quiet:
+                return w / EDITOR_W
+        else:
+            prev, since = w, time.time()
+        time.sleep(0.1)
+    return None
 
 
 def capture(hwnd=None):
