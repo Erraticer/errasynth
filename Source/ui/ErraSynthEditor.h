@@ -22,6 +22,7 @@ class AiPage;   // defined in AiPage.h, owned by the tabs
 class FxPedalsPage;   // defined in FxPedals.h, owned by the tabs
 class UserModulesPage;   // defined in UserModulesPage.h, owned by the tabs
 class WavetableEditorOverlay;   // see WavetableEditorOverlay.h
+class WavetableEditorPage;   // see WavetableEditorPage.h
 }
 
 // ============================================================================
@@ -577,8 +578,21 @@ private:
     // have to include a Vital header to name the enum; 1 is the real thing and
     // the value every caller wants. Opening when one is already open is a
     // no-op - the overlay belongs to one oscillator at a time.
+    //
+    // Since O-1d this is no longer what a double click opens: the gesture goes
+    // to the page below. The overlay is kept because it is the only thing in
+    // the tree that walks Vital's `open_gl_component.cpp` path, which is what
+    // the fork patch changes - so `ERRA_SYNTH_WT_EDIT` still drives it and it
+    // stays that patch's regression test. See WavetableEditorOverlay.h.
     void openWavetableEditor (int oscIndex, int mode = 1);
     void closeWavetableEditor();
+
+    // Our own wavetable editor (O-1d, WavetableEditorPage.h): the page a
+    // double click opens. Read-only in this stage - it draws the table, the two
+    // spectra, the component list and the frame grid, and writes back nothing
+    // but the frame index. `oscIndex` is 0-based.
+    void openWavetablePage (int oscIndex);
+    void closeWavetablePage();
     void setDropHintVisible (bool on);
 
     // Opens a page by the name on its tab. A connection's menu offers to take
@@ -624,6 +638,10 @@ private:
     // Forward-declared above, so it can be a unique_ptr here; its destructor is
     // therefore reached from the .cpp, where the type is complete.
     std::unique_ptr<osui::WavetableEditorOverlay> wtEditor_;
+    // Same treatment, and the same forward declaration above. Only one of the
+    // two can be up at a time: both fill the window, and the page is what the
+    // double click opens now.
+    std::unique_ptr<osui::WavetableEditorPage> wtPage_;
     std::unique_ptr<juce::FileChooser> chooser_;
     bool draggingOver_ = false;
     // ERRA_SYNTH_REPORT=1 shows the report as soon as an import has written one.
