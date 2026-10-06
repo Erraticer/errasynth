@@ -378,14 +378,17 @@ namespace osui
         //  which the iteration order already gives us.
         //
         //  Nearest is not the same as aimed at, though - see
-        //  kCollarAimRadians - so a press past the end of every band answers
+        //  collarAimRadians - so a press past the end of every band answers
         //  "nothing here" and the dial keeps it.
         //
         //  A band that is currently flat - amount zero, so nothing is drawn -
         //  is still returned, provided the press is where that band sits. It has
         //  to be: the collar is the only way back up from zero without a trip to
         //  the matrix.
-        moddrag::CollarHit collarProbe (float angle01) const
+        //  The tolerance this is measured against is a length along the ring,
+        //  so it needs the band's radius - and getSliderLayout takes the slider
+        //  by non-const reference, which is why this is not a const method.
+        moddrag::CollarHit collarProbe (float angle01)
         {
             moddrag::CollarHit hit;
             if (pending_.empty())
@@ -418,11 +421,22 @@ namespace osui
                 }
             }
 
+            if (! have)
+                return moddrag::CollarHit {};
+
             // Nearest is not the same as aimed at. A press on the empty stretch
             // of the ring - past the end of every band - is a press on the dial,
             // and must fall through to the dial's own drag rather than being
             // claimed here for being closer to one band than to another.
-            if (! have || best > moddrag::kCollarAimRadians)
+            //
+            // The tolerance is a length along the ring, so it has to be asked
+            // for at the radius this band is drawn at - see
+            // moddrag::collarAimRadians for why an angle will not do.
+            const auto geo = moddrag::collarOf (knob_.getLookAndFeel()
+                                                    .getSliderLayout (knob_).sliderBounds);
+            const float bandRadius = moddrag::collarLaneRadius (geo, hit.index,
+                                                               (int) pending_.size());
+            if (best > moddrag::collarAimRadians (bandRadius))
                 return moddrag::CollarHit {};
 
             return hit;

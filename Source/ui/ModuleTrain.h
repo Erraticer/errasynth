@@ -989,9 +989,42 @@ namespace osui
             // The frame bar is not placed here: it takes the strip band below,
             // with the filter's routing chips, so an oscillator's frame axis and
             // the filter's OSC1..SMP share one line (see kTrainChipH).
+            // Everything under the picture is a fixed stack of rows, so the
+            // picture is the only part that can flex - and the part that pays
+            // when one of them grows. The secondary row did grow, to give its
+            // dials the room a modulation collar needs (see kTrainSecondaryH),
+            // and the page did not grow with it. The cap is therefore computed
+            // from what the stack below actually asks for rather than being a
+            // flat constant, which keeps the trade to the columns that have the
+            // row: a column without one still caps at kPictureMaxH and its
+            // picture does not move at all.
+            //
+            // Asked for here, before the picture, because the answer is what
+            // sets the cap. Neither answer depends on the layout: the group and
+            // the column's width are both settled before anything is placed,
+            // and removeFromTop only ever takes height, never width.
+            auto& group = currentGroup();
+            auto* groupSpec = currentGroupSpec();
+            const int wantedColumns = groupSpec != nullptr ? groupSpec->columns : 0;
+            const int secondaryRows = rowsNeeded (group, r.getWidth(), wantedColumns);
+
             if (view_ != nullptr)
             {
-                const int pictureH = juce::jmin (r.getHeight(), kPictureMaxH);
+                // The secondary row grew (kTrainSecondaryH) so its dials could
+                // carry a modulation collar. The page did not grow with it and
+                // the rest of the stack is fixed, so the picture is what pays.
+                //
+                // Paying out of the cap rather than out of the column's spare
+                // room is the whole point: the group row then moves up by the 8
+                // the picture gave back while its own bottom edge stays put, and
+                // the primary row below it does not move at all. Spending the
+                // spare room instead would have pushed the primary row 2px down
+                // - small, but it would have moved a row that was already right,
+                // on columns that were already working. A column with no
+                // secondary row is not touched: its cap is still kPictureMaxH.
+                const int paid = secondaryRows > 0
+                                   ? kTrainSecondaryH - kTrainSecondaryBaseH : 0;
+                const int pictureH = juce::jmin (r.getHeight(), kPictureMaxH - paid);
 
                 // Below this the picture is a sliver; hide it and spend the room
                 // on the rows instead.
@@ -1139,10 +1172,10 @@ namespace osui
             else
                 r.removeFromTop (kTrainGroupH);
 
-            auto& group = currentGroup();
-            auto* groupSpec = currentGroupSpec();
-            const int wantedColumns = groupSpec != nullptr ? groupSpec->columns : 0;
-            const int secondaryRows = rowsNeeded (group, r.getWidth(), wantedColumns);
+            // `group`, `groupSpec`, `wantedColumns` and `secondaryRows` were
+            // settled at the top of this function: they are the same stack the
+            // picture's cap is computed from, so they have to be asked for
+            // before it is placed.
             if (secondaryRows > 0)
                 r.removeFromTop (kTrainGap);
             auto secondary = r.removeFromTop (secondaryRows * kTrainSecondaryH);
@@ -1992,8 +2025,31 @@ namespace osui
         bool dumpedDests_ = false;
 
         static constexpr int kTrainGap = 3;
-        static constexpr int kTrainPrimaryH = 46;   // dial 35 + caption 11
-        static constexpr int kTrainSecondaryH = 38; // dial 27 + caption 11
+        // The two knob rows are the same height now, and what set it is the
+        // dial's own business.
+        //
+        // A cell's budget is kKnobLabel + kKnobValue + the dial, and the dial is
+        // whatever is left over: 46 - 11 - 12 = 23. These lines used to read
+        // "dial 35" and "dial 27", which counted the caption and left the value
+        // field out of the sum - neither row ever had that much room. The
+        // secondary row was 38, which is 15 across.
+        //
+        // 15 is below the 22 that moddrag::kCollarMinDialSize asks for, and
+        // below the ~19 where collarOf() stops finding a band at all (rim falls
+        // inside hub, so there is no width to have). The WAVETABLE and UNISON
+        // groups live on that row - wave frame, frame spread, phase, random
+        // phase, the detune pair - so they published no collar and answered no
+        // drag on the ring, while the primary row answered at 23. One row of a
+        // column had the gesture and the other did not, over 8 pixels.
+        //
+        // The 8 comes out of the picture, not out of the page: the column's
+        // stack already filled its height exactly (see the cap in resized()).
+        static constexpr int kTrainPrimaryH = 46;
+        static constexpr int kTrainSecondaryH = 46;
+        // What kTrainSecondaryH measured when kPictureMaxH was set. The picture
+        // gives back the difference, on the columns that carry the row - see
+        // resized() for why it is the picture that pays.
+        static constexpr int kTrainSecondaryBaseH = 38;
         // The strip band: the filter's routing chips on the column that has
         // them, empty on the ones that do not.
         //
@@ -2103,6 +2159,15 @@ namespace osui
         // is the property the whole grid rests on. 123 + 8 = 131, and the plot
         // under the furniture grows 89 -> 97: a taller wave is the whole point
         // of taking the height off a chip strip.
+        //
+        // 2026-10-05: this is a ceiling now, not the height every picture gets.
+        // kTrainSecondaryH grew by 8 so its dials could carry a modulation
+        // collar, and a column's stack already filled the page exactly - so the
+        // picture is what hands the 8 back. resized() works the cap out from
+        // what the stack below actually asks for, which is why only a column
+        // with a secondary row gives anything up: 131 stays 131 without one and
+        // becomes 123 with one. Raising this constant will not make those
+        // pictures taller; it only lifts the ceiling they are measured against.
         static constexpr int kPictureMaxH = 131;
 
         // Space around and between the group pills. Without it the row read as
