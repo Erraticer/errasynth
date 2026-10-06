@@ -417,7 +417,7 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 
 现状：10 个踏板，顶栏是真实信号顺序（读 `effect_chain_order`，拖拽改写），每踏板一个 LED 开关。
 面是 2×2（168px），下面的**细节带**（125px）装选中踏板的整个 Layout（`c608a44`）；
-带图的踏板（`view != none`，见 F-1a/F-1b/F-1e/F-1f/F-1g/F-1d-1）先按 `kCellMaxW = 96` 封顶格宽，
+带图的踏板（`view != none`，见 F-1a/F-1b/F-1e/F-1f/F-1g/F-1d-1/F-1d-2）先按 `kCellMaxW = 96` 封顶格宽，
 右侧让出的宽度**不是常数**：`viewW = 988 − gridW − 6`，`gridW = capped × cols + 4 × (cols − 1)`，
 `cw = (988 − 4 × (cols − 1)) / cols`（`FxPedals.h:795-835`，`988` 是 1036 扣掉 44px 名牌再左右各让 2，
 且 `cw` 是 **C++ 整除**）。于是 4 列 ⇒ 586px（DIST）、5 列 ⇒ 486（FLAN）、6 列 ⇒ 386（PHAS/EQ/SHIFT）、
@@ -453,18 +453,18 @@ DELAY 7⇒286、COMP 11⇒−4），**这是这条式子唯一的验证方式**�
 
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
-| F-1 | 10/10 个效果**都没有专属可视化**（自研 `FxPedals.h` 781 行全文无曲线绘制，唯一图形是 LED） | DIST 454+136 / CHOR 249+201 / FLAN 135 / PHAS 144 / **COMP 172（可拖拽三频段）** / **EQ 162+87** / DELAY·REV 420 | 大 | P1 | 🔶 **7/10 已有**（F-1a、F-1b、F-1e、F-1f、F-1g、F-1d-1 —— 10 个踏板里 7 个有图；剩 3 个见 F-1c/F-1d） |
+| F-1 | 10/10 个效果**都没有专属可视化**（自研 `FxPedals.h` 781 行全文无曲线绘制，唯一图形是 LED） | DIST 454+136 / CHOR 249+201 / FLAN 135 / PHAS 144 / **COMP 172（可拖拽三频段）** / **EQ 162+87** / DELAY·REV 420 | 大 | P1 | 🔶 **9/10 已有**（F-1a、F-1b、F-1e、F-1f、F-1g、F-1d-1、**F-1d-2**）。★ 这一格原先写「7/10 / 只剩 3 个」，是旧账：`8e12696` 把 FLAN/PHAS 做完后没回写台账。逐一数过 `FxPedals.h:139-169` 的十行 `PedalSpec`（`FLAN`→`PedalView::comb` `:148`、`PHAS`→`PedalView::phaser` `:151`），**`SHIFT`（`:164-165`）是唯一没有 view 字段的那行** ⇒ 9 个有图。另加 DIST 的滤波响应（F-1c，与踏板本身无关） |
 | F-1a | **F.FX 的滤波响应曲线**：286×125（F.FX = 7 列，实测 `view 748 0 286 125`），落在细节带右侧，可直接拖（横 cutoff / 竖 resonance） | `distortion_section.h:42-54` | 中 | P1 | ✅ `861226c` 曲线 + `e68165a` 手势 |
 | F-1b | **DELAY / CHOR 的通带**：286×125，可直接拖（横 cutoff / 竖 spread）。两者共用 vital 的 `DelayFilterViewer`，所以一个 `FxBandResponseView` 供两个踏板 | `delay_section.h:64-93`、`delay.h:35-37` | 中 | P1 | ✅ `2b14747`（`_ws/_fx_band_view.py` 两踏板全绿） |
-| F-1c | **DIST 的滤波响应**（**不是**它的整形曲线 —— 那条是 F-1e）：图形同 F-1a，但形状不在参数里 —— `distortion_section.cpp:218-235` 的 `mix` 写死 1.0、形状来自 `filter_state_.style`（GLSL shader） | 同 F-1a | 中 | P2 | ⛔ **刻意没做**：要画就得把 shader 算式重写成软件版。⚠ 与 F-1d 的 FLAN/PHAS **同一份活儿**（`kFilterResponseVertexShader` 的 Comb/Phase 两支，`shaders.cpp:239-270`、`:472-496`）—— 移植一次，三处受益 |
-| F-1d | FLAN / PHAS / SHIFT 的专属可视化 | FLAN 135 / PHAS 144；2 列（下） | 大 | P2 | ⬜ **三个**都是 `PedalView::none` —— **不是半成品，是没开工**。堵点**各不相同**，已逐个调研（见下两行 F-1d-2/3 + F-1h） |
+| F-1c | **DIST 的滤波响应**（**不是**它的整形曲线 —— 那条是 F-1e）：图形同 F-1a，但形状不在参数里 —— `distortion_section.cpp:218-235` 的 `mix` 写死 1.0、形状来自 `filter_state_.style`（GLSL shader） | 同 F-1a | 中 | P2 | 🔶 **堵点已解开，只差接线**：原先记「要画就得把 shader 算式重写成软件版」，而那份重写**已经做完了** —— `filterdraw::combResponseDb` / `phaserResponseDb` 连同复数工具在 `Visualisers.h`（`8e12696` 搬进来、`68d1163` 把滤波器路径那套 uniform 也补齐）。DIST 的形状走的是**同一份** `kFilterResponseVertexShader`（`shaders.cpp:239-270`、`:472-496`），所以现在只差把它接进一个 DIST 用的视图，不需要再移植一次 |
+| F-1d | FLAN / PHAS / SHIFT 的专属可视化 | FLAN 135 / PHAS 144；2 列（下） | 大 | P2 | 🔶 **只剩 SHIFT**：FLAN / PHAS 已是 `PedalView::comb` / `PedalView::phaser`（`FxPedals.h:148`/`:151`，`8e12696`），驱动它们的着色器移植见 F-1d-2。SHIFT 是**设计题不是移植**，等 erra 定（见 F-1d-3） |
 | F-1d-1 | ✅ **COMP 已做**：`FxCompressorView` 三段**上下堆**、可直接拖。vital 的 `CompressorEditor` 本是**纯 CPU 算术**（quad + `getCompressedDb` 四行，`compressor_editor.cpp:705-712`），**没有 GLSL**，所以是**照抄**不是移植 | `compressor_editor.cpp:294-362`、`:705-712` | 中 | P1 | ✅ `1513613` —— 版面的堵点由上面那条**通用下探**解开（86→**78** ⇒ viewW **84**、`dial` 仍 **37**），验收 `_ws/_fx_comp_check.py` PASS（三段最差 **1.67 / 1.15 / 1.40 dB**，膝点 ≤ **0.63 dB**）。图要自己定形（vital 那张是"三段并排 + 实时电平表"，我们要的 84×125 是**竖长**的，三段**上下堆**比并排合适；电平表要 `compressor_low_input` 这类 statusOutput，可以不画） |
-| F-1d-2 | **FLAN / PHAS**：两个"shader"是**闭式复数算式**，不是逐像素着色 —— `FlangerResponse`/`PhaserResponse` 都是 `OpenGlLineRenderer`（`flanger_section.h:30`），曲线由**顶点着色器**在 `kResolution` 个点上求值后经 transform feedback 读回（`flanger_section.cpp:172-192`）。**无像素级效果、无迭代状态**，只是把同一个算式算 512 次 | `shaders.cpp:239-270`（comb）、`:472-496`（phaser）；uniform 源：`comb_filter.cpp:142-188` + `comb_filter.h:77-81`；`phaser_filter.cpp:59-73` + `phaser_filter.h:49-53` | 中 | P1 | ⬜ 移植 = **照抄成 C++ 循环**。引擎音效就调同一个 `setupFilter`（`effects/phaser.cpp:33-35` 把 feedback→kResonance、blend→kPassBlend、cutoff→kMidiCutoff）⇒ **图与声音同源**，不是两套近似。地方已有：FLAN **486**、PHAS **386**。⚠ 两条 y 轴不同：shader 用 `kMinDb = −30 / kMaxDb = 20`（`shaders.cpp:51-52`），`fxview` 用 −48..24 ⇒ 要么另配一套 `yForDb`，要么折算 |
+| F-1d-2 | **FLAN / PHAS**：两个"shader"是**闭式复数算式**，不是逐像素着色 —— `FlangerResponse`/`PhaserResponse` 都是 `OpenGlLineRenderer`（`flanger_section.h:30`），曲线由**顶点着色器**在 `kResolution` 个点上求值后经 transform feedback 读回（`flanger_section.cpp:172-192`）。**无像素级效果、无迭代状态**，只是把同一个算式算 512 次 | `shaders.cpp:239-270`（comb）、`:472-496`（phaser）；uniform 源：**滤波器路径**是 `filter_response.cpp:429-445`（comb）/ `:528-538`（phaser），**效果器路径**是 `comb_filter.cpp:142-196` + `comb_filter.h:77-81` / `phaser_filter.cpp:59-73` + `phaser_filter.h:49-53` —— 两条路径给的数**不一样**，别混用 | 中 | P1 | ✅ `8e12696`（FLAN/PHAS 两个踏板）+ `68d1163`（把**滤波器**路径的 uniform 也补齐，供 F-1h 用）。两条路径的差别已写进 `filterdraw::combFilterUniforms` / `phaserFilterUniforms` 的注释，验收 `_ws/_fx_comb_phas_shot.py` / `_ws/_fh_filter_model_shot.py` 全绿 |
 | F-1d-3 | **SHIFT**：vital **没有**频移器的响应图，得自己设计 | 无 | 中 | P2 | ⬜ 地方已有 **386px**。⚠ **本行旧账的算式是错的**（把存储值 log2 与端口 Hz 混用）：`frequency_shifter_range` 在**参数面 / 控制口 / 我们 UI 上都存 log2(Hz)** —— `kExponential` ⇒ `ExponentialScale(min,max,2.0f)` 把 `pow(2,·)` 接到端口（`synth_module.cpp:130-134` + `operators.h:622`），显示层同样 `powf(2,·)`（`value_bridge.h:143`、`synth_slider.cpp:183,455`）；而模块的 `kRange` **端口**才是 Hz（`frequency_shifter.h:69-70` "Hz of shift at \|kShift\| = 1"）⇒ **整条链只换算一次**。正确式子：`shift_hz = clamp(shift,−1,1) × 2^clamp(range_stored, −3.321928, 14.287712)`（min/max/default 恰是 log2(0.1 Hz / 20 kHz / 1024 Hz)，`list` 实测）。`width`/`direction` 决定右声道被拉向镜像那侧多少：`mirrored = shift_hz × (1 − 2·width)`，`direction > 0.5` 时 L/R 对调（`frequency_shifter.cpp:255-259`）。**建议（已给 erra）**：**不画**那条"频谱平移"的谐波梳 —— 引擎里没有频谱，那是我们自编的理想图，违背"图与声音同源"；改画**双声道那一对**（`L = shift_hz` / `R = mirrored`），正好把 width/direction 这两个"从标签看不出含义"的旋钮摊开。**设计题、不是移植，等 erra 定** |
 | F-1e | **DIST 的传递曲线**：586×125，可直接拖（竖直 = drive，且**只有**这一根轴，因为图的横轴是波形而不是参数）。六个整形器逐行照抄 vital 的 `getDrivenValue`，**驱动器标度**也照抄 `getDriveValue` —— bitCrush 的 drive 是步长、downSample 是周期，各自刻度不同，所以画的是 shaper 本身而不是它的近似 | `synthesis/effects/distortion.cpp:78-93`、`distortion.h:44-85` | 中 | P1 | ✅ `80168ce`（`_ws/_fx_views3.py` DIST 全绿：type 0→4 重画 5122px / 同 type 写两次 0px；横拖 0 条手势行、画面 0px；竖拖 6 事件逐条对上） |
 | F-1f | **EQ 的三段堆栈**：386×125，可直接拖（按**最近手柄**取段，横 cutoff / 竖 gain）。mode 开关的语义按 vital 挂按钮的位置取：低段 ⇒ 12dB 高通、中段 ⇒ **notch**、高段 ⇒ 12dB 低通 | `equalizer_section.cpp:45-64,280-289` | 中 | P1 | ✅ `80168ce`（三条 band 自报 hz 与参数逐个一致；mode 0→1 重画 1176px；按在 band 1 上抓的就是 band 1） |
 | F-1g | **REV 的两条 shelf**：286×125，同样可拖。vital 交给 `EqualizerResponse` 的**只有**两条 shelf（`reverb_pre_*` 不进图），所以是两条对角、不是四个角；两个 shelf 增益都是 −6..0（只衰减） | `reverb_section.cpp:81-82` | 中 | P1 | ✅ `80168ce` |
-| F-1h | ⚠ **不在 FX 页，但同一份算式**：OSC 的合并 FILTER 列把滤波器设成 **Comb** 或 **Phase** 时，画出来的曲线是**错的**（不是近似） | 见右 | 小 | P1 | ⬜ `filterdraw::magnitudeDb`（`Visualisers.h:4123-4146`）里 `case Kind::comb: num = abs(sin(pi·w/2))`（`:4138`）是**编出来的**，不是 vital 的梳状反馈网络；而 **`phaser` 连分支都没有** ⇒ 落到 `default: num = 1.0`（`:4139`）⇒ `db = −20·log10(denom)` = 一个**谐振低通峰**，而相位器其实是一排**陷波**。可达：`kindFor` 在 model 6/7 返回这两个 Kind（`:4104-4105`），`numModels() = 8`（`:4060`）对上 `vital::constants::kNumFilterModels`（`synth_constants.h:129-139`）。**F-1d-2 那份移植做完，这两支一并换掉** |
+| F-1h | ⚠ **不在 FX 页，但同一份算式**：OSC 的合并 FILTER 列把滤波器设成 **Comb** 或 **Phase** 时，画出来的曲线是**错的**（不是近似） | 见右 | 小 | P1 | ✅ `68d1163`（原缺陷：`filterdraw::magnitudeDb`（`Visualisers.h:4123-4146`）里 `case Kind::comb: num = abs(sin(pi·w/2))` 是**编出来的**，不是 vital 的梳状反馈网络；而 **`phaser` 连分支都没有** ⇒ 落到 `default: num = 1.0` ⇒ 一个谐振低通峰，而相位器其实是一排**陷波**。可达：`kindFor` 在 model 6/7 返回这两个 Kind，`numModels() = 8` 对上 `vital::constants::kNumFilterModels`）。**两处手绘已删，改由 `filterdraw::combResponseDb`/`phaserResponseDb` 求值**。★ 顺带修掉一个更宽的 bug：合并列的 `FilterResponseView(p, int)` 从不初始化 `secondParam_` ⇒ 拼出 `filter_1_`（引擎不认识的名字）⇒ **所有模型、所有风格的 resonance 一直在按 0 画**，不只是 Comb/Phase。验收 `_ws/_fh_filter_model_shot.py` 7 用例 ALL PASS（uniform 容差 5e-3；可分辨列中位误差 0.14–0.86 dB；升 24 半音预测 +77.3px / 实测 +77px） |
 | F-2 | 116 个参数里 **76 个在 UI 上完全没有入口** | vital 每踏板全参数可及 | 中 | P1 | ✅ `c608a44` 细节带上屏，借 `addChildComponent` 复用 `fullCells_` ⇒ **116 个全部可达**（最宽的 COMP 19 参数 = 11 列，容量 22，无需分段选择器） |
 
 已对齐：116 个参数**逐个存在**，`named-but-absent: 0`。DIST 的 `amount/phase/spread` vital 自己也不摆；COMP 的 `low_band_unused`、DELAY 的 `delay_time` 是废弃/迁移名，本 build 不创建。
@@ -486,15 +486,34 @@ EQ 最差 **0.8px**（533/571 列）、REV **0.7px**（395/421）、DIST **1.7px
 
 ## MATRIX 页
 
-现状：64 行 × 5 控件（amount / power / bipolar / stereo / bypass），视口滚动，空槽折叠。
+现状（`29d5bf1` 版）：槽位仍是 64 行 × 5 控件（amount / power / bipolar / stereo / bypass），
+但**版面照 vital 重排过**（`modulation_matrix.cpp:379-414`）：
+列序 `# / SOURCE / BIPOLAR / STEREO / BYPASS / POWER / AMOUNT / DESTINATION`，
+源与目标各占固定 **20%**（实测 1060 逻辑宽下各 209px），**amount 拿中间剩下的全部**
+（434px）并且是**条形不是旋钮** —— 一格旋钮要 11px 标题 + 12px 读数才轮到表盘
+（`ErraSynthTheme.h:204-221`），在 34px 的行里放不下，读数会溢到下一行去。
+表头与每一行共用同一个 `columnsFor` lambda，两者不可能对不上；行里的 `→` 列删掉了
+（源在行头、目标在行尾，箭头指向的地方什么都没有）。
+
+行数按 vital 的 `checkNumModulationsShown`（`:976-994`）：空表 1 行，否则最后一条连接 +2，
+其余 `setVisible(false)` 而不是画短 —— 原先铺满 64 行，13 条 `--  empty` 堆在几条真连接下面。
+实测：空表 1 行、6 条连接的表 7 行。
+
+三个开关各有记号（`ControlSwitch` 的 `SwitchMark`）：bipolar 是箭头图形
+（`paths.h:577-599`）、stereo 是 `L/R`、bypass 是描边圆+斜杠。三种记号在两种状态下都画，
+状态只由颜色表示。★ bypass 的记号改过一版：第一版直接画 U+2298 字符，实测 on 状态只有
+**6** 个 accent 像素，而 bipolar 箭头有 **112** —— 一行里最不显眼的偏偏是正开着的开关；
+改成同粗细描边后是 **372**，三个记号墨量才拉平。
 
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
-| M-1 | 行内**不能指派**源与目标 —— `src`/`dst` 是只读 `juce::Label`（`ErraSynthEditor.cpp:565-568`），建线唯一途径是从 dock 拖到目标控件 | `modulation_matrix.cpp:328/336` 两个 `ModulationSelector` 下拉（vital 的主要建线方式） | 小~中 | P1 | ⬜ |
-| M-2 | 没有 **modulated remap 曲线**编辑（vital 有 `grid_size_x/y` + 涂改曲线 + `MOD REMAP n`）—— 这些不是引擎参数而是引擎状态，**引擎支持**（`synthesis/modules/modulation_connection_processor.h:48-50` `processAudioRateRemapped`） | `modulation_matrix.cpp` | 中 | P1 | ⬜ |
-| M-3 | 没有实时调制读数（vital `ModulationMeterReadouts` + 每行 meter） | `modulation_manager.cpp:403/511` | 小 | P2 | ⬜ |
+| M-1 | 行内**不能指派**源与目标 —— `src`/`dst` 是只读 `juce::Label`（`ErraSynthEditor.cpp:565-568`），建线唯一途径是从 dock 拖到目标控件 | `modulation_matrix.cpp:328/336` 两个 `ModulationSelector` 下拉（vital 的主要建线方式） | 小~中 | P1 | ⬜ **本轮刻意没做**（erra 定：这一轮只治丑，不搬下拉） |
+| M-2 | 没有 **modulated remap 曲线**编辑（vital 有 `grid_size_x/y` + 涂改曲线 + `MOD REMAP n`）—— 这些不是引擎参数而是引擎状态，**引擎支持**（`synthesis/modules/modulation_connection_processor.h:48-50` `processAudioRateRemapped`） | `modulation_matrix.cpp` | 中 | P1 | ⬜ **本轮刻意没做** |
+| M-3 | 没有实时调制读数（vital `ModulationMeterReadouts` + 每行 meter） | `modulation_manager.cpp:403/511` | 小 | P2 | ⬜ **本轮刻意没做**（但 `AmountBar` 已经会显示被驱动值 + 画 base 刻度，meter 的地基在了） |
 
 已对齐：320 个控件全接（64 行 × 5）；旋钮上的调制环有（`ControlWidgets.h:345`）。
+⚠ 但**只有 `KnobCell` 调用了** `paintModulationRing` / `makeModRing` / `setCollarHandlers`
+⇒ 下拉 / 开关 / 量化格被调制后在屏上是**没有记号**的（见技能「交互层现状」）。
 
 ---
 
