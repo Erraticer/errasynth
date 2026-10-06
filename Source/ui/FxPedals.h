@@ -83,14 +83,17 @@ namespace fxpedals
 
     // Which picture a pedal brings into the detail band, if any. A picture is
     // for a pedal whose subject is a shape rather than a row of numbers: its
-    // knobs are the whole of it otherwise. The two kinds are the two ways vital
-    // draws a filter - an idealised section, and the pass band a delay's filter
-    // makes out of two corners.
+    // knobs are the whole of it otherwise. The four kinds are the four ways
+    // vital draws one - an idealised filter section, the pass band a delay's
+    // filter makes out of two corners, a stack of bands summed into one line,
+    // and a shaper's transfer curve.
     enum class PedalView
     {
         none,
         response,   // FilterResponseView: the shape a filter section makes
-        band        // FxBandResponseView: the pass band a delay/chorus filter makes
+        band,       // FxBandResponseView: the pass band a delay/chorus filter makes
+        sections,   // FxSectionStackView: an EQ's three bands, or a reverb's two shelves
+        shape       // FxDistortionView: what a distortion does to a wave
     };
 
     struct PedalSpec
@@ -106,6 +109,12 @@ namespace fxpedals
         // detail band gives it a rectangle beside the grid. `none` on the rest:
         // a curve needs something to be a curve *of*.
         PedalView view = PedalView::none;
+        // `sections`: whether that stack is the reverb's two shelf pairs rather
+        // than the EQ's three full bands. A flag rather than a list because the
+        // two stacks are fixed and named in one place, in the view that draws
+        // them - and because the list is not a *choice* the pedal makes, it is
+        // which pedal it is.
+        bool viewShelves = false;
         const char* viewPrefix = nullptr;
         // The parameter the picture's vertical axis means, as the **suffix** the
         // views append to `viewPrefix` - `"resonance"` under `"filter_fx_"`, a
@@ -113,6 +122,10 @@ namespace fxpedals
         // assumed because the same picture stands behind different pairs. A full
         // parameter name here reads back as a constant and takes no writes: the
         // composed name is one the engine has never heard of.
+        //
+        // Unused by `sections` and `shape`: a stack names all of its bands
+        // itself, and a transfer curve's axes are the wave rather than two
+        // parameters, so neither has a suffix to take.
         const char* viewSuffix = nullptr;
     };
 
@@ -120,10 +133,11 @@ namespace fxpedals
     {
         static const std::vector<PedalSpec> specs = {
             { "DIST",  "distortion",        "distortion_",        kAccentDistort, distortionLayout,
-              { "distortion_drive", "distortion_mix", "distortion_filter_cutoff", "distortion_filter_resonance" } },
+              { "distortion_drive", "distortion_mix", "distortion_filter_cutoff", "distortion_filter_resonance" },
+              PedalView::shape },
             { "CHOR",  "chorus",            "chorus_",            kAccentFx,      chorusLayout,
               { "chorus_frequency", "chorus_feedback", "chorus_voices", "chorus_dry_wet" },
-              PedalView::band, "chorus_", "spread" },
+              PedalView::band, false, "chorus_", "spread" },
             { "FLAN",  "flanger",           "flanger_",           kAccentFx,      flangerLayout,
               { "flanger_frequency", "flanger_feedback", "flanger_mod_depth", "flanger_dry_wet" } },
             { "PHAS",  "phaser",            "phaser_",            kAccentFx,      phaserLayout,
@@ -131,17 +145,19 @@ namespace fxpedals
             { "COMP",  "compressor",        "compressor_",        kAccentComp,    compressorLayout,
               { "compressor_attack", "compressor_release", "compressor_mix", "compressor_enabled_bands" } },
             { "EQ",    "eq",                "eq_",                kAccentEq,      equalizerLayout,
-              { "eq_low_gain", "eq_band_gain", "eq_high_gain", "eq_band_cutoff" } },
+              { "eq_low_gain", "eq_band_gain", "eq_high_gain", "eq_band_cutoff" },
+              PedalView::sections },
             { "DELAY", "delay",             "delay_",             kAccentDelay,   delayLayout,
               { "delay_frequency", "delay_feedback", "delay_dry_wet", "delay_filter_cutoff" },
-              PedalView::band, "delay_filter_", "spread" },
+              PedalView::band, false, "delay_filter_", "spread" },
             { "REV",   "reverb",            "reverb_",            kAccentReverb,  reverbLayout,
-              { "reverb_decay_time", "reverb_size", "reverb_stereo_width", "reverb_dry_wet" } },
+              { "reverb_decay_time", "reverb_size", "reverb_stereo_width", "reverb_dry_wet" },
+              PedalView::sections, true },
             { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentFx,      frequencyShifterLayout,
               { "frequency_shifter_shift", "frequency_shifter_feedback", "frequency_shifter_width", "frequency_shifter_dry_wet" } },
             { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFx,      filterFxLayout,
               { "filter_fx_cutoff", "filter_fx_resonance", "filter_fx_drive", "filter_fx_mix" },
-              PedalView::response, "filter_fx_", "resonance" },
+              PedalView::response, false, "filter_fx_", "resonance" },
         };
         return specs;
     }
@@ -309,15 +325,45 @@ namespace fxpedals
             // used vital already knows it.
             if (spec_.view != fxpedals::PedalView::none)
             {
-                const std::string prefix (spec_.viewPrefix);
-                const std::string second (spec_.viewSuffix);
-                if (spec_.view == fxpedals::PedalView::response)
-                    view_ = std::make_unique<FilterResponseView> (p, prefix, second);
-                else
-                    view_ = std::make_unique<FxBandResponseView> (p, spec_.accent, prefix,
-                                                                  std::string (spec_.prefix),
-                                                                  second);
-                view_->setEditable (true);
+                // The three names are composed here rather than at each use, but
+                // only the first and third are ever null-safe by construction:
+                // `viewPrefix` and `viewSuffix` are set on the two kinds drawn
+                // from a filter section and are null on the stack and the shaper,
+                // which name their own parameters. A std::string built from a
+                // null pointer is **not** an empty string - it is undefined, and
+                // reading these two straight is what segfaulted the editor the
+                // moment a pedal with no view prefix was given a picture.
+                const std::string prefix (spec_.viewPrefix != nullptr ? spec_.viewPrefix : "");
+                const std::string second (spec_.viewSuffix != nullptr ? spec_.viewSuffix : "");
+                const std::string gate (spec_.prefix);
+
+                switch (spec_.view)
+                {
+                    case fxpedals::PedalView::response:
+                        view_ = std::make_unique<FilterResponseView> (p, prefix, second);
+                        break;
+                    case fxpedals::PedalView::band:
+                        view_ = std::make_unique<FxBandResponseView> (p, spec_.accent, prefix,
+                                                                      gate, second);
+                        break;
+                    case fxpedals::PedalView::sections:
+                        // The gate is the pedal's own prefix here, not a view
+                        // prefix: a stack names all of its bands and the only
+                        // thing it needs from the spec is which effect has to be
+                        // running for the readouts to mean anything.
+                        view_ = std::make_unique<FxSectionStackView> (p, spec_.accent, gate,
+                                                                      spec_.viewShelves);
+                        break;
+                    case fxpedals::PedalView::shape:
+                        view_ = std::make_unique<FxDistortionView> (p, spec_.accent, gate);
+                        break;
+                    case fxpedals::PedalView::none:
+                    default:
+                        break;
+                }
+
+                if (view_ != nullptr)
+                    view_->setEditable (true);
             }
 
             setTooltip (juce::String (spec.title)

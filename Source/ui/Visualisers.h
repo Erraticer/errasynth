@@ -4144,6 +4144,42 @@ namespace osui
                 db *= 2.0;                       // 24dB is two of the same section
             return db;
         }
+
+        // A shelf, in dB, as a function of `w` - the frequency as a fraction of
+        // the corner. Flat on the far side, `gainDb` on the near one:
+        //
+        //   lowShelf    |H|^2 = (w^2 + A^2) / (w^2 + 1)      A at dc, 1 at infinity
+        //   highShelf   |H|^2 = (A^2 w^2 + 1) / (w^2 + 1)    1 at dc, A at infinity
+        //
+        // First order, so the transition is gentle. A caller wanting the steeper
+        // shelf an SVF makes asks for half the gain twice: the slope doubles and
+        // the plateau still lands exactly on the knob, because two half-gains in
+        // series is the gain. That is what the EQ and the reverb's own shelves
+        // do - measured, it puts the plateau on the knob to 0.00 dB.
+        inline double shelfDb (bool lowSide, double w, double gainDb)
+        {
+            const double a = std::pow (10.0, gainDb / 20.0);
+            const double w2 = w * w;
+            const double num = lowSide ? (w2 + a * a) : (a * a * w2 + 1.0);
+            return 10.0 * std::log10 (juce::jmax (1.0e-9, num / (w2 + 1.0)));
+        }
+
+        // A bell - a peaking section - in dB. The analogue prototype puts A/Q in
+        // the numerator where the denominator carries 1/(A*Q), so the response is
+        // exactly `gainDb` at w = 1 and exactly 0 at both ends whatever the
+        // width; `A = 10^(gainDb/40)` is what makes that come out, where a plain
+        // A would put twice the knob on the centre.
+        inline double peakDb (double w, double gainDb, double q)
+        {
+            const double a = std::pow (10.0, gainDb / 40.0);
+            const double qq = juce::jmax (0.05, q);
+            const double real = 1.0 - w * w;
+            const double numImag = w * a / qq;
+            const double denImag = w / (a * qq);
+            const double num = std::sqrt (real * real + numImag * numImag);
+            const double den = std::sqrt (real * real + denImag * denImag);
+            return 20.0 * std::log10 (juce::jmax (1.0e-9, num / juce::jmax (1.0e-9, den)));
+        }
     }
 
     // ---- what a filter control is worth right now ---------------------------
@@ -4321,16 +4357,27 @@ namespace osui
         // anything else reading the parameter all see one number. `plot` is the
         // rectangle the hand is on, and its two edges are the ends of the
         // travel.
+        //
+        // A picture may have only one axis: the distortion's transfer curve
+        // reads its input along the plot and its output up it, so neither is a
+        // parameter and the only thing there is to pull is the drive. Naming
+        // one axis and leaving the other empty is how that is said - `nudge`
+        // would refuse an empty name anyway, but only by falling through a
+        // lookup that is not meant to be asked, which is a thinner guarantee
+        // than a check.
         inline bool apply (const Axes& ax, juce::Point<int> delta,
                            juce::Rectangle<float> plot, ErraSynthAudioProcessor& proc)
         {
             const float w = juce::jmax (1.0f, plot.getWidth());
             const float h = juce::jmax (1.0f, plot.getHeight());
 
-            bool moved = fxview::nudge (proc, ax.across,
-                                        (float) delta.x * fxview::rangeOf (ax.across) / w);
-            moved = fxview::nudge (proc, ax.down,
-                                   -(float) delta.y * fxview::rangeOf (ax.down) / h) || moved;
+            bool moved = false;
+            if (! ax.across.empty())
+                moved = fxview::nudge (proc, ax.across,
+                                       (float) delta.x * fxview::rangeOf (ax.across) / w);
+            if (! ax.down.empty())
+                moved = fxview::nudge (proc, ax.down,
+                                       -(float) delta.y * fxview::rangeOf (ax.down) / h) || moved;
             return moved;
         }
     }
@@ -5085,6 +5132,646 @@ namespace osui
         std::string prefix_;
         std::string gatePrefix_;
         std::string secondParam_;
+        Settings shown_;
+        fxdrag::Pull pull_;
+    };
+
+    // ---- an equaliser's worth of corners ------------------------------------
+    //
+    //  Vital draws its EQ as one curve with three whole bands behind it
+    //  (editor_components/equalizer_response.cpp:450-470): each band's cutoff,
+    //  resonance and gain go into computeFilterCoefficients() and the three come
+    //  out as the single line drawResponse() paints. It is also the class vital
+    //  hands its *reverb* - the same picture, set up with two shelf pairs
+    //  instead of three full bands (reverb_section.cpp:79-83). So this is one
+    //  picture with a stack behind it and two pedals that differ only in which
+    //  stack, not two classes.
+    //
+    //  What a band's `mode` switch does is vital's too, read off the buttons it
+    //  hangs them on (equalizer_section.cpp:45-64, :280-289): the low band
+    //  toggles to a 12dB high-pass, the middle one to a notch, the high band to
+    //  a 12dB low-pass - and the shelf each replaces is the side it sits on.
+    //
+    //  The curve is the **sum of the bands' dB**, which is how a band display is
+    //  read: exact where the bands are apart, and the same answer vital's shader
+    //  gives by summing its three amounts.
+    class FxSectionStackView : public EngineView
+    {
+    public:
+        // `reverbShelves` picks the stack: two shelf pairs standing over a
+        // reverb's low and high shelf controls, or the EQ's three full bands.
+        // Named for which pedal rather than for the shape because what separates
+        // them is the parameters behind the picture, not the picture.
+        FxSectionStackView (ErraSynthAudioProcessor& proc, Accent accent,
+                            const std::string& gatePrefix, bool reverbShelves)
+            : EngineView (proc, accent),
+              gatePrefix_ (gatePrefix),
+              name_ (reverbShelves ? "reverb" : "eq")
+        {
+            setCaptionVisible (false);
+            setTooltip (reverbShelves
+                            ? "The reverb's own low and high shelf, from their settings"
+                            : "This effect's three bands, from their own settings");
+            buildBands (reverbShelves);
+            syncFromEngine();
+        }
+
+        // The whole picture is draggable and the grab decides what moves: the
+        // press picks the band whose handle is nearest, and the travel then
+        // moves that band's corner and its gain. That is vital's own EQ gesture -
+        // it remembers the band it caught and drags it
+        // (equalizer_response.cpp:371-385) - minus the separate band selector
+        // vital needs, because the grid beside this picture already reaches
+        // every one of these parameters by name.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Band shape - drag a handle sideways to move its corner,"
+                               " up and down for its gain",
+                               "The bands, from their own settings");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            pull_.begin (e);
+            grabbed_ = nearestBand (e.position.toFloat());
+            repaint();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
+                return;
+            if (grabbed_ < 0 || grabbed_ >= (int) bands_.size())
+                return;
+
+            // The band under the hand borrows both axes: sideways its corner,
+            // up and down its gain. `gain` is the vertical axis here rather than
+            // the second knob some other picture reads, because that is what a
+            // band handle means.
+            const Band& b = bands_[(size_t) grabbed_];
+            const fxdrag::Axes ax { b.prefix + "cutoff", b.prefix + "gain" };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
+                return;
+
+            syncFromEngine();
+
+            // The gesture, not only its outcome: a drag that changed nothing and
+            // a drag that never arrived look the same from outside, and the
+            // arithmetic is only checkable against the travel the app measured.
+            if (moddrag::traceEnabled())
+            {
+                const float w = juce::jmax (1.0f, plot_.getWidth());
+                const float h = juce::jmax (1.0f, plot_.getHeight());
+                moddrag::trace ("stackdrag  " + juce::String (name_)
+                                + "  band " + juce::String (grabbed_)
+                                + "  dx " + juce::String (delta.x)
+                                + "  dy " + juce::String (delta.y)
+                                + "  w " + juce::String ((int) w)
+                                + "  h " + juce::String ((int) h)
+                                + "  cutoff " + juce::String (engineRawValue (proc_, b.prefix + "cutoff"), 2)
+                                + "  gain " + juce::String (engineRawValue (proc_, b.prefix + "gain"), 3));
+            }
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            // One line per band, published before the early return so a test can
+            // read every number the curve is drawn from on every tick.
+            if (moddrag::traceEnabled() && isShowing())
+                for (size_t i = 0; i < s.bands.size(); ++i)
+                    moddrag::trace ("fxstack  " + juce::String (name_)
+                                    + "  band " + juce::String ((int) i)
+                                    + "  hz " + juce::String (s.bands[i].hz(), 2)
+                                    + "  gain " + juce::String (s.bands[i].gain, 3)
+                                    + "  mode " + juce::String (s.bands[i].mode ? 1 : 0)
+                                    + "  reso " + juce::String (s.bands[i].reso, 4)
+                                    + "  on " + juce::String (s.on ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            // The same decade grid and 0dB line every other frequency picture on
+            // this page is read against, so the band means one thing here.
+            g.setColour (osui::kBody.withAlpha (0.18f));
+            for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
+                g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), r.getBottom());
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0), r.getX(), r.getRight());
+
+            const juce::Path p = buildCurve (r, shown_);
+
+            if (! shown_.on)
+            {
+                g.setColour (osui::kOffText.withAlpha (0.55f));
+                g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+                g.setColour (accent_.base.withAlpha (0.75f));
+                g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                            juce::PathStrokeType::rounded));
+                return;
+            }
+
+            juce::Path filled (p);
+            filled.lineTo (r.getRight(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (0.14f));
+            g.fillPath (filled);
+            g.setColour (accent_.base.withAlpha (0.28f));
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+            g.setColour (accent_.base);
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+
+            // A handle per band, at its corner and at the gain its knob holds, so
+            // the marker and the number cannot come apart. The one under the hand
+            // is drawn larger with a ring - vital's own mark for the dragged band
+            // (equalizer_response.cpp:243-267), in this page's colours.
+            for (size_t i = 0; i < shown_.bands.size(); ++i)
+            {
+                const BandSettings& bs = shown_.bands[i];
+                const float hx = fxview::xForHz (r, (double) bs.hz());
+                const float hy = fxview::yForDb (r, (double) bs.gain);
+                const bool held = (int) i == grabbed_;
+                const float radius = held ? 4.6f : 3.4f;
+
+                g.setColour (accent_.tip);
+                g.fillEllipse (hx - radius, hy - radius, radius * 2.0f, radius * 2.0f);
+                if (held)
+                {
+                    g.setColour (accent_.base);
+                    g.drawEllipse (hx - radius - 2.5f, hy - radius - 2.5f,
+                                   (radius + 2.5f) * 2.0f, (radius + 2.5f) * 2.0f, 1.4f);
+                }
+            }
+        }
+
+    private:
+        // One band of the stack. `prefix` is a whole parameter prefix and not a
+        // suffix: a band carries four parameters and the three bands of an EQ are
+        // three unrelated names, so there is nothing for a suffix to hang off.
+        // `lowSide` says which shelf the mode switch replaces, `middle` marks the
+        // band whose switch is a notch.
+        struct Band
+        {
+            std::string prefix;
+            bool lowSide = true;
+            bool middle = false;
+            // Whether the engine has these two at all. Asked once, where the
+            // stack is built: it is a property of the name.
+            bool hasReso = false;
+            bool hasMode = false;
+        };
+
+        struct BandSettings
+        {
+            float note = 60.0f;      // the corner, as the MIDI note the engine uses
+            float gain = 0.0f;
+            float reso = 0.0f;
+            bool mode = false;
+            bool hasMode = false;
+            bool lowSide = true;
+            bool middle = false;
+
+            float hz() const
+            {
+                return (float) (8.175798915643707 * std::pow (2.0, (double) note / 12.0));
+            }
+
+            bool sameAs (const BandSettings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (note, o.note) && near (gain, o.gain) && near (reso, o.reso)
+                    && mode == o.mode;
+            }
+        };
+
+        struct Settings
+        {
+            std::vector<BandSettings> bands;
+            bool on = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                if (on != o.on || bands.size() != o.bands.size())
+                    return false;
+                for (size_t i = 0; i < bands.size(); ++i)
+                    if (! bands[i].sameAs (o.bands[i]))
+                        return false;
+                return true;
+            }
+        };
+
+        void buildBands (bool reverbShelves)
+        {
+            auto add = [this] (const char* prefix, bool lowSide, bool middle)
+            {
+                Band b;
+                b.prefix  = prefix;
+                b.lowSide = lowSide;
+                b.middle  = middle;
+                b.hasReso = detailsFor (b.prefix + "resonance") != nullptr;
+                b.hasMode = detailsFor (b.prefix + "mode") != nullptr;
+                bands_.push_back (b);
+            };
+
+            if (reverbShelves)
+            {
+                add ("reverb_low_shelf_",  true,  false);
+                add ("reverb_high_shelf_", false, false);
+            }
+            else
+            {
+                add ("eq_low_",  true,  false);
+                add ("eq_band_", true,  true);
+                add ("eq_high_", false, false);
+            }
+        }
+
+        Settings read() const
+        {
+            Settings s;
+            s.on = fxview::running (proc_, gatePrefix_);
+
+            for (const Band& b : bands_)
+            {
+                BandSettings bs;
+                bs.note    = fxview::liveValue (proc_, gatePrefix_, b.prefix + "cutoff");
+                bs.gain    = fxview::liveValue (proc_, gatePrefix_, b.prefix + "gain");
+                bs.lowSide = b.lowSide;
+                bs.middle  = b.middle;
+                bs.hasMode = b.hasMode;
+
+                // Driven while the effect runs, the knob's own value while it
+                // does not - fxview::liveValue's reasoning, and the reason
+                // gatePrefix_ is an argument at all.
+                if (b.hasReso)
+                    bs.reso = juce::jlimit (0.0f, 1.0f,
+                                            fxview::liveValue (proc_, gatePrefix_, b.prefix + "resonance"));
+
+                // A switch is picked, not swept, so it stays raw.
+                bs.mode = b.hasMode && engineRawValue (proc_, b.prefix + "mode") >= 0.5f;
+                s.bands.push_back (bs);
+            }
+            return s;
+        }
+
+        static double bandDb (const BandSettings& bs, double hz)
+        {
+            const double w = hz / juce::jmax (1.0, (double) bs.hz());
+            const double q = 0.5 + (double) bs.reso * 9.5;
+
+            // The switch is on: the band stops being a shelf and becomes the
+            // filter vital hangs that switch on. The gain is not folded in - a
+            // 12dB high-pass has nothing for a gain to lift - and a notch is
+            // floored so its depth reads as a notch rather than as the bottom of
+            // the window.
+            if (bs.hasMode && bs.mode)
+            {
+                if (bs.middle)
+                    return juce::jmax (-30.0, filterdraw::magnitudeDb (filterdraw::Kind::notch, w, q, 1));
+                return filterdraw::magnitudeDb (bs.lowSide ? filterdraw::Kind::high
+                                                           : filterdraw::Kind::low, w, q, 1);
+            }
+
+            if (bs.middle)
+                return filterdraw::peakDb (w, (double) bs.gain, q);
+
+            // Half the gain twice: twice the slope of a single first-order
+            // corner, and the plateau still lands exactly on the knob.
+            return 2.0 * filterdraw::shelfDb (bs.lowSide, w, (double) bs.gain * 0.5);
+        }
+
+        static juce::Path buildCurve (juce::Rectangle<float> r, const Settings& s)
+        {
+            juce::Path p;
+            const int steps = juce::jmax (32, (int) r.getWidth());
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = (double) i / (double) steps;
+                const double hz = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t);
+
+                double db = 0.0;
+                for (const BandSettings& bs : s.bands)
+                    db += bandDb (bs, hz);
+
+                const float x = fxview::xForHz (r, hz);
+                const float y = fxview::yForDb (r, db);
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+            return p;
+        }
+
+        // Which band the hand is on: the nearest handle, within a grab radius
+        // that scales with the picture rather than being a pixel count, so the
+        // same gesture works on a 286px band and a 586px one.
+        int nearestBand (juce::Point<float> at) const
+        {
+            int best = -1;
+            float bestDistance = 0.0f;
+            const float grab = juce::jmax (10.0f, plot_.getHeight() * 0.22f);
+
+            for (size_t i = 0; i < shown_.bands.size(); ++i)
+            {
+                const float hx = fxview::xForHz (plot_, (double) shown_.bands[i].hz());
+                const float hy = fxview::yForDb (plot_, (double) shown_.bands[i].gain);
+                const float d = std::hypot (at.x - hx, at.y - hy);
+                if (d <= grab && (best < 0 || d < bestDistance))
+                {
+                    bestDistance = d;
+                    best = (int) i;
+                }
+            }
+            return best;
+        }
+
+        std::string gatePrefix_;
+        std::string name_;          // "eq" or "reverb", for the traces
+        std::vector<Band> bands_;
+        Settings shown_;
+        fxdrag::Pull pull_;
+        int grabbed_ = -1;
+    };
+
+    // ---- what the distortion does to a wave ---------------------------------
+    //
+    //  Vital's DistortionViewer (distortion_section.cpp:30-86) plots the
+    //  transfer curve: the input swept across the plot, the shaper's answer up
+    //  it. It is also the one FX picture vital lets you pull, the vertical travel
+    //  being the drive (distortion_section.cpp:92-102) - and the only one whose
+    //  two axes are not two parameters, which is why its gesture is single-axis.
+    //
+    //  The six shapers are vital::Distortion's, taken line for line from
+    //  synthesis/effects/distortion.cpp:31-93, and so is the drive each one
+    //  measures the knob on: four read it as dB, a bit crush reads it as a step
+    //  size and a downsample as a period, and those two have their own scales
+    //  (distortion.h:55-85). Taken rather than approximated, because a picture of
+    //  a shaper that is not the shaper is worse than no picture.
+    //
+    //  `type` reaches the engine as the distortion's own type control
+    //  (synthesis/modules/distortion_module.cpp:35-41), so the six indices here
+    //  are vital's order and not a renumbering.
+    class FxDistortionView : public EngineView
+    {
+    public:
+        FxDistortionView (ErraSynthAudioProcessor& proc, Accent accent,
+                          const std::string& gatePrefix)
+            : EngineView (proc, accent), gatePrefix_ (gatePrefix)
+        {
+            setCaptionVisible (false);
+            setTooltip ("What this distortion does to a wave, from its own settings");
+            syncFromEngine();
+        }
+
+        // One axis, and it is neither of the plot's: both of those are the wave.
+        // Naming the across axis and leaving the other empty is how fxdrag is
+        // told there is only one, and up-and-down is the drive because that is
+        // the gesture vital puts here.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Curve shape - drag up and down for the drive",
+                               "What this distortion does to a wave, from its own settings");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
+                return;
+
+            const fxdrag::Axes ax { {}, gatePrefix_ + "drive" };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
+                return;
+
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+            {
+                const float w = juce::jmax (1.0f, plot_.getWidth());
+                const float h = juce::jmax (1.0f, plot_.getHeight());
+                moddrag::trace ("shapedrag  " + juce::String (gatePrefix_)
+                                + "  dx " + juce::String (delta.x)
+                                + "  dy " + juce::String (delta.y)
+                                + "  w " + juce::String ((int) w)
+                                + "  h " + juce::String ((int) h)
+                                + "  drive " + juce::String (engineRawValue (proc_, gatePrefix_ + "drive"), 2));
+            }
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxshape  " + juce::String (gatePrefix_)
+                                + "  type " + juce::String (s.type)
+                                + "  driveDb " + juce::String (s.driveDb, 2)
+                                + "  on " + juce::String (s.on ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            // These axes are the wave, not the spectrum, so this picture does not
+            // use fxview's frequency window: the input runs the full width from
+            // -1 to +1 and the output the full height. The identity line down the
+            // middle is what the shaper is read against.
+            const float midY = r.getCentreY();
+            const double scale = (double) r.getHeight() * 0.5 * 0.92;
+            auto outY = [&] (double out) { return midY - (float) (out * scale); };
+
+            g.setColour (osui::kBody.withAlpha (0.18f));
+            g.drawVerticalLine ((int) r.getCentreX(), r.getY(), r.getBottom());
+            g.setColour (osui::kBody.withAlpha (0.30f));
+            g.drawHorizontalLine ((int) midY, r.getX(), r.getRight());
+
+            const int type = shown_.type;
+            const double drive = driveFor (type, (double) shown_.driveDb);
+            const int steps = juce::jmax (32, (int) r.getWidth());
+
+            juce::Path p, identity;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = (double) i / (double) steps;
+                const double in = t * 2.0 - 1.0;
+                const float x = r.getX() + (float) (t * (double) r.getWidth());
+
+                // Clamped into the window: two of the six shapers can leave it at
+                // extreme drive, and a curve drawn off the top of the picture is
+                // a curve the reader cannot finish.
+                const float y = outY (juce::jlimit (-1.0, 1.0, shape (type, in, drive)));
+
+                if (i == 0)
+                {
+                    p.startNewSubPath (x, y);
+                    identity.startNewSubPath (x, outY (in));
+                }
+                else
+                {
+                    p.lineTo (x, y);
+                    identity.lineTo (x, outY (in));
+                }
+            }
+
+            g.setColour (osui::kBody.withAlpha (0.22f));
+            g.strokePath (identity, juce::PathStrokeType (1.0f));
+
+            if (! shown_.on)
+            {
+                g.setColour (osui::kOffText.withAlpha (0.55f));
+                g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+                g.setColour (accent_.base.withAlpha (0.75f));
+                g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                            juce::PathStrokeType::rounded));
+                return;
+            }
+
+            // Filled back to the identity rather than to the floor: a transfer
+            // curve is read as how far the wave has been bent away from the line
+            // it went in on, so that is what the area between them means.
+            juce::Path filled (p);
+            for (int i = steps; i >= 0; --i)
+            {
+                const double t = (double) i / (double) steps;
+                filled.lineTo (r.getX() + (float) (t * (double) r.getWidth()),
+                               outY (t * 2.0 - 1.0));
+            }
+            filled.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (0.14f));
+            g.fillPath (filled);
+            g.setColour (accent_.base.withAlpha (0.28f));
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+            g.setColour (accent_.base);
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+
+            // The shaper's name and the drive, so the shape on screen can be
+            // checked against the two numbers it came from without a second trip
+            // to the grid. The names are vital's own (distortion.h:46-53); the
+            // parameter table carries no list for this enum, so the grid beside
+            // this picture shows the index.
+            g.setColour (osui::kOffText.withAlpha (0.9f));
+            g.setFont (osui::labelFont (10.0f));
+            g.drawText (typeName (type) + "   " + juce::String (shown_.driveDb, 1) + " dB",
+                        r.reduced (4.0f, 2.0f), juce::Justification::topLeft, false);
+        }
+
+    private:
+        struct Settings
+        {
+            float driveDb = 0.0f;
+            int type = 0;
+            bool on = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                return std::abs (driveDb - o.driveDb) < 1.0e-3f && type == o.type && on == o.on;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            s.driveDb = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "drive");
+            s.type    = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "type"));
+            s.on      = fxview::running (proc_, gatePrefix_);
+            return s;
+        }
+
+        static juce::String typeName (int type)
+        {
+            static const char* const names[] = { "Soft Clip", "Hard Clip", "Linear Fold",
+                                                 "Sine Fold", "Bit Crush", "Down Sample" };
+            if (type >= 0 && type < (int) (sizeof (names) / sizeof (names[0])))
+                return names[type];
+            return "Distortion";
+        }
+
+        // vital's utils::mod (poly_utils.h:541): the positive fractional part,
+        // which is what makes the two fold shapes repeat the way they do.
+        static double mod1 (double v) { return v - std::floor (v); }
+
+        // vital::Distortion::getDriveValue (distortion.h:76-85) - the knob's dB
+        // turned into whatever the shaper below measures its drive in.
+        static double driveFor (int type, double db)
+        {
+            const double kMinDrive = -30.0, kMaxDrive = 30.0;
+            const double kPeriodScale = 1.0 / 88200.0;
+            const double kMinMult = 32.0 / 2147483647.0;
+            const double clamped = juce::jlimit (kMinDrive, kMaxDrive, db);
+            const double travel = juce::jmax (0.0, clamped - kMinDrive) / (kMaxDrive - kMinDrive);
+
+            if (type == 4)                       // bit crush: travel squared, as a step size
+                return juce::jlimit (kMinMult, 1.0, travel * travel);
+
+            if (type == 5)                       // downsample: the same travel inverted
+            {
+                const double inv = 1.0 / juce::jlimit (kMinMult, 1.0, (1.0 - travel) * (1.0 - travel));
+                return juce::jmax (inv * 0.99, 1.0) * kPeriodScale;
+            }
+
+            return std::pow (10.0, clamped / 20.0);      // the other four: plain dB
+        }
+
+        // vital::Distortion::getDrivenValue (distortion.cpp:78-93), in its own
+        // order. `drive` is what driveFor above returned, which is why the last
+        // two divide by it rather than multiply.
+        static double shape (int type, double value, double drive)
+        {
+            switch (type)
+            {
+                case 0:  return std::tanh (value * drive);
+                case 1:  return juce::jlimit (-1.0, 1.0, value * drive);
+                case 2:
+                {
+                    const double range = mod1 (value * drive * 0.25 + 0.75);
+                    return std::abs (range * -4.0 + 2.0) - 1.0;
+                }
+                case 3:
+                    return std::sin (juce::MathConstants<double>::twoPi
+                                     * mod1 (value * drive * -0.25 + 0.5));
+                case 4:
+                    return std::floor (value / drive + 0.5) * drive;
+                case 5:
+                {
+                    const double period = 1.001 - 1.0 / 88200.0 / drive;
+                    return std::floor (value / period + 0.5) * period;
+                }
+                default: return value;
+            }
+        }
+
+        std::string gatePrefix_;
         Settings shown_;
         fxdrag::Pull pull_;
     };
