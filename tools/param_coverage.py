@@ -27,13 +27,16 @@ not recognise, it says so (see `--verbose`) instead of quietly reporting a
 smaller total.
 
 THE ONE THING IT GETS WRONG OFFLINE, and why `--live` exists. The engine's
-parameter *table* is not its *control map*. Measured on 0.4.0: the table holds
-807 names and a running engine has 785 controls, because the map is filled by
-the modules the engine actually constructs - a table entry whose module this
-build never instantiates is a name that exists on paper and nowhere else. Three
-quarters of what this tool reports as "DRAWN IN MORE" is in that gap: twenty of
-the twenty-one names below are never created, so the group they would land in is
-empty on screen and the report says otherwise. Worse, a layout naming one of
+parameter *table* is not its *control map*. Measured on 0.4.0 after the S4
+module slots: the table holds 872 names and a running engine has 850 controls -
+the two numbers `scripts/_acceptance.py` asserts as WANT_ENGINE_PARAMS /
+WANT_CONTROLS (they were 808 / 786 before S4 appended 64 module-slot parameters
+and 64 matching controls; the 22-name gap is the same either way). The map is
+filled by the modules the engine actually constructs, so a table entry whose
+module this build never instantiates is a name that exists on paper and nowhere
+else. That is why most of what this tool reports as "DRAWN IN MORE" other than
+`user_mod_*` - 64 of the 86 at the time of writing - is never created, and the
+group it would land in is empty on screen while the report says otherwise. Worse, a layout naming one of
 them looks fine here - the name is in the table - while producing an empty group
 at runtime, which is the exact failure this tool claims to catch.
 

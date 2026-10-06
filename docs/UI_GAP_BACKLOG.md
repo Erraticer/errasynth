@@ -1,18 +1,25 @@
 # UI 缺口台账 —— 自研 UI vs vital 原生
 
 > 来源：`_ws/ALL_MODULE_AUDIT.md`（2026-10-03，`main @ 14cace5`）、`_ws/FX_VS_VITAL_AUDIT.md`
-> 口径：**在线权威普查**（standalone 同进程起控制端口 `cmd:list`）—— 786 个真实控件。
+> 口径：**在线权威普查**（standalone 同进程起控制端口 `cmd:list`）—— **850** 个真实控件 / **872** 个引擎参数。
+> ⚠ **计数基数换过一次，本文正文里出现的 786 / 808 都是那之前的数，勿当现状**：`3be20f8`
+> （2026-10-01，模块 API 线并入 main 的「S4 参数槽」）之后两处各 **+64** —— S4.1 往 `parameter_list`
+> 末尾追加「8 个链位 × 8 参数」= 64 个引擎参数（808 → **872**），S4.2 让 `UserModuleRack` 为这 64 个
+> 名字逐个 `createBaseModControl()`（786 → **850**）。**两边的缺口 22 条不变**（872−850 = 808−786）。
+> 判据以运行期为准，别读本文的数字：`scripts/_acceptance.py` 里 `WANT_CONTROLS = 850` /
+> `WANT_ENGINE_PARAMS = 872` 就是这两个数。
 > 离线工具（`tools/param_coverage.py`）会虚报约 20 条，**以在线数为准**。
 > 用法：做完一项把「状态」改成 `✅ 已修 <commit>`。新增缺口直接在对应模块下追加，ID 用 `<模块字母>-<序号>`。
 
 ## 结论一句话
 
-**接线层面已满分**：786 个控件零遗漏、零幽灵（`named-but-absent = 0`）。
+**接线层面已满分**：850 个控件零遗漏、零幽灵（`named-but-absent = 0`）。
 差距全在**「看得见」和「够得着」**。
 
 | | 数值 |
 |---|---|
-| 在线控件 | 786 |
+| 在线控件 | 850 |
+| 引擎参数 | 872（在线控件是运行期活 map，比静态表少 22 —— 表里的名字未必有模块去实例化它） |
 | layout 点名的幽灵参数 | 0 |
 | 引擎 138 个 DSP 槽里的死槽 | 2（`vocal_tract` 的 kTongueHeight / kTonguePosition） |
 | 调制器数量（ENV/LFO/RND/MACRO/MATRIX） | 6/8/4/4/64，与 vital 逐个相等 |
@@ -90,7 +97,10 @@
 > —— 一个号称"诚实分母"的工具，对唯一要它查的那件事持续说谎，也恰好让它无法验收 O-0。
 > 现在它解析那两处循环（`editor_claim()`，只认实际用到的两种写法：字面量 + `1..N` 计数循环）。
 > `--live` 实测 **MORE 7 → 0**；`named by layouts` 443 → 451（+8 = 3 个徽章 + 4 个 filter
-> + `sample_on`，最后这个本就同时算在面板开关里，所以和 786 的配平关系不变）。
+> + `sample_on`，最后这个本就同时算在面板开关里，所以配平关系不变）。⚠ 这一句记的是
+> **2026-10-04 那一刻**，基数当时是 786；后来因 S4 变成 850，与这次改写无关。
+> 2026-10-06 复量离线读数（配平用）：`engine control set 872`、`named by layouts 451`、
+> `panel on/off switches 16`、`modulation matrix 320`、`DRAWN IN 'MORE' 86`（其中 64 条是 `user_mod_*`）。
 > **往后新增手工 claim 会自动被算进去；这张表里的状态可以信 `--live` 的数字了。**
 
 ### O-1 结论（方案 A = 复用 vital 的 `WavetableEditSection`）—— ✅ 已验证
@@ -541,7 +551,7 @@ EQ 最差 **0.8px**（533/571 列）、REV **0.7px**（395/421）、DIST **1.7px
 | 一次真点击 | `smooth 1`、`renders 7`（**正好 +1** ⇒ `setSmooth` 真的跑了，不是只重画） |
 | 形状**为何**变 | 画面变 **5214/46184 px（11.29%）**，而引擎报的 3 个点、2 个 power **逐字节未变** ⇒ 变的是插值，不是 handle 动了 |
 | 可逆 | 再点一次 → `smooth 0`、`renders 8`，画面与初始**逐像素相同**（0/46184，mean 0.00）。**单向 latch 也能骗过上面两条，这条防它** |
-| 引擎完整性 | `_acceptance.py --skip-fxp` → `PASS (2/2)` `controls=786 engineParams=808 version=0.4.0`（开关不是参数，计数不变，符合预期） |
+| 引擎完整性 | `_acceptance.py --skip-fxp` → `PASS (2/2)` `controls=786 engineParams=808 version=0.4.0`（开关不是参数，计数不变，符合预期）。⚠ **786/808 是 S4 之前的基数**，现在这两项是 **850/872**（见文首「计数基数」注）；结论（开关不改变计数）不随基数变 |
 | 三产物 | 特征串 `curveswitch` 1/1/1；O-3 的 `ttwtprompt` 仍 1/1/1 |
 
 复现 `python _ws/_lfo_smooth.py`；画面 `_ws/shots_lfo_smooth/lfo_smooth_sheet.png`（四格：直线 → 空的开关 → 同点变 S 曲线 → 点亮的开关）。
