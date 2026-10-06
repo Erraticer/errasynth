@@ -81,6 +81,18 @@ namespace fxpedals
         }
     }
 
+    // Which picture a pedal brings into the detail band, if any. A picture is
+    // for a pedal whose subject is a shape rather than a row of numbers: its
+    // knobs are the whole of it otherwise. The two kinds are the two ways vital
+    // draws a filter - an idealised section, and the pass band a delay's filter
+    // makes out of two corners.
+    enum class PedalView
+    {
+        none,
+        response,   // FilterResponseView: the shape a filter section makes
+        band        // FxBandResponseView: the pass band a delay/chorus filter makes
+    };
+
     struct PedalSpec
     {
         const char* title;
@@ -89,11 +101,19 @@ namespace fxpedals
         Accent accent;
         Layout (*layout)();
         std::vector<const char*> face;  // the 2x2 shown on an unselected pedal
-        // The pedal whose subject is a shape rather than a row of numbers names
-        // the filter suffix that shape is drawn from, and the detail band gives
-        // it a rectangle beside the grid. Null on the other nine: a curve needs
-        // something to be a curve *of*, and their knobs are the whole of them.
+        // The pedal whose subject is a shape rather than a row of numbers says
+        // which picture to build and the filter suffix it is drawn from, and the
+        // detail band gives it a rectangle beside the grid. `none` on the rest:
+        // a curve needs something to be a curve *of*.
+        PedalView view = PedalView::none;
         const char* viewPrefix = nullptr;
+        // The parameter the picture's vertical axis means, as the **suffix** the
+        // views append to `viewPrefix` - `"resonance"` under `"filter_fx_"`, a
+        // delay's `"spread"` under its `"delay_filter_"`. Named here rather than
+        // assumed because the same picture stands behind different pairs. A full
+        // parameter name here reads back as a constant and takes no writes: the
+        // composed name is one the engine has never heard of.
+        const char* viewSuffix = nullptr;
     };
 
     inline const std::vector<PedalSpec>& pedalSpecs()
@@ -102,7 +122,8 @@ namespace fxpedals
             { "DIST",  "distortion",        "distortion_",        kAccentDistort, distortionLayout,
               { "distortion_drive", "distortion_mix", "distortion_filter_cutoff", "distortion_filter_resonance" } },
             { "CHOR",  "chorus",            "chorus_",            kAccentFx,      chorusLayout,
-              { "chorus_frequency", "chorus_feedback", "chorus_voices", "chorus_dry_wet" } },
+              { "chorus_frequency", "chorus_feedback", "chorus_voices", "chorus_dry_wet" },
+              PedalView::band, "chorus_", "spread" },
             { "FLAN",  "flanger",           "flanger_",           kAccentFx,      flangerLayout,
               { "flanger_frequency", "flanger_feedback", "flanger_mod_depth", "flanger_dry_wet" } },
             { "PHAS",  "phaser",            "phaser_",            kAccentFx,      phaserLayout,
@@ -112,14 +133,15 @@ namespace fxpedals
             { "EQ",    "eq",                "eq_",                kAccentEq,      equalizerLayout,
               { "eq_low_gain", "eq_band_gain", "eq_high_gain", "eq_band_cutoff" } },
             { "DELAY", "delay",             "delay_",             kAccentDelay,   delayLayout,
-              { "delay_frequency", "delay_feedback", "delay_dry_wet", "delay_filter_cutoff" } },
+              { "delay_frequency", "delay_feedback", "delay_dry_wet", "delay_filter_cutoff" },
+              PedalView::band, "delay_filter_", "spread" },
             { "REV",   "reverb",            "reverb_",            kAccentReverb,  reverbLayout,
               { "reverb_decay_time", "reverb_size", "reverb_stereo_width", "reverb_dry_wet" } },
             { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentFx,      frequencyShifterLayout,
               { "frequency_shifter_shift", "frequency_shifter_feedback", "frequency_shifter_width", "frequency_shifter_dry_wet" } },
             { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFx,      filterFxLayout,
               { "filter_fx_cutoff", "filter_fx_resonance", "filter_fx_drive", "filter_fx_mix" },
-              "filter_fx_" },
+              PedalView::response, "filter_fx_", "resonance" },
         };
         return specs;
     }
@@ -272,23 +294,29 @@ namespace fxpedals
                         buildCell (name, fullCells_, gi);
             }
 
-            // The picture, on the one pedal that has one. Built here so this
-            // pedal owns it and polls it along with everything else it owns; the
-            // band only ever borrows it, the way it borrows the cells. It is not
+            // The picture, on the pedals that have one. Built here so this pedal
+            // owns it and polls it along with everything else it owns; the band
+            // only ever borrows it, the way it borrows the cells. It is not
             // added as a child yet, and that is what makes it invisible for free
             // until this pedal is the selected one - an unparented Component is
             // never drawn.
             //
-            // And here the picture is an editor, not a readout: F.FX is the one
-            // module on this page whose settings make a shape, and the shape is
-            // a better handle than the two knobs it is a function of. The
-            // gesture is the one vital puts on its own filter pictures - drag
-            // across for cutoff, up and down for resonance - so a hand that has
+            // And here the picture is an editor, not a readout: these are the
+            // modules on this page whose settings make a shape, and the shape is
+            // a better handle than the two knobs it is a function of. The gesture
+            // is the one vital puts on its own filter pictures - drag across for
+            // the corner, up and down for the other axis - so a hand that has
             // used vital already knows it.
-            if (spec_.viewPrefix != nullptr)
+            if (spec_.view != fxpedals::PedalView::none)
             {
-                view_ = std::make_unique<FilterResponseView> (p,
-                                                              std::string (spec_.viewPrefix));
+                const std::string prefix (spec_.viewPrefix);
+                const std::string second (spec_.viewSuffix);
+                if (spec_.view == fxpedals::PedalView::response)
+                    view_ = std::make_unique<FilterResponseView> (p, prefix, second);
+                else
+                    view_ = std::make_unique<FxBandResponseView> (p, spec_.accent, prefix,
+                                                                  std::string (spec_.prefix),
+                                                                  second);
                 view_->setEditable (true);
             }
 
@@ -556,8 +584,10 @@ namespace fxpedals
         ErraSynthAudioProcessor& proc_;
         const fxpedals::PedalSpec& spec_;
         std::unique_ptr<FxLed> led_;
-        // F.FX's response curve: owned here, drawn in the band.
-        std::unique_ptr<FilterResponseView> view_;
+        // The pedal's picture, if it has one: owned here, drawn in the band.
+        // EngineView rather than a concrete type because there are two kinds of
+        // picture on this page.
+        std::unique_ptr<EngineView> view_;
         juce::Label name_;
         juce::Rectangle<int> body_;   // the well, set in resized(), read in paint()
         std::vector<Cell> faceCells_;

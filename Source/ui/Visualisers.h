@@ -124,6 +124,13 @@ namespace osui
             drawPlot (g, plot_);
         }
 
+        // A picture that can be pulled overrides this; the ones that are
+        // readouts leave it alone. Interception is the whole switch - this class
+        // starts with mouse clicks off - so a view that does not override it
+        // cannot be dragged at all, which is what the merged FILTER column and
+        // every dock tile rely on.
+        virtual void setEditable (bool) {}
+
         // A view dropped into a dock tile brings its title with it, and a tile is
         // about 120px wide - the caption would be an ellipsis over the curve. The
         // tile draws its own name instead, so the view's is turned off. Default
@@ -4139,6 +4146,195 @@ namespace osui
         }
     }
 
+    // ---- what a filter control is worth right now ---------------------------
+    //
+    //  Driven, not raw, matching Vital: FilterResponse reads every one of its
+    //  settings through getOutputsTotal(outputs_, slider->getValue())
+    //  (filter_response.cpp:356-370), which is the modulated value, so an LFO on
+    //  cutoff swings the drawn curve with it. An unmodulated control still reads
+    //  as itself - drivenControlValue falls back when the modulator is inactive.
+    //
+    //  The one case that fallback does not cover, and the reason `gatePrefix` is
+    //  an argument: a filter *section* always runs - filter_1_on only mutes its
+    //  output, which is why filter_1_cutoff still reads its 60 while filter 1 is
+    //  off - but a filter in the *effects chain* stops processing when its pedal
+    //  is off, and vital writes the audio-rate readouts from inside that
+    //  processing. So a bypassed pedal's cutoff readout is an empty buffer, and
+    //  reading it as "the value" pins the drawn corner at 8Hz instead of the
+    //  261Hz the knob beside it shows. Nothing is modulated while the effect is
+    //  not running, so there the knob is the truth. Empty for a section.
+    namespace fxview
+    {
+        // The frequency and level window every picture on this page draws in.
+        // One scale for the whole band: a filter curve and a delay's pass band
+        // sitting next to each other should not make the eye re-learn what
+        // "high" means.
+        static constexpr double kFMin = 20.0, kFMax = 20000.0;
+        static constexpr double kDbTop = 24.0, kDbBottom = -48.0;
+
+        inline float xForHz (juce::Rectangle<float> r, double hz)
+        {
+            const double t = (std::log10 (juce::jlimit (kFMin, kFMax, hz)) - std::log10 (kFMin))
+                           / (std::log10 (kFMax) - std::log10 (kFMin));
+            return r.getX() + r.getWidth() * (float) t;
+        }
+
+        inline float yForDb (juce::Rectangle<float> r, double db)
+        {
+            const double t = (kDbTop - juce::jlimit (kDbBottom, kDbTop, db)) / (kDbTop - kDbBottom);
+            return r.getY() + r.getHeight() * (float) t;
+        }
+
+        inline bool running (ErraSynthAudioProcessor& proc, const std::string& gatePrefix)
+        {
+            return gatePrefix.empty()
+                || engineRawValue (proc, gatePrefix + "on") >= 0.5f;
+        }
+
+        inline float liveValue (ErraSynthAudioProcessor& proc, const std::string& gatePrefix,
+                                const std::string& name)
+        {
+            const float raw = engineRawValue (proc, name);
+            return running (proc, gatePrefix) ? engineDrivenValue (proc, name, raw) : raw;
+        }
+
+        // Cutoff is a MIDI note number (8..136), which is how the engine hands
+        // it to the filters - vital's utils::midiNoteToFrequency, kMidi0Frequency
+        // * 2 ^ (note / 12), written out here rather than included so a view
+        // depends on the parameter and not on the framework header.
+        inline float hzForNote (ErraSynthAudioProcessor& proc, const std::string& gatePrefix,
+                                const std::string& name)
+        {
+            const float note = liveValue (proc, gatePrefix, name);
+            return 8.175798915643707f * std::pow (2.0f, juce::jlimit (0.0f, 136.0f, note) / 12.0f);
+        }
+
+        inline juce::String hzText (float hz)
+        {
+            if (hz >= 1000.0f)
+                return juce::String (hz / 1000.0f, 2) + " kHz";
+            return juce::String (hz, 0) + " Hz";
+        }
+
+        // How much travel one parameter's whole range is worth. Zero when the
+        // parameter is not in the details table - the nudge below then does
+        // nothing, rather than dividing by a range this file would have had to
+        // invent.
+        inline float rangeOf (const std::string& name)
+        {
+            if (const auto* d = detailsFor (name))
+                return d->max - d->min;
+            return 0.0f;
+        }
+
+        // One parameter moved by an amount, clamped to what it can hold. False
+        // when nothing changed - either the parameter is unknown or the value
+        // was already against the end the drag pushed it towards, and neither
+        // deserves a repaint or a line in the trace.
+        inline bool nudge (ErraSynthAudioProcessor& proc, const std::string& name, float amount)
+        {
+            const auto* d = detailsFor (name);
+            if (d == nullptr || amount == 0.0f)
+                return false;
+
+            const float before = engineRawValue (proc, name);
+            const float next = juce::jlimit (d->min, d->max, before + amount);
+            if (std::abs (next - before) < 1.0e-4f)
+                return false;
+
+            proc.setControlValue (name, (vital::mono_float) next);
+            return true;
+        }
+    }
+
+    // ---- a picture you can also pull ----------------------------------------
+    //
+    //  Vital's filter pictures are all read-and-dragged the same way
+    //  (distortion_section.h:46-54, delay_section.h:137-141): the pointer's
+    //  travel across the full width is the first parameter's whole range, its
+    //  travel down the full height the second's, and a diagonal drag moves both
+    //  at once. More than one picture here does that, so it lives once.
+    namespace fxdrag
+    {
+        // The two parameters a picture edits, in the order its two axes mean
+        // them: across is the corner, down is whatever the other knob is. Named
+        // rather than hard-coded because the same picture stands behind
+        // different pairs - F.FX writes a resonance, a delay's filter a spread -
+        // and neither name belongs in the code that draws a curve.
+        struct Axes
+        {
+            std::string across;
+            std::string down;
+        };
+
+        // The gesture, as a member of whichever picture has one. Interception
+        // *is* the state - EngineView starts with mouse clicks off - so turning
+        // the gesture on is turning them on, and there is no second flag that
+        // could come to disagree with what the component actually does.
+        class Pull
+        {
+        public:
+            void setEditable (EngineView& host, bool on,
+                              const juce::String& whenOn, const juce::String& whenOff)
+            {
+                if (on == editable_)
+                    return;
+                editable_ = on;
+                host.setInterceptsMouseClicks (on, false);
+                host.setMouseCursor (on ? juce::MouseCursor::UpDownLeftRightResizeCursor
+                                        : juce::MouseCursor::NormalCursor);
+                // The tooltip travels with the capability, so the promise and
+                // the gesture cannot come apart: a curve that cannot be dragged
+                // must not say that it can.
+                host.setTooltip (on ? whenOn : whenOff);
+            }
+
+            bool on() const noexcept { return editable_; }
+
+            void begin (const juce::MouseEvent& e) { last_ = e.getPosition(); }
+
+            // The travel this event added, or false when the gesture is off, the
+            // button is not the left one, or the pointer has not actually moved.
+            // Left button only because JUCE reports a drag of *any* button here
+            // and on this page the other one is spoken for: every cell in the
+            // grid beside these pictures opens its modulation menu on a right
+            // click, and a right drag that quietly moved a cutoff would be that
+            // gesture doing something else.
+            bool travel (const juce::MouseEvent& e, juce::Point<int>& delta)
+            {
+                if (! editable_ || ! e.mods.isLeftButtonDown())
+                    return false;
+
+                const juce::Point<int> pos = e.getPosition();
+                delta = pos - last_;
+                last_ = pos;
+                return ! delta.isOrigin();
+            }
+
+        private:
+            bool editable_ = false;
+            juce::Point<int> last_;
+        };
+
+        // One parameter moved by what that travel is worth - the same
+        // read-modify-write a knob does, so the control, the picture and
+        // anything else reading the parameter all see one number. `plot` is the
+        // rectangle the hand is on, and its two edges are the ends of the
+        // travel.
+        inline bool apply (const Axes& ax, juce::Point<int> delta,
+                           juce::Rectangle<float> plot, ErraSynthAudioProcessor& proc)
+        {
+            const float w = juce::jmax (1.0f, plot.getWidth());
+            const float h = juce::jmax (1.0f, plot.getHeight());
+
+            bool moved = fxview::nudge (proc, ax.across,
+                                        (float) delta.x * fxview::rangeOf (ax.across) / w);
+            moved = fxview::nudge (proc, ax.down,
+                                   -(float) delta.y * fxview::rangeOf (ax.down) / h) || moved;
+            return moved;
+        }
+    }
+
     class FilterResponseView : public EngineView
     {
     public:
@@ -4189,12 +4385,18 @@ namespace osui
         // it as "the value" would pin the drawn corner at 8Hz instead of the
         // 261Hz the knob says. Nothing is modulated while the effect is not
         // running, so the control's own value is the truth here and the driven
-        // one is the truth there.
-        FilterResponseView (ErraSynthAudioProcessor& p, const std::string& soloPrefix)
+        // one is the truth there. See fxview::liveValue.
+        // `secondParam` is the **suffix** the vertical axis is read from and
+        // written to - `"resonance"` under `"filter_fx_"`. A full parameter name
+        // here composes one the engine has never heard of, which reads back as a
+        // constant and takes no writes.
+        FilterResponseView (ErraSynthAudioProcessor& p, const std::string& soloPrefix,
+                            const std::string& secondParam = "resonance")
             : EngineView (p, kAccentFilter),
               prefix_ (soloPrefix),
               otherPrefix_ (soloPrefix),
               gatePrefix_ (soloPrefix),
+              secondParam_ (secondParam),
               bar_ (kAccentFilter.base)
         {
             setTooltip ("The shape this filter makes, from its own settings");
@@ -4207,70 +4409,42 @@ namespace osui
         //
         // Vital's own arithmetic, from its distortion filter picture
         // (interface/editor_sections/distortion_section.h:46-54): the pointer's
-        // travel across the full width is the filter's whole cutoff range, its
-        // travel down the full height the whole resonance range, and a diagonal
-        // drag moves both at once. The ranges are read off the parameters
-        // rather than written down here - filter_fx_cutoff is a MIDI note
-        // (8..136) and its resonance is 0..1, and neither number belongs in
-        // drawing code.
+        // travel across the full width is the first parameter's whole range, its
+        // travel down the full height the second's, and a diagonal drag moves
+        // both at once. The ranges are read off the parameters rather than
+        // written down here - filter_fx_cutoff is a MIDI note (8..136) and its
+        // resonance is 0..1, and neither number belongs in drawing code. The
+        // arithmetic itself is fxdrag::apply, next to the other picture that
+        // uses it.
         //
         // Off by default. The merged FILTER column edits through its controls
         // and uses the curve to read them back, so a gesture there would be a
         // second way to do what the knobs already do; the FX band is the home
-        // where the shape *is* the thing being tuned. Interception is the whole
-        // switch - EngineView starts with mouse clicks off - so an inert curve
-        // lets a press through instead of swallowing it.
-        void setEditable (bool on)
+        // where the shape *is* the thing being tuned.
+        void setEditable (bool on) override
         {
-            if (on == editable_)
-                return;
-            editable_ = on;
-            setInterceptsMouseClicks (on, false);
-            setMouseCursor (on ? juce::MouseCursor::UpDownLeftRightResizeCursor
-                               : juce::MouseCursor::NormalCursor);
-            // The tooltip travels with the capability, so the promise and the
-            // gesture cannot come apart: a curve that cannot be dragged must
-            // not say that it can.
-            setTooltip (on ? "Filter shape - drag sideways to move the cutoff,"
-                             " up and down for resonance"
-                           : "The shape this filter makes, from its own settings");
+            pull_.setEditable (*this, on,
+                               "Filter shape - drag sideways to move the cutoff,"
+                               " up and down for resonance",
+                               "The shape this filter makes, from its own settings");
         }
 
         void mouseDown (const juce::MouseEvent& e) override
         {
-            lastDrag_ = e.getPosition();
+            pull_.begin (e);
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
-            // Left button only. JUCE reports a drag of *any* button here, and on
-            // this page the other one is spoken for: every cell in the grid
-            // beside this curve opens its modulation menu on a right click. A
-            // right drag that quietly moved the cutoff would be that gesture
-            // doing something else.
-            if (! editable_ || ! e.mods.isLeftButtonDown())
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
                 return;
 
-            const juce::Point<int> pos = e.getPosition();
-            const juce::Point<int> delta = pos - lastDrag_;
-            lastDrag_ = pos;
-            if (delta.isOrigin())
-                return;
-
-            // The plot, not the whole rectangle: the picture is what the hand is
-            // on, so its two edges are the ends of the travel.
-            const float w = juce::jmax (1.0f, plot_.getWidth());
-            const float h = juce::jmax (1.0f, plot_.getHeight());
-
-            // Read-modify-write on the raw value: the knob's own number is what
-            // a hand is setting, the same reason a dial shows its base value
-            // while it is held. Everything downstream - the knob in the grid,
-            // the corner this view draws - reads the parameter afterwards.
-            bool moved = nudge (prefix_ + "cutoff",
-                                (float) delta.x * rangeOf (prefix_ + "cutoff") / w);
-            moved = nudge (prefix_ + "resonance",
-                           -(float) delta.y * rangeOf (prefix_ + "resonance") / h) || moved;
-            if (! moved)
+            // `secondParam_`, not the word "resonance": the same picture is what
+            // a delay's filter draws, where the vertical axis is the pass band's
+            // width, and only the parameter name differs.
+            const fxdrag::Axes ax { prefix_ + "cutoff", prefix_ + secondParam_ };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
                 return;
 
             syncFromEngine();
@@ -4280,13 +4454,17 @@ namespace osui
             // arithmetic (travel x range / width) is only checkable against the
             // travel the app itself measured.
             if (moddrag::traceEnabled())
+            {
+                const float w = juce::jmax (1.0f, plot_.getWidth());
+                const float h = juce::jmax (1.0f, plot_.getHeight());
                 moddrag::trace ("filterdrag  " + juce::String (prefix_)
                                 + " dx " + juce::String (delta.x)
                                 + " dy " + juce::String (delta.y)
                                 + " w " + juce::String ((int) w)
                                 + " h " + juce::String ((int) h)
                                 + " cutoff " + juce::String (engineRawValue (proc_, prefix_ + "cutoff"), 2)
-                                + " reso " + juce::String (engineRawValue (proc_, prefix_ + "resonance"), 4));
+                                + " reso " + juce::String (engineRawValue (proc_, prefix_ + secondParam_), 4));
+            }
         }
 
         // The merged FILTER column edits one filter at a time and shows both.
@@ -4373,7 +4551,7 @@ namespace osui
 
             setCaption (modelName (s.model) + "  "
                         + filterdraw::styleName (s.model, s.style) + "   "
-                        + hzText (s.hz) + "   Q "
+                        + fxview::hzText (s.hz) + "   Q "
                         + juce::String (juce::roundToInt (s.reso * 100.0f)) + "%"
                         + (s.on ? juce::String() : juce::String ("   OFF")));
             repaint();
@@ -4406,7 +4584,7 @@ namespace osui
             // unmodulated control still reads as itself - drivenControlValue
             // falls back when the modulator is inactive, and liveValue below
             // falls back when the filter is not running at all.
-            s.reso    = juce::jlimit (0.0f, 1.0f, liveValue (prefix + "resonance"));
+            s.reso    = juce::jlimit (0.0f, 1.0f, liveValue (prefix + secondParam_));
             s.blend   = liveValue (prefix + "blend");
             // Discrete settings stay raw: a switch or a model number is picked,
             // not swept, and Vital leaves those on the plain slider too.
@@ -4419,54 +4597,17 @@ namespace osui
 
         // What a control is worth right now: the driven readout when there is
         // one to read, and the control's own value when the thing that fills it
-        // is not running.
-        //
-        // A filter *section* always runs - filter_1_on only mutes its output,
-        // which is why filter_1_cutoff still reads its 60 while filter 1 is off
-        // - so gatePrefix_ is empty for one and the driven readout is always
-        // available. A filter in the *effects chain* stops processing when its
-        // pedal is off, and vital writes the audio-rate readouts from inside
-        // that processing, so a bypassed pedal's cutoff readout is an empty
-        // buffer. Reading that as "the value" pins the drawn corner at 8Hz
-        // instead of the 261Hz the knob beside it shows. Nothing is modulated
-        // while the effect is not running, so there the knob is the truth.
+        // is not running. The reasoning is fxview::liveValue's, beside the other
+        // picture that needs it; this is the view's own gate.
         float liveValue (const std::string& name) const
         {
-            const float raw = engineRawValue (proc_, name);
-            const bool running = gatePrefix_.empty()
-                                 || engineRawValue (proc_, gatePrefix_ + "on") >= 0.5f;
-            return running ? engineDrivenValue (proc_, name, raw) : raw;
+            return fxview::liveValue (proc_, gatePrefix_, name);
         }
 
-        // How much travel one parameter's whole range is worth. Zero when the
-        // parameter is not in the details table - the nudge below then does
-        // nothing, rather than dividing by a range this file would have had to
-        // invent.
-        float rangeOf (const std::string& name) const
-        {
-            if (const auto* d = detailsFor (name))
-                return d->max - d->min;
-            return 0.0f;
-        }
-
-        // One parameter moved by an amount, clamped to what it can hold. False
-        // when nothing changed - either the parameter is unknown or the value
-        // was already against the end the drag pushed it towards, and neither
-        // deserves a repaint or a line in the trace.
-        bool nudge (const std::string& name, float amount)
-        {
-            const auto* d = detailsFor (name);
-            if (d == nullptr || amount == 0.0f)
-                return false;
-
-            const float before = engineRawValue (proc_, name);
-            const float next = juce::jlimit (d->min, d->max, before + amount);
-            if (std::abs (next - before) < 1.0e-4f)
-                return false;
-
-            proc_.setControlValue (name, (vital::mono_float) next);
-            return true;
-        }
+        // How much travel one parameter's whole range is worth, and the
+        // read-modify-write that turns travel into a value, are fxview::rangeOf
+        // and fxview::nudge: the band's other picture needs the same two, and
+        // the arithmetic that uses them is fxdrag::apply.
 
         // One write path for anything that picks a model/style pair, so the
         // strip's arrows and the list behind its name cannot come to disagree
@@ -4559,24 +4700,14 @@ namespace osui
             if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                 return;
 
-            constexpr double kFMin = 20.0, kFMax = 20000.0;
-            constexpr double kDbTop = 24.0, kDbBottom = -48.0;
-
-            auto xFor = [&] (double hz)
-            {
-                const double t = (std::log10 (juce::jlimit (kFMin, kFMax, hz)) - std::log10 (kFMin))
-                               / (std::log10 (kFMax) - std::log10 (kFMin));
-                return r.getX() + r.getWidth() * (float) t;
-            };
-            auto yFor = [&] (double db)
-            {
-                const double t = (kDbTop - juce::jlimit (kDbBottom, kDbTop, db)) / (kDbTop - kDbBottom);
-                return r.getY() + r.getHeight() * (float) t;
-            };
+            // One frequency and level window for the whole band - fxview's, so
+            // this curve and a delay's pass band read on the same scale.
+            auto xFor = [&] (double hz) { return fxview::xForHz (r, hz); };
+            auto yFor = [&] (double db) { return fxview::yForDb (r, db); };
 
             // Decade grid, and the 0dB line it is read against.
             g.setColour (osui::kBody.withAlpha (0.18f));
-            for (double hz = 100.0; hz < kFMax; hz *= 10.0)
+            for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
                 g.drawVerticalLine ((int) xFor (hz), r.getY(), r.getBottom());
             g.setColour (osui::kBody.withAlpha (0.35f));
             g.drawHorizontalLine ((int) yFor (0.0), r.getX(), r.getRight());
@@ -4595,7 +4726,7 @@ namespace osui
                 for (int i = 0; i <= steps; ++i)
                 {
                     const double t = (double) i / (double) steps;
-                    const double hz = kFMin * std::pow (kFMax / kFMin, t);
+                    const double hz = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t);
                     const double w = hz / juce::jmax (1.0, (double) s.hz);
 
                     double db = 0.0;
@@ -4674,8 +4805,8 @@ namespace osui
             }
 
             auto filled = juce::Path (p);
-            filled.lineTo (r.getRight(), yFor (kDbBottom));
-            filled.lineTo (r.getX(), yFor (kDbBottom));
+            filled.lineTo (r.getRight(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
             filled.closeSubPath();
 
             g.setColour (accent_.base.withAlpha (0.14f));
@@ -4701,22 +4832,13 @@ namespace osui
         // it to the filters - vital's utils::midiNoteToFrequency, kMidi0Frequency
         // * 2 ^ (note / 12), written out here rather than included so this view
         // depends on the parameter and not on the framework header.
+        // Cutoff is a MIDI note number (8..136), which is how the engine hands
+        // it to the filters. Driven, matching Vital: FilterResponse's cutoff is
+        // getOutputsTotal(midi_cutoff_outputs_, cutoff_slider_->getValue()), so
+        // a modulator on cutoff moves the curve's corner, not just the knob.
         float hzFor (const std::string& name) const
         {
-            // Driven, matching Vital: FilterResponse's cutoff is
-            // getOutputsTotal(midi_cutoff_outputs_, cutoff_slider_->getValue()),
-            // so a modulator on cutoff moves the curve's corner, not just the
-            // knob. filters are the one picture where this is obvious - the
-            // corner visibly tracks the sweep.
-            const float note = liveValue (name);
-            return 8.175798915643707f * std::pow (2.0f, juce::jlimit (0.0f, 136.0f, note) / 12.0f);
-        }
-
-        static juce::String hzText (float hz)
-        {
-            if (hz >= 1000.0f)
-                return juce::String (hz / 1000.0f, 2) + " kHz";
-            return juce::String (hz, 0) + " Hz";
+            return fxview::hzForNote (proc_, gatePrefix_, name);
         }
 
         static juce::String modelName (int model)
@@ -4737,12 +4859,234 @@ namespace osui
         // The merged column draws both filters; the dock tile and any other
         // single-filter home keep the picture to themselves.
         bool otherOnScreen_ = true;
-        // Dragging the picture, off until a home asks for it; lastDrag_ is the
-        // previous event's position, which is what makes the gesture relative.
-        bool editable_ = false;
-        juce::Point<int> lastDrag_;
+        // The gesture, off until a home asks for it. Its state and the
+        // arithmetic both live in fxdrag, shared with the band's other picture.
+        fxdrag::Pull pull_;
+        // The parameter the vertical axis means. "resonance" on a filter
+        // section; a delay's filter names its pass band's width instead.
+        std::string secondParam_;
         WavetableBar bar_;
         static constexpr int kBarH = 17;
+    };
+
+    // ---- the filter inside a delay or a chorus ------------------------------
+    //
+    //  Vital draws this one on different terms from its filter sections
+    //  (delay_section.h:64-93): a delay's filter is two first-order corners a
+    //  fixed distance apart, and `spread` *is* that distance. So the picture is
+    //  a pass band whose width is the knob - not a peak whose sharpness is - and
+    //  drawing it with the resonance curve beside it would answer a question the
+    //  engine does not ask. Its own class, its own maths, taken from that
+    //  function line for line:
+    //
+    //    radius   = max(spread * 8 * 12, 0)                    (delay.h:35-37)
+    //    high     = cutoff - radius, low = cutoff + radius
+    //    response = gain / sqrt(1 + low_ratio^2)
+    //                    * high_ratio / sqrt(1 + high_ratio^2)
+    //
+    //  where each ratio is how far the point is from that corner in octaves and
+    //  gain is what puts the middle of the band back on the 0dB line whatever
+    //  its width. Two pedals use it - DELAY and CHOR share vital's viewer and
+    //  differ only in prefix - so the prefix, the gate and the second axis are
+    //  arguments rather than conventions.
+    class FxBandResponseView : public EngineView
+    {
+    public:
+        // `secondParam` is a **suffix** of `prefix`, exactly as FilterResponseView
+        // takes one: `"spread"` under `"delay_filter_"`. Handing either of these
+        // its full parameter name composes a name the engine does not have, and
+        // the axis then reads a constant and refuses every write.
+        FxBandResponseView (ErraSynthAudioProcessor& proc, Accent accent,
+                            const std::string& prefix, const std::string& gatePrefix,
+                            const std::string& secondParam)
+            : EngineView (proc, accent),
+              prefix_ (prefix),
+              gatePrefix_ (gatePrefix),
+              secondParam_ (secondParam)
+        {
+            // The band's own plate already names the pedal, and this filter has
+            // no pair to compare against.
+            setCaptionVisible (false);
+            setTooltip ("This filter's pass band, from its own settings");
+            syncFromEngine();
+        }
+
+        // The gesture vital puts on this picture too (delay_section.h:137-141):
+        // across for the centre, up and down for the width. Interception is the
+        // whole switch - EngineView starts with mouse clicks off - so a band on
+        // a read-only home lets the press through instead of swallowing it.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Band shape - drag sideways to move the centre,"
+                               " up and down for the width",
+                               "This filter's pass band, from its own settings");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
+                return;
+
+            const fxdrag::Axes ax { prefix_ + "cutoff", prefix_ + secondParam_ };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
+                return;
+
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+            {
+                const float w = juce::jmax (1.0f, plot_.getWidth());
+                const float h = juce::jmax (1.0f, plot_.getHeight());
+                moddrag::trace ("banddrag  " + juce::String (prefix_)
+                                + " dx " + juce::String (delta.x)
+                                + " dy " + juce::String (delta.y)
+                                + " w " + juce::String ((int) w)
+                                + " h " + juce::String ((int) h)
+                                + " cutoff " + juce::String (engineRawValue (proc_, prefix_ + "cutoff"), 2)
+                                + " second " + juce::String (engineRawValue (proc_, prefix_ + secondParam_), 4));
+            }
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            // Published before the early return so a test can read the numbers
+            // the band is actually drawn from on every tick, the way the filter
+            // curve publishes its own.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("filterband  " + juce::String (prefix_)
+                                + "  hz " + juce::String (s.hz(), 2)
+                                + "  spread " + juce::String (s.spread, 4)
+                                + "  on " + juce::String (s.on ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            // The same decade grid and 0dB line the filter curves are read
+            // against, so both families of picture sit on one scale.
+            g.setColour (osui::kBody.withAlpha (0.18f));
+            for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
+                g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), r.getBottom());
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0), r.getX(), r.getRight());
+
+            const juce::Path p = buildBand (r, shown_);
+
+            // Off, drawn the way a switched-out filter curve is: a thin line,
+            // the word, no fill. The pedal's LED is the switch; this says which
+            // way it is thrown.
+            if (! shown_.on)
+            {
+                g.setColour (osui::kOffText.withAlpha (0.55f));
+                g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+                g.setColour (accent_.base.withAlpha (0.75f));
+                g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                            juce::PathStrokeType::rounded));
+                return;
+            }
+
+            juce::Path filled (p);
+            filled.lineTo (r.getRight(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (0.14f));
+            g.fillPath (filled);
+            g.setColour (accent_.base.withAlpha (0.28f));
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+            g.setColour (accent_.base);
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+        }
+
+    private:
+        struct Settings
+        {
+            float note = 60.0f;      // the corner, as the MIDI note the engine uses
+            float spread = 1.0f;
+            bool on = true;
+
+            // What the caption and the trace print: the same note the drawing
+            // uses, turned back into the frequency a reader thinks in.
+            float hz() const
+            {
+                return (float) (8.175798915643707 * std::pow (2.0, (double) note / 12.0));
+            }
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (note, o.note) && near (spread, o.spread) && on == o.on;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            // Driven while the pedal runs, so an LFO on either moves the band
+            // the way it moves the sound; the knob's own value while it does not
+            // - fxview::liveValue's reasoning, and the reason gatePrefix_ exists
+            // at all. Built as a picture of a filter the effects chain can stop.
+            s.note   = fxview::liveValue (proc_, gatePrefix_, prefix_ + "cutoff");
+            s.spread = fxview::liveValue (proc_, gatePrefix_, prefix_ + secondParam_);
+            s.on     = fxview::running (proc_, gatePrefix_);
+            return s;
+        }
+
+        // Vital's band, sampled on this page's axes.
+        static juce::Path buildBand (juce::Rectangle<float> r, const Settings& s)
+        {
+            const double radius = juce::jmax (0.0, (double) s.spread) * 8.0 * 12.0;
+            const double high = (double) s.note - radius;    // the low corner
+            const double low  = (double) s.note + radius;    // the high one
+            // Each first-order response is 3dB down at its own corner, so this
+            // is what lifts the middle back onto 0dB whatever the band's width.
+            const double gain = std::pow (2.0, (high - low) / 12.0) + 1.0;
+
+            juce::Path p;
+            const int steps = juce::jmax (32, (int) r.getWidth());
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = (double) i / (double) steps;
+                const double hz = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t);
+                const double note = 12.0 * std::log2 (hz / 8.175798915643707);
+                const double hiRatio = std::pow (2.0, (note - high) / 12.0);
+                const double loRatio = std::pow (2.0, (note - low) / 12.0);
+                const double response = gain
+                    * (1.0 / std::sqrt (1.0 + loRatio * loRatio))
+                    * (hiRatio / std::sqrt (1.0 + hiRatio * hiRatio));
+                const double db = 20.0 * std::log10 (juce::jmax (1.0e-6, response));
+
+                const float x = fxview::xForHz (r, hz);
+                const float y = fxview::yForDb (r, db);
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+            return p;
+        }
+
+        std::string prefix_;
+        std::string gatePrefix_;
+        std::string secondParam_;
+        Settings shown_;
+        fxdrag::Pull pull_;
     };
 
     // ---- ANALYSIS: the output, as it is happening ---------------------------
