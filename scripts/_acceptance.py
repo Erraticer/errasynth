@@ -19,19 +19,22 @@ worktree**：tools/ 与本线 `_build.txt` 都取自本线，不会误用主 che
     ERRA_BUILD_LOG  构建日志                       (默认 <repo>/_build.txt)
 
 三件套 = 本项目验收铁律，缺一不可（每步改完构建都要跑）:
-  检1 引擎完整性   hello.controls == 786  且  hello.engineParams == 808
+  检1 引擎完整性   hello.controls == 850  且  hello.engineParams == 872
   检2 预设往返     _fxp_save_test.py 输出 RESULT: PASS（22/22）
   检3 构建洁净     _build.txt 末行含 exit=0；全文 0 个 error C / error LNK；出现过 Linking
 
-★ 为什么 786 是最关键的一项（背景，勿删）
-  这个插件曾出现过一次「编译链接全过、零警告，但运行期控件数从 786 悄悄掉到 684」
+★ 为什么 controls 数是最关键的一项（背景，勿删）
+  这个插件曾出现过一次「编译链接全过、零警告，但运行期控件数悄悄掉了 102」
   的**静默退化**。当时把 synthesis/synth_engine/sound_engine.{h,cpp} 误当成死代码
   排除出构建，编译链接都正常，但 SoundEngine 拿不到可用的 process(int) 入口，
   osc_* / sample_* / sub_* 全族 102 个控件**从未被创建**。构建日志一切正常，
   只有运行期活控件数掉了 —— 没有任何报错指向它。
-  ⇒ 786 = 运行期活控件 map 的大小；808 = 静态参数表的大小。**两个数都不能少**：
-    掉 786 = 引擎功能性回归（控件没建出来）；掉 808 = 参数表被改小。
-  ⇒ 本项目铁律：**构建成功 ≠ 功能完整**，必须跑这一关。786/808 任一不符立刻回滚该步。
+  （那次事故发生在基数 786 的时代，当年的日志记的是 786 -> 684。）
+  ⇒ 850 = 运行期活控件 map 的大小（786 + S4.2 的 64 个模块参数槽）；
+    872 = 静态参数表的大小（808 + S4.1 的 64 槽）。
+    **两个数都不能少**：controls 变小 = 引擎功能性回归（控件/槽没建出来）；
+    engineParams 变小 = 参数表被改小。
+  ⇒ 本项目铁律：**构建成功 ≠ 功能完整**，必须跑这一关。850/872 任一不符立刻回滚该步。
 
 ★ --exe 说明
   只影响检1 的被测二进制。检2 由 `_fxp_save_test.py` 自己按它内部的 EXE 常量启动实例
@@ -58,9 +61,18 @@ DEFAULT_EXE = os.environ.get("ERRA_EXE") or r"D:/Plugins/Erraticer/ErraSynth/Err
 FXPTEST = os.path.join(HERE, "_fxp_save_test.py")
 BUILDLOG = os.environ.get("ERRA_BUILD_LOG") or os.path.join(REPO, "_build.txt")
 
-# 权威数字（0.4.0）。786 = 运行期活控件；808 = 静态参数表。
-WANT_CONTROLS = 786
-WANT_ENGINE_PARAMS = 808
+# 权威数字（0.4.0 + WS-E S4.1 + S4.2）。850 = 运行期活控件；872 = 静态参数表。
+#
+# 872 的来源：S4.1 往 parameter_list 末尾追加了 8 个链位 x 8 个参数 = 64 个
+# 用户模块参数槽（user_mod_<k>_param_<j>，synth_parameters.cpp），供调制系统
+# 把 LFO/ENV/Macro 拖到用户 wasm 模块的控件上。
+#
+# 850 的来源：S4.2 让 UserModuleRack 对这 64 个名字逐个调 createBaseModControl()
+# （user_module_rack.cpp:buildParameterSlots），每个槽因此多出一个 control
+# （cr::Value 基础值）—— 786 + 64 = 850。同一批槽也进了调制目的地表，
+# mono destinations 441 -> 505。
+WANT_CONTROLS = 850
+WANT_ENGINE_PARAMS = 872
 
 # _fxp_save_test.py 的 CHECKS 项数。改了该脚本的 CHECKS 就要同步改这里。
 EXPECTED_FXP_CHECKS = 22
@@ -94,7 +106,10 @@ def check_engine(exe, osx):
     try:
         proc = subprocess.Popen([exe], stdout=DEVNULL, stderr=DEVNULL)
     except OSError as exc:
-        return False, "启动失败: %s" % exc
+        # Three-tuple on every exit path.  A short tuple here used to surface as
+        # "IndexError: tuple index out of range" in main(), which hid the real
+        # message (usually a mistyped --exe path) behind a parser crash.
+        return False, "启动失败: %s（exe 路径对吗？）" % exc, "无法启动被测二进制"
 
     client = None
     try:
@@ -110,12 +125,12 @@ def check_engine(exe, osx):
                 time.sleep(0.5)
 
         if client is None:
-            return False, "控制口未就绪（连接超时，pid=%s）" % proc.pid
+            return False, "控制口未就绪（连接超时，pid=%s）" % proc.pid, "控制口未就绪"
 
         try:
             h = client.hello()
         except Exception as exc:
-            return False, "hello 调用失败: %s" % exc
+            return False, "hello 调用失败: %s" % exc, "hello 调用失败"
 
         controls = h.get("controls")
         engine = h.get("engineParams")
@@ -225,7 +240,7 @@ def main(argv):
     except Exception as exc:
         r1 = (False, "客户端导入失败", str(exc))
     results.append({"id": 1, "name": "引擎完整性", "ok": r1[0],
-                    "detail": r1[1], "reason": r1[2]})
+                    "detail": r1[1], "reason": r1[2] if len(r1) > 2 else r1[1]})
 
     # 检2
     if skip_fxp:

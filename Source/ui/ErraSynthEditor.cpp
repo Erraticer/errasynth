@@ -2142,6 +2142,13 @@ void ErraSynthEditor::setDropHintVisible (bool on)
     for (auto* page : fxPedalPages_)
         page->setDropHintVisible (on);
 
+    // MODULES is a tab of its own and is in none of the lists above, so its
+    // dials had no idea a drag was in the air: the drop landed, and nothing on
+    // screen had said it could.  Null-checked because the page is created with
+    // the tabs, after this editor exists.
+    if (modulesPage_ != nullptr)
+        modulesPage_->setDropHintVisible (on);
+
     // The dock's own knobs take drops too, and it is the one place where the
     // source and the destination are on screen together.
     dock_.setDropHintVisible (on);

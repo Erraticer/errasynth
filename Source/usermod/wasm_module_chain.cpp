@@ -341,6 +341,23 @@ void WasmModuleChain::reset() {
     active_[i]->reset();
 }
 
+void WasmModuleChain::setParameter(int module_index, int param_index, float normalized_value) {
+  // Audio thread, same thread that owns active_ (see the header).  A position
+  // past the end of the chain is the normal "that slot is not occupied" case,
+  // not a bug: the slots exist independently of what is loaded.
+  if (module_index < 0 || module_index >= static_cast<int>(active_.size()))
+    return;
+
+  UserModuleHost* host = active_[static_cast<size_t>(module_index)];
+  if (host == nullptr)
+    return;
+
+  // The host clamps to the module's real range (UserParamInfo::fromNormalized)
+  // and ignores an out-of-range index, so a module with fewer parameters than
+  // the slot table has simply leaves the extra slots inert.
+  host->setParameterNormalized(param_index, normalized_value);
+}
+
 // ---------------------------------------------------------------------------
 std::string WasmModuleChain::describe() const {
   std::string s = "usermod: ch=" + std::to_string(kMaxChannels) +

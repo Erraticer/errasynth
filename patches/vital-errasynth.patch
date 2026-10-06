@@ -226,6 +226,162 @@
      { "sub_on", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
        ValueDetails::kIndexed, false, "", "Sub Switch", strings::kOffOnNames },
      { "sub_direct_out", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
+@@ -346,6 +399,155 @@
+       ValueDetails::kIndexed, false, "", "MPE Enabled", strings::kOffOnNames },
+     { "view_spectrogram", 0x000803, 0.0, 2.0, 0.0, 0.0, 1.0,
+       ValueDetails::kIndexed, false, "", "View Spectrogram", strings::kOffOnNames },
++    // ErraSynth fork patch (WS-E / S4 road A) — user-module parameter slots.
++    //
++    // A user wasm module's own controls can be modulation targets only if
++    // their names exist in this table: createBaseModControl() reads
++    // Parameters::getDetails(name).default_value as its first act, and the
++    // GUI only opens a drag on names Parameters::isParameter() accepts.
++    //
++    // One slot per (chain position, module parameter) rather than one set bound
++    // to 'the selected module': a selection is UI state the engine cannot see,
++    // so a preset could not record which module a cable belonged to.  Position
++    // (not load order) is the index, because wasm_module_chain supports removing
++    // a module from the middle and load order would renumber everything after it.
++    //
++    // Values are normalised 0..1; WasmModuleChain maps a slot to the module's own
++    // range via UserParamInfo::fromNormalized().  Slots exist whether or not a
++    // module is loaded — load_save.cpp drops a modulation connection whose
++    // destination cannot be found, so they must be registered unconditionally.
++    //
++    // 0x000902: next value in the fork band, per the rule stated above this table
++    // ('never reuse 0x000900 or lower').  Sorting is by (version_added, name), so
++    // these land after every existing parameter and no index shifts.
++    { "user_mod_1_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 1", nullptr },
++    { "user_mod_1_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 2", nullptr },
++    { "user_mod_1_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 3", nullptr },
++    { "user_mod_1_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 4", nullptr },
++    { "user_mod_1_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 5", nullptr },
++    { "user_mod_1_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 6", nullptr },
++    { "user_mod_1_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 7", nullptr },
++    { "user_mod_1_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 8", nullptr },
++    { "user_mod_2_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 1", nullptr },
++    { "user_mod_2_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 2", nullptr },
++    { "user_mod_2_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 3", nullptr },
++    { "user_mod_2_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 4", nullptr },
++    { "user_mod_2_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 5", nullptr },
++    { "user_mod_2_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 6", nullptr },
++    { "user_mod_2_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 7", nullptr },
++    { "user_mod_2_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 8", nullptr },
++    { "user_mod_3_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 1", nullptr },
++    { "user_mod_3_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 2", nullptr },
++    { "user_mod_3_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 3", nullptr },
++    { "user_mod_3_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 4", nullptr },
++    { "user_mod_3_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 5", nullptr },
++    { "user_mod_3_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 6", nullptr },
++    { "user_mod_3_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 7", nullptr },
++    { "user_mod_3_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 8", nullptr },
++    { "user_mod_4_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 1", nullptr },
++    { "user_mod_4_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 2", nullptr },
++    { "user_mod_4_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 3", nullptr },
++    { "user_mod_4_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 4", nullptr },
++    { "user_mod_4_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 5", nullptr },
++    { "user_mod_4_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 6", nullptr },
++    { "user_mod_4_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 7", nullptr },
++    { "user_mod_4_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 8", nullptr },
++    { "user_mod_5_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 1", nullptr },
++    { "user_mod_5_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 2", nullptr },
++    { "user_mod_5_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 3", nullptr },
++    { "user_mod_5_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 4", nullptr },
++    { "user_mod_5_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 5", nullptr },
++    { "user_mod_5_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 6", nullptr },
++    { "user_mod_5_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 7", nullptr },
++    { "user_mod_5_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 8", nullptr },
++    { "user_mod_6_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 1", nullptr },
++    { "user_mod_6_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 2", nullptr },
++    { "user_mod_6_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 3", nullptr },
++    { "user_mod_6_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 4", nullptr },
++    { "user_mod_6_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 5", nullptr },
++    { "user_mod_6_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 6", nullptr },
++    { "user_mod_6_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 7", nullptr },
++    { "user_mod_6_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 8", nullptr },
++    { "user_mod_7_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 1", nullptr },
++    { "user_mod_7_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 2", nullptr },
++    { "user_mod_7_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 3", nullptr },
++    { "user_mod_7_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 4", nullptr },
++    { "user_mod_7_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 5", nullptr },
++    { "user_mod_7_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 6", nullptr },
++    { "user_mod_7_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 7", nullptr },
++    { "user_mod_7_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 8", nullptr },
++    { "user_mod_8_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 1", nullptr },
++    { "user_mod_8_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 2", nullptr },
++    { "user_mod_8_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 3", nullptr },
++    { "user_mod_8_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 4", nullptr },
++    { "user_mod_8_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 5", nullptr },
++    { "user_mod_8_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 6", nullptr },
++    { "user_mod_8_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 7", nullptr },
++    { "user_mod_8_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 8", nullptr },
+   };
+ 
+   const ValueDetails ValueDetailsLookup::env_parameter_list[] = {
 --- a/src/interface/editor_components/equalizer_response.cpp
 +++ b/src/interface/editor_components/equalizer_response.cpp
 @@ -162,7 +162,7 @@
@@ -3382,7 +3538,7 @@
      SynthModule::init();
 --- /dev/null
 +++ b/src/synthesis/modules/user_module_rack.cpp
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,327 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -3403,8 +3559,10 @@
 +
 +#include "common.h"
 +#include "poly_utils.h"
++#include "value_switch.h"
 +
 +#include <mutex>
++#include <string>
 +
 +namespace vital {
 +
@@ -3413,9 +3571,62 @@
 +      in_pointers_[c] = nullptr;
 +      out_pointers_[c] = nullptr;
 +    }
++    for (int m = 0; m < kSlotModuleCount; ++m) {
++      for (int p = 0; p < kSlotParamCount; ++p)
++        slot_switch_[m][p] = nullptr;
++    }
++
++    buildParameterSlots();
 +  }
 +
 +  UserModuleRack::~UserModuleRack() { }
++
++  void UserModuleRack::buildParameterSlots() {
++    // Names are 1-based to match the parameter list E1 added (user_mod_1_param_1
++    // .. user_mod_8_param_8); the chain positions we hand to setParameter() are
++    // 0-based, which is why every index below is offset by one only on the name.
++    //
++    // createBaseModControl() has to find every name in the static Parameters
++    // table -- createBaseControl() reads getDetails(name).default_value on its
++    // first line, and a miss is an assert plus an undefined default, not a
++    // graceful skip.  E1 is what guarantees the hit; this loop is the other half
++    // of that contract and cannot be widened without widening the list.
++    for (int m = 0; m < kSlotModuleCount; ++m) {
++      for (int p = 0; p < kSlotParamCount; ++p) {
++        const std::string name = "user_mod_" + std::to_string(m + 1) +
++                                 "_param_" + std::to_string(p + 1);
++        createBaseModControl(name);
++
++        // Taken from the map createBaseModControl() just filled rather than cast
++        // down from its return value: the map is already typed ValueSwitch*, so
++        // this needs no dynamic_cast and therefore no RTTI.  A name that somehow
++        // did not register lands here as nullptr and is simply skipped later.
++        auto found = data_->mono_modulation_switches.find(name);
++        slot_switch_[m][p] = (found == data_->mono_modulation_switches.end())
++                                 ? nullptr : found->second;
++      }
++    }
++  }
++
++  void UserModuleRack::pushSlotValues(UserModuleChain* chain) {
++    for (int m = 0; m < kSlotModuleCount; ++m) {
++      for (int p = 0; p < kSlotParamCount; ++p) {
++        ValueSwitch* slot = slot_switch_[m][p];
++        // 0 means "showing the base value", i.e. no modulator attached: skip.
++        // See the table note in the header for why this is the whole design and
++        // not a shortcut.
++        if (slot == nullptr || slot->value() <= 0.5f)
++          continue;
++
++        // The switch's output buffer aliases whichever Source is live, so this
++        // read is base + sum(modulation) without a second processor to tick.
++        const Output* out = slot->output(ValueSwitch::kSwitch);
++        if (out == nullptr)
++          continue;
++        chain->setParameter(m, p, out->buffer[0][0]);
++      }
++    }
++  }
 +
 +  void UserModuleRack::ensureBuffers(int samples_per_channel) {
 +    if (samples_per_channel <= 0 || samples_per_channel == stride_)
@@ -3486,6 +3697,38 @@
 +  }
 +
 +  void UserModuleRack::processWithInput(const poly_float* audio_in, int num_samples) {
++    // Tick the control-rate processors this module owns.
++    //
++    // This single line is what makes a modulation slot actually move.  Each slot
++    // is built by SynthModule::createBaseModControl (framework/synth_module.cpp:54),
++    // which for every slot puts one cr::VariableAdd into this router's
++    // local_order_ (line 65: addMonoProcessor -> getMonoRouter()->addProcessor;
++    // the rack is not polyphonic, so the mono router is the rack itself).  A
++    // control-rate VariableAdd recomputes nothing until it is processed -- its
++    // whole body is "sum the inputs into buffer[0]" (framework/operators.h:639)
++    // -- so without this call every slot would read a permanently stale zero
++    // while looking perfectly connected.  That failure is silent: the
++    // modulation line draws, the value never moves, no assert fires.
++    //
++    // UserModuleRack overrides process() to forward straight here, which skips
++    // the base ProcessorRouter::process() -- and that function IS the walk over
++    // local_order_ (framework/processor_router.cpp:77).  So the walk has to
++    // happen here instead.
++    //
++    // SynthModule::process, not ProcessorRouter::process: SynthModule declares
++    // no process() of its own, so the qualified name resolves to the inherited
++    // ProcessorRouter::process, and writing it this way is what stops the call
++    // from resolving back to THIS file's override and recursing.  Every other
++    // effect in the tree that owns a mod control calls it exactly like this
++    // (chorus_module.cpp:93, delay_module.cpp:76, ... fourteen of them).
++    //
++    // Before any slot exists this is a no-op, and deliberately so: the rack adds
++    // no processor in its constructor, so local_order_ is empty, the walk has
++    // nothing to iterate and the audio path below is bit-for-bit unchanged.
++    // The early return in process() (input source == nullptr) skips this call on
++    // purpose: it writes silence, so no slot's output can be observed that block.
++    SynthModule::process(num_samples);
++
 +    poly_float* audio_out = output()->buffer;
 +
 +    // One acquire load, then work off the local: see setOversampleAmount() for
@@ -3519,6 +3762,11 @@
 +      in_l[i] = value[0];
 +      in_r[i] = value[1];
 +    }
++
++    // Parameter slots ride the same block boundary the audio does: push before
++    // the chain runs, so one block of DSP sees one consistent set of parameter
++    // values instead of half of it seeing the previous block's.
++    pushSlotValues(chain);
 +
 +    chain->process(in_pointers_, out_pointers_, num_samples);
 +
@@ -3620,7 +3868,7 @@
 +} // namespace vital
 --- /dev/null
 +++ b/src/synthesis/modules/user_module_rack.h
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,244 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -3696,6 +3944,28 @@
 +
 +      // Audio thread.  Drop all internal state (filter memories, delay lines).
 +      virtual void reset() = 0;
++
++      // Audio thread, once per block, called by UserModuleRack as it pushes the
++      // parameter-slot values down.  module_index is a position in the chain and
++      // param_index is that module's own parameter index; normalized_value is
++      // 0..1, the same domain the modulation system works in, and the
++      // implementation maps it into the parameter's real range.
++      //
++      // Deliberately audio thread only.  Resolving module_index needs the
++      // authoritative chain order, which lives on the audio thread — a caller
++      // that wants to move a user module's control from the UI already has
++      // UserModuleHost::setParameter, which is message-thread and safe.
++      //
++      // Deliberately NOT pure virtual.  This source tree is built by five
++      // worktrees at once, so a pure virtual here would stop every other line's
++      // Source from compiling until it too grew an override.  A no-op default
++      // keeps the addition additive: a chain that never overrides it simply
++      // never hears about slots, which is exactly what a stock vital wants.
++      virtual void setParameter(int module_index, int param_index, float normalized_value) {
++        (void) module_index;
++        (void) param_index;
++        (void) normalized_value;
++      }
 +  };
 +
 +  class UserModuleRack : public SynthModule {
@@ -3704,6 +3974,32 @@
 +        kAudio,
 +        kNumInputs
 +      };
++
++      // ---------------------------------------------------------------------
++      //  Parameter slots (S4.2)
++      //
++      //  The rack owns a fixed table of modulation destinations, one per
++      //  (chain position, module parameter) pair, and pushes the driven ones
++      //  down to the chain every block.  Neither the names nor the shape are
++      //  invented here: they are the 64 parameters E1 added to
++      //  synth_parameters.cpp -- user_mod_<k>_param_<j>, k and j both 1-based --
++      //  and the table is 8x8 because that is how wide the parameter list was
++      //  bought.  Both bounds live here as constants rather than being read off
++      //  UserModuleChain, for the same reason vital cannot see a host's chain:
++      //  the interface deliberately hides it, and the slot table is fixed by
++      //  the parameter list anyway.
++      //
++      //  A slot only pushes while something is actually connected to it.  That
++      //  is not an optimisation but the difference between "a new input" and "a
++      //  new authority": an idle slot reports its base value, which is 0 for
++      //  every entry E1 added, so pushing it would drag a knob the user set on
++      //  the MODULES page down to its minimum.  Nothing connected therefore
++      //  means nothing said, and the chain keeps whatever the UI last wrote.
++      //  Once a modulator is attached the slot owns the parameter, which is the
++      //  semantics vital's own controls already have.
++      // ---------------------------------------------------------------------
++      static constexpr int kSlotModuleCount = 8;
++      static constexpr int kSlotParamCount = 8;
 +
 +      UserModuleRack();
 +      virtual ~UserModuleRack();
@@ -3746,10 +4042,29 @@
 +      // Sized once in setOversampleAmount(); the audio thread only indexes it.
 +      void ensureBuffers(int samples_per_channel);
 +
++      // Message thread, constructor only.  Builds the kSlotModuleCount x
++      // kSlotParamCount destinations through createBaseModControl(), which is
++      // what puts each name into mono_mod_destinations / mono_modulation_switches
++      // and therefore what makes the mod system (and the control port, and the
++      // editor's drag) accept it as a destination at all.
++      void buildParameterSlots();
++
++      // Audio thread, once per block, before the chain runs.  Pushes every slot
++      // that currently has a modulator attached; see the table note above for
++      // why the idle ones are skipped.
++      void pushSlotValues(UserModuleChain* chain);
++
 +      // Written by the audio thread in setOversampleAmount() and read by the
 +      // message thread in setChain(), hence atomic on both.
 +      std::atomic<UserModuleChain*> chain_;
 +      std::atomic<int> stride_;
++
++      // One per slot, in the same (position, parameter) order the names use:
++      // entry [m][p] drives user_mod_<m+1>_param_<p+1> and chain position m.
++      // This is the ValueSwitch createBaseModControl() hands back -- its output
++      // is base + modulation once a modulator is attached, and its own value()
++      // reports which branch is live (0 = base, 1 = base + modulation).
++      ValueSwitch* slot_switch_[kSlotModuleCount][kSlotParamCount];
 +
 +      // planar[channel * stride_ + i]; one allocation, channel-major.
 +      std::vector<float> planar_in_;
