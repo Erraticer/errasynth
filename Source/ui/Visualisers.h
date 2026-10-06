@@ -4203,6 +4203,92 @@ namespace osui
             syncFromEngine();
         }
 
+        // ---- the curve is something you pull --------------------------------
+        //
+        // Vital's own arithmetic, from its distortion filter picture
+        // (interface/editor_sections/distortion_section.h:46-54): the pointer's
+        // travel across the full width is the filter's whole cutoff range, its
+        // travel down the full height the whole resonance range, and a diagonal
+        // drag moves both at once. The ranges are read off the parameters
+        // rather than written down here - filter_fx_cutoff is a MIDI note
+        // (8..136) and its resonance is 0..1, and neither number belongs in
+        // drawing code.
+        //
+        // Off by default. The merged FILTER column edits through its controls
+        // and uses the curve to read them back, so a gesture there would be a
+        // second way to do what the knobs already do; the FX band is the home
+        // where the shape *is* the thing being tuned. Interception is the whole
+        // switch - EngineView starts with mouse clicks off - so an inert curve
+        // lets a press through instead of swallowing it.
+        void setEditable (bool on)
+        {
+            if (on == editable_)
+                return;
+            editable_ = on;
+            setInterceptsMouseClicks (on, false);
+            setMouseCursor (on ? juce::MouseCursor::UpDownLeftRightResizeCursor
+                               : juce::MouseCursor::NormalCursor);
+            // The tooltip travels with the capability, so the promise and the
+            // gesture cannot come apart: a curve that cannot be dragged must
+            // not say that it can.
+            setTooltip (on ? "Filter shape - drag sideways to move the cutoff,"
+                             " up and down for resonance"
+                           : "The shape this filter makes, from its own settings");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            lastDrag_ = e.getPosition();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            // Left button only. JUCE reports a drag of *any* button here, and on
+            // this page the other one is spoken for: every cell in the grid
+            // beside this curve opens its modulation menu on a right click. A
+            // right drag that quietly moved the cutoff would be that gesture
+            // doing something else.
+            if (! editable_ || ! e.mods.isLeftButtonDown())
+                return;
+
+            const juce::Point<int> pos = e.getPosition();
+            const juce::Point<int> delta = pos - lastDrag_;
+            lastDrag_ = pos;
+            if (delta.isOrigin())
+                return;
+
+            // The plot, not the whole rectangle: the picture is what the hand is
+            // on, so its two edges are the ends of the travel.
+            const float w = juce::jmax (1.0f, plot_.getWidth());
+            const float h = juce::jmax (1.0f, plot_.getHeight());
+
+            // Read-modify-write on the raw value: the knob's own number is what
+            // a hand is setting, the same reason a dial shows its base value
+            // while it is held. Everything downstream - the knob in the grid,
+            // the corner this view draws - reads the parameter afterwards.
+            bool moved = nudge (prefix_ + "cutoff",
+                                (float) delta.x * rangeOf (prefix_ + "cutoff") / w);
+            moved = nudge (prefix_ + "resonance",
+                           -(float) delta.y * rangeOf (prefix_ + "resonance") / h) || moved;
+            if (! moved)
+                return;
+
+            syncFromEngine();
+
+            // The gesture, not only its result: a drag that changed nothing and
+            // a drag that never arrived look the same from the outside, and the
+            // arithmetic (travel x range / width) is only checkable against the
+            // travel the app itself measured.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("filterdrag  " + juce::String (prefix_)
+                                + " dx " + juce::String (delta.x)
+                                + " dy " + juce::String (delta.y)
+                                + " w " + juce::String ((int) w)
+                                + " h " + juce::String ((int) h)
+                                + " cutoff " + juce::String (engineRawValue (proc_, prefix_ + "cutoff"), 2)
+                                + " reso " + juce::String (engineRawValue (proc_, prefix_ + "resonance"), 4));
+        }
+
         // The merged FILTER column edits one filter at a time and shows both.
         // This view owns the pair: `prefix_` is the filter the controls and the
         // selector bar act on, and the other one is drawn behind it, dimmed, so
@@ -4350,6 +4436,36 @@ namespace osui
             const bool running = gatePrefix_.empty()
                                  || engineRawValue (proc_, gatePrefix_ + "on") >= 0.5f;
             return running ? engineDrivenValue (proc_, name, raw) : raw;
+        }
+
+        // How much travel one parameter's whole range is worth. Zero when the
+        // parameter is not in the details table - the nudge below then does
+        // nothing, rather than dividing by a range this file would have had to
+        // invent.
+        float rangeOf (const std::string& name) const
+        {
+            if (const auto* d = detailsFor (name))
+                return d->max - d->min;
+            return 0.0f;
+        }
+
+        // One parameter moved by an amount, clamped to what it can hold. False
+        // when nothing changed - either the parameter is unknown or the value
+        // was already against the end the drag pushed it towards, and neither
+        // deserves a repaint or a line in the trace.
+        bool nudge (const std::string& name, float amount)
+        {
+            const auto* d = detailsFor (name);
+            if (d == nullptr || amount == 0.0f)
+                return false;
+
+            const float before = engineRawValue (proc_, name);
+            const float next = juce::jlimit (d->min, d->max, before + amount);
+            if (std::abs (next - before) < 1.0e-4f)
+                return false;
+
+            proc_.setControlValue (name, (vital::mono_float) next);
+            return true;
         }
 
         // One write path for anything that picks a model/style pair, so the
@@ -4621,6 +4737,10 @@ namespace osui
         // The merged column draws both filters; the dock tile and any other
         // single-filter home keep the picture to themselves.
         bool otherOnScreen_ = true;
+        // Dragging the picture, off until a home asks for it; lastDrag_ is the
+        // previous event's position, which is what makes the gesture relative.
+        bool editable_ = false;
+        juce::Point<int> lastDrag_;
         WavetableBar bar_;
         static constexpr int kBarH = 17;
     };

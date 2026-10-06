@@ -278,9 +278,19 @@ namespace fxpedals
             // added as a child yet, and that is what makes it invisible for free
             // until this pedal is the selected one - an unparented Component is
             // never drawn.
+            //
+            // And here the picture is an editor, not a readout: F.FX is the one
+            // module on this page whose settings make a shape, and the shape is
+            // a better handle than the two knobs it is a function of. The
+            // gesture is the one vital puts on its own filter pictures - drag
+            // across for cutoff, up and down for resonance - so a hand that has
+            // used vital already knows it.
             if (spec_.viewPrefix != nullptr)
+            {
                 view_ = std::make_unique<FilterResponseView> (p,
                                                               std::string (spec_.viewPrefix));
+                view_->setEditable (true);
+            }
 
             setTooltip (juce::String (spec.title)
                         + " - click to select, drag to reorder");
