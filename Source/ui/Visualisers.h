@@ -4169,6 +4169,40 @@ namespace osui
             syncFromEngine();
         }
 
+        // The FX page's F.FX pedal wants the same curve on different terms: the
+        // effect is filter_fx_, its own filter rather than one of the pair the
+        // OSC column merges, and its model and style are two of the knobs in
+        // the grid beside the curve. So there is no second curve to compare
+        // against, and the selector strip would be a second copy of a choice
+        // the grid already offers. Both are subtracted here - what is left is
+        // the picture - and the prefix is an argument rather than a convention,
+        // so a suffix other than filter_N_ is something this view was built for
+        // rather than something it has to be talked into.
+        //
+        // `gatePrefix_` is also set here, and it is the one thing this build
+        // needs that the merged column does not: a filter *section* runs whether
+        // or not it is switched on - filter_1_on only mutes its output, which is
+        // why filter_1_cutoff still reads its 60 while filter 1 is off - but a
+        // filter in the *effects chain* stops processing when its pedal is off,
+        // and vital writes the audio-rate readouts from inside that processing.
+        // So a bypassed pedal's cutoff readout is an empty buffer, and reading
+        // it as "the value" would pin the drawn corner at 8Hz instead of the
+        // 261Hz the knob says. Nothing is modulated while the effect is not
+        // running, so the control's own value is the truth here and the driven
+        // one is the truth there.
+        FilterResponseView (ErraSynthAudioProcessor& p, const std::string& soloPrefix)
+            : EngineView (p, kAccentFilter),
+              prefix_ (soloPrefix),
+              otherPrefix_ (soloPrefix),
+              gatePrefix_ (soloPrefix),
+              bar_ (kAccentFilter.base)
+        {
+            setTooltip ("The shape this filter makes, from its own settings");
+            otherOnScreen_ = false;       // no pair behind it
+            setCaptionVisible (false);    // the band's own plate names the pedal
+            syncFromEngine();
+        }
+
         // The merged FILTER column edits one filter at a time and shows both.
         // This view owns the pair: `prefix_` is the filter the controls and the
         // selector bar act on, and the other one is drawn behind it, dimmed, so
@@ -4202,10 +4236,17 @@ namespace osui
         {
             // The selector bar takes a strip at the top, the caption keeps its
             // own line under it, and the response curve takes what is left -
-            // the same split the waveform column uses.
+            // the same split the waveform column uses. A view built without the
+            // bar has no inset, and one without a caption no caption line, so
+            // the curve gets the whole rectangle: that is the case the FX band
+            // relies on, where 125px of band leaves the plot 119 and the shape
+            // has to hold its own next to the knobs.
             auto r = getLocalBounds().reduced (3);
-            bar_.setBounds (r.removeFromTop (kBarH));
-            r.removeFromTop (2);
+            if (topInset_ > 0)
+            {
+                bar_.setBounds (r.removeFromTop (kBarH));
+                r.removeFromTop (2);
+            }
             if (captionVisible_)
                 r.removeFromTop ((int) kCaptionH);
             plot_ = r.toFloat();
@@ -4277,20 +4318,38 @@ namespace osui
             // (filter_response.cpp:356-370), which is the modulated value, so an
             // LFO on cutoff/resonance swings the drawn curve with it. An
             // unmodulated control still reads as itself - drivenControlValue
-            // falls back when the modulator is inactive.
-            auto driven = [this] (const std::string& name)
-            {
-                return engineDrivenValue (proc_, name, engineRawValue (proc_, name));
-            };
-            s.reso    = juce::jlimit (0.0f, 1.0f, driven (prefix + "resonance"));
-            s.blend   = driven (prefix + "blend");
+            // falls back when the modulator is inactive, and liveValue below
+            // falls back when the filter is not running at all.
+            s.reso    = juce::jlimit (0.0f, 1.0f, liveValue (prefix + "resonance"));
+            s.blend   = liveValue (prefix + "blend");
             // Discrete settings stay raw: a switch or a model number is picked,
             // not swept, and Vital leaves those on the plain slider too.
             s.on      = engineRawValue (proc_, prefix + "on") >= 0.5f;
             s.model   = juce::roundToInt (engineRawValue (proc_, prefix + "model"));
             s.style   = juce::roundToInt (engineRawValue (proc_, prefix + "style"));
-            s.spread  = driven (prefix + "formant_spread");
+            s.spread  = liveValue (prefix + "formant_spread");
             return s;
+        }
+
+        // What a control is worth right now: the driven readout when there is
+        // one to read, and the control's own value when the thing that fills it
+        // is not running.
+        //
+        // A filter *section* always runs - filter_1_on only mutes its output,
+        // which is why filter_1_cutoff still reads its 60 while filter 1 is off
+        // - so gatePrefix_ is empty for one and the driven readout is always
+        // available. A filter in the *effects chain* stops processing when its
+        // pedal is off, and vital writes the audio-rate readouts from inside
+        // that processing, so a bypassed pedal's cutoff readout is an empty
+        // buffer. Reading that as "the value" pins the drawn corner at 8Hz
+        // instead of the 261Hz the knob beside it shows. Nothing is modulated
+        // while the effect is not running, so there the knob is the truth.
+        float liveValue (const std::string& name) const
+        {
+            const float raw = engineRawValue (proc_, name);
+            const bool running = gatePrefix_.empty()
+                                 || engineRawValue (proc_, gatePrefix_ + "on") >= 0.5f;
+            return running ? engineDrivenValue (proc_, name, raw) : raw;
         }
 
         // One write path for anything that picks a model/style pair, so the
@@ -4533,7 +4592,7 @@ namespace osui
             // so a modulator on cutoff moves the curve's corner, not just the
             // knob. filters are the one picture where this is obvious - the
             // corner visibly tracks the sweep.
-            const float note = engineDrivenValue (proc_, name, engineRawValue (proc_, name));
+            const float note = liveValue (name);
             return 8.175798915643707f * std::pow (2.0f, juce::jlimit (0.0f, 136.0f, note) / 12.0f);
         }
 
@@ -4554,6 +4613,9 @@ namespace osui
 
         std::string prefix_;
         std::string otherPrefix_;
+        // Empty for a filter section, whose readouts are always live; set to the
+        // effect's own prefix for a filter that the chain can stop running.
+        std::string gatePrefix_;
         Settings shown_;
         Settings other_;
         // The merged column draws both filters; the dock tile and any other

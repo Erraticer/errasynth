@@ -11,6 +11,7 @@
 #include "PanelLayouts.h"
 #include "SerumTables.h"
 #include "ErraSynthTheme.h"
+#include "Visualisers.h"   // FilterResponseView: the curve the F.FX band draws
 
 // ============================================================================
 //  The FX pedalboard.
@@ -88,6 +89,11 @@ namespace fxpedals
         Accent accent;
         Layout (*layout)();
         std::vector<const char*> face;  // the 2x2 shown on an unselected pedal
+        // The pedal whose subject is a shape rather than a row of numbers names
+        // the filter suffix that shape is drawn from, and the detail band gives
+        // it a rectangle beside the grid. Null on the other nine: a curve needs
+        // something to be a curve *of*, and their knobs are the whole of them.
+        const char* viewPrefix = nullptr;
     };
 
     inline const std::vector<PedalSpec>& pedalSpecs()
@@ -112,7 +118,8 @@ namespace fxpedals
             { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentFx,      frequencyShifterLayout,
               { "frequency_shifter_shift", "frequency_shifter_feedback", "frequency_shifter_width", "frequency_shifter_dry_wet" } },
             { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFx,      filterFxLayout,
-              { "filter_fx_cutoff", "filter_fx_resonance", "filter_fx_drive", "filter_fx_mix" } },
+              { "filter_fx_cutoff", "filter_fx_resonance", "filter_fx_drive", "filter_fx_mix" },
+              "filter_fx_" },
         };
         return specs;
     }
@@ -265,6 +272,16 @@ namespace fxpedals
                         buildCell (name, fullCells_, gi);
             }
 
+            // The picture, on the one pedal that has one. Built here so this
+            // pedal owns it and polls it along with everything else it owns; the
+            // band only ever borrows it, the way it borrows the cells. It is not
+            // added as a child yet, and that is what makes it invisible for free
+            // until this pedal is the selected one - an unparented Component is
+            // never drawn.
+            if (spec_.viewPrefix != nullptr)
+                view_ = std::make_unique<FilterResponseView> (p,
+                                                              std::string (spec_.viewPrefix));
+
             setTooltip (juce::String (spec.title)
                         + " - click to select, drag to reorder");
 
@@ -295,6 +312,10 @@ namespace fxpedals
                 out.push_back ({ c.comp, c.group });
             return out;
         }
+
+        // The band hosts this pedal's picture the way it hosts its knobs:
+        // borrowed, not owned, and null on the nine pedals that are only knobs.
+        juce::Component* viewComponent() const { return view_.get(); }
 
         // Every pedal on this page is draggable: the one exception used to be
         // FILTER FX, which was edited on the OSC train and drew a signpost
@@ -343,6 +364,11 @@ namespace fxpedals
             // pedal is stale".
             for (auto& cell : fullCells_)
                 cell.sync->syncFromEngine();
+
+            // The band's picture is a SyncCell as well, and it is owned here
+            // rather than by the band, so this is the only place that polls it.
+            if (view_ != nullptr)
+                view_->syncFromEngine();
         }
 
         void setDropHintVisible (bool on)
@@ -520,6 +546,8 @@ namespace fxpedals
         ErraSynthAudioProcessor& proc_;
         const fxpedals::PedalSpec& spec_;
         std::unique_ptr<FxLed> led_;
+        // F.FX's response curve: owned here, drawn in the band.
+        std::unique_ptr<FilterResponseView> view_;
         juce::Label name_;
         juce::Rectangle<int> body_;   // the well, set in resized(), read in paint()
         std::vector<Cell> faceCells_;
@@ -563,6 +591,17 @@ namespace fxpedals
         static constexpr int kPlateW = 44;   // the selected pedal's name plate
         static constexpr int kCellGap = 4;
 
+        // A cell wider than this is not a bigger knob, just a roomier cell: the
+        // widest pedal needs 11 columns of the 988 and the sparsest four, so
+        // without a cap the four would stretch to 244 apiece and read as islands
+        // in a field. The cap is only ever applied to a pedal that brought a
+        // picture, because the width it frees is what the picture is for - the
+        // other nine keep the whole width, and so does F.FX itself if what is
+        // left over would be too narrow to draw a curve in.
+        static constexpr int kCellMaxW = 96;
+        static constexpr int kViewGap  = 6;
+        static constexpr int kViewMinW = 80;
+
         // Published for the layout trace. Page-level assertions ("this pedal
         // reaches all 19 of its parameters") want the counts the band actually
         // laid out, not the ones the Layout asked for.
@@ -576,9 +615,19 @@ namespace fxpedals
             return cols;
         }
 
+        // Where the picture ended up, in the band's own coordinates, or 0 0 0 0
+        // on a pedal that brought none. Published for the trace: "F.FX is
+        // selected" and "F.FX is selected and its curve has no room" are two
+        // different states that cells/cols alone cannot tell apart.
+        juce::Rectangle<int> viewBounds() const
+        {
+            return view_ != nullptr ? view_->getBounds() : juce::Rectangle<int>();
+        }
+
         void show (const juce::String& title, juce::Colour accent,
                    const Layout& layout,
-                   std::vector<DetailCell> cells)
+                   std::vector<DetailCell> cells,
+                   juce::Component* view)
         {
             for (auto& c : cells_)
                 c.comp->setVisible (false);
@@ -596,6 +645,19 @@ namespace fxpedals
             cells_ = std::move (cells);
             title_ = title;
             accent_ = accent;
+
+            // The picture changes hands the way the knobs do: the pedal keeps
+            // the ownership and the polling, the band only gives it a rectangle.
+            // The old one is hidden rather than removed, so walking along the
+            // chain costs a visibility flag instead of a reparent.
+            if (view_ != nullptr && view_ != view)
+                view_->setVisible (false);
+            view_ = view;
+            if (view_ != nullptr)
+            {
+                addChildComponent (*view_);
+                view_->setVisible (true);
+            }
 
             // Count the cells that actually arrived per group, not the params
             // the Layout asks for: buildCell skips a parameter the engine does
@@ -627,10 +689,34 @@ namespace fxpedals
             if (cols <= 0 || cells_.empty() || area.getWidth() <= 0)
                 return;
 
-            const int cw = (area.getWidth() - kCellGap * (cols - 1)) / cols;
+            int cw = (area.getWidth() - kCellGap * (cols - 1)) / cols;
             const int rh = (area.getHeight() - kCellGap * (kRows - 1)) / kRows;
             if (cw <= 0 || rh <= 0)
                 return;
+
+            // The picture takes whatever the cap leaves. Capping the cells first
+            // and handing the remainder over is what keeps the two from arguing
+            // about the width: the grid below is laid out from `cw` either way,
+            // and narrowing it is exactly how the picture gets its room.
+            if (view_ != nullptr)
+            {
+                const int capped = juce::jmin (cw, kCellMaxW);
+                const int gridW  = capped * cols + kCellGap * (cols - 1);
+                const int viewW  = area.getWidth() - gridW - kViewGap;
+                if (viewW >= kViewMinW)
+                {
+                    cw = capped;
+                    view_->setBounds (area.getRight() - viewW, area.getY(),
+                                      viewW, area.getHeight());
+                }
+                else
+                {
+                    // Too little to be a picture: the grid keeps the whole width
+                    // and the view is laid out at zero. It stays owned and it
+                    // stays synced - it simply has no pixels.
+                    view_->setBounds (area.getRight(), area.getY(), 0, area.getHeight());
+                }
+            }
 
             size_t idx = 0;
             int col = 0;
@@ -708,6 +794,7 @@ namespace fxpedals
         std::vector<DetailCell> cells_;
         std::vector<int> groups_;
         std::vector<int> seams_;
+        juce::Component* view_ = nullptr;   // borrowed from the selected pedal
     };
 
     // ---- the pedal chain strip ----------------------------------------------
@@ -794,6 +881,19 @@ namespace fxpedals
         void mouseDown (const juce::MouseEvent& e) override
         {
             auto* ped = dynamic_cast<FxPedal*> (e.eventComponent);
+
+            // Published because this returns early - a press that lands on a
+            // knob or the LED is swallowed here by design, and seen from outside
+            // that is indistinguishable from a press that never arrived at all:
+            // in both cases the band simply does not refill. The dynamic type of
+            // whatever took the press is the one fact a reader cannot re-derive
+            // from the published rectangles.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("pedal down   at " + e.getScreenPosition().toString()
+                                + "  on " + juce::String (typeid (*e.eventComponent).name())
+                                + (ped != nullptr ? juce::String ("  ") + ped->title()
+                                                  : juce::String ("  <not a pedal>")));
+
             if (ped == nullptr)
                 return;
             dragFrom_ = positionOf (ped->effectIndex());
@@ -822,7 +922,11 @@ namespace fxpedals
 
         void mouseUp (const juce::MouseEvent& e) override
         {
-            juce::ignoreUnused (e);
+            if (moddrag::traceEnabled())
+                moddrag::trace ("pedal up     at " + e.getScreenPosition().toString()
+                                + "  from " + juce::String (dragFrom_)
+                                + " to " + juce::String (dragTo_)
+                                + " dragging " + juce::String (dragging_ ? 1 : 0));
             if (dragFrom_ < 0)
                 return;
 
@@ -835,6 +939,8 @@ namespace fxpedals
             {
                 selected_ = ped.effectIndex();
                 refreshSelection();
+                if (moddrag::traceEnabled())
+                    moddrag::trace ("pedal up     -> selected " + juce::String (selected_));
                 if (onSelect_ != nullptr)
                     onSelect_ (selected_);
             }
@@ -974,7 +1080,8 @@ namespace fxpedals
             if (detail_ == nullptr)
                 return;
             FxPedal& ped = pedalAt (selected_);
-            detail_->show (ped.title(), ped.accent(), ped.layoutSpec(), ped.detailCells());
+            detail_->show (ped.title(), ped.accent(), ped.layoutSpec(),
+                           ped.detailCells(), ped.viewComponent());
             traceDetail();
         }
 
@@ -990,7 +1097,8 @@ namespace fxpedals
             moddrag::trace ("detail      screen " + detail_->getScreenBounds().toString()
                             + "  pedal " + juce::String (selected_)
                             + "  cells " + juce::String (detail_->cellCount())
-                            + "  cols " + juce::String (detail_->columnCount()));
+                            + "  cols " + juce::String (detail_->columnCount())
+                            + "  view " + detail_->viewBounds().toString());
         }
 
         struct Slot { float x; float w; };
