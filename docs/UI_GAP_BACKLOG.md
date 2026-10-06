@@ -416,11 +416,17 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 ## FX 页（踏板板）
 
 现状：10 个踏板，顶栏是真实信号顺序（读 `effect_chain_order`，拖拽改写），每踏板一个 LED 开关。
+面是 2×2（168px），下面的**细节带**（125px）装选中踏板的整个 Layout（`c608a44`）；
+带图的踏板（见 F-1a/F-1b）把格宽封顶 96，右侧让出 286px 放一张可拖的图。
 
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
-| F-1 | 10/10 个效果**都没有专属可视化**（自研 `FxPedals.h` 781 行全文无曲线绘制，唯一图形是 LED） | DIST 454+136 / CHOR 249+201 / FLAN 135 / PHAS 144 / **COMP 172（可拖拽三频段）** / **EQ 162+87** / DELAY·REV 420 | 大 | P1 | ⬜ |
-| F-2 | 116 个参数里 **76 个在 UI 上完全没有入口**（每踏板只露 `spec.face` 的 4 个旋钮；`fullCells_` 已建好但 `setVisible(false)` 封存，而 `claimedParams()` 又把 116 个名字全登记成"已认领"→ 不会掉进 MORE） | vital 每踏板全参数可及 | 中 | P1 | ⬜ |
+| F-1 | 10/10 个效果**都没有专属可视化**（自研 `FxPedals.h` 781 行全文无曲线绘制，唯一图形是 LED） | DIST 454+136 / CHOR 249+201 / FLAN 135 / PHAS 144 / **COMP 172（可拖拽三频段）** / **EQ 162+87** / DELAY·REV 420 | 大 | P1 | 🔶 **3/10 已有**（F-1a…F-1d） |
+| F-1a | **F.FX 的滤波响应曲线**：286×125，落在细节带右侧，可直接拖（横 cutoff / 竖 resonance） | `distortion_section.h:42-54` | 中 | P1 | ✅ `861226c` 曲线 + `e68165a` 手势 |
+| F-1b | **DELAY / CHOR 的通带**：286×125，可直接拖（横 cutoff / 竖 spread）。两者共用 vital 的 `DelayFilterViewer`，所以一个 `FxBandResponseView` 供两个踏板 | `delay_section.h:64-93`、`delay.h:35-37` | 中 | P1 | ✅ `2b14747`（`_ws/_fx_band_view.py` 两踏板全绿） |
+| F-1c | **DIST 的滤波响应**：图形同 F-1a，但形状不在参数里 —— `distortion_section.cpp:218-235` 的 `mix` 写死 1.0、形状来自 `filter_state_.style`（GLSL shader） | 同 F-1a | 中 | P2 | ⛔ **刻意没做**：要画就得把 shader 算式重写成软件版 |
+| F-1d | FLAN / PHAS / REV / COMP / EQ / SHIFT 的专属可视化 | FLAN 135 / PHAS 144 / REV 420 / **COMP 172（可拖拽三频段）** / **EQ 162+87** | 大 | P2 | ⬜ |
+| F-2 | 116 个参数里 **76 个在 UI 上完全没有入口** | vital 每踏板全参数可及 | 中 | P1 | ✅ `c608a44` 细节带上屏，借 `addChildComponent` 复用 `fullCells_` ⇒ **116 个全部可达**（最宽的 COMP 19 参数 = 11 列，容量 22，无需分段选择器） |
 
 已对齐：116 个参数**逐个存在**，`named-but-absent: 0`。DIST 的 `amount/phase/spread` vital 自己也不摆；COMP 的 `low_band_unused`、DELAY 的 `delay_time` 是废弃/迁移名，本 build 不创建。
 
