@@ -778,11 +778,26 @@ namespace osui
 
     // ---- switch -------------------------------------------------------------
 
+    // What an on/off switch is *drawn* as.
+    //
+    //  A matrix row holds three of these side by side and every one of them is
+    //  a two-state parameter, so the only thing that can tell them apart is the
+    //  mark. Vital reaches the same conclusion from the other end: its bipolar
+    //  is a glyph (paths.h:577-599), its stereo is the literal text "L/R" and
+    //  its bypass is a number that becomes an X
+    //  (modulation_matrix.cpp:361-372, all three setNoBackground + a text or
+    //  shape LookAndFeel). Three identical dots labelled only from the header
+    //  row above is what we had, and it is why the columns read as one.
+    //
+    //  Dot stays the default so the dock and any other caller is unchanged.
+    enum class SwitchMark { dot, bipolar, stereo, bypass };
+
     class ControlSwitch : public juce::Button
     {
     public:
-        ControlSwitch (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
-            : juce::Button (name), proc_ (p), name_ (name), accent_ (accent)
+        ControlSwitch (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent,
+                       SwitchMark mark = SwitchMark::dot)
+            : juce::Button (name), proc_ (p), name_ (name), accent_ (accent), mark_ (mark)
         {
             details_ = detailsFor (name);
             setClickingTogglesState (true);
@@ -811,12 +826,19 @@ namespace osui
             repaint();
         }
 
-        // A small rounded pill: dim when off, module-coloured when on. This is
-        // the LED that Vital draws next to a module title.
+        // Dim when off, module-coloured when on. This is the LED that Vital
+        // draws next to a module title - and for the two marked kinds it is the
+        // mark itself that carries the meaning.
         void paintButton (juce::Graphics& g, bool over, bool down) override
         {
             const bool on = getToggleState();
             auto r = getLocalBounds().toFloat().reduced (1.0f);
+
+            if (mark_ != SwitchMark::dot)
+            {
+                paintMark (g, r, on, over || down);
+                return;
+            }
 
             const float radius = juce::jmin (r.getHeight(), r.getWidth()) * 0.5f;
             juce::Rectangle<float> pill (r.getCentreX() - radius, r.getCentreY() - radius,
@@ -842,10 +864,239 @@ namespace osui
         juce::Colour accent() const { return accent_; }
 
     private:
+        // The three marked kinds. Each draws in a square of side `s` centred in
+        // `r`, because they are all glyphs whose proportions are what makes them
+        // readable and stretching them to a wide cell would not.
+        void paintMark (juce::Graphics& g, juce::Rectangle<float> r, bool on, bool hot)
+        {
+            const float s = juce::jmin (r.getWidth(), r.getHeight());
+            const juce::Colour ink = on ? accent_ : osui::kOffText;
+            const juce::Colour lit = hot ? ink.brighter (0.25f) : ink;
+            const float x = r.getCentreX() - s * 0.5f;
+            const float y = r.getCentreY() - s * 0.5f;
+
+            if (mark_ == SwitchMark::bipolar)
+            {
+                // Vital's glyph, from the unit-square path in paths.h:577-599:
+                // a dot at the centre with an arrow leaving it both ways. The
+                // proportions are its; the arrowheads are drawn here rather than
+                // with createStrokeWithArrowheads, because that call's argument
+                // order cannot be recovered from the one call site (a JUCE fork
+                // can change it and nothing at the call site says which).
+                const float cy = y + s * 0.5f;
+                const float stroke = s * 0.12f;
+
+                g.setColour (lit);
+                g.fillEllipse (juce::Rectangle<float> (x + s * 0.4f, y + s * 0.4f,
+                                                       s * 0.2f, s * 0.2f));
+                g.drawLine (x + s * 0.30f, cy, x + s * 0.22f, cy, stroke);
+                g.drawLine (x + s * 0.70f, cy, x + s * 0.78f, cy, stroke);
+
+                const float head = s * 0.20f;
+                juce::Path left, right;
+                left.startNewSubPath (x + s * 0.02f, cy);
+                left.lineTo (x + s * 0.02f + head, cy - head * 0.65f);
+                left.lineTo (x + s * 0.02f + head, cy + head * 0.65f);
+                left.closeSubPath();
+                right.startNewSubPath (x + s * 0.98f, cy);
+                right.lineTo (x + s * 0.98f - head, cy - head * 0.65f);
+                right.lineTo (x + s * 0.98f - head, cy + head * 0.65f);
+                right.closeSubPath();
+                g.fillPath (left);
+                g.fillPath (right);
+                return;
+            }
+
+            if (mark_ == SwitchMark::bypass)
+            {
+                // Drawn as a stroked circle and slash rather than set as the
+                // U+2298 character. Measured on the first build: the character
+                // rasterises at this size to 6 accent pixels when on, against
+                // 112 for the bipolar arrows - so the on state of this one
+                // switch was the faintest thing in the row, which is the
+                // opposite of what a mark is for. A stroke of the same weight
+                // as the arrows gives all three the same ink.
+                const float d = s * 0.62f;
+                const float stroke = s * 0.12f;
+                const auto circle = juce::Rectangle<float> (r.getCentreX() - d * 0.5f,
+                                                            r.getCentreY() - d * 0.5f, d, d);
+                if (on)
+                {
+                    g.setColour (accent_.withAlpha (0.22f));
+                    g.fillEllipse (circle);
+                }
+                g.setColour (lit);
+                g.drawEllipse (circle, stroke);
+                const float k = d * 0.5f * 0.70710678f;    // the rim, at 45 degrees
+                g.drawLine (r.getCentreX() - k, r.getCentreY() + k,
+                            r.getCentreX() + k, r.getCentreY() - k, stroke);
+                return;
+            }
+
+            // "L/R" says what it means in either state, and the state is carried
+            // by the colour alone - the same way vital's text buttons do it. A
+            // mark that vanished when the switch was off would leave the column
+            // unidentifiable without its header, which is the problem this whole
+            // mark is here to fix.
+            g.setFont (osui::valueFont (s * 0.34f));
+            g.setColour (lit);
+            g.drawText (juce::String ("L/R"), r, juce::Justification::centred, false);
+        }
+
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;
         juce::Colour accent_;
+        SwitchMark mark_ = SwitchMark::dot;
         bool syncing_ = false;
+    };
+
+    // A modulation amount, drawn as the bar Vital draws it.
+    //
+    //  The matrix row spends its leftover width on this control, which is what
+    //  makes the table read as a table rather than as a list with a gap in it
+    //  (see MatrixPage::resized). Two things about it are not obvious and both
+    //  are load-bearing:
+    //
+    //  * The amount runs -1..+1 with a default of 0 (synth_parameters.cpp:725),
+    //    so the bar is CENTRE-anchored: the fill grows left for a negative
+    //    amount and right for a positive one. A left-anchored bar draws +0.5 and
+    //    -0.5 as mirror images, which is the one distinction this control exists
+    //    to make.
+    //
+    //  * The number lives *inside* the bar. A knob cell spends 11px on a caption
+    //    and 12 on a readout before the dial gets anything at all
+    //    (ErraSynthTheme.h:204-221), which is 67px for a control that a 34px row
+    //    was giving 34 - so the readout hung into the row below. Nothing here is
+    //    below the bar, so there is nothing to overlap.
+    //
+    //  Like ControlKnob it shows the *driven* value while the engine is moving
+    //  it and the base value while a hand is on it, and it draws a tick at the
+    //  base value whenever the two differ - the only way to see what a
+    //  modulation will settle back to without touching the control.
+    class AmountBar : public juce::Component,
+                      public juce::SettableTooltipClient
+    {
+    public:
+        AmountBar (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
+            : proc_ (p), name_ (name), accent_ (accent)
+        {
+            details_ = detailsFor (name);
+            if (details_ != nullptr)
+            {
+                min_     = (double) details_->min;
+                max_     = (double) details_->max;
+                default_ = (double) details_->default_value;
+            }
+            setTooltip (details_ != nullptr ? juce::String (details_->display_name)
+                                            : juce::String (name));
+            syncFromEngine();
+        }
+
+        const std::string& paramName() const { return name_; }
+
+        void syncFromEngine()
+        {
+            const double raw = (double) engineRawValue (proc_, name_);
+            base_ = raw;
+
+            double shown = raw;
+            if (! dragging_)
+                shown = (double) engineDrivenValue (proc_, name_, (float) raw);
+            const bool live = std::abs (shown - raw) > 1.0e-5;
+
+            if (std::abs (shown - value_) >= 1.0e-5 || live != live_)
+            {
+                value_ = shown;
+                live_ = live;
+                repaint();
+            }
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            dragging_ = true;
+            setFromX (e.position.x);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override { setFromX (e.position.x); }
+
+        void mouseUp (const juce::MouseEvent&) override
+        {
+            dragging_ = false;
+            syncFromEngine();
+        }
+
+        void mouseDoubleClick (const juce::MouseEvent&) override { apply (default_); }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto r = getLocalBounds().toFloat().reduced (2.0f);
+            const float h = juce::jlimit (8.0f, 14.0f, r.getHeight() * 0.5f);
+            const auto track = juce::Rectangle<float> (r.getX(), r.getCentreY() - h * 0.5f,
+                                                       r.getWidth(), h);
+            const float mid = track.getCentreX();
+
+            g.setColour (osui::kArcUnselect);
+            g.fillRoundedRectangle (track, h * 0.5f);
+
+            const float at = xFor ((float) value_);
+            if (std::abs (at - mid) > 0.5f)
+            {
+                g.setColour (accent_.withAlpha (0.55f));
+                g.fillRoundedRectangle (juce::Rectangle<float> (juce::jmin (mid, at), track.getY(),
+                                                               std::abs (at - mid), h),
+                                        h * 0.5f);
+            }
+
+            // The zero line, so "no modulation" has somewhere to be read from.
+            g.setColour (osui::kBodyText.withAlpha (0.55f));
+            g.fillRect (mid - 0.5f, track.getY() - 1.0f, 1.0f, h + 2.0f);
+
+            if (live_)
+            {
+                g.setColour (osui::kHeadingText);
+                g.fillRect (xFor ((float) base_) - 0.5f, track.getY() - 2.0f, 1.0f, h + 4.0f);
+            }
+
+            g.setColour (osui::kHeadingText);
+            g.setFont (osui::valueFont (11.0f));
+            g.drawText (formatNumber (value_), getLocalBounds(),
+                        juce::Justification::centred, false);
+        }
+
+    private:
+        // 2px of inset on each side, so the fill's end never sits on the track's
+        // rounded edge and looks like it overshot.
+        float xFor (float v) const
+        {
+            if (max_ - min_ < 1.0e-9)
+                return (float) getWidth() * 0.5f;
+            const double t = ((double) v - min_) / (max_ - min_);
+            return 2.0f + (float) juce::jlimit (0.0, 1.0, t) * (float) (getWidth() - 4);
+        }
+
+        void setFromX (float px)
+        {
+            const double span = (double) juce::jmax (1, getWidth() - 4);
+            const double t = juce::jlimit (0.0, 1.0, ((double) px - 2.0) / span);
+            apply (min_ + t * (max_ - min_));
+        }
+
+        void apply (double v)
+        {
+            value_ = juce::jlimit (min_, max_, v);
+            live_ = false;
+            proc_.setControlValue (name_, (vital::mono_float) value_);
+            repaint();
+        }
+
+        ErraSynthAudioProcessor& proc_;
+        std::string name_;
+        juce::Colour accent_;
+        const vital::ValueDetails* details_ = nullptr;
+        double min_ = -1.0, max_ = 1.0, default_ = 0.0;
+        double value_ = 0.0, base_ = 0.0;
+        bool live_ = false, dragging_ = false;
     };
 }

@@ -423,10 +423,17 @@ namespace osui
         {
             juce::Label num;      // "#01"
             juce::Label src;      // the source name, or "--  empty"
-            juce::Label arrow;    // "->" between the pair, only when connected
             juce::Label dst;      // the destination name
-            ControlKnob* amount = nullptr;
+            // The amount is a bar, not a dial: it is the only control in the row
+            // whose value is a size, and it is the one the row's leftover width
+            // goes to. Power stays a dial, compact, because a full knob cell
+            // wants 67px for caption, readout and dial in a 34px row.
+            AmountBar* amount = nullptr;
             ControlKnob* power = nullptr;
+            // Three different marks, so the three switches can be told apart
+            // without reading the header. There is no arrow label any more: with
+            // the source and the destination at the two ends of the row, an
+            // "->" between them would point at nothing.
             ControlSwitch* bipolar = nullptr;
             ControlSwitch* stereo = nullptr;
             ControlSwitch* bypass = nullptr;
@@ -434,6 +441,10 @@ namespace osui
 
         void timerCallback() override;
         void refreshCaptions();
+
+        // How many rows the table shows - Vital's rule, so an empty matrix is one
+        // row rather than sixty-four. See the definition.
+        int visibleRowCount() const;
 
         ErraSynthAudioProcessor& proc_;
         juce::OwnedArray<juce::Label> columnHeaders_;

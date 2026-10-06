@@ -535,9 +535,16 @@ namespace osui
     {
         // The column strip sits on the page, above the scrolling rows, so the
         // names stay put while the connections scroll under them.
-        const char* columns[] = { "#", "SOURCE", "", "DESTINATION",
-                                  "AMOUNT", "POWER", "BIPOLAR", "STEREO", "BYPASS" };
-        for (int i = 0; i < 9; ++i)
+        //
+        // The order is the sentence the row reads: the source at the head, the
+        // switches and the amount in the middle, the destination at the tail.
+        // Vital's order is the same with its bypass folded into the leading
+        // index cell (modulation_matrix.cpp:379-414); ours has a real bypass
+        // switch, so it sits with the other two flags.
+        const char* columns[] = { "#", "SOURCE", "BIPOLAR", "STEREO", "BYPASS",
+                                  "POWER", "AMOUNT", "DESTINATION" };
+        constexpr int kNumColumns = 8;
+        for (int i = 0; i < kNumColumns; ++i)
         {
             auto* l = columnHeaders_.add (new juce::Label (juce::String(), columns[i]));
             l->setFont (osui::labelFont (9.0f));
@@ -546,6 +553,12 @@ namespace osui
             l->setMinimumHorizontalScale (0.6f);
             addAndMakeVisible (l);
         }
+        // Everything between the pair heads a centred cell; the pair's own names
+        // are left-aligned over the names they head. Set once here rather than
+        // per resize, because it is a property of the column and not of the
+        // width.
+        for (int i = 2; i <= 6; ++i)
+            columnHeaders_[i]->setJustificationType (juce::Justification::centred);
 
         viewport_.setViewedComponent (&content_, false);
         viewport_.setScrollBarsShown (true, false);
@@ -566,12 +579,21 @@ namespace osui
             };
             labelInit (row->num, 10.0f);
             labelInit (row->src, 10.0f);
-            labelInit (row->arrow, 11.0f);
-            row->arrow.setJustificationType (juce::Justification::centred);
             labelInit (row->dst, 10.0f);
-            row->arrow.setText (juce::String::fromUTF8 ("\xE2\x86\x92"),
-                                juce::dontSendNotification);
-            row->arrow.setColour (juce::Label::textColourId, osui::kOffText);
+
+            // The amount is the one control here with a range that straddles its
+            // default - -1..1, default 0 (synth_parameters.cpp:725) - so it gets
+            // the bar that can say so.
+            {
+                const std::string name = base + "amount";
+                if (hasEngineControl (proc_, name))
+                {
+                    auto* bar = new AmountBar (proc_, name, osui::kAccentMatrix.base);
+                    controls_.add (bar);
+                    content_.addAndMakeVisible (*bar);
+                    row->amount = bar;
+                }
+            }
 
             auto knobFor = [&] (const char* field) -> ControlKnob*
             {
@@ -584,22 +606,28 @@ namespace osui
                 return k;
             };
 
-            auto switchFor = [&] (const char* field) -> ControlSwitch*
+            auto switchFor = [&] (const char* field, osui::SwitchMark mark) -> ControlSwitch*
             {
                 const std::string name = base + field;
                 if (! hasEngineControl (proc_, name))
                     return nullptr;
-                auto* s = new ControlSwitch (proc_, name, osui::kAccentMatrix.base);
+                auto* s = new ControlSwitch (proc_, name, osui::kAccentMatrix.base, mark);
                 controls_.add (s);
                 content_.addAndMakeVisible (*s);
                 return s;
             };
 
-            row->amount  = knobFor ("amount");
-            row->power   = knobFor ("power");
-            row->bipolar = switchFor ("bipolar");
-            row->stereo  = switchFor ("stereo");
-            row->bypass  = switchFor ("bypass");
+            row->power = knobFor ("power");
+            // 67px of caption, readout and dial do not fit a 34px row, and the
+            // dial is the part worth keeping: the number is in the tooltip and
+            // appears the moment the control is touched. ControlKnob::setCompact
+            // exists for exactly this case.
+            if (row->power != nullptr)
+                row->power->setCompact (true);
+
+            row->bipolar = switchFor ("bipolar", osui::SwitchMark::bipolar);
+            row->stereo  = switchFor ("stereo",  osui::SwitchMark::stereo);
+            row->bypass  = switchFor ("bypass",  osui::SwitchMark::bypass);
 
             rows_.push_back (std::move (row));
         }
@@ -669,9 +697,26 @@ namespace osui
                              juce::dontSendNotification);
             row.dst.setColour (juce::Label::textColourId,
                                osui::kBodyText.withAlpha (0.92f));
+        }
 
-            row.arrow.setVisible (has);
+        // Two passes, because how many rows there are to show decides which of
+        // them are visible, and that is not known until every slot has been
+        // read. Doing it in one pass would leave the tail of the table holding
+        // whatever the last connection happened to make it.
+        const int numShow = visibleRowCount();
+        for (int i = 0; i < (int) rows_.size(); ++i)
+        {
+            Row& row = *rows_[(size_t) i];
+            const bool shown = i < numShow;
+            const bool has   = shown && connected_[(size_t) i];
+
+            // A row past the last one in use is hidden, not drawn short: the
+            // table is only as long as the connections plus the one row about to
+            // be filled.
+            row.num.setVisible (shown);
+            row.src.setVisible (shown);
             row.dst.setVisible (has);
+
             juce::Component* controls[] = { row.amount, row.power,
                                             row.bipolar, row.stereo, row.bypass };
             for (auto* c : controls)
@@ -679,9 +724,28 @@ namespace osui
                     c->setVisible (has);
         }
 
-        // Empty slots collapse, so the rows a connection actually uses get the
-        // room; the layout must follow every change.
+        // The layout follows the visible count, so the rows a connection
+        // actually uses are the whole table rather than the first eighth of it.
         resized();
+    }
+
+    // How many rows the table shows.
+    //
+    //  Vital's rule, from checkNumModulationsShown
+    //  (modulation_matrix.cpp:976-994): one row when nothing is seated, and
+    //  otherwise two past the last seated slot - so the empty row a user is
+    //  about to fill is always there, and the rest are setVisible(false) rather
+    //  than drawn. Ours used to lay out all sixty-four, of which thirteen fitted
+    //  a page: a matrix with six connections in it showed six rows of content
+    //  and thirteen rows of "--  empty" underneath, which is most of what made
+    //  it look unfinished.
+    int MatrixPage::visibleRowCount() const
+    {
+        int last = -1;
+        for (int i = 0; i < (int) connected_.size(); ++i)
+            if (connected_[(size_t) i])
+                last = i;
+        return juce::jlimit (1, (int) rows_.size(), last + 2);
     }
 
     void MatrixPage::syncFromEngine()
@@ -698,20 +762,29 @@ namespace osui
 
     void MatrixPage::resized()
     {
-        // One column strip shared by the header and every row: number, source,
-        // arrow, destination, then the five shaping controls on the right. The
-        // destination takes what the fixed columns leave, so the row reads
-        // edge to edge instead of stopping short with dead air after it.
-        constexpr int kPad      = 6;
-        constexpr int kHeaderH  = 20;
-        constexpr int kNumW     = 34;
-        constexpr int kSrcW     = 190;
-        constexpr int kArrowW   = 24;
-        constexpr int kKnobW    = 64;
-        constexpr int kSwitchW  = 50;
-        constexpr int kBypassW  = 58;
-        constexpr int kConnectedH = 34;
-        constexpr int kEmptyH     = 22;
+        // One column walk, shared by the header and by every row, so the two
+        // cannot come to disagree about where a column starts. The header used
+        // to be the only thing that said which of the three identical dots was
+        // which, which is a lot to ask of a label 34px above its cell.
+        //
+        //  The order and the widths are Vital's (modulation_matrix.cpp:379-414):
+        //  the source and the destination each take a fixed 20% of the row and
+        //  the amount takes everything between them. A row is a sentence - this
+        //  source modulates this destination by this much - so the pair goes at
+        //  the two ends, and the one control whose value is a *size* is the one
+        //  drawn at a size. Ours gave the destination every pixel the fixed
+        //  columns did not claim, which was about half the row, and left the
+        //  amount a 64px dial that could not fit the row it was in.
+        constexpr int kPad     = 6;
+        constexpr int kHeaderH = 20;
+        constexpr int kNumW    = 34;
+        constexpr int kRowH    = 34;      // Vital: size_ratio * 34
+        constexpr int kFlagSide = 28;     // Vital's component_height = height - 2*y_padding
+        constexpr int kBipW    = kFlagSide + 6;
+        constexpr int kLRW     = kFlagSide + 12;   // "L/R" needs more width than height
+        constexpr int kBypassW = kFlagSide + 12;
+        constexpr int kPowerW  = kFlagSide + 8;
+        constexpr float kEndFraction = 0.20f;
 
         auto area = getLocalBounds();
         auto header = area.removeFromTop (kHeaderH);
@@ -720,66 +793,77 @@ namespace osui
         if (connected_.size() != rows_.size())
             connected_.assign (rows_.size(), false);
 
-        int contentH = 4;
-        for (bool has : connected_)
-            contentH += has ? kConnectedH : kEmptyH;
-        const int width = juce::jmax (560, viewport_.getMaximumVisibleWidth() - 2);
-        content_.setSize (width, contentH);
+        const int width   = juce::jmax (560, viewport_.getMaximumVisibleWidth() - 2);
+        const int inner   = width - kPad * 2;
+        const int endW    = juce::jmax (110, (int) ((float) inner * kEndFraction));
+        const int numShow = visibleRowCount();
 
-        // header: same column walk as a row, left group then right group
+        int contentH = 4;                 // the gap above the first row
+        for (int i = 0; i < numShow; ++i)
+            contentH += kRowH;
+        content_.setSize (width, contentH + 8);
+
+        struct Columns
         {
-            juce::Rectangle<int> r = header;
-            auto set = [&r] (juce::Component* c, int w)
-            {
-                if (c != nullptr)
-                    c->setBounds (r.removeFromLeft (w).reduced (1));
-            };
-            set (columnHeaders_[0], kPad + kNumW);   // "#"
-            set (columnHeaders_[1], kSrcW);          // "SOURCE"
-            set (columnHeaders_[2], kArrowW);        // (arrow, unnamed)
-            // The destination header spans the flex cell the rows give the
-            // destination column.
-            const int flexW = juce::jmax (120, header.getWidth() - (kPad + kNumW + kSrcW + kArrowW
-                                                               + kKnobW * 2 + kSwitchW * 2 + kBypassW + kPad));
-            columnHeaders_[3]->setBounds (juce::Rectangle<int> (
-                kPad + kNumW + kSrcW + kArrowW, 0, flexW, kHeaderH));
-            r.removeFromLeft (flexW);   // step over the destination span
-            set (columnHeaders_[4], kKnobW);         // "AMOUNT"
-            set (columnHeaders_[5], kKnobW);         // "POWER"
-            set (columnHeaders_[6], kSwitchW);       // "BIPOLAR"
-            set (columnHeaders_[7], kSwitchW);       // "STEREO"
-            set (columnHeaders_[8], kBypassW);       // "BYPASS"
-            for (int i = 4; i < 9; ++i)
-                columnHeaders_[i]->setJustificationType (juce::Justification::centred);
+            juce::Rectangle<int> num, source, bipolar, stereo, bypass, power, amount, destination;
+        };
+
+        auto columnsFor = [&] (juce::Rectangle<int> r)
+        {
+            Columns c;
+            c.num     = r.removeFromLeft (kNumW);
+            c.source  = r.removeFromLeft (endW);
+            c.bipolar = r.removeFromLeft (kBipW);
+            c.stereo  = r.removeFromLeft (kLRW);
+            c.bypass  = r.removeFromLeft (kBypassW);
+            c.power   = r.removeFromLeft (kPowerW);
+            // The destination is taken from the right of what is left, so the
+            // amount is exactly the space between the power dial and it, and
+            // both ends stay put whatever the width.
+            c.destination = r.removeFromRight (endW);
+            c.amount = r;
+            return c;
+        };
+
+        // A header cell is the column it heads, exactly - the justification of
+        // each label is set once in the constructor and never moves.
+        {
+            const auto c = columnsFor (juce::Rectangle<int> (kPad, header.getY(), inner,
+                                                             kHeaderH));
+            juce::Component* heads[] = { columnHeaders_[0], columnHeaders_[1], columnHeaders_[2],
+                                         columnHeaders_[3], columnHeaders_[4], columnHeaders_[5],
+                                         columnHeaders_[6], columnHeaders_[7] };
+            const juce::Rectangle<int> cells[] = { c.num, c.source, c.bipolar, c.stereo,
+                                                   c.bypass, c.power, c.amount, c.destination };
+            for (int i = 0; i < 8; ++i)
+                if (heads[i] != nullptr)
+                    heads[i]->setBounds (cells[i].reduced (1));
         }
 
         int y = 4;
-        for (size_t i = 0; i < rows_.size(); ++i)
+        for (int i = 0; i < (int) rows_.size(); ++i)
         {
-            Row& row = *rows_[i];
-            const bool has = connected_[i];
-            const int h = has ? kConnectedH : kEmptyH;
+            Row& row = *rows_[(size_t) i];
+            const auto c = columnsFor (juce::Rectangle<int> (kPad, y, inner, kRowH));
 
-            juce::Rectangle<int> r (kPad, y, width - kPad * 2, h);
-            const int flexW = juce::jmax (120, r.getWidth() - (kNumW + kSrcW + kArrowW
-                                                 + kKnobW * 2 + kSwitchW * 2 + kBypassW));
-            row.num.setBounds   (r.removeFromLeft (kNumW));
-            row.src.setBounds   (r.removeFromLeft (kSrcW).reduced (1));
-            row.arrow.setBounds (r.removeFromLeft (kArrowW));
-            row.dst.setBounds   (r.removeFromLeft (flexW).reduced (1));
-            if (row.amount != nullptr)  row.amount->setBounds  (r.removeFromLeft (kKnobW).reduced (1));
-            if (row.power != nullptr)   row.power->setBounds   (r.removeFromLeft (kKnobW).reduced (1));
-            // The switch paints a pill that fills its bounds; 50px of cell
-            // would make it a lamp the size of the row. Centre a 22px one.
-            auto switchCell = [] (juce::Rectangle<int> r)
-            {
-                return r.withSizeKeepingCentre (22, 22);
-            };
-            if (row.bipolar != nullptr) row.bipolar->setBounds (switchCell (r.removeFromLeft (kSwitchW)));
-            if (row.stereo != nullptr)  row.stereo->setBounds  (switchCell (r.removeFromLeft (kSwitchW)));
-            if (row.bypass != nullptr)  row.bypass->setBounds  (switchCell (r.removeFromLeft (kBypassW)));
+            row.num.setBounds (c.num);
+            row.src.setBounds (c.source.reduced (1));
+            row.dst.setBounds (c.destination.reduced (1));
+            if (row.amount != nullptr)
+                row.amount->setBounds (c.amount.reduced (2));
+            // Each of the four right-hand controls is a glyph or a dial whose
+            // shape decides its size, so each is given a square of the row's own
+            // height - the size vital gives its bipolar and its power knob.
+            if (row.power != nullptr)
+                row.power->setBounds (c.power.withSizeKeepingCentre (kFlagSide, kFlagSide));
+            if (row.bipolar != nullptr)
+                row.bipolar->setBounds (c.bipolar.withSizeKeepingCentre (kFlagSide, kFlagSide));
+            if (row.stereo != nullptr)
+                row.stereo->setBounds (c.stereo.withSizeKeepingCentre (kFlagSide, kFlagSide));
+            if (row.bypass != nullptr)
+                row.bypass->setBounds (c.bypass.withSizeKeepingCentre (kFlagSide, kFlagSide));
 
-            y += h;
+            y += kRowH;
         }
     }
 
