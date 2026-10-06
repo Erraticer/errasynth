@@ -5048,8 +5048,8 @@ namespace osui
             s.blend   = liveValue (prefix + "blend");
             // The two shader-driven models are handed the filter's own numbers,
             // so the curve cannot disagree with the sound: the raw cutoff note
-            // (the parameter *is* a midi note - SerumTables.h:1481 gives it
-            // 8..136), the comb blend offset, and the filter's dry/wet.
+            // (the parameter *is* a midi note - synth_parameters.cpp:623), the
+            // comb blend offset, and the filter's dry/wet.
             s.cutoffNote = liveValue (prefix + "cutoff");
             s.transpose  = liveValue (prefix + "blend_transpose");
             s.mix        = juce::jlimit (0.0f, 1.0f, liveValue (prefix + "mix"));
@@ -6686,7 +6686,7 @@ namespace osui
                                    fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "shift"));
             s.width = juce::jlimit (0.0f, 1.0f,
                                     fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "width"));
-            // `range` is stored as log2(hz), not hz - SerumTables.h:1514-1516 has
+            // `range` is stored as log2(hz), not hz - synth_parameters.cpp:192 has
             // it at -3.321928..14.287712, which is 0.1Hz to 20kHz.
             const float range = juce::jlimit (-3.321928f, 14.287712f,
                                               fxview::liveValue (proc_, gatePrefix_,
