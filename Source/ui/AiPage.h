@@ -1826,10 +1826,23 @@ public:
         // own comment calls it "very bad karma ... bound to be locks and events
         // left in silly states"), and a thread killed mid-socket-read is the
         // shape that turns a wait into a deadlock. With the abort above landing,
-        // this returns in well under a second; the generous ceiling is there so
-        // that the one case the abort cannot reach - a worker still inside
-        // createInputStream, waiting for response headers - exits on its own
-        // timeout instead of being shot in the head one second early.
+        // this returns in well under a second.
+        //
+        // That abort only started reaching the connect on 2026-10-07. Until
+        // then the one case it could not touch was a worker inside
+        // createInputStream, waiting for response headers: the stream did not
+        // exist yet, so there was nothing to cancel, and this ceiling was set
+        // deliberately above the socket timeout so that worker would exit on its
+        // own rather than be shot in the head one second early. The cost of that
+        // arrangement was a host that froze for the full timeout, which is what
+        // "removing the plugin from a rack freezes FL Studio" turned out to be.
+        //
+        // AIProvider::send() now builds the WebInputStream itself and publishes
+        // it before connect(), so cancel() reaches a connect in progress and the
+        // worker stops in milliseconds. Measured through the real host sequence
+        // (tools/vst2_close_probe.c + tools/vst2_ai_close_probe.py, a silent stub
+        // parking the worker exactly where the abort could not reach it), this
+        // step went from dt=+9062 ms on the host thread to dt=+16 ms.
         ERRA_TRACE_BEGIN ("  ~AiPage stopThread (chat worker)");
         stopThread (15000);
         ERRA_TRACE ("  ~AiPage chat worker stopped");

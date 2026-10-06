@@ -41,35 +41,66 @@ struct AIProvider
 
     bool isConfigured() const { return baseUrl.trim().isNotEmpty(); }
 
+    // The socket timeout, applied to connect / send / receive alike by JUCE's
+    // WinINet backend.
+    //
+    // This number used to be load-bearing for teardown: createInputStream()
+    // returned only once the response headers had arrived, abort() had no handle
+    // during that window, and ~AiPage therefore had to wait it out on the host's
+    // message thread. It no longer is - send() publishes the stream before
+    // connect(), so an abort reaches a connect in progress. What is left is the
+    // honest question of how long to give a real service, and ten seconds
+    // answers it without the number deciding whether a DAW freezes.
+    static constexpr int connectionTimeoutMs = 10000;
+
     // ---- stopping a request already in flight -------------------------------
     //
-    // The worker thread parks inside read() waiting on a socket, and nothing the
-    // page can write to a flag reaches a thread already inside a blocking call.
-    // The handle that can reach it is the response stream itself, so it is kept
-    // here for exactly as long as the request lives and cancel() is called on it.
+    // The worker thread parks inside a blocking socket call, and nothing the page
+    // can write to a flag reaches a thread already inside one. The handle that
+    // can reach it is the response stream itself, so it is kept here for exactly
+    // as long as the request lives and cancel() is called on it.
     //
     // cancel() is deliberately on WebInputStream rather than InputStream: it is
     // the only class in JUCE that tears down a live socket, and every stream
     // juce::URL hands back is one of these.
     //
-    // Two properties were measured against the stub rather than assumed, because
-    // both are load-bearing and neither is obvious:
+    // There are two blocking calls to reach, not one, and getting that wrong cost
+    // a freeze:
     //
-    //   * the block really is in read(), not in connect(). createInputStream()
-    //     returns in tens of milliseconds; the wait is on the body. (An earlier
-    //     stub sent its headers last, which made connect() look like the
-    //     culprit. It was the stub that was wrong.)
-    //   * cancel() really does unblock it, in about a hundred milliseconds,
-    //     rather than merely setting a flag for a later read to notice.
+    //   * the read of the body. cancel() unblocks it in about a hundred
+    //     milliseconds, measured, rather than merely setting a flag for a later
+    //     read to notice.
+    //   * the connect. This one used to be unreachable, and an earlier version of
+    //     this comment said so in the wrong direction - it claimed the block was
+    //     "in read(), not in connect()" on the strength of a stub that sent its
+    //     headers late. A service that accepts the connection and then says
+    //     nothing parks the worker here for the whole socket timeout, and because
+    //     URL::createInputStream() only hands back a stream once the headers have
+    //     arrived, abort() had nothing to cancel. That was the ten seconds
+    //     ~AiPage then spent joining the worker on the host's message thread.
+    //     send() now builds the stream and publishes it before connect(), which
+    //     is what makes this call reach it (measured: dt=+9062 ms -> dt=+16 ms).
     //
     // The one thing cancel() cannot promise is that the read returns usable
     // data: unblocking is not the same as completing. So the loop below checks
     // the flag between chunks as well, and a cancelled request reports itself
     // as stopped rather than as a truncated reply.
     //
+    // A connect that is cancelled reports itself as stopped too, rather than as
+    // an unreachable service - see the check after connect() in send().
+    //
     // Safe to call from any thread. The stream is withdrawn by a scope guard in
     // send(), so a finished request never leaves a dangling pointer behind for a
     // later abort to dereference.
+    //
+    // One residual window, recorded rather than hidden: cancel() takes the lock
+    // the connect path holds across InternetConnect (juce_Network_windows.cpp:346)
+    // and that lock is not held across the wait for headers. So an abort arriving
+    // while the TCP connect itself is in flight can block its caller for up to
+    // the connect timeout. It is not the case that was measured - the header wait
+    // is many times wider and is what a hostile endpoint produces - but it is why
+    // ~AiPage's abort is not the only thing standing between a teardown and a
+    // slow network.
 
     void abort()
     {
@@ -141,42 +172,71 @@ private:
         juce::URL url = juce::URL (juce::String (plan.url))
                             .withPOSTData (juce::String (plan.body));
 
-        // The concrete type, not the base: WebInputStream::cancel() is the
-        // only way to unblock the read below, and it does not exist on
-        // InputStream. Taking ownership of the base pointer and deleting it
-        // through the base is safe - InputStream's destructor is virtual - so
-        // the null check that used to be on the same statement still holds, and
-        // a throw still frees the stream on the way out.
-        std::unique_ptr<juce::InputStream> replyStream (
-            url.createInputStream (juce::URL::InputStreamOptions (
-                                       juce::URL::ParameterHandling::inPostData)
-                                       .withExtraHeaders (headers)
-                                       .withConnectionTimeoutMs (10000)
-                                       .withStatusCode (&status)));
-
-        if (replyStream == nullptr)
-            throw std::runtime_error (describeUnreachable (plan.url));
-
-        auto* webStream = dynamic_cast<juce::WebInputStream*> (replyStream.get());
-
-        // Published so abort() has something to cancel while the read is
-        // blocked, and withdrawn on every exit path - including a throw out of
-        // readBody() or readStream() below.
+        // Construction and connect are split here on purpose, and the split is
+        // the fix for a frozen host.
         //
-        // Note what is deliberately NOT done here: the flag is not cleared. It
-        // used to be, and that silently ate an abort that arrived while the
-        // connect was still in progress. createInputStream does not return until
-        // the response headers arrive, so a service that accepts the connection
-        // and then says nothing parks the worker inside that call for the whole
-        // socket timeout - and abort() can do nothing about it, because live_ is
-        // still null and there is no stream to cancel. Clearing the flag on the
-        // way out of that window threw away the request to stop, and the read
-        // then ran to its own timeout. The flag is cleared at the top of send()
-        // instead, which is where "this request has not been aborted yet" really
-        // starts being true.
+        // URL::createInputStream() does both in one call and hands back the
+        // stream only once the *response headers* have arrived. A service that
+        // accepts the connection and then says nothing therefore parks the
+        // worker inside that call with `live_` still null: abort() has no handle
+        // to cancel, and the host's message thread - which is joining this worker
+        // from ~AiPage, because the host called effEditClose - waits out the
+        // whole socket timeout. At ten seconds that is a DAW showing "not
+        // responding"; the generation bridge's longer timeout is one that looks
+        // dead for good.
+        //
+        // Building the WebInputStream first and publishing it **before** connect()
+        // closes that window. The abort then lands one of two ways, and both are
+        // cheap:
+        //
+        //   * arrived first  - connect() checks hasBeenCancelled on entry and
+        //                      returns without touching the network
+        //                      (juce_Network_windows.cpp:88)
+        //   * arrived during - the connection lock is held only across
+        //                      InternetConnect / HttpOpenRequest, never across the
+        //                      wait for headers, so cancel() gets the lock, sets
+        //                      the flag and closes the handles, which aborts the
+        //                      pending request
+        //
+        // Measured with tools/vst2_close_probe.c + tools/vst2_ai_close_probe.py,
+        // which drive the real host sequence (effEditOpen -> effEditClose ->
+        // effClose): effEditClose blocked 9062 ms at the old code and the plugin's
+        // own trace put the wait in "~AiPage stopThread (chat worker)" on the host
+        // thread. Publishing the stream first is what takes that to milliseconds.
+        std::unique_ptr<juce::InputStream> replyStream;
+        std::unique_ptr<juce::WebInputStream> webStream;
+
+        if (url.isLocalFile())
+        {
+            // Not a network request, so there is no connect to make cancellable;
+            // the options path is the only way in.
+            replyStream = url.createInputStream (juce::URL::InputStreamOptions (
+                             juce::URL::ParameterHandling::inPostData)
+                             .withExtraHeaders (headers)
+                             .withConnectionTimeoutMs (connectionTimeoutMs)
+                             .withStatusCode (&status));
+        }
+        else
+        {
+            // The same three settings URL::createInputStream would have applied,
+            // applied by hand so the object exists before it connects.
+            webStream = std::make_unique<juce::WebInputStream> (url, true);
+            webStream->withExtraHeaders (headers);
+            webStream->withConnectionTimeout (connectionTimeoutMs);
+            webStream->withNumRedirectsToFollow (5);
+        }
+
+        // Published so abort() has something to cancel while the read *or the
+        // connect* is blocked, and withdrawn on every exit path - including a
+        // throw out of readBody() or readStream() below.
+        //
+        // The guard is declared after both owners, so it is destroyed first and
+        // an abort arriving later can never dereference a stream that has already
+        // gone. That ordering is the whole reason the publishing happens here
+        // rather than inside the branch above.
         {
             const juce::ScopedLock sl (streamLock_);
-            live_ = webStream;
+            live_ = webStream.get();
         }
         struct Withdraw
         {
@@ -188,11 +248,38 @@ private:
             }
         } withdraw { *this };
 
-        // An abort that arrived during the connect is honoured here rather than
-        // after one more read. The stream exists now, but there is no reason to
-        // use it.
+        // Note what is deliberately NOT done here: the flag is not cleared. It
+        // used to be, and that silently ate an abort that arrived while the
+        // connect was still in progress. The flag is cleared at the top of
+        // send() instead, which is where "this request has not been aborted yet"
+        // really starts being true. An abort that arrives during the connect is
+        // honoured here - before a packet is sent - rather than after one more
+        // read.
         if (wasAborted())
             throw std::runtime_error ("stopped");
+
+        if (webStream != nullptr)
+        {
+            const bool connected = webStream->connect (nullptr);
+
+            if (! connected || webStream->isError())
+            {
+                // A connect that failed because it was cancelled is a stop, not
+                // an unreachable service. Reporting it as unreachable would put a
+                // wrong sentence in front of the user, and a teardown abort is by
+                // far the likeliest reason to get here.
+                if (wasAborted())
+                    throw std::runtime_error ("stopped");
+
+                throw std::runtime_error (describeUnreachable (plan.url));
+            }
+
+            status = webStream->getStatusCode();
+            replyStream = std::move (webStream);
+        }
+
+        if (replyStream == nullptr)
+            throw std::runtime_error (describeUnreachable (plan.url));
 
         // A streamed reply is decoded as it is read, so `streamed` already holds
         // the answer by the time this returns. Both paths hand back the raw body
