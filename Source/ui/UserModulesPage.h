@@ -134,6 +134,19 @@ namespace osui
 
         ~UserModulesPage() override { stopTimer(); }
 
+        // ---- what the editor asks of every page that owns drop targets --------
+
+        // When a modulation drag starts the editor walks its pages and the dock
+        // so every control that would take the drop says so at once.  This page
+        // is a tab of its own and sits in none of those lists, which is exactly
+        // why its dials used to sit there silently while the native pages lit up
+        // - the drop worked, and nothing on screen said it could.
+        void setDropHintVisible (bool on)
+        {
+            for (auto& card : cards_)
+                card->setDropHintVisible (on);
+        }
+
         // ---- layout -----------------------------------------------------------
 
         int contentHeight() const
@@ -216,23 +229,161 @@ namespace osui
                                 juce::Slider::NoTextBox),
                   moddrag::ModDropTarget (proc, *this, name, accent)
             {
+                // A dial knows where it sits, so a source dropped on it takes the
+                // travel that is left rather than a flat amount, and the band a
+                // connection draws is measured from that same place.  The base
+                // value, not the live one - see moddrag::defaultAmount.
+                setAnchor ([this] { return basePosition(); });
             }
 
             // The ring is the whole of what tells the user a drop can land here.
             // Without it the feature works and looks exactly like one that does
             // not - the failure mode this project has already paid for once on the
             // engine side.
+            //
+            // Everything here is drawn with the same free functions the native
+            // pages draw with (moddrag::paintModulationRing / makeModRing /
+            // paintDropMark), so this page cannot drift from the others: there is
+            // only one definition of what a modulation band looks like.
             void paint (juce::Graphics& g) override
             {
                 juce::Slider::paint (g);
 
-                if (! dropHint() && ! dropHot())
+                // The rectangle drawRotarySlider() was actually given, not this
+                // component's own bounds.  A slider reserves room for its readout
+                // before painting, so the two differ by the height of the text box
+                // - and computing the collar from the larger rectangle put the
+                // bands at a radius intended for a dial that was never drawn.
+                // NoTextBox here, so the two agree today; it is the call, not the
+                // coincidence, that is load-bearing.
+                const auto dial = getLookAndFeel().getSliderLayout (*this).sliderBounds;
+
+                std::vector<moddrag::ModRing> rings;
+                rings.reserve (pending_.size() + 1);
+
+                const double anchor = basePosition();
+                for (int i = 0; i < (int) pending_.size(); ++i)
+                {
+                    const auto& p = pending_[(size_t) i];
+                    rings.push_back (moddrag::makeModRing (p.colour, anchor, p.amount,
+                                                           p.bipolar, p.bypassed));
+                }
+
+                // What a source still in the air would land as.  There is no
+                // connection to read yet, so the only place this can come from is
+                // the drag itself - see ModDropTarget::incomingAmount.
+                if (hasIncoming())
+                {
+                    auto preview = moddrag::makeModRing (moddrag::colourForSource (incomingSource()),
+                                                         anchor, incomingAmount(), false, false);
+                    preview.preview = true;
+                    rings.push_back (preview);
+                }
+
+                if (! rings.empty())
+                {
+                    const auto sweep = getRotaryParameters();
+                    moddrag::paintModulationRing (g, dial,
+                                                  sweep.startAngleRadians, sweep.endAngleRadians,
+                                                  rings);
+                    paintBaseTick (g, dial);
+                }
+
+                moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
+            }
+
+            // Called on the page's timer.  Reads the engine's own link table
+            // rather than keeping a second copy of it, so a connection made
+            // anywhere else - the matrix, a preset load - shows up here too.
+            void refreshConnections()
+            {
+                std::vector<Pending> pending;
+                for (const auto& link : processor().modulationLinks())
+                {
+                    if (link.destination != destination())
+                        continue;
+                    pending.push_back ({ link.slot, link.source,
+                                         moddrag::colourForSource (link.source), link.amount,
+                                         link.bipolar, link.bypassed });
+                }
+
+                if (pending != pending_)
+                {
+                    pending_ = std::move (pending);
+                    repaint();
+                }
+            }
+
+        private:
+            // One connection pointing at this slot, minus the part only the paint
+            // can know.  Same shape as KnobCell::Pending, and for the same reason:
+            // the band is drawn from the connection's own depth, not from the
+            // slot's current value.
+            struct Pending
+            {
+                int slot = 0;
+                std::string source;
+                juce::Colour colour;
+                double amount = 0.0;
+                bool bipolar = false;
+                bool bypassed = false;
+
+                bool operator== (const Pending& o) const
+                {
+                    return slot == o.slot && source == o.source && colour == o.colour
+                        && amount == o.amount
+                        && bipolar == o.bipolar && bypassed == o.bypassed;
+                }
+                bool operator!= (const Pending& o) const { return ! (*this == o); }
+            };
+
+            // 0..1 where the dial's *base* value sits - the same measure
+            // defaultAmount() takes, and the one the band is drawn against.
+            //
+            // Not Slider::getPositionOfValue(): that one is about a linear track
+            // and asserts and returns zero on a rotary slider.  Every range in
+            // this plugin is linear, so the plain proportion is both correct and
+            // honest.
+            //
+            // getValue() *is* the base here - syncFromEngine() keeps the dial on
+            // host_.pendingValue(), and nothing moves it off that - so this needs
+            // no second copy of the value the way ControlKnob does.
+            double basePosition() const
+            {
+                const double lo = getMinimum();
+                const double hi = getMaximum();
+                return hi > lo ? juce::jlimit (0.0, 1.0, (getValue() - lo) / (hi - lo)) : 0.0;
+            }
+
+            // Where the dial settles when the modulators let go.  Drawn only while
+            // something is actually driving the slot: with no connection the tick
+            // would sit exactly under the pointer and say nothing.
+            void paintBaseTick (juce::Graphics& g, juce::Rectangle<int> dial)
+            {
+                if (pending_.empty())
                     return;
 
-                g.setColour (dropAccent().withAlpha (dropHot() ? 0.95f : 0.35f));
-                g.drawEllipse (getLocalBounds().toFloat().reduced (1.0f),
-                               dropHot() ? 2.0f : 1.0f);
+                const auto geo = moddrag::collarOf (dial);
+                if (! geo.valid)
+                    return;
+
+                const auto sweep = getRotaryParameters();
+                const float span = sweep.endAngleRadians - sweep.startAngleRadians;
+                const float angle = sweep.startAngleRadians + (float) basePosition() * span;
+                const auto dir = juce::Point<float> (std::cos (angle), std::sin (angle));
+
+                const float r0 = geo.arcRadius - geo.thickness * 1.4f;
+                const float r1 = geo.arcRadius + geo.thickness * 0.4f;
+
+                juce::Path tick;
+                tick.startNewSubPath (geo.centre + dir * r0);
+                tick.lineTo (geo.centre + dir * r1);
+                g.setColour (juce::Colours::white.withAlpha (0.85f));
+                g.strokePath (tick, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                               juce::PathStrokeType::rounded));
             }
+
+            std::vector<Pending> pending_;
         };
 
         // ---- one loaded module -------------------------------------------------
@@ -421,11 +572,34 @@ namespace osui
                 g.drawRoundedRectangle (r, 5.0f, 1.0f);
             }
 
+            // The editor lights every reachable drop target for the duration of a
+            // drag - that is how a user sees where a source can land before
+            // letting go.  It reaches these dials the same way it reaches the
+            // native ones, one level down: card by card.
+            void setDropHintVisible (bool on)
+            {
+                for (auto& k : knobs_)
+                    if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (k.get()))
+                    {
+                        if (on)
+                            target->beginDragHint();
+                        else
+                            target->endDragHint();
+                    }
+            }
+
             // Called on the page's timer.  dontSendNotification, or every tick
             // would look like the user turning a knob.
             void syncFromEngine()
             {
                 dumpDestsOnce();
+
+                // What each dial draws a band from.  Read before the values are
+                // synced below, so the bands and the numbers they are measured
+                // against come from the same tick.
+                for (auto& k : knobs_)
+                    if (auto* slot = dynamic_cast<SlotKnob*> (k.get()))
+                        slot->refreshConnections();
 
                 for (int i = 0; i < (int) knobs_.size(); ++i)
                 {
