@@ -4121,6 +4121,17 @@ namespace osui
 
         // Magnitude of the idealised second-order section, in dB. `w` is the
         // frequency as a fraction of the corner.
+        //
+        // Comb and Phaser are deliberately NOT here. They are the two models
+        // vital draws with a vertex shader, and an idealised magnitude cannot
+        // stand in for them: the comb's shape comes from a saturating feedback
+        // loop and the phaser's from a chain of all-pass sections, so the
+        // "obvious" formula for either (a sine of w, a row of Gaussians) is a
+        // picture of what a comb or a phaser is *called*, not of the response.
+        // They are evaluated by filterdraw::combResponseDb /
+        // filterdraw::phaserResponseDb from the shader's own uniforms, and a
+        // caller that reaches here with one of those two kinds has gone wrong -
+        // the flat 0dB of the default arm is the signal, not a fallback shape.
         inline double magnitudeDb (Kind kind, double w, double q, int order)
         {
             const double w2 = w * w;
@@ -4136,7 +4147,6 @@ namespace osui
                 case Kind::band:   num = imag;       break;
                 case Kind::notch:  num = std::abs (real); break;
                 case Kind::peak:   num = denom;      break;      // flat, drawn by hand below
-                case Kind::comb:   num = std::abs (std::sin (juce::MathConstants<double>::pi * w * 0.5)); break;
                 default:           num = 1.0;        break;
             }
 
@@ -4337,6 +4347,169 @@ namespace osui
                             0.5 * invertMult * phaseResponse.im };
             response = { mix * response.re + (1.0 - mix), mix * response.im };
             return responseDb (response);
+        }
+
+        // ---- the axis the two shaders are drawn on ---------------------------
+        //
+        //  Combo/Phase are *filter models* (kFilterModelNames[6]/[7]) as well as
+        //  effects, and a filter model feeds those same two shaders from
+        //  FilterResponse::loadShader (filter_response.cpp:432-444, :528-539)
+        //  rather than from the effect's own section. The uniforms differ, so
+        //  they are built here from the filter's parameters instead of being
+        //  baked into the shader transcriptions above.
+        //
+        //  The shaders are 2D only in name: `position.x` is a position along a
+        //  *midi-note* axis, not a frequency fraction. getCutoffRatio turns it
+        //  back into a ratio with
+        //    note = kMinMidiNote + (x + 1)/2 * (kMaxMidiNote - kMinMidiNote)
+        //    ratio = 2^min((note - midiCutoff)/12, 8)
+        //  so x = 0 is the middle of midi 8..137 and every octave is a constant
+        //  fraction of the width. Our axis is log-frequency, which is the same
+        //  thing, so the two agree as soon as the note is computed the way
+        //  flanger_section.cpp publishes flanger_delay_frequency:
+        //    midi = 12 * log2 (hz / kMidiZeroHz)
+        static constexpr double kMidiZeroHz = 8.175798915643707;
+
+        inline double hzForMidiNote (double note)
+        {
+            return kMidiZeroHz * std::pow (2.0, note / 12.0);
+        }
+
+        inline double midiNoteForHz (double hz)
+        {
+            return 12.0 * std::log2 (juce::jmax (1.0e-6, hz) / kMidiZeroHz);
+        }
+
+        // Our plot's axis is 20Hz..20kHz and the shader's is midi 8..137, which
+        // is 12.98Hz..22.35kHz - ours fits inside it, so nothing is clamped and
+        // the whole width of the plot is real curve.
+        inline double shaderXForHz (double hz)
+        {
+            return 2.0 * (midiNoteForHz (hz) - kShaderMinMidiNote)
+                       / (kShaderMaxMidiNote - kShaderMinMidiNote) - 1.0;
+        }
+
+        // CombFilter::setupFilter (comb_filter.cpp:142-196) transcribed.
+        //
+        //  `style` is the filter's own style index and the comb reads it as
+        //  *two packed fields* (comb_filter.h:42-48): feedback style is `%3`
+        //  and filter style is `/3`, over 3 feedback styles. So a style in
+        //  0..5 is
+        //      0 Low High Comb          3 Band Spread Comb
+        //      1 Low High Flange+       4 Band Spread Flange+
+        //      2 Low High Flange-       5 Band Spread Flange-
+        //  - which is exactly the list our own styleName() already shows for
+        //  model 6, so the branches line up with the names the user picked.
+        //
+        //  The `/= sqrt(...)` is inside the kComb arm only. The flange arms use
+        //  the raw percent as feedback, and that asymmetry is the whole
+        //  difference between a comb and a flange - porting the division into
+        //  both would flatten every flange preset.
+        //
+        //  The band-spread arm converts each cutoff to a frequency, clamps it to
+        //  [1Hz, sampleRate/2.1], and converts back - and four of these numbers
+        //  come out of that round trip. The sample rate is NOT the engine's:
+        //  FilterResponse's constructor puts both draw-time filters on
+        //  kDefaultVisualSampleRate = 200000 (filter_response.cpp:138-141), so
+        //  the ceiling is 95238Hz and the clamp only bites when a band-spread
+        //  transpose pushes the cutoff above midi ~137. Getting this from
+        //  kDefaultSampleRate instead would have made the top of every
+        //  band-spread sweep a different curve from the one vital draws.
+        static constexpr double kCombVisualSampleRate = 200000.0;
+        static constexpr double kCombMaxCutoffHz =
+            kCombVisualSampleRate / 2.1;                          // filter_response / comb_filter.cpp:170
+        static constexpr double kCombBandOctaveRange = 8.0;      // comb_filter.h:51
+        static constexpr double kCombBandOctaveMin   = 0.0;      // comb_filter.h:52
+        static constexpr double kCombInputScale      = 0.5;      // comb_filter.h:54
+        static constexpr double kCombMaxFeedback     = 1.0;      // comb_filter.h:55
+        static constexpr int    kCombNumFeedbackStyles = 3;      // comb_filter.h:26
+
+        struct CombFilterUniforms
+        {
+            double midiCutoff = 60.0, resonance = 0.0, drive = 1.0, mix = 1.0;
+            double lowAmount = 1.0, highAmount = 0.0;
+            double cutoff1 = 60.0, cutoff2 = 12.0;
+        };
+
+        inline CombFilterUniforms combFilterUniforms (double cutoffNote, double resonancePercent,
+                                                      double blend, int style, double transpose,
+                                                      double mix)
+        {
+            const int feedbackStyle = style % kCombNumFeedbackStyles;
+            const bool bandSpread   = (style / kCombNumFeedbackStyles) != 0;
+            const double percent    = juce::jlimit (0.0, 1.0, resonancePercent);
+
+            CombFilterUniforms u;
+            u.midiCutoff = cutoffNote;
+            u.mix = mix;
+
+            double feedback = 0.0;
+            if (feedbackStyle == 0)                  // CombFilter::kComb
+            {
+                feedback = juce::jmap (percent, 0.0, 1.0, -kCombMaxFeedback, kCombMaxFeedback);
+                feedback /= std::sqrt (std::abs (feedback) + 1.0e-5);
+                u.drive = -feedback * feedback * kCombInputScale + 1.0;
+            }
+            else                                     // kPositiveFlange / kNegativeFlange
+            {
+                feedback = juce::jmap (percent, 0.0, 1.0, 0.0, kCombMaxFeedback);
+                u.drive = 1.0 / (feedback + 1.0);
+            }
+
+            // FilterResponse::loadShader clamps what it hands the shader
+            // (filter_response.cpp:435); `drive` above keeps the unclamped one.
+            u.resonance = juce::jlimit (-0.99, 0.99, feedback);
+
+            if (bandSpread)
+            {
+                const double center = cutoffNote + transpose;
+                const double range  = (blend * 0.5 * kCombBandOctaveRange + kCombBandOctaveMin) * 12.0;
+                double first  = hzForMidiNote (center + range);
+                double second = hzForMidiNote (juce::jmax (cutoffNote - 48.0, center - range));
+                first  = juce::jlimit (1.0, kCombMaxCutoffHz, first);
+                second = juce::jlimit (1.0, kCombMaxCutoffHz, second);
+                u.cutoff1 = midiNoteForHz (first);
+                u.cutoff2 = midiNoteForHz (second);
+                u.lowAmount  = second / first + 1.0;
+                u.highAmount = 0.0;
+            }
+            else
+            {
+                u.lowAmount  = juce::jlimit (0.0, 1.0, -blend + 2.0);   // getLowGain
+                u.highAmount = juce::jlimit (0.0, 1.0, blend);          // getHighGain
+                u.cutoff1 = cutoffNote + transpose;
+                u.cutoff2 = cutoffNote - 4.0 * 12.0;
+            }
+            return u;
+        }
+
+        // PhaserFilter::setupFilter (phaser_filter.cpp:59-73) transcribed. Short
+        // because the filter does almost nothing: kMinResonance/kMaxResonance are
+        // 0 and 1 (phaser_filter.h:28-29), so resonance is the parameter itself.
+        //
+        //  `db24` is `style != k12Db`, and k12Db is the *first* SynthFilter::Style
+        //  (synth_filter.h:56-58) - i.e. 0. Our styleName(7, ...) reads 0 as
+        //  "Positive" and 1 as "Negative", and db24 0 gives the shader
+        //  invert_mult = 1 - 2*0 = +1, which is the positive one. The names and
+        //  the arithmetic agree.
+        struct PhaserFilterUniforms
+        {
+            double midiCutoff = 60.0, resonance = 0.0, db24 = 0.0, mix = 1.0;
+            double peak1 = 0.0, peak3 = 1.0, peak5 = 0.0;
+        };
+
+        inline PhaserFilterUniforms phaserFilterUniforms (double cutoffNote, double resonancePercent,
+                                                          double blend, int style, double mix)
+        {
+            PhaserFilterUniforms u;
+            u.midiCutoff = cutoffNote;
+            u.resonance  = juce::jlimit (0.0, 1.0, resonancePercent);
+            u.peak1 = juce::jlimit (0.0, 1.0, -blend + 1.0);
+            u.peak5 = juce::jlimit (0.0, 1.0, blend - 1.0);
+            u.peak3 = 1.0 - u.peak1 - u.peak5;
+            u.db24  = style != 0 ? 1.0 : 0.0;
+            u.mix   = mix;
+            return u;
         }
     }
 
@@ -4780,14 +4953,50 @@ namespace osui
             // hz/reso/blend/spread come from readSettings(), which asks the
             // engine for the driven value, so an LFO on cutoff shows up here.
             if (moddrag::traceEnabled() && isShowing())
-                moddrag::trace ("filtercurve  " + juce::String (prefix_)
-                                + "  hz " + juce::String (s.hz, 2)
-                                + "  reso " + juce::String (s.reso, 4)
-                                + "  blend " + juce::String (s.blend, 4)
-                                + "  spread " + juce::String (s.spread, 4)
-                                + "  model " + juce::String (s.model)
-                                + "  style " + juce::String (s.style)
-                                + "  on " + juce::String (s.on ? 1 : 0));
+            {
+                juce::String line = "filtercurve  " + juce::String (prefix_)
+                                  + "  hz " + juce::String (s.hz, 2)
+                                  + "  reso " + juce::String (s.reso, 4)
+                                  + "  blend " + juce::String (s.blend, 4)
+                                  + "  spread " + juce::String (s.spread, 4)
+                                  + "  model " + juce::String (s.model)
+                                  + "  style " + juce::String (s.style)
+                                  + "  on " + juce::String (s.on ? 1 : 0)
+                                  // Combo and Phase are drawn from the shader's
+                                  // uniforms now, so the uniforms themselves are
+                                  // published: the curve can be checked against
+                                  // the numbers that produced it instead of
+                                  // against a memory of what a comb looks like.
+                                  + "  note " + juce::String (s.cutoffNote, 2)
+                                  + "  trans " + juce::String (s.transpose, 2)
+                                  + "  mix " + juce::String (s.mix, 4);
+
+                if (s.model == 6)
+                {
+                    const auto u = filterdraw::combFilterUniforms (
+                        (double) s.cutoffNote, (double) s.reso, (double) s.blend,
+                        s.style, (double) s.transpose, (double) s.mix);
+                    line += "  comb res " + juce::String (u.resonance, 4)
+                          + " drive " + juce::String (u.drive, 4)
+                          + " low " + juce::String (u.lowAmount, 4)
+                          + " high " + juce::String (u.highAmount, 4)
+                          + " c1 " + juce::String (u.cutoff1, 2)
+                          + " c2 " + juce::String (u.cutoff2, 2);
+                }
+                else if (s.model == 7)
+                {
+                    const auto u = filterdraw::phaserFilterUniforms (
+                        (double) s.cutoffNote, (double) s.reso, (double) s.blend,
+                        s.style, (double) s.mix);
+                    line += "  phase res " + juce::String (u.resonance, 4)
+                          + " db24 " + juce::String (u.db24, 1)
+                          + " p1 " + juce::String (u.peak1, 4)
+                          + " p3 " + juce::String (u.peak3, 4)
+                          + " p5 " + juce::String (u.peak5, 4);
+                }
+
+                moddrag::trace (line);
+            }
 
             if (s.sameAs (shown_) && ! otherChanged)
                 return;
@@ -4804,6 +5013,11 @@ namespace osui
         struct Settings
         {
             float hz = 440.0f, reso = 0.0f, blend = 0.0f, spread = 0.0f;
+            // Combo and Phase are drawn by the two ported shaders, and those want
+            // the filter's own numbers rather than the display ones: the cutoff
+            // as the raw midi note the shader is written in, the comb's blend
+            // offset, and the dry/wet the response is finally blended with.
+            float cutoffNote = 60.0f, transpose = 42.0f, mix = 1.0f;
             int model = 0, style = 0;
             bool on = true;
 
@@ -4811,7 +5025,9 @@ namespace osui
             {
                 auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
                 return near (hz, o.hz) && near (reso, o.reso) && near (blend, o.blend)
-                    && near (spread, o.spread) && model == o.model && style == o.style
+                    && near (spread, o.spread) && near (cutoffNote, o.cutoffNote)
+                    && near (transpose, o.transpose) && near (mix, o.mix)
+                    && model == o.model && style == o.style
                     && on == o.on;
             }
         };
@@ -4830,6 +5046,13 @@ namespace osui
             // falls back when the filter is not running at all.
             s.reso    = juce::jlimit (0.0f, 1.0f, liveValue (prefix + secondParam_));
             s.blend   = liveValue (prefix + "blend");
+            // The two shader-driven models are handed the filter's own numbers,
+            // so the curve cannot disagree with the sound: the raw cutoff note
+            // (the parameter *is* a midi note - synth_parameters.cpp:623), the
+            // comb blend offset, and the filter's dry/wet.
+            s.cutoffNote = liveValue (prefix + "cutoff");
+            s.transpose  = liveValue (prefix + "blend_transpose");
+            s.mix        = juce::jlimit (0.0f, 1.0f, liveValue (prefix + "mix"));
             // Discrete settings stay raw: a switch or a model number is picked,
             // not swept, and Vital leaves those on the plain slider too.
             s.on      = engineRawValue (proc_, prefix + "on") >= 0.5f;
@@ -4944,6 +5167,17 @@ namespace osui
             if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                 return;
 
+            // Where the picture is, published for the same reason filterbar and
+            // filtercurve are. It exists because of a limit of the other two: a
+            // curve drawn from the wrong horizontal axis has correct uniforms
+            // and a correct vertical shape, so nothing but the position of the
+            // picture can show it. Two octaves of cutoff is a fixed fraction of
+            // the plot's width, so measuring the shift needs the plot's width -
+            // and this is the only thing that knows it.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("filterplot  " + juce::String (prefix_) + "  screen "
+                                + localAreaToGlobal (r.toNearestInt()).toString());
+
             // One frequency and level window for the whole band - fxview's, so
             // this curve and a delay's pass band read on the same scale.
             auto xFor = [&] (double hz) { return fxview::xForHz (r, hz); };
@@ -4967,6 +5201,25 @@ namespace osui
 
                 juce::Path p;
                 const int steps = juce::jmax (32, (int) r.getWidth());
+
+                // Combo and Phase are the two models whose shape cannot be
+                // written down as a magnitude: vital draws both with a vertex
+                // shader and, as far as the code is concerned, the GLSL *is* the
+                // filter response. So they are evaluated with the transcription
+                // beside the complex arithmetic (filterdraw::combResponseDb /
+                // phaserResponseDb) and the uniforms that
+                // FilterResponse::loadShader hands them for a *filter model*.
+                //
+                // Neither set of uniforms moves across the sweep, so both are
+                // built once here rather than inside the loop.
+                const filterdraw::CombFilterUniforms combUniforms =
+                    filterdraw::combFilterUniforms ((double) s.cutoffNote, (double) s.reso,
+                                                    (double) s.blend, s.style,
+                                                    (double) s.transpose, (double) s.mix);
+                const filterdraw::PhaserFilterUniforms phaseUniforms =
+                    filterdraw::phaserFilterUniforms ((double) s.cutoffNote, (double) s.reso,
+                                                      (double) s.blend, s.style, (double) s.mix);
+
                 for (int i = 0; i <= steps; ++i)
                 {
                     const double t = (double) i / (double) steps;
@@ -4989,16 +5242,37 @@ namespace osui
                             }
                             break;
                         }
-                        case filterdraw::Kind::phaser:
-                        {
-                            db = 0.0;
-                            for (int notch = 0; notch < 4; ++notch)
-                            {
-                                const double x = std::log (w / std::pow (1.8, notch)) * 2.4;
-                                db -= 16.0 * std::exp (-x * x);
-                            }
+                        // The comb's second axis is the rounding selector: vital
+                        // alternates it 0/1 in runs of kCombAlternatePeriod and
+                        // draws a line strip, so what is on screen is really two
+                        // interleaved curves. y = 0.5 is the mean of those two,
+                        // which is the curve a single continuous line through the
+                        // points has to be. The period differs per host - 3 for
+                        // the filter (filter_response.h:38), 2 for the flanger
+                        // (flanger_section.h:34) - and the mean does not care.
+                        case filterdraw::Kind::comb:
+                            db = filterdraw::combResponseDb (filterdraw::shaderXForHz (hz), 0.5,
+                                                             combUniforms.midiCutoff,
+                                                             combUniforms.resonance,
+                                                             combUniforms.drive, combUniforms.mix,
+                                                             combUniforms.lowAmount,
+                                                             combUniforms.highAmount,
+                                                             combUniforms.cutoff1,
+                                                             combUniforms.cutoff2);
                             break;
-                        }
+                        case filterdraw::Kind::phaser:
+                            // The phaser's x axis is the plain 2t-1 vital lays its
+                            // own vertices out on (filter_response.cpp:135), which
+                            // is the same mapping shaderXForHz produces.
+                            db = filterdraw::phaserResponseDb (filterdraw::shaderXForHz (hz),
+                                                              phaseUniforms.midiCutoff,
+                                                              phaseUniforms.resonance,
+                                                              phaseUniforms.db24,
+                                                              phaseUniforms.peak1,
+                                                              phaseUniforms.peak3,
+                                                              phaseUniforms.peak5,
+                                                              phaseUniforms.mix);
+                            break;
                         case filterdraw::Kind::peak:
                             db = juce::jlimit (-12.0, 18.0, 18.0 * (double) s.reso - 6.0)
                                * std::exp (-std::pow (std::log (w) * 2.2, 2.0));
@@ -5108,7 +5382,18 @@ namespace osui
         fxdrag::Pull pull_;
         // The parameter the vertical axis means. "resonance" on a filter
         // section; a delay's filter names its pass band's width instead.
-        std::string secondParam_;
+        //
+        // The default matters, and the merged column is why. Its constructor
+        // does not pass a secondParam - it has no suffix to pass, the pair it
+        // draws is fixed - so leaving this to default-construct made it the
+        // empty string, and `prefix_ + secondParam_` composed `"filter_1_"`. The
+        // engine has never heard of that name, so it read back as a constant:
+        // resonance 0, for every model and every style, which silently flattened
+        // the whole merged column's Q and draw the Comb as a plain filter. A
+        // wrong suffix is not a compile error, is not a missing control and
+        // prints no warning - it is just a number that is always zero, so the
+        // default has to be one the engine knows.
+        std::string secondParam_ = "resonance";
         WavetableBar bar_;
         static constexpr int kBarH = 17;
     };
