@@ -1024,4 +1024,166 @@ worktree **共享**的，而旧脚本末尾的 md5 **只校验它自己刚写过
 - **绝不碰 `Source/Fxp*` `Serum2*` `Import*`**（WS-C 独占）⇒ 交付物③的波表管线走独立模块。
 - 改 `AiPage.h` 会重编整个引擎（坑 10，`CMakeLists.txt` 只显式列 4 个 .cpp）——新代码尽量落在
   `Source/ai/` 独立头文件，`AiPage.h` 只加薄接线。
-- 19 个既有 AI 工具不改行为。
+- 既有 AI 工具的行为不改；本线只**新增**工具（本轮 2 个：`read_note` / `write_note`）。
+
+---
+
+## 2026-10-04 · 内置 agent 的"笔记"层（第一版）
+
+**起因**：agent 的知识全部编译进 exe（persona + skills），用户改不了，也没法沉淀
+"这个人说 bass 指的是 sub bass" 这类偏好。市面的做法（Claude Code 的 auto memory、`AGENTS.md`）
+是**让 agent 自己维护一份 markdown**，本线按同一形态做第一版。
+
+### 先做的同步：`--ff-only`，不是 `git merge main`
+
+本线 HEAD `21ca484`（10-02）落后 main **19 个提交**；本线**独有提交 = 0**。
+于是 `git merge --ff-only main` → 纯快进到 `de299bc`，**零冲突、不产生 merge commit**。
+这符合 main 侧"别 merge main（会把 main 的 UI 改动带进你的线）"的约束 ——
+这里不是把 main 合进本线，是**把本线的指针前移**，本线独有 = 0 所以"带上 main 的改动"
+这件事在 ff 下是空操作。**快进前先验 `git rev-list --count main..HEAD` 必须为 0**，
+否则改走别的路（真 merge）要先问 main 侧。
+
+带进来的 5 个新源文件（`WavetableEditorOverlay.cpp` / `WavetableFaultTrap.cpp` / 两个头）与
+`CMakeLists.txt +27` 会触发 **reconfigure**，所以本轮构建不是常态的"17 个目标"。
+
+### 结构：三层，按**来源**切（不按深度、不按时间）
+
+| 层 | 谁写 | 位置 | 常驻？ |
+|---|---|---|---|
+| persona + skills | 官方 | 编译进 exe | persona 常驻 / skills 只进索引 |
+| **notes（本轮新增）** | agent 写、用户可改 | `Documents/ErraSynth/agent-notes/mine.md` | **常驻**（前 200 行 / 25 KB） |
+
+**为什么 notes 必须常驻**：`load_skill` 是"模型知道自己要问，才去拿"；笔记是"模型在决定任何事
+之前就得知道"。按需加载等于 —— 那条纠正在会话被裁剪的那一刻就没了。
+
+### 改动面（5 个文件；AI 底座两个与 main 零冲突）
+
+- `Source/ai/AgentKnowledge.h`（无 JUCE）：`NoteLimits` / `Notes` / `clipNotes` / `loadNotes` /
+  `formatNotes` / `appendNote`；顺带把 `fromOverlay` 里的读文件抽成 `detail::readWholeFile` 复用。
+  **路径以 `std::string` 传入**，不在这一层算 —— Documents 在哪是 JUCE 问题；参数化才让截断规则
+  可以在离线测试里断言。
+- `Source/ai/AiProviderProtocol.h`：`readNoteTool` / `writeNoteTool` / `noteReadReply` /
+  `noteWrittenReply` / `noteErrorReply` / `describeNoteResult`。
+- `Source/ui/AiPage.h`：工具表注册两个 + `executeTool` 分支（与 `load_skill` 并列，**不走 ControlServer**）
+  + `systemPrompt()` 注入（**persona 之后、skills 索引之前** —— 个人偏好要压过通用知识）
+  + 设置区第三行（`OPEN` / `CLEAR`）+ `ERRA_SYNTH_AI_NOTES` 环境钩子。
+- `Source/ai/prompts/system.md`：persona 补一段"什么时候该写下来"。
+- `_ws/_ai_provider_test.cpp`：断言 **377 → 424**。
+
+### 刻意的取舍
+
+- **`write_note` 只追加，不覆盖**。文件是用户和 agent 共用的；能整篇重写的工具，离删掉用户手写
+  的内容只差一次糟糕的回合。
+- **`write_note` 不进 `toolMutates()`**。它改的是磁盘不是引擎；undo 快照是控制表 + 调制矩阵，
+  restore 拿不回一条被删的笔记，**也不该假装能**。测试里为此单列断言并写明理由。
+- **两份预算**：常驻注入 200 行 / 25 KB；`read_note` 用 `wholeNotes()`（100 万行 / 64 KB）。
+  截断**永远落在行边界**，且**首行超预算时仍保留**（否则用户粘贴一整段 → "有笔记但注入为空"）。
+- **`CLEAR` 两次点击**（第一次变 `SURE?`，3 秒后由已有 15 Hz timer 撤销）。项目里没有任何模态确认框
+  先例，不为此引入 `AlertWindow`。
+- **`OPEN` 用 `revealToUser()` 而不启动编辑器**：关联程序是用户的决定，且 reveal 在没有关联时仍有效。
+
+### 验证链（全部实跑）
+
+| 步骤 | 结果 |
+|---|---|
+| 单 TU 语法检查 | **3/3 OK**（`ControlServer_Read/Write/Generate.cpp`）|
+| 离线断言 | **424/424 PASS**（原 377，本轮 +47）|
+| 增量构建 | exit 0，**0 error**。首轮 1 个 `warning C4267` 来自 `D:\vital\...\modulation_manager.cpp`（**不是本线代码**），因快进带入新 vital patch 而重编；**第二次构建 0 warning**（`ninja: no work to do`）|
+| 抓图 | 设置区第三行 `notes: empty - the agent writes here when it learns something about you` + `OPEN` / `CLEAR`，与上面两行左对齐 |
+| 注入端到端 | 本地探针桩截获请求体：**22 个工具**（含 `read_note`/`write_note`），system prompt 顺序 `persona(0) < notes(3147) < index(3776) < live(4128)`，笔记原文完整出现 |
+| 写入端到端 | 桩返回一次 `write_note` 调用 → 文件被创建（内容 `\nZZWROTE the user calls it a wobble bass\n`），UI 同步变成 `notes: 2 lines` |
+| 装机 | `ERRA_INSTALL_SLOT=muse` → **5/5 OK**，槽 `muse` = `ws/agent-preset @ 0fe1c11` |
+
+提交 **`0fe1c11`**（5 files, +614 −29）。
+
+### 装机：本轮首次走 muse 槽
+
+装机点当时被 **main 占着**（`INSTALLED.json` 记 `installed_at 2026-10-04T19:00:56`），按新约**分槽共存**：
+
+```
+ERRA_INSTALL_SLOT=muse ERRA_BUILD_TREE="D:/osb-ws_agent-preset" bash sync-build.sh
+```
+
+落到：
+
+- flat dir：**`D:/errasynth-muse/`** —— main 的 `D:/errasynth` 未被触碰
+- bundle：**`.../VST3/ErraSynth-muse.vst3/`** —— main 的 `ErraSynth.vst3` 未被触碰
+- `backup -> (nothing installed yet, skipped)`：muse 槽是新建的，没有旧物可备份
+
+**宿主里从此有两个插件**：`ErraSynth`（main）和 `ErraSynth-muse`（本线）。
+要接管共享槽才用 `ERRA_OVERWRITE_FOREIGN=1`（会先备份，汇报里要说明盖了谁）。
+
+### 本轮新增的 `_ws` 工具
+
+- `_ws/_notes_probe.py`：一次性 OpenAI 兼容桩，**把请求体写到文件** —— 现成的 `_ai_stub_server.py`
+  只记 method / auth / model / tools，看不到 body，而"笔记有没有进 system message"正是一个
+  关于 body 的问题。`PROBE_WRITE=1` 时第一轮返回一次 `write_note` 调用，用来验写入闭环。
+- `_ws/_notes_fixture.md`：注入验证用的两行假笔记。
+
+### 踩到的坑
+
+- `_ws/_ai_provider_test.ps1` **不能通过 PowerShell 工具直接 `&` 运行**（执行策略拒绝；且工具不回显
+  stdout，表现是"exit 1 + 毫无输出 + exe 根本没生成 + 日志还是旧的"）。改用
+  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <脚本> -Log <文件>` 子进程调用。
+- 断言 `appendNote` 后的行数写错一次：条目之间会插一个空行，所以两条内容 = **3 行**，不是 2。
+  连带把设置区的行数改成走同一个 `agent::loadNotes().lines`，让屏幕上的数字和用户打开文件看到的
+  行数一致。
+
+---
+
+## 2026-10-05 流式出字被截断（"切界面才出全"）
+
+### 症状
+AI 答案在屏幕上停在半路，切页 / 动窗口之后才补全。
+
+### 根因（实证，非推断）
+`AiLog::layout()` 里 `Row::setBounds` 是刷新行的**唯一**触发器，而
+`Component::setBounds` 在 x/y/w/h 全不变时**直接 return**
+（`juce_Component.cpp:1105`，`if (wasMoved || wasResized)`）。
+`extendLast()` 把流式片段追加到**已经在屏幕上的那一行**，行高通常不变
+（20 个词的折行和 21 个词一样高）⇒ 不要求重绘 ⇒ 落在当前末行、且在该行建立之后
+追加的内容**全部不可见**。
+`finishTool` 里有一句显式 `card->repaint();  // same bounds, different text`，
+`extendLast` 漏了 —— 同一类 bug，两个调用点只修了一个。
+
+### 修法
+`AiLog::layout()` 中 `build()` 之后加 `row->repaint()`（"重新量过 = 文本变了"）。
+放**唯一的咽喉点**而非调用点，将来任何就地改行的工具都不会再漏。开销有界：
+抽屉动画帧不重建（宽度未变），所以不额外重绘。
+
+### 实证方法（本轮的关键）
+**不能用 `PrintWindow`** —— 它要求窗口自我渲染，而被测的正是"窗口会不会自我渲染"。
+改用 `_win_capture.grab_screen_rect()`（屏幕 DC 的 BitBlt，人眼看到的就是它）拍 A，
+再 `RedrawWindow(hwnd, RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW)` 拍 B。
+- 修前：A 停在 `tok063`，其后 6 个片段 + 整个 60 字尾词全丢，**10170 px 不同**
+- 修后：**76 px**，且全在 SEND 按钮边框上（修前的实验里它同样存在、被大差异框盖住 ⇒ 与本改动无关）
+
+### 自己给自己挖的三个坑
+1. 桩在标记词后多发了一个 `\n`：那会**新增一行**、行高变化、触发重绘，bug 把自己藏起来（A == B 假阴性）。
+2. 标记词只发**一片**：若它整片落在未满的行内就正好是 bug 条件，但跨行就会触发重绘。
+   改成切 12 片、每片 3 字，保证尾部必有内容落在"未满的一行"上。
+3. 抓图前必须等 `client_size > 100` 再解析窗口：standalone 的顶层窗口**先创建后定尺寸**，
+   而 `window()` 按面积取最大 —— 全是 0 面积时取到的是枚举顺序第一个。
+
+### 同类的第二例（未处理，报给 main）
+第一次实验落错页（当时显示 OSC 而非 AI），顺手拍到 **OSC 页的 `MAC 1` 宏标签
+只在强制重绘后出现**（8420 px）。同一类"文本变了没让人重绘"。不在本线修 ——
+那段在 `ErraSynthEditor.cpp`，是 main 正在高频改的文件。
+
+### 同步状态：阻塞
+本线独有 3 提交（`0fe1c11` / `9a5d2bc` / `5357714`）、main 领先 19 ⇒
+**`--ff-only` 用不了**（那是"独有 = 0"时的办法）。
+且 main 已自己做了**另一版 L2**（`01f6b6a`：用户在 `Documents/ErraSynth/Agent/skills`
+写文档、按 id 合并覆盖内置集、按需 `load_skill` 取），与本线的笔记层
+（agent 写、常驻注入、`read_note`/`write_note`）在 `AgentKnowledge.h` **必冲突**：
+两边都新增了 `readWholeFile`、都改了 `docs()` 与文件尾部。两者其实互补
+（用户自己的资料 vs agent 记的用户偏好），但需要裁决谁留 / 怎么并。
+
+### 本轮新增的 `_ws` 工具
+- `_ws/_stream_stale.py`：SSE 桩 + **屏幕 BitBlt 的 A/B 对比**（见上）。
+  `PROBE_TAB` 指定落页（默认 AI —— 不加时默认落点不是 AI 页，见下）；
+  `PROBE_TOKENS` / `PROBE_PIECES` / `PROBE_MARKER` 控制流量。
+
+### 顺带发现
+`ERRA_SYNTH_TAB` 不设时**默认落点不是 AI 页**（`tabs_.addTab("AI", ...)` 确实是第 0 个，
+但实测显示 OSC）。抓 AI 页的图要显式 `ERRA_SYNTH_TAB=AI`。
