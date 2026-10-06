@@ -83,17 +83,19 @@ namespace fxpedals
 
     // Which picture a pedal brings into the detail band, if any. A picture is
     // for a pedal whose subject is a shape rather than a row of numbers: its
-    // knobs are the whole of it otherwise. The four kinds are the four ways
-    // vital draws one - an idealised filter section, the pass band a delay's
-    // filter makes out of two corners, a stack of bands summed into one line,
-    // and a shaper's transfer curve.
+    // knobs are the whole of it otherwise. The five kinds are the four ways
+    // vital draws one under an editor of its own - an idealised filter section,
+    // the pass band a delay's filter makes out of two corners, a stack of bands
+    // summed into one line, and a shaper's transfer curve - plus the compressor,
+    // whose own editor is three of the same curve down a narrow rectangle.
     enum class PedalView
     {
         none,
         response,   // FilterResponseView: the shape a filter section makes
         band,       // FxBandResponseView: the pass band a delay/chorus filter makes
         sections,   // FxSectionStackView: an EQ's three bands, or a reverb's two shelves
-        shape       // FxDistortionView: what a distortion does to a wave
+        shape,      // FxDistortionView: what a distortion does to a wave
+        compressor  // FxCompressorView: what each of the three bands does to a level
     };
 
     struct PedalSpec
@@ -123,9 +125,10 @@ namespace fxpedals
         // parameter name here reads back as a constant and takes no writes: the
         // composed name is one the engine has never heard of.
         //
-        // Unused by `sections` and `shape`: a stack names all of its bands
-        // itself, and a transfer curve's axes are the wave rather than two
-        // parameters, so neither has a suffix to take.
+        // Unused by `sections`, `shape` and `compressor`: a stack names all of
+        // its bands itself, a transfer curve's axes are the wave rather than two
+        // parameters, and a compressor's are input and output level - so none of
+        // the three has a suffix to take.
         const char* viewSuffix = nullptr;
     };
 
@@ -143,7 +146,8 @@ namespace fxpedals
             { "PHAS",  "phaser",            "phaser_",            kAccentFx,      phaserLayout,
               { "phaser_frequency", "phaser_feedback", "phaser_mod_depth", "phaser_dry_wet" } },
             { "COMP",  "compressor",        "compressor_",        kAccentComp,    compressorLayout,
-              { "compressor_attack", "compressor_release", "compressor_mix", "compressor_enabled_bands" } },
+              { "compressor_attack", "compressor_release", "compressor_mix", "compressor_enabled_bands" },
+              PedalView::compressor },
             { "EQ",    "eq",                "eq_",                kAccentEq,      equalizerLayout,
               { "eq_low_gain", "eq_band_gain", "eq_high_gain", "eq_band_cutoff" },
               PedalView::sections },
@@ -356,6 +360,12 @@ namespace fxpedals
                         break;
                     case fxpedals::PedalView::shape:
                         view_ = std::make_unique<FxDistortionView> (p, spec_.accent, gate);
+                        break;
+                    case fxpedals::PedalView::compressor:
+                        // Same as `sections`: the compressor names all three of
+                        // its bands itself and takes nothing from the spec but
+                        // which effect has to be running.
+                        view_ = std::make_unique<FxCompressorView> (p, spec_.accent, gate);
                         break;
                     case fxpedals::PedalView::none:
                     default:
@@ -685,6 +695,13 @@ namespace fxpedals
         // other nine keep the whole width, and so does F.FX itself if what is
         // left over would be too narrow to draw a curve in.
         static constexpr int kCellMaxW = 96;
+        // Where narrowing a cell stops being free. A dial is
+        // min (cell width, row height - 11 - 12) and the row is 60, so a cell
+        // down to 37 still draws the same dial it did at 96 - which is why the
+        // compressor's eleven columns can give up 8px each to buy its picture
+        // without losing a pixel of any knob. Below the floor the cells would
+        // start shrinking the dials, and the answer is to draw no picture.
+        static constexpr int kCellMinW = 37;
         static constexpr int kViewGap  = 6;
         static constexpr int kViewMinW = 80;
 
@@ -786,9 +803,22 @@ namespace fxpedals
             // and narrowing it is exactly how the picture gets its room.
             if (view_ != nullptr)
             {
-                const int capped = juce::jmin (cw, kCellMaxW);
-                const int gridW  = capped * cols + kCellGap * (cols - 1);
-                const int viewW  = area.getWidth() - gridW - kViewGap;
+                // The cap is a ceiling, so a pedal whose columns are already
+                // narrower than it gets no room that way and has to buy the
+                // picture by going *under* the cap. Walking down to the narrowest
+                // cell that still draws the same dial is what lets the
+                // compressor - eleven columns, the most of any pedal here, and
+                // the reason it had no picture - reach the 80px a curve needs.
+                // Every other pedal stops at the cap on the first test, so none
+                // of their widths move.
+                int capped = juce::jmin (cw, kCellMaxW);
+                while (capped > kCellMinW
+                       && area.getWidth() - (capped * cols + kCellGap * (cols - 1)) - kViewGap
+                              < kViewMinW)
+                    --capped;
+
+                const int gridW = capped * cols + kCellGap * (cols - 1);
+                const int viewW = area.getWidth() - gridW - kViewGap;
                 if (viewW >= kViewMinW)
                 {
                     cw = capped;

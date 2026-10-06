@@ -5510,6 +5510,268 @@ namespace osui
         int grabbed_ = -1;
     };
 
+    // ---- a compressor's three transfer curves -------------------------------
+    //
+    //  Vital's CompressorEditor draws the same picture once per band
+    //  (editor_components/compressor_editor.cpp): the input level swept across,
+    //  the level the band's compressor answers with up it. Its arithmetic is
+    //  three lines (:705-712) over vital::utils::interpolate, which is
+    //  from + t * (to - from) (framework/utils.h:133-135):
+    //
+    //      in < lower  ->  in + lower_ratio * (lower - in)
+    //      in > upper  ->  in + upper_ratio * (upper - in)
+    //      otherwise   ->  in
+    //
+    //  Taken rather than approximated: this curve is a knee and two straight
+    //  pieces, so an interpolate that is off by a little puts the knee in the
+    //  wrong place and the picture stops being evidence. The same reasoning the
+    //  shaper below is written under.
+    //
+    //  Two departures from vital's layout, both because the rectangle here is
+    //  84x125 where vital's editor is a wide panel:
+    //
+    //    - The bands are stacked rather than side by side. Across, three ways of
+    //      78px is 26px of input axis each, and a 26px axis cannot show where a
+    //      knee is; down, every band gets the whole 78px.
+    //    - The band `gain` is not drawn. It is live - the engine applies it
+    //      after the compressor, as dbToMagnitude on that band's output
+    //      (effects/compressor.cpp:123-138, :291-294) - but that makes it a
+    //      level rather than part of the shape, and vital's own editor leaves it
+    //      out of this picture too (compressor_editor.cpp:520-533 reads only the
+    //      thresholds and the ratios).
+    //
+    //  The mode switch decides which bands are live, with vital's own reading of
+    //  it (editor_sections/compressor_section.cpp:137-143): a band is engaged
+    //  when the mode names it or names the multiband, and the middle band is
+    //  always there - in single-band mode it *is* the whole compressor
+    //  (effects/compressor.cpp:330-333). An idle band is drawn dim rather than
+    //  dropped, so the panel count never changes under the eye.
+    class FxCompressorView : public EngineView
+    {
+    public:
+        FxCompressorView (ErraSynthAudioProcessor& proc, Accent accent,
+                          const std::string& gatePrefix)
+            : EngineView (proc, accent), gatePrefix_ (gatePrefix)
+        {
+            setCaptionVisible (false);
+            setTooltip ("Each band's compression curve, from its own thresholds and ratios");
+
+            for (const char* p : { "compressor_low_", "compressor_band_", "compressor_high_" })
+            {
+                Band b;
+                b.prefix = p;
+                bands_.push_back (b);
+            }
+
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            // Every number the three curves are drawn from, published before the
+            // early return so a test can read them on every tick.
+            if (moddrag::traceEnabled() && isShowing())
+                for (size_t i = 0; i < s.bands.size(); ++i)
+                    moddrag::trace ("fxcomp  band " + juce::String ((int) i)
+                                    + "  lower " + juce::String (s.bands[i].lower, 2)
+                                    + "  lower_ratio " + juce::String (s.bands[i].lowerRatio, 3)
+                                    + "  upper " + juce::String (s.bands[i].upper, 2)
+                                    + "  upper_ratio " + juce::String (s.bands[i].upperRatio, 3)
+                                    + "  on " + juce::String (s.bands[i].on ? 1 : 0)
+                                    + "  running " + juce::String (s.running ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+        // Deliberately not editable: this picture is four numbers per band and
+        // three bands in 78px, and a grab radius that small would be a coin
+        // toss. The grid beside it reaches all twelve by name.
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 24.0f)
+                return;
+
+            static constexpr float kGap = 3.0f;
+            const float panelH = (r.getHeight() - kGap * 2.0f) / 3.0f;
+            if (panelH < 8.0f)
+                return;
+
+            for (int i = 0; i < (int) shown_.bands.size(); ++i)
+            {
+                const juce::Rectangle<float> panel (r.getX(),
+                                                    r.getY() + (float) i * (panelH + kGap),
+                                                    r.getWidth(), panelH);
+                drawBand (g, panel, shown_.bands[(size_t) i], bandName (i), shown_.running);
+            }
+
+            if (! shown_.running)
+            {
+                g.setColour (osui::kOffText.withAlpha (0.60f));
+                g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+                g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+            }
+        }
+
+    private:
+        // One band of the compressor. `prefix` is a whole parameter prefix and
+        // not a suffix: the three bands are three unrelated names, so there is
+        // nothing for a suffix to hang off.
+        struct Band
+        {
+            std::string prefix;
+            float lower = -80.0f, upper = 0.0f;
+            float lowerRatio = 0.0f, upperRatio = 1.0f;
+            bool on = true;
+
+            bool sameAs (const Band& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (lower, o.lower) && near (upper, o.upper)
+                    && near (lowerRatio, o.lowerRatio) && near (upperRatio, o.upperRatio)
+                    && on == o.on;
+            }
+        };
+
+        struct Settings
+        {
+            std::vector<Band> bands;
+            bool running = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                if (running != o.running || bands.size() != o.bands.size())
+                    return false;
+                for (size_t i = 0; i < bands.size(); ++i)
+                    if (! bands[i].sameAs (o.bands[i]))
+                        return false;
+                return true;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            s.running = fxview::running (proc_, gatePrefix_);
+
+            // The mode is a picker, not a sweep, so it is read raw and rounded.
+            // vital's own values (effects/compressor.h:102-108): multiband 0,
+            // low 1, high 2, single 3.
+            const int mode = juce::roundToInt (engineRawValue (proc_, "compressor_enabled_bands"));
+            const bool lowOn  = (mode == 0 || mode == 1);
+            const bool highOn = (mode == 0 || mode == 2);
+
+            for (size_t i = 0; i < bands_.size(); ++i)
+            {
+                const Band& src = bands_[i];
+                Band b;
+                b.prefix = src.prefix;
+                b.on = (i == 1) || (i == 0 ? lowOn : highOn);
+                b.lower      = juce::jlimit (-80.0f, 0.0f,
+                                             fxview::liveValue (proc_, gatePrefix_,
+                                                                src.prefix + "lower_threshold"));
+                b.upper      = juce::jlimit (-80.0f, 0.0f,
+                                             fxview::liveValue (proc_, gatePrefix_,
+                                                                src.prefix + "upper_threshold"));
+                b.lowerRatio = juce::jlimit (-1.0f, 1.0f,
+                                             fxview::liveValue (proc_, gatePrefix_,
+                                                                src.prefix + "lower_ratio"));
+                b.upperRatio = juce::jlimit (0.0f, 1.0f,
+                                             fxview::liveValue (proc_, gatePrefix_,
+                                                                src.prefix + "upper_ratio"));
+                s.bands.push_back (b);
+            }
+            return s;
+        }
+
+        // vital's CompressorEditor::getCompressedDb (compressor_editor.cpp:705-712),
+        // with utils::interpolate written out.
+        static double compressedDb (double in, const Band& b)
+        {
+            if (in < (double) b.lower)
+                return in + (double) b.lowerRatio * ((double) b.lower - in);
+            if (in > (double) b.upper)
+                return in + (double) b.upperRatio * ((double) b.upper - in);
+            return in;
+        }
+
+        // The window both axes share: the engine's own -80..0 dB, which is
+        // vital's CompressorEditor::kMinDb/kMaxDb (compressor_editor.h:32-33) and
+        // the range every threshold here is held in too (SerumTables.h:1333-1346).
+        static constexpr double kMinDb = -80.0, kMaxDb = 0.0;
+
+        static float xForDb (juce::Rectangle<float> r, double db)
+        {
+            return r.getX() + r.getWidth() * (float) ((db - kMinDb) / (kMaxDb - kMinDb));
+        }
+
+        // Clamped, so an expander asked for more than 80dB of reduction piles up
+        // on the floor of its panel instead of leaving the rectangle.
+        static float yForDb (juce::Rectangle<float> r, double db)
+        {
+            const double t = (kMaxDb - juce::jlimit (kMinDb, kMaxDb, db)) / (kMaxDb - kMinDb);
+            return r.getY() + r.getHeight() * (float) t;
+        }
+
+        static juce::String bandName (int i)
+        {
+            return i == 0 ? "LOW" : (i == 1 ? "MID" : "HIGH");
+        }
+
+        void drawBand (juce::Graphics& g, juce::Rectangle<float> r, const Band& b,
+                       const juce::String& name, bool running) const
+        {
+            const bool live = b.on && running;
+            const juce::Colour ink = live ? accent_.base : osui::kOffText.withAlpha (0.70f);
+
+            // Where the input passes straight through. Drawn first and under the
+            // curve, so an idle band still shows what it is declining to do.
+            g.setColour (osui::kBody.withAlpha (0.20f));
+            g.drawLine (xForDb (r, kMinDb), yForDb (r, kMinDb),
+                        xForDb (r, kMaxDb), yForDb (r, kMaxDb), 1.0f);
+
+            juce::Path p;
+            const int steps = juce::jmax (24, (int) r.getWidth() * 2);
+            for (int k = 0; k <= steps; ++k)
+            {
+                const double in = kMinDb + (kMaxDb - kMinDb) * (double) k / (double) steps;
+                const float x = xForDb (r, in);
+                const float y = yForDb (r, compressedDb (in, b));
+                if (k == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+            g.setColour (ink);
+            g.strokePath (p, juce::PathStrokeType (live ? 1.8f : 1.2f,
+                                                  juce::PathStrokeType::curved,
+                                                  juce::PathStrokeType::rounded));
+
+            // The two knees, where the curve stops following the input. Both sit
+            // on the straight-through line, because a threshold is a level the
+            // compressor leaves alone - that is what makes it a threshold.
+            g.setColour (live ? accent_.tip : osui::kOffText.withAlpha (0.70f));
+            for (double thr : { (double) b.lower, (double) b.upper })
+                g.fillEllipse (xForDb (r, thr) - 1.6f, yForDb (r, thr) - 1.6f, 3.2f, 3.2f);
+
+            // The band's name, top left, the way the shaper names its type - three
+            // identical panels have to say which is which.
+            g.setColour ((live ? accent_.tip : osui::kOffText).withAlpha (0.90f));
+            g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
+            g.drawText (name, r.reduced (3.0f, 0.0f), juce::Justification::topLeft, false);
+        }
+
+        std::string gatePrefix_;
+        std::vector<Band> bands_;
+        Settings shown_;
+    };
+
     // ---- what the distortion does to a wave ---------------------------------
     //
     //  Vital's DistortionViewer (distortion_section.cpp:30-86) plots the
