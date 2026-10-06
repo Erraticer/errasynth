@@ -37,6 +37,7 @@
 | O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | ✅ **方案 A 已验证可行** —— 渲染实测 900+ 帧无 fault，见下 |
 | O-1b | ✅ **波表编辑器已接入 OSC 页**：**双击**任一振荡器的波表图打开（单击/拖拽仍是「scrub 帧」，Serum 的手势），**ESC 或再双击**关闭；编辑的是**被双击的那个 OSC**（不再硬编码 0）。仍要自接的：`Save to Wavetables`、6 个弹出菜单 helper、overlay 迷你控制面板与配色 | `Visualisers.h`(`WaveView`)、`ModuleTrain.h`(`ModuleColumn`/`ModuleTrainPage`)、`ErraSynthEditor.{h,cpp}`、`WavetableEditorOverlay.{h,cpp}` | 见下 | P1 | ✅ **已实现** |
 | O-1c | **覆盖层里那一份**「未接的边角」（**不是** O-4）。实测后的真实清单是 **3 个死控件 + 1 处菜单耦合 + 2 处配色**，不是原先写的「2 项 + 6 helper」：① `saveAsWavetable()` 找 `FullInterface`，无则**静默**；② `exit_button_`（✕）**台账漏记**，同样找 `FullInterface`；③ `resynthesizeToWavetable()` 找 `SynthGuiInterface`（本产品的 `ErraSynthAudioProcessorEditor` **本身**就是 `SynthGuiInterface`，所以它靠树就能走通 —— 但宿主改为**直接交 synth**，因为宿主手上那个才是权威）；④ **`SynthSection::showPopupSelector` 也找 `FullInterface`** —— 这才是 ①②③ **点都点不到**的原因（菜单按钮点了什么都不弹，静默）；⑤⑥ 两处 overlay 配色守卫（`wavetable_component_overlay.cpp:27`、`wave_source_overlay.cpp:112`）。⚠ 与 O-4 是**两处不同的菜单**：O-4 是自研 OSC 页波表图的右键菜单（已做），这里是 vital 编辑器**内部**那条按钮链 | `/d/vital/src/interface/editor_sections/wavetable_edit_section.cpp:86-97/408-419/688-713`、`synth_section.cpp:116-160`、`wavetable/overlays/*.cpp` | 中 | P3 | ✅ **已修**（两个新钩子 `SynthSection::hostPopupSelector` + `WavetableEditSection::setHostSynth/setHostSaveWavetableCallback/setHostCloseCallback`；宿主用原生 `juce::PopupMenu` 弹在按钮旁 —— 与 O-4 同一套观感。**实测 3/3 PASS**，见下） |
+| O-1d | **整页自绘波表编辑器**（不再托管 vital 的 `WavetableEditSection`）。2026-10-07 实测认定托管的代价已超过收益：① 两条频谱 `BarRenderer` 取不到皮肤色 ⇒ 纯白 `#ffffff`，且 1025 bin 画在 1030px 上柱宽 4px/槽位 1px ⇒ 幅值糊成实心白板、相位糊成 12px 条码（详见上「更正」）；② 底部三分之一（元件列表 / 帧网格 / playhead）没有可辨识内容；③ GL 关掉组件绘制（`setComponentPaintingEnabled(false)`）⇒ 连 ✕ 都放不了，**没有任何可见关闭控件**。**示意图 + 8 区域 y/h 规格**：`_ws/wt_editor_mockup.html`（生成器 `_ws/_wt_mockup.py`，改常量重跑即出图）。引擎侧数据（`getWavetable()->getBuffer(i)` / `frequency_domain` / 9 类元件 + 关键帧）全部复用，只重画 | `Source/ui/WavetableEditorOverlay.*`、新增 `Source/ui/WavetableEditorPage.*`、`WavetableEditorOverlay` 可退役 | 大 | P1 | ⬜ **待 erra 定方案**（A 整页自绘 / B 只自绘外壳 / C 先做只读查看器 ①②③⑤⑥） |
 
 | O-2 | ~~**`transpose_quantize` 表达不了取值**：参数表里它是 `0..8191` 且 `string_lookup == nullptr`（`synth_parameters.cpp:519`），而 `isSwitch`/`isChoice` 都要求有字符串表（`ControlWidgets.h:173-181`）⇒ 落进 `KnobCell`，成了「0..8191 的旋钮」~~ | `src/interface/editor_components/transpose_quantize.*` | 新控件 | P1 | ✅ **已修**（`QuantizeCell`/`QuantizeCallOut`，几何照搬 vital、类不搬；实测点 0/4/7 + Global Snap 写到 **4241**） |
 | O-3 | ~~**没有 Text to Wavetable**（vital：`ttwt_` 文本输入 + `ttwt_settings_` 语言菜单 + `ttwt_error_text_`，`oscillator_section.cpp:465-492`）。`grep -rni "ttwt" Source/ui/` 零命中。**它需要联网**（错误文案就是 "Check internet connection"）⇒ 要不要搬是产品决定~~ ⚠ **"需要联网"只对 vital 那份实现成立，不是这个功能的性质**：上游的 URL 前缀与 Firebase 凭据**本身就是空串**（`oscillator_section.cpp:137`、`authentication.h:59-61`）⇒ 它**发布版也永远只回那句错误文案**。本产品改用 **Windows 自带的 SAPI**（`ISpVoice` + `ISpStream`）在本地渲染句子，不联网、不加第三方库、不增安装包体积（`sapi.lib` 只带进 GUID 数据，见下「无新增 DLL 依赖」） | `src/interface/editor_sections/oscillator_section.cpp:465-492`；自研落点 `Source/ui/SapiSpeech.{h,cpp}` + `Visualisers.h`(`WaveView`) | 独立立项 | P2 | ✅ **已修**（`a22145c`；入口于 `f3a7ae6` 改为右键菜单浮层）—— 波表图右键 → **Text to Wavetable...** → 浮层输入 → 回车 → 后台线程合成 → `initFromAudioFile(..., kTtwt, ...)`。**真手势 + 两条独立量测实测 PASS**，见下 |
@@ -111,10 +112,21 @@
 | 问题 | 答案 |
 |---|---|
 | 能跑起来吗 | 构造 ✅ / Skin ✅ / GL 3.2 (GLSL 1.50) ✅ / 全部 shader ✅ / 全树 `initOpenGlComponents` ✅ / **渲染 ✅** |
-| 实测 | 补丁前：**第 1 帧崩** `0xC0000005`。补丁后：**900+ 帧无 fault**，画面是 vital 波表编辑器本体（波形显示 + `In1` 名条 + 键盘 + `WaveSource` 列表），坐标无错位 |
+| 实测 | 补丁前：**第 1 帧崩** `0xC0000005`。补丁后：**900+ 帧无 fault**，画面是 vital 波表编辑器本体（波形显示 + `In1` 名条 + `WaveSource` 列表），坐标无错位 |
 | 崩在哪 | `OpenGlComponent::setViewPort` 里写死的 `FullInterface` 祖先假设（`open_gl_component.cpp:57`），紧接 `:100` 的 `setScissorBounds` 同一写法。全树 `findParentComponentOfClass<FullInterface>` 共 32 处，其中**无 null 保护的 7 处**，子树里只有这 2 处 |
 | 补丁面 | **1 个文件 / 4 个函数**（`open_gl_component.cpp`：两个函数各 2 处 + 两个匿名 ns helper 加 `anchor` 形参）——已进 `patches/vital-errasynth.patch` |
 | 补丁锚点 | `OpenGLContext::getTargetComponent()`（**不是** `getTopLevelComponent()`，后者仍带窗口屏幕坐标）。对 vital 正常路径**逐位不变**，因为 `full_interface.cpp:253` 就是 `attachTo(*this)`；且 fork 早已把 `display_scale_` 钉成 1.0 / `resized_width_` 钉成 `width_`（`full_interface.cpp:448`/`:462`），正是无 FullInterface 时用的那一对值 |
+
+> ⚠ **2026-10-07 更正：那张画面里没有键盘。** 上表原来记的是「波形显示 + `In1` 名条 + **键盘** +
+> `WaveSource` 列表」，而 `WavetableEditSection` 的成员里**没有任何键盘类**
+> （`wavetable_edit_section.h:189-199`，11 个成员逐个查过）。实测那一带
+> （`_ws/shots_wt/entry_post.png`，1593×1093）：**63 段等宽 12 物理像素的纯白/纯黑交替条纹、周期 24px
+> = 相位频谱柱状图**；它上面一块是**幅值频谱**（1121+204+189 px 连续近白 = 一块实心板）。
+> 成因可算：原生 bin 数 `kNumRealComplex = (1<<11)/2 + 1 = 1025`（`kWaveformBits=11`，
+> `synthesis/lookups/wave_frame.h:27-29`），柱宽 `= max(4/width, 2/num_points)`
+> （`bar_renderer.cpp:138-139`）⇒ **4px 柱 / 1.005px 槽位，四倍重叠**，必然糊。
+> ⚠ 这个错描述**自我加固过一次**：6 天后的会话把同一片像素又读成键盘、并判定"验收过、本来就这样"。
+> 已在技能里立成陷阱 **6.108**（数出来的是现象，常量才是定义）。
 
 ### ⚠ O-1 落地前置（两条都已办）
 
