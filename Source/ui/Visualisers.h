@@ -5048,8 +5048,8 @@ namespace osui
             s.blend   = liveValue (prefix + "blend");
             // The two shader-driven models are handed the filter's own numbers,
             // so the curve cannot disagree with the sound: the raw cutoff note
-            // (the parameter *is* a midi note - synth_parameters.cpp:623), the
-            // comb blend offset, and the filter's dry/wet.
+            // (the parameter *is* a midi note - SerumTables.h:1481 gives it
+            // 8..136), the comb blend offset, and the filter's dry/wet.
             s.cutoffNote = liveValue (prefix + "cutoff");
             s.transpose  = liveValue (prefix + "blend_transpose");
             s.mix        = juce::jlimit (0.0f, 1.0f, liveValue (prefix + "mix"));
@@ -6504,6 +6504,258 @@ namespace osui
         }
 
         Settings shown_;
+    };
+
+    // ---- SHIFT: the two channels' offsets -----------------------------------
+    //
+    //  A frequency shifter is not a pitch shifter, and the difference is the
+    //  whole sound: it adds a constant number of *hertz*, so a 100Hz partial
+    //  moves as far as a 5kHz one and the result stops being harmonic. What the
+    //  knobs beside this picture then decide is how the two channels differ - and
+    //  that is something a picture can say exactly, because the engine's own code
+    //  for it is five lines (frequency_shifter.cpp:248-259):
+    //
+    //    amount   = shift_hz                          (the signed offset)
+    //    mirrored = amount * (1 - 2 * width)
+    //    swapped  = direction > 0.5
+    //    left_hz  = swapped ? mirrored : amount
+    //    right_hz = swapped ? amount   : mirrored
+    //
+    //  So `width` is NOT a stereo width. It pulls one channel's offset from
+    //  +shift_hz, *through zero*, to -shift_hz - the exact mirror. That is why
+    //  this is drawn as two signed offsets against a common zero rather than as
+    //  the textbook L/R spread bar a "width" knob usually gets: the textbook
+    //  picture would be wrong, and wrong in the way that matters, because at
+    //  width 0.5 the channel is not "narrow" - it is *unshifted*. A bar drawn
+    //  from zero to the value says both of those things at once, since its length
+    //  is the amount and its side is the sign.
+    //
+    //  One horizontal axis, two lanes: aligned at width 0, the lower bar at zero
+    //  at width 0.5, and mirrored at width 1. The mirror is a tick, because
+    //  nothing is ever *at* it unless width is 1 - it is there to be read towards.
+    class FxShiftView : public EngineView
+    {
+    public:
+        FxShiftView (ErraSynthAudioProcessor& proc, Accent accent, const std::string& gatePrefix)
+            : EngineView (proc, accent), gatePrefix_ (gatePrefix)
+        {
+            setCaptionVisible (false);
+            syncFromEngine();
+        }
+
+        // Across is the shift, because the horizontal axis *is* the shift
+        // parameter: a bar moves exactly as far as one unit of the knob. Down is
+        // the width - the only other knob this picture is about, and the one
+        // whose effect the vertical gap between the lanes shows.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Drag across for the shift, up and down for the width",
+                               "The two channels' shift offsets, against a common zero and the "
+                               "mirror the width pulls towards");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
+                return;
+
+            const fxdrag::Axes ax { gatePrefix_ + "shift", gatePrefix_ + "width" };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
+                return;
+
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxshift  span " + juce::String (s.span, 4)
+                                + "  width " + juce::String (s.width, 4)
+                                + "  full " + juce::String (s.fullHz, 3)
+                                + "  swapped " + juce::String (s.swapped ? 1 : 0)
+                                + "  leftHz " + juce::String (leftHz (s), 2)
+                                + "  rightHz " + juce::String (rightHz (s), 2)
+                                + "  running " + juce::String (s.running ? 1 : 0)
+                                + "  plot " + juce::String ((int) plot_.getX()) + " "
+                                + juce::String ((int) plot_.getY()) + " "
+                                + juce::String ((int) plot_.getWidth()) + " "
+                                + juce::String ((int) plot_.getHeight()));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 60.0f || r.getHeight() < 24.0f)
+                return;
+
+            // The readout column is taken off the axis rather than drawn over it:
+            // a bar that runs under its own number is a bar whose length cannot
+            // be judged, and judging the length is the whole picture.
+            constexpr float kReadoutW = 78.0f;
+            auto axis = r.withTrimmedRight (kReadoutW);
+            auto readout = r.removeFromRight (kReadoutW).reduced (5.0f, 0.0f);
+
+            const float zeroX = axis.getCentreX();
+            const float halfW = juce::jmax (1.0f, axis.getWidth() * 0.5f - 2.0f);
+            auto xFor = [&] (float n)
+            {
+                return zeroX + juce::jlimit (-1.0f, 1.0f, n) * halfW;
+            };
+
+            const float laneL = axis.getY() + axis.getHeight() * 0.30f;
+            const float laneR = axis.getY() + axis.getHeight() * 0.72f;
+            const float barH = juce::jlimit (4.0f, 11.0f, axis.getHeight() * 0.17f);
+            const float alpha = shown_.running ? 1.0f : 0.42f;
+
+            // The grid every picture on this band draws: full scale at the two
+            // ends, and zero. Zero is the bright one - it is the line the whole
+            // reading is against.
+            g.setColour (osui::kBody.withAlpha (0.18f));
+            g.drawVerticalLine ((int) xFor (-1.0f), axis.getY(), axis.getBottom());
+            g.drawVerticalLine ((int) xFor ( 1.0f), axis.getY(), axis.getBottom());
+            g.setColour (osui::kBodyText.withAlpha (0.34f));
+            g.drawVerticalLine ((int) zeroX, axis.getY(), axis.getBottom());
+
+            // The mirror, and what the width pulls towards. Drawn even at width 0
+            // - it is the destination, not the current value - but only when
+            // there is a shift to mirror, since at zero it is the zero line.
+            if (std::abs (shown_.span) > 1.0e-3f)
+            {
+                g.setColour (osui::kBodyText.withAlpha (0.28f));
+                g.drawVerticalLine ((int) xFor (-shown_.span), axis.getY(), axis.getBottom());
+            }
+
+            const float value = shown_.span;                        // one channel, before the swap
+            const float pulled = value * (1.0f - 2.0f * shown_.width);
+            const float leftN = shown_.swapped ? pulled : value;
+            const float rightN = shown_.swapped ? value : pulled;
+
+            drawLane (g, axis, zeroX, laneL, barH, xFor (leftN), accent_.base, alpha,
+                      "L", readout, readout.getY(), leftHz (shown_));
+            drawLane (g, axis, zeroX, laneR, barH, xFor (rightN), accent_.tip, alpha,
+                      "R", readout, readout.getBottom() - 13, rightHz (shown_));
+
+            // What "the two channels are the same" looks like. With width 0 the
+            // bars are one bar, and saying so beats leaving the reader to notice
+            // that the two lanes happen to agree.
+            if (std::abs (leftN - rightN) < 1.0e-3f && std::abs (value) > 1.0e-3f)
+            {
+                g.setColour (osui::kOffText.withAlpha (alpha));
+                g.setFont (osui::labelFont (8.5f));
+                g.drawText ("both channels", axis.toNearestInt(),
+                            juce::Justification::centredTop, false);
+            }
+        }
+
+    private:
+        struct Settings
+        {
+            // The shift parameter itself, -1..1. It is also the full-scale
+            // fraction, which is why no conversion is needed to place a bar.
+            float span = 0.0f;
+            float width = 0.0f;
+            float fullHz = 1024.0f;      // 2 ^ range, for the readouts only
+            bool swapped = false;
+            bool running = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-4f; };
+                return near (span, o.span) && near (width, o.width)
+                    && near (fullHz, o.fullHz) && swapped == o.swapped
+                    && running == o.running;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            s.running = fxview::running (proc_, gatePrefix_);
+            s.span = juce::jlimit (-1.0f, 1.0f,
+                                   fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "shift"));
+            s.width = juce::jlimit (0.0f, 1.0f,
+                                    fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "width"));
+            // `range` is stored as log2(hz), not hz - SerumTables.h:1514-1516 has
+            // it at -3.321928..14.287712, which is 0.1Hz to 20kHz.
+            const float range = juce::jlimit (-3.321928f, 14.287712f,
+                                              fxview::liveValue (proc_, gatePrefix_,
+                                                                 gatePrefix_ + "range"));
+            s.fullHz = std::pow (2.0f, range);
+            s.swapped = fxview::liveValue (proc_, gatePrefix_,
+                                           gatePrefix_ + "direction") > 0.5f;
+            return s;
+        }
+
+        static float leftHz (const Settings& s)
+        {
+            return (s.swapped ? s.span * (1.0f - 2.0f * s.width) : s.span) * s.fullHz;
+        }
+
+        static float rightHz (const Settings& s)
+        {
+            return (s.swapped ? s.span : s.span * (1.0f - 2.0f * s.width)) * s.fullHz;
+        }
+
+        // Hz to a short string. Not fxview::hzText(): that one rounds to whole
+        // hertz, and this effect's range starts at a tenth of one - so a knob
+        // turned to the bottom would read "0 Hz" rather than "0.1 Hz".
+        static juce::String hzLabel (float hz)
+        {
+            const float a = std::abs (hz);
+            const juce::String sign = hz < -5.0e-3f ? "-" : (hz > 5.0e-3f ? "+" : " ");
+            if (a >= 1000.0f)  return sign + juce::String (a / 1000.0f, 2) + " kHz";
+            if (a >= 10.0f)    return sign + juce::String (a, 0) + " Hz";
+            if (a >= 0.5f)     return sign + juce::String (a, 1) + " Hz";
+            return sign + juce::String (a, 2) + " Hz";
+        }
+
+        static void drawLane (juce::Graphics& g, juce::Rectangle<float> lane, float zeroX,
+                              float laneY, float barH, float x, juce::Colour colour, float alpha,
+                              const juce::String& tag, juce::Rectangle<float> readout, float textY,
+                              float hz)
+        {
+            const float top = laneY - barH * 0.5f;
+
+            // The lane's own track, full width, so an empty lane reads as "this
+            // channel is at zero" rather than as a row that failed to draw.
+            g.setColour (osui::kBody.withAlpha (0.10f * alpha));
+            g.fillRoundedRectangle (lane.getX(), top, lane.getWidth(), barH, barH * 0.5f);
+
+            const float from = juce::jmin (zeroX, x);
+            const float to   = juce::jmax (zeroX, x);
+            g.setColour (colour.withAlpha (0.85f * alpha));
+            g.fillRoundedRectangle (from, top, juce::jmax (barH, to - from), barH, barH * 0.5f);
+
+            // The cap, so a value of zero is a mark at the centre instead of a
+            // lane with nothing in it.
+            const float capW = 3.0f;
+            g.setColour (colour.withAlpha (alpha));
+            g.fillRoundedRectangle (x - capW * 0.5f, top - 1.0f, capW, barH + 2.0f, 1.0f);
+
+            g.setColour (osui::kBodyText.withAlpha (0.85f * alpha));
+            g.setFont (osui::labelFont (9.5f));
+            g.drawText (tag + "  " + hzLabel (hz),
+                        juce::Rectangle<float> (readout.getX(), textY, readout.getWidth(), 13.0f)
+                            .toNearestInt(),
+                        juce::Justification::centredLeft, false);
+        }
+
+        std::string gatePrefix_;
+        Settings shown_;
+        fxdrag::Pull pull_;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FxShiftView)
     };
 
     class FxDistortionView : public EngineView

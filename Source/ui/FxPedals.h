@@ -83,11 +83,14 @@ namespace fxpedals
 
     // Which picture a pedal brings into the detail band, if any. A picture is
     // for a pedal whose subject is a shape rather than a row of numbers: its
-    // knobs are the whole of it otherwise. The five kinds are the four ways
-    // vital draws one under an editor of its own - an idealised filter section,
-    // the pass band a delay's filter makes out of two corners, a stack of bands
-    // summed into one line, and a shaper's transfer curve - plus the compressor,
-    // whose own editor is three of the same curve down a narrow rectangle.
+    // knobs are the whole of it otherwise. Four kinds are the ways vital draws
+    // one under an editor of its own - an idealised filter section, the pass
+    // band a delay's filter makes out of two corners, a stack of bands summed
+    // into one line, and a shaper's transfer curve; two more are the same
+    // curve-of-a-shape idea applied to feedback - the comb a flanger makes and
+    // the notches a phaser makes; the compressor's own editor is three of the
+    // same curve down a narrow rectangle; and the frequency shifter's subject is
+    // not a curve at all but a *pair* of offsets, which is what it gets.
     enum class PedalView
     {
         none,
@@ -97,7 +100,11 @@ namespace fxpedals
         shape,      // FxDistortionView: what a distortion does to a wave
         compressor, // FxCompressorView: what each of the three bands does to a level
         comb,       // FxCombView: the comb a flanger's feedback makes
-        phaser      // FxPhaserView: the all-pass notches a phaser's feedback makes
+        phaser,     // FxPhaserView: the all-pass notches a phaser's feedback makes
+        // FxShiftView: the two channels' shift offsets. Not a stereo *spread*:
+        // see the comment on the view itself - `width` pulls one channel from
+        // +shift through zero to -shift, so at width 0.5 the two channels agree.
+        shift
     };
 
     struct PedalSpec
@@ -162,7 +169,8 @@ namespace fxpedals
               { "reverb_decay_time", "reverb_size", "reverb_stereo_width", "reverb_dry_wet" },
               PedalView::sections, true },
             { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentFx,      frequencyShifterLayout,
-              { "frequency_shifter_shift", "frequency_shifter_feedback", "frequency_shifter_width", "frequency_shifter_dry_wet" } },
+              { "frequency_shifter_shift", "frequency_shifter_feedback", "frequency_shifter_width", "frequency_shifter_dry_wet" },
+              PedalView::shift },
             { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFx,      filterFxLayout,
               { "filter_fx_cutoff", "filter_fx_resonance", "filter_fx_drive", "filter_fx_mix" },
               PedalView::response, false, "filter_fx_", "resonance" },
@@ -376,6 +384,14 @@ namespace fxpedals
                         break;
                     case fxpedals::PedalView::phaser:
                         view_ = std::make_unique<FxPhaserView> (p, spec_.accent);
+                        break;
+                    case fxpedals::PedalView::shift:
+                        // Takes the gate, unlike the comb and the phaser: those
+                        // two draw a shape the engine's own readouts are already
+                        // in, but a shifter's picture is a *value* per channel,
+                        // and an unlit shifter must read as "the offsets are
+                        // these, but nothing is running" rather than as a lie.
+                        view_ = std::make_unique<FxShiftView> (p, spec_.accent, gate);
                         break;
                     case fxpedals::PedalView::none:
                     default:
