@@ -15,6 +15,12 @@
 #include "synth_parameters.h"
 #include "load_save.h"
 #include "user_module_rack.h"   // vital::UserModuleRack — the wire in the audio path
+// The remap curve of a connection lives on the connection's own processor, and
+// the fork's headers only forward-declare that class - synth_types.h holds a
+// unique_ptr to it. Reading or writing a curve therefore needs the definition,
+// which is also what brings in LineGenerator. Included for
+// modulationCurve()/setModulationCurve() and nothing else.
+#include "modulation_connection_processor.h"
 #include "mini_json.h"          // parsing the user module rack back out of a project
 #include <algorithm>
 #include <array>
@@ -302,6 +308,58 @@ namespace
 
         return true;
     }
+
+    // The remap curve a slot owns, or nullptr when there is nothing there.
+    //
+    //  Reached through the connection rather than through a table of curves: the
+    //  generator belongs to the connection's processor
+    //  (ModulationConnectionProcessor::map_generator_), which is what makes a
+    //  curve travel with its slot. The bank is indexed from 0 and the slot is
+    //  numbered from 1, the same off-by-one the rest of this section keeps here.
+    //
+    //  "Nothing there" has to mean *no connection*, and that is not the same as
+    //  "no processor": ModulationConnectionBank's constructor
+    //  (synth_types.cpp:50-56) allocates all kMaxModulationConnections
+    //  connections - each with a modulation_processor - before anything is
+    //  plugged into any of them. So a test for the processor alone is never true
+    //  for a slot in range, and the guard that was written to reject an empty
+    //  slot could not fire: `mod action=curve op=get slot=64` on an untouched
+    //  matrix answered with a linear identity curve and a real revision instead
+    //  of refusing, and a `set` into that slot was accepted and would have been
+    //  applied the moment a connection later landed there. The test below is the
+    //  same one modulationLinks() uses to decide whether a row is connected
+    //  (source_name/destination_name non-empty, :450-452), so the table and the
+    //  curve can no longer disagree about whether a slot is in use.
+    //
+    //  A null answer is ordinary and expected: every setter below has to treat an
+    //  empty slot as a refusal rather than as an error.
+    LineGenerator* curveForSlot (ErraSynthAudioProcessor& proc, int slot)
+    {
+        if (slot < 1 || slot > (int) vital::kMaxModulationConnections)
+            return nullptr;
+
+        auto* engine = proc.engine().getEngine();
+        if (engine == nullptr)
+            return nullptr;
+
+        auto* conn = proc.engine().getModulationBank().atIndex (slot - 1);
+        if (conn == nullptr || conn->modulation_processor == nullptr)
+            return nullptr;
+
+        if (conn->source_name.empty() || conn->destination_name.empty())
+            return nullptr;
+
+        return conn->modulation_processor->lineMapGenerator();
+    }
+
+    // How hard a curve point may bend the segment that leaves it.
+    //
+    //  The engine's own limit, not one invented here: vital's line editor clamps
+    //  every power it writes to +/-SynthLfo::kMaxPower (line_editor.cpp:254-261),
+    //  which is 20 (synth_lfo.h:76). A larger exponent is not merely extreme -
+    //  powerScale() is (exp(power*t) - 1) / (exp(power) - 1) (futils.h:360-369),
+    //  so a power past ~90 overflows a float and the whole curve becomes inf.
+    constexpr float kMaxCurvePointPower = 20.0f;
 }
 
 int ErraSynthAudioProcessor::connectModulation (const std::string& source,
@@ -431,6 +489,154 @@ std::vector<ErraSynthAudioProcessor::ModulationLink> ErraSynthAudioProcessor::mo
 int ErraSynthAudioProcessor::modulationSlotCount()
 {
     return (int) vital::kMaxModulationConnections;
+}
+
+// ---- the remap curve of a connection ----
+//
+//  The curve is the engine's (LineGenerator), and every write here renders it
+//  once at the end. That is the contract the engine already has rather than one
+//  invented here: vital's own editor mutates the model and calls render() per
+//  gesture step (line_editor.cpp:190, 228, 274). The generator carries no lock
+//  and the audio thread samples its buffer while a write is in flight - which is
+//  also upstream's situation, and the reason a write is kept to one render
+//  rather than one per point.
+ErraSynthAudioProcessor::ModulationCurve
+ErraSynthAudioProcessor::modulationCurve (int slot)
+{
+    ModulationCurve out;
+
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr)
+        return out;
+
+    out.slot = slot;
+    out.smooth = gen->smooth();
+    out.linear = gen->linear();
+    out.revision = gen->getRenderCount();
+
+    const int count = gen->getNumPoints();
+    if (count > 0)
+    {
+        out.points.reserve ((size_t) count);
+        for (int i = 0; i < count; ++i)
+        {
+            const std::pair<float, float> p = gen->getPoint (i);
+            out.points.push_back ({ p.first, p.second, gen->getPower (i) });
+        }
+    }
+
+    return out;
+}
+
+bool ErraSynthAudioProcessor::setModulationCurve (
+    int slot, const std::vector<ModulationCurvePoint>& points, bool smooth)
+{
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr)
+        return false;
+
+    if (points.size() < 2 || points.size() > (size_t) LineGenerator::kMaxPoints)
+        return false;
+
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        const ModulationCurvePoint& p = points[i];
+        if (! (p.x >= 0.0f && p.x <= 1.0f) || ! (p.y >= 0.0f && p.y <= 1.0f))
+            return false;
+        if (! (std::abs (p.power) <= kMaxCurvePointPower))
+            return false;
+        // Non-decreasing rather than strictly increasing: two points may share
+        // an x, which is how a step is written. render() divides by the width of
+        // a segment but guards it with `if (current_point.first >
+        // last_point.first)`, so a zero-width segment is well defined while a
+        // backwards one silently stops meaning anything.
+        if (i > 0 && p.x < points[i - 1].x)
+            return false;
+    }
+
+    // The count first, then the points. setNumPoints() re-checks linearity on
+    // its own, and running that check last would run it over a shape that is
+    // still half the old one.
+    gen->setNumPoints ((int) points.size());
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        gen->setPoint ((int) i, { points[i].x, points[i].y });
+        gen->setPower ((int) i, points[i].power);
+    }
+
+    // setSmooth() renders and is the only way to reach smooth_; the render()
+    // after it covers the case where smooth_ was already what was asked for and
+    // setSmooth() therefore had nothing to do. A render is 2048 samples, and
+    // each one bumps render_count_ - the revision a poller reads - so "wrote the
+    // same curve again" stays visible as a write instead of vanishing.
+    gen->setSmooth (smooth);
+    gen->render();
+    return true;
+}
+
+bool ErraSynthAudioProcessor::setModulationCurvePreset (int slot, const std::string& preset)
+{
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr)
+        return false;
+
+    // vital's own six, each already a method on the generator and each already
+    // ending in render(). Naming them here rather than re-deriving the point
+    // lists keeps one author for what "a triangle" is.
+    if (preset == "linear")            gen->initLinear();
+    else if (preset == "triangle")     gen->initTriangle();
+    else if (preset == "square")       gen->initSquare();
+    else if (preset == "sin")          gen->initSin();
+    else if (preset == "saw_up")       gen->initSawUp();
+    else if (preset == "saw_down")     gen->initSawDown();
+    else
+        return false;
+
+    return true;
+}
+
+bool ErraSynthAudioProcessor::resetModulationCurve (int slot)
+{
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr)
+        return false;
+
+    // initLinear() is both the identity shape and the thing that makes linear_
+    // true again - which is the switch that puts the engine back on the cheap
+    // path (modulation_connection_processor.cpp:76).
+    gen->initLinear();
+    return true;
+}
+
+bool ErraSynthAudioProcessor::flipModulationCurve (int slot, bool horizontal)
+{
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr)
+        return false;
+
+    if (horizontal)
+        gen->flipHorizontal();
+    else
+        gen->flipVertical();
+    return true;
+}
+
+std::vector<float> ErraSynthAudioProcessor::modulationCurveSamples (int slot, int count)
+{
+    std::vector<float> out;
+
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr || count < 2)
+        return out;
+
+    out.reserve ((size_t) count);
+    for (int i = 0; i < count; ++i)
+    {
+        const float phase = (float) i / (float) (count - 1);
+        out.push_back (juce::jlimit (0.0f, 1.0f, gen->valueAtPhase (phase)));
+    }
+
+    return out;
 }
 
 std::string ErraSynthAudioProcessor::drivenReadoutState (const std::string& name)

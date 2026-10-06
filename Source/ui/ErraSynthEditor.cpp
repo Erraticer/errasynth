@@ -531,7 +531,7 @@ namespace osui
     // ========================================================================
     //  MatrixPage
     // ========================================================================
-    MatrixPage::MatrixPage (ErraSynthAudioProcessor& proc) : proc_ (proc)
+    MatrixPage::MatrixPage (ErraSynthAudioProcessor& proc) : proc_ (proc), curvePanel_ (proc)
     {
         // The column strip sits on the page, above the scrolling rows, so the
         // names stay put while the connections scroll under them.
@@ -564,20 +564,36 @@ namespace osui
         viewport_.setScrollBarsShown (true, false);
         addAndMakeVisible (viewport_);
 
+        // The remap editor, under the table. Added hidden: it is a disclosure,
+        // so a matrix nobody has picked a row in must lay out exactly as it did
+        // before it existed. Its height comes off the table when it opens -
+        // MatrixPage::resized() is the only place that decides that, because
+        // only the page knows how much the table has left.
+        curvePanel_.onClose = [this] { closeCurvePanel(); };
+        addChildComponent (curvePanel_);
+
         const int numSlots = vital::kMaxModulationConnections;
         for (int i = 0; i < numSlots; ++i)
         {
             auto row = std::make_unique<Row>();
             const std::string base = "modulation_" + std::to_string (i + 1) + "_";
 
-            auto labelInit = [this] (juce::Label& l, float size)
+            // The row number. Same font, squeeze scale and justification the
+            // plain label had - a clickable row number must not read as a
+            // different row number - plus the accent and the click that make it
+            // this row's way into its remap curve.
             {
-                l.setFont (osui::labelFont (size));
-                l.setMinimumHorizontalScale (0.6f);
-                l.setJustificationType (juce::Justification::centredLeft);
-                content_.addAndMakeVisible (l);
-            };
-            labelInit (row->num, 10.0f);
+                auto* cell = new osui::MenuCell();
+                cell->setFont (osui::labelFont (10.0f));
+                cell->setMinimumHorizontalScale (0.6f);
+                cell->setJustificationType (juce::Justification::centredLeft);
+                cell->setTextColour (osui::kOffText);
+                cell->setAccent (osui::kAccentMatrix.tip);
+                cell->onClick ([this, i] { toggleCurvePanel (i); });
+                controls_.add (cell);
+                content_.addAndMakeVisible (*cell);
+                row->num = cell;
+            }
 
             // The source and the destination are the row's two editable cells.
             // Each gets the same font, squeeze scale and justification the plain
@@ -666,6 +682,66 @@ namespace osui
     void MatrixPage::timerCallback()
     {
         refreshCaptions();
+
+        // After the captions, not before: a connection that went away closes the
+        // panel, and the caption pass is what would have noticed the row change.
+        if (curveRow_ >= 0)
+        {
+            curvePanel_.syncFromEngine();
+            if (! curvePanel_.alive())
+                closeCurvePanel();
+        }
+    }
+
+    // ---- the remap panel ----------------------------------------------------
+    //
+    //  Open, close, and nothing else: what the panel edits is the engine's, and
+    //  the panel does its own polling and its own writes. What lives here is the
+    //  one thing the panel cannot decide for itself - how much height it costs
+    //  the table - and that is a property of this page.
+    void MatrixPage::toggleCurvePanel (int row)
+    {
+        if (row < 0 || row >= (int) rows_.size())
+            return;
+
+        if (curveRow_ == row)
+        {
+            closeCurvePanel();
+            return;
+        }
+
+        // Only a row with a connection has a curve. Without one the panel would
+        // be editing a slot nothing occupies, and every write would be refused
+        // for a reason the panel could not show.
+        std::string source, destination;
+        rowPair (row, source, destination);
+        if (source.empty() || destination.empty())
+        {
+            closeCurvePanel();
+            return;
+        }
+
+        curveRow_ = row;
+        curvePanel_.setVisible (true);
+        // The layout first, the slot second: setSlot() re-reads the engine and
+        // traces where the plot ended up, and until resized() has run that
+        // rectangle is the previous one - or nothing at all on the first open.
+        refreshCaptions();
+        curvePanel_.setSlot (row + 1);
+    }
+
+    void MatrixPage::closeCurvePanel()
+    {
+        if (curveRow_ < 0)
+            return;
+
+        curveRow_ = -1;
+        curvePanel_.setSlot (0);
+        curvePanel_.setVisible (false);
+        // The selection is part of refreshCaptions()'s change key, so this pass
+        // runs for real: the row number goes back to plain and the table takes
+        // its height back.
+        refreshCaptions();
     }
 
     void MatrixPage::refreshCaptions()
@@ -692,6 +768,12 @@ namespace osui
         juce::String joined;
         for (const auto& p : pairs)
             joined += juce::String (p.first) + '\n' + juce::String (p.second) + '|';
+        // The row the remap panel is on is part of the key, not a detail of the
+        // pass: it decides which row number is lit, so a change of selection has
+        // to invalidate the layout even though no name moved. Without it, picking
+        // a row would leave the panel open and the table unshortened, because
+        // nothing else in this pass would have changed.
+        joined += "#" + juce::String (curveRow_);
 
         if (joined == lastCaptionText_)
             return;
@@ -704,10 +786,21 @@ namespace osui
             const bool has = ! pairs[(size_t) i].first.empty();
             connected_[(size_t) i] = has;
 
-            row.num.setText ("#" + juce::String (i + 1).paddedLeft ('0', 2),
-                             juce::dontSendNotification);
-            row.num.setColour (juce::Label::textColourId,
-                               has ? osui::kAccentMatrix.base : osui::kOffText);
+            row.num->setText ("#" + juce::String (i + 1).paddedLeft ('0', 2));
+            // Three states in one colour, without a second mark: an empty row's
+            // number is plain, a connected one is the module's accent, and the
+            // one whose curve is open is the lighter of the two - so the table
+            // says which row the panel below belongs to.
+            row.num->setTextColour (i == curveRow_ ? osui::kAccentMatrix.tip
+                                                   : (has ? osui::kAccentMatrix.base
+                                                          : osui::kOffText));
+            // The hand cursor and the hover fill are the whole promise that a row
+            // can be opened, so they follow the connection rather than the
+            // pointer. An empty row's number is not clickable and does not
+            // pretend to be.
+            row.num->setChoosable (has);
+            row.num->setTooltip (has ? "Click to edit this connection's remap curve"
+                                     : juce::String());
 
             // The engine's own names are not captions: "lfo_1" is not what the
             // dock calls the chip it was dragged from. Both cells are named the
@@ -748,7 +841,7 @@ namespace osui
             // A row past the last one in use is hidden, not drawn short: the
             // table is only as long as the connections plus the one row about to
             // be filled.
-            row.num.setVisible (shown);
+            row.num->setVisible (shown);
             row.src->setVisible (shown);
             row.dst->setVisible (has);
 
@@ -1106,6 +1199,22 @@ namespace osui
 
         auto area = getLocalBounds();
         auto header = area.removeFromTop (kHeaderH);
+
+        // The remap panel, when it is open, comes off the bottom and the table
+        // takes what is left - the same thing vital's own matrix does with its
+        // remap section. Its height is the panel's own preferred height rather
+        // than a number repeated here, so the two cannot drift apart (see
+        // RemapCurvePanel::preferredHeight for what happens when they do). The
+        // clamp is only for a page squeezed far below the height it is built
+        // for: the table keeps 120px, so the panel degrades before the table
+        // disappears.
+        if (curveRow_ >= 0)
+        {
+            constexpr int kCurvePanelH = osui::RemapCurvePanel::preferredHeight;
+            const int h = juce::jmin (kCurvePanelH, juce::jmax (0, area.getHeight() - 120));
+            curvePanel_.setBounds (area.removeFromBottom (h));
+        }
+
         viewport_.setBounds (area);
 
         if (connected_.size() != rows_.size())
@@ -1164,7 +1273,7 @@ namespace osui
             Row& row = *rows_[(size_t) i];
             const auto c = columnsFor (juce::Rectangle<int> (kPad, y, inner, kRowH));
 
-            row.num.setBounds (c.num);
+            row.num->setBounds (c.num);
             row.src->setBounds (c.source.reduced (1));
             row.dst->setBounds (c.destination.reduced (1));
             if (row.amount != nullptr)
@@ -1218,6 +1327,18 @@ namespace osui
             for (int i = 0; i < numShow; ++i)
             {
                 const Row& row = *rows_[(size_t) i];
+                // The row number as well, because it is a third clickable thing
+                // in the row now - the way into the remap curve - and it is drawn
+                // in the same 34px as the number itself. A different word from
+                // "src"/"dst" rather than a third case of one, so a probe reading
+                // the older two is unaffected.
+                if (row.num != nullptr)
+                    moddrag::trace ("matrixnum " + juce::String (i + 1) + "  shown "
+                                    + juce::String (row.num->isVisible() ? 1 : 0)
+                                    + "  choosable "
+                                    + juce::String (row.num->isChoosable() ? 1 : 0)
+                                    + "  scroll " + juce::String (scroll) + "  screen "
+                                    + row.num->getScreenBounds().toString());
                 if (row.src != nullptr)
                     moddrag::trace ("matrixcell " + juce::String (i + 1) + "  src  shown "
                                     + juce::String (row.src->isVisible() ? 1 : 0) + "  scroll "

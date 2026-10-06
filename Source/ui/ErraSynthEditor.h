@@ -13,6 +13,7 @@
 #include "ModDock.h"
 #include "ModuleTrain.h"
 #include "ParamPanel.h"
+#include "RemapCurvePanel.h"
 #include "SubTabs.h"
 
 namespace osui
@@ -421,7 +422,17 @@ namespace osui
     private:
         struct Row
         {
-            juce::Label num;      // "#01"
+            // The row number, and with it the row's one way into its remap
+            // curve. It was a plain juce::Label; a MenuCell gives it a click
+            // without changing a pixel of how it reads, which is the same trade
+            // the two name cells below make.
+            //
+            //  It is only clickable on a row that has a connection - a row with
+            //  no curve to edit says so by keeping the plain cursor - and for
+            //  that reason the click both opens the panel and picks the row: a
+            //  hand cursor over "#04" and a panel titled "MOD REMAP 04" are the
+            //  whole explanation, and neither needs a second control.
+            osui::MenuCell* num = nullptr;
             // The two names that say what the row connects - and, since they are
             // the two things in a row a user most wants to change, the two that
             // can be changed from the row. They were plain juce::Labels, which
@@ -478,7 +489,24 @@ namespace osui
         // row rather than sixty-four. See the definition.
         int visibleRowCount() const;
 
+        // Show the remap panel for a row, or hide it if that row already had it.
+        // A toggle rather than an open, because the panel takes its height off
+        // the table: with no close control on the number cell the only way back
+        // to a full-height table has to be the same click that left it.
+        void toggleCurvePanel (int row);
+        void closeCurvePanel();
+
         ErraSynthAudioProcessor& proc_;
+        // The remap curve editor, below the table. Constructed with the
+        // processor but only *shown* when curveRow_ >= 0, so a matrix nobody is
+        // editing is laid out exactly as it was: the requirement this whole
+        // feature is judged against. Declared before the rows because it is
+        // built from proc_, and members are built in declaration order.
+        osui::RemapCurvePanel curvePanel_;
+        // The row the panel is showing, or -1 when it is closed. Kept here
+        // rather than in the panel because the panel is also the thing that
+        // decides the table's height, and that is this class's job.
+        int curveRow_ = -1;
         juce::OwnedArray<juce::Label> columnHeaders_;
         juce::Viewport viewport_;
         juce::Component content_;

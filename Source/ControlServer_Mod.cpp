@@ -48,6 +48,12 @@ namespace
     // page needs it too, and two copies of a default is how one of them ends up
     // looking broken. This alias is only here to keep the line below readable.
     constexpr float kDefaultModulationRatio = ErraSynthAudioProcessor::kDefaultModulationAmount;
+
+    // How many points of a remap curve `mod curve` hands back when nobody says.
+    // The picture is about 260px wide, so 64 gives it a sample every four
+    // pixels - enough that a power bend is smooth and small enough that the
+    // reply stays readable in a terminal.
+    constexpr int kCurveSampleCount = 64;
 }
 
 juce::String ControlServer::handleMod (const Json& request, const Json& envelope)
@@ -110,6 +116,175 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
             b["connections"] = list;
             b["max"] = (int) vital::kMaxModulationConnections;
             return reply (b, envelope);
+        }
+
+        // ---- the remap curve of one connection ----
+        //
+        //  Handled before the source/destination guard below, because a caller
+        //  may name the slot instead of the pair - and a slot is all a curve
+        //  needs. The curve itself is the engine's own per-connection
+        //  LineGenerator; see ErraSynthAudioProcessor::modulationCurve().
+        if (action == "curve")
+        {
+            int slot = 0;
+            if (request.count ("slot"))
+                slot = request["slot"].get<int>();
+            else
+            {
+                const std::string src = request.value ("source", std::string());
+                const std::string dst = request.value ("destination", std::string());
+                if (src.empty() || dst.empty())
+                    return fail ("mod curve needs 'slot', or 'source' and 'destination'");
+                const int index = processor.engine().getConnectionIndex (src, dst);
+                if (index < 0)
+                    return fail ("no such connection");
+                slot = index + 1;
+            }
+
+            auto body = [] (const ErraSynthAudioProcessor::ModulationCurve& c)
+            {
+                Json points = Json::array();
+                for (const auto& p : c.points)
+                    points.push_back (Json::array ({ p.x, p.y, p.power }));
+
+                Json b;
+                b["slot"] = c.slot;
+                b["linear"] = c.linear;
+                b["smooth"] = c.smooth;
+                b["revision"] = c.revision;
+                b["numPoints"] = (int) c.points.size();
+                b["points"] = points;
+                return b;
+            };
+
+            // Existence is checked once, on the read, so every op below can
+            // report the same thing for an empty slot instead of three
+            // different ones.
+            if (processor.modulationCurve (slot).slot == 0)
+                return fail ("no connection in slot " + juce::String (slot));
+
+            const std::string op = request.value ("op", std::string ("get"));
+
+            if (op == "get")
+            {
+                Json b = body (processor.modulationCurve (slot));
+                Json samples = Json::array();
+                for (float v : processor.modulationCurveSamples (slot, kCurveSampleCount))
+                    samples.push_back (v);
+                b["samples"] = samples;
+                return reply (b, envelope);
+            }
+
+            if (op == "set")
+            {
+                if (! request.count ("points") || ! request["points"].is_array())
+                    return fail ("mod curve op:set needs 'points', an array of [x, y] or "
+                                 "[x, y, power]");
+                std::vector<ErraSynthAudioProcessor::ModulationCurvePoint> points;
+                for (auto& entry : request["points"])
+                {
+                    if (! entry.is_array() || entry.size() < 2 || entry.size() > 3)
+                        return fail ("each point must be [x, y] or [x, y, power]");
+                    ErraSynthAudioProcessor::ModulationCurvePoint p;
+                    p.x = entry[0].get<float>();
+                    p.y = entry[1].get<float>();
+                    p.power = entry.size() > 2 ? entry[2].get<float>() : 0.0f;
+                    points.push_back (p);
+                }
+
+                const ErraSynthAudioProcessor::ModulationCurve before =
+                    processor.modulationCurve (slot);
+                const bool smooth = request.count ("smooth") ? request["smooth"].get<bool>()
+                                                             : before.smooth;
+                if (! processor.setModulationCurve (slot, points, smooth))
+                    return fail ("the curve was refused: at least two points, x and y in "
+                                 "0..1, x non-decreasing, power within +/-20");
+
+                Json b = body (processor.modulationCurve (slot));
+                b["changed"] = true;
+                return reply (b, envelope);
+            }
+
+            if (op == "preset")
+            {
+                const std::string name = request.value ("name", std::string());
+                if (! processor.setModulationCurvePreset (slot, name))
+                    return fail ("unknown curve preset: " + juce::String (name)
+                                 + " (linear, triangle, square, sin, saw_up, saw_down)");
+                return reply (body (processor.modulationCurve (slot)), envelope);
+            }
+
+            if (op == "reset")
+            {
+                processor.resetModulationCurve (slot);
+                return reply (body (processor.modulationCurve (slot)), envelope);
+            }
+
+            if (op == "flip")
+            {
+                const std::string axis = request.value ("axis", std::string ("horizontal"));
+                if (axis != "horizontal" && axis != "vertical")
+                    return fail ("axis must be 'horizontal' or 'vertical'");
+                processor.flipModulationCurve (slot, axis == "horizontal");
+                return reply (body (processor.modulationCurve (slot)), envelope);
+            }
+
+            if (op == "samples")
+            {
+                const int count = request.count ("count") ? request["count"].get<int>()
+                                                          : kCurveSampleCount;
+                Json samples = Json::array();
+                for (float v : processor.modulationCurveSamples (slot, count))
+                    samples.push_back (v);
+                Json b;
+                b["slot"] = slot;
+                b["samples"] = samples;
+                return reply (b, envelope);
+            }
+
+            if (op == "probe")
+            {
+                // What the engine is doing with this curve right now.
+                //
+                //  The voice handler publishes two status outputs per connection
+                //  (synth_voice_handler.cpp:123-131, and again in the effects
+                //  handler for the FX chain): `modulation_source_<n>` is the raw
+                //  source before the curve, and `modulation_amount_<n>` is the
+                //  connection's kModulationPreScale output - the source *after*
+                //  the curve, the power and the amount, but with the
+                //  destination's own scale divided back out. The two are read as
+                //  a pair inside one handler call, microseconds apart, so they
+                //  describe the same instant; that is what lets a caller check
+                //  `out == f(in)` instead of holding two unrelated numbers.
+                //
+                //  Both are per-voice and read kClearValue (INT_MIN) while
+                //  nothing is playing, so "clear" is reported separately from
+                //  "zero" - the same distinction the editor's own readouts had to
+                //  learn.
+                auto* engine = processor.engine().getEngine();
+                if (engine == nullptr)
+                    return fail ("no engine");
+
+                const std::string number = std::to_string (slot);
+                const auto* rawOut = engine->getStatusOutput ("modulation_source_" + number);
+                const auto* mapOut = engine->getStatusOutput ("modulation_amount_" + number);
+                if (rawOut == nullptr || mapOut == nullptr)
+                    return fail ("the engine publishes no readout for slot "
+                                 + juce::String (slot));
+
+                const float raw = rawOut->value()[0];
+                const float mapped = mapOut->value()[0];
+
+                Json b;
+                b["slot"] = slot;
+                b["in"] = raw;
+                b["out"] = mapped;
+                b["inClear"] = rawOut->isClearValue (raw);
+                b["outClear"] = mapOut->isClearValue (mapped);
+                return reply (b, envelope);
+            }
+
+            return fail ("unknown mod curve op: " + juce::String (op));
         }
 
         const juce::String source = juce::String (request.value ("source", std::string()));

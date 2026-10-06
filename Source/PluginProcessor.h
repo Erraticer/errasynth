@@ -240,6 +240,79 @@ public:
     std::vector<ModulationLink> modulationLinks();               // what is driving what
     int modulationSlotCount();                                   // the engine's ceiling
 
+    // ---- the remap curve of a connection ----
+    //  Every connection owns a curve that re-shapes its source before the amount
+    //  is applied. The engine has always had it - it is what
+    //  ModulationConnectionProcessor's map_generator_ is, and what
+    //  processAudioRateRemapped() / processControlRate() sample - but nothing in
+    //  the fork could reach it, so every connection was stuck on the identity
+    //  line. This is that curve in plain types: the editor may not include
+    //  vital's headers, and a point needs a name rather than a bit of explaining.
+    //
+    //  Keyed to the *slot*, not to the pair, because the curve lives on the
+    //  connection object and a connection is what a slot holds. That is also why
+    //  reassignModulation() can rename a row without disturbing its curve: the
+    //  object survives the rename.
+    struct ModulationCurvePoint
+    {
+        float x = 0.0f;      // 0..1 along the source's own range, low to high
+        // 0..1, where the segment arrives. The engine plays `1 - y`: the stored
+        // shape reads as a graph with the *low* output at the top, which is how
+        // vital's own line editor draws it and how the identity comes out as the
+        // points (0,1) (1,0) rather than the other way round.
+        float y = 0.0f;
+        float power = 0.0f;  // the exponent bending the segment that leaves here
+    };
+
+    struct ModulationCurve
+    {
+        int slot = 0;                          // 1-based; 0 means "no such connection"
+        std::vector<ModulationCurvePoint> points;
+        bool smooth = false;                   // s-curve every segment
+        // The engine's own answer to "is this still the identity", and the
+        // switch it uses: processAudioRate() takes the remap path only when
+        // `!map_generator_->linear()` (modulation_connection_processor.cpp:76).
+        // Reading it out rather than inferring it from the points matters,
+        // because a two-point curve dragged back to the identity *is* linear
+        // again while one that is merely close is not.
+        bool linear = true;
+        // Bumped by the engine on every render (LineGenerator::render_count_).
+        // A poller uses this to tell "the curve changed" from "the curve is the
+        // same" without comparing point lists, and it also catches a preset
+        // load - which rewrites the curve without going through any setter here.
+        int revision = 0;
+    };
+
+    ModulationCurve modulationCurve (int slot);
+
+    // Replace the whole curve. All-or-nothing on purpose: the shape is rendered
+    // once after every point has been written, so the audio thread never samples
+    // a half-written curve, and a rejected list leaves the previous one intact.
+    //
+    //  Rejected when the slot has no connection, when there are fewer than two
+    //  points or more than LineGenerator::kMaxPoints, when a coordinate is
+    //  outside 0..1, or when x steps backwards. The last is not fussiness:
+    //  render() walks the points in order and divides by
+    //  (current.first - last.first), so a point that moves left makes a segment
+    //  of negative width and the shape stops meaning anything.
+    bool setModulationCurve (int slot, const std::vector<ModulationCurvePoint>& points,
+                             bool smooth);
+
+    // The six shapes vital's own remap panel offers in its preset selector:
+    // "linear", "triangle", "square", "sin", "saw_up", "saw_down". False for an
+    // unknown name, so a typo is a refusal rather than a silent identity.
+    bool setModulationCurvePreset (int slot, const std::string& preset);
+
+    bool resetModulationCurve (int slot);                    // back to the identity
+    bool flipModulationCurve (int slot, bool horizontal);
+
+    // The curve as the engine samples it: `count` values evenly spaced across the
+    // source's range, read from the generator's own rendered buffer rather than
+    // recomputed here from the points. Deliberate - the picture then cannot
+    // disagree with the sound about what a power bend or a smooth segment does,
+    // because there is only one implementation of either.
+    std::vector<float> modulationCurveSamples (int slot, int count);
+
     // ---- what a control is worth *after* modulation ----
     //  The engine keeps a readout per modulatable control: the base value plus
     //  everything currently driving it, summed at audio rate. It is what Vital's
