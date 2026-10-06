@@ -60,6 +60,20 @@ if [ -n "$MISSING" ]; then
   exit 1
 fi
 
+# The wizard's own two text files live beside the .iss, not in the release: the
+# licence page is a short notice rather than the 35 KB GPLv3 text, and the README
+# that lands in the install folder is written for someone who already installed.
+# A missing one is a broken checkout, not a broken release.
+ASSETS_MISSING=""
+for f in "installer/LICENCE-NOTICE.txt" "installer/README-installed.txt"; do
+  [ -e "$ROOT/$f" ] || ASSETS_MISSING="$ASSETS_MISSING\n  $f"
+done
+if [ -n "$ASSETS_MISSING" ]; then
+  echo "REFUSING to build: installer text assets are missing from the checkout."
+  printf '  missing:%b\n' "$ASSETS_MISSING"
+  exit 1
+fi
+
 # ---- identity ----------------------------------------------------------------
 VERSION=$(sed -n 's/^project(ErraSynth VERSION \(.*\))$/\1/p' "$ROOT/CMakeLists.txt" | head -1)
 [ -n "$VERSION" ] || { echo "Could not read the version from CMakeLists.txt"; exit 1; }

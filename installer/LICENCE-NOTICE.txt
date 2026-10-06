@@ -1,0 +1,20 @@
+ErraSynth - licence notice
+==========================
+
+ErraSynth is free software: you can use it for anything, and you can pass it
+on, under the terms of the GNU General Public License version 3.
+
+It is built on other people's work:
+
+    vital (the audio engine)     GNU GPL version 3
+    JUCE 8                       GNU Affero GPL version 3
+    fonts, wasmtime, zstd        see licences\NOTICE.md
+
+The complete texts of every one of these ship with the program, in the
+licences\ folder next to the app. This page is only a notice - the licences
+themselves are the ones in that folder.
+
+There is no warranty, to the extent permitted by law.
+
+Continue only if you have been given those licence texts, and the pointer to
+the source this build came from, which is SOURCE.md - also next to the app.

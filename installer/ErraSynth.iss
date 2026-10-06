@@ -26,6 +26,21 @@
 ;    There is no [UninstallDelete] section: the uninstaller removes only what
 ;    it copied. Those two folders are the user's, and losing a preset library
 ;    to an uninstall is not a thing this installer is allowed to do.
+;
+; 5. The wizard shows a short LICENCE-NOTICE.txt, not the 35 KB GPLv3 text, and
+;    has no Information page. Both of those were compliance artifacts being
+;    used as UI: the licence page made a tester scroll a wall of legal text, and
+;    the info page displayed SOURCE.md, whose "how to get it" paragraph reads as
+;    an accusation aimed at whoever handed them the installer. The requirements
+;    themselves are unchanged - GPLv3 section 6 is satisfied by SOURCE.md and
+;    licences\ being *installed* into {app}, which they still are (see [Files]).
+;    The wizard only has to say which licences apply and where they are.
+;
+; 6. README.txt that lands in the install folder is README-installed.txt, a
+;    file written for someone who already ran this installer. The release's own
+;    README.txt is a by-hand copying guide for the green package; installing it
+;    told the user to copy files that were already in place, to the all-users
+;    path even when they had installed per-user.
 
 #ifndef ReleaseDir
   #error ReleaseDir is not defined - pass /DReleaseDir=<path to a packed release folder>
@@ -71,8 +86,12 @@ OutputDir=..\releases
 OutputBaseFilename={#AppName}_Setup_v{#AppVersion}
 UninstallDisplayName={#AppName} {#AppVersion}
 UninstallDisplayIcon={app}\{#AppExeName}
-LicenseFile={#ReleaseDir}\licences\GPLv3.txt
-InfoBeforeFile={#ReleaseDir}\SOURCE.md
+; A notice, not the licence itself: the full texts are installed into
+; {app}\licences and this page says so. Relative paths here resolve against
+; this script's own folder (Inno's default SourceDir).
+LicenseFile=LICENCE-NOTICE.txt
+; No InfoBeforeFile. It used to show SOURCE.md, which is a compliance record
+; written for whoever redistributes the build, not for whoever installs it.
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -98,11 +117,16 @@ Source: "{#ReleaseDir}\VST\Modules\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\Mo
     Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
 
 ; GPLv3 section 6 says the licence and the corresponding-source pointer travel
-; with the binary. They are small; they go next to it.
+; with the binary. They are small; they go next to it. Note this is the release's
+; SOURCE.md - installed, but deliberately not shown as a wizard page (decision 5).
 Source: "{#ReleaseDir}\licences\*"; DestDir: "{app}\licences"; Flags: ignoreversion
 Source: "{#ReleaseDir}\SOURCE.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDir}\VERSION.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ReleaseDir}\README.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+; Not the release's README.txt: that one is the green package's by-hand copying
+; guide. This is the counterpart for someone who already ran the installer.
+Source: "README-installed.txt"; DestDir: "{app}"; DestName: "README.txt"; \
+    Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
