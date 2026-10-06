@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ErraTrace.h"               // which teardown step froze the host
+
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
 
@@ -77,6 +79,8 @@ public:
 
     ~FxBridge()
     {
+        ERRA_TRACE ("    ~FxBridge enter (never waits, by design)");
+
         // No join, and there cannot be one.
         //
         // A worker parked in read() is reachable - cancel() closes the stream
@@ -105,6 +109,8 @@ public:
         // must not be destroyed, and joining your own thread is not a thing.
         if (worker_.joinable())
             worker_.detach();
+
+        ERRA_TRACE ("    ~FxBridge exit (worker detached, nothing waited)");
     }
 
     FxBridge (const FxBridge&) = delete;

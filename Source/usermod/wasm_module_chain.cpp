@@ -4,6 +4,8 @@
 
 #include "wasm_module_chain.h"
 
+#include "../ErraTrace.h"           // which teardown step froze the host
+
 #include <algorithm>
 #include <cstring>
 
@@ -19,8 +21,17 @@ WasmModuleChain::~WasmModuleChain() {
   // Precondition: audio has stopped.  Same contract every audio component here
   // assumes.  Destructing a UserModuleHost tears down a wasmtime store, which is
   // not something to do while a block is in flight.
+  // The one wait on this path, and the reason the trace exists.  api_mutex_ is
+  // plain std::mutex: whoever held it when the control-server thread was killed
+  // cannot release it, and this line then blocks for the rest of the process's
+  // life.  BEGIN rather than a completion line, so a stall report here names
+  // the wait itself instead of the step before it.
+  ERRA_TRACE_BEGIN ("  ~WasmModuleChain waiting for api_mutex_");
   std::lock_guard<std::mutex> lock(api_mutex_);
+  ERRA_TRACE ("  ~WasmModuleChain api_mutex_ acquired");
+
   owned_.clear();
+  ERRA_TRACE ("  ~WasmModuleChain owned_ cleared (wasm stores freed)");
 }
 
 // ---------------------------------------------------------------------------

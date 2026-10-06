@@ -74,6 +74,15 @@ target_sources(ErraSynth PRIVATE
     # line above - <sapi.h> pulls in <windows.h>.
     Source/ui/SapiSpeech.cpp
 
+    # "Which step of teardown froze the host".  Its own translation unit for
+    # exactly the reason two lines up, and this one was learned by breaking the
+    # build on 2026-10-07: ErraTrace.h is included from PluginProcessor.cpp and
+    # from both editors, all of which reach D:/vital's interface tree, where
+    # <windef.h>'s legacy `#define far` / `#define near` turns
+    # look_and_feel/paths.h:238 into C2513 and its lineTo() calls into C2059,
+    # and <wingdi.h>'s GDI Rectangle() makes juce::Rectangle ambiguous (C2872).
+    Source/ErraTrace.cpp
+
     # ---- user modules: wasm DSP the engine did not ship with ----
     # The vital-side wire is src/synthesis/modules/user_module_rack.* (compiled
     # into ErraSynthEngine); these two are the runtime behind it.  wasmtime is

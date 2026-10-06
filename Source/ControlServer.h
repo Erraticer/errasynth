@@ -98,6 +98,12 @@ private:
     void send (Client& client, const juce::String& line);
     void closeClient (Client& client);
 
+    // Release every client socket without destroying the Client objects.
+    // Destructor only - see ~ControlServer for why the order matters, and why
+    // this is not simply clients.clear() moved above the wait: that would reset
+    // the unique_ptrs the control thread may still be reading.
+    void releaseClientSockets();
+
     ErraSynthAudioProcessor& processor;
     juce::StreamingSocket listener;
     std::vector<std::unique_ptr<Client>> clients;

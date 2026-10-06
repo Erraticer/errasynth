@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "ErraTrace.h"
 #include "PluginEditor.h"
 #include "ui/ErraSynthEditor.h"
 #include "ControlServer.h"
@@ -138,9 +139,30 @@ ErraSynthAudioProcessor::ErraSynthAudioProcessor()
 ErraSynthAudioProcessor::~ErraSynthAudioProcessor()
 {
     // The engine's rack holds a raw pointer to userChain, so the pointer has to
-    // go before either object does.  detach first; the unique_ptr members then
-    // tear down in declaration order (chain, then engine).
+    // go before either object does.  detach first; the members then tear down
+    // explicitly, in the same order reverse-declaration would have given them.
+    //
+    // They are torn down by hand, and one at a time, because the order is the
+    // only thing that can be observed from outside.  Removing the plugin from a
+    // rack can freeze the host, and nothing Windows keeps can be made to say
+    // which step did it (see ErraTrace.h).  These three lines turn "somewhere in
+    // teardown" into a named step: the last line in
+    // %APPDATA%\ErraSynth\shutdown_trace_<pid>.log is the step that finished,
+    // and the one after it is the one that never returned.
+    ERRA_TRACE ("~processor enter");
     detachUserModuleChain();
+    ERRA_TRACE ("~processor user module chain detached");
+
+    controlServer.reset();
+    ERRA_TRACE ("~processor control server destroyed");
+
+    userChain.reset();
+    ERRA_TRACE ("~processor wasm module chain destroyed");
+
+    vital.reset();
+    ERRA_TRACE ("~processor engine destroyed");
+
+    ERRA_TRACE ("~processor exit");
 }
 
 void ErraSynthAudioProcessor::setUpHostParameters()
@@ -2042,6 +2064,11 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
 void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+
+    // One relaxed add per block.  The stall watchdog reports this counter next
+    // to its thread table, so "the audio thread is gone" stops looking like
+    // "the audio thread is alive and the message thread is still waiting".
+    erratrace::countAudioBlock();
 
     if (vital == nullptr || ! vitalInitialised)
     {

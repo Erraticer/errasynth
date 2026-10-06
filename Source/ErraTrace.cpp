@@ -1,0 +1,360 @@
+// ============================================================================
+//  ErraTrace.cpp - the Win32 half of the teardown trace.
+//
+//  Its own translation unit for one reason, and the tree already pays for it
+//  twice (see PluginProcessor.cpp:40 and SapiSpeech.cpp): <windows.h> defines
+//  the 16-bit legacy macros `far` and `near` and declares the GDI function
+//  `Rectangle`, and D:/vital's interface tree uses all three words as ordinary
+//  identifiers.  In a header that reaches look_and_feel/paths.h this breaks the
+//  build with C2513/C2059/C2872 - so <windows.h> lives here, behind an opaque
+//  pair of declarations, and never in ErraTrace.h.
+//
+//  See the header for what the two files this writes are for.
+// ============================================================================
+
+#include "ErraTrace.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+ #define NOMINMAX
+#endif
+#include <windows.h>
+#include <tlhelp32.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+
+namespace erratrace
+{
+    namespace
+    {
+        unsigned long long nowMs()
+        {
+            return (unsigned long long) ::GetTickCount64();
+        }
+
+        unsigned long currentThreadId()
+        {
+            return (unsigned long) ::GetCurrentThreadId();
+        }
+
+        unsigned long currentProcessId()
+        {
+            return (unsigned long) ::GetCurrentProcessId();
+        }
+
+        bool enabled()
+        {
+            // Read once: the answer cannot change while the plugin is loaded,
+            // and this runs on the teardown path.
+            static const bool on = []
+            {
+                const char* v = std::getenv ("ERRA_SHUTDOWN_TRACE");
+                return v == nullptr || *v != '0';
+            }();
+            return on;
+        }
+
+        // Elapsed since the first traced line in this process, and since the
+        // line before it.  The delta is the point: it names the step that took
+        // the time.
+        unsigned long long& epoch()
+        {
+            static unsigned long long t0 = 0;
+            return t0;
+        }
+
+        unsigned long long& previous()
+        {
+            static unsigned long long prev = 0;
+            return prev;
+        }
+
+        // The step running *right now*, which is what the watchdog reports.  Set
+        // by line()/begin() and cleared by line(), so a step that returned can
+        // never be reported as stalled.
+        std::atomic<const char*>& currentStep()
+        {
+            static std::atomic<const char*> p { nullptr };
+            return p;
+        }
+
+        std::atomic<unsigned long long>& stepStarted()
+        {
+            static std::atomic<unsigned long long> t { 0 };
+            return t;
+        }
+
+        std::FILE* openLog (const char* name)
+        {
+            const char* appdata = std::getenv ("APPDATA");
+            if (appdata == nullptr || *appdata == '\0')
+                return nullptr;
+
+            char path[1024];
+            std::snprintf (path, sizeof path, "%s\\ErraSynth\\%s%lu.log",
+                           appdata, name, currentProcessId());
+            return std::fopen (path, "a");
+        }
+
+        void stampHeader (std::FILE* f, const char* what, bool started)
+        {
+            const unsigned long long t = nowMs();
+            if (epoch() == 0)
+                epoch() = t;
+
+            const unsigned long long prev = previous();
+            previous() = t;
+
+            std::fprintf (f, "t=+%6llums  dt=+%5llums  tid %-6lu  %s%s\n",
+                          t - epoch(),
+                          prev == 0 ? 0ULL : t - prev,
+                          currentThreadId(),
+                          what,
+                          started ? " ..." : "");
+            std::fclose (f);        // flushed by fclose: a freeze keeps it
+        }
+
+        // ---- the thread table -------------------------------------------------
+
+        struct ThreadCpu
+        {
+            unsigned long id = 0;
+            unsigned long long cpuMs = 0;
+            bool alive = false;
+            char name[64] = {};
+        };
+
+        int sampleThreads (ThreadCpu* out, int max)
+        {
+            int n = 0;
+            HANDLE snap = ::CreateToolhelp32Snapshot (TH32CS_SNAPTHREAD, 0);
+            if (snap == INVALID_HANDLE_VALUE)
+                return 0;
+
+            const unsigned long me = currentProcessId();
+            THREADENTRY32 te {};
+            te.dwSize = sizeof te;
+
+            if (::Thread32First (snap, &te))
+            {
+                do
+                {
+                    if (te.th32OwnerProcessID != me || n >= max)
+                        continue;
+
+                    ThreadCpu& t = out[n];
+                    t.id = (unsigned long) te.th32ThreadID;
+
+                    // QUERY_INFORMATION, not QUERY_LIMITED_INFORMATION: only the
+                    // wider right covers GetThreadTimes.  A thread that has
+                    // already exited cannot be opened at all, and that failure
+                    // is itself the answer - a thread we are waiting on that is
+                    // gone.
+                    HANDLE h = ::OpenThread (THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
+                    if (h == nullptr)
+                    {
+                        t.alive = false;
+                        ++n;
+                        continue;
+                    }
+
+                    FILETIME created {}, exited {}, kernel {}, user {};
+                    if (::GetThreadTimes (h, &created, &exited, &kernel, &user))
+                    {
+                        t.alive = true;
+                        auto toMs = [] (const FILETIME& ft)
+                        {
+                            return (unsigned long long)
+                                   (((((unsigned long long) ft.dwHighDateTime) << 32)
+                                     | ft.dwLowDateTime) / 10000ULL);
+                        };
+                        t.cpuMs = toMs (kernel) + toMs (user);
+                    }
+
+                    // The name is what makes this readable: JUCE sets one on
+                    // every thread it starts, so "ErraSynth Ctrl" and a bare
+                    // tid are told apart without a map file.
+                    PWSTR desc = nullptr;
+                    if (SUCCEEDED (::GetThreadDescription (h, &desc)) && desc != nullptr)
+                    {
+                        ::WideCharToMultiByte (CP_UTF8, 0, desc, -1, t.name,
+                                               (int) sizeof t.name, nullptr, nullptr);
+                        ::LocalFree (desc);
+                    }
+
+                    ::CloseHandle (h);
+                    ++n;
+                }
+                while (::Thread32Next (snap, &te));
+            }
+
+            ::CloseHandle (snap);
+            return n;
+        }
+
+        void writeStallReport (const char* step, unsigned long long elapsedMs)
+        {
+            std::FILE* f = openLog ("shutdown_stall_");
+            if (f == nullptr)
+                return;
+
+            const int kMax = 64;
+            static ThreadCpu first[kMax];
+            static ThreadCpu second[kMax];
+
+            const unsigned long long blocksBefore = audioBlocks().load (std::memory_order_relaxed);
+            const int n1 = sampleThreads (first, kMax);
+
+            // One second between samples: a thread at 100% of a core gains
+            // ~1000 ms; a thread waiting on a lock gains ~0.  That difference is
+            // the whole reason this file exists, and it is the difference
+            // between the two candidate causes on this path - a spin on a flag
+            // another thread will never set, and a std::mutex whose owner was
+            // killed.
+            std::this_thread::sleep_for (std::chrono::milliseconds (1000));
+
+            const int n2 = sampleThreads (second, kMax);
+            const unsigned long long blocksAfter = audioBlocks().load (std::memory_order_relaxed);
+
+            std::fprintf (f, "\n==== stall: %s  (%.1f s and counting)  pid %lu  t=+%llums ====\n",
+                          step, elapsedMs / 1000.0, currentProcessId(), nowMs() - epoch());
+
+            const long long gain = (long long) blocksAfter - (long long) blocksBefore;
+            std::fprintf (f, "audio callback: %lld block(s) in the last 1 s%s\n",
+                          gain,
+                          gain <= 0 ? "   <-- THE AUDIO THREAD IS NOT RUNNING ANY MORE" : "");
+
+            std::fprintf (f, "%-8s %-38s %10s  %9s\n", "tid", "name", "cpu", "1 s delta");
+
+            for (int i = 0; i < n2; ++i)
+            {
+                const ThreadCpu& b = second[i];
+                bool seenBefore = false;
+                unsigned long long before = 0;
+                for (int j = 0; j < n1; ++j)
+                    if (first[j].id == b.id)
+                    {
+                        before = first[j].cpuMs;
+                        seenBefore = true;
+                        break;
+                    }
+
+                const long long delta = seenBefore ? (long long) b.cpuMs - (long long) before : 0;
+                const char* verdict = ! seenBefore ? ""
+                                    : delta > 500 ? "  <-- SPINNING (burning a core)"
+                                    : delta <= 2  ? "  <-- BLOCKED (on a lock or a join)"
+                                                  : "";
+                std::fprintf (f, "%-8lu %-38s %8llu ms  %+6lld ms%s\n",
+                              b.id,
+                              b.name[0] != '\0' ? b.name : (b.alive ? "(unnamed)" : "(gone)"),
+                              b.cpuMs,
+                              delta,
+                              verdict);
+            }
+
+            // A thread in the first sample that is absent from the second ended
+            // inside the second we were watching.  If that is the thread we are
+            // waiting on, this is the moment the wait became permanent.
+            for (int j = 0; j < n1; ++j)
+            {
+                bool stillThere = false;
+                for (int i = 0; i < n2; ++i)
+                    if (second[i].id == first[j].id)
+                    {
+                        stillThere = true;
+                        break;
+                    }
+
+                if (! stillThere)
+                    std::fprintf (f, "%-8lu %-38s %10s  %9s   <-- EXITED during the sample\n",
+                                  first[j].id,
+                                  first[j].name[0] != '\0' ? first[j].name : "(unnamed)",
+                                  "-", "-");
+            }
+
+            std::fprintf (f, "==== end ====\n");
+            std::fclose (f);
+        }
+
+        void startWatchdog()
+        {
+            std::thread ([]
+            {
+                std::this_thread::sleep_for (std::chrono::milliseconds (300));
+                for (;;)
+                {
+                    std::this_thread::sleep_for (std::chrono::milliseconds (250));
+
+                    const char* step = currentStep().load (std::memory_order_acquire);
+                    if (step == nullptr)
+                        continue;
+
+                    const unsigned long long started = stepStarted().load (std::memory_order_acquire);
+                    const unsigned long long elapsed = nowMs() - started;
+                    if (elapsed < 3000)
+                        continue;
+
+                    // Once per step.  A host left sitting frozen overnight must
+                    // not fill the disk, and one report is all the question
+                    // needs: the step cannot change while it is not returning.
+                    writeStallReport (step, elapsed);
+                    while (currentStep().load (std::memory_order_acquire) == step)
+                        std::this_thread::sleep_for (std::chrono::milliseconds (1000));
+                }
+            }).detach();
+        }
+
+        void ensureWatchdog()
+        {
+            // A function-local static: the standard makes its initialisation
+            // run exactly once even if several threads arrive together.
+            static const bool started = [] { startWatchdog(); return true; }();
+            (void) started;
+        }
+
+        // Shared by line() and begin(): announce the step as running *before*
+        // writing anything, so the watchdog is already watching if the write is
+        // where it stops.
+        void announce (const char* what)
+        {
+            const unsigned long long t = nowMs();
+            stepStarted().store (t, std::memory_order_release);
+            currentStep().store (what, std::memory_order_release);
+            ensureWatchdog();
+        }
+    }
+
+    void line (const char* what)
+    {
+        if (! enabled() || what == nullptr)
+            return;
+
+        announce (what);
+
+        if (std::FILE* f = openLog ("shutdown_trace_"))
+            stampHeader (f, what, false);
+
+        // Cleared *after* the line is on disk, so the last line written is
+        // always a step that finished.
+        currentStep().store (nullptr, std::memory_order_release);
+        stepStarted().store (0, std::memory_order_release);
+    }
+
+    void begin (const char* what)
+    {
+        if (! enabled() || what == nullptr)
+            return;
+
+        announce (what);
+
+        if (std::FILE* f = openLog ("shutdown_trace_"))
+            stampHeader (f, what, true);
+        // Left running on purpose: a begin() with no matching line() is the
+        // stall, and the watchdog names it.
+    }
+}

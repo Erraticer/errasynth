@@ -10,6 +10,7 @@
 
 #include "../ControlServer.h"
 #include "../FxBridge.h"
+#include "../ErraTrace.h"           // which teardown step froze the host
 #include "../ai/AIProvider.h"   // which dialect the configured endpoint speaks
 #include "../ai/AgentKnowledge.h"   // the persona and the loadable documents
 #include "ErraSynthTheme.h"
@@ -1771,8 +1772,11 @@ public:
         //   2. release the consent gate, or the generation worker stays parked
         //      on a question nobody can answer any more.
         //   3. only then wait.
+        ERRA_TRACE ("  ~AiPage enter");
         genBridge_->cancel();
+        ERRA_TRACE ("  ~AiPage generation bridge cancelled");
         chatProvider_.abort();      // in case a stop never came
+        ERRA_TRACE ("  ~AiPage chat provider aborted");
 
         {
             std::shared_ptr<osai::AIProvider> testing;
@@ -1810,7 +1814,11 @@ public:
         // is what makes this join return promptly instead of at the socket
         // timeout.
         if (testThread_.joinable())
+        {
+            ERRA_TRACE_BEGIN ("  ~AiPage joining the connection-test thread");
             testThread_.join();
+            ERRA_TRACE ("  ~AiPage connection-test thread joined");
+        }
 
         // Above the chat provider's socket timeout (10 s, AIProvider.h), and
         // that is the point of the number. stopThread() does not just give up
@@ -1822,8 +1830,11 @@ public:
         // that the one case the abort cannot reach - a worker still inside
         // createInputStream, waiting for response headers - exits on its own
         // timeout instead of being shot in the head one second early.
+        ERRA_TRACE_BEGIN ("  ~AiPage stopThread (chat worker)");
         stopThread (15000);
+        ERRA_TRACE ("  ~AiPage chat worker stopped");
         stopTimer();
+        ERRA_TRACE ("  ~AiPage exit");
     }
 
     void paint (juce::Graphics& g) override

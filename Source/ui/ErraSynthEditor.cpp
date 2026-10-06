@@ -1,4 +1,5 @@
 #include "ErraSynthEditor.h"
+#include "../ErraTrace.h"           // which teardown step froze the host
 #include "AiPage.h"
 #include "FxPedals.h"
 #include "ImportReport.h"
@@ -2316,9 +2317,11 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 
 ErraSynthEditor::~ErraSynthEditor()
 {
+    ERRA_TRACE ("~ErraSynthEditor enter");
     stopTimer();
     tabs_.getTabbedButtonBar().removeChangeListener (this);
     setLookAndFeel (nullptr);
+    ERRA_TRACE ("~ErraSynthEditor exit");
 }
 
 void ErraSynthEditor::buildPages()

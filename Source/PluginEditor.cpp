@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "ErraTrace.h"               // which teardown step froze the host
 #include "default_look_and_feel.h"
 #include "load_save.h"
 
@@ -182,8 +183,12 @@ ErraSynthAudioProcessorEditor::ErraSynthAudioProcessorEditor (ErraSynthAudioProc
 
 ErraSynthAudioProcessorEditor::~ErraSynthAudioProcessorEditor()
 {
+    ERRA_TRACE ("~ErraSynthAudioProcessorEditor enter");
+
     // drop our reference to the shared look and feel before the children go away
     setLookAndFeel (nullptr);
+
+    ERRA_TRACE ("~ErraSynthAudioProcessorEditor exit");
 }
 
 void ErraSynthAudioProcessorEditor::paint (juce::Graphics& g)
