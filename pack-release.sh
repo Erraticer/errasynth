@@ -57,9 +57,25 @@ for f in "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" \
   [ -f "$f" ] || { echo "MISSING artefact: $f (build first)"; exit 1; }
 done
 
-mkdir -p "$DIR/VST3" "$DIR/VST" "$DIR/Standalone"
-# VST3 ships as the bare DLL renamed (same form as the installed copy)
-cp "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" "$DIR/VST3/ErraSynth.vst3"
+# VST3 ships as the standard bundle, not as a bare file. A bare .vst3 is legal
+# (Vital ships one) but the plugin looks for its factory Modules/ next to the
+# binary it was loaded from: as a bare file in Common Files\VST3\ that lookup
+# lands on Common Files\VST3\Modules\ - a folder shared with every other vendor
+# on the machine. Inside a bundle the same lookup lands in
+# ErraSynth.vst3\Contents\x86_64-win\Modules\ and stays ours. The bundle also
+# carries moduleinfo.json, which the bare-file form silently dropped.
+VST3_SRC="$ART/VST3/ErraSynth.vst3"
+VST3_DST="$DIR/VST3/ErraSynth.vst3"
+mkdir -p "$VST3_DST/Contents/x86_64-win" "$VST3_DST/Contents/Resources" \
+         "$DIR/VST" "$DIR/Standalone"
+cp "$VST3_SRC/Contents/x86_64-win/ErraSynth.vst3" "$VST3_DST/Contents/x86_64-win/"
+# The ErraSynth.map beside it is the linker's symbol table (~38 MB) and is not
+# part of the plugin. Deliberately left behind.
+if [ -f "$VST3_SRC/Contents/Resources/moduleinfo.json" ]; then
+  cp "$VST3_SRC/Contents/Resources/moduleinfo.json" "$VST3_DST/Contents/Resources/"
+else
+  echo "WARNING: no moduleinfo.json in $VST3_SRC (hosts still load the plugin)"
+fi
 cp "$ART/VST/ErraSynth.dll"       "$DIR/VST/"
 cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
 
@@ -74,7 +90,9 @@ cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
 MODULES_SRC="$SRC_TREE/faust/out"
 MODULE_COUNT=0
 if ls "$MODULES_SRC"/*.wasm >/dev/null 2>&1; then
-  for d in VST3 VST Standalone; do
+  # VST3's copy goes *inside* the bundle, one level under Contents/ - that is
+  # where the binary sits, and the lookup follows the binary.
+  for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
     mkdir -p "$DIR/$d/Modules"
     cp "$MODULES_SRC"/*.wasm "$MODULES_SRC"/*.json "$DIR/$d/Modules/"
   done
@@ -129,14 +147,21 @@ cat > "$DIR/README.txt" <<'EOF'
 ErraSynth - installation
 ========================
 
-1. VST3/ErraSynth.vst3  ->  copy to:
+1. VST3\ErraSynth.vst3\  ->  copy the WHOLE folder to:
    C:\Program Files\Common Files\VST3\
+   The folder *is* the plugin. Do not pull the file out of it: it needs its
+   Contents\ folder, and Contents\x86_64-win\Modules\ must stay beside the
+   binary or the factory effects disappear.
 
-2. VST/ErraSynth.dll  ->  copy to your host's VST2 folder
+2. VST\ErraSynth.dll  ->  copy the whole VST\ folder (the dll and its
+   Modules\ together) into a folder your host scans.
    (FL Studio: Options > File settings > add the folder to the
    VST search path, then rescan)
+   VST2 has no standard install location, so this one is the only part you
+   have to place yourself.
 
-3. Standalone/ErraSynth.exe  ->  run from anywhere, double-click to start.
+3. Standalone\ErraSynth.exe  ->  keep the folder together and double-click
+   the exe. It looks for Modules\ beside itself too.
 
 First launch creates your content folders automatically. There is no
 installer step for these - loading the plugin once is enough.
