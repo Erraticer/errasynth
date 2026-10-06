@@ -578,8 +578,30 @@ namespace osui
                 content_.addAndMakeVisible (l);
             };
             labelInit (row->num, 10.0f);
-            labelInit (row->src, 10.0f);
-            labelInit (row->dst, 10.0f);
+
+            // The source and the destination are the row's two editable cells.
+            // Each gets the same font, squeeze scale and justification the plain
+            // labels had, so the table reads exactly as it did until the pointer
+            // is over one of them - which is the whole requirement: an editable
+            // table must not look like a different table.
+            auto choiceInit = [this, i] (osui::MenuCell*& cell, bool isSource)
+            {
+                cell = new osui::MenuCell();
+                cell->setFont (osui::labelFont (10.0f));
+                cell->setMinimumHorizontalScale (0.6f);
+                cell->setJustificationType (juce::Justification::centredLeft);
+                cell->setAccent (osui::kAccentMatrix.base);
+                cell->setChoosable (true);
+                // An empty source means "the source the row already has", which
+                // is only resolvable after the click - so it is resolved there.
+                if (isSource)
+                    cell->onClick ([this, i] { chooseSource (i); });
+                else
+                    cell->onClick ([this, i] { chooseDestination (i, juce::String()); });
+                content_.addAndMakeVisible (*cell);
+            };
+            choiceInit (row->src, true);
+            choiceInit (row->dst, false);
 
             // The amount is the one control here with a range that straddles its
             // default - -1..1, default 0 (synth_parameters.cpp:725) - so it gets
@@ -651,22 +673,21 @@ namespace osui
         const int numSlots = vital::kMaxModulationConnections;
         std::vector<std::pair<std::string, std::string>> pairs ((size_t) numSlots);
 
-        // ModulationConnection carries no slot number of its own, and
-        // mod_connections_ is a fixed-size queue indexed by matrix slot, so the
-        // order we iterate is the order the slots are in.
-        int slot = 0;
-        for (auto* connection : proc_.engine().getModulationConnections())
-        {
-            if (slot >= numSlots)
-                break;
-
-            if (connection != nullptr
-                && ! (connection->source_name.empty() && connection->destination_name.empty()))
-                pairs[(size_t) slot] = { connection->source_name,
-                                         connection->destination_name };
-
-            ++slot;
-        }
+        // Keyed by slot, not by position in the active queue.
+        //
+        //  This used to walk getModulationConnections() and treat the i-th entry
+        //  as slot i. That queue is in *insertion* order, which agrees with the
+        //  slot numbers only while connections happen to be made in ascending
+        //  order - and disconnecting one from the middle breaks the agreement for
+        //  every row after it, because the remaining entries close up. Row #02
+        //  would then draw slot 3's names while its amount bar and its three
+        //  switches still wrote modulation_2_*. The slot is what every one of
+        //  those parameters is named from, so the slot is what has to key the
+        //  table; modulationLinks() reports it (it is the bank index) and lives
+        //  where vital's headers are allowed to be included.
+        for (const auto& link : proc_.modulationLinks())
+            if (link.slot >= 1 && link.slot <= numSlots)
+                pairs[(size_t) (link.slot - 1)] = { link.source, link.destination };
 
         juce::String joined;
         for (const auto& p : pairs)
@@ -687,16 +708,30 @@ namespace osui
                              juce::dontSendNotification);
             row.num.setColour (juce::Label::textColourId,
                                has ? osui::kAccentMatrix.base : osui::kOffText);
-            row.src.setText (has ? juce::String (pairs[(size_t) i].first)
-                                 : juce::String ("--  empty"),
-                             juce::dontSendNotification);
-            row.src.setColour (juce::Label::textColourId,
-                               has ? osui::kBodyText.withAlpha (0.92f)
-                                   : osui::kOffText.withAlpha (0.55f));
-            row.dst.setText (juce::String (pairs[(size_t) i].second),
-                             juce::dontSendNotification);
-            row.dst.setColour (juce::Label::textColourId,
-                               osui::kBodyText.withAlpha (0.92f));
+
+            // The engine's own names are not captions: "lfo_1" is not what the
+            // dock calls the chip it was dragged from. Both cells are named the
+            // way the dock names them, which is the reason sourceLabel() lives in
+            // one place instead of one per caller.
+            const juce::String source = has
+                ? moddrag::sourceLabel (pairs[(size_t) i].first)
+                : juce::String ("--  empty");
+            const juce::String destination = has
+                ? juce::String (proc_.modulationDestinationLabel (pairs[(size_t) i].second))
+                : juce::String();
+
+            row.src->setText (source);
+            row.src->setTextColour (has ? osui::kBodyText.withAlpha (0.92f)
+                                        : osui::kOffText.withAlpha (0.55f));
+            // An empty row's source cell is the table's only way in, so on hover
+            // it says so rather than reading as a placeholder nobody can use.
+            row.src->setTooltip (has ? "Source:  " + source
+                                     : juce::String ("Click to choose a source"));
+            row.dst->setText (destination);
+            row.dst->setTextColour (osui::kBodyText.withAlpha (0.92f));
+            // A 209px cell can only show part of "Filter 1 Resonance"; the
+            // tooltip is where the whole name always is.
+            row.dst->setTooltip (has ? "Destination:  " + destination : juce::String());
         }
 
         // Two passes, because how many rows there are to show decides which of
@@ -714,8 +749,8 @@ namespace osui
             // table is only as long as the connections plus the one row about to
             // be filled.
             row.num.setVisible (shown);
-            row.src.setVisible (shown);
-            row.dst.setVisible (has);
+            row.src->setVisible (shown);
+            row.dst->setVisible (has);
 
             juce::Component* controls[] = { row.amount, row.power,
                                             row.bipolar, row.stereo, row.bypass };
@@ -746,6 +781,289 @@ namespace osui
             if (connected_[(size_t) i])
                 last = i;
         return juce::jlimit (1, (int) rows_.size(), last + 2);
+    }
+
+    void MatrixPage::rowPair (int row, std::string& source, std::string& destination) const
+    {
+        source.clear();
+        destination.clear();
+
+        for (const auto& link : proc_.modulationLinks())
+            if (link.slot == row + 1)
+            {
+                source = link.source;
+                destination = link.destination;
+                return;
+            }
+    }
+
+    // The accumulator every menu here uses.
+    //
+    //  Item ids are indices into a list of actions, and the list has to outlive
+    //  the menu - which it does, because the callback the menu is handed is its
+    //  only owner. Ids are handed out in the order items are added, so they are
+    //  unique across the submenus as well as inside one: a popup reports an id,
+    //  not a submenu and an id. Same shape as ModulationDrag::showMenu, which
+    //  had to learn it once already.
+    namespace
+    {
+        using MenuActions = std::vector<std::function<void()>>;
+
+        void addMenuItem (juce::PopupMenu& parent, std::shared_ptr<MenuActions> actions,
+                          const juce::String& text, bool enabled, bool ticked,
+                          std::function<void()> fn)
+        {
+            parent.addItem (juce::PopupMenu::Item (text).setEnabled (enabled)
+                                .setTicked (ticked)
+                                .setID ((int) actions->size() + 1));
+            actions->push_back (std::move (fn));
+        }
+
+        void runMenu (juce::PopupMenu& menu, juce::Component* anchor,
+                      std::shared_ptr<MenuActions> actions)
+        {
+            juce::Component::SafePointer<juce::Component> safeAnchor (anchor);
+            juce::PopupMenu::Options options;
+            if (safeAnchor != nullptr)
+                options = options.withTargetComponent (safeAnchor);
+
+            menu.showMenuAsync (options, [actions] (int result)
+            {
+                if (result >= 1 && result <= (int) actions->size())
+                    (*actions)[(size_t) result - 1]();
+            });
+        }
+    }
+
+    void MatrixPage::chooseSource (int row)
+    {
+        if (row < 0 || row >= (int) rows_.size())
+            return;
+
+        std::string oldSource, oldDestination;
+        rowPair (row, oldSource, oldDestination);
+
+        // The menu outlives this call and the actions it holds capture whoever
+        // is going to apply them. A popup can still be open when the window is
+        // closed, and the click then arrives after this page is gone - so the
+        // lambdas hold a SafePointer rather than `this`. ModulationDrag's menu
+        // guards only its anchor; this guards the owner too, because unlike a
+        // cell this page owns sixty-four components.
+        juce::Component::SafePointer<MatrixPage> safe (this);
+
+        auto actions = std::make_shared<MenuActions>();
+        juce::PopupMenu menu;
+
+        // One submenu per family, in the dock's order and with the dock's names,
+        // so the same source is in the same place in both lists. A flat menu
+        // would be twenty-odd items with the LFOs and the voice controls
+        // interleaved alphabetically, which is the thing the families exist to
+        // avoid.
+        static const char* const kFamilies[] = { "LFO", "ENV", "RND", "MACRO", "PERF" };
+        for (const char* family : kFamilies)
+        {
+            juce::PopupMenu group;
+            for (const auto& name : proc_.modulationSources())
+                if (juce::String (moddrag::familyOf (name)) == family)
+                {
+                    const std::string chosen = name;   // by value: must outlive this
+                    addMenuItem (group, actions, moddrag::sourceLabel (name), true,
+                                 name == oldSource,
+                                 [safe, row, chosen, oldSource, oldDestination]
+                                 {
+                                     if (safe == nullptr)
+                                         return;
+                                     if (oldSource.empty())
+                                         // Nothing to keep, so the pair is not
+                                         // complete yet: ask for the other half
+                                         // and connect only once both are chosen.
+                                         safe->chooseDestination (row, juce::String (chosen));
+                                     else
+                                         // Renamed in place, so the row keeps its
+                                         // slot - and with it the amount, the
+                                         // power and the three switches, which are
+                                         // all named from the slot.
+                                         safe->assignDestination (row, chosen, oldDestination);
+                                 });
+                }
+
+            if (group.getNumItems() > 0)
+                menu.addSubMenu (family, group);
+        }
+
+        if (! oldSource.empty())
+        {
+            menu.addSeparator();
+            addMenuItem (menu, actions, "Disconnect", true, false,
+                         [safe, oldSource, oldDestination]
+                         {
+                             if (safe == nullptr)
+                                 return;
+                             safe->proc_.disconnectModulation (oldSource, oldDestination);
+                             safe->refreshCaptions();
+                         });
+        }
+
+        runMenu (menu, rows_[(size_t) row]->src, actions);
+    }
+
+    void MatrixPage::chooseDestination (int row, const juce::String& chosenSource)
+    {
+        if (row < 0 || row >= (int) rows_.size())
+            return;
+
+        std::string oldSource, oldDestination;
+        rowPair (row, oldSource, oldDestination);
+
+        // An empty argument means "the source this row already has". It stays
+        // empty only for a row that has nothing at all, which is exactly the case
+        // where there is nothing to hang a destination on.
+        const std::string source = chosenSource.isNotEmpty() ? chosenSource.toStdString()
+                                                             : oldSource;
+        if (source.empty())
+            return;
+
+        // As in chooseSource: the menu can outlive this page, so the actions hold
+        // a SafePointer to it rather than a raw `this`.
+        juce::Component::SafePointer<MatrixPage> safe (this);
+
+        // Which prefix gathers which group, and what the group is called. Vital's
+        // own table (modulation_matrix.cpp:52-73), with this fork's two extra
+        // modules appended: SHIFT and the S4 module slots are ours, so vital had
+        // nowhere to put them and without those two rows everything they own
+        // would sit in "Global" beside the bend and voice controls.
+        struct Group { const char* prefix; const char* name; };
+        static const Group kGroups[] = {
+            { "osc_1_",             "Oscillator 1" },
+            { "osc_2_",             "Oscillator 2" },
+            { "osc_3_",             "Oscillator 3" },
+            { "sample_",            "Sample"       },
+            { "filter_1_",          "Filter 1"     },
+            { "filter_2_",          "Filter 2"     },
+            { "filter_fx_",         "Filter FX"    },
+            { "lfo_",               "LFOs"         },
+            { "random_",            "Randoms"      },
+            { "env_",               "Envelopes"    },
+            { "modulation_",        "Mod Matrix"   },
+            { "chorus_",            "Chorus"       },
+            { "compressor_",        "Compressor"   },
+            { "delay_",             "Delay"        },
+            { "distortion_",        "Distortion"   },
+            { "phaser_",            "Phaser"       },
+            { "flanger_",           "Flanger"      },
+            { "reverb_",            "Reverb"       },
+            { "eq_",                "Equalizer"    },
+            { "frequency_shifter_", "Freq Shifter" },
+            { "user_mod_",          "Modules"      },
+        };
+        constexpr int kNumGroups = (int) (sizeof (kGroups) / sizeof (kGroups[0]));
+        constexpr int kGlobal = -1;
+
+        // The names and their captions, looked up once: there are several hundred
+        // of them and each caption is a walk of the parameter table, so doing it
+        // per group would walk that table twice over.
+        struct Entry { std::string name; juce::String label; int group; };
+        std::vector<Entry> entries;
+        entries.reserve (256);
+
+        for (const auto& name : proc_.modulationDestinations())
+        {
+            int group = kGlobal;
+            for (int g = 0; g < kNumGroups; ++g)
+                if (juce::String (name).startsWith (kGroups[g].prefix))
+                {
+                    group = g;
+                    break;
+                }
+            entries.push_back ({ name, juce::String (proc_.modulationDestinationLabel (name)),
+                                 group });
+        }
+
+        auto actions = std::make_shared<MenuActions>();
+        auto fill = [&] (juce::PopupMenu& parent, int wanted)
+        {
+            for (const auto& entry : entries)
+                if (entry.group == wanted)
+                {
+                    const std::string chosen = entry.name;   // by value: must outlive this
+                    addMenuItem (parent, actions, entry.label, true,
+                                 chosen == oldDestination,
+                                 [safe, row, source, chosen]
+                                 {
+                                     if (safe != nullptr)
+                                         safe->assignDestination (row, source, chosen);
+                                 });
+                }
+        };
+
+        juce::PopupMenu menu;
+
+        // "Global" first, the way vital puts its misc submenu first: it is the
+        // only group whose membership nobody can guess, so it is the worst one to
+        // bury at the bottom of a list of twenty.
+        juce::PopupMenu globals;
+        fill (globals, kGlobal);
+        if (globals.getNumItems() > 0)
+            menu.addSubMenu ("Global", globals);
+
+        for (int g = 0; g < kNumGroups; ++g)
+        {
+            juce::PopupMenu sub;
+            fill (sub, g);
+            if (sub.getNumItems() > 0)
+                menu.addSubMenu (kGroups[g].name, sub);
+        }
+
+        if (! oldDestination.empty())
+        {
+            menu.addSeparator();
+            addMenuItem (menu, actions, "Disconnect", true, false,
+                         [safe, oldSource, oldDestination]
+                         {
+                             if (safe == nullptr)
+                                 return;
+                             safe->proc_.disconnectModulation (oldSource, oldDestination);
+                             safe->refreshCaptions();
+                         });
+        }
+
+        runMenu (menu, rows_[(size_t) row]->dst, actions);
+    }
+
+    void MatrixPage::assignDestination (int row, const std::string& source,
+                                        const std::string& destination)
+    {
+        std::string oldSource, oldDestination;
+        rowPair (row, oldSource, oldDestination);
+
+        if (oldSource.empty())
+        {
+            // A new connection. The engine starts one at zero, which is a
+            // connection that does nothing, and a menu has no drag travel to take
+            // a depth from the way a drop does - so the same floor the control
+            // port applies. Bipolar is deliberately left alone: the engine sets
+            // it from the source's own default (an LFO is bipolar, an envelope is
+            // not) and the row's switch then shows whichever it chose.
+            const int slot = proc_.connectModulation (source, destination);
+            if (slot > 0)
+                proc_.setControlValue ("modulation_" + std::to_string (slot) + "_amount",
+                                       ErraSynthAudioProcessor::kDefaultModulationAmount);
+        }
+        else
+        {
+            // Same slot, so nothing has to be re-applied: amount, power, bipolar,
+            // stereo and bypass are parameters *of the slot*, not fields of the
+            // pair, and reassignModulation() never moves the connection.
+            proc_.reassignModulation (oldSource, oldDestination, source, destination);
+        }
+
+        // Both, and in this order: the captions and the row's visibility come
+        // from refreshCaptions(), the controls' own values from syncFromEngine().
+        // Without the second, a row created from a menu would draw its amount at
+        // zero until the editor's next tick, which reads as "the click did
+        // nothing".
+        refreshCaptions();
+        syncFromEngine();
     }
 
     void MatrixPage::syncFromEngine()
@@ -847,8 +1165,8 @@ namespace osui
             const auto c = columnsFor (juce::Rectangle<int> (kPad, y, inner, kRowH));
 
             row.num.setBounds (c.num);
-            row.src.setBounds (c.source.reduced (1));
-            row.dst.setBounds (c.destination.reduced (1));
+            row.src->setBounds (c.source.reduced (1));
+            row.dst->setBounds (c.destination.reduced (1));
             if (row.amount != nullptr)
                 row.amount->setBounds (c.amount.reduced (2));
             // Each of the four right-hand controls is a glyph or a dial whose
@@ -864,6 +1182,53 @@ namespace osui
                 row.bypass->setBounds (c.bypass.withSizeKeepingCentre (kFlagSide, kFlagSide));
 
             y += kRowH;
+        }
+
+        // Where the two editable cells ended up.
+        //
+        //  A popup is its own window and lands wherever it likes, so a screenshot
+        //  of a menu cannot say which row it belongs to. These rectangles can -
+        //  and they are also the only way a probe can aim a click at a cell that
+        //  is drawn as nothing but text. getScreenBounds() rather than
+        //  localAreaToGlobal(): these cells are children of content_, which is not
+        //  the component being laid out here.
+        //
+        //  Published once per geometry and not once per resize, because a trace
+        //  line is appended and one per resize would bury the line being looked
+        //  for. Same reason the dock's layout dump is one-shot.
+        if (moddrag::traceEnabled() && isShowing()
+            && (numShow != dumpedRows_ || width != dumpedWidth_))
+        {
+            dumpedRows_ = numShow;
+            dumpedWidth_ = width;
+
+            // The scroll offset goes in every line: a cell's screen bounds move
+            // with it, and resized() is not called when the viewport scrolls, so
+            // without this there would be no way to tell a current dump from one
+            // taken before a scroll.
+            const int scroll = viewport_.getViewPositionY();
+
+            // The window's own rectangle at the moment the cells were measured.
+            // The cells are published in *screen* coordinates, so a window that
+            // has not finished settling - or that moved - silently invalidates
+            // every one of them. This is what makes that visible.
+            if (auto* top = getTopLevelComponent())
+                moddrag::trace ("matrixwin   screen " + top->getScreenBounds().toString());
+
+            for (int i = 0; i < numShow; ++i)
+            {
+                const Row& row = *rows_[(size_t) i];
+                if (row.src != nullptr)
+                    moddrag::trace ("matrixcell " + juce::String (i + 1) + "  src  shown "
+                                    + juce::String (row.src->isVisible() ? 1 : 0) + "  scroll "
+                                    + juce::String (scroll) + "  screen "
+                                    + row.src->getScreenBounds().toString());
+                if (row.dst != nullptr)
+                    moddrag::trace ("matrixcell " + juce::String (i + 1) + "  dst  shown "
+                                    + juce::String (row.dst->isVisible() ? 1 : 0) + "  scroll "
+                                    + juce::String (scroll) + "  screen "
+                                    + row.dst->getScreenBounds().toString());
+            }
         }
     }
 

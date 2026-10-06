@@ -1016,6 +1016,15 @@ namespace osui
         void mouseDown (const juce::MouseEvent& e) override
         {
             dragging_ = true;
+            // The event's own screen position beside the bar's rectangle: a
+            // click that lands on a *neighbour* looks exactly like a click that
+            // was aimed here and ignored, unless both numbers are on the record.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("amountbar  down  param " + juce::String (name_)
+                                + "  at " + juce::String (e.getScreenPosition().x) + " "
+                                + juce::String (e.getScreenPosition().y)
+                                + "  local " + juce::String (e.position.x, 1)
+                                + "  screen " + getScreenBounds().toString());
             setFromX (e.position.x);
         }
 
@@ -1098,5 +1107,142 @@ namespace osui
         double min_ = -1.0, max_ = 1.0, default_ = 0.0;
         double value_ = 0.0, base_ = 0.0;
         bool live_ = false, dragging_ = false;
+    };
+
+    // ---- a cell whose text you can click to change --------------------------
+    //
+    // Named MenuCell, not ChoiceCell: `osui::ChoiceCell` is already taken by the
+    // parameter dropdown cell in ControlCells.h, and the two are different
+    // things - that one wraps a juce::ComboBox bound to one parameter, this one
+    // is a caption whose list comes from somewhere else entirely.
+    //
+    // The matrix's SOURCE and DESTINATION are the two names that say what a row
+    // connects, and they were the only two things in the row that could not be
+    // changed from the row: both were plain juce::Labels, and the only way to
+    // build a connection was to drag one in from the dock. Vital gives both to a
+    // ModulationSelector - a slider whose mouseDown opens a popup
+    // (modulation_matrix.cpp:307-317) - and this is that idea with the table's
+    // own typography kept.
+    //
+    // A juce::Label does the painting, as a child. That is the whole "make it
+    // editable without making it look edited" requirement: idle, this cell is
+    // the label it replaced, because it *is* a label. The font, the 1px inset
+    // and the squeeze-to-fit are not re-derived here, so none of them can be
+    // subtly wrong. What this component adds is the hover state - the accented
+    // text and a quiet well behind it - and the click.
+    class MenuCell : public juce::Component,
+                     public juce::SettableTooltipClient
+    {
+    public:
+        MenuCell()
+        {
+            // The child must not eat the click or the tooltip: this component is
+            // the target, and the label is only how it paints.
+            label_.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (label_);
+        }
+
+        void setText (const juce::String& text)
+        {
+            label_.setText (text, juce::dontSendNotification);
+        }
+
+        // The same two properties the plain label was given: the font, and how
+        // far the text may be squeezed before it is ellipsised.
+        void setFont (const juce::Font& font) { label_.setFont (font); }
+        void setMinimumHorizontalScale (float s) { label_.setMinimumHorizontalScale (s); }
+        void setJustificationType (juce::Justification j) { label_.setJustificationType (j); }
+
+        // A plain colour rather than a Label ColourId, because the caller is the
+        // one that knows which state it is drawing: the matrix dims the source
+        // of an empty row and lights the destination of a used one.
+        void setTextColour (juce::Colour c)
+        {
+            idle_ = c;
+            setColours();
+        }
+
+        void setAccent (juce::Colour c)
+        {
+            accent_ = c;
+            setColours();
+        }
+
+        // Clickable only when there is something to choose. A cell that opens a
+        // menu with nothing useful in it is worse than a cell that opens none.
+        void setChoosable (bool on)
+        {
+            if (choosable_ == on)
+                return;
+            choosable_ = on;
+            setColours();
+            setMouseCursor (on ? juce::MouseCursor::PointingHandCursor
+                               : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+
+        bool isChoosable() const { return choosable_; }
+
+        void onClick (std::function<void()> fn) { onClick_ = std::move (fn); }
+
+        juce::Label& label() { return label_; }
+
+        void resized() override { label_.setBounds (getLocalBounds()); }
+
+        void paint (juce::Graphics& g) override
+        {
+            if (! hot_ || ! choosable_)
+                return;
+
+            // Behind the text, and deliberately quiet: the row already carries a
+            // table's worth of rules, and this is a hover, not a state.
+            const auto r = getLocalBounds().toFloat();
+            g.setColour (accent_.withAlpha (0.13f));
+            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (accent_.withAlpha (0.40f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override { setHot (true); }
+        void mouseExit  (const juce::MouseEvent&) override { setHot (false); }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            // Same reason as AmountBar's: the only way to tell a click that
+            // missed from one that arrived on a neighbour is to record where the
+            // event says it was, next to where this cell says it is.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("menucell  down  at "
+                                + juce::String (e.getScreenPosition().x) + " "
+                                + juce::String (e.getScreenPosition().y)
+                                + "  choosable " + juce::String (choosable_ ? 1 : 0)
+                                + "  screen " + getScreenBounds().toString());
+
+            if (choosable_ && onClick_)
+                onClick_();
+        }
+
+    private:
+        void setHot (bool on)
+        {
+            if (hot_ == on)
+                return;
+            hot_ = on;
+            setColours();
+            repaint();
+        }
+
+        void setColours()
+        {
+            label_.setColour (juce::Label::textColourId,
+                              (hot_ && choosable_) ? accent_ : idle_);
+        }
+
+        juce::Label label_;
+        std::function<void()> onClick_;
+        juce::Colour idle_ = osui::kBodyText;
+        juce::Colour accent_ = osui::kAccentMatrix.base;
+        bool hot_ = false;
+        bool choosable_ = false;
     };
 }

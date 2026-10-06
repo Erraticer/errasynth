@@ -181,10 +181,62 @@ public:
         bool bypassed = false;
     };
 
+    // How deep a connection goes when it is made without anyone asking for a
+    // depth.
+    //
+    //  The engine has no such default - a connection starts at 0, which is a
+    //  connection that does nothing at all - so every way of making one has to
+    //  apply the same floor, or the same gesture gives different results
+    //  depending on where it was made. It is the value the editor's own drag
+    //  ends up at (kDefaultModulationRatio in vital's
+    //  modulation_manager.cpp:28). One author for the number: the control port
+    //  and the matrix both use this, because two copies would drift and the
+    //  drift would look like one of them being broken.
+    static constexpr float kDefaultModulationAmount = 0.25f;
+
     std::vector<std::string> modulationSources();               // everything that can drive
+    // Everything that can be driven - the two maps together, each name once, so
+    // a control that is both a mono and a poly destination is not listed twice.
+    //
+    //  One thing is deliberately absent: a slot's own amount knob. The engine
+    //  publishes every "modulation_<n>_amount" as a destination and then refuses
+    //  to connect it, because pointing a modulator at the knob that says how much
+    //  it modulates is a feedback loop (synth_types.cpp:60-63). Offering it in a
+    //  menu would put nineteen items in it that can only ever fail.
+    std::vector<std::string> modulationDestinations();
     bool isModulationDestination (const std::string& name);      // can this be driven
     int connectModulation (const std::string& source, const std::string& destination);
     bool disconnectModulation (const std::string& source, const std::string& destination);
+
+    // Change what a connection connects, without moving it to another slot.
+    //
+    //  Disconnect-then-connect would not do. ModulationConnectionBank::
+    //  createConnection() takes the first *free* slot (synth_types.cpp:59-71),
+    //  so a rebuilt connection lands wherever the first hole is and a row the
+    //  user is editing jumps to a different line of the table. Vital's matrix
+    //  avoids this by keeping the connection object and rewriting only its two
+    //  names (modulation_matrix.cpp:491-499); this is that, spelled out.
+    //
+    //  Keeping the object keeps the slot, and the slot is what owns amount,
+    //  power, bipolar, stereo and bypass - they are modulation_<n>_* parameters,
+    //  not fields of the connection - so the row's settings come with it. False
+    //  means nothing was changed: either there is no such connection, or the new
+    //  pair is one the engine would refuse.
+    bool reassignModulation (const std::string& source, const std::string& destination,
+                             const std::string& newSource, const std::string& newDestination);
+
+    // What to draw for a modulation destination.
+    //
+    //  Vital's own display_name - "Filter 1 Cutoff" for filter_1_cutoff - which
+    //  is what its matrix shows, so this is not a second naming scheme. It lives
+    //  here rather than in the UI because it needs synth_parameters.h, and that
+    //  header cannot come into an editor translation unit: vital's
+    //  `using namespace juce` and ours collide there on every
+    //  `juce::Rectangle<int>` (C2872). Returns the name unchanged when it is not
+    //  a destination, because getDetails() on an unknown name is UB in release -
+    //  its only guard is a VITAL_ASSERT, which is compiled out.
+    std::string modulationDestinationLabel (const std::string& name);
+
     std::vector<ModulationLink> modulationLinks();               // what is driving what
     int modulationSlotCount();                                   // the engine's ceiling
 

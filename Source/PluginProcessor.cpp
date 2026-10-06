@@ -20,6 +20,8 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
+#include <set>
 
 #include <juce_dsp/juce_dsp.h>
 
@@ -219,6 +221,39 @@ std::vector<std::string> ErraSynthAudioProcessor::modulationSources()
     return out;
 }
 
+std::vector<std::string> ErraSynthAudioProcessor::modulationDestinations()
+{
+    std::vector<std::string> out;
+    if (vital == nullptr || vital->getEngine() == nullptr)
+        return out;
+
+    auto* synth = vital->getEngine();
+
+    // A set, because the two maps are not disjoint: a control can be driveable
+    // both per voice and globally, and it must not appear twice in a menu.
+    std::set<std::string> names;
+    for (const auto& entry : synth->getMonoModulations())
+        names.insert (entry.first);
+    for (const auto& entry : synth->getPolyModulations())
+        names.insert (entry.first);
+
+    // The one name the engine publishes and will not connect: a slot's own
+    // amount knob. Filtered here so a menu never offers it; the rule itself
+    // lives in modulationPairIsLegal(), which is also what the connect path
+    // enforces, so the list and the check cannot drift apart.
+    for (auto it = names.begin(); it != names.end(); )
+    {
+        const std::string& name = *it;
+        const bool isAmount = name.rfind ("modulation_", 0) == 0
+                           && name.size() > 8
+                           && name.compare (name.size() - 7, 7, "_amount") == 0;
+        it = isAmount ? names.erase (it) : std::next (it);
+    }
+
+    out.assign (names.begin(), names.end());
+    return out;
+}
+
 bool ErraSynthAudioProcessor::isModulationDestination (const std::string& name)
 {
     if (vital == nullptr || vital->getEngine() == nullptr)
@@ -229,36 +264,53 @@ bool ErraSynthAudioProcessor::isModulationDestination (const std::string& name)
         || synth->getPolyModulations().count (name) > 0;
 }
 
+namespace
+{
+    // The one place that decides whether a pair of names may be connected.
+    //
+    //  Both connectModulation() and reassignModulation() need this, and they
+    //  must not be able to disagree, because the engine's own guard is a
+    //  VITAL_ASSERT and asserts are compiled out of a release build. Vital's
+    //  connectModulation() therefore lets an unknown destination through as a
+    //  null mono_destination, queues it, and the audio thread dereferences it on
+    //  the next processModulationChanges() - a hard crash with no diagnostic.
+    //  Checking here turns that into a clean refusal, and the cost is a walk of
+    //  two maps we already keep.
+    bool modulationPairIsLegal (ErraSynthAudioProcessor& proc, const std::string& source,
+                                const std::string& destination)
+    {
+        if (source.empty() || destination.empty())
+            return false;
+
+        bool knownSource = false;
+        for (const auto& name : proc.modulationSources())
+            if (name == source) { knownSource = true; break; }
+        if (! knownSource || ! proc.isModulationDestination (destination))
+            return false;
+
+        // A modulation slot's own amount knob is not a legal destination, even
+        // though the engine publishes it as one: pointing a modulator at the
+        // knob that says how much it modulates is a feedback loop. Vital
+        // enforces this inside createConnection() by refusing the name
+        // "modulation_<n>_amount" for its own slot (synth_types.cpp:60-63), so
+        // this has to match that rule rather than just ask whether the name
+        // appears in the destination map.
+        if (destination.rfind ("modulation_", 0) == 0
+            && destination.size() > 8
+            && destination.compare (destination.size() - 7, 7, "_amount") == 0)
+            return false;
+
+        return true;
+    }
+}
+
 int ErraSynthAudioProcessor::connectModulation (const std::string& source,
                                                 const std::string& destination)
 {
     if (vital == nullptr || vital->getEngine() == nullptr)
         return 0;
 
-    // Refuse a name the engine does not know, *before* handing it to the
-    // engine. Vital's own connectModulation() only asserts that lookups
-    // succeeded, and asserts are compiled out of a release build: an unknown
-    // destination sails through as a null mono_destination, gets queued, and
-    // the audio thread dereferences it on the next processModulationChanges().
-    // That is a hard crash with no diagnostic - the control port reported
-    // "created: true" and the process was gone a millisecond later. Checking
-    // both names here turns a crash into a clean refusal, and the only cost is
-    // a walk of two maps we already keep.
-    bool knownSource = false;
-    for (const auto& entry : vital->getEngine()->getModulationSources())
-        if (entry.first == source) { knownSource = true; break; }
-    if (! knownSource || ! isModulationDestination (destination))
-        return 0;
-
-    // A modulation slot's own amount knob is not a legal destination, even
-    // though the engine publishes it as one: pointing a modulator at the knob
-    // that says how much it modulates is a feedback loop. Vital enforces this
-    // inside createConnection() by refusing the name "modulation_<n>_amount"
-    // for its own slot, so the check here has to match that rule rather than
-    // just asking whether the name appears in the destination map.
-    if (destination.rfind ("modulation_", 0) == 0
-        && destination.size() > 8
-        && destination.compare (destination.size() - 7, 7, "_amount") == 0)
+    if (! modulationPairIsLegal (*this, source, destination))
         return 0;
 
     // Returns whether the connection is new rather than whether it worked, so
@@ -269,6 +321,60 @@ int ErraSynthAudioProcessor::connectModulation (const std::string& source,
 
     const int index = vital->getConnectionIndex (source, destination);
     return index < 0 ? 0 : index + 1;
+}
+
+bool ErraSynthAudioProcessor::reassignModulation (const std::string& source,
+                                                  const std::string& destination,
+                                                  const std::string& newSource,
+                                                  const std::string& newDestination)
+{
+    if (vital == nullptr || vital->getEngine() == nullptr)
+        return false;
+
+    // The index is also the slot: the bank is indexed by it and every parameter
+    // this connection owns is named from it. getConnectionIndex() is the
+    // authority - the active queue is in *insertion* order and has nothing to do
+    // with slot numbers.
+    const int index = vital->getConnectionIndex (source, destination);
+    if (index < 0)
+        return false;
+
+    if (source == newSource && destination == newDestination)
+        return true;                              // already what was asked for
+
+    if (! modulationPairIsLegal (*this, newSource, newDestination))
+        return false;
+
+    auto* connection = vital->getModulationBank().atIndex (index);
+    if (connection == nullptr)
+        return false;
+
+    // The same object, renamed. disconnectModulation() reads the names to build
+    // its change *before* clearing them (synth_base.cpp:193-204), so this order
+    // is required: the engine has to be told to drop the old pair, and only then
+    // may the names change. Nothing else is touched - in particular the
+    // processor's bipolar_ still points at modulation_<n>_bipolar
+    // (modulation_connection_processor.cpp:40-41), which is the same control the
+    // row's switch writes, so no setting needs re-applying.
+    vital->disconnectModulation (connection);
+    connection->source_name = newSource;
+    connection->destination_name = newDestination;
+    vital->connectModulation (connection);
+    return true;
+}
+
+std::string ErraSynthAudioProcessor::modulationDestinationLabel (const std::string& name)
+{
+    // getDetails() has no guard but a VITAL_ASSERT, and that is compiled out of
+    // a release build: calling it with a name the table does not have reads a
+    // std::string out of a default-constructed ValueDetails, which is a
+    // confident crash rather than a wrong caption. A connection's
+    // destination_name can come from a preset, so it is not safe to assume.
+    if (name.empty() || ! isModulationDestination (name))
+        return name;
+
+    const std::string& display = vital::Parameters::getDetails (name).display_name;
+    return display.empty() ? name : display;
 }
 
 bool ErraSynthAudioProcessor::disconnectModulation (const std::string& source,

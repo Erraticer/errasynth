@@ -36,15 +36,18 @@ using namespace errasynth_control;
 
 namespace
 {
-    // vital's editor drags a brand-new connection up to at least this much
-    // (kDefaultModulationRatio in
-    // interface/editor_sections/modulation_manager.cpp) so that connecting
-    // something does something the moment it is made. The engine itself has no
-    // such default - a connection starts at 0 - so the port has to apply the
-    // same floor, or a connection made through it would sit silent while the
-    // identical gesture in the editor would not. A caller that really wants 0
-    // can still send amount:0 explicitly.
-    constexpr float kDefaultModulationRatio = 0.25f;
+    // vital's editor drags a brand-new connection up to at least this much so
+    // that connecting something does something the moment it is made. The engine
+    // itself has no such default - a connection starts at 0 - so every way of
+    // making one has to apply the same floor, or a connection made through the
+    // port would sit silent while the identical gesture in the editor would not.
+    // A caller that really wants 0 can still send amount:0 explicitly.
+    //
+    // The number itself now lives on the processor
+    // (ErraSynthAudioProcessor::kDefaultModulationAmount) because the matrix
+    // page needs it too, and two copies of a default is how one of them ends up
+    // looking broken. This alias is only here to keep the line below readable.
+    constexpr float kDefaultModulationRatio = ErraSynthAudioProcessor::kDefaultModulationAmount;
 }
 
 juce::String ControlServer::handleMod (const Json& request, const Json& envelope)

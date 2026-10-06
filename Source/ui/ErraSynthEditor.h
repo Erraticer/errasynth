@@ -422,8 +422,14 @@ namespace osui
         struct Row
         {
             juce::Label num;      // "#01"
-            juce::Label src;      // the source name, or "--  empty"
-            juce::Label dst;      // the destination name
+            // The two names that say what the row connects - and, since they are
+            // the two things in a row a user most wants to change, the two that
+            // can be changed from the row. They were plain juce::Labels, which
+            // made the dock the only way to build a connection at all. Vital
+            // gives both to a ModulationSelector (a slider whose mouseDown opens
+            // a popup); this is the same idea, drawn as the label was.
+            osui::MenuCell* src = nullptr;   // the source, or "--  empty"
+            osui::MenuCell* dst = nullptr;   // the destination
             // The amount is a bar, not a dial: it is the only control in the row
             // whose value is a size, and it is the one the row's leftover width
             // goes to. Power stays a dial, compact, because a full knob cell
@@ -442,6 +448,32 @@ namespace osui
         void timerCallback() override;
         void refreshCaptions();
 
+        // What a row's two name cells do when they are clicked.
+        //
+        //  Neither of these re-implements connecting: a re-assignment goes
+        //  through reassignModulation() and a new one through
+        //  connectModulation(), which are the same two calls the dock's drag and
+        //  the control port make - so a connection built from the matrix is the
+        //  same connection, in the same slot, as one built any other way.
+        //
+        //  A row with no connection yet has no destination to keep, so choosing
+        //  a source there opens the destination menu straight away and the pair
+        //  is connected only when both have been picked. That is why
+        //  chooseDestination() carries the source: it is either the row's
+        //  existing one or the one just chosen.
+        void chooseSource (int row);
+        void chooseDestination (int row, const juce::String& source);
+
+        // Build what a menu chose. A row with no source gets a new connection;
+        // a row that already has one is renamed in place, which is what keeps it
+        // in its slot - and therefore keeps its amount, power and switches,
+        // because those are named from the slot.
+        void assignDestination (int row, const std::string& source,
+                                const std::string& destination);
+
+        // The connection a row currently holds, or empty names when it has none.
+        void rowPair (int row, std::string& source, std::string& destination) const;
+
         // How many rows the table shows - Vital's rule, so an empty matrix is one
         // row rather than sixty-four. See the definition.
         int visibleRowCount() const;
@@ -457,6 +489,12 @@ namespace osui
         std::vector<std::unique_ptr<Row>> rows_;
         std::vector<bool> connected_;     // per slot: is a connection seated
         juce::String lastCaptionText_;
+        // What the last cell-rect dump was taken for. A trace line is appended,
+        // so dumping on every resize would bury the one a probe is looking for;
+        // this keeps it to one dump per geometry. Same reason the dock's layout
+        // dump is one-shot.
+        int dumpedRows_ = 0;
+        int dumpedWidth_ = 0;
     };
 }
 
