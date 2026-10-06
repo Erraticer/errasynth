@@ -18,6 +18,7 @@
 #include "wavetable_creator.h"       // saveWavetableToLibrary: creator->stateToJson()
 #include "file_source.h"            // FileSource::kWaveBlend: the resynthesis fade
 #include "sample_source.h"
+#include "sound_engine.h"           // getStatusOutput: the audio-rate readouts
 #include "json/json.h"              // the nlohmann json vendored with vital
 #include "FxpVitalConverter.h"      // fxp2vital::wavetableToJson: .wav -> engine JSON
 #include "SapiSpeech.h"             // O-3: the system voice, behind a no-JUCE seam
@@ -4180,6 +4181,163 @@ namespace osui
             const double den = std::sqrt (real * real + denImag * denImag);
             return 20.0 * std::log10 (juce::jmax (1.0e-9, num / juce::jmax (1.0e-9, den)));
         }
+
+        // ---- the comb and the phaser, ported from the shader -----------------
+        //
+        // Unlike every other response in this file, these two have no CPU
+        // version to copy: vital draws them in a vertex shader over a
+        // complex-valued transfer function, so the GLSL *is* the definition
+        // (shaders.cpp:239-270 for the comb, :472-496 for the phaser). What
+        // follows is that same arithmetic transcribed - a complex pair, the
+        // four helpers the shader's own RESPONSE_TOOLS block defines
+        // (shaders.cpp:54-97), then the two bodies line for line.
+        //
+        // Three things about these curves that are not like the curves above:
+        //
+        //   - the vertical axis is the shader's, 20*log10|H| over [-30, +20] dB
+        //     (shaders.cpp:51-52), not this page's own window;
+        //   - x is *not* a frequency. getCutoffRatio() turns the shader's
+        //     position.x into a ratio against the cutoff, so the axis is
+        //     position.x and a caller decides what its ends mean;
+        //   - the comb reads position.y as well (shaders.cpp:262-263), a
+        //     rounding selector. vital feeds it `(i / 3) % 2`
+        //     (flanger_section.cpp:52), alternating the two denominators every
+        //     three columns; `y` is an argument here, and 0.5 - the mean of the
+        //     two things vital draws - is what a line through the points means.
+        //
+        // Both return dB so a caller can put them on whatever axis it has.
+
+        static constexpr double kShaderMinDb = -30.0;
+        static constexpr double kShaderMaxDb = 20.0;
+        static constexpr double kShaderMinMidiNote = 8.0;
+        static constexpr double kShaderMaxMidiNote = 137.0;
+
+        struct Cplx
+        {
+            double re = 1.0, im = 0.0;
+        };
+
+        inline Cplx cMul (Cplx a, Cplx b)
+        {
+            return { a.re * b.re - a.im * b.im, a.im * b.re + a.re * b.im };
+        }
+
+        // complexReciprocal: conjugate over |a|^2.
+        inline Cplx cRecip (Cplx a)
+        {
+            const double d = a.re * a.re + a.im * a.im;
+            return { a.re / juce::jmax (1.0e-12, d), -a.im / juce::jmax (1.0e-12, d) };
+        }
+
+        inline Cplx cDiv (Cplx a, Cplx b) { return cMul (a, cRecip (b)); }
+        inline Cplx onePole (double cutoff) { return cRecip ({ 1.0, cutoff }); }
+
+        // shaders.cpp:78-82. The 2^min(..., 8) cap is real: without it the
+        // comb's cycle count runs away at the top of the axis.
+        inline double cutoffRatio (double x, double midiCutoff)
+        {
+            const double percent = 0.5 * (x + 1.0);
+            const double midi = kShaderMinMidiNote + percent * (kShaderMaxMidiNote - kShaderMinMidiNote);
+            return std::pow (2.0, juce::jmin ((midi - midiCutoff) / 12.0, 8.0));
+        }
+
+        // getYForResponse() inverted: magnitudeToDb is 8.685889638065037 * ln|H|
+        // (shaders.cpp:75-77), i.e. plain 20*log10.
+        inline double responseDb (Cplx response)
+        {
+            return 8.685889638065037
+                 * std::log (juce::jmax (1.0e-9, std::sqrt (response.re * response.re
+                                                          + response.im * response.im)));
+        }
+
+        // shaders.cpp:239-270. The uniforms are exactly the ones
+        // FlangerResponse::loadShader sets for the *effect* (its own
+        // setupFilterState hardcodes midi_cutoff 0, pass_blend 1, style 0, so
+        // the two cutoffs and the two amounts come out of the comb filter's
+        // setupFilter on those); for a *filter model* the caller passes the
+        // filter's own values instead, which is the same shader.
+        inline double combResponseDb (double x, double y, double midiCutoff,
+                                      double resonance, double drive, double mix,
+                                      double lowAmount, double highAmount,
+                                      double cutoff1, double cutoff2)
+        {
+            const double kMaxCycles = 6.0;
+            const double ratio = cutoffRatio (x, midiCutoff);
+            const double ratioDiff = cutoffRatio (x + 0.02, midiCutoff) - ratio;
+            const double maxStep = ratio >= kMaxCycles ? 1.0 : 0.0;
+
+            const Cplx tick { resonance * std::cos (juce::MathConstants<double>::twoPi * ratio),
+                              resonance * -std::sin (juce::MathConstants<double>::twoPi * ratio) };
+            const Cplx lowPass = onePole (cutoffRatio (x, cutoff1));
+            const Cplx highPass { 1.0 - lowPass.re, -lowPass.im };
+            const Cplx onePoleResp { lowAmount * lowPass.re + highAmount * highPass.re,
+                                     lowAmount * lowPass.im + highAmount * highPass.im };
+            const Cplx hp2Stage = onePole (cutoffRatio (x, cutoff2));
+            const Cplx hp2 { 1.0 - hp2Stage.re, -hp2Stage.im };
+
+            Cplx filterInput { 1.0 - 0.5 * std::abs (resonance), 0.0 };
+            filterInput = cMul (cMul (filterInput, onePoleResp), hp2);
+
+            const Cplx tickThrough = cMul (cMul (tick, onePoleResp), hp2);
+            Cplx denominator { 1.0 - tickThrough.re, -tickThrough.im };
+
+            const Cplx opTimesHp2 = cMul (onePoleResp, hp2);
+            const double roundValue = opTimesHp2.re * std::abs (resonance);
+            const Cplx roundUp { 1.0 - roundValue, 0.0 };
+            const Cplx roundDown { 1.0 + roundValue, 0.0 };
+
+            const double maxStepMult = 1.0 - y;
+            const Cplx maxStepDenominator { maxStepMult * roundUp.re + (1.0 - maxStepMult) * roundDown.re,
+                                            0.0 };
+            denominator.re = maxStep * maxStepDenominator.re + (1.0 - maxStep) * denominator.re;
+            denominator.im = maxStep * maxStepDenominator.im + (1.0 - maxStep) * denominator.im;
+
+            const double denominatorLength = std::sqrt (denominator.re * denominator.re
+                                                      + denominator.im * denominator.im);
+            const double roundStep = 1.0 - juce::jmax (maxStep, ratioDiff <= denominatorLength ? 1.0 : 0.0);
+            denominator.re = roundStep * roundUp.re + (1.0 - roundStep) * denominator.re;
+            denominator.im = roundStep * roundUp.im + (1.0 - roundStep) * denominator.im;
+
+            Cplx response = cDiv ({ drive * filterInput.re, drive * filterInput.im }, denominator);
+            response = { mix * response.re + (1.0 - mix), mix * response.im };
+            return responseDb (response);
+        }
+
+        // shaders.cpp:472-496. `db24` is the shader's name for what the CPU side
+        // calls "not 12dB": vital sets it to `style != k12Db`
+        // (filter_response.cpp:424, phaser_section.cpp:154), and invert_mult
+        // here is the shader's own `1 - 2*db24`.
+        inline double phaserResponseDb (double x, double midiCutoff, double resonance,
+                                        double db24, double peak1, double peak3,
+                                        double peak5, double mix)
+        {
+            const double g = cutoffRatio (x, midiCutoff);
+            const Cplx op = onePole (g);
+            const Cplx allPass { 1.0 - 2.0 * op.re, -2.0 * op.im };
+            const Cplx halfPeak = cMul (allPass, allPass);
+            const Cplx p1 = cMul (halfPeak, halfPeak);
+            const Cplx p3 = cMul (p1, p1);
+            const Cplx p5 = cMul (p3, p1);
+
+            const Cplx chain { peak1 * p1.re + peak3 * p3.re + peak5 * p5.re,
+                               peak1 * p1.im + peak3 * p3.im + peak5 * p5.im };
+
+            const double invertMult = 1.0 - 2.0 * db24;
+            Cplx feedbackChain = cMul (chain, onePole (0.05 * g));
+            feedbackChain = cMul (feedbackChain, { 1.0 - onePole (20.0 * g).re, -onePole (20.0 * g).im });
+
+            Cplx denominator { 1.0, 0.0 };
+            const Cplx scaled { invertMult * resonance * feedbackChain.re,
+                                invertMult * resonance * feedbackChain.im };
+            denominator.re -= scaled.re;
+            denominator.im -= scaled.im;
+
+            const Cplx phaseResponse = cDiv (chain, denominator);
+            Cplx response { 0.5 + 0.5 * invertMult * phaseResponse.re,
+                            0.5 * invertMult * phaseResponse.im };
+            response = { mix * response.re + (1.0 - mix), mix * response.im };
+            return responseDb (response);
+        }
     }
 
     // ---- what a filter control is worth right now ---------------------------
@@ -4250,6 +4408,45 @@ namespace osui
             if (hz >= 1000.0f)
                 return juce::String (hz / 1000.0f, 2) + " kHz";
             return juce::String (hz, 0) + " Hz";
+        }
+
+        // A status output - one of the audio-rate readouts vital creates with
+        // createStatusOutput (sound_engine.cpp:104-108), which are not
+        // parameters and so are not in the controls map engineRawValue reads.
+        // `flanger_delay_frequency` (Hz) and `phaser_cutoff` (already a midi
+        // note) are the two this page needs; both are per-channel, and channel
+        // 0 is the left one. Zero when the effect has not published yet.
+        inline float statusValue (ErraSynthAudioProcessor& proc, const std::string& name)
+        {
+            const auto* out = proc.engine().getEngine()->getStatusOutput (name);
+            return out != nullptr ? out->value()[0] : 0.0f;
+        }
+
+        // The vertical window the comb and the phaser are drawn in: the
+        // shader's own -30..+20 dB (shaders.cpp:51-52), deliberately not
+        // kDbTop/kDbBottom above. Those two curves are the shader's formula
+        // transcribed, and that formula's axis is these numbers - drawing them
+        // on the page's window instead would silently rescale the thing being
+        // transcribed.
+        inline float yForShaderDb (juce::Rectangle<float> r, double db)
+        {
+            const double t = (filterdraw::kShaderMaxDb
+                              - juce::jlimit (filterdraw::kShaderMinDb,
+                                              filterdraw::kShaderMaxDb, db))
+                           / (filterdraw::kShaderMaxDb - filterdraw::kShaderMinDb);
+            return r.getY() + r.getHeight() * (float) t;
+        }
+
+        // The lines that window is read against: 0 dB, and its two ends.
+        inline void drawShaderGrid (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) yForShaderDb (r, 0.0), r.getX(), r.getRight());
+            g.setColour (osui::kBody.withAlpha (0.16f));
+            g.drawHorizontalLine ((int) yForShaderDb (r, filterdraw::kShaderMinDb),
+                                  r.getX(), r.getRight());
+            g.drawHorizontalLine ((int) yForShaderDb (r, filterdraw::kShaderMaxDb),
+                                  r.getX(), r.getRight());
         }
 
         // How much travel one parameter's whole range is worth. Zero when the
@@ -5790,6 +5987,240 @@ namespace osui
     //  `type` reaches the engine as the distortion's own type control
     //  (synthesis/modules/distortion_module.cpp:35-41), so the six indices here
     //  are vital's order and not a renumbering.
+    // ---- the comb (FLAN) and the phaser (PHAS) -------------------------------
+    //
+    // Both draw the shader's own curve through filterdraw::combResponseDb /
+    // phaserResponseDb, on the shader's own axes - and that is worth saying out
+    // loud, because both axes differ from every other picture on this page.
+    // Vertically: -30..+20 dB (shaders.cpp:51-52), not the page's -48..+24.
+    // Horizontally: position.x, an axis the shader slides rather than a
+    // frequency, so each class below writes out how a pixel becomes that x.
+    //
+    // Three of the flanger's four uniforms are constants, because vital's own
+    // setupFilterState hardcodes midi_cutoff 0 and pass_blend 1 and leaves
+    // style 0 (flanger_section.cpp:131-136); on those, the comb filter's
+    // setupFilter gives low gain 1, high gain 1 and cutoffs 0 and -48 midi
+    // notes (comb_filter.cpp:142-199, kNotesPerOctave 12). So FEEDBACK is the
+    // only thing that moves the comb's shape and the delay frequency is the
+    // only thing that moves it sideways - which is exactly what the two knobs
+    // beside the picture would suggest.
+    class FxCombView : public EngineView
+    {
+    public:
+        FxCombView (ErraSynthAudioProcessor& proc, Accent accent)
+            : EngineView (proc, accent)
+        {
+            setCaptionVisible (false);
+            setTooltip ("The comb the flanger makes, from its own feedback and delay frequency");
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxcomb  feedback " + juce::String (s.feedback, 4)
+                                + "  resonance " + juce::String (s.resonance, 4)
+                                + "  mix " + juce::String (s.mix, 3)
+                                + "  delay_hz " + juce::String (s.delayHz, 2)
+                                + "  midi " + juce::String (s.delayMidi, 3)
+                                + "  running " + juce::String (s.running ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            // flanger_section.cpp:181-189, solved for the shader's x. vital
+            // draws point i at 3W*i/(N-1) + offset with the vertex reading
+            // 6*i/(N-1) - 4, and offset = midi*(W/128) - 1.5W:
+            //
+            //     shaderX(p) = 2p/W - midi/64 - 1
+            const double midi = shown_.delayMidi;
+            auto shaderX = [&] (double p) { return 2.0 * p / (double) r.getWidth() - midi / 64.0 - 1.0; };
+
+            juce::Path p;
+            const int steps = juce::jmax (32, (int) r.getWidth());
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double px = (double) i / (double) steps * (double) r.getWidth();
+                const double db = filterdraw::combResponseDb (
+                    shaderX (px), 0.5, 0.0, shown_.resonance, 1.0, shown_.mix,
+                    1.0, 1.0, 0.0, -48.0);
+                const float x = r.getX() + (float) px;
+                const float y = fxview::yForShaderDb (r, db);
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+
+            g.setColour (accent_.base.withAlpha (shown_.running ? 0.95f : 0.45f));
+            g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+
+            fxview::drawShaderGrid (g, r);
+        }
+
+    private:
+        struct Settings
+        {
+            float feedback = 0.0f, resonance = 0.0f, mix = 1.0f, delayHz = 0.0f, delayMidi = 0.0f;
+            bool running = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (feedback, o.feedback) && near (resonance, o.resonance)
+                    && near (mix, o.mix) && near (delayMidi, o.delayMidi)
+                    && running == o.running;
+            }
+        };
+
+        static constexpr float kMidi0Hz = 8.175798915643707f;
+
+        static float midiForHz (float hz)
+        {
+            return 12.0f * std::log2 (juce::jmax (1.0e-3f, hz) / kMidi0Hz);
+        }
+
+        Settings read() const
+        {
+            Settings s;
+            s.running = fxview::running (proc_, "flanger_");
+            s.feedback = fxview::liveValue (proc_, "flanger_", "flanger_feedback");
+            s.mix = juce::jlimit (0.0f, 1.0f,
+                                  fxview::liveValue (proc_, "flanger_", "flanger_dry_wet"));
+            s.delayHz = fxview::statusValue (proc_, "flanger_delay_frequency");
+
+            // comb_filter.cpp:144-148 with kMaxFeedback 1. The sqrt is the
+            // engine's own normalisation, not a fudge: it is what makes the
+            // drawn notch depth match the audible one.
+            const float percent = juce::jlimit (0.0f, 1.0f, s.feedback * 0.5f + 0.5f);
+            float fb = -1.0f + percent * 2.0f;
+            fb /= std::sqrt (std::abs (fb) + 0.00001f);
+            s.resonance = juce::jlimit (-0.99f, 0.99f, fb);
+            s.delayMidi = midiForHz (s.delayHz);
+            return s;
+        }
+
+        Settings shown_;
+    };
+
+    // The phaser's picture is the other way round: its four shaping numbers all
+    // come from parameters (phaser_filter.cpp:59-73 is four lines of them), and
+    // its horizontal position is the phaser's own cutoff, which the engine
+    // publishes as a midi note. Its style is not a parameter of the effect, so
+    // vital reads it as the default 0 - which is k12Db, which is db24 = 0.
+    class FxPhaserView : public EngineView
+    {
+    public:
+        FxPhaserView (ErraSynthAudioProcessor& proc, Accent accent)
+            : EngineView (proc, accent)
+        {
+            setCaptionVisible (false);
+            setTooltip ("The all-pass notches the phaser makes, from its own frequency and feedback");
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxphas  cutoff_note " + juce::String (s.cutoffNote, 3)
+                                + "  resonance " + juce::String (s.resonance, 4)
+                                + "  peak1 " + juce::String (s.peak1, 3)
+                                + "  peak3 " + juce::String (s.peak3, 3)
+                                + "  peak5 " + juce::String (s.peak5, 3)
+                                + "  mix " + juce::String (s.mix, 3)
+                                + "  running " + juce::String (s.running ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            // This one needs no solving: vital's line_data_ x is 2t-1 over the
+            // whole width (phaser_section.cpp:50), so the shader's x is just the
+            // plot's own -1..1.
+            juce::Path p;
+            const int steps = juce::jmax (32, (int) r.getWidth());
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = (double) i / (double) steps;
+                const double db = filterdraw::phaserResponseDb (
+                    2.0 * t - 1.0, shown_.cutoffNote, shown_.resonance, 0.0,
+                    shown_.peak1, shown_.peak3, shown_.peak5, shown_.mix);
+                const float x = r.getX() + (float) (t * (double) r.getWidth());
+                const float y = fxview::yForShaderDb (r, db);
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+
+            g.setColour (accent_.base.withAlpha (shown_.running ? 0.95f : 0.45f));
+            g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+
+            fxview::drawShaderGrid (g, r);
+        }
+
+    private:
+        struct Settings
+        {
+            float cutoffNote = 0.0f, resonance = 0.0f, mix = 1.0f;
+            float peak1 = 1.0f, peak3 = 0.0f, peak5 = 0.0f;
+            bool running = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (cutoffNote, o.cutoffNote) && near (resonance, o.resonance)
+                    && near (mix, o.mix) && near (peak1, o.peak1)
+                    && near (peak5, o.peak5) && running == o.running;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            s.running = fxview::running (proc_, "phaser_");
+            // The status output is already a midi note - vital assigns it
+            // straight into FilterState::midi_cutoff (phaser_section.cpp:139).
+            s.cutoffNote = juce::jlimit (0.0f, 136.0f, fxview::statusValue (proc_, "phaser_cutoff"));
+            s.resonance = juce::jlimit (0.0f, 1.0f,
+                                        fxview::liveValue (proc_, "phaser_", "phaser_feedback"));
+            s.mix = juce::jlimit (0.0f, 1.0f,
+                                  fxview::liveValue (proc_, "phaser_", "phaser_dry_wet"));
+
+            const float blend = juce::jlimit (0.0f, 2.0f,
+                                              fxview::liveValue (proc_, "phaser_", "phaser_blend"));
+            s.peak1 = juce::jlimit (0.0f, 1.0f, -blend + 1.0f);
+            s.peak5 = juce::jlimit (0.0f, 1.0f, blend - 1.0f);
+            s.peak3 = 1.0f - s.peak1 - s.peak5;
+            return s;
+        }
+
+        Settings shown_;
+    };
+
     class FxDistortionView : public EngineView
     {
     public:

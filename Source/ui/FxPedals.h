@@ -95,7 +95,9 @@ namespace fxpedals
         band,       // FxBandResponseView: the pass band a delay/chorus filter makes
         sections,   // FxSectionStackView: an EQ's three bands, or a reverb's two shelves
         shape,      // FxDistortionView: what a distortion does to a wave
-        compressor  // FxCompressorView: what each of the three bands does to a level
+        compressor, // FxCompressorView: what each of the three bands does to a level
+        comb,       // FxCombView: the comb a flanger's feedback makes
+        phaser      // FxPhaserView: the all-pass notches a phaser's feedback makes
     };
 
     struct PedalSpec
@@ -142,9 +144,11 @@ namespace fxpedals
               { "chorus_frequency", "chorus_feedback", "chorus_voices", "chorus_dry_wet" },
               PedalView::band, false, "chorus_", "spread" },
             { "FLAN",  "flanger",           "flanger_",           kAccentFx,      flangerLayout,
-              { "flanger_frequency", "flanger_feedback", "flanger_mod_depth", "flanger_dry_wet" } },
+              { "flanger_frequency", "flanger_feedback", "flanger_mod_depth", "flanger_dry_wet" },
+              PedalView::comb },
             { "PHAS",  "phaser",            "phaser_",            kAccentFx,      phaserLayout,
-              { "phaser_frequency", "phaser_feedback", "phaser_mod_depth", "phaser_dry_wet" } },
+              { "phaser_frequency", "phaser_feedback", "phaser_mod_depth", "phaser_dry_wet" },
+              PedalView::phaser },
             { "COMP",  "compressor",        "compressor_",        kAccentComp,    compressorLayout,
               { "compressor_attack", "compressor_release", "compressor_mix", "compressor_enabled_bands" },
               PedalView::compressor },
@@ -366,6 +370,12 @@ namespace fxpedals
                         // its bands itself and takes nothing from the spec but
                         // which effect has to be running.
                         view_ = std::make_unique<FxCompressorView> (p, spec_.accent, gate);
+                        break;
+                    case fxpedals::PedalView::comb:
+                        view_ = std::make_unique<FxCombView> (p, spec_.accent);
+                        break;
+                    case fxpedals::PedalView::phaser:
+                        view_ = std::make_unique<FxPhaserView> (p, spec_.accent);
                         break;
                     case fxpedals::PedalView::none:
                     default:
