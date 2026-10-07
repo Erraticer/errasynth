@@ -57,7 +57,20 @@ HERE = os.path.dirname(os.path.abspath(__file__))          # <repo>/scripts
 REPO = os.path.dirname(HERE)                               # the worktree itself
 REPO_TOOLS = os.environ.get("ERRA_TOOLS") or os.path.join(REPO, "tools")
 
-DEFAULT_EXE = os.environ.get("ERRA_EXE") or r"D:/Plugins/Erraticer/ErraSynth/ErraSynth.exe"
+# 被测二进制的默认值。原值指向 D:/Plugins/Erraticer/ErraSynth/ErraSynth.exe ——
+# 装机位置 2026-10-01 已收敛到 D:/errasynth（sync-build.sh 的 FLAT_DIRS），那个旧
+# 目录后来被删了。留着的后果很隐蔽：不设 ERRA_EXE 就必然 FAIL 检1，报的是
+# 「启动失败…（exe 路径对吗？）」，而真正的原因跟被测二进制毫无关系，白查一轮。
+# 改成按顺序探两个真实存在的位置；都不在时仍返回装机路径，让报错指向该看的地方。
+# （_fxp_save_test.py 里有一份同样的解析，改这里记得同步那个。）
+def _pick_exe():
+    for path in (r"D:/errasynth/ErraSynth.exe",                                       # 装机点
+                 r"C:/osb/ErraSynth_artefacts/Release/Standalone/ErraSynth.exe"):     # 主构建树
+        if os.path.exists(path):
+            return path
+    return r"D:/errasynth/ErraSynth.exe"
+
+DEFAULT_EXE = os.environ.get("ERRA_EXE") or _pick_exe()
 FXPTEST = os.path.join(HERE, "_fxp_save_test.py")
 BUILDLOG = os.environ.get("ERRA_BUILD_LOG") or os.path.join(REPO, "_build.txt")
 
