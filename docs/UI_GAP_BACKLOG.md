@@ -635,6 +635,56 @@ size = jlimit(9, 15, jmin(r.getWidth() * 0.125, r.getHeight() * 0.20))
 
 ---
 
+### ★★ 2026-10-07 SHIFT 卡的 BYPASSED 被它自己的读数列裁掉了（`05e21c7`）
+
+erra 报：「这里 bypass 状态下没有 bypass 字样」—— 同一屏上 REV 有 `BYPASSED`、SHIFT 没有。
+
+**根因**（`FxShiftView::drawPlot`）：`r.removeFromRight (kReadoutW)` 是**原地修改** ——
+`with*` 返回副本，`removeFrom*` 吃掉的是**调用它的那个矩形**。切出 78px 读数列之后，
+**同一个 `r`** 又被传给了 `fxview::drawBypassed()` ⇒ 89px 宽的卡只剩 **11px**；
+而 `drawBypassed` 的字号宽度项是 `r.getWidth() * 0.125f` ⇒ 1.375，撞
+`jlimit(9, 15, …)` 的 **9px 下限** ⇒ 八个粗体大写字母在 11px 宽的框里不是「挤」，
+是**什么都画不出来**。上一版（`9ef728c`）给 SHIFT 补 BYPASSED 时，call site 注释写的是
+"centred on the whole rect rather than on the axis"，而代码传进去的**正是那条轴**。
+
+**修法**：切割前 `const auto whole = r;`，调用点传 `whole`。**全树只此一处** ——
+`grep -n "r\.removeFrom" Source/ui/Visualisers.h` 的 13 处命中里**只有 1 处在
+`drawPlot`/`paint` 内**（6649，就是 SHIFT），其余全在 `resized()`，与「十张卡只有
+SHIFT 缺字」逐字对上。
+
+**判据**（`_ws/_fx_shift_bypass_probe.py` —— 看**视图自己打的** `fxshift … running N`，
+不靠肉眼判 16px 的 LED；那个布尔量就是 `paint` 里 `if (! shown_.running)` 用的那一个）：
+
+| 状态 | `frequency_shifter_on` | `running` | 卡上 |
+|---|---|---|---|
+| 默认（冷启动） | 0 | 0 | **有** BYPASSED |
+| `set 0` | 0 | 0 | **有** |
+| `set 1` | 1 | 1 | 无（正确） |
+
+修复前 `default` 与 `off` **逐像素相同**（0 px）、卡上无字 ⇒ 复现了 erra 的报告；
+修复后 `off vs on` 差异 **6657 → 7076 px**（+419 ≈ 那行字）。
+装机产物上的逐张确认：`_ws/shots_page_check/p1.png`（十张卡**全部**已显示 BYPASSED，含 SHIFT）。
+
+**顺带两条**：① `engineRawValue()` 对**不存在**的参数返回 `0.0f` ⇒「`frequency_shifter_on`
+没进引擎，所以 `running()` 恒真」这个假设会推出**相反**的结论（那样反而**会**画字），
+可当场排除 —— **假设的推论与观测相反时，它是被证伪而不是被证实**；② SHIFT 的
+`frequency_shifter_on` **默认就是 0**（开箱即 off），所以这不是「用户看错状态」。
+
+**四步**：三目标串行 `exit=0 errorC=0 errorLNK=0`（`Linking` 2/1/1）；sync `exit=0`
+（后台 3m25s，前台会被 SIGTERM），`all destinations match`、`slot 'shared' now holds:
+main (main @ 05e21c7)`；pack `releases/ErraSynth_v0.4.0_05e21c7_2026-10-07`（无 `_dirty`）；
+`_acceptance.py --skip-fxp` **PASS (2/2) controls=850 engineParams=872**。
+
+⚠ **验收教训（技能 6.120）**：上一版我是靠**一张整页截图**宣布「十张都有 BYPASSED」的，
+而 99px 宽的卡在 1593px 的整页里只占 **1/16** —— 少一行 16px 的灰字根本看不出来。
+**验收粒度必须对齐「报告的最小单位」**：说「**某一张**卡没有」就要**逐卡裁切 + 每卡一个
+机器判据**（`_ws/_fx_all_cards_bypass.py` 用中央带 44%~57% 的非主色像素数）。
+⚠ 新探针还踩到一次静默失败：`ERRA_SYNTH_TAB` 那次落空，应用停在 `MODULES` 页，而
+**`timerCallback()` 对所有页无条件 `syncFromEngine()`** ⇒ FX 页的 slot dump 照样发布、
+探针「有十张卡的矩形」却裁的是别的页 —— 幸好 off/on 两次抓图**逐字节相同**才暴露。
+
+---
+
 ## MATRIX 页
 
 现状（`29d5bf1` 版）：槽位仍是 64 行 × 5 控件（amount / power / bipolar / stereo / bypass），
