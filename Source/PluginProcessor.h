@@ -448,18 +448,55 @@ public:
     // fall back to a Documents path.
     static const juce::File& erraSynthFactoryModulesDir();
 
-    // Every loadable preset in the user's library, recursively, in display-name
-    // order.  One implementation on purpose: the editor's browser and the AI's
-    // `preset list` each walked the folder themselves and so disagreed about what
-    // the library even is.
-    static std::vector<juce::File> scanPresetLibrary();
+    // A preset library root: a name the menu shows and the folder it scans.  The
+    // synth's own tree is always a root; the three foreign libraries appear only
+    // when their folder actually resolves, so a user who never installed Serum
+    // gets no empty "Serum" group to wonder about.
+    struct PresetRoot
+    {
+        juce::String name;
+        juce::File dir;
+    };
 
-    // What the browser and the AI call a preset: its path relative to the
-    // library, minus the extension.  Subfolders are part of the name because the
-    // library is scanned recursively and both the Serum 2 and Vital packs
-    // contain something called "Bass" - a bare file name would make two
-    // different presets indistinguishable in the menu.
-    static juce::String presetDisplayName (const juce::File& preset);
+    // One loadable preset together with the root it came from, so the browser can
+    // group it and the by-name loader can find it again.  Built by
+    // scanPresetLibrary() alone - the browser, `preset list`, `preset load` and
+    // `preset scan` all go through here, so they cannot disagree about what the
+    // library is or what a preset is called.
+    struct PresetEntry
+    {
+        juce::File   file;      // what to hand to importPreset
+        juce::String library;   // "ErraSynth" / "Serum" / "Serum 2" / "Vital"
+        juce::String relPath;   // "Factory/Bass/BA - Deep.SerumPreset", within its root
+        juce::String name;      // "Serum 2/Factory/Bass/BA - Deep" - the display name
+    };
+
+    // The roots, in menu order, the synth's own first and always.  A root whose
+    // folder is absent is left out; two libraries pointed at one folder are
+    // folded into one.
+    static std::vector<PresetRoot> presetRoots();
+
+    // The extensions a preset can have.  One list: it used to be written twice
+    // (the scanner here, and the by-name loader, which needed the same four
+    // strings to retry an extension) and that is how the two drift apart.
+    static juce::StringArray presetExtensions();
+
+    // Drop the extension only if it is one of presetExtensions().  A dot in a
+    // folder name is not an extension, and the obvious upToLastOccurrenceOf('.')
+    // cannot tell the difference.  Public because the by-name loader has to
+    // compare an extension-less display name against a path that has one, and
+    // the two must agree on which suffix is an extension.
+    static juce::String stripPresetExtension (juce::String name);
+
+    // Every loadable preset in every root, recursively, in display-name order.
+    // Cached: the walk is ~750 ms and the preset bar asks for it on every click.
+    // Re-resolved when the roots change, when a preset is saved, and otherwise
+    // after a few seconds - see the implementation for why each of those.
+    static std::vector<PresetEntry> scanPresetLibrary();
+
+    // Called after anything that writes a preset into a root.  A caller that
+    // just saved one should not have to wait out the cache to see it.
+    static void invalidatePresetLibraryCache();
 
 private:
     void setUpHostParameters();                // one ValueBridge per engine control

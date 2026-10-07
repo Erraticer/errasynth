@@ -1250,57 +1250,183 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
     return dir;
 }
 
-// The preset library, defined once.  Two things about it are not obvious and
-// both were wrong before:
+// The preset library, defined once.  Three things about it are not obvious and
+// each was wrong at some point:
 //
 //   * It is scanned recursively.  A "library" folder is subfolders all the way
 //     down - the Serum 1, Serum 2 and Vital packs each keep their own - so a
 //     top-level-only scan of this folder finds exactly nothing.  Pointing the
 //     browser at the library and seeing the library are not the same change.
 //
-//   * A preset is *named* by its path relative to the library.  Two packs can
+//   * A preset is *named* by its root and its path within it.  Two packs can
 //     both contain a "Bass", and a menu of bare file names would offer two
 //     identical entries with no way to tell which is which.
+//
+//   * There is more than one root.  The Serum and Vital libraries hold thousands
+//     of presets the browser never showed, because this scanned one folder and
+//     the three external-directory helpers were wired to the AI's `library`
+//     command instead.  The roots are found where those libraries live, not
+//     copied here: Serum's own folder is 1.4 GB and a copy would be stale the
+//     next time Xfer shipped anything.
 namespace
 {
-    const char* const kPresetExtensions[] =
-        { ".fxp", ".SerumPreset", ".vital", ".errasynth" };
+    const juce::StringArray& presetExtensionList()
+    {
+        static const juce::StringArray exts { ".fxp", ".SerumPreset", ".vital", ".errasynth" };
+        return exts;
+    }
+
+    bool hasPresetExtension (const juce::String& fileName)
+    {
+        for (const auto& ext : presetExtensionList())
+            if (fileName.endsWithIgnoreCase (ext))
+                return true;
+
+        return false;
+    }
 }
 
-juce::String ErraSynthAudioProcessor::presetDisplayName (const juce::File& preset)
+juce::StringArray ErraSynthAudioProcessor::presetExtensions()
 {
-    juce::String rel = preset.getRelativePathFrom (erraSynthPresetsDir());
-
-    // A preset opened from outside the library keeps its bare file name: it is a
-    // legitimate thing to load, it just has no place in the library's naming.
-    if (rel.isEmpty() || rel.startsWith ("..") || juce::File::isAbsolutePath (rel))
-        rel = preset.getFileName();
-
-    // Strip only an extension we actually list.  A dot in a folder name is not
-    // an extension, and upToLastOccurrenceOf cannot tell the difference.
-    for (const char* ext : kPresetExtensions)
-        if (rel.endsWithIgnoreCase (ext))
-            return rel.dropLastCharacters (juce::String (ext).length());
-
-    return rel;
+    return presetExtensionList();
 }
 
-std::vector<juce::File> ErraSynthAudioProcessor::scanPresetLibrary()
+// Strip only an extension we actually list.  A dot in a folder name is not an
+// extension, and upToLastOccurrenceOf cannot tell the difference.
+juce::String ErraSynthAudioProcessor::stripPresetExtension (juce::String s)
 {
-    juce::Array<juce::File> found;
-    for (const char* ext : kPresetExtensions)
-        erraSynthPresetsDir().findChildFiles (found, juce::File::findFiles,
-                                             true, juce::String ("*") + ext);
+    for (const auto& ext : presetExtensionList())
+        if (s.endsWithIgnoreCase (ext))
+            return s.dropLastCharacters (ext.length());
 
-    std::vector<juce::File> out;
-    out.reserve ((size_t) found.size());
-    for (const auto& f : found)
-        out.push_back (f);
+    return s;
+}
+
+std::vector<ErraSynthAudioProcessor::PresetRoot> ErraSynthAudioProcessor::presetRoots()
+{
+    std::vector<PresetRoot> roots;
+
+    auto add = [&roots] (const juce::String& name, const juce::File& dir)
+    {
+        if (! dir.isDirectory())
+            return;                    // not installed, or a stale SETUP path
+
+        for (const auto& r : roots)
+            if (r.dir == dir)
+                return;                // two libraries pointed at one folder
+
+        roots.push_back ({ name, dir });
+    };
+
+    // First and never conditional: this is the folder the synth owns and the one
+    // the AI writes into, so "the library" is never an empty list.
+    add ("ErraSynth", erraSynthPresetsDir());
+    add ("Serum",     serumPresetsDir());     // Serum 1's library, not Serum 2's
+    add ("Serum 2",   serum2PresetsDir());
+    add ("Vital",     vitalPresetsDir());
+
+    return roots;
+}
+
+namespace
+{
+    // The scan is cached because it is expensive and answered constantly: four
+    // roots and ~7900 presets is a ~750 ms walk, and the preset bar asks for it
+    // on every click - once for the menu, once for each press of prev/next.
+    //
+    // The key is the roots, so editing a SETUP path takes effect on the very
+    // next call rather than after a timeout.  A file appearing inside an
+    // unchanged root is not observable that way, which is what the age limit is
+    // for - it is seconds rather than minutes on purpose.  Saving a preset is
+    // the one change the synth makes itself, and goes through
+    // invalidatePresetLibraryCache().
+    struct PresetCache
+    {
+        juce::CriticalSection lock;
+        std::vector<ErraSynthAudioProcessor::PresetEntry> entries;
+        juce::String key;
+        juce::uint32 scannedAt = 0;
+    };
+
+    PresetCache& presetCache()
+    {
+        static PresetCache c;      // thread-safe init; both threads reach this
+        return c;
+    }
+
+    constexpr juce::uint32 kPresetCacheMs = 5000;
+}
+
+std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibrary()
+{
+    const auto roots = presetRoots();
+
+    juce::String key;
+    for (const auto& r : roots)
+        key << r.name << '\n' << r.dir.getFullPathName() << '\n';
+
+    // Two threads reach this - the message thread and the control server's one
+    // connection thread - so the cache is guarded.  The walk itself happens
+    // outside the lock: a second caller may duplicate the work, but neither can
+    // read a half-built list, and the other thread is never held up by a walk
+    // it did not ask for.
+    {
+        auto& c = presetCache();
+        const juce::ScopedLock sl (c.lock);
+        if (c.key == key
+            && juce::Time::getMillisecondCounter() - c.scannedAt < kPresetCacheMs)
+            return c.entries;
+    }
+
+    std::vector<PresetEntry> out;
+
+    for (const auto& root : roots)
+    {
+        // One walk per root, not one per extension: the Serum library is 1.4 GB
+        // and four recursive passes over it answer the same question four times.
+        juce::Array<juce::File> found;
+        root.dir.findChildFiles (found, juce::File::findFiles, true);
+
+        for (const auto& f : found)
+        {
+            if (! hasPresetExtension (f.getFileName()))
+                continue;
+
+            PresetEntry e;
+            e.file    = f;
+            e.library = root.name;
+            // Forward slashes: the name is shown in a menu, sent to an AI and
+            // used as a load argument, so it should not change shape per platform.
+            e.relPath = f.getRelativePathFrom (root.dir).replaceCharacter ('\\', '/');
+            e.name    = root.name + "/" + stripPresetExtension (e.relPath);
+            out.push_back (std::move (e));
+        }
+    }
 
     std::sort (out.begin(), out.end(),
-               [] (const juce::File& a, const juce::File& b)
-               { return presetDisplayName (a).compareNatural (presetDisplayName (b)) < 0; });
+               [] (const PresetEntry& a, const PresetEntry& b)
+               { return a.name.compareNatural (b.name) < 0; });
+
+    {
+        auto& c = presetCache();
+        const juce::ScopedLock sl (c.lock);
+        c.entries = out;
+        c.key = key;
+        c.scannedAt = juce::Time::getMillisecondCounter();
+    }
+
     return out;
+}
+
+void ErraSynthAudioProcessor::invalidatePresetLibraryCache()
+{
+    // Lives next to the scanner so the key it builds and the thing this throws
+    // away cannot drift apart.  Only the key is cleared, not the entries: a
+    // reader that gets in between will find a mismatched key and rescan, which
+    // is correct, whereas clearing the entries would hand it an empty library.
+    auto& c = presetCache();
+    const juce::ScopedLock sl (c.lock);
+    c.key = juce::String();
 }
 
 // Generated material gets its own folder rather than sharing Wavetables or
@@ -1653,6 +1779,11 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
 
     if (! ok)
         return failImport ("could not write " + out.getFileName());
+
+    // A saved preset is a new file in the library, and the browser is usually
+    // opened right after saving.  Nothing else in this change can see a file
+    // appear inside an unchanged root, so this is the one place that says so.
+    invalidatePresetLibraryCache();
 
     lastPresetDir = out.getParentDirectory();
     lastImportOk = true;

@@ -1,18 +1,36 @@
-"""Is the preset library one fixed, recursively-scanned folder?
+"""Is the preset library *every* root the synth can see, uniquely named, and loadable?
 
-The library is Documents\\ErraSynth\\Presets.  Two things about it are easy to
-get wrong and both were wrong once: the folder was only ever scanned one level
-deep (so a library of subfolders looked empty), and the browser read whatever
-folder the last save or load happened to touch instead of this one.
+The library is not one folder.  It is the synth's own tree under
+Documents\\ErraSynth\\Presets plus up to three libraries that already live on the
+machine - Serum 1, Serum 2 and Vital - found where they are and indexed in place,
+never copied (Serum's own folder is 1.4 GB and a copy would be stale the next
+time Xfer shipped anything).
+
+Four things about it are easy to get wrong, and each was wrong at some point:
+
+  * the folder was only ever scanned one level deep, so a library of subfolders
+    looked empty;
+  * the browser read whatever folder the last save or load happened to touch
+    instead of this one;
+  * a preset was named by its bare file name, so two packs that both contain a
+    "Bass" produced two identical menu entries with no way to tell them apart;
+  * the three external-directory helpers existed but were wired only to the AI's
+    `library` command, so `preset list` / `preset load` - the commands the
+    browser and the AI page actually share - could not reach a single foreign
+    preset.
 
 This drives the *same* command the AI page uses, over the control port, so it
 also answers "do the menu and the AI agree about what the library is".
 
-    python verify_preset_library.py
+    python verify_preset_library.py                 # installed build, then C:\\osb
+    python verify_preset_library.py --exe <path>    # a specific binary
 
-Expectation: a directory under Documents\\ErraSynth\\Presets, several hundred
-files, no two with the same displayed name, and a load by a displayed name (no
-extension, subfolder included) that succeeds.
+Expectation: the synth's own root always present and first; every other root a
+real directory; names of the form `<library>/<path-within-it>` with no
+collisions; the `library` filter a true subset; and a load that succeeds by
+display name, by path-relative-to-root, and by bare file name - including one
+from a foreign root, which is the whole point of the change.  A load of a name
+that does not exist must fail.
 
 Requires the control-port client in this folder.  Shoots the Standalone build,
 so nothing else may be using it.
@@ -25,9 +43,23 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-EXE = r"C:\osb\ErraSynth_artefacts\Release\Standalone\ErraSynth.exe"
-
 import errasynth_client as osx  # noqa: E402
+
+
+def _pick_exe():
+    """Installed build first, then the main build tree - the same order as
+    scripts/_acceptance.py, so neither script can quietly test a stale binary."""
+    for path in (r"D:/errasynth/ErraSynth.exe",
+                 r"C:/osb/ErraSynth_artefacts/Release/Standalone/ErraSynth.exe"):
+        if os.path.isfile(path):
+            return path
+    return r"D:/errasynth/ErraSynth.exe"
+
+
+EXE = os.environ.get("ERRA_EXE") or _pick_exe()
+
+OWN_ROOT = "ErraSynth"          # the one root that is never conditional
+OWN_DIR = os.path.join("Documents", "ErraSynth", "Presets")
 
 
 def kill():
@@ -36,6 +68,16 @@ def kill():
 
 
 def main():
+    global EXE
+    while len(sys.argv) > 1:
+        arg = sys.argv.pop(1)
+        if arg == "--exe" and len(sys.argv) > 1:
+            EXE = sys.argv.pop(1)
+        else:
+            print("unknown argument: %s" % arg)
+            return 2
+
+    print("exe      :", EXE)
     kill()
     proc = subprocess.Popen([EXE], stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
@@ -55,39 +97,155 @@ def main():
             return 2
 
         r = client.raw({"cmd": "preset", "action": "list"})
+        if not r.get("ok", False):
+            print("FAIL: preset list refused: %s" % r.get("error"))
+            return 1
+
         directory = r.get("dir") or ""
+        roots = r.get("roots") or []
         files = r.get("files") or []
         names = [f.get("name") or "" for f in files]
+        libs = [f.get("library") or "" for f in files]
 
         print("dir      :", directory)
+        print("roots    : %d  %s" % (len(roots),
+                                     ", ".join("%s(%s)" % (x.get("name"), x.get("dir"))
+                                               for x in roots)))
         print("count    :", len(files))
         print("unique   :", len(set(names)))
         print("collision:", len(names) - len(set(names)))
 
-        nested = sum(1 for n in names if ("/" in n or "\\" in n))
-        print("named with a subfolder:", nested, " of ", len(names))
+        owner = [(x.get("name") or "", x.get("dir") or "") for x in roots]
+        root_names = [n for n, _ in owner]
+        per_library = {}
+        for f in files:
+            per_library.setdefault(f.get("library") or "", []).append(f)
+        print("by root  :", ", ".join("%s=%d" % (n, len(per_library.get(n, [])))
+                                      for n in root_names))
 
         for f in files[:3]:
             print("    %-46s | %s" % (f.get("name"), f.get("path")))
 
         problems = []
-        if "Documents\\ErraSynth\\Presets" not in directory \
-                and "Documents/ErraSynth/Presets" not in directory:
-            problems.append("library is not under Documents\\ErraSynth\\Presets: %r"
-                            % directory)
+
+        # --- the root that must always be there -----------------------------
+        if OWN_DIR not in directory and OWN_DIR.replace("\\", "/") not in directory:
+            problems.append("library is not under %s: %r" % (OWN_DIR, directory))
+        if not owner or owner[0][0] != OWN_ROOT:
+            problems.append("own root is not first: %r" % (root_names,))
+        elif os.path.normcase(owner[0][1]) != os.path.normcase(directory):
+            problems.append("own root dir %r != reported dir %r"
+                            % (owner[0][1], directory))
+        for name, d in owner:
+            if not os.path.isdir(d):
+                problems.append("root %r is not a directory: %r" % (name, d))
+
+        # --- the shape of every entry ---------------------------------------
         if len(files) < 20:
             problems.append("only %d presets: the scan is probably not recursive"
                             % len(files))
         if len(set(names)) != len(names):
             problems.append("%d display names collide"
                             % (len(names) - len(set(names))))
-        if names:
-            lr = client.raw({"cmd": "preset", "action": "load", "name": names[0]})
-            ok = lr.get("ok", True)
-            print("load %r -> ok=%s preset=%r" % (names[0], ok, lr.get("preset")))
-            if ok is False:
-                problems.append("loading by a displayed name failed: %s"
-                                % (lr.get("error") or lr.get("message")))
+        unknown = sorted(set(libs) - set(root_names))
+        if unknown:
+            problems.append("entries from undeclared libraries: %r" % (unknown,))
+        bad_prefix = [f for f in files
+                      if not (f.get("name") or "").startswith(
+                          (f.get("library") or "") + "/")]
+        if bad_prefix:
+            problems.append("%d names do not start with '<library>/': e.g. %r"
+                            % (len(bad_prefix), bad_prefix[0].get("name")))
+        backslashes = [f for f in files if "\\" in (f.get("path") or "")]
+        if backslashes:
+            problems.append("%d paths use backslashes: e.g. %r"
+                            % (len(backslashes), backslashes[0].get("path")))
+
+        # --- the library filter is a subset, not a second scanner -----------
+        for lib in root_names:
+            want = per_library.get(lib, [])
+            if not want:
+                continue
+            fr = client.raw({"cmd": "preset", "action": "list", "library": lib})
+            got = fr.get("files") or []
+            if len(got) != len(want):
+                problems.append("library=%s returned %d, unfiltered had %d"
+                                % (lib, len(got), len(want)))
+            stray = {f.get("library") for f in got} - {lib}
+            if stray:
+                problems.append("library=%s leaked %r" % (lib, sorted(stray)))
+            break       # one library is enough to prove the filter is wired
+
+        # --- loading, by each of the three accepted spellings ---------------
+        def try_load(label, name):
+            lr = client.raw({"cmd": "preset", "action": "load", "name": name})
+            ok = lr.get("ok", False)
+            print("load %-9s %-52r -> ok=%s preset=%r"
+                  % (label, name, ok, lr.get("preset")))
+            if not ok:
+                problems.append("%s load failed: %s (%r)"
+                                % (label, lr.get("error"), name))
+            return ok, lr
+
+        first = files[0]
+        try_load("by-name", first.get("name"))
+        try_load("by-path", first.get("path"))
+
+        base = os.path.basename(first.get("path") or "")
+        if base:
+            try_load("by-file", base)
+
+        # The point of the change: a preset that lives in someone else's
+        # library, loaded by the name `list` gave us.  Without the foreign
+        # roots this is the one that cannot work.
+        foreign = next((f for f in files if (f.get("library") or "") != OWN_ROOT), None)
+        if foreign is None:
+            problems.append("no foreign-root preset to load - is Serum/Vital installed?")
+        else:
+            ok, lr = try_load("foreign", foreign.get("name"))
+            if ok and not (lr.get("preset") or "").strip():
+                problems.append("foreign load reported ok but the engine has no preset name")
+            if ok and (lr.get("library") or "") != foreign.get("library"):
+                problems.append("foreign load landed in %r, expected %r"
+                                % (lr.get("library"), foreign.get("library")))
+
+        # --- a save is visible at once, not after the cache window ----------
+        # The scanner caches, and it is keyed on the roots, so a file appearing
+        # inside an unchanged root is invisible to it until the age limit runs
+        # out.  savePreset() therefore drops the cache itself.  The two lists
+        # below are milliseconds apart and the limit is seconds, so if the
+        # invalidation were missing this would see no change at all.
+        own_dir = os.path.join(os.path.expanduser("~"), "Documents",
+                               "ErraSynth", "Presets")
+        tmp = os.path.join(own_dir, "__verify_preset_library_tmp.errasynth")
+        try:
+            before = len([f for f in files if (f.get("library") or "") == OWN_ROOT])
+            sr = client.raw({"cmd": "save", "path": tmp})       # top-level cmd, not a preset action
+            print("save               %-52r -> ok=%s" % (os.path.basename(tmp),
+                                                         sr.get("ok")))
+            if not sr.get("ok", False):
+                problems.append("preset save failed: %s" % sr.get("error"))
+            else:
+                after = client.raw({"cmd": "preset", "action": "list"})
+                own_now = [f for f in (after.get("files") or [])
+                           if (f.get("library") or "") == OWN_ROOT]
+                print("own root           %d -> %d after save (expect +1)"
+                      % (before, len(own_now)))
+                if len(own_now) != before + 1:
+                    problems.append("a just-saved preset did not appear at once "
+                                    "(%d -> %d): the scan cache was not invalidated"
+                                    % (before, len(own_now)))
+        finally:
+            if os.path.isfile(tmp):
+                os.remove(tmp)
+
+        # --- negative control: a name that does not exist must not "succeed" -
+        bogus = client.raw({"cmd": "preset", "action": "load",
+                            "name": "__no_such_preset_9f3a__"})
+        print("load %-9s %-52r -> ok=%s"
+              % ("bogus", "__no_such_preset_9f3a__", bogus.get("ok")))
+        if bogus.get("ok", True):
+            problems.append("loading a name that does not exist reported success")
 
         print()
         if problems:
@@ -95,7 +253,9 @@ def main():
                 print("FAIL:", p)
             rc = 1
         else:
-            print("PASS: fixed library, recursive, unique names, loadable by name")
+            print("PASS: %d roots, %d presets, unique names, filter honest, "
+                  "foreign roots loadable, saves visible at once, bogus name refused"
+                  % (len(roots), len(files)))
     finally:
         if client is not None:
             client.close()

@@ -87,10 +87,11 @@ namespace osui
         void showSaveMenu();
         void startSave (int formatChoice);
 
-        // Every loadable preset in the library (Documents\ErraSynth\Presets,
-        // scanned recursively), name order. The browser and the prev/next
-        // arrows walk the same list, and so does the AI's `preset list`.
-        std::vector<juce::File> scanPresets() const;
+        // Every loadable preset in every root - the synth's own tree plus the
+        // Serum / Serum 2 / Vital libraries, each scanned recursively - name
+        // order. The browser and the prev/next arrows walk the same list, and so
+        // does the AI's `preset list`.
+        std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresets() const;
         void showBrowser();
         void stepPreset (int delta);
 
@@ -208,6 +209,13 @@ namespace osui
             spectrum_.repaint();
         }
 
+        // Re-answers "does this folder actually resolve, and how much is in it"
+        // for the three path boxes.  Called when the overlay opens and when a
+        // box is committed (Enter / focus lost) - deliberately *not* on every
+        // keystroke: each edit changes the resolved roots, which invalidates the
+        // scan cache, and a scan is ~750 ms.
+        void updateLibraryState();
+
         std::function<void()> onClose;
 
         void paint (juce::Graphics&) override;
@@ -231,11 +239,18 @@ namespace osui
 
         // The library folders the AI's library_* tools browse. Empty means
         // "the usual Documents location"; edited here, saved by UiSettings.
+        //
+        // Each box carries a verdict, because a path that is merely typed wrong
+        // is silent otherwise: the box looks filled in and the browser is just
+        // emptier than it should be. The verdict is per *folder*, not per root
+        // name, so pointing two boxes at one folder shows both as resolved
+        // rather than calling the second one missing.
         juce::Label libTitle_ { "libtitle", "LIBRARY" };
         juce::Label vitalTag_ { "vitaltag", "VITAL" };
         juce::Label serumTag_ { "serumtag", "SERUM" };
         juce::Label serum2Tag_ { "serum2tag", "SERUM2" };
         juce::TextEditor vitalDir_, serumDir_, serum2Dir_;
+        juce::Label vitalState_, serumState_, serum2State_;
     };
 
     // ---- a page that keeps its pictures and switches its knobs --------------

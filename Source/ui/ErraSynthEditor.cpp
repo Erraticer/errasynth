@@ -129,7 +129,7 @@ namespace osui
             showBrowser();
     }
 
-    std::vector<juce::File> PresetBar::scanPresets() const
+    std::vector<ErraSynthAudioProcessor::PresetEntry> PresetBar::scanPresets() const
     {
         // The library, not "wherever the last save or load happened to be".
         // This list has to be the one the AI's `preset list` sees, and it has to
@@ -138,16 +138,16 @@ namespace osui
         return ErraSynthAudioProcessor::scanPresetLibrary();
     }
 
-    static int presetIndexOf (const std::vector<juce::File>& list, const juce::String& name)
+    static int presetIndexOf (const std::vector<ErraSynthAudioProcessor::PresetEntry>& list,
+                              const juce::String& name)
     {
         // The engine's preset name is usually the bare file name while the
-        // library names a preset "Serum2/Bass", so accept either - otherwise the
+        // library names a preset "Serum 2/Bass", so accept either - otherwise the
         // current entry loses its tick after every load.
         for (int i = 0; i < (int) list.size(); ++i)
         {
-            const juce::File& f = list[(size_t) i];
-            if (ErraSynthAudioProcessor::presetDisplayName (f) == name
-                || f.getFileNameWithoutExtension() == name)
+            const auto& e = list[(size_t) i];
+            if (e.name == name || e.file.getFileNameWithoutExtension() == name)
                 return i;
         }
         return -1;
@@ -164,40 +164,161 @@ namespace osui
         const int next = idx < 0
             ? (delta > 0 ? 0 : count - 1)
             : (idx + delta + count) % count;
-        proc_.importPreset (list[(size_t) next]);
+        proc_.importPreset (list[(size_t) next].file);
         refresh();
     }
 
+    // What a menu item says.  A display name is the root, the path within it and
+    // the name joined by '/', so the item itself wants only the last piece - the
+    // folder is either the submenu above it or the root heading.
+    static juce::String presetLeafName (const juce::String& displayName)
+    {
+        const int slash = displayName.lastIndexOfChar ('/');
+        return slash < 0 ? displayName : displayName.substring (slash + 1);
+    }
+
+    // The folder a preset sits in, within its root, as components.
+    static juce::StringArray presetFolderParts (const juce::String& relPath)
+    {
+        const int slash = relPath.lastIndexOfChar ('/');
+        return juce::StringArray::fromTokens (
+            slash < 0 ? juce::String() : relPath.substring (0, slash), "/", "");
+    }
+
+    // The browser's one non-preset item.  Negative so it can never collide with
+    // the "index into the list + 1" that preset items use.
+    static const int kLibrarySettingsItem = -1;
+
     void PresetBar::showBrowser()
     {
-        // A copy per invocation: the popup outlives this click and the scan is
-        // cheap (one directory, no recursion).
+        // A copy per invocation: the popup outlives this click.  The scan is no
+        // longer "one directory, no recursion" - it is four roots and several
+        // thousand files.
         const auto list = scanPresets();
         if (list.empty())
         {
-            status_.setText ("no presets in "
-                                 + ErraSynthAudioProcessor::erraSynthPresetsDir().getFullPathName(),
-                             juce::dontSendNotification);
+            status_.setText ("no presets in any library root", juce::dontSendNotification);
             return;
         }
 
         const juce::String current = proc_.engine().getPresetName();
+
+        // Two levels - the root, then the folder inside it - because one level
+        // does not fit.  Listing a root's presets 20 to a column needs 209
+        // columns for the Serum 2 library, and a PopupMenu clamps its columns to
+        // what fits the monitor (~85 here): the rest of the library is not off
+        // screen, it is unreachable.  The folder level bounds every menu at nine
+        // columns, since the widest folder in any of these libraries holds 165
+        // presets.
         juce::PopupMenu menu;
-        for (int i = 0; i < (int) list.size(); ++i)
+        for (const auto& root : ErraSynthAudioProcessor::presetRoots())
         {
-            const juce::String name =
-                ErraSynthAudioProcessor::presetDisplayName (list[(size_t) i]);
-            menu.addItem (i + 1, name, true, name == current);
-            if (i % 20 == 19)
-                menu.addColumnBreak();
+            std::vector<int> indices;
+            for (int i = 0; i < (int) list.size(); ++i)
+                if (list[(size_t) i].library == root.name)
+                    indices.push_back (i);
+
+            if (indices.empty())
+                continue;   // installed but empty - or not installed at all
+
+            // Grouped by folder.  `list` is in name order and a name begins with
+            // its path, so a folder's presets arrive together; the map just
+            // remembers where each folder's row of the vector went.
+            std::vector<std::pair<juce::StringArray, std::vector<int>>> folders;
+            std::vector<int> atRoot;
+            juce::HashMap<juce::String, int> seen;
+
+            for (int i : indices)
+            {
+                const juce::StringArray parts = presetFolderParts (list[(size_t) i].relPath);
+                if (parts.isEmpty() || parts[0].isEmpty())
+                {
+                    atRoot.push_back (i);
+                    continue;
+                }
+
+                const juce::String key = parts.joinIntoString ("/");
+                if (! seen.contains (key))
+                {
+                    seen.set (key, (int) folders.size());
+                    folders.push_back ({ parts, {} });
+                }
+                folders[(size_t) seen[key]].second.push_back (i);
+            }
+
+            // The directory prefix every folder here shares is the same word
+            // repeated once per folder, so it is dropped - but never the last
+            // component, or a root whose presets all live in one folder would
+            // have a submenu with no name.
+            juce::StringArray shared;
+            if (! folders.empty() && ! folders.front().first.isEmpty())
+            {
+                shared = folders.front().first;
+                for (const auto& f : folders)
+                    for (int i = 0; i < shared.size(); ++i)
+                        if (i >= f.first.size() || f.first[i] != shared[i])
+                        {
+                            shared.removeRange (i, shared.size() - i);
+                            break;
+                        }
+            }
+
+            juce::PopupMenu sub;
+
+            for (int i : atRoot)
+                sub.addItem (i + 1, presetLeafName (list[(size_t) i].name), true,
+                             list[(size_t) i].name == current);
+
+            int rows = atRoot.empty() ? 0 : 1;
+            for (const auto& f : folders)
+            {
+                const auto& ids = f.second;
+                const int drop = juce::jmin (shared.size(), f.first.size() - 1);
+                const juce::String label =
+                    f.first.joinIntoString ("/", drop, f.first.size() - drop);
+
+                juce::PopupMenu pack;
+                for (size_t k = 0; k < ids.size(); ++k)
+                {
+                    pack.addItem (ids[k] + 1, presetLeafName (list[(size_t) ids[k]].name), true,
+                                  list[(size_t) ids[k]].name == current);
+                    if ((int) k % 20 == 19)
+                        pack.addColumnBreak();
+                }
+
+                sub.addSubMenu (label + "  (" + juce::String ((int) ids.size()) + ")", pack);
+
+                // A root can hold a hundred folders (Serum 2 has 138), so this
+                // level wraps too rather than running off the bottom.
+                if (++rows % 30 == 0)
+                    sub.addColumnBreak();
+            }
+
+            menu.addSubMenu (root.name + "  (" + juce::String ((int) indices.size()) + ")", sub);
         }
+
+        menu.addSeparator();
+        menu.addItem (kLibrarySettingsItem, "Library settings...");
 
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&preset_),
                             [safe = juce::Component::SafePointer (this), list] (int id)
         {
-            if (safe == nullptr || id <= 0 || id > (int) list.size())
+            if (safe == nullptr)
                 return;
-            safe->proc_.importPreset (list[(size_t) (id - 1)]);
+
+            if (id == kLibrarySettingsItem)
+            {
+                // Same overlay the SETUP button opens; the menu item is here
+                // because a missing library is noticed while looking at the
+                // browser, not while looking at the bar.
+                if (safe->onSetup != nullptr)
+                    safe->onSetup();
+                return;
+            }
+
+            if (id <= 0 || id > (int) list.size())
+                return;
+            safe->proc_.importPreset (list[(size_t) (id - 1)].file);
             safe->refresh();
         });
     }
@@ -357,10 +478,104 @@ namespace osui
         serumDir_.onTextChange = [this] { osui::UiSettings::get().setSerumDir (serumDir_.getText().trim()); };
         serum2Dir_.onTextChange = [this] { osui::UiSettings::get().setSerum2Dir (serum2Dir_.getText().trim()); };
 
+        for (auto* st : { &vitalState_, &serumState_, &serum2State_ })
+        {
+            st->setFont (osui::labelFont (10.5f));
+            st->setJustificationType (juce::Justification::centredLeft);
+            addAndMakeVisible (st);
+        }
+
+        // Committed edits re-answer the verdict; keystrokes do not. Each edit
+        // changes the roots, which invalidates the scan cache, so refreshing on
+        // onTextChange would run a ~750 ms walk per character typed.
+        auto wireVerdict = [this] (juce::TextEditor& ed)
+        {
+            ed.onReturnKey = [this] { updateLibraryState(); };
+            ed.onFocusLost = [this] { updateLibraryState(); };
+        };
+        wireVerdict (vitalDir_);
+        wireVerdict (serumDir_);
+        wireVerdict (serum2Dir_);
+
+        // Deliberately *not* filled in here.  This overlay is built by
+        // buildPages(), which the editor constructor calls, so answering the
+        // question now would make every plugin instantiation walk the whole
+        // library before the window is even up - for a row that starts hidden.
+        // openSettings() is the only thing that makes the overlay visible, and
+        // that is where the answer belongs.
+
         close_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
         close_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         close_.onClick = [this] { if (onClose != nullptr) onClose(); };
         addAndMakeVisible (close_);
+    }
+
+    // A path can be wrong in a way nothing else reports.  An empty box is fine -
+    // the resolver falls back to the usual Documents location, and the
+    // placeholder says so - but a box with a typo in it looks exactly like a
+    // working one, and the only symptom is a browser with fewer presets in it
+    // than the user expects.  So each box says which of the two it is.
+    //
+    // The verdict is about the folder the box *gets*, which is not the same
+    // question as "does the library resolve".  Every resolver falls back to a
+    // default when the configured path does not, so a typo still leaves a
+    // working library in place - and reporting that library's count next to the
+    // typo would say "fine" about a path that is being ignored, which is the
+    // exact failure this row exists to expose.  Hence: the typed value is
+    // compared against what was actually resolved, and a mismatch is the one
+    // thing that reads as wrong even though a count is available.
+    void SettingsOverlay::updateLibraryState()
+    {
+        const auto roots = ErraSynthAudioProcessor::presetRoots();
+        const auto entries = ErraSynthAudioProcessor::scanPresetLibrary();
+
+        auto verdict = [&roots, &entries] (const juce::String& typed,
+                                           const juce::File& resolved,
+                                           juce::Label& label)
+        {
+            if (typed.isNotEmpty() && juce::File (typed) != resolved)
+            {
+                label.setText ("not found", juce::dontSendNotification);
+                label.setColour (juce::Label::textColourId, osui::kDanger);
+                label.setTooltip ("this path did not resolve, so the default folder is in use");
+                return;
+            }
+
+            for (const auto& r : roots)
+            {
+                if (r.dir != resolved)
+                    continue;
+
+                int n = 0;
+                for (const auto& e : entries)
+                    if (e.library == r.name)
+                        ++n;
+
+                // Words rather than a tick: this row is set in whichever UI face
+                // the theme picked, and a symbol that is not in it renders as a
+                // box - which is worse than no symbol, because it looks like a
+                // broken count.  "0 presets" and "not found" are also honestly
+                // different states: the first folder resolves and is empty.
+                label.setText (juce::String (n) + (n == 1 ? " preset" : " presets"),
+                               juce::dontSendNotification);
+                label.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.55f));
+                label.setTooltip ({});
+                return;
+            }
+
+            label.setText ("not found", juce::dontSendNotification);
+            label.setColour (juce::Label::textColourId, osui::kDanger);
+            label.setTooltip ("no folder resolved, and there is no default to fall back to");
+        };
+
+        // Through the resolvers, so the verdict is about where the box actually
+        // ends up pointing rather than about what was typed into it.
+        verdict (vitalDir_.getText().trim(),
+                 ErraSynthAudioProcessor::vitalPresetsDir(), vitalState_);
+        verdict (serumDir_.getText().trim(),
+                 ErraSynthAudioProcessor::serumPresetsDir(), serumState_);
+        verdict (serum2Dir_.getText().trim(),
+                 ErraSynthAudioProcessor::serum2PresetsDir(), serum2State_);
     }
 
     void SettingsOverlay::paint (juce::Graphics& g)
@@ -416,19 +631,24 @@ namespace osui
 
         libTitle_.setBounds (lib.removeFromLeft (62));
         lib.removeFromLeft (8);
-        // Tag + inner gap is 58; two 12px gaps between the three groups. The
-        // last editor takes whatever is left, so rounding can never overflow.
-        const int cellW = juce::jmax (140, (lib.getWidth() - 58 * 3 - 12 * 2) / 3);
-        auto place = [&] (juce::Label& tag, juce::TextEditor& ed, int w)
+        // Tag 54 + gap 4 + gap 6 + verdict 74 + trailing gap 12 = 150 fixed per
+        // group, and two 12px gaps between the three groups.  The verdict fits
+        // "not found" and a five-digit "12345 presets"; the last editor takes
+        // whatever is left, so rounding can never overflow.
+        const int cellW = juce::jmax (140, (lib.getWidth() - 150 * 3 - 12 * 2) / 3);
+        auto place = [&] (juce::Label& tag, juce::TextEditor& ed,
+                          juce::Label& state, int w)
         {
             tag.setBounds (lib.removeFromLeft (54));
             lib.removeFromLeft (4);
             ed.setBounds (lib.removeFromLeft (w));
+            lib.removeFromLeft (6);
+            state.setBounds (lib.removeFromLeft (74));
             lib.removeFromLeft (12);
         };
-        place (vitalTag_, vitalDir_, cellW);
-        place (serumTag_, serumDir_, cellW);
-        place (serum2Tag_, serum2Dir_, juce::jmax (100, lib.getWidth() - 58));
+        place (vitalTag_, vitalDir_, vitalState_, cellW);
+        place (serumTag_, serumDir_, serumState_, cellW);
+        place (serum2Tag_, serum2Dir_, serum2State_, juce::jmax (100, lib.getWidth() - 150));
     }
 
     // ========================================================================
@@ -2816,6 +3036,10 @@ void ErraSynthEditor::openSettings()
 
     settingsPanel_->setVisible (true);
     settingsPanel_->toFront (true);
+    // Re-answered on open rather than kept fresh in the background: the verdict
+    // depends on folders another program owns, and a library someone installed
+    // while this window was closed should not still read "missing".
+    settingsPanel_->updateLibraryState();
     repaint();
 }
 

@@ -127,18 +127,36 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
 
                 // One scanner for the whole program (scanPresetLibrary): the
                 // browser and this command have to agree on what the library is,
-                // or the AI studies a folder the user cannot see.
-                const auto library = ErraSynthAudioProcessor::scanPresetLibrary();
+                // or the AI studies a folder the user cannot see.  That includes
+                // the foreign roots - a `list` that stopped at our own folder
+                // would hide exactly the presets this command was pointed at.
+                const auto entries = ErraSynthAudioProcessor::scanPresetLibrary();
+                const juce::String only (request.value ("library", std::string()));
 
                 Json files = Json::array();
-                for (const auto& f : library)
+                for (const auto& e : entries)
+                {
+                    if (only.isNotEmpty() && e.library != only)
+                        continue;
+
                     files.push_back (Json {
-                        { "name", ErraSynthAudioProcessor::presetDisplayName (f).toStdString() },
-                        { "path", f.getRelativePathFrom (dir).toStdString() },
-                        { "bytes", (int64) f.getSize() } });
+                        { "name", e.name.toStdString() },
+                        { "library", e.library.toStdString() },
+                        { "path", e.relPath.toStdString() },
+                        { "bytes", (int64) e.file.getSize() } });
+                }
+
+                // Where each root is, so "not installed" and "installed but
+                // pointed somewhere else" can be told apart without a second
+                // command.
+                Json roots = Json::array();
+                for (const auto& r : ErraSynthAudioProcessor::presetRoots())
+                    roots.push_back (Json { { "name", r.name.toStdString() },
+                                            { "dir", r.dir.getFullPathName().toStdString() } });
 
                 Json b;
                 b["dir"] = dir.getFullPathName().toStdString();
+                b["roots"] = roots;
                 b["files"] = files;
                 return reply (b, envelope);
             }
@@ -149,22 +167,78 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 if (name.isEmpty())
                     return fail ("missing 'name'");
 
-                // The library, not lastPresetDir: a name from `list` is a path
-                // relative to the library and means nothing anywhere else.
-                const juce::File library = ErraSynthAudioProcessor::erraSynthPresetsDir();
-                juce::File file = library.getChildFile (name);
-                if (! file.existsAsFile())
+                // Resolved through the same scan the browser and `list` use, so a
+                // name from either one always loads - including a name in a
+                // foreign root, which this command could not reach while it
+                // looked only inside the synth's own folder.
+                //
+                // A caller may spell a preset three ways and the extension is
+                // optional in all three, because `list` reports the display name
+                // without one and the path with one:
+                //
+                //   "Serum 2/Factory/Bass/BA - Deep"          display name
+                //   "Factory/Bass/BA - Deep.SerumPreset"      relative to its root
+                //   "BA - Deep.SerumPreset"                   bare file name
+                //
+                // Comparing the raw strings would make the bare-file-name form
+                // fail for every caller that took the name from `path`, which is
+                // the obvious thing to do.
+                const auto entries = ErraSynthAudioProcessor::scanPresetLibrary();
+                const juce::String bare
+                    = ErraSynthAudioProcessor::stripPresetExtension (name);
+
+                juce::File file;
+                juce::String matchedLibrary;
+
+                for (int pass = 0; pass < 3 && file == juce::File(); ++pass)
                 {
-                    // `list` reports a name without its extension, so accept that
-                    // rather than making every caller reconstruct it.
-                    static const char* kExts[] = { ".fxp", ".SerumPreset", ".vital", ".errasynth" };
-                    for (const char* ext : kExts)
+                    for (const auto& e : entries)
                     {
-                        const juce::File candidate = library.getChildFile (name + ext);
-                        if (candidate.existsAsFile()) { file = candidate; break; }
+                        // Display name, then a path relative to its root, then a
+                        // bare file name - which is ambiguous in principle (two
+                        // packs both ship a "Bass") so it is only a last resort,
+                        // and the list is in name order, which makes even that
+                        // deterministic.
+                        const bool hit = pass == 0 ? e.name.equalsIgnoreCase (name)
+                                       : pass == 1 ? ErraSynthAudioProcessor::stripPresetExtension (e.relPath)
+                                                         .equalsIgnoreCase (bare)
+                                                   : e.name.endsWithIgnoreCase ("/" + bare);
+                        if (hit)
+                        {
+                            file = e.file;
+                            matchedLibrary = e.library;
+                            break;
+                        }
                     }
                 }
-                if (! file.existsAsFile())
+
+                if (file == juce::File() && juce::File::isAbsolutePath (name))
+                {
+                    const juce::File direct (name);
+                    if (direct.existsAsFile())
+                        file = direct;
+                }
+
+                if (file == juce::File())
+                {
+                    // Not in any root: a path relative to the synth's own tree
+                    // still works, which is what this command did before the
+                    // foreign roots existed.
+                    const juce::File library = ErraSynthAudioProcessor::erraSynthPresetsDir();
+                    file = library.getChildFile (name);
+                    if (! file.existsAsFile())
+                    {
+                        // `list` reports a name without its extension, so accept
+                        // that rather than making every caller rebuild it.
+                        for (const auto& ext : ErraSynthAudioProcessor::presetExtensions())
+                        {
+                            const juce::File candidate = library.getChildFile (name + ext);
+                            if (candidate.existsAsFile()) { file = candidate; break; }
+                        }
+                    }
+                }
+
+                if (file == juce::File() || ! file.existsAsFile())
                     return fail ("no such preset: " + name);
 
                 // Same message-thread hop as cmd "import": the load must not
@@ -184,6 +258,9 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 Json b;
                 b["loaded"] = okImport;
                 b["preset"] = processor.engine().getPresetName().toStdString();
+                b["file"] = file.getFullPathName().toStdString();
+                if (matchedLibrary.isNotEmpty())
+                    b["library"] = matchedLibrary.toStdString();
                 b["message"] = processor.lastImportMessage.toStdString();
                 if (! okImport) b["ok"] = false;
                 return reply (b, envelope);
@@ -205,9 +282,19 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
 
                 // Same scanner as the browser and `list`, so a batch study and a
                 // hand-picked one see the same presets in the same order.
-                std::vector<juce::File> files = ErraSynthAudioProcessor::scanPresetLibrary();
-                if ((int) files.size() > limit)
-                    files.resize ((size_t) limit);
+                auto entries = ErraSynthAudioProcessor::scanPresetLibrary();
+
+                // A study of 25 drawn from five thousand should be aimed, so a
+                // root can be named rather than only "whatever sorts first".
+                const juce::String only (request.value ("library", std::string()));
+                if (only.isNotEmpty())
+                    entries.erase (std::remove_if (entries.begin(), entries.end(),
+                                       [&only] (const ErraSynthAudioProcessor::PresetEntry& e)
+                                       { return e.library != only; }),
+                                   entries.end());
+
+                if ((int) entries.size() > limit)
+                    entries.resize ((size_t) limit);
 
                 // Only parameters that differ from their default teach the
                 // model anything, and keeping just those keeps the reply small.
@@ -233,20 +320,21 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 Json scanned = Json::array();
                 {
                     juce::WaitableEvent done;
-                    juce::MessageManager::callAsync ([this, &files, &scanned, &done]
+                    juce::MessageManager::callAsync ([this, &entries, &scanned, &done]
                     {
                         juce::MemoryBlock snapshot;
                         processor.getStateInformation (snapshot);
 
-                        for (auto& f : files)
+                        for (const auto& e : entries)
                         {
-                            if (! processor.importPreset (f))
+                            if (! processor.importPreset (e.file))
                                 continue;
                             Json entry;
                             // The same token `list` calls "name", so a preset is
                             // identified the same way everywhere.  A bare file
                             // name would collide across the library's subfolders.
-                            entry["file"] = ErraSynthAudioProcessor::presetDisplayName (f).toStdString();
+                            entry["file"] = e.name.toStdString();
+                            entry["library"] = e.library.toStdString();
                             entry["preset"] = processor.engine().getPresetName().toStdString();
                             Json diff = Json::object();
                             for (const char* n : kPrint)
