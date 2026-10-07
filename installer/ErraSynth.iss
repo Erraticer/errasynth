@@ -1,6 +1,6 @@
 ; ErraSynth installer script (Inno Setup 6)
 ;
-; Build it with:   bash scripts/pack-installer.sh
+; Build it with:   bash pack-installer.sh          (repo root, not scripts/)
 ; Or by hand:      ISCC.exe /DReleaseDir=<packed release> /DAppVersion=<ver> installer\ErraSynth.iss
 ;
 ; Four decisions are baked in here. They are load-bearing, not style:
