@@ -22,6 +22,14 @@ tools/mcp_in.txt
 tools/mcp_out.txt
 tools/mcp_err.txt
 
+# build outputs of tools/ai_provider_test.ps1: the .ps1 is tracked (it is this
+# layer's only offline regression - see docs/AI_AGENT_KNOWLEDGE.md section 13),
+# the exe it produces is not. Same reason _ws/ was ignored wholesale before the
+# test moved here.
+tools/ai_provider_test.exe
+tools/ai_provider_test.txt
+tools/ai_provider_test_obj/
+
 # ---- editor / OS cruft ----
 .DS_Store
 Thumbs.db

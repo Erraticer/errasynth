@@ -494,8 +494,13 @@ _ws/_ai_live_check.exe          # 只运行
 
 ## 本线遗留 / 未决
 
-0. **`_ws/_ai_provider_test.cpp` 仍在 gitignored 目录**（1500 行 / 377 断言 / 纯离线，
-   本线唯一的 provider 回归网，worktree 重建即丢失）。搬进 `tools/` 与否待定，见上节。
+0. ~~**`_ws/_ai_provider_test.cpp` 仍在 gitignored 目录**（本线唯一的 provider 回归网，
+   worktree 重建即丢失）~~ → ✅ **2026-10-07 已搬进 `tools/ai_provider_test.{cpp,ps1}`**
+   （受跟踪）。两个必须点：① `repoAgentDir()` 靠 `__FILE__` 上溯两级，`tools/` 与 `_ws/`
+   同深度所以**算术没动**（以后挪更深一层会静默失手）；② `.ps1` 编译前先断言
+   `Source/ai/prompts/system.md` 存在，把原来的**静默降级**（跳过全部出货文档断言、
+   照样印 PASS）变成 `ABORT`。挂了手动 target `ErraSynthAgentTests`，不进 `ALL`。
+   详见 `docs/AI_AGENT_KNOWLEDGE.md` §13 P2 与 `docs/AGENT_PITFALLS.md` §8。
 0b. **`sync-workspaces.sh prereqs` 只补 `wasmtime.lib`**，没补
    `third_party/vst2sdk/pluginterfaces/`（有意 gitignore，VST2 SDK 不可再分发）
    ⇒ 新 ws 线编不出 VST 目标。改脚本属冻结范围，**须 main 侧落地**。

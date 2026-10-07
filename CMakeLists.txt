@@ -319,6 +319,37 @@ add_custom_target(ErraSynthAgentDocs
     COMMENT "Validating the AI agent's knowledge documents"
     VERBATIM)
 
+# The AI layer's offline regression: tools/ai_provider_test.cpp, run through
+# tools/ai_provider_test.ps1. It compiles one translation unit with cl.exe from
+# the .ps1 itself - no build tree, no port, no key - so it can run while another
+# line owns the build directory, and it is the only place the provider dialects
+# and the shipped documents are checked without a network.
+#
+# Deliberately NOT in ALL and NOT an add_dependencies of ErraSynth: unlike the
+# validator above it is expensive (a compile plus 400-odd assertions), and being
+# independent of the build tree is the whole point. Run it by hand:
+#
+#     cmake --build <build-dir> --target ErraSynthAgentTests
+#
+# or straight from PowerShell if there is no build tree configured yet.
+#
+# It lives in tools/ rather than the per-line _ws/ scratch so that it travels
+# with Source/ai/** across branches and survives a worktree rebuild. The
+# .ps1 hard-codes the MSVC toolchain it uses (see its $msvc line); update it
+# there when the compiler moves. docs/AI_AGENT_KNOWLEDGE.md section 13 has the
+# reasoning.
+add_custom_target(ErraSynthAgentTests
+    COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+            -File "${ERRA_AGENT_TOOLS_DIR}/ai_provider_test.ps1"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    DEPENDS "${ERRA_AGENT_TOOLS_DIR}/ai_provider_test.cpp"
+            "${ERRA_AGENT_TOOLS_DIR}/ai_provider_test.ps1"
+            ${ERRA_AGENT_DOCS}
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/ai/AgentKnowledge.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/ai/AiProviderProtocol.h"
+    COMMENT "Running the AI provider layer's offline round-trip test"
+    VERBATIM)
+
 # add every subdir of common/synthesis to the include path (vital uses flat includes)
 file(GLOB VITAL_COMMON_DIRS LIST_DIRECTORIES true "${VITAL_SRC}/src/common/*")
 file(GLOB VITAL_SYNTH_DIRS LIST_DIRECTORIES true "${VITAL_SRC}/src/synthesis/*")

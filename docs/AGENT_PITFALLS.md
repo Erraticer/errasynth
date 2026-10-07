@@ -194,16 +194,27 @@ enum 同理：`list` 报 label 字符串（`Soft Clip`、`Notch Blend`、`Bit Cr
 
 ---
 
-## 8. 两条离线验证路径，能看到的范围不一样
+## 8. 三条离线验证路径，能看到的范围不一样
 
 | 脚本 | 编译什么 | 能看到生成表吗 | 证明什么 |
 |---|---|---|---|
-| `_ws/_ai_provider_test.ps1` | `_ai_provider_test.cpp` | ❌ | 协议层的全部决策（340 项断言） |
-| `_ws/_syntax_check_aiPage.py` | `ErraSynthEditor.cpp`，借别的树的命令行 | ❌ | 只证明"没有生成表"那条分支编得过 |
-| `_ws/_probe_embedded.ps1` + `_check_generated.ps1` | 真实 TU，用一次性构建树 | ✅ | **文档真的到达了一个翻译单元** |
+| `tools/ai_provider_test.ps1` | `ai_provider_test.cpp` | ❌ | 协议层的全部决策 + **出货文档的正文**（`ERRA_SYNTH_AGENT_DIR` 钩子直读 `Source/ai`，绕过生成表）。**424 项断言** |
+| `_ws/_syntax_check_tu.py` | `ControlServer_Read.cpp` / `_Write.cpp` / `ErraSynthEditor.cpp` | ❌ | 真 include 了 `ui/AiPage.h` 的 TU 编得过 |
+| `_ws/_probe_embedded.ps1` + `_check_generated.ps1` | 真实 TU，用一次性构建树 | ✅ | **文档真的到达了一个翻译单元**（生成表这条链路本身） |
 
-中间那条**不能**当作"内嵌文档能工作"的证据——它看不到生成表，会静默地只走 `#else`。
-§1 之所以潜伏了那么久，部分原因是离线断言全绿而它测的是另一条分支。
+第 1 条**能看到文档正文但看不到生成表**，第 3 条反过来：只有第 3 条能证明
+"CMake 把 `.md` 变成了编译进 exe 的符号"。两者不可互相替代。
+
+⚠️ **别再用 `_ws/_syntax_check_aiPage.py`**：它编的那个 TU 根本不含 `AiPage.h`，走的是
+`#else` 分支，**是假通过**。真实的单 TU 检查走上面的 `_syntax_check_tu.py`，且必须传
+**真正 `#include "ui/AiPage.h"` 的 TU**（`ErraSynthEditor.cpp` 单独编也不含它）。
+§1 之所以潜伏了那么久，部分原因就是离线断言全绿而它测的是另一条分支。
+
+⚠️ **断言的数字要当真验收据**：第 1 条印 `checks=N pass=N fail=0`，**判据是 `N`，不是
+`RESULT: PASS`**。用陈旧 obj（相对路径编的、`__FILE__` 上溯落空的）跑，`repoAgentDir()`
+返回空 → **跳过全部出货文档断言** → 照样印 PASS 而 `N` 少了 19。`tools/ai_provider_test.ps1`
+现在编译前先断言 `Source/ai/prompts/system.md` 存在，且把源路径 **Resolve-Path 成绝对路径**，
+从源头堵掉这一类。
 
 ---
 
@@ -242,13 +253,14 @@ juce_StandardHeader.h(62): fatal error C1083: 无法打开包括文件: "algorit
 ```bash
 python tools/validate_agent_docs.py --params     # 文档，秒级
 python tools/verify_agent_docs.py                # 校验器自身：16 个坏 fixture，秒级
-powershell -File _ws/_ai_provider_test.ps1        # 协议层，秒级
-powershell -File _ws/_probe_embedded.ps1          # 文档到达 TU，秒级（需 _cmake_probe 已配好）
-powershell -File _ws/_build_probe.ps1 ErraSynth   # 全量，分钟级
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/ai_provider_test.ps1   # 协议层 + 出货文档，秒级
+powershell -NoProfile -ExecutionPolicy Bypass -File _ws/_probe_embedded.ps1      # 文档到达 TU，秒级（需 _cmake_probe 已配好）
+powershell -NoProfile -ExecutionPolicy Bypass -File _ws/_build_probe.ps1 ErraSynth   # 全量，分钟级
 ```
 
 第一条是平时的门；**第二条只在改 `tools/validate_agent_docs.py` 时必须跑**——改了检查规则却
-只跑第一条，会得到一个"通过"而完全不知道规则是否还在生效；第三条改协议层时跑；第四条只在动
+只跑第一条，会得到一个"通过"而完全不知道规则是否还在生效；第三条改协议层或 `Source/ai/**`
+的文档时跑（也可用构建树里的 `cmake --build <dir> --target ErraSynthAgentTests`）；第四条只在动
 了 `AgentKnowledge.h`、生成器或 CMake 接线时跑；第五条是动完这整块之后的最终门。
 
 第二条值得单独说：它把一棵真实 `Source/ai` 复制到临时目录、按 fixture 改坏、走**真实命令行**

@@ -591,9 +591,11 @@ namespace agent
   用户目录里丢一个没有头的 `.md` 进去是很正常的事，它应该仍然能被加载。
 - **`splitScope` 接受 `scope: []`**（空列表）与 `scope: a_*, b_*` 两种写法，C++ 侧与
   `validate_agent_docs.py` 的 `split_scope` 保持一致。
-- **离线测试是 `_ws/_ai_provider_test.cpp`**（含 L2 的合并、文件名即 id、人格守卫、
-  改名热重载四组断言）。⚠️ `_ws/` 被 gitignore，所以它**不在任何版本控制里** ——
-  一条改了 `Source/ai/**` 的支线合并时，带不上它的测试。建议把它挪到受跟踪的路径。
+- **离线测试是 `tools/ai_provider_test.cpp`**（含 L2 的合并、文件名即 id、人格守卫、
+  改名热重载四组断言）。✅ **2026-10-07 已从 `_ws/` 挪进 `tools/`**（受跟踪，`tools/` 在根下
+  一层，与 `validate_agent_docs.py` 的 `ROOT` 同一约定，所以 `repoAgentDir()` 的上溯级数没动）。
+  没挂进 `ALL`：它自带 `cl.exe` 编译、不依赖构建树，是手动 target
+  `ErraSynthAgentTests`（见 `CMakeLists.txt`）。
 
 **nlohmann 3.1.2 注意**：本项目 vendor 的是 3.1.2，**没有 `contains()`**，判键用 `count()`
 （`AiPage.h` 里 `hasKey()` 的由来，即过去那条悬空注释指向的坑）。`AgentKnowledge.h` 本身
@@ -690,7 +692,7 @@ this folder for the format (a small --- header, then the text).
 
 改动落在四个文件：`Source/ai/AgentKnowledge.h`（`mergeById` / `fromUser` / `userLayerFrom` /
 双向失效的 `docs()`）、`Source/PluginProcessor.{h,cpp}`（`erraSynthAgentSkillsDir()` +
-构造期 `agent::setUserDocsDir`）、`_ws/_ai_provider_test.cpp`（+27 断言）。
+构造期 `agent::setUserDocsDir`）、`tools/ai_provider_test.cpp`（+27 断言）。
 
 四条规则（文件名即 id / 用户不能顶替人格 / 递归 / 名字指纹失效）与理由见 §2.1。
 
@@ -698,16 +700,22 @@ this folder for the format (a small --- header, then the text).
 
 | 层 | 结果 |
 |---|---|
-| 离线 | `_ws/_ai_provider_test.cpp` **403/403 PASS**（协议层其余部分一并回归） |
+| 离线 | `tools/ai_provider_test.cpp` **403/403 PASS**（协议层其余部分一并回归） |
 | 构建 | 增量构建 `exit=0`，`error C` / `error LNK` / `warning C` 全 0 |
 | 运行时 · 目录 | 把整个 `Documents\ErraSynth\Agent` 挪走 → 跑一次插件 → `Agent\skills` 被重建（空） |
 | 运行时 · 真到模型 | 放一篇 `user_layer_probe.md` 进该目录 → 用 `_ws/_ai_body_stub.py`（抓请求体的 OpenAI 兼容 stub）+ `ERRA_SYNTH_AI_ENDPOINT` / `ERRA_SYNTH_AI_SEND` 钩子跑装机版 → **请求体的 system message 里，`user_layer_probe` 与三篇出厂文档并列出现** |
 | 运行时 · 文件名即 id | 改名成 `renamed_probe.md` 后再跑 → 索引里跟着变成 `renamed_probe` |
 
-⚠️ **测试文件的归属**：`_ws/_ai_provider_test.cpp` 是这一层唯一的离线回归，而 `_ws/` 在
-`.gitignore` 里。把它的 notes 部分剥掉时（那一半属于 `ws/agent-preset` 那条线）暴露了一个
-结构性问题：**一条改了 `Source/ai/**` 的支线合并时，带不上它自己的测试**。建议把它移到
-受跟踪的路径（`tools/` 或 `tests/`），由 `CMakeLists` 或脚本挂一个 target。
+✅ **测试文件的归属（2026-10-07 已修）**：`ai_provider_test.cpp` 是这一层唯一的离线回归，
+原先放在 `.gitignore` 掉的 `_ws/` 里。这不只是"合并带不上"——`_ws/` 不进任何版本控制，
+`git worktree` 重建或清理未跟踪文件会**直接让它蒸发**（1500 行 / 424 断言 / 本线唯一的
+provider 回归网）。已挪到受跟踪的 `tools/ai_provider_test.{cpp,ps1}`，并挂上手动的
+`ErraSynthAgentTests` target（不进 `ALL`，见 `CMakeLists.txt`）。
+
+搬家的两个必须点，都写进代码注释了：① `repoAgentDir()` 靠 `__FILE__` 上溯两级到 `Source/ai`，
+`tools/` 与 `_ws/` 同深度所以**算术没动**——但以后如果换到更深一层就会静默失手；② `.ps1` 现在
+**编译前先断言 `Source/ai/prompts/system.md` 存在**，把原来的静默降级（跳过全部文档断言、
+照样印 PASS）变成 `ABORT`。
 
 ### P4 — 分发（可选）
 
@@ -722,7 +730,7 @@ this folder for the format (a small --- header, then the text).
 
 | 层 | 验什么 | 怎么验 | P1 状态 |
 |---|---|---|---|
-| 协议（离线） | frontmatter 解析、索引文本、`unknown skill` 错误串 | `_ws/_ai_provider_test.cpp` 加一组纯函数断言 | ✅ 340/340 PASS（原 254，本阶段 +86） |
+| 协议（离线） | frontmatter 解析、索引文本、`unknown skill` 错误串 | `tools/ai_provider_test.cpp` 加一组纯函数断言 | ✅ 340/340 PASS（原 254，本阶段 +86） |
 | 工具 schema | `load_skill` 在 `tools_` 里、参数/required 正确 | 同上，直接断言 JSON | ✅ 含 `loadSkillTool()` 逐字段构造的断言 |
 | 端到端 | stub 返回 `load_skill` 的 tool_call → tool result 是正文 | `_ws/_ai_stub_server.py` 加一条脚本化响应 | ⬜ 未做（见下） |
 | 真实 socket | 同上，走真端口 | `_ws/_ai_live_check.cpp` 加一例 | ⬜ 未做（见下） |
