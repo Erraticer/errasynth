@@ -2571,9 +2571,11 @@ private:
                   Json { { "library", pStr ("serum, serum2, vital or errasynth") },
                          { "path", pStr ("optional subfolder, relative to the library root") } },
                   Json { "library" }),
-            tool ("library_wavetables", "List wavetable files in a library (.wav for "
-                                        "serum, .vitaltable/.wav for vital and "
-                                        "errasynth), recursive.",
+            tool ("library_wavetables", "List wavetable files in a library, recursive. "
+                                        "serum and serum2 match .wav, vital matches only "
+                                        ".vitaltable, and errasynth matches both - so its "
+                                        "one-shots under Samples/ are listed alongside the "
+                                        "tables. Capped at 300 paths.",
                   Json { { "library", pStr ("serum, serum2, vital or errasynth") },
                          { "path", pStr ("optional subfolder, e.g. 'Tables/User' or 'Wavetables'") } },
                   Json { "library" }),
