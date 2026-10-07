@@ -4579,6 +4579,13 @@ namespace osui
         //  up to 988x98 in the detail band. The word is eight capitals, so its
         //  width is the term that leads; the height is the ceiling for a box that
         //  is wide but short.
+        //
+        //  ⚠ Pass the *whole* plotting rectangle. The size is derived from the
+        //  box, so a box that has already been through removeFrom* is smaller
+        //  than it reads: SHIFT's 89x84 card is 11px wide by the time its 78px
+        //  readout column has been taken off, and eight bold capitals in an 11px
+        //  box are invisible rather than merely cramped. That was a real
+        //  regression; the copy it needs is kept in FxShiftView::drawPlot.
         inline void drawBypassed (juce::Graphics& g, juce::Rectangle<float> r)
         {
             const float size = juce::jlimit (9.0f, 15.0f,
@@ -6641,6 +6648,17 @@ namespace osui
             if (r.getWidth() < 60.0f || r.getHeight() < 24.0f)
                 return;
 
+            // Before anything is carved off: `with*` returns a new rectangle but
+            // `removeFrom*` eats the one it is called on, so by the time the
+            // word is drawn below this `r` is the 11px strip left of the readout
+            // column (89 - 78 on the card) and eight capitals have nowhere to
+            // go - the size below is derived from the box, so a tiny box gives a
+            // font at the 9px floor and a word far too wide for it, i.e. nothing.
+            // Keeping a copy is the whole fix; the comment at the call site
+            // saying "centred on the whole rect" was true of the intent and
+            // false of the code.
+            const auto whole = r;
+
             // The readout column is taken off the axis rather than drawn over it:
             // a bar that runs under its own number is a bar whose length cannot
             // be judged, and judging the length is the whole picture.
@@ -6700,12 +6718,13 @@ namespace osui
             }
 
             // Centred on the whole rect rather than on the axis: the axis is the
-            // narrow strip left of the 78px readout column, so a word put there
-            // would be squeezed to nothing. At the middle of the rect it lands
+            // narrow strip left of the 78px readout column, and a word put there
+            // is squeezed to nothing - which is what `r` has become by now, the
+            // reason this passes `whole`. At the middle of the rect it lands
             // between the two lanes (30% and 72% of the height) and therefore
             // touches neither the bars nor the two readouts.
             if (! shown_.running)
-                fxview::drawBypassed (g, r);
+                fxview::drawBypassed (g, whole);
         }
 
     private:
