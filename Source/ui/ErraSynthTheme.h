@@ -46,10 +46,30 @@ namespace osui
     inline const Accent kAccentFx      { oslaf::kFlanger, oslaf::kFlanger2 };
     inline const Accent kAccentReverb  { oslaf::kReverb,  oslaf::kReverb2  };
     inline const Accent kAccentDelay   { oslaf::kDelay,   oslaf::kDelay2   };
-    inline const Accent kAccentDistort { juce::Colour (0xffff8a65), juce::Colour (0xffe64a19) };
+    inline const Accent kAccentDistort { juce::Colour (0xffef5350), juce::Colour (0xffc62828) };
     inline const Accent kAccentEq      { juce::Colour (0xff80cbc4), juce::Colour (0xff00897b) };
     inline const Accent kAccentComp    { juce::Colour (0xffa1887f), juce::Colour (0xff6d4c41) };
     inline const Accent kAccentVoice   { oslaf::kMaster,  oslaf::kMaster2  };
+
+    //  The "FX" family, split into the four colours upstream never gave it.
+    //
+    //  vital assigns one colour per module *family*, and chorus, flanger,
+    //  phaser and the frequency shifter are one family there - so all four
+    //  arrived as the flanger's yellow, and on the pedal strip that put the
+    //  same #ffd740 on five of the ten cards (the fifth being Filter FX). Five
+    //  cards in one colour is not a subtlety at 16px: the lamp, the name plate,
+    //  the frame and the mix bar all carry it, and the strip stops being
+    //  readable across.
+    //
+    //  Split here rather than inside FxPedals' spec table on purpose: the
+    //  source train (ModuleTrain) and the modulation dots resolve their colour
+    //  through accentForName, so a card-local table would have the same effect
+    //  one colour on the FX page and another in the train. One table, one
+    //  answer. The flanger keeps the family colour, because it is the module
+    //  that colour was taken from.
+    inline const Accent kAccentChorus  { juce::Colour (0xff66bb6a), juce::Colour (0xff2e7d32) };
+    inline const Accent kAccentPhaser  { juce::Colour (0xffba68c8), juce::Colour (0xff7b1fa2) };
+    inline const Accent kAccentShift   { juce::Colour (0xff29b6f6), juce::Colour (0xff0277bd) };
 
     // Resolve a control name to its module accent. Longest prefix wins, so
     // "filter_fx_..." does not get caught by "filter_".
@@ -65,9 +85,14 @@ namespace osui
             { "lfo_",        kAccentLfo     },
             { "random_",     kAccentRandom  },
             { "modulation_", kAccentMatrix  },
-            { "chorus_",     kAccentFx      },
+            { "chorus_",     kAccentChorus  },
             { "flanger_",    kAccentFx      },
-            { "phaser_",     kAccentFx      },
+            { "phaser_",     kAccentPhaser  },
+            //  Was missing from this table until 2026-10-07, and the fallback
+            //  below is silent: the frequency shifter's source chip and its
+            //  modulation dots were drawn in the *oscillator's* teal. Adding the
+            //  row is the whole fix - the longest-prefix rule then does the rest.
+            { "frequency_shifter_", kAccentShift },
             { "reverb_",     kAccentReverb  },
             { "delay_",      kAccentDelay   },
             { "distortion_", kAccentDistort },

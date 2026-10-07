@@ -4558,6 +4558,37 @@ namespace osui
                 || engineRawValue (proc, gatePrefix + "on") >= 0.5f;
         }
 
+        //  The word that says a picture is switched out - one helper rather than
+        //  ten, because the font used to be *inherited* and inheritance here was
+        //  the bug:
+        //
+        //    EngineView::paint only sets a font inside its caption branch. The
+        //    card's copy of a picture has its caption turned off (at 89px a
+        //    caption is an ellipsis over the curve), so for six of the views the
+        //    word was drawn in whatever the Graphics happened to default to -
+        //    about 15px - while the detail band's copy, whose caption is on, drew
+        //    it at 9. The compressor's view set 9px itself and was therefore the
+        //    odd one out *on the strip*; the frequency shifter, the flanger and
+        //    the phaser drew no word at all. Four sizes and a missing word, all
+        //    from one unset font.
+        //
+        //  Setting colour and font here makes the word independent of what ran
+        //  before it, and every view that can be switched off calls it.
+        //
+        //  Sized from the box because the box is two sizes: 89x84 on the card and
+        //  up to 988x98 in the detail band. The word is eight capitals, so its
+        //  width is the term that leads; the height is the ceiling for a box that
+        //  is wide but short.
+        inline void drawBypassed (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            const float size = juce::jlimit (9.0f, 15.0f,
+                                             juce::jmin (r.getWidth() * 0.125f,
+                                                         r.getHeight() * 0.20f));
+            g.setColour (osui::kOffText.withAlpha (0.60f));
+            g.setFont (juce::FontOptions (size, juce::Font::bold));
+            g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+        }
+
         inline float liveValue (ErraSynthAudioProcessor& proc, const std::string& gatePrefix,
                                 const std::string& name)
         {
@@ -5314,8 +5345,7 @@ namespace osui
             // where the background one is thin. The word is the final tell.
             if (! shown_.on)
             {
-                g.setColour (osui::kOffText.withAlpha (0.55f));
-                g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+                fxview::drawBypassed (g, r);
                 g.setColour (accent_.base.withAlpha (0.75f));
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
@@ -5520,8 +5550,7 @@ namespace osui
             // way it is thrown.
             if (! shown_.on)
             {
-                g.setColour (osui::kOffText.withAlpha (0.55f));
-                g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+                fxview::drawBypassed (g, r);
                 g.setColour (accent_.base.withAlpha (0.75f));
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
@@ -5757,8 +5786,7 @@ namespace osui
 
             if (! shown_.on)
             {
-                g.setColour (osui::kOffText.withAlpha (0.55f));
-                g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+                fxview::drawBypassed (g, r);
                 g.setColour (accent_.base.withAlpha (0.75f));
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
@@ -6095,9 +6123,7 @@ namespace osui
 
             if (! shown_.running)
             {
-                g.setColour (osui::kOffText.withAlpha (0.60f));
-                g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
-                g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+                fxview::drawBypassed (g, r);
             }
         }
 
@@ -6353,6 +6379,14 @@ namespace osui
                                                         juce::PathStrokeType::rounded));
 
             fxview::drawShaderGrid (g, r);
+
+            // Last, so it sits over the grid. These two views used to say the
+            // bypass in dimming alone - the curve drops to 45% and the grid
+            // stays - which on a comb's flat line is the same picture as "depth
+            // turned down". The word is the same word the other eight pictures
+            // use, at the same size.
+            if (! shown_.running)
+                fxview::drawBypassed (g, r);
         }
 
     private:
@@ -6465,6 +6499,14 @@ namespace osui
                                                         juce::PathStrokeType::rounded));
 
             fxview::drawShaderGrid (g, r);
+
+            // Last, so it sits over the grid. These two views used to say the
+            // bypass in dimming alone - the curve drops to 45% and the grid
+            // stays - which on a comb's flat line is the same picture as "depth
+            // turned down". The word is the same word the other eight pictures
+            // use, at the same size.
+            if (! shown_.running)
+                fxview::drawBypassed (g, r);
         }
 
     private:
@@ -6656,6 +6698,14 @@ namespace osui
                 g.drawText ("both channels", axis.toNearestInt(),
                             juce::Justification::centredTop, false);
             }
+
+            // Centred on the whole rect rather than on the axis: the axis is the
+            // narrow strip left of the 78px readout column, so a word put there
+            // would be squeezed to nothing. At the middle of the rect it lands
+            // between the two lanes (30% and 72% of the height) and therefore
+            // touches neither the bars nor the two readouts.
+            if (! shown_.running)
+                fxview::drawBypassed (g, r);
         }
 
     private:
@@ -6876,8 +6926,7 @@ namespace osui
 
             if (! shown_.on)
             {
-                g.setColour (osui::kOffText.withAlpha (0.55f));
-                g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+                fxview::drawBypassed (g, r);
                 g.setColour (accent_.base.withAlpha (0.75f));
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));

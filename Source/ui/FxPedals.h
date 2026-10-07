@@ -126,8 +126,11 @@ namespace fxpedals
         // the face. The other 3-18 are what the detail band is for.
         //
         // Spelled per effect rather than derived: nine of the ten call it
-        // `_mix` or `_dry_wet`, and the equalizer has no such parameter at all -
-        // its three gains *are* its mix, so its well belongs to the picture.
+        // `_mix` or `_dry_wet`. A null here does not mean "no bar" - every pedal
+        // has a bar - it means the bar is *fixed*, which is the equalizer's
+        // case: it has no such parameter at all, its three gains are its mix,
+        // and it gets a bar reading 100% so that its face is cut like the other
+        // nine. See FxMixBar's second constructor.
         const char* mix;
         // The pedal whose subject is a shape rather than a row of numbers says
         // which picture to build and the filter suffix it is drawn from, and the
@@ -161,22 +164,24 @@ namespace fxpedals
             { "DIST",  "distortion",        "distortion_",        kAccentDistort, distortionLayout,
               "distortion_mix",
               PedalView::shape },
-            { "CHOR",  "chorus",            "chorus_",            kAccentFx,      chorusLayout,
+            { "CHOR",  "chorus",            "chorus_",            kAccentChorus,  chorusLayout,
               "chorus_dry_wet",
               PedalView::band, false, "chorus_", "spread" },
             { "FLAN",  "flanger",           "flanger_",           kAccentFx,      flangerLayout,
               "flanger_dry_wet",
               PedalView::comb },
-            { "PHAS",  "phaser",            "phaser_",            kAccentFx,      phaserLayout,
+            { "PHAS",  "phaser",            "phaser_",            kAccentPhaser,  phaserLayout,
               "phaser_dry_wet",
               PedalView::phaser },
             { "COMP",  "compressor",        "compressor_",        kAccentComp,    compressorLayout,
               "compressor_mix",
               PedalView::compressor },
-            // No mix: an equalizer's three band gains *are* its mix, and vital
-            // gives the module no fourth thing to put here. Its well is the
-            // picture alone, which is the roomiest a picture ever gets on this
-            // page - 89x124 against the 89x84 the other nine have.
+            // No mix parameter: an equalizer's three band gains *are* its mix,
+            // and vital gives the module no fourth thing to put here. It still
+            // gets a bar - a fixed one at 100% - because a face that is cut
+            // differently from the other nine is a face that reads as a
+            // different kind of card. The 124px the picture used to have went
+            // with it; both of them are 84 now.
             { "EQ",    "eq",                "eq_",                kAccentEq,      equalizerLayout,
               nullptr,
               PedalView::sections },
@@ -186,10 +191,10 @@ namespace fxpedals
             { "REV",   "reverb",            "reverb_",            kAccentReverb,  reverbLayout,
               "reverb_dry_wet",
               PedalView::sections, true },
-            { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentFx,      frequencyShifterLayout,
+            { "SHIFT", "frequency_shifter", "frequency_shifter_", kAccentShift,  frequencyShifterLayout,
               "frequency_shifter_dry_wet",
               PedalView::shift },
-            { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFx,      filterFxLayout,
+            { "F.FX",  "filter_fx",         "filter_fx_",         kAccentFilter,  filterFxLayout,
               "filter_fx_mix",
               PedalView::response, false, "filter_fx_", "resonance" },
         };
@@ -298,7 +303,12 @@ namespace fxpedals
     };
 
     // ---- the mix bar --------------------------------------------------------
-    //  The one control an unselected pedal keeps, under its picture.
+    //  The one control an unselected pedal keeps, under its picture - and all
+    //  ten pedals have one now: nine live, and the equalizer's fixed at 100%
+    //  (second constructor below) so that its face is cut the same way as the
+    //  other nine. Without that, the equalizer's picture was the only one on
+    //  the page that ran the full 124px of the well, which read as a different
+    //  kind of card rather than as a card with more picture.
     //
     //  A dial is not an option here, and the arithmetic is what rules it out: a
     //  knob cell spends kKnobLabel 11 on its caption and kKnobValue 12 on its
@@ -341,10 +351,44 @@ namespace fxpedals
             syncFromEngine();
         }
 
+        // The fixed bar: the equalizer's. It has no mix parameter - an
+        // equalizer's three band gains *are* its mix, and vital gives the
+        // module no fourth thing to put here - so this bar is a reading, not a
+        // control, and says so three ways.
+        //
+        // The number is true: 100% wet is what an equalizer is, since there is
+        // nothing to blend the bands against. Only its *editability* would be
+        // the lie, and that is answered by taking the gesture away rather than
+        // by asking the reader to try it - interception off, so no press
+        // reaches the bar and the pedal's own click-to-select passes through it
+        // to the strip, exactly as it does through the picture above.
+        //
+        // Drawn at full strength rather than muted, which is deliberate: a bar
+        // that is the only faint one on the page reads as a bar that is
+        // *disabled*, and this one is not disabled - it is simply not an
+        // input. The tooltip is where the difference is stated.
+        FxMixBar (ErraSynthAudioProcessor& p, juce::Colour accent)
+            : moddrag::ModDropTarget (p, *this, std::string(), accent),
+              proc_ (p), accent_ (accent)
+        {
+            fixed_ = true;
+            min_ = 0.0;
+            max_ = 1.0;
+            value_ = 1.0;
+            default_ = 1.0;
+            setInterceptsMouseClicks (false, false);
+            setTooltip ("EQ has no mix - its three band gains are the mix");
+        }
+
         const std::string& paramName() const { return name_; }
 
         void syncFromEngine() override
         {
+            // The fixed bar has no parameter to poll. It also has no name, so
+            // asking the engine about it would be asking about "".
+            if (fixed_)
+                return;
+
             const double raw = (double) engineRawValue (proc_, name_);
             base_ = raw;
 
@@ -364,6 +408,12 @@ namespace fxpedals
 
         void mouseDown (const juce::MouseEvent& e) override
         {
+            // Unreachable while fixed_ (interception is off), and guarded anyway
+            // so that turning interception back on for some other reason cannot
+            // quietly turn the equalizer's reading into a control.
+            if (fixed_)
+                return;
+
             if (e.mods.isPopupMenu())
             {
                 showMenu (this);
@@ -470,6 +520,11 @@ namespace fxpedals
 
         void apply (double v)
         {
+            // The single choke point every gesture goes through, so the fixed
+            // bar is guarded here rather than at each of its callers.
+            if (fixed_)
+                return;
+
             value_ = juce::jlimit (min_, max_, v);
             proc_.setControlValue (name_, (vital::mono_float) value_);
             repaint();
@@ -483,6 +538,13 @@ namespace fxpedals
         // bar from being the one control on the page with its own arithmetic.
         juce::String readout() const
         {
+            // The fixed bar reads 100%. Spelled with the unit and not through
+            // formatNumber(1.0), because that is the 0.00-1.00 spelling the two
+            // *_mix parameters use and a lone "1.00" under a full bar would be
+            // read as a position on a scale rather than as a state.
+            if (fixed_)
+                return "100%";
+
             if (details_ == nullptr)
                 return formatNumber (value_);
 
@@ -500,6 +562,8 @@ namespace fxpedals
         double min_ = 0.0, max_ = 1.0, default_ = 1.0;
         double value_ = 0.0, base_ = 0.0;
         bool dragging_ = false;
+        // Set by the second constructor only: the bar is drawn, not driven.
+        bool fixed_ = false;
     };
 
     // ---- one pedal ----------------------------------------------------------
@@ -541,8 +605,11 @@ namespace fxpedals
 
             if (spec.layout != nullptr)
             {
-                if (spec.mix != nullptr)
-                    buildMixCell (spec.mix);
+                // All ten pedals get a mix bar, including the equalizer, which
+                // has no mix parameter and gets a fixed one - see FxMixBar's
+                // second constructor. A null spec.mix therefore means "fixed",
+                // not "none".
+                buildMixCell (spec.mix);
 
                 // The group index travels with the cell: the detail band draws a
                 // seam between groups and must not re-derive the boundaries from
@@ -703,14 +770,16 @@ namespace fxpedals
         {
             for (auto* cells : { &cardCells_, &fullCells_ })
                 for (auto& cell : *cells)
-                    hint (cell.comp, on);
+                    if (cell.modulatable)
+                        hint (cell.comp, on);
         }
 
         void setShowInMatrixHandler (const std::function<void()>& fn)
         {
             for (auto* cells : { &cardCells_, &fullCells_ })
                 for (auto& cell : *cells)
-                    matrix (cell.comp, fn);
+                    if (cell.modulatable)
+                        matrix (cell.comp, fn);
         }
 
         void paint (juce::Graphics& g) override
@@ -779,18 +848,22 @@ namespace fxpedals
             plate_ = r.removeFromBottom (kNameH).reduced (3, 2);
             name_.setBounds (plate_);
 
-            // The inset face both children sit in - the picture and, on the
-            // nine pedals that have one, the mix bar. It is the same rectangle
-            // paint() draws the well from, not a second guess at it, so the face
-            // and the frame around it cannot drift apart after a resize.
+            // The inset face both children sit in - the picture and the mix bar.
+            // It is the same rectangle paint() draws the well from, not a second
+            // guess at it, so the face and the frame around it cannot drift
+            // apart after a resize.
             body_ = r.withTrimmedTop (kWellTop).reduced (kWellPad, 0);
 
             // The well, cut in two: the picture above, the mix below. 124 = 84
             // + 6 + 34. The bar takes the bottom because it is the one control
             // that has to be reachable without selecting the pedal first, and a
             // hand aiming at a bar does not care how tall it is - while the
-            // picture is happy at whatever height is left over. On the
-            // equalizer, which has no mix, the picture gets all 124.
+            // picture is happy at whatever height is left over.
+            //
+            // All ten pedals are cut this way, the equalizer included. Its bar
+            // is a fixed 100% reading rather than a control, but the face is the
+            // same face - which is the point: a card that is cut differently is
+            // a card that looks like a different kind of thing.
             auto well = body_;
             if (! cardCells_.empty() && well.getHeight() > kMixH + kMixGap)
             {
@@ -807,6 +880,10 @@ namespace fxpedals
             juce::Component* comp = nullptr;
             SyncCell* sync = nullptr;
             int group = 0;      // which Layout group it came from
+            // False for a cell that has no parameter behind it - the equalizer's
+            // fixed mix bar. Such a cell must not be offered as a modulation
+            // destination by the two walks below.
+            bool modulatable = true;
         };
 
         // ---- the pedal's own vertical budget ---------------------------------
@@ -832,12 +909,25 @@ namespace fxpedals
         // The pedal's one always-on control, built by hand rather than through
         // buildCell: the mix is a bar, not a dial, and a dial in a 34px strip
         // would be 11px across - see FxMixBar.
-        void buildMixCell (const std::string& name)
+        //
+        // A null name builds the fixed bar. It is not cell-like - it has no
+        // parameter, so it is not modulatable and the two walks below must skip
+        // it, or a source dragged in the air would light up the equalizer's bar
+        // with a promise it cannot keep.
+        void buildMixCell (const char* name)
         {
-            if (! hasEngineControl (proc_, name) || detailsFor (name) == nullptr)
-                return;
-            auto* c = new FxMixBar (proc_, name, spec_.accent.base);
-            cardCells_.push_back ({ c, c, -1 });
+            FxMixBar* c = nullptr;
+            if (name == nullptr)
+            {
+                c = new FxMixBar (proc_, spec_.accent.base);
+            }
+            else
+            {
+                if (! hasEngineControl (proc_, name) || detailsFor (name) == nullptr)
+                    return;
+                c = new FxMixBar (proc_, name, spec_.accent.base);
+            }
+            cardCells_.push_back ({ c, c, -1, name != nullptr });
             addAndMakeVisible (c);
         }
 
@@ -974,10 +1064,12 @@ namespace fxpedals
         juce::Label name_;
         juce::Rectangle<int> body_;    // the well, set in resized(), read in paint()
         juce::Rectangle<int> plate_;   // the name plate, same
-        // What the card shows besides the picture: the mix bar, or nothing on
-        // the equalizer. A vector rather than a single pointer so the two
-        // walks that fan out over a pedal's controls (drop hint, show-in-matrix)
-        // cover it without a special case.
+        // What the card shows besides the picture: the mix bar, on all ten -
+        // live on the nine that have a mix parameter, fixed on the equalizer. A
+        // vector rather than a single pointer so the two walks that fan out over
+        // a pedal's controls (drop hint, show-in-matrix) cover it without a
+        // special case; the fixed bar carries modulatable=false and is skipped
+        // by both.
         std::vector<Cell> cardCells_;
         std::vector<Cell> fullCells_;
         juce::OwnedArray<juce::Component> cells_;
