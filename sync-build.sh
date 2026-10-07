@@ -197,12 +197,19 @@ EXE_SRC="$SRC/Standalone/ErraSynth.exe"
 #  the OS which file it was loaded from, and the standalone exe, the VST2 dll
 #  and the VST3 bundle are three different answers - so three Modules folders.
 MODULES_SRC="$SOURCE_TREE/faust/out"
-#  One list, read by the backup, the clear and the copy below.  A second literal
-#  glob anywhere in this file is exactly how a new sidecar type silently stops
-#  shipping - 2026-10-07: .png artwork was added next to the modules and every
-#  install path here still copied only .wasm/.json, so the module loaded and the
-#  picture did not.  Add a type here, once.
-MODULE_EXTS=( wasm json png )
+#  One folder per module, and the whole folder is what ships:
+#
+#      out/color_motion/color_motion.wasm + color_motion.json + color_motion.png
+#
+#  Nothing here enumerates file types any more.  It used to - a list of
+#  extensions read by the backup, the clear and the copy, written on 2026-10-07
+#  because .png artwork was being left behind and modules arrived without a
+#  face.  Copying the folder retires that whole class of bug instead of fixing
+#  one instance of it: the next sidecar type needs no change in this file.
+#
+#  The layout is a contract with the host (Source/ui/UserModulesPage.h scans one
+#  level of folders, and a folder is a module only if it holds a wasm of its own
+#  name), so a module installed here is a module the host will find.
 
 for f in "$VST3_SRC" "$MODULEINFO_SRC" "$VST2_SRC" "$EXE_SRC"; do
   if [ ! -f "$f" ]; then
@@ -221,7 +228,7 @@ done
 # without them rather than refusing the whole sync: everything else is fine, and
 # a build with no factory modules is a valid build.
 MODULES_AVAILABLE=0
-if ls "$MODULES_SRC"/*.wasm >/dev/null 2>&1; then
+if ls -d "$MODULES_SRC"/*/ >/dev/null 2>&1; then
   MODULES_AVAILABLE=1
 else
   echo "WARN: no factory modules in $MODULES_SRC - installing without them." >&2
@@ -287,14 +294,20 @@ backup() { # src -> keeps filename, flattened with a dir tag
   [ -f "$src" ] || return 0
   cp -f "$src" "$BACKUP_DIR/${tag}_$(basename "$src")" && backed_up=$((backed_up+1))
 }
-# Factory modules are a folder, so the file-level helper above cannot see them.
+# Factory modules are a tree of folders, so the file-level helper above cannot
+# see them.  Copied folder by folder, which keeps a module's .wasm, .json and
+# .png together in the backup exactly as they were installed.
 backup_modules() { # dir + tag -> the dated backup keeps the folder as <tag>_Modules
-  local dir="$1" tag="$2" ext
+  local dir="$1" tag="$2" m
   [ -d "$dir/Modules" ] || return 0
   mkdir -p "$BACKUP_DIR/${tag}_Modules"
-  for ext in "${MODULE_EXTS[@]}"; do
-    cp -f "$dir/Modules/"*."$ext" "$BACKUP_DIR/${tag}_Modules/" 2>/dev/null || true
+  for m in "$dir/Modules"/*/; do
+    [ -d "$m" ] || continue
+    cp -r "$m" "$BACKUP_DIR/${tag}_Modules/"
   done
+  # The flat generation that predates the folders, if this install still has it.
+  cp -f "$dir/Modules/"*.wasm "$dir/Modules/"*.json "$dir/Modules/"*.png \
+        "$BACKUP_DIR/${tag}_Modules/" 2>/dev/null || true
   backed_up=$((backed_up+1))
 }
 copy_flat() {
@@ -310,19 +323,34 @@ copy_flat() {
   echo "  -> $dir"
 }
 
-# Factory modules: a folder rather than a fixed file set, so it gets its own
-# helper.  The previous generation is cleared first - a module deleted upstream
-# would otherwise linger and stay loadable, which is worse than a stale one that
-# gets overwritten.  Only the extensions in MODULE_EXTS are touched; anything
-# else in there is not ours to delete.
+# Factory modules are a tree of folders, so the destination is built the same
+# way: every folder that looks like a module is removed, then every module in
+# the source is copied in whole.
+#
+# Two things are deliberately narrow.  The previous generation is cleared by the
+# same rule the host uses (a folder holding a wasm of its own name), so a folder
+# someone else put in there - notes, a scratch copy - is left alone rather than
+# deleted as collateral.  And the flat files of the generation before the folders
+# are removed explicitly, because otherwise they would stay loadable forever and
+# a user would see each module twice.
 install_modules() { # destination folder
-  local dir="$1" ext
+  local dir="$1" m n
   mkdir -p "$dir"
-  for ext in "${MODULE_EXTS[@]}"; do
-    rm -f "$dir"/*."$ext"
-    cp -f "$MODULES_SRC"/*."$ext" "$dir"/ 2>/dev/null || true
+
+  for m in "$dir"/*/; do
+    [ -d "$m" ] || continue
+    n=$(basename "$m")
+    [ -f "$m$n.wasm" ] || continue          # not a module by the host's rule
+    rm -rf "$m"
   done
-  echo "  -> $dir ($(ls "$dir"/*.wasm 2>/dev/null | wc -l | tr -d ' ') factory modules)"
+  rm -f "$dir"/*.wasm "$dir"/*.json "$dir"/*.png
+
+  for m in "$MODULES_SRC"/*/; do
+    [ -d "$m" ] || continue
+    cp -r "$m" "$dir"/
+  done
+
+  echo "  -> $dir ($(ls -d "$dir"/*/ 2>/dev/null | wc -l | tr -d ' ') factory modules)"
 }
 
 for d in "${FLAT_DIRS[@]}"; do
@@ -380,8 +408,9 @@ fi
   printf '  "build_tree": "%s",\n'   "${ERRA_BUILD_TREE:-C:/osb}"
   printf '  "vst3_md5": "%s",\n'     "$(md5sum "$VST3_SRC" | cut -d' ' -f1)"
   # How many factory modules this install carries - the number a bug report
-  # about "the modules tab is empty" needs first.
-  printf '  "factory_modules": %s,\n' "$(ls "$MODULES_SRC"/*.wasm 2>/dev/null | wc -l | tr -d ' ')"
+  # about "the modules tab is empty" needs first.  One per folder, which is the
+  # same thing the host counts when it lists them.
+  printf '  "factory_modules": %s,\n' "$(ls -d "$MODULES_SRC"/*/ 2>/dev/null | wc -l | tr -d ' ')"
   # Who held the slot before this run, if anyone. Lets a later reader see that
   # an install displaced another line rather than being the first one in.
   if [ -n "$OCCUPANT" ] && [ "$OCCUPANT" != "$LINE_NAME" ]; then
@@ -417,21 +446,19 @@ done
 check "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3"
 check "$MODULEINFO_SRC" "$BUNDLE_RES_DIR/moduleinfo.json"
 if [ "$MODULES_AVAILABLE" = 1 ]; then
-  # Read the same list the copy read.  A type that installs but is not checked
-  # here is the one that silently goes missing.
+  # Read the layout the copy read: every file under every module folder, named
+  # by its folder and its own name - not a list of extensions.  A file that
+  # installs but goes unchecked here is precisely the one that goes missing
+  # silently, which is what the artwork did the first time round.
   for d in "${FLAT_DIRS[@]}"; do
-    for ext in "${MODULE_EXTS[@]}"; do
-      for m in "$MODULES_SRC"/*."$ext"; do
-        [ -e "$m" ] || continue
-        check "$m" "$d/Modules/$(basename "$m")"
-      done
+    for m in "$MODULES_SRC"/*/*; do
+      [ -f "$m" ] || continue
+      check "$m" "$d/Modules/$(basename "$(dirname "$m")")/$(basename "$m")"
     done
   done
-  for ext in "${MODULE_EXTS[@]}"; do
-    for m in "$MODULES_SRC"/*."$ext"; do
-      [ -e "$m" ] || continue
-      check "$m" "$BUNDLE_DIR/Modules/$(basename "$m")"
-    done
+  for m in "$MODULES_SRC"/*/*; do
+    [ -f "$m" ] || continue
+    check "$m" "$BUNDLE_DIR/Modules/$(basename "$(dirname "$m")")/$(basename "$m")"
   done
 fi
 
