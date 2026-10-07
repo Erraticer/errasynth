@@ -4271,11 +4271,17 @@ namespace osui
                 g.setColour (accent_.base.brighter (0.7f).withAlpha (0.13f));
                 g.fillPath (band);
 
-                auto mirrored = top;
-                mirrored.applyTransform (
-                    juce::AffineTransform::verticalFlip (w.getCentreY()));
-                g.setColour (accent_.base.brighter (0.35f).withAlpha (0.45f));
-                g.strokePath (mirrored, juce::PathStrokeType (1.0f));
+                // One stroke, deliberately. There used to be a mirrored copy of
+                // this envelope below it, and it was wrong twice over. It was
+                // made with juce::AffineTransform::verticalFlip, whose argument
+                // is a *height* and not a mirror line - its matrix is
+                // {1,0,0, 0,-1,height}, so it reflects about height/2, and
+                // handing it `getCentreY()` (a line) therefore put the copy at
+                // a quarter of the box instead of at the middle. Measured on
+                // d38d032: the stray outline sat 21px under the top of the
+                // picture, drawn across the sample, reading as a symmetric shape
+                // that is not there. And it was never information: the ceiling
+                // and the filled band already say how much is being taken off.
                 g.setColour (accent_.base.brighter (0.35f).withAlpha (0.80f));
                 g.strokePath (top, juce::PathStrokeType (1.2f));
             }
