@@ -73,7 +73,7 @@ faust/
 
 | | 位置 | 谁写 | 说明 |
 |---|---|---|---|
-| **factory** | `<install>/Modules/` | 我们（随安装包） | `pack-release.sh` 用 glob `*.wasm` 拷贝 `faust/out/*`，**没有硬编码清单** ⇒ 新增模块自动进包 |
+| **factory** | `<install>/Modules/` | 我们（随安装包） | `pack-release.sh` 按扩展名 `wasm json png` 拷贝 `faust/out/*`，**没有硬编码清单** ⇒ 新增模块自动进包 |
 | **user** | `Documents\ErraSynth\Modules\` | 用户 / 你自己试 | **同名时 user 覆盖 factory**，UI 上标 `overridden` |
 
 开发期最省事：把 `out/x.wasm` + `out/x.json` 拷进 `Documents\ErraSynth\Modules\`，
@@ -81,6 +81,32 @@ faust/
 
 > ⚠ 必须 **成对**（`.wasm` + `.json`）。扫描只看 `*.wasm`，缺 `.json` 会列出但标"不完整"，
 > 加载时因为不知道 DSP 状态区大小而**拒绝加载**（fail loud，不猜）。
+
+### 2.3 贴图（可选）：与 `.wasm` 同名同目录的 `.png`
+
+MODULES 页每张卡片右侧有一个贴图槽，画的是**模块自己的脸**。它读
+**和 `.wasm` 同名的 `.png`** —— `color_motion.wasm` 配 `color_motion.png`，
+和 `.json` 完全一样的命名规则。所以给模块配图 = 往目录里多放一个文件，
+**不用改 `.dsp`、不用改 `.json`、不用改任何元数据**。
+
+| | 约定 |
+|---|---|
+| 位置 | 与 `.wasm` **同目录同名**（user 目录就是 `Documents\ErraSynth\Modules\<name>.png`） |
+| 格式 | JUCE `ImageFileFormat::loadFrom` 能解的。**PNG 已实测**（1348×272 原样解出，非等比、无预乘问题）；JPEG 同理 |
+| 尺寸 | 槽**高固定 136**，宽度随窗口变（默认窗口下 674）⇒ 按 **高 136 / 宽 ≥ 674** 出图，2x 就是 **272 高** |
+| 缩放 | **cover**：填满槽、保持比例、裁掉溢出。别指望它留白（槽宽跟着窗口走，contain 必然出黑边） |
+| 没有图 | 槽画点阵 + 右下角 `no artwork` —— 是"还没有"，不是"加载失败" |
+| 多一个 `.png` | 无害：扫描器只认 `*.wasm`，不会因此多出一个假模块 |
+
+```
+Documents\ErraSynth\Modules\
+    color_motion.wasm     ← 算法
+    color_motion.json     ← 参数表
+    color_motion.png      ← 脸（可选）
+```
+
+> ⚠ 走 **factory** 目录的模块，贴图要放进 `faust/out/` 才会被 `pack-release.sh`
+> 拷进 `<install>/Modules/`。放别处的话，安装到别人机器上就是"没有脸"。
 
 ---
 
@@ -120,10 +146,27 @@ tap    = button("tap");
 宿主为每个模块位建了固定 8 个调制槽：`user_mod_<位置>_param_<1..8>`
 （位置 1..8 ⇒ 全机 64 槽）。**第 9 个参数起，旋钮能拖、但不能被 LFO/包络驱动。**
 
-→ 想让模块"能被调制出音色"，**参数控制在 ≤ 8 个**，并把最想被调制的量放在**声明顺序的前 8**。
+→ 想让模块"能被调制出音色"，**参数控制在 ≤ 8 个**。
 
-> 声明顺序 = JSON `ui` 里递归摊平后的顺序（不是 `item.index`；`index` 是 DSP 结构体的**内存字节偏移**，
-> 是宿主内部用来找值槽的，跟 UI 顺序无关）。
+> ★ **槽的绑定顺序 = JSON `ui` 递归摊平顺序，而这个顺序不由你写代码的顺序决定。**
+> 实测 3/3（`color_resonator` / `saturator` / `auto_wah`）输出都是**按参数名字母序**：
+>
+> | 源码里写的 | JSON `ui` 实际输出（宿主就用这个顺序） |
+> |---|---|
+> | `root scale decay tone spread mix level bypass` | `bypass` `decay` `level` `mix` `root` `scale` `spread` `tone` |
+> | `drive tone level bypass` | `bypass` `drive` `level` `tone` |
+> | `rate depth q level bypass` | `bypass` `depth` `level` `q` `rate` |
+>
+> 两个后果必须知道：
+>
+> 1. **`bypass` 稳定占掉第 1 个槽**（`b` 开头排最前）—— 一个开/关量白占一个调制位，
+>    实际可用槽只剩 7 个。想避开只能把它改名到字母表末尾（`z_bypass`，难听但有效），
+>    或者让宿主改成**跳过后再绑**（`UserParamInfo::is_bool` 现成，属宿主侧改动）。
+> 2. **"把最想被调制的参数写在前面"做不到。** 想精确控制落位只能靠命名前缀，
+>    或者等宿主支持显式布局（当前没有此机制）。
+>
+> ⚠ `item.index` 是 DSP 结构体的**内存字节偏移**（宿主用它找值槽），**不是** UI 顺序，
+> 别拿它去排格子 —— 实测它也不等于书写顺序。
 
 ### 3.4 `bypass` 必须**真直通**
 
@@ -283,6 +326,7 @@ node tools/render_check.mjs --all
 3. **两份闸门报告**：`node build.mjs --check` 全 OK + `node tools/render_check.mjs <name>` 全 PASS。
 4. 提交（本仓库约定：`feat(modules): <name> —— <一句话>`，正文里写清参数表 + 验收数字 + 踩坑）。
 5. 试听素材（可选的 `.wav`）**不要**提交进仓库 —— 放临时目录即可。
+6. 贴图（可选的 `<name>.png`）—— 想让它成为工厂模块的固定门面，就放进 `out/`（见 2.3）。
 
 > 仓库是 **worktree 结构**：`main` 是主干，各线在 `ws/*` 分支。只动 `faust/` 的话，
 > 与其它线的 C++ 改动天然不冲突（文件集不相交）。
