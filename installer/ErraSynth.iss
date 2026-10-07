@@ -130,6 +130,15 @@ PrivilegesRequiredOverridesAllowed=commandline dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+; Inno's default here is "yes", NOT "auto" - it really does ask which language
+; to use every time there is more than one [Languages] entry, even on a machine
+; whose language it has already identified. So a Chinese user got a language
+; dialog whose only choice was the one already preselected, then a Chinese
+; wizard: one click for nothing.
+; "auto" shows the same dialog only when no entry matches the machine, so the
+; dialog still appears exactly where it earns its keep - on a machine that is
+; neither Chinese nor English, where guessing would be wrong.
+ShowLanguageDialog=auto
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\releases

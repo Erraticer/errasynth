@@ -60,12 +60,18 @@ if [ -n "$MISSING" ]; then
   exit 1
 fi
 
-# The wizard's own two text files live beside the .iss, not in the release: the
+# The wizard's own text files live beside the .iss, not in the release: the
 # licence page is a short notice rather than the 35 KB GPLv3 text, and the README
 # that lands in the install folder is written for someone who already installed.
 # A missing one is a broken checkout, not a broken release.
+# Each one is listed in both languages, because [Languages] names a different file
+# per language: shipping only the English pair builds fine and then hands a
+# Chinese user English text, which is the failure this guard exists to catch.
 ASSETS_MISSING=""
-for f in "installer/LICENCE-NOTICE.txt" "installer/README-installed.txt"; do
+for f in "installer/LICENCE-NOTICE.txt" "installer/README-installed.txt" \
+         "installer/LICENCE-NOTICE.zh-CN.txt" "installer/README-installed.zh-CN.txt" \
+         "installer/ChineseSimplified.isl" \
+         "resources/branding/ErraSynth.ico" "resources/branding/ErraSynth.png"; do
   [ -e "$ROOT/$f" ] || ASSETS_MISSING="$ASSETS_MISSING\n  $f"
 done
 if [ -n "$ASSETS_MISSING" ]; then
@@ -88,7 +94,12 @@ SUFFIX=""
 case "$BASE" in *_dirty) SUFFIX="_dirty" ;; esac
 
 OUT_DIR="$ROOT/releases"
-OUT_NAME="ErraSynth_Setup_v${VERSION}${SUFFIX}"
+# The commit goes in the filename. Inno takes one fixed output name per run, so
+# without it every build silently overwrote releases/ErraSynth_Setup_v0.4.0.exe
+# and the only copy of a shipped installer was the one on whatever desktop it had
+# been sent to. Name the file after the tree it came from and the history keeps
+# itself.
+OUT_NAME="ErraSynth_Setup_v${VERSION}_${HASH}${SUFFIX}"
 
 echo "release:  $BASE"
 echo "version:  $VERSION   commit: $HASH"
