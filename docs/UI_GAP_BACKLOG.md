@@ -441,6 +441,7 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 
 现状：10 个踏板，顶栏是真实信号顺序（读 `effect_chain_order`，拖拽改写），每踏板一个 LED 开关。
 面是**一张图 + 一条 MIX**（168px，见下面那一节），下面的**细节带**（125px）装选中踏板的整个 Layout（`c608a44`）；
+十张卡**各有自己的色相**、EQ 那条 MIX 是**固定 100%**（两者同属 `9ef728c`，2026-10-07，见下面「三个色相 + 一条假条 + 一个字号」那一节）；
 带图的踏板（`view != none`，见 F-1a/F-1b/F-1e/F-1f/F-1g/F-1d-1/F-1d-2）先按 `kCellMaxW = 96` 封顶格宽，
 右侧让出的宽度**不是常数**：`viewW = 988 − gridW − 6`，`gridW = capped × cols + 4 × (cols − 1)`，
 `cw = (988 − 4 × (cols − 1)) / cols`（`FxPedals.h:795-835`，`988` 是 1036 扣掉 44px 名牌再左右各让 2，
@@ -558,6 +559,79 @@ EQ 最差 **0.8px**（533/571 列）、REV **0.7px**（395/421）、DIST **1.7px
 在钟形 Q≈4.75 的斜坡上就是 1.8dB；**y 反过来不能**用画出来的 0dB 线，因为 `drawHorizontalLine((int) yForDb(...))`
 是**先取整到逻辑像素再乘 DPI**（`Visualisers.h:5272`）—— 真 0dB 在 64.1 物理 px，取整后落 63.1，
 **实测在 62–63**（高约 1.5px），拿它标定会把对的曲线判成错的。
+
+---
+
+### ★★ 2026-10-07 三个色相 + 一条假条 + 一个字号（`9ef728c`，erra 逐项拍板）
+
+三件事都是 erra 看图提出来的，都落在同一张条带上。**决策是 erra 做的**：EQ 那条要「满强度但拖不动」（不是压暗），配色要「连 `ErraSynthTheme.h` 的表一起改」（全应用一致），BYPASSED 要「十张都画统一字」。
+
+#### 1 配色：五张卡共用一个黄 → 十个色相
+
+`kAccentFx` = `oslaf::kFlanger` = **`#ffd740`**，被 **5 张**卡共用（CHOR / FLAN / PHAS / SHIFT / F.FX）。
+根因不是配错：vital **每模块家族只给一个颜色**，而 chorus / flanger / phaser / frequency_shifter 在它那里同属一族，所以四张卡进来时就是 flanger 的黄。灯（16px）、名牌底、边框、MIX 条**四处都带这个色** ⇒ 16px 上分不出谁是谁。
+
+| 卡 | 旧 | 新 | 依据 |
+|---|---|---|---|
+| DIST | `#ff8a65` 橙 | **`#ef5350` 红** | 削波=红；把橙位腾出来 |
+| F.FX | `#ffd740` 黄 | **`#ffb74d` 琥珀**（= `kAccentFilter`） | **顺手修掉一处已有不一致**：`accentForName` 表里 `filter_fx_` 一直给橙、卡上却是黄 |
+| FLAN | `#ffd740` | **保留黄** | 它就是这个颜色的来源（上游 flanger） |
+| CHOR | `#ffd740` | `#66bb6a` 绿 | |
+| PHAS | `#ffd740` | `#ba68c8` 兰紫 | ⚠ 与 `kAccentMatrix` 的 base 同值（巧合）。两者不同屏（矩阵不在 FX 页），先留着 |
+| SHIFT | `#ffd740` | `#29b6f6` 天蓝 | |
+| COMP / EQ / DELAY / REV | — | 不变 | 棕 / 青 / 粉 / 蓝紫本来就唯一 |
+
+**★ 拆在 `ErraSynthTheme.h` 而不是 `FxPedals` 的 spec 表里，是这次的关键决定**：`accentForName()`（`ErraSynthTheme.h:56`）是**共享解析器**，源列车（`ModuleTrain.h:788`）与调制源取色（`ErraSynthEditor.cpp:1821`）都走它。只改卡上的表 ⇒ 同一个效果「FX 页一个色、列车里另一个色」。一张表，一个答案。
+
+**★ 顺手修掉一个静默兜底**：`accentForName` 的表里**根本没有 `frequency_shifter_` 这一行**（而 `ErraSynthEditor.cpp:1271` 把它当调制源列着，标签 "Freq Shifter"），于是它落到 `best = kAccentOsc` 的兜底分支 ⇒ **频移器这个源在列车和调制点上一直画成振荡器的青色**。加一行即修好（最长前缀规则接管）。**兜底不报错，只给错答案** —— 这张表以后再加模块时记得同一次改两处。
+
+#### 2 EQ 的固定 MIX 条：让它的脸和另外九张一样切
+
+均衡器没有 mix 参数（三个 band gain 就是它的 mix），此前它的**图独占井里 124px**，是十张里唯一切法不同的一张。一张切法不同的卡看起来是**另一种卡**，而不是「一张图更大的卡」——器主原话是「这样样式可以和其他的保持一致」。
+
+做法：`FxMixBar` 加**第二个构造函数**（`FxMixBar(proc, accent)`）而不是新写一个类 ——
+值锁 `1.0`、读数 `"100%"`、**`setInterceptsMouseClicks(false,false)`**（所以按压穿过去给踏板选中，和上面那张图一样，井仍然整块可点）、不给拖拽光标。
+`apply()` 是**所有手势唯一的写口**，固定那条在这里挡一次就够（不在每个调用点各挡一次）；`syncFromEngine()` 直接 return（它连参数名都是空的）。
+
+**画满强度而不是压暗，是 erra 选的（B 案）**，理由也记在这儿：一条比谁都淡的条读起来像 *disabled*，而它不是 disabled，它只是**不是输入**。区别写在 tooltip 里（`"EQ has no mix - its three band gains are the mix"`）。数字本身是真的 —— 100% wet 就是一个均衡器，没有东西可以拿来和它混。
+
+⚠ **`mix == nullptr` 的语义变了**：以前是「没有条」，现在是「**条是固定的**」。`PedalSpec::mix` 的注释、`buildMixCell(nullptr)`、`resized()` 的注释都跟着改了。
+⚠ **它不是调制目标**（名字是空串 ⇒ `isDestination()` 恒假），所以 `Cell` 加了 `modulatable` 标记，**drop hint 与 show-in-matrix 两条遍历都跳过它** —— 否则拖一个源在空中会让均衡器这条亮起来，许一个它兑现不了的愿。
+
+#### 3 BYPASSED 的字号原来靠**继承**：四个字号加一个缺席
+
+| 卡 | 视图 | 改前 | 改后 |
+|---|---|---|---|
+| CHOR / DELAY | `FxBandResponseView` | 字 ~15px（继承） | 11.1px |
+| **COMP** | `FxCompressorView` | **字 9px bold（自己设的）** | 11.1px |
+| DIST | `FxDistortionView` | ~15px（继承） | 11.1px |
+| EQ / REV | `FxSectionStackView` | ~15px（继承） | 11.1px |
+| F.FX | `FilterResponseView` | ~15px（继承） | 11.1px |
+| **FLAN / PHAS / SHIFT** | `FxCombView` / `FxPhaserView` / `FxShiftView` | **没有字** | 11.1px |
+
+**根因一条**：`EngineView::paint` 只在 `if (captionVisible_ && caption_.isNotEmpty())` **分支内**才 `setFont(FontOptions(9.0f, bold))`（`Visualisers.h:120`），然后才 `drawPlot(g, plot_)`。
+⇒ 卡里那份视图 `setCaptionVisible(false)`（89px 放不下 caption，丙 的改动）⇒ **分支不走** ⇒ 那个字画在 `Graphics` 的默认 ~15px 上；
+⇒ 详情带那份 caption 开着 ⇒ 9px —— **同一张图，选中前后字会变大小**；
+⇒ `FxCompressorView` 自己 `setFont(9px bold)`（`Visualisers.h:6099`），于是它是条带上唯一"小一号"的那张。
+
+**修法**：加 `fxview::drawBypassed(g, r)`（`Visualisers.h`，紧跟 `fxview::running`）—— **显式设色（`kOffText` α 0.60）与字号，不再继承**，并按框缩放：
+
+```
+size = jlimit(9, 15, jmin(r.getWidth() * 0.125, r.getHeight() * 0.20))
+```
+
+卡 89×84 ⇒ **11.1px**（原来的 ~15px 占卡宽 **83%**，几乎是撑满的）；详情带（586 宽）⇒ 封顶 15px。
+**宽度项领跑**是因为这个字是八个大写字母，宽度才是它要装进去的量；高度项是"宽而扁"的框的天花板。
+八个视图（覆盖全部十张卡）都换成它；FLAN/PHAS/SHIFT 在**曲线与网格之后**补画。
+⚠ SHIFT 那条**居中在整块上、不是轴上**：轴是 78px 读数栏左边那条窄缝（89−78=11px），字放那儿会被压没；居中落在两个字道（30% 与 72% 高）之间，**既不碰条也不碰两个读数**（算过再画，不是试出来的）。
+
+**验收**（三个都记下来，因为都是"看像素"的判据）：
+- 全关一张（控制口把十个 `*_on` 全写 0，20/20 `ok: True`）：**十张卡都有 BYPASSED，且一样大**；EQ 底下是**满条 + `MIX 100%`**，井不再独占 124。
+- 全开一张（十个 `*_on` 全写 1）：**十个色相两两可分**，灯 / 名牌底 / 边框 / MIX 条四处同色。
+- `_ws/_fx_bp2_probe.py` 出图；`_bp2_strip_alloff.png` / `_bp2_strip_allon.png` / `_bp2_eq_card.png` / `_bp2_comp_delay.png` 在 `_ws/shots_fx/`。
+
+**四步**：单 TU 语法检查 `ErraSynthEditor` exit=0 / errorC=0（不占构建树）；三目标串行 `exit=0 errorC=0 errorLNK=0` 且三份都有 `Linking`；sync `exit=0`（放后台，2m29s —— 前台 120s 会被 SIGTERM，技能 6.113）三目的地与构建树**逐字节一致**、`INSTALLED.json` = `head 9ef728c / dirty false`；pack `releases/ErraSynth_v0.4.0_9ef728c_2026-10-07`；`_acceptance.py --skip-fxp` **PASS (2/2) controls=850 engineParams=872**（controls 数与上一版相同 —— 没加参数，符合预期）。
+⚠ 行尾按字节查过：三个改动文件 CRLF 计数与 HEAD 一致（技能 6.115 的常规动作）。
 
 ---
 
