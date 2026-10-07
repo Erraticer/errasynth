@@ -1,8 +1,10 @@
 #include "ErraSynthEditor.h"
 #include "../ErraTrace.h"           // which teardown step froze the host
+#include <cmath>
 #include "AiPage.h"
 #include "FxPedals.h"
 #include "ImportReport.h"
+#include "ModDrag.h"                // osui::moddrag::trace - the drag trail, and the mascot's
 #include "UserModulesPage.h"
 #include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
 #include "WavetableEditorPage.h"      // O-1d: the page a double click opens
@@ -13,6 +15,380 @@
 // ============================================================================
 namespace osui
 {
+    // ========================================================================
+    //  The mascot
+    // ========================================================================
+    namespace
+    {
+        constexpr int kMascotSize = 120;    // the window, square
+        constexpr int kCloseBox   = 16;     // the x, top-right, hover only
+        constexpr int kBpmStrip   = 20;     // the readout along the bottom
+
+        // Where a window with no remembered place goes: inside the bottom-right
+        // of the primary display, clear of the taskbar and inset from the corner
+        // so it does not look glued to the edge of the screen.
+        juce::Rectangle<int> defaultMascotBounds (int size)
+        {
+            const auto* primary = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+            const auto area = primary != nullptr ? primary->userArea
+                                                 : juce::Rectangle<int> (0, 0, 1280, 720);
+            return { area.getRight() - size - 32, area.getBottom() - size - 48, size, size };
+        }
+    }
+
+    MascotBody::MascotBody (ErraSynthAudioProcessor& proc) : proc_ (proc)
+    {
+        // Nothing in this window ever wants the keyboard: a plugin window that
+        // takes focus while someone is playing a MIDI keyboard swallows the
+        // notes they are playing, and this one is up the entire time.
+        setWantsKeyboardFocus (false);
+        startTimerHz (30);
+    }
+
+    MascotBody::~MascotBody()
+    {
+        stopTimer();
+    }
+
+    juce::Rectangle<int> MascotBody::closeButtonArea() const
+    {
+        return { getWidth() - kCloseBox - 5, 5, kCloseBox, kCloseBox };
+    }
+
+    void MascotBody::timerCallback()
+    {
+        // The host's song position in quarter notes. A stopped host keeps
+        // reporting the same number, so "did this number move since the last
+        // tick" is the playing test - and the only one that works whether or not
+        // the host bothers to expose a flag saying so.
+        const double ppq = proc_.uiPpq();
+
+        if (std::abs (ppq - lastPpq_) > 1.0e-9)
+        {
+            moving_ = true;
+            lastPpq_ = ppq;
+            // fmod of the host's own position, not a counter incremented here.
+            // A counter drifts away from the music within a bar and no amount
+            // of tuning brings it back, because the host is the one keeping
+            // time and the host is what moves.
+            beatPhase_ = ppq - std::floor (ppq);
+        }
+        else
+        {
+            moving_ = false;
+            // Free-running while stopped, and deliberately not tied to the bpm:
+            // with the transport stopped there is no beat to be on, and a breath
+            // locked to a stopped clock would read as broken rather than idle.
+            idlePhase_ = std::fmod (idlePhase_ + 1.0 / 30.0 / 2.6, 1.0);
+        }
+
+        // A screenshot can only say where the character is. It cannot say which
+        // beat that was or whether the host had anything to do with it - and
+        // "it moved" and "it moved to the host's beat" are different claims.
+        // So the mascot writes down the beat it believes it is on, and the
+        // number that beat was read from. One line every half second, and one
+        // immediately whenever the state flips, because "it stopped following
+        // the host" is the event worth having and a fixed cadence would date it
+        // only to the nearest half second.
+        if (moving_ != lastMoving_ || beatTicks_++ % 15 == 0)
+            osui::moddrag::trace ("mascot beat ppq " + juce::String (ppq, 4)
+                                  + "  phase " + juce::String (beatPhase_, 3)
+                                  + "  moving " + juce::String (moving_ ? 1 : 0)
+                                  + "  bpm " + juce::String (proc_.uiBpm(), 2)
+                                  // A timestamp, because the alternative is
+                                  // deriving the rate from the tick cadence -
+                                  // and a JUCE timer is not a clock, so that
+                                  // derivation was off by ~5% and looked like
+                                  // the tempo was wrong when it was not.
+                                  + "  ms " + juce::String (juce::Time::getMillisecondCounterHiRes(), 1));
+
+        lastMoving_ = moving_;
+
+        repaint();
+    }
+
+    void MascotBody::paint (juce::Graphics& g)
+    {
+        const auto card = getLocalBounds().toFloat().reduced (0.5f);
+
+        // An opaque rounded panel rather than a transparent window. A see-through
+        // top-level window has to have its alpha arranged with the peer, and that
+        // is a cost on every repaint - which for a window that is up all the time
+        // is a permanent tax. The character also needs something to be seen
+        // against.
+        g.setColour (osui::kWidgetBg);
+        g.fillRoundedRectangle (card, 10.0f);
+        g.setColour (osui::kBody.withAlpha (0.4f));
+        g.drawRoundedRectangle (card, 10.0f, 1.0f);
+
+        auto stage = getLocalBounds().reduced (6, 6);
+        auto readout = stage.removeFromBottom (kBpmStrip);
+
+        // One beat of sine: zero at the beat itself and one halfway through.
+        // That is the shape of a step - down on the beat, up between beats.
+        const float hop = moving_
+                            ? std::sin ((float) beatPhase_ * juce::MathConstants<float>::pi)
+                            : 0.0f;
+        // A stopped window still breathes, slowly, so it does not read as frozen
+        // - which on a plugin usually means crashed.
+        const float breath = moving_
+                                ? 1.0f
+                                : 1.0f + 0.035f * std::sin ((float) idlePhase_
+                                                            * juce::MathConstants<float>::twoPi);
+
+        // Squash and stretch, keeping the volume roughly: shorter means wider.
+        const float bodyW  = (float) stage.getWidth()  * 0.42f * (1.0f + 0.16f * (1.0f - hop));
+        const float bodyH  = (float) stage.getHeight() * 0.46f * (0.86f + 0.20f * hop) * breath;
+        const float cx     = (float) stage.getCentreX();
+        const float ground = (float) stage.getBottom() - 5.0f;
+        const float lift   = hop * 10.0f;
+
+        // Feet first, so the body sits on them rather than over them.
+        g.setColour (osui::kAccentVoice.base.withAlpha (0.7f));
+        {
+            const float footW = bodyW * 0.26f;
+            const float footY = ground - lift - 2.5f;
+            g.fillRoundedRectangle (cx - bodyW * 0.30f - footW * 0.5f, footY, footW, 3.5f, 1.75f);
+            g.fillRoundedRectangle (cx + bodyW * 0.30f - footW * 0.5f, footY, footW, 3.5f, 1.75f);
+        }
+
+        const juce::Rectangle<float> body (cx - bodyW * 0.5f,
+                                           ground - lift - bodyH - 4.0f,
+                                           bodyW, bodyH);
+        g.setColour (osui::kAccentVoice.base);
+        g.fillRoundedRectangle (body, bodyW * 0.34f);
+
+        // The only expression there is: the eyes close as it lands, so a running
+        // window and a stopped one are two different pictures.
+        const float eyeW = bodyW * 0.17f;
+        const float eyeH = bodyH * (moving_ ? (0.09f + 0.17f * (1.0f - hop)) : 0.19f);
+        const float eyeY = body.getY() + bodyH * 0.30f;
+        g.setColour (osui::kPageBg);
+        g.fillRoundedRectangle (cx - bodyW * 0.20f - eyeW * 0.5f, eyeY, eyeW, eyeH, eyeW * 0.5f);
+        g.fillRoundedRectangle (cx + bodyW * 0.20f - eyeW * 0.5f, eyeY, eyeW, eyeH, eyeW * 0.5f);
+
+        // The readout. It is here because "the synth can read the host's tempo"
+        // is otherwise a claim rather than an observation - this makes it a
+        // number you can watch move when you drag the tempo in the host.
+        const double bpm = proc_.uiBpm();
+        g.setColour (osui::kBody.withAlpha (0.7f));
+        g.setFont (osui::labelFont (10.5f));
+        g.drawText (bpm > 0.0 ? juce::String (bpm, 1) + " BPM" : juce::String ("no host"),
+                    readout, juce::Justification::centred);
+
+        // The close affordance, and only while the pointer is in the window: a
+        // permanent x on a character would make it a dialog about a character.
+        if (closeHot_)
+        {
+            const auto box = closeButtonArea().toFloat();
+            g.setColour (osui::kPageBg.withAlpha (0.85f));
+            g.fillRoundedRectangle (box, 4.0f);
+            g.setColour (osui::kBody);
+            g.drawLine (box.getX() + 5.0f, box.getY() + 5.0f,
+                        box.getRight() - 5.0f, box.getBottom() - 5.0f, 1.5f);
+            g.drawLine (box.getRight() - 5.0f, box.getY() + 5.0f,
+                        box.getX() + 5.0f, box.getBottom() - 5.0f, 1.5f);
+        }
+    }
+
+    void MascotBody::mouseDown (const juce::MouseEvent& e)
+    {
+        if (e.mods.isPopupMenu())
+            return;                     // the menu opens on mouse-up
+
+        if (closeHot_ && closeButtonArea().contains (e.getPosition()))
+        {
+            osui::moddrag::trace ("mascot close click pt " + juce::String (e.getPosition().x) + " "
+                         + juce::String (e.getPosition().y));
+            if (onCloseRequest != nullptr)
+                onCloseRequest();
+            return;
+        }
+
+        // Screen coordinates, not local ones. The window moves under the pointer
+        // while it is being dragged, so a local offset would be measured from a
+        // different origin every frame and the window would run away from the
+        // cursor. Screen coordinates are the one frame of reference that does
+        // not move.
+        dragFrom_ = e.getScreenPosition();
+        if (auto* top = getTopLevelComponent())
+            windowAt_ = top->getPosition();
+    }
+
+    void MascotBody::mouseDrag (const juce::MouseEvent& e)
+    {
+        if (e.mods.isPopupMenu())
+            return;
+
+        if (auto* top = getTopLevelComponent())
+            top->setTopLeftPosition (windowAt_ + (e.getScreenPosition() - dragFrom_));
+    }
+
+    void MascotBody::mouseUp (const juce::MouseEvent& e)
+    {
+        if (e.mods.isPopupMenu())
+        {
+            // The way back from a window dragged somewhere out of reach. It
+            // belongs on the window itself rather than in a preference, because
+            // the moment you need it is the moment you cannot reach the thing it
+            // would move.
+            juce::PopupMenu menu;
+            menu.addItem (1, "Put it back");
+            menu.addItem (2, "Hide the mascot");
+
+            juce::Component::SafePointer<MascotBody> safe (this);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                                [safe] (int result)
+                                {
+                                    if (safe == nullptr)
+                                        return;
+                                    if (result == 1 && safe->onResetPosition != nullptr)
+                                        safe->onResetPosition();
+                                    else if (result == 2 && safe->onCloseRequest != nullptr)
+                                        safe->onCloseRequest();
+                                });
+            return;
+        }
+
+        // Once per drag rather than once per frame: moved() fires on every frame
+        // of a drag and each one would rewrite settings.json.
+        if (auto* window = dynamic_cast<MascotWindow*> (getTopLevelComponent()))
+            window->savePosition();
+    }
+
+    void MascotBody::mouseMove (const juce::MouseEvent& e)
+    {
+        const bool wasHot = closeHot_;
+        const bool hot = closeButtonArea().contains (e.getPosition());
+
+        if (hot != closeHot_)
+        {
+            closeHot_ = hot;
+            repaint();
+        }
+
+        // The x only exists while the pointer is in the window, and "it never
+        // appears" has three causes a screenshot cannot tell apart: the move
+        // never arrived, it arrived at another point, or it arrived here and the
+        // hit test said no. Only the last of those is a bug in the hit test, so
+        // the trail has to carry the misses too - logging only the hits omits
+        // exactly the two cases worth looking at. Bounded, and with
+        // ERRA_SYNTH_TRACE_DRAG unset none of it runs.
+        if (hot != wasHot || movesLogged_++ < 24)
+            osui::moddrag::trace ("mascot move pt "
+                                  + juce::String (e.getPosition().x) + " "
+                                  + juce::String (e.getPosition().y)
+                                  + "  box " + closeButtonArea().toString()
+                                  + "  hot " + juce::String (hot ? 1 : 0));
+    }
+
+    void MascotBody::mouseEnter (const juce::MouseEvent& e)
+    {
+        osui::moddrag::trace ("mascot enter pt " + juce::String (e.getPosition().x) + " "
+                     + juce::String (e.getPosition().y) + "  size "
+                     + juce::String (getWidth()) + "x" + juce::String (getHeight())
+                     + "  box " + closeButtonArea().toString());
+    }
+
+    void MascotBody::mouseExit (const juce::MouseEvent&)
+    {
+        osui::moddrag::trace ("mascot exit");
+
+        if (closeHot_)
+        {
+            closeHot_ = false;
+            repaint();
+        }
+    }
+
+    juce::Rectangle<int> MascotWindow::restoredBounds (int size)
+    {
+        const int x = osui::UiSettings::get().mascotX();
+        const int y = osui::UiSettings::get().mascotY();
+
+        if (x >= 0 && y >= 0)
+        {
+            const juce::Rectangle<int> remembered (x, y, size, size);
+
+            // A remembered position is only usable if it still lands on a screen
+            // that is plugged in. Undocking a laptop, or unplugging the second
+            // display, would otherwise park the window somewhere no user can
+            // reach - and a window with no title bar cannot be dragged back, so
+            // it would be gone for good rather than merely misplaced.
+            const auto* display = juce::Desktop::getInstance().getDisplays()
+                                      .getDisplayForRect (remembered);
+            if (display != nullptr)
+            {
+                const auto visible = display->userArea.getIntersection (remembered);
+                if (visible.getWidth() >= 48 && visible.getHeight() >= 48)
+                    return remembered;
+            }
+        }
+
+        return defaultMascotBounds (size);
+    }
+
+    MascotWindow::MascotWindow (ErraSynthAudioProcessor& proc)
+        // Four arguments, not five: this JUCE's DocumentWindow has no
+        // nativeTitleBar parameter, and it does not need one - the title bar is
+        // taken off below, and the window is the same either way.
+        : juce::DocumentWindow ("ErraSynth Mascot",
+                                juce::Colours::transparentBlack,
+                                0,        // no title bar buttons
+                                true)     // add it to the desktop
+    {
+        // A bare window: no title bar to drag, no buttons to close. Both are
+        // rebuilt inside the body, because the frame is not what this window is
+        // for - it is a character sitting on the desktop, and a title bar would
+        // make it a dialog about a character.
+        setTitleBarHeight (0);
+        setResizable (false, false);
+        setOpaque (true);
+        setWantsKeyboardFocus (false);
+
+        body_ = new MascotBody (proc);
+        body_->onCloseRequest  = [this] { if (onCloseRequest != nullptr) onCloseRequest(); };
+        body_->onResetPosition = [this]
+        {
+            setBounds (defaultMascotBounds (kMascotSize));
+            savePosition();
+        };
+        setContentOwned (body_, false);
+
+        setBounds (restoredBounds (kMascotSize));
+
+        // Over everything, the host's own window included. That is the whole
+        // difference between this and an overlay: an overlay is inside the
+        // editor and goes behind the moment the editor does.
+        setAlwaysOnTop (true);
+        setVisible (true);
+    }
+
+    MascotWindow::~MascotWindow()
+    {
+        // The last chance to remember where it was: the host can tear the editor
+        // down without the user having dragged the window again since the last
+        // time it was written.
+        savePosition();
+    }
+
+    void MascotWindow::closeButtonPressed()
+    {
+        // Ask the owner; do not delete. A window that deleted itself here would
+        // be a second deletion path, and the unique_ptr holding it would free
+        // the same object a moment later.
+        if (onCloseRequest != nullptr)
+            onCloseRequest();
+    }
+
+    void MascotWindow::savePosition() const
+    {
+        osui::UiSettings::get().setMascotPos (getX(), getY());
+    }
+
+    // ========================================================================
+    //  PresetBar
+    // ========================================================================
     PresetBar::PresetBar (ErraSynthAudioProcessor& proc) : proc_ (proc)
     {
         import_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
@@ -35,6 +411,14 @@ namespace osui
         setup_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         setup_.onClick = [this] { if (onSetup != nullptr) onSetup(); };
         addAndMakeVisible (setup_);
+
+        // The mascot switch. It sits with the other bar buttons because the
+        // window it controls is not on any page - it is not even in this editor
+        // - so there is nowhere inside the pages for a control over it to live.
+        mascot_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        mascot_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        mascot_.onClick = [this] { if (onMascot != nullptr) onMascot(); };
+        addAndMakeVisible (mascot_);
 
         // prev/next walk the same list the browser shows, the way a hardware
         // unit's patch buttons behave: next from the last patch wraps to the
@@ -402,7 +786,28 @@ namespace osui
         r.removeFromRight (6);
         preset_.setBounds (r.removeFromLeft (juce::jmin (220, r.getWidth() / 2)));
         r.removeFromLeft (12);
+        // The mascot switch takes the right end of what is left, and the status
+        // text keeps a floor of its own. This strip is the widest slack in the
+        // bar, so it is the only place a new button fits without taking width
+        // off the preset name.
+        mascot_.setBounds (r.removeFromRight (juce::jmin (64, juce::jmax (0, r.getWidth() - 80))));
+        r.removeFromRight (6);
         status_.setBounds (r);
+    }
+
+    // The button is a lamp rather than a latch: it shows whether the window is
+    // up, and the editor calls this immediately after it has changed that.
+    // Reading a preference here instead would let the two disagree the first
+    // time a close came from somewhere other than this button.
+    void PresetBar::updateMascotButton()
+    {
+        const bool up = osui::UiSettings::get().mascotOn();
+
+        mascot_.setColour (juce::TextButton::buttonColourId,
+                           up ? osui::kAccentVoice.base.withAlpha (0.45f) : osui::kHeadingBg);
+        mascot_.setColour (juce::TextButton::textColourOffId,
+                           up ? osui::kHeadingText : osui::kBody.withAlpha (0.65f));
+        mascot_.repaint();
     }
 
     void PresetBar::paint (juce::Graphics& g)
@@ -2546,6 +2951,15 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     setResizeLimits (osui::metrics::kWidth, osui::metrics::kHeight,
                      osui::metrics::kWidth, osui::metrics::kHeight);
     autoReport_ = std::getenv ("ERRA_SYNTH_REPORT") != nullptr;
+
+    // The mascot, unless it has been hidden. Built here rather than lazily on
+    // first use: "installed" should mean the character is already sitting on the
+    // desktop, and the editor owns it either way.
+    bar_.onMascot = [this] { toggleMascot(); };
+    bar_.updateMascotButton();
+    if (osui::UiSettings::get().mascotOn())
+        toggleMascot();
+
     // 30 Hz, not 20: the sync pass is diff-guarded, so the cost of the extra
     // polls is a few comparisons - and the playheads on the curves (LFO phase,
     // envelope stage, the wave display's sweep) need better than 20 to read as
@@ -2559,7 +2973,39 @@ ErraSynthEditor::~ErraSynthEditor()
     stopTimer();
     tabs_.getTabbedButtonBar().removeChangeListener (this);
     setLookAndFeel (nullptr);
+    // mascot_ is a member, so the window is released just after this body runs.
+    // That is what makes "the window dies with the editor" true even when the
+    // host tears the editor down without the user ever closing the window.
     ERRA_TRACE ("~ErraSynthEditor exit");
+}
+
+// ----------------------------------------------------------------------------
+//  The mascot window's lifetime
+// ----------------------------------------------------------------------------
+//  Both directions live here and nowhere else. The window's own close controls
+//  - the x, Alt+F4, the menu item - call back in rather than deleting anything,
+//  and the unique_ptr on the other side means there is no second free.
+void ErraSynthEditor::toggleMascot()
+{
+    if (mascot_ != nullptr)
+    {
+        closeMascot();
+        return;
+    }
+
+    mascot_ = std::make_unique<osui::MascotWindow> (proc_);
+    mascot_->onCloseRequest = [this] { closeMascot(); };
+    osui::UiSettings::get().setMascotOn (true);
+    bar_.updateMascotButton();
+}
+
+void ErraSynthEditor::closeMascot()
+{
+    mascot_.reset();
+    // Remembered, so the next launch does not put the window back in front of
+    // someone who has just said they do not want it.
+    osui::UiSettings::get().setMascotOn (false);
+    bar_.updateMascotButton();
 }
 
 void ErraSynthEditor::buildPages()

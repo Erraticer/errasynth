@@ -1113,7 +1113,8 @@ const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
 }
 
 // The synth's own content tree under Documents, laid out the way the Serum /
-// Vital libraries are: Presets, Wavetables, Samples, Skins, Modules, Agent.
+// Vital libraries are: Presets, Wavetables, Samples, Skins, Modules, Mascots.
+// (Agent\skills is added by erraSynthAgentSkillsDir, which owns that shape.)
 // Created on first use and re-derived if Documents ever moves. Machine state
 // (settings, instance cards, traces) stays in AppData; this tree is the user's
 // content - the thing a backup copies and a release later ships factory
@@ -1132,7 +1133,7 @@ const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
         // createDirectory() on an existing folder is the one thing to avoid
         if (! dir.isDirectory())
             dir.createDirectory();
-        for (const char* sub : { "Presets", "Wavetables", "Samples", "Skins", "Modules" })
+        for (const char* sub : { "Presets", "Wavetables", "Samples", "Skins", "Modules", "Mascots" })
         {
             const juce::File f = dir.getChildFile (sub);
             if (! f.isDirectory())
@@ -1180,6 +1181,20 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
 {
     static juce::File dir;
     const juce::File f = erraSynthContentDir().getChildFile ("Skins");
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    return dir;
+}
+
+// One folder per character, the same shape Modules uses.  Created with the rest
+// of the tree and otherwise left alone: nothing reads it yet - the character
+// this build ships is drawn in code, so there is no file to ship into it - but
+// an empty folder named after the feature is the only manual a user gets, and
+// it costs one mkdir to have it waiting there.
+const juce::File& ErraSynthAudioProcessor::erraSynthMascotsDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("Mascots");
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
     return dir;
@@ -2312,10 +2327,19 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
             if (bpm.hasValue() && *bpm > 0.0)
             {
                 vital->getEngine()->setBpm ((vital::mono_float) *bpm);
+                uiBpm_.store (*bpm, std::memory_order_relaxed);
                 if (position->getIsPlaying())
                     if (auto ppq = position->getPpqPosition())
                         lastSecondsTime = *ppq * 60.0 / *bpm;
             }
+
+            // The song position is read whether or not the transport is rolling.
+            // A stopped host still reports where the playhead sits, and the
+            // mascot tells playing from stopped by watching this number move -
+            // which it could not do from a value it only ever received while the
+            // value was already moving. See uiPpq().
+            if (auto ppq = position->getPpqPosition())
+                uiPpq_.store (*ppq, std::memory_order_relaxed);
         }
     }
 

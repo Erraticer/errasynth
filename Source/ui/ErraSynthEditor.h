@@ -76,6 +76,16 @@ namespace osui
         // tabs. A button on the bar rather than a tab, because none of those
         // controls are ones a patch edit reaches for every minute.
         std::function<void()> onSetup;
+        // Toggles the mascot window. It is on the bar rather than inside SETUP
+        // because the window it controls is not inside this editor anywhere:
+        // it is a window of its own on the desktop, and a user who hid it would
+        // otherwise have nothing on screen to bring it back with.
+        std::function<void()> onMascot;
+
+        // Lights the MASCOT button for as long as the window is up. The editor
+        // calls this after it adds or removes the window, so the one thing that
+        // decides the button's appearance is the window actually being there.
+        void updateMascotButton();
 
         // Enough of the report for the editor to tell that a new one arrived
         // without rebuilding it a second time. See updateReportButton.
@@ -102,10 +112,98 @@ namespace osui
         juce::TextButton prev_ { "<" };
         juce::TextButton next_ { ">" };
         juce::TextButton report_ { "REPORT" };
+        juce::TextButton mascot_ { "MASCOT" };
         juce::Label preset_, status_, port_;
         std::unique_ptr<juce::FileChooser> saveChooser_;
         juce::String badgeKey_;              // cheap fingerprint, see updateReportButton
         int reportTotal_ = 0;
+    };
+
+    // ---- the mascot: a character on the desktop that moves with the music ---
+    //  A real top-level window rather than an overlay inside the editor. The
+    //  whole point is that it is still there when the editor is not the front
+    //  window, and an overlay dies with the window it is drawn in.
+    //
+    //  Vital's skin designer is the same shape coming from the same place - a
+    //  DocumentWindow created inside the plugin - and that is where the pattern
+    //  is from: a weak reference on one side and a delete on the other, so
+    //  neither outlives the other. Ours differs in the one thing that matters
+    //  here: the skin designer lives until the user closes it, and this lives
+    //  exactly as long as the editor does. So the owner is a unique_ptr and
+    //  every close control asks that owner to release it - one deletion path,
+    //  in one direction, and no window deleting itself while its holder still
+    //  points at it.
+    //
+    //  What moves it is the host's song position, never a frame counter of its
+    //  own; see ErraSynthAudioProcessor::uiPpq() for why a counter is wrong.
+    class MascotBody : public juce::Component,
+                       private juce::Timer
+    {
+    public:
+        explicit MascotBody (ErraSynthAudioProcessor& proc);
+        ~MascotBody() override;
+
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseEnter (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
+
+        // Asked for by the x and by the right-click menu. Nothing is deleted
+        // here - the window's owner is the only thing that deletes.
+        std::function<void()> onCloseRequest;
+        // Puts the window back where a new one would start, which is the only
+        // way back from a window dragged somewhere that cannot be reached.
+        std::function<void()> onResetPosition;
+
+    private:
+        void timerCallback() override;
+        juce::Rectangle<int> closeButtonArea() const;
+
+        ErraSynthAudioProcessor& proc_;
+        // An impossible position, so the first tick already reads as movement
+        // and a freshly opened window does not start out looking stopped.
+        double lastPpq_ = 1.0e18;
+        // How many pointer moves have been written to the trace. Bounded, so
+        // leaving ERRA_SYNTH_TRACE_DRAG on does not turn a hover into a megabyte.
+        int movesLogged_ = 0;
+        // The same bound for the beat trace, plus the previous verdict so a
+        // change of state is written the moment it happens rather than up to
+        // half a second later. Which state it changed *to* is the fact worth
+        // keeping; the steady state is only there to date it.
+        int  beatTicks_  = 0;
+        bool lastMoving_ = false;
+        double beatPhase_ = 0.0;    // 0..1 inside one beat, read off the host
+        double idlePhase_ = 0.0;    // free-running, for a stopped transport
+        bool   moving_ = false;     // did the song position change this tick
+        bool   closeHot_ = false;   // is the pointer over the x
+        juce::Point<int> dragFrom_, windowAt_;
+    };
+
+    class MascotWindow : public juce::DocumentWindow
+    {
+    public:
+        explicit MascotWindow (ErraSynthAudioProcessor& proc);
+        ~MascotWindow() override;
+
+        // Alt+F4 and the system menu land here rather than on the x.
+        void closeButtonPressed() override;
+
+        std::function<void()> onCloseRequest;
+
+        // Writes the current position into UiSettings. Called when a drag ends
+        // and once more as the window dies - not on every moved(), which fires
+        // once a frame and would rewrite the file just as often.
+        void savePosition() const;
+
+        // Where a new window goes: the remembered spot, or a corner of the
+        // primary display when there is none or it no longer lands on a screen.
+        static juce::Rectangle<int> restoredBounds (int size);
+
+    private:
+        MascotBody* body_ = nullptr;    // owned by setContentOwned
     };
 
     // ---- a tab page: a scrolling column of module panels --------------------
@@ -602,6 +700,11 @@ private:
     void openWavetableEditor (int oscIndex, int mode = 1);
     void closeWavetableEditor();
 
+    // The mascot window is created and destroyed here and nowhere else; its own
+    // close controls call back into these rather than deleting themselves.
+    void toggleMascot();
+    void closeMascot();
+
     // Our own wavetable editor (O-1d, WavetableEditorPage.h): the page a
     // double click opens. Read-only in this stage - it draws the table, the two
     // spectra, the component list and the frame grid, and writes back nothing
@@ -658,6 +761,11 @@ private:
     // double click opens now.
     std::unique_ptr<osui::WavetableEditorPage> wtPage_;
     std::unique_ptr<juce::FileChooser> chooser_;
+    // A top-level window of its own, so it survives the editor ceasing to be
+    // the front window - which is the whole point of it. Held by unique_ptr
+    // because that is what makes "one deletion path" true instead of a rule
+    // someone has to remember.
+    std::unique_ptr<osui::MascotWindow> mascot_;
     bool draggingOver_ = false;
     // ERRA_SYNTH_REPORT=1 shows the report as soon as an import has written one.
     // It exists because the report is opened by clicking a button, and a

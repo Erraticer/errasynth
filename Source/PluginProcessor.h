@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
+#include <atomic>
 #include <map>
 #include <string>
 #include <utility>
@@ -444,6 +445,12 @@ public:
     // before, and meant a user who backed up their content lost their samples.
     static const juce::File& erraSynthSamplesDir();
     static const juce::File& erraSynthSkinsDir();
+    // One folder per character, the same shape as Modules. Created empty with
+    // the rest of the tree, because an empty folder named after the feature is
+    // the only manual it gets - and because nothing reads it yet: the character
+    // this build ships is drawn in code, so the folder is where the next
+    // version will look for one the user made.
+    static const juce::File& erraSynthMascotsDir();
     // One .wasm + a same-named .json beside it.  Scanned on demand, never
     // created from here: an empty folder is the correct state for a user who
     // has not written a module yet.
@@ -467,6 +474,21 @@ public:
     // callers must treat that as "no factory modules", never as a reason to
     // fall back to a Documents path.
     static const juce::File& erraSynthFactoryModulesDir();
+
+    // ---- host transport, for the interface --------------------------------
+    // processBlock already reads both of these every block, for the engine's own
+    // tempo-synced modulators and delays; these two are the same facts kept
+    // where the GUI can see them. Plain atomics rather than a lock: the audio
+    // thread stores them every block and the mascot window's timer reads them
+    // thirty times a second, and neither side can afford to wait for the other.
+    //
+    // uiPpq() is the host's song position in quarter notes. Animating on it is
+    // how the mascot lands on the beat by construction: a timer that counted its
+    // own frames would be a whole bar behind by the end of the second bar, and
+    // no amount of tuning would fix it - the host moves, and the counter does
+    // not.
+    double uiBpm() const { return uiBpm_.load (std::memory_order_relaxed); }
+    double uiPpq() const { return uiPpq_.load (std::memory_order_relaxed); }
 
     // A preset library root: a name the menu shows and the folder it scans.  The
     // synth's own tree is always a root; the three foreign libraries appear only
@@ -545,6 +567,10 @@ private:
     bool inPresetLoad = false;                 // suppress host writes while loading
     double lastRate = 0.0;
     double lastSecondsTime = 0.0;
+    // Stored on the audio thread in processBlock, read by the mascot window's
+    // timer. See uiBpm() / uiPpq() above for why they are atomics.
+    std::atomic<double> uiBpm_ { 0.0 };
+    std::atomic<double> uiPpq_ { 0.0 };
 
     ValueBridge* bypassParameter = nullptr;
     std::map<std::string, ValueBridge*> bridgeLookup;

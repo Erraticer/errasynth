@@ -239,6 +239,30 @@ namespace osui
         void setSerum2Dir (const juce::String& s) { if (s == serum2Dir_) return; serum2Dir_ = s; save(); }
         void setVitalDir (const juce::String& s)  { if (s == vitalDir_) return;  vitalDir_ = s; save(); }
 
+        // The mascot window. Its position is the reason it lives here at all:
+        // the window is a bare desktop window with no title bar, so where the
+        // user last left it is the only thing that makes it theirs rather than
+        // a dialog that forgot where it was. A negative coordinate means "never
+        // placed" and the window picks a corner itself - coordinates rather than
+        // a corner name, because a draggable window that could only sit in one
+        // of four places would not be draggable.
+        bool mascotOn() const { return mascotOn_; }
+
+        void setMascotOn (bool on)
+        {
+            if (mascotOn_ == on) return;
+            mascotOn_ = on; save();
+        }
+
+        int mascotX() const { return mascotX_; }
+        int mascotY() const { return mascotY_; }
+
+        void setMascotPos (int x, int y)
+        {
+            if (mascotX_ == x && mascotY_ == y) return;
+            mascotX_ = x; mascotY_ = y; save();
+        }
+
     private:
         UiSettings() { load(); }
 
@@ -333,6 +357,15 @@ namespace osui
                 serum2Dir_ = obj->getProperty ("serum2Dir").toString();
             if (obj->hasProperty ("vitalDir"))
                 vitalDir_ = obj->getProperty ("vitalDir").toString();
+
+            // hasProperty for mascotOn, like the flags above: an absent key and
+            // an explicit false both convert to false, and the default is on.
+            if (obj->hasProperty ("mascotOn"))
+                mascotOn_ = (bool) obj->getProperty ("mascotOn");
+            if (obj->hasProperty ("mascotX"))
+                mascotX_ = (int) obj->getProperty ("mascotX");
+            if (obj->hasProperty ("mascotY"))
+                mascotY_ = (int) obj->getProperty ("mascotY");
         }
 
         void save() const
@@ -373,6 +406,9 @@ namespace osui
             obj->setProperty ("serumDir", serumDir_);
             obj->setProperty ("serum2Dir", serum2Dir_);
             obj->setProperty ("vitalDir", vitalDir_);
+            obj->setProperty ("mascotOn", mascotOn_);
+            obj->setProperty ("mascotX", mascotX_);
+            obj->setProperty ("mascotY", mascotY_);
 
             const juce::File f = file();
             f.getParentDirectory().createDirectory();
@@ -397,5 +433,9 @@ namespace osui
         juce::String serumDir_;
         juce::String serum2Dir_;
         juce::String vitalDir_;
+
+        bool mascotOn_ = true;
+        int mascotX_ = -1;      // negative = never placed; the window decides
+        int mascotY_ = -1;
     };
 }
