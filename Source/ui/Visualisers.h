@@ -22,6 +22,7 @@
 #include "json/json.h"              // the nlohmann json vendored with vital
 #include "FxpVitalConverter.h"      // fxp2vital::wavetableToJson: .wav -> engine JSON
 #include "SapiSpeech.h"             // O-3: the system voice, behind a no-JUCE seam
+#include "SampleEdit.h"             // the sample editor's model: trim, fades, level, bake
 
 // ============================================================================
 //  Engine views.
@@ -3336,7 +3337,8 @@ namespace osui
             // The name strip is made of child zones, and the base class turns
             // clicks off for children as well as for itself - a picture whose
             // only interactive part is the bar along its top edge needs the
-            // second argument left on.
+            // second argument left on. The first flag is what resized() turns on
+            // for the boxes big enough to carry the editor, and only for those.
             setInterceptsMouseClicks (false, true);
 
             addAndMakeVisible (bar_);
@@ -3367,6 +3369,49 @@ namespace osui
             if (captionVisible_ && caption_.isNotEmpty())
                 r.removeFromTop ((int) kCaptionH);
             plot_ = r.toFloat();
+
+            // The editor turns itself on with the room, not with the page. The
+            // same view is the OSC train's SMP tab at 58px, where eight grips
+            // would be the whole picture and every drag would be a guess; there
+            // the waveform stays what it has always been - a readout. Size is the
+            // switch rather than a flag set by the caller because neither home
+            // knows the other exists, and a dock tile that hosts a picture
+            // tomorrow should not have to learn about this one either.
+            const bool canEdit = plot_.getHeight() >= kEditMinHeight
+                              && plot_.getWidth()  >= kEditMinWidth;
+            if (canEdit != interactive_)
+            {
+                interactive_ = canEdit;
+                setInterceptsMouseClicks (canEdit, true);
+                if (! canEdit)
+                    hover_ = Grip::none;
+                else
+                    publishEditRects (true);
+            }
+        }
+
+        // The picture the waveform is drawn into: the plot minus the editor's own
+        // action strip at the top, and minus the time ruler at the bottom when
+        // there is one. Every grip below is derived from this rectangle and so is
+        // the drawing, which is the only reason a handle cannot end up somewhere
+        // the sample is not.
+        //
+        // The action strip exists because of where a zero-length fade parks its
+        // grip: on the ceiling, kParkOffset inside its own trim edge - which is
+        // the picture's top corner, and the top corner is where the export
+        // crosshair and the reset glyph were. Two things the mouse can press in
+        // the same pixel is one of them being unreachable, and the measured
+        // version of that was a press on the fade-out grip starting a file drag
+        // instead. A strip is the one arrangement where neither can happen, and
+        // it costs the waveform the 24px it is drawn 24px shorter for.
+        juce::Rectangle<float> waveArea() const
+        {
+            auto r = plot_;
+            if (interactive_)
+                r.removeFromTop (kActionStrip);
+            if (shownRate_ > 0 && shownLength_ > 0 && r.getHeight() >= kAxisMinPlotH)
+                r = r.withTrimmedBottom (kAxisStrip);
+            return r;
         }
 
         void syncFromEngine() override
@@ -3382,6 +3427,34 @@ namespace osui
             // that only moved when the sample changed would sit still through
             // the whole of a held note.
             advanceTrail (phase);
+
+            // A different sample is a different file, and an edit describes a
+            // file. Keeping the handles where they were would leave them sitting
+            // over a waveform they were never about, so the edit goes with the
+            // sample it was made for. The check is on the *path* rather than on
+            // the length and rate the caption already watches: two clips can
+            // easily agree on both.
+            {
+                const juce::String path = currentSamplePath();
+                if (path != pcmPath_)
+                {
+                    pcmPath_ = path;
+                    pcm_ = sampleedit::Pcm();
+                    if (! edit_.isDefault())
+                    {
+                        edit_.reset();
+                        refreshCaption();
+                    }
+                }
+                // The bar's zones too. WaveView has published its own since the
+                // strip was testable; this view never did, and the arrows either
+                // side of the name are the only way to load a sample without a
+                // file drop - so without this a test has to derive their 15px
+                // geometry from the name zone's rectangle, which is a copy of
+                // the layout kept outside the file that owns it.
+                bar_.publishNameRect();
+                publishEditRects();
+            }
 
             auto* sample = proc_.engine().getSample();
             if (sample == nullptr)
@@ -3429,11 +3502,8 @@ namespace osui
             }
             else
             {
-                const juce::String ms (rate > 0 ? 1000.0 * length / rate : 0.0, 0);
-                const juce::String shown (name.isEmpty() ? juce::String ("SAMPLE") : name);
-                setCaption (shown + "   " + juce::String (length) + " @ "
-                            + juce::String (rate / 1000.0, 1) + "k   " + ms + " ms");
-                bar_.setName (shown);
+                bar_.setName (name.isEmpty() ? juce::String ("SAMPLE") : name);
+                refreshCaption();
             }
 
             // The peaks are new, so a trail describing the old ones means
@@ -3454,14 +3524,14 @@ namespace osui
             // The ruler takes a strip off the bottom of the picture, and only
             // when there is both something to scale and height to spare. The
             // same view sorts into a dock tile a few dozen pixels high, where
-            // an axis would eat the waveform it is meant to describe.
-            auto wave = r;
+            // an axis would eat the waveform it is meant to describe. The
+            // rectangle is asked for rather than worked out again here, because
+            // the grips are placed against waveArea() and two copies of this
+            // rule is how a handle ends up drawn inside the ruler.
+            const auto wave = waveArea();
             juce::Rectangle<float> strip;
-            if (totalMs > 0.0f && r.getHeight() >= kAxisMinPlotH)
-            {
-                strip = r.withTop (r.getBottom() - kAxisStrip);
-                wave = r.withTrimmedBottom (kAxisStrip);
-            }
+            if (wave.getBottom() < r.getBottom())
+                strip = r.withTop (wave.getBottom());
 
             const int n = (int) peaks_.size();
             const float midY = wave.getCentreY();
@@ -3519,6 +3589,13 @@ namespace osui
 
             if (! strip.isEmpty())
                 drawTimeAxis (g, strip, totalMs);
+
+            // Last, so the envelope and the grips sit on top of the played-region
+            // trail. The trail is a fact about the last second of playback; the
+            // handle the mouse is about to grab has to be in front of it, or the
+            // thing being reached for is the thing being covered.
+            if (interactive_)
+                drawEditor (g, wave);
         }
 
         // ---- the played-region highlight ------------------------------------
@@ -3771,6 +3848,664 @@ namespace osui
                         juce::Justification::centredRight, false);
         }
 
+        // ---- the editor ------------------------------------------------------
+        //  Eight grips, one mapping. Every rectangle below comes out of
+        //  waveArea(), the same rectangle drawPlot fills, so a grip cannot end up
+        //  somewhere the sample is not - which is the failure that makes an
+        //  editor feel broken rather than merely limited.
+        enum class Grip { none, trimIn, trimOut, fadeIn, fadeOut, level, reset, exportDrag };
+
+        float xAt (float u) const
+        {
+            const auto w = waveArea();
+            return w.getX() + w.getWidth() * juce::jlimit (0.0f, 1.0f, u);
+        }
+
+        float uAt (float x) const
+        {
+            const auto w = waveArea();
+            return w.getWidth() > 1.0f
+                 ? juce::jlimit (0.0f, 1.0f, (x - w.getX()) / w.getWidth()) : 0.0f;
+        }
+
+        // How tall the envelope is drawn. A level may be a boost and the picture
+        // may not - a frame that grew past the box would be drawing amplitude
+        // there is no room to show at this zoom, and there is a caption for the
+        // number a picture cannot carry.
+        float displayLevel() const { return juce::jlimit (0.0f, 1.0f, edit_.levelGain()); }
+        float envelopeY (float gain) const
+        {
+            const auto w = waveArea();
+            return w.getCentreY() - gain * w.getHeight() * 0.46f * displayLevel();
+        }
+        float plateauY() const { return envelopeY (1.0f); }
+
+        // A zero-length fade would park its grip exactly on the trim line, where
+        // one press would have to mean two things. The grip is offset until there
+        // is room for both. Only the grip: the envelope is not, so the picture
+        // never claims a fade that is not there.
+        juce::Point<float> fadeCentre (bool isIn) const
+        {
+            const float line = isIn ? xAt (edit_.in) : xAt (edit_.out);
+            const float at = xAt (isIn ? edit_.in + edit_.fadeIn : edit_.out - edit_.fadeOut);
+            return { isIn ? juce::jmax (at, line + kParkOffset)
+                          : juce::jmin (at, line - kParkOffset), plateauY() };
+        }
+
+        juce::Point<float> levelCentre() const
+        {
+            const auto w = waveArea();
+            return { xAt (0.5f * (edit_.in + edit_.out)),
+                     juce::jmax (w.getY() + 10.0f, envelopeY (1.0f)) };
+        }
+
+        juce::Rectangle<float> resetRect() const
+        {
+            const auto p = plot_;
+            return { p.getX() + 4.0f, p.getY() + (kActionStrip - kResetSize) * 0.5f,
+                     kResetSize, kResetSize };
+        }
+
+        juce::Rectangle<float> exportRect() const
+        {
+            const auto p = plot_;
+            return { p.getRight() - kExportSize - 4.0f,
+                     p.getY() + (kActionStrip - kExportSize) * 0.5f,
+                     kExportSize, kExportSize };
+        }
+
+        // An export needs a file behind the sample. The engine remembers the one
+        // it loaded, which is the whole of the answer - a sample that came from
+        // the AI page, from the list or from a drop all carry it.
+        bool canExport() const { return juce::File (currentSamplePath()).existsAsFile(); }
+
+        // Hit testing, in the order the eye reads: the two boxes, then the round
+        // grips, then the lines. The round grips have to beat the trim bands even
+        // though they are checked later in the drawing, because a fade dragged to
+        // zero sits beside its own trim line and "the dot I can see" must win over
+        // "the line I can also see".
+        Grip gripAt (juce::Point<float> p) const
+        {
+            if (! edit_.isDefault() && resetRect().expanded (2.0f).contains (p))
+                return Grip::reset;
+            if (canExport() && exportRect().expanded (2.0f).contains (p))
+                return Grip::exportDrag;
+
+            const auto w = waveArea();
+            // The trim bands reach outside the picture by their own width. A full
+            // trim puts its line exactly ON the edge, and `Rectangle::contains`
+            // excludes the right and bottom edges - so the band a user is meant to
+            // grab sat half outside the rectangle the hit test accepted, which
+            // measured as "the trim-out line does not move when dragged".
+            if (! w.expanded (kTrimBand, 0.0f).contains (p))
+                return Grip::none;
+
+            if (p.getDistanceFrom (fadeCentre (true))  <= kGripR) return Grip::fadeIn;
+            if (p.getDistanceFrom (fadeCentre (false)) <= kGripR) return Grip::fadeOut;
+            if (w.contains (p) && p.getDistanceFrom (levelCentre()) <= kGripR) return Grip::level;
+
+            if (std::abs (p.x - xAt (edit_.in))  <= kTrimBand) return Grip::trimIn;
+            if (std::abs (p.x - xAt (edit_.out)) <= kTrimBand) return Grip::trimOut;
+            return Grip::none;
+        }
+
+        // The same name the trace prints, so a probe and the app are talking about
+        // one set of grips rather than two. A press that lands on the wrong one is
+        // invisible in the result - the edit simply does not change - so the name
+        // is written down at the moment of the press.
+        static const char* gripName (Grip g)
+        {
+            switch (g)
+            {
+                case Grip::trimIn:     return "trimIn";
+                case Grip::trimOut:    return "trimOut";
+                case Grip::fadeIn:     return "fadeIn";
+                case Grip::fadeOut:    return "fadeOut";
+                case Grip::level:      return "level";
+                case Grip::reset:      return "reset";
+                case Grip::exportDrag: return "exportDrag";
+                default:               return "none";
+            }
+        }
+
+        static juce::MouseCursor cursorFor (Grip g)
+        {
+            switch (g)
+            {
+                case Grip::trimIn:
+                case Grip::trimOut:
+                case Grip::fadeIn:
+                case Grip::fadeOut:    return juce::MouseCursor::LeftRightResizeCursor;
+                case Grip::level:      return juce::MouseCursor::UpDownResizeCursor;
+                case Grip::reset:      return juce::MouseCursor::PointingHandCursor;
+                case Grip::exportDrag: return juce::MouseCursor::DraggingHandCursor;
+                default:               return juce::MouseCursor::NormalCursor;
+            }
+        }
+
+        juce::String tooltipFor (Grip g) const
+        {
+            switch (g)
+            {
+                case Grip::trimIn:     return "Trim in - drag, hold Alt for a free edge";
+                case Grip::trimOut:    return "Trim out - drag, hold Alt for a free edge";
+                case Grip::fadeIn:     return "Fade in - drag the length, right click for the curve";
+                case Grip::fadeOut:    return "Fade out - drag the length, right click for the curve";
+                case Grip::level:      return "Level - drag up or down, double click for 0 dB";
+                case Grip::reset:      return "Reset the edit";
+                case Grip::exportDrag: return "Drag the edited sample into a host or onto the desktop";
+                default: return "The noise layer's sample, loaded from outside the preset";
+            }
+        }
+
+        // ---- what the edit does to the caption -------------------------------
+        //  The row is shared with the OSC train's 58px picture, so the two
+        //  additions appear only while there is an edit. A row that always carried
+        //  "-> 1774 ms   LVL 0.0 dB" would be three numbers wider on the common
+        //  case of no edit at all, and the first two fields still read exactly as
+        //  they always have - a test that greps them is not run over by this.
+        void refreshCaption()
+        {
+            if (shownLength_ <= 0 && shownName_.isEmpty())
+            {
+                setCaption ("NO SAMPLE");
+                return;
+            }
+
+            const juce::String shown (shownName_.isEmpty() ? juce::String ("SAMPLE") : shownName_);
+            const juce::String ms (shownRate_ > 0 ? 1000.0 * shownLength_ / shownRate_ : 0.0, 0);
+            juce::String text = shown + "   " + juce::String (shownLength_) + " @ "
+                              + juce::String (shownRate_ / 1000.0, 1) + "k   " + ms + " ms";
+
+            if (! edit_.isDefault())
+            {
+                const double keptMs = shownRate_ > 0
+                    ? 1000.0 * (double) shownLength_ * (double) edit_.kept() / shownRate_ : 0.0;
+                text << "   -> " << juce::String (keptMs, 0) << " ms";
+                if (std::abs (edit_.levelDb) > 0.05f)
+                    text << "   LVL " << juce::String (edit_.levelDb, 1) << " dB";
+            }
+            setCaption (text);
+        }
+
+        void editChanged()
+        {
+            refreshCaption();
+            publishEditRects (true);
+            repaint();
+        }
+
+        void resetEdit()
+        {
+            edit_.reset();
+            editChanged();
+        }
+
+        // The decode happens here rather than on every tick: snapping and the bake
+        // both need the file, and neither is needed until the user touches
+        // something. Stepping through a folder with the arrows therefore costs
+        // nothing, which is the case a decode-per-sample-change would ruin.
+        void ensurePcm()
+        {
+            const juce::String path = currentSamplePath();
+            if (path == pcmPath_ && (pcm_.ok() || path.isEmpty()))
+                return;
+
+            pcmPath_ = path;
+            pcm_ = sampleedit::load (juce::File (path));
+            if (moddrag::traceEnabled())
+                moddrag::trace ("sampleedit pcm " + path + " samples=" + juce::String (pcm_.length()));
+        }
+
+        void setTrim (bool isIn, juce::Point<float> p, bool freeEdge)
+        {
+            const int n = juce::jmax (1, pcm_.ok() ? pcm_.length() : shownLength_);
+            float u = uAt (p.x);
+            if (! freeEdge && pcm_.ok())
+            {
+                int index = (int) std::lround (u * (float) n);
+                index = sampleedit::snapToZeroCrossing (pcm_, index, kSnapWindow);
+                u = (float) index / (float) n;
+            }
+
+            // The two edges may not cross, and may not meet: a trim of no samples
+            // is a trim of no sound, and the exported file would be empty with
+            // nothing on screen to say why.
+            const float gap = juce::jmax ((float) kMinTrimSamples / (float) n, 1.0e-5f);
+            if (isIn) edit_.in  = juce::jlimit (0.0f, juce::jmax (0.0f, edit_.out - gap), u);
+            else      edit_.out = juce::jlimit (juce::jmin (1.0f, edit_.in + gap), 1.0f, u);
+
+            const float span = juce::jmax (1.0e-5f, edit_.out - edit_.in);
+            edit_.fadeIn  = juce::jmin (edit_.fadeIn,  span * 0.999f);
+            edit_.fadeOut = juce::jmin (edit_.fadeOut, span * 0.999f);
+            editChanged();
+        }
+
+        void setFade (bool isIn, juce::Point<float> p)
+        {
+            const float span = juce::jmax (1.0e-5f, edit_.out - edit_.in);
+            const float t = uAt (p.x);
+            float length = isIn ? (t - edit_.in) : (edit_.out - t);
+            length = juce::jlimit (0.0f, span * 0.999f, length);
+            if (length < span * 0.004f)
+                length = 0.0f;     // a fade nobody can see is a fade nobody wants
+            if (isIn) edit_.fadeIn = length; else edit_.fadeOut = length;
+            editChanged();
+        }
+
+        void setLevel (juce::Point<float> p)
+        {
+            edit_.levelDb = juce::jlimit (sampleedit::kMinDb, sampleedit::kMaxDb,
+                                          startDb_ - (p.y - pressAt_.y) * kDbPerPixel);
+            editChanged();
+        }
+
+        void showCurveMenu (bool isIn)
+        {
+            juce::PopupMenu menu;
+            const int current = isIn ? edit_.curveIn : edit_.curveOut;
+            for (int i = 0; i < 3; ++i)
+                menu.addItem (i + 1, sampleedit::curveName (i), true, i == current);
+
+            // Anchored on the grip rather than on the mouse: the menu belongs to
+            // the fade, and a click that moved a pixel should not move the menu
+            // with it.
+            const auto origin = getScreenBounds().getPosition();
+            const auto c = fadeCentre (isIn);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (
+                                    juce::Rectangle<int> (origin.getX() + (int) c.x - 24,
+                                                          origin.getY() + (int) c.y - 8, 48, 16)),
+                                [this, isIn] (int result)
+                                {
+                                    if (result <= 0)
+                                        return;
+                                    if (isIn) edit_.curveIn = result - 1;
+                                    else      edit_.curveOut = result - 1;
+                                    editChanged();
+                                });
+        }
+
+        void startExportDrag()
+        {
+            ensurePcm();
+
+            // Named after the file the sample came from, with any `_edit` this
+            // editor put there itself taken off. Naming it after the *sample*
+            // instead gave the second drag of the same sound `..._edit_edit.wav`:
+            // the first export is a legitimate thing to drop back on the synth and
+            // become the loaded sample, and from then on the name had grown a
+            // suffix per round trip.
+            juce::String stem = juce::File (currentSamplePath()).getFileNameWithoutExtension().trim();
+            while (stem.endsWithIgnoreCase ("_edit"))
+                stem = stem.dropLastCharacters (5).trim();
+            if (stem.isEmpty())
+                stem = shownName_.trim();
+            if (stem.isEmpty())
+                stem = "sample";
+
+            juce::String whyNot;
+            const juce::File out = sampleedit::bakeToFile (
+                pcm_, edit_, ErraSynthAudioProcessor::generatedAudioDir(), stem, whyNot);
+
+            pcmPath_ = currentSamplePath();
+            if (! out.existsAsFile())
+            {
+                // A drag that carried the wrong edit and a drag that carried none
+                // are the same file name, so the numbers the gesture produced are
+                // written down next to the file it produced - or next to the
+                // reason there is no file.
+                moddrag::trace ("sampleedit drag refused " + whyNot
+                                + " " + sampleedit::describe (edit_));
+                return;
+            }
+
+            moddrag::trace ("sampleedit drag " + out.getFullPathName()
+                            + " bytes=" + juce::String (out.getSize())
+                            + " " + sampleedit::describe (edit_));
+
+            // The native drag, owned by the OS from here on: it takes the file
+            // and the mouse, and JUCE hands the job to a worker thread, so this
+            // returns immediately and never sees the mouse up.
+            juce::DragAndDropContainer::performExternalDragDropOfFiles (
+                { out.getFullPathName() }, false, this);
+        }
+
+        // ---- publishing the grips --------------------------------------------
+        //  Same mechanism as WavetableBar::publishNameRect: the rectangles go into
+        //  the drag trace so a test can press where the app says the grip is.
+        //  Recomputing them in Python is how the two versions of the geometry
+        //  drift apart, and a test that presses the wrong pixel is a test that
+        //  reports "the gesture does nothing" about a gesture nobody made.
+        //
+        //  `force` is for the moment a gesture lands: throttled publishing would
+        //  otherwise hand the test the rectangles from before the drag.
+        void publishEditRects (bool force = false) const
+        {
+            if (! interactive_ || ! moddrag::traceEnabled() || ! isShowing())
+                return;
+
+            const auto now = juce::Time::getMillisecondCounter();
+            if (! force && now - lastPublish_ < 250)
+                return;
+            lastPublish_ = now;
+
+            const auto origin = getScreenBounds().getPosition();
+            auto line = [&origin] (const char* what, juce::Rectangle<float> r)
+            {
+                return juce::String ("fxedit ") + what + " screen "
+                     + juce::String (origin.getX() + (int) std::lround (r.getX())) + " "
+                     + juce::String (origin.getY() + (int) std::lround (r.getY())) + " "
+                     + juce::String ((int) std::lround (r.getWidth())) + " "
+                     + juce::String ((int) std::lround (r.getHeight()));
+            };
+
+            const auto w = waveArea();
+            moddrag::trace (line ("rect", w));
+            moddrag::trace (line ("reset", resetRect()));
+            moddrag::trace (line ("crosshair", exportRect()));
+            // The trim bands are published as their lower part only. The fade
+            // grips live on the ceiling, and a test that pressed the middle of the
+            // band would be testing whichever of the two the hit test happens to
+            // prefer rather than the line it meant.
+            const juce::Rectangle<float> band (0.0f, w.getY() + w.getHeight() * 0.55f,
+                                               kTrimBand * 2.0f, w.getHeight() * 0.45f);
+            moddrag::trace (line ("trimin",  band.withCentre ({ xAt (edit_.in),  band.getCentreY() })));
+            moddrag::trace (line ("trimout", band.withCentre ({ xAt (edit_.out), band.getCentreY() })));
+            auto dot = [&] (const char* what, juce::Point<float> c)
+            {
+                moddrag::trace (line (what, juce::Rectangle<float> (0.0f, 0.0f,
+                                                                    kGripR * 2.0f, kGripR * 2.0f)
+                                                 .withCentre (c)));
+            };
+            dot ("fadein",  fadeCentre (true));
+            dot ("fadeout", fadeCentre (false));
+            dot ("level",   levelCentre());
+            moddrag::trace ("fxedit state " + sampleedit::describe (edit_));
+            moddrag::trace ("fxedit file " + currentSamplePath());
+        }
+
+        // ---- drawing the editor ---------------------------------------------
+        void drawEditor (juce::Graphics& g, juce::Rectangle<float> w)
+        {
+            const float xin = xAt (edit_.in), xout = xAt (edit_.out);
+            const float left = juce::jmin (xin, xout), right = juce::jmax (xin, xout);
+
+            // What the trim leaves out is washed over rather than covered up. The
+            // reason to trim is almost always something visible in the part being
+            // cut, and hiding it would take away the thing being looked at.
+            g.setColour (osui::kTextBg.withAlpha (0.66f));
+            if (left > w.getX())
+                g.fillRect (juce::Rectangle<float> (w.getX(), w.getY(), left - w.getX(), w.getHeight()));
+            if (right < w.getRight())
+                g.fillRect (juce::Rectangle<float> (right, w.getY(), w.getRight() - right, w.getHeight()));
+
+            // The envelope, from the same function the bake uses. The band between
+            // it and the ceiling is filled because it is literally the energy being
+            // removed - the one fact in this picture that can be read without
+            // moving anything.
+            const int steps = juce::jlimit (24, 240, (int) w.getWidth());
+            juce::Path top, band;
+            bool started = false;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const float u = edit_.in + (edit_.out - edit_.in) * (float) i / (float) steps;
+                const float x = xAt (u);
+                const float y = envelopeY (sampleedit::envelopeAt (edit_, u));
+                if (! started)
+                {
+                    top.startNewSubPath (x, y);
+                    band.startNewSubPath (x, plateauY());
+                    started = true;
+                }
+                else
+                {
+                    top.lineTo (x, y);
+                }
+                band.lineTo (x, y);
+            }
+
+            if (started)
+            {
+                band.lineTo (right, plateauY());
+                band.closeSubPath();
+                g.setColour (accent_.base.brighter (0.7f).withAlpha (0.13f));
+                g.fillPath (band);
+
+                auto mirrored = top;
+                mirrored.applyTransform (
+                    juce::AffineTransform::verticalFlip (w.getCentreY()));
+                g.setColour (accent_.base.brighter (0.35f).withAlpha (0.45f));
+                g.strokePath (mirrored, juce::PathStrokeType (1.0f));
+                g.setColour (accent_.base.brighter (0.35f).withAlpha (0.80f));
+                g.strokePath (top, juce::PathStrokeType (1.2f));
+            }
+
+            // The ceiling, dashed, and only while there is a fade to climb it.
+            // Without it the two fade curves look like a shape rather than like a
+            // distance from unity.
+            if (edit_.fadeIn > 0.0f || edit_.fadeOut > 0.0f)
+            {
+                const float dashes[] = { 3.0f, 3.0f };
+                g.setColour (osui::kBodyText.withAlpha (0.35f));
+                g.drawDashedLine (juce::Line<float> (left, plateauY(), right, plateauY()),
+                                  dashes, 2, 1.0f);
+            }
+
+            // The trim lines, full height. The line is the thing being moved, and
+            // a 2px target is one nobody can hit; the flag on top is what says it
+            // is a thing and not a gridline.
+            for (int side = 0; side < 2; ++side)
+            {
+                const bool isIn = (side == 0);
+                const float x = isIn ? xin : xout;
+                const bool hot = hover_ == (isIn ? Grip::trimIn : Grip::trimOut);
+                g.setColour (hot ? juce::Colours::white : juce::Colours::white.withAlpha (0.78f));
+                g.fillRect (juce::Rectangle<float> (x - 0.75f, w.getY(), 1.5f, w.getHeight()));
+                juce::Path flag;
+                flag.addTriangle (x - 3.5f, w.getY(), x + 3.5f, w.getY(), x, w.getY() + 6.5f);
+                g.fillPath (flag);
+            }
+
+            for (int side = 0; side < 2; ++side)
+            {
+                const bool isIn = (side == 0);
+                const auto c = fadeCentre (isIn);
+                const bool hot = hover_ == (isIn ? Grip::fadeIn : Grip::fadeOut);
+                g.setColour (osui::kTextBg.withAlpha (0.92f));
+                g.fillEllipse (juce::Rectangle<float> (kHandleR * 2.0f, kHandleR * 2.0f).withCentre (c));
+                g.setColour (accent_.base.brighter (hot ? 0.95f : 0.45f));
+                g.fillEllipse (juce::Rectangle<float> (kHandleR * 1.5f, kHandleR * 1.5f).withCentre (c));
+            }
+
+            {
+                const auto c = levelCentre();
+                const bool hot = hover_ == Grip::level;
+                const float outer = hot ? 7.0f : 6.0f;
+                juce::Path shell;
+                shell.addQuadrilateral (c.x, c.y - outer, c.x + outer, c.y,
+                                        c.x, c.y + outer, c.x - outer, c.y);
+                g.setColour (osui::kTextBg.withAlpha (0.92f));
+                g.fillPath (shell);
+
+                juce::Path core;
+                core.addQuadrilateral (c.x, c.y - 4.2f, c.x + 4.2f, c.y,
+                                       c.x, c.y + 4.2f, c.x - 4.2f, c.y);
+                g.setColour (accent_.base.brighter (hot ? 0.95f : 0.5f));
+                g.fillPath (core);
+            }
+
+            // Reset, drawn only while there is something to reset. A glyph that is
+            // always there and usually inert is a glyph nobody presses.
+            if (! edit_.isDefault())
+            {
+                const auto r = resetRect();
+                const auto c = r.getCentre();
+                g.setColour (hover_ == Grip::reset ? juce::Colours::white
+                                                   : osui::kBodyText.withAlpha (0.75f));
+                juce::Path arc;
+                arc.addCentredArc (c.x, c.y, 4.6f, 4.6f, 0.0f,
+                                   -juce::MathConstants<float>::halfPi,
+                                   1.15f * juce::MathConstants<float>::pi, true);
+                g.strokePath (arc, juce::PathStrokeType (1.4f));
+                juce::Path head;
+                head.addTriangle (c.x + 1.0f, c.y - 6.4f, c.x + 5.8f, c.y - 4.6f,
+                                  c.x + 1.4f, c.y - 1.8f);
+                g.fillPath (head);
+            }
+
+            // The export crosshair, drawn even when the sample has no file behind
+            // it - greyed, because the answer to "why can I not drag this" has to
+            // be visible rather than in a tooltip.
+            {
+                const auto r = exportRect();
+                const bool live = canExport();
+                const bool hot = hover_ == Grip::exportDrag;
+                g.setColour (osui::kTextBg.withAlpha (live ? 0.75f : 0.45f));
+                g.fillRoundedRectangle (r, 4.0f);
+                g.setColour ((live ? accent_.base : osui::kOffText).withAlpha (hot ? 0.95f : 0.62f));
+                g.drawRoundedRectangle (r, 4.0f, 1.0f);
+
+                const auto c = r.getCentre();
+                constexpr float arm = 7.0f, wing = 2.6f;
+                juce::Path cross;
+                cross.startNewSubPath (c.x - arm, c.y);
+                cross.lineTo (c.x + arm, c.y);
+                cross.startNewSubPath (c.x, c.y - arm);
+                cross.lineTo (c.x, c.y + arm);
+                g.strokePath (cross, juce::PathStrokeType (1.3f));
+
+                juce::Path arrows;
+                arrows.addTriangle (c.x - arm, c.y, c.x - arm + wing, c.y - wing,
+                                    c.x - arm + wing, c.y + wing);
+                arrows.addTriangle (c.x + arm, c.y, c.x + arm - wing, c.y - wing,
+                                    c.x + arm - wing, c.y + wing);
+                arrows.addTriangle (c.x, c.y - arm, c.x - wing, c.y - arm + wing,
+                                    c.x + wing, c.y - arm + wing);
+                arrows.addTriangle (c.x, c.y + arm, c.x - wing, c.y + arm - wing,
+                                    c.x + wing, c.y + arm - wing);
+                g.fillPath (arrows);
+            }
+        }
+
+        // ---- gestures --------------------------------------------------------
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            if (! interactive_)
+                return;
+
+            const Grip g = gripAt (e.position);
+            if (g == hover_)
+                return;
+            hover_ = g;
+            setMouseCursor (cursorFor (g));
+            setTooltip (tooltipFor (g));
+            repaint();
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hover_ == Grip::none)
+                return;
+            hover_ = Grip::none;
+            setTooltip (tooltipFor (Grip::none));
+            repaint();
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! interactive_)
+                return;
+
+            pressGrip_ = gripAt (e.position);
+            pressAt_ = e.position;
+            startDb_ = edit_.levelDb;
+            dragging_ = false;
+
+            if (pressGrip_ == Grip::none)
+                return;
+
+            // A press that grabs the wrong grip does not look like anything: the
+            // edit simply does not change, or changes the wrong way. The name is
+            // written down where the gesture actually starts.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("fxedit press " + juce::String (gripName (pressGrip_))
+                                + " at " + juce::String (juce::roundToInt (e.position.x))
+                                + "," + juce::String (juce::roundToInt (e.position.y)));
+
+            // A right click on a fade picks its shape instead of starting a drag:
+            // three shapes have no place on a 620px strip, and a menu on the grip
+            // is where the user's hand already is.
+            if (e.mods.isPopupMenu())
+            {
+                if (pressGrip_ == Grip::fadeIn || pressGrip_ == Grip::fadeOut)
+                    showCurveMenu (pressGrip_ == Grip::fadeIn);
+                else if (pressGrip_ == Grip::reset)
+                    resetEdit();
+                pressGrip_ = Grip::none;
+                return;
+            }
+
+            if (pressGrip_ == Grip::reset)
+            {
+                resetEdit();
+                pressGrip_ = Grip::none;
+                return;
+            }
+
+            ensurePcm();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (pressGrip_ == Grip::none)
+                return;
+
+            // The export grip is the one case with no follow-through: it hands the
+            // file to the OS, which owns the mouse from then on, so it gets exactly
+            // one movement and never sees a mouse up.
+            if (pressGrip_ == Grip::exportDrag)
+            {
+                if (dragging_)
+                    return;
+                dragging_ = true;
+                startExportDrag();
+                return;
+            }
+
+            dragging_ = true;
+            switch (pressGrip_)
+            {
+                case Grip::trimIn:  setTrim (true,  e.position, e.mods.isAltDown()); break;
+                case Grip::trimOut: setTrim (false, e.position, e.mods.isAltDown()); break;
+                case Grip::fadeIn:  setFade (true,  e.position); break;
+                case Grip::fadeOut: setFade (false, e.position); break;
+                case Grip::level:   setLevel (e.position); break;
+                default: break;
+            }
+        }
+
+        void mouseUp (const juce::MouseEvent&) override
+        {
+            pressGrip_ = Grip::none;
+            dragging_ = false;
+        }
+
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            if (! interactive_)
+                return;
+
+            // The only undo this version has, and the only one a couple of handles
+            // needs: put the thing that was grabbed back where it started.
+            switch (gripAt (e.position))
+            {
+                case Grip::level:   edit_.levelDb = 0.0f; editChanged(); break;
+                case Grip::trimIn:  edit_.in = 0.0f;      editChanged(); break;
+                case Grip::trimOut: edit_.out = 1.0f;     editChanged(); break;
+                default: break;
+            }
+        }
+
         static constexpr int kBarHeight    = 17;      // matches WaveView's own bar
         static constexpr int kBarMinHeight = 90;      // shorter: the picture goes alone
         static constexpr int kBarMinWidth  = 150;
@@ -3784,6 +4519,23 @@ namespace osui
         static constexpr float kAxisLabelMinSpacing = 34.0f;
         static constexpr float kAxisMinPlotH = 40.0f;       // shorter: no ruler at all
 
+        // ---- the editor's measures ------------------------------------------
+        //  The floor is a picture tall enough for eight grips to be eight things
+        //  rather than a smear. The OSC train's SMP tab is 58px, which is exactly
+        //  the case this pair of numbers exists to exclude.
+        static constexpr float kEditMinHeight  = 150.0f;
+        static constexpr float kEditMinWidth   = 240.0f;
+        static constexpr float kActionStrip    = 24.0f;   // the reset / export row
+        static constexpr float kGripR          = 10.0f;   // grab radius of a round grip
+        static constexpr float kTrimBand       = 7.0f;    // half-width of a trim line's band
+        static constexpr float kHandleR        = 4.6f;    // what a round grip is drawn as
+        static constexpr float kParkOffset     = 11.0f;   // where a zero-length fade waits
+        static constexpr float kExportSize     = 22.0f;
+        static constexpr float kResetSize      = 15.0f;
+        static constexpr float kDbPerPixel     = 0.25f;   // 36 dB of range over 144px
+        static constexpr int   kSnapWindow     = 256;     // how far a trim edge may be pulled
+        static constexpr int   kMinTrimSamples = 64;      // a trim smaller than this is silent
+
         std::vector<float> peaks_;
         std::vector<float> boost_;   // the played-region highlight, one entry per peak
         int shownLength_ = -1;
@@ -3792,6 +4544,18 @@ namespace osui
         float phase_ = 0.0f;         // the last tick's position: the trail's delta
         bool wasPlaying_ = false;
         WavetableBar bar_ { kAccentOsc.base };
+
+        // ---- the editor's state ----------------------------------------------
+        sampleedit::Edit edit_;
+        sampleedit::Pcm  pcm_;          // decoded on the first gesture, not before
+        juce::String pcmPath_;          // which file the edit and pcm_ describe
+        bool interactive_ = false;      // set from the box's size in resized()
+        Grip hover_ = Grip::none;
+        Grip pressGrip_ = Grip::none;
+        juce::Point<float> pressAt_;
+        float startDb_ = 0.0f;
+        bool dragging_ = false;
+        mutable juce::uint32 lastPublish_ = 0;   // the trace is throttled, not the state
     };
 
     // ========================================================================
