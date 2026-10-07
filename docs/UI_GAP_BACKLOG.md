@@ -440,7 +440,7 @@ default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 
 ## FX 页（踏板板）
 
 现状：10 个踏板，顶栏是真实信号顺序（读 `effect_chain_order`，拖拽改写），每踏板一个 LED 开关。
-面是 2×2（168px），下面的**细节带**（125px）装选中踏板的整个 Layout（`c608a44`）；
+面是**一张图 + 一条 MIX**（168px，见下面那一节），下面的**细节带**（125px）装选中踏板的整个 Layout（`c608a44`）；
 带图的踏板（`view != none`，见 F-1a/F-1b/F-1e/F-1f/F-1g/F-1d-1/F-1d-2）先按 `kCellMaxW = 96` 封顶格宽，
 右侧让出的宽度**不是常数**：`viewW = 988 − gridW − 6`，`gridW = capped × cols + 4 × (cols − 1)`，
 `cw = (988 − 4 × (cols − 1)) / cols`（`FxPedals.h:795-835`，`988` 是 1036 扣掉 44px 名牌再左右各让 2，
@@ -474,6 +474,59 @@ DELAY 7⇒286、COMP 11⇒−4），**这是这条式子唯一的验证方式**�
 **不含 band 的 `gain`**（它在音频路上确实活着 —— `dbToMagnitude`，`compressor.cpp:123-138,291-294`
 —— 但那是**电平不是形状**，vital 自己的编辑器也不画它）。
 验收 `_ws/_fx_comp_check.py` PASS：三段最差 **1.67 / 1.15 / 1.40 dB**，六个膝点 ≤ **0.63 dB**。
+
+### ★★ 2026-10-07 卡内改成「一张图 + 一条 MIX」（`3c11aad`）—— 面不再放参数
+
+**改了什么。** 十张卡的面从「2×2 四个旋钮格」换成「一张效果图 + 一条 MIX 横条」。
+井区 124 = 图 **84** + 间隔 6 + 横条 **34**；**EQ 没有 mix**（`equalizerLayout()` 三段增益
+本身即 mix）⇒ 它的井由图占满 124，是这页上最大的一张图。条带 168 / 井 124 / 细节带 125 /
+细节带拨盘 37 **一个像素没动**。
+
+**为什么。** 原来那四个旋钮是**全应用最小**的（拨盘 37），题头 10px 缩写（`DRIVE` / `F.CUT`），
+而且**和细节带是同一批参数** —— 它们是"免选中的快捷方式"，不是唯一入口（`fullCells_` 里
+全都在）。在屏参数 40 → **9**，换来的是十张一眼能认出是哪个效果的图 + 一条
+"要不要听得见"的条。⚠ 顺带：`CHOR / F.FX / FLAN / PHAS / SHIFT` 五个共用
+`kAccentFx = #ffd740`，**靠颜色分不出来，图能** —— 这本身就是"用图代替颜色"的论据。
+
+**168 不是随手定的。** `20 + 124 + 24`，而 `124 = 2×60 = 2×(kKnobLabel 11 + kKnobValue 12 + dial 37)` ——
+「面 = 细节带同拨盘」这条不变量原先**靠 2×2 撑起来**；改成图 + 条之后它由井高 124 与
+细节带格高 60 各自独立成立。反过来说：**拨盘 = 条带高/2 − 45**（带数字），
+每砍 2px 条带掉 1px 拨盘，三个门限 37（面=带不变量）/ 30（主题最小可瞄准）/ 22（调制外圈）。
+
+**★ 两个视图实例，不是借来借去。** 以前 `FxPedal` 只建一个 view，细节带**借走**它 ——
+选中那张卡上就会留个洞。现在 `buildView(editable)` 建两份：`view_` 给卡片
+（`setEditable(false)`、`setCaptionVisible(false)`），`detailView_` 给细节带（`setEditable(true)`）。
+`viewComponent()` 返回的是**后者**。CPU 代价 ≈ 0：卡的图每帧都轮询，细节带那份只在
+**它是选中踏板时**才轮询（`if (detailView_ != nullptr && selected_)`），另外 `setSelected(true)`
+时补一次同步，否则带会先空一帧。
+
+**★ 为什么卡里的图必须"不拦截鼠标"（本轮的承重推理）。**
+`PedalStrip` 用 `ped->addMouseListener(this, false)` —— 第二个参数 false 表示**不监听子控件**，
+所以任何拦截鼠标的子控件都会把"点卡选中"吃掉（旧注释原话 "swallowed here by design"）。
+卡里的图来自 `EngineView`：构造时就 `setInterceptsMouseClicks(false,false)`，
+而 `setEditable(true)` 才是那唯一的开关（`Pull::setEditable` → `host.setInterceptsMouseClicks(on, false)`）。
+只对**细节带那份**调 true ⇒ 卡里那份不拦截 ⇒ **70% 的卡面积是可点区而不是死区**。
+实测（`_ws/_fx_picture_click.py`，四条全 PASS）：先点 DIST 名牌（选中 3），
+再点 CHOR 的**图中心** ⇒ 选中 **0**；同一块图区拖一格 ⇒ `effect_chain_order 0 → 1814400`。
+
+**★ `FxMixBar` 的读数复用旋钮那套换算。** `toDisplayed` + `shortenUnits`
+⇒ `distortion_mix`/`compressor_mix` 显示 `0.00-1.00`、九个 `*_dry_wet` 显示百分比、
+**flanger 的到 200%**（`display_multiply 200`）—— 全是引擎 `ValueDetails` 自己定的，
+横条**没有自己的算术**。值域 `{0,1}` ⇒ 单极、无中线（和 `AmountBar` 相反：
+那个是调制量、零在中点、两边长）。条本身是 `moddrag::ModDropTarget` ⇒ 有落点提示
+（`dropHot`/`dropHint`，和旋钮同两种记号）、能接调制、右键开调制菜单。
+⚠ 拨盘在 34px 条里只剩 **11px**（34 − 11 − 12），远低于主题的 30 ⇒ 这一格**只能**是横条。
+
+**★ 整卡 `setAlpha(0.55)` 删了。** 它把图和条一起压暗，十种效果全关时整条带是一片灰，
+读起来是"这页是灰的"而不是"这十个效果是关的"。现在"关"由**名牌**承担：
+开 = accent 淡底 + 亮字，关 = 素底 + 灰字；边框 alpha 三段（选中 0.95 / 开 0.35 / 关 0.14）。
+LED 14 → 16（`kLedTop 3 + 16 = 19 ≤ kWellTop 20`，17 就顶到底了）；名牌 11 → **16**
+（牌内可用高 20，17 是上限）。⚠ 真机默认**十种效果全关** ⇒ 不打开几个是验不出状态表达的
+（`_ws/_fx_mix_probe.py` 会把 CHOR/FLAN/SHIFT/DIST 打开再抓第二张）。
+
+**验收。** 三目标串行 `exit=0 errorC=0 errorLNK=0 Linking=2/1/1`；三份二进制里
+`FxMixBar / FxLed / FilterResponseView / FxCompressorView / KnobCell` 计数各为 1、三份一致。
+实拍 `_ws/shots_fx/fx_mix.png` + `fx_mix_states.png`。
 
 | ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
