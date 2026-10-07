@@ -675,13 +675,24 @@ SHIFT 缺字」逐字对上。
 main (main @ 05e21c7)`；pack `releases/ErraSynth_v0.4.0_05e21c7_2026-10-07`（无 `_dirty`）；
 `_acceptance.py --skip-fxp` **PASS (2/2) controls=850 engineParams=872**。
 
-⚠ **验收教训（技能 6.120）**：上一版我是靠**一张整页截图**宣布「十张都有 BYPASSED」的，
+⚠ **验收教训（技能 6.123）**：上一版我是靠**一张整页截图**宣布「十张都有 BYPASSED」的，
 而 99px 宽的卡在 1593px 的整页里只占 **1/16** —— 少一行 16px 的灰字根本看不出来。
 **验收粒度必须对齐「报告的最小单位」**：说「**某一张**卡没有」就要**逐卡裁切 + 每卡一个
 机器判据**（`_ws/_fx_all_cards_bypass.py` 用中央带 44%~57% 的非主色像素数）。
-⚠ 新探针还踩到一次静默失败：`ERRA_SYNTH_TAB` 那次落空，应用停在 `MODULES` 页，而
-**`timerCallback()` 对所有页无条件 `syncFromEngine()`** ⇒ FX 页的 slot dump 照样发布、
-探针「有十张卡的矩形」却裁的是别的页 —— 幸好 off/on 两次抓图**逐字节相同**才暴露。
+⚠ 同一次探针还暴露一件**我连着判错两次、最后才查清**的事：那张 `MODULES` 页**既不是
+`ERRA_SYNTH_TAB` 落空，也不是"抓到别的窗口"** —— 变量是好的（`FX` / `MATRIX` 两种值、
+plain 与 `DETACHED_PROCESS` 两种启动标志，按 pid 认领的抓图都落在目标页），
+`cap.window(title, pid=)` 也**真的**按 pid 过滤（`scripts/_win_capture.py:80`），
+而探针那张整页右上角写着 `control :9766` —— 正是它给自己认领的端口 ⇒ 照片就是它自己的进程。
+**确定的事实是"页面会在启动之后离开目标页签"**：探针自带 pid 认领、slot dump 也拿到 10/10
+（该 dump 只在 FX 显示时才发），却拍到了 MODULES；A/B 里旧包（`05e21c7`）的页面在
+**20–24s 之间自己换了**（帧差 24%），装机那份 24s 内没变 ⇒ **时有时无，机制未查明**
+（已排除：全树无 `getCurrentTabIndex` 读点、`setCurrentTabIndex` 只有 env 与 `showPage("MATRIX")`
+两处、MODULES 页自身无 tab 代码）。
+⇒ 纪律：**抓图前当场判据、抓完当场验页面**（最省事 = 两次"必须不同"的抓图若逐像素相同就报错），
+**窗口按 pid 认领**。另：原 band 判据取卡高 44%~57% 而字落在 **~37%**（井 124 = 图 84 + 缝 6 + 条 34，
+图中心 = 20+42 ⇒ 62/168）⇒ **带根本没盖住字**，已换成逐卡 off/on 图区差
+（`DIST 1745 CHOR 10473 FLAN 1479 PHAS 2297 SHIFT 1743 COMP 2578 EQ 10382 DELAY 10438 REV 10192 F.FX 7077` ⇒ **10/10**）。
 
 ---
 
