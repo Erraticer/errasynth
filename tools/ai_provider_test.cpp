@@ -21,11 +21,27 @@
 //   * the provider's answer folds back into the one shape the AI page stores,
 //     with tool arguments as the JSON *string* OpenAI uses.
 //
-// Build + run: tools/ai_provider_test.ps1   (or the `agent-docs-test` target)
+// Build + run: tools/ai_provider_test.ps1   (or the `ErraSynthAgentTests` target)
 // Final line is "RESULT: PASS (n/n)" or "RESULT: FAIL (m/n)" - same shape as
 // _fxp_save_test.py, so it greps the same way. Count the `n`: a stale object
 // file built from a different working directory finds no Source/ai beside it,
 // silently skips every shipped-document assertion, and still prints PASS.
+
+// This file is compiled at /W3, one notch stricter than the plugin itself,
+// which is deliberate - the point of the test is to catch what the plugin's
+// build would not. One family of warnings has to be switched off to keep that
+// useful instead of noisy: C4996 flags every `getenv`, and `getenv` is how both
+// halves of this test find a temp directory and the ERRA_SYNTH_AGENT_DIR
+// overlay. Neither reads into a caller-provided buffer, so the "may be unsafe"
+// the warning names does not apply - and the plugin never sees it either, since
+// CMakeLists.txt gives the real targets /utf-8 and no /W3.
+//
+// Same shape as tools/vst2_close_probe.c, which defines it for the same reason:
+// define it in the .cpp, never in a header, so it cannot silence a warning in
+// code that did not ask for it.
+#if defined(_MSC_VER) && ! defined(_CRT_SECURE_NO_WARNINGS)
+    #define _CRT_SECURE_NO_WARNINGS
+#endif
 
 // Included the way any translation unit in this project reaches it - "Source"
 // is on the plugin's include path (CMakeLists.txt), so this spells the path the
