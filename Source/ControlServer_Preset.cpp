@@ -133,12 +133,44 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 const auto entries = ErraSynthAudioProcessor::scanPresetLibrary();
                 const juce::String only (request.value ("library", std::string()));
 
-                Json files = Json::array();
-                for (const auto& e : entries)
+                // The roots first, each with its count: they are what tells a
+                // caller that four libraries exist and how much is in each, and
+                // they are the only thing in this reply that does not grow.
+                Json roots = Json::array();
+                for (const auto& r : ErraSynthAudioProcessor::presetRoots())
                 {
-                    if (only.isNotEmpty() && e.library != only)
-                        continue;
+                    int n = 0;
+                    for (const auto& e : entries)
+                        if (e.library == r.name)
+                            ++n;
 
+                    roots.push_back (Json { { "name", r.name.toStdString() },
+                                            { "dir", r.dir.getFullPathName().toStdString() },
+                                            { "count", n } });
+                }
+
+                // Then a page of the matching entries.  Paged because the library
+                // went from one folder to four roots: a bare call used to answer
+                // with the user's own 741 files and would now answer with ~7900,
+                // which is roughly half a megabyte of JSON delivered into
+                // whatever asked - an AI's context, usually.  `limit` defaults to
+                // no limit so a script still gets everything it used to; the
+                // counts below say what was left out.
+                std::vector<const ErraSynthAudioProcessor::PresetEntry*> matched;
+                for (const auto& e : entries)
+                    if (only.isEmpty() || e.library == only)
+                        matched.push_back (&e);
+
+                const int all     = (int) entries.size();
+                const int count   = (int) matched.size();
+                const int offset  = juce::jlimit (0, count, request.value ("offset", 0));
+                const int limit   = juce::jmax (0, request.value ("limit", 0));
+                const int end     = limit > 0 ? juce::jmin (count, offset + limit) : count;
+
+                Json files = Json::array();
+                for (int i = offset; i < end; ++i)
+                {
+                    const auto& e = *matched[(size_t) i];
                     files.push_back (Json {
                         { "name", e.name.toStdString() },
                         { "library", e.library.toStdString() },
@@ -146,18 +178,13 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                         { "bytes", (int64) e.file.getSize() } });
                 }
 
-                // Where each root is, so "not installed" and "installed but
-                // pointed somewhere else" can be told apart without a second
-                // command.
-                Json roots = Json::array();
-                for (const auto& r : ErraSynthAudioProcessor::presetRoots())
-                    roots.push_back (Json { { "name", r.name.toStdString() },
-                                            { "dir", r.dir.getFullPathName().toStdString() } });
-
                 Json b;
                 b["dir"] = dir.getFullPathName().toStdString();
                 b["roots"] = roots;
-                b["files"] = files;
+                b["total"] = all;              // every preset, every root
+                b["matched"] = count;          // after the `library` filter
+                b["offset"] = offset;
+                b["files"] = files;            // at most `limit` of them
                 return reply (b, envelope);
             }
 

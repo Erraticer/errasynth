@@ -2548,14 +2548,22 @@ private:
                   Json { { "note", pNum ("midi note") } }, Json { "note" }),
             tool ("sound_off", "Silence everything (all notes off).", Json::object()),
             tool ("preset", "Name of the currently loaded preset.", Json::object()),
-            tool ("preset_list", "List the preset files in the user's preset folder. "
-                                 "Use them as a style library to learn from.",
-                  Json::object()),
-            tool ("preset_load", "Load a preset file by name from the preset folder. "
-                                 "The study loop: load one, list its parameter family, "
-                                 "read the values, then build on them or restore by "
-                                 "resetting what you change.",
-                  Json { { "name", pStr ("file name from preset_list, e.g. 'Heavy Bass.fxp'") } },
+            tool ("preset_list", "List the user's presets. The library is four roots - "
+                                 "errasynth (the synth's own folder), serum, serum2 and "
+                                 "vital - indexed where they already live, so this is "
+                                 "everything the user has, thousands of presets. Answers "
+                                 "with each root and its count, then a page of names; "
+                                 "pass `library` to work through one of them. Use them "
+                                 "as a style library to learn from.",
+                  Json { { "library", pStr ("optional: errasynth, serum, serum2 or vital") },
+                         { "offset", pNum ("optional: skip this many, for paging") } }),
+            tool ("preset_load", "Load a preset by the name preset_list gave you. That "
+                                 "name carries its library and its path, e.g. "
+                                 "'Serum 2/Presets/Factory/Bass/BA - Deep' - pass it "
+                                 "back unchanged. The study loop: load one, list its "
+                                 "parameter family, read the values, then build on them "
+                                 "or restore by resetting what you change.",
+                  Json { { "name", pStr ("the name from preset_list, unchanged") } },
                   Json { "name" }),
             tool ("library_list", "List folders and files in one of the user's preset "
                                   "libraries (serum | serum2 | vital | errasynth). "
@@ -3181,7 +3189,16 @@ private:
         }
         else if (name == "preset_list")
         {
-            req = { { "cmd", "preset" }, { "action", "list" } };
+            // Bounded on purpose.  The library is four roots now (~7900 presets),
+            // and this result goes straight into the model's context - a bare
+            // call used to be 741 names and would be about half a megabyte.  The
+            // reply carries each root and its count either way, so the model can
+            // still see what it is not being shown and ask for a library by name.
+            req = { { "cmd", "preset" }, { "action", "list" }, { "limit", 200 } };
+            if (opt ("library"))
+                req["library"] = args["library"].get<std::string>();
+            if (opt ("offset"))
+                req["offset"] = args["offset"].get<int>();
         }
         else if (name == "preset_load")
         {

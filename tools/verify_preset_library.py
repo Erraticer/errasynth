@@ -26,11 +26,13 @@ also answers "do the menu and the AI agree about what the library is".
     python verify_preset_library.py --exe <path>    # a specific binary
 
 Expectation: the synth's own root always present and first; every other root a
-real directory; names of the form `<library>/<path-within-it>` with no
-collisions; the `library` filter a true subset; and a load that succeeds by
-display name, by path-relative-to-root, and by bare file name - including one
-from a foreign root, which is the whole point of the change.  A load of a name
-that does not exist must fail.
+real directory; the counts per root adding up to the total; names of the form
+`<library>/<path-within-it>` with no collisions; the `library` filter and the
+`limit`/`offset` page both true slices of the one ordered list; and a load that
+succeeds by display name, by path-relative-to-root, and by bare file name -
+including one from a foreign root, which is the whole point of the change.  A
+load of a name that does not exist must fail, and a just-saved preset must be
+visible on the very next list.
 
 Requires the control-port client in this folder.  Shoots the Standalone build,
 so nothing else may be using it.
@@ -161,20 +163,73 @@ def main():
             problems.append("%d paths use backslashes: e.g. %r"
                             % (len(backslashes), backslashes[0].get("path")))
 
+        # --- every root is accounted for, and the counts add up --------------
+        if (r.get("total") or 0) != len(files):
+            problems.append("total %r but %d files came back unfiltered"
+                            % (r.get("total"), len(files)))
+        root_sum = sum((x.get("count") or 0) for x in roots)
+        if root_sum != len(files):
+            problems.append("root counts sum to %d, not the %d entries"
+                            % (root_sum, len(files)))
+        print("total    : %s  (root counts sum to %d)" % (r.get("total"), root_sum))
+
         # --- the library filter is a subset, not a second scanner -----------
+        # Checked against every root that has anything in it, so a filter that
+        # quietly ignores its argument cannot pass by luck on one of them.
         for lib in root_names:
             want = per_library.get(lib, [])
             if not want:
                 continue
             fr = client.raw({"cmd": "preset", "action": "list", "library": lib})
             got = fr.get("files") or []
+            print("filter   : library=%-10s -> %d of %d, matched=%r"
+                  % (lib, len(got), len(want), fr.get("matched")))
             if len(got) != len(want):
                 problems.append("library=%s returned %d, unfiltered had %d"
                                 % (lib, len(got), len(want)))
             stray = {f.get("library") for f in got} - {lib}
             if stray:
                 problems.append("library=%s leaked %r" % (lib, sorted(stray)))
-            break       # one library is enough to prove the filter is wired
+            if (fr.get("matched") or 0) != len(want):
+                problems.append("library=%s: matched %r, the unfiltered scan had %d"
+                                % (lib, fr.get("matched"), len(want)))
+
+        # --- `limit`/`offset` page the same ordered list --------------------
+        # The AI's preset_list sends a limit, because the unfiltered reply is
+        # ~7900 entries of JSON and half a megabyte went into a model's context.
+        # A page must be a slice of the one list, not a second scan with its own
+        # idea of the order - otherwise a caller paging through sees repeats and
+        # misses entries.
+        p1 = client.raw({"cmd": "preset", "action": "list", "limit": 5})
+        p2 = client.raw({"cmd": "preset", "action": "list", "limit": 5, "offset": 5})
+        want1 = [f.get("name") for f in files[:5]]
+        want2 = [f.get("name") for f in files[5:10]]
+        got1 = [f.get("name") for f in (p1.get("files") or [])]
+        got2 = [f.get("name") for f in (p2.get("files") or [])]
+        print("paging   : limit=5 -> %d, offset=5 -> %d, first=%r"
+              % (len(got1), len(got2), got1[0] if got1 else None))
+        if got1 != want1:
+            problems.append("limit=5 is not the head of the list: %r vs %r"
+                            % (got1, want1))
+        if got2 != want2:
+            problems.append("offset=5 does not continue the list: %r vs %r"
+                            % (got2, want2))
+        if set(got1) & set(got2):
+            problems.append("page 2 repeats page 1")
+        if (p2.get("offset") or 0) != 5:
+            problems.append("offset not echoed back: %r" % p2.get("offset"))
+
+        # Paging composes with the filter, which is the pair a caller actually
+        # uses: name a library, then walk it.
+        big = max(root_names, key=lambda n: len(per_library.get(n, [])))
+        fp = client.raw({"cmd": "preset", "action": "list",
+                         "library": big, "limit": 3})
+        if len(fp.get("files") or []) != 3:
+            problems.append("library+limit returned %d, wanted 3"
+                            % len(fp.get("files") or []))
+        if (fp.get("matched") or 0) != len(per_library.get(big, [])):
+            problems.append("library+limit: matched %r, expected %d"
+                            % (fp.get("matched"), len(per_library.get(big, []))))
 
         # --- loading, by each of the three accepted spellings ---------------
         def try_load(label, name):
