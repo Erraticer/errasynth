@@ -163,6 +163,17 @@ ErraSynth - installation
 3. Standalone\ErraSynth.exe  ->  keep the folder together and double-click
    the exe. It looks for Modules\ beside itself too.
 
+Updating from an earlier version
+--------------------------------
+Copy to the same destinations and let the files be replaced. Do not remove
+the old one first: there is no uninstall step and no upgrade step, and the
+file names have not changed. Close your DAW before overwriting, or Windows
+will not let go of a plug-in that is currently loaded. Then rescan in the
+host, exactly as after a first install.
+
+Nothing of yours is in these folders, so an update cannot touch your work.
+Documents\ErraSynth and %APPDATA%\ErraSynth are not part of any copy step.
+
 First launch creates your content folders automatically. There is no
 installer step for these - loading the plugin once is enough.
 

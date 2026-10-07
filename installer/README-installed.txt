@@ -56,6 +56,21 @@ Enter the endpoint / model / API key on the AI tab; keys stay on your
 machine. Everything the AI changes is applied immediately.
 
 
+Updating
+--------
+Run a newer installer. It recognises the existing install and replaces it in
+place: the same folders, the same VST2 folder you chose, and one entry in
+Add/Remove Programs rather than two. The VST2 folder from last time is filled
+in for you, so you can click through the same way as before.
+
+Close your DAW first, then rescan in the host - the same as after a first
+install.
+
+Documents\ErraSynth and %APPDATA%\ErraSynth are not part of an install or an
+update. Presets, wavetables, your own modules, AI skills and settings all
+carry over untouched.
+
+
 Uninstalling
 ------------
 Uninstalling removes the app and the plug-ins, and deliberately leaves
