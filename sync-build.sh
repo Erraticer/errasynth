@@ -197,6 +197,12 @@ EXE_SRC="$SRC/Standalone/ErraSynth.exe"
 #  the OS which file it was loaded from, and the standalone exe, the VST2 dll
 #  and the VST3 bundle are three different answers - so three Modules folders.
 MODULES_SRC="$SOURCE_TREE/faust/out"
+#  One list, read by the backup, the clear and the copy below.  A second literal
+#  glob anywhere in this file is exactly how a new sidecar type silently stops
+#  shipping - 2026-10-07: .png artwork was added next to the modules and every
+#  install path here still copied only .wasm/.json, so the module loaded and the
+#  picture did not.  Add a type here, once.
+MODULE_EXTS=( wasm json png )
 
 for f in "$VST3_SRC" "$MODULEINFO_SRC" "$VST2_SRC" "$EXE_SRC"; do
   if [ ! -f "$f" ]; then
@@ -283,10 +289,12 @@ backup() { # src -> keeps filename, flattened with a dir tag
 }
 # Factory modules are a folder, so the file-level helper above cannot see them.
 backup_modules() { # dir + tag -> the dated backup keeps the folder as <tag>_Modules
-  local dir="$1" tag="$2"
+  local dir="$1" tag="$2" ext
   [ -d "$dir/Modules" ] || return 0
   mkdir -p "$BACKUP_DIR/${tag}_Modules"
-  cp -f "$dir/Modules/"*.wasm "$dir/Modules/"*.json "$BACKUP_DIR/${tag}_Modules/" 2>/dev/null || true
+  for ext in "${MODULE_EXTS[@]}"; do
+    cp -f "$dir/Modules/"*."$ext" "$BACKUP_DIR/${tag}_Modules/" 2>/dev/null || true
+  done
   backed_up=$((backed_up+1))
 }
 copy_flat() {
@@ -305,13 +313,15 @@ copy_flat() {
 # Factory modules: a folder rather than a fixed file set, so it gets its own
 # helper.  The previous generation is cleared first - a module deleted upstream
 # would otherwise linger and stay loadable, which is worse than a stale one that
-# gets overwritten.  Only .wasm/.json are removed; anything else in there is not
-# ours to delete.
+# gets overwritten.  Only the extensions in MODULE_EXTS are touched; anything
+# else in there is not ours to delete.
 install_modules() { # destination folder
-  local dir="$1"
+  local dir="$1" ext
   mkdir -p "$dir"
-  rm -f "$dir"/*.wasm "$dir"/*.json
-  cp -f "$MODULES_SRC"/*.wasm "$MODULES_SRC"/*.json "$dir"/ 2>/dev/null || true
+  for ext in "${MODULE_EXTS[@]}"; do
+    rm -f "$dir"/*."$ext"
+    cp -f "$MODULES_SRC"/*."$ext" "$dir"/ 2>/dev/null || true
+  done
   echo "  -> $dir ($(ls "$dir"/*.wasm 2>/dev/null | wc -l | tr -d ' ') factory modules)"
 }
 
@@ -407,13 +417,21 @@ done
 check "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3"
 check "$MODULEINFO_SRC" "$BUNDLE_RES_DIR/moduleinfo.json"
 if [ "$MODULES_AVAILABLE" = 1 ]; then
+  # Read the same list the copy read.  A type that installs but is not checked
+  # here is the one that silently goes missing.
   for d in "${FLAT_DIRS[@]}"; do
-    for m in "$MODULES_SRC"/*.wasm "$MODULES_SRC"/*.json; do
-      check "$m" "$d/Modules/$(basename "$m")"
+    for ext in "${MODULE_EXTS[@]}"; do
+      for m in "$MODULES_SRC"/*."$ext"; do
+        [ -e "$m" ] || continue
+        check "$m" "$d/Modules/$(basename "$m")"
+      done
     done
   done
-  for m in "$MODULES_SRC"/*.wasm "$MODULES_SRC"/*.json; do
-    check "$m" "$BUNDLE_DIR/Modules/$(basename "$m")"
+  for ext in "${MODULE_EXTS[@]}"; do
+    for m in "$MODULES_SRC"/*."$ext"; do
+      [ -e "$m" ] || continue
+      check "$m" "$BUNDLE_DIR/Modules/$(basename "$m")"
+    done
   done
 fi
 
