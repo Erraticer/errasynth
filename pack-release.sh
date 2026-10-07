@@ -89,21 +89,22 @@ cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
 # Modules/, and that is the point of the layout.
 MODULES_SRC="$SRC_TREE/faust/out"
 MODULE_COUNT=0
-if ls "$MODULES_SRC"/*.wasm >/dev/null 2>&1; then
+if ls -d "$MODULES_SRC"/*/ >/dev/null 2>&1; then
   # VST3's copy goes *inside* the bundle, one level under Contents/ - that is
   # where the binary sits, and the lookup follows the binary.
   for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
     mkdir -p "$DIR/$d/Modules"
-    # One glob per extension rather than a wildcard, so a build leftover in the
-    # folder is not shipped by accident.  png is here because a module's
-    # artwork is a .png named after its .wasm: leave it behind and the panel
-    # slot says "no artwork" on every machine but the one it was drawn on.
-    for ext in wasm json png; do
-      ls "$MODULES_SRC"/*."$ext" >/dev/null 2>&1 || continue
-      cp "$MODULES_SRC"/*."$ext" "$DIR/$d/Modules/"
+    # One folder per module, copied whole: the .wasm, its .json and its .png
+    # are one thing that travels together, so a new kind of sidecar file needs
+    # no change here at all.  This used to be one glob per extension, which is
+    # precisely how the artwork got left out of the package - right on the
+    # machine it was drawn on, missing on every other one.
+    for m in "$MODULES_SRC"/*/; do
+      [ -d "$m" ] || continue
+      cp -r "$m" "$DIR/$d/Modules/"
     done
   done
-  MODULE_COUNT=$(ls "$MODULES_SRC"/*.wasm | wc -l | tr -d ' ')
+  MODULE_COUNT=$(ls -d "$MODULES_SRC"/*/ 2>/dev/null | wc -l | tr -d ' ')
 else
   echo "WARNING: no factory modules in $MODULES_SRC"
   echo "         build them first:  cd faust && node build.mjs"

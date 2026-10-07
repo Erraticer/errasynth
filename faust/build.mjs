@@ -2,8 +2,8 @@
 // faust/build.mjs -- .dsp 源码 -> ErraSynth 模块（.wasm + .json）
 //
 // 用法：
-//   node build.mjs                  编译 src/ 下全部 .dsp -> out/
-//   node build.mjs src/x.dsp        只编译一个（产物仍落 out/）
+//   node build.mjs                  编译 src/ 下全部 .dsp -> out/<名字>/
+//   node build.mjs src/x.dsp        只编译一个（产物仍落 out/<名字>/）
 //   node build.mjs --check          只校验 out/ 里已有产物，不重新编译
 //
 // 为什么要有这个脚本，而不是"手工跑一条命令"：
@@ -174,10 +174,14 @@ async function buildOne(compiler, gen, dspPath, { known, unsupported }, { quiet 
     return { name: dspName, ok: false };
   }
 
-  if (!existsSync(OUT_DIR)) mkdirSync(OUT_DIR, { recursive: true });
-  writeFileSync(path.join(OUT_DIR, dspName + '.wasm'), code);
-  writeFileSync(path.join(OUT_DIR, dspName + '.json'), jsonText);
-  if (!quiet) console.log(`   -> out/${dspName}.wasm + out/${dspName}.json`);
+  // One folder per module, named after it - the layout the host scans.  The
+  // .json and the .png live beside the .wasm here and end up beside it in the
+  // install tree, so a module is a thing you can copy in one drag.
+  const modDir = path.join(OUT_DIR, dspName);
+  if (!existsSync(modDir)) mkdirSync(modDir, { recursive: true });
+  writeFileSync(path.join(modDir, dspName + '.wasm'), code);
+  writeFileSync(path.join(modDir, dspName + '.json'), jsonText);
+  if (!quiet) console.log(`   -> out/${dspName}/${dspName}.wasm + .json`);
 
   return { name: dspName, ok: true, bytes: code.length, params: adjustable.length };
 }
@@ -220,11 +224,11 @@ if (checkOnly) {
   let bad = 0;
   for (const t of targets) {
     const name  = moduleNameFor(t);
-    const wasmP = path.join(OUT_DIR, name + '.wasm');
-    const jsonP = path.join(OUT_DIR, name + '.json');
+    const wasmP = path.join(OUT_DIR, name, name + '.wasm');
+    const jsonP = path.join(OUT_DIR, name, name + '.json');
     const missing = [!existsSync(wasmP) && 'wasm', !existsSync(jsonP) && 'json'].filter(Boolean);
     if (missing.length) {
-      console.error(`[FAIL] ${name}: out/ 里缺 ${missing.join(' + ')} —— 先跑 node build.mjs`);
+      console.error(`[FAIL] ${name}: out/${name}/ 里缺 ${missing.join(' + ')} —— 先跑 node build.mjs`);
       bad = 1;
       continue;
     }

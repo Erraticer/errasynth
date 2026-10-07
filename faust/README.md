@@ -8,11 +8,12 @@
 
 ```
 faust/
-├── src/*.dsp      源 —— 真源在这里，改模块改这里
-├── out/*.wasm     wasm 二进制 ┐ 编译产物，进 git
-├── out/*.json     元数据     ┘ （见下"为什么产物也进 git"）
-├── build.mjs      编译脚本
-└── package.json   依赖声明（@grame/faustwasm）
+├── src/*.dsp            源 —— 真源在这里，改模块改这里
+├── out/<name>/          一个模块一个文件夹（名 = 模块名），进 git
+│     <name>.wasm        wasm 二进制 ┐ 编译产物，进 git
+│     <name>.json        元数据      ┘ （见下"为什么产物也进 git"）
+├── build.mjs            编译脚本
+└── package.json         依赖声明（@grame/faustwasm）
 ```
 
 ## 怎么编译
@@ -20,7 +21,7 @@ faust/
 ```bash
 cd faust
 npm install          # 只需一次；装 @grame/faustwasm（纯 wasm 的 Faust 编译器）
-node build.mjs       # 编译 src/ 下全部 .dsp -> out/
+node build.mjs       # 编译 src/ 下全部 .dsp -> out/<名字>/
 node build.mjs src/saturator.dsp    # 只编一个
 node build.mjs --check              # 只校验 out/ 里已有产物，不重新编译
 ```
@@ -49,11 +50,14 @@ Faust 的 wasm 后端把**一部分数学函数留给宿主实现**，以 `env._
 
 | | 位置 | 谁写 |
 |---|---|---|
-| **factory**（本目录产物） | 随安装包发到 `<install>/Modules/` | 我们 |
-| **user** | `Documents\ErraSynth\Modules\` | 用户 |
+| **factory**（本目录产物） | 随安装包发到 `<install>/Modules/<name>/` | 我们 |
+| **user** | `Documents\ErraSynth\Modules\<name>\` | 用户 |
 
-**同名时 user 覆盖 factory** —— 用户可以拿自己的版本替换内置模块。UI 上分别标 `factory` / `user` / `overridden`。
+两处都是**一个模块一个文件夹**，里面装 `<name>.wasm` + `<name>.json`（+ 可选的 `<name>.png`）。
+装机/打包是**整目录 `cp -r`**，所以附属文件不会漏。
+
+**同名时 user 覆盖 factory** —— 用户可以拿自己的版本替换内置模块。UI 上分别标 `factory` / `user, overrides factory`。
 
 ## 许可
 
-`src/*.dsp` 与本仓库同许可。`out/*.wasm` 是这些源的编译结果 —— **模块是可执行内容**，独立分发时许可要单独声明，这也是 factory 模块不编进二进制、而是随包发文件的原因之一。
+`src/*.dsp` 与本仓库同许可。`out/<name>/<name>.wasm` 是这些源的编译结果 —— **模块是可执行内容**，独立分发时许可要单独声明，这也是 factory 模块不编进二进制、而是随包发文件的原因之一。
