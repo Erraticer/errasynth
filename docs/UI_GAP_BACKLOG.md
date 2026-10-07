@@ -743,6 +743,7 @@ const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
 | C-2 | 密集格里的下拉标签截断（`OVERSAMP` / `SPECTROG` / dock 里的 `Te ▾` = "Tempo"） | `Source/ui/ControlWidgets.h:533` 有既有注释，属可读性。⚠ `Te ▾` 那格的**邻居 `tempo` 连格都没有**（P-5）—— 别把这块当纯可读性问题 |
 | C-3 | `UI_LAYOUT_MAP.md` 已过时且方向错误（待办全是 vital 线的） | 建议改名或标注废弃 |
 | C-4 | `Source/ui/ErraSynthEditor.cpp:1900-1903` 注释断言 "scope needs nothing" 与事实不符（组件不会自发重绘） | 要么补 `scope_.repaint()`，要么改注释 |
+| C-5 | ~~旋钮读数丢单位~~：`ControlKnob` 的字符预算来自 `getWidth()`（`charsFitting`），而构造函数里那次 `updateText()` 跑在宽度 **0** ⇒ `jlimit` 把预算压到下限 3 ⇒ `fitToCell` 走「保数字、丢单位」那条分支。表现是**同一个格式化器两个答案**：未选中、没被动过的 EQ `BAND CUTOFF` 显示 `80.00`，而每 tick 被轮询的 DIST `DRIVE` 显示 `8.00 st` | ✅ **已修**（`4da3934`，2026-10-07）—— `ControlKnob` 加 `resized()` override 重跑 `updateText()`。判据：同一格 `80.00` → **`80.00 st`**。⚠ **凡依赖 `getWidth()`/`getHeight()` 的派生量都不能只算一次在构造函数里**（技能 6.112）。⚠ C-2 那种**下拉标签**截断是另一条路（`ComboCell` 自己的字号/预算），本轮没碰 |
 
 ## 已确认的非问题（别再当 bug 修）
 
