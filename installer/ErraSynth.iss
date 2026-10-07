@@ -41,6 +41,18 @@
 ;    README.txt is a by-hand copying guide for the green package; installing it
 ;    told the user to copy files that were already in place, to the all-users
 ;    path even when they had installed per-user.
+;
+; 7. Re-running a newer installer upgrades the existing install instead of
+;    adding a second one. That is what the stable AppId above buys, and it is
+;    the whole reason the file has a [Code] section at all: Inno remembers
+;    {app}, the task selection and the program group on its own, but it knows
+;    nothing about the VST2 folder, which this script asks for in a page of its
+;    own. So that one answer is saved and read back by hand (see
+;    RegisterPreviousData / InitializeWizard). Without it every upgrade would
+;    reset the VST2 page to the built-in default - and since VST2 has no
+;    standard location, that default is a guess, so the update would land
+;    somewhere the host does not scan and the new build would look like it never
+;    arrived.
 
 #ifndef ReleaseDir
   #error ReleaseDir is not defined - pass /DReleaseDir=<path to a packed release folder>
@@ -207,7 +219,22 @@ begin
     'installed either way.',
     False, '');
   Vst2Page.Add('VST2 folder:');
-  Vst2Page.Values[0] := DefaultVst2Dir;
+  // The previous answer wins over the built-in default (decision 7). The
+  // default is a guess - VST2 has no standard location - so re-guessing it on
+  // every upgrade would move the plug-in out of the folder the host scans and
+  // the update would look like it never happened. GetPreviousData falls back to
+  // the default when there is no earlier install, and an empty string is a real
+  // remembered value: it means the last run chose to skip VST2, so this one
+  // starts that way too.
+  Vst2Page.Values[0] := GetPreviousData('Vst2Dir', DefaultVst2Dir());
+end;
+
+procedure RegisterPreviousData(PreviousDataKey: Integer);
+begin
+  // Called once the user has committed, before anything is written. This is the
+  // handover to the next version's InitializeWizard, and for the VST2 folder it
+  // is the only record that survives an upgrade.
+  SetPreviousData(PreviousDataKey, 'Vst2Dir', Vst2Page.Values[0]);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
