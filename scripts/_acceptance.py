@@ -21,7 +21,8 @@ worktree**：tools/ 与本线 `_build.txt` 都取自本线，不会误用主 che
 三件套 = 本项目验收铁律，缺一不可（每步改完构建都要跑）:
   检1 引擎完整性   hello.controls == 850  且  hello.engineParams == 872
   检2 预设往返     _fxp_save_test.py 输出 RESULT: PASS（22/22）
-  检3 构建洁净     _build.txt 末行含 exit=0；全文 0 个 error C / error LNK；出现过 Linking
+  检3 构建洁净     _build.txt 末行含 exit=0；全文 0 个 error C / error LNK；
+                   且（出现过 Linking **或** ninja 报 no work to do）—— 见 check_build() 注释
 
 ★ 为什么 controls 数是最关键的一项（背景，勿删）
   这个插件曾出现过一次「编译链接全过、零警告，但运行期控件数悄悄掉了 102」
@@ -201,7 +202,16 @@ def check_fxp():
 # 检3 · 构建洁净
 # --------------------------------------------------------------------------- #
 def check_build():
-    """解析 _build.txt：末行 exit=0 + 0 个 error C/LNK + 出现过 Linking。"""
+    """解析 _build.txt：末行 exit=0 + 0 个 error C/LNK + (出现过 Linking 或 ninja 无事可做)。
+
+    ★ 为什么「no work to do」也算 PASS（2026-10-07 补，原判据只认 Linking）
+      源码没动时 ninja 直接回 `ninja: no work to do`、**不打 Linking 行** ⇒ 原判据
+      必然 FAIL。而当时文档给的绕法是 `touch` 一个 .cpp 逼重链 ——
+      那**只改 mtime、git 仍干净，却让 exe/dll/vst3 三处二进制平白换 md5**，
+      装机点与已打的包当场过期（`docs/UI_GAP_BACKLOG.md:430` 记的正是这个坑）。
+      `no work to do` 本身就是"产物相对受检源码已最新"的**肯定证据**，
+      与 Linking 等价，不该罚。⇒ 判据 = `linking or no_work`。
+    """
     if not os.path.exists(BUILDLOG):
         return False, "找不到 %s" % BUILDLOG, "构建日志缺失"
     with open(BUILDLOG, encoding="utf-8", errors="replace") as fh:
@@ -212,11 +222,14 @@ def check_build():
     err_c = text.count("error C")
     err_lnk = text.count("error LNK")
     linking = "Linking" in text
+    no_work = "no work to do" in text
+    fresh = linking or no_work
     last_ok = ("exit=0" in last)
 
-    ok = last_ok and err_c == 0 and err_lnk == 0 and linking
+    ok = last_ok and err_c == 0 and err_lnk == 0 and fresh
     detail = "末行=%r errorC=%d errorLNK=%d Linking=%s" % (
-        last, err_c, err_lnk, "有" if linking else "无")
+        last, err_c, err_lnk,
+        "有" if linking else ("无(no work to do)" if no_work else "无"))
 
     if not ok:
         why = []
@@ -226,8 +239,8 @@ def check_build():
             why.append("%d 个 error C" % err_c)
         if err_lnk:
             why.append("%d 个 error LNK" % err_lnk)
-        if not linking:
-            why.append("全文无 Linking")
+        if not fresh:
+            why.append("全文既无 Linking 也无 `no work to do`（构建根本没跑过？）")
         return False, detail, "；".join(why)
     return True, detail, None
 
