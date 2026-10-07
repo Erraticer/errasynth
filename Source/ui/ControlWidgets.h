@@ -288,6 +288,28 @@ namespace osui
             // decimals). Refresh it once now that the formatter is in place -
             // syncFromEngine() will not have done it, because the engine value
             // usually already equals the slider's.
+            //
+            // This pass is not enough on its own: getWidth() is still 0 here, and
+            // displayText() budgets its characters from the width it was given. So
+            // the label is formatted here against an empty box and keeps the
+            // number but loses the unit ("80.00" where the cell has room for
+            // "80.00 st"). resized() below is where the real width arrives.
+            updateText();
+        }
+
+        // The readout is fitted to the cell, and the cell is only known once JUCE
+        // lays the control out - so the formatting has to be redone here.
+        //
+        // Without this, a readout is only ever correct if something else happens
+        // to re-run updateText() at a moment when getWidth() is real, and the
+        // only thing that does is syncFromEngine()'s value-changed branch. A knob
+        // whose engine value never changes after construction therefore keeps the
+        // unit-less text it was born with: on the FX page EQ's unselected BAND
+        // CUTOFF read "80.00" while DIST's endlessly-polled DRIVE read "8.00 st",
+        // which is the same formatter giving two answers for the same reason.
+        void resized() override
+        {
+            juce::Slider::resized();
             updateText();
         }
 
