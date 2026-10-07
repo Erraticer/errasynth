@@ -23,12 +23,19 @@
 //  added while a note is held does not click, that an unloaded module leaves the
 //  dry signal exactly as it found it.  That is still what it is for.
 //
-//  What it gained is a home.  A module lives as a .wasm with a same-named .json
-//  beside it, in one of two folders: Documents\ErraSynth\Modules for what the
-//  user writes, and a Modules folder beside the plugin binary for what this
-//  build ships.  Both are read as one list; on a name clash the user's copy
-//  wins, which is what makes a shipped module a starting point rather than a
-//  fixed part.  The rack rides inside the host's state, so a project brings its
+//  What it gained is a home.  A module is a folder named after it, holding the
+//  .wasm and whatever belongs to it - its .json (required: the state size lives
+//  in it) and its .png face (optional).  Like this:
+//
+//      Documents\ErraSynth\Modules\color_motion\color_motion.wasm
+//                                                 color_motion.json
+//                                                 color_motion.png
+//
+//  There are two such folders: Documents\ErraSynth\Modules for what the user
+//  writes, and a Modules folder beside the plugin binary for what this build
+//  ships.  Both are read as one list; on a name clash the user's copy wins,
+//  which is what makes a shipped module a starting point rather than a fixed
+//  part.  The rack rides inside the host's state, so a project brings its
 //  modules back when it is reopened.
 //
 //  It is header-only like every other page here, and follows the same two rules
@@ -74,11 +81,12 @@ namespace osui
             loadButton_.onClick = [this] { loadModuleViaChooser(); };
             addAndMakeVisible (loadButton_);
 
-            // The Modules folder is the one place a user is told to put a .wasm,
-            // so it gets a picker of its own: LOAD .WASM is for coming in from
-            // anywhere, this is for a file already sitting where it belongs.
-            // Re-scanned, never cached - a file dropped in while the synth is
-            // open should show up, and a stale list is wrong rather than slow.
+            // The Modules folder is the one place a user is told to put a
+            // module, so it gets a picker of its own: LOAD .WASM is for coming
+            // in from anywhere, this is for a module already sitting where it
+            // belongs.  Re-scanned, never cached - a module dropped in while the
+            // synth is open should show up, and a stale list is wrong rather
+            // than slow.
             availableBox_.setTextWhenNothingSelected ("From Modules folder");
             availableBox_.onChange = [this] { loadFromAvailableBox(); };
             addAndMakeVisible (availableBox_);
@@ -193,17 +201,26 @@ namespace osui
             }
             else
             {
+                // A card is a fixed width (ModuleCard::kCardW), not the window's.
+                // The viewport is as wide as the window, so without this the
+                // artwork slot was whatever grew - and a frame that changes with
+                // the window is not a fixed frame.  Clamped only for the tab's
+                // one 0x0 layout pass.
+                const int cardW = juce::jmin (ModuleCard::kCardW, inner.getWidth());
+
                 empty_.setBounds ({});
                 for (auto& card : cards_)
                     card->setBounds (inner.removeFromTop (card->getCardHeight()
                                                           + metrics::kPanelGap)
-                                          .withTrimmedBottom (metrics::kPanelGap));
+                                          .withTrimmedBottom (metrics::kPanelGap)
+                                          .withWidth (cardW));
                 // Missing modules go last: they are what the rack could not
                 // restore, not what it is running, and a card that does nothing
                 // should not sit among the ones that do.
                 for (auto& card : missingCards_)
                     card->setBounds (inner.removeFromTop (card->getCardHeight())
-                                          .withTrimmedBottom (metrics::kPanelGap));
+                                          .withTrimmedBottom (metrics::kPanelGap)
+                                          .withWidth (cardW));
             }
 
             traceLayoutOnce();
@@ -1127,11 +1144,25 @@ namespace osui
 
                 area.removeFromTop (kHeaderGap);
 
-                const int cells = (int) cellParams_.size();
+                // The dials sit in the middle of the full grid rather than hard
+                // against its left edge, so a two-dial module reads as a
+                // complete face with room either side instead of as a card that
+                // ran out of dials.  A module with all eight fills the grid and
+                // this offset is zero - which is the case that must not move,
+                // and does not.
+                const int cells   = (int) cellParams_.size();
+                const int gridW   = kGridCols * kCellW;
+                const int usedW   = juce::jmin (kGridCols, juce::jmax (1, cells)) * kCellW;
+                const int gridX   = area.getX() + (gridW - usedW) / 2;
+                // Vertically too: a one-row module sits in the middle of the two
+                // rows' worth of height the card keeps for its picture, rather
+                // than at the top with a hole underneath it.
+                const int gridY   = area.getY() + (cardRows() - gridRows()) * kCellH / 2;
+
                 for (int c = 0; c < cells; ++c)
                 {
-                    auto cell = juce::Rectangle<int> (area.getX() + (c % kGridCols) * kCellW,
-                                                      area.getY() + (c / kGridCols) * kCellH,
+                    auto cell = juce::Rectangle<int> (gridX + (c % kGridCols) * kCellW,
+                                                      gridY + (c / kGridCols) * kCellH,
                                                       kCellW, kCellH);
 
                     // The dial takes the cell less its caption line.  The
@@ -1145,10 +1176,15 @@ namespace osui
                 // The artwork slot starts where the full grid ends, never where
                 // the last dial happened to end - so the picture lines up down
                 // the page even when the modules above it have different
-                // parameter counts.
-                const int artX = area.getX() + kGridCols * kCellW + kArtGap;
+                // parameter counts.  Its width is kArtW, not the remainder: the
+                // card is kCardW wide, the grid and the gap are fixed, so the
+                // remainder is the same number every time.  The clamp is only
+                // for the degenerate first layout (the page is a tab and is
+                // resized at 0x0 once), where the card has no width to divide.
+                const int artX = area.getX() + gridW + kArtGap;
                 art_.setBounds (juce::Rectangle<int> (artX, area.getY(),
-                                                      juce::jmax (0, area.getRight() - artX),
+                                                      juce::jmax (0, juce::jmin (kArtW,
+                                                                                 area.getRight() - artX)),
                                                       area.getHeight()));
             }
 
@@ -1316,8 +1352,8 @@ namespace osui
             //  card's own edge and the artwork slot loses the same 12px.  The
             //  arithmetic below is the height; nothing downstream may re-derive
             //  it from a live rectangle.
-            static constexpr int kGridCols   = 4;    // dials across
-            static constexpr int kGridRows   = 2;    // the engine's eight slots
+            static constexpr int kGridCols   = 4;    // dials across - the engine's
+                                                     // eight slots, four to a row
             static constexpr int kCellW      = 84;   // one cell, the same size on
             static constexpr int kCellH      = 68;   // every card, always
             static constexpr int kCaptionH   = 12;   // the name under a dial
@@ -1331,25 +1367,44 @@ namespace osui
             static constexpr int kWarnGap    = 2;
             static constexpr int kArtGap     = 10;   // grid | artwork slot
 
+            // The frame's two outer numbers.  The picture slot is a fixed
+            // width, and the card is the sum of its parts rather than whatever
+            // the window happens to be: at 1060 the slot used to take all the
+            // width the dials left, which was 674 - two thirds of the card -
+            // and that is why the card read as a picture with some dials
+            // attached rather than the other way round.  Nothing here grows,
+            // so a module's face is the same size in a 1060-wide window and in
+            // a 4000-wide one.
+            static constexpr int kArtW       = 260;
+            static constexpr int kCardW      = kCardPadX * 2 + kGridCols * kCellW
+                                             + kArtGap + kArtW;   // = 622
+
             int cellCount() const { return (int) cellParams_.size(); }
 
-            // At least two rows even for a module with three parameters: a card
-            // that changed height with its module would put the artwork slot at
-            // a different proportion on every card, and the whole point of
-            // fixing the frame is that the frame is the same on all of them.
-            // A module with more than eight parameters grows a third row.
+            // How many rows this module's dials actually need: one for up to
+            // four parameters, two for eight, three for twelve.  This is the
+            // count that gets drawn - there are no empty cells, so a
+            // three-dial module is three dials rather than three dials and
+            // five holes.
             int gridRows() const
             {
-                return juce::jmax (kGridRows, (cellCount() + kGridCols - 1) / kGridCols);
+                return juce::jmax (1, (cellCount() + kGridCols - 1) / kGridCols);
             }
 
-            // Arithmetic rather than a constant: a module with three parameters
-            // is one row tall and a module with eight is two, so a rack of small
-            // modules shows more of itself instead of every card being padded
-            // out to the size of the largest one.
+            // ...but the card is never shorter than two rows, and that floor is
+            // about the picture, not the dials: kCellH * 2 is exactly the 136
+            // the artwork slot needs.  A card that shrank to one row would
+            // squash its picture into a letterbox strip (260x68, under 4:1),
+            // and then the artwork's shape would change from module to module -
+            // which is the one thing the frame exists to hold still.
+            int cardRows() const { return juce::jmax (2, gridRows()); }
+
+            // Arithmetic rather than a constant, read from cardRows() so one
+            // place decides the height.  What varies between cards is the
+            // dials; the frame they sit in does not.
             int getCardHeight() const
             {
-                return kCardPadY * 2 + kHeaderH + kHeaderGap + gridRows() * kCellH
+                return kCardPadY * 2 + kHeaderH + kHeaderGap + cardRows() * kCellH
                      + (hasWarnings_ ? kWarnGap + kWarnH : 0);
             }
 
@@ -1701,12 +1756,24 @@ namespace osui
         //    factory  beside the binary that is running - what this build ships
         //    user     Documents\ErraSynth\Modules      - what the user wrote
         //
-        //  Same name in both means the user's copy wins.  That is the whole point
-        //  of shipping modules as files rather than compiling them in: a factory
-        //  module is a starting point a user can replace, not a fixed part.
+        //  Both use the same layout: one folder per module, the folder named
+        //  after the module, and everything the module owns inside it.
+        //
+        //    Modules/color_motion/color_motion.wasm    the DSP
+        //    Modules/color_motion/color_motion.json    its parameters + state size
+        //    Modules/color_motion/color_motion.png     its face, if it has one
+        //
+        //  Flat files directly in Modules/ are *not* read any more.  A folder is
+        //  what makes a module a thing you can hand someone, copy aside, or
+        //  delete without hunting for the two or three files that belonged to it.
+        //
+        //  Same name in both folders means the user's copy wins.  That is the
+        //  whole point of shipping modules as files rather than compiling them
+        //  in: a factory module is a starting point a user can replace, not a
+        //  fixed part.
         //
         //  The scan is never cached: it is a handful of directory entries, and a
-        //  file dropped in while the synth is open should show up.
+        //  module dropped in while the synth is open should show up.
 
         enum class ModuleOrigin { factory, user };
 
@@ -1727,10 +1794,28 @@ namespace osui
             if (! dir.isDirectory())
                 return;   // an absent factory folder is normal, not an error
 
+            // One folder per module, named after it:
+            //   Modules/color_motion/color_motion.wasm  (+ .json, + .png)
+            // The folder name *is* the module name, and the .wasm inside has to
+            // carry it too.  Two things follow, and both are the point:
+            //
+            //  - a folder holding no wasm of its own name is not a module, so it
+            //    is skipped whole.  This is what keeps a scratch folder
+            //    (Modules/_wip, or a copy kept for comparison) off the list - the
+            //    alternative is every directory in there becoming a permanent
+            //    entry that reads as broken.
+            //  - the identity is one thing (the folder) instead of two that can
+            //    disagree (a folder named one thing, holding a wasm named
+            //    another).
             for (const auto& entry : juce::RangedDirectoryIterator (
-                                         dir, false, "*.wasm", juce::File::findFiles))
+                                         dir, false, "*", juce::File::findDirectories))
             {
-                const juce::File wasm = entry.getFile();
+                const juce::File folder = entry.getFile();
+                const juce::File wasm   = folder.getChildFile (folder.getFileName())
+                                                .withFileExtension ("wasm");
+
+                if (! wasm.existsAsFile())
+                    continue;
 
                 AvailableModule m;
                 m.wasm = wasm;
