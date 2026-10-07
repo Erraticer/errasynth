@@ -90,7 +90,21 @@ public:
     bool importSerum2 (const juce::File&);     // Serum 2, .SerumPreset (zstd + cbor)
     bool importVital (const juce::File&);      // .vital
     bool importPreset (const juce::File&);     // dispatch on content, not extension
-    void ensureDefaultPreset();
+
+    // ---- factory content ----
+    //  Put the presets the synth ships with into the user's own library, so a
+    //  fresh install has something in the menu before the user has saved
+    //  anything.  Called from presetRoots(), which every listing path goes
+    //  through - the browser, `preset list`, `preset load` and the AI's own
+    //  library command all end up there.
+    //
+    //  Two things it deliberately does not do: it never writes into an install
+    //  folder (those are read-only in practice, and a per-user library is what
+    //  survives an upgrade), and it never writes into a library that already has
+    //  anything in it - so deleting the factory patch is a real deletion, and it
+    //  only comes back if the whole folder is emptied.  A no-op after the first
+    //  call in a session.
+    static void ensureFactoryPreset();
 
     // ---- preset save ----
     //  Writes the live state out as a Vital preset (.vital, the engine's own

@@ -234,14 +234,21 @@ target_include_directories(ErraSynth PRIVATE
 # no .S units are staged, so force the portable C path
 target_compile_definitions(ErraSynth PRIVATE ZSTD_DISABLE_ASM=1)
 
-# ---- binary resources the interface needs (fonts, icons, tunings, skin) ----
+# ---- binary resources the interface needs (fonts, icons, presets, tunings, skin) ----
 # Vital's GUI loads these through BinaryData::* symbols. The symbol name is derived
 # from the filename by *deleting* characters outside [A-Za-z0-9_] after mapping
 # space and '.' to '_' - so "Lato-Light.ttf" becomes `LatoLight_ttf`, which is what
 # the interface code refers to. Keep the original filenames; do not "fix" the hyphens.
+#
+# resources/presets/ is the factory preset library.  The plugin writes it into the
+# user's own Documents\ErraSynth\Presets on first run (ensureFactoryPreset in
+# PluginProcessor.cpp), so a fresh install has something in the preset menu and a
+# release has no second file to install.  The extension maps to '_' like every
+# other character, so "Default.errasynth" is BinaryData::Default_errasynth.
 file(GLOB ERRA_SYNTH_RESOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/presets/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/tunings/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/skins/*")
 

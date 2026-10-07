@@ -25,6 +25,7 @@
 #include "mini_json.h"          // parsing the user module rack back out of a project
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
@@ -1304,6 +1305,13 @@ juce::String ErraSynthAudioProcessor::stripPresetExtension (juce::String s)
 
 std::vector<ErraSynthAudioProcessor::PresetRoot> ErraSynthAudioProcessor::presetRoots()
 {
+    // Every listing path goes through here - the browser, `preset list`, `preset
+    // load`, the AI's library command - which makes it the one place that can
+    // guarantee the factory preset has had its chance to exist before anyone
+    // asks what is in the library.  Seeding after the roots were built would be
+    // too late: a root whose folder does not exist yet is dropped from the list.
+    ensureFactoryPreset();
+
     std::vector<PresetRoot> roots;
 
     auto add = [&roots] (const juce::String& name, const juce::File& dir)
@@ -1686,12 +1694,49 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
     return result;
 }
 
-void ErraSynthAudioProcessor::ensureDefaultPreset()
+void ErraSynthAudioProcessor::ensureFactoryPreset()
 {
-    // deliberately does nothing on a machine without the author's preset folders -
-    // it exists so the plugin has something musical loaded during development
-    ensureVitalReady();
-    lastImportMessage = vital != nullptr ? vital->getPresetName() : juce::String ("Init");
+    // Once per session.  The answer could only change if the user empties the
+    // library while the plugin is loaded, and re-arming on the next load is
+    // soon enough - while re-listing a folder on every preset menu click is not.
+    static std::atomic<bool> done { false };
+    if (done.exchange (true))
+        return;
+
+    // No engine, no GUI, no host: this is reached from the scanner, which the
+    // control server's thread calls as well as the message thread.
+    const juce::File dir = erraSynthPresetsDir();      // builds the tree if needed
+    const juce::File target = dir.getChildFile ("Default.errasynth");
+
+    if (target.existsAsFile())
+        return;
+
+    // Empty means no preset of any kind - not "no file called Default".  A user
+    // who renamed ours, or imported their own, owns that library and does not
+    // need seeding; this is also the case that shuts the door on the factory
+    // patch coming back after it was deleted.
+    //
+    // Recursive, because the library itself is scanned recursively: a user who
+    // files everything under Bass/ and Leads/ has a full library and an empty
+    // top level, and a top-level-only check would drop a Default into it.
+    {
+        juce::Array<juce::File> existing;
+        dir.findChildFiles (existing, juce::File::findFiles, true);
+
+        for (const auto& f : existing)
+            if (hasPresetExtension (f.getFileName()))
+                return;
+    }
+
+    if (! dir.isDirectory() && dir.createDirectory().failed())
+        return;
+
+    // The bytes are the accepted Default.errasynth, compiled in verbatim: the
+    // file a release ships and the file the plugin writes cannot drift apart,
+    // because there is only one of them.
+    if (target.replaceWithData (BinaryData::Default_errasynth,
+                                (size_t) BinaryData::Default_errasynthSize))
+        invalidatePresetLibraryCache();
 }
 
 bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
@@ -1768,9 +1813,20 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
     {
         if (! out.getParentDirectory().exists())
             out.getParentDirectory().createDirectory();
+
+        // The rename has to happen *before* the state is serialised: preset_name
+        // is one of the fields stateToString() writes, so setting it afterwards
+        // stamps the document with whatever preset was loaded when it was saved.
+        // That is how the first save used to land in the library under the
+        // previous preset's name - and why the menu then showed two entries with
+        // one name.  If the write fails, put the name back: a name with no file
+        // behind it is worse than the old one.
+        const juce::String previous = vital->getPresetName();
+        vital->setPresetName (out.getFileNameWithoutExtension());
         ok = out.replaceWithText (vital->stateToString());
-        if (ok)
-            vital->setPresetName (out.getFileNameWithoutExtension());
+
+        if (! ok)
+            vital->setPresetName (previous);
     }
     else
     {
