@@ -11,18 +11,18 @@
 ## 0. 一张图
 
 ```
-  faust/src/*.dsp  ──(node build.mjs)──>  faust/out/*.wasm + *.json
+  faust/src/*.dsp  ──(node build.mjs)──>  faust/out/<name>/<name>.wasm + .json
         ↑ 真源                                    │
-        │                                         │ 拷进
+        │                                         │ 整个文件夹拷进
    tools/render_check.mjs                         ▼
-   （离线行为体检，不需要宿主）        Modules/ 目录（factory 或 user）
+   （离线行为体检，不需要宿主）       Modules/<name>/（factory 或 user）
                                                   │
                                     ErraSynth 运行时扫描并加载 → 挂进效果链
 ```
 
 **模块是可执行内容，不是编译进二进制的代码。** 所以：
 - 你**不需要**编译整个插件（`faust/` 完全不在 CMake 目标里）。
-- 只要把 `.wasm` + `.json` 放进模块目录，点一下 `REFRESH` 就能试听。
+- 只要把模块文件夹放进模块目录，点一下 `REFRESH` 就能试听。
 
 ---
 
@@ -52,16 +52,26 @@ cd faust && npm install        # 装 @grame/faustwasm，只需一次（约几十
 
 ```
 faust/
-├── src/*.dsp           ← 真源。改模块改这里
-├── out/*.wasm          ┐ 编译产物，**进 git**（装机/打包不该要求目标机器有 node）
-├── out/*.json          ┘ 元数据：宿主靠它才知道 DSP 状态区多大、有哪些参数
-├── build.mjs           编译 + import 白名单闸门
-├── tools/render_check.mjs  离线行为体检（不需要宿主）
-├── package.json        依赖声明
-└── node_modules/       （不入 git）
+├── src/*.dsp                ← 真源。改模块改这里
+├── out/<name>/*.wasm        ┐ 编译产物，**进 git**（装机/打包不该要求目标机器有 node）
+├── out/<name>/*.json        ┘ 元数据：宿主靠它才知道 DSP 状态区多大、有哪些参数
+├── build.mjs                编译 + import 白名单闸门
+├── tools/render_check.mjs   离线行为体检（不需要宿主）
+├── package.json             依赖声明
+└── node_modules/            （不入 git）
 ```
 
-`src/foo.dsp` ⇄ `out/foo.wasm` + `out/foo.json`，**同名**。模块名会被用作参数地址前缀
+**一个模块 = 一个文件夹，文件夹名就是模块名，里面的文件也都用这个名字。**
+（这是宿主扫描的契约，不是建议 —— 详见 2.2。）
+
+```
+out/color_motion/
+    color_motion.wasm     ← 算法（必需）
+    color_motion.json     ← 参数表 + 状态区大小（必需）
+    color_motion.png      ← 脸（可选，见 2.3）
+```
+
+`src/foo.dsp` ⇄ `out/foo/foo.wasm` + `out/foo/foo.json`，**三者同名**。模块名会被用作参数地址前缀
 （`/foo/drive`），所以只能含 `[A-Za-z0-9_]`，且不能以数字开头（`build.mjs` 会自动替换）。
 
 现有三个模块可当范例：
@@ -73,40 +83,55 @@ faust/
 
 | | 位置 | 谁写 | 说明 |
 |---|---|---|---|
-| **factory** | `<install>/Modules/` | 我们（随安装包） | `pack-release.sh` 按扩展名 `wasm json png` 拷贝 `faust/out/*`，**没有硬编码清单** ⇒ 新增模块自动进包 |
-| **user** | `Documents\ErraSynth\Modules\` | 用户 / 你自己试 | **同名时 user 覆盖 factory**，UI 上标 `overridden` |
+| **factory** | `<install>/Modules/` | 我们（随安装包） | 装机/打包**整个文件夹 `cp -r`** `faust/out/<name>/`，不列文件类型 ⇒ 新增模块、新增附属文件都自动进包 |
+| **user** | `Documents\ErraSynth\Modules\` | 用户 / 你自己试 | **同名时 user 覆盖 factory**，UI 上标 `user, overrides factory` |
 
-开发期最省事：把 `out/x.wasm` + `out/x.json` 拷进 `Documents\ErraSynth\Modules\`，
-在 MODULES 页点 `REFRESH`（**重扫不缓存**，丢文件进去点一下就行，不用重启）。
+开发期最省事：把整个 `out/x/` 文件夹拷进 `Documents\ErraSynth\Modules\`，
+在 MODULES 页点 `REFRESH`（**重扫不缓存**，丢进去点一下就行，不用重启）。
 
-> ⚠ 必须 **成对**（`.wasm` + `.json`）。扫描只看 `*.wasm`，缺 `.json` 会列出但标"不完整"，
+> ⚠ **必须是文件夹，平铺的文件不再被识别。** 扫描器只下一层，且只认
+> 「文件夹里有**跟自己同名**的 `.wasm`」的目录：
+>
+> ```
+> Modules/color_motion/color_motion.wasm    ✅
+> Modules/color_motion.wasm                 ❌ 看不见（顶层文件）
+> Modules/color_motion/v2.wasm              ❌ 看不见（跟文件夹不同名）
+> Modules/_wip/notes.txt                    ❌ 没有同名 wasm ⇒ 整个目录跳过（正是想要的效果）
+> ```
+>
+> 好消息：**旧工程不会因此报废**。工程里存的是绝对路径，搬家后会失效，但加载时
+> 宿主会按「模块名 → `<Modules>/<name>/<name>.wasm`」再找一次（`findUserModuleByName`），
+> 找得到就自动接上。
+
+> ⚠ 必须 **成对**（`.wasm` + `.json`）。缺 `.json` 会列出但标 `(no .json)`，
 > 加载时因为不知道 DSP 状态区大小而**拒绝加载**（fail loud，不猜）。
 
-### 2.3 贴图（可选）：与 `.wasm` 同名同目录的 `.png`
+### 2.3 贴图（可选）：文件夹里与 `.wasm` 同名的 `.png`
 
 MODULES 页每张卡片右侧有一个贴图槽，画的是**模块自己的脸**。它读
 **和 `.wasm` 同名的 `.png`** —— `color_motion.wasm` 配 `color_motion.png`，
-和 `.json` 完全一样的命名规则。所以给模块配图 = 往目录里多放一个文件，
-**不用改 `.dsp`、不用改 `.json`、不用改任何元数据**。
+和 `.json` 完全一样的命名规则（只是多了一层文件夹）。所以给模块配图 = 往文件夹里
+多放一个文件，**不用改 `.dsp`、不用改 `.json`、不用改任何元数据**。
 
 | | 约定 |
 |---|---|
-| 位置 | 与 `.wasm` **同目录同名**（user 目录就是 `Documents\ErraSynth\Modules\<name>.png`） |
+| 位置 | 与 `.wasm` 同文件夹、同名：`Modules\<name>\<name>.png` |
 | 格式 | JUCE `ImageFileFormat::loadFrom` 能解的。**PNG 已实测**（1348×272 原样解出，非等比、无预乘问题）；JPEG 同理 |
-| 尺寸 | 槽**高固定 136**，宽度随窗口变（默认窗口下 674）⇒ 按 **高 136 / 宽 ≥ 674** 出图，2x 就是 **272 高** |
-| 缩放 | **cover**：填满槽、保持比例、裁掉溢出。别指望它留白（槽宽跟着窗口走，contain 必然出黑边） |
+| 尺寸 | 槽是**固定 260 × 136**（卡片定宽 622，不再随窗口伸缩）⇒ 按 **260×136** 出图，2x 就是 **520×272** |
+| 比例 | **约 1.9:1**。拿 16:9 或方形图进来，cover 会把两侧/上下裁掉一大块 |
+| 缩放 | **cover**：填满槽、保持比例、**居中**裁掉溢出。所以主体放正中间，别贴边 |
 | 没有图 | 槽画点阵 + 右下角 `no artwork` —— 是"还没有"，不是"加载失败" |
-| 多一个 `.png` | 无害：扫描器只认 `*.wasm`，不会因此多出一个假模块 |
+| 多一个 `.png` | 无害，不会因此多出一个假模块 |
 
 ```
-Documents\ErraSynth\Modules\
-    color_motion.wasm     ← 算法
-    color_motion.json     ← 参数表
+Documents\ErraSynth\Modules\color_motion\
+    color_motion.wasm     ← 算法（必需）
+    color_motion.json     ← 参数表（必需）
     color_motion.png      ← 脸（可选）
 ```
 
-> ⚠ 走 **factory** 目录的模块，贴图要放进 `faust/out/` 才会被 `pack-release.sh`
-> 拷进 `<install>/Modules/`。放别处的话，安装到别人机器上就是"没有脸"。
+> ⚠ 走 **factory** 目录的模块，贴图要放进 `faust/out/<name>/`。放别处的话，
+> 安装到别人机器上就是"没有脸"——不过现在整个文件夹是一起拷的，只要它在文件夹里就不会漏。
 
 ---
 
@@ -146,7 +171,12 @@ tap    = button("tap");
 宿主为每个模块位建了固定 8 个调制槽：`user_mod_<位置>_param_<1..8>`
 （位置 1..8 ⇒ 全机 64 槽）。**第 9 个参数起，旋钮能拖、但不能被 LFO/包络驱动。**
 
-→ 想让模块"能被调制出音色"，**参数控制在 ≤ 8 个**。
+⇒ 想让模块"能被调制出音色"，**参数控制在 ≤ 8 个**。
+
+UI 侧跟着这条走：卡片的旋钮格位按实际参数个数排（4 列一行，最多画满 8 个），
+`bypass` 被拎到标题栏（它恒占第 1 槽）。参数超过 8 个时卡片会多长一行，
+但多出来那些**没有调制目的地**——拖上去不亮、不接，**不报错、静默失效**，
+比报错更难查。所以这条是硬的。
 
 > ★ **槽的绑定顺序 = JSON `ui` 递归摊平顺序，而这个顺序不由你写代码的顺序决定。**
 > 实测 3/3（`color_resonator` / `saturator` / `auto_wah`）输出都是**按参数名字母序**：
@@ -227,8 +257,8 @@ node build.mjs src/my_thing.dsp
 # 3. 行为体检（不需要宿主）
 node tools/render_check.mjs my_thing
 
-# 4. 试听：拷进模块目录
-cp out/my_thing.wasm out/my_thing.json "$USERPROFILE/Documents/ErraSynth/Modules/"
+# 4. 试听：拷进模块目录（整个文件夹）
+cp -r out/my_thing "$USERPROFILE/Documents/ErraSynth/Modules/"
 #    然后在 ErraSynth 的 MODULES 页点 REFRESH → 拖进链里
 
 # 5. 交付前过一遍正式闸门
@@ -322,11 +352,13 @@ node tools/render_check.mjs --all
 ## 8. 交付清单
 
 1. `src/<name>.dsp` —— 带注释（尤其把踩过的坑写进注释，免得后人重踩）。
-2. `out/<name>.wasm` + `out/<name>.json` —— 重新编译过的，与源一致（`node build.mjs` 后 `git status` 干净）。
+2. `out/<name>/<name>.wasm` + `out/<name>/<name>.json` —— 重新编译过的，与源一致
+   （`node build.mjs` 后 `git status` 干净）。**一个模块一个文件夹**，见 2.2。
 3. **两份闸门报告**：`node build.mjs --check` 全 OK + `node tools/render_check.mjs <name>` 全 PASS。
 4. 提交（本仓库约定：`feat(modules): <name> —— <一句话>`，正文里写清参数表 + 验收数字 + 踩坑）。
 5. 试听素材（可选的 `.wav`）**不要**提交进仓库 —— 放临时目录即可。
-6. 贴图（可选的 `<name>.png`）—— 想让它成为工厂模块的固定门面，就放进 `out/`（见 2.3）。
+6. 贴图（可选的 `<name>.png`）—— 想让它成为工厂模块的固定门面，就放进
+   `out/<name>/<name>.png`（见 2.3）。放进文件夹就不会漏，装机/打包是整目录拷的。
 
 > 仓库是 **worktree 结构**：`main` 是主干，各线在 `ws/*` 分支。只动 `faust/` 的话，
 > 与其它线的 C++ 改动天然不冲突（文件集不相交）。

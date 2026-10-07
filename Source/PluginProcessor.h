@@ -414,6 +414,12 @@ public:
     // settings" is an outcome, not a success.
     juce::String relocateMissingUserModule (const juce::String& path, const juce::File& wasm);
 
+    // Where a module of this name lives, per the folder layout - checked in the
+    // user folder first, then the factory one, since that is the order a scan
+    // resolves them in.  An empty File means "not by this name anywhere", which
+    // is what turns a moved module from a re-pointing chore back into a load.
+    static juce::File findUserModuleByName (const juce::String& name);
+
     // Serum's external wavetable / noise library (".../Serum Presets"). A preset
     // only stores a reference into it, so the folder has to be located at import.
     // Serum 2 has its own library, laid out the same way. Vital's is the native
