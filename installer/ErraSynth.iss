@@ -5,10 +5,20 @@
 ;
 ; Four decisions are baked in here. They are load-bearing, not style:
 ;
-; 1. Default install is per-user, so a plain double-click never raises a UAC
-;    prompt. The mode page still offers "install for all users", which is what
-;    a machine-wide DAW setup wants. Every destination below is derived from
-;    the chosen mode rather than hardcoded, so both work.
+; 1. Default install is for all users, so a double-click puts the plug-ins where
+;    a DAW actually scans and nothing has to be configured by hand afterwards.
+;    The price is one UAC prompt, which is the normal price of an installer.
+;    The mode page still offers "install for me only" for anyone who cannot
+;    elevate. Every destination below is derived from the chosen mode rather than
+;    hardcoded, so both work.
+;
+;    This reverses the earlier "per-user by default" choice, and the reason is
+;    measurable rather than stylistic: a per-user install writes VST3 to
+;    %LOCALAPPDATA%\Programs\Common\VST3, which appears in no DAW's plug-in
+;    search list on the machine this was checked against (see DefaultVst2Dir in
+;    [Code] for the registry key involved). The install looked like it had
+;    succeeded and was invisible to the host - the worst kind of failure to hand
+;    to a tester, because there is nothing on screen to report.
 ;
 ; 2. VST3 goes in as a bundle, never as a bare .vst3 file. The plugin finds its
 ;    factory Modules/ by asking the OS which file it was loaded from, so a bare
@@ -53,6 +63,32 @@
 ;    standard location, that default is a guess, so the update would land
 ;    somewhere the host does not scan and the new build would look like it never
 ;    arrived.
+;
+; 8. The default on the VST2 page is taken from the host's own plug-in search
+;    list when there is one (FL Studio keeps its list in the registry), then from
+;    the common VST2 folders that actually exist, and only then from a fixed
+;    guess. VST2 has no standard location, so any fixed guess is wrong on some
+;    machines - and a wrong default here means the user clicks through, the
+;    install reports success, and the plug-in sits somewhere their DAW never
+;    looks. Not the same failure as decision 1: that one was ours to fix, this
+;    one is only ours to warn about. See DefaultVst2Dir in [Code].
+;
+; 9. The wizard speaks the user's language: Chinese as well as English. The
+;    pages Inno owns come from a .isl, but everything this script writes itself
+;    - the VST2 page, the two message boxes, the task and Run-list entries, and
+;    both files that land in {app} - was English string literals, and a
+;    translation that leaves the four paragraphs the user must actually read in
+;    English is not a translation. So those strings moved into [CustomMessages],
+;    and the files whose contents cannot be localised by Inno at all (the
+;    licence notice, the installed README) have a Chinese twin selected by
+;    ActiveLanguage.
+;
+;    Two traps live here. The .isl from jrsoftware.org is UTF-8 *without* a BOM
+;    while declaring LanguageCodePage=936, so Inno reads it as GBK and every
+;    character comes out as mojibake - the BOM is not optional. And
+;    [Languages] order is load-bearing: Inno falls back to the first entry, so
+;    English has to stay first or an English-only machine gets a Chinese
+;    installer.
 
 #ifndef ReleaseDir
   #error ReleaseDir is not defined - pass /DReleaseDir=<path to a packed release folder>
@@ -87,8 +123,10 @@ VersionInfoProductVersion={#AppVersion}
 DefaultDirName={code:ProgramsBase}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+; Default all users (decision 1). "commandline" alongside "dialog" so the mode
+; can also be forced for an unattended run: /ALLUSERS or /CURRENTUSER.
+PrivilegesRequired=admin
+PrivilegesRequiredOverridesAllowed=commandline dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
@@ -98,18 +136,69 @@ OutputDir=..\releases
 OutputBaseFilename={#AppName}_Setup_v{#AppVersion}
 UninstallDisplayName={#AppName} {#AppVersion}
 UninstallDisplayIcon={app}\{#AppExeName}
-; A notice, not the licence itself: the full texts are installed into
-; {app}\licences and this page says so. Relative paths here resolve against
-; this script's own folder (Inno's default SourceDir).
-LicenseFile=LICENCE-NOTICE.txt
+; The same mark the binaries are built with, so the wizard, the desktop shortcut,
+; the taskbar and Add/Remove all show the product instead of Inno's default box.
+; Inno wants a real .ico containing 16/32/48/256; the generator emits 16..256 as
+; uncompressed DIB entries, which open everywhere (see _ws/_make_icon.py for why
+; the PNG-encoded variant Pillow produces by default is not good enough here).
+; Note this is the .ico, while CMakeLists.txt points ICON_BIG at the .png: JUCE
+; cannot read .ico and Inno will not take a .png.
+SetupIconFile=..\resources\branding\ErraSynth.ico
+; No LicenseFile here. The wizard is bilingual, the notice has to be as well,
+; and [Setup] holds one value while [Languages] holds one per language - so the
+; file is chosen there (decision 9). Compliance is unchanged: whatever is shown
+; on the page, the full texts still install into {app}\licences.
 ; No InfoBeforeFile. It used to show SOURCE.md, which is a compliance record
 ; written for whoever redistributes the build, not for whoever installs it.
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
+; English is listed first: Inno selects whichever entry matches the machine's
+; language and falls back to the first one when nothing matches. Order is not
+; cosmetic - putting Chinese first would hand an English-only machine a Chinese
+; wizard with no way out but the language dialog.
+Name: "english"; MessagesFile: "compiler:Default.isl"; \
+    LicenseFile: "LICENCE-NOTICE.txt"
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"; \
+    LicenseFile: "LICENCE-NOTICE.zh-CN.txt"
+
+; Everything the user reads and that Inno cannot translate for us lives here,
+; once per language. The wizard's own pages (welcome, folder, ready, progress)
+; come from the .isl files and need nothing.
+;
+; Keys prefixed with a language name apply to that language only; an unqualified
+; key would apply to all of them. Both languages are spelled out rather than
+; leaving English as the fallback, so a missing translation is a visible blank
+; instead of a silently English string in a Chinese wizard.
+[CustomMessages]
+english.DesktopIconTask=Create a desktop shortcut for the standalone app
+chinesesimplified.DesktopIconTask=为独立版程序创建桌面快捷方式
+
+english.ShortcutsGroup=Shortcuts:
+chinesesimplified.ShortcutsGroup=快捷方式：
+
+english.LaunchApp=Launch ErraSynth
+chinesesimplified.LaunchApp=运行 ErraSynth
+
+english.Vst2Title=VST2 plug-in folder
+chinesesimplified.Vst2Title=VST2 插件目录
+
+english.Vst2Subtitle=Where should the VST2 version be installed?
+chinesesimplified.Vst2Subtitle=VST2 版本要安装到哪里？
+
+english.Vst2Body=VST2 has no standard install location, so only you know which folder your DAW scans for VST2 plug-ins. The plug-in is placed in an ErraSynth\ subfolder of whatever you pick here, together with the modules it needs.%n%nThe folder below is this machine's best guess: it is taken from your DAW's own plug-in search list when there is one to read. Overtype it if your DAW scans somewhere else.%n%nLeave this blank to skip the VST2 version. VST3 and the standalone app are installed either way.
+chinesesimplified.Vst2Body=VST2 没有统一的安装位置，只有你知道自己的宿主从哪个目录扫描 VST2 插件。插件会被装进你在这里所选目录下的 ErraSynth\ 子目录，所需的模块一并放进去。%n%n下面这个目录是本机的推测值：如果宿主的插件搜索列表可以读取，就取自那张表。如果你的宿主扫描的是别处，直接覆盖它。%n%n留空表示不安装 VST2 版本。VST3 和独立版程序不受影响，照常安装。
+
+english.Vst2Field=VST2 folder:
+chinesesimplified.Vst2Field=VST2 目录：
+
+english.InstalledMsg=ErraSynth is installed.%n%nRestart your DAW and rescan plug-ins so it picks up the new one. Your content folders are created the first time the plug-in loads - there is nothing else to do here.
+chinesesimplified.InstalledMsg=ErraSynth 已安装完成。%n%n请重启宿主并重新扫描插件，让它发现新装的插件。你的内容目录会在插件第一次加载时自动创建 —— 这里不需要再做别的。
+
+english.RemovedMsg=ErraSynth has been removed.%n%nYour own material was left where it was, on purpose:%n   Documents\ErraSynth     presets, wavetables, modules, AI skills%n   %%APPDATA%%\ErraSynth     settings and logs%n%nDelete those two folders yourself if you really want them gone.
+chinesesimplified.RemovedMsg=ErraSynth 已卸载。%n%n你自己的文件被有意保留在原处：%n   Documents\ErraSynth     预设、波表、模块、AI 技能%n   %%APPDATA%%\ErraSynth     设置与日志%n%n如果你确实想清掉，请自行删除这两个目录。
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut for the standalone app"; GroupDescription: "Shortcuts:"
+Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm:ShortcutsGroup}"
 
 [Files]
 ; The standalone app, with its factory modules in the Modules\ folder it looks
@@ -137,8 +226,16 @@ Source: "{#ReleaseDir}\VERSION.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Not the release's README.txt: that one is the green package's by-hand copying
 ; guide. This is the counterpart for someone who already ran the installer.
+;
+; Two source files, one destination. Which one lands depends on the language the
+; wizard ran in - same reasoning as the licence page: someone who just clicked
+; through a Chinese wizard should not open an English README. Keeping them as
+; two files rather than one bilingual file means neither reader wades through
+; the other's half.
 Source: "README-installed.txt"; DestDir: "{app}"; DestName: "README.txt"; \
-    Flags: ignoreversion
+    Flags: ignoreversion; Check: WantEnglishReadme
+Source: "README-installed.zh-CN.txt"; DestDir: "{app}"; DestName: "README.txt"; \
+    Flags: ignoreversion; Check: WantChineseReadme
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
@@ -146,7 +243,7 @@ Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{code:DesktopBase}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; \
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchApp}"; \
     Flags: nowait postinstall skipifsilent
 
 [Code]
@@ -197,28 +294,90 @@ begin
   Result := Trim(Vst2Page.Values[0]) <> '';
 end;
 
-function DefaultVst2Dir: String;
+function FirstExistingDir(const Candidates: array of String): String;
+var
+  I: Integer;
 begin
-  // Either location is writable in the corresponding mode. A guessed path
-  // that fails to write is worse than an honest default the page explains.
+  Result := '';
+  for I := 0 to GetArrayLength(Candidates) - 1 do
+    if (Candidates[I] <> '') and DirExists(Candidates[I]) then
+    begin
+      Result := Candidates[I];
+      Exit;
+    end;
+end;
+
+// The host's own scan list is the only authority on "where will this be found",
+// and the one DAW that keeps that list somewhere readable is FL Studio. Read
+// only - this script never writes another vendor's keys - and only a seed for a
+// page the user can still overtype. %FLPath% and friends are skipped rather than
+// expanded: they are the host's own vocabulary, not ours.
+function DawVst2Hint: String;
+var
+  I: Integer;
+  V: String;
+begin
+  Result := '';
+  for I := 0 to 15 do
+  begin
+    V := '';
+    if RegQueryStringValue(HKCU,
+         'Software\Image-Line\Shared\Plugin search paths\List\' + IntToStr(I),
+         'path', V) then
+      if (Pos('VST2', UpperCase(V)) > 0) and (Pos('%', V) = 0) then
+      begin
+        V := RemoveBackslashUnlessRoot(V);
+        if DirExists(V) then
+        begin
+          Result := V;
+          Exit;
+        end;
+      end;
+  end;
+end;
+
+function DefaultVst2Dir: String;
+var
+  S: String;
+begin
+  // A location the user cannot write is worse as a default than an honest guess
+  // the page explains, and per-user mode cannot write into Program Files - so
+  // there the hint is only taken when it already lives under the user's tree.
+  S := DawVst2Hint;
+  if (S <> '') and
+     (IsAdminInstallMode or
+      (Pos(UpperCase(ExpandConstant('{localappdata}')), UpperCase(S)) = 1)) then
+  begin
+    Result := S;
+    Exit;
+  end;
+
   if IsAdminInstallMode then
-    Result := CommonBase + '\VST2'
+  begin
+    // Measured, not assumed: on the machine this was checked against,
+    // {commoncf64}\VST2 does not exist while C:\Program Files\VstPlugins does,
+    // and both are in FL Studio's search list. Existence is what decides.
+    Result := FirstExistingDir([
+      ExpandConstant('{commoncf64}\VST2'),
+      'C:\Program Files\VstPlugins',
+      'C:\Program Files\Steinberg\VSTPlugins']);
+    if Result = '' then
+      Result := ExpandConstant('{commoncf64}\VST2');
+  end
   else
     Result := ExpandConstant('{localappdata}\Programs\Common\VST2');
 end;
 
 procedure InitializeWizard;
 begin
+  // CustomMessage() rather than literals: these four strings are the page the
+  // user actually has to read, and they are the only prose this script owns.
   Vst2Page := CreateInputDirPage(wpSelectDir,
-    'VST2 plug-in folder',
-    'Where should the VST2 version be installed?',
-    'VST2 has no standard install location, so only you know which folder your DAW ' +
-    'scans for VST2 plug-ins. The plug-in is placed in an ErraSynth\ subfolder of ' +
-    'whatever you pick here, together with the modules it needs.' + #13#10 + #13#10 +
-    'Leave this blank to skip the VST2 version. VST3 and the standalone app are ' +
-    'installed either way.',
+    CustomMessage('Vst2Title'),
+    CustomMessage('Vst2Subtitle'),
+    CustomMessage('Vst2Body'),
     False, '');
-  Vst2Page.Add('VST2 folder:');
+  Vst2Page.Add(CustomMessage('Vst2Field'));
   // The previous answer wins over the built-in default (decision 7). The
   // default is a guess - VST2 has no standard location - so re-guessing it on
   // every upgrade would move the plug-in out of the folder the host scans and
@@ -240,21 +399,26 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and (not WizardSilent) then
-    MsgBox('ErraSynth is installed.' + #13#10 + #13#10 +
-           'Restart your DAW and rescan plug-ins so it picks up the new one. ' +
-           'Your content folders are created the first time the plug-in loads - ' +
-           'there is nothing else to do here.',
-           mbInformation, MB_OK);
+    MsgBox(CustomMessage('InstalledMsg'), mbInformation, MB_OK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
     if not UninstallSilent then
-      MsgBox('ErraSynth has been removed.' + #13#10 + #13#10 +
-             'Your own material was left where it was, on purpose:' + #13#10 +
-             '   Documents\ErraSynth     presets, wavetables, modules, AI skills' + #13#10 +
-             '   %APPDATA%\ErraSynth     settings and logs' + #13#10 + #13#10 +
-             'Delete those two folders yourself if you really want them gone.',
-             mbInformation, MB_OK);
+      MsgBox(CustomMessage('RemovedMsg'), mbInformation, MB_OK);
+end;
+
+// Which of the two README-installed files lands in {app}. ActiveLanguage is the
+// name from [Languages]; comparing against the Chinese one and letting
+// everything else fall through to English means a language added later gets a
+// readable file instead of none.
+function WantChineseReadme: Boolean;
+begin
+  Result := ActiveLanguage = 'chinesesimplified';
+end;
+
+function WantEnglishReadme: Boolean;
+begin
+  Result := not WantChineseReadme;
 end;
