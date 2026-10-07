@@ -1250,6 +1250,37 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
     return dir;
 }
 
+// A module's path, as recorded in a project, is absolute.  That makes moving or
+// renaming the folder it lived in break every project that used it, and the only
+// repair is a file picker per module.  The layout, though, is a rule, and a rule
+// can be asked: a module called X lives at <Modules>/X/X.wasm.  So when a
+// recorded path no longer resolves, this runs before the module is written off -
+// it is the difference between "I reorganised my modules" and "I have to
+// re-point forty projects".
+juce::File ErraSynthAudioProcessor::findUserModuleByName (const juce::String& name)
+{
+    if (name.isEmpty())
+        return {};
+
+    // User first, factory second - the order collectFrom() resolves a name in,
+    // so a lookup and a scan can never disagree about which file a name means.
+    const juce::File roots[] = { erraSynthModulesDir(), erraSynthFactoryModulesDir() };
+
+    for (const auto& root : roots)
+    {
+        if (! root.isDirectory())
+            continue;
+
+        const juce::File f = root.getChildFile (name)
+                                 .getChildFile (name)
+                                 .withFileExtension ("wasm");
+        if (f.existsAsFile())
+            return f;
+    }
+
+    return {};
+}
+
 // The preset library, defined once.  Three things about it are not obvious and
 // each was wrong at some point:
 //
@@ -2393,11 +2424,29 @@ void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
         if (path.isEmpty())
             continue;
 
-        const juce::File wasm (path);
-        const juce::File meta (wasm.withFileExtension ("json"));
+        juce::File wasm (path);
+        juce::File meta (wasm.withFileExtension ("json"));
 
         // A module the user moved or deleted must not stop the project from
-        // opening - the rest of the rack still comes back.
+        // opening - the rest of the rack still comes back.  But "moved" and
+        // "deleted" are worth telling apart before writing it off: the layout is
+        // a rule (a module called X lives at <Modules>/X/X.wasm), so when the
+        // recorded path is gone, ask the rule.  A project file records an
+        // absolute path, so reorganising the folder used to mean re-pointing
+        // every project by hand - which is exactly the chore that stops people
+        // from reorganising.
+        if (! wasm.existsAsFile() || ! meta.existsAsFile())
+        {
+            const juce::File found = findUserModuleByName (wasm.getFileNameWithoutExtension());
+            if (found != juce::File() && found.withFileExtension ("json").existsAsFile())
+            {
+                wasm = found;
+                meta = found.withFileExtension ("json");
+                traceImport ("user modules: relocated " + path + " -> "
+                             + found.getFullPathName());
+            }
+        }
+
         if (! wasm.existsAsFile() || ! meta.existsAsFile())
         {
             ++missing;
