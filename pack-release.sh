@@ -94,7 +94,14 @@ if ls "$MODULES_SRC"/*.wasm >/dev/null 2>&1; then
   # where the binary sits, and the lookup follows the binary.
   for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
     mkdir -p "$DIR/$d/Modules"
-    cp "$MODULES_SRC"/*.wasm "$MODULES_SRC"/*.json "$DIR/$d/Modules/"
+    # One glob per extension rather than a wildcard, so a build leftover in the
+    # folder is not shipped by accident.  png is here because a module's
+    # artwork is a .png named after its .wasm: leave it behind and the panel
+    # slot says "no artwork" on every machine but the one it was drawn on.
+    for ext in wasm json png; do
+      ls "$MODULES_SRC"/*."$ext" >/dev/null 2>&1 || continue
+      cp "$MODULES_SRC"/*."$ext" "$DIR/$d/Modules/"
+    done
   done
   MODULE_COUNT=$(ls "$MODULES_SRC"/*.wasm | wc -l | tr -d ' ')
 else

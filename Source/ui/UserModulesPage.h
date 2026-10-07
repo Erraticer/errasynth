@@ -154,7 +154,7 @@ namespace osui
         {
             int h = metrics::kPanelGap;
             for (auto& card : cards_)
-                h += card->getHeight() + metrics::kPanelGap;
+                h += card->getCardHeight() + metrics::kPanelGap;
             for (auto& card : missingCards_)
                 h += card->getCardHeight() + metrics::kPanelGap;
             return juce::jmax (180, h);
@@ -162,7 +162,7 @@ namespace osui
 
         void resized() override
         {
-            auto area = getLocalBounds().reduced (10, 8);
+            auto area = getLocalBounds().reduced (10, 6);
 
             auto top = area.removeFromTop (26);
             loadButton_.setBounds (top.removeFromLeft (110).reduced (0, 2));
@@ -174,9 +174,13 @@ namespace osui
             if (top.getWidth() > 20)
                 status_.setBounds (top.reduced (8, 0));
 
-            area.removeFromTop (4);
+            // Two pixels rather than four and six.  The viewport is the only
+            // thing on this page that grows, so every pixel spent above it is a
+            // pixel off the bottom of a module card - and a card is exactly the
+            // height the frame constants say, which is the height that fits.
+            area.removeFromTop (2);
             hint_.setBounds (area.removeFromTop (18));
-            area.removeFromTop (6);
+            area.removeFromTop (2);
 
             viewport_.setBounds (area);
             content_.setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()), contentHeight());
@@ -191,7 +195,8 @@ namespace osui
             {
                 empty_.setBounds ({});
                 for (auto& card : cards_)
-                    card->setBounds (inner.removeFromTop (card->getHeight())
+                    card->setBounds (inner.removeFromTop (card->getCardHeight()
+                                                          + metrics::kPanelGap)
                                           .withTrimmedBottom (metrics::kPanelGap));
                 // Missing modules go last: they are what the rack could not
                 // restore, not what it is running, and a card that does nothing
@@ -200,6 +205,35 @@ namespace osui
                     card->setBounds (inner.removeFromTop (card->getCardHeight())
                                           .withTrimmedBottom (metrics::kPanelGap));
             }
+
+            traceLayoutOnce();
+        }
+
+        // A layout question and a screenshot are a bad pair: the frame is
+        // arithmetic, but whether the arithmetic arrived is a fact about the
+        // running build, and reading it off pixels means guessing at the
+        // bitmap's scale.  ERRA_SYNTH_TRACE_DRAG=1 routes the numbers into the
+        // same log a drag writes to - the window the page gave the cards, and
+        // where each card's own parts landed inside it.
+        //
+        //  Not on the first resized() call: the page is a tab, so it is laid
+        //  out once at 0x0 before anything has a size, and the content
+        //  component's 100px floor then sizes every card to 96 wide with a
+        //  0-wide artwork slot.  Waiting for a real width is what makes the
+        //  numbers below the ones the user is looking at.
+        void traceLayoutOnce()
+        {
+            if (tracedLayout_ || ! moddrag::traceEnabled() || getWidth() < 100)
+                return;
+
+            tracedLayout_ = true;
+            moddrag::trace ("page        bounds " + getLocalBounds().toString()
+                            + "  viewport " + viewport_.getBounds().toString()
+                            + "  visible " + viewport_.getViewArea().toString()
+                            + "  content " + content_.getBounds().toString());
+
+            for (auto& card : cards_)
+                card->traceLayout();
         }
 
         void paint (juce::Graphics& g) override
@@ -691,6 +725,146 @@ namespace osui
             int collarHover_ = -1;   // the band a press would take, -1 for none
         };
 
+        // ---- the artwork slot -------------------------------------------------
+        //
+        //  The right-hand side of a card, and the reason a card is as tall as it
+        //  is: a module is an algorithm *and* a face.  Every module that exists
+        //  today predates this slot, so the state that has to look right today
+        //  is the empty one - and an empty frame with a caption reads as "there
+        //  is a place for a picture here", which a card offering no such place
+        //  cannot say.
+        //
+        //  What fills it meanwhile is a pattern generated once from a fixed
+        //  seed: no file, no I/O, nothing that can fail on a machine with a
+        //  locked user folder.  It is deliberately identical on every module,
+        //  so it reads as "not supplied" rather than as "this module's picture".
+        // ---- the picture slot on the right of a card ---------------------------
+        //  A module's face, if it has one.  Nothing declares it: the picture is
+        //  a file whose name is the module's own, beside the .wasm -
+        //  color_motion.wasm gets color_motion.png - which is the same rule the
+        //  sidecar .json already follows, so a module with a picture is a module
+        //  with one more file in the same folder and no metadata change at all.
+        //
+        //  A slot with nothing in it still has to look deliberate, so it draws a
+        //  dot field and says "no artwork" rather than sitting empty: an empty
+        //  rectangle beside four dials reads as a loading failure.
+        class ArtSlot : public juce::Component
+        {
+        public:
+            void setArtFile (const juce::File& file)
+            {
+                if (file == file_)
+                    return;
+
+                file_ = file;
+                picture_ = file.existsAsFile() ? juce::ImageFileFormat::loadFrom (file)
+                                               : juce::Image();
+                repaint();
+            }
+
+            bool hasArtwork() const { return picture_.isValid(); }
+            const juce::File& artFile() const { return file_; }
+            juce::Point<int> getArtworkSize() const { return { picture_.getWidth(),
+                                                               picture_.getHeight() }; }
+
+            void paint (juce::Graphics& g) override
+            {
+                const auto r = getLocalBounds().toFloat().reduced (0.5f);
+                if (r.getWidth() < 4.0f || r.getHeight() < 4.0f)
+                    return;
+
+                g.setColour (osui::kPageBg.withAlpha (0.6f));
+                g.fillRoundedRectangle (r, 4.0f);
+
+                {
+                    const juce::Graphics::ScopedSaveState save (g);
+                    g.reduceClipRegion (r.toNearestInt());
+
+                    if (picture_.isValid())
+                        drawCover (g, r);
+                    else
+                        drawDotField (g, r);
+                }
+
+                // The frame last, so it is the picture's frame rather than the
+                // picture's neighbour - a picture that reaches the edge would
+                // otherwise cover it.
+                g.setColour (osui::kBody.withAlpha (0.16f));
+                g.drawRoundedRectangle (r, 4.0f, 1.0f);
+
+                if (! picture_.isValid() && r.getWidth() > 110.0f && r.getHeight() > 34.0f)
+                {
+                    g.setColour (osui::kBodyText.withAlpha (0.30f));
+                    g.setFont (osui::labelFont (9.0f));
+                    g.drawText ("no artwork", r.reduced (7.0f).toNearestInt(),
+                                juce::Justification::bottomRight, false);
+                }
+            }
+
+        private:
+            //  Cover rather than contain: the slot is the frame, so the picture
+            //  fills it and the overhang is cropped.  Containing would letterbox
+            //  a picture whose proportions differ from the slot's, which is the
+            //  case that always happens - the slot's width follows the window
+            //  while its 136px height is fixed by the grid.
+            void drawCover (juce::Graphics& g, juce::Rectangle<float> r) const
+            {
+                const auto src = picture_.getBounds().toFloat();
+                if (src.isEmpty())
+                    return;
+
+                const float s = juce::jmax (r.getWidth()  / src.getWidth(),
+                                            r.getHeight() / src.getHeight());
+                const auto dst = juce::Rectangle<float> (
+                    r.getCentreX() - src.getWidth()  * s * 0.5f,
+                    r.getCentreY() - src.getHeight() * s * 0.5f,
+                    src.getWidth()  * s,
+                    src.getHeight() * s);
+
+                g.drawImage (picture_, dst, juce::RectanglePlacement::stretchToFit);
+            }
+
+            // Built once and shared by every card: the pattern is not per
+            // module, so neither is the image. Same 0x45525241 ("ERRA") seed
+            // AiPage uses for its own grain, for the same reason - a texture
+            // that comes out the same on every build is one you can recognise.
+            void drawDotField (juce::Graphics& g, juce::Rectangle<float> r) const
+            {
+                const auto& t = tile();
+                for (int y = (int) r.getY(); y < (int) r.getBottom(); y += t.getHeight())
+                    for (int x = (int) r.getX(); x < (int) r.getRight(); x += t.getWidth())
+                        g.drawImageAt (t, x, y);
+            }
+
+            static const juce::Image& tile()
+            {
+                static const juce::Image image = []
+                {
+                    constexpr int kTile = 48;
+                    juce::Image im (juce::Image::ARGB, kTile, kTile, true);
+                    juce::Graphics g (im);
+                    juce::Random rng (0x45525241);
+
+                    for (int y = 0; y < kTile; ++y)
+                        for (int x = 0; x < kTile; ++x)
+                        {
+                            const float n = rng.nextFloat();
+                            if (n < 0.78f)
+                                continue;   // sparse: a field of dots, not a wash
+
+                            g.setColour (juce::Colours::white.withAlpha ((n - 0.78f) * 0.8f));
+                            g.fillRect (x, y, 1, 1);
+                        }
+                    return im;
+                }();
+
+                return image;
+            }
+
+            juce::File  file_;
+            juce::Image picture_;   // invalid while there is no artwork
+        };
+
         // ---- one loaded module -------------------------------------------------
         class ModuleCard : public juce::Component
         {
@@ -706,6 +880,17 @@ namespace osui
                   position_ (position),
                   id_ (host.id())
             {
+                // Behind everything: the picture slot is the card's background
+                // panel, and the header and the dials sit on top of it.
+                addAndMakeVisible (art_);
+
+                // The picture beside the dials, if this module ships one. Named
+                // after the .wasm in the same folder, so the same rule that finds
+                // the .json finds this - and a module without one is not a
+                // special case, it is a slot that draws its dot field.
+                art_.setArtFile (juce::File (juce::String (host_.sourcePath()))
+                                     .withFileExtension ("png"));
+
                 const auto& info = host_.info();
                 title_.setText (juce::String (info.name.empty() ? "user module" : info.name)
                                     + "   #" + juce::String (id_)
@@ -765,6 +950,61 @@ namespace osui
                 makeArrow (up_,   "\xe2\x96\xb2", -1, position > 0);
                 makeArrow (down_, "\xe2\x96\xbc", +1, position + 1 < chainSize);
 
+                // ★ bypass is a switch, not a dial - and on every module that
+                //   ships one it used to be the FIRST dial, which also made it
+                //   the first modulation slot (user_mod_<k>_param_1).  A
+                //   modulator dropped there bypasses the module the moment it
+                //   moves, which is never what that gesture meant.  It comes out
+                //   of the grid and goes to the header, where a two-state
+                //   parameter belongs, and the grid is left as eight dials.
+                bypassParam_ = findBypassParameter();
+
+                if (bypassParam_ >= 0)
+                {
+                    const auto& bp = host_.parameterInfo (bypassParam_);
+                    const std::string bypassSlot = userModSlotName (position_, bypassParam_);
+
+                    bypass_ = std::make_unique<ControlSwitch> (proc_, bypassSlot,
+                                                               osui::kDanger,
+                                                               osui::SwitchMark::bypass);
+                    bypass_->setTooltip (juce::String (bp.label.empty() ? bp.address : bp.label)
+                                             + "   -   " + juce::String (bypassSlot)
+                                             + "   (on = bypassed)");
+
+                    // ControlSwitch's own click handler goes through the
+                    // engine's ValueDetails table to find what to write, and a
+                    // chain slot is a parameter the module brought with it
+                    // rather than one this build declares - detailsFor() returns
+                    // null there.  The switch would then do nothing at all,
+                    // silently, which is the worst of the three possible
+                    // outcomes.  So the click is taken over here and aimed at
+                    // the module's own parameter, the same way the dials are.
+                    bypass_->onClick = [this, bp]
+                    {
+                        const bool on = bypass_->getToggleState();
+                        const float v = on ? bp.max : bp.min;
+
+                        host_.setParameter (bypassParam_, v);
+                        proc_.setControlValue (userModSlotName (position_, bypassParam_),
+                                               (vital::mono_float) bp.toNormalized (v));
+                    };
+                    bypass_->setToggleState (host_.pendingValue (bypassParam_) >= 0.5f,
+                                             juce::dontSendNotification);
+                    addAndMakeVisible (*bypass_);
+
+                    // The mark says on/off, not which switch it is, so the word
+                    // has to be next to it.  A label this narrow, on a card that
+                    // already carries the module's name, is cheaper than a
+                    // tooltip nobody hovers.
+                    bypassLabel_.setText ("BYPASS", juce::dontSendNotification);
+                    bypassLabel_.setFont (osui::labelFont (9.0f));
+                    bypassLabel_.setColour (juce::Label::textColourId,
+                                            osui::kBodyText.withAlpha (0.75f));
+                    bypassLabel_.setJustificationType (juce::Justification::centredRight);
+                    bypassLabel_.setInterceptsMouseClicks (false, false);
+                    addAndMakeVisible (bypassLabel_);
+                }
+
                 // One rotary per Faust UI parameter.  The dial itself is left at
                 // the LookAndFeel's colours; this page has no accent of its own
                 // and inventing one would imply a category the module does not
@@ -773,6 +1013,9 @@ namespace osui
                 // here, rather than "category", which is true of none.
                 for (int i = 0; i < host_.numParameters(); ++i)
                 {
+                    if (i == bypassParam_)
+                        continue;   // it is in the header now, above
+
                     const auto& p = host_.parameterInfo (i);
                     const std::string slotName = userModSlotName (position_, i);
 
@@ -817,6 +1060,14 @@ namespace osui
                     addAndMakeVisible (*knob);
                     knobs_.push_back (std::move (knob));
 
+                    // Which parameter this cell drives.  Not the same as the
+                    // cell's own index any more: bypass was taken out above, so
+                    // every cell after it is one parameter further along.  Both
+                    // the readback and the "pull it back when the connection
+                    // goes" code below go through this, which is why it exists
+                    // rather than being recomputed at each use.
+                    cellParams_.push_back (i);
+
                     auto caption = std::make_unique<juce::Label>();
                     caption->setText (juce::String (p.label.empty() ? p.address : p.label), juce::dontSendNotification);
                     caption->setFont (osui::labelFont (9.5f));
@@ -831,38 +1082,74 @@ namespace osui
                 slotWasConnected_.assign (knobs_.size(), false);
             }
 
+            // ---- the frame --------------------------------------------------------
+            //
+            //  Where a dial sits is a property of the module, not of how many
+            //  dials it happens to have: cell 0 is the top-left corner of every
+            //  card, cell 4 is the first cell of the second row, and a module
+            //  with five parameters leaves the last three cells of its second
+            //  row empty rather than stretching its five dials across the whole
+            //  width.  That is what makes two modules readable against each
+            //  other, and what makes "the third dial" a place a modulator can be
+            //  aimed at without counting.
+            //
+            //  Four to a row is not a taste: the engine gives a chain position
+            //  eight modulation slots (user_mod_<k>_param_1..8, from
+            //  D:/vital/src/common/synth_parameters.cpp), so eight cells is the
+            //  shape of the contract.  A ninth parameter would be a dial that
+            //  turns and can never be modulated, which is why there is no ninth
+            //  cell rather than no room for one.
             void resized() override
             {
-                auto area = getLocalBounds().reduced (8, 6);
+                auto area = getLocalBounds().reduced (kCardPadX, kCardPadY);
 
-                auto header = area.removeFromTop (18);
+                auto header = area.removeFromTop (kHeaderH);
                 remove_.setBounds (header.removeFromRight (72).reduced (0, 1));
                 header.removeFromRight (4);
                 down_.setBounds (header.removeFromRight (24).reduced (0, 1));
                 header.removeFromRight (2);
                 up_.setBounds (header.removeFromRight (24).reduced (0, 1));
+
+                if (bypass_ != nullptr)
+                {
+                    header.removeFromRight (6);
+                    bypass_->setBounds (header.removeFromRight (22).reduced (0, 1));
+                    bypassLabel_.setBounds (header.removeFromRight (50));
+                }
+
                 title_.setBounds (header);
 
                 if (hasWarnings_)
                 {
-                    area.removeFromBottom (2);
-                    warning_.setBounds (area.removeFromBottom (13));
+                    area.removeFromBottom (kWarnGap);
+                    warning_.setBounds (area.removeFromBottom (kWarnH));
                 }
 
-                if (knobs_.empty())
-                    return;
+                area.removeFromTop (kHeaderGap);
 
-                area.removeFromTop (4);
-                const int n = (int) knobs_.size();
-                const int cellW = juce::jlimit (56, 86, area.getWidth() / juce::jmax (1, n));
-                int x = area.getX();
-                for (int i = 0; i < n; ++i)
+                const int cells = (int) cellParams_.size();
+                for (int c = 0; c < cells; ++c)
                 {
-                    auto cell = juce::Rectangle<int> (x, area.getY(), cellW, area.getHeight());
-                    knobs_[(size_t) i]->setBounds (cell.removeFromTop (cell.getHeight() - 12).reduced (6, 2));
-                    captions_[(size_t) i]->setBounds (cell);
-                    x += cellW;
+                    auto cell = juce::Rectangle<int> (area.getX() + (c % kGridCols) * kCellW,
+                                                      area.getY() + (c / kGridCols) * kCellH,
+                                                      kCellW, kCellH);
+
+                    // The dial takes the cell less its caption line.  The
+                    // caption keeps the full cell width, so a long parameter
+                    // name still centres under the dial it belongs to.
+                    knobs_[(size_t) c]->setBounds (cell.removeFromTop (kCellH - kCaptionH)
+                                                       .reduced (kCellPad, 2));
+                    captions_[(size_t) c]->setBounds (cell);
                 }
+
+                // The artwork slot starts where the full grid ends, never where
+                // the last dial happened to end - so the picture lines up down
+                // the page even when the modules above it have different
+                // parameter counts.
+                const int artX = area.getX() + kGridCols * kCellW + kArtGap;
+                art_.setBounds (juce::Rectangle<int> (artX, area.getY(),
+                                                      juce::jmax (0, area.getRight() - artX),
+                                                      area.getHeight()));
             }
 
             void paint (juce::Graphics& g) override
@@ -900,6 +1187,13 @@ namespace osui
             {
                 dumpDestsOnce();
 
+                // The header switch is fed the way the dials are - from the
+                // module, not from the engine - so a bypass restored with a
+                // project reads as on before anyone touches it.
+                if (bypass_ != nullptr)
+                    bypass_->setToggleState (host_.pendingValue (bypassParam_) >= 0.5f,
+                                             juce::dontSendNotification);
+
                 // What each dial draws a band from.  Read before the values are
                 // synced below, so the bands and the numbers they are measured
                 // against come from the same tick.
@@ -909,7 +1203,7 @@ namespace osui
 
                 for (int i = 0; i < (int) knobs_.size(); ++i)
                     if (auto* slot = dynamic_cast<SlotKnob*> (knobs_[(size_t) i].get()))
-                        slot->syncFromEngine (host_.pendingValue (i));
+                        slot->syncFromEngine (host_.pendingValue (cellParams_[(size_t) i]));
 
                 // ★ A disconnected slot stops being pushed - UserModuleRack::
                 //   pushSlotValues only speaks for a slot while something is
@@ -925,12 +1219,13 @@ namespace osui
                 //   freeze the sound at the very value this is here to undo.
                 for (int i = 0; i < (int) knobs_.size(); ++i)
                 {
+                    const int param = paramOfCell (i);
                     const bool live = proc_.engine().getNumModulations (
-                                          userModSlotName (position_, i)) > 0;
+                                          userModSlotName (position_, param)) > 0;
 
                     if (slotWasConnected_[(size_t) i] && ! live)
                         if (auto* slot = dynamic_cast<SlotKnob*> (knobs_[(size_t) i].get()))
-                            host_.setParameter (i, slot->baseValue());
+                            host_.setParameter (param, slot->baseValue());
 
                     slotWasConnected_[(size_t) i] = live;
                 }
@@ -956,14 +1251,136 @@ namespace osui
                                             + "  screen " + k->getScreenBounds().toString());
             }
 
+            // Where this card's parts actually landed, once, into the drag
+            // trace.  The caption is the last thing in a cell, so a card whose
+            // height and a cell's height disagree shows up here as a caption
+            // whose bottom is past the card's - before anyone crops a
+            // screenshot to look for it.
+            void traceLayout()
+            {
+                if (tracedLayout_ || ! moddrag::traceEnabled() || getWidth() < 100)
+                    return;
+
+                tracedLayout_ = true;
+                const juce::String tag = title_.getText().upToFirstOccurrenceOf (" ", false, false);
+
+                moddrag::trace ("card        " + tag
+                                + "  bounds " + getLocalBounds().toString()
+                                + "  wantH " + juce::String (getCardHeight())
+                                + "  cells " + juce::String (cellCount())
+                                + "  rows " + juce::String (gridRows()));
+
+                for (size_t i = 0; i < captions_.size(); ++i)
+                    moddrag::trace ("cardcap     " + tag + "  #" + juce::String ((int) i)
+                                    + "  " + captions_[i]->getBounds().toString()
+                                    + "  \"" + captions_[i]->getText() + "\"");
+
+                moddrag::trace ("cardart     " + tag + "  " + art_.getBounds().toString()
+                                + "  art " + (art_.hasArtwork()
+                                                  ? art_.artFile().getFileName()
+                                                        + " "
+                                                        + art_.getArtworkSize().toString()
+                                                  : juce::String ("none"))
+                                + (bypass_ != nullptr
+                                       ? "  bypass " + bypass_->getBounds().toString()
+                                       : juce::String()));
+            }
+
             int moduleId() const { return id_; }
 
-            // Comfortably fits a header row plus one row of knobs and captions;
-            // a module that loaded with warnings needs one line more.
-            static constexpr int kCardHeight        = 96;
-            static constexpr int kWarningCardHeight = 112;
+            // ---- the fixed frame (see resized) ----------------------------------
+            //  Every number a dial's position depends on is here, so the slot
+            //  the artwork goes in and the cells the dials sit in cannot drift
+            //  apart: resized() reads these and getCardHeight() is arithmetic
+            //  on them, rather than the two being independent guesses.
+            //
+            //  They are also sized against the window the page actually hands a
+            //  card, which was measured rather than assumed.  Read off a living
+            //  build, that window is 1060x173, so the card is
+            //  4 + 16 + 4 + 2 * 68 = 164 and the 6px gap between cards still
+            //  fits - a module is never a module whose second row of dials sits
+            //  under the viewport edge, which is what the first cut of this
+            //  frame did at 188.  The dial keeps 68 - 12 - 4 = 52 of its cell,
+            //  against 44 for a native knob cell: a module's face is the thing
+            //  being looked at, so it gets the larger dial and the page keeps
+            //  the height.
+            //
+            //  ★ The page has to hand a card exactly this height, and the gap
+            //  has to be taken out of the slot rather than out of the card.
+            //  It used to do `removeFromTop (card->getHeight())
+            //  .withTrimmedBottom (kPanelGap)` - the live height, minus the
+            //  gap - so every resized() call took another 6px off, 164 -> 158
+            //  -> 152, and contentHeight() read the shrunken height back so
+            //  the two errors agreed and it never recovered.  At 152 the
+            //  second row's captions, which end at 160, are clipped by the
+            //  card's own edge and the artwork slot loses the same 12px.  The
+            //  arithmetic below is the height; nothing downstream may re-derive
+            //  it from a live rectangle.
+            static constexpr int kGridCols   = 4;    // dials across
+            static constexpr int kGridRows   = 2;    // the engine's eight slots
+            static constexpr int kCellW      = 84;   // one cell, the same size on
+            static constexpr int kCellH      = 68;   // every card, always
+            static constexpr int kCaptionH   = 12;   // the name under a dial
+            static constexpr int kCellPad    = 5;
 
-            int getCardHeight() const { return hasWarnings_ ? kWarningCardHeight : kCardHeight; }
+            static constexpr int kCardPadX   = 8;
+            static constexpr int kCardPadY   = 4;
+            static constexpr int kHeaderH    = 16;
+            static constexpr int kHeaderGap  = 4;
+            static constexpr int kWarnH      = 13;
+            static constexpr int kWarnGap    = 2;
+            static constexpr int kArtGap     = 10;   // grid | artwork slot
+
+            int cellCount() const { return (int) cellParams_.size(); }
+
+            // At least two rows even for a module with three parameters: a card
+            // that changed height with its module would put the artwork slot at
+            // a different proportion on every card, and the whole point of
+            // fixing the frame is that the frame is the same on all of them.
+            // A module with more than eight parameters grows a third row.
+            int gridRows() const
+            {
+                return juce::jmax (kGridRows, (cellCount() + kGridCols - 1) / kGridCols);
+            }
+
+            // Arithmetic rather than a constant: a module with three parameters
+            // is one row tall and a module with eight is two, so a rack of small
+            // modules shows more of itself instead of every card being padded
+            // out to the size of the largest one.
+            int getCardHeight() const
+            {
+                return kCardPadY * 2 + kHeaderH + kHeaderGap + gridRows() * kCellH
+                     + (hasWarnings_ ? kWarnGap + kWarnH : 0);
+            }
+
+            // Which parameter, if any, is this module's bypass.  Nothing in the
+            // JSON flags it - Faust compiles a checkbox out to a plain 0..1
+            // parameter and the .dsp's own label is all that survives - so the
+            // name is what gets matched, and only against a parameter the loader
+            // has already called a bool.
+            int findBypassParameter() const
+            {
+                for (int i = 0; i < (int) host_.numParameters(); ++i)
+                {
+                    const auto& p = host_.parameterInfo (i);
+                    if (! p.is_bool)
+                        continue;
+
+                    if (juce::String (p.label).toLowerCase().contains ("bypass")
+                        || juce::String (p.address).toLowerCase().contains ("bypass"))
+                        return i;
+                }
+                return -1;
+            }
+
+            // The parameter a grid cell drives.  Cells are numbered by the
+            // layout and parameters are numbered by the module; the two stopped
+            // being the same number the moment bypass left the grid.
+            int paramOfCell (int cell) const
+            {
+                return juce::isPositiveAndBelow (cell, cellCount()) ? cellParams_[(size_t) cell]
+                                                                    : -1;
+            }
 
         private:
             ErraSynthAudioProcessor&    proc_;
@@ -974,14 +1391,20 @@ namespace osui
             int                        id_ = -1;
             bool                       hasWarnings_ = false;
             bool                       dumpedDests_ = false;
+            bool                       tracedLayout_ = false;
             std::vector<bool>          slotWasConnected_;   // per parameter
 
             juce::TextButton remove_;
             juce::TextButton up_, down_;      // move within the chain
+            std::unique_ptr<ControlSwitch> bypass_;   // null when the module has none
+            juce::Label      bypassLabel_;
+            int              bypassParam_ = -1;
             juce::Label      title_;
             juce::Label      warning_;
+            ArtSlot          art_;            // the right-hand picture slot
             std::vector<std::unique_ptr<juce::Slider>> knobs_;
             std::vector<std::unique_ptr<juce::Label>>  captions_;
+            std::vector<int> cellParams_;     // grid cell -> parameter index
         };
 
         // ---- one module the project wanted and did not get ---------------------
@@ -1475,6 +1898,8 @@ namespace osui
 
         juce::Viewport  viewport_;
         juce::Component content_;
+
+        bool tracedLayout_ = false;
 
         juce::TextButton loadButton_    { "LOAD .WASM" };
         juce::TextButton refreshButton_ { "REFRESH" };
