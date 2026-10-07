@@ -2418,6 +2418,15 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
                  juce::MidiKeyboardComponent::horizontalKeyboard)
 {
     jassert (proc.engine().getKeyboardState() != nullptr);
+
+    // The factory preset goes into the user's library as the window opens, not
+    // when the preset browser is first pulled down. "Installed" should mean the
+    // file is on disk: a user who goes looking in Documents - which the README
+    // tells them to do before anything else - ought to find it there, and not
+    // only after they happen to open the menu that would have seeded it. Costs
+    // one file check per session; see ensureFactoryPreset().
+    ErraSynthAudioProcessor::ensureFactoryPreset();
+
     setLookAndFeel (&laf_);
 
     addAndMakeVisible (bar_);
