@@ -21,6 +21,13 @@ Where things went
                     Modules\. (FL Studio: Options > File settings - make sure
                     that folder is in the VST search path, then rescan.)
 
+  MSVC runtime      MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll sit
+                    beside each binary - all three formats carry their own
+                    copy. Leave them there: Windows loads them out of the
+                    plug-in's own folder, which is what lets this install work
+                    on a machine that has never had a Visual C++
+                    redistributable. They are not junk and not leftovers.
+
 First launch creates your content folders automatically.
 
   %APPDATA%\ErraSynth\      machine state: settings, logs. Nothing here is

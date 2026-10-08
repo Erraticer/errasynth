@@ -79,6 +79,60 @@ fi
 cp "$ART/VST/ErraSynth.dll"       "$DIR/VST/"
 cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
 
+# ---- the MSVC runtime, travelling with the binaries --------------------------
+# The three binaries link the CRT dynamically (/MD), so their import tables name
+# MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll. A redistributable
+# package normally supplies those - but a clean Windows supplies none of them,
+# and on such a machine the plugin fails to load while the host reports nothing
+# that points at the cause. Measured on the machine this was written on: it has
+# 2010/2012/2013 installed and nothing newer, and the MSVCP140.dll sitting in
+# System32 arrived with Visual Studio rather than with a redistributable. That
+# is precisely the case a release handed to a stranger cannot rely on.
+#
+# So the three DLLs travel *beside each binary*. Windows resolves an import from
+# the directory of the module being loaded before it looks in System32, so the
+# local copy wins and the package needs nothing installed first. They go into
+# all three format folders for the same reason the factory modules do: each
+# format looks next to the binary it was loaded from, so a copied VST3 bundle
+# has to carry its own.
+#
+# The source is Visual Studio's own redist folder, not System32. That folder is
+# the copy Microsoft licenses for redistribution, and it matches the toolchain
+# the binaries were linked with; System32 holds whatever some other installer
+# last dropped there, with no licence to pass on.
+#
+# The set is closed, and that was checked rather than assumed: MSVCP140.dll's
+# import table names only VCRUNTIME140.dll and VCRUNTIME140_1.dll, and neither
+# of those names anything further. concrt140, msvcp140_1/_2/_atomic_wait/
+# _codecvt_ids and vccorlib140 are not reachable from these binaries, so they
+# are deliberately not shipped - 10 files would be ~1.8 MB of dead weight.
+#
+# Not solved by switching to /MT instead: wasmtime.lib is a prebuilt /MD library
+# (see third_party/wasmtime/README.md), so a static CRT in the main target would
+# fail to link with LNK2038. Measured 2026-10-08.
+CRT_SRC=""
+for c in "/c/Program Files/Microsoft Visual Studio/2022/"*"/VC/Redist/MSVC/"*"/x64/Microsoft.VC143.CRT" \
+         "/c/Program Files (x86)/Microsoft Visual Studio/2022/"*"/VC/Redist/MSVC/"*"/x64/Microsoft.VC143.CRT"; do
+  if [ -d "$c" ]; then CRT_SRC="$c"; break; fi
+done
+if [ -z "$CRT_SRC" ]; then
+  echo "FATAL: no Visual Studio 2022 VC143 redist folder found."
+  echo "  Looked for: .../VC/Redist/MSVC/<ver>/x64/Microsoft.VC143.CRT"
+  echo "  Nothing in the repo carries these - install Visual Studio 2022 with the"
+  echo "  Desktop development with C++ workload, then pack again."
+  exit 1
+fi
+CRT_DLLS="msvcp140.dll vcruntime140.dll vcruntime140_1.dll"
+for dll in $CRT_DLLS; do
+  [ -f "$CRT_SRC/$dll" ] || { echo "FATAL: $dll missing from $CRT_SRC"; exit 1; }
+done
+for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
+  for dll in $CRT_DLLS; do
+    cp "$CRT_SRC/$dll" "$DIR/$d/$dll"
+  done
+done
+CRT_VER="$(printf '%s' "$CRT_SRC" | sed -n 's#.*/MSVC/\([^/]*\)/.*#\1#p')"
+
 # ---- factory modules ---------------------------------------------------------
 # Shipped as files beside the binary rather than compiled in (faust/README.md
 # has the reasoning: a wasm module is executable content, so keeping it a file
@@ -149,6 +203,10 @@ licences:   see licences/ in this folder
 modules:    $MODULE_COUNT factory module(s), in a Modules/ folder beside each
             format's binary - keep them together, the plugin looks next to
             itself for them
+runtime:    the MSVC runtime - MSVCP140.dll, VCRUNTIME140.dll and
+            VCRUNTIME140_1.dll from Visual Studio $CRT_VER - sits beside each
+            binary. Keep them there: the plugin loads them from its own folder,
+            so no Visual C++ redistributable has to be installed first.
 EOF
 
 cat > "$DIR/README.txt" <<'EOF'
@@ -170,6 +228,15 @@ ErraSynth - installation
 
 3. Standalone\ErraSynth.exe  ->  keep the folder together and double-click
    the exe. It looks for Modules\ beside itself too.
+
+4. MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll  ->  already in place.
+   These are the Visual C++ runtime, and each of the three folders above
+   carries its own copy next to its binary. Leave them there: Windows loads
+   them out of the plugin's own folder, which is what lets this build run on
+   a machine that has never had a Visual C++ redistributable installed.
+   Putting a format folder somewhere on its own - the dll without them, or a
+   VST3 bundle with its Contents\x86_64-win\ emptied out - is the one way to
+   break a copy that otherwise just works.
 
 Updating from an earlier version
 --------------------------------

@@ -47,10 +47,30 @@ it is copied into release packages unchanged rather than summarised here.
 |---|---|---|
 | **zstd** (decompressor only) | Simplified BSD | `Source/third_party/zstd/LICENSE`, `.../ZSTD_LICENSE` |
 | **wasmtime 49.0.1** (C API, linked statically) | Apache-2.0 WITH LLVM-exception | `third_party/wasmtime/LICENSE` |
+| **Microsoft Visual C++ Runtime** (3 DLLs, shipped beside each binary) | Microsoft Visual Studio licence terms (redistributable) | — |
 
 wasmtime's static library is not committed (`.gitignore` excludes `*.lib`); see
 `third_party/wasmtime/README.md` for the exact upstream release and how to fetch
 it.
+
+The MSVC runtime is the one component here that is **not** compiled in. The
+binaries link the CRT dynamically, so they import `MSVCP140.dll`,
+`VCRUNTIME140.dll` and `VCRUNTIME140_1.dll`. A release carries those three beside
+each binary — in all three format folders — so the package runs on a machine that
+has never had a Visual C++ redistributable installed. Without them the plugin
+fails to load and the host reports nothing that points at the cause, which is why
+they are shipped rather than left to the user to obtain.
+
+They are copied from Visual Studio's own `VC/Redist/MSVC/<ver>/x64/
+Microsoft.VC143.CRT` folder by `pack-release.sh`, which refuses to pack without
+it — not from `System32`, whose copies arrived with whatever other installer last
+put them there and carry no licence to pass on.
+
+Redistribution is permitted by the Visual Studio licence terms: the DLLs may
+travel with an application built using Visual Studio and may not be distributed
+or sold on their own. They ship unmodified, beside the binaries that need them,
+and are not offered separately — which is what those terms describe. No separate
+licence text has to accompany them.
 
 ## 4. Fonts
 

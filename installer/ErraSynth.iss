@@ -145,6 +145,28 @@ OutputDir=..\releases
 OutputBaseFilename={#AppName}_Setup_v{#AppVersion}
 UninstallDisplayName={#AppName} {#AppVersion}
 UninstallDisplayIcon={app}\{#AppExeName}
+
+; Closing a host that has the plug-in loaded (decision 10).
+;
+; Inno's default list of files to check is "*.exe,*.dll,*.chm". That covers the
+; standalone app and the VST2 build (ErraSynth.dll) - and misses the VST3 build
+; entirely, because its binary is Contents\x86_64-win\ErraSynth.vst3 and ".vst3"
+; is not on the list. So a user updating with their DAW open would get the VST2
+; copy replaced and the VST3 copy fail. That asymmetry is worse than failing on
+; both: the install reports success and only the older formats actually moved.
+;
+; Fixed by adding the extension rather than by detecting hosts by name. The
+; Restart Manager asks the OS which process holds the file, so it needs no list
+; of DAW executables, keeps working for a host nobody thought of, and this
+; script never has to guess where a given DAW keeps its binaries.
+CloseApplications=yes
+CloseApplicationsFilter=*.exe,*.dll,*.chm,*.vst3
+; Deliberately not "yes". A host holds unsaved work, and an installer that
+; silently relaunches it is making a decision that belongs to the user. Inno
+; names the processes and waits; reopening them is the user's call. With
+; RestartApplications=no the install still proceeds once the files are free.
+RestartApplications=no
+
 ; The same mark the binaries are built with, so the wizard, the desktop shortcut,
 ; the taskbar and Add/Remove all show the product instead of Inno's default box.
 ; Inno wants a real .ico containing 16/32/48/256; the generator emits 16..256 as
@@ -211,12 +233,14 @@ Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm
 
 [Files]
 ; The standalone app, with its factory modules in the Modules\ folder it looks
-; for beside itself.
+; for beside itself. The MSVC runtime DLLs come along unasked: this entry
+; recurses into the release's Standalone\ folder, where they sit next to the exe.
 Source: "{#ReleaseDir}\Standalone\*"; DestDir: "{app}"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; The VST3 bundle. DestDir names the bundle folder itself, so Contents\ and
-; everything under it arrives intact.
+; everything under it arrives intact - the MSVC runtime included, since the
+; release puts it in Contents\x86_64-win\ beside the .vst3 binary.
 Source: "{#ReleaseDir}\VST3\ErraSynth.vst3\*"; DestDir: "{code:Vst3Dir}\ErraSynth.vst3"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -225,6 +249,21 @@ Source: "{#ReleaseDir}\VST\ErraSynth.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynt
     Flags: ignoreversion; Check: WantVst2
 Source: "{#ReleaseDir}\VST\Modules\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\Modules"; \
     Flags: ignoreversion recursesubdirs createallsubdirs; Check: WantVst2
+
+; The MSVC runtime the VST2 build loads. The other two formats get theirs for
+; free - their entries above recurse into their folders and pick the DLLs up on
+; the way - but the line above names a single file, so this one needs its own.
+;
+; Windows resolves an import from the directory of the module being loaded
+; before it falls back to System32, so a copy here is what lets the plug-in
+; load on a machine that has never had a Visual C++ redistributable installed.
+;
+; Excludes rather than a source line per DLL: the rule is "ship whatever runtime
+; sits beside the build", and a hand-written list of three names would quietly
+; ship an incomplete set the day a fourth one appears - a break that only shows
+; up on a stranger's machine, which is the expensive kind.
+Source: "{#ReleaseDir}\VST\*.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynth"; \
+    Excludes: "ErraSynth.dll"; Flags: ignoreversion; Check: WantVst2
 
 ; GPLv3 section 6 says the licence and the corresponding-source pointer travel
 ; with the binary. They are small; they go next to it. Note this is the release's

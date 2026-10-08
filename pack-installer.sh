@@ -48,14 +48,26 @@ for f in "VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" \
          "Standalone/ErraSynth.exe" \
          "Standalone/Modules" \
          "licences/GPLv3.txt" \
-         "SOURCE.md"; do
+         "SOURCE.md" \
+         "Standalone/msvcp140.dll" \
+         "Standalone/vcruntime140.dll" \
+         "Standalone/vcruntime140_1.dll" \
+         "VST3/ErraSynth.vst3/Contents/x86_64-win/msvcp140.dll" \
+         "VST3/ErraSynth.vst3/Contents/x86_64-win/vcruntime140.dll" \
+         "VST3/ErraSynth.vst3/Contents/x86_64-win/vcruntime140_1.dll" \
+         "VST/msvcp140.dll" \
+         "VST/vcruntime140.dll" \
+         "VST/vcruntime140_1.dll"; do
   [ -e "$REL/$f" ] || MISSING="$MISSING\n  $f"
 done
 if [ -n "$MISSING" ]; then
   echo "REFUSING to build: this release folder is not the shape the installer expects."
   printf '  missing:%b\n' "$MISSING"
   echo
-  echo "  Older releases shipped VST3 as a bare .vst3 file instead of a bundle."
+  echo "  Older releases shipped VST3 as a bare .vst3 file instead of a bundle, and"
+  echo "  releases before 2026-10-08 did not carry the MSVC runtime DLLs beside each"
+  echo "  binary - without them the plug-in cannot load on a machine that has no"
+  echo "  Visual C++ redistributable installed."
   echo "  Re-run pack-release.sh and package the folder it prints."
   exit 1
 fi
