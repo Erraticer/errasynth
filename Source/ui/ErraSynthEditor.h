@@ -15,6 +15,10 @@
 #include "ParamPanel.h"
 #include "RemapCurvePanel.h"
 #include "SubTabs.h"
+// osui::kUiScales and the preference behind it. Included rather than reached
+// through whichever header happened to pull it in: the one thing this file must
+// not do is depend on a chain of includes it does not name.
+#include "UiSettings.h"
 
 namespace osui
 {
@@ -82,10 +86,24 @@ namespace osui
         // otherwise have nothing on screen to bring it back with.
         std::function<void()> onMascot;
 
+        // Picks the editor's own size. It is on the bar because it is about the
+        // window rather than about the patch, and it is a button rather than a
+        // menu entry somewhere deeper because it is the one control a user
+        // reaching for it is trying to read - it cannot be behind something
+        // that is itself too small to read.
+        std::function<void(float)> onScale;
+
         // Lights the MASCOT button for as long as the window is up. The editor
         // calls this after it adds or removes the window, so the one thing that
         // decides the button's appearance is the window actually being there.
         void updateMascotButton();
+
+        // Puts the current step in the button's own text ("SIZE 150%"), so the
+        // bar says which one is in force without the menu being opened. The
+        // editor calls it after it has changed the size, for the same reason
+        // updateMascotButton is called by the editor: a button that reads a
+        // preference instead can disagree with the thing it is reporting on.
+        void updateSizeButton();
 
         // Enough of the report for the editor to tell that a new one arrived
         // without rebuilding it a second time. See updateReportButton.
@@ -95,6 +113,7 @@ namespace osui
     private:
         void updateReportButton();
         void showSaveMenu();
+        void showSizeMenu();
         void startSave (int formatChoice);
 
         // Every loadable preset in every root - the synth's own tree plus the
@@ -113,6 +132,9 @@ namespace osui
         juce::TextButton next_ { ">" };
         juce::TextButton report_ { "REPORT" };
         juce::TextButton mascot_ { "MASCOT" };
+        // Its text is the current step ("SIZE 150%"), so it is both the control
+        // and the readout - see updateSizeButton.
+        juce::TextButton size_ { "SIZE 100%" };
         juce::Label preset_, status_, port_;
         std::unique_ptr<juce::FileChooser> saveChooser_;
         juce::String badgeKey_;              // cheap fingerprint, see updateReportButton
@@ -664,6 +686,12 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    // Draws the whole editor at `s` times its layout, and remembers the choice.
+    // Anything that is not a step of osui::kUiScales snaps to the nearest one.
+    // Public because the bar's SIZE button calls into it, and because a probe
+    // wants to drive it without going through a popup menu.
+    void setUiScale (float s);
+
     // dropping a preset anywhere on the window loads it
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void fileDragEnter (const juce::StringArray& files, int x, int y) override;
@@ -673,6 +701,11 @@ public:
 private:
     void timerCallback() override;
     void buildPages();
+
+    // The one place the editor's size and the body's transform are set, so the
+    // window and the picture of it cannot disagree. Called on construction and
+    // on every change of uiScale_.
+    void applyUiScale();
 
     // The tab changed, and the bottom of the window depends on which one it is.
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -727,6 +760,22 @@ private:
 
     ErraSynthAudioProcessor& proc_;
     ErraSynthLookAndFeel laf_;
+
+    // Everything the user sees hangs off this, and this hangs off the editor.
+    //
+    // It exists for exactly one reason: the editor can be drawn larger than its
+    // layout without the layout knowing. The body is always kWidth x kHeight -
+    // the same numbers resized() has always laid out against - and scaling is a
+    // transform on the body, so every setBounds in the tree, every metrics
+    // constant and every getWidth() inside a page stays exactly what it was.
+    // Only the pixels they land on move. The window itself is the scaled size
+    // (see applyUiScale), which is the other half: a transform alone would draw
+    // the picture bigger inside an unchanged window and leave a margin.
+    //
+    // Two things deliberately stay outside it: the tooltip window and the
+    // mascot, because both are desktop windows rather than parts of this one.
+    juce::Component body_;
+
     juce::TooltipWindow tooltips_ { this, 700 };
     osui::PresetBar bar_;
     // The source dock sits above the keyboard, outside the tabs: dragging a
@@ -767,6 +816,10 @@ private:
     // someone has to remember.
     std::unique_ptr<osui::MascotWindow> mascot_;
     bool draggingOver_ = false;
+    // One of osui::kUiScales. The window is kWidth / kHeight times this, and it
+    // is read from the settings file before the first setSize so the editor is
+    // never briefly the wrong size on a launch.
+    float uiScale_ = 1.0f;
     // ERRA_SYNTH_REPORT=1 shows the report as soon as an import has written one.
     // It exists because the report is opened by clicking a button, and a
     // button cannot be clicked from a test: PostMessage does not reach JUCE

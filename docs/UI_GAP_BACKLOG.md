@@ -931,6 +931,41 @@ vital 的 `SampleViewer` 是**只读**的：它画峰值、画播放提亮，没
 
 ---
 
+## UI 缩放（档位制，自研独有，2026-10-08）
+
+vital / Serum 都能整体按百分比缩放，自研这边原来**完全没有缩放这个概念**（全树 `Source/` 搜 `scaleFactor|zoom|uiScale` 是 0 命中），窗口被 `setSize(kWidth, kHeight)` + `setResizeLimits(kW,kH,kW,kH)`（min == max）钉死在 1060 × 701。
+
+**做法**：加一个 `juce::Component body_` 当唯一子容器，**所有可视子组件（bar / dock / tabs / keyboard / 四个 overlay）都挂在它上面**；`body_` 恒为 1060 × 701（逻辑），缩放只是 `body_.setTransform(AffineTransform::scale(s))`，窗口本身 `setSize(round(1060·s), round(701·s))` + limits 跟着改。**389 处 `getWidth()/getHeight()`、69 处 `osui::metrics::k*` 一行都不用动** —— 它们读的是组件自己的局部坐标，`setTransform` 不改这些。
+
+档位 **5 个离散值：100 / 125 / 150 / 175 / 200 %**（`osui::kUiScales`，`UiSettings.h`）。离散不是偷懒：11px 的字在 137% 落在半像素上会发虚。
+
+入口 = 顶栏 **`SIZE` 按钮**（MASCOT 左边，宽 76 逻辑，是顶栏第二宽的按钮），按钮文字自带当前档（`SIZE 150%`），点开是五档 PopupMenu，当前档打勾。持久化 = `%APPDATA%/ErraSynth/settings.json` 的 **`uiScale`**（**不是预设** —— 预设说的是合成器听起来怎样，这个说的是窗口多大）。`setUiScale()` 会先 `snapUiScale()` 到最近的档，所以手改坏的文件也不会让窗口停在一个菜单点不到的尺寸。
+
+**mascot 没做**（erra 2026-10-08 决定：后续可能把 mascot 独立出去，先做非 mascot 的部分）。所以编辑器缩放后 mascot 窗口**仍是 120 × 120**。
+
+判据（两个探针，都在 `_ws/`，`_scale_probe.py` **12 项全 PASS**、`_scale_button_probe.py` **6 项全 PASS**）：
+
+- 窗口逻辑宽 **1060 / 1590 / 2120**（100/150/200%）逐档精确；
+- 显示系数跨档恒定（spread 0.09%）；
+- **★ 按钮的逻辑位置跨档一致**：`[48,127,199,690,766,814,836,893]` 与 `[47,127,199,690,767,814,837,893]` / `[47,127,199,691,767,815,837,893]`，最大偏移 **0.5 逻辑 px** —— 这一条才是"整体缩放"而不是"重新排版"的证据（重排会让这些数变）；
+- 画面缩回 100% 后与 100% 逐像素平均差 **3.4（150%）/ 4.3（200%）**（残差是文字：JUCE 按 scale 各自光栅化，不是放大位图）；
+- 端到端：点 SIZE → 菜单弹出 → 键盘选 150% → 窗口变 1589 逻辑宽 → `settings.json` 写 1.5 → **重启后 1590**。
+
+**两条量测陷阱（都是这轮踩出来的，探针注释里都写了）**：
+
+1. **standalone 自画的标题条在客户区里、而且不缩放**（26 逻辑 = 39 物理恒定）。直接拿整张抓图缩放对比会得到 **12** 的假差异（看着像失败），裁掉它才是 **3.4** —— 判定"图是不是同一个编辑器"必须先 `editor_top()` 找 editor 起始行。
+2. **空白图片缩放回去还是空白图片** —— 第一版探针就是这么假通过的：`body_` 漏了 `addAndMakeVisible(body_)`，整棵树没父组件、屏上只有 editor 自己画的背景，而"150% 与 100% 相似"照样 PASS。所以**任何相似度判据前面必须先问"图上有东西吗"**（这里查三种结构色 `kWidgetBg/kPageBg/kHeadingBg` 的像素数）。
+
+**已知通病（不是 bug，所有插件都这样）**：`PopupMenu`、ComboBox 弹出、文件选择器、Tooltip 都是**桌面窗口，永远 100% 大小**，只有位置跟着按钮走。JUCE 8.0.6 的 `DragAndDropContainer::transformOffsetCoordinates()` 显式处理父组件变换，所以调制拖拽不受影响（这是本方案最大的技术风险，已排除）。
+
+| ID | 缺口 | 说明 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| Z-1 | 官方 vital 那半边**也不能缩放** | fork 补丁把 vital 自己的比例逻辑整段换成 `setSizeRatio(1.0f)`（`patches/vital-errasynth.patch`，`full_interface.cpp:499`），所以现在拉大窗口只多出空白。要恢复得把 ratio 传回去 + 修补丁里 6 处硬编码设计值 | 中 | P2 | ⬜ |
+| Z-2 | mascot 窗口不跟主档缩放 | erra 定"先不做"，见上 | 小 | P3 | ⬜ |
+| Z-3 | 非整数百分比会让小字发虚 | 所以只给五档。若将来要连续滑块，得先解决文字光栅化 | — | — | 有意为之 |
+
+---
+
 ## 自研独有（vital 无对立面，不算缺口）
 
 - **MODULES 页**：wasm 用户模块台（load / collect / 每模块卡 + 旋钮 + 说明），运行在效果链之后、输出抽取之前。净增能力。

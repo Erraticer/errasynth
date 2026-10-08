@@ -420,6 +420,17 @@ namespace osui
         mascot_.onClick = [this] { if (onMascot != nullptr) onMascot(); };
         addAndMakeVisible (mascot_);
 
+        // The editor's own size. On the bar rather than in SETUP because a user
+        // who cannot read this window is not going to find it inside a window
+        // they cannot read, and its text carries the current step so the answer
+        // is visible without opening the menu. The steps themselves - and why
+        // they are steps - are in UiSettings.h.
+        size_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        size_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        size_.onClick = [this] { showSizeMenu(); };
+        addAndMakeVisible (size_);
+        updateSizeButton();
+
         // prev/next walk the same list the browser shows, the way a hardware
         // unit's patch buttons behave: next from the last patch wraps to the
         // first, and an unknown current patch starts the walk at an end.
@@ -792,7 +803,48 @@ namespace osui
         // off the preset name.
         mascot_.setBounds (r.removeFromRight (juce::jmin (64, juce::jmax (0, r.getWidth() - 80))));
         r.removeFromRight (6);
+        // SIZE sits to the left of MASCOT, in the same slack: this strip is the
+        // only place in the bar with width to give that is not the preset name,
+        // and the status text it comes out of is empty on a normal launch. 76
+        // is the widest step's own text ("SIZE 200%") plus the button's padding,
+        // so the label never shrinks to a scale the button does not know.
+        size_.setBounds (r.removeFromRight (juce::jmin (76, juce::jmax (0, r.getWidth() - 80))));
+        r.removeFromRight (6);
         status_.setBounds (r);
+    }
+
+    void PresetBar::showSizeMenu()
+    {
+        const float current = osui::UiSettings::get().uiScale();
+
+        juce::PopupMenu menu;
+        for (int i = 0; i < (int) osui::kUiScales.size(); ++i)
+        {
+            const float s = osui::kUiScales[(size_t) i];
+            menu.addItem (i + 1, juce::String (juce::roundToInt (s * 100.0f)) + "%",
+                          true, juce::approximatelyEqual (s, current));
+        }
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&size_),
+                            [safe = juce::Component::SafePointer (this)] (int choice)
+        {
+            if (safe == nullptr || choice <= 0)
+                return;
+
+            if (safe->onScale != nullptr)
+                safe->onScale (osui::kUiScales[(size_t) (choice - 1)]);
+
+            // The editor's setUiScale snaps and may refuse the value, so the
+            // button reads the step back from the preference that actually took
+            // it rather than from the menu item that asked.
+            safe->updateSizeButton();
+        });
+    }
+
+    void PresetBar::updateSizeButton()
+    {
+        const int pct = juce::roundToInt (osui::UiSettings::get().uiScale() * 100.0f);
+        size_.setButtonText ("SIZE " + juce::String (pct) + "%");
     }
 
     // The button is a lamp rather than a latch: it shows whether the window is
@@ -2834,10 +2886,24 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 
     setLookAndFeel (&laf_);
 
-    addAndMakeVisible (bar_);
+    // The body has to be in the window before anything in it can be. This one
+    // line is the difference between a window full of controls and a window
+    // showing nothing but the background the editor paints under them: every
+    // addAndMakeVisible below puts its component in the body, and a body with
+    // no parent draws none of them anywhere - and does it quietly, with the
+    // paint of the background still coming out right, which is what makes it
+    // look like a layout problem rather than a missing line.
+    addAndMakeVisible (body_);
+
+    // Everything below is added to body_ rather than to the editor itself; see
+    // the note on body_ in the header. Nothing else about them changes - not
+    // one setBounds, not one metrics constant - because body_ is exactly the
+    // size the layout was written for.
+    body_.addAndMakeVisible (bar_);
     bar_.onImport = [this] { chooseAndImport(); };
     bar_.onReport = [this] { openReport(); };
     bar_.onSetup = [this] { openSettings(); };
+    bar_.onScale = [this] (float s) { setUiScale (s); };
 
     // The report is a child of this editor and is added invisible, so it costs
     // nothing until it is asked for and can never outlive the window it is
@@ -2847,7 +2913,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // Flipping the preference in the panel has to move the badge straight away,
     // rather than at the next import.
     reportPanel_->onSettingsChanged = [this] { bar_.refresh(); };
-    addChildComponent (*reportPanel_);
+    body_.addChildComponent (*reportPanel_);
 
     // The dock sits along the bottom of the window, outside the tabs, not above
     // the pages. Dragging a source onto a control is the gesture the whole
@@ -2864,7 +2930,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // cells of on/off and dry/wet under the toolbar - and it was the wrong shape
     // for the job: every one of those controls already sits on the FX page in
     // its own panel header and MIX group.
-    addAndMakeVisible (dock_);
+    body_.addAndMakeVisible (dock_);
     dock_.onDragSource = [this] (const std::string& source)
     {
         if (source.empty())
@@ -2876,7 +2942,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     tabs_.setTabBarDepth (osui::metrics::kTabHeight);    tabs_.setOutline (0);
     tabs_.setColour (juce::TabbedComponent::backgroundColourId, osui::kPageBg);
     tabs_.setColour (juce::TabbedComponent::outlineColourId, juce::Colours::transparentBlack);
-    addAndMakeVisible (tabs_);
+    body_.addAndMakeVisible (tabs_);
 
     // Registered before the pages exist, because selecting one of them is what
     // this listens for: buildPages() puts the first tab up, and ERRA_SYNTH_TAB
@@ -2895,7 +2961,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     keyboard_.setColour (juce::MidiKeyboardComponent::textLabelColourId,       juce::Colour (0xff5a6066));
     keyboard_.setKeyWidth (23.0f);
     keyboard_.setLowestVisibleKey (36);            // C2, where most patches sit
-    addAndMakeVisible (keyboard_);
+    body_.addAndMakeVisible (keyboard_);
 
     buildPages();
 
@@ -2940,16 +3006,17 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     if (const char* wtPage = std::getenv ("ERRA_SYNTH_WT_PAGE"))
         openWavetablePage (juce::jlimit (0, 3, std::atoi (wtPage) - 1));
 
-    // The editor is the size its layout says it is. kWidth and kHeight are both
-    // arithmetic over the parts above them (see ErraSynthTheme.h), so they are
-    // derived and not chosen here, and the window is pinned to them: a resizable
-    // window that opens at a different size than the layout was computed for is
-    // the drift this whole block exists to stop. The lock is in the editor
-    // rather than in the standalone wrapper because a plugin editor has to say
-    // what it wants before the host asks.
-    setSize (osui::metrics::kWidth, osui::metrics::kHeight);
-    setResizeLimits (osui::metrics::kWidth, osui::metrics::kHeight,
-                     osui::metrics::kWidth, osui::metrics::kHeight);
+    // The editor is its layout's size times the scale the user last chose. The
+    // layout itself is arithmetic over the parts above it (see ErraSynthTheme.h)
+    // and is not chosen here; what is pinned - and pinned to min == max, so
+    // neither the host nor a drag can move it - is the window. A window that
+    // opens at a size the layout was not computed for is the drift this block
+    // exists to stop, and that is as true at 150% as it is at 100%: 150% is a
+    // different size and the same rule. The lock lives in the editor rather than
+    // in the standalone wrapper because a plugin editor has to say what it wants
+    // before the host asks.
+    uiScale_ = osui::UiSettings::get().uiScale();
+    applyUiScale();
     autoReport_ = std::getenv ("ERRA_SYNTH_REPORT") != nullptr;
 
     // The mascot, unless it has been hidden. Built here rather than lazily on
@@ -3210,7 +3277,7 @@ void ErraSynthEditor::buildPages()
     {
         settingsPanel_ = std::make_unique<osui::SettingsOverlay> (proc_);
         settingsPanel_->onClose = [this] { closeSettings(); };
-        addChildComponent (*settingsPanel_);
+        body_.addChildComponent (*settingsPanel_);
 
         // claim the six panels the overlay built in its constructor
         claim (osui::voiceLayout());
@@ -3325,8 +3392,58 @@ void ErraSynthEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
         resized();
 }
 
+void ErraSynthEditor::setUiScale (float s)
+{
+    s = osui::snapUiScale (s);
+
+    // The step is the state, so a request for the step already in force is not a
+    // change - re-running applyUiScale for it would only resize a window that is
+    // already the right size and make it flicker.
+    if (juce::approximatelyEqual (s, uiScale_))
+        return;
+
+    uiScale_ = s;
+    osui::UiSettings::get().setUiScale (s);
+    applyUiScale();
+
+    // The button's text is the readout, so it is refreshed from the value that
+    // was actually taken rather than from the one that was asked for.
+    bar_.updateSizeButton();
+}
+
+void ErraSynthEditor::applyUiScale()
+{
+    // The body is the layout's size and the transform is the scale, in that
+    // order - setBounds first, because setSize below runs resized(), and
+    // resized() lays the whole tree out against body_'s bounds. Setting them the
+    // other way round lays everything out against an empty rectangle once, on
+    // the way in.
+    body_.setBounds (0, 0, osui::metrics::kWidth, osui::metrics::kHeight);
+    body_.setTransform (juce::AffineTransform::scale (uiScale_));
+
+    const int w = juce::roundToInt ((float) osui::metrics::kWidth  * uiScale_);
+    const int h = juce::roundToInt ((float) osui::metrics::kHeight * uiScale_);
+
+    // Limits and then size, both to the same number. The editor says how big it
+    // wants to be and then refuses to be anything else, which is the lock
+    // construction has always set - it just moves with the step now, so the size
+    // a user cannot drag their way to is 1060 x 701 at 100% and 2120 x 1402 at
+    // 200%.
+    setResizeLimits (w, h, w, h);
+    setSize (w, h);
+
+    repaint();
+}
+
 void ErraSynthEditor::resized()
 {
+    // The body is the layout's own size no matter how big the window is: the
+    // scale is a transform on it (see applyUiScale), not a size. So a window a
+    // host has stretched - or one that is simply not the size we asked for -
+    // shows the picture at the size it was designed for rather than stretching
+    // it, and every number below stays the number it has always been.
+    body_.setBounds (0, 0, osui::metrics::kWidth, osui::metrics::kHeight);
+
     // The page is not "whatever is left over" any more. Bar, tabs, dock and
     // keyboard come off first, and the remainder is already exactly
     // kPageHeight whenever the window is the size it was set up for; taking it
@@ -3336,7 +3453,7 @@ void ErraSynthEditor::resized()
     // stretches the editor, a resize) grows the page, because a page is the one
     // thing here that can use the room; a window shorter than kHeight shrinks
     // it, and every page is a Viewport that scrolls.
-    auto r = getLocalBounds();
+    auto r = body_.getLocalBounds();
     bar_.setBounds (r.removeFromTop (osui::metrics::kBarHeight));
     keyboard_.setBounds (r.removeFromBottom (osui::metrics::kKeyboardHeight));
 
@@ -3364,25 +3481,25 @@ void ErraSynthEditor::resized()
     // preset, and leaving half the editor live underneath it invites edits to a
     // patch the user is being told is incomplete.
     if (reportPanel_ != nullptr)
-        reportPanel_->setBounds (getLocalBounds());
+        reportPanel_->setBounds (body_.getLocalBounds());
 
     // Same overlay treatment as the report: the whole window, so the page
     // underneath is out of reach while the setup is being edited.
     if (settingsPanel_ != nullptr)
-        settingsPanel_->setBounds (getLocalBounds());
+        settingsPanel_->setBounds (body_.getLocalBounds());
 
     // Same shape as the settings overlay. This one is created after the editor
     // already has its size when it is opened by a double click, but the
     // ERRA_SYNTH_WT_EDIT path builds it during construction - before setSize -
     // so both callers need the bounds set here as well.
     if (wtEditor_ != nullptr)
-        wtEditor_->setBounds (getLocalBounds());
+        wtEditor_->setBounds (body_.getLocalBounds());
 
     // Same shape again, for our own wavetable editor. Its layout is the whole
     // editor by construction - the page's regions add up to metrics::kHeight -
     // so it is given the editor's bounds and nothing else.
     if (wtPage_ != nullptr)
-        wtPage_->setBounds (getLocalBounds());
+        wtPage_->setBounds (body_.getLocalBounds());
 }
 
 // ---- modulation drag, seen from the container ------------------------------
@@ -3560,8 +3677,8 @@ void ErraSynthEditor::openWavetableEditor (int oscIndex, int mode)
                                   + file.getFileName());
     };
 
-    addAndMakeVisible (*wtEditor_);
-    wtEditor_->setBounds (getLocalBounds());
+    body_.addAndMakeVisible (*wtEditor_);
+    wtEditor_->setBounds (body_.getLocalBounds());
     wtEditor_->toFront (true);
 
     // Escape only reaches keyPressed while the overlay holds the focus, and the
@@ -3613,8 +3730,8 @@ void ErraSynthEditor::openWavetablePage (int oscIndex)
         });
     };
 
-    addAndMakeVisible (*wtPage_);
-    wtPage_->setBounds (getLocalBounds());
+    body_.addAndMakeVisible (*wtPage_);
+    wtPage_->setBounds (body_.getLocalBounds());
     wtPage_->toFront (true);
     wtPage_->grabKeyboardFocus();
     wtPage_->syncFromEngine();
