@@ -1,0 +1,342 @@
+# 皮肤格式 `.erratheme` —— 设计与落地
+
+> **状态：设计已定，尚未实现。** 本文是实现时的唯一规格；数字全部用脚本从代码里抽出来，
+> 改动后重跑即可更新（命令见每节末尾）。
+>
+> 决策（erra, 2026-10-08）：**自建私有格式**，不对齐 vital 的 `.vitalskin` 键名。理由：
+> ① 我们的功能拓展比 vital 多（AI / SAMPLE / REC / MODULES / MATRIX 五页 + dock + train +
+> pedal 条带，vital 的 86 色里没有对应语义）；② 希望出现"风格化"的皮肤，而风格化需要能
+> 命名我们自己的东西，不是给别人的东西换色。
+
+---
+
+## 0 为什么不是"对齐 vital 键名"
+
+上一轮评估的结论曾经是"对齐 vital 键名"，理由是"映射不自然、成本更高"。数据出来之后这个
+理由反过来成立：
+
+| | 对齐 `.vitalskin` | 自建 `.erratheme` |
+|---|---|---|
+| 我们的 18 个模块色 | vital 一个 family 一色，chorus/flanger/phaser/shift **共用** flanger 的黄 ⇒ 拆不开 | 17 个 accent 各一对，本来就是拆开的 |
+| 我们独有的界面（dock / train / pedal / 键盘 / AI 页） | vital 没有键，皮肤改不到 | 有自己的键 |
+| 社区皮肤 | 拿来就能用（基础色 + 6 个模块色） | 需要作者为我们做 |
+| 键名数量 | 沿用别人的 86 + 我们的补丁 | 41 条，全是我们的语义 |
+
+代价是**放弃直接吃社区皮肤**。补救办法见 §8：**可选**读 `.vitalskin` 当"基础色板"，我们的键
+优先。**这条路留着，但不是第一阶段。**
+
+---
+
+## 1 现状（2026-10-08 实测）
+
+| 项 | 数 |
+|---|---|
+| 配色真源文件 | **2** —— `Source/ErraSynthLookAndFeel.h`、`Source/ui/ErraSynthTheme.h` |
+| C++ 侧颜色常量名 | **72** = 38 单独常量 + 17 个 `Accent`（每个 2 色） |
+| 引用点 | **658** |
+| 主题文件之外的颜色字面量 | **0**（本轮收编前是 **21 行 / 23 处**，见 §1.1） |
+
+**一个必须说清的数字**：72 个 C++ 名字只对应 **58 个颜色槽**。差额 14 是
+`oslaf::kOsc … kMaster2` —— 它们是 7 个 accent 的**别名槽**（`osui::kAccentOsc` 就是
+`{oslaf::kOsc, oslaf::kOsc2}`）。皮肤文件里一个 `accents.osc` 条目填这两格，所以：
+
+> **41 条皮肤条目 = 24 条单色（palette 12 + editor 12）+ 17 条色对 → 覆盖 58 个颜色槽。**
+
+复现：`python _ws/_theme_keys.py`（打印键名 + 每键的调用点数）。
+
+### 1.1 本轮收编的散点
+
+主题文件之外原本散着 21 行（含 2 行两个颜色、1 行是 `uint32`），分布在 7 个文件：
+
+| 位置 | 数量 | 处置 |
+|---|---|---|
+| `Source/ui/AiPage.h` | 7 | `0xff1b1e21` → `osui::kFieldBg` |
+| `Source/ui/ErraSynthEditor.cpp` | 6 | 键盘 3 色 → `kKeyWhite/kKeyBlack/kKeyLabel`；`kTextBg` 复用；报表按钮 → `kFieldBgDeep` / `kFieldBg` |
+| `Source/PluginEditor.cpp` | 4 | 工具栏 4 色 → `oslaf::kTextBg / kHeadingText / kOsc / kFilter2` |
+| `Source/ui/UserModulesPage.h` | 2 | → `kWarning` / `kRemove` |
+| `Source/ui/WavetableEditorPage.h` | 1 | → `osui::kPlotBg`（页内局部常量删掉） |
+| `Source/ui/Visualisers.h` | 2 | → `osui::kFieldBg`（局部 `uint32` 删掉）、`osui::kAccentEngine` |
+| `Source/ui/ImportReportPanel.h` | 1 | → `osui::kMinor`（名字留在 `reportui::`，值来自主题） |
+| `Source/ui/ModDrag.h` | 1 | → `osui::kAccentEngine.base` |
+
+**零改色的证明**：`python _ws/_hex_collect_check.py` —— 15 条"被删字面量 vs 取代它的常量的值"
+逐条比对，并断言主题文件之外再无 `0xffxxxxxx`。实测 `RESULT: PASS`。
+
+**为什么要有这个脚本**：这次改动**没有新增任何字符串字面量**（UI 侧），所以没有特征串可以拿去
+二进制里数。纯颜色改动只能用"值相等"来证，而 `git diff` 只看得出形状、看不出值。
+
+新增的键（13 个）：
+
+| 键 | 值 | 为什么单独一个键，而不是复用 |
+|---|---|---|
+| `kFieldBg` | `#1b1e21` | 输入框底，比 `kWidgetBg #1d2125` 深一档 |
+| `kFieldBgDeep` | `#14171a` | 同上的下一档（实心按钮上的字底） |
+| `kPlotBg` | `#181b1e` | 画布底，比 `kWidgetBg` 深一档，让面板边缘读得出边 |
+| `kMinor` | `#ffb74d` | 与 `kAccentFilter.base` **同值但不同键**：皮肤改了 filter 不该连带改严重度徽章 |
+| `kWarning` | `#e8a33d` | 与 `kMinor` 同色系但不同值，合并会改画面 |
+| `kRemove` | `#e64a19` | 模块正在拆掉的边框 |
+| `kKeyWhite` / `kKeyBlack` / `kKeyLabel` | `#e6e9ea` / `#171a1d` / `#5a6066` | 键盘是"钢琴的图画"，不跟面板一起变暗 |
+| `kAccentEngine` | `#7fb6cc` / `#5a92aa` | 引擎视图（波表条带、非四大家族的调制源）不属于任何模块，得有自己的键 |
+
+---
+
+## 2 机制：把常量换成"句柄"
+
+### 2.1 为什么必须换类型
+
+`inline const juce::Colour kBodyText { 0xffd3d6d6 }` 是**编译期对象**；`namespace osui { using
+oslaf::kBodyText; }` 是**编译期别名**；`juce::Colour` 内部是只读的 `uint32`。三者都指不到运行时。
+所以要让 658 个引用点在换肤后看到新颜色，**常量的类型本身必须换**。
+
+```cpp
+// Source/ui/Theme.h（新）
+struct ThemeColour
+{
+    ThemeId id;                                   // 4 字节句柄
+    operator juce::Colour() const;                // 查表
+
+    juce::Colour withAlpha (float) const;         // 转发这 4 个就够
+    juce::Colour withMultipliedAlpha (float) const;
+    juce::Colour brighter (float) const;
+    juce::Colour darker (float) const;
+};
+
+inline const ThemeColour kBodyText { ThemeId::bodyText };   // 名字、写法都不变
+```
+
+只存一个枚举 ⇒ **没有静态初始化顺序问题**（查表发生在转换那一刻）。`Accent { base, tip }`
+的聚合初始化照常工作。
+
+### 2.2 边界（**已真编译验证**，不是推理）
+
+借构建树自己的编译命令行，把从真实代码抄出来的调用模式编成 `probe.cpp`
+（`_ws/_theme_probe/`）：
+
+| 探针 | 测什么 | 结果 |
+|---|---|---|
+| `probe.cpp` | **33 处混合三元** + `setColour` / `Accent` 聚合 / `ColourGradient` / 数组 / 引用绑定 / 显式转换 | **COMPILES** `rc=0` |
+| `probe_neg_literal.cpp` | 匿名 `juce::Colour` 字面量当 `Accent` 成员 | **C2440 拒绝** |
+| `probe_amb_min.cpp` | 真歧义（双载 + 双转换） | **C2668 拒绝** |
+
+三条结论：
+1. **658 处引用点一行不用改**（探针里的例子全部按 `file:line` 抄自真实代码）。
+2. **9 行必须改**：`ErraSynthTheme.h` 里用**匿名字面量**初始化的 9 个 `Accent`
+   （`kAccentLfo` / `Random` / `Matrix` / `Distort` / `Eq` / `Comp` / `Chorus` / `Phaser` /
+   `Shift`）。句柄是 4 字节的枚举，装不下一个字面量。**这不是成本，是必需** —— 无名的颜色本来
+   就进不了皮肤文件。
+3. 上一轮的两条说法**是错的**，实现时不要照着做：
+   - ~~"加 `operator uint32` 会让 `setColour` 二义"~~ —— `juce::Graphics::setColour` 全树
+     **只有一个重载**。
+   - ~~"加 from-`juce::Colour` 构造会让 33 处三元歧义"~~ —— **MSVC 不诊断**（负控实测通过）。
+     句柄不带 from-Colour 构造的真正理由是**尺寸**。
+
+### 2.3 还有两条使用边界（本轮新查，对实现友好）
+
+`constexpr` 上下文、`getARGB()/getRed()` 这类要实体颜色的调用、`juce::Colour&` 引用绑定三个方面，
+全树**一次都没有**（`grep` 实测为空）。上一轮唯一的一处 `static constexpr juce::uint32 kFieldBg`
+已经在这轮收编里删掉了。⇒ 句柄可以放心只提供"转成 `juce::Colour`"这一条出口。
+
+---
+
+## 3 文件格式
+
+```jsonc
+{
+  "format":  "erratheme",          // 认这个字段才认这个文件
+  "version": 1,                    // 格式版本，不是插件版本
+  "name":    "Midnight",           // UI 里显示的名字
+  "author":  "erra",
+  "description": "…",              // 可选
+
+  "palette": {                     // oslaf：整机的基础色
+    "background":      "#262a2d",
+    "widgetBg":        "#1d2125",
+    "headingBg":       "#3e4245",
+    "body":            "#4c4f52",
+    "bodyText":        "#d3d6d6",
+    "headingText":     "#dfdfdf",
+    "border":          "#8fffffff",
+    "textBg":          "#2c3033",
+    "rotaryBody":      "#262a2e",
+    "rotaryBorder":    "#4c4f52",
+    "hand":            "#ffffffff",
+    "arcUnselect":     "#4c4f52"
+  },
+
+  "editor": {                      // osui：只有编辑器画的东西
+    "pageBg":          "#202427",
+    "offText":         "#7b8083",
+    "danger":          "#ff6e6e",
+    "fieldBg":         "#1b1e21",
+    "fieldBgDeep":     "#14171a",
+    "plotBg":          "#181b1e",
+    "minor":           "#ffb74d",
+    "warning":         "#e8a33d",
+    "remove":          "#e64a19",
+    "keyWhite":        "#e6e9ea",
+    "keyBlack":        "#171a1d",
+    "keyLabel":        "#5a6066"
+  },
+
+  "accents": {                     // 每个模块一对：base = 主体，tip = 渐变的另一端
+    "osc":      ["#1de9b6", "#40c4ff"],
+    "env":      ["#64ffda", "#40c4ff"],
+    "filter":   ["#ffb74d", "#ff8180"],
+    "lfo":      ["#4dd0e1", "#26c6da"],
+    "random":   ["#9ccc65", "#7cb342"],
+    "matrix":   ["#ba68c8", "#8e24aa"],
+    "fx":       ["#ffd740", "#ffc900"],   // flanger，家族色
+    "reverb":   ["#8fa0ff", "#8fa0ff"],
+    "delay":    ["#ff99e9", "#ff99e9"],
+    "distort":  ["#ef5350", "#c62828"],
+    "eq":       ["#80cbc4", "#00897b"],
+    "comp":     ["#a1887f", "#6d4c41"],
+    "voice":    ["#aa88ff", "#8464d2"],   // = macro / voice
+    "chorus":   ["#66bb6a", "#2e7d32"],
+    "phaser":   ["#ba68c8", "#7b1fa2"],
+    "shift":    ["#29b6f6", "#0277bd"],
+    "engine":   ["#7fb6cc", "#5a92aa"]    // 不属于任何模块的引擎视图
+  },
+
+  "metrics": {}                    // 预留给 v2，现在必须是空对象或缺省
+}
+```
+
+**41 条条目**（12 + 12 + 17）覆盖 **58 个颜色槽**。键名表与 C++ 常量的对应：
+
+| 皮肤路径 | C++ 常量 |
+|---|---|
+| `palette.<k>` | `oslaf::k<k>`（首字母大写） |
+| `editor.<k>` | `osui::k<k>` |
+| `accents.<m>[0]` / `[1]` | `oslaf::k<M>` / `oslaf::k<M>2` **和** `osui::kAccent<M>` 的两格 |
+
+### 3.1 颜色写法
+
+- `"#rrggbb"` 或 `"#aarrggbb"`（`border` / `hand` 就是后者 —— 它们带 alpha）
+- 大小写不敏感，`#` 可省
+- **不接受** `rgb()` / 颜色名：一种写法，一个解析器
+
+### 3.2 未知键与版本
+
+- **未知键忽略**（前向兼容：新版本写的皮肤能被旧版本读，少几个颜色而已）
+- `version` 比支持的高 ⇒ **拒绝整个文件**并保留当前皮肤，在 UI 上给一句原因。
+  理由：新版本可能改了某个键的**含义**，那时静默忽略会画出一个"部分正确"的界面，比画不出来更难查
+- `format` 不是 `erratheme` ⇒ 忽略该文件（将来 §8 的 `.vitalskin` 桥靠这一条分流）
+
+---
+
+## 4 装载、回落与优先级
+
+```
+启动 / 打开编辑器
+  └─ 读 UiSettings 的 themeName（跟 uiScale 同一个模式，存 settings.json）
+       ├─ 空 / "Default"        → 用编译期默认值（= 今天画面，一个像素都不差）
+       └─ "Midnight.erratheme"  → 读文件
+             ├─ 文件不存在 / 解析失败 / version 过高 → 默认值 + UI 提示一行
+             └─ 成功 → 逐键写进 Theme 的表；**缺的键保留默认值**
+```
+
+- **回落粒度是"键"，不是"文件"**：皮肤只写它想改的 3 个颜色也是合法的，其余保持默认。
+- **默认值就是今天的常量值**（`Theme` 的静态初始化表 = 当前硬编码的那 58 个颜色）。
+  ⇒ 这是"实现完画面零变化"的判据：不带皮肤启动，截图与今天**逐像素相同**。
+- 设置里存**文件名**而不是绝对路径：皮肤文件住在固定目录（§5），换机器不会失联。
+
+---
+
+## 5 文件位置
+
+```
+Documents/ErraSynth/Skins/          ← erraSynthSkinsDir()，已存在、空的
+    Midnight.erratheme
+    ...
+```
+
+- 与 `Presets` / `Wavetables` / `Samples` / `Modules` 并列。这个目录**已经建好了**
+  （`PluginProcessor.cpp:1142` 的子目录列表），也已经有 `erraSynthSkinsDir()`，只是**至今没有一个
+  调用者**。
+- 内置默认**不**从这个目录读：默认值在 C++ 里（编译期就存在，坏文件影响不到）。同时用脚本从
+  C++ 表生成一份 `resources/skins/default.erratheme` 随二进制发布，作用是**示例 + 文档**。
+
+### 5.1 顺带修掉的 bug：`"Vial"`
+
+fork 里有一处全局替换的残留：上游 vital 的 `"Vital"` 被换成 `"Vial"`，共 **7 处**
+（`load_save.cpp` 3 处 `applicationName` + `getDataDirectory()` 的 `Documents/Vial` /
+`Music/Vial` / xdg `vial`，`download_section.cpp` 2 处）。后果是"用户把皮肤放到文档里的路径"
+根本读不到。
+
+已修成品牌名 `ErraSynth` / `errasynth`，并且 `getDataDirectory()` 现在指向
+`Documents/ErraSynth` —— **与 `erraSynthContentDir()` 同一个目录**。`Documents/Vial` 在磁盘上
+从不存在，`%APPDATA%\errasynth\` 里也没有任何 `Vial.*`（只有我们自己的 `ErraSynth.settings`、
+`settings.json` 和 trace），所以**零迁移风险**。验收：三个二进制的 `Vial` 计数从 **1 → 0**。
+
+引擎侧改动**只活在** `patches/vital-errasynth.patch`（`/d/vital` 不是 git 仓库），已重生
+（46 → **47 文件**）且 `setup-vital.sh --check` 干净。
+
+---
+
+## 6 分阶段落地
+
+| 阶段 | 做什么 | 判据 |
+|---|---|---|
+| **P0** | `ui/Theme.h`：`ThemeId` 枚举 + `ThemeColour` 句柄 + `Theme` 静态表（值 = 今天的常量）。改 9 处匿名字面量 `Accent`。常量**名字不变** | 三目标构建绿；运行画面**逐像素等于今天** |
+| **P1** | ✅ **已做**：散点收编（§1.1） | `_ws/_hex_collect_check.py` PASS |
+| **P2** | 文件 IO：解析 `.erratheme`，写 `Theme` 表；`UiSettings.themeName`；顶栏 `SKIN` 按钮（与 `SIZE` 并列）挂载/卸载 | 探针：载入一个只改 3 色的皮肤 ⇒ 那 3 处变、其余不动；载入坏文件 ⇒ 回落默认 + 一行提示 |
+| **P3** | 生成 `resources/skins/default.erratheme`（示例 + 文档） | 与 C++ 表逐键相等 |
+| **P4** | `SkinDesigner` 式的编辑器内皮肤面板（离线生成器先做） | — |
+| **P5**（可选） | 读 `.vitalskin` 当基础色板（§8） | — |
+| **P6** | `metrics`：尺寸 / 圆角 / 字体 | 独立一件事，见 §7 |
+
+**"即时生效"先不做**（erra 2026-10-08 定的口径）。P2 只需要"重开编辑器生效"，所以
+`ErraSynthLookAndFeel` 构造里那批 `setColour` 暂时不用抽成可重入的方法。真要做即时生效时，
+代价是：`Theme::refresh()` 递归重设 LookAndFeel 颜色 + 让每个页面重绘 —— **那是一条独立的路，
+不要和 P0/P2 捆在一拍**。
+
+---
+
+## 7 能力边界
+
+**这套格式能改**：整机基础色（12）、编辑器专用色（12）、17 个模块/引擎 accent、任何单键
+（不必全写）。
+
+**这套格式改不了**（说清楚比含糊好）：
+
+- **尺寸与圆角**：`osui::metrics` 是编译期常量（`kPageHeight` 311 / `kKnobSize` 44 …），
+  且它们之间有算术关系（`kHeight = bar + tabs + page + dock + keyboard`）。让它们可调是
+  §6 的 P6，需要先把"算术关系"变成运行时可求值。
+- **字体**：同上。
+- **控件形状**：旋钮弧、tab 底边、pedal 的图形全是绘制代码，不是颜色。
+- **桌面窗口**：`PopupMenu` / `ComboBox` 弹层 / `TooltipWindow` 是**桌面窗口**，只吃
+  LookAndFeel 颜色（能改），但它们的边框/阴影是系统画的（改不了）。
+- **standalone 的自画标题条**：不缩放、也不在这套里。
+
+**判定规则**：一个东西如果是**颜色**，它属于这套格式；如果是**形状或尺寸**，不是。
+这条规则也是加新键时的尺子 —— 加键前先问"它是颜色吗"。
+
+---
+
+## 8 与 vital 的关系（可选桥，P5）
+
+vital 的 `Skin` 类就在开源仓库里（`/d/vital/src/interface/look_and_feel/skin.{h,cpp}`，已进构建），
+86 个 ColorId + 44 个尺寸 ValueId + 29 个 section override，JSON 键是英文名
+（`"Widget Primary 1"` / `"Body Text"`）。我们**已经在用它** —— `WavetableEditorOverlay` 里有一个
+`Skin skin_`，为了拿它给的 padding 和颜色。
+
+所以 P5 不是"接入一个新系统"，而是"把一个已经链进来的东西读一遍"：皮肤文件里**同时**有
+`palette` 和 `vitalskin` 两个段时，先读 `.vitalskin` 当底，再用我们的键覆盖。这样社区皮肤
+（forum.vital.audio 的 Skin Sharing Thread、vstskins.space 等）**基础色直接可用**，而我们的
+17 个模块色有自己的答案。
+
+⚠ **一处未验证**：v1.5+ 的 `.vitaltheme` 能不能读 —— 手上没有样本，不猜。
+⚠ 我们内置的 `resources/skins/default.vitalskin` 是 vital **1.0.5** 时代的。
+
+---
+
+## 9 未决
+
+1. **皮肤要不要能改"模块名到 accent 的映射"**？现在 `accentForName`（`ErraSynthTheme.h`）是硬编码
+   的 `std::string` 前缀表。皮肤只管颜色不管映射，读起来更干净；但如果有人想让"delay 用 filter 的
+   颜色"，那需要把映射也变成可覆盖的。
+2. **`kAccentEngine` 只有 3 个调用点**，值不值得给一个键？（现在给了。）
+3. **`reportui::kMinor` 这个别名**要不要在 P2 一并收掉（现在它只是 `osui::kMinor` 的另一个名字）。
+4. **`kBarBad` 借用 `oslaf::kFilter2`**（`PluginEditor.cpp`）。调色板没有自己的"错误红"
+   （`osui::kDanger #ff6e6e` 是另一个值，换过去会改画面）。第二个调用者出现时给它自己的键。

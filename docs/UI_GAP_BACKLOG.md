@@ -1026,6 +1026,68 @@ erra 报了两条（截图 + 「是不是和右侧的重复了」），查下来
 
 ---
 
+## 皮肤：自建私有格式 `.erratheme`（2026-10-08，**设计已定，实现未开始**）
+
+**决策（erra）**：走**自建私有格式**，不对齐 vital 的 `.vitalskin` 键名。理由是我们自己的功能拓展
+比 vital 多（AI / SAMPLE / REC / MODULES / MATRIX + dock + train + pedal 条带），且希望出现
+**风格化**的皮肤 —— 风格化得能命名我们自己的东西。完整规格见 **`docs/SKIN_FORMAT.md`**。
+
+**这一轮只做两件（都是它的前置）**：
+
+1. **修 fork 里 `"Vial"` 的全局替换残留（7 处）**。上游 vital 的 `"Vital"` 被换成无意义的
+   `"Vial"`，落在 `load_save.cpp`（3 处 `applicationName` + `getDataDirectory()` 的
+   `Documents/Vial` / `Music/Vial` / xdg `vial`）与 `download_section.cpp`（2 处）。
+   后果是"用户按文档把皮肤放进内容目录"根本读不到。改成品牌名 **`ErraSynth` / `errasynth`** 之后，
+   `getDataDirectory()` 指向 `Documents/ErraSynth` —— **与 `erraSynthContentDir()` 成了同一个目录**。
+   **零迁移风险**：`Documents/Vial` 在磁盘上从不存在，`%APPDATA%\errasynth\` 里也没有任何 `Vial.*`。
+   验收：三个二进制的 `Vial` 计数 **1 → 0**。
+   ⚠ 引擎改动只活在 `patches/vital-errasynth.patch`（`/d/vital` 不是 git 仓库）；补丁 **46 → 47 文件**。
+
+2. **主题外的颜色散点收编**。原本 **21 行 / 23 处** hex 字面量散在 7 个文件里
+   （`AiPage.h` 7 · `ErraSynthEditor.cpp` 6 · `PluginEditor.cpp` 4 · `UserModulesPage.h` 2 ·
+   `WavetableEditorPage.h` 1 · `Visualisers.h` 2 · `ImportReportPanel.h` 1 · `ModDrag.h` 1）。
+   现在**主题文件之外一个字面量都没有**；新增 13 个键（`kFieldBg` / `kFieldBgDeep` / `kPlotBg` /
+   `kMinor` / `kWarning` / `kRemove` / `kKeyWhite` / `kKeyBlack` / `kKeyLabel` / `kAccentEngine`），
+   能复用的直接复用（`0xff2c3033→kTextBg`、`0xffdfdfdf→kHeadingText`、`0xff1de9b6→kOsc`、
+   `0xffff8180→kFilter2`）。
+   验收：`python _ws/_hex_collect_check.py` **PASS** —— 15 条"被删字面量 vs 取代它的常量的值"
+   逐条相等，且再无残留。**为什么用脚本而不是特征串**：这次改动没加任何新字符串字面量，
+   纯颜色改动只能靠"值相等"来证，`git diff` 只看得出形状。
+
+**键名总表**（机器抽出，改完重跑 `python _ws/_theme_keys.py`）：
+
+| 项 | 数 |
+|---|---|
+| 真源文件 | 2（`ErraSynthLookAndFeel.h` / `ui/ErraSynthTheme.h`） |
+| C++ 颜色常量名 | 72（38 单独 + 17 个 `Accent`×2） |
+| 引用点 | 658 |
+| **皮肤条目 / 颜色槽** | **41 / 58**（palette 12 + editor 12 + accents 17 条色对） |
+
+> 72 个 C++ 名字 ≠ 72 个键：多出的 14 个是 `oslaf::kOsc … kMaster2`，它们就是 7 个 accent 的
+> **别名槽**，在皮肤文件里合成了 7 条色对。
+
+**机制（`ThemeColour` 句柄，已**真编译**验证，不是推理）**：`probe.cpp`（33 处混合三元 + 各种
+调用形态，全部按 `file:line` 抄自真实代码）**编译通过**；`probe_neg_literal.cpp` 得 **C2440**；
+`probe_amb_min.cpp`（真歧义）得 **C2668**。⇒ 658 处引用点不用改，**9 行必须改**
+（`ErraSynthTheme.h` 里用匿名字面量初始化的 9 个 `Accent`）。⚠ 上一轮的两条说法是**错的**，别照做：
+"加 `operator uint32` 会二选一歧义"（`Graphics::setColour` 只有一个重载）、"加 from-Colour 构造会
+让三元歧义"（MSVC 不诊断，负控实测通过）。
+
+| ID | 项 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|
+| S-8 | `ui/Theme.h`：`ThemeColour` 句柄 + `Theme` 表（默认值 = 今天的常量）+ 改 9 处匿名 `Accent` | 中 | P2 | ⬜ **P0** |
+| S-9 | `.erratheme` 文件 IO + `UiSettings.themeName` + 顶栏 `SKIN` 按钮 | 中 | P2 | ⬜ **P2** |
+| S-10 | `resources/skins/default.erratheme`（从 C++ 表生成，示例 + 文档） | 小 | P3 | ⬜ |
+| S-11 | 皮肤面板（SkinDesigner 式） | 中 | P3 | ⬜ |
+| S-12 | 可选：读 `.vitalskin` 当基础色板（社区皮肤基础色直接可用） | 中 | P3 | ⬜ |
+| S-13 | `metrics`（尺寸/圆角/字体）可调 | 大 | P3 | ⬜ 独立立项 |
+
+**"即时生效"先不做**（erra 口径）：P0/P2 只要求"重开编辑器生效"，所以
+`ErraSynthLookAndFeel` 构造里那批 `setColour` 暂时不必抽成可重入的方法。真做即时生效时它是一条
+**独立的路**（`Theme::refresh()` 递归重设 + 逐页重绘），不要和 P0/P2 捆在一拍。
+
+---
+
 ## 自研独有（vital 无对立面，不算缺口）
 
 - **MODULES 页**：wasm 用户模块台（load / collect / 每模块卡 + 旋钮 + 说明），运行在效果链之后、输出抽取之前。净增能力。
