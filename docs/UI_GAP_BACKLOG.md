@@ -1083,6 +1083,8 @@ erra 报了两条（截图 + 「是不是和右侧的重复了」），查下来
 | S-13 | `metrics`（尺寸/圆角/字体）可调 | 大 | P3 | ⬜ 独立立项 |
 | S-14 | **新拟态（neu）光照模型**：`ui/NeuStyle.h` 原语 + 全部绘制点的 neu 分支 + `styles.depth` 字段 | 大 | P2 | ✅ **已落**（2026-10-09） |
 | S-15 | 皮肤 `style` 段文档（`docs/SKIN_FORMAT.md` §3.3） | 小 | P3 | ✅ **已落**（2026-10-09） |
+| S-16 | **neu 第二轮**：`insetBehind` / `areaAlpha` 两个原语 + `fillTextEditorBackground`/`drawTextEditorOutline` 两个 L&F override + AI / REC / MODULES / OSC 四页补分支 | 中 | P2 | ✅ **已落**（2026-10-09，`de6ff65`，见 §皮肤-第二轮） |
+| S-17 | neu：`ui/WavetableEditorPage.h`（波表编辑页，8 区域全是描边盒）、`ui/ImportReportPanel.h`、`ui/RemapCurvePanel.h`、`ui/SampleEdit.h`、`ui/ModDrag.h` 尚未铺 neu 分支 | 中 | P3 | ⬜ |
 
 ### §皮肤-实现（2026-10-09 补写：设计已实现，含与设计的两处偏离）
 
@@ -1132,6 +1134,57 @@ erra 报了两条（截图 + 「是不是和右侧的重复了」），查下来
 **"即时生效"先不做**（erra 口径）：P0/P2 只要求"重开编辑器生效"，所以
 `ErraSynthLookAndFeel` 构造里那批 `setColour` 暂时不必抽成可重入的方法。真做即时生效时它是一条
 **独立的路**（`Theme::refresh()` 递归重设 + 逐页重绘），不要和 P0/P2 捆在一拍。
+
+### §皮肤-第二轮（2026-10-09，`de6ff65`：把"看着像"的地方按数据改对）
+
+第一轮把 neu 铺开之后跑了一轮截图复盘，挑出**三处"看着不对但说不清哪不对"**，都量了数据
+才动手。三条都不是调参，是**概念错了**：
+
+1. **曲线板是"更暗的盒子"，不是凹槽。** `drawWave2d` 那层 `accent 0.10` 的 `fillRect` 覆盖
+   绘图矩形的**每一个像素，包括凹槽自己的边** ⇒ 槽的阴影被它自己里面的东西擦掉了。实测：
+   板 `(206,217,237)` vs 卡片 `(216,226,244)` —— **板比卡片暗**，那是 flat 的读法。
+   修：neu 下不画 wash；并且把 `EngineView::paint` 的槽从 `inset` 换成新的 **`insetBehind`**
+   （只画边、不填色）。
+   **为什么非要新原语**：`inset` 要填色 ⇒ 每个调用点必须说出它切进去的那个面是谁。而
+   `EngineView` 是全编辑器所有绘图板的唯一出口，**同一行代码既在抬起卡片里**（dock 的
+   包络/LFO/随机磁贴）**又在页面底上**（采样/录音编辑器、各 Fx 响应）—— 给它 `kTextBg`
+   对卡片错，给它 `kWidgetBg` 对磁贴错（页面底色不等于卡片色）。**不填 = 两个上下文都对**，
+   而且这正是参考图的读法：参考图的振荡器板 `(227,232,238)` vs 卡片 `(223,228,234)`，
+   **就是同一个面**。
+2. **面积填充的 alpha 是按"深色底板"调的。** 十几处绘图面积填充用的 0.14–0.30，每一个都是
+   为了在 `kTextBg` 那块**故意更暗的板**上还能看见才选的。neu 的板就是卡片的颜色 ⇒ 同一个
+   数落到浅面上就成了色块。修：新增 **`neu::areaAlpha(flat)`**（neu 下 `×0.60`，flat 下原值
+   不动），10 处面积填充统一接上 —— 与 `layers()` 同一个道理：差异是**系统性**的，修正也该
+   是系统性的，不是手挑十个数。
+3. **OSC 模块卡与 Fx 踏板用彩色描边表示开/关与选中。** 本皮肤语言里**没有描边**。
+   修：改成形状 —— 模块卡 开 = `raised` / 关 = `inset`（"关"本来就是被按进面里）；
+   Fx 选中 = 名字 plate 加宽 + 2px 短下划线（原来那圈红环是描边）。
+
+**另一处高杠杆的漏网**：`fillTextEditorBackground` / `drawTextEditorOutline` **此前两个都没被
+override** ⇒ 全 app 的输入框（AI 页七个、预设名、采样名、波表名、所有搜索框）都是
+`LookAndFeel_V4` 的 **平填 + 1px 描边**。这是**描边**，正是本皮肤唯一不用的东西，AI 页整页
+都是输入框所以最难看。修：新增两个 override —— 文本框 = `inset` 槽，下拉框改 `raised`
+（参考图里每个下拉都是抬起的，"按的"与"往里输的"两种读法正好把这对控件分开）。
+
+**新增的运行时诊断钩子（也是本轮的验收字面量）**：`ErraSynthSkinBootstrap` 现在写一行
+`moddrag::trace`，内容是**这个进程实际解析出的**皮肤名 + `shape` + radius/depth/shadow +
+条目数。理由：能回答近似问题的有三个文件（`settings.json` 说上次要什么、`.erratheme` 说读得到
+会怎样、装机版自带的那份说打包时以为什么是当前），**没有一个记录的是"跑起来的是什么"**，
+而这个误读已经发生过一次。实测输出：
+`skin        "NeuLight"  ok=1 shape=neu  radius=11.0 depth=3.0 shadow=7.0  58 colours applied`
+⚠ 它只在 `ERRA_SYNTH_TRACE_DRAG=1` 时落盘（`%APPDATA%/ErraSynth/drag_trace_<pid>.log`），
+但字面量**无论如何都编进二进制**，所以能当特征串用。
+
+**⚠ 一个会反复踩的探针坑**：`shape=neu` 在二进制里搜到 **0 次**。因为 `" shape="` 与 `"neu"`
+是两个独立字面量，**运行时拼出来的字符串不是编译期字面量** —— 拿"运行时才会出现的那串"当
+特征串永远搜不到。要么搜组件字面量，要么去 trace 文件里看（本轮就是后者）。
+
+**验收（第二轮，全部真跑）**：三目标 `errorC=0 errorLNK=0`；`_acceptance.py` PASS (3/3)
+`controls=850 engineParams=872 version=0.4.0`；`_ws/_rec_strings_check.py` **5/5**；
+flat 逐像素仍**零差异**（3199 全在 SKIN 按钮 90×36 框内，框外 0）。
+⚠ `_rec_strings_check.py` 的 `WANT` 已改成**按条目声明期望计数**（不再是假定的"恰好 1"）：
+`'lightBias'` 的 2 是确定的 —— MSVC 把 `hasProperty("lightBias")` 与同一行的
+`getProperty("lightBias")` **池化成一个字面量**，再加内嵌皮肤 JSON 里的那一份。
 
 ---
 
