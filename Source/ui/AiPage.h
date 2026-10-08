@@ -3529,6 +3529,26 @@ private:
         return false;
     }
 
+    // The language of the *reply*, said again at the very end of the system
+    // message.
+    //
+    // The persona carries the same rule and that was not enough: a user asking
+    // for a bass patch in Chinese, with one English term in the sentence, got
+    // English back. The reason is not the rule's wording but its position - the
+    // model continues the language of the turns it can see, and every tool step
+    // in that history is English, so a rule in the middle of a long persona
+    // loses that pull. A line at the end does not have to win the argument.
+    //
+    // Who is writing, and in which language, is a question about the
+    // conversation, so the gate is answered here, off the newest user message
+    // the same way the page's own strings are. The text itself lives in the
+    // agent layer (agent::replyLanguageNote) so that the offline check can hold
+    // both of its branches.
+    juce::String languageNote() const
+    {
+        return juce::String (agent::replyLanguageNote (lookupLanguage (juce::String())));
+    }
+
     void showGenerationPrompt (const juce::String& prompt, double seconds, bool clamped)
     {
         // The buttons keep their English short labels - they are the fixed
@@ -3683,6 +3703,10 @@ private:
             s += index + "\n";
 
         s += liveState();
+
+        // After the state, not before it: being the last thing the model reads
+        // is the whole point of a per-turn line. See languageNote().
+        s += languageNote();
         return s;
     }
 

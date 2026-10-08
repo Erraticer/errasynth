@@ -766,6 +766,38 @@ inline std::string availableNames()
     return nameList (docs());
 }
 
+// ---- the reply language --------------------------------------------------
+//
+// The directive that closes the system message when the user is writing in
+// Chinese, and an empty string otherwise.
+//
+// It is a function rather than a sentence written at the call site for one
+// reason: this is the rule whose failure is silent. Nothing errors when the
+// model answers in the wrong language - an answer arrives, it is simply in the
+// language the user did not type - so the only place it can be caught cheaply
+// is the offline check, and a check needs the text as a value.
+//
+// The carve-out is part of the rule rather than decoration. A model told only
+// "answer in Chinese" translates the words that have to stay put: the
+// parameter names it is about to write, and the sound words - sub bass, growl,
+// wavetable - that a producer reads in English whichever language the sentence
+// around them is in.
+//
+// Empty for every other language, deliberately. The persona carries the
+// general "follow the user" rule, and a line claiming to know which language a
+// message was written in would be wrong the first time someone wrote in
+// Japanese.
+inline std::string replyLanguageNote (bool userWroteChinese)
+{
+    if (! userWroteChinese)
+        return std::string();
+
+    return "\n\nAnswer in Chinese. The words that name a sound, a control or an "
+           "enum stay English - \"sub bass\", \"growl\", \"wavetable\", \"cutoff\" "
+           "- because translating those makes the answer harder to read, not "
+           "easier.";
+}
+
 // ---- the user's own notes -----------------------------------------------
 //
 // The third source, and the only one the user owns. The persona and the skills

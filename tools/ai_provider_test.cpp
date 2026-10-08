@@ -1480,6 +1480,33 @@ static void testAgentKnowledgeIndex()
         "nameList: the loadable names, persona excluded, for the error message");
 }
 
+// The reply-language directive, both branches.
+//
+// This one exists because its failure is silent: nothing errors when the model
+// answers in the wrong language, an answer still arrives - it is just in the
+// language the user did not type, which reads as the page being rude rather
+// than as a bug. The user hit exactly that, which is why the rule is asserted
+// here instead of being left to a hand check in the app.
+static void testReplyLanguageNote()
+{
+    const std::string zh = agent::replyLanguageNote (true);
+
+    ok (! zh.empty(), "language: a Chinese message gets a directive");
+    ok (zh.find ("Answer in Chinese") != std::string::npos,
+        "language: and it names the language to answer in");
+    ok (zh.find ("sub bass") != std::string::npos
+            && zh.find ("cutoff") != std::string::npos,
+        "language: the terms that have to stay English are named - the whole "
+        "reason the rule is not just 'answer in Chinese'");
+    ok (zh.compare (0, 2, "\n\n") == 0,
+        "language: it arrives as its own paragraph, so appending it cannot run "
+        "into the line before it");
+
+    ok (agent::replyLanguageNote (false).empty(),
+        "language: every other language is left to the persona, which must not "
+        "be overridden by a guess about what the user typed");
+}
+
 static void testSkillReplies()
 {
     const osai::Json loaded = osai::skillLoadedReply ("pads", "12345");
@@ -1799,6 +1826,7 @@ int main()
     testUndoRoundTrip();
     testAgentKnowledgeParsing();
     testAgentKnowledgeIndex();
+    testReplyLanguageNote();
     testSkillReplies();
     testLoadSkillWiring();
     testNoteTools();
