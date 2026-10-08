@@ -29,6 +29,19 @@
       "scope": ["osc_1_*", "osc_2_*", "osc_3_*", "sample_*"]
     },
     {
+      "id": "globals",
+      "file": "skills/reference/globals.md",
+      "type": "reference",
+      "scope": ["volume", "bypass", "polyphony", "legato", "oversampling",
+                "velocity_track", "beats_per_minute", "effect_chain_order",
+                "view_spectrogram", "pitch_bend_range", "pitch_wheel",
+                "mod_wheel", "mpe_enabled",
+                "stereo_*", "voice_*", "portamento_*", "macro_control_*",
+                "distortion_*", "chorus_*", "phaser_*", "flanger_*", "eq_*",
+                "compressor_*", "delay_*", "reverb_*", "frequency_shifter_*",
+                "filter_fx_*"]
+    },
+    {
       "id": "make_a_pad",
       "file": "skills/howto/make_a_pad.md",
       "type": "howto",
