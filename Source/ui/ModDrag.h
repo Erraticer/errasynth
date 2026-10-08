@@ -162,7 +162,9 @@ namespace moddrag
         if (family == "ENV")   return osui::kAccentEnv.base;
         if (family == "RND")   return osui::kAccentRandom.base;
         if (family == "MACRO") return osui::kAccentVoice.base;
-        return juce::Colour (0xff7fb6cc);
+        // Not a module: a performance source is the engine's own thing, so it
+        // gets the engine accent rather than borrowing a module's.
+        return osui::kAccentEngine.base;
     }
 
     // "lfo_3" is not a caption, and neither is "macro_control_1" - which is what

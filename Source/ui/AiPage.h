@@ -91,7 +91,7 @@ namespace frosted
     constexpr int   kMajorW     = 3;
     constexpr float kMajorAlpha = 0.060f;
 
-    inline juce::Colour base() { return juce::Colour (0xff1b1e21); }
+    inline juce::Colour base() { return osui::kFieldBg; }
 
     // Built once, from a fixed seed. A backdrop whose speckle was regenerated
     // every time a message arrived would crawl, and a crawling background under
@@ -1262,7 +1262,7 @@ public:
         // in the field is not one of the entries, so a hand-typed address reads
         // as itself rather than as whatever was picked last.
         box_.addItem ("custom - type an address below", 1);
-        box_.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff1b1e21));
+        box_.setColour (juce::ComboBox::backgroundColourId, osui::kFieldBg);
         box_.setColour (juce::ComboBox::outlineColourId, kBorder);
         box_.setColour (juce::ComboBox::textColourId, kBodyText);
         box_.setColour (juce::ComboBox::arrowColourId, kAccentVoice.base);
@@ -1443,7 +1443,7 @@ public:
         input_.setMultiLine (false, false);
         input_.setReturnKeyStartsNewLine (false);
         input_.setFont (labelFont (15.5f));
-        input_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+        input_.setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
         input_.setColour (juce::TextEditor::textColourId, kBodyText);
         input_.setColour (juce::TextEditor::outlineColourId, kBorder);
         input_.setTextToShowWhenEmpty ("ask the synth something...", kOffText);
@@ -1538,7 +1538,7 @@ public:
             addAndMakeVisible (ed);
             ed->setMultiLine (false, false);
             ed->setFont (labelFont (13.0f));
-            ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+            ed->setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
             ed->setColour (juce::TextEditor::textColourId, kBodyText);
             ed->setColour (juce::TextEditor::outlineColourId, kBorder);
         }
@@ -1579,7 +1579,7 @@ public:
             addAndMakeVisible (ed);
             ed->setMultiLine (false, false);
             ed->setFont (labelFont (13.0f));
-            ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+            ed->setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
             ed->setColour (juce::TextEditor::textColourId, kBodyText);
             ed->setColour (juce::TextEditor::outlineColourId, kBorder);
         }
@@ -1618,7 +1618,7 @@ public:
         // means asking it to generate something, which is a different order of
         // cost for the answer "does this address exist".
         addAndMakeVisible (genBox_);
-        genBox_.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff1b1e21));
+        genBox_.setColour (juce::ComboBox::backgroundColourId, osui::kFieldBg);
         genBox_.setColour (juce::ComboBox::outlineColourId, kBorder);
         genBox_.setColour (juce::ComboBox::textColourId, kBodyText);
         genBox_.setColour (juce::ComboBox::arrowColourId, kAccentVoice.base);
@@ -1663,7 +1663,7 @@ public:
         genSeconds_.setMultiLine (false, false);
         genSeconds_.setFont (labelFont (13.0f));
         genSeconds_.setJustification (juce::Justification::centred);
-        genSeconds_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+        genSeconds_.setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
         genSeconds_.setColour (juce::TextEditor::textColourId, kBodyText);
         genSeconds_.setColour (juce::TextEditor::outlineColourId, kBorder);
         genSeconds_.setText (juce::String (UiSettings::get().genMaxSeconds()),

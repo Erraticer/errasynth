@@ -940,7 +940,7 @@ namespace osui
                     warning_.setFont (osui::labelFont (9.5f));
                     // Amber rather than the error red: this module works, it just
                     // is not doing quite what its JSON says.
-                    warning_.setColour (juce::Label::textColourId, juce::Colour (0xffe8a33d));
+                    warning_.setColour (juce::Label::textColourId, osui::kWarning);
                     warning_.setJustificationType (juce::Justification::centredLeft);
                     warning_.setTooltip (text);   // the label truncates; the tooltip does not
                     addAndMakeVisible (warning_);
@@ -1196,7 +1196,7 @@ namespace osui
 
                 // A removed module is still draining its fade, so say so rather
                 // than leaving a card that looks live but is silent.
-                g.setColour (host_.isRemoveRequested() ? juce::Colour (0xffe64a19)
+                g.setColour (host_.isRemoveRequested() ? osui::kRemove
                                                        : osui::kBody.withAlpha (0.35f));
                 g.drawRoundedRectangle (r, 5.0f, 1.0f);
             }

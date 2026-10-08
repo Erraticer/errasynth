@@ -823,7 +823,7 @@ namespace osui
         report_.setColour (juce::TextButton::buttonColourId,
                            speak ? (lost ? osui::kDanger : reportui::kMinor) : osui::kHeadingBg);
         report_.setColour (juce::TextButton::textColourOffId,
-                           speak ? juce::Colour (0xff14171a)
+                           speak ? osui::kFieldBgDeep
                                  : osui::kBodyText.withAlpha (0.8f));
     }
 
@@ -1016,7 +1016,7 @@ namespace osui
             addAndMakeVisible (ed);
             ed->setMultiLine (false, false);
             ed->setFont (osui::labelFont (12.0f));
-            ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+            ed->setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
             ed->setColour (juce::TextEditor::textColourId, osui::kBodyText);
             ed->setColour (juce::TextEditor::outlineColourId, osui::kBorder);
         }
@@ -3046,14 +3046,16 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 
     // The engine owns the keyboard state and processKeyboardEvents() turns it
     // into notes, so this component makes sound without going through the host.
-    keyboard_.setColour (juce::MidiKeyboardComponent::whiteNoteColourId,       juce::Colour (0xffe6e9ea));
-    keyboard_.setColour (juce::MidiKeyboardComponent::blackNoteColourId,       juce::Colour (0xff171a1d));
-    keyboard_.setColour (juce::MidiKeyboardComponent::keySeparatorLineColourId, juce::Colour (0xff2c3033));
+    keyboard_.setColour (juce::MidiKeyboardComponent::whiteNoteColourId,       osui::kKeyWhite);
+    keyboard_.setColour (juce::MidiKeyboardComponent::blackNoteColourId,       osui::kKeyBlack);
+    // The separator is not a keyboard colour: it is the same furniture grey the
+    // value readouts sit on, so it is the palette's, not the keyboard's.
+    keyboard_.setColour (juce::MidiKeyboardComponent::keySeparatorLineColourId, oslaf::kTextBg);
     keyboard_.setColour (juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId,
                          osui::kAccentOsc.base.withAlpha (0.30f));
     keyboard_.setColour (juce::MidiKeyboardComponent::keyDownOverlayColourId,
                          osui::kAccentOsc.base.withAlpha (0.75f));
-    keyboard_.setColour (juce::MidiKeyboardComponent::textLabelColourId,       juce::Colour (0xff5a6066));
+    keyboard_.setColour (juce::MidiKeyboardComponent::textLabelColourId,       osui::kKeyLabel);
     keyboard_.setKeyWidth (23.0f);
     keyboard_.setLowestVisibleKey (36);            // C2, where most patches sit
     body_.addAndMakeVisible (keyboard_);

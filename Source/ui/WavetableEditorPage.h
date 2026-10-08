@@ -401,13 +401,10 @@ namespace osui
         }
 
     private:
-        // ---- page-local palette ---------------------------------------------
-        //  Two values that are ours rather than the skin's, and both are one
-        //  step off it on purpose: the plot sits *under* the panel, and the ink
-        //  under everything is darker than `kWidgetBg` so a panel edge reads as
-        //  an edge. Literals rather than derived with `.darker()` so that what
-        //  is on screen can be compared against a number.
-        inline static const juce::Colour kPlotBg { 0xff181b1e };
+        //  The plot's background is the palette's own now (osui::kPlotBg): it is
+        //  one step off kWidgetBg on purpose, because the plot sits *under* the
+        //  panel and a panel edge has to read as an edge. A literal rather than
+        //  `.darker()`, so what is on screen can be compared against a number.
 
         // ---- engine data ----------------------------------------------------
         struct Row
@@ -959,7 +956,7 @@ namespace osui
         void paintWaveform (juce::Graphics& g)
         {
             const auto area = plotR_.toFloat();
-            g.setColour (kPlotBg);
+            g.setColour (osui::kPlotBg);
             g.fillRoundedRectangle (area, 3.0f);
 
             // Grid: eighths across, plus the zero line. Thin enough to sit under
@@ -1400,7 +1397,7 @@ namespace osui
                                  && (frameForCell (c, frames_) == 0
                                      || frameForCell (c, frames_) == last);
 
-                g.setColour (isHot ? kPlotBg.brighter (0.12f) : kPlotBg);
+                g.setColour (isHot ? osui::kPlotBg.brighter (0.12f) : osui::kPlotBg);
                 g.fillRoundedRectangle (cell.toFloat(), 2.0f);
 
                 if (! thumbs_.empty())

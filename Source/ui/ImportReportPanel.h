@@ -34,7 +34,10 @@ namespace osui
     namespace reportui
     {
         // Amber rather than red: "mapped, but not the same" is not a failure.
-        inline const juce::Colour kMinor { 0xffffb74d };
+        // The value lives in the theme (osui::kMinor) so a skin can move it; the
+        // name stays here because this panel is the only thing that shows the
+        // verdict, and its callers read better for it.
+        inline const juce::Colour kMinor { osui::kMinor };
 
         inline juce::AttributedString attributed (const juce::String& text,
                                                   const juce::Font& font,

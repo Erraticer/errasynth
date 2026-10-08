@@ -30,6 +30,32 @@ namespace osui
     inline const juce::Colour kOffText   { 0xff7b8083 };  // label of a disabled module
     inline const juce::Colour kDanger    { 0xffff6e6e };
 
+    // ---- surfaces and verdicts, promoted from loose literals ----------------
+    //  Every value below used to be a hex literal at its call site. They belong
+    //  here for the same reason the palette above does: a skin has to be able to
+    //  move every pixel from one place, and a colour that is only reachable by
+    //  reading a paint routine is not a colour a theme can name.
+    inline const juce::Colour kFieldBg     { 0xff1b1e21 };  // text editors, combo boxes
+    inline const juce::Colour kFieldBgDeep { 0xff14171a };  // the same, under filled text
+    inline const juce::Colour kPlotBg      { 0xff181b1e };  // under a plot, behind a panel edge
+
+    //  Verdicts. kMinor happens to equal the filter's amber (kAccentFilter.base)
+    //  and is still a separate key on purpose: "mapped, but not the same" is not
+    //  a failure, and a skin that recolours the filter must not recolour a
+    //  severity badge along with it. The two agree today only because the first
+    //  was copied from the second.
+    inline const juce::Colour kMinor       { 0xffffb74d };  // mapped, but not the same
+    inline const juce::Colour kWarning     { 0xffe8a33d };  // works, but not as declared
+    inline const juce::Colour kRemove      { 0xffe64a19 };  // a module mid-teardown
+
+    // ---- the on-screen keyboard --------------------------------------------
+    //  Literal rather than derived from the palette, because a keyboard is not
+    //  the palette: a key is a picture of a piano, and the surrounding furniture
+    //  darkening should not darken the piano with it.
+    inline const juce::Colour kKeyWhite    { 0xffe6e9ea };
+    inline const juce::Colour kKeyBlack    { 0xff171a1d };
+    inline const juce::Colour kKeyLabel    { 0xff5a6066 };
+
     // ---- per-module accents -------------------------------------------------
     //  Keyed by parameter prefix so a control can ask "who do I belong to" and
     //  inherit that module's colour without a second lookup table.
@@ -70,6 +96,12 @@ namespace osui
     inline const Accent kAccentChorus  { juce::Colour (0xff66bb6a), juce::Colour (0xff2e7d32) };
     inline const Accent kAccentPhaser  { juce::Colour (0xffba68c8), juce::Colour (0xff7b1fa2) };
     inline const Accent kAccentShift   { juce::Colour (0xff29b6f6), juce::Colour (0xff0277bd) };
+
+    //  The accent an engine view falls back to when what it draws belongs to no
+    //  module: the wavetable strip drawn above a page, and the source chip of a
+    //  modulation source outside the four named families (LFO / ENV / RND /
+    //  MACRO). There is no module for a skin to key it to, so it gets its own.
+    inline const Accent kAccentEngine  { juce::Colour (0xff7fb6cc), juce::Colour (0xff5a92aa) };
 
     // Resolve a control name to its module accent. Longest prefix wins, so
     // "filter_fx_..." does not get caught by "filter_".

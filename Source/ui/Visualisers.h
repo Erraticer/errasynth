@@ -399,7 +399,7 @@ namespace osui
             field_.setFont (osui::labelFont (12.0f));
             field_.setJustification (juce::Justification::centredLeft);
             field_.setColour (juce::TextEditor::backgroundColourId,
-                              juce::Colour (kFieldBg));
+                              osui::kFieldBg);
             field_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
             field_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
             field_.setColour (juce::TextEditor::focusedOutlineColourId,
@@ -518,7 +518,9 @@ namespace osui
         }
 
         static constexpr int kFieldH = 22;
-        static constexpr juce::uint32 kFieldBg = 0xff1b1e21;   // the old strip's fill
+        // kFieldBg moved to osui (ErraSynthTheme.h) when the loose hex literals
+        // were collected: it was a palette colour living inside a paint routine,
+        // which is exactly what a skin cannot reach.
 
         juce::Colour accent_;
         juce::TextEditor field_;
@@ -4967,7 +4969,7 @@ namespace osui
     {
     public:
         PerfGlyphView (ErraSynthAudioProcessor& p, std::string source, juce::String label)
-            : EngineView (p, Accent { juce::Colour (0xff7fb6cc), juce::Colour (0xff5a92aa) }),
+            : EngineView (p, osui::kAccentEngine),
               source_ (std::move (source)), label_ (std::move (label))
         {
             live_ = detailsFor (source_) != nullptr;
