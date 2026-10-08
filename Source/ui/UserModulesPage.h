@@ -10,6 +10,7 @@
 #include "ControlWidgets.h"
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"
+#include "NeuStyle.h"
 #include "PluginProcessor.h"
 #include "wasm_module_chain.h"
 
@@ -256,6 +257,17 @@ namespace osui
         void paint (juce::Graphics& g) override
         {
             g.fillAll (osui::kPageBg);
+
+            // The rack is a channel cut into the page, not a card floating on it.
+            // A raised card has to be raised out of *something*, and with the
+            // rack empty there was nothing saying where the cards would appear -
+            // the page was a single flat field from the hint text to the dock.
+            //
+            // The rectangle is the viewport's, not the page's, so the groove ends
+            // where the scrolling ends; drawn across the whole page it would run
+            // out from under the last card and read as one more, empty card.
+            if (neu::on() && ! viewport_.getBounds().isEmpty())
+                neu::inset (g, viewport_.getBounds().toFloat(), 5.0f, osui::kPageBg, 0.45f);
         }
 
     private:
@@ -1191,6 +1203,24 @@ namespace osui
             void paint (juce::Graphics& g) override
             {
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
+
+                // Two states, one shape. A draining card keeps the old outline
+                // because the outline is the only thing that can say "this one is
+                // on its way out" without also reading as a different kind of
+                // card - a danger-tinted fill would compete with the raise, which
+                // is what every card has.
+                if (neu::on())
+                {
+                    neu::raised (g, r, 5.0f, osui::kWidgetBg, 0.85f);
+
+                    if (host_.isRemoveRequested())
+                    {
+                        g.setColour (osui::kRemove);
+                        g.drawRoundedRectangle (r, neu::resolveCorner (5.0f, r), 1.0f);
+                    }
+                    return;
+                }
+
                 g.setColour (osui::kWidgetBg);
                 g.fillRoundedRectangle (r, 5.0f);
 
@@ -1533,6 +1563,26 @@ namespace osui
                 // Faded fill and a dashed edge: this card is a placeholder, and
                 // the dashes say "something is missing here" without needing a
                 // colour that would read as an error.
+                //
+                // Under a neu skin the placeholder is a *slot*, so it is pressed
+                // into the rack instead of raised out of it: a live card comes
+                // towards you, a card that is not there is a hole the same size.
+                // The dashes stay - they are the part that says the hole is
+                // temporary rather than a bug - but they move to the rim the
+                // inset just drew, or the two edges would disagree by a pixel.
+                if (neu::on())
+                {
+                    neu::inset (g, r, 5.0f, osui::kWidgetBg.withAlpha (0.45f), 0.60f);
+
+                    juce::Path outline;
+                    outline.addRoundedRectangle (r.reduced (1.0f), neu::resolveCorner (5.0f, r) - 1.0f);
+                    const float dashNeu[] = { 4.0f, 3.0f };
+                    juce::PathStrokeType (1.0f).createDashedStroke (outline, outline, dashNeu, 2);
+                    g.setColour (osui::kBody.withAlpha (0.45f));
+                    g.fillPath (outline);
+                    return;
+                }
+
                 g.setColour (osui::kWidgetBg.withAlpha (0.45f));
                 g.fillRoundedRectangle (r, 5.0f);
 

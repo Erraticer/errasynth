@@ -8,6 +8,7 @@
 #include "ControlWidgets.h"
 #include "ModDrag.h"
 #include "ErraSynthTheme.h"
+#include "NeuStyle.h"
 
 // ============================================================================
 //  Control cells.
@@ -1221,6 +1222,31 @@ namespace osui
             auto pill = r.reduced (juce::jmax (2, r.getWidth() / 12),
                                    juce::jmax (2, r.getHeight() / 6)).toFloat();
             const float corner = pill.getHeight() * 0.5f;
+
+            // ---- neumorphic path --------------------------------------------
+            //  A groove with the word cut into it, filled with the module's own
+            //  colour when the switch is on. The information is the pill's; the
+            //  lighting is reversed, so a live switch reads as pressed in rather
+            //  than as something lying on the panel.
+            if (neu::on())
+            {
+                juce::Colour fill = on ? accent_ : osui::kWidgetBg;
+                if (dropHot())
+                    fill = fill.brighter (0.10f);
+
+                neu::inset (g, pill, corner, fill, 0.45f);
+
+                const juce::String word = stateWord (on);
+                if (word.isNotEmpty())
+                {
+                    g.setColour (on ? juce::Colours::white : osui::kBodyText);
+                    g.setFont (osui::labelFont (juce::jmin (11.0f, pill.getHeight() * 0.62f)));
+                    g.drawFittedText (word, pill.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                }
+
+                moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
+                return;
+            }
 
             juce::Colour fill = on ? accent_ : osui::kArcUnselect;
             const bool hot = dropHot();

@@ -15,6 +15,7 @@
 #include "../ai/AgentKnowledge.h"   // the persona and the loadable documents
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"          // moddrag::trace, so a test can find the gate's buttons
+#include "NeuStyle.h"         // the transcript groove and the floating hint
 #include "UiSettings.h"
 
 #include <array>
@@ -372,6 +373,16 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        // The transcript is the page's largest surface, and under neu it is the
+        // one big thing that is cut into the page rather than standing on it -
+        // the same reading as every plot in the editor, for the same reason:
+        // what is inside is something you read down into.
+        if (neu::on())
+        {
+            neu::inset (g, getLocalBounds().toFloat().reduced (0.5f), 5.0f, frosted::base(), 0.55f);
+            return;
+        }
+
         g.fillAll (frosted::base());
     }
 
@@ -1133,10 +1144,20 @@ public:
             return;
 
         auto r = getLocalBounds().toFloat();
-        g.setColour (kWidgetBg.withAlpha (0.55f));
-        g.fillRoundedRectangle (r, 5.0f);
-        g.setColour (kBorder.withAlpha (0.8f));
-        g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+
+        // A floating hint is the one surface on this page that is not part of
+        // the page, so it is the one that is raised *and* has to say so from
+        // inside a busy transcript - hence the full-depth raise rather than the
+        // shallow one a card gets.
+        if (neu::on())
+            neu::raised (g, r, 5.0f, kWidgetBg.withAlpha (0.55f), 1.15f);
+        else
+        {
+            g.setColour (kWidgetBg.withAlpha (0.55f));
+            g.fillRoundedRectangle (r, 5.0f);
+            g.setColour (kBorder.withAlpha (0.8f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+        }
 
         r = r.reduced (10.0f, 8.0f);
 

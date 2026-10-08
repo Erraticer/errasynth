@@ -7,6 +7,7 @@
 #include "ControlCells.h"
 #include "ModDrag.h"
 #include "ErraSynthTheme.h"
+#include "NeuStyle.h"
 #include "PanelLayouts.h"
 #include "Visualisers.h"
 
@@ -1227,6 +1228,28 @@ namespace osui
         void paint (juce::Graphics& g) override
         {
             auto full = getLocalBounds().toFloat().reduced (0.5f);
+
+            if (neu::on())
+            {
+                // A module is a card standing out of the page, and whether it is
+                // switched on is exactly the difference between a card and a
+                // panel: off is pressed into the surface, on is lifted off it.
+                //
+                // That replaces the accent outline this used to carry, and it is
+                // not a loss of information - the outline was the module's colour
+                // at 0.35 or 0.12 alpha, i.e. the same hue with the same meaning
+                // ("how this module is doing") said twice, by a border *and* by
+                // the column's own lamp. The style has no borders at all, so the
+                // one that was carrying state has to become a shape instead.
+                if (moduleOn_)
+                    neu::raised (g, full, 5.0f, osui::kWidgetBg, 0.85f);
+                else
+                    neu::inset (g, full, 5.0f, osui::kWidgetBg, 0.55f);
+
+                paintPitchBracket (g);
+                return;
+            }
+
             g.setColour (osui::kWidgetBg);
             g.fillRoundedRectangle (full, 5.0f);
             g.setColour (accent_.base.withAlpha (moduleOn_ ? 0.35f : 0.12f));

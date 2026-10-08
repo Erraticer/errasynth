@@ -7,6 +7,7 @@
 #include <string>
 #include "ControlCells.h"
 #include "ErraSynthTheme.h"
+#include "NeuStyle.h"
 #include "PanelLayouts.h"
 #include "Visualisers.h"
 
@@ -412,6 +413,44 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            // ---- neumorphic path --------------------------------------------
+            //  The plate is the page's own colour and is read by its shading, not
+            //  by a border or a darker header band. Somebody looking for the
+            //  "5.0f" that used to be here will find it below, one branch down.
+            if (neu::on())
+            {
+                const auto panel = getLocalBounds().toFloat().reduced (1.5f);
+                neu::raised (g, panel, 5.0f, osui::kWidgetBg);
+
+                if (showHeader_)
+                {
+                    auto header = panel.withHeight ((float) osui::metrics::kPanelHeader);
+
+                    // A lamp replaces the bar that used to sit across the top: it
+                    // carries the same signal (this module is on) without putting
+                    // a second colour on a surface that has to read as one.
+                    const float d = 7.0f;
+                    const juce::Rectangle<float> lamp (header.getX() + 10.0f,
+                                                       header.getCentreY() - d * 0.5f, d, d);
+                    g.setColour (accent_.base.withAlpha (moduleOn_ ? 1.0f : 0.32f));
+                    g.fillEllipse (lamp);
+
+                    g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
+                    g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+                    g.drawText (title_, header.withTrimmedLeft (23).withTrimmedRight (22).toNearestInt(),
+                                juce::Justification::centredLeft, false);
+                }
+
+                // Group rules stay, but faint: they are the only structure left
+                // once the outline is gone, and at 0.13 they read as a change of
+                // surface rather than as a line drawn on one.
+                g.setColour (osui::kBody.withAlpha (0.13f));
+                for (int dividerY : dividers_)
+                    g.fillRect (10.0f, (float) dividerY, (float) getWidth() - 20.0f, 1.0f);
+                return;
+            }
+
+            // ---- flat path: the stock look, unchanged -----------------------
             auto full = getLocalBounds().toFloat().reduced (0.5f);
 
             g.setColour (osui::kWidgetBg);

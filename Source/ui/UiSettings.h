@@ -282,6 +282,21 @@ namespace osui
             uiScale_ = s; save();
         }
 
+        // ---- which skin the editor wears ------------------------------------
+        //  Stored by *name* rather than by path: a skin lives in one fixed
+        //  directory (Documents/ErraSynth/Skins), and a stored absolute path
+        //  would break the first time that folder moved or the machine changed.
+        //  "Default" means the colours compiled into the skin table, and it is
+        //  also what an absent key reads as - so a settings file written before
+        //  skins existed keeps exactly the look it was written with.
+        juce::String themeName() const { return themeName_; }
+
+        void setThemeName (const juce::String& s)
+        {
+            if (s == themeName_) return;
+            themeName_ = s; save();
+        }
+
         // ---- how long the REC page records for ------------------------------
         //  Three steps, and they are a preference rather than preset state for
         //  the same reason uiScale is: it says how the editor behaves, so
@@ -424,6 +439,11 @@ namespace osui
             if (obj->hasProperty ("uiScale"))
                 uiScale_ = snapUiScale ((float) (double) obj->getProperty ("uiScale"));
 
+            // Left as "Default" when absent, which is the stock skin and the
+            // only value that means "no file to read".
+            if (obj->hasProperty ("themeName"))
+                themeName_ = obj->getProperty ("themeName").toString();
+
             // Clamped rather than trusted: this number decides how long a take
             // may be, and the recorder's buffer is sized from a constant.
             if (obj->hasProperty ("recLimitSeconds"))
@@ -479,6 +499,7 @@ namespace osui
             obj->setProperty ("serum2Dir", serum2Dir_);
             obj->setProperty ("vitalDir", vitalDir_);
             obj->setProperty ("uiScale", uiScale_);
+            obj->setProperty ("themeName", themeName_);
             obj->setProperty ("recLimitSeconds", recLimitSeconds_);
             obj->setProperty ("mascotOn", mascotOn_);
             obj->setProperty ("mascotX", mascotX_);
@@ -509,6 +530,7 @@ namespace osui
         juce::String vitalDir_;
 
         float uiScale_ = 1.0f;   // one of kUiScales; 1.0f is the layout's own size
+        juce::String themeName_ { "Default" };   // "Default" = the compiled-in table
 
         // Five is the middle step, so the page opens on a length that suits a
         // phrase without being the one the user cannot extend without noticing.

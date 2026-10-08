@@ -10,6 +10,7 @@
 #include "ControlCells.h"
 #include "ModDrag.h"
 #include "ErraSynthTheme.h"
+#include "NeuStyle.h"
 #include "futils.h"
 #include "memory.h"                 // vital::StereoMemory: the engine's audio history
 #include "fourier_transform.h"      // vital::FFT<>: same transform WaveFrame uses
@@ -105,10 +106,32 @@ namespace osui
         {
             auto full = getLocalBounds().toFloat().reduced (0.5f);
 
-            g.setColour (osui::kTextBg);
-            g.fillRoundedRectangle (full, 4.0f);
-            g.setColour (osui::kBody.withAlpha (0.55f));
-            g.drawRoundedRectangle (full, 4.0f, 1.0f);
+            if (neu::on())
+            {
+                // Every plot in the editor goes through this one function - the
+                // four oscillator pictures, both envelope curves, the LFO editor,
+                // the sample editor, every filter and Fx response, and both
+                // analysis scopes - so this is the highest-leverage line of the
+                // whole skin. A plate becomes a groove, because a plate here is
+                // something you look *into*: it is the one surface in the
+                // reference that is recessed rather than raised, and making it
+                // the only recessed thing is what keeps a page of raised cards
+                // from reading as one flat sheet of plastic.
+                //
+                // `insetBehind` rather than `inset`, because this one call site
+                // has to work inside a raised card (the dock tiles) and on the
+                // page (the sample and take editors) and there is no single fill
+                // that is the surface in both. The groove's own shading is the
+                // whole of what it has to say, so it draws that and no floor.
+                neu::insetBehind (g, full, 4.0f, 0.6f);
+            }
+            else
+            {
+                g.setColour (osui::kTextBg);
+                g.fillRoundedRectangle (full, 4.0f);
+                g.setColour (osui::kBody.withAlpha (0.55f));
+                g.drawRoundedRectangle (full, 4.0f, 1.0f);
+            }
 
             // A subclass may park a strip of its own (WaveView's selector bar)
             // above the caption line; the caption follows below it.
@@ -1318,8 +1341,19 @@ namespace osui
             // lifts it off the panel, not part of the curve. Doing it after the
             // grid would bury the grid, and doing it after the curve would bury
             // the curve.
-            g.setColour (accent_.base.withAlpha (0.10f));
-            g.fillRect (r);
+            //
+            // Under neu it is not drawn at all. The box is already an inset
+            // groove, and this wash covers every pixel of it including the rim -
+            // so the one thing the groove had to say was erased by the thing
+            // meant to sit inside it. That is measurable rather than a matter of
+            // taste: the oscillator plate came out (206,217,237) against a card
+            // of (216,226,244), a darker box, which is the flat reading and the
+            // opposite of a groove.
+            if (! neu::on())
+            {
+                g.setColour (accent_.base.withAlpha (0.10f));
+                g.fillRect (r);
+            }
 
             // Amplitude grid over the wash, before the curve, so the picture has
             // a scale to read against instead of floating in an empty box. The
@@ -1358,7 +1392,7 @@ namespace osui
             fill.lineTo (r.getX(), midY);
             fill.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.22f));
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.22f)));
             g.fillPath (fill);
 
             // The axis: last of the horizontal lines, and the only one drawn
@@ -1541,7 +1575,7 @@ namespace osui
             }
             env.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.55f));
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.55f)));
             g.fillPath (env);
             g.setColour (accent_.base);
             g.strokePath (env, juce::PathStrokeType (1.2f));
@@ -2478,7 +2512,7 @@ namespace osui
             filled.lineTo (r.getX(), yBottom);
             filled.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.16f));
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.16f)));
             g.fillPath (filled);
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
@@ -3747,8 +3781,30 @@ namespace osui
                 p.lineTo (xAt (i), midY + ampAt (i) * halfH);
             p.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.30f));
-            g.fillPath (p);
+            if (neu::on())
+            {
+                // A 26% wash is right on a 40px oscillator picture and wrong on a
+                // plate this big: over the width of a page it stops describing the
+                // waveform and becomes the largest coloured *field* in the window,
+                // which is the one thing a skin whose accents are lines and marks
+                // cannot have. So it fades towards the baseline, and what the
+                // colour then describes is the envelope - which is what it was
+                // always there to describe. The reference measures its own
+                // envelope the same way: 0.24 at the curve, 0.02 at the baseline.
+                //
+                // Both ends go through areaAlpha rather than being moved down by
+                // hand, so this gradient and every flat plot fill stay in step.
+                g.setGradientFill (juce::ColourGradient (accent_.base.withAlpha (neu::areaAlpha (0.26f)),
+                                                         0.0f, wave.getY(),
+                                                         accent_.base.withAlpha (neu::areaAlpha (0.05f)),
+                                                         0.0f, wave.getBottom(), false));
+                g.fillPath (p);
+            }
+            else
+            {
+                g.setColour (accent_.base.withAlpha (0.30f));
+                g.fillPath (p);
+            }
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.0f));
 
@@ -6359,7 +6415,7 @@ namespace osui
             filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
             filled.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.14f));
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
             g.fillPath (filled);
             g.setColour (accent_.base.withAlpha (0.28f));
             g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
@@ -6564,7 +6620,7 @@ namespace osui
             filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
             filled.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.14f));
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
             g.fillPath (filled);
             g.setColour (accent_.base.withAlpha (0.28f));
             g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
@@ -6800,7 +6856,7 @@ namespace osui
             filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
             filled.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.14f));
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
             g.fillPath (filled);
             g.setColour (accent_.base.withAlpha (0.28f));
             g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
@@ -7959,7 +8015,7 @@ namespace osui
             }
             filled.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.14f));
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
             g.fillPath (filled);
             g.setColour (accent_.base.withAlpha (0.28f));
             g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,

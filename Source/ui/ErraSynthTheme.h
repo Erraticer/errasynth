@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <string>
 #include "ErraSynthLookAndFeel.h"
+#include "Theme.h"
 
 // ============================================================================
 //  Theme constants for the ErraSynth editor.
@@ -26,55 +27,61 @@ namespace osui
     using oslaf::kTextBg;
     using oslaf::kArcUnselect;
 
-    inline const juce::Colour kPageBg    { 0xff202427 };  // behind the module panels
-    inline const juce::Colour kOffText   { 0xff7b8083 };  // label of a disabled module
-    inline const juce::Colour kDanger    { 0xffff6e6e };
+    inline const ostheme::ThemeColour kPageBg    { ostheme::ColorId::pageBg   };  // behind the module panels
+    inline const ostheme::ThemeColour kOffText   { ostheme::ColorId::offText  };  // label of a disabled module
+    inline const ostheme::ThemeColour kDanger    { ostheme::ColorId::danger   };
 
     // ---- surfaces and verdicts, promoted from loose literals ----------------
     //  Every value below used to be a hex literal at its call site. They belong
     //  here for the same reason the palette above does: a skin has to be able to
     //  move every pixel from one place, and a colour that is only reachable by
     //  reading a paint routine is not a colour a theme can name.
-    inline const juce::Colour kFieldBg     { 0xff1b1e21 };  // text editors, combo boxes
-    inline const juce::Colour kFieldBgDeep { 0xff14171a };  // the same, under filled text
-    inline const juce::Colour kPlotBg      { 0xff181b1e };  // under a plot, behind a panel edge
+    inline const ostheme::ThemeColour kFieldBg     { ostheme::ColorId::fieldBg     };  // text editors, combo boxes
+    inline const ostheme::ThemeColour kFieldBgDeep { ostheme::ColorId::fieldBgDeep };  // the same, under filled text
+    inline const ostheme::ThemeColour kPlotBg      { ostheme::ColorId::plotBg      };  // under a plot, behind a panel edge
 
     //  Verdicts. kMinor happens to equal the filter's amber (kAccentFilter.base)
     //  and is still a separate key on purpose: "mapped, but not the same" is not
     //  a failure, and a skin that recolours the filter must not recolour a
     //  severity badge along with it. The two agree today only because the first
     //  was copied from the second.
-    inline const juce::Colour kMinor       { 0xffffb74d };  // mapped, but not the same
-    inline const juce::Colour kWarning     { 0xffe8a33d };  // works, but not as declared
-    inline const juce::Colour kRemove      { 0xffe64a19 };  // a module mid-teardown
+    inline const ostheme::ThemeColour kMinor       { ostheme::ColorId::minor   };  // mapped, but not the same
+    inline const ostheme::ThemeColour kWarning     { ostheme::ColorId::warning };  // works, but not as declared
+    inline const ostheme::ThemeColour kRemove      { ostheme::ColorId::remove  };  // a module mid-teardown
 
     // ---- the on-screen keyboard --------------------------------------------
     //  Literal rather than derived from the palette, because a keyboard is not
     //  the palette: a key is a picture of a piano, and the surrounding furniture
     //  darkening should not darken the piano with it.
-    inline const juce::Colour kKeyWhite    { 0xffe6e9ea };
-    inline const juce::Colour kKeyBlack    { 0xff171a1d };
-    inline const juce::Colour kKeyLabel    { 0xff5a6066 };
+    inline const ostheme::ThemeColour kKeyWhite    { ostheme::ColorId::keyWhite };
+    inline const ostheme::ThemeColour kKeyBlack    { ostheme::ColorId::keyBlack };
+    inline const ostheme::ThemeColour kKeyLabel    { ostheme::ColorId::keyLabel };
 
     // ---- per-module accents -------------------------------------------------
     //  Keyed by parameter prefix so a control can ask "who do I belong to" and
     //  inherit that module's colour without a second lookup table.
-    struct Accent { juce::Colour base, tip; };
+    //  The members are slot handles, so an accent is part of a skin like every
+    //  other colour - a skin can move the oscillator without touching the panel.
+    struct Accent { ostheme::ThemeColour base, tip; };
 
     inline const Accent kAccentOsc     { oslaf::kOsc,     oslaf::kOsc2     };
     inline const Accent kAccentEnv     { oslaf::kEnv,     oslaf::kEnv2     };
     inline const Accent kAccentFilter  { oslaf::kFilter,  oslaf::kFilter2  };
-    //  juce::Colour's uint32 constructor is explicit, so the hex literals have
-    //  to be wrapped - a brace list alone will not convert.
-    inline const Accent kAccentLfo     { juce::Colour (0xff4dd0e1), juce::Colour (0xff26c6da) };
-    inline const Accent kAccentRandom  { juce::Colour (0xff9ccc65), juce::Colour (0xff7cb342) };
-    inline const Accent kAccentMatrix  { juce::Colour (0xffba68c8), juce::Colour (0xff8e24aa) };
+    inline const Accent kAccentLfo     { ostheme::ThemeColour { ostheme::ColorId::accentLfo    },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentLfo2   } };
+    inline const Accent kAccentRandom  { ostheme::ThemeColour { ostheme::ColorId::accentRandom },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentRandom2} };
+    inline const Accent kAccentMatrix  { ostheme::ThemeColour { ostheme::ColorId::accentMatrix },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentMatrix2} };
     inline const Accent kAccentFx      { oslaf::kFlanger, oslaf::kFlanger2 };
     inline const Accent kAccentReverb  { oslaf::kReverb,  oslaf::kReverb2  };
     inline const Accent kAccentDelay   { oslaf::kDelay,   oslaf::kDelay2   };
-    inline const Accent kAccentDistort { juce::Colour (0xffef5350), juce::Colour (0xffc62828) };
-    inline const Accent kAccentEq      { juce::Colour (0xff80cbc4), juce::Colour (0xff00897b) };
-    inline const Accent kAccentComp    { juce::Colour (0xffa1887f), juce::Colour (0xff6d4c41) };
+    inline const Accent kAccentDistort { ostheme::ThemeColour { ostheme::ColorId::accentDistort },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentDistort2} };
+    inline const Accent kAccentEq      { ostheme::ThemeColour { ostheme::ColorId::accentEq     },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentEq2    } };
+    inline const Accent kAccentComp    { ostheme::ThemeColour { ostheme::ColorId::accentComp   },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentComp2  } };
     inline const Accent kAccentVoice   { oslaf::kMaster,  oslaf::kMaster2  };
 
     //  The "FX" family, split into the four colours upstream never gave it.
@@ -93,15 +100,19 @@ namespace osui
     //  one colour on the FX page and another in the train. One table, one
     //  answer. The flanger keeps the family colour, because it is the module
     //  that colour was taken from.
-    inline const Accent kAccentChorus  { juce::Colour (0xff66bb6a), juce::Colour (0xff2e7d32) };
-    inline const Accent kAccentPhaser  { juce::Colour (0xffba68c8), juce::Colour (0xff7b1fa2) };
-    inline const Accent kAccentShift   { juce::Colour (0xff29b6f6), juce::Colour (0xff0277bd) };
+    inline const Accent kAccentChorus  { ostheme::ThemeColour { ostheme::ColorId::accentChorus },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentChorus2} };
+    inline const Accent kAccentPhaser  { ostheme::ThemeColour { ostheme::ColorId::accentPhaser },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentPhaser2} };
+    inline const Accent kAccentShift   { ostheme::ThemeColour { ostheme::ColorId::accentShift  },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentShift2 } };
 
     //  The accent an engine view falls back to when what it draws belongs to no
     //  module: the wavetable strip drawn above a page, and the source chip of a
     //  modulation source outside the four named families (LFO / ENV / RND /
     //  MACRO). There is no module for a skin to key it to, so it gets its own.
-    inline const Accent kAccentEngine  { juce::Colour (0xff7fb6cc), juce::Colour (0xff5a92aa) };
+    inline const Accent kAccentEngine  { ostheme::ThemeColour { ostheme::ColorId::accentEngine },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentEngine2} };
 
     // Resolve a control name to its module accent. Longest prefix wins, so
     // "filter_fx_..." does not get caught by "filter_".

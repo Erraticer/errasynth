@@ -11,6 +11,7 @@
 #include "PanelLayouts.h"
 #include "SerumTables.h"
 #include "ErraSynthTheme.h"
+#include "NeuStyle.h"
 #include "Visualisers.h"   // FilterResponseView: the curve the F.FX band draws
 
 // ============================================================================
@@ -264,6 +265,27 @@ namespace fxpedals
             // than as one with a hole where a light should be - and a chain
             // with the last few effects off is mostly this case, so it has to
             // still look like hardware.
+            if (neu::on())
+            {
+                // The same two objects, lit the other way: the socket is pressed
+                // into the card and the lamp stands up out of it. That is what
+                // makes a row of these read as hardware rather than as discs
+                // printed on a surface. `insetDisc` and not `inset`: the lamp is
+                // round, so a rounded-square socket would let its light run out
+                // of the corners.
+                neu::insetDisc (g, socket, osui::kPageBg, 0.45f);
+
+                const auto lamp = socket.reduced (2.5f);
+                if (on_)
+                    neu::raisedDisc (g, lamp, accent_, 0.5f);
+                else
+                {
+                    g.setColour (osui::kWidgetBg);
+                    g.fillEllipse (lamp);
+                }
+                return;
+            }
+
             g.setColour (osui::kPageBg.darker (0.45f));
             g.fillEllipse (socket);
             g.setColour (osui::kBody.withAlpha (0.40f));
@@ -467,17 +489,34 @@ namespace fxpedals
                                                        (float) r.getCentreY() - h * 0.5f,
                                                        (float) r.getWidth(), h);
 
-            g.setColour (osui::kArcUnselect);
-            g.fillRoundedRectangle (track, h * 0.5f);
-
             // The fill starts at the left edge and only ever grows to the
             // right: 0 is dry, the whole track is wet. No centre line, because
             // there is nothing on this control that zero means.
             const float at = xFor ((float) value_);
-            if (at > track.getX() + 0.5f)
+
+            if (neu::on())
             {
-                g.setColour (accent_.withAlpha (0.80f));
-                g.fillRoundedRectangle (track.withRight (at), h * 0.5f);
+                // A groove with the accent lying in it. The recess is what makes
+                // "how much" readable here without putting a border round the
+                // bar, which is the one thing this style cannot use.
+                neu::inset (g, track, h * 0.5f, osui::kArcUnselect, 0.4f);
+                if (at > track.getX() + 0.5f)
+                {
+                    g.setColour (accent_.withAlpha (0.85f));
+                    g.fillRoundedRectangle (track.withRight (at).reduced (1.2f, 1.2f),
+                                            (h - 2.4f) * 0.5f);
+                }
+            }
+            else
+            {
+                g.setColour (osui::kArcUnselect);
+                g.fillRoundedRectangle (track, h * 0.5f);
+
+                if (at > track.getX() + 0.5f)
+                {
+                    g.setColour (accent_.withAlpha (0.80f));
+                    g.fillRoundedRectangle (track.withRight (at), h * 0.5f);
+                }
             }
 
             // A source is in the air. Same two marks the dials carry, so "a
@@ -784,6 +823,45 @@ namespace fxpedals
 
         void paint (juce::Graphics& g) override
         {
+            // ---- neumorphic path --------------------------------------------
+            if (neu::on())
+            {
+                const auto card = getLocalBounds().toFloat().reduced (2.0f);
+                neu::raised (g, card, 6.0f, osui::kWidgetBg, selected_ ? 1.05f : 0.8f);
+
+                // The well the picture and the mix bar sit in. The recess is the
+                // whole reason ten boxes read as a board of pedals rather than as
+                // a table, so it is the one part of this card that has to stay a
+                // recess - pressed into the face rather than drawn on it.
+                if (! body_.isEmpty())
+                    neu::inset (g, body_.toFloat(), 4.0f, osui::kPageBg, 0.65f);
+
+                // The name plate, which is also the pedal's state readout.
+                if (! plate_.isEmpty())
+                {
+                    g.setColour (on_ ? spec_.accent.base.withAlpha (selected_ ? 0.34f : 0.24f)
+                                     : osui::kPageBg.withAlpha (0.85f));
+                    g.fillRoundedRectangle (plate_.toFloat(), 3.0f);
+
+                    // Selection is carried by the card standing *higher* and by
+                    // the accent on the name. A 2px ring was the first thing
+                    // tried here and it was the one mark in the whole skin that
+                    // read as a border - this style has no borders, and selection
+                    // is not the exception. A hairline *under a name* is the one
+                    // rule still allowed, because it reads as an underline rather
+                    // than as a box around something.
+                    if (selected_)
+                    {
+                        const auto plate = plate_.toFloat();
+                        g.setColour (spec_.accent.base.withAlpha (0.85f));
+                        g.fillRoundedRectangle (plate.reduced (plate.getWidth() * 0.28f, 0.0f)
+                                                     .withHeight (2.0f)
+                                                     .withY (plate.getBottom() - 2.0f), 1.0f);
+                    }
+                }
+                return;
+            }
+
             auto full = getLocalBounds().toFloat().reduced (0.5f);
             g.setColour (osui::kWidgetBg);
             g.fillRoundedRectangle (full, 6.0f);
@@ -1294,8 +1372,15 @@ namespace fxpedals
         void paint (juce::Graphics& g) override
         {
             auto full = getLocalBounds().toFloat().reduced (0.5f);
-            g.setColour (osui::kWidgetBg);
-            g.fillRoundedRectangle (full, 6.0f);
+
+            if (neu::on())
+                neu::raised (g, getLocalBounds().toFloat().reduced (2.0f), 6.0f,
+                             osui::kWidgetBg, 0.85f);
+            else
+            {
+                g.setColour (osui::kWidgetBg);
+                g.fillRoundedRectangle (full, 6.0f);
+            }
 
             // The same accent bar the pedal draws, so the band reads as that
             // pedal's panel rather than as a page-level thing.
@@ -1331,7 +1416,9 @@ namespace fxpedals
                 g.fillRect ((float) x, (float) plate_.getY() + 14.0f,
                             1.0f, (float) getHeight() - 22.0f);
 
-            g.drawRoundedRectangle (full, 6.0f, 1.0f);
+            // neu has no borders: the band is raised off the page instead.
+            if (! neu::on())
+                g.drawRoundedRectangle (full, 6.0f, 1.0f);
         }
 
     private:

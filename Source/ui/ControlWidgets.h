@@ -5,6 +5,7 @@
 #include <string>
 #include "PluginProcessor.h"
 #include "ErraSynthTheme.h"
+#include "NeuStyle.h"
 // The collar a modulation is drawn in, and the geometry that decides where it
 // is. One direction only - ModDrag.h does not know about this file.
 #include "ModDrag.h"
@@ -870,6 +871,25 @@ namespace osui
             if (over || down)
                 fill = fill.brighter (0.25f);
 
+            if (neu::on())
+            {
+                // A lamp in a socket, not a disc painted on the panel. The recess
+                // is what makes the light look like it comes from behind the
+                // surface - and it is also why an *off* switch still reads as a
+                // control rather than as a smudge: the socket is the control, the
+                // light is only its state.
+                neu::insetDisc (g, pill.expanded (1.5f),
+                                osui::kArcUnselect.darker (0.08f), 0.4f);
+                neu::raisedDisc (g, pill.reduced (0.5f), fill.withAlpha (on ? 1.0f : 0.80f), 0.45f);
+
+                if (on)
+                {
+                    g.setColour (accent_.withAlpha (0.35f));
+                    g.drawEllipse (pill.expanded (2.5f), 2.0f);
+                }
+                return;
+            }
+
             g.setColour (fill.withAlpha (on ? 1.0f : 0.75f));
             g.fillEllipse (pill);
 
@@ -1068,13 +1088,24 @@ namespace osui
                                                        r.getWidth(), h);
             const float mid = track.getCentreX();
 
-            g.setColour (osui::kArcUnselect);
-            g.fillRoundedRectangle (track, h * 0.5f);
+            if (neu::on())
+            {
+                // A groove with the fill lying in it. The fill is not raised even
+                // though it is the "value" part: an amount is read as how far a
+                // band has travelled along a slot, and a band floating above the
+                // slot would read as two separate objects.
+                neu::inset (g, track, h * 0.5f, osui::kArcUnselect, 0.35f);
+            }
+            else
+            {
+                g.setColour (osui::kArcUnselect);
+                g.fillRoundedRectangle (track, h * 0.5f);
+            }
 
             const float at = xFor ((float) value_);
             if (std::abs (at - mid) > 0.5f)
             {
-                g.setColour (accent_.withAlpha (0.55f));
+                g.setColour (accent_.withAlpha (neu::on() ? 0.70f : 0.55f));
                 g.fillRoundedRectangle (juce::Rectangle<float> (juce::jmin (mid, at), track.getY(),
                                                                std::abs (at - mid), h),
                                         h * 0.5f);
@@ -1217,12 +1248,19 @@ namespace osui
                 return;
 
             // Behind the text, and deliberately quiet: the row already carries a
-            // table's worth of rules, and this is a hover, not a state.
+            // table's worth of rules, and this is a hover, not a state. In neu
+            // the outline goes - a 1px ring is a border, and a border is the one
+            // thing this skin never draws - so the tint alone carries the hover,
+            // which is also why it goes a little further than it used to.
             const auto r = getLocalBounds().toFloat();
-            g.setColour (accent_.withAlpha (0.13f));
-            g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (accent_.withAlpha (0.40f));
-            g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+            g.setColour (accent_.withAlpha (neu::on() ? 0.17f : 0.13f));
+            g.fillRoundedRectangle (r, neu::corner (3.0f, juce::jmin (r.getWidth(), r.getHeight())));
+
+            if (! neu::on())
+            {
+                g.setColour (accent_.withAlpha (0.40f));
+                g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+            }
         }
 
         void mouseEnter (const juce::MouseEvent&) override { setHot (true); }

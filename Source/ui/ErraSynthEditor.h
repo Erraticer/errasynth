@@ -12,6 +12,7 @@
 #include "ImportReportPanel.h"
 #include "ModDock.h"
 #include "ModuleTrain.h"
+#include "NeuKeyboard.h"
 #include "ParamPanel.h"
 #include "RemapCurvePanel.h"
 #include "SubTabs.h"
@@ -113,6 +114,11 @@ namespace osui
         // preference instead can disagree with the thing it is reporting on.
         void updateSizeButton();
 
+        // Puts the current skin's name on its button. Same reason the SIZE
+        // button prints the step it is on: the bar should say what is in force
+        // without the menu having to be opened to find out.
+        void updateSkinButton();
+
         // Enough of the report for the editor to tell that a new one arrived
         // without rebuilding it a second time. See updateReportButton.
         const juce::String& reportStamp() const { return badgeKey_; }
@@ -122,6 +128,7 @@ namespace osui
         void updateReportButton();
         void showSaveMenu();
         void showSizeMenu();
+        void showSkinMenu();
         void startSave (int formatChoice);
 
         // Every loadable preset in every root - the synth's own tree plus the
@@ -143,6 +150,10 @@ namespace osui
         // Its text is the current step ("SIZE 150%"), so it is both the control
         // and the readout - see updateSizeButton.
         juce::TextButton size_ { "SIZE 100%" };
+        // The skin picker. It sits beside SIZE because it is the same kind of
+        // control: a property of the window rather than of the patch, which is
+        // why it is stored in the settings file and not in a preset.
+        juce::TextButton skin_ { "SKIN" };
         // The name is a label rather than a button so it keeps the text style,
         // but it is drawn inside a field of its own - see presetField_.
         juce::Label preset_, status_, port_;
@@ -679,7 +690,23 @@ namespace osui
 }
 
 // ============================================================================
+// Loads the skin preference before any member of ErraSynthEditor exists.
+//
+// It has to be a *base* rather than a line in the editor's own body. The editor
+// builds its bar, its dock and its LookAndFeel in the member initialiser list,
+// and each of those caches colours as it is constructed - the bar's buttons
+// call setColour on themselves, the LookAndFeel sets its whole scheme. Base
+// initialisation is the only thing that runs before all of them, so it is the
+// only place a skin can be read from and still be the skin they were built
+// with. Applied from the body instead, the bar keeps the stock colours until
+// the window is reopened.
+struct ErraSynthSkinBootstrap
+{
+    ErraSynthSkinBootstrap();
+};
+
 class ErraSynthEditor : public juce::AudioProcessorEditor,
+                        private ErraSynthSkinBootstrap,
                         private juce::Timer,
                         public juce::FileDragAndDropTarget,
                         // Everything on screen is one drag surface: the source
@@ -800,7 +827,13 @@ private:
     // you drag onto goes past on a page.
     osui::ModSourceDock dock_;
     juce::TabbedComponent tabs_ { juce::TabbedButtonBar::TabsAtTop };
-    juce::MidiKeyboardComponent keyboard_;
+    // osui::NeuKeyboard rather than juce::MidiKeyboardComponent for one reason:
+    // the two per-key draw virtuals are the only way in, and a skin that cannot
+    // reach the keys leaves a seventy-key row in the old style along the bottom
+    // of a window that is otherwise not. Everything the editor does with it -
+    // colour ids, key width, lowest visible key - is the base class API and is
+    // unchanged.
+    osui::NeuKeyboard keyboard_;
     std::vector<osui::ParamPage*> pages_;      // tab-owned, plus the SETUP overlay's page
     std::vector<osui::ModulePage*> modulePages_;   // owned by the tabs
     std::vector<osui::ModuleTrainPage*> trainPages_;   // owned by the tabs

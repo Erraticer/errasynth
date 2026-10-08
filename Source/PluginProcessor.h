@@ -112,6 +112,17 @@ public:
     //  call in a session.
     static void ensureFactoryPreset();
 
+    // ---- skins ----
+    //  The skin format ships with one example in `resources/skins/`, written into
+    //  the user's own Skins folder on first run - the same shape as
+    //  ensureFactoryPreset, and for the same reasons: the resource is compiled in
+    //  (so there is no second file to install), and a folder that already holds
+    //  any .erratheme is a folder its owner has taken over, so nothing is added
+    //  to it.  Without this the format is documented and unexercised: a user has
+    //  no file to open, and the one thing a skin format needs is an example that
+    //  is known to load.
+    static void ensureFactorySkin();
+
     // ---- preset save ----
     //  Writes the live state out as a Vital preset (.vital, the engine's own
     //  writer), as the native .errasynth file - the same state document in

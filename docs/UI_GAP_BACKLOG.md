@@ -1075,12 +1075,59 @@ erra 报了两条（截图 + 「是不是和右侧的重复了」），查下来
 
 | ID | 项 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|
-| S-8 | `ui/Theme.h`：`ThemeColour` 句柄 + `Theme` 表（默认值 = 今天的常量）+ 改 9 处匿名 `Accent` | 中 | P2 | ⬜ **P0** |
-| S-9 | `.erratheme` 文件 IO + `UiSettings.themeName` + 顶栏 `SKIN` 按钮 | 中 | P2 | ⬜ **P2** |
+| S-8 | `ui/Theme.h`：`ThemeColour` 句柄 + `Theme` 表（默认值 = 今天的常量）+ 改 9 处匿名 `Accent` | 中 | P2 | ✅ **已落**（2026-10-09，见 §皮肤-实现） |
+| S-9 | `.erratheme` 文件 IO + `UiSettings.themeName` + 顶栏 `SKIN` 按钮 | 中 | P2 | ✅ **已落**（2026-10-09） |
 | S-10 | `resources/skins/default.erratheme`（从 C++ 表生成，示例 + 文档） | 小 | P3 | ⬜ |
 | S-11 | 皮肤面板（SkinDesigner 式） | 中 | P3 | ⬜ |
 | S-12 | 可选：读 `.vitalskin` 当基础色板（社区皮肤基础色直接可用） | 中 | P3 | ⬜ |
 | S-13 | `metrics`（尺寸/圆角/字体）可调 | 大 | P3 | ⬜ 独立立项 |
+| S-14 | **新拟态（neu）光照模型**：`ui/NeuStyle.h` 原语 + 全部绘制点的 neu 分支 + `styles.depth` 字段 | 大 | P2 | ✅ **已落**（2026-10-09） |
+| S-15 | 皮肤 `style` 段文档（`docs/SKIN_FORMAT.md` §3.3） | 小 | P3 | ✅ **已落**（2026-10-09） |
+
+### §皮肤-实现（2026-10-09 补写：设计已实现，含与设计的两处偏离）
+
+**一句话**：flat 是原路径，neu 是每条绘制函数里的一个前置分支；皮肤文件多一个 `style` 段
+（形状半边）。**默认（`themeName = "Default"`）逐像素等于改动前** —— 见下「验收」。
+
+**落地文件**：新增 `Source/ui/Theme.h`（色槽表 + 句柄 + `.erratheme` 读入）、`Source/ui/NeuStyle.h`
+（`raised`/`inset`/`raisedDisc`/`insetDisc`/`raisedBehind` + `corner`、`resolveCorner`、`depth`）、
+`Source/ui/NeuKeyboard.h`（键盘）；改 `ErraSynthLookAndFeel.h`、`ui/ErraSynthTheme.h`、
+`ui/ParamPanel.h`、`ui/SubTabs.h`、`ui/ControlCells.h`、`ui/ControlWidgets.h`、`ui/FxPedals.h`、
+`ui/ModDock.h`、`ui/Visualisers.h`（`EngineView::paint` —— **一处覆盖全部曲线/可视化**）、
+`ui/ErraSynthEditor.{h,cpp}`（`SKIN` 按钮 + `ErraSynthSkinBootstrap` + dock 背景/卡片）、`ui/UiSettings.h`。
+
+**与设计的两处偏离（都是实测逼出来的，别按原设计改回去）**：
+
+1. **`corner()` 从「返回皮肤 radius」改成「`min(radius, 短边 × 0.30)`」**。JUCE 把圆角钳到短边
+   的一半，所以定值 11 把所有短于 22px 的控件变成胶囊——实测受害的是**黑键**（16×30）、dock
+   家族页签（39×18）、dock 的 chip，整排像糖果。参考图守的是**比例**。
+2. **新增 `style.depth`（强度倍率），与 `style.shadow`（层数=铺多远）正交**。实测锚点：卡片边缘
+   在 depth 1.0 时 240→215（Δ25）；参考图同位置量级是 Δ 数十。**写成皮肤字段而不是常量**，
+   因为调它靠眼睛 —— 数据化后「改 JSON → 重开」即可迭代，不必重编三个目标。
+
+**验收（本轮真跑，判据与命令）**：
+
+- **flat 逐像素**：`_ws/_flat_diff.py base_flat.png <新装版截图>`。基线 `base_flat.png` = 改动前
+  的装机版（`D:/errasynth/ErraSynth.exe`），新图 = 新构建，同一 1593×1093 / scale 1.5028。
+  ⚠ **`SKIN` 按钮是新增控件，它自己那 90×36 物理像素必然不同**，所以判据是
+  `--exclude <SKIN 按钮矩形>` 之后 **差异像素 = 0**（实测：3199 全在框内，框外 0，
+  `diff bbox outside the box = None`）。
+  ⚠ 中途踩过：SKIN 按钮一版宽 **96** 会把预设名从 220 挤到 208 ⇒ `▾` 与 `>` **左移 12 逻辑像素**
+  （实测 18 物理像素），**那是改了既有布局，不是"只多了一个按钮"**。降到 **60** 后零位移。
+- **neu 目视 + 量化**：`SHOT_TABS=OSC,MATRIX,FX,MODULES,SAMPLE,REC` 一跑六张（脚本
+  `_ws/_skin_shot.py`，每页一个进程，因为页面用 `ERRA_SYNTH_TAB` 请求而**不能用 posted
+  WM_LBUTTONDOWN 点页签**）。阴影深度用**剖面**量（单像素受 JPEG 振铃骗，要按列/行平均）。
+- **每次绘制改动都复验 flat** —— 这是「原来的是要保留的」唯一客观证据。
+
+**⚠ 新踩到的坑（新增 `resources/` 下的文件时必读）**：`CMakeLists.txt:265` 的
+`file(GLOB ERRA_SYNTH_RESOURCES …)` **没有 `CONFIGURE_DEPENDS`** ⇒ 往 `resources/skins/`
+放一个新文件（S-10 的 `NeuLight.erratheme`）**不会**进 `BinaryData`，`ninja` 也不会重生成
+`BinaryData.h`，症状是 **`error C2039: "NeuLight_erratheme": 不是 "BinaryData" 的成员`**。
+必须**先重跑 configure**。而 `cmake` **不在 PATH 上** —— 本机这份来自 pip 安装：
+`C:\Users\weixi\.workbuddy\binaries\python\envs\default\Lib\site-packages\cmake\data\bin\cmake.exe`
+（`CMakeCache.txt` 第 3 行的注释里有它的来源）。`ninja` 本身在 PATH 上，所以
+`build-line.ps1` 平时看不出这个区别。
+
 
 **"即时生效"先不做**（erra 口径）：P0/P2 只要求"重开编辑器生效"，所以
 `ErraSynthLookAndFeel` 构造里那批 `setColour` 暂时不必抽成可重入的方法。真做即时生效时它是一条

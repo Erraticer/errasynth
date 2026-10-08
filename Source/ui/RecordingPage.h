@@ -10,6 +10,7 @@
 #include "../TakeRecorder.h"
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"                // osui::moddrag::trace - the same trail the sample editor writes to
+#include "NeuStyle.h"               // the neu toolbar channel and the lamp socket
 #include "SampleEdit.h"             // bakeToFile / Pcm: the export path, reused rather than re-implemented
 #include "UiSettings.h"             // the 3/5/10 limit, kept beside uiScale
 #include "Visualisers.h"            // SampleView in take mode - the editor, not a second one
@@ -217,8 +218,19 @@ namespace osui
             const auto bar = barArea();
             const auto outline = bar.toFloat();
 
-            g.setColour (kWidgetBg.withAlpha (0.75f));
-            g.fillRoundedRectangle (outline, 4.0f);
+            // A neu toolbar is a *channel*: the strip the controls stand in is
+            // pressed into the page (inset) and each button stands back out of
+            // it (raised, from the look and feel). The old drawing is the other
+            // way round - a raised strip with the controls drawn flat on it -
+            // which is exactly the pair of readings the style is built to tell
+            // apart, so the branch cannot be folded into one path.
+            if (neu::on())
+                neu::inset (g, outline, 4.0f, kWidgetBg, 0.55f);
+            else
+            {
+                g.setColour (kWidgetBg.withAlpha (0.75f));
+                g.fillRoundedRectangle (outline, 4.0f);
+            }
 
             // The take's own progress, drawn into the bar's bottom 3px. It is
             // the answer to "how much longer", which is the question a fixed
@@ -234,14 +246,31 @@ namespace osui
                 g.fillRect (line);
             }
 
-            g.setColour (kBody.withAlpha (0.55f));
-            g.drawRoundedRectangle (outline.reduced (0.5f), 4.0f, 1.0f);
+            if (! neu::on())
+            {
+                g.setColour (kBody.withAlpha (0.55f));
+                g.drawRoundedRectangle (outline.reduced (0.5f), 4.0f, 1.0f);
+            }
 
             // The record lamp. Steady rather than blinking: a lamp blinking at
             // 30 Hz would be a strobe, and one blinking slowly would make a
             // screenshot test's result depend on when it was taken.
-            g.setColour (rolling_ ? kDanger : kOffText.withAlpha (0.40f));
-            g.fillEllipse (led_);
+            //
+            // The socket is what neu adds: without it a 9px disc on the bar is a
+            // dot, and with it the dot reads as a lamp pushed through the panel -
+            // the same "insetDisc, then the light" the pedal LEDs use, at the
+            // scale this row has room for.
+            if (neu::on())
+            {
+                neu::insetDisc (g, led_.expanded (1.8f), kWidgetBg, 0.45f);
+                g.setColour (rolling_ ? kDanger : kOffText.withAlpha (0.40f));
+                g.fillEllipse (led_);
+            }
+            else
+            {
+                g.setColour (rolling_ ? kDanger : kOffText.withAlpha (0.40f));
+                g.fillEllipse (led_);
+            }
         }
 
         void resized() override

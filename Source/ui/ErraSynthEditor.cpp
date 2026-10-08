@@ -392,14 +392,18 @@ namespace osui
     // ========================================================================
     PresetBar::PresetBar (ErraSynthAudioProcessor& proc) : proc_ (proc)
     {
-        import_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        import_.setColour (juce::TextButton::buttonColourId,
+                          (neu::on() ? juce::Colour (osui::kWidgetBg)
+                                     : juce::Colour (osui::kHeadingBg)));
         import_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         import_.onClick = [this] { if (onImport != nullptr) onImport(); };
         addAndMakeVisible (import_);
 
         // SAVE writes the live state; the popup picks the format. Serum (.fxp)
         // is the hand-assembled writer - see ErraSynthAudioProcessor::savePreset.
-        save_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        save_.setColour (juce::TextButton::buttonColourId,
+                          (neu::on() ? juce::Colour (osui::kWidgetBg)
+                                     : juce::Colour (osui::kHeadingBg)));
         save_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         save_.onClick = [this] { showSaveMenu(); };
         addAndMakeVisible (save_);
@@ -408,7 +412,9 @@ namespace osui
         // to. It sits with the other bar buttons rather than on any page,
         // because voice management, routing and output are not about one page
         // - they are the patch as a whole.
-        setup_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        setup_.setColour (juce::TextButton::buttonColourId,
+                          (neu::on() ? juce::Colour (osui::kWidgetBg)
+                                     : juce::Colour (osui::kHeadingBg)));
         setup_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         setup_.onClick = [this] { if (onSetup != nullptr) onSetup(); };
         addAndMakeVisible (setup_);
@@ -416,7 +422,9 @@ namespace osui
         // The mascot switch. It sits with the other bar buttons because the
         // window it controls is not on any page - it is not even in this editor
         // - so there is nowhere inside the pages for a control over it to live.
-        mascot_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        mascot_.setColour (juce::TextButton::buttonColourId,
+                          (neu::on() ? juce::Colour (osui::kWidgetBg)
+                                     : juce::Colour (osui::kHeadingBg)));
         mascot_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         mascot_.onClick = [this] { if (onMascot != nullptr) onMascot(); };
         addAndMakeVisible (mascot_);
@@ -426,11 +434,35 @@ namespace osui
         // they cannot read, and its text carries the current step so the answer
         // is visible without opening the menu. The steps themselves - and why
         // they are steps - are in UiSettings.h.
-        size_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        size_.setColour (juce::TextButton::buttonColourId,
+                          (neu::on() ? juce::Colour (osui::kWidgetBg)
+                                     : juce::Colour (osui::kHeadingBg)));
         size_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         size_.onClick = [this] { showSizeMenu(); };
         addAndMakeVisible (size_);
         updateSizeButton();
+
+        // The skin picker, beside SIZE for the same reason SIZE is on the bar at
+        // all: it is about the window rather than about the patch.
+        //
+        // It is deliberately 60px and labelled with the word alone. The bar has
+        // no room to spare at this end - the preset name and the status text both
+        // keep widths they were given on purpose - so a button that also printed
+        // the skin's name would be a button that narrowed the preset name. See
+        // the note on its setBounds: measured, not assumed.
+        //
+        // Changing it does not repaint the window. A skin is read while the
+        // editor is built - the bar's buttons and the LookAndFeel each resolve
+        // their colours once, at construction - so the honest answer is to say
+        // "reopen", rather than to repaint half the window in the new skin and
+        // call that live. That sentence is in the tooltip and in the dialog.
+        skin_.setColour (juce::TextButton::buttonColourId,
+                         (neu::on() ? juce::Colour (osui::kWidgetBg)
+                                    : juce::Colour (osui::kHeadingBg)));
+        skin_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        skin_.onClick = [this] { showSkinMenu(); };
+        addAndMakeVisible (skin_);
+        updateSkinButton();
 
         // prev/next walk the same list the browser shows, the way a hardware
         // unit's patch buttons behave: next from the last patch wraps to the
@@ -442,7 +474,9 @@ namespace osui
         // they do, and the field is what they act on.
         for (auto* b : { &prev_, &next_ })
         {
-            b->setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+            b->setColour (juce::TextButton::buttonColourId,
+                          (neu::on() ? juce::Colour (osui::kWidgetBg)
+                                     : juce::Colour (osui::kHeadingBg)));
             b->setColour (juce::TextButton::textColourOffId,
                           osui::kHeadingText.withAlpha (0.85f));
             addAndMakeVisible (*b);
@@ -453,7 +487,9 @@ namespace osui
         // Sits next to IMPORT because it is about the last import, and it is on
         // the bar rather than on a tab because a preset that lost half its
         // modulation should be able to say so wherever you happen to be.
-        report_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        report_.setColour (juce::TextButton::buttonColourId,
+                          (neu::on() ? juce::Colour (osui::kWidgetBg)
+                                     : juce::Colour (osui::kHeadingBg)));
         report_.setColour (juce::TextButton::textColourOffId,
                            osui::kBodyText.withAlpha (0.8f));
         report_.onClick = [this] { if (onReport != nullptr) onReport(); };
@@ -856,6 +892,20 @@ namespace osui
         // so the label never shrinks to a scale the button does not know.
         size_.setBounds (r.removeFromRight (juce::jmin (76, juce::jmax (0, r.getWidth() - 80))));
         r.removeFromRight (6);
+        // SKIN takes its width from the same slack SIZE does, and for the same
+        // reason: this strip is the only place in the bar with width to give
+        // that is not the preset name.
+        //
+        // 60 is a measured ceiling, not a preference. The preset name below is
+        // clamped by what is left of this row, and the status text keeps a floor
+        // of its own, so a wider SKIN does not come out of empty space - it comes
+        // out of the preset name, and the two preset arrows slide left with it.
+        // Measured at 96: the name went 220 -> 208 and both arrows moved 12px.
+        // At 60 the name stays 220 and the status floor stays 90. That is why the
+        // button reads "SKIN" and the name of the skin in force lives in its
+        // tooltip - the appearance is the readout for a skin anyway.
+        skin_.setBounds (r.removeFromRight (juce::jmin (60, juce::jmax (0, r.getWidth() - 80))));
+        r.removeFromRight (6);
 
         // The preset group, left to right: step back, the name, step forward.
         // The two arrows used to come out of the right end of the bar, past the
@@ -917,6 +967,65 @@ namespace osui
         size_.setButtonText ("SIZE " + juce::String (pct) + "%");
     }
 
+    void PresetBar::updateSkinButton()
+    {
+        auto name = osui::UiSettings::get().themeName();
+        if (name.isEmpty())
+            name = "Default";
+
+        // The label is the word alone. A skin's name is the author's to choose
+        // and there is 60px to print it in, so any name long enough to be worth
+        // reading is a name that would run out of its own button - and a clipped
+        // word is worse than no word. What the button is *for* is the part that
+        // has to fit; which skin is in force is answered by the window itself the
+        // moment you reopen it, and is in the tooltip in the meantime.
+        skin_.setButtonText ("SKIN");
+        skin_.setTooltip ("Skin: " + name + "   (changing it takes effect when you reopen this window)");
+    }
+
+    void PresetBar::showSkinMenu()
+    {
+        // Same shape as the size menu, and the list is read the same way: from
+        // disk, every time it is opened, so a skin dropped into the folder shows
+        // up without restarting the plugin.
+        const auto names = ostheme::listSkins (ErraSynthAudioProcessor::erraSynthSkinsDir());
+        const auto current = osui::UiSettings::get().themeName();
+
+        juce::PopupMenu menu;
+        for (int i = 0; i < names.size(); ++i)
+            menu.addItem (i + 1, names[(size_t) i], true, names[(size_t) i] == current);
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&skin_),
+                            [safe = juce::Component::SafePointer (this)] (int choice)
+        {
+            if (safe == nullptr || choice <= 0)
+                return;
+
+            const auto list = ostheme::listSkins (ErraSynthAudioProcessor::erraSynthSkinsDir());
+            if (choice > list.size())
+                return;
+
+            const auto chosen = list[(std::size_t) (choice - 1)];
+            osui::UiSettings::get().setThemeName (chosen);
+            safe->updateSkinButton();
+
+            // The one thing this cannot do is show you the skin. It is read as
+            // the window is built, and saying so is better than repainting what
+            // happens to be on screen and leaving the rest of the window - the
+            // bar, the LookAndFeel, every cell that cached a colour - wearing the
+            // old one.
+            const juce::String message =
+                chosen == "Default"
+                    ? juce::String ("The stock look is selected. Reopen this window to see it.")
+                    : juce::String ("Reopen this window to see it.");
+
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                    "Skin: " + chosen,
+                                                    message, "OK",
+                                                    safe.getComponent());
+        });
+    }
+
     // The button is a lamp rather than a latch: it shows whether the window is
     // up, and the editor calls this immediately after it has changed that.
     // Reading a preference here instead would let the two disagree the first
@@ -935,8 +1044,15 @@ namespace osui
     void PresetBar::paint (juce::Graphics& g)
     {
         g.fillAll (osui::kWidgetBg);
-        g.setColour (osui::kBody.withAlpha (0.5f));
-        g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+
+        // With neu there is no rule under the bar: a line is exactly the border
+        // this style does not have, and the page below already reads as a
+        // separate surface because it is shaded as one.
+        if (! neu::on())
+        {
+            g.setColour (osui::kBody.withAlpha (0.5f));
+            g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+        }
 
         // The preset field. Drawn here rather than by the label that sits in it,
         // because that label has to stay a label - that is what keeps the name's
@@ -944,8 +1060,13 @@ namespace osui
         // text box rather than as the browser's handle.
         if (! presetField_.isEmpty())
         {
-            g.setColour (presetHover_ ? osui::kHeadingBg.brighter (0.22f) : osui::kHeadingBg);
-            g.fillRoundedRectangle (presetField_.toFloat(), 3.0f);
+            if (neu::on())
+                neu::inset (g, presetField_.toFloat(), 3.0f, osui::kHeadingBg, 0.45f);
+            else
+            {
+                g.setColour (presetHover_ ? osui::kHeadingBg.brighter (0.22f) : osui::kHeadingBg);
+                g.fillRoundedRectangle (presetField_.toFloat(), 3.0f);
+            }
 
             // A chevron rather than the word "menu": it is the mark every
             // dropdown uses, and at 24px tall a word would not fit beside the
@@ -1056,7 +1177,9 @@ namespace osui
         // openSettings() is the only thing that makes the overlay visible, and
         // that is where the answer belongs.
 
-        close_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
+        close_.setColour (juce::TextButton::buttonColourId,
+                          (neu::on() ? juce::Colour (osui::kWidgetBg)
+                                     : juce::Colour (osui::kHeadingBg)));
         close_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
         close_.onClick = [this] { if (onClose != nullptr) onClose(); };
         addAndMakeVisible (close_);
@@ -2510,18 +2633,35 @@ namespace osui
     void ModSourceDock::Block::paint (juce::Graphics& g)
     {
         auto full = getLocalBounds().toFloat().reduced (0.5f);
+        const bool neuOn = neu::on();
 
-        g.setColour (osui::kWidgetBg.darker (0.22f));
-        g.fillRoundedRectangle (full, 5.0f);
-        g.setColour (family_.colour.withAlpha (0.28f));
-        g.drawRoundedRectangle (full, 5.0f, 1.0f);
+        if (neuOn)
+        {
+            // A block is a card: a raised surface with no outline. The family's
+            // colour moves off the 1px border this skin has nowhere to put and
+            // onto the disc beside the title - which is where the reference puts
+            // a section's identity, and which survives being scaled down.
+            neu::raised (g, full, 5.0f, osui::kWidgetBg, 0.85f);
+
+            g.setColour (family_.colour.withAlpha (0.92f));
+            g.fillEllipse ((float) titleArea_.getX() + 3.0f,
+                           (float) titleArea_.getCentreY() - 3.5f, 7.0f, 7.0f);
+        }
+        else
+        {
+            g.setColour (osui::kWidgetBg.darker (0.22f));
+            g.fillRoundedRectangle (full, 5.0f);
+            g.setColour (family_.colour.withAlpha (0.28f));
+            g.drawRoundedRectangle (full, 5.0f, 1.0f);
+        }
 
         // Left: which family this is. Right: which member of it is on screen, in
         // full - the tab strip is numbers, and a number is only unambiguous once
         // something says what it is a number of.
         g.setColour (family_.colour);
         g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-        g.drawText (familyCaption (family_.title), titleArea_.withTrimmedLeft (3),
+        g.drawText (familyCaption (family_.title),
+                    neuOn ? titleArea_.withTrimmedLeft (14) : titleArea_.withTrimmedLeft (3),
                     juce::Justification::centredLeft, false);
 
         const std::string source = selectedSource();
@@ -2949,6 +3089,17 @@ namespace osui
 
     void ModSourceDock::paint (juce::Graphics& g)
     {
+        if (neu::on())
+        {
+            // The dock stops being a darker band under a hairline. Both of those
+            // are ways of drawing a boundary, and this skin draws no boundaries -
+            // a section is told apart by what is raised *in* it. So the dock is
+            // the page's own colour and the blocks are the only structure on it,
+            // which is also how the reference treats a row of cards over a page.
+            g.fillAll (osui::kBackground);
+            return;
+        }
+
         g.fillAll (osui::kWidgetBg.darker (0.35f));
 
         // A hairline along the top, so the dock reads as a rail the pages sit on
@@ -2956,6 +3107,42 @@ namespace osui
         g.setColour (osui::kBody.withAlpha (0.4f));
         g.fillRect (0, 0, getWidth(), 1);
     }
+}
+
+// ============================================================================
+//  ErraSynthSkinBootstrap
+// ============================================================================
+ErraSynthSkinBootstrap::ErraSynthSkinBootstrap()
+{
+    // A skin that is missing or unreadable leaves the stock table in place and
+    // says so once, in the log. It is deliberately not a dialog: the window has
+    // to open either way, and the default look is a complete answer.
+    const auto& skinsDir = ErraSynthAudioProcessor::erraSynthSkinsDir();
+    const auto loaded = ostheme::applyByName (osui::UiSettings::get().themeName(), skinsDir);
+
+    if (! loaded.ok)
+        juce::Logger::writeToLog ("skin \"" + osui::UiSettings::get().themeName()
+                                  + "\": " + loaded.detail);
+
+    // Which skin *this* process resolved, and what shape it asked for.
+    //
+    // Three files can answer a question close to this one and none of them is a
+    // record of what ran: settings.json says what the last session asked for,
+    // the .erratheme says what would happen if it were read, and the installed
+    // build's own copy says what the packager thought was current. A skin
+    // problem has already been mis-read once because the answer was taken from
+    // the wrong one of the three, so the runtime writes its own.
+    //
+    // The shape and the two numbers are in the same line on purpose: "neu is on
+    // but the shadow is flat" is one question, and splitting it across three
+    // lines is how it becomes three.
+    osui::moddrag::trace ("skin        \"" + osui::UiSettings::get().themeName()
+                          + "\"  ok=" + juce::String (loaded.ok ? 1 : 0)
+                          + " shape=" + juce::String (ostheme::style().neu ? "neu" : "flat")
+                          + "  radius=" + juce::String (ostheme::style().radius, 1)
+                          + " depth=" + juce::String (ostheme::style().depth, 1)
+                          + " shadow=" + juce::String (ostheme::style().shadow, 1)
+                          + "  " + loaded.detail);
 }
 
 // ============================================================================
@@ -2970,6 +3157,11 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
                  juce::MidiKeyboardComponent::horizontalKeyboard)
 {
     jassert (proc.engine().getKeyboardState() != nullptr);
+
+    // The skin is already loaded by the time this body runs: ErraSynthSkinBootstrap
+    // is a base of this class, and base initialisation happens before every
+    // member - including the bar, the dock and the LookAndFeel, each of which
+    // checks the table as it is constructed. Nothing here needs to apply it.
 
     // The factory preset goes into the user's library as the window opens, not
     // when the preset browser is first pulled down. "Installed" should mean the

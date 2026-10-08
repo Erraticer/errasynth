@@ -1187,6 +1187,18 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
 {
     static juce::File dir;
     const juce::File f = erraSynthContentDir().getChildFile ("Skins");
+
+    // Every skin path comes through here - the editor's bootstrap asks for the
+    // folder, and so does the SKIN menu - which makes it the one place that can
+    // guarantee the shipped example has had its chance to exist before anything
+    // lists what is in the folder. Same reasoning as presetRoots() calling
+    // ensureFactoryPreset(), and the same shape: idempotent, once per session.
+    //
+    // Reentrant by construction, not by luck: the seeding exchanges its own
+    // once-only flag before it asks for this folder, so the inner call returns
+    // immediately and the outer call then finds `dir` already resolved.
+    ensureFactorySkin();
+
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
     return dir;
@@ -1801,8 +1813,42 @@ void ErraSynthAudioProcessor::ensureFactoryPreset()
         invalidatePresetLibraryCache();
 }
 
-bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
+void ErraSynthAudioProcessor::ensureFactorySkin()
 {
+    // Once per session, and for the same reason ensureFactoryPreset is: the
+    // answer cannot change except by the user emptying the folder while the
+    // plugin is loaded, and re-arming on the next load is soon enough.
+    static std::atomic<bool> done { false };
+    if (done.exchange (true))
+        return;
+
+    const juce::File dir = erraSynthSkinsDir();
+    const juce::File target = dir.getChildFile ("NeuLight.erratheme");
+
+    // Any .erratheme at all means the folder is in use - a user who wrote their
+    // own, or renamed ours, owns it and does not need seeding. This is also what
+    // makes deleting the example a real deletion rather than something that
+    // comes back next launch.
+    {
+        juce::Array<juce::File> existing;
+        if (dir.isDirectory())
+            dir.findChildFiles (existing, juce::File::findFiles, false);
+
+        for (const auto& f : existing)
+            if (f.hasFileExtension ("erratheme"))
+                return;
+    }
+
+    if (! dir.isDirectory() && dir.createDirectory().failed())
+        return;
+
+    // Verbatim from resources/skins/, so the file a release ships and the file
+    // the plugin writes cannot drift: there is only one of them.
+    target.replaceWithData (BinaryData::NeuLight_erratheme,
+                            (size_t) BinaryData::NeuLight_errathemeSize);
+}
+
+bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
     if (vital == nullptr)
         return failImport ("engine not ready");
     if (f == juce::File())
