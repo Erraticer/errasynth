@@ -896,7 +896,7 @@ const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
 | S-1 | 没有输出电平表（自研全 UI 零电平表，grep `levelMeter\|PeakMeter\|getMagnitude` 在 `Source/ui/` 全空） | `volume_section.cpp:55-60` `PeakMeterViewer` 左右各一 | 小 | P2 | ⬜ |
 | S-2 | 预设浏览器深度：单目录弹窗列表 vs vital 全屏浏览器（分类/搜索/收藏，1075+1401 行） | `preset_browser.cpp`、`popup_browser.cpp` | 大 | P2 | ⬜ |
 
-已对齐（曾误判成缺口）：屏幕键盘（`ErraSynthEditor.h:518` `MidiKeyboardComponent`）、预设条（点名弹列表 / `‹ ›` / SAVE 三格式 / 导入报告 / 控制端口显示）、分析视图（示波器 + 频谱，位置不同能力相同）。
+已对齐（曾误判成缺口）：屏幕键盘（`ErraSynthEditor.h:518` `MidiKeyboardComponent`）、预设条（点名弹列表 / `‹ ›` 挨着名字 / SAVE 三格式 / 导入报告 / 控制端口显示；名字的**字段外观**是 2026-10-08 补的，见下一节「预设条」）、分析视图（示波器 + 频谱，位置不同能力相同）。
 `tuning` / `frequency_display` / `skin` 本 fork 引擎表里根本没有 → 不适用。
 
 ---
@@ -963,6 +963,44 @@ vital / Serum 都能整体按百分比缩放，自研这边原来**完全没有�
 | Z-1 | 官方 vital 那半边**也不能缩放** | fork 补丁把 vital 自己的比例逻辑整段换成 `setSizeRatio(1.0f)`（`patches/vital-errasynth.patch`，`full_interface.cpp:499`），所以现在拉大窗口只多出空白。要恢复得把 ratio 传回去 + 修补丁里 6 处硬编码设计值 | 中 | P2 | ⬜ |
 | Z-2 | mascot 窗口不跟主档缩放 | erra 定"先不做"，见上 | 小 | P3 | ⬜ |
 | Z-3 | 非整数百分比会让小字发虚 | 所以只给五档。若将来要连续滑块，得先解决文字光栅化 | — | — | 有意为之 |
+
+---
+
+## 预设条：名字字段化 + 导入回执去重（2026-10-08）
+
+erra 报了两条（截图 + 「是不是和右侧的重复了」），查下来是**三条**：
+
+| # | 症状 | 证据 |
+|---|---|---|
+| ① | **选预设没有按钮外观** | 入口是裸 `juce::Label preset_`：无底色、无 hover（没接 `mouseEnter/Exit`）、无指针变化、无 ▼；`PresetBar::paint` 只画整条背景 + 一条底线 ⇒ 在屏上和静态说明文字同像素 |
+| ② | **和右侧状态行重复** | `status_` 显示 `lastImportMessage`，而**名字被烘进消息里**：`"Serum 1  "+名字`、`"Serum 2  "+名字`、`".vital  "+名字`、`"saved  "+文件名` —— 而 `preset_` 显示的就是同一个名字 |
+| ③ | **默认值也重复**（③ 是我在查 ② 时发现的） | `lastImportMessage { "Init" }`，而 `preset_` 空名也回退 `"Init"` ⇒ **刚打开什么都没导，两边就都写 "Init"** |
+
+另外 `status_` 为塞进 172px 被 `setMinimumHorizontalScale(0.6f)` 压扁 —— 那是 ② 的代价。
+
+**做法 A（去重）**：四条消息删掉名字拼接 ⇒ 只留"哪来的 + 丢了多少"（`Serum 2  (15 mapping note(s))`）。`lastImportMessage` 默认值改空。**名字的去处是现成的**：AI 回执里本来就单独回 `file`（`ControlServer_Preset.cpp:66/104`），引擎也把文件名当 preset name。
+> ⚠ **连带修好官方 vital 那半边**：`PluginEditor.cpp:50` 的 `statusLabel_` 同样是 `"ErraSynth  "+presetName` 与回执并排。
+
+**做法 B（字段化）**：`preset_` 的**底色与 chevron 由 `PresetBar::paint` 画**（label 仍是 label，保住文字样式）；label 的 bounds **等于整个字段**、内边距改用 `BorderSize<int>(0,8,0,16)` ⇒ **点 chevron 也算点名字**（用户要下拉就是去点 chevron 的）。hover = `mouseEnter/Exit` 转发到 `PresetBar`（`eventComponent == &preset_`）+ `presetField_` / `presetHover_` 两个成员，底色 `brighter(0.22)`。**`prev_/next_` 从顶栏最右端挪到名字两侧**（原来离名字约 300px，屏上没人知道那俩箭头是干嘛的）。
+顺带把 `preset_` / `status_` 的 `setMinimumHorizontalScale` **0.6 → 0.8**（文本短了，不必再压扁）。
+
+**判据（三个探针，都在 `_ws/`）**：
+
+- `_preset_field_probe.py` **7/7 PASS** —— 顶栏填充带 **8 → 9 个**（字段是第 9 个，因为 paint 给了它底色）；组宽 **19.3 / 219.6 / 19.3**（期望 22/220/22，差的是圆角）；chevron 宽 **11 物理 px、7 行高、上宽下窄 11→1**；字段底色 hover **62 → 96**；**点 chevron 顶层窗口 1 → 6**（菜单弹出）；启动时 receipt 区 **0 亮像素**。
+- `_preset_receipt_probe.py` **3/3 PASS** —— 走真实控制端口 `save`：回执 `message='saved'`（改前 `'saved  <文件名>'`）；屏上 receipt **0 → 118 亮像素**、读出来 **25 逻辑 px 宽**（就是 "saved" 这个词，不是一条路径）。
+- 回归：`_scale_probe.py` **12/12**（按钮逻辑位置 `[48,127,199,254,379,504,738,814,893]`，与 `resized()` 的算术逐个对上）+ `_scale_button_probe.py` **6/6** + `scripts/_acceptance.py` **PASS (3/3)**。
+
+**两条量测陷阱（这轮踩出来的）**：
+
+1. **`button_bands()` 认不出 hover 态的按钮**：hover 底色比 `kHeadingBg` 亮一档 ⇒ 不匹配。上一次探针误点 IMPORT 后鼠标留在那儿，下一次抓图就少了 IMPORT 这个带（9 → 8），把整个宽度排名挪了一位、SIZE 被读成 REPORT。⇒ **抓图前先把鼠标停到 (2,2)**。
+2. **`showBrowser()` 不是立刻弹菜单**：它先做一次全库扫描（源码注释自己写 "~7900 presets, ~750ms"），冷缓存更久。等固定 0.6s 会把一次成功的点击报成"点了没反应"。⇒ **轮询到 25s**，且空库分支（写 receipt 不弹菜单）也算点击生效。
+3. 附带的：探针按**宽度**找 SIZE 会失效（IMPORT 被圆角吃掉后是 77.2 逻辑，比 SIZE 实测的 71.2 更接近 76）⇒ `_scale_button_probe.py` 改成**先把字段（>150 逻辑）剔出排名**。
+
+| ID | 缺口 | 说明 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| Y-1 | 回执行信息太薄 | 现在只剩"哪来的 + 丢了多少"，"上次导入的是哪个文件"这条线索要靠 preset 名反推（`.fxp` 内部另有名字时两者可能不同） | 小 | P3 | 有意为之 |
+| Y-2 | 回执**永不消失** | 导一次挂一辈子，直到下次导入 | 小 | P3 | ⬜ |
+| Y-3 | 方案 C 没做 | 把 receipt 缩成小徽章（`SERUM2 · 15⚠`）或并入已有 `! 15` 的 REPORT 按钮，能再腾出 ~170px | 小-中 | P3 | ⬜ |
 
 ---
 

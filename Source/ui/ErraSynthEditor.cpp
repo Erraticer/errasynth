@@ -434,11 +434,16 @@ namespace osui
         // prev/next walk the same list the browser shows, the way a hardware
         // unit's patch buttons behave: next from the last patch wraps to the
         // first, and an unknown current patch starts the walk at an end.
+        //
+        // They sit tight against the preset field rather than out at the right
+        // end of the bar where they used to. Two arrows a quarter of a bar away
+        // from any name do not read as "step through these"; against the field
+        // they do, and the field is what they act on.
         for (auto* b : { &prev_, &next_ })
         {
             b->setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
             b->setColour (juce::TextButton::textColourOffId,
-                          osui::kBodyText.withAlpha (0.85f));
+                          osui::kHeadingText.withAlpha (0.85f));
             addAndMakeVisible (*b);
         }
         prev_.onClick = [this] { stepPreset (-1); };
@@ -453,17 +458,34 @@ namespace osui
         report_.onClick = [this] { if (onReport != nullptr) onReport(); };
         addAndMakeVisible (report_);
 
+        // The name is the browser's handle, so it takes the click - and the
+        // field around it is drawn by paint() rather than by the label, the way
+        // the reference synths draw theirs. It was a bare label before, which is
+        // the same pixels as a caption: nothing on screen said it could be
+        // clicked (reported 2026-10-08).
+        //
+        // The label covers the whole field, not just the text, so the chevron at
+        // the right end is clickable too - that is where a user reaches for a
+        // dropdown. The padding the field needs is therefore a border on the
+        // label rather than a smaller set of bounds. BorderSize is
+        // (top, left, bottom, right): 16 on the right is the chevron's room.
         preset_.setFont (osui::valueFont (13.0f));
         preset_.setColour (juce::Label::textColourId, osui::kHeadingText);
-        preset_.setMinimumHorizontalScale (0.6f);
-        // The name is the browser's handle, so it takes the click. A button
-        // would fight the label look; a listener keeps the text style.
+        // Was 0.6, squeezed to fit the status text next to it - which no longer
+        // spells out the file name as well, so the name does not have to be
+        // squashed to make room for it.
+        preset_.setMinimumHorizontalScale (0.8f);
+        preset_.setBorderSize (juce::BorderSize<int> (0, 8, 0, 16));
+        preset_.setTooltip ("Preset: click to browse the library; the arrows step through it");
         preset_.setInterceptsMouseClicks (true, false);
         preset_.addMouseListener (this, false);
         addAndMakeVisible (preset_);
 
         status_.setFont (osui::labelFont (11.5f));
-        status_.setMinimumHorizontalScale (0.6f);
+        // Was 0.6 because the line used to carry the file name as well as the
+        // import's damage. Without the name it is short enough to read at a
+        // normal squeeze, which is also why it stopped looking squashed.
+        status_.setMinimumHorizontalScale (0.8f);
         addAndMakeVisible (status_);
 
         port_.setFont (osui::labelFont (11.0f));
@@ -522,6 +544,32 @@ namespace osui
     {
         if (e.eventComponent == &preset_)
             showBrowser();
+    }
+
+    // The field's own hover. A juce::Button would do this for itself, but the
+    // name has to keep the label's text style, so the box behind it is ours to
+    // draw and its two states are ours to track.
+    //
+    // These arrive here because preset_ is registered as a mouse listener (see
+    // the constructor), which forwards enter/exit as well as clicks - so each
+    // one has to ask which component it came from. Only the field lights up:
+    // hovering the arrows is the arrows' own business.
+    void PresetBar::mouseEnter (const juce::MouseEvent& e)
+    {
+        if (e.eventComponent == &preset_ && ! presetHover_)
+        {
+            presetHover_ = true;
+            repaint (presetField_);
+        }
+    }
+
+    void PresetBar::mouseExit (const juce::MouseEvent& e)
+    {
+        if (e.eventComponent == &preset_ && presetHover_)
+        {
+            presetHover_ = false;
+            repaint (presetField_);
+        }
     }
 
     std::vector<ErraSynthAudioProcessor::PresetEntry> PresetBar::scanPresets() const
@@ -787,16 +835,13 @@ namespace osui
         r.removeFromLeft (8);
         setup_.setBounds (r.removeFromLeft (64));
         r.removeFromLeft (12);
+        // From the right end: the control port, then the report. Neither has
+        // moved - the preset arrows used to come out of this end too and now
+        // belong with the name, which is the only layout change here.
         port_.setBounds (r.removeFromRight (112));
         r.removeFromRight (10);
         report_.setBounds (r.removeFromRight (74));
         r.removeFromRight (10);
-        next_.setBounds (r.removeFromRight (20));
-        r.removeFromRight (2);
-        prev_.setBounds (r.removeFromRight (20));
-        r.removeFromRight (6);
-        preset_.setBounds (r.removeFromLeft (juce::jmin (220, r.getWidth() / 2)));
-        r.removeFromLeft (12);
         // The mascot switch takes the right end of what is left, and the status
         // text keeps a floor of its own. This strip is the widest slack in the
         // bar, so it is the only place a new button fits without taking width
@@ -810,6 +855,30 @@ namespace osui
         // so the label never shrinks to a scale the button does not know.
         size_.setBounds (r.removeFromRight (juce::jmin (76, juce::jmax (0, r.getWidth() - 80))));
         r.removeFromRight (6);
+
+        // The preset group, left to right: step back, the name, step forward.
+        // The two arrows used to come out of the right end of the bar, past the
+        // name and past the status text - about 300px from the thing they step
+        // through, which is far enough that nothing said what they were for.
+        // Against the field they read as one control, and the field is what they
+        // act on.
+        const int arrowW = 22, gap = 4;
+        prev_.setBounds (r.removeFromLeft (arrowW));
+        r.removeFromLeft (gap);
+        // 220 is the width the name had before and it fits the longest preset
+        // names; the floor keeps the field on screen - with its chevron, which
+        // is what makes it look like a control - even in a bar squeezed by a
+        // large scale. Whatever is left goes to the status text, which after
+        // the 2026-10-08 change carries the import's damage and not the file
+        // name, so it needs far less than it used to.
+        presetField_ = r.removeFromLeft (juce::jmin (220, juce::jmax (0, r.getWidth() - arrowW - gap - 90)));
+        // The label covers the field rather than sitting inside it, so a click
+        // on the chevron counts as a click on the name. Its padding is the
+        // border set in the constructor.
+        preset_.setBounds (presetField_);
+        r.removeFromLeft (gap);
+        next_.setBounds (r.removeFromLeft (arrowW));
+        r.removeFromLeft (12);
         status_.setBounds (r);
     }
 
@@ -867,6 +936,31 @@ namespace osui
         g.fillAll (osui::kWidgetBg);
         g.setColour (osui::kBody.withAlpha (0.5f));
         g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+
+        // The preset field. Drawn here rather than by the label that sits in it,
+        // because that label has to stay a label - that is what keeps the name's
+        // text style - and a label painting its own background would read as a
+        // text box rather than as the browser's handle.
+        if (! presetField_.isEmpty())
+        {
+            g.setColour (presetHover_ ? osui::kHeadingBg.brighter (0.22f) : osui::kHeadingBg);
+            g.fillRoundedRectangle (presetField_.toFloat(), 3.0f);
+
+            // A chevron rather than the word "menu": it is the mark every
+            // dropdown uses, and at 24px tall a word would not fit beside the
+            // name anyway. It lights with the field, because the click that
+            // opens the browser is the same click anywhere in the box.
+            const float cx = (float) presetField_.getRight() - 11.0f;
+            const float cy = (float) presetField_.getCentreY();
+
+            juce::Path chevron;
+            chevron.addTriangle (cx - 4.0f, cy - 2.0f,
+                                 cx + 4.0f, cy - 2.0f,
+                                 cx,        cy + 3.0f);
+
+            g.setColour (osui::kHeadingText.withAlpha (presetHover_ ? 0.95f : 0.7f));
+            g.fillPath (chevron);
+        }
     }
 
     // ========================================================================

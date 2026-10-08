@@ -69,7 +69,14 @@ namespace osui
         void refresh();
 
         // Clicking the preset name opens the library browser (see showBrowser).
+        // It is not a juce::Button because the name has to keep the text style
+        // it has - the field is drawn behind it by paint() instead.
         void mouseDown (const juce::MouseEvent&) override;
+        // Both are for the preset field only, and both arrive here through the
+        // listener the field is registered with (see the constructor), so each
+        // one has to check which component it came from.
+        void mouseEnter (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
 
         std::function<void()> onImport;
         // Opens the mapping report. The button is always here; the preference
@@ -135,7 +142,15 @@ namespace osui
         // Its text is the current step ("SIZE 150%"), so it is both the control
         // and the readout - see updateSizeButton.
         juce::TextButton size_ { "SIZE 100%" };
+        // The name is a label rather than a button so it keeps the text style,
+        // but it is drawn inside a field of its own - see presetField_.
         juce::Label preset_, status_, port_;
+        // Where the field behind preset_ is. resized() works it out and paint()
+        // reads it, so the two can never disagree about where the box is.
+        juce::Rectangle<int> presetField_;
+        // Whether the pointer is over that field, which is the only difference
+        // between the field at rest and the field under the mouse.
+        bool presetHover_ = false;
         std::unique_ptr<juce::FileChooser> saveChooser_;
         juce::String badgeKey_;              // cheap fingerprint, see updateReportButton
         int reportTotal_ = 0;

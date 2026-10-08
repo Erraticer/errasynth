@@ -153,7 +153,11 @@ public:
     // the sound is caught by diffing numbers instead of by ear.
     juce::String analyseLoadedPreset (double seconds, int note, float velocity);
 
-    juce::String lastImportMessage { "Init" };
+    // Empty until something has actually happened. It used to start at "Init",
+    // which is the very word the preset field falls back to when the engine has
+    // no name - so a fresh launch already said it twice, in two places, before
+    // the user had done anything. See the 2026-10-08 note on the top bar.
+    juce::String lastImportMessage;
     bool lastImportOk = true;
     int missingWavetables = 0;                 // external refs the last import could not find
     // What the last import had to approximate or skip, so it is data rather than

@@ -1590,7 +1590,13 @@ bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
 
     // a preset names wavetables that ship outside it, so some may be absent here
     missingWavetables = (int)missing.size();
-    juce::String msg = "Serum 1  " + f.getFileNameWithoutExtension();
+    // No file name in this line. The bar's preset field shows the name right
+    // next to it, so the two used to say the same word side by side (reported
+    // 2026-10-08). What is left is what the field cannot say: where the preset
+    // came from, and what the import could not find. Anything that does need
+    // the file name has it - the control port echoes `file` alongside this, and
+    // the engine keeps it as the preset's own name.
+    juce::String msg = "Serum 1";
     if (! missing.empty())
     {
         msg << "  [" << (int)missing.size() << " wavetable/sample ref(s) not found";
@@ -1681,7 +1687,9 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     lastPresetDir = f.getParentDirectory();
 
     missingWavetables = (int) missing.size();
-    juce::String msg = "Serum 2  " + f.getFileNameWithoutExtension();
+    // As in importFxp: the name is in the preset field already, so this carries
+    // only what the field cannot - the source and the damage.
+    juce::String msg = "Serum 2";
     // ctx.notes holds four kinds of compromise and only one of them is
     // "unsupported" (see ImportReport.h for the vocabulary), so the old
     // "(n unsupported)" here was wrong four times out of five. The editor shows
@@ -1710,7 +1718,9 @@ bool ErraSynthAudioProcessor::importVital (const juce::File& f)
 
     lastPresetDir = f.getParentDirectory();
     refreshGui();
-    return succeedImport (".vital  " + f.getFileNameWithoutExtension());
+    // As in importFxp: the engine has just taken this file's name as the preset
+    // name, so repeating it here is the same word twice on one bar.
+    return succeedImport (".vital");
 }
 
 // dispatch on content, not on the extension: presets get renamed constantly
@@ -1889,7 +1899,10 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
 
     lastPresetDir = out.getParentDirectory();
     lastImportOk = true;
-    lastImportMessage = "saved  " + out.getFileName();
+    // savePreset has just named the preset after this file (see the
+    // setPresetName above), so the name is in the field already. The one word
+    // left here is the verb - it is the only thing the field cannot say.
+    lastImportMessage = "saved";
     refreshGui();
     return true;
 }
