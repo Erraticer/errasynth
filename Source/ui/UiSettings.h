@@ -282,6 +282,24 @@ namespace osui
             uiScale_ = s; save();
         }
 
+        // ---- how long the REC page records for ------------------------------
+        //  Three steps, and they are a preference rather than preset state for
+        //  the same reason uiScale is: it says how the editor behaves, so
+        //  importing someone else's patch must not change it. Ten is the ceiling
+        //  the recorder's buffer is sized for (TakeRecorder::kMaxSeconds), and
+        //  the clamp here is what keeps a hand-edited file from asking for a
+        //  take longer than the buffer can hold.
+        static constexpr int kMaxRecLimitSeconds = 10;
+
+        int recLimitSeconds() const { return recLimitSeconds_; }
+
+        void setRecLimitSeconds (int s)
+        {
+            s = juce::jlimit (1, kMaxRecLimitSeconds, s);
+            if (s == recLimitSeconds_) return;
+            recLimitSeconds_ = s; save();
+        }
+
         // The mascot window. Its position is the reason it lives here at all:
         // the window is a bare desktop window with no title bar, so where the
         // user last left it is the only thing that makes it theirs rather than
@@ -406,6 +424,12 @@ namespace osui
             if (obj->hasProperty ("uiScale"))
                 uiScale_ = snapUiScale ((float) (double) obj->getProperty ("uiScale"));
 
+            // Clamped rather than trusted: this number decides how long a take
+            // may be, and the recorder's buffer is sized from a constant.
+            if (obj->hasProperty ("recLimitSeconds"))
+                recLimitSeconds_ = juce::jlimit (1, kMaxRecLimitSeconds,
+                                                 (int) obj->getProperty ("recLimitSeconds"));
+
             // hasProperty for mascotOn, like the flags above: an absent key and
             // an explicit false both convert to false, and the default is on.
             if (obj->hasProperty ("mascotOn"))
@@ -455,6 +479,7 @@ namespace osui
             obj->setProperty ("serum2Dir", serum2Dir_);
             obj->setProperty ("vitalDir", vitalDir_);
             obj->setProperty ("uiScale", uiScale_);
+            obj->setProperty ("recLimitSeconds", recLimitSeconds_);
             obj->setProperty ("mascotOn", mascotOn_);
             obj->setProperty ("mascotX", mascotX_);
             obj->setProperty ("mascotY", mascotY_);
@@ -484,6 +509,10 @@ namespace osui
         juce::String vitalDir_;
 
         float uiScale_ = 1.0f;   // one of kUiScales; 1.0f is the layout's own size
+
+        // Five is the middle step, so the page opens on a length that suits a
+        // phrase without being the one the user cannot extend without noticing.
+        int recLimitSeconds_ = 5;
 
         bool mascotOn_ = true;
         int mascotX_ = -1;      // negative = never placed; the window decides

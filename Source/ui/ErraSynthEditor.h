@@ -24,6 +24,7 @@ namespace osui
 {
 class AiPage;   // defined in AiPage.h, owned by the tabs
 class FxPedalsPage;   // defined in FxPedals.h, owned by the tabs
+class RecordingPage;   // defined in RecordingPage.h, owned by the tabs
 class UserModulesPage;   // defined in UserModulesPage.h, owned by the tabs
 class WavetableEditorOverlay;   // see WavetableEditorOverlay.h
 class WavetableEditorPage;   // see WavetableEditorPage.h
@@ -808,6 +809,11 @@ private:
     osui::AiPage* aiPage_ = nullptr;               // owned by the tabs
     osui::MatrixPage* matrixPage_ = nullptr;   // owned by the tabs
     osui::UserModulesPage* modulesPage_ = nullptr;   // owned by the tabs
+    // The REC page, last in the strip because it is the one tab that is about
+    // the synth's output rather than about its settings. It owns the SampleView
+    // it edits takes with, and it is on the timer because a take can end without
+    // anyone pressing anything - the limit does it.
+    osui::RecordingPage* recPage_ = nullptr;   // owned by the tabs
     // The mapping report is an overlay inside the editor's own bounds rather
     // than a window of its own - see the note in ImportReportPanel.h.
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;

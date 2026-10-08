@@ -5,6 +5,7 @@
 #include "FxPedals.h"
 #include "ImportReport.h"
 #include "ModDrag.h"                // osui::moddrag::trace - the drag trail, and the mascot's
+#include "RecordingPage.h"          // the REC tab: the synth's own output, captured and edited
 #include "UserModulesPage.h"
 #include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
 #include "WavetableEditorPage.h"      // O-1d: the page a double click opens
@@ -3409,6 +3410,16 @@ void ErraSynthEditor::buildPages()
     //  unused.
     modulesPage_ = new osui::UserModulesPage (proc_);
     tabs_.addTab ("MODULES", osui::kPageBg, modulesPage_, true);
+
+    // ---- REC ----------------------------------------------------------------
+    //  Last, and on purpose. Every tab before this one is about the instrument;
+    //  this one is about what came out of it - record the synth playing, trim
+    //  the result, then either drag it into the DAW or put it back in as the
+    //  sample oscillator's source. It is next to SAMPLE in spirit rather than in
+    //  position, and the end of the strip is the only place a page can be added
+    //  without moving the ones a user already knows the position of.
+    recPage_ = new osui::RecordingPage (proc_);
+    tabs_.addTab ("REC", osui::kPageBg, recPage_, true);
 }
 
 void ErraSynthEditor::timerCallback()
@@ -3450,6 +3461,14 @@ void ErraSynthEditor::timerCallback()
 
     if (matrixPage_ != nullptr)
         matrixPage_->syncFromEngine();
+
+    // The REC page has to be polled rather than notified for the same reason the
+    // wavetable editor does: the event it waits for - a take ending - can be
+    // raised by the audio thread, when the limit runs out with nobody touching
+    // anything. A page that only updated on a click would sit on a finished take
+    // showing "recording".
+    if (recPage_ != nullptr)
+        recPage_->syncFromEngine();
 
     bar_.refresh();
 

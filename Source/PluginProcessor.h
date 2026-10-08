@@ -22,6 +22,7 @@ class ControlServer;
 // except there the AudioProcessor *is* the SynthBase. We keep them separate so
 // ErraSynth stays free to layer preset import on top.
 #include "wasm_module_chain.h"   // errasynth::WasmModuleChain — the user module DSP
+#include "TakeRecorder.h"        // errasynth::TakeRecorder — the REC page's buffer
 
 // ================= engine wrapper =================
 class VitalEngine : public HeadlessSynth
@@ -65,7 +66,11 @@ public:
     ~ErraSynthAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override { detachUserModuleChain(); }
+    // A device change takes the audio thread away mid-take, and a recorder left
+    // saying "rolling" with nobody filling it would hold the REC button down for
+    // ever. stop() is what lets the page finish the take off; the samples already
+    // captured are kept, because they are real audio.
+    void releaseResources() override { recorder_.stop(); detachUserModuleChain(); }
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -168,6 +173,14 @@ public:
     juce::File lastPresetDir { erraSynthPresetsDir() };
 
     VitalEngine& engine() { return *vital; }
+
+    // ---- recording the synth's own output ----
+    //  The REC page's buffer. It lives on the processor rather than on the page
+    //  because the tap that fills it is in processBlock - the audio thread - and
+    //  the page is a component that may not exist at all (a host can run the
+    //  plugin with no editor open). See TakeRecorder.h for the threading rules.
+    errasynth::TakeRecorder& recorder() { return recorder_; }
+
     ValueBridge* findBridge (const std::string& name) const;
     SynthGuiInterface* guiInterface();
     void refreshGui();                         // rebuild the interface from engine state
@@ -562,6 +575,12 @@ private:
     void handleAsyncUpdate() override;         // flush pending host notifications
 
     std::unique_ptr<VitalEngine> vital;
+
+    // The REC page's capture buffer. Sized in prepareToPlay; written by the
+    // audio thread and read by the page. Declaration order matters here as
+    // everywhere else: it is destroyed before the engine, and it holds no
+    // reference to it.
+    errasynth::TakeRecorder recorder_;
     std::unique_ptr<errasynth::WasmModuleChain> userChain;
     // Written by userModulesFromJson (which the host may call off the message
     // thread) and read by the rack UI's timer, so it gets a lock of its own.

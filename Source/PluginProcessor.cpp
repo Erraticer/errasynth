@@ -945,6 +945,12 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int)
     // re-attached then too.  setChain() re-prepares only on an actual change.
     attachUserModuleChain();
 
+    // The REC page's buffer, sized here because this is the message thread and
+    // the size depends on the rate. Two channels at most: the page records what
+    // leaves the synth, and a take wider than stereo has no consumer - the
+    // sample oscillator is mono or stereo and the baker writes what it is given.
+    recorder_.prepare (sampleRate, juce::jmin (2, getTotalNumOutputChannels()));
+
     ensureControlServer();
 }
 
@@ -1949,6 +1955,13 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
         sample->loadSample (buffer.getReadPointer (0), length, (int) reader->sampleRate);
 
     sample->setName (name.toStdString());
+    // A different file is a different file, and the edit describes the one it
+    // was made on. The edit now travels inside the sample (vital::Sample) so a
+    // preset can carry a trim, which means a plain load has to clear it here:
+    // without this the previous sample's handles would sit over the new one -
+    // the reset the editor used to do, moved to the only place that knows a
+    // *new file* arrived rather than that *a different path* was read.
+    sample->setEdit (vital::Sample::Edit());
     // Remembering the file is what lets a later save or a browsed-again sample
     // point at it; the sample editor does the same after its own load.
     sample->setLastBrowsedFile (wav.getFullPathName().toStdString());
@@ -2377,6 +2390,19 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         lastSecondsTime += numSamples * sampleTime;
         offset += numSamples;
     }
+
+    // The REC page's tap: the finished block, once the engine has written all of
+    // it. Read-only, and the last thing this function does - so what gets
+    // recorded is what the synth actually output rather than an intermediate of
+    // it, and no channel index moves, which is why the VST3 and VST builds
+    // behave exactly as they did before this line existed.
+    //
+    // Nothing is copied unless a take is running, and the copy is a plain
+    // loop over a preallocated buffer - no allocation, no lock and no file on
+    // this thread. See TakeRecorder.h.
+    recorder_.write (buffer.getArrayOfReadPointers(),
+                     juce::jmin (numChannels, buffer.getNumChannels()),
+                     totalSamples);
 }
 
 // ================= host state =================

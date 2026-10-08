@@ -918,7 +918,7 @@ vital 的 `SampleViewer` 是**只读**的：它画峰值、画播放提亮，没
 | ID | 缺口 | 说明 | 规模 | 优先级 | 状态 |
 |---|---|---|---|---|---|
 | S-3 | **编辑听不到**：引擎里跑的仍是未编辑的采样，编辑只活在导出文件里 | 要把 bake 结果送回 `Sample::loadSample` 才有 A/B。第一期没做（用户口径：「拖出去的是编辑后的版本」） | 中 | P2 | ⬜ |
-| S-4 | 编辑**不进预设** | 换采样即重置（编辑是相对文件的归一化量，跨文件没有意义）。要不要存进预设等 erra 定 | 小 | P3 | ⬜ |
+| S-4 | ~~编辑**不进预设**~~ | **已做**（erra 定「要进」，2026-10-08）。落点选在 `vital::Sample` 而**不是** `LoadSave`：`settings_data["sample"]` 是三条保存路径（`getStateInformation` / `.errasynth` / `.vital`）的**唯一汇合点**，加一个 `edit` 字段三条自动全覆盖，保存/加载逻辑一行不动。引擎侧只在**非默认**时写键（旧预设字节不变），读时**先清零再读**（否则继承上一次采样的编辑）。新增 `Sample::getVersion()` 作「预设换了采样」的信号 —— 预设加载替换音频却**不命名文件**，只靠路径会让连续两个预设都读到空路径、旧编辑留在屏上 ⇒ `SampleView` 用 **version + path 双信号**。「抓手是这文件的」是**加载**这件事的事实而不是两条路径之差 ⇒ `loadSampleFile` 里显式清零。判据 `_ws/_s4_probe.py` **7/7**（含两条边界：无编辑时**不写** `edit` 键 / 再 import 无编辑的 state 编辑**不残留**） | 小 | P3 | ✅ |
 | S-5 | 没有多级撤销 | 用户明确「一期只给 RESET」 | 中 | P3 | ⬜ |
 | S-6 | 曲线只有右键菜单，屏上没有记号 | 淡变圆点不表示自己是什么曲线 | 小 | P3 | ⬜ |
 | S-7 | ~~包络的镜像副本画在错误的轴上（波形上方多出一条横穿采样的对称线）~~ | **已修（`d38d032` 之后）**：`juce::AffineTransform::verticalFlip` 的参数是**高度不是轴**（矩阵 `{1,0,0, 0,-1,h}` ⇒ 绕 `h/2` 反射），代码却把 `w.getCentreY()`（一条线）当高度传 ⇒ 镜像轴落在 `waveArea` 高度的 1/4 处（实测 = 波形区顶下 21 逻辑 px），而不是中线。这条笔画**从来就不是信息**（天花板 + 带形填充已经说明被削掉多少），所以按 erra 的决定**删掉副本**，而不是改成 `2*w.getCentreY()` 保留对称。技能 `errasynth-ui-capture` 6.130 | 小 | — | ✅ |
@@ -928,6 +928,28 @@ vital 的 `SampleViewer` 是**只读**的：它画峰值、画播放提亮，没
 - **波形画成椭圆不是画错**：测试素材 `Samples/zztst_sine_440.wav` 本身带窗（峰值包络就是椭圆）。`peaks_` 是逐列 max-abs（`Visualisers.h:3486-3495`），原文件 md5 前后不变 ⇒ 与编辑器无关。
 - **拖十字标落到插件窗口上会把导出文件当采样载入**：编辑器本来就是 `FileDragAndDropTarget`（`ErraSynthEditor::filesDropped`），"丢进来的文件就是采样"是既有语义。探针记的「拖动不自我导入」是**往标题栏放**的结果。
 - **OSC 列车 58px 的 SMP 页签没有抓手**：被 `plot ≥ 240×150`（`kEditMinWidth`/`kEditMinHeight`）挡掉的；那里是读数位不是编辑位，有意为之。
+
+---
+
+## REC 页（自研独有，第一期，2026-10-08）
+
+新增**最后一个页签** `REC`（`Source/ui/RecordingPage.h`，header-only，由 `ErraSynthEditor.cpp` include ⇒ **CMake 不用改**）。它做的事情只有一句：**把合成器正在出的声音录下来，交给 SAMPLE 页那同一个编辑器，然后要么拖出去、要么一键变成振荡器的采样。**
+
+**一期口径（= erra 选的 A + C + E）**：只录**引擎自身输出**（OUT）；档位 **3 / 5 / 10 s**（10 s 是上限）；随时可 STOP；录完可编辑；两个出口 = **拖十字标出去**（走 `SampleView` 既有的那条 OLE 拖放）+ **TO SAMPLE**（bake 后写 `Generated/`，再走 `loadSampleFile` 那唯一一道门进引擎）。**不碰音频总线** ⇒ VST3 / VST 行为**零变化**，也就不存在 `processBlockBypassed` 那条啸叫路径。麦克风输入（IN）与跨 tab 拖拽明确留**二期**；IN 按钮**照画**、按下把原因写在行下方 —— `setEnabled(false)` 会同时吞掉点击和可测性，「按钮在那儿」和「按钮说自己为什么不干活」不是同一个断言。
+
+**录制引擎（`Source/TakeRecorder.h`，新文件）的硬纪律**：音频线程**不 allocate / 不 lock / 不做文件 IO** —— 预分配 `10 s × 采样率 × 声道` 的 float 区 + 原子写指针 + `std::atomic_flag` 门（音频线程 `try_lock` 失败**即丢块，绝不等待**），到点自己停；只有消息线程的 `settle()` 会自旋等音频线程离开缓冲区。`processBlock` 末尾只是一个**只读 tap**（通道索引不变，`prepareToPlay` 末尾 `recorder_.prepare(...)`）。⚠ `JUCE_DECLARE_NON_COPYABLE` 会声明构造函数因而**抑制隐式默认构造** ⇒ 必须显式写 `TakeRecorder() = default;`。
+
+**编辑器是复用不是重写**：给 `SampleView` 加 take 模式（`setTake/clearTake/hasTake/edit()/takeAudio()/takeRate()/takeName()`），**四处门控**：`syncFromEngine()` 直接 return / `ensurePcm()` 直接 return / `resized()` 的 `showBar` 加 `! takeMode_` / `canExport()` 改判 `takeMode_ ? pcm_.ok() : File(...).existsAsFile()`。`peaksOf(src,len,out)` 抽成 static 供 `syncFromEngine` 与新的 `buildPeaks(buffer)`（take 用，两声道取 max）共用；`editChanged()` 回写引擎（take 模式除外）。**两个实现「淡变是什么意思」就是图和文件开始不一致的方式**，所以 bake / 命名 / 拖出全是同一份代码。
+
+**版面**：页 311 高 ⇒ `kPagePadY 6 + kBarH 40 + kGap 6 + kInfoH 22 + kGap 6 = 74`，编辑器得 **225** > `SampleView` 的 `kEditMinHeight 150` ⇒ **八个抓手真的开启**（不是只画）。行内从左到右：REC/STOP（86）· OUT/IN（50+50）· 3s/5s/10s（44×3）· 进度灯 · 读数 · TO SAMPLE（100）。限档存 `UiSettings::recLimitSeconds()`，与 `uiScale` 同类：它说编辑器**怎么表现**，导入别人的 patch 不该改它。
+
+**判据** `_ws/_rec_probe.py`（**18 项**，端到端、纯靠 App 自报）：行与**大**编辑器都发布（`recctl` 只可能来自本页，而 `fxedit rect` 会被 OSC 列车 58px 那列污染 ⇒ 要求宽度 ≥ 400）；限档按钮真的改到 limit；IN 拒绝并**说出来**（`recsrc in refused`）；REC 启动（`recstart src=out limit= rate= ch=`）；**限档自己停：`samples == limit × rate` 精确相等，不是「大约」**；`peak −20.91 dBFS > −60`（录到的是音频不是静音）；STOP 早停（`auto=0` 且更短）；拖 trim-out 后 **文件帧数 72917 == `round(0.8347 × 87360)` 精确相等**（把屏和盘钉在一起的那个数）；TO SAMPLE 写出并载入（`recload ok=1 file=…Take 2_edit.wav`）、文件 24 bit / 48000 Hz / 峰值 `file=0.0953` vs `take=0.0954`。
+
+**★ 这一轮的两条实测教训**（写在这里因为它们是**判据本身**的问题，不是产品的问题）：
+
+1. **「这个视图归谁 tick」和「它会不会发自己的矩形」是两个独立的问题。** take 模式下 `SampleView::syncFromEngine()` 在 `publishEditRects()` **之前**就 return，而 REC 页从不 tick 它的编辑器 ⇒ **take 编辑器的抓手一个写者都没有**（SAMPLE 页有，REC 页没有；现象是 `recctl` 全发了、`fxedit` **一条都没有**）。修法 = 把 `publishEditRects()` 提到 take 早退**之前**（它自带 250ms 节流 + `isShowing()` 门，代价可忽略），并让 `RecordingPage::syncFromEngine()` 顺手 tick 自己的 `view_`。**`resized()` 里那次 `interactive_` 由 false→true 的转移只发一次**，而那一刻窗口往往还没上屏（`! isShowing()` 直接吃掉）⇒ **定时路径才是唯一可靠的写者**。
+2. **逻辑屏幕坐标 × scale = 物理像素，不加 client origin。** `moddrag::trace` 发的是 `getScreenBounds()` 已除以 DPI 的值。实测 App 自报 `rec screen (549,189)`、`client origin (805,142)`、`scale 1.5028` —— 不乘 scale 就落不到按钮上（六个判据齐报「点了没反应」，看着像六个死按钮）；乘了 scale 又**加** origin 则会右移 200px 下移 130px（`_dock_tier.py:50-61` 早就记过这条）。`SetCursorPos`/`mouse_event` 吃物理像素，所以 `centre()` 的乘法和 `_drag()` 位移的乘法**都不是装饰**。
+3. **探针自己的解析也要能装下带空格的值。** take 名是 `Take 2`，`recload ok=1 file=C:\…\Take 2_edit.wav` 按空格切会得到一条被腰斩的路径，然后报 `the file it named exists FAIL` —— **那是在报解析器，不是在报产品**。改成「值取到**下一个 key** 而不是下一个空格」（`FIELD_RE = (\w+)=`），单测 `_ws/_rec_fields_unit.py` 5/5。
 
 ---
 

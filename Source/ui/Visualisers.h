@@ -3321,6 +3321,50 @@ namespace osui
     };
 
     // ========================================================================
+    //  The sample editor's edit, in and out of the engine.
+    //
+    //  The edit is stored inside the sample (vital::Sample) so that it travels
+    //  with the preset - see the OpenSynth fork patch note on that struct. The
+    //  engine cannot include a juce-side header, so the two copies of the seven
+    //  numbers exist; these two functions are the only place they are
+    //  translated, and they are deliberately next to each other. A second
+    //  conversion somewhere else is how the picture and the file start
+    //  disagreeing, which is the one thing SampleEdit.h was written to prevent.
+    // ========================================================================
+    inline osui::sampleedit::Edit editFromEngine (const vital::Sample* sample)
+    {
+        osui::sampleedit::Edit out;
+        if (sample == nullptr)
+            return out;
+
+        const auto& edit = sample->getEdit();
+        out.in       = edit.in;
+        out.out      = edit.out;
+        out.fadeIn   = edit.fade_in;
+        out.fadeOut  = edit.fade_out;
+        out.levelDb  = edit.level_db;
+        out.curveIn  = edit.curve_in;
+        out.curveOut = edit.curve_out;
+        return out;
+    }
+
+    inline void editToEngine (vital::Sample* sample, const osui::sampleedit::Edit& e)
+    {
+        if (sample == nullptr)
+            return;
+
+        vital::Sample::Edit edit;
+        edit.in       = e.in;
+        edit.out      = e.out;
+        edit.fade_in  = e.fadeIn;
+        edit.fade_out = e.fadeOut;
+        edit.level_db = e.levelDb;
+        edit.curve_in  = e.curveIn;
+        edit.curve_out = e.curveOut;
+        sample->setEdit (edit);
+    }
+
+    // ========================================================================
     //  Loaded noise sample.
     //  The noise layer is a sample, not a wavetable, and a preset only names the
     //  file - so the useful facts are which file actually loaded, how long it is
@@ -3340,7 +3384,6 @@ namespace osui
             // second argument left on. The first flag is what resized() turns on
             // for the boxes big enough to carry the editor, and only for those.
             setInterceptsMouseClicks (false, true);
-
             addAndMakeVisible (bar_);
             bar_.onPrev = [this] { stepSample (-1); };
             bar_.onNext = [this] { stepSample (1); };
@@ -3350,13 +3393,93 @@ namespace osui
             syncFromEngine();
         }
 
+        // ---- a recorded take instead of the engine's sample -----------------
+        //  The REC page records the synth's own output and then wants the same
+        //  editor the SAMPLE page has. Rather than a second copy of eight grips
+        //  and one envelope - which is the way to get two editors that disagree
+        //  about what a fade means - the view is handed the audio and stops
+        //  asking the engine for anything.
+        //
+        //  Only three things changed source: the peaks, the caption and the
+        //  decoded audio. The grips, the snapping, the bake and the export drag
+        //  are the same code, which is the whole reason this mode exists.
+        //
+        //  The edit stays the view's. The page reads it back through edit()
+        //  rather than keeping a copy, so "what the picture shows" and "what
+        //  gets baked" cannot drift apart here either.
+        void setTake (juce::AudioBuffer<float> audio, double sampleRate, const juce::String& name)
+        {
+            takeMode_ = true;
+            takeName_ = name;
+            pcmPath_ = {};                 // not a file: nothing to stale-check
+            pcm_.buffer = std::move (audio);
+            pcm_.sampleRate = sampleRate;
+            edit_.reset();                 // a new take is a new file
+
+            shownLength_ = pcm_.length();
+            shownRate_ = (int) sampleRate;
+            shownName_ = name;
+
+            buildPeaks (pcm_.buffer, 0);
+            boost_.clear();
+            resized();                     // the bar's visibility depends on the mode
+            bar_.setName (name);
+            refreshCaption();
+            publishEditRects (true);
+            repaint();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("rectake name " + name
+                                + " samples=" + juce::String (pcm_.length())
+                                + " rate=" + juce::String (shownRate_));
+        }
+
+        // Back to the engine's sample. The page calls this when a take is
+        // discarded, so a view that has been in take mode is not left drawing a
+        // buffer the engine knows nothing about.
+        void clearTake()
+        {
+            if (! takeMode_)
+                return;
+
+            takeMode_ = false;
+            takeName_ = {};
+            pcm_ = sampleedit::Pcm();
+            pcmPath_ = {};
+            shownLength_ = -1;
+            shownRate_ = -1;
+            shownName_ = {};
+            peaks_.clear();
+            boost_.clear();
+            edit_ = editFromEngine (proc_.engine().getSample());
+            resized();
+            syncFromEngine();
+            repaint();
+        }
+
+        bool hasTake() const { return takeMode_ && pcm_.ok(); }
+
+        // What the picture is showing, which is also what the bake writes.
+        const sampleedit::Edit& edit() const { return edit_; }
+
+        // The audio under the editor, for the page that owns the take: it needs
+        // it to hand the clip to the engine's sample slot without going back
+        // through a file.
+        const juce::AudioBuffer<float>& takeAudio() const { return pcm_.buffer; }
+        double takeRate() const { return pcm_.sampleRate; }
+        const juce::String& takeName() const { return takeName_; }
+
         // The strip is only worth its 17 pixels when the view has the height to
         // spare. In the OSC train's SMP tab the whole view is 58px tall, where
         // the bar would take a third of it and leave the picture a sliver - so
         // those columns get the waveform alone.
         void resized() override
         {
-            const bool showBar = getHeight() >= kBarMinHeight && getWidth() >= kBarMinWidth;
+            // A take has no folder behind it, so the strip's two arrows would be
+            // arrows into nothing. The name it would have shown is on the page
+            // that owns the take, and in the caption.
+            const bool showBar = ! takeMode_
+                              && getHeight() >= kBarMinHeight && getWidth() >= kBarMinWidth;
             bar_.setVisible (showBar);
             topInset_ = showBar ? kBarHeight + 2 : 0;
 
@@ -3416,6 +3539,22 @@ namespace osui
 
         void syncFromEngine() override
         {
+            // The grips go out first, ahead of the take-mode return below - the
+            // order is the whole point. A take is exactly the view a test has to
+            // be able to find, and every read underneath is skipped in that mode,
+            // so publishing only from inside the block further down left the take
+            // editor's rectangles with no writer on the periodic path at all: the
+            // SAMPLE page's grips were published and the REC page's were not.
+            // Cheap and self-throttling - publishEditRects() returns at once
+            // unless 250ms have passed, and again unless the view is on screen.
+            publishEditRects();
+
+            // A take is not the engine's sample and none of the reads below
+            // would find anything: setTake() put the peaks, the caption and the
+            // pcm in place, and nothing in the engine can move them.
+            if (takeMode_)
+                return;
+
             // The playback position is read before every early return below.
             // The playhead has to keep moving on ticks where the sample itself
             // has not changed - that is the whole difference between a playhead
@@ -3429,20 +3568,37 @@ namespace osui
             advanceTrail (phase);
 
             // A different sample is a different file, and an edit describes a
-            // file. Keeping the handles where they were would leave them sitting
-            // over a waveform they were never about, so the edit goes with the
-            // sample it was made for. The check is on the *path* rather than on
-            // the length and rate the caption already watches: two clips can
-            // easily agree on both.
+            // file. Two signals, because neither alone is enough: the path
+            // catches a different *file* being browsed to, and the sample's own
+            // version catches a preset load - which replaces the audio without
+            // ever naming a file, so two presets in a row both read as an empty
+            // path and a path-only check would leave the previous edit on
+            // screen. See Sample::getVersion in the engine.
+            //
+            // What happens next is not a reset. The edit is carried inside the
+            // sample (see vital::Sample::stateToJson), so a new sample means
+            // "show the edit that came with it": a preset saved with a trim
+            // arrives with the trim, and a file the user just loaded arrives
+            // with none - which is the default this used to force, and which is
+            // now written down rather than assumed. The one case that would be
+            // wrong is a file loaded over a sample that had an edit; that is
+            // cleared where the file is loaded (loadSampleFile), because "the
+            // handles are about this file" is a fact about the load and not
+            // about the difference between two paths.
             {
+                auto* sample = proc_.engine().getSample();
+                const int version = sample != nullptr ? sample->getVersion() : 0;
                 const juce::String path = currentSamplePath();
-                if (path != pcmPath_)
+                if (version != sampleVersion_ || path != pcmPath_)
                 {
+                    sampleVersion_ = version;
                     pcmPath_ = path;
                     pcm_ = sampleedit::Pcm();
-                    if (! edit_.isDefault())
+
+                    const auto fromEngine = editFromEngine (sample);
+                    if (sampleedit::describe (fromEngine) != sampleedit::describe (edit_))
                     {
-                        edit_.reset();
+                        edit_ = fromEngine;
                         refreshCaption();
                     }
                 }
@@ -3452,8 +3608,10 @@ namespace osui
                 // file drop - so without this a test has to derive their 15px
                 // geometry from the name zone's rectangle, which is a copy of
                 // the layout kept outside the file that owns it.
+                // (The editor's own rectangles are not published here: they go
+                // out at the top of this method, which is also the path a take
+                // reaches - see the note there.)
                 bar_.publishNameRect();
-                publishEditRects();
             }
 
             auto* sample = proc_.engine().getSample();
@@ -3478,22 +3636,7 @@ namespace osui
             // allocation and took the process down; originalLength() is the length
             // that belongs to this pointer, and is what vital's own sample viewer uses.
             const int drawLength = length;
-            const float* src = drawLength > 0 ? sample->buffer() : nullptr;
-            if (src != nullptr)
-            {
-                constexpr int kPoints = 320;         // one peak per drawn column
-                peaks_.resize ((size_t) kPoints);
-                for (int i = 0; i < kPoints; ++i)
-                {
-                    const int from = (int) ((juce::int64) i * drawLength / kPoints);
-                    const int to = juce::jmax (from + 1,
-                                               (int) ((juce::int64) (i + 1) * drawLength / kPoints));
-                    float peak = 0.0f;
-                    for (int j = from; j < to && j < drawLength; ++j)
-                        peak = juce::jmax (peak, std::abs (src[j]));
-                    peaks_[(size_t) i] = peak;
-                }
-            }
+            peaksOf (drawLength > 0 ? sample->buffer() : nullptr, drawLength, peaks_);
 
             if (name.isEmpty() && length <= 0)
             {
@@ -3510,6 +3653,53 @@ namespace osui
             // nothing - and its length has to match the new array anyway.
             boost_.clear();
             repaint();
+        }
+
+        // One peak per drawn column, so the picture is the same shape whatever
+        // the file's length. Pulled out of syncFromEngine when the REC page
+        // needed the same envelope for a recorded take: the two sources differ
+        // in where the samples come from and in nothing else, and a second copy
+        // of this loop is a second answer to "what does the waveform look like".
+        static void peaksOf (const float* src, int length, std::vector<float>& out)
+        {
+            constexpr int kPoints = 320;
+            out.clear();
+            if (src == nullptr || length <= 0)
+                return;
+
+            out.resize ((size_t) kPoints);
+            for (int i = 0; i < kPoints; ++i)
+            {
+                const int from = (int) ((juce::int64) i * length / kPoints);
+                const int to = juce::jmax (from + 1,
+                                           (int) ((juce::int64) (i + 1) * length / kPoints));
+                float peak = 0.0f;
+                for (int j = from; j < to && j < length; ++j)
+                    peak = juce::jmax (peak, std::abs (src[j]));
+                out[(size_t) i] = peak;
+            }
+        }
+
+        // A recorded take's envelope. The loudest channel rather than the first
+        // one, because a take is a stereo recording of whatever was on the
+        // output and a clip panned right is not a clip that drew silence.
+        void buildPeaks (const juce::AudioBuffer<float>& buffer, int)
+        {
+            peaks_.clear();
+            if (buffer.getNumSamples() <= 0)
+                return;
+
+            if (buffer.getNumChannels() <= 1)
+            {
+                peaksOf (buffer.getReadPointer (0), buffer.getNumSamples(), peaks_);
+                return;
+            }
+
+            std::vector<float> other;
+            peaksOf (buffer.getReadPointer (0), buffer.getNumSamples(), peaks_);
+            peaksOf (buffer.getReadPointer (1), buffer.getNumSamples(), other);
+            for (size_t i = 0; i < peaks_.size() && i < other.size(); ++i)
+                peaks_[i] = juce::jmax (peaks_[i], other[i]);
         }
 
     protected:
@@ -3917,7 +4107,13 @@ namespace osui
         // An export needs a file behind the sample. The engine remembers the one
         // it loaded, which is the whole of the answer - a sample that came from
         // the AI page, from the list or from a drop all carry it.
-        bool canExport() const { return juce::File (currentSamplePath()).existsAsFile(); }
+        bool canExport() const
+        {
+            // A take has no file behind it, which is exactly why it has to be
+            // exportable: the recorded buffer in memory is the whole of it.
+            return takeMode_ ? pcm_.ok()
+                             : juce::File (currentSamplePath()).existsAsFile();
+        }
 
         // Hit testing, in the order the eye reads: the two boxes, then the round
         // grips, then the lines. The round grips have to beat the trim bands even
@@ -4030,6 +4226,13 @@ namespace osui
 
         void editChanged()
         {
+            // The edit is part of the preset, so every gesture writes it back
+            // into the sample it describes - that is what makes SAVE capture a
+            // trim. A take is not the engine's sample, so there it stays here:
+            // the REC page owns that one and reads it back through edit().
+            if (! takeMode_)
+                editToEngine (proc_.engine().getSample(), edit_);
+
             refreshCaption();
             publishEditRects (true);
             repaint();
@@ -4047,6 +4250,9 @@ namespace osui
         // nothing, which is the case a decode-per-sample-change would ruin.
         void ensurePcm()
         {
+            if (takeMode_)
+                return;               // the take is already in pcm_; there is no file
+
             const juce::String path = currentSamplePath();
             if (path == pcmPath_ && (pcm_.ok() || path.isEmpty()))
                 return;
@@ -4135,7 +4341,9 @@ namespace osui
             // the first export is a legitimate thing to drop back on the synth and
             // become the loaded sample, and from then on the name had grown a
             // suffix per round trip.
-            juce::String stem = juce::File (currentSamplePath()).getFileNameWithoutExtension().trim();
+            juce::String stem = takeMode_
+                ? takeName_.trim()
+                : juce::File (currentSamplePath()).getFileNameWithoutExtension().trim();
             while (stem.endsWithIgnoreCase ("_edit"))
                 stem = stem.dropLastCharacters (5).trim();
             if (stem.isEmpty())
@@ -4147,7 +4355,8 @@ namespace osui
             const juce::File out = sampleedit::bakeToFile (
                 pcm_, edit_, ErraSynthAudioProcessor::generatedAudioDir(), stem, whyNot);
 
-            pcmPath_ = currentSamplePath();
+            if (! takeMode_)
+                pcmPath_ = currentSamplePath();
             if (! out.existsAsFile())
             {
                 // A drag that carried the wrong edit and a drag that carried none
@@ -4221,7 +4430,13 @@ namespace osui
             dot ("fadeout", fadeCentre (false));
             dot ("level",   levelCentre());
             moddrag::trace ("fxedit state " + sampleedit::describe (edit_));
-            moddrag::trace ("fxedit file " + currentSamplePath());
+            // What the picture is editing. In take mode there is no file behind
+            // it - the REC page's clip is named and not yet written anywhere - so
+            // reporting the engine's *sample* path there would tell a test about
+            // a different sound than the one on screen, which is the one thing
+            // this line exists not to do.
+            moddrag::trace ("fxedit file "
+                            + (takeMode_ ? takeName_ : currentSamplePath()));
         }
 
         // ---- drawing the editor ---------------------------------------------
@@ -4555,6 +4770,14 @@ namespace osui
         sampleedit::Edit edit_;
         sampleedit::Pcm  pcm_;          // decoded on the first gesture, not before
         juce::String pcmPath_;          // which file the edit and pcm_ describe
+        // The sample's own load counter at the last sync: a preset load replaces
+        // the audio without naming a file, which is the case a path cannot see.
+        int sampleVersion_ = -1;
+        // Set by setTake(). Everything below that reads the engine, the bar or a
+        // path is gated on it, because in this mode none of the three exist: the
+        // pcm_ above holds the take, and the name is the page's.
+        bool takeMode_ = false;
+        juce::String takeName_;
         bool interactive_ = false;      // set from the box's size in resized()
         Grip hover_ = Grip::none;
         Grip pressGrip_ = Grip::none;

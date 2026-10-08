@@ -4113,6 +4113,155 @@
 +  UserModuleRack* findUserModuleRack(const void* engine);
 +
 +} // namespace vital
+--- a/src/synthesis/producers/sample_source.cpp
++++ b/src/synthesis/producers/sample_source.cpp
+@@ -278,6 +278,7 @@
+     createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, buffer, size);
+ 
+     current_data_ = data_.get();
++    ++version_;                       // OpenSynth fork patch: see getVersion()
+     while (active_audio_data_.load())
+       std::this_thread::yield(); // Wait for audio thread to finish using old_data.
+   }
+@@ -289,12 +290,15 @@
+     createBandLimitedBuffers(data_->right_buffers, data_->right_loop_buffers, right_buffer, size);
+ 
+     current_data_ = data_.get();
++    ++version_;                       // OpenSynth fork patch: see getVersion()
+     while (active_audio_data_.load())
+       std::this_thread::yield(); // Wait for audio thread to finish using old_data.
+   }
+ 
+   void Sample::init() {
+     name_ = kDefaultName;
++    // OpenSynth fork patch: a re-initialised engine has no edit either.
++    edit_ = Edit();
+     mono_float buffer[kDefaultSampleLength];
+     utils::RandomGenerator random_generator(-0.9f, 0.9f);
+ 
+@@ -318,14 +322,48 @@
+       String encoded_stereo = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * data_->length);
+       data["samples_stereo"] = encoded_stereo.toStdString();
+     }
++
++    // OpenSynth fork patch. The sample editor's edit, written only when there is
++    // one: a preset saved with no edit then reads exactly as it did before this
++    // field existed, so the field costs a preset nothing until it is used.
++    if (! edit_.isDefault()) {
++      json edit;
++      edit["in"] = edit_.in;
++      edit["out"] = edit_.out;
++      edit["fade_in"] = edit_.fade_in;
++      edit["fade_out"] = edit_.fade_out;
++      edit["level_db"] = edit_.level_db;
++      edit["curve_in"] = edit_.curve_in;
++      edit["curve_out"] = edit_.curve_out;
++      data["edit"] = edit;
++    }
++
+     return data;
+   }
+ 
+   void Sample::jsonToState(json data) {
+     name_ = "";
++    // OpenSynth fork patch. Cleared first so that loading a preset written
++    // before this field existed - or one saved with no edit - comes back as the
++    // default rather than as whatever the previous sample's edit was. The
++    // engine keeps one Sample for the life of the process, so "absent" without
++    // this line would mean "the last one".
++    edit_ = Edit();
++
+     if (data.count("name"))
+       name_ = data["name"].get<std::string>();
+ 
++    if (data.count("edit")) {
++      const json& edit = data["edit"];
++      if (edit.count("in"))       edit_.in = edit["in"];
++      if (edit.count("out"))      edit_.out = edit["out"];
++      if (edit.count("fade_in"))  edit_.fade_in = edit["fade_in"];
++      if (edit.count("fade_out")) edit_.fade_out = edit["fade_out"];
++      if (edit.count("level_db")) edit_.level_db = edit["level_db"];
++      if (edit.count("curve_in")) edit_.curve_in = edit["curve_in"];
++      if (edit.count("curve_out")) edit_.curve_out = edit["curve_out"];
++    }
++
+     int length = data["length"];
+     int sample_rate = data["sample_rate"];
+ 
+--- a/src/synthesis/producers/sample_source.h
++++ b/src/synthesis/producers/sample_source.h
+@@ -31,6 +31,41 @@
+       static constexpr int kBufferSamples = 4;
+       static constexpr int kMinSize = 4;
+ 
++      // OpenSynth fork patch.
++      //
++      // The sample editor's trim, fades, curves and level, kept beside the name
++      // because that is what makes them part of the preset: every path that
++      // carries a sample - the host's project blob, a .vital preset, a
++      // .errasynth preset - goes through the stateToJson/jsonToState pair at the
++      // bottom of this class, so those two functions are the whole of "the edit
++      // is saved". Before this the edit lived only in the editor and was thrown
++      // away on the next sample change.
++      //
++      // Nothing reads these for audio. The engine still plays the untouched
++      // sample; the edit describes the file that leaves the synth.
++      //
++      // The field names and ranges are the interface's own (Source/ui/SampleEdit.h
++      // osui::sampleedit::Edit) - positions normalised to the whole file, fades
++      // as lengths inward from the trim, level in dB. They are duplicated here
++      // rather than shared because the engine cannot include a juce-side header;
++      // the only place the two are translated is one pair of functions above
++      // SampleView in Visualisers.h.
++      struct Edit {
++        float in = 0.0f;        // trim, 0..1 of the file
++        float out = 1.0f;
++        float fade_in = 0.0f;   // length, measured inward from `in`
++        float fade_out = 0.0f;
++        float level_db = 0.0f;  // -24 .. +12
++        int curve_in = 0;       // 0 linear, 1 exponential, 2 S
++        int curve_out = 0;
++
++        bool isDefault() const {
++          return in <= 0.0f && out >= 1.0f && fade_in <= 0.0f && fade_out <= 0.0f
++                 && curve_in == 0 && curve_out == 0
++                 && level_db > -1.0e-4f && level_db < 1.0e-4f;
++        }
++      };
++
+       struct SampleData {
+         SampleData(int l, int sr, bool s) : length(l), sample_rate(sr), stereo(s) { }
+         
+@@ -54,6 +89,20 @@
+       void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
+       std::string getLastBrowsedFile() const { return last_browsed_file_; }
+ 
++      // OpenSynth fork patch. Message thread only: the audio thread never reads
++      // the edit, and stateToJson/jsonToState both run where the host or the
++      // loader already has the engine paused, so there is no shared state here
++      // to synchronise.
++      const Edit& getEdit() const { return edit_; }
++      void setEdit(const Edit& edit) { edit_ = edit; }
++
++      // OpenSynth fork patch. Bumped by every loadSample(), which is how the
++      // interface tells "the same clip is still loaded" from "a clip was
++      // loaded" - a question a name or a path cannot answer, because loading a
++      // preset replaces the audio without ever naming a file. Wavetable has had
++      // the same counter for the same reason since the frame editor needed it.
++      int getVersion() const { return version_; }
++
+       force_inline int originalLength() const { return current_data_->length; }
+       force_inline int upsampleLength() { return originalLength() * (1 << kUpsampleTimes); }
+       force_inline int sampleRate() const { return current_data_->sample_rate; }
+@@ -106,6 +155,8 @@
+     protected:
+       std::string name_;
+       std::string last_browsed_file_;
++      Edit edit_;                          // OpenSynth fork patch
++      int version_ = 0;                    // OpenSynth fork patch
+       SampleData* current_data_;
+       std::atomic<SampleData*> active_audio_data_;
+       std::unique_ptr<SampleData> data_;
 --- a/src/synthesis/synth_engine/sound_engine.cpp
 +++ b/src/synthesis/synth_engine/sound_engine.cpp
 @@ -16,6 +16,9 @@
