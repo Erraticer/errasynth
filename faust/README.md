@@ -53,7 +53,9 @@ Faust 的 wasm 后端把**一部分数学函数留给宿主实现**，以 `env._
 | **factory**（本目录产物） | 随安装包发到 `<install>/Modules/<name>/` | 我们 |
 | **user** | `Documents\ErraSynth\Modules\<name>\` | 用户 |
 
-两处都是**一个模块一个文件夹**，里面装 `<name>.wasm` + `<name>.json`（+ 可选的 `<name>.png`）。
+两处都是**一个模块一个文件夹**，里面装 `<name>.wasm` + `<name>.json`，
+另有两张可选的图 —— **`<name>.png`**（画在卡片右侧的贴图槽里）或 **`<name>.back.png`**
+（铺满整张卡当皮肤，二选一），见 `AUTHORING.md` 的 2.3 / 2.4。
 装机/打包是**整目录 `cp -r`**，所以附属文件不会漏。
 
 **同名时 user 覆盖 factory** —— 用户可以拿自己的版本替换内置模块。UI 上分别标 `factory` / `user, overrides factory`。
