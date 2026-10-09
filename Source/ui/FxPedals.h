@@ -258,6 +258,7 @@ namespace fxpedals
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             auto socket = getLocalBounds().toFloat().reduced (0.5f);
 
             // A socket first, then the lamp inside it. The socket is what keeps
@@ -467,6 +468,7 @@ namespace fxpedals
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             auto r = getLocalBounds().reduced (1);
             if (r.getHeight() < 8)
                 return;
@@ -823,6 +825,7 @@ namespace fxpedals
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             // ---- neumorphic path --------------------------------------------
             if (neu::on())
             {
@@ -1371,6 +1374,7 @@ namespace fxpedals
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             auto full = getLocalBounds().toFloat().reduced (0.5f);
 
             if (neu::on())
@@ -1497,6 +1501,7 @@ namespace fxpedals
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             if (chain_.size() < 2)
                 return;
 

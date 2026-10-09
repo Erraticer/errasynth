@@ -92,6 +92,11 @@ namespace osui
         EngineView (ErraSynthAudioProcessor& p, Accent accent)
             : proc_ (p), accent_ (accent)
         {
+            // The plot layer, not a region: an EngineView is an EngineView wherever it
+            // is put down, so it carries its own tag and wins over whatever region
+            // it happens to sit in. That is what makes `sections.plots` reach the
+            // dock's envelope tiles and the sample editor with one word.
+            ostheme::tagSection (*this, ostheme::SectionId::plots);
             setInterceptsMouseClicks (false, false);
         }
 
@@ -104,6 +109,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             auto full = getLocalBounds().toFloat().reduced (0.5f);
 
             if (neu::on())
@@ -357,6 +363,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat();
                 if (isName)
                 {
@@ -481,6 +488,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             auto r = getLocalBounds().toFloat();
             g.setColour (osui::kPageBg.withAlpha (0.95f));
             g.fillRoundedRectangle (r, 4.0f);
@@ -607,6 +615,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             auto full = getLocalBounds().toFloat().reduced (0.5f);
             g.setColour (osui::kTextBg);
             g.fillRoundedRectangle (full, 2.5f);
@@ -2298,6 +2307,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
                 g.setColour (osui::kWidgetBg);
                 g.fillRoundedRectangle (r, 2.5f);
@@ -2722,6 +2732,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             EngineView::paint (g);
 
             // What the shape is made of on the left, how it is interpolated on the

@@ -1082,6 +1082,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             const auto r = getLocalBounds().toFloat().reduced (2.0f);
             const float h = juce::jlimit (8.0f, 14.0f, r.getHeight() * 0.5f);
             const auto track = juce::Rectangle<float> (r.getX(), r.getCentreY() - h * 0.5f,
@@ -1244,6 +1245,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             if (! hot_ || ! choosable_)
                 return;
 

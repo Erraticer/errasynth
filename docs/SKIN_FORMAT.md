@@ -229,8 +229,12 @@ inline const ThemeColour kBodyText { ThemeId::bodyText };   // 名字、写法�
 ### 3.2 未知键与版本
 
 - **未知键忽略**（前向兼容：新版本写的皮肤能被旧版本读，少几个颜色而已）
+- 未知的**节名**（`sections.<名>`）同样是忽略 + 计数，不是报错 —— 写在更新版本上的皮肤，
+  这一版读不了的那一节不该连带毁掉读得了的那些。契约见 `docs/SKIN_ECOSYSTEM.md` D4
 - `version` 比支持的高 ⇒ **拒绝整个文件**并保留当前皮肤，在 UI 上给一句原因。
   理由：新版本可能改了某个键的**含义**，那时静默忽略会画出一个"部分正确"的界面，比画不出来更难查
+- **反向一条**：新增一个可选段（`sections` 就是这样加的）**不升 `version`**。升了会让新皮肤在旧版本上
+  **整份**拒绝加载，用最粗的粒度解决最细的问题
 - `format` 不是 `erratheme` ⇒ 忽略该文件（将来 §8 的 `.vitalskin` 桥靠这一条分流）
 
 ### 3.3 `style` 段：形状半边（2026-10-09 加，实现与文档同时落地）
@@ -265,6 +269,62 @@ inline const ThemeColour kBodyText { ThemeId::bodyText };   // 名字、写法�
 `style` 是**皮肤字段而不是 `NeuStyle.h` 里的常量**，理由只有一个但足够：调这个值靠眼睛，
 写成数据就能"改 JSON → 重开窗口"迭代，写成常量每次都要重编三个目标。
 
+### 3.4 `sections` 段：同一张皮肤，按区域（2026-10-09 加）
+
+顶层 58 个槽是"整窗一个值"。那是调色板，不是**风格** ——
+"dock 沉进页面里，而卡片浮在它上面"这句话用 58 个全局颜色说不出来。`sections` 按区域说。
+
+```json
+"sections": {
+  "dock":  { "palette": { "background": "#d9e0ea" },
+             "style":   { "depth": 1.4 } },
+  "plots": { "style": { "shape": "flat" } }
+}
+```
+
+**骨架与顶层完全相同**（`palette` / `editor` / `accents` / `style`），语义是"在这一节里，
+这些键覆盖全局值"；**没写的键继承全局**（不是继承出厂）。解析器是同一份代码
+（`applyColours` / `applyStyle`），这是"读到的东西 = 写出来的东西"（D6）能成立的原因。
+
+**粒度 = 区域，12 节**（决定见 `docs/SKIN_ECOSYSTEM.md` D2）：
+
+| 节 | 是什么 |
+|---|---|
+| `bar` `tabs` | 顶栏（PresetBar）/ 页签条 |
+| `osc` `sample` `fx` `matrix` `modules` `ai` `rec` | 七个页签各自的页面 |
+| `dock` | 常驻的调制源 dock |
+| `keyboard` | MIDI 键盘 |
+| `plots` | **绘制层**，不是区域：全编辑器每一块绘图板（`EngineView`） |
+
+**为什么是区域而不是单个模块**：单个模块**已经能单独改色**（17 个 accent 对就是这条轴）。
+缺的是"这整块换个样子"。补 30 个模块级 section 不会换来新能力，只会在引擎每加一个模块时
+多一个要维护的键。`plots` 是唯一的例外，因为它是**层**而不是区域 —— 层嵌在区域里面，
+所以两者**组合**而不是二选一：dock 里的包络磁贴拿到的是 `plots`，包络磁贴之外的 dock 拿到 `dock`。
+
+#### ⚠ `sections` 的作用范围（已量化的边界，不是未知风险）
+
+**它到不了 `findColour` 那条路。** `LookAndFeel::findColour` 在 JUCE 里**不是虚函数**
+（`juce_LookAndFeel.h:162`，`const noexcept`），而 LAF 表里的颜色是在 `refresh()` 时由
+`ThemeColour` **当场解析成全局值**存下来的。同理，那 101 处构造期的
+`Component::setColour(...)` 也缓存了全局值。所以：
+
+| 能被 `sections` 影响 | 不能被影响 |
+|---|---|
+| 编辑器**自己绘制**的一切：读 `osui::kXxx` 的每一处 `paint`、`NeuStyle` 的全部原语 | 走 LAF `findColour` 的控件颜色（旋钮体、按钮底、下拉、文本框） |
+| 页面底 / 卡片面 / 绘图板 / 键盘键面 / dock / 顶栏 / 页签 | 构造期用 `setColour` 缓存下来的实例级颜色（101 处） |
+
+这不是取舍，是一条**分工**：accent 那 17 对管"每个模块是谁"，`sections` 管"每个区域长什么样"，
+而 gadget 的颜色停在全局那一层。要越过这条线，得给控件加一条"重新解析"的路（P4 的设计器
+正在做这件事：`refreshSkinColours()`），那是另一条独立的路。
+
+#### 怎么实现的（对照，因为最容易想错）
+
+**JUCE 父容器的 `paint()` 作用域不覆盖子控件** —— `paintEntireComponent` 先调 `paint()`
+再画子控件，所以"把整页包一层作用域"对页面的内容是**零作用**。因此作用域必须由**真正在画的那个
+控件**自己开，区域则靠 `sectionOf(component)` **沿父链**取最近一个带标记的祖先
+（标记是组件属性 `erraSection`，在 `ErraSynthEditor` 里按结构打一次）。
+作用域是 RAII，内层胜外层，所以 `plots` 能盖过它所在的区域。
+
 ---
 
 ## 4 装载、回落与优先级
@@ -298,6 +358,9 @@ Documents/ErraSynth/Skins/          ← erraSynthSkinsDir()，已存在、空的
   调用者**。
 - 内置默认**不**从这个目录读：默认值在 C++ 里（编译期就存在，坏文件影响不到）。同时用脚本从
   C++ 表生成一份 `resources/skins/default.erratheme` 随二进制发布，作用是**示例 + 文档**。
+  ⚠ 2026-10-09 实况：**写出侧已经有了**（`ostheme::writeFile`，写的就是读的那套键表，D6），
+  设计器的 SAVE / SAVE AS 走的正是它；但 `resources/skins/default.erratheme` **仍未生成**。
+  它现在是一条命令的事，却仍然没人跑 —— 记在这里，别当成"已经有了"。
 
 ### 5.1 顺带修掉的 bug：`"Vial"`
 

@@ -215,6 +215,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             const auto bar = barArea();
             const auto outline = bar.toFloat();
 

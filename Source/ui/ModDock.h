@@ -218,6 +218,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
                 const bool used = count_ > 0;
                 const bool neuOn = neu::on();
@@ -297,6 +298,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
                 const bool used = count_ > 0;
                 const bool neuOn = neu::on();

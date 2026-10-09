@@ -100,6 +100,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
                 // Pill, not a rounded rect: the corner radius is half the height,
                 // so the ends are true semicircles however tall the row gets.
@@ -402,6 +403,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 // Groups-as-content mode: this strip IS the group line, moved
                 // out of another strip's pills. Nothing else is drawn - there
                 // are no module tabs here, the labels are the whole widget.
@@ -1227,6 +1229,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             auto full = getLocalBounds().toFloat().reduced (0.5f);
 
             if (neu::on())

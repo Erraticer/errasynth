@@ -1043,6 +1043,7 @@ namespace osui
 
     void PresetBar::paint (juce::Graphics& g)
     {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
         g.fillAll (osui::kWidgetBg);
 
         // With neu there is no rule under the bar: a line is exactly the border
@@ -2252,6 +2253,7 @@ namespace osui
 
     void MatrixPage::paint (juce::Graphics& g)
     {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
         g.fillAll (osui::kPageBg);
 
         // the rule under the column strip: the one line the table needs
@@ -3089,6 +3091,7 @@ namespace osui
 
     void ModSourceDock::paint (juce::Graphics& g)
     {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
         if (neu::on())
         {
             // The dock stops being a darker band under a hairline. Both of those
@@ -3142,6 +3145,7 @@ ErraSynthSkinBootstrap::ErraSynthSkinBootstrap()
                           + "  radius=" + juce::String (ostheme::style().radius, 1)
                           + " depth=" + juce::String (ostheme::style().depth, 1)
                           + " shadow=" + juce::String (ostheme::style().shadow, 1)
+                          + " sections=" + juce::String (ostheme::sectionsInUse())
                           + "  " + loaded.detail);
 }
 
@@ -3170,6 +3174,18 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // only after they happen to open the menu that would have seeded it. Costs
     // one file check per session; see ensureFactoryPreset().
     ErraSynthAudioProcessor::ensureFactoryPreset();
+
+    ostheme::tagSection (keyboard_, ostheme::SectionId::keyboard);
+    ostheme::tagSection (dock_,     ostheme::SectionId::dock);
+    ostheme::tagSection (tabs_,     ostheme::SectionId::tabs);
+    ostheme::tagSection (bar_,      ostheme::SectionId::bar);
+    //  paint before its children paint.
+    //  the containers opening one for them, because JUCE closes a container's
+    //  actually drawing - the leaves open a scope from themselves rather than
+    //  Tagged once, here, and sectionOf() (Theme.h) walks up from whatever is
+    //  region it is in, and the only place that knows the structure is here.
+    //  A skin's `sections` block can only reach a component that can say which
+    // ---- which region each band is -----------------------------------------
 
     setLookAndFeel (&laf_);
 
@@ -3397,6 +3413,7 @@ void ErraSynthEditor::buildPages()
     if (auto* server = proc_.getControlServer())
     {
         aiPage_ = new osui::AiPage (proc_, *server);
+        ostheme::tagSection (*aiPage_,    ostheme::SectionId::ai);
         tabs_.addTab ("AI", osui::kPageBg, aiPage_, true);
     }
 
@@ -3411,6 +3428,7 @@ void ErraSynthEditor::buildPages()
     //  overlay, next to the other patch-wide controls.
     {
         auto* page = new osui::ModuleTrainPage (proc_);
+        ostheme::tagSection (*page,      ostheme::SectionId::osc);
         tabs_.addTab ("OSC", osui::kPageBg, page, true);
         trainPages_.push_back (page);
 
@@ -3520,6 +3538,7 @@ void ErraSynthEditor::buildPages()
                                    osui::metrics::kSamplePictureW,
                                    osui::ParamPanel::HeaderSide::Left);
 
+        ostheme::tagSection ((*samplePage_), ostheme::SectionId::sample);
         tabs_.addTab ("SAMPLE", osui::kPageBg, samplePage_, true);
 
         // Mirrors the train's old bookkeeping: the panel's switch, then every
@@ -3540,6 +3559,7 @@ void ErraSynthEditor::buildPages()
     //  twice. Every one of the ten effects is edited here, FILTER FX included.
     {
         auto* page = new osui::FxPedalsPage (proc_, nullptr);
+        ostheme::tagSection (*page,      ostheme::SectionId::fx);
         tabs_.addTab ("FX", osui::kPageBg, page, true);
         fxPedalPages_.push_back (page);
 
@@ -3550,6 +3570,7 @@ void ErraSynthEditor::buildPages()
     // ---- MODULATION MATRIX -------------------------------------------------
     {
         matrixPage_ = new osui::MatrixPage (proc_);
+        ostheme::tagSection (*matrixPage_, ostheme::SectionId::matrix);
         tabs_.addTab ("MATRIX", osui::kPageBg, matrixPage_, true);
         for (const auto& kv : proc_.engine().getControls())
             if (kv.first.compare (0, 11, "modulation_") == 0)
@@ -3603,6 +3624,7 @@ void ErraSynthEditor::buildPages()
     //  until something is loaded it is a wire, so the tab costs nothing when
     //  unused.
     modulesPage_ = new osui::UserModulesPage (proc_);
+    ostheme::tagSection ((*modulesPage_), ostheme::SectionId::modules);
     tabs_.addTab ("MODULES", osui::kPageBg, modulesPage_, true);
 
     // ---- REC ----------------------------------------------------------------
@@ -3613,6 +3635,7 @@ void ErraSynthEditor::buildPages()
     //  position, and the end of the strip is the only place a page can be added
     //  without moving the ones a user already knows the position of.
     recPage_ = new osui::RecordingPage (proc_);
+    ostheme::tagSection ((*recPage_),  ostheme::SectionId::rec);
     tabs_.addTab ("REC", osui::kPageBg, recPage_, true);
 }
 

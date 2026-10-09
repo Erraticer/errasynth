@@ -58,6 +58,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             if (tabs_.empty())
                 return;
 

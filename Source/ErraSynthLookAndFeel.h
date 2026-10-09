@@ -113,6 +113,7 @@ public:
                            float sliderPos, float rotaryStartAngle, float rotaryEndAngle,
                            juce::Slider& slider) override
     {
+        ostheme::SectionScope sectionScope (slider);   // this paint's region (Theme.h)
         const juce::Colour accent  = slider.findColour (juce::Slider::rotarySliderFillColourId);
         const juce::Colour accent2 = slider.findColour (juce::Slider::thumbColourId);
         const juce::Rectangle<float> area ((float) x, (float) y, (float) width, (float) height);
@@ -333,6 +334,7 @@ public:
                                bool shouldDrawButtonAsHighlighted,
                                bool shouldDrawButtonAsDown) override
     {
+        ostheme::SectionScope sectionScope (button);   // this paint's region (Theme.h)
         // ---- neumorphic path: pressed is the same object, lit from the other
         //      side. That is the only "state" the style can express, so it is
         //      what carries a press.
@@ -378,6 +380,7 @@ public:
     void drawTabButton (juce::TabBarButton& button, juce::Graphics& g,
                         bool isMouseOver, bool isMouseDown) override
     {
+        ostheme::SectionScope sectionScope (button);   // this paint's region (Theme.h)
         // ---- neumorphic path ------------------------------------------------
         //  The selected tab is the only raised thing in the bar; the bottom edge
         //  keeps its accent underline because that underline is the one piece of
@@ -441,6 +444,7 @@ public:
     void drawComboBox (juce::Graphics& g, int width, int height, bool,
                        int, int, int, int, juce::ComboBox& box) override
     {
+        ostheme::SectionScope sectionScope (box);   // this paint's region (Theme.h)
         const auto r = juce::Rectangle<float> (0.5f, 0.5f, (float) width - 1.0f, (float) height - 1.0f);
 
         if (osui::neu::on())
@@ -489,6 +493,7 @@ public:
     void fillTextEditorBackground (juce::Graphics& g, int width, int height,
                                    juce::TextEditor& ed) override
     {
+        ostheme::SectionScope sectionScope (ed);   // this paint's region (Theme.h)
         if (osui::neu::on())
         {
             osui::neu::inset (g,
@@ -504,6 +509,7 @@ public:
     void drawTextEditorOutline (juce::Graphics& g, int width, int height,
                                 juce::TextEditor& ed) override
     {
+        ostheme::SectionScope sectionScope (ed);   // this paint's region (Theme.h)
         // The groove's own rim is the edge. Drawing the stock outline on top of
         // it puts a hard line around a recess that has already been described
         // twice, and it is the line, not the recess, that then reads.

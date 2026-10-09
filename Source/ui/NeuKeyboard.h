@@ -40,6 +40,7 @@ namespace osui
                             bool isDown, bool isOver, juce::Colour lineColour,
                             juce::Colour textColour) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             if (! neu::on())
             {
                 juce::MidiKeyboardComponent::drawWhiteNote (midiNoteNumber, g, area, isDown, isOver,
@@ -104,6 +105,7 @@ namespace osui
         void drawBlackNote (int midiNoteNumber, juce::Graphics& g, juce::Rectangle<float> area,
                             bool isDown, bool isOver, juce::Colour noteFillColour) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             if (! neu::on())
             {
                 juce::MidiKeyboardComponent::drawBlackNote (midiNoteNumber, g, area, isDown, isOver,

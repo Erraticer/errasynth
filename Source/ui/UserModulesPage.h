@@ -256,6 +256,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             g.fillAll (osui::kPageBg);
 
             // The rack is a channel cut into the page, not a card floating on it.
@@ -372,6 +373,7 @@ namespace osui
             // only one definition of what a modulation band looks like.
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 juce::Slider::paint (g);
 
                 // The rectangle drawRotarySlider() was actually given, not this
@@ -798,6 +800,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 const auto r = getLocalBounds().toFloat().reduced (0.5f);
                 if (r.getWidth() < 4.0f || r.getHeight() < 4.0f)
                     return;
@@ -1202,6 +1205,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
 
                 // Two states, one shape. A draining card keeps the old outline
@@ -1558,6 +1562,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
 
                 // Faded fill and a dashed edge: this card is a placeholder, and

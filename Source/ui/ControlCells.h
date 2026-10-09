@@ -828,6 +828,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             publishGeometry();
 
             auto full = getLocalBounds().toFloat().reduced (0.5f);
@@ -1092,6 +1093,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             const bool global = quantizeBit (mask_, kQuantizeGlobalBit);
             juce::Colour on = global ? accent_.brighter (0.35f) : accent_;
             if (dropHot())

@@ -413,6 +413,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             // ---- neumorphic path --------------------------------------------
             //  The plate is the page's own colour and is read by its shading, not
             //  by a border or a darker header band. Somebody looking for the

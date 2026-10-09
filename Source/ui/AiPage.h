@@ -373,6 +373,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
         // The transcript is the page's largest surface, and under neu it is the
         // one big thing that is cut into the page rather than standing on it -
         // the same reading as every plot in the editor, for the same reason:
@@ -656,6 +657,7 @@ private:
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             const auto r = getLocalBounds();
             const auto head = r.withHeight (headH);
 
@@ -1070,6 +1072,7 @@ private:
     {
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             frosted::paint (g, getWidth(), getHeight(), 0, 0);
         }
     };
@@ -1140,6 +1143,7 @@ class ConnectionHint : public juce::Component
 public:
     void paint (juce::Graphics& g) override
     {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
         if (! hint_.shown)
             return;
 
@@ -1873,6 +1877,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
         g.fillAll (kPageBg);
     }
 
@@ -4089,6 +4094,7 @@ private:
         ThinkingDots() { setInterceptsMouseClicks (false, false); }
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             const float t = (float) juce::Time::getMillisecondCounterHiRes() / 170.0f;
             for (int i = 0; i < 3; ++i)
             {
