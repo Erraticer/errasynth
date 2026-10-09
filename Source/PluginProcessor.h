@@ -123,6 +123,19 @@ public:
     //  is known to load.
     static void ensureFactorySkin();
 
+    // ---- mascots ----
+    //  One example character, written into the user's own Mascots folder on
+    //  first run - the same shape as the two above, and for the same reason: an
+    //  empty folder teaches nobody the format, and a format nobody can see is a
+    //  format nobody uses.
+    //
+    //  It differs from the skin example in one way worth naming: that one copies
+    //  a file out of BinaryData, this one *draws* its frames - the built-in
+    //  vector character, rendered to PNG with the same geometry the editor draws
+    //  it with.  Shipping pre-made PNGs would be a second description of what
+    //  the character looks like, free to drift from the first.
+    static void ensureFactoryMascot();
+
     // ---- preset save ----
     //  Writes the live state out as a Vital preset (.vital, the engine's own
     //  writer), as the native .errasynth file - the same state document in

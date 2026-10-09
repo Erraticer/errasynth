@@ -6,6 +6,7 @@
 #include "FxpImporter.h"
 #include "FxpVitalConverter.h"
 #include "ui/UiSettings.h"
+#include "ui/MascotPack.h"      // kDefaultPackName - the factory character's folder
 #include "ai/AgentKnowledge.h"  // the user half of the AI's knowledge lives in Documents
 #include "FxpExporter.h"
 #include "Serum2Importer.h"
@@ -1205,14 +1206,22 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
 }
 
 // One folder per character, the same shape Modules uses.  Created with the rest
-// of the tree and otherwise left alone: nothing reads it yet - the character
-// this build ships is drawn in code, so there is no file to ship into it - but
-// an empty folder named after the feature is the only manual a user gets, and
-// it costs one mkdir to have it waiting there.
+// of the tree, and the shipped character is seeded from here - for the same
+// reason the shipped skin is seeded in erraSynthSkinsDir: every path that lists
+// characters comes through this function, which makes it the one place that can
+// guarantee the shipped example has had its chance to exist before anything
+// enumerates the folder.
+//
+// Reentrant by construction, not by luck - ensureFactoryMascot exchanges its
+// own once-only flag before it asks for this folder, so the inner call returns
+// immediately and this call then finds `dir` already resolved.
 const juce::File& ErraSynthAudioProcessor::erraSynthMascotsDir()
 {
     static juce::File dir;
     const juce::File f = erraSynthContentDir().getChildFile ("Mascots");
+
+    ensureFactoryMascot();
+
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
     return dir;
@@ -1846,6 +1855,210 @@ void ErraSynthAudioProcessor::ensureFactorySkin()
     // the plugin writes cannot drift: there is only one of them.
     target.replaceWithData (BinaryData::NeuLight_erratheme,
                             (size_t) BinaryData::NeuLight_errathemeSize);
+}
+
+namespace
+{
+    //  The stage the character is drawn into, in logical pixels: the 120x120
+    //  window reduced by 6 on each side, less the 20px BPM strip along the
+    //  bottom (ErraSynthEditor.cpp:24-26, 125-126).  A frame carries the stage
+    //  and nothing else - the panel and the readout belong to the window, not
+    //  to the character.
+    constexpr int kMascotStageW     = 108;
+    constexpr int kMascotStageH     = 88;
+    constexpr int kMascotStageScale = 2;      // frames are delivered at 2x
+
+    //  One frame's worth of geometry, character for character what
+    //  MascotBody::paint computes.  bodyW / bodyH / eyeH / ground / lift are in
+    //  logical units inside the stage.
+    void paintCharacter (juce::Graphics& g, float bodyW, float bodyH, float eyeH,
+                         float ground, float lift)
+    {
+        const float cx = (float) kMascotStageW * 0.5f;
+
+        // Feet first, so the body sits on them rather than over them.
+        g.setColour (osui::kAccentVoice.base.withAlpha (0.7f));
+        {
+            const float footW = bodyW * 0.26f;
+            const float footY = ground - lift - 2.5f;
+            g.fillRoundedRectangle (cx - bodyW * 0.30f - footW * 0.5f, footY, footW, 3.5f, 1.75f);
+            g.fillRoundedRectangle (cx + bodyW * 0.30f - footW * 0.5f, footY, footW, 3.5f, 1.75f);
+        }
+
+        const juce::Rectangle<float> body (cx - bodyW * 0.5f,
+                                           ground - lift - bodyH - 4.0f,
+                                           bodyW, bodyH);
+        g.setColour (osui::kAccentVoice.base);
+        g.fillRoundedRectangle (body, bodyW * 0.34f);
+
+        // The only expression there is: the eyes close as it lands.
+        const float eyeW = bodyW * 0.17f;
+        const float eyeY = body.getY() + bodyH * 0.30f;
+        g.setColour (osui::kPageBg);
+        g.fillRoundedRectangle (cx - bodyW * 0.20f - eyeW * 0.5f, eyeY, eyeW, eyeH, eyeW * 0.5f);
+        g.fillRoundedRectangle (cx + bodyW * 0.20f - eyeW * 0.5f, eyeY, eyeW, eyeH, eyeW * 0.5f);
+    }
+
+    //  The two motions, again straight off the vector version: one beat of sine
+    //  for the jump (zero on the beat, one halfway through) and a slow 3.5%
+    //  breath for the idle.  hop / breath is the only thing that differs between
+    //  the frames of a clip.
+    void paintActiveFrame (juce::Graphics& g, float hop)
+    {
+        const float bodyH = (float) kMascotStageH * 0.46f * (0.86f + 0.20f * hop);
+
+        paintCharacter (g,
+                        (float) kMascotStageW * 0.42f * (1.0f + 0.16f * (1.0f - hop)),
+                        bodyH,
+                        bodyH * (0.09f + 0.17f * (1.0f - hop)),
+                        (float) kMascotStageH - 5.0f,
+                        hop * 10.0f);
+    }
+
+    void paintIdleFrame (juce::Graphics& g, float breath)
+    {
+        const float bodyH = (float) kMascotStageH * 0.46f * 0.86f * breath;
+
+        paintCharacter (g,
+                        (float) kMascotStageW * 0.42f * 1.16f,
+                        bodyH,
+                        bodyH * 0.19f,
+                        (float) kMascotStageH - 5.0f,
+                        0.0f);
+    }
+
+    //  Writes frames + manifest into `packDir`.  Best effort: a folder that
+    //  cannot be created is left alone, and the built-in drawing covers for it
+    //  (see MascotBody), which is why nothing here reports a failure the caller
+    //  would have to decide about.
+    void writeCharacterPack (const juce::File& packDir)
+    {
+        if (! packDir.isDirectory() && packDir.createDirectory().failed())
+            return;
+
+        const int pxW = kMascotStageW * kMascotStageScale;
+        const int pxH = kMascotStageH * kMascotStageScale;
+
+        struct StateJob { const char* dirName; int frames; bool active; };
+
+        for (const StateJob job : { StateJob { "active", 8, true },
+                                    StateJob { "idle",   8, false } })
+        {
+            const juce::File stateDir = packDir.getChildFile (job.dirName);
+
+            if (! stateDir.isDirectory() && stateDir.createDirectory().failed())
+                continue;
+
+            juce::PNGImageFormat png;
+
+            for (int i = 0; i < job.frames; ++i)
+            {
+                //  Frame *centres*, not frame starts.  Sampling at i/n would put
+                //  the first frame exactly on the beat and the last one exactly
+                //  on the next beat, so the clip would spend two frames at the
+                //  bottom of the jump and none at the top.
+                const double phase = ((double) i + 0.5) / (double) job.frames;
+
+                juce::Image img (juce::Image::ARGB, pxW, pxH, true);
+
+                {
+                    juce::Graphics g (img);
+
+                    //  Drawn in logical units through one transform, so the
+                    //  geometry above is exactly the geometry the editor draws.
+                    g.addTransform (juce::AffineTransform::scale ((float) kMascotStageScale));
+
+                    if (job.active)
+                        paintActiveFrame (g, std::sin ((float) phase
+                                                       * juce::MathConstants<float>::pi));
+                    else
+                        paintIdleFrame (g, 1.0f + 0.035f * std::sin ((float) phase
+                                                                     * juce::MathConstants<float>::twoPi));
+                }
+
+                const juce::File out = stateDir.getChildFile (
+                                           juce::String (i).paddedLeft ('0', 2) + ".png");
+
+                if (auto stream = std::unique_ptr<juce::FileOutputStream> (out.createOutputStream()))
+                    png.writeImageToStream (img, *stream);
+            }
+        }
+
+        //  The manifest.  This file is the one thing a user copies when they
+        //  make their own character, so it is written out indented, with the
+        //  keys spelled the way docs/MASCOT_FORMAT.md spells them - an example
+        //  a human can read is the whole point of seeding one at all.
+        juce::Array<juce::var> canvas;
+        canvas.add (kMascotStageW);
+        canvas.add (kMascotStageH);
+
+        juce::DynamicObject::Ptr activeClip = new juce::DynamicObject();
+        activeClip->setProperty ("dir", "active");
+        {
+            juce::DynamicObject::Ptr loop = new juce::DynamicObject();
+            loop->setProperty ("unit", "beats");
+            loop->setProperty ("value", 1);
+            activeClip->setProperty ("loop", juce::var (loop.get()));
+        }
+
+        juce::DynamicObject::Ptr idleClip = new juce::DynamicObject();
+        idleClip->setProperty ("dir", "idle");
+        {
+            juce::DynamicObject::Ptr loop = new juce::DynamicObject();
+            loop->setProperty ("unit", "seconds");
+            loop->setProperty ("value", 2.6);
+            idleClip->setProperty ("loop", juce::var (loop.get()));
+        }
+
+        juce::DynamicObject::Ptr states = new juce::DynamicObject();
+        states->setProperty ("active", juce::var (activeClip.get()));
+        states->setProperty ("idle",   juce::var (idleClip.get()));
+
+        juce::DynamicObject::Ptr root = new juce::DynamicObject();
+        root->setProperty ("format", "erramascot");
+        root->setProperty ("version", 1);
+        root->setProperty ("name", "Default");
+        root->setProperty ("author", "ErraSynth");
+        root->setProperty ("description",
+                           "The shipped character: the built-in drawing, baked into frames. "
+                           "Copy this folder to make your own. See docs/MASCOT_FORMAT.md.");
+        root->setProperty ("canvas", juce::var (canvas));
+        root->setProperty ("states", juce::var (states.get()));
+
+        packDir.getChildFile ("mascot.json")
+               .replaceWithText (juce::JSON::toString (juce::var (root.get()), false) + "\n");
+    }
+} // namespace
+
+void ErraSynthAudioProcessor::ensureFactoryMascot()
+{
+    // Once per session, and for the same reason the other two are: the answer
+    // can only change if the user empties the folder while the plugin is
+    // loaded, and re-arming on the next load is soon enough.  The flag is
+    // exchanged *first*, because erraSynthMascotsDir() calls back in here.
+    static std::atomic<bool> done { false };
+    if (done.exchange (true))
+        return;
+
+    const juce::File dir = erraSynthMascotsDir();
+
+    //  Any character folder at all means the folder is in use - a user who drew
+    //  one, or renamed ours, owns it and does not need seeding.  This is also
+    //  what makes deleting the shipped character a real deletion rather than
+    //  something that comes back next launch.
+    {
+        juce::Array<juce::File> existing;
+        if (dir.isDirectory())
+            dir.findChildFiles (existing, juce::File::findDirectories, false);
+
+        if (! existing.isEmpty())
+            return;
+    }
+
+    if (! dir.isDirectory() && dir.createDirectory().failed())
+        return;
+
+    writeCharacterPack (dir.getChildFile (osui::mascot::kDefaultPackName));
 }
 
 bool ErraSynthAudioProcessor::savePreset (const juce::File& f){

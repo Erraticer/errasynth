@@ -10,6 +10,7 @@
 #include "ErraSynthLookAndFeel.h"
 #include "ErraSynthTheme.h"
 #include "ImportReportPanel.h"
+#include "MascotPack.h"
 #include "ModDock.h"
 #include "ModuleTrain.h"
 #include "NeuKeyboard.h"
@@ -210,6 +211,20 @@ namespace osui
     private:
         void timerCallback() override;
         juce::Rectangle<int> closeButtonArea() const;
+
+        //  The character on screen, and where it came from.  A name with no
+        //  folder, or a folder that will not load, leaves pack_ invalid and the
+        //  reason in packError_ - paint() then draws the built-in character
+        //  rather than an empty window.  That branch is the fallback, not a
+        //  path anything normal takes: the shipped character is seeded as a
+        //  pack on first run (ErraSynthAudioProcessor::ensureFactoryMascot).
+        void loadCharacter (const juce::String& name);
+        void selectCharacter (const juce::String& name);
+        void paintPack (juce::Graphics&, juce::Rectangle<int> stage);
+        void paintVector (juce::Graphics&, juce::Rectangle<int> stage);
+
+        osui::mascot::Pack pack_;
+        juce::String       packError_;
 
         ErraSynthAudioProcessor& proc_;
         // An impossible position, so the first tick already reads as movement

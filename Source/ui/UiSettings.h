@@ -339,6 +339,21 @@ namespace osui
             mascotX_ = x; mascotY_ = y; save();
         }
 
+        // ---- which character the mascot window shows ------------------------
+        //  Stored by *name* rather than by path, for the same reason the skin
+        //  is: a character lives in one fixed folder (Documents/ErraSynth/
+        //  Mascots), and a stored absolute path would break the first time that
+        //  folder moved or the machine changed.  "Default" is the shipped
+        //  character, and it is also what an absent key reads as - so a
+        //  settings file written before characters existed keeps the one it had.
+        juce::String mascotName() const { return mascotName_; }
+
+        void setMascotName (const juce::String& s)
+        {
+            if (s == mascotName_) return;
+            mascotName_ = s; save();
+        }
+
     private:
         UiSettings() { load(); }
 
@@ -458,6 +473,8 @@ namespace osui
                 mascotX_ = (int) obj->getProperty ("mascotX");
             if (obj->hasProperty ("mascotY"))
                 mascotY_ = (int) obj->getProperty ("mascotY");
+            if (obj->hasProperty ("mascotName"))
+                mascotName_ = obj->getProperty ("mascotName").toString();
         }
 
         void save() const
@@ -504,6 +521,7 @@ namespace osui
             obj->setProperty ("mascotOn", mascotOn_);
             obj->setProperty ("mascotX", mascotX_);
             obj->setProperty ("mascotY", mascotY_);
+            obj->setProperty ("mascotName", mascotName_);
 
             const juce::File f = file();
             f.getParentDirectory().createDirectory();
@@ -539,5 +557,6 @@ namespace osui
         bool mascotOn_ = true;
         int mascotX_ = -1;      // negative = never placed; the window decides
         int mascotY_ = -1;
+        juce::String mascotName_ { "Default" };   // the shipped character's folder
     };
 }

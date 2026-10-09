@@ -24,6 +24,10 @@ namespace osui
         constexpr int kMascotSize = 120;    // the window, square
         constexpr int kCloseBox   = 16;     // the x, top-right, hover only
         constexpr int kBpmStrip   = 20;     // the readout along the bottom
+        // Item ids in the mascot's right-click menu. 1 and 2 are the two commands
+        // this menu shipped with; the character list starts well clear of them
+        // because its ids are an index plus this base.
+        constexpr int kCharacterItemBase = 100;
 
         // Where a window with no remembered place goes: inside the bottom-right
         // of the primary display, clear of the taskbar and inset from the corner
@@ -43,6 +47,13 @@ namespace osui
         // takes focus while someone is playing a MIDI keyboard swallows the
         // notes they are playing, and this one is up the entire time.
         setWantsKeyboardFocus (false);
+
+        // The character the user last chose.  A name that is no longer on disk
+        // is not an error here either: loadCharacter leaves the pack empty and
+        // the built-in drawing covers for it, which is the right answer for a
+        // folder someone deleted between two sessions.
+        loadCharacter (osui::UiSettings::get().mascotName());
+
         startTimerHz (30);
     }
 
@@ -54,6 +65,44 @@ namespace osui
     juce::Rectangle<int> MascotBody::closeButtonArea() const
     {
         return { getWidth() - kCloseBox - 5, 5, kCloseBox, kCloseBox };
+    }
+
+    //  Points the window at a character.  Deliberately silent about a name with
+    //  no folder: "Default" with nothing on disk is a legal state - it means the
+    //  built-in drawing - and the pack the user last picked can be deleted
+    //  between two sessions without either of those being a problem to report.
+    void MascotBody::loadCharacter (const juce::String& name)
+    {
+        pack_ = osui::mascot::Pack();
+        packError_.clear();
+
+        const juce::File dir =
+            ErraSynthAudioProcessor::erraSynthMascotsDir().getChildFile (name);
+
+        if (! dir.isDirectory())
+            return;
+
+        if (! osui::mascot::loadPack (dir, pack_))
+            packError_ = pack_.error;
+    }
+
+    void MascotBody::selectCharacter (const juce::String& name)
+    {
+        if (name.isEmpty())
+            return;
+
+        osui::UiSettings::get().setMascotName (name);
+        loadCharacter (name);
+        repaint();
+
+        //  A pack that is there but will not load gets said out loud rather than
+        //  silently drawn as the built-in character: "I picked mine and nothing
+        //  happened" is the one outcome that tells the author nothing about what
+        //  is wrong with their folder.
+        if (packError_.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                    "Character: " + name,
+                                                    packError_, "OK", this);
     }
 
     void MascotBody::timerCallback()
@@ -80,7 +129,10 @@ namespace osui
             // Free-running while stopped, and deliberately not tied to the bpm:
             // with the transport stopped there is no beat to be on, and a breath
             // locked to a stopped clock would read as broken rather than idle.
-            idlePhase_ = std::fmod (idlePhase_ + 1.0 / 30.0 / 2.6, 1.0);
+            // The period comes from the pack (2.6 s when it does not say, or
+            // when there is no pack) - it is a property of the animation, not of
+            // this window.
+            idlePhase_ = std::fmod (idlePhase_ + 1.0 / 30.0 / pack_.idleLoopSeconds(), 1.0);
         }
 
         // A screenshot can only say where the character is. It cannot say which
@@ -125,6 +177,73 @@ namespace osui
         auto stage = getLocalBounds().reduced (6, 6);
         auto readout = stage.removeFromBottom (kBpmStrip);
 
+        // The character: the user's frames when there is a pack, and the
+        // built-in drawing when there is not.  Since the shipped character is
+        // seeded as a pack on first run, the vector branch is the one that runs
+        // when a pack is missing, unreadable, or the whole Mascots folder has
+        // been emptied - which is why it is kept rather than deleted: a window
+        // with nothing in it reads as a crash, and this reads as the character
+        // the plugin shipped with.
+        if (pack_.isValid())
+            paintPack (g, stage);
+        else
+            paintVector (g, stage);
+
+        // The readout. It is here because "the synth can read the host's tempo"
+        // is otherwise a claim rather than an observation - this makes it a
+        // number you can watch move when you drag the tempo in the host.
+        const double bpm = proc_.uiBpm();
+        g.setColour (osui::kBody.withAlpha (0.7f));
+        g.setFont (osui::labelFont (10.5f));
+        g.drawText (bpm > 0.0 ? juce::String (bpm, 1) + " BPM" : juce::String ("no host"),
+                    readout, juce::Justification::centred);
+
+        // The close affordance, and only while the pointer is in the window: a
+        // permanent x on a character would make it a dialog about a character.
+        if (closeHot_)
+        {
+            const auto box = closeButtonArea().toFloat();
+            g.setColour (osui::kPageBg.withAlpha (0.85f));
+            g.fillRoundedRectangle (box, 4.0f);
+            g.setColour (osui::kBody);
+            g.drawLine (box.getX() + 5.0f, box.getY() + 5.0f,
+                        box.getRight() - 5.0f, box.getBottom() - 5.0f, 1.5f);
+            g.drawLine (box.getRight() - 5.0f, box.getY() + 5.0f,
+                        box.getX() + 5.0f, box.getBottom() - 5.0f, 1.5f);
+        }
+    }
+
+    //  The user's frames.  Nothing here moves, scales or deforms the picture: it
+    //  picks one and draws it.  The jump, the squash and the blink are all in
+    //  the frames, which is the point of the format - an engine that animated as
+    //  well would be animating twice (docs/MASCOT_FORMAT.md 8).
+    void MascotBody::paintPack (juce::Graphics& g, juce::Rectangle<int> stage)
+    {
+        const auto state = moving_ ? osui::mascot::State::active
+                                   : osui::mascot::State::idle;
+        const auto& clip = pack_.clipFor (state);
+
+        if (clip.isEmpty())
+            return;
+
+        const int idx = pack_.frameIndexFor (state, moving_ ? beatPhase_ : idlePhase_);
+
+        //  Centred rather than stretched: a frame is drawn at the aspect its
+        //  author made it at, so a canvas that is not exactly this window's
+        //  108x88 is letterboxed instead of squashed.  The canvas still decides
+        //  how much of the stage the character fills, because the frames are
+        //  sized against it.
+        g.drawImage (clip.frames.getReference (idx), stage.toFloat(),
+                     juce::RectanglePlacement::centred);
+    }
+
+    //  The built-in character, kept as the fallback.  This is the drawing the
+    //  plugin shipped before a character could be a folder, and its motion is
+    //  what the Default pack was baked from
+    //  (ErraSynthAudioProcessor::ensureFactoryMascot) - the two look the same on
+    //  purpose.
+    void MascotBody::paintVector (juce::Graphics& g, juce::Rectangle<int> stage)
+    {
         // One beat of sine: zero at the beat itself and one halfway through.
         // That is the shape of a step - down on the beat, up between beats.
         const float hop = moving_
@@ -167,29 +286,6 @@ namespace osui
         g.setColour (osui::kPageBg);
         g.fillRoundedRectangle (cx - bodyW * 0.20f - eyeW * 0.5f, eyeY, eyeW, eyeH, eyeW * 0.5f);
         g.fillRoundedRectangle (cx + bodyW * 0.20f - eyeW * 0.5f, eyeY, eyeW, eyeH, eyeW * 0.5f);
-
-        // The readout. It is here because "the synth can read the host's tempo"
-        // is otherwise a claim rather than an observation - this makes it a
-        // number you can watch move when you drag the tempo in the host.
-        const double bpm = proc_.uiBpm();
-        g.setColour (osui::kBody.withAlpha (0.7f));
-        g.setFont (osui::labelFont (10.5f));
-        g.drawText (bpm > 0.0 ? juce::String (bpm, 1) + " BPM" : juce::String ("no host"),
-                    readout, juce::Justification::centred);
-
-        // The close affordance, and only while the pointer is in the window: a
-        // permanent x on a character would make it a dialog about a character.
-        if (closeHot_)
-        {
-            const auto box = closeButtonArea().toFloat();
-            g.setColour (osui::kPageBg.withAlpha (0.85f));
-            g.fillRoundedRectangle (box, 4.0f);
-            g.setColour (osui::kBody);
-            g.drawLine (box.getX() + 5.0f, box.getY() + 5.0f,
-                        box.getRight() - 5.0f, box.getBottom() - 5.0f, 1.5f);
-            g.drawLine (box.getRight() - 5.0f, box.getY() + 5.0f,
-                        box.getX() + 5.0f, box.getBottom() - 5.0f, 1.5f);
-        }
     }
 
     void MascotBody::mouseDown (const juce::MouseEvent& e)
@@ -235,18 +331,53 @@ namespace osui
             // would move.
             juce::PopupMenu menu;
             menu.addItem (1, "Put it back");
+
+            // The list is read off disk every time the menu opens, so a folder
+            // dropped in while the plugin is running appears without a restart -
+            // the same rule the skin menu follows, and cheaper here, because
+            // nothing has to be rebuilt to apply the choice.
+            //
+            // The names are *captured* rather than re-listed in the callback: the
+            // folder can change between opening the menu and clicking an item,
+            // and an index into a list that moved is a click on the wrong
+            // character.
+            const auto names = osui::mascot::packNames (
+                                   ErraSynthAudioProcessor::erraSynthMascotsDir());
+            const auto current = osui::UiSettings::get().mascotName();
+
+            juce::PopupMenu characters;
+
+            for (int i = 0; i < names.size(); ++i)
+                characters.addItem (kCharacterItemBase + i, names[i], true,
+                                    names[i] == current);
+
+            menu.addSubMenu ("Character", characters);
             menu.addItem (2, "Hide the mascot");
 
             juce::Component::SafePointer<MascotBody> safe (this);
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
-                                [safe] (int result)
+                                [safe, names] (int result)
                                 {
                                     if (safe == nullptr)
                                         return;
-                                    if (result == 1 && safe->onResetPosition != nullptr)
-                                        safe->onResetPosition();
-                                    else if (result == 2 && safe->onCloseRequest != nullptr)
-                                        safe->onCloseRequest();
+
+                                    if (result == 1)
+                                    {
+                                        if (safe->onResetPosition != nullptr)
+                                            safe->onResetPosition();
+                                    }
+                                    else if (result == 2)
+                                    {
+                                        if (safe->onCloseRequest != nullptr)
+                                            safe->onCloseRequest();
+                                    }
+                                    else if (result >= kCharacterItemBase)
+                                    {
+                                        const int idx = result - kCharacterItemBase;
+
+                                        if (idx >= 0 && idx < names.size())
+                                            safe->selectCharacter (names[idx]);
+                                    }
                                 });
             return;
         }
