@@ -2028,6 +2028,62 @@ namespace
         packDir.getChildFile ("mascot.json")
                .replaceWithText (juce::JSON::toString (juce::var (root.get()), false) + "\n");
     }
+
+    //  The manual, written next to the characters.  Not compiled in and not
+    //  shown in a dialog: the user who wants to make a character is already
+    //  going to be looking at this folder, and a folder with nothing in it
+    //  teaches nobody anything.  Kept short enough to read in one screen -
+    //  the long version is docs/MASCOT_AUTHORING.md, which only the source
+    //  tree has.
+    const char* const kMascotReadmeText = R"MASCOT(ErraSynth  ——  自己做一个小人（mascot）
+
+这个文件夹里，每个子文件夹就是一个小人。插件自带的是 Default。
+（把 Default 删掉，小人会回到内置的那个，而且不会自己长回来。）
+
+换小人：右键点小人，选 Character，再选一个。不用重启。
+
+
+【自己做】
+
+1. 把 Default 整个复制一份，改成你想要的名字。
+   文件夹名就是菜单里显示的名字。
+
+2. 画一套帧，替换里面的 PNG：
+
+   尺寸   画布 216 x 176 像素，透明背景
+          角色宽 <= 112、高 <= 116
+          落地那一帧，脚底离画布底边 8 像素
+
+   命名   00.png  01.png  02.png  …
+          扩展名之前必须全是数字，否则会被忽略
+
+   active\   播放中 —— 跟着拍子跳，通常 8 张
+   idle\     停着时 —— 慢慢呼吸，这个文件夹必须有
+             （只做 idle 也能跑：播放时也用它的图）
+
+3. 放回这个文件夹，右键切换，当场生效。
+
+mascot.json 不用动。里面的 "name" 改了，菜单就显示那个名字。
+
+
+【两点容易踩的】
+
+· 画布不是正方形（108 x 88），因为窗口底部有一条 BPM 字条。
+  按方图导出不会报错，但左右会留空，角色显得小。
+
+· 跳跃要画进帧里 —— 引擎不帮你抬、不帮你变形，它只负责挑第几张。
+  你画成什么样，它就跑成什么样。
+)MASCOT";
+
+    void writeMascotReadme (const juce::File& rootDir)
+    {
+        const juce::File readme = rootDir.getChildFile ("README.txt");
+
+        if (readme.existsAsFile())
+            return;
+
+        readme.replaceWithText (juce::String::fromUTF8 (kMascotReadmeText));
+    }
 } // namespace
 
 void ErraSynthAudioProcessor::ensureFactoryMascot()
@@ -2042,21 +2098,27 @@ void ErraSynthAudioProcessor::ensureFactoryMascot()
 
     const juce::File dir = erraSynthMascotsDir();
 
+    if (! dir.isDirectory() && dir.createDirectory().failed())
+        return;
+
+    //  The readme goes down before the "is this library in use" test below, and
+    //  that is deliberate: it is for whoever opens this folder, and the user who
+    //  has already drawn a character is exactly the one who might come back to
+    //  it for a detail.  It is also the one thing here that *is* restored - a
+    //  missing manual is a missing manual, not a statement about the library.
+    writeMascotReadme (dir);
+
     //  Any character folder at all means the folder is in use - a user who drew
     //  one, or renamed ours, owns it and does not need seeding.  This is also
     //  what makes deleting the shipped character a real deletion rather than
     //  something that comes back next launch.
     {
         juce::Array<juce::File> existing;
-        if (dir.isDirectory())
-            dir.findChildFiles (existing, juce::File::findDirectories, false);
+        dir.findChildFiles (existing, juce::File::findDirectories, false);
 
         if (! existing.isEmpty())
             return;
     }
-
-    if (! dir.isDirectory() && dir.createDirectory().failed())
-        return;
 
     writeCharacterPack (dir.getChildFile (osui::mascot::kDefaultPackName));
 }
