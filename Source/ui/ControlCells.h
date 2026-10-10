@@ -1226,24 +1226,61 @@ namespace osui
             const float corner = pill.getHeight() * 0.5f;
 
             // ---- neumorphic path --------------------------------------------
-            //  A groove with the word cut into it, filled with the module's own
-            //  colour when the switch is on. The information is the pill's; the
-            //  lighting is reversed, so a live switch reads as pressed in rather
-            //  than as something lying on the panel.
+            //  A switch is a small mark, not a slab of colour.
+            //
+            //  It used to be a full-cell rounded slab carrying the word On/Off,
+            //  which made it the same drawing as the lit segment of a chooser:
+            //  both are a filled rounded rectangle in the accent. That is the
+            //  one thing on this page a switch must not look like - "which of
+            //  these three" and "is this on" are different questions, and the
+            //  eye was being asked to tell them apart by width alone. Measured
+            //  on the OSC page, the On slab is 35x25 logical against the lit
+            //  WAVETABLE segment's 82x33; side by side in one row (MIDI TRACK
+            //  next to QUANT's key preview) they read as one family.
+            //
+            //  A square with a tick in it is the two things a chooser can never
+            //  be, and the size is capped rather than derived from the cell, so
+            //  a switch in a settled row, one in a group row and one in the
+            //  dock all read as the same control at the same weight.
             if (neu::on())
             {
-                juce::Colour fill = on ? accent_ : osui::kWidgetBg;
-                if (dropHot())
-                    fill = fill.brighter (0.10f);
+                const float side = juce::jmin (r.getWidth(), r.getHeight());
+                const float boxSide = juce::jlimit (14.0f, 26.0f, side * 0.62f);
+                const auto box = juce::Rectangle<float> (boxSide, boxSide)
+                                     .withCentre (r.toFloat().getCentre());
+                const float boxCorner = boxSide * 0.30f;
 
-                neu::inset (g, pill, corner, fill, 0.45f);
-
-                const juce::String word = stateWord (on);
-                if (word.isNotEmpty())
+                if (on)
                 {
-                    g.setColour (on ? juce::Colours::white : osui::kBodyText);
-                    g.setFont (osui::labelFont (juce::jmin (11.0f, pill.getHeight() * 0.62f)));
-                    g.drawFittedText (word, pill.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                    juce::Colour fill = accent_;
+                    if (dropHot())
+                        fill = fill.brighter (0.10f);
+
+                    neu::raised (g, box, boxCorner, fill, 0.5f);
+
+                    // The tick, stroked rather than set in a font: it has to
+                    // scale with the box, and a glyph would need a font size
+                    // that lands on a whole pixel at every one of them.
+                    const float s = boxSide;
+                    juce::Path tick;
+                    tick.startNewSubPath (box.getX() + s * 0.27f, box.getY() + s * 0.52f);
+                    tick.lineTo (box.getX() + s * 0.43f, box.getY() + s * 0.69f);
+                    tick.lineTo (box.getX() + s * 0.75f, box.getY() + s * 0.31f);
+                    g.setColour (juce::Colours::white);
+                    g.strokePath (tick, juce::PathStrokeType (juce::jmax (1.6f, s * 0.115f),
+                                                              juce::PathStrokeType::curved,
+                                                              juce::PathStrokeType::rounded));
+                }
+                else
+                {
+                    // The empty socket, so an off switch still reads as a
+                    // control rather than as a smudge - the same argument the
+                    // LED sockets are drawn with (insetDisc is its round twin).
+                    juce::Colour well = osui::kWidgetBg;
+                    if (dropHot())
+                        well = well.brighter (0.06f);
+
+                    neu::inset (g, box, boxCorner, well, 0.45f);
                 }
 
                 moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());

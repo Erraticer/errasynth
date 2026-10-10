@@ -110,12 +110,24 @@ namespace osui
                 // text on nothing. Three outlined boxes side by side read as a
                 // segmented control - a strip you scan - whereas one lit pill
                 // among quiet labels reads as a choice that was made.
+                //
+                // Under neu the outline goes and the fill becomes a raised
+                // block: the same treatment paintGroups() and paintPill() give
+                // a chosen tab, so a name chip, a router chip and a group
+                // segment are all one drawing with one meaning. The language
+                // has no outlines (NeuStyle.h) - a border is neither a shape
+                // nor a colour, which is what the whole style is made of.
                 if (selected_)
                 {
-                    g.setColour (accent_.withAlpha (0.22f));
-                    g.fillRoundedRectangle (r, pill);
-                    g.setColour (accent_.withAlpha (0.80f));
-                    g.drawRoundedRectangle (r, pill, 1.0f);
+                    if (neu::on())
+                        neu::raised (g, r, pill, accent_.withAlpha (0.22f), 0.6f);
+                    else
+                    {
+                        g.setColour (accent_.withAlpha (0.22f));
+                        g.fillRoundedRectangle (r, pill);
+                        g.setColour (accent_.withAlpha (0.80f));
+                        g.drawRoundedRectangle (r, pill, 1.0f);
+                    }
                 }
 
                 auto textArea = r;
@@ -481,17 +493,32 @@ namespace osui
                 auto body = labelRow.toFloat().reduced (1.0f, 0.0f);
                 const float pill = body.getHeight() * 0.5f;
 
-                // An inactive tab carries no fill at all: only the active one
-                // is a body, and the other is a label waiting to be picked.
-                // Filling both is what made the pair read as a segmented
-                // control rather than as a choice.
-                if (active)
+                if (neu::on())
                 {
-                    g.setColour (accent_.withAlpha (on ? 0.24f : 0.08f));
-                    g.fillRoundedRectangle (body, pill);
+                    // The chosen tab is a block standing out of the surface,
+                    // and the others are nothing at all - this language has no
+                    // outlines (NeuStyle.h), and the row already sits in its
+                    // own groove where there is one. The same pair of
+                    // primitives paintGroups() uses, so the two rows of pills a
+                    // column can show cannot drift apart.
+                    if (active)
+                        neu::raised (g, body.reduced (0.5f), pill,
+                                     accent_.withAlpha (on ? 0.30f : 0.18f), 0.7f);
                 }
-                g.setColour (accent_.withAlpha (active ? 0.80f : 0.25f));
-                g.drawRoundedRectangle (body, pill, 1.0f);
+                else
+                {
+                    // An inactive tab carries no fill at all: only the active
+                    // one is a body, and the other is a label waiting to be
+                    // picked. Filling both is what made the pair read as a
+                    // segmented control rather than as a choice.
+                    if (active)
+                    {
+                        g.setColour (accent_.withAlpha (on ? 0.24f : 0.08f));
+                        g.fillRoundedRectangle (body, pill);
+                    }
+                    g.setColour (accent_.withAlpha (active ? 0.80f : 0.25f));
+                    g.drawRoundedRectangle (body, pill, 1.0f);
+                }
 
                 // The dot is the module's power: filled when the module is in
                 // the sound, a hollow circle when it is switched out. A group
@@ -589,8 +616,23 @@ namespace osui
                     return;
 
                 auto track = row.toFloat();
-                g.setColour (accent_.withAlpha (0.10f));
-                g.fillRoundedRectangle (track, track.getHeight() * 0.5f);
+                const float corner = track.getHeight() * 0.5f;
+
+                // The groove the segments sit in, and the block that stands out
+                // of it. Under neu both are drawn with the same two lighting
+                // primitives every other recess and ledge on the page uses
+                // (NeuStyle.h), so a chooser reads as cut into the surface like
+                // the wells and sockets beside it rather than as a flat wash of
+                // accent - which is what it was, and what made it the fourth
+                // way of saying "one of these" on one page. Flat keeps the wash
+                // it always had, to the pixel.
+                if (neu::on())
+                    neu::inset (g, track, corner, osui::kWidgetBg, 0.45f);
+                else
+                {
+                    g.setColour (accent_.withAlpha (0.10f));
+                    g.fillRoundedRectangle (track, corner);
+                }
 
                 const int n = juce::jmax (1, (int) groups_.size());
                 const int w = row.getWidth() / n;
@@ -602,9 +644,16 @@ namespace osui
                     const bool lit = i == groupActive_;
                     if (lit)
                     {
-                        g.setColour (accent_.withAlpha (0.30f));
-                        g.fillRoundedRectangle (seg.toFloat().reduced (0.5f),
-                                                seg.getHeight() * 0.5f);
+                        if (neu::on())
+                            neu::raised (g, seg.toFloat().reduced (0.5f),
+                                         seg.getHeight() * 0.5f,
+                                         accent_.withAlpha (0.30f), 0.55f);
+                        else
+                        {
+                            g.setColour (accent_.withAlpha (0.30f));
+                            g.fillRoundedRectangle (seg.toFloat().reduced (0.5f),
+                                                    seg.getHeight() * 0.5f);
+                        }
                     }
                     g.setColour (lit ? osui::kHeadingText : osui::kBodyText.withAlpha (0.60f));
                     g.setFont (f);
