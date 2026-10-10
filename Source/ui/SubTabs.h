@@ -30,7 +30,7 @@ namespace osui
     public:
         SubTabStrip() = default;
 
-        void addTab (juce::String label, juce::Colour accent)
+        void addTab (juce::String label, ostheme::ThemeColour accent)
         {
             tabs_.push_back ({ std::move (label), accent });
             repaint();
@@ -180,7 +180,7 @@ namespace osui
             return index < count() ? index : -1;
         }
 
-        std::vector<std::pair<juce::String, juce::Colour>> tabs_;
+        std::vector<std::pair<juce::String, ostheme::ThemeColour>> tabs_;
         int current_ = 0;
         int hover_ = -1;
     };

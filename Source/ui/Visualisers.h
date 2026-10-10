@@ -69,7 +69,7 @@ namespace osui
     // the picture is the modulator. `x` is already in local coordinates;
     // negative means "nothing playing", which draws nothing.
     inline void drawTimeCursor (juce::Graphics& g, juce::Rectangle<float> r, float x,
-                                juce::Colour accent)
+                                ostheme::ThemeColour accent)
     {
         if (x < r.getX() || x > r.getRight() || r.getWidth() < 4.0f)
             return;
@@ -284,7 +284,7 @@ namespace osui
     public:
         std::function<void()> onPrev, onNext, onBrowse;
 
-        explicit WavetableBar (juce::Colour accent) : accent_ (accent)
+        explicit WavetableBar (ostheme::ThemeColour accent) : accent_ (accent)
         {
             auto* prev = new Zone (*this, "<", false);
             prev->setTooltip ("Previous wavetable");
@@ -393,7 +393,7 @@ namespace osui
             WavetableBar& owner;
         };
 
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         juce::OwnedArray<Zone> zones_;
         Zone* name_ = nullptr;
     };
@@ -420,7 +420,7 @@ namespace osui
         //  so the caller never has to put it away itself.
         std::function<void (const juce::String&)> onCommit;
 
-        explicit TtwtPrompt (juce::Colour accent) : accent_ (accent)
+        explicit TtwtPrompt (ostheme::ThemeColour accent) : accent_ (accent)
         {
             field_.setMultiLine (false, false);
             field_.setReturnKeyStartsNewLine (false);
@@ -428,10 +428,14 @@ namespace osui
                                            osui::kBodyText.withAlpha (0.42f));
             field_.setFont (osui::labelFont (12.0f));
             field_.setJustification (juce::Justification::centredLeft);
-            field_.setColour (juce::TextEditor::backgroundColourId,
-                              osui::kFieldBg);
-            field_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
-            field_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
+            ostheme::skinColour (field_, juce::TextEditor::backgroundColourId, osui::kFieldBg);
+            ostheme::skinColour (field_, juce::TextEditor::textColourId, osui::kBodyText);
+            ostheme::skinColour (field_, juce::TextEditor::outlineColourId, osui::kBorder);
+            //  Deliberately *not* SkinAware. `accent_` arrives as an already
+            //  resolved colour from the oscillator that opened this prompt, not
+            //  as a slot, so there is nothing here for a table change to
+            //  re-derive - converting it to a slot means changing who calls this
+            //  constructor, and the prompt is rebuilt per gesture anyway.
             field_.setColour (juce::TextEditor::focusedOutlineColourId,
                               accent_.withAlpha (0.9f));
             field_.setColour (juce::TextEditor::highlightColourId,
@@ -446,7 +450,7 @@ namespace osui
 
             title_.setText ("TEXT TO WAVETABLE", juce::dontSendNotification);
             title_.setFont (osui::labelFont (9.5f));
-            title_.setColour (juce::Label::textColourId, accent_.withAlpha (0.9f));
+            ostheme::skinColour (title_, juce::Label::textColourId, accent_, 0.9f);
             title_.setJustificationType (juce::Justification::centredLeft);
             title_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (title_);
@@ -454,8 +458,7 @@ namespace osui
             hint_.setText ("return builds the table      esc closes",
                            juce::dontSendNotification);
             hint_.setFont (osui::labelFont (9.5f));
-            hint_.setColour (juce::Label::textColourId,
-                             osui::kBodyText.withAlpha (0.45f));
+            ostheme::skinColour (hint_, juce::Label::textColourId, osui::kBodyText, 0.45f);
             hint_.setJustificationType (juce::Justification::centredLeft);
             hint_.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (hint_);
@@ -553,7 +556,7 @@ namespace osui
         // were collected: it was a palette colour living inside a paint routine,
         // which is exactly what a skin cannot reach.
 
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         juce::TextEditor field_;
         juce::Label title_, hint_;
     };

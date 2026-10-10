@@ -253,7 +253,19 @@ namespace osui
     class ControlKnob : public juce::Slider
     {
     public:
-        ControlKnob (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent, juce::Colour accentTip)
+        // The accent arrives as a *handle*, not as a resolved colour.
+        //
+        // Two separate reasons, and both have to hold. `accent_` is read by
+        // paint() for the arc and for the collar, so a resolved copy would
+        // freeze the dial at the table it was born with. And the three Slider
+        // ColourIds below are the kind of colour a Component *stores* -
+        // findColour() returns the stored value and only falls back to the
+        // LookAndFeel when it has none - so they need writing down as slots
+        // (`skinColour`) to be reachable at all. Resolving here would have left
+        // the arc and the readout as the two things in this window the designer
+        // could not touch.
+        ControlKnob (ErraSynthAudioProcessor& p, const std::string& name,
+                     ostheme::ThemeColour accent, ostheme::ThemeColour accentTip)
             : proc_ (p), name_ (name)
         {
             details_ = detailsFor (name);
@@ -262,11 +274,11 @@ namespace osui
             setSliderStyle (juce::Slider::RotaryVerticalDrag);
             setTextBoxStyle (juce::Slider::TextBoxBelow, false, kReadoutBoxWidth, osui::metrics::kKnobValue);
             setDoubleClickReturnValue (true, details_ ? details_->default_value : 0.0);
-            setColour (juce::Slider::rotarySliderFillColourId, accent);
-            setColour (juce::Slider::thumbColourId, accentTip);
+            ostheme::skinColour (*this, juce::Slider::rotarySliderFillColourId, accent);
+            ostheme::skinColour (*this, juce::Slider::thumbColourId, accentTip);
             setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
-            setColour (juce::Slider::textBoxTextColourId, osui::kHeadingText);
-            setColour (juce::Slider::textBoxHighlightColourId, accent.withAlpha (0.35f));
+            ostheme::skinColour (*this, juce::Slider::textBoxTextColourId, osui::kHeadingText);
+            ostheme::skinColour (*this, juce::Slider::textBoxHighlightColourId, accent, 0.35f);
             setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
 
             if (details_ != nullptr)
@@ -354,7 +366,11 @@ namespace osui
         float baseValue() const { return baseValue_; }
         bool modulated() const { return live_; }
 
-        juce::Colour accent() const { return accent_; }
+        // Handed back as the handle, so a caller that keeps it keeps following
+        // the slot. Callers that want a colour for right now get one for free
+        // (ThemeColour converts), and that is the correct reading of "accent" at
+        // a call site: the colour as of this moment.
+        ostheme::ThemeColour accent() const { return accent_; }
 
         // A dial with no readout box under it, for the dock's dim tier.
         //
@@ -704,7 +720,7 @@ namespace osui
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         bool syncing_ = false;
         bool compact_ = false;
         float baseValue_ = 0.0f;     // the engine's own value, modulation excluded
@@ -725,7 +741,8 @@ namespace osui
     class ControlChoice : public juce::ComboBox
     {
     public:
-        ControlChoice (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
+        ControlChoice (ErraSynthAudioProcessor& p, const std::string& name,
+                       ostheme::ThemeColour accent)
             : proc_ (p), name_ (name), accent_ (accent)
         {
             details_ = detailsFor (name);
@@ -739,10 +756,14 @@ namespace osui
                 addItem (label, i + 1);          // ComboBox ids are 1-based
             }
 
-            setColour (juce::ComboBox::backgroundColourId, osui::kTextBg);
-            setColour (juce::ComboBox::outlineColourId, accent.withAlpha (0.55f));
-            setColour (juce::ComboBox::textColourId, osui::kBodyText);
-            setColour (juce::ComboBox::arrowColourId, accent);
+            // All four are colours the ComboBox *stores*, so all four are
+            // recorded as slots. This is the widest accent surface on the OSC
+            // page - it is the "Init" field, and its frame was the largest
+            // single stale block in the completeness diff.
+            ostheme::skinColour (*this, juce::ComboBox::backgroundColourId, osui::kTextBg);
+            ostheme::skinColour (*this, juce::ComboBox::outlineColourId, accent, 0.55f);
+            ostheme::skinColour (*this, juce::ComboBox::textColourId, osui::kBodyText);
+            ostheme::skinColour (*this, juce::ComboBox::arrowColourId, accent);
 
             onChange = [this]
             {
@@ -789,13 +810,13 @@ namespace osui
             syncing_ = false;
         }
 
-        juce::Colour accent() const { return accent_; }
+        ostheme::ThemeColour accent() const { return accent_; }
 
     private:
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         bool syncing_ = false;
     };
 
@@ -818,7 +839,7 @@ namespace osui
     class ControlSwitch : public juce::Button
     {
     public:
-        ControlSwitch (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent,
+        ControlSwitch (ErraSynthAudioProcessor& p, const std::string& name, ostheme::ThemeColour accent,
                        SwitchMark mark = SwitchMark::dot)
             : juce::Button (name), proc_ (p), name_ (name), accent_ (accent), mark_ (mark)
         {
@@ -903,7 +924,7 @@ namespace osui
             }
         }
 
-        juce::Colour accent() const { return accent_; }
+        ostheme::ThemeColour accent() const { return accent_; }
 
     private:
         // The three marked kinds. Each draws in a square of side `s` centred in
@@ -988,7 +1009,7 @@ namespace osui
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         SwitchMark mark_ = SwitchMark::dot;
         bool syncing_ = false;
     };
@@ -1020,7 +1041,7 @@ namespace osui
                       public juce::SettableTooltipClient
     {
     public:
-        AmountBar (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
+        AmountBar (ErraSynthAudioProcessor& p, const std::string& name, ostheme::ThemeColour accent)
             : proc_ (p), name_ (name), accent_ (accent)
         {
             details_ = detailsFor (name);
@@ -1156,7 +1177,7 @@ namespace osui
 
         ErraSynthAudioProcessor& proc_;
         std::string name_;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         const vital::ValueDetails* details_ = nullptr;
         double min_ = -1.0, max_ = 1.0, default_ = 0.0;
         double value_ = 0.0, base_ = 0.0;
@@ -1185,7 +1206,8 @@ namespace osui
     // subtly wrong. What this component adds is the hover state - the accented
     // text and a quiet well behind it - and the click.
     class MenuCell : public juce::Component,
-                     public juce::SettableTooltipClient
+                     public juce::SettableTooltipClient,
+                     public ostheme::SkinAware
     {
     public:
         MenuCell()
@@ -1210,13 +1232,25 @@ namespace osui
         // A plain colour rather than a Label ColourId, because the caller is the
         // one that knows which state it is drawing: the matrix dims the source
         // of an empty row and lights the destination of a used one.
-        void setTextColour (juce::Colour c)
+        //
+        // Kept as a slot *and* an alpha rather than as one resolved colour, and
+        // that pair is the reason this component is SkinAware: idle and accent
+        // are combined in setColours() below, so either half left resolved would
+        // pin the cell to the skin it was built with. A single stored colour
+        // could have been written down as one `skinColour` property; a decision
+        // between two of them cannot, so it gets recomputed instead.
+        void setTextColour (ostheme::ThemeColour c, float alpha = -1.0f)
         {
             idle_ = c;
+            idleAlpha_ = alpha;
             setColours();
         }
 
-        void setAccent (juce::Colour c)
+        // A handle rather than a colour: this cell paints its own hover tint and
+        // tells its label which colour to be, and both of those come from here.
+        // A resolved copy would be the table as of the cell's construction, and
+        // the modulation matrix is rebuilt far less often than the skin changes.
+        void setAccent (ostheme::ThemeColour c)
         {
             accent_ = c;
             setColours();
@@ -1296,14 +1330,22 @@ namespace osui
 
         void setColours()
         {
+            const juce::Colour idle = idleAlpha_ >= 0.0f
+                                        ? ((juce::Colour) idle_).withAlpha (idleAlpha_)
+                                        : (juce::Colour) idle_;
             label_.setColour (juce::Label::textColourId,
-                              (hot_ && choosable_) ? accent_ : idle_);
+                              (hot_ && choosable_) ? (juce::Colour) accent_ : idle);
         }
+
+        // See setTextColour: the "which of the two" decision lives in setColours,
+        // so a skin change re-runs it rather than trying to store its result.
+        void refreshSkinColours() override { setColours(); }
 
         juce::Label label_;
         std::function<void()> onClick_;
-        juce::Colour idle_ = osui::kBodyText;
-        juce::Colour accent_ = osui::kAccentMatrix.base;
+        ostheme::ThemeColour idle_ = osui::kBodyText;
+        float idleAlpha_ = -1.0f;
+        ostheme::ThemeColour accent_ = osui::kAccentMatrix.base;
         bool hot_ = false;
         bool choosable_ = false;
     };

@@ -70,6 +70,18 @@ namespace osui
              + "_param_" + std::to_string (paramIndex + 1);
     }
 
+    //  How many slots the engine registers per rack position.  It is not a
+    //  property of the module sitting there: a module with five parameters still
+    //  gets eight slots (user_mod_<k>_param_1..8), because the table registers
+    //  them unconditionally - load_save.cpp drops a modulation connection whose
+    //  destination it cannot find, so a slot a patch once aimed at has to keep
+    //  its name whether or not a module is loaded.  The card grid is built to
+    //  this number (four to a row, see ModuleCard::kGridCols) and the editor
+    //  names exactly this many when it retires them from the SETUP overlay's
+    //  MORE catch-all, so the number lives beside the one function that spells
+    //  the names rather than being written out at both call sites.
+    inline constexpr int kUserModSlotsPerPosition = 8;
+
     class UserModulesPage : public juce::Component,
                             private juce::Timer
     {
@@ -107,12 +119,12 @@ namespace osui
             addAndMakeVisible (collectButton_);
 
             status_.setFont (osui::labelFont (10.5f));
-            status_.setColour (juce::Label::textColourId, osui::kBodyText);
+            ostheme::skinColour (status_, juce::Label::textColourId, osui::kBodyText);
             status_.setJustificationType (juce::Justification::centredLeft);
             addAndMakeVisible (status_);
 
             hint_.setFont (osui::labelFont (10.5f));
-            hint_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.7f));
+            ostheme::skinColour (hint_, juce::Label::textColourId, osui::kBodyText, 0.7f);
             hint_.setJustificationType (juce::Justification::centredLeft);
             hint_.setText ("Modules are mono-in/stereo-out DSP compiled from Faust to wasm. "
                            "They run after the effect chain and before the output decimator, "
@@ -127,14 +139,14 @@ namespace osui
             addAndMakeVisible (hint_);
 
             empty_.setFont (osui::labelFont (12.0f));
-            empty_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.5f));
+            ostheme::skinColour (empty_, juce::Label::textColourId, osui::kBodyText, 0.5f);
             empty_.setJustificationType (juce::Justification::centred);
             empty_.setText ("No user modules loaded.  Use LOAD .WASM to add one.", juce::dontSendNotification);
             content_.addAndMakeVisible (empty_);
 
             viewport_.setViewedComponent (&content_, false);
             viewport_.setScrollBarsShown (true, false);
-            viewport_.setColour (juce::ScrollBar::thumbColourId, osui::kBody.withAlpha (0.4f));
+            ostheme::skinColour (viewport_, juce::ScrollBar::thumbColourId, osui::kBody, 0.4f);
             addAndMakeVisible (viewport_);
 
             scanModulesDir();   // fill the folder picker before the first paint
@@ -322,7 +334,7 @@ namespace osui
         {
         public:
             SlotKnob (ErraSynthAudioProcessor& proc, const std::string& name,
-                      juce::Colour accent, juce::Colour accentTip)
+                      ostheme::ThemeColour accent, ostheme::ThemeColour accentTip)
                 : ControlKnob (proc, name, accent, accentTip),
                   moddrag::ModDropTarget (proc, *this, name, accent)
             {
@@ -931,7 +943,7 @@ namespace osui
                                     + " of " + juce::String (chainSize) + ")",
                                 juce::dontSendNotification);
                 title_.setFont (osui::valueFont (11.0f));
-                title_.setColour (juce::Label::textColourId, osui::kHeadingText);
+                ostheme::skinColour (title_, juce::Label::textColourId, osui::kHeadingText);
                 title_.setJustificationType (juce::Justification::centredLeft);
                 addAndMakeVisible (title_);
 
@@ -955,7 +967,7 @@ namespace osui
                     warning_.setFont (osui::labelFont (9.5f));
                     // Amber rather than the error red: this module works, it just
                     // is not doing quite what its JSON says.
-                    warning_.setColour (juce::Label::textColourId, osui::kWarning);
+                    ostheme::skinColour (warning_, juce::Label::textColourId, osui::kWarning);
                     warning_.setJustificationType (juce::Justification::centredLeft);
                     warning_.setTooltip (text);   // the label truncates; the tooltip does not
                     addAndMakeVisible (warning_);
@@ -1030,8 +1042,7 @@ namespace osui
                     // tooltip nobody hovers.
                     bypassLabel_.setText ("BYPASS", juce::dontSendNotification);
                     bypassLabel_.setFont (osui::labelFont (9.0f));
-                    bypassLabel_.setColour (juce::Label::textColourId,
-                                            osui::kBodyText.withAlpha (0.75f));
+                    ostheme::skinColour (bypassLabel_, juce::Label::textColourId, osui::kBodyText, 0.75f);
                     bypassLabel_.setJustificationType (juce::Justification::centredRight);
                     bypassLabel_.setInterceptsMouseClicks (false, false);
                     addAndMakeVisible (bypassLabel_);
@@ -1522,7 +1533,7 @@ namespace osui
                                                  + (info_.params.size() == 1 ? "" : "s") + " kept"),
                                 juce::dontSendNotification);
                 title_.setFont (osui::valueFont (11.0f));
-                title_.setColour (juce::Label::textColourId, osui::kHeadingText.withAlpha (0.75f));
+                ostheme::skinColour (title_, juce::Label::textColourId, osui::kHeadingText, 0.75f);
                 title_.setJustificationType (juce::Justification::centredLeft);
                 addAndMakeVisible (title_);
 
@@ -1532,7 +1543,7 @@ namespace osui
                 // label runs out of room.
                 detail_.setText (info_.reason + "   " + info_.path, juce::dontSendNotification);
                 detail_.setFont (osui::labelFont (9.5f));
-                detail_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.65f));
+                ostheme::skinColour (detail_, juce::Label::textColourId, osui::kBodyText, 0.65f);
                 detail_.setJustificationType (juce::Justification::centredLeft);
                 detail_.setTooltip (info_.reason + "\n" + info_.path);
                 addAndMakeVisible (detail_);

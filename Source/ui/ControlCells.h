@@ -148,7 +148,7 @@ namespace osui
     {
     public:
         KnobCell (ErraSynthAudioProcessor& proc, const std::string& name,
-                  juce::Colour accent, juce::Colour accentTip)
+                  ostheme::ThemeColour accent, ostheme::ThemeColour accentTip)
             : moddrag::ModDropTarget (proc, *this, name, accent),
               knob_ (proc, name, accent, accentTip)
         {
@@ -177,7 +177,7 @@ namespace osui
 
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
-            caption_.setColour (juce::Label::textColourId, osui::kBodyText);
+            ostheme::skinColour (caption_, juce::Label::textColourId, osui::kBodyText);
             caption_.setFont (osui::labelFont (10.0f));
             caption_.setMinimumHorizontalScale (0.5f);
             caption_.setInterceptsMouseClicks (false, false);
@@ -648,7 +648,7 @@ namespace osui
     class ChoiceCell : public juce::Component, public SyncCell, public moddrag::ModDropTarget
     {
     public:
-        ChoiceCell (ErraSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
+        ChoiceCell (ErraSynthAudioProcessor& proc, const std::string& name, ostheme::ThemeColour accent)
             : moddrag::ModDropTarget (proc, *this, name, accent),
               choice_ (proc, name, accent)
         {
@@ -657,7 +657,7 @@ namespace osui
             setChangeHandler ([this] { syncFromEngine(); repaint(); });
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centredLeft);
-            caption_.setColour (juce::Label::textColourId, osui::kBodyText);
+            ostheme::skinColour (caption_, juce::Label::textColourId, osui::kBodyText);
             caption_.setFont (osui::labelFont (10.0f));
             caption_.setMinimumHorizontalScale (0.5f);
             caption_.setInterceptsMouseClicks (false, false);
@@ -800,7 +800,7 @@ namespace osui
     class QuantizeCallOut : public juce::Component
     {
     public:
-        QuantizeCallOut (ErraSynthAudioProcessor& proc, std::string name, juce::Colour accent)
+        QuantizeCallOut (ErraSynthAudioProcessor& proc, std::string name, ostheme::ThemeColour accent)
             : proc_ (proc), name_ (std::move (name)), accent_ (accent)
         {
             const int mask = quantizeMaskFromEngine (engineRawValue (proc_, name_));
@@ -992,7 +992,7 @@ namespace osui
 
         ErraSynthAudioProcessor& proc_;
         std::string name_;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         bool selected_[kQuantizeKeys] = {};
         bool global_ = false;
         bool paintingOn_ = true;
@@ -1013,14 +1013,14 @@ namespace osui
                          public juce::SettableTooltipClient
     {
     public:
-        QuantizeCell (ErraSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
+        QuantizeCell (ErraSynthAudioProcessor& proc, const std::string& name, ostheme::ThemeColour accent)
             : moddrag::ModDropTarget (proc, *this, name, accent),
               proc_ (proc), name_ (name), accent_ (accent)
         {
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
-            caption_.setColour (juce::Label::textColourId, osui::kBodyText);
+            ostheme::skinColour (caption_, juce::Label::textColourId, osui::kBodyText);
             caption_.setFont (osui::labelFont (10.0f));
             caption_.setMinimumHorizontalScale (0.5f);
             caption_.setInterceptsMouseClicks (false, false);
@@ -1114,7 +1114,7 @@ namespace osui
     private:
         ErraSynthAudioProcessor& proc_;
         std::string name_;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         int mask_ = 0;
         juce::String tracedRect_;
         juce::Rectangle<float> keys_[kQuantizeKeys];
@@ -1139,7 +1139,7 @@ namespace osui
     class SwitchCell : public juce::Component, public SyncCell, public moddrag::ModDropTarget
     {
     public:
-        SwitchCell (ErraSynthAudioProcessor& proc, const std::string& name, juce::Colour accent)
+        SwitchCell (ErraSynthAudioProcessor& proc, const std::string& name, ostheme::ThemeColour accent)
             : moddrag::ModDropTarget (proc, *this, name, accent),
               accent_ (accent),
               sw_ (proc, name, accent)
@@ -1158,7 +1158,7 @@ namespace osui
             details_ = osui::detailsFor (name);
             caption_.setText (shortParamName (name), juce::dontSendNotification);
             caption_.setJustificationType (juce::Justification::centred);
-            caption_.setColour (juce::Label::textColourId, osui::kBodyText);
+            ostheme::skinColour (caption_, juce::Label::textColourId, osui::kBodyText);
             caption_.setFont (osui::labelFont (10.0f));
             caption_.setMinimumHorizontalScale (0.5f);
             caption_.setInterceptsMouseClicks (false, false);
@@ -1293,7 +1293,7 @@ namespace osui
             return on ? "On" : "Off";
         }
 
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         ControlSwitch sw_;
         juce::Label caption_;
         const vital::ValueDetails* details_ = nullptr;

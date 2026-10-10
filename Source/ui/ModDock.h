@@ -104,7 +104,7 @@ namespace osui
         struct Family
         {
             juce::String title;
-            juce::Colour colour;
+            ostheme::ThemeColour colour;
             std::vector<std::string> members;
         };
 
@@ -117,7 +117,7 @@ namespace osui
                            public juce::SettableTooltipClient
         {
         public:
-            SourceChip (std::string source, juce::String label, juce::Colour accent)
+            SourceChip (std::string source, juce::String label, ostheme::ThemeColour accent)
                 : source_ (std::move (source)), label_ (std::move (label)), accent_ (accent)
             {
                 setMouseCursor (juce::MouseCursor::DraggingHandCursor);
@@ -197,7 +197,7 @@ namespace osui
         protected:
             std::string source_;
             juce::String label_;
-            juce::Colour accent_;
+            ostheme::ThemeColour accent_;
             int count_ = 0;
             bool selected_ = false;
 
@@ -273,7 +273,7 @@ namespace osui
         {
         public:
             FamilyChip (ErraSynthAudioProcessor& proc, std::string source, juce::String label,
-                        juce::Colour accent, bool withKnob)
+                        ostheme::ThemeColour accent, bool withKnob)
                 : SourceChip (std::move (source), std::move (label), accent)
             {
                 if (! withKnob || osui::viewsDisabled())

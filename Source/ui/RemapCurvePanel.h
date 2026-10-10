@@ -61,8 +61,8 @@ namespace osui
         explicit RemapCurvePanel (ErraSynthAudioProcessor& proc)
             : proc_ (proc)
         {
-            close_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
-            close_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+            ostheme::skinColour (close_, juce::TextButton::buttonColourId, osui::kHeadingBg);
+            ostheme::skinColour (close_, juce::TextButton::textColourOffId, osui::kHeadingText);
             close_.onClick = [this] { if (onClose != nullptr) onClose(); };
             addAndMakeVisible (close_);
 

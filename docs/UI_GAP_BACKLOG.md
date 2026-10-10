@@ -105,6 +105,13 @@
 > 2026-10-06 复量离线读数（配平用）：`engine control set 872`、`named by layouts 451`、
 > `panel on/off switches 16`、`modulation matrix 320`、`DRAWN IN 'MORE' 86`（其中 64 条是 `user_mod_*`）。
 > **往后新增手工 claim 会自动被算进去；这张表里的状态可以信 `--live` 的数字了。**
+> ⚠ **2026-10-10 更正：上面这句只对两种写法成立** —— 裸字面量，和
+> `for (int i = …) { claimed.insert ("stem" + std::to_string (i) + "tail"); }`。
+> **第三种写法它看不见**：嵌套循环 + 函数拼名（`claimed.insert (osui::userModSlotName (pos, slot))`）。
+> 后果不是崩溃而是**静默说谎** —— 64 个**确实被认领**的用户模块槽被一直报成"MORE 里的"，而报告
+> 恰恰是"实测 MORE 7 → 0"这条结论的出处，谁也没再去核。现已在 `user_mod_claim()` 里补上：命名格式
+> 从 `userModSlotName` 的函数体正则读、两个计数从 `kMaxModules` / `kUserModSlotsPerPosition` 读，
+> **一个字符都不复制**；形状变了它会往 `unknown` 里写一条，而不是给个更小的假总数。见 SETUP 章节 S-2b。
 
 ### O-1 结论（方案 A = 复用 vital 的 `WavetableEditSection`）—— ✅ 已验证
 
@@ -895,6 +902,7 @@ const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
 |---|---|---|---|---|---|
 | S-1 | 没有输出电平表（自研全 UI 零电平表，grep `levelMeter\|PeakMeter\|getMagnitude` 在 `Source/ui/` 全空） | `volume_section.cpp:55-60` `PeakMeterViewer` 左右各一 | 小 | P2 | ⬜ |
 | S-2 | 预设浏览器深度：单目录弹窗列表 vs vital 全屏浏览器（分类/搜索/收藏，1075+1401 行） | `preset_browser.cpp`、`popup_browser.cpp` | 大 | P2 | ⬜ |
+| **S-2b** | ~~**MORE 兜底里 64 个恒零空旋钮**（erra 2026-10-09 截图发现：一整列 `MOD 1 PARAM 1…`）。那是用户模块机架的调制槽 `user_mod_<k>_param_1..8`，**8 个链位 × 8 个槽 = 64 个**。引擎**无条件**注册它们（`D:/vital/src/common/synth_parameters.cpp:423-550`，理由写在 :417-419：`load_save` 会丢弃目标找不到的调制连接，所以名字必须常驻），而 MODULES 页只在链位上**真的坐着模块**时才把槽画成卡片上的旋钮（`UserModulesPage.h:1684-1718` 走 `chain()->modules()`）⇒ **空机架时没有任何控件认领这 64 个名字**，全部落进 SETUP 的 MORE，读数恒 0、拧了也没作用，正是用户打开 SETTINGS 会去找的那个面板~~ | 引擎参数表 → 编辑器 claim | 3 行 | P2（是 bug 不是设计） | ✅ **已修**（2026-10-10）—— 在算 `leftover` 之前整组认领（`ErraSynthEditor.cpp` `buildPages()` 里 MATRIX 段之后、SETUP 段之前，`for pos × for slot`）；槽数提成命名常量 `kUserModSlotsPerPosition`（`UserModulesPage.h`，紧挨 `userModSlotName` —— 那里已是"引擎拼写"的单一真源）。**判据**：`tools/param_coverage.py --live` 实测 **64 → 0**、离线 86 → 22（那 22 条是引擎从不创建的 name，与本条无关）、`named by layouts` 451 → 515（+64）。⚠ 顺带治本了工具的第三种盲区，见 OSC 章节 |
 
 已对齐（曾误判成缺口）：屏幕键盘（`ErraSynthEditor.h:518` `MidiKeyboardComponent`）、预设条（点名弹列表 / `‹ ›` 挨着名字 / SAVE 三格式 / 导入报告 / 控制端口显示；名字的**字段外观**是 2026-10-08 补的，见下一节「预设条」）、分析视图（示波器 + 频谱，位置不同能力相同）。
 `tuning` / `frequency_display` / `skin` 本 fork 引擎表里根本没有 → 不适用。
@@ -1078,13 +1086,14 @@ erra 报了两条（截图 + 「是不是和右侧的重复了」），查下来
 | S-8 | `ui/Theme.h`：`ThemeColour` 句柄 + `Theme` 表（默认值 = 今天的常量）+ 改 9 处匿名 `Accent` | 中 | P2 | ✅ **已落**（2026-10-09，见 §皮肤-实现） |
 | S-9 | `.erratheme` 文件 IO + `UiSettings.themeName` + 顶栏 `SKIN` 按钮 | 中 | P2 | ✅ **已落**（2026-10-09） |
 | S-10 | `resources/skins/default.erratheme`（从 C++ 表生成，示例 + 文档） | 小 | P3 | ⬜ |
-| S-11 | 皮肤面板（SkinDesigner 式） | 中 | P3 | ⬜ |
+| S-11 | 皮肤面板（SkinDesigner 式） | 中 | P3 | ✅ **已落**（2026-10-09/10：58 槽网格 + 内嵌 `ColourSelector` + 形状控件 + `SAVE`/`SAVE AS`/`REVERT`，**含即时生效**，见 §皮肤-第三轮） |
 | S-12 | 可选：读 `.vitalskin` 当基础色板（社区皮肤基础色直接可用） | 中 | P3 | ⬜ |
 | S-13 | `metrics`（尺寸/圆角/字体）可调 | 大 | P3 | ⬜ 独立立项 |
 | S-14 | **新拟态（neu）光照模型**：`ui/NeuStyle.h` 原语 + 全部绘制点的 neu 分支 + `styles.depth` 字段 | 大 | P2 | ✅ **已落**（2026-10-09） |
 | S-15 | 皮肤 `style` 段文档（`docs/SKIN_FORMAT.md` §3.3） | 小 | P3 | ✅ **已落**（2026-10-09） |
 | S-16 | **neu 第二轮**：`insetBehind` / `areaAlpha` 两个原语 + `fillTextEditorBackground`/`drawTextEditorOutline` 两个 L&F override + AI / REC / MODULES / OSC 四页补分支 | 中 | P2 | ✅ **已落**（2026-10-09，`de6ff65`，见 §皮肤-第二轮） |
 | S-17 | neu：`ui/WavetableEditorPage.h`（波表编辑页，8 区域全是描边盒）、`ui/ImportReportPanel.h`、`ui/RemapCurvePanel.h`、`ui/SampleEdit.h`、`ui/ModDrag.h` 尚未铺 neu 分支 | 中 | P3 | ⬜ |
+| S-18 | **即时生效收口**：accent 由「已解析 `juce::Colour` 成员/形参」全改成 `ostheme::ThemeColour` **槽句柄**（17 个 accent 名 / 9 个文件 / 41 处），让设计器改一格能真的动全窗；并把「读数框字号取决于控件**什么时候**被造」这件事一次性除掉（构造末尾一次 `sendLookAndFeelChange`） | 中 | P2 | ✅ **已落**（2026-10-10，见 §皮肤-第三轮） |
 
 ### §皮肤-实现（2026-10-09 补写：设计已实现，含与设计的两处偏离）
 
@@ -1131,9 +1140,45 @@ erra 报了两条（截图 + 「是不是和右侧的重复了」），查下来
 `build-line.ps1` 平时看不出这个区别。
 
 
-**"即时生效"先不做**（erra 口径）：P0/P2 只要求"重开编辑器生效"，所以
-`ErraSynthLookAndFeel` 构造里那批 `setColour` 暂时不必抽成可重入的方法。真做即时生效时它是一条
-**独立的路**（`Theme::refresh()` 递归重设 + 逐页重绘），不要和 P0/P2 捆在一拍。
+**"即时生效"已做**（2026-10-10 口径，取代 2026-10-08 的"先不做"）：P4 带上了即时生效，落地形状见
+`docs/SKIN_FORMAT.md` §6.1（`skinColour` 记槽 + `refreshSkinTree` 走树 + **一次性 LAF 通过**）。
+判据是**完备性**而不是"看起来变了"：`ERRA_SYNTH_SKIN=C5Red` 与
+`ERRA_SYNTH_SKIN=C5AllGreen + ERRA_SYNTH_SKIN_EDIT=<17 对全红>` 逐像素相等（**PASS 0 px**，
+噪声底 0）。它同时还证明了一件事：**accent 只是"记住值"是不够的**，必须记住"它来自哪个槽"
+（S-18 之后的收口）。
+
+### §皮肤-第三轮（2026-10-10：即时生效收口 —— accent 全走槽句柄 + 一次性 LAF 通过）
+
+**一句话**：上一轮把 accent 从"已解析值"改成句柄只做了一半 —— **跟随槽的一半还是把值冻在构造期**
+（`juce::Colour accent_`），所以设计器改一格，那一格在画面上**不动**。这一轮把剩下的改造完，
+并顺手除掉一个"字号取决于控件什么时候被造"的旧不一致。
+
+**规模（可复跑的量法，别改口径）**：`juce::Colour accent` 现存 **0** 处 →
+`ostheme::ThemeColour accent` 形参 **46** 处；**9 个文件、41 处成员/形参**。
+⚠ 别用 `git diff` 里 `setColour`/`skinColour` 的行数当量（行尾括号会把计数读错）。改动文件：
+`ui/ControlWidgets.h`（`ControlKnob`/`ControlChoice`/`ControlSwitch`/`AmountBar`/`MenuCell`）、
+`ui/ControlCells.h`（8 处）、`ui/FxPedals.h`（`FxLed`/`FxMixBar`/弹出面板）、`ui/ModDrag.h`
+（`accentHandleForSource` 出句柄，`colourForSource` 给需要即时值的调用者）、`ui/ModDock.h`、
+`ui/ModuleTrain.h`、`ui/Visualisers.h`、`ui/SubTabs.h`、`ui/UserModulesPage.h`、
+`ui/AiPage.h`、`ui/RecordingPage.h`、`ui/ImportReportPanel.h`、`ui/RemapCurvePanel.h`、`ui/Theme.h`、
+`ui/ErraSynthEditor.{h,cpp}`。
+
+**三条不变量（这一轮真正学到的东西）**：
+
+1. **句柄不是"更省事的颜色"，是"谁拥有它"**。持 `Accent`（句柄）⇒ 自动跟随；持 `juce::Colour`
+   ⇒ 冻在构造期。**只有把后者全清成 0，"即时生效"才不是一句口号。**
+2. **`skinColour` 写颜色会顺带重建读数框**（JUCE `Slider::colourChanged → lookAndFeelChanged →
+   valueBox.reset(createSliderTextBox)`，`juce_Slider.cpp:1498/566`）⇒ **在 Slider 上写颜色有
+   颜色以外的副作用**，而 `Slider` 没有 `parentHierarchyChanged()` ⇒ 读数框只在构造那一刻定字体。
+   于是"`dock_` 是成员、在 `setLookAndFeel(&laf_)` 之前造"这件事本身就变成了 **dock 的读数是
+   14 物理行高、页面是 9** 的观感差（出厂观感、无 flag 实测）。
+3. **一次 live 改 accent 因此会改字体**（4896 px，不带任何 accent）⇒ 判据必须**同时**检查
+   「差异像素里有多少带新 accent」；带 0 个就说明问题不在颜色，去别处找。修法 = 构造末尾对
+   `body_` 做**一次** `sendLookAndFeelChange()`（每个进程都走、只走一次 ⇒ 不可能造成两臂差异）。
+
+**验收**（全在 `docs/SKIN_FORMAT.md` §6.1，含命令与坑）：三目标 `exit=0`、feature-string **13/13**、
+完备性 **PASS 0 px**（噪声底 0，17 对全改与单对两版都过）、出厂观感逐像素差异 **= 那 4896 px 本身**
+（全部落在 dock 读数行）。
 
 ### §皮肤-第二轮（2026-10-09，`de6ff65`：把"看着像"的地方按数据改对）
 

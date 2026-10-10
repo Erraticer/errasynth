@@ -155,7 +155,13 @@ namespace moddrag
         return "PERF";
     }
 
-    inline juce::Colour colourForSource (const std::string& source)
+    //  The *handle* form. A caller that stores what this returns keeps following
+    //  the skin; one that only wants a colour for right now uses the resolved
+    //  wrapper below. Both exist because both callers exist, and because the two
+    //  are not interchangeable: the dock keeps its family colours for the life
+    //  of the window, so storing the resolved form there froze the whole source
+    //  strip at the skin it was built with.
+    inline ostheme::ThemeColour accentHandleForSource (const std::string& source)
     {
         const juce::String family (familyOf (source));
         if (family == "LFO")   return osui::kAccentLfo.base;
@@ -165,6 +171,11 @@ namespace moddrag
         // Not a module: a performance source is the engine's own thing, so it
         // gets the engine accent rather than borrowing a module's.
         return osui::kAccentEngine.base;
+    }
+
+    inline juce::Colour colourForSource (const std::string& source)
+    {
+        return (juce::Colour) accentHandleForSource (source);
     }
 
     // "lfo_3" is not a caption, and neither is "macro_control_1" - which is what
@@ -283,8 +294,12 @@ namespace moddrag
     class ModDropTarget : public juce::DragAndDropTarget
     {
     public:
+        // A handle, not a colour. This is the module's accent as the drop mark
+        // wears it, and the mark is drawn during paint - so a resolved copy
+        // would leave the one highlight that says "you can drop here" lit for
+        // the previous skin.
         ModDropTarget (ErraSynthAudioProcessor& proc, juce::Component& host,
-                       std::string paramName, juce::Colour accent)
+                       std::string paramName, ostheme::ThemeColour accent)
             : proc_ (proc), host_ (host), paramName_ (std::move (paramName)), accent_ (accent)
         {
         }
@@ -587,7 +602,7 @@ namespace moddrag
         //  before they have committed to one.
         bool dropHot() const { return hot_; }
         bool dropHint() const { return hint_; }
-        juce::Colour dropAccent() const { return accent_; }
+        ostheme::ThemeColour dropAccent() const { return accent_; }
         const std::string& destination() const { return paramName_; }
 
         // What a source currently in the air over this control would land as.
@@ -717,7 +732,7 @@ namespace moddrag
         ErraSynthAudioProcessor& proc_;
         juce::Component& host_;
         std::string paramName_;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         std::function<double()> anchor_;
         std::function<void (const std::string&, int)> onDropped_;
         std::function<void()> changed_;
@@ -1052,7 +1067,7 @@ namespace moddrag
     //  it is the one that will get it. Drawn as an overlay so it sits above the
     //  dial without any control having to know it might be a drop target.
     inline void paintDropMark (juce::Graphics& g, juce::Rectangle<int> bounds,
-                               bool hot, bool hint, juce::Colour accent)
+                               bool hot, bool hint, ostheme::ThemeColour accent)
     {
         if (! hot && ! hint)
             return;

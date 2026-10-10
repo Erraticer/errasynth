@@ -221,16 +221,15 @@ namespace osui
             viewport_.setScrollBarsShown (true, false);
             addAndMakeVisible (viewport_);
 
-            close_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
-            close_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+            ostheme::skinColour (close_, juce::TextButton::buttonColourId, osui::kHeadingBg);
+            ostheme::skinColour (close_, juce::TextButton::textColourOffId, osui::kHeadingText);
             close_.onClick = [this] { if (onClose != nullptr) onClose(); };
             addAndMakeVisible (close_);
 
             flag_.setButtonText ("Flag mapping gaps when a preset is imported");
-            flag_.setColour (juce::ToggleButton::textColourId, osui::kBodyText.withAlpha (0.85f));
-            flag_.setColour (juce::ToggleButton::tickColourId, osui::kAccentVoice.base);
-            flag_.setColour (juce::ToggleButton::tickDisabledColourId,
-                             osui::kBodyText.withAlpha (0.35f));
+            ostheme::skinColour (flag_, juce::ToggleButton::textColourId, osui::kBodyText, 0.85f);
+            ostheme::skinColour (flag_, juce::ToggleButton::tickColourId, osui::kAccentVoice.base);
+            ostheme::skinColour (flag_, juce::ToggleButton::tickDisabledColourId, osui::kBodyText, 0.35f);
             flag_.setToggleState (UiSettings::get().flagImportGaps(), juce::dontSendNotification);
             flag_.onClick = [this]
             {

@@ -44,7 +44,7 @@ namespace osui
                      public juce::SettableTooltipClient
         {
         public:
-            Chip (juce::String text, juce::Colour accent, bool toggleable = true)
+            Chip (juce::String text, ostheme::ThemeColour accent, bool toggleable = true)
                 : text_ (std::move (text)), accent_ (accent), toggleable_ (toggleable)
             {
                 setInterceptsMouseClicks (toggleable_, false);
@@ -159,7 +159,7 @@ namespace osui
 
         private:
             juce::String text_;
-            juce::Colour accent_;
+            ostheme::ThemeColour accent_;
             bool toggleable_;
             bool selected_ = false;
             int stack_ = 0;
@@ -186,7 +186,7 @@ namespace osui
         class PairTabs : public juce::Component
         {
         public:
-            PairTabs (juce::Colour accent, juce::StringArray labels) : accent_ (accent)
+            PairTabs (ostheme::ThemeColour accent, juce::StringArray labels) : accent_ (accent)
             {
                 setInterceptsMouseClicks (true, false);
                 tabs_ = std::move (labels);
@@ -735,7 +735,7 @@ namespace osui
                 return -1;
             }
 
-            juce::Colour accent_;
+            ostheme::ThemeColour accent_;
             juce::StringArray tabs_;
             std::vector<bool> on_;
             int active_ = 0;

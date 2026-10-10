@@ -16,6 +16,7 @@
 #include "NeuKeyboard.h"
 #include "ParamPanel.h"
 #include "RemapCurvePanel.h"
+#include "SkinDesigner.h"
 #include "SubTabs.h"
 // osui::kUiScales and the preference behind it. Included rather than reached
 // through whichever header happened to pull it in: the one thing this file must
@@ -63,13 +64,22 @@ namespace osui
     }
 
     // ---- top bar ------------------------------------------------------------
-    class PresetBar : public juce::Component
+    class PresetBar : public juce::Component,
+                      public ostheme::SkinAware
     {
     public:
         explicit PresetBar (ErraSynthAudioProcessor& proc);
         void paint (juce::Graphics&) override;
         void resized() override;
         void refresh();
+
+        // SkinAware. Most of the bar's colours go through ostheme::skinColour and
+        // are put back from the table on their own; these are the ones that
+        // cannot. `neu::on()` picks between two slots, and the status, report and
+        // mascot buttons recolour themselves from runtime state - so a recorded
+        // slot would freeze whichever branch happened to be live when the window
+        // was built. They are recomputed here instead.
+        void refreshSkinColours() override;
 
         // Clicking the preset name opens the library browser (see showBrowser).
         // It is not a juce::Button because the name has to keep the text style
@@ -95,6 +105,13 @@ namespace osui
         // it is a window of its own on the desktop, and a user who hid it would
         // otherwise have nothing on screen to bring it back with.
         std::function<void()> onMascot;
+
+        // Opens the skin designer: the same overlay shape as SETUP, reached
+        // from the SKIN menu rather than a button of its own. SKIN is already
+        // the control that speaks for the skin, and a designer is what that
+        // control means - the menu is where "which one" and "make one" belong
+        // together.
+        std::function<void()> onOpenDesigner;
 
         // Picks the editor's own size. It is on the bar because it is about the
         // window rather than about the patch, and it is a button rather than a
@@ -126,7 +143,19 @@ namespace osui
         int reportTotal() const { return reportTotal_; }
 
     private:
-        void updateReportButton();
+        // The one colour in this class that is computed rather than named: the
+        // face every bar button is drawn with. Called from the constructor and
+        // from refreshSkinColours(), so the two cannot list different buttons.
+        void applyButtonFaces();
+        // The status label's colour is a ternary on lastImportOk, so it cannot be
+        // a slot either. One method, called where the text is set and from
+        // refreshSkinColours().
+        void applyStatusColour();
+
+        // `force` re-applies the colours even when the badge fingerprint has not
+        // moved. A skin change moves no fingerprint, so without it the one button
+        // whose colour is derived from the report would keep the old one.
+        void updateReportButton (bool force = false);
         void showSaveMenu();
         void showSizeMenu();
         void showSkinMenu();
@@ -342,10 +371,17 @@ namespace osui
     //  two tabs of their own (VOICE and MIX), and both read as half-empty
     //  pages you visit once a session - so they became an overlay behind a
     //  SETUP button on the bar, the same shape as the import report.
-    class SettingsOverlay : public juce::Component
+    class SettingsOverlay : public juce::Component,
+                            public ostheme::SkinAware
     {
     public:
         explicit SettingsOverlay (ErraSynthAudioProcessor& proc);
+
+        // SkinAware. CLOSE is drawn with the same computed face as the bar's
+        // buttons - `neu::on()` chooses between two slots - so it is re-derived
+        // rather than recorded. The overlay's other colours are plain slots and
+        // come back from the table.
+        void refreshSkinColours() override;
 
         // The catch-all MORE panel is added by the editor, after every other
         // page has claimed its parameters - the overlay cannot know what is
@@ -776,6 +812,26 @@ private:
     void openSettings();
     void closeSettings();
 
+    // The skin designer. Built with the editor and hidden, exactly like the
+    // SETUP overlay - and for one more reason than that one has: a change made
+    // in it is applied to this editor's body, so the thing that owns the tree
+    // has to be the thing that opens the designer.
+    void openSkinDesigner();
+    void closeSkinDesigner();
+
+    // "The skin table changed - put this window right." The one entry point for
+    // that, so the designer's onChanged and the launch-flag path cannot drift
+    // into two different definitions of "applied". The .cpp carries the measured
+    // split between its two halves and the size of what it does *not* reach.
+    void applySkinChange();
+
+    // ERRA_SYNTH_SKIN_EDIT, applied at the end of the constructor: the
+    // machine-reachable form of "the designer changed a slot", which is what
+    // makes the designer testable without a mouse (see the .cpp for the shape of
+    // the flag). ERRA_SYNTH_SKIN is deliberately not here - which skin a launch
+    // wears is decided in ErraSynthSkinBootstrap, before any widget exists.
+    void applySkinOverridesFromEnvironment();
+
     // Vital's own wavetable editor over the whole editor, on one oscillator.
     // `oscIndex` is 0-based (getWavetableCreator's indexing). `mode` is
     // WavetableEditorOverlay::Mode, spelled as an int so this header does not
@@ -867,6 +923,10 @@ private:
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;
     // Same overlay shape, for the former VOICE and MIX tab contents.
     std::unique_ptr<osui::SettingsOverlay> settingsPanel_;
+    // The skin designer. Same overlay shape, reached from the SKIN menu; its
+    // onChanged is the one caller of ostheme::refreshSkinTree, which is what
+    // makes an edit visible without a restart (Theme.h).
+    std::unique_ptr<osui::SkinDesigner> skinDesigner_;
     // Vital's own wavetable editor, over the whole editor and on one
     // oscillator at a time. Opened by double clicking an oscillator's picture
     // on the OSC page (ModuleTrainPage::setWavetableEditHandler), or forced

@@ -238,7 +238,7 @@ namespace fxpedals
                   public juce::SettableTooltipClient
     {
     public:
-        FxLed (ErraSynthAudioProcessor& p, const std::string& onParam, juce::Colour accent)
+        FxLed (ErraSynthAudioProcessor& p, const std::string& onParam, ostheme::ThemeColour accent)
             : proc_ (p), name_ (onParam), accent_ (accent)
         {
             if (const auto* d = detailsFor (name_))
@@ -321,7 +321,7 @@ namespace fxpedals
     private:
         ErraSynthAudioProcessor& proc_;
         std::string name_;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         bool on_ = true;
     };
 
@@ -349,7 +349,7 @@ namespace fxpedals
                      public juce::SettableTooltipClient
     {
     public:
-        FxMixBar (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
+        FxMixBar (ErraSynthAudioProcessor& p, const std::string& name, ostheme::ThemeColour accent)
             : moddrag::ModDropTarget (p, *this, name, accent),
               proc_ (p), name_ (name), accent_ (accent)
         {
@@ -390,7 +390,7 @@ namespace fxpedals
         // that is the only faint one on the page reads as a bar that is
         // *disabled*, and this one is not disabled - it is simply not an
         // input. The tooltip is where the difference is stated.
-        FxMixBar (ErraSynthAudioProcessor& p, juce::Colour accent)
+        FxMixBar (ErraSynthAudioProcessor& p, ostheme::ThemeColour accent)
             : moddrag::ModDropTarget (p, *this, std::string(), accent),
               proc_ (p), accent_ (accent)
         {
@@ -598,7 +598,7 @@ namespace fxpedals
 
         ErraSynthAudioProcessor& proc_;
         std::string name_;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         const vital::ValueDetails* details_ = nullptr;
         double min_ = 0.0, max_ = 1.0, default_ = 1.0;
         double value_ = 0.0, base_ = 0.0;
@@ -620,9 +620,23 @@ namespace fxpedals
     //  (select) and a drag (reorder) from the gesture, which keeps the state
     //  machine in one place. The LED and the mix bar keep their own clicks.
     class FxPedal : public juce::Component,
-                    public juce::SettableTooltipClient
+                    public juce::SettableTooltipClient,
+                    public ostheme::SkinAware
     {
     public:
+        // SkinAware. The name plate is this pedal's one computed colour: it is a
+        // ternary on the pedal's own on/off state, which no slot can describe.
+        // One assignment, called when that state flips (see syncFromEngine) and
+        // from here when the table changes - the same shape as
+        // ErraSynthLookAndFeel::refresh(), so the two cannot disagree.
+        void refreshSkinColours() override { applyNameColour(); }
+
+        void applyNameColour()
+        {
+            name_.setColour (juce::Label::textColourId,
+                             on_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.45f));
+        }
+
         FxPedal (ErraSynthAudioProcessor& p, const fxpedals::PedalSpec& spec)
             : proc_ (p), spec_ (spec)
         {
@@ -634,7 +648,7 @@ namespace fxpedals
 
             name_.setText (spec.title, juce::dontSendNotification);
             name_.setJustificationType (juce::Justification::centred);
-            name_.setColour (juce::Label::textColourId, osui::kHeadingText);
+            ostheme::skinColour (name_, juce::Label::textColourId, osui::kHeadingText);
             // The largest type on the page, and deliberately so: a pedal's name
             // is a heading, and "DIST" set at the same 10-11px as the "MIX" and
             // "DRIVE" captions underneath it is what made the strip read as ten
@@ -705,7 +719,7 @@ namespace fxpedals
         }
 
         int effectIndex() const { return fxpedals::chainEffectIndex (spec_.vitalName); }
-        juce::Colour accent() const { return spec_.accent.base; }
+        ostheme::ThemeColour accent() const { return spec_.accent.base; }
 
         // The detail band is handed the Layout (for the group seams) and the
         // cells that belong to it. Only the controls travel - the sync side
@@ -779,8 +793,7 @@ namespace fxpedals
                 // point of a picture is that you can see which effect it is at a
                 // glance, dimmed or not. The state is said by the name plate
                 // now, which is where a pedal reads its own name anyway.
-                name_.setColour (juce::Label::textColourId,
-                                 on_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.45f));
+                applyNameColour();
                 repaint();
             }
             for (auto& cell : cardCells_)
@@ -1239,7 +1252,7 @@ namespace fxpedals
             return view_ != nullptr ? view_->getBounds() : juce::Rectangle<int>();
         }
 
-        void show (const juce::String& title, juce::Colour accent,
+        void show (const juce::String& title, ostheme::ThemeColour accent,
                    const Layout& layout,
                    std::vector<DetailCell> cells,
                    juce::Component* view)
@@ -1434,7 +1447,7 @@ namespace fxpedals
 
         juce::Rectangle<int> plate_;
         juce::String title_;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         std::vector<DetailCell> cells_;
         std::vector<int> groups_;
         std::vector<int> seams_;

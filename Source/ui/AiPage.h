@@ -1263,9 +1263,13 @@ public:
 // It never carries the key: a key is the user's, and a preset that filled one
 // in would either be someone else's or a placeholder that fails worse than an
 // empty field does.
-class PresetRow : public juce::Component
+class PresetRow : public juce::Component,
+                  public ostheme::SkinAware
 {
 public:
+    // The verdict the note line is currently saying. Only kept so
+    // refreshSkinColours() can put the same colour back after a skin change.
+    bool noteBad_ = false;
     // One line of the list. `builtin` decides whether it can be forgotten:
     // the shipped entries are code, and forgetting one would only bring it back
     // on the next launch.
@@ -1287,11 +1291,11 @@ public:
         // in the field is not one of the entries, so a hand-typed address reads
         // as itself rather than as whatever was picked last.
         box_.addItem ("custom - type an address below", 1);
-        box_.setColour (juce::ComboBox::backgroundColourId, osui::kFieldBg);
-        box_.setColour (juce::ComboBox::outlineColourId, kBorder);
-        box_.setColour (juce::ComboBox::textColourId, kBodyText);
-        box_.setColour (juce::ComboBox::arrowColourId, kAccentVoice.base);
-        box_.setColour (juce::ComboBox::focusedOutlineColourId, kAccentVoice.base.withAlpha (0.6f));
+        ostheme::skinColour (box_, juce::ComboBox::backgroundColourId, osui::kFieldBg);
+        ostheme::skinColour (box_, juce::ComboBox::outlineColourId, kBorder);
+        ostheme::skinColour (box_, juce::ComboBox::textColourId, kBodyText);
+        ostheme::skinColour (box_, juce::ComboBox::arrowColourId, kAccentVoice.base);
+        ostheme::skinColour (box_, juce::ComboBox::focusedOutlineColourId, kAccentVoice.base, 0.6f);
         box_.setTooltip (kCustomNote);
         box_.onChange = [this]
         {
@@ -1315,7 +1319,7 @@ public:
         test_.onClick = [this] { if (onTest) onTest(); };
 
         note_.setFont (labelFont (11.5f));
-        note_.setColour (juce::Label::textColourId, kOffText);
+        ostheme::skinColour (note_, juce::Label::textColourId, kOffText);
         note_.setJustificationType (juce::Justification::centredLeft);
         note_.setInterceptsMouseClicks (false, false);
         addAndMakeVisible (note_);
@@ -1368,7 +1372,19 @@ public:
     void setNote (const juce::String& s, bool bad)
     {
         note_.setText (s, juce::dontSendNotification);
+        noteBad_ = bad;
+        // The colour is a ternary on the verdict, so no slot can describe it -
+        // the flag is kept so refreshSkinColours() can re-derive the same one
+        // instead of guessing.
         note_.setColour (juce::Label::textColourId, bad ? kDanger : kOffText);
+    }
+
+    // SkinAware: the note line is coloured by a connection test's verdict, which
+    // is runtime state. Kept as a flag so a skin change re-derives the colour the
+    // verdict asked for rather than clearing it.
+    void refreshSkinColours() override
+    {
+        note_.setColour (juce::Label::textColourId, noteBad_ ? kDanger : kOffText);
     }
 
     void setBusy (bool on)
@@ -1444,7 +1460,7 @@ public:
 
         addAndMakeVisible (status_);
         status_.setFont (labelFont (11.5f));
-        status_.setColour (juce::Label::textColourId, kOffText);
+        ostheme::skinColour (status_, juce::Label::textColourId, kOffText);
         status_.setText ("idle", juce::dontSendNotification);
 
         addAndMakeVisible (dots_);
@@ -1453,9 +1469,9 @@ public:
         addAndMakeVisible (log_);
         addAndMakeVisible (process_);
         process_.setButtonText ("process");
-        process_.setColour (juce::ToggleButton::textColourId, kBodyText.withAlpha (0.8f));
-        process_.setColour (juce::ToggleButton::tickColourId, kAccentVoice.base);
-        process_.setColour (juce::ToggleButton::tickDisabledColourId, kBodyText.withAlpha (0.3f));
+        ostheme::skinColour (process_, juce::ToggleButton::textColourId, kBodyText, 0.8f);
+        ostheme::skinColour (process_, juce::ToggleButton::tickColourId, kAccentVoice.base);
+        ostheme::skinColour (process_, juce::ToggleButton::tickDisabledColourId, kBodyText, 0.3f);
         process_.setToggleState (UiSettings::get().aiShowProcess(), juce::dontSendNotification);
         process_.onClick = [this]
         {
@@ -1468,9 +1484,9 @@ public:
         input_.setMultiLine (false, false);
         input_.setReturnKeyStartsNewLine (false);
         input_.setFont (labelFont (15.5f));
-        input_.setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
-        input_.setColour (juce::TextEditor::textColourId, kBodyText);
-        input_.setColour (juce::TextEditor::outlineColourId, kBorder);
+        ostheme::skinColour (input_, juce::TextEditor::backgroundColourId, osui::kFieldBg);
+        ostheme::skinColour (input_, juce::TextEditor::textColourId, kBodyText);
+        ostheme::skinColour (input_, juce::TextEditor::outlineColourId, kBorder);
         input_.setTextToShowWhenEmpty ("ask the synth something...", kOffText);
         input_.onReturnKey = [this] { send(); };
 
@@ -1511,7 +1527,7 @@ public:
 
         addChildComponent (summary_);
         summary_.setFont (labelFont (12.0f));
-        summary_.setColour (juce::Label::textColourId, kOffText);
+        ostheme::skinColour (summary_, juce::Label::textColourId, kOffText);
         summary_.setJustificationType (juce::Justification::centredLeft);
         summary_.setInterceptsMouseClicks (false, false);
 
@@ -1643,11 +1659,11 @@ public:
         // means asking it to generate something, which is a different order of
         // cost for the answer "does this address exist".
         addAndMakeVisible (genBox_);
-        genBox_.setColour (juce::ComboBox::backgroundColourId, osui::kFieldBg);
-        genBox_.setColour (juce::ComboBox::outlineColourId, kBorder);
-        genBox_.setColour (juce::ComboBox::textColourId, kBodyText);
-        genBox_.setColour (juce::ComboBox::arrowColourId, kAccentVoice.base);
-        genBox_.setColour (juce::ComboBox::focusedOutlineColourId, kAccentVoice.base.withAlpha (0.6f));
+        ostheme::skinColour (genBox_, juce::ComboBox::backgroundColourId, osui::kFieldBg);
+        ostheme::skinColour (genBox_, juce::ComboBox::outlineColourId, kBorder);
+        ostheme::skinColour (genBox_, juce::ComboBox::textColourId, kBodyText);
+        ostheme::skinColour (genBox_, juce::ComboBox::arrowColourId, kAccentVoice.base);
+        ostheme::skinColour (genBox_, juce::ComboBox::focusedOutlineColourId, kAccentVoice.base, 0.6f);
         genBox_.setTooltip ("Where the sound-generation model lives");
         genBox_.onChange = [this]
         {
@@ -1681,16 +1697,16 @@ public:
         addAndMakeVisible (genSecondsLabel_);
         genSecondsLabel_.setText ("cap s", juce::dontSendNotification);
         genSecondsLabel_.setFont (labelFont (11.5f));
-        genSecondsLabel_.setColour (juce::Label::textColourId, kOffText);
+        ostheme::skinColour (genSecondsLabel_, juce::Label::textColourId, kOffText);
         genSecondsLabel_.setJustificationType (juce::Justification::centredRight);
 
         addAndMakeVisible (genSeconds_);
         genSeconds_.setMultiLine (false, false);
         genSeconds_.setFont (labelFont (13.0f));
         genSeconds_.setJustification (juce::Justification::centred);
-        genSeconds_.setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
-        genSeconds_.setColour (juce::TextEditor::textColourId, kBodyText);
-        genSeconds_.setColour (juce::TextEditor::outlineColourId, kBorder);
+        ostheme::skinColour (genSeconds_, juce::TextEditor::backgroundColourId, osui::kFieldBg);
+        ostheme::skinColour (genSeconds_, juce::TextEditor::textColourId, kBodyText);
+        ostheme::skinColour (genSeconds_, juce::TextEditor::outlineColourId, kBorder);
         genSeconds_.setText (juce::String (UiSettings::get().genMaxSeconds()),
                              juce::dontSendNotification);
         genSeconds_.onTextChange = [this]
@@ -1708,7 +1724,7 @@ public:
         // another field.
         addAndMakeVisible (notesLabel_);
         notesLabel_.setFont (labelFont (11.5f));
-        notesLabel_.setColour (juce::Label::textColourId, kOffText);
+        ostheme::skinColour (notesLabel_, juce::Label::textColourId, kOffText);
 
         addAndMakeVisible (notesOpen_);
         notesOpen_.setTooltip ("Open the agent's notes about you in your file manager");
@@ -1726,7 +1742,7 @@ public:
         // the user says so.
         addChildComponent (genBar_);
         genBar_.setFont (labelFont (13.0f));
-        genBar_.setColour (juce::Label::textColourId, kAccentVoice.base);
+        ostheme::skinColour (genBar_, juce::Label::textColourId, kAccentVoice.base);
         genBar_.setJustificationType (juce::Justification::centredLeft);
 
         addChildComponent (genAllow_);

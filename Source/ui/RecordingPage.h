@@ -55,7 +55,8 @@ namespace osui
     // "the other one" would be, and a bool could not say it.
     enum class RecordSource { out, in };
 
-    class RecordingPage : public juce::Component
+    class RecordingPage : public juce::Component,
+                          public ostheme::SkinAware
     {
     public:
         explicit RecordingPage (ErraSynthAudioProcessor& p)
@@ -73,7 +74,7 @@ namespace osui
             // it is also the one that gets a toggle state - and the toggle has
             // exactly one writer, applyRollingState(), so the button cannot
             // disagree with the recorder about whether it is rolling.
-            rec_.setColour (juce::TextButton::buttonOnColourId, kDanger.withAlpha (0.78f));
+            ostheme::skinColour (rec_, juce::TextButton::buttonOnColourId, kDanger, 0.78f);
             rec_.setColour (juce::TextButton::textColourOnId,   juce::Colours::white);
             rec_.onClick = [this] { toggleRecording(); };
             rec_.setTooltip ("Record the synth's own output, up to " + juce::String (kMaxLimit) + " seconds");
@@ -87,7 +88,7 @@ namespace osui
             // the reason on the row underneath. `setEnabled(false)` would also
             // make the state untestable, and "the button is there" is not the
             // same claim as "the button explains itself".
-            srcIn_.setColour (juce::TextButton::textColourOffId, kOffText.withAlpha (0.7f));
+            ostheme::skinColour (srcIn_, juce::TextButton::textColourOffId, kOffText, 0.7f);
             srcIn_.setTooltip ("Recording the input needs the standalone audio bus - second stage");
             srcIn_.onClick = [this] { setSource (RecordSource::in); };
 
@@ -102,12 +103,12 @@ namespace osui
             toSample_.setTooltip ("Bake the edit and load the result into the sample oscillator");
 
             readout_.setFont (osui::valueFont (13.0f));
-            readout_.setColour (juce::Label::textColourId, kHeadingText);
+            ostheme::skinColour (readout_, juce::Label::textColourId, kHeadingText);
             readout_.setJustificationType (juce::Justification::centredLeft);
             addAndMakeVisible (readout_);
 
             info_.setFont (osui::valueFont (11.0f));
-            info_.setColour (juce::Label::textColourId, kOffText);
+            ostheme::skinColour (info_, juce::Label::textColourId, kOffText);
             info_.setJustificationType (juce::Justification::centredLeft);
             addAndMakeVisible (info_);
 
@@ -352,7 +353,7 @@ namespace osui
 
             source_ = s;
             dress (srcOut_, true);
-            srcIn_.setColour (juce::TextButton::textColourOffId, kOffText.withAlpha (0.7f));
+            ostheme::skinColour (srcIn_, juce::TextButton::textColourOffId, kOffText, 0.7f);
         }
 
         void setLimit (int seconds)
@@ -367,6 +368,19 @@ namespace osui
             dress (lim3_,  limit_ == 3);
             dress (lim5_,  limit_ == 5);
             dress (lim10_, limit_ == 10);
+        }
+
+        // SkinAware. `dress` is a computed pair - the two fills are chosen by the
+        // button's state, not by a slot - so the row cannot be put back from the
+        // table. This re-runs the same paths the state setters use, and
+        // deliberately not the constructor's blanket `dress (b, false)`: that is
+        // a starting point, not the state the page is in.
+        void refreshSkinColours() override
+        {
+            dress (srcOut_, true);
+            dress (srcIn_, false);
+            ostheme::skinColour (srcIn_, juce::TextButton::textColourOffId, kOffText, 0.7f);
+            updateLimitButtons();
         }
 
         void toggleRecording()

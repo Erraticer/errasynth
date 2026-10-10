@@ -57,6 +57,17 @@ were invisible. Every one of them was reported as living in MORE, which is how
 how the filter strip's model/style pair came to be reported as a duplicate
 while the claim that removes the duplicate was being written. See
 `editor_claim()`. With it parsed, `--live` on 0.4.0 reports MORE 0.
+
+A THIRD BLIND SPOT, fixed 2026-10-10. The user-module rack's 64 slots are
+claimed from a nested loop through a function - `claimed.insert
+(osui::userModSlotName (pos, slot))` - and that is neither of the two shapes
+`editor_claim()` reads, so the report kept listing them as MORE long after the
+editor had stopped letting them fall through: 64 dials that read 0 and control
+nothing, on the page a user opens SETTINGS to find. `user_mod_claim()` reads the
+spelling out of that function's body and the two counts out of the constants
+that hold them, so a rename moves the census with it instead of going stale.
+With it, `--live` is 0 again on a rack with nothing loaded - which is what the
+panel being gone looks like from this side of the screen.
 """
 
 import argparse
@@ -72,6 +83,13 @@ LAYOUTS   = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "..", "Source", "ui", "PanelLayouts.h")
 EDITOR    = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "..", "Source", "ui", "ErraSynthEditor.cpp")
+# The user-module rack: whose slots the editor claims from a nested loop, and
+# where the two counts and the spelling of those names live. Read, never copied
+# - see user_mod_claim().
+USER_MODS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "..", "Source", "ui", "UserModulesPage.h")
+USER_RACK = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "..", "Source", "usermod", "wasm_module_chain.h")
 
 # The indexed groups' sizes, from synth_constants.h. Named here rather than
 # parsed because they are also the numbers the panels are built from, and a
@@ -283,6 +301,63 @@ def editor_claim(text, claimed):
         claimed.setdefault(name, set()).add("editor")
 
 
+# --- the user-module rack's slots -------------------------------------------
+#
+# A third claim shape, and the reason this has more prose than code: the editor
+# claims these 64 names from a *nested* loop through a *function*
+#
+#     for (int pos = 0; pos < WasmModuleChain::kMaxModules; ++pos)
+#       for (int slot = 0; slot < kUserModSlotsPerPosition; ++slot)
+#         claimed.insert (osui::userModSlotName (pos, slot));
+#
+# which is neither a `"stem" + std::to_string(i) + "tail"` pair (STEM_CLAIM) nor
+# a bare literal (PLAIN_CLAIM). Unread, the report went on listing 64 parameters
+# the editor *does* claim as landing in MORE - at every module count, from the
+# one tool whose whole point is being the honest denominator. The rack is the
+# only thing the loop claims, so this is a named exception rather than a C++
+# parser: the two regexes below stay the two shapes they always were.
+#
+# Nothing is copied. The counts come out of the constants that hold them
+# (WasmModuleChain::kMaxModules, kUserModSlotsPerPosition) and the spelling out
+# of userModSlotName()'s own body, so renaming a slot or resizing the rack moves
+# the report with it. If either moves out of the shapes below, the caller is
+# told rather than handed a silently wrong census.
+USER_MOD_CALL = re.compile(r'claimed\.insert\s*\(\s*(?:osui::)?userModSlotName\s*\(')
+USER_MOD_FN = re.compile(
+    r'userModSlotName\s*\([^)]*\)[^{]*\{\s*return\s*"([^"]*)"'
+    r'\s*\+\s*std::to_string\s*\(\s*position\s*\+\s*1\s*\)'
+    r'\s*\+\s*"([^"]*)"'
+    r'\s*\+\s*std::to_string\s*\(\s*paramIndex\s*\+\s*1\s*\)', re.S)
+USER_MOD_POSITIONS = re.compile(r'kMaxModules\s*=\s*(\d+)')
+USER_MOD_SLOTS = re.compile(r'kUserModSlotsPerPosition\s*=\s*(\d+)')
+
+
+def user_mod_claim(claimed, unknown):
+    """The rack's slots, expanded from the code that spells them.
+
+    A no-op unless the editor still claims them, so removing the claim removes
+    this without a second edit here.
+    """
+    if not USER_MOD_CALL.search(uncommented(read(EDITOR))):
+        return
+
+    fn = USER_MOD_FN.search(uncommented(read(USER_MODS)))
+    positions = USER_MOD_POSITIONS.search(uncommented(read(USER_RACK)))
+    slots = USER_MOD_SLOTS.search(uncommented(read(USER_MODS)))
+
+    if not (fn and positions and slots):
+        unknown.add("user_mod_*: claimed by the editor, but its spelling or size "
+                    "moved out of the shapes this tool reads - the report will "
+                    "over-count them as MORE")
+        return
+
+    stem, mid = fn.group(1), fn.group(2)
+    for pos in range(1, int(positions.group(1)) + 1):
+        for slot in range(1, int(slots.group(1)) + 1):
+            name = "%s%d%s%d" % (stem, pos, mid, slot)
+            claimed.setdefault(name, set()).add("editor")
+
+
 # What the local `p` (or the `prefix` argument) expands to. The effect layouts
 # all hold a literal; the indexed ones build it from their index argument.
 def prefixes_for(func, arg, local_p):
@@ -349,6 +424,7 @@ def layout_claim():
 
     train_claim(text, claimed)
     editor_claim(uncommented(read(EDITOR)), claimed)
+    user_mod_claim(claimed, unknown)
 
     return claimed, unknown
 

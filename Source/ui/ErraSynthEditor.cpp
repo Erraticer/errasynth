@@ -521,21 +521,25 @@ namespace osui
     // ========================================================================
     //  PresetBar
     // ========================================================================
+    // The face of every bar button. Two classes in this file build a toolbar
+    // button (PresetBar, SettingsOverlay) and both need the same answer, and it
+    // is the one colour here that no slot can describe: the two styles fill a
+    // button differently, so which slot is live is a property of the *style*
+    // rather than of a widget. Hence a function, not a slot record.
+    static juce::Colour barButtonFace()
+    {
+        return neu::on() ? juce::Colour (osui::kWidgetBg) : juce::Colour (osui::kHeadingBg);
+    }
+
     PresetBar::PresetBar (ErraSynthAudioProcessor& proc) : proc_ (proc)
     {
-        import_.setColour (juce::TextButton::buttonColourId,
-                          (neu::on() ? juce::Colour (osui::kWidgetBg)
-                                     : juce::Colour (osui::kHeadingBg)));
-        import_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        ostheme::skinColour (import_, juce::TextButton::textColourOffId, osui::kHeadingText);
         import_.onClick = [this] { if (onImport != nullptr) onImport(); };
         addAndMakeVisible (import_);
 
         // SAVE writes the live state; the popup picks the format. Serum (.fxp)
         // is the hand-assembled writer - see ErraSynthAudioProcessor::savePreset.
-        save_.setColour (juce::TextButton::buttonColourId,
-                          (neu::on() ? juce::Colour (osui::kWidgetBg)
-                                     : juce::Colour (osui::kHeadingBg)));
-        save_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        ostheme::skinColour (save_, juce::TextButton::textColourOffId, osui::kHeadingText);
         save_.onClick = [this] { showSaveMenu(); };
         addAndMakeVisible (save_);
 
@@ -543,20 +547,14 @@ namespace osui
         // to. It sits with the other bar buttons rather than on any page,
         // because voice management, routing and output are not about one page
         // - they are the patch as a whole.
-        setup_.setColour (juce::TextButton::buttonColourId,
-                          (neu::on() ? juce::Colour (osui::kWidgetBg)
-                                     : juce::Colour (osui::kHeadingBg)));
-        setup_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        ostheme::skinColour (setup_, juce::TextButton::textColourOffId, osui::kHeadingText);
         setup_.onClick = [this] { if (onSetup != nullptr) onSetup(); };
         addAndMakeVisible (setup_);
 
         // The mascot switch. It sits with the other bar buttons because the
         // window it controls is not on any page - it is not even in this editor
         // - so there is nowhere inside the pages for a control over it to live.
-        mascot_.setColour (juce::TextButton::buttonColourId,
-                          (neu::on() ? juce::Colour (osui::kWidgetBg)
-                                     : juce::Colour (osui::kHeadingBg)));
-        mascot_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        ostheme::skinColour (mascot_, juce::TextButton::textColourOffId, osui::kHeadingText);
         mascot_.onClick = [this] { if (onMascot != nullptr) onMascot(); };
         addAndMakeVisible (mascot_);
 
@@ -565,10 +563,7 @@ namespace osui
         // they cannot read, and its text carries the current step so the answer
         // is visible without opening the menu. The steps themselves - and why
         // they are steps - are in UiSettings.h.
-        size_.setColour (juce::TextButton::buttonColourId,
-                          (neu::on() ? juce::Colour (osui::kWidgetBg)
-                                     : juce::Colour (osui::kHeadingBg)));
-        size_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        ostheme::skinColour (size_, juce::TextButton::textColourOffId, osui::kHeadingText);
         size_.onClick = [this] { showSizeMenu(); };
         addAndMakeVisible (size_);
         updateSizeButton();
@@ -587,10 +582,7 @@ namespace osui
         // their colours once, at construction - so the honest answer is to say
         // "reopen", rather than to repaint half the window in the new skin and
         // call that live. That sentence is in the tooltip and in the dialog.
-        skin_.setColour (juce::TextButton::buttonColourId,
-                         (neu::on() ? juce::Colour (osui::kWidgetBg)
-                                    : juce::Colour (osui::kHeadingBg)));
-        skin_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        ostheme::skinColour (skin_, juce::TextButton::textColourOffId, osui::kHeadingText);
         skin_.onClick = [this] { showSkinMenu(); };
         addAndMakeVisible (skin_);
         updateSkinButton();
@@ -605,9 +597,6 @@ namespace osui
         // they do, and the field is what they act on.
         for (auto* b : { &prev_, &next_ })
         {
-            b->setColour (juce::TextButton::buttonColourId,
-                          (neu::on() ? juce::Colour (osui::kWidgetBg)
-                                     : juce::Colour (osui::kHeadingBg)));
             b->setColour (juce::TextButton::textColourOffId,
                           osui::kHeadingText.withAlpha (0.85f));
             addAndMakeVisible (*b);
@@ -618,13 +607,15 @@ namespace osui
         // Sits next to IMPORT because it is about the last import, and it is on
         // the bar rather than on a tab because a preset that lost half its
         // modulation should be able to say so wherever you happen to be.
-        report_.setColour (juce::TextButton::buttonColourId,
-                          (neu::on() ? juce::Colour (osui::kWidgetBg)
-                                     : juce::Colour (osui::kHeadingBg)));
-        report_.setColour (juce::TextButton::textColourOffId,
-                           osui::kBodyText.withAlpha (0.8f));
+        ostheme::skinColour (report_, juce::TextButton::textColourOffId, osui::kBodyText, 0.8f);
         report_.onClick = [this] { if (onReport != nullptr) onReport(); };
         addAndMakeVisible (report_);
+
+        // The faces last, once, for every button on the bar: they are the one
+        // colour here that no slot can record (see barButtonFace), so they are
+        // produced in one place rather than restated per button - and the same
+        // call is what refreshSkinColours() makes when the table changes.
+        applyButtonFaces();
 
         // The name is the browser's handle, so it takes the click - and the
         // field around it is drawn by paint() rather than by the label, the way
@@ -638,7 +629,7 @@ namespace osui
         // label rather than a smaller set of bounds. BorderSize is
         // (top, left, bottom, right): 16 on the right is the chevron's room.
         preset_.setFont (osui::valueFont (13.0f));
-        preset_.setColour (juce::Label::textColourId, osui::kHeadingText);
+        ostheme::skinColour (preset_, juce::Label::textColourId, osui::kHeadingText);
         // Was 0.6, squeezed to fit the status text next to it - which no longer
         // spells out the file name as well, so the name does not have to be
         // squashed to make room for it.
@@ -658,7 +649,7 @@ namespace osui
 
         port_.setFont (osui::labelFont (11.0f));
         port_.setJustificationType (juce::Justification::centredRight);
-        port_.setColour (juce::Label::textColourId, osui::kAccentVoice.base.withAlpha (0.9f));
+        ostheme::skinColour (port_, juce::Label::textColourId, osui::kAccentVoice.base, 0.9f);
         addAndMakeVisible (port_);
 
         refresh();
@@ -943,8 +934,7 @@ namespace osui
         if (status_.getText() != proc_.lastImportMessage)
         {
             status_.setText (proc_.lastImportMessage, juce::dontSendNotification);
-            status_.setColour (juce::Label::textColourId,
-                               proc_.lastImportOk ? osui::kBodyText.withAlpha (0.75f) : osui::kDanger);
+            applyStatusColour();
         }
 
         const int port = proc_.getControlPort();
@@ -953,6 +943,43 @@ namespace osui
             port_.setText (portText, juce::dontSendNotification);
 
         updateReportButton();
+    }
+
+    // The bar's button faces. One list, called from the constructor and from
+    // refreshSkinColours(), so a button added later cannot be in one and not the
+    // other - which is the whole reason these are not restated per button.
+    void PresetBar::applyButtonFaces()
+    {
+        const juce::Colour face = barButtonFace();
+
+        for (auto* b : { &import_, &save_, &setup_, &mascot_, &size_, &skin_, &report_,
+                         &prev_, &next_ })
+            b->setColour (juce::TextButton::buttonColourId, face);
+    }
+
+    // Unconditional on purpose. refresh() only re-runs this when the status text
+    // moves, and a skin change moves no text - but a colour on an empty label
+    // draws nothing, so doing it here costs no pixels and is what makes a status
+    // line that is already on screen follow the new palette.
+    void PresetBar::applyStatusColour()
+    {
+        status_.setColour (juce::Label::textColourId,
+                           proc_.lastImportOk ? osui::kBodyText.withAlpha (0.75f)
+                                              : osui::kDanger);
+    }
+
+    // SkinAware. Three of the bar's colours are computed - the faces, the status
+    // line, and the report and mascot buttons, which paint from runtime state -
+    // so none of them can be recorded as a slot and re-read from the table.
+    void PresetBar::refreshSkinColours()
+    {
+        applyButtonFaces();
+        applyStatusColour();
+
+        // Forced: a skin moves no badge fingerprint, so the early-out in
+        // updateReportButton would leave the report button in the old palette.
+        updateReportButton (true);
+        updateMascotButton();
     }
 
     // What the report button says. Three states, not two:
@@ -964,17 +991,19 @@ namespace osui
     // The user's preference only silences the last two. It never hides the
     // button and never empties it, because "stop telling me" and "take away my
     // way to look" are different requests and only the first was asked for.
-    void PresetBar::updateReportButton()
+    void PresetBar::updateReportButton (bool force)
     {
         // refresh() runs at 20 Hz. Rebuilding the report that often would be
         // wasted work - it can only change when an import rewrites the three
-        // lists - so the rebuild is gated on a cheap fingerprint of them.
+        // lists - so the rebuild is gated on a cheap fingerprint of them. A skin
+        // change is the one caller that has to get past the gate without moving
+        // it (see refreshSkinColours).
         const juce::String key = juce::String ((int) proc_.lastImportNotes.size()) + "/"
                                + juce::String ((int) proc_.lastImportDropped.size()) + "/"
                                + juce::String ((int) proc_.lastImportMissing.size()) + "/"
                                + proc_.lastImportMessage + "/"
                                + (osui::UiSettings::get().flagImportGaps() ? "1" : "0");
-        if (key == badgeKey_)
+        if (! force && key == badgeKey_)
             return;
         badgeKey_ = key;
 
@@ -1114,6 +1143,16 @@ namespace osui
         skin_.setTooltip ("Skin: " + name + "   (changing it takes effect when you reopen this window)");
     }
 
+    // ---- the SKIN menu's two non-skin entries -------------------------------
+    //  Above the list's own 1..n, so a skin can never take one of these ids,
+    //  and named so the lambda below reads as what it does rather than as two
+    //  magic numbers.
+    enum SkinMenuIds
+    {
+        kSkinMenuOpenDesigner = 9001,
+        kSkinMenuOpenFolder   = 9002
+    };
+
     void PresetBar::showSkinMenu()
     {
         // Same shape as the size menu, and the list is read the same way: from
@@ -1126,11 +1165,37 @@ namespace osui
         for (int i = 0; i < names.size(); ++i)
             menu.addItem (i + 1, names[(size_t) i], true, names[(size_t) i] == current);
 
+        // Two entries that are not skins, under a separator rather than mixed
+        // into the list: one is a skin and the other is where skins come from,
+        // and a menu that ran them together would make them look alike.
+        menu.addSeparator();
+        menu.addItem (kSkinMenuOpenDesigner, "Open skin designer");
+        menu.addItem (kSkinMenuOpenFolder,   "Open skin folder");
+
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&skin_),
                             [safe = juce::Component::SafePointer (this)] (int choice)
         {
             if (safe == nullptr || choice <= 0)
                 return;
+
+            if (choice == kSkinMenuOpenDesigner)
+            {
+                if (safe->onOpenDesigner != nullptr)
+                    safe->onOpenDesigner();
+                return;
+            }
+
+            if (choice == kSkinMenuOpenFolder)
+            {
+                // The folder the list was read from, created if this is the
+                // first skin anybody has gone looking for: an author handed an
+                // explorer window pointing at a directory that does not exist
+                // has been told nothing at all.
+                auto dir = ErraSynthAudioProcessor::erraSynthSkinsDir();
+                dir.createDirectory();
+                dir.revealToUser();
+                return;
+            }
 
             const auto list = ostheme::listSkins (ErraSynthAudioProcessor::erraSynthSkinsDir());
             if (choice > list.size())
@@ -1254,7 +1319,7 @@ namespace osui
         // "find it the usual way"; each edit saves straight into UiSettings
         // and the next library command resolves from it - no restart.
         libTitle_.setFont (osui::labelFont (10.5f));
-        libTitle_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.6f));
+        ostheme::skinColour (libTitle_, juce::Label::textColourId, osui::kBodyText, 0.6f);
         libTitle_.setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (libTitle_);
         for (auto* tag : { &vitalTag_, &serumTag_, &serum2Tag_ })
@@ -1309,12 +1374,19 @@ namespace osui
         // openSettings() is the only thing that makes the overlay visible, and
         // that is where the answer belongs.
 
-        close_.setColour (juce::TextButton::buttonColourId,
-                          (neu::on() ? juce::Colour (osui::kWidgetBg)
-                                     : juce::Colour (osui::kHeadingBg)));
-        close_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        ostheme::skinColour (close_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        // CLOSE wears the same computed face as the bar's buttons; the method is
+        // the single place that says so, and this is its other caller.
+        refreshSkinColours();
         close_.onClick = [this] { if (onClose != nullptr) onClose(); };
         addAndMakeVisible (close_);
+    }
+
+    // SkinAware. Only CLOSE is computed here; everything else in the overlay is
+    // a named slot and comes back from the table on its own.
+    void SettingsOverlay::refreshSkinColours()
+    {
+        close_.setColour (juce::TextButton::buttonColourId, barButtonFace());
     }
 
     // A path can be wrong in a way nothing else reports.  An empty box is fine -
@@ -1343,7 +1415,7 @@ namespace osui
             if (typed.isNotEmpty() && juce::File (typed) != resolved)
             {
                 label.setText ("not found", juce::dontSendNotification);
-                label.setColour (juce::Label::textColourId, osui::kDanger);
+                ostheme::skinColour (label, juce::Label::textColourId, osui::kDanger);
                 label.setTooltip ("this path did not resolve, so the default folder is in use");
                 return;
             }
@@ -1365,13 +1437,13 @@ namespace osui
                 // different states: the first folder resolves and is empty.
                 label.setText (juce::String (n) + (n == 1 ? " preset" : " presets"),
                                juce::dontSendNotification);
-                label.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.55f));
+                ostheme::skinColour (label, juce::Label::textColourId, osui::kBodyText, 0.55f);
                 label.setTooltip ({});
                 return;
             }
 
             label.setText ("not found", juce::dontSendNotification);
-            label.setColour (juce::Label::textColourId, osui::kDanger);
+            ostheme::skinColour (label, juce::Label::textColourId, osui::kDanger);
             label.setTooltip ("no folder resolved, and there is no default to fall back to");
         };
 
@@ -1843,14 +1915,17 @@ namespace osui
                 : juce::String();
 
             row.src->setText (source);
-            row.src->setTextColour (has ? osui::kBodyText.withAlpha (0.92f)
-                                        : osui::kOffText.withAlpha (0.55f));
+            // Slot and alpha separately, because that is what MenuCell can put
+            // right again: `kBodyText.withAlpha (0.92f)` resolves here and would
+            // leave the cell's two states pinned to this skin.
+            row.src->setTextColour (has ? osui::kBodyText : osui::kOffText,
+                                    has ? 0.92f : 0.55f);
             // An empty row's source cell is the table's only way in, so on hover
             // it says so rather than reading as a placeholder nobody can use.
             row.src->setTooltip (has ? "Source:  " + source
                                      : juce::String ("Click to choose a source"));
             row.dst->setText (destination);
-            row.dst->setTextColour (osui::kBodyText.withAlpha (0.92f));
+            row.dst->setTextColour (osui::kBodyText, 0.92f);
             // A 209px cell can only show part of "Filter 1 Resonance"; the
             // tooltip is where the whole name always is.
             row.dst->setTooltip (has ? "Destination:  " + destination : juce::String());
@@ -3031,7 +3106,7 @@ namespace osui
 
             if (family == nullptr)
             {
-                found.push_back ({ title, moddrag::colourForSource (name), {} });
+                found.push_back ({ title, moddrag::accentHandleForSource (name), {} });
                 family = &found.back();
             }
 
@@ -3248,15 +3323,40 @@ namespace osui
 // ============================================================================
 ErraSynthSkinBootstrap::ErraSynthSkinBootstrap()
 {
+    const auto& skinsDir = ErraSynthAudioProcessor::erraSynthSkinsDir();
+
     // A skin that is missing or unreadable leaves the stock table in place and
     // says so once, in the log. It is deliberately not a dialog: the window has
     // to open either way, and the default look is a complete answer.
-    const auto& skinsDir = ErraSynthAudioProcessor::erraSynthSkinsDir();
-    const auto loaded = ostheme::applyByName (osui::UiSettings::get().themeName(), skinsDir);
+    auto loaded = ostheme::applyByName (osui::UiSettings::get().themeName(), skinsDir);
 
     if (! loaded.ok)
         juce::Logger::writeToLog ("skin \"" + osui::UiSettings::get().themeName()
                                   + "\": " + loaded.detail);
+
+    // --- which skin this *launch* wears ------------------------------------
+    //  ERRA_SYNTH_SKIN=<name> overrides what settings.json asked for, and it is
+    //  read *here* - in the base class, before a single widget exists - rather
+    //  than in the editor's body where the other launch flags live. Applied
+    //  *after* the preference, so the flag wins.
+    //
+    //  The placement is the whole design, and it is measured rather than
+    //  argued. A skin applied after the window is built is a *change*, and a
+    //  change can only reach the colours the tree walk knows how to put back:
+    //  a `Default` applied after a NeuLight startup reproduces 90.14% of a
+    //  launch that started on `Default`, and the other 9.86% - every
+    //  accent-driven pixel, 28876 of them still literally the old skin's colour
+    //  - stays behind. Applied here there is nothing to put back, and the two
+    //  pictures are the same picture.
+    //
+    //  It is deliberately *not* a model of the SKIN menu. The menu writes the
+    //  preference and says to reopen the window (see showSkinMenu), exactly
+    //  because a live switch is the incomplete direction - so this flag is
+    //  "start as if this skin had been chosen", which is a thing the product
+    //  already does, and not "load a skin into a window that is on screen",
+    //  which it does not.
+    if (const char* want = std::getenv ("ERRA_SYNTH_SKIN"))
+        loaded = ostheme::applyByName (juce::String (want), skinsDir);
 
     // Which skin *this* process resolved, and what shape it asked for.
     //
@@ -3270,7 +3370,12 @@ ErraSynthSkinBootstrap::ErraSynthSkinBootstrap()
     // The shape and the two numbers are in the same line on purpose: "neu is on
     // but the shadow is flat" is one question, and splitting it across three
     // lines is how it becomes three.
-    osui::moddrag::trace ("skin        \"" + osui::UiSettings::get().themeName()
+    //
+    // The name is the one that *won* - ostheme::loadedName(), i.e. the flag's
+    // skin when the flag is set, not what settings.json asked for. A line that
+    // echoed the preference would contradict the shape and the counts on either
+    // side of it in exactly the case this line exists to diagnose.
+    osui::moddrag::trace ("skin        \"" + ostheme::loadedName()
                           + "\"  ok=" + juce::String (loaded.ok ? 1 : 0)
                           + " shape=" + juce::String (ostheme::style().neu ? "neu" : "flat")
                           + "  radius=" + juce::String (ostheme::style().radius, 1)
@@ -3337,6 +3442,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     bar_.onImport = [this] { chooseAndImport(); };
     bar_.onReport = [this] { openReport(); };
     bar_.onSetup = [this] { openSettings(); };
+    bar_.onOpenDesigner = [this] { openSkinDesigner(); };
     bar_.onScale = [this] (float s) { setUiScale (s); };
 
     // The report is a child of this editor and is added invisible, so it costs
@@ -3374,7 +3480,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     };
 
     tabs_.setTabBarDepth (osui::metrics::kTabHeight);    tabs_.setOutline (0);
-    tabs_.setColour (juce::TabbedComponent::backgroundColourId, osui::kPageBg);
+    ostheme::skinColour (tabs_, juce::TabbedComponent::backgroundColourId, osui::kPageBg);
     tabs_.setColour (juce::TabbedComponent::outlineColourId, juce::Colours::transparentBlack);
     body_.addAndMakeVisible (tabs_);
 
@@ -3385,16 +3491,14 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 
     // The engine owns the keyboard state and processKeyboardEvents() turns it
     // into notes, so this component makes sound without going through the host.
-    keyboard_.setColour (juce::MidiKeyboardComponent::whiteNoteColourId,       osui::kKeyWhite);
-    keyboard_.setColour (juce::MidiKeyboardComponent::blackNoteColourId,       osui::kKeyBlack);
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::whiteNoteColourId, osui::kKeyWhite);
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::blackNoteColourId, osui::kKeyBlack);
     // The separator is not a keyboard colour: it is the same furniture grey the
     // value readouts sit on, so it is the palette's, not the keyboard's.
-    keyboard_.setColour (juce::MidiKeyboardComponent::keySeparatorLineColourId, oslaf::kTextBg);
-    keyboard_.setColour (juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId,
-                         osui::kAccentOsc.base.withAlpha (0.30f));
-    keyboard_.setColour (juce::MidiKeyboardComponent::keyDownOverlayColourId,
-                         osui::kAccentOsc.base.withAlpha (0.75f));
-    keyboard_.setColour (juce::MidiKeyboardComponent::textLabelColourId,       osui::kKeyLabel);
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::keySeparatorLineColourId, oslaf::kTextBg);
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, osui::kAccentOsc.base, 0.30f);
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::keyDownOverlayColourId, osui::kAccentOsc.base, 0.75f);
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::textLabelColourId, osui::kKeyLabel);
     keyboard_.setKeyWidth (23.0f);
     keyboard_.setLowestVisibleKey (36);            // C2, where most patches sit
     body_.addAndMakeVisible (keyboard_);
@@ -3462,6 +3566,28 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     bar_.updateMascotButton();
     if (osui::UiSettings::get().mascotOn())
         toggleMascot();
+
+    // ERRA_SYNTH_SKIN_EDIT, applied here - after the whole tree exists and after
+    // the window has its size, which is the only moment at which "change the
+    // table and re-apply it" means anything. It is the acceptance path for live
+    // update, and it is a launch flag rather than a click for the same reason
+    // ERRA_SYNTH_TAB is: the designer is a control, and a control cannot be
+    // clicked from a test.
+    //
+    // ERRA_SYNTH_SKIN is *not* applied here - see ErraSynthSkinBootstrap. Which
+    // skin a launch wears is fixed before the first widget is built, because a
+    // later change cannot reach every cached colour (measured: 90.14%).
+    applySkinOverridesFromEnvironment();
+
+    // ERRA_SYNTH_SKIN_DESIGNER=1 lands with the designer open, the same way
+    // ERRA_SYNTH_SETUP opens the setup overlay - both are overlays, and an
+    // overlay cannot be clicked open from a test. Deliberately not folded into
+    // applySkinOverridesFromEnvironment: that one changes the *table* and this
+    // one opens a *surface*, which are different kinds of flag with different
+    // lifetimes (one is a value for the run, the other a window the user can
+    // close).
+    if (std::getenv ("ERRA_SYNTH_SKIN_DESIGNER") != nullptr)
+        openSkinDesigner();
 
     // 30 Hz, not 20: the sync pass is diff-guarded, so the cost of the extra
     // polls is a few comparisons - and the playheads on the curves (LFO phase,
@@ -3708,6 +3834,27 @@ void ErraSynthEditor::buildPages()
                 claimed.insert (kv.first);
     }
 
+    // ---- the user-module rack's modulation slots ---------------------------
+    //  The engine registers a modulation slot for every rack position, eight to
+    //  a position, whether or not a module is loaded - kUserModSlotsPerPosition
+    //  carries that contract and the reason it is unconditional. The MODULES
+    //  page is where these belong, and its cards do draw a dial per slot, but
+    //  only for a position that currently holds a module
+    //  (UserModulesPage::rebuild walks chain()->modules()). With the rack empty
+    //  there are no cards at all, nothing names the 64 slots, and every one of
+    //  them falls through to the SETUP overlay's MORE catch-all as a wall of
+    //  dials that read 0 and control nothing - the panel a user opens SETTINGS
+    //  to find.
+    //
+    //  Claimed here rather than at the MODULES page below on purpose: the
+    //  catch-all's ledger is settled at the end of the SETUP block and this is
+    //  the last point before it. The claim deliberately does not depend on what
+    //  is loaded - a parameter the engine has belongs to the page that draws it,
+    //  whether or not that page has anything to draw today.
+    for (int pos = 0; pos < errasynth::WasmModuleChain::kMaxModules; ++pos)
+        for (int slot = 0; slot < osui::kUserModSlotsPerPosition; ++slot)
+            claimed.insert (osui::userModSlotName (pos, slot));
+
     // ---- SETUP overlay: the former VOICE and MIX tabs -----------------------
     //  The macros are the dock's now, so they are not repeated here. Everything
     //  else that is not a source or an effect lives behind the SETUP button:
@@ -3747,6 +3894,27 @@ void ErraSynthEditor::buildPages()
         pages_.push_back (&settingsPanel_->page());
     }
 
+    // ---- the SKIN designer --------------------------------------------------
+    //  Built here and hidden, the shape the SETUP overlay has. It is handed the
+    //  skins folder rather than looking it up: the directory belongs to the
+    //  processor, and one answer to that question is enough (Theme.h
+    //  applyByName).
+    //
+    //  Its onChanged is this editor's applySkinChange, and not the tree walk
+    //  alone. That is the point of putting it here instead of inside the
+    //  designer: the tree an edit has to be re-applied to is this editor's body,
+    //  the designer owns no part of it, and a designer that walked its own
+    //  parent would be a component reaching upwards to fix something it does not
+    //  own - while the other half of the job (the LookAndFeel's cached block)
+    //  is not reachable from the designer at all.
+    {
+        skinDesigner_ = std::make_unique<osui::SkinDesigner> (
+            ErraSynthAudioProcessor::erraSynthSkinsDir());
+        skinDesigner_->onClose = [this] { closeSkinDesigner(); };
+        skinDesigner_->onChanged = [this] { applySkinChange(); };
+        body_.addChildComponent (*skinDesigner_);
+    }
+
     // ---- USER MODULES -------------------------------------------------------
     //  The bench for the wasm module path: load a .wasm, turn its knobs, hear
     //  it. Unlike AI this tab is unconditional - it needs nothing but the
@@ -3768,6 +3936,43 @@ void ErraSynthEditor::buildPages()
     recPage_ = new osui::RecordingPage (proc_);
     ostheme::tagSection ((*recPage_),  ostheme::SectionId::rec);
     tabs_.addTab ("REC", osui::kPageBg, recPage_, true);
+
+    // ---- one LookAndFeel pass over the finished tree ------------------------
+    //  Not a skin change. A construction step, and it belongs to every launch.
+    //
+    //  A Slider builds its readout's Label once, while it is being constructed,
+    //  out of whatever LookAndFeel is in scope at that moment
+    //  (Slider::lookAndFeelChanged(), juce_Slider.cpp:1385). Reparenting does
+    //  not rebuild it - Slider has no parentHierarchyChanged() - and the one
+    //  thing that does rebuild it is a colour write that really moves a value:
+    //  colourChanged() calls lookAndFeelChanged() (juce_Slider.cpp:1498), which
+    //  does valueBox.reset (lf.createSliderTextBox()) (juce_Slider.cpp:566).
+    //
+    //  So a readout's font is decided by *when its Slider was built*. bar_,
+    //  dock_ and keyboard_ are members, so they are built before this body runs
+    //  - i.e. before setLookAndFeel (&laf_) above - and resolved the default
+    //  LookAndFeel instead of ours. Measured on the shipped look, no flags: the
+    //  same ControlKnob's readout is 14 physical rows tall in the dock's panels
+    //  and 9 on a page. Neither number was chosen by anything; the 10.5f bold in
+    //  ErraSynthLookAndFeel::createSliderTextBox is the only readout font this
+    //  project states.
+    //
+    //  Left alone it is invisible until something re-creates one of those boxes
+    //  - and the one thing that does is a skin change, because the walk in
+    //  applySkinChange() rewrites every recorded slot and a slot whose value
+    //  really moved fires colourChanged(). That is how a live accent edit came
+    //  to change a font: 4896 physical px of readout, not one of them wearing
+    //  any accent, while a restart into the same skin kept the 14. The two paths
+    //  disagreed for a reason that had nothing to do with colour, which is the
+    //  one thing the completeness judgement cannot see by looking at colours.
+    //
+    //  One pass, at the end, once, for every launch - and only here. A pass that
+    //  depended on whether a skin had moved would put the difference straight
+    //  back; this one cannot, because every launch takes it and none of them can
+    //  take it twice. It walks body_ because body_ is the tree the skin walk
+    //  owns (see applySkinChange): the two have to cover the same components, or
+    //  one of them could move something the other cannot put back.
+    body_.sendLookAndFeelChange();
 }
 
 void ErraSynthEditor::timerCallback()
@@ -3949,6 +4154,10 @@ void ErraSynthEditor::resized()
     if (settingsPanel_ != nullptr)
         settingsPanel_->setBounds (body_.getLocalBounds());
 
+    // And the designer, which is the same overlay shape in the same bounds.
+    if (skinDesigner_ != nullptr)
+        skinDesigner_->setBounds (body_.getLocalBounds());
+
     // Same shape as the settings overlay. This one is created after the editor
     // already has its size when it is opened by a double click, but the
     // ERRA_SYNTH_WT_EDIT path builds it during construction - before setSize -
@@ -4083,6 +4292,153 @@ void ErraSynthEditor::closeSettings()
 
     settingsPanel_->setVisible (false);
     repaint();
+}
+
+void ErraSynthEditor::openSkinDesigner()
+{
+    if (skinDesigner_ == nullptr)
+        return;
+
+    // Not exclusive in principle, exclusive in practice: both are overlays in
+    // the same bounds, so opening one over the other would leave the lower one
+    // hidden but still on this editor's timer. Closing the other keeps "which
+    // overlay is up" a one-line answer instead of a bitmask.
+    closeSettings();
+    skinDesigner_->setVisible (true);
+    skinDesigner_->toFront (true);
+    repaint();
+}
+
+void ErraSynthEditor::closeSkinDesigner()
+{
+    if (skinDesigner_ == nullptr)
+        return;
+
+    skinDesigner_->setVisible (false);
+    repaint();
+}
+
+// The one place that puts this window right after the table moved.
+//
+// Two calls, and the honest split between what each one buys is measured rather
+// than assumed, because the first guess here was wrong twice:
+//
+//   1. ostheme::refreshSkinTree (body_) - every widget that recorded the slot it
+//      came from at construction (Theme.h skinColour). A repaint cannot fix
+//      those: the component holds its own copy and findColour returns that copy.
+//      **This is the half that does the work.**
+//
+//   2. laf_.refresh() - the colours this LookAndFeel caches, and only
+//      ErraSynthLookAndFeel::refresh ever writes them. Its own comment has
+//      claimed since it was written that "the editor calls it once a skin has
+//      been read" and nothing ever did, until this round. It is kept for the
+//      colours no component owns: PopupMenu and TooltipWindow are desktop
+//      windows that take every colour from this LookAndFeel at the moment they
+//      are shown, so without it the SKIN menu opens in the skin before last.
+//      No client-area screenshot can see that - measured cost on a NeuLight ->
+//      Default switch: 1222 of 1741149 px - so an absent line here is not free.
+//
+//   3. sendLookAndFeelChange() - **deliberately not called**, and that is the
+//      second wrong guess. It reads as the obvious partner of (2) and it is not:
+//      Slider::lookAndFeelChanged() re-applies getSliderTextBoxFont() to the
+//      readout box of every dial, so notifying the tree after a *live* edit left
+//      the readouts in a different font from the same skin loaded at launch.
+//      Measured, C5Green edited to red against C5Red loaded: 4896 px of the
+//      readout row differed, in glyph weight, and not one of them carried either
+//      accent. Dropping the call took that to 0. A skin change moves colours; a
+//      font is not a colour, and this window must not acquire one from a repaint
+//      it did not ask for.
+//
+// The completeness judgement is the strongest available form of "right": the
+// same table, reached the other way, has to render the same. ERRA_SYNTH_SKIN_EDIT
+// rewrites one slot after startup, and that frame must equal a launch that had
+// the value from the beginning. Measured on the OSC page, control-port readout
+// excluded:
+//
+//      before this round                        75308 px
+//      after the accent handles (the C3 tail)    4896 px
+//      after dropping the LAF notification          0 px
+//
+// Order follows from (1): the LAF is rewritten first so anything that reads it
+// later gets the new values; the tree walk follows; the repaint asks for the
+// frame.
+void ErraSynthEditor::applySkinChange()
+{
+    laf_.refresh();
+    const int reached = ostheme::refreshSkinTree (body_);
+    body_.repaint();
+
+    // Which skin the window ended up wearing, after the change rather than
+    // before it - the bootstrap's own `skin "..."` line reports the startup
+    // load and so cannot answer this. Same trace channel, so one log answers
+    // "what was asked for" and "what it became" together.
+    //
+    // `reached` is the count refreshSkinTree walked over. It is here because it
+    // is the one number that separates "the tree was put right" from "the walk
+    // found nothing to put right" - the two look the same on screen whenever
+    // nothing moved, and conflating them is what made the accent class of bugs
+    // invisible for a round.
+    osui::moddrag::trace ("skinchg     \"" + ostheme::loadedName()
+                          + "\"  shape=" + juce::String (ostheme::style().neu ? "neu" : "flat")
+                          + "  reached=" + juce::String (reached));
+}
+
+// The designer, reached without a mouse. What matters here is that it does
+// nothing the designer does not do - the same table write, the same "the table
+// moved" call, in the same order.
+//
+// ERRA_SYNTH_SKIN is *not* here. It lives in ErraSynthSkinBootstrap, because
+// "which skin does this launch wear" has to be answered before there are any
+// widgets to re-colour; see the block there for the measurement that settled it.
+void ErraSynthEditor::applySkinOverridesFromEnvironment()
+{
+    bool changed = false;
+
+    // ENVIRONMENT: ERRA_SYNTH_SKIN_EDIT="name=#aarrggbb[,name=...]"
+    //
+    //  The designer, reached without a click: a control cannot be clicked from
+    //  a test, which is the same reason ERRA_SYNTH_TAB is a flag rather than a
+    //  tab index. It performs *exactly* what the designer's onChanged performs
+    //  (write the slot, then applySkinChange), so running one binary over a skin
+    //  and another over that skin plus one edit is the proof that "live" and
+    //  "restart" land on the same picture. If they did not, live update would
+    //  be a second renderer rather than the same one applied earlier, and every
+    //  skin would have two correct answers.
+    //
+    //  The names are the ones the designer draws its grid from
+    //  (osui::skinSlotItems), so a test says "osc=#ffff0000" rather than a slot
+    //  index. An index would be a second spelling of the same table, and the
+    //  one property this format is most careful about is having exactly one -
+    //  the ids are load-bearing and only Theme.h may change them (Theme.h,
+    //  "Order is load-bearing").
+    const auto spec = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_SKIN_EDIT", {});
+    if (spec.isNotEmpty())
+    {
+        for (const auto& tok : juce::StringArray::fromTokens (spec, ",", ""))
+        {
+            const auto name = tok.upToFirstOccurrenceOf ("=", false, false).trim();
+
+            juce::Colour c;
+            if (name.isEmpty()
+                || ! ostheme::colourFromVar (tok.fromFirstOccurrenceOf ("=", false, false).trim(), c))
+                continue;
+
+            for (const auto& item : osui::skinSlotItems())
+                if (item.name == name)
+                {
+                    ostheme::table()[(std::size_t) item.slot] = c;
+                    changed = true;
+                    break;
+                }
+        }
+    }
+
+    if (! changed)
+        return;
+
+    // The designer's own onChanged, verbatim - one implementation, so a flag and
+    // a click cannot drift into two different definitions of "applied".
+    applySkinChange();
 }
 
 void ErraSynthEditor::openWavetableEditor (int oscIndex, int mode)

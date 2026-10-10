@@ -542,6 +542,120 @@ namespace ostheme
     };
 
     // ------------------------------------------------------------------------
+    //  Live update: what a widget cached, and how to put it right.
+    //
+    //  A widget that stored a resolved colour at construction holds a copy of
+    //  the table as it was *then*. Repainting cannot fix that, and neither can
+    //  LookAndFeel::refresh() - Component::findColour returns the widget's own
+    //  stored colour and only falls back to the LookAndFeel when it has none
+    //  (measured: 101 such calls, all of them in constructors; the scanner is
+    //  _ws/_skin_cache_scan.py). So the designer needs, for each of them, the
+    //  slot it came from - and that is the whole of `skinColour`: setColour that
+    //  also writes the slot down, in the component's own properties.
+    //
+    //  Properties rather than a registry, for the same reason `erraSection` is a
+    //  property: the record dies with the component. A registry of pointers would
+    //  have to be unwound by hand and would crash on the first widget a rebuild
+    //  forgot to unregister - and this editor rebuilds plenty of children.
+    //
+    //  One property per colour id, prefix `erraSkin.`:
+    //      "erraSkin.<colourId>" = "<slot>"          follow the slot's own alpha
+    //      "erraSkin.<colourId>" = "<slot>:<alpha>"  pin the alpha (withAlpha)
+    //  The two are not the same and must not be merged. `setColour (id, kBodyText)`
+    //  should track the slot's alpha wherever a *later* skin puts it, while
+    //  `kBodyText.withAlpha (0.7f)` deliberately overrides it; recording one
+    //  alpha for both would freeze the first kind at today's skin.
+    //
+    //  A colour that is *computed* - style-dependent (`neu::on() ? a : b`) or
+    //  state-dependent (`bad ? kDanger : kOffText`) - cannot be written down as a
+    //  slot at all. Those components implement SkinAware and recompute instead.
+    // ------------------------------------------------------------------------
+    inline const char* kSkinColourPropPrefix = "erraSkin.";
+
+    inline void skinColour (juce::Component& c, int colourId,
+                            const ThemeColour& tc, float alpha = -1.0f)
+    {
+        c.setColour (colourId, alpha >= 0.0f ? ((juce::Colour) tc).withAlpha (alpha)
+                                             : (juce::Colour) tc);
+
+        juce::String rec ((int) tc.id);
+        if (alpha >= 0.0f)
+            rec << ":" << juce::String (alpha, 4);
+        c.getProperties().set (juce::String (kSkinColourPropPrefix) + juce::String (colourId), rec);
+    }
+
+    // Puts one component's recorded colours back. Collects the keys first:
+    // setColour rewrites the same names rather than adding any, but reading the
+    // set while writing to it is the kind of coupling that breaks silently the
+    // first time the encoding changes.
+    // Returns how many colours it put back.
+    //
+    // The count is not decoration. "The walk ran it and found nothing" and "the
+    // walk ran and found everything" look identical from outside - same pixels
+    // either way if the skin did not move - and telling those two apart is the
+    // whole of the bug this pair of functions exists to fix. A caller that can
+    // print the number can answer it from a log instead of from a diff.
+    inline int reapplySkinColours (juce::Component& c)
+    {
+        auto& props = c.getProperties();
+        juce::Array<juce::Identifier> keys;
+        for (int i = 0; i < props.size(); ++i)
+            if (props.getName (i).toString().startsWith (kSkinColourPropPrefix))
+                keys.add (props.getName (i));
+
+        int restored = 0;
+        for (const auto& k : keys)
+        {
+            const auto rec  = props[k].toString();
+            const auto slot = rec.upToFirstOccurrenceOf (":", false, false).getIntValue();
+            if (slot < 0 || slot >= (int) ColorId::count)
+                continue;
+
+            const auto id   = (ColorId) slot;
+            const auto tail = rec.fromFirstOccurrenceOf (":", false, false);
+            const juce::Colour v = tail.isEmpty() ? colour (id)
+                                                  : colour (id).withAlpha (tail.getFloatValue());
+
+            c.setColour (k.toString().fromFirstOccurrenceOf (kSkinColourPropPrefix, false, false)
+                           .getIntValue(), v);
+            ++restored;
+        }
+        return restored;
+    }
+
+    // For a component whose colours are computed rather than named. It has to be
+    // this narrow: a colour that depends on the style or on a runtime state
+    // cannot be re-derived from a slot, so the component has to be asked to run
+    // its own assignment again. Same shape as ErraSynthLookAndFeel::refresh() -
+    // one method, called from the constructor and from here, so the two cannot
+    // list different colours.
+    struct SkinAware
+    {
+        virtual ~SkinAware() = default;
+        virtual void refreshSkinColours() = 0;
+    };
+
+    // The one entry point for "the table just changed". Returns the number of
+    // components it reached - one per recorded colour put back, plus one per
+    // SkinAware component asked to recompute itself. Recursion in a tree of
+    // components whose height is a handful, so the running total costs nothing
+    // next to the setColour calls it is counting.
+    inline int refreshSkinTree (juce::Component& c)
+    {
+        int reached = reapplySkinColours (c);
+        if (auto* aware = dynamic_cast<SkinAware*> (&c))
+        {
+            aware->refreshSkinColours();
+            ++reached;              // asked to recompute rather than given a slot
+        }
+
+        for (auto* child : c.getChildren())
+            reached += refreshSkinTree (*child);
+
+        return reached;
+    }
+
+    // ------------------------------------------------------------------------
     //  Parsing a .erratheme file.
     // ------------------------------------------------------------------------
     constexpr int kFormatVersion = 1;
