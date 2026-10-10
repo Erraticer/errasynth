@@ -27,7 +27,14 @@ DATE=$(date +%Y-%m-%d)
 # Uncommitted work is not a commit. A folder named after a hash that never
 # contained this code is a trap for whoever opens it a week later, so say
 # "dirty" out loud instead of implying a provenance the hash cannot back up.
-if [ -n "$(git -C "$SRC_TREE" status --porcelain 2>/dev/null || true)" ]; then
+#
+# One path is exempt: site/, the marketing website. Nothing under it is copied
+# into a release folder - the payload is the three format folders, the factory
+# modules and the licences, all assembled further down this script - so a
+# half-written page there cannot make the folder's contents disagree with its
+# commit hash, which is the only thing this marker warns about. Every other
+# path still counts, so real work in progress in Source/ still says dirty.
+if [ -n "$(git -C "$SRC_TREE" status --porcelain 2>/dev/null | grep -v '^.. site/' || true)" ]; then
   DIRTY="_dirty"
 else
   DIRTY=""
