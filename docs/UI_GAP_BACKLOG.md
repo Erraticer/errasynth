@@ -26,6 +26,53 @@
 
 ---
 
+## UI 语汇收口（2026-10-11，`5a1dd32`）—— 方案甲第一批：四种「选一个」→ 一种、三种「开/关」→ 一种
+
+erra 的口径是「语言太不简并」。量化后的现状（逐行深色像素扫描真实帧，见 `_ws/_r_cmp_osc.png`）：
+说「选一个」有 **4 种画法**（填充药丸 / 描边药丸 / 平面段 / 只有文字），说「开/关」有 **3 种**
+（`On` 药丸 / 6 点阵 `QUANT` / 纯文字 `MIDI TRACK`）。neu 是有光照模型的语汇，预算支持不了七种说法
+—— C6 已定案「**颜色=分区、状态=形状**」，本轮把它贯彻到这两个控件族。
+
+**落地四处（`Source/ui/ControlCells.h` + `Source/ui/ModuleTrain.h`，2 files，+118/−32）**：
+
+| 处 | 位置 | 改前 | 改后 |
+|---|---|---|---|
+| 开关 | `ControlCells.h:1228` `SwitchCell::paintOverChildren` | 占满格的 accent 色块 + `On`/`Off` 文字（实测 35×25 逻辑） | 居中**方块 + 白勾**；边长 `jlimit(14, 26, side×0.62)` 与格子解耦 ⇒ 列里/组行里/dock 里读作同一个控件 |
+| 组行 | `ModuleTrain.h:586` `paintGroups` | accent 10% 平面 wash + 30% 平面段（`WAVETABLE` 选中段 82×33） | `neu::inset` 槽 + `neu::raised` 块 |
+| 双 pill | `ModuleTrain.h:478` `PairTabs::paintPill` | 描边药丸，选中 = 填充 + 0.80 描边 | 同一对原语（槽 + 块），两组 pill 不再各自漂移 |
+| chip | `ModuleTrain.h:113` `train::Chip::paint` | 选中 = 填充 + 0.80 描边 | `raised` 块，**描边去掉** —— neu 语言里没有线（`NeuStyle.h` 只有 fill + rim） |
+
+**为什么先打这四处**：它们的共同病是「形状承载了本该由颜色承载的分区信息、反之亦然」。
+`MIDI TRACK` 与 `QUANT` 相邻时两者读作同一族 —— 而**方块+勾是选择器永远不是的那两样东西**，
+两种语义从此不用比宽度来区分。
+
+**全部在 neu 分支上收口，flat 一行未动** ⇒「flat 逐像素零差异」判据继续成立
+（`NeuStyle.h` 的 `neu::on()==false` 一律走 `fillRoundedRectangle` 平面路径）。
+
+**验证（真帧，同一窗口区域，PrintWindow；改前 `shots_skin/oscraw.png` vs 改后 `shots_skin/vocab1.png`）**：
+
+| 判据 | 值 |
+|---|---|
+| 全帧差异 | **93460 px / 1741149（5.4%）**，`bbox (9,133,1581,901)` |
+| 变化带 | **5 条，全部命中被改控件，没有第六处**：<br>· y 133..160 x 1185..1406 —— FILTER 的 `FILTER 1/FILTER 2` tab 行（`paintPill`）<br>· y 363..383 x 1188..1281 —— FILTER 的路由 chips `OSC1/OSC2/OSC3/SMP`（`paintPill`）<br>· y 391..441 x 9..1580 —— 四列的 `WAVETABLE\|UNISON\|MORPH` 组行（`paintGroups`；跨度=全宽，因三列 + FILTER 都有）<br>· y 454..491 x 328..1564 —— 各列第一行开关（`SwitchCell`；**不含 x<328**，PITCH 列没有开关）<br>· y 874..899 x 801..1561 —— dock 的开关（`SwitchCell`，dock 复用同一个类） |
+| 槽外表面 | **逐点相同** —— frame bar 等其它凹槽未受影响 |
+| 槽内取色 | `(232,236,244)` = 槽外表面色 ⇒ 新凹槽只是 rim，不再是一块蓝（⚠ 采样点必须落在**未选中**段：`x=420` 会落到 OSC 2 的 lit `WAVETABLE` 上报 `(187,208,244)`，那是选中块不是槽） |
+| 语法 | `_ws/_syntax_check_tu.py` **2/2 OK**（`ErraSynthEditor.cpp` + `PluginProcessor.cpp` —— 唯二同时覆盖这两个头的 TU） |
+| 构建 | 三目标 20.2s / 5.2s / 4.6s，`errorC=0 errorLNK=0` |
+| 安装点 | `sync-build.sh` 末行 `all destinations match`；安装点帧 vs 构建树帧 **y≥100 零差异**（3311 px 全是顶栏 `control :976N` 端口读数，每次启动不同，属已知噪声） |
+| 包 | `ErraSynth_v0.4.0_5a1dd32_2026-10-11`，70 MB，**无 `_dirty`**（`19f3b08` 已把 `site/` 从 dirty 判据里豁免） |
+
+**方案甲还剩两项（本轮未做 —— 都会大面积改 flat 外观，等 erra 点头）**：
+
+- **② 读数框**：`ControlKnob` 的 `setTextBoxStyle(TextBoxBelow, …)`（`ControlWidgets.h:275`）→ 值不常驻
+  （拖动/悬停浮出；dock 的 `setCompact` 已有 `NoTextBox` 先例，`ControlWidgets.h:391-400`），行高 67 → 约 55。
+- **③ 波表下空槽 → 读数行**（`PanelLayouts.h` 的 `oscColumn` 值槽 + `ModuleTrain.h` 列组装）。
+
+⚠ **做了这两项，「flat 逐像素零差异」判据必失效**（它们改的就是 flat 也会走的布局/字号）
+⇒ 流程须换成「**冻结新参考帧 + 逐改动 A/B 对照**」，需 erra 明示同意后再动。
+
+---
+
 ## OSC 页（源列车）
 
 现状：4 列 —— OSC1/2/3 + 合并 FILTER 列，列宽 `{246,246,246,266}`（`Source/ui/PanelLayouts.h:296-299`，实测每列落到 258）。
