@@ -3032,20 +3032,38 @@ private:
             pushToolStart (juce::String (name), juce::String (args.dump()));
 
             Json result;
-            juce::String brief;
-            bool failed = false;
             const double startedAt = juce::Time::getMillisecondCounterHiRes();
             try
             {
                 result = Json::parse (executeTool (name, args).toStdString());
-                brief = describeResult (result);
-                failed = hasKey (result, "error");
             }
             catch (const std::exception& e)
             {
                 result = Json { { "error", e.what() } };
-                brief = juce::String ("error: ") + e.what();
-                failed = true;
+            }
+
+            // The result is settled before anything looks at it, and the one
+            // line the card shows is drawn afterwards, behind its own guard.
+            //
+            // This is not tidiness. The description used to be the last thing
+            // inside the try above, so a describer that threw landed in the catch
+            // and - because the tool had already run by then - replaced what it
+            // did with an error. note_on played its note and then threw while
+            // being described, and the model was handed the throw as the tool's
+            // result, so it told the user the note had failed. A reader of a
+            // result must never be able to change it.
+            const bool failed = hasKey (result, "error");
+            juce::String brief;
+            try
+            {
+                brief = describeResult (name, result);
+            }
+            catch (const std::exception&)
+            {
+                // describeResult is total for every reply the server sends, so
+                // this is not a path a user should ever reach. It exists so that
+                // reaching it costs a vaguer card rather than the whole turn.
+                brief = failed ? juce::String ("error") : juce::String ("ok");
             }
 
             // Timed around the call and nothing else: the number on the card is
@@ -3063,7 +3081,7 @@ private:
         }
     }
 
-    juce::String describeResult (const Json& result) const
+    juce::String describeResult (const std::string& tool, const Json& result) const
     {
         if (hasKey (result, "error"))
         {
@@ -3119,9 +3137,16 @@ private:
         if (hasKey (result, "skill"))
             return juce::String (osai::describeSkillLoad (
                 result["skill"].get<std::string>(), (std::size_t) result.value ("chars", 0)));
-        if (hasKey (result, "note"))
-            return juce::String (osai::describeNoteResult (
-                result["note"].get<std::string>(), (std::size_t) result.value ("chars", 0)));
+        // Which reply this is comes from the tool and not from the keys in it:
+        // "note" is a kind word to read_note, the midi note to note_on, and a
+        // sentence to generate. Guessing from the key is what made a note that
+        // had already played report failure, so the protocol layer owns the rule
+        // and the test pins it.
+        {
+            const std::string line = osai::describeNoteToolReply (tool, result);
+            if (! line.empty())
+                return juce::String (line);
+        }
         return "ok";
     }
 
@@ -3215,17 +3240,20 @@ private:
         }
         else if (name == "note_on")
         {
+            // Read through the protocol layer rather than with a raw get<double>,
+            // so the model spelling the note "48" costs nothing and a note that
+            // is missing or unusable is refused in words instead of with C++.
             req = { { "cmd", "note" },
                     { "action", "on" },
-                    { "note", args["note"].get<double>() } };
+                    { "note", osai::requireNumberArg (args, "note", "note_on") } };
             if (opt ("velocity"))
-                req["velocity"] = args["velocity"].get<double>();
+                req["velocity"] = osai::requireNumberArg (args, "velocity", "note_on");
         }
         else if (name == "note_off")
         {
             req = { { "cmd", "note" },
                     { "action", "off" },
-                    { "note", args["note"].get<double>() } };
+                    { "note", osai::requireNumberArg (args, "note", "note_off") } };
         }
         else if (name == "sound_off")
         {
