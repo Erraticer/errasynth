@@ -1701,3 +1701,80 @@ vital **同一个程序里两套做法**，这决定了该跟谁走：
 
 缺的是 **新建关键帧**（vital 在 `wavetable_organizer.cpp:523` 双击/右键建，属 `O-1e` 的 ④，**L**）
 与**格内绘制**（**S**，但 vital 与 Serum 都不做，建议延后）。
+
+---
+
+## 波表编辑器 ③ 关键帧层（2026-10-11，`O-1e` 的 ④，已落）
+
+帧网格此前只能切帧，而单帧表上 80 格全指向第 0 帧 ⇒「点哪都一样」。本轮把
+**关键帧层**（新建/删除）落进 `WavetableEditorPage` 的帧网格。
+
+### ★ 地基：格子 → 位置必须是**固定**映射
+
+新增 `kMaxFrames = vital::kNumOscillatorWaveFrames`（257），`positionForCell()` /
+`cellForPosition()` 一对互逆映射。原来是 `cell * (frames-1) / 79`（按表长缩放）。
+
+⚠ **为什么必须固定**：双击要能说「**在这**建一个」。映射若随表长缩放，同一个格子
+在建帧前后指的是不同位置 —— 单帧表里 80 格全 = 第 0 帧，于是"在此建帧"只能产出
+**已经存在的**那一帧，表一次只能长一帧、且与点哪一格无关（要点 79 次才能铺开）。
+坐标系不能依赖它自己的结果。vital 的 `WavetableOrganizer::resized()` 就是固定刻度
+（`frame_width_ = width / (max_frames_ - 1)`），手柄/播放头/命中全读那一个刻度。
+
+**推论**：`frameForCell()` 变成「固定位置 + 按表长裁剪」（读越界由
+`Wavetable::clampFrame` 兜底），并新增 `cellBeyondTable()` —— 轴到 256，表不一定到，
+右侧那些格子明确画成「这里还没有帧」（更淡的描边与波形）。
+
+### 交互
+
+- **双击格子** = `toggleKeyframeAtCell()`：该格已有键帧 → 删；无 → 在
+  `positionForCell(cell)` 建。语义照抄 `wavetable_organizer.cpp:510` 的
+  `mouseDoubleClick`（有则删、无则建）。⚠ **禁删最后一个键帧**：组件没有键帧就渲染
+  不出东西，而整条链至少有一个（`Wavetable::loadDefaultWavetable`）。vital 允许删空，
+  这一页拒绝。
+- **右键菜单**：Create / Remove Keyframe（vital 同名两项）+ 说明项。
+- **新键帧落地后把当前帧移过去**（否则画布编辑的还是原来那个键帧）。⚠ 创建后的写入
+  必须放在 `syncFromEngine()` **之后**：位置只有表长先更新后才可达，写在前面会被旧
+  长度 `jlimit` 掉。
+- hover 非键帧格画淡「+」，把「这里可以双击建帧」在点击前说出来。
+
+### ★ 键帧标记 = **选中组件自己的**键帧，不是全链并集
+
+原来的并集（所有组件 position 的并）会在「双击删不掉东西」的格子上画标记，也会把
+点击**正要删掉**的那个键帧藏起来。现改为只收 `selectedComponent()` 的，并预计算
+`keyframeCells_`（排序去重）——**画出来的标记**与**点得掉的键帧**是同一个判据
+（`cellForPosition(position) == cell`），两套定义必然出现"有标记但删不掉"。
+
+### ★★ `commitKeyframeEdit()` 手工置 `version_ = -1`
+
+**表长不变时 `Wavetable::setNumFrames` 会 early return**（`wavetable.cpp:38-40`）⇒
+`version` 不动。在两个键帧之间插一个键帧**不会改表长**，但每一帧都重渲染过了；
+`syncFromEngine()` 用 `version != version_` 决定要不要重读缩略图 ⇒ 不置 -1 网格就
+停在旧内容上。这是本轮唯一需要"绕过引擎语义"的一行。
+
+### 判据（`_ws/_wt_keyframe_probe.py`，真鼠标双击 + trace）
+
+| 步骤 | 旧版 `e812cfc` | 新版 |
+|---|---|---|
+| 1 双击 cell40 | `frames=1 marks=1 pos=[0]` **无变化** | `frames=**131** frame=130 pos=[0,**130**]` |
+| 2 再双击 cell40 | （无变化） | `frames=1 pos=[0]` **复原** |
+| 3 双击 cell8 | 无变化 | `frames=**27** pos=[0,**26**]` |
+| 4 只剩 1 帧时双击 cell0 | 无变化 | **拒绝删除**（表未被清空） |
+| 5 单击 cell8（表 131 帧） | — | `frame=**26**` |
+| 合计 | **0/5** | **5/5** |
+
+- 旧版**根本不发 `wtkeys` 行**（键帧层不存在）⇒ 探针在报告里直接点名。
+- ⚠ **判据②④必须挂在①③成功之上**：旧版"什么都不做"同样满足"与初始一致"，那是最
+  典型的假绿 —— 一对状态先被看见分开、再回到起点，才算数。
+- 流程走完回到初始态，首尾截图**逐像素差 0** ⇒ 「删干净 + 表内容原样恢复」的旁证。
+
+### 可复用判据
+
+- ⚠ **真双击必须用真输入**（`SetCursorPos` + `mouse_event`，且窗口要先置顶 —— 技能
+  6.153）：JUCE 的 `mouseDoubleClick` 由 `getNumberOfMultipleClicks() >= 2` 触发
+  （`juce_MouseInputSource.cpp:392` / `juce_Component.cpp:2478`），判据是两次按下间隔
+  < 300ms 且无位移。**posted 消息走不通这条路**（拿不到双击计数）。单击仍可用
+  posted，且**探针要避免"快单击"紧跟在双击之后**（会被计入双击链）。
+- ⚠ **坐标系不能依赖它自己要改的状态** —— 本轮所有麻烦的根源。凡"点这里建一个"的
+  交互，先问：定位所用的映射会不会被这次操作本身改变？
+- ⚠ **判断"操作完成"要比较一对状态**（建→删→复原），不能只比较"和初始一样"。
+
