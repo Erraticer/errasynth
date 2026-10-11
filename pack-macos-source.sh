@@ -28,7 +28,9 @@
 #
 # What is deliberately NOT in it:
 #   vst3sdk/ (498 MB)   nothing references it - JUCE 8 carries its own VST3 SDK
-#   opensynth/build, _ws, _zt_scratch, releases   (6.5 GB of local scratch)
+#   opensynth/site      the product web page; tracked, but not part of the plugin
+#   opensynth/build*, _ws, _zt_scratch, _refactor_baseline, releases
+#                       (6.6 GB of local scratch - build-ninja alone is 633 MB)
 #   any .git            so no history and no author paths travel with it
 #   wasmtime's windows .lib (84 MB)   the Mac build fetches the .a itself
 #
@@ -59,8 +61,15 @@ die() { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
 HASH="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 DATE="$(date +%Y-%m-%d)"
-NAME="errasynth-macbuild-${HASH}$([ "$FROM_WORKTREE" = 1 ] && echo -worktree)-${DATE}"
-STAGE="$PARENT/.macstage/$NAME"
+# Not `$( [ ... ] && echo x )`: with set -e the failed test inside the
+# substitution becomes the assignment's exit status and kills the script.
+SUFFIX=""
+SOURCE_NOTE="git archive of HEAD (clean)"
+if [ "$FROM_WORKTREE" = 1 ]; then
+    SUFFIX="-worktree"
+    SOURCE_NOTE="working tree (NOT a clean commit)"
+fi
+NAME="errasynth-macbuild-${HASH}${SUFFIX}-${DATE}"
 OUT="$OUT_DIR/$NAME.tar.gz"
 
 # Say out loud what is being left behind, so nobody has to guess later why the
@@ -73,39 +82,55 @@ if [ -n "$DIRTY" ] && [ "$FROM_WORKTREE" = 0 ]; then
     printf '    (that is the intended behaviour - commit them first if they belong in the build)\n'
 fi
 
+# A fresh temp directory per run, not a fixed path under the repo: the staging
+# tree is ~10k files, and both the start and the end of this script would then
+# depend on wiping it.  A unique directory means the script never has to delete
+# anything it did not just create, and a run that dies half way cannot poison
+# the next one.
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/errasynth-macstage.XXXXXX")" \
+    || die "could not create a staging directory"
+STAGE="$WORK/$NAME"
 say "Staging into $STAGE"
-rm -rf "$PARENT/.macstage"
 mkdir -p "$STAGE"
 
 say "opensynth"
 if [ "$FROM_WORKTREE" = 1 ]; then
     ok "source: working tree - uncommitted edits ARE included"
     # tar through a pipe rather than cp -r so the exclusions are exact paths, not
-    # name patterns that could also catch something JUCE needs.
+    # name patterns that could also catch something JUCE needs.  The patterns
+    # carry no leading './' because the member is named as `opensynth', so that
+    # is how tar spells every path it stores.
     tar -cf - -C "$PARENT" \
-        --exclude='./opensynth/.git' \
-        --exclude='./opensynth/build' \
-        --exclude='./opensynth/_ws' \
-        --exclude='./opensynth/_zt_scratch' \
-        --exclude='./opensynth/releases' \
-        --exclude='./opensynth/site' \
-        --exclude='./opensynth/dist' \
-        --exclude='./opensynth/backup_*' \
-        --exclude='./opensynth/*.log' \
-        --exclude='./opensynth/*.map' \
-        --exclude='./opensynth/_ui_pid.txt' \
-        --exclude='./opensynth/faust/node_modules' \
-        --exclude='./opensynth/third_party/wasmtime/lib/*.lib' \
-        --exclude='./opensynth/third_party/wasmtime/lib/*.dll' \
+        --exclude='opensynth/.git' \
+        --exclude='opensynth/build' \
+        --exclude='opensynth/build-*' \
+        --exclude='opensynth/_ws' \
+        --exclude='opensynth/_zt_scratch' \
+        --exclude='opensynth/_refactor_baseline' \
+        --exclude='opensynth/releases' \
+        --exclude='opensynth/site' \
+        --exclude='opensynth/dist' \
+        --exclude='opensynth/backup_*' \
+        --exclude='opensynth/*.log' \
+        --exclude='opensynth/*.map' \
+        --exclude='opensynth/_ui_pid.txt' \
+        --exclude='opensynth/faust/node_modules' \
+        --exclude='opensynth/third_party/vst2sdk' \
+        --exclude='opensynth/third_party/wasmtime/lib/*.lib' \
+        --exclude='opensynth/third_party/wasmtime/lib/*.dll' \
         opensynth | tar -xf - -C "$STAGE"
 else
     ok "source: commit $HASH - disk edits and gitignored paths excluded"
-    git -C "$HERE" archive --format=tar --prefix=opensynth/ HEAD | tar -xf - -C "$STAGE"
+    # ':!site' is a pathspec exclusion: site/ is tracked, but it is the product
+    # web page, not part of the plugin, and git archive has no --exclude to say
+    # so.  (The check below fails loudly if this ever stops working.)
+    git -C "$HERE" archive --format=tar --prefix="opensynth/" HEAD ':!site' \
+        | tar -xf - -C "$STAGE"
 fi
 ok "$(du -sh "$STAGE/opensynth" | cut -f1)"
 
 say "JUCE (fork revision, without .git)"
-tar -cf - -C "$PARENT" --exclude='./JUCE/.git' JUCE | tar -xf - -C "$STAGE"
+tar -cf - -C "$PARENT" --exclude='JUCE/.git' JUCE | tar -xf - -C "$STAGE"
 ok "$(du -sh "$STAGE/JUCE" | cut -f1)"
 
 say "vital-src (the unpatched snapshot the setup script needs)"
@@ -119,7 +144,7 @@ chmod +x "$STAGE/build-macos.sh"
 # back for its VERSION.txt and falls back to "unknown" without it.
 cat > "$STAGE/.revision.txt" <<EOF
 commit: $HASH
-source: $([ "$FROM_WORKTREE" = 1 ] && echo "working tree (NOT a clean commit)" || echo "git archive of HEAD (clean)")
+source: $SOURCE_NOTE
 packed: $DATE
 from:   $(git -C "$HERE" rev-parse --abbrev-ref HEAD 2>/dev/null || echo -)
 EOF
@@ -214,12 +239,57 @@ rm -f "$OUT"
 tar -czf "$OUT" -C "$(dirname "$STAGE")" "$NAME" || die "tar failed"
 ok "$(du -h "$OUT" | cut -f1)  ->  $OUT"
 
+# Read the archive back before declaring victory.  It travels to another machine
+# and a truncated tar.gz looks exactly like a good one until somebody opens it,
+# and the file list is the cheapest proof that the four things the build cannot
+# do without are actually in there - and that nothing gitignored crept in.
+say "Verifying"
+LIST="$WORK/list.txt"
+tar -tzf "$OUT" | sed 's:/$::' > "$LIST" || die "archive does not read back - it is truncated"
+
+# "in the archive" means the exact entry, or the directory it names.
+in_archive() {
+    awk -v p="$1" '$0==p {f=1; exit} index($0, p "/")==1 {f=1; exit} END{exit !f}' "$LIST"
+}
+
+for f in \
+    "$NAME/BUILD-ON-MAC.txt" \
+    "$NAME/build-macos.sh" \
+    "$NAME/.revision.txt" \
+    "$NAME/opensynth/CMakeLists.txt" \
+    "$NAME/opensynth/build-macos.sh" \
+    "$NAME/opensynth/faust/out/auto_wah" \
+    "$NAME/opensynth/third_party/wasmtime/include/wasmtime.h" \
+    "$NAME/JUCE/CMakeLists.txt" \
+    "$NAME/vital-src/src"
+do
+    in_archive "$f" || die "missing from the archive: $f"
+done
+ok "required paths present, $(wc -l < "$LIST" | tr -d ' ') entries readable"
+
+for f in \
+    "$NAME/opensynth/.git" \
+    "$NAME/JUCE/.git" \
+    "$NAME/opensynth/build" \
+    "$NAME/opensynth/build-ninja" \
+    "$NAME/opensynth/site" \
+    "$NAME/opensynth/third_party/vst2sdk" \
+    "$NAME/opensynth/third_party/wasmtime/lib" \
+    "$NAME/opensynth/releases"
+do
+    if in_archive "$f"; then die "must not be in the archive: $f"; fi
+done
+ok "no .git, no build tree, no site/, no vst2sdk, no wasmtime .lib, no releases/"
+
 say "Contents"
-tar -tzf "$OUT" | awk -F/ '{print $2}' | sort -u | grep -v '^$' | while read -r top; do
-    printf '    %s\n' "$top"
+awk -F/ 'NF>2 {print $2}' "$LIST" | sort | uniq -c | sort -rn | while read -r c top; do
+    printf '    %-14s %6s files\n' "$top" "$c"
 done
 
-rm -rf "$PARENT/.macstage"
+# Failures here are not worth stopping for: the archive is already written, and
+# a leftover directory under the system temp is the OS's problem, not the
+# recipient's.  So this is the one deletion in the script that may fail quietly.
+rm -rf "$WORK" 2>/dev/null || printf '\n    (staging left in %s)\n' "$WORK"
 
 say "Done"
 printf '    %s\n' "$OUT"

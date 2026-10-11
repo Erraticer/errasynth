@@ -271,8 +271,21 @@ copy_licence "$HERE/third_party/wasmtime/LICENSE"     "wasmtime-Apache-2.0-LLVM-
 copy_licence "$HERE/Source/third_party/zstd/LICENSE"  "zstd-BSD-Datadog.txt"
 copy_licence "$HERE/Source/third_party/zstd/ZSTD_LICENSE" "zstd-BSD-Meta.txt"
 
-HASH="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-VERSION="$(sed -n 's/^project(ErraSynth VERSION \(.*\))$/\1/p' "$HERE/CMakeLists.txt" | head -1)"
+# git is the first choice, but the archive this normally builds from carries no
+# .git - pack-macos-source.sh writes .revision.txt for exactly this reason, so
+# read it rather than stamping the build "unknown".
+HASH="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || true)"
+if [ -z "$HASH" ] && [ -f "$ROOT/.revision.txt" ]; then
+    HASH="$(awk '/^commit:/ { sub(/^commit:[[:space:]]*/, ""); print; exit }' "$ROOT/.revision.txt")"
+fi
+[ -n "$HASH" ] || HASH="unknown"
+
+# awk, not `sed ... | head -1`: with `set -o pipefail` a head that closes the
+# pipe early can fail the whole substitution and take the script down with it.
+VERSION="$(awk '/^project\(ErraSynth VERSION/ {
+                    sub(/^project\(ErraSynth VERSION[[:space:]]*/, "");
+                    sub(/\).*$/, ""); print; exit }' "$HERE/CMakeLists.txt")"
+[ -n "$VERSION" ] || VERSION="unknown"
 
 cat > "$PKG/VERSION.txt" <<EOF
 ErraSynth - macOS test build
@@ -308,7 +321,7 @@ WHICH FILES GO WHERE
 --------------------
 
 ErraSynth.vst3        for Ableton Live, Reaper, Studio One, Cubase, Bitwig,
-                      FL Studio, BitWig and most other hosts.
+                      FL Studio and most other hosts.
                       Copy the WHOLE FOLDER (it is a bundle, not a file) to:
 
                           ~/Library/Audio/Plug-Ins/VST3/
