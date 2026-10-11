@@ -2904,7 +2904,15 @@ namespace osui
 
             const int n = (int) curve_.size();
             auto xAt = [&] (int i) { return r.getX() + r.getWidth() * (float) i / (float) (n - 1); };
-            auto yAt = [&] (float v) { return r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, v); };
+
+            // Height is added, not subtracted, because point space measures y from
+            // the top: vital's LineEditor::setPointPositions() puts a point with
+            // y = 1 on the bottom edge (padY() there is an identity pad, so the
+            // 1 - ... in it is the whole flip). Value 1 at the bottom is also what
+            // the numbers say - vital shows a point as 1 - y - so this is the
+            // orientation the panel is read in, and the handles below use the same
+            // expression for the same reason.
+            auto yAt = [&] (float v) { return r.getY() + r.getHeight() * juce::jlimit (0.0f, 1.0f, v); };
 
             juce::Path p;
             p.startNewSubPath (xAt (0), yAt (curve_[0]));
@@ -3016,8 +3024,10 @@ namespace osui
             const auto pos = e.position;
             gestureScreen_ = e.getScreenPosition();
             const float x = juce::jlimit (0.0f, 1.0f, (pos.x - plot_.getX()) / plot_.getWidth());
+            // From the top, the way the curve is drawn and the way a point is
+            // reported: anything else puts the new corner at the mirror of the click.
             const float y = juce::jlimit (0.0f, 1.0f,
-                                          (plot_.getBottom() - pos.y) / plot_.getHeight());
+                                          (pos.y - plot_.getY()) / plot_.getHeight());
 
             // addPoint wants the index the new point takes, which is the first
             // existing point to its right.
@@ -3073,8 +3083,10 @@ namespace osui
 
             const int last = (int) points_.size() - 1;
             float x = juce::jlimit (0.0f, 1.0f, (pos.x - plot_.getX()) / plot_.getWidth());
+            // Same mapping as the drawing and as mouseDoubleClick, so a handle follows
+            // the pointer rather than its reflection about the middle of the plot.
             const float y = juce::jlimit (0.0f, 1.0f,
-                                          (plot_.getBottom() - pos.y) / plot_.getHeight());
+                                          (pos.y - plot_.getY()) / plot_.getHeight());
 
             // The two ends stay on their edges and no point passes its
             // neighbour: the engine indexes points by order and reads them in
@@ -3128,9 +3140,11 @@ namespace osui
                 points_.push_back (line_->getPoint (i));
 
             // getBuffer() is buffer_ + 1, and render() writes 1 - y into
-            // buffer_[i + 1], so the buffer is the curve upside down - which is
-            // right for a GL renderer with y up and wrong for a JUCE canvas.
-            // Flipping it back here means everything above works in point space.
+            // buffer_[i + 1], so the buffer holds each sample's height measured
+            // from the bottom - the orientation a GL renderer with y up wants.
+            // Point space measures the same quantity from the top, so this one
+            // subtraction brings the curve back into the space points_ lives in,
+            // and the drawing and the handles then share one mapping each.
             const vital::mono_float* buffer = line_->getBuffer();
             const int resolution = line_->resolution();
             if (buffer != nullptr && resolution > 1)
@@ -3236,9 +3250,10 @@ namespace osui
 
         juce::Point<float> pointCentre (int i, juce::Rectangle<float> r) const
         {
+            // Top-down, like yAt(): the handle sits on the corner it belongs to.
             const auto& pt = points_[(size_t) i];
             return { r.getX() + r.getWidth() * pt.first,
-                     r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, pt.second) };
+                     r.getY() + r.getHeight() * juce::jlimit (0.0f, 1.0f, pt.second) };
         }
 
         juce::Point<float> segmentCentre (int i, juce::Rectangle<float> r) const
@@ -3249,8 +3264,9 @@ namespace osui
                 return { r.getX() + r.getWidth() * x, r.getCentreY() };
 
             const size_t k = (size_t) juce::jlimit (0, n - 1, juce::roundToInt (x * (float) (n - 1)));
+            // The power handle rides the curve, so it uses the curve's mapping.
             return { r.getX() + r.getWidth() * x,
-                     r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, curve_[k]) };
+                     r.getY() + r.getHeight() * juce::jlimit (0.0f, 1.0f, curve_[k]) };
         }
 
         int hitPoint (juce::Point<float> pos) const
