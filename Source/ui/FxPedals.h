@@ -1052,6 +1052,19 @@ namespace fxpedals
             else
             {
                 auto* c = new KnobCell (proc_, name, spec_.accent.base, spec_.accent.tip);
+
+                // The band is the last place the number was still resident. The
+                // train gave its box up for height a 34px row could not spare,
+                // and the dock and the pages gave theirs up so that every
+                // parameter with a control carries a reading (see
+                // ParamPanel::setFloatingReadouts). Here it is neither: the row
+                // has the room, and the box was spending it on a second copy of
+                // what the dial's own position already says. Dropping it hands
+                // the whole cell to the dial - NoTextBox and "the dial gets the
+                // height" are one act, see ControlKnob::setCompact - so the dial
+                // goes from 37 to 49, which is exactly the 12 the box held.
+                c->setFloatingReadout (true);
+
                 cell.comp = c;
                 cell.sync = c;
                 cells_.add (c);

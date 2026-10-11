@@ -1635,14 +1635,20 @@ namespace osui
                 {
                     auto* c = new KnobCell (proc_, name, accent_.base, accent_.tip);
 
-                    // The train is where the value stops being resident: a cell
-                    // here is 34px (kTrainPrimaryH) and has no room for a box
-                    // under the dial, so the number moves into the bubble that
-                    // appears while the control is hovered or held. Set here
-                    // rather than inside KnobCell because the cell type is used
-                    // on three pages - the FX pedals and the dock keep their
-                    // standing readouts, and the dock's compact tier already
-                    // hides its box for a different reason.
+                    // The train was the first place the value stopped being
+                    // resident: a cell here is 34px (kTrainPrimaryH) and has no
+                    // room for a box under the dial, so the number moves into the
+                    // bubble that appears while the control is hovered or held.
+                    //
+                    // Set at each call site rather than inside KnobCell because
+                    // the cell type is used on three pages and each gave its box
+                    // up for a different reason: the train for height, the dock
+                    // and the pages so that every parameter with a control has a
+                    // reading, and the pedal band because the box was spending
+                    // the dial's room (see FxPedals.h buildCell). Nothing keeps a
+                    // standing readout any more - the dock's compact tier still
+                    // hides its box under a separate flag, because its cells are
+                    // too small to hold one rather than because the number moved.
                     c->setFloatingReadout (true);
 
                     cell.comp = c;
