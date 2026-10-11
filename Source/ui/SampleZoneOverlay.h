@@ -147,16 +147,26 @@ namespace osui
             return keysBand().withTrimmedTop (kBandLabelH).reduced (kPad, 0);
         }
 
-        // The title bar's two round buttons, right aligned. Published so the
-        // probe and the hit test agree on where they are.
-        juce::Rectangle<int> plusRect() const
+        // The title bar's three round buttons, right aligned. Published so the
+        // probe and the hit test agree on where they are. The close button owns
+        // the rightmost slot (the corner every window puts it in), which is why
+        // + and - now sit one slot further left than they did before it existed.
+        juce::Rectangle<int> closeRect() const
         {
             return titleBand().removeFromRight (kTitleH).reduced (3);
+        }
+
+        juce::Rectangle<int> plusRect() const
+        {
+            auto t = titleBand();
+            t.removeFromRight (kTitleH);
+            return t.removeFromRight (kTitleH).reduced (3);
         }
 
         juce::Rectangle<int> minusRect() const
         {
             auto t = titleBand();
+            t.removeFromRight (kTitleH);
             t.removeFromRight (kTitleH);
             return t.removeFromRight (kTitleH).reduced (3);
         }
@@ -340,6 +350,11 @@ namespace osui
 
             if (titleBand().contains (p))
             {
+                // Close first, and note it is safe to call onClose from here:
+                // the editor's handler is deferred through callAsync (see
+                // openZoneOverlay), so this object is still alive when this
+                // returns and JUCE can finish the click it started.
+                if (closeRect().contains (p))      { if (onClose) onClose(); return; }
                 if (plusRect().contains (p))       { addZone(); return; }
                 if (minusRect().contains (p))      { removeSelectedZone(); return; }
                 return;
@@ -785,9 +800,10 @@ namespace osui
             g.setColour (kBodyText.withAlpha (0.55f));
             g.setFont (labelFont (10.0f));
             g.drawText (juce::String (table_.count()) + (table_.count() == 1 ? " zone" : " zones")
-                            + "   ESC closes",
-                        band.withTrimmedRight (kTitleH * 2), juce::Justification::centred, false);
+                            + "   ESC / x closes",
+                        band.withTrimmedRight (kTitleH * 3), juce::Justification::centred, false);
 
+            paintRoundButton (g, closeRect(), "x", true);
             paintRoundButton (g, plusRect(), "+", table_.count() < vital::Sample::kMaxZones);
             paintRoundButton (g, minusRect(), "-", table_.count() > 1);
 

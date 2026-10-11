@@ -648,6 +648,31 @@ zoneoverlay resized zones=5 sel=0 bank=18  lo=0 hi=24 root=12 gain=0.00 audio=1 
 
 **A1 不受影响**：本轮**只动 UI**（`SampleZoneOverlay.h` 新增；`Visualisers.h` 的 bar / SampleView；`ErraSynthEditor.h/.cpp`），**一个引擎文件都没碰**，补丁不重生成。
 
+### 3.16 ★ overlay 关闭按钮（2026-10-11 erra 拍板"加关闭按钮"，同日实做）
+
+**欠的什么**：M2b 只留了 `ESC` 一条退出路径。overlay 挂在 `body_` 上、`toFront(true)`、铺满 `body_.getLocalBounds()`，而 `body_` 又包含 `tabs_` 与顶部工具行 ⇒ 它开着时**连 tab 条都点不到**；点空白处也**不关**（不在任何带里的 `mouseDown` 直接 `return`）。于是 `SampleZoneOverlay.h:93` 的注释写着"Escape, **or the close button**"——那句是从 `WavetableEditorOverlay` 抄来的，**注释和实现不符**。这是 M2b 自己埋的 UX 坑。
+
+**改了什么**（只 1 文件：`Source/ui/SampleZoneOverlay.h`，+21 −5）：
+
+| # | 位置 | 改动 |
+|---|---|---|
+| ① | `closeRect()`（新增） | 标题带最右一槽。`+` / `−` 因此**各左移一槽**（`plusRect` 不变的是"第二个"，`minusRect` 变第三个）——`kTitleH` 一个槽宽 = 26px |
+| ② | `paintTitle` | 画 `x`；居中提示 `"…   ESC closes"` → `"…   ESC / x closes"`，右边距 `kTitleH*2` → `kTitleH*3`（**必须同步改，否则提示文字钻到 `−` 底下**） |
+| ③ | `mouseDown` 的 `titleBand` 分支 | 先判 `closeRect()` → `onClose()`；再 `+` / `−` |
+
+**为什么从 `mouseDown` 里调 `onClose()` 是安全的**（这条是本轮唯一真正需要论证的点）：`onClose` **本来就是异步的**——`ErraSynthEditor::openZoneOverlay` 里是 `juce::MessageManager::callAsync([safe]{ safe->closeZoneOverlay(); })`（`ErraSynthEditor.cpp:4636-4643`）。所以 `mouseDown` 返回时 `this` 仍活着，JUCE 能把这次点击走完（`mouseDrag`/`mouseUp` 因 `dragging_==false` 直接返回），overlay 在下一条消息才被 `reset()`。与 `ESC`（`keyPressed`）**同一条 `onClose`**，两条退出路径不分裂。
+
+**冲突面核查（"加关闭按钮"这条链路）**：
+
+- **补丁链路**：`regen-vital-patch.sh` 比的是 `../vital-src/src` ↔ `D:/vital/src`，**`Source/ui/` 不在补丁范围** ⇒ 补丁不重生成、`setup-vital.sh --check` 不受影响、A1 位对位结论不动。
+- **参数/控制口链路**：`×` 是绘制出来的矩形（不是 `Component`），不抢键盘焦点、不进参数表、不进 `ControlServer`（那 16 条命令本来就 zone 零命中）。
+- **计时器链路**：12Hz `resync` 拖动中站开，与关闭无关；`closeRect()` 不进 `publish()` 探针 ⇒ 探针输出格式不变。
+- **`zone_test`**：**不引用**标题几何（`plusRect`/`minusRect`/`kTitleH` 零命中）⇒ 引擎侧 57 项不受影响（本轮也不碰引擎）。
+- **构建链路**：`build-line.ps1:53` 会 `Get-Process ErraSynth | Stop-Process -Force` ⇒ 构建会杀掉当时开着的实例，构建前先自己收摊。
+- **git 链路**：工作树里有**别条线的未提交 WIP**（`site/*`、`Source/ui/FxPedals.h`、`Source/ui/ModuleTrain.h`、`docs/SKIN_TEXTURE_*`、`_ui_pid.txt` 等）⇒ 提交**只能 `git add Source/ui/SampleZoneOverlay.h`**，绝不能 `-A`。
+
+**仍未做**：① REC 页那个空回调的 `Z` 死按钮（→ §13 第 8 条，等 erra 选 A/B/C）；② "点空白处关闭"（× 已让退出有两条路，这条是可选的一行改动）。
+
 ---
 
 ## 4. M2：zone 编辑 UI（overlay 三段式）
@@ -869,6 +894,8 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 | 5 | **M1 已知限制**：`round(bent_midi)` 查表 | 未做 | M2:给 `SampleSource` 加 `kNote` 输入接 `SynthVoiceHandler::note()`（要动 `kNumInputs` 枚举 + `SampleModule` + `ProducersModule` 接线，见 §3.6）。加了之后 `zone_test` 应同时加一条"滑音穿过边界不换 zone" |
 | 6 | `scripts/_zone_refs_check.py`（§4.5） | 待拍板（§10 之④） | 本文件行号会随上游同步漂移 |
 | 7 | **zone 表进预设**（整表序列化） | **明确划给 M3**（§7） | `stateToJson` / `jsonToState` 现在只写读**选中 zone 一个**。⇒ **M2 做完后，多 zone 在内存里能编辑、能发声、能测，但存不进预设**：保存再载入退回单 zone。这不是缺陷，是 §7 的分期（容器决策未定，落盘形态可后置）；但它决定"什么时候算真能用"。见 §3.14 末 |
+| 8 | **REC 页的 `Z` 死按钮**（M2b 回归） | 未修（等 erra 选 A/B/C） | `RecordingPage.h:115` 也造 `SampleView`，但该文件**全篇不给 `onZones` 赋值** ⇒ bar 右端的 `Z` 点了无事。根因：`bar_.setZonesVisible(true)` 写在 `SampleView` 的**构造函数**里，而 `SampleView` 被多处复用。**方案 A（推荐）**：把 opt-in 从 ctor 移到宿主（`SampleView` 加 `setZonesButtonVisible(bool)`，SAMPLE 页显式打开，默认关）⇒ REC 自然无 Z；**方案 B**：REC 也接 `onZones`（不推荐，语义不对）；**方案 C**：只记账。另见 §3.16 末 |
+| 9 | **overlay「点空白处关闭」** | 未做（可选） | M2b 的 overlay 是准模态（铺满 `body_`、点带外 `mouseDown` 直接 `return`）。§3.16 加了 `×` 后退出已有两条路（ESC / ×），这条属可选的一行改动 |
 
 **M1 状态：已完成（2026-10-11）；行为验证、零回归、`out` 语义均已完成（同日）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim / level / `out` 后淡出进音频，§3.13）+ G6 钳位修复；构建、三件套、补丁校验全绿；A2/A3/A4/A5/A7/A9/A10/A11/A12 由 `tools/zone_test` 实测通过（**32 项全绿**，§3.11 / §3.13）；**A1 由 `tools/zone_dump` 双构建逐字节差分通过 —— 34 case / 1,114,112 样本全等（§3.12；B+ 与 M2a 落地后各重跑一次仍全等）**。
 
@@ -876,6 +903,8 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 
 **M2b（zone 地图 overlay）状态：已完成（2026-10-11）。** `Source/ui/SampleZoneOverlay.h`（header-only、**无 GL**、**不进补丁**）+ bar 第四个按钮 `Z` + `ERRA_SYNTH_ZONE_EDIT=<n>` 可脚本化入口；三段式（表 / 键区图 / 根音键）；拖动只改本地快照、`mouseUp` 才写引擎，timer 在拖动中站开；`tools/zone_test` 复跑 **57 项全绿**（**本轮未动任何引擎文件**，补丁不重生成），截图与 probe 数字见 §3.15。**仍未做**（→ M2c）：数值输入框、auto-map、右键 `Split/Delete` 菜单、>16 zone 列表视图、拖文件到行。
 
+**M2b 补丁（关闭按钮）状态：已完成（2026-10-11）。** 标题带补上 `×`（最右一槽，`+`/`−` 各左移一槽）+ 居中提示改 `ESC / x closes`；`mouseDown` 里先判 `closeRect() → onClose()`。**只改 `Source/ui/SampleZoneOverlay.h` 一个文件（+21 −5）**，引擎零改动 ⇒ 补丁不重生成；`onClose` 本就是 `callAsync` 异步，从 `mouseDown` 调用安全。冲突面逐条见 §3.16。**REC 页的 `Z` 死按钮仍未修**（→ §13 第 8 条）。
+
 ---
 
-*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14**。*
+*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14；M2b 的 zone 地图见 §3.15，其关闭按钮补丁见 §3.16**。*
