@@ -65,19 +65,23 @@ struct Zone {
   // —— 下面三个是 edit 的**预计算**结果，只由消息线程写 ——
   int   play_start = 0;    // = round(edit.in  * length)   ← 采样点
   int   play_end   = 0;    // = round(edit.out * length)
-  float play_gain  = 1.0f; // = dbToRatio(edit.level_db)  ← 只有 trim+level 进音频（方案 C）
+  float play_gain  = 1.0f; // = gain * dbToMagnitude(edit.level_db)  ← 只有 trim+level 进音频（方案 C）
 
   // PCM 不在这里 —— 由 Bank::data 按同一 index 平行持有，避免结构体里塞指针
 };
 
 struct Bank {
   std::vector<Zone> zones;
-  std::vector<std::shared_ptr<SampleData>> data;   // shared_ptr：COW 要共享采样缓冲，见 §3.9
-  std::unique_ptr<SampleData> silent;              // 全零，长度 kMinSize
-  uint8_t key_to_zone[kMidiSize];                  // kMidiSize = 128
-  int selected_zone = 0;                           // 界面/消息线程用
+  std::vector<std::shared_ptr<SampleData>> data;   // 与 zones 平行（等长），shared_ptr 见 §3.9
+  std::shared_ptr<SampleData> silent;              // 全零，长度 kMinSize；空档用它
+  uint8_t key_to_zone[kMidiSize];                  // zone 下标，或 zones.size() = 空档
 };
 ```
+
+> ⚠ **`selected_zone` 不在 `Bank` 里**（实做时改的，见 §3.10）：它在 `Sample` 上。
+> 因为 `Bank` 是**发布出去就不再写**的对象，"界面现在看着哪个 zone"要能随时改，
+> 放进 `Bank` 就等于在音频线程正读的对象上写字段 —— 哪怕只写一个 int 也是数据竞争。
+> 放 `Sample` 上（消息线程私有），`Bank` 就真正只读。
 
 > ⚠ 声明顺序：`Edit` 必须先于 `Zone` 可见。今天 `Edit` 是 `Sample` 的嵌套类型
 > （`sample_source.h:34`），`Zone` / `Bank` 要一起放进 `class Sample` 里，
@@ -299,6 +303,83 @@ while (active_audio_data_.load()) std::this_thread::yield(); // 等音频线程�
 
 > 教训归档：**"指针是原子的" ≠ "指针指向的内容可以就地改"**。这两件事在我原来的方案里被混成了一件。
 
+### 3.10 ★ M1 实做记录（2026-10-11 完成；与计划的差异都在这里）
+
+**改了哪两个文件、多少行**
+
+| 文件 | 改前 | 改后 | 内容 |
+|---|---|---|---|
+| `D:/vital/src/synthesis/producers/sample_source.h` | 223 | 322 | `Edit` 的字段与取值范围**一字未动**；新增 `Zone` / `Bank` / `kMaxZones` + zone API + COW 私有管道；删掉 7 个"活跃缓冲"方法 |
+| `D:/vital/src/synthesis/producers/sample_source.cpp` | 565 | 821 | 构造 / `loadSample` / `init` 重写；`stateToJson` / `jsonToState` 改读**选中 zone**；`process()` 全量重写 |
+
+补丁随之同步：`patches/vital-errasynth.patch` → **133 hunk / 5163 行 / 55 文件**（其中 `sample_source.cpp` 9 hunk、`sample_source.h` 5 hunk）。
+
+**与计划的 5 处偏离**（每条都是语言/编译器约束逼出来的，不是设计变更）
+
+| # | 计划写的 | 实做 | 为什么 |
+|---|---|---|---|
+| 1 | `Bank::data` 末尾多一个静音槽，`key_to_zone` 直接索引 `data` | `data` 与 `zones` **等长**，`silent` 单独一个 `shared_ptr` | "vector 末尾多一格"要求每次增删 zone 都在**静音槽之前**插删；用 `resize` 增容会把某个 zone 的采样槽**静默错位**成静音槽。改成外面一个 `covered` 判断 ⇒ 每 lane 每块一次分支，内循环依然零分支 |
+| 2 | `random_generator_.next() * window_length` | `window_length * random` | `poly_float` **没有** "float 在左"的非成员 `operator*`（`poly_values.h` 只有成员版 `*(poly_float)` / `*(float)`）。全树惯例就是 `poly_float * (1.0f / int)`。IEEE 乘法可交换，数值不变 |
+| 3 | `phase * (1.0f / audio_length)` | `phase / utils::toFloat(zone_length)` | 同上，`float / poly_float` 也无重载。phase 是状态输出（`synth_voice_handler.cpp:120` 的 `sample_phase`），**不进音频**，所以不参与 A1 |
+| 4 | `process()` 里直接写 `Bank*` / `SampleData*` / `Zone&` | 写全 `Sample::Bank*` / `Sample::SampleData*` / `Sample::Zone&` | `SampleSource::process` 不在 `Sample` 作用域里，嵌套类型不可见。编译器一次报 30+ 条级联错，根因只有这一条 |
+| 5 | `selected_zone` 放 `Bank` | 放 `Sample`（消息线程私有） | 见 §2.1 的注 —— `Bank` 必须真正做到"发布后只读" |
+
+**§8 顺手带上的两件**：G6 不对称**已修** —— 两个 `loadSample` 现在都汇到 `setZoneSample` → 同一个 `kMaxSize = 1764000` 钳位，立体声不再能跑到 400s 的入口上限。钳位的**界面提示**未做（属 M2）。
+
+**A1（零回归）实际是怎么验的**
+
+数值对拍这轮**没做成**，原因见下。能做到的是**逐行代数等价**：
+
+默认单 zone 时 `edit` 是默认值 ⇒ `in=0, out=1, level_db=0, gain=1`，于是
+
+```
+play_start = round(0 * length)  = 0
+play_end   = min(length, round(1.0 * length)) = length
+  ⇒ window_start = 0
+  ⇒ window_end   = length << kUpsampleTimes = audio_length   ← 就是旧的标量
+  ⇒ window_length = audio_length
+zone_root  = 60 = kMidiTrackCenter    ⇒ input_midi 数值不变
+play_gain  = 1.0 * dbToMagnitude(0) = 1.0
+```
+
+代进新 `process()` 逐条对：
+
+| 新版 | 旧版 | 结论 |
+|---|---|---|
+| `maskLoad(current_index, window_start + window_end - current_index, …)` = `0 + audio_length - current_index` | `maskLoad(current_index, audio_length - current_index, …)` | ✅ 逐位相同 |
+| `greaterThanOrEqual(current_index, window_end)` | `…, audio_length` | ✅ |
+| `current_index - window_length`（换向回绕） | `current_index - audio_length` | ✅ |
+| `min(window_end, current_index)` | `min(audio_length, current_index)` | ✅ |
+| `VITAL_ASSERT(… > toFloat(zone_length))` | `… > audio_length` | ✅ |
+| `sample_rate_ratio`（逐 lane，但四 lane 同值） | 标量 | ✅ |
+| `clamp(sample_index_, window_start, window_end)` | `min(sample_index_, audio_length)` | ⚠ 见下 |
+
+只有最后一行要说明：`clamp(x, 0, L)` 比 `min(x, L)` 多一个**下界**，`x < 0` 时两者不同。但 `sample_index_` 不会为负 —— 它只在 reset 时被写成 `floor(reset_value)`，而 `reset_value = window_start - reset_offset`、`reset_offset = trigger_offset * phase_inc`，vital 的 `trigger_offset ≤ 0` ⇒ `reset_value ≥ window_start ≥ 0`。⇒ **默认态下取值域上等价**。
+
+**A1 的数值对拍为什么没做**：需要一条离线渲染出口（同一 wav + 同一 MIDI 序列，改动前后各渲一次对拍）。查过：控制口**有** `analyze` / `render`（`tools/errasynth_client.py:334 analyze()`），但 fork 把它**显式关掉**了：
+
+```
+Source/ControlServer_Analyze.cpp:52-54
+    if (cmd == "analyze" || cmd == "render" || (cmd == "preset" && … == "scan"))
+        return fail ("analysis tools are disabled (they froze the UI; need a worker thread)");
+```
+
+⇒ 要真做 A1，得先有一个渲染出口（把那个 render 挪到 worker 线程，或加一个 offline 渲染的 test target）。**这是 M1 之后欠着的一笔账**，记在 §13。
+
+**已经验过的（自动，全绿）**
+
+```
+build-line.ps1    error C = 0   error LNK = 0   末行 exit=0
+                  sample_source.cpp 重编；VST3 / VST / Standalone 全部重链
+_acceptance.py    [PASS] 检1 引擎完整性  controls=850 engineParams=872 version=0.4.0
+                  [PASS] 检2 预设往返    RESULT:PASS 项数=22 DIFF=0 rc=0   ← 走的是新的 zone 序列化路径
+                  [PASS] 检3 构建洁净
+                  ACCEPTANCE: PASS (3/3)
+setup-vital.sh --check   →   OK: all 47 files patch cleanly
+```
+
+> 检1 的 **850 / 872 没有变化**本身是一条判据：M1 没增删任何控件或参数，只改了已有槽的内部行为。
+
 ---
 
 ## 4. M2：zone 编辑 UI（overlay 三段式）
@@ -498,4 +579,18 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 
 ---
 
-*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11。*
+## 13. 欠账（M1 之后、进 M2 之前该还的）
+
+| # | 欠什么 | 为什么必须还 | 大概怎么还 |
+|---|---|---|---|
+| 1 | **A1 的数值对拍** | §3.10 只给了逐行代数等价，不是实测 | 先有离线渲染出口：把 `ControlServer_Analyze.cpp` 那个被禁的 render 挪到 worker 线程，**或**加一个 offline 渲染 test target。然后同一 wav + 同一 MIDI 序列前后对拍（目标差值 < −120 dBFS） |
+| 2 | **A2/A3/A4/A5/A9/A10/A11 的行为验证** | M1 只验了"不崩、不回归"；zone 的实际行为（换采样、根音、空档静音、裁剪立即结束、电平、zone 隔离）还没听过 | 需要一个能造多 zone 的入口。**要么等 M2 的 overlay，要么先写个临时 CLI 走 `addZone` / `setZoneSample`** —— zone API 已经在引擎里了 |
+| 3 | **钳位的界面提示**（G6 后半） | `setZoneSample` 现在会钳位但不说 | M2：采样页 caption 显示"已截断到 40s" |
+| 4 | **M1 已知限制**：`round(bent_midi)` 查表 | 滑音穿过键区边界会换 zone | M2：给 `SampleSource` 加 `kNote` 输入接 `SynthVoiceHandler::note()`（要动 `kNumInputs` 枚举 + `SampleModule` + `ProducersModule` 接线，见 §3.6） |
+| 5 | `scripts/_zone_refs_check.py`（§4.5） | 本文件的行号会随上游同步漂移 | 见 §4.5，待拍板（§10 之④） |
+
+**M1 状态：已完成（2026-10-11）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim/level 进音频）+ G6 钳位修复；构建、三件套、补丁校验全绿。分项见 §3.10。
+
+---
+
+*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10。*

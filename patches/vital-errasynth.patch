@@ -4183,47 +4183,302 @@
 +} // namespace vital
 --- a/src/synthesis/producers/sample_source.cpp
 +++ b/src/synthesis/producers/sample_source.cpp
-@@ -278,6 +278,7 @@
-     createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, buffer, size);
- 
-     current_data_ = data_.get();
-+    ++version_;                       // OpenSynth fork patch: see getVersion()
-     while (active_audio_data_.load())
-       std::this_thread::yield(); // Wait for audio thread to finish using old_data.
+@@ -261,71 +261,296 @@
+         current_size = next_size;
+       }
+     }
++
++    // OpenSynth fork patch. The PCM a zone plays, with its band-limited pyramid.
++    // A null `right` means mono. There is no separate mono overload any more
++    // because the only thing that ever differed between them was that the mono
++    // one clamped its length and the stereo one did not - see setZoneSample.
++    std::shared_ptr<Sample::SampleData> makeSampleData(const mono_float* left, const mono_float* right,
++                                                       int size, int sample_rate) {
++      auto data = std::make_shared<Sample::SampleData>(size, sample_rate, right != nullptr);
++      createBandLimitedBuffers(data->left_buffers, data->left_loop_buffers, left, size);
++      if (right != nullptr)
++        createBandLimitedBuffers(data->right_buffers, data->right_loop_buffers, right, size);
++      return data;
++    }
++
++    // OpenSynth fork patch. What a key with no zone over it plays: silence, at
++    // the shortest length the pyramid can hold. Every field of every zone has to
++    // be safe to read, so "no zone" is not a special case in the sample loop -
++    // it is a real buffer that happens to be zeros.
++    std::shared_ptr<Sample::SampleData> makeSilentData() {
++      auto data = std::make_shared<Sample::SampleData>(Sample::kMinSize, kDefaultSampleRate, false);
++      mono_float zeros[Sample::kMinSize] = { 0.0f, 0.0f, 0.0f, 0.0f };
++      createBandLimitedBuffers(data->left_buffers, data->left_loop_buffers, zeros, Sample::kMinSize);
++      return data;
++    }
    }
-@@ -289,12 +290,15 @@
-     createBandLimitedBuffers(data_->right_buffers, data_->right_loop_buffers, right_buffer, size);
  
-     current_data_ = data_.get();
-+    ++version_;                       // OpenSynth fork patch: see getVersion()
-     while (active_audio_data_.load())
-       std::this_thread::yield(); // Wait for audio thread to finish using old_data.
+-  Sample::Sample() : name_(kDefaultName), current_data_(nullptr), active_audio_data_(nullptr) {
++  Sample::Sample() : name_(kDefaultName), current_data_(nullptr), current_bank_(nullptr), active_bank_(nullptr) {
+     init();
+   }
+ 
++  void Sample::Bank::rebuildKeyMap() {
++    uint8_t silent_slot = (uint8_t)zones.size();
++    for (int i = 0; i < kMidiSize; ++i)
++      key_to_zone[i] = silent_slot;
++
++    // In table order, so where two zones were left overlapping the later one
++    // wins. Overlap is not a feature in this version - M2 shaves the neighbour
++    // when a boundary is dragged rather than leaving the question to the map.
++    for (int z = 0; z < (int)zones.size(); ++z) {
++      int low = std::max(0, zones[z].low_key);
++      int high = std::min(kMidiSize - 1, zones[z].high_key);
++      for (int key = low; key <= high; ++key)
++        key_to_zone[key] = (uint8_t)z;
++    }
++  }
++
++  std::unique_ptr<Sample::Bank> Sample::cloneBank() const {
++    auto next = std::make_unique<Bank>();
++    next->zones = bank_->zones;
++    next->data = bank_->data;       // shares the PCM: a COW copies the table, not the audio
++    next->silent = bank_->silent;
++    return next;
++  }
++
++  void Sample::refreshZoneWindow(Bank* bank, int index) {
++    Zone& zone = bank->zones[index];
++    const SampleData& pcm = *bank->data[index];
++    int length = std::max(pcm.length, kMinSize);
++
++    // docs/SAMPLER_ZONE_PLAN.md 3.7. This is the whole of "the edit reaches the
++    // audio": `in`/`out` become sample points and `level_db` a linear gain, both
++    // worked out here on the message thread so the audio thread only ever reads
++    // integers. The fades and curves are deliberately left behind - they are the
++    // export's job.
++    int start = (int)std::lround(zone.edit.in * length);
++    int end = (int)std::lround(zone.edit.out * length);
++    zone.play_start = std::max(0, std::min(start, length - kMinSize));
++    zone.play_end = std::max(zone.play_start + kMinSize, std::min(end, length));
++    zone.play_gain = zone.gain * utils::dbToMagnitude(zone.edit.level_db);
++  }
++
++  void Sample::publishBank(std::unique_ptr<Bank> next, int select_zone, bool bump_version) {
++    if (next->zones.empty())
++      next->zones.emplace_back();
++    if (next->data.size() != next->zones.size())
++      next->data.resize(next->zones.size());
++    if (next->silent == nullptr)
++      next->silent = makeSilentData();
++    for (size_t i = 0; i < next->data.size(); ++i) {
++      if (next->data[i] == nullptr)
++        next->data[i] = next->silent;    // a zone with no sample yet plays silence
++    }
++
++    next->rebuildKeyMap();
++    for (int i = 0; i < (int)next->zones.size(); ++i)
++      refreshZoneWindow(next.get(), i);
++
++    select_zone = std::max(0, std::min(select_zone, (int)next->zones.size() - 1));
++
++    // The same handshake loadSample has always used: keep the old object alive
++    // across the swap, publish the pointer once, then wait until the audio
++    // thread has finished the block that was reading it. Skip the wait and the
++    // old Bank is destroyed while a block is still inside it.
++    std::unique_ptr<Bank> old = std::move(bank_);
++    bank_ = std::move(next);
++    selected_zone_ = select_zone;
++    current_bank_ = bank_.get();
++    current_data_ = bank_->data[selected_zone_].get();
++    if (bump_version)
++      ++version_;                     // OpenSynth fork patch: see getVersion()
++    while (active_bank_.load())
++      std::this_thread::yield();      // Wait for audio thread to finish using old_data.
++  }
++
++  void Sample::selectZone(int index) {
++    if (bank_->zones.empty())
++      return;
++
++    // No republish: which zone the interface is looking at is not something the
++    // audio thread ever reads - it picks its zone from the key, per lane.
++    selected_zone_ = std::max(0, std::min(index, (int)bank_->zones.size() - 1));
++    current_data_ = bank_->data[selected_zone_].get();
++  }
++
++  void Sample::setEdit(const Edit& edit) {
++    std::unique_ptr<Bank> next = cloneBank();
++    next->zones[selected_zone_].edit = edit;
++    // Deliberately no version bump - see getVersion() in the header.
++    publishBank(std::move(next), selected_zone_, false);
++  }
++
++  int Sample::addZone(const Zone& zone) {
++    std::unique_ptr<Bank> next = cloneBank();
++    next->appendZone(zone, next->silent);
++    int index = (int)next->zones.size() - 1;
++    publishBank(std::move(next), index, true);
++    return index;
++  }
++
++  void Sample::removeZone(int index) {
++    if (zoneCount() <= 1)   // a sample always plays something
++      return;
++
++    std::unique_ptr<Bank> next = cloneBank();
++    next->eraseZone(index);
++    publishBank(std::move(next), selected_zone_, true);
++  }
++
++  void Sample::setZoneRange(int index, int low_key, int high_key) {
++    std::unique_ptr<Bank> next = cloneBank();
++    next->zones[index].low_key = std::max(0, std::min(low_key, kMidiSize - 1));
++    next->zones[index].high_key = std::max(0, std::min(high_key, kMidiSize - 1));
++    publishBank(std::move(next), selected_zone_, false);
++  }
++
++  void Sample::setZoneRoot(int index, int root) {
++    std::unique_ptr<Bank> next = cloneBank();
++    next->zones[index].root = std::max(0, std::min(root, kMidiSize - 1));
++    publishBank(std::move(next), selected_zone_, false);
++  }
++
++  void Sample::setZoneGain(int index, float gain) {
++    std::unique_ptr<Bank> next = cloneBank();
++    next->zones[index].gain = std::max(0.0f, gain);
++    publishBank(std::move(next), selected_zone_, false);
++  }
++
++  void Sample::setZoneName(int index, const std::string& name) {
++    std::unique_ptr<Bank> next = cloneBank();
++    next->zones[index].name = name;
++    publishBank(std::move(next), selected_zone_, false);
++  }
++
++  void Sample::rebuildKeyMap() {
++    std::unique_ptr<Bank> next = cloneBank();
++    publishBank(std::move(next), selected_zone_, false);
++  }
++
+   void Sample::loadSample(const mono_float* buffer, int size, int sample_rate) {
++    setZoneSample(0, buffer, size, sample_rate);
++  }
++
++  void Sample::loadSample(const mono_float* left_buffer, const mono_float* right_buffer,
++                          int size, int sample_rate) {
++    setZoneSample(0, left_buffer, right_buffer, size, sample_rate);
++  }
++
++  void Sample::setZoneSample(int index, const mono_float* buffer, int size, int sample_rate) {
++    setZoneSample(index, buffer, nullptr, size, sample_rate);
++  }
++
++  void Sample::setZoneSample(int index, const mono_float* left_buffer, const mono_float* right_buffer,
++                             int size, int sample_rate) {
++    VITAL_ASSERT(active_bank_.is_lock_free());
++
++    // OpenSynth fork patch. The mono overload used to clamp to this and the
++    // stereo one did not, so the same audio stopped at 40s as a mono file and
++    // ran to the 400s entry ceiling as a stereo one (SAMPLER_ZONE_PLAN.md 8).
++    // One path, one clamp. The interface still cannot say it happened - M2.
+     static constexpr int kMaxSize = 1764000;
++    size = std::max(kMinSize, std::min(size, kMaxSize));
+ 
+-    VITAL_ASSERT(active_audio_data_.is_lock_free());
++    std::unique_ptr<Bank> next = cloneBank();
++    if (index < 0)
++      index = 0;
++    while ((int)next->zones.size() <= index)
++      next->zones.emplace_back();
++    if (next->data.size() != next->zones.size())
++      next->data.resize(next->zones.size());
++    next->data[index] = makeSampleData(left_buffer, right_buffer, size, sample_rate);
+ 
+-    size = std::min(size, kMaxSize);
+-    std::unique_ptr<SampleData> old_data = std::move(data_);
+-    data_ = std::make_unique<SampleData>(size, sample_rate, false);
+-    createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, buffer, size);
+-
+-    current_data_ = data_.get();
+-    while (active_audio_data_.load())
+-      std::this_thread::yield(); // Wait for audio thread to finish using old_data.
+-  }
+-
+-  void Sample::loadSample(const mono_float* left_buffer, const mono_float* right_buffer, int size, int sample_rate) {
+-    std::unique_ptr<SampleData> old_data = std::move(data_);
+-    data_ = std::make_unique<SampleData>(size, sample_rate, true);
+-    createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, left_buffer, size);
+-    createBandLimitedBuffers(data_->right_buffers, data_->right_loop_buffers, right_buffer, size);
+-
+-    current_data_ = data_.get();
+-    while (active_audio_data_.load())
+-      std::this_thread::yield(); // Wait for audio thread to finish using old_data.
++    publishBank(std::move(next), index, true);
    }
  
    void Sample::init() {
      name_ = kDefaultName;
-+    // OpenSynth fork patch: a re-initialised engine has no edit either.
-+    edit_ = Edit();
++
++    // OpenSynth fork patch. One zone covering every key, rooted at middle C -
++    // which is kMidiTrackCenter, the exact number the engine subtracted before
++    // zones existed. So a re-initialised engine is the engine it always was,
++    // which is why a preset with one sample sounds unchanged and is the whole of
++    // judgement A1 (docs/SAMPLER_ZONE_PLAN.md 2.3).
++    auto next = std::make_unique<Bank>();
++    next->silent = makeSilentData();
++    next->zones.emplace_back();
++    next->zones[0].name = kDefaultName;
++    next->data.push_back(next->silent);
++
      mono_float buffer[kDefaultSampleLength];
      utils::RandomGenerator random_generator(-0.9f, 0.9f);
+-
+     for (int i = 0; i < kDefaultSampleLength; ++i)
+       buffer[i] = random_generator.next();
  
-@@ -318,14 +322,48 @@
-       String encoded_stereo = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * data_->length);
+-    loadSample(buffer, kDefaultSampleLength, kDefaultSampleRate);
++    next->data[0] = makeSampleData(buffer, nullptr, kDefaultSampleLength, kDefaultSampleRate);
++    publishBank(std::move(next), 0, true);
+   }
+ 
+   json Sample::stateToJson() {
++    // OpenSynth fork patch. The selected zone is "the sample" as far as the rest
++    // of the program is concerned, so a one-zone preset serialises exactly as it
++    // did before zones existed. Writing the whole table is M3: it needs the
++    // container decision first (docs/SAMPLER_ZONE_PLAN.md 7).
++    const Zone& zone = bank_->zones[selected_zone_];
++    const SampleData& pcm = *bank_->data[selected_zone_];
++
+     json data;
+     data["name"] = name_;
+-    data["length"] = data_->length;
+-    data["sample_rate"] = data_->sample_rate;
+-    std::unique_ptr<int16_t[]> pcm_data = std::make_unique<int16_t[]>(data_->length);
+-    utils::floatToPcmData(pcm_data.get(), data_->left_buffers[kUpsampleTimes].get(), data_->length);
+-    String encoded = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * data_->length);
++    data["length"] = pcm.length;
++    data["sample_rate"] = pcm.sample_rate;
++    std::unique_ptr<int16_t[]> pcm_data = std::make_unique<int16_t[]>(pcm.length);
++    utils::floatToPcmData(pcm_data.get(), pcm.left_buffers[kUpsampleTimes].get(), pcm.length);
++    String encoded = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * pcm.length);
+     data["samples"] = encoded.toStdString();
+-    if (data_->stereo) {
+-      utils::floatToPcmData(pcm_data.get(), data_->right_buffers[kUpsampleTimes].get(), data_->length);
+-      String encoded_stereo = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * data_->length);
++    if (pcm.stereo) {
++      utils::floatToPcmData(pcm_data.get(), pcm.right_buffers[kUpsampleTimes].get(), pcm.length);
++      String encoded_stereo = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * pcm.length);
        data["samples_stereo"] = encoded_stereo.toStdString();
      }
 +
 +    // OpenSynth fork patch. The sample editor's edit, written only when there is
 +    // one: a preset saved with no edit then reads exactly as it did before this
 +    // field existed, so the field costs a preset nothing until it is used.
-+    if (! edit_.isDefault()) {
++    if (! zone.edit.isDefault()) {
 +      json edit;
-+      edit["in"] = edit_.in;
-+      edit["out"] = edit_.out;
-+      edit["fade_in"] = edit_.fade_in;
-+      edit["fade_out"] = edit_.fade_out;
-+      edit["level_db"] = edit_.level_db;
-+      edit["curve_in"] = edit_.curve_in;
-+      edit["curve_out"] = edit_.curve_out;
++      edit["in"] = zone.edit.in;
++      edit["out"] = zone.edit.out;
++      edit["fade_in"] = zone.edit.fade_in;
++      edit["fade_out"] = zone.edit.fade_out;
++      edit["level_db"] = zone.edit.level_db;
++      edit["curve_in"] = zone.edit.curve_in;
++      edit["curve_out"] = zone.edit.curve_out;
 +      data["edit"] = edit;
 +    }
 +
@@ -4232,36 +4487,274 @@
  
    void Sample::jsonToState(json data) {
      name_ = "";
-+    // OpenSynth fork patch. Cleared first so that loading a preset written
-+    // before this field existed - or one saved with no edit - comes back as the
-+    // default rather than as whatever the previous sample's edit was. The
++    // OpenSynth fork patch. Built as a default first so that loading a preset
++    // written before this field existed - or one saved with no edit - comes back
++    // as the default rather than as whatever the previous sample's edit was. The
 +    // engine keeps one Sample for the life of the process, so "absent" without
-+    // this line would mean "the last one".
-+    edit_ = Edit();
++    // this would mean "the last one".
++    Edit edit;
 +
      if (data.count("name"))
        name_ = data["name"].get<std::string>();
  
 +    if (data.count("edit")) {
-+      const json& edit = data["edit"];
-+      if (edit.count("in"))       edit_.in = edit["in"];
-+      if (edit.count("out"))      edit_.out = edit["out"];
-+      if (edit.count("fade_in"))  edit_.fade_in = edit["fade_in"];
-+      if (edit.count("fade_out")) edit_.fade_out = edit["fade_out"];
-+      if (edit.count("level_db")) edit_.level_db = edit["level_db"];
-+      if (edit.count("curve_in")) edit_.curve_in = edit["curve_in"];
-+      if (edit.count("curve_out")) edit_.curve_out = edit["curve_out"];
++      const json& json_edit = data["edit"];
++      if (json_edit.count("in"))       edit.in = json_edit["in"];
++      if (json_edit.count("out"))      edit.out = json_edit["out"];
++      if (json_edit.count("fade_in"))  edit.fade_in = json_edit["fade_in"];
++      if (json_edit.count("fade_out")) edit.fade_out = json_edit["fade_out"];
++      if (json_edit.count("level_db")) edit.level_db = json_edit["level_db"];
++      if (json_edit.count("curve_in")) edit.curve_in = json_edit["curve_in"];
++      if (json_edit.count("curve_out")) edit.curve_out = json_edit["curve_out"];
 +    }
 +
      int length = data["length"];
      int sample_rate = data["sample_rate"];
  
+@@ -337,6 +562,13 @@
+     std::unique_ptr<mono_float[]> buffer = std::make_unique<mono_float[]>(length);
+     utils::pcmToFloatData(buffer.get(), pcm_data.get(), length);
+ 
++    // OpenSynth fork patch. The edit goes in first, the PCM second, because
++    // setZoneSample recomputes the play window from whatever edit is already on
++    // the zone. A preset load starts from the first zone, which is the only zone
++    // the format can carry today.
++    selectZone(0);
++    setEdit(edit);
++
+     if (data.count("samples_stereo")) {
+       MemoryOutputStream decoded_stereo(length * sizeof(int16_t));
+       std::string wave_data_stereo = data["samples_stereo"];
+@@ -364,25 +596,76 @@
+   }
+ 
+   void SampleSource::process(int num_samples) {
+-    sample_->markUsed();
++    // OpenSynth fork patch. One atomic grab for the whole block, then every lane
++    // reads the same Bank. It is never edited in place - see Sample::Bank.
++    Sample::Bank* bank = sample_->markUsed();
+ 
+     poly_float current_pan_amplitude = pan_amplitude_;
+     poly_float input_pan = utils::clamp(input(kPan)->at(0), -1.0f, 1.0f);
+     pan_amplitude_ = futils::panAmplitude(input_pan);
+ 
++    // ---- OpenSynth fork patch: which zone each voice lane is playing ----
++    //
++    // input(kMidi) carries bent_midi_ - glide, pitch bend, tune and transpose
++    // already applied (synth_voice_handler.cpp:256-261) - not the key that was
++    // pressed. Rounding it is right for everything except a glide that crosses a
++    // zone boundary mid-note; M2 adds a kNote input so that the zone follows the
++    // key and only the transposition follows the bend.
++    //
++    // Once per block, not once per sample: the ratio the zone is derived from is
++    // smoothed across the block, and hoisting the lookup is what makes a table
++    // of 128 zones cost the inner loop nothing at all.
++    poly_float midi = input(kMidi)->at(0);
++    poly_float zone_root = kMidiTrackCenter;
++    poly_float window_start = 0.0f;
++    poly_float window_end = 0.0f;
++    poly_float play_gain = 1.0f;
++    poly_int zone_length;
++    const Sample::SampleData* lane_data[poly_float::kSize];
++
++    for (int i = 0; i < poly_float::kSize; ++i) {
++      int note = (int)std::round(midi[i]);
++      note = std::max(0, std::min(kMidiSize - 1, note));
++      int slot = bank->key_to_zone[note];
++      bool covered = slot < (int)bank->zones.size();
++
++      const Sample::SampleData* pcm = covered ? bank->data[slot].get() : bank->silent.get();
++      lane_data[i] = pcm;
++      int upsampled_length = pcm->length * (1 << Sample::kUpsampleTimes);
++      zone_length.set(i, (uint32_t)upsampled_length);
++
++      if (covered) {
++        const Sample::Zone& zone = bank->zones[slot];
++        zone_root.set(i, (mono_float)zone.root);
++        window_start.set(i, (mono_float)(zone.play_start * (1 << Sample::kUpsampleTimes)));
++        window_end.set(i, (mono_float)(zone.play_end * (1 << Sample::kUpsampleTimes)));
++        play_gain.set(i, zone.play_gain);
++      }
++      else {
++        // No zone covers this key. The window is the whole - all-zero - silent
++        // buffer: silence, not a fall back to the first zone.
++        window_end.set(i, (mono_float)upsampled_length);
++      }
++    }
++
+     poly_float input_midi = 0.0f;
+     if (input(kKeytrack)->at(0)[0])
+-      input_midi = input(kMidi)->at(0) - kMidiTrackCenter;
++      input_midi = midi - zone_root;      // was: - kMidiTrackCenter, the same for every key
+ 
+     int transpose_quantize = static_cast<int>(input(kTransposeQuantize)->at(0)[0]);
+     poly_float transpose = snapTranspose(input_midi, input(kTranspose)->at(0), transpose_quantize);
+     transpose = utils::clamp(transpose + input(kTune)->at(0), kMinTranspose, kMaxTranspose);
+ 
+-    mono_float sample_rate_ratio = (1.0f * sample_->activeSampleRate()) / getSampleRate();
++    // Per lane: two zones can hold audio recorded at two different rates, and
++    // the ratio has to be computed before the mip level is picked from it.
++    poly_float sample_rate_ratio = 1.0f;
++    for (int i = 0; i < poly_float::kSize; ++i)
++      sample_rate_ratio.set(i, (1.0f * lane_data[i]->sample_rate) / getSampleRate());
++
+     poly_float current_phase_inc = phase_inc_;
+     phase_inc_ = utils::centsToRatio(transpose * kCentsPerNote) * sample_rate_ratio * (1 << Sample::kUpsampleTimes);
+ 
+-    int audio_length = sample_->activeLength();
++    poly_float window_length = window_end - window_start;
+     poly_mask reset_mask = getResetMask(kReset);
+     poly_float reset_offset = utils::toFloat(input(kReset)->source->trigger_offset);
+     current_pan_amplitude = utils::maskLoad(current_pan_amplitude, pan_amplitude_, reset_mask);
+@@ -390,10 +673,15 @@
+     bounce_mask_ = bounce_mask_ & ~reset_mask;
+     reset_offset *= current_phase_inc;
+     
+-    poly_float reset_value = -reset_offset;
++    // OpenSynth fork patch. A trigger starts at the head of the zone's window
++    // rather than at the head of the file, and random phase picks a point inside
++    // that window instead of anywhere in the file.
++    poly_float reset_value = window_start - reset_offset;
+     if (input(kRandomPhase)->at(0)[0]) {
+-      reset_value = random_generator_.next() * audio_length;
+-      reset_value = utils::maskLoad(reset_value, random_generator_.next() * audio_length, constants::kFirstMask);
++      poly_float random = random_generator_.next();
++      reset_value = window_start + window_length * random;
++      random = random_generator_.next();
++      reset_value = utils::maskLoad(reset_value, window_start + window_length * random, constants::kFirstMask);
+       reset_value -= reset_offset;
+     }
+     
+@@ -415,20 +703,9 @@
+     const mono_float* audio_buffers[poly_float::kSize];
+     poly_float phase_mult = 1.0f;
+     for (int i = 0; i < poly_float::kSize; ++i) {
+-      int index = sample_->getActiveIndex(phase_inc_[i]);
+-      if (loop && !bounce) {
+-        if (i % 2)
+-          audio_buffers[i] = sample_->getActiveRightLoopBuffer(index);
+-        else
+-          audio_buffers[i] = sample_->getActiveLeftLoopBuffer(index);
+-      }
+-      else {
+-        if (i % 2)
+-          audio_buffers[i] = sample_->getActiveRightBuffer(index);
+-        else
+-          audio_buffers[i] = sample_->getActiveLeftBuffer(index);
+-      }
+-
++      const Sample::SampleData& pcm = *lane_data[i];
++      int index = Sample::mipIndex(pcm, phase_inc_[i]);
++      audio_buffers[i] = Sample::zoneBuffer(pcm, index, i % 2 != 0, loop && !bounce);
+       phase_mult.set(i, 1.0f / (1 << index));
+     }
+ 
+@@ -438,14 +715,19 @@
+ 
+     poly_float* raw_output = output(kRaw)->buffer;
+     poly_float current_fraction = sample_fraction_;
+-    poly_float current_index = utils::min(sample_index_, audio_length);
++    // OpenSynth fork patch. The playhead lives inside the window from the first
++    // block on. min() alone was enough only while the window was the whole file.
++    poly_float current_index = utils::clamp(sample_index_, window_start, window_end);
+ 
+     poly_mask current_bounce = bounce_mask_;
+-    poly_int length = audio_length;
+     for (int i = 0; i < num_samples; ++i) {
+       current_phase_inc += delta_phase_inc;
+ 
+-      poly_float adjusted = utils::maskLoad(current_index, poly_float(audio_length) - current_index, current_bounce);
++      // Bounce mirrors about the window instead of about the file: over
++      // [start, end] the reflection of x is start + end - x, which is
++      // `length - x` exactly when the window is the whole file.
++      poly_float adjusted = utils::maskLoad(current_index, window_start + window_end - current_index,
++                                            current_bounce);
+       poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
+       poly_float fraction_phase = current_fraction * phase_mult;
+       
+@@ -455,8 +737,13 @@
+ 
+       t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
+ 
++      // These two compared against one scalar length before. With two zones in
++      // one block they have to be per lane, or they would pass against the long
++      // zone's numbers while the short zone is the one being read - which is
++      // exactly the out-of-bounds read they exist to catch.
+       VITAL_ASSERT(poly_float::lessThan(utils::toFloat(start_indices), 0.0f).anyMask() == 0);
+-      VITAL_ASSERT(poly_float::greaterThan(utils::toFloat(start_indices), audio_length).anyMask() == 0);
++      VITAL_ASSERT(poly_float::greaterThan(utils::toFloat(start_indices),
++                                           utils::toFloat(zone_length)).anyMask() == 0);
+ 
+       matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
+       matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
+@@ -469,13 +756,13 @@
+       current_fraction -= increment;
+ 
+       current_index += increment;
+-      poly_mask done_mask = poly_float::greaterThanOrEqual(current_index, audio_length);
++      poly_mask done_mask = poly_float::greaterThanOrEqual(current_index, window_end);
+       poly_mask bounced_mask = done_mask & ~current_bounce & bounce_enabled_mask;
+       poly_mask loop_over_mask = done_mask & (current_bounce | ~bounce_enabled_mask) & loop_enabled_mask;
+       current_bounce = (bounced_mask | current_bounce) & ~loop_over_mask;
+ 
+-      current_index = utils::maskLoad(current_index, current_index - audio_length, bounced_mask | loop_over_mask);
+-      current_index = utils::min(audio_length, current_index);
++      current_index = utils::maskLoad(current_index, current_index - window_length, bounced_mask | loop_over_mask);
++      current_index = utils::min(window_end, current_index);
+       current_fraction = current_fraction & ~done_mask;
+     }
+ 
+@@ -490,13 +777,22 @@
+     for (int i = 0; i < num_samples; ++i) {
+       current_pan_amplitude += delta_pan_amplitude;
+       poly_float level = utils::clamp(level_input[i], zero, max);
+-      levelled_output[i] = current_pan_amplitude * level * level * raw_output[i];
++      // OpenSynth fork patch. The zone's own gain times the edit's level, applied
++      // where the module's level and the pan already are. kRaw is left untouched
++      // on purpose: it is the unmodified sample (producers_module.cpp:60 feeds it
++      // to the oscillator's sample input), and "raw" has to keep meaning raw.
++      levelled_output[i] = current_pan_amplitude * level * level * play_gain * raw_output[i];
+     }
+ 
+     sample_index_ = current_index;
+     sample_fraction_ = current_fraction;
+-    poly_float phase = utils::maskLoad(sample_index_, poly_float(audio_length) - sample_index_, bounce_mask_);
+-    phase = phase * (1.0f / audio_length);
++    // Phase is measured against the whole zone buffer, not the window. It is a
++    // status output (synth_voice_handler.cpp:120 "sample_phase"), and a playhead
++    // sweeping the full width while only the middle is read would be the more
++    // confusing of the two. The full length is also never zero, which a window
++    // length could be.
++    poly_float phase = utils::maskLoad(sample_index_, utils::toFloat(zone_length) - sample_index_, bounce_mask_);
++    phase = phase / utils::toFloat(zone_length);
+     phase_output_->buffer[0] = utils::encodePhaseAndVoice(phase, input(kNoteCount)->at(0));
+ 
+     sample_->markUnused();
 --- a/src/synthesis/producers/sample_source.h
 +++ b/src/synthesis/producers/sample_source.h
-@@ -31,6 +31,41 @@
+@@ -20,6 +20,11 @@
+ #include "json/json.h"
+ #include "utils.h"
+ 
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <vector>
++
+ using json = nlohmann::json;
+ 
+ namespace vital {
+@@ -31,6 +36,52 @@
        static constexpr int kBufferSamples = 4;
        static constexpr int kMinSize = 4;
  
++      // OpenSynth fork patch. A key is covered by at most one zone, so the table
++      // can never hold more entries than there are keys: past that, two zones
++      // necessarily claim the same key, which is overlap - a different feature
++      // with its own cost (docs/SAMPLER_ZONE_PLAN.md 1.2). 128 is kMidiSize
++      // (framework/common.h:55).
++      static constexpr int kMaxZones = 128;
++
 +      // OpenSynth fork patch.
 +      //
 +      // The sample editor's trim, fades, curves and level, kept beside the name
@@ -4272,8 +4765,12 @@
 +      // is saved". Before this the edit lived only in the editor and was thrown
 +      // away on the next sample change.
 +      //
-+      // Nothing reads these for audio. The engine still plays the untouched
-+      // sample; the edit describes the file that leaves the synth.
++      // Since the zone table arrived, two of these seven numbers are not just
++      // saved - they are played. `in`/`out` become the zone's play window and
++      // `level_db` becomes its gain, both precomputed on the message thread so
++      // the audio thread only reads integers (docs/SAMPLER_ZONE_PLAN.md 3.7).
++      // The fades and curves stay export-only: they would cost a per-sample
++      // envelope for a job the export already does.
 +      //
 +      // The field names and ranges are the interface's own (Source/ui/SampleEdit.h
 +      // osui::sampleedit::Edit) - positions normalised to the whole file, fades
@@ -4300,36 +4797,216 @@
        struct SampleData {
          SampleData(int l, int sr, bool s) : length(l), sample_rate(sr), stereo(s) { }
          
-@@ -54,6 +89,20 @@
+@@ -44,7 +95,63 @@
+ 
+         JUCE_LEAK_DETECTOR(SampleData)
+       };
+-    
++
++      // OpenSynth fork patch. One sample, one key range, one root pitch, one
++      // edit. A zone is what turns a sample player into a sampler: an instrument
++      // is several samples, each transposed from its own root, and the key that
++      // was pressed decides which one sounds. The key range is free - any start,
++      // any end, asymmetric, gaps allowed - and a key no zone covers is silent
++      // rather than a fall back to the first zone.
++      struct Zone {
++        std::string name;
++        int low_key = 0;                  // L-Key
++        int high_key = kMidiSize - 1;     // H-Key, inclusive
++        int root = kMidiTrackCenter;      // the key this sample sounds at, untransposed
++        float gain = 1.0f;                // linear, 0..2
++        Edit edit;                        // this zone's own trim/level, never a neighbour's
++
++        // Derived from `edit` and this zone's PCM length by refreshZoneWindow(),
++        // on the message thread, in sample points. The audio thread reads them
++        // and converts nothing: `play_end - play_start` is at least kMinSize,
++        // which is what keeps the phase maths off a division by zero.
++        int play_start = 0;
++        int play_end = 0;
++        float play_gain = 1.0f;           // zone gain x dbToMagnitude(edit.level_db)
++      };
++
++      // OpenSynth fork patch. The zone table, the PCM it points at, and the key
++      // map that joins them.
++      //
++      // A Bank is replaced, never edited in place. The audio thread takes the
++      // pointer once at the top of a block and reads it for the rest of that
++      // block, so writing a field of a published Bank is a data race - and a
++      // torn play window (new start, old end) is an out-of-bounds read, not a
++      // click. Everything that changes a zone builds a replacement Bank, swaps
++      // the pointer, then waits for the audio thread to let go, which is exactly
++      // the handshake loadSample has always used (docs/SAMPLER_ZONE_PLAN.md 3.9).
++      struct Bank {
++        std::vector<Zone> zones;
++        std::vector<std::shared_ptr<SampleData>> data;   // parallel to `zones`
++        std::shared_ptr<SampleData> silent;              // what an uncovered key points at
++        uint8_t key_to_zone[kMidiSize];                  // zone index, or zones.size() for silence
++
++        void insertZone(int index, const Zone& zone, std::shared_ptr<SampleData> zone_data) {
++          zones.insert(zones.begin() + index, zone);
++          data.insert(data.begin() + index, std::move(zone_data));
++        }
++
++        void eraseZone(int index) {
++          zones.erase(zones.begin() + index);
++          data.erase(data.begin() + index);
++        }
++
++        void appendZone(const Zone& zone, std::shared_ptr<SampleData> zone_data) {
++          insertZone((int)zones.size(), zone, std::move(zone_data));
++        }
++
++        void rebuildKeyMap();
++      };
++
+       Sample();
+ 
+       void loadSample(const mono_float* buffer, int size, int sample_rate);
+@@ -54,61 +161,105 @@
        void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
        std::string getLastBrowsedFile() const { return last_browsed_file_; }
  
-+      // OpenSynth fork patch. Message thread only: the audio thread never reads
-+      // the edit, and stateToJson/jsonToState both run where the host or the
-+      // loader already has the engine paused, so there is no shared state here
-+      // to synchronise.
-+      const Edit& getEdit() const { return edit_; }
-+      void setEdit(const Edit& edit) { edit_ = edit; }
++      // OpenSynth fork patch. Message thread only. The audio thread reads the
++      // zone's play window, not the edit, and stateToJson/jsonToState both run
++      // where the host or the loader already has the engine paused. Both of
++      // these describe the *selected* zone, which is why adding zones changes
++      // neither signature: with one zone - the default - they mean exactly what
++      // they meant before zones existed.
++      const Edit& getEdit() const { return bank_->zones[selected_zone_].edit; }
++      void setEdit(const Edit& edit);
++
++      // OpenSynth fork patch. The zone table, message thread only. Every setter
++      // republishes the bank; see Bank above for why it cannot be an in-place
++      // write.
++      int zoneCount() const { return (int)bank_->zones.size(); }
++      const Zone& zone(int index) const { return bank_->zones[index]; }
++      int selectedZone() const { return selected_zone_; }
++      void selectZone(int index);
++      int addZone(const Zone& zone);                 // silent until setZoneSample
++      void removeZone(int index);
++      void setZoneRange(int index, int low_key, int high_key);
++      void setZoneRoot(int index, int root);
++      void setZoneGain(int index, float gain);
++      void setZoneName(int index, const std::string& name);
++      void setZoneSample(int index, const mono_float* buffer, int size, int sample_rate);
++      void setZoneSample(int index, const mono_float* left_buffer, const mono_float* right_buffer,
++                         int size, int sample_rate);
++      void rebuildKeyMap();
 +
 +      // OpenSynth fork patch. Bumped by every loadSample(), which is how the
 +      // interface tells "the same clip is still loaded" from "a clip was
 +      // loaded" - a question a name or a path cannot answer, because loading a
 +      // preset replaces the audio without ever naming a file. Wavetable has had
 +      // the same counter for the same reason since the frame editor needed it.
++      // It is deliberately not bumped by setEdit(): the interface uses it to
++      // decide whether to drop the waveform it already decoded, and a dragged
++      // handle is not a new sample.
 +      int getVersion() const { return version_; }
 +
        force_inline int originalLength() const { return current_data_->length; }
        force_inline int upsampleLength() { return originalLength() * (1 << kUpsampleTimes); }
        force_inline int sampleRate() const { return current_data_->sample_rate; }
-@@ -106,6 +155,8 @@
-     protected:
+ 
+-      force_inline int activeLength() const { return active_audio_data_.load()->length * (1 << kUpsampleTimes); }
+-      force_inline int activeSampleRate() const { return active_audio_data_.load()->sample_rate; }
+-
+       force_inline const mono_float* buffer() const { return current_data_->left_buffers[kUpsampleTimes].get() + 1; }
+       void init();
+ 
+-      int getActiveIndex(mono_float delta) {
++      // OpenSynth fork patch. Which level of the band-limited pyramid a voice
++      // lane reads at this playback ratio, and the buffer at that level. Both
++      // take the PCM rather than reading "the active sample", because two lanes
++      // of one voice can be playing two different zones with two different
++      // lengths and sample rates.
++      static force_inline int mipIndex(const SampleData& data, mono_float delta) {
+         int octaves = utils::ilog2(std::max<int>(delta, 1));
+-        return std::min(octaves, (int)active_audio_data_.load()->left_buffers.size() - 1);
++        return std::min(octaves, (int)data.left_buffers.size() - 1);
+       }
+ 
+-      force_inline const mono_float* getActiveLeftBuffer(int index) {
+-        VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->left_buffers.size());
+-
+-        return active_audio_data_.load()->left_buffers[index].get();
+-      }
+-
+-      force_inline const mono_float* getActiveLeftLoopBuffer(int index) {
+-        VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->left_loop_buffers.size());
+-
+-        return active_audio_data_.load()->left_loop_buffers[index].get();
+-      }
+-
+-      force_inline const mono_float* getActiveRightBuffer(int index) {
+-        if (active_audio_data_.load()->stereo) {
+-          VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->right_buffers.size());
+-          return active_audio_data_.load()->right_buffers[index].get();
++      static force_inline const mono_float* zoneBuffer(const SampleData& data, int index,
++                                                       bool right, bool loop) {
++        if (loop) {
++          if (right && data.stereo) {
++            VITAL_ASSERT(index >= 0 && index < (int)data.right_loop_buffers.size());
++            return data.right_loop_buffers[index].get();
++          }
++          VITAL_ASSERT(index >= 0 && index < (int)data.left_loop_buffers.size());
++          return data.left_loop_buffers[index].get();
+         }
+-        return getActiveLeftBuffer(index);
+-      }
+ 
+-      force_inline const mono_float* getActiveRightLoopBuffer(int index) {
+-        if (active_audio_data_.load()->stereo) {
+-          VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->right_loop_buffers.size());
+-          return active_audio_data_.load()->right_loop_buffers[index].get();
++        if (right && data.stereo) {
++          VITAL_ASSERT(index >= 0 && index < (int)data.right_buffers.size());
++          return data.right_buffers[index].get();
+         }
+-        return getActiveLeftLoopBuffer(index);
++        VITAL_ASSERT(index >= 0 && index < (int)data.left_buffers.size());
++        return data.left_buffers[index].get();
+       }
+ 
+-      force_inline void markUsed() { active_audio_data_ = current_data_; }
+-      force_inline void markUnused() { active_audio_data_ = nullptr; }
++      // OpenSynth fork patch. The audio thread's half of the handshake: take the
++      // bank once at the top of a block, release it at the bottom. Because the
++      // message thread never edits a published Bank, the pointer the whole block
++      // reads stays valid and stays the same.
++      force_inline Bank* markUsed() { active_bank_ = current_bank_; return current_bank_; }
++      force_inline void markUnused() { active_bank_ = nullptr; }
+ 
+       json stateToJson();
+       void jsonToState(json data);
+ 
+-    protected:
++    private:
++      // OpenSynth fork patch. Copy-on-write plumbing. Every change to the table
++      // goes through publishBank(): clone, edit the clone, swap, wait for the
++      // audio thread to drop the old one.
++      std::unique_ptr<Bank> cloneBank() const;
++      void publishBank(std::unique_ptr<Bank> next, int select_zone, bool bump_version);
++      void refreshZoneWindow(Bank* bank, int index);
++
        std::string name_;
        std::string last_browsed_file_;
-+      Edit edit_;                          // OpenSynth fork patch
+-      SampleData* current_data_;
+-      std::atomic<SampleData*> active_audio_data_;
+-      std::unique_ptr<SampleData> data_;
 +      int version_ = 0;                    // OpenSynth fork patch
-       SampleData* current_data_;
-       std::atomic<SampleData*> active_audio_data_;
-       std::unique_ptr<SampleData> data_;
++      SampleData* current_data_;           // the selected zone's PCM; message thread only
++      Bank* current_bank_;                 // published to active_bank_ by markUsed()
++      std::atomic<Bank*> active_bank_;
++      std::unique_ptr<Bank> bank_;
++      int selected_zone_ = 0;              // message thread only; never read by the audio thread
+ 
+       JUCE_LEAK_DETECTOR(Sample)
+   };
+@@ -169,4 +320,3 @@
+       JUCE_LEAK_DETECTOR(SampleSource)
+   };
+ } // namespace vital
+-
 --- a/src/synthesis/synth_engine/sound_engine.cpp
 +++ b/src/synthesis/synth_engine/sound_engine.cpp
 @@ -16,6 +16,9 @@
