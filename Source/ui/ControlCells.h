@@ -9,6 +9,7 @@
 #include "ModDrag.h"
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
+#include "ValueBubble.h"
 
 // ============================================================================
 //  Control cells.
@@ -211,6 +212,20 @@ namespace osui
         void setCaptionHidden (bool on)
         {
             caption_.setVisible (! on);
+            if (! on)
+                bracketCaption_ = juce::String();
+        }
+
+        // Hides the caption and gives the readout the wider name that replaced
+        // it, in one call, because they are one fact: the column brackets this
+        // cell under a caption of its own, and from then on that caption is the
+        // cell's name. Leaving them to two calls is how a cell ends up hidden
+        // with no name, which reads as "TRANS" - a word that is now nowhere on
+        // the panel.
+        void setBracketedCaption (const juce::String& name)
+        {
+            setCaptionHidden (name.isNotEmpty());
+            bracketCaption_ = name;
         }
 
         // The vital trick for the oscillator's distortion dial: the caption
@@ -224,6 +239,32 @@ namespace osui
             enumParam_ = enumParam;
             oscIndex_ = oscIndex;
             syncEnumCaption();
+        }
+
+        // ---- the floating readout ----------------------------------------------
+        //  A train cell is 34px: a 23px dial with its caption under it, and
+        //  nothing between them. The number that used to sit there has not gone
+        //  away - it comes back as a bubble under the caption while the control
+        //  is hovered or held.
+        //
+        //  Hover as well as drag. A readout that only appears mid-drag cannot
+        //  answer "what is this set to" on a control you are not changing, and
+        //  with the standing box gone that question is the whole point.
+        //
+        //  The bubble is not a child of this cell. It is a child of the editor's
+        //  body_, found by walking up (see findValueBubble): a cell is 34px tall
+        //  and the bubble is 30, so a child could only draw it by covering the
+        //  dial it describes. Hung off body_ it also inherits the UI-scale
+        //  transform and the skin-tree walk for free, which is what makes it
+        //  scale with the dials and follow a .erratheme.
+        void setFloatingReadout (bool on)
+        {
+            if (on == floatingReadout_)
+                return;
+
+            floatingReadout_ = on;
+            knob_.setReadoutHidden (on);
+            updateReadoutBubble();
         }
 
         void syncFromEngine()
@@ -258,6 +299,14 @@ namespace osui
                 // times a second" is still a log nobody can read.
                 publishCollar();
             }
+
+            // The one cell whose number is on screen re-reads it, so a modulated
+            // control's bubble follows the modulator the way its readout used
+            // to. Guarded by the flag rather than by asking the bubble: this runs
+            // twenty times a second on every cell in the editor, and the answer
+            // is "no" for all but one of them.
+            if (readoutUp_)
+                updateReadoutBubble();
         }
 
         void paintOverChildren (juce::Graphics& g) override
@@ -319,13 +368,139 @@ namespace osui
         // mouse before any drag could reach the slider.
         void mouseDown (const juce::MouseEvent& e) override
         {
+            // Left only, and set before the menu check: a right press is the
+            // modulation menu and never drags the dial, so holding one down must
+            // not put the reading up.
+            if (e.mods.isLeftButtonDown())
+            {
+                pressed_ = true;
+
+                // The hold is claimed here, before the first move, so a drag that
+                // wanders onto the cell below cannot be answered by that cell -
+                // see ValueBubble::beginHold.
+                if (floatingReadout_)
+                    if (auto* bubble = findValueBubble (*this))
+                        bubble->beginHold (caption_);
+
+                updateReadoutBubble();
+            }
+
             if (e.mods.isPopupMenu())
                 showMenu (this);
+        }
+
+        // The bubble's whole trigger, from five places, because none of them is
+        // enough on its own:
+        //
+        //   the cell gets enter/exit/move itself while the pointer is over its
+        //   caption, and the dial's own events arrive through the listener
+        //   registered in the constructor - so one set of handlers already
+        //   covers both halves of a cell;
+        //   a drag sends its moves to the dial wherever the pointer goes, and it
+        //   can leave the cell entirely, so `pressed_` is carried here rather
+        //   than asked of isMouseOver - which is false exactly when the number
+        //   matters most.
+        void mouseEnter (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseEnter (e); }
+        void mouseMove  (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseMove (e); }
+        void mouseDrag  (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseDrag (e); }
+
+        void mouseExit (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseExit (e); }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (pressed_)
+            {
+                pressed_ = false;
+
+                // Released before the update, so the cell can decide from what
+                // is under the pointer again rather than from the hold.
+                if (floatingReadout_)
+                    if (auto* bubble = findValueBubble (*this))
+                        bubble->endHold();
+            }
+
+            updateReadoutBubble();
+            juce::Component::mouseUp (e);
         }
 
         ControlKnob& knob() { return knob_; }
 
     private:
+        // Puts the reading up, or takes it down, from the state the hand is in
+        // rather than from which event arrived. Asked as a question rather than
+        // tracked as a flag because the events overlap: moving from a dial to
+        // its own caption is an exit from the dial and an enter on the cell,
+        // both inside one dispatch, and a handler per event would hide and show
+        // the same bubble twice on the way past.
+        void updateReadoutBubble()
+        {
+            if (! floatingReadout_)
+                return;
+
+            auto* bubble = findValueBubble (*this);
+            if (bubble == nullptr)
+                return;
+
+            // Held down, or under the pointer - including under the caption, and
+            // including the dial, which is a child of this cell.
+            const bool want = pressed_ || isMouseOver (true);
+
+            if (want)
+            {
+                // Called on every event while it is up and not only on the way
+                // in, because the number is the thing that changes: a drag says
+                // a new value every few pixels, and a modulated control says one
+                // every tick (see syncFromEngine).
+                const bool taken = bubble->showFor (caption_, readoutName(),
+                                                    knob_.readoutText(), knob_.accent());
+
+                // `taken`, not `want`: during a drag on another dial this cell
+                // can be under the pointer and still not get the bubble, and a
+                // cell that believed otherwise would spend its tick refreshing
+                // someone else's reading.
+                if (taken && ! readoutUp_)
+                    traceReadout ("readout     ", *bubble);
+
+                readoutUp_ = taken;
+                return;
+            }
+
+            if (readoutUp_)
+                traceReadout ("readout off ", *bubble);
+
+            bubble->hideFor (caption_);
+            readoutUp_ = false;
+        }
+
+        // The name the readout goes out under - which is not always the
+        // caption's. A cell whose caption is hidden still has a name on screen:
+        // the column draws a wider one across it and its neighbour (the
+        // oscillator's TRANSPOSE + TUNE pair under a single "PITCH"), and that
+        // word is the only one the user can see. The hidden Label still holds
+        // "TRANS", so reading the Label straight put a bubble saying TRANS under
+        // a strip saying PITCH - the readout contradicting the panel it sits on.
+        // The hover probe found it on its first run, by landing on that cell.
+        juce::String readoutName() const
+        {
+            return bracketCaption_.isNotEmpty() ? bracketCaption_ : caption_.getText();
+        }
+
+        // One line per hover, not per event: what was up, what it said, and
+        // where it landed. Text rather than pixels because the two questions
+        // worth asking of this feature - "does a hover put a number up" and
+        // "does the number track the dial while it turns" - are both answered by
+        // comparing the first line with the last, and a screenshot answers
+        // neither without being read by eye.
+        void traceReadout (const char* what, osui::ValueBubble& bubble)
+        {
+            if (! moddrag::traceEnabled())
+                return;
+
+            moddrag::trace (juce::String (what) + readoutName()
+                            + "  value " + knob_.readoutText()
+                            + "  screen " + bubble.getScreenBounds().toString());
+        }
+
         // One connection on this knob, minus the part that only the paint can
         // know.
         //
@@ -583,11 +758,25 @@ namespace osui
         std::vector<Pending> pending_;
         int collarHover_ = -1;       // the band a press would take hold of
 
+        // The wider caption the column draws over this cell, when it draws one;
+        // empty otherwise, and then the caption above is the name. See
+        // readoutName().
+        juce::String bracketCaption_;
+
         // The enum parameter the caption echoes, and its last shown value so
         // the 20 Hz poll only touches the label on a real change.
         std::string enumParam_;
         int oscIndex_ = -1;
         int enumValue_ = -1;
+
+        // The readout that floats. `pressed_` is the drag, carried rather than
+        // asked of isMouseOver because a drag outlives the cell's own bounds;
+        // `readoutUp_` is this cell's copy of "the bubble is showing my
+        // number", which is what keeps syncFromEngine's per-tick refresh to one
+        // cell in the editor instead of two hundred.
+        bool floatingReadout_ = false;
+        bool pressed_ = false;
+        bool readoutUp_ = false;
 
         void syncEnumCaption()
         {

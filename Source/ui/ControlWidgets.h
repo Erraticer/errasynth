@@ -394,12 +394,39 @@ namespace osui
                 return;
 
             compact_ = on;
-            setTextBoxStyle (on ? juce::Slider::NoTextBox : juce::Slider::TextBoxBelow,
-                             false, on ? 0 : kReadoutBoxWidth, on ? 0 : osui::metrics::kKnobValue);
-            updateText();
+            applyReadoutStyle();
         }
 
         bool isCompact() const { return compact_; }
+
+        // The readout box, gone - without the dock's "compact" meaning, which is
+        // about the cell a dial is in rather than about the box.
+        //
+        // They are the same act on the inside - NoTextBox hands the whole cell
+        // to the dial (see setCompact) - and must not be the same flag, because
+        // the two owners are different: the dock's dim tier says "this cell is
+        // too small for a number", and the train says "the number lives in the
+        // floating readout instead" (see KnobCell::setFloatingReadout). A single
+        // flag would have one of them turn the other's mode off.
+        void setReadoutHidden (bool on)
+        {
+            if (on == readoutHidden_)
+                return;
+
+            readoutHidden_ = on;
+            applyReadoutStyle();
+        }
+
+        bool isReadoutHidden() const { return readoutHidden_; }
+
+        // The number as the box would have shown it, for the readout that
+        // floats. Same call the box makes, so the two cannot drift: whatever the
+        // text box said before it was hidden is what the bubble says now.
+        //
+        // Not const, because Slider::getTextFromValue is not, and reading
+        // `knob_.readoutText()` in a paint path would otherwise need a const_cast
+        // at every call site.
+        juce::String readoutText() { return getTextFromValue (getValue()); }
 
         // ---- the collar: retuning a connection on the control itself ---------
         //  A connection can already be *seen* on the dial - that is what the
@@ -547,6 +574,27 @@ namespace osui
         }
 
     private:
+        // The one place that decides whether this dial has a box under it.
+        //
+        // Two flags feed it - the dock's compact tier and the train's floating
+        // readout - and one body means they cannot end up asking for different
+        // box geometry. Whichever asked, the answer is the same and it is the
+        // whole reason NoTextBox is used rather than a hidden box: it is the
+        // LookAndFeel that decides where the dial goes and it reads the text box
+        // position to decide, so giving the whole cell to the dial and telling
+        // the layout there is no readout are the same act. ControlCells.h
+        // computes the modulation ring from that same call rather than from its
+        // own guess - two places deriving the dial's rectangle is what put a
+        // ring outside the dial twice already.
+        void applyReadoutStyle()
+        {
+            const bool none = compact_ || readoutHidden_;
+            setTextBoxStyle (none ? juce::Slider::NoTextBox : juce::Slider::TextBoxBelow,
+                             false, none ? 0 : kReadoutBoxWidth,
+                             none ? 0 : osui::metrics::kKnobValue);
+            updateText();
+        }
+
         juce::String displayText (double raw) const
         {
             if (details_ == nullptr)
@@ -723,6 +771,7 @@ namespace osui
         ostheme::ThemeColour accent_;
         bool syncing_ = false;
         bool compact_ = false;
+        bool readoutHidden_ = false; // the number lives in the floating readout
         float baseValue_ = 0.0f;     // the engine's own value, modulation excluded
         bool live_ = false;          // a modulator is currently moving the readout
 

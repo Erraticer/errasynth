@@ -3455,6 +3455,20 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     reportPanel_->onSettingsChanged = [this] { bar_.refresh(); };
     body_.addChildComponent (*reportPanel_);
 
+    // The floating value readout, one for the whole editor.
+    //
+    // Added to body_ and not to the cell it reports on: a train cell is 34px and
+    // the bubble is 30, so a child of a cell could only draw it by covering the
+    // dial it describes. body_ is also where the UI-scale transform lives, so a
+    // bubble hung here scales with the dials, and it is the tree
+    // refreshSkinTree() walks, so a .erratheme reaches it. See ValueBubble.
+    //
+    // Created here rather than lazily by the first cell that wants it, for the
+    // reason every other member of this editor is: one construction path is one
+    // place to look, and no cell has to know whether it got there first.
+    valueBubble_ = std::make_unique<osui::ValueBubble>();
+    body_.addChildComponent (*valueBubble_);
+
     // The dock sits along the bottom of the window, outside the tabs, not above
     // the pages. Dragging a source onto a control is the gesture the whole
     // editor is arranged around, so the things you drag have to stay reachable

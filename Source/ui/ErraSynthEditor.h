@@ -18,6 +18,7 @@
 #include "RemapCurvePanel.h"
 #include "SkinDesigner.h"
 #include "SubTabs.h"
+#include "ValueBubble.h"
 // osui::kUiScales and the preference behind it. Included rather than reached
 // through whichever header happened to pull it in: the one thing this file must
 // not do is depend on a chain of includes it does not name.
@@ -939,6 +940,18 @@ private:
     // double click opens now.
     std::unique_ptr<osui::WavetableEditorPage> wtPage_;
     std::unique_ptr<juce::FileChooser> chooser_;
+    // The one floating value readout, shared by every control that has one. One
+    // and not one per cell: only one control can be under the pointer, so a
+    // second bubble could never be asked for, and a cell that owned its own
+    // would have to be given a rectangle it cannot be drawn in (see ValueBubble
+    // for why it hangs off body_ rather than off the cell).
+    //
+    // Parented to body_ in the constructor with addChildComponent, so body_
+    // does not own it and this is its only deletion path - the same arrangement
+    // reportPanel_ and the rest of the overlays use. Being in that tree is also
+    // what puts it on refreshSkinTree's walk, which is what makes a skin change
+    // reach it.
+    std::unique_ptr<osui::ValueBubble> valueBubble_;
     // A top-level window of its own, so it survives the editor ceasing to be
     // the front window - which is the whole point of it. Held by unique_ptr
     // because that is what makes "one deletion path" true instead of a rule

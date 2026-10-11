@@ -1074,8 +1074,16 @@ namespace osui
                 // - small, but it would have moved a row that was already right,
                 // on columns that were already working. A column with no
                 // secondary row is not touched: its cap is still kPictureMaxH.
+                //
+                // Clamped at zero because the row is 34 now, below the 38 the
+                // cap was measured against. "How much taller than the baseline
+                // this row is" is a question with no negative answer - a row that
+                // shrank owes the picture nothing, and without the clamp the
+                // subtraction would hand the picture +4 and quietly make every
+                // wave box in the train taller than the ceiling that was chosen
+                // for it.
                 const int paid = secondaryRows > 0
-                                   ? kTrainSecondaryH - kTrainSecondaryBaseH : 0;
+                                   ? juce::jmax (0, kTrainSecondaryH - kTrainSecondaryBaseH) : 0;
                 const int pictureH = juce::jmin (r.getHeight(), kPictureMaxH - paid);
 
                 // Below this the picture is a sliver; hide it and spend the room
@@ -1259,7 +1267,7 @@ namespace osui
                                   .getUnion (primary_.cells[1].comp->getBounds());
                 for (int i = 0; i < 2; ++i)
                     if (auto* knob = dynamic_cast<KnobCell*> (primary_.cells[(size_t) i].comp))
-                        knob->setCaptionHidden (true);
+                        knob->setBracketedCaption (kBracketCaption);
             }
 
             // Only the selected group's cells are on screen. Every group was
@@ -1337,7 +1345,7 @@ namespace osui
             g.drawHorizontalLine ((int) line.getY(), line.getRight() - 3.0f, line.getRight());
 
             g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
-            g.drawText ("PITCH", line, juce::Justification::centred, false);
+            g.drawText (kBracketCaption, line, juce::Justification::centred, false);
         }
 
         // Re-reads what the train's cells publish for the drag tests: a reader
@@ -1626,6 +1634,17 @@ namespace osui
                 else
                 {
                     auto* c = new KnobCell (proc_, name, accent_.base, accent_.tip);
+
+                    // The train is where the value stops being resident: a cell
+                    // here is 34px (kTrainPrimaryH) and has no room for a box
+                    // under the dial, so the number moves into the bubble that
+                    // appears while the control is hovered or held. Set here
+                    // rather than inside KnobCell because the cell type is used
+                    // on three pages - the FX pedals and the dock keep their
+                    // standing readouts, and the dock's compact tier already
+                    // hides its box for a different reason.
+                    c->setFloatingReadout (true);
+
                     cell.comp = c;
                     cell.sync = c;
                     cells_.add (c);
@@ -2096,31 +2115,42 @@ namespace osui
         // The TRANSPOSE + TUNE pair of an oscillator, wrapped in one "PITCH"
         // bracket. Empty for every other column. See resized().
         juce::Rectangle<int> pitchGroup_;
+        // The word drawn over that pair, and - because the two cells' own
+        // captions are hidden under it - the name their floating readouts go
+        // out under as well. One constant for both, so the bubble cannot end up
+        // naming a control something the strip above it does not say.
+        static constexpr const char* kBracketCaption = "PITCH";
         bool moduleOn_ = true;
         bool dumpedDests_ = false;
 
         static constexpr int kTrainGap = 3;
-        // The two knob rows are the same height now, and what set it is the
-        // dial's own business.
+        // The two knob rows are the same height, and what sets it now is the
+        // caption plus the dial and nothing else.
         //
-        // A cell's budget is kKnobLabel + kKnobValue + the dial, and the dial is
-        // whatever is left over: 46 - 11 - 12 = 23. These lines used to read
-        // "dial 35" and "dial 27", which counted the caption and left the value
-        // field out of the sum - neither row ever had that much room. The
-        // secondary row was 38, which is 15 across.
+        // A cell's budget is kKnobLabel + the dial: 34 - 11 = 23. These lines
+        // read 46 until the value stopped being resident, and 46 was
+        // 11 + 12 + 23 - the readout box was the middle term. It is not in the
+        // cell at all now: it appears under the caption while the control is
+        // hovered or held (see KnobCell::setFloatingReadout), which is what buys
+        // back the 12 per row, and the dial is exactly the dial it was at 46.
         //
-        // 15 is below the 22 that moddrag::kCollarMinDialSize asks for, and
-        // below the ~19 where collarOf() stops finding a band at all (rim falls
-        // inside hub, so there is no width to have). The WAVETABLE and UNISON
-        // groups live on that row - wave frame, frame spread, phase, random
-        // phase, the detune pair - so they published no collar and answered no
-        // drag on the ring, while the primary row answered at 23. One row of a
-        // column had the gesture and the other did not, over 8 pixels.
+        // Which half to drop was the whole question, and it is not the caption:
+        // the caption is how you know which dial you are looking at, and on this
+        // row the numbers are the half a floating readout can give back. The
+        // dock's dim tier makes the same trade at the same 34 (see
+        // ControlKnob::setCompact) - caption kept, readout dropped, dial 23 - so
+        // a train cell now has the shape a dock cell has had all along. The two
+        // still carry separate flags on purpose: the dock has no number because
+        // its cell is small, and the train has none because the number moved.
         //
-        // The 8 comes out of the picture, not out of the page: the column's
-        // stack already filled its height exactly (see the cap in resized()).
-        static constexpr int kTrainPrimaryH = 46;
-        static constexpr int kTrainSecondaryH = 46;
+        // 23 clears both of the collar's limits (moddrag::kCollarMinDialSize
+        // asks for 22, and below about 19 collarOf() stops finding a band at all
+        // - the rim falls inside the hub and there is no width to have). The two
+        // rows are the same height for that reason: they were 46 and 38 once,
+        // and the 8px between them was the difference between a row that had the
+        // collar gesture and one that did not.
+        static constexpr int kTrainPrimaryH = 34;
+        static constexpr int kTrainSecondaryH = 34;
         // What kTrainSecondaryH measured when kPictureMaxH was set. The picture
         // gives back the difference, on the columns that carry the row - see
         // resized() for why it is the picture that pays.
