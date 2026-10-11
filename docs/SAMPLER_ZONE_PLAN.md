@@ -72,9 +72,10 @@ struct Zone {
 
 struct Bank {
   std::vector<Zone> zones;
-  std::vector<std::unique_ptr<SampleData>> data;   // 与 zones 一一对应
+  std::vector<std::shared_ptr<SampleData>> data;   // shared_ptr：COW 要共享采样缓冲，见 §3.9
   std::unique_ptr<SampleData> silent;              // 全零，长度 kMinSize
   uint8_t key_to_zone[kMidiSize];                  // kMidiSize = 128
+  int selected_zone = 0;                           // 界面/消息线程用
 };
 ```
 
@@ -170,6 +171,9 @@ producers_module.cpp:52       sampler_->useInput(input(kMidi), SampleModule::kMi
 | — | — | 新增公开 API（M1 先给最小集，M2 补全）：`int zoneCount()` / `const Zone& zone(int)` / `int addZone(const Zone&)` / `void setZoneSample(int, const mono_float*, const mono_float*, int, int)` / `void rebuildKeyMap()` / `void selectZone(int)` |
 
 > **为什么 `std::atomic<Bank*>` 不破形态**：现在 `active_audio_data_` 就是单指针（`sample_source.h:161`），换 bank 后**还是单指针**，整组一次性原子替换。zone 数不受原子指针形态限制。
+>
+> ⚠ 但**只能替换指针、不能就地改它指向的 Bank** —— 理由是数据竞争，见 **§3.9**。
+> 所以 `bank_` 必须是"建好新的、换上去、等撒手"的写法，`Bank::data` 也随之改成 `shared_ptr`。
 
 ### 3.3 `sample_source.cpp` 改动
 
@@ -254,6 +258,46 @@ producers_module.cpp:52       sampler_->useInput(input(kMidi), SampleModule::kMi
 
 ⇒ 加 zone 时**只动"有几份"，不动"长什么样"**。两边唯一的翻译点在
 `Visualisers.h:3384-3399`（`editFromEngine`）与 `:3401-3417`（`editToEngine`）。
+
+### 3.9 ★★ Bank **不能就地改** —— 必须 copy-on-write（2026-10-11 开写前核查发现）
+
+这条是**动键盘之前**才浮出来的，它推翻了我原来的朴素想法（"`active_bank_` 是原子指针，
+所以加 zone / 改窗口直接写 `bank_->zones[i]` 就行"）。
+
+**现有握手为什么安全** —— 因为它换的是**对象**，不是对象的内容（`sample_source.cpp:276-284`）：
+
+```cpp
+std::unique_ptr<SampleData> old_data = std::move(data_);   // 旧对象搬进 local，活到函数末
+data_ = std::make_unique<SampleData>(...);                 // 新对象先完整建好
+createBandLimitedBuffers(...);
+current_data_ = data_.get();                               // 再发布
+++version_;
+while (active_audio_data_.load()) std::this_thread::yield(); // 等音频线程撒手
+```
+
+音频线程在块首 `markUsed()` 抓走指针、块尾 `markUnused()` 清掉。
+⇒ **"消息线程可以放心改"的前提是：音频线程手里那个对象，和消息线程正在写的那个，不是同一个。**
+
+**所以就地改是数据竞争**：`bank_.get() == current_bank_ == active_bank_`，三者**同一个 Bank**。
+音频线程把 `active_bank_` 读进 local 后整块都在用它；消息线程此时写 `zones[i].play_start/play_end/play_gain`
+就是**真竞争** —— 而且不是"字长对齐所以撕不开"能糊过去的：**三个字段不同步**会切出一个
+`play_start` 是新的、`play_end` 是旧的窗口，直接越界或静音。
+
+**修法：copy-on-write（M1 采用）**
+
+| 步骤 | 做法 |
+|---|---|
+| 1 | `Bank::data` 由 `vector<unique_ptr<SampleData>>` 改成 **`vector<shared_ptr<SampleData>>`** |
+| 2 | 改 zone 时**新建一个 Bank**：复制 `zones`（最多 128 个 POD）+ 共享同一批 `SampleData` 指针 |
+| 3 | `std::unique_ptr<Bank> old = std::move(bank_); bank_ = std::move(next); current_bank_ = bank_.get();` |
+| 4 | 重新指向 `current_data_`，`++version_`，然后 `while (active_bank_.load()) yield();` |
+
+与原握手**同构**，所以音频线程侧一行都不用改语义（它本来就只认"块首抓一次、块尾放掉"）。
+
+**顺带解释了 §3.7 的"不额外占内存"**：复制的是那张**最多 128 行的 Zone 表**（`int`/`float`/`std::string`），
+**采样缓冲与带限金字塔是共享的**。5s 立体声的一个 zone 约 6.7 MB 金字塔 —— 它一个字节都不会被复制。
+
+> 教训归档：**"指针是原子的" ≠ "指针指向的内容可以就地改"**。这两件事在我原来的方案里被混成了一件。
 
 ---
 
