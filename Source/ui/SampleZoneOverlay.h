@@ -1099,11 +1099,31 @@ namespace osui
             if (! isEditableColumn (col) || row < 0 || row >= table_.count())
                 return;
 
-            closeCellEditor (false);          // a field cannot be on two cells
-
             auto* s = proc_.engine().getSample();
             if (s == nullptr)
                 return;
+
+            //  A field cannot be on two cells, so an open one is written and
+            //  then *moved* - never closed and reopened.
+            //
+            //  The difference is not tidiness. There is one field object, so
+            //  moving between cells means hiding and showing the same widget,
+            //  and hiding a focused widget is what makes JUCE report a focus
+            //  loss - asynchronously. The report then arrives after the lines
+            //  below have re-aimed the field at the new cell, so onFocusLost
+            //  commits a cell nobody touched and takes the field away with it.
+            //  Measured, once in three runs, and it cost a zone: with the field
+            //  gone, the '-' typed next reached the overlay, where '-' means
+            //  remove. Writing first also keeps the promise the header makes -
+            //  clicking another cell does not lose what was typed.
+            if (editRow_ >= 0)
+            {
+                const int prevRow = editRow_;
+                const int prevCol = editCol_;
+                editRow_ = -1;
+                editCol_ = -1;
+                writeCell (prevRow, prevCol, edit_.getText());
+            }
 
             editBank_ = s->getBankVersion();
             editRow_  = row;
@@ -1174,10 +1194,19 @@ namespace osui
                 {
                     const float db = juce::jlimit ((float) sampleedit::kMinDb, kGainCeilDb,
                                                    (float) typed);
-                    const float gain = juce::Decibels::decibelsToGain (db);
-                    wrote = (std::abs (gain - r.gain) > 1.0e-6f);
+                    //  Compared in dB. The two gains in play are not the same
+                    //  unit - ZoneRow::gain is what the column draws (dB) and
+                    //  Zone::gain is linear - and comparing one against the
+                    //  other made every commit of a gain cell look like a
+                    //  change: unity reads 0.0 against a linear 1.0, so a click
+                    //  that opened a cell and left it alone wrote the same
+                    //  number back, bumped the bank version and published a
+                    //  write. The tolerance is half of the digit the field
+                    //  shows, so typing back what is on screen is not a write
+                    //  while half a dB - what an arrow key steps by - is.
+                    wrote = (std::abs (db - r.gain) > 0.05f);
                     if (wrote)
-                        s->setZoneGain (row, gain);
+                        s->setZoneGain (row, juce::Decibels::decibelsToGain (db));
                     break;
                 }
 
