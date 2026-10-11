@@ -447,9 +447,16 @@ namespace osui
             if (! moddrag::traceEnabled() || ! isShowing())
                 return;
 
+            // The frame is part of the stamp, not just part of the line: the
+            // curve published below is the keyframe *nearest this frame*, so a
+            // frame move changes which keyframe the line describes even while
+            // the table itself is untouched. Without it here the line would sit
+            // stale at the old frame's answer - and a trace that reports the
+            // engine's answer has to stop reporting the previous one.
             const juce::String stamp = getScreenBounds().toString()
                                      + " v" + juce::String (version_)
                                      + " f" + juce::String (frames_)
+                                     + " F" + juce::String (frame_)
                                      + " n" + juce::String ((int) rows_.size())
                                      + " s" + juce::String (selGroup_) + ":" + juce::String (selComp_);
             if (stamp == published_)
@@ -492,7 +499,21 @@ namespace osui
                                 + "  sel " + (selName_.isEmpty() ? juce::String ("-") : selName_));
 
             if (source != nullptr)
+            {
                 curve += "  kf " + juce::String (juce::jmax (1, source->numFrames()));
+
+                // Which keyframe a drag would actually reach, and where it sits
+                // on the frame axis. With one keyframe this is trivially 1; with
+                // several it is the page's own answer to "nearest to the frame
+                // the oscillator is reading", and a probe has to read that
+                // answer rather than assume the first keyframe is the one.
+                const int index = editKeyframeIndex();
+                auto* picked = index >= 0 ? source->getKeyframe (index) : nullptr;
+
+                if (picked != nullptr)
+                    curve += "  kfi " + juce::String (index + 1)
+                             + "  kfpos " + juce::String (picked->position());
+            }
 
             if (keyframe != nullptr)
             {
@@ -1247,9 +1268,11 @@ namespace osui
             {
                 auto* source = selectedWaveSource();
                 const int total = source != nullptr ? juce::jmax (1, source->numFrames()) : 1;
+                const int shown = editKeyframeIndex();
 
                 g.setColour (kAccentOsc.base.withAlpha (0.9f));
-                g.drawText ("DRAWING KEYFRAME 1 OF " + juce::String (total)
+                g.drawText ("DRAWING KEYFRAME " + juce::String (shown + 1)
+                                + " OF " + juce::String (total)
                                 + "  \u00b7  DRAG THE WAVEFORM, RIGHT-CLICK FOR MORE",
                             contextR_.reduced (20, 0), juce::Justification::centredRight, false);
             }
@@ -1299,19 +1322,64 @@ namespace osui
             return static_cast<WaveSource*> (component);
         }
 
-        // The keyframe the plot edits. Keyframes are a property of a component
-        // and their own layer is not written yet, so a single-keyframe source -
-        // what a fresh patch has - is edited directly, and one with several is
-        // edited at its first. The context bar names the keyframe either way, so
-        // a drag that landed on a different one than the oscillator is reading
-        // is visible rather than mysterious.
+        // Which keyframe of the selected source the plot edits, or -1 for none.
+        //
+        // A single-keyframe source - what a fresh patch has - has only one
+        // answer. One with several is edited at whichever keyframe sits nearest
+        // to the frame the oscillator is actually reading, because that is the
+        // frame whose picture is on screen: writing into a keyframe four frames
+        // away would change a waveform nobody is looking at, and doing it
+        // silently is worse than not doing it. Ties go to the lower position, so
+        // the choice does not flicker while the frame sweeps past a midpoint.
+        //
+        // The keyframe layer proper - selecting, moving, adding, removing
+        // keyframes - is a separate stage of its own. This only decides which
+        // one a drag is allowed to reach.
+        int editKeyframeIndex() const
+        {
+            auto* source = selectedWaveSource();
+            if (source == nullptr)
+                return -1;
+
+            const int count = source->numFrames();
+            if (count <= 0)
+                return -1;
+
+            if (count == 1)
+                return 0;
+
+            int best = -1;
+            int bestDistance = 0;
+
+            for (int i = 0; i < count; ++i)
+            {
+                auto* keyframe = source->getKeyframe (i);
+                if (keyframe == nullptr)
+                    continue;
+
+                const int delta = keyframe->position() - frame_;
+                const int distance = delta < 0 ? -delta : delta;
+
+                if (best < 0 || distance < bestDistance)
+                {
+                    best = i;
+                    bestDistance = distance;
+                }
+            }
+
+            return best;
+        }
+
+        // The keyframe the plot edits. Kept separate from the index because the
+        // context bar and the trace both have to name *which* one a drag would
+        // land on - a page that says "1 OF 3" while writing into the third is
+        // the kind of quiet mismatch this whole rewrite exists to undo.
         WaveSourceKeyframe* editKeyframe() const
         {
             auto* source = selectedWaveSource();
-            if (source == nullptr || source->numFrames() <= 0)
-                return nullptr;
+            const int index = editKeyframeIndex();
 
-            return source->getKeyframe (0);
+            return (source != nullptr && index >= 0) ? source->getKeyframe (index) : nullptr;
         }
 
         // x -> sample index. The frame is 2048 samples across ~988 px, so a
