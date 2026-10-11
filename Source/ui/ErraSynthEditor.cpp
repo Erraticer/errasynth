@@ -3506,15 +3506,12 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 
     // The engine owns the keyboard state and processKeyboardEvents() turns it
     // into notes, so this component makes sound without going through the host.
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::whiteNoteColourId, osui::kKeyWhite);
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::blackNoteColourId, osui::kKeyBlack);
-    // The separator is not a keyboard colour: it is the same furniture grey the
-    // value readouts sit on, so it is the palette's, not the keyboard's.
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::keySeparatorLineColourId, oslaf::kTextBg);
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, osui::kAccentOsc.base, 0.30f);
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::keyDownOverlayColourId, osui::kAccentOsc.base, 0.75f);
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::textLabelColourId, osui::kKeyLabel);
-    keyboard_.setKeyWidth (23.0f);
+    //
+    // The six colours, the section tag and the key width all come from
+    // osui::dressKeyboard: the sampler's zone overlay hosts a second keyboard in
+    // the same window, and one list is what keeps the two from disagreeing about
+    // what a black key is.
+    osui::dressKeyboard (keyboard_);
     keyboard_.setLowestVisibleKey (36);            // C2, where most patches sit
     body_.addAndMakeVisible (keyboard_);
 

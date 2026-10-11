@@ -3555,7 +3555,8 @@ namespace osui
     //  and its envelope. A reference that could not be resolved leaves the
     //  engine's empty sample, and the caption says so instead of drawing nothing.
     // ========================================================================
-    class SampleView : public EngineView
+    class SampleView : public EngineView,
+                       public juce::FileDragAndDropTarget
     {
     public:
         explicit SampleView (ErraSynthAudioProcessor& p) : EngineView (p, kAccentOsc)
@@ -5033,6 +5034,87 @@ namespace osui
             }
         }
 
+        // ---- dropping an audio file on the picture ---------------------------
+        //  The name strip's list was the only way a sample got in, and it is
+        //  one folder: the sample you already have on the desktop is not in it,
+        //  and neither is anything a colleague just sent. A drop takes the file
+        //  straight off the drag source, which is the same file the export grip
+        //  hands out - the gesture, in the other direction.
+        //
+        //  The gate is `interactive_`, the same one the grips use, and for the
+        //  same reason: this view is also the OSC train's 58px SMP readout and
+        //  the REC page's take, and neither has an engine sample to replace.
+        //  Size is what decides - a picture too small to edit is a picture too
+        //  small to drop onto.
+        //
+        //  Nothing is decoded here. loadSample() hands the path to the engine,
+        //  which is the same call the list's menu makes, so a dropped file and a
+        //  picked file cannot end up in two different states.
+        bool isInterestedInFileDrag (const juce::StringArray& files) override
+        {
+            if (takeMode_ || ! interactive_)
+                return false;
+
+            for (const auto& f : files)
+                if (f.endsWithIgnoreCase (".wav")  || f.endsWithIgnoreCase (".aif")
+                    || f.endsWithIgnoreCase (".aiff") || f.endsWithIgnoreCase (".flac")
+                    || f.endsWithIgnoreCase (".ogg") || f.endsWithIgnoreCase (".mp3"))
+                    return true;
+
+            return false;
+        }
+
+        // Enter and exit only: the highlight is the whole picture, so there is
+        // nothing to move as the pointer travels across it.
+        void fileDragEnter (const juce::StringArray&, int, int) override { setDropHot (true); }
+        void fileDragMove  (const juce::StringArray&, int, int) override {}
+        void fileDragExit  (const juce::StringArray&) override          { setDropHot (false); }
+
+        void filesDropped (const juce::StringArray& files, int, int) override
+        {
+            // Cleared first, and from here rather than from fileDragExit: a drop
+            // that lands is not always preceded by an exit, and a highlight left
+            // on after the sample has loaded is a picture claiming a drag is
+            // still in flight.
+            setDropHot (false);
+
+            // The first file that is actually on disk, not files[0]. Dropping a
+            // selection delivers everything in it, and taking the first entry
+            // would make which sample you get depend on the order the OS
+            // happened to list them in.
+            for (const auto& f : files)
+            {
+                const juce::File file (f);
+                if (file.existsAsFile())
+                {
+                    loadSample (file);
+                    return;
+                }
+            }
+        }
+
+        void setDropHot (bool hot)
+        {
+            if (hot == dropHot_)
+                return;
+            dropHot_ = hot;
+            repaint();
+        }
+
+        // Drawn over everything the view has, because the whole picture is what
+        // the file will replace - so the whole picture is what says a file is
+        // arriving. A ring rather than a fill: the waveform under it is still
+        // the sample you are about to lose, and covering it up would be the one
+        // thing a confirmation must not do.
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            if (! dropHot_)
+                return;
+
+            g.setColour (accent_.base.withAlpha (0.85f));
+            g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (1.5f), 4.0f, 1.6f);
+        }
+
         static constexpr int kBarHeight    = 17;      // matches WaveView's own bar
         static constexpr int kBarMinHeight = 90;      // shorter: the picture goes alone
         static constexpr int kBarMinWidth  = 150;
@@ -5093,6 +5175,7 @@ namespace osui
         bool takeMode_ = false;
         juce::String takeName_;
         bool interactive_ = false;      // set from the box's size in resized()
+        bool dropHot_ = false;          // a file is over the picture (see fileDragEnter)
         Grip hover_ = Grip::none;
         Grip pressGrip_ = Grip::none;
         juce::Point<float> pressAt_;
