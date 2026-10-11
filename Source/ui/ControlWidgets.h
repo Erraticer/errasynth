@@ -933,28 +933,41 @@ namespace osui
                 return;
             }
 
-            const float radius = juce::jmin (r.getHeight(), r.getWidth()) * 0.5f;
-            juce::Rectangle<float> pill (r.getCentreX() - radius, r.getCentreY() - radius,
+            paintLamp (g, r, on, accent_, over || down);
+        }
+
+        // The lamp a dot switch is drawn as: a light in a socket, not a disc
+        // painted on the panel. The recess is what makes the light look like it
+        // comes from behind the surface - and it is also why an *off* switch
+        // still reads as a control rather than as a smudge: the socket is the
+        // control, the light is only its state.
+        //
+        // Static, and taking its colour rather than reading accent_, because
+        // the merged FILTER column draws one of these per module on its own
+        // header (ModuleTrain's PairTabs). That header is paint-only - there is
+        // no Button behind it - and the alternative was a second transcription
+        // of the two lighting primitives below, which is the kind of copy that
+        // drifts the moment either side is touched.
+        static void paintLamp (juce::Graphics& g, juce::Rectangle<float> area,
+                               bool on, juce::Colour accent, bool hot)
+        {
+            const float radius = juce::jmin (area.getHeight(), area.getWidth()) * 0.5f;
+            juce::Rectangle<float> pill (area.getCentreX() - radius, area.getCentreY() - radius,
                                          radius * 2.0f, radius * 2.0f);
 
-            juce::Colour fill = on ? accent_ : osui::kArcUnselect;
-            if (over || down)
+            juce::Colour fill = on ? accent : osui::kArcUnselect;
+            if (hot)
                 fill = fill.brighter (0.25f);
 
             if (neu::on())
             {
-                // A lamp in a socket, not a disc painted on the panel. The recess
-                // is what makes the light look like it comes from behind the
-                // surface - and it is also why an *off* switch still reads as a
-                // control rather than as a smudge: the socket is the control, the
-                // light is only its state.
                 neu::insetDisc (g, pill.expanded (1.5f),
                                 osui::kArcUnselect.darker (0.08f), 0.4f);
                 neu::raisedDisc (g, pill.reduced (0.5f), fill.withAlpha (on ? 1.0f : 0.80f), 0.45f);
 
                 if (on)
                 {
-                    g.setColour (accent_.withAlpha (0.35f));
+                    g.setColour (accent.withAlpha (0.35f));
                     g.drawEllipse (pill.expanded (2.5f), 2.0f);
                 }
                 return;
@@ -963,12 +976,12 @@ namespace osui
             g.setColour (fill.withAlpha (on ? 1.0f : 0.75f));
             g.fillEllipse (pill);
 
-            g.setColour (on ? accent_.brighter (0.6f) : osui::kBody);
+            g.setColour (on ? accent.brighter (0.6f) : osui::kBody);
             g.drawEllipse (pill, 1.2f);
 
             if (on)
             {
-                g.setColour (accent_.withAlpha (0.35f));
+                g.setColour (accent.withAlpha (0.35f));
                 g.drawEllipse (pill.expanded (2.5f), 2.0f);
             }
         }

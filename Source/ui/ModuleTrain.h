@@ -223,6 +223,31 @@ namespace osui
                 repaint();
             }
 
+            // Draw each tab as a half of one strip: the lamp the name-strip
+            // switch next door draws (ControlSwitch::paintLamp, at the same
+            // size and the same offset from the left edge), then the label
+            // centred in that half.
+            //
+            // This is the merged FILTER column's header. FILTER 1 and FILTER 2
+            // are two modules of one kind, so that header is the oscillator's
+            // name row twice over - a lamp and a name - and the two names have
+            // to sit in the one row the column pays for. The pill language the
+            // strip used before put each dot on the *right* of a rounded box
+            // and read as a segmented control, which is what the column's own
+            // TYPE | FORMANT row already is; one page cannot say "either/or"
+            // with two different widgets.
+            //
+            // Off by default, so the group selector and any in-column tabs keep
+            // the language they had.
+            void setLampDots (bool on)
+            {
+                if (on == lamps_)
+                    return;
+                lamps_ = on;
+                resized();
+                repaint();
+            }
+
             void setActive (int index)
             {
                 // Groups-as-content mode: the one thing on this strip is the
@@ -452,6 +477,72 @@ namespace osui
                     return;
                 }
 
+                // Lamp-dot header (the merged FILTER column): each half is a
+                // lamp and a centred label, and nothing else is drawn. No pill
+                // and no outline, because the thing this row has to match is
+                // the name strip next door - and a name chip is a label sitting
+                // on the surface, not a pane of glass. Which of the two you are
+                // editing is said by the label: the one you are on is the
+                // heading colour, the other is body text.
+                if (lamps_ && ! hasGroups())
+                {
+                    const auto rects = tabRects();
+                    const int d = juce::jmin (15, getHeight() - 6);
+                    const juce::Font f = osui::labelFont (10.0f);
+                    for (int i = 0; i < (int) rects.size(); ++i)
+                    {
+                        const auto row = rects[(size_t) i];
+
+                        // Same size and same offset the name strip gives its
+                        // switch (layoutStrip): d = jmin(15, rowH - 6) at x + 2,
+                        // centred vertically.
+                        const auto lamp = juce::Rectangle<int> (d, d).withCentre (
+                            { row.getX() + 2 + d / 2, row.getCentreY() });
+                        ControlSwitch::paintLamp (g, lamp.toFloat(), on_[(size_t) i],
+                                                  accent_, i == hover_);
+
+                        // What is left of the half once the lamp has taken its
+                        // column is this tab's chip, and it is insetted the same
+                        // way the name strip next door insets its own: the label
+                        // centred in it, and - when this is the half you are
+                        // editing - the raised block a chosen Chip carries
+                        // (train::Chip::paint's selected_ branch, same numbers).
+                        //
+                        // Only the chosen half draws one, and only as wide as its
+                        // own label. A block spanning the whole half would be the
+                        // pane of glass this header moved away from; a header
+                        // with no block at all is not enough, because heading and
+                        // body text differ by under a luma step across a half
+                        // this wide - so it looked the same whichever filter the
+                        // column was pointed at.
+                        const auto textRow = row.withTrimmedLeft (2 + d + 3);
+                        if (i == active_)
+                        {
+                            const int tw = juce::jmin (
+                                textRow.getWidth(),
+                                (int) std::ceil (f.getStringWidthFloat (tabs_[i])) + 16);
+                            const auto body = juce::Rectangle<int> (tw, row.getHeight())
+                                                  .withCentre (textRow.getCentre());
+                            const auto bf = body.toFloat().reduced (0.5f, 1.0f);
+                            const float pill = bf.getHeight() * 0.5f;
+                            if (neu::on())
+                                neu::raised (g, bf, pill, accent_.withAlpha (0.22f), 0.6f);
+                            else
+                            {
+                                g.setColour (accent_.withAlpha (0.22f));
+                                g.fillRoundedRectangle (bf, pill);
+                                g.setColour (accent_.withAlpha (0.80f));
+                                g.drawRoundedRectangle (bf, pill, 1.0f);
+                            }
+                        }
+
+                        g.setColour (i == active_ ? osui::kHeadingText : osui::kBodyText);
+                        g.setFont (f);
+                        g.drawText (tabs_[i], textRow, juce::Justification::centred, true);
+                    }
+                    return;
+                }
+
                 // Laid out left to right at each tab's own width; whatever is
                 // left over stays empty. tabRects() is the single source of
                 // truth so paint and hit-testing cannot drift apart. With a
@@ -663,6 +754,29 @@ namespace osui
 
         public:
 
+            // Hover only means something where the lamps are drawn - they light
+            // up under the pointer the way the switch on the name strip does.
+            // The other modes draw nothing that changes, so the tracking is off
+            // rather than a repaint per mouse move.
+            void mouseMove (const juce::MouseEvent& e) override
+            {
+                if (! lamps_)
+                    return;
+                const int i = hit (e);
+                if (i == hover_)
+                    return;
+                hover_ = i;
+                repaint();
+            }
+
+            void mouseExit (const juce::MouseEvent&) override
+            {
+                if (hover_ < 0)
+                    return;
+                hover_ = -1;
+                repaint();
+            }
+
             void mouseUp (const juce::MouseEvent& e) override
             {
                 // Groups-as-content mode: the whole strip is the group line, so
@@ -715,6 +829,28 @@ namespace osui
                 const int i = hit (e);
                 if (i < 0)
                     return;
+
+                // The lamp-dot header wires the same two jobs the name strip
+                // does: the lamp switches that module in and out, the rest of
+                // the half picks it for editing. The lamp's square is the hit
+                // area, exactly as it is next door.
+                if (lamps_ && ! hasGroups())
+                {
+                    const auto row = tabRects()[(size_t) i];
+                    const int d = juce::jmin (15, getHeight() - 6);
+                    if (juce::Rectangle<int> (d, d).withCentre (
+                            { row.getX() + 2 + d / 2, row.getCentreY() })
+                            .contains (e.getPosition()))
+                    {
+                        if (onToggle)
+                            onToggle (i);
+                        return;
+                    }
+                    if (onSelect)
+                        onSelect (i);
+                    return;
+                }
+
                 // The dot sits in the last ~16px of the tab: that square is the
                 // switch, the rest of the tab selects. With the dots off there
                 // is no switch to reach and the whole tab selects.
@@ -747,6 +883,28 @@ namespace osui
                 std::vector<juce::Rectangle<int>> out;
                 out.reserve ((size_t) tabs_.size());
                 const int total = getWidth();
+
+                // The lamp-dot header: one strip cut in half. The halves abut
+                // - no gap and no divider - so the pair reads as one row of the
+                // column rather than as two controls standing side by side.
+                // The last half takes the remainder, so the two always cover
+                // the full width whatever it divides into.
+                if (lamps_ && ! hasGroups())
+                {
+                    const int n = juce::jmax (1, (int) tabs_.size());
+                    const int h = juce::jmin (getHeight(), kTabStripH - kGroupLineH - kTabGap);
+                    const int y = (getHeight() - h) / 2;
+                    for (int i = 0; i < (int) tabs_.size(); ++i)
+                    {
+                        const int x0 = total * i / n;
+                        const int x1 = (i + 1 == (int) tabs_.size())
+                                           ? total
+                                           : total * (i + 1) / n;
+                        out.push_back ({ x0, y, juce::jmax (0, x1 - x0), h });
+                    }
+                    return out;
+                }
+
                 // The tab body is the LABEL row, not the whole strip. A strip
                 // with a group line spends its bottom kGroupLineH on the
                 // segments and the gap above them, so the pills have to stop
@@ -789,6 +947,13 @@ namespace osui
             std::vector<bool> on_;
             int active_ = 0;
             bool dotsVisible_ = true;
+
+            // Drawn as halves of one strip, each a lamp plus a centred label.
+            // See setLampDots(). Off means the pill-and-dot language.
+            bool lamps_ = false;
+            // Which half the pointer is over, or -1. Only tracked when lamps_
+            // is on; it feeds paintLamp's `hot`.
+            int hover_ = -1;
 
             // The second line. Empty means the strip is a single row, which is
             // every column with one group.
@@ -855,6 +1020,14 @@ namespace osui
                     accent_.base, tabLabels (spec_));
                 tabs_->onSelect = [this] (int i) { selectTab (i); };
                 tabs_->onToggle = [this] (int i) { toggleTab (i); };
+
+                // FILTER 1 and FILTER 2 are two modules of one kind, not two
+                // views of one, so this header is the oscillator's name row
+                // twice over: a lamp and a centred name in each half of it.
+                // The pill-with-a-dot-on-the-right language it used before made
+                // the row read as a segmented control - which is what this
+                // column's TYPE | FORMANT row below the picture already is.
+                tabs_->setLampDots (true);
                 addAndMakeVisible (*tabs_);
             }            else if (! spec_.onParam.empty() && hasEngineControl (proc_, spec_.onParam))
             {
@@ -1535,6 +1708,12 @@ namespace osui
             applyAlpha();
             selectedGroup_ = firstNonEmptyGroup();
             refreshChips();
+            // The rows were just rebuilt, so every rectangle publishDests()
+            // wrote for this column belongs to a component that no longer
+            // exists. Letting a reader keep those is the same stale-geometry
+            // bug selectGroup() invalidates for, only worse: here they point at
+            // freed memory rather than at the wrong parameter.
+            invalidateDests();
             syncTabState();
             if (view_ != nullptr)
                 if (auto* fr = dynamic_cast<FilterResponseView*> (view_.get()))

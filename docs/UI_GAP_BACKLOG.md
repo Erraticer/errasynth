@@ -1518,3 +1518,61 @@ shift 分支 `:257-258` 再来一次）。少了这一半，拖拽方向就在�
 用 `_ws/_stage_hunk.py <file> <needle>`（`git diff -U3` 拆 hunk → 挑含 needle 的那一个 →
 `git apply --cached --recount`），只把自己的 hunk 送进 index。代价：发布包会带 `_dirty`
 （`Source/` 里仍有别人的未提交改动）—— 合法，申报即可。
+
+---
+
+## ★ 2026-10-11 FILTER 头部：一条横条分两半（灯 + 居中标题）
+
+erra（截图）：「filter1 filter2 是不是格格不入，能不能和左侧的 osc 对齐一下，也是同样的样式，
+只不过是分成两个在一个横条里」。看过示意图后定为**一个横条分两半**。
+
+**改前的三处不一致**（源码 + 截图像素实测，截图是 1.5 倍缩放）：
+
+| | OSC 列头部 | FILTER 列头部（改前） |
+|---|---|---|
+| 控件 | `ControlSwitch` + `train::Chip` | `train::PairTabs` |
+| 圆点 | **在左**，直径 `jmin(15, h-6) = 15`，`x+2` | **在右**，直径 **7**（`paintPill`） |
+| 标题 | 10pt，居中，无底 | 10pt，**左对齐**，活动项带**药丸** |
+
+根子更硬：`ModuleColumn::onSwitch()` 在 `paired_` 时返回 nullptr ⇒ FILTER 列**根本没有左侧那个大圆点**，
+开关被塞进药丸右端的小点里。左边是「一个大圆点 + 一个名字」，右边是「两个小药丸」—— 两种语言。
+
+**改法**（两个文件，纯绘制 + 布局）：
+
+- `ControlSwitch::paintLamp`（`ControlWidgets.h`，**static**）：把 dot 分支的那盏灯抽出来，供两处共用 ——
+  `paintButton` 改为调用它。第二份抄写必然漂移，这是本仓库反复吃过亏的地方。
+- `PairTabs::setLampDots(true)`（`ModuleTrain.h`）：每个 tab 占**半个条**（等分、不留缝、无分隔线），
+  半条内 = **左端一盏 `paintLamp` 灯（15px、`x+2`、与 `layoutStrip` 给 OSC 开关的同一条公式）**
+  + **灯右侧的 chip 区**（`withTrimmedLeft(2+d+3)`，同一条 inset 算术）+ **标题居中于该 chip 区**；
+  活动那半再画一个**标签大小的 `neu::raised` 块**（`train::Chip::selected_` 的同一原语与同一数值）。
+  命中：灯的 15×15 方块 → `onToggle`，其余 → `onSelect`（与 name strip 的接法一致）。
+  `setLampDots` 默认关 ⇒ group 选择器与任何列内 tab 的语言不变。
+
+**判据**（`_ws/_filter_head_probe.py`，真鼠标 + 同一次布局的 trace；`C:/osb` 新构建）：
+
+| 量 | 结果 |
+|---|---|
+| 两个半条矩形 | `(790,376 132x24)` / `(922,376 132x24)` —— 等分、无缝隙、合起来 264 = 列宽 266 − 2 |
+| 点左灯 | `filter_1_on` 1 → 0 → 1；`filter_2_on` 全程 1（互不干扰） |
+| 点右灯 | `filter_2_on` → 0 |
+| 点左半标题（已激活） | 无变化 |
+| 点右半标题 | 切换成功（`pairtab` 2 → 6 行 = 两次有效切换；`dest` 末行回到 `filter_1_*` 说明最后切回） |
+| **活动块跟着走**（半条内 ink，同一张图内比两半） | mean **225.0/232.7 → 232.8/224.9 → 225.0/232.7**（切回逐位相同）；dark 165/149 → 142/170 → 165/149 |
+
+`ACCEPTANCE: PASS (3/3) controls=850 engineParams=872 version=0.4.0`。
+图 `_ws/shots_flt/head_after_tab1.png` / `head_after_tab2.png`。
+
+### 顺带修的一个真 bug
+
+`selectTab` 重建了整列的行（`buildRows()` → `cells_.clear()`，旧组件被 delete），却没调
+`invalidateDests()` ⇒ `publishDests()` 早先写下的 `dest` / `pairtab` 矩形**指向已销毁的组件**。
+`selectGroup` 早就这么做了，selectTab 漏了。补上。
+
+### 本轮判据坑（都可复用）
+
+- ⚠ **`pairtab` 不能当「切没切」的判据** —— 它只在 `dumpedDests_` 为假时发布。第一版据此得出
+  「点标题没反应」的**假结论**（白跑一轮）。修掉上面那个 bug 后它才重新发布。
+- ⚠ **`dark`（luma<160 的计数）会饱和**：活动项与非活动项的文字色差不足以让计数变化。
+  有分辨力的是**平均亮度**，而且必须在**同一张图内**比两半（跨图比会被窗口重摆的噪声淹掉）。
+- ⚠ **光靠标题色差不够，必须有形状级标记**：heading 与 body 色在这么宽的半条上差 <1 luma 步，
+  用户根本读不出「我在编辑哪个」。最终落成标签大小的 `neu::raised` 块 —— 它不是装饰，是判据的一部分。
