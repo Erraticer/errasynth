@@ -1,7 +1,9 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
+#include <atomic>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 // ================= Vital engine (GPLv3, (c) Matt Tytel) =================
@@ -20,6 +22,7 @@ class ControlServer;
 // except there the AudioProcessor *is* the SynthBase. We keep them separate so
 // ErraSynth stays free to layer preset import on top.
 #include "wasm_module_chain.h"   // errasynth::WasmModuleChain — the user module DSP
+#include "TakeRecorder.h"        // errasynth::TakeRecorder — the REC page's buffer
 
 // ================= engine wrapper =================
 class VitalEngine : public HeadlessSynth
@@ -63,7 +66,11 @@ public:
     ~ErraSynthAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override { detachUserModuleChain(); }
+    // A device change takes the audio thread away mid-take, and a recorder left
+    // saying "rolling" with nobody filling it would hold the REC button down for
+    // ever. stop() is what lets the page finish the take off; the samples already
+    // captured are kept, because they are real audio.
+    void releaseResources() override { recorder_.stop(); detachUserModuleChain(); }
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -89,7 +96,45 @@ public:
     bool importSerum2 (const juce::File&);     // Serum 2, .SerumPreset (zstd + cbor)
     bool importVital (const juce::File&);      // .vital
     bool importPreset (const juce::File&);     // dispatch on content, not extension
-    void ensureDefaultPreset();
+
+    // ---- factory content ----
+    //  Put the presets the synth ships with into the user's own library, so a
+    //  fresh install has something in the menu before the user has saved
+    //  anything.  Called from presetRoots(), which every listing path goes
+    //  through - the browser, `preset list`, `preset load` and the AI's own
+    //  library command all end up there.
+    //
+    //  Two things it deliberately does not do: it never writes into an install
+    //  folder (those are read-only in practice, and a per-user library is what
+    //  survives an upgrade), and it never writes into a library that already has
+    //  anything in it - so deleting the factory patch is a real deletion, and it
+    //  only comes back if the whole folder is emptied.  A no-op after the first
+    //  call in a session.
+    static void ensureFactoryPreset();
+
+    // ---- skins ----
+    //  The skin format ships with one example in `resources/skins/`, written into
+    //  the user's own Skins folder on first run - the same shape as
+    //  ensureFactoryPreset, and for the same reasons: the resource is compiled in
+    //  (so there is no second file to install), and a folder that already holds
+    //  any .erratheme is a folder its owner has taken over, so nothing is added
+    //  to it.  Without this the format is documented and unexercised: a user has
+    //  no file to open, and the one thing a skin format needs is an example that
+    //  is known to load.
+    static void ensureFactorySkin();
+
+    // ---- mascots ----
+    //  One example character, written into the user's own Mascots folder on
+    //  first run - the same shape as the two above, and for the same reason: an
+    //  empty folder teaches nobody the format, and a format nobody can see is a
+    //  format nobody uses.
+    //
+    //  It differs from the skin example in one way worth naming: that one copies
+    //  a file out of BinaryData, this one *draws* its frames - the built-in
+    //  vector character, rendered to PNG with the same geometry the editor draws
+    //  it with.  Shipping pre-made PNGs would be a second description of what
+    //  the character looks like, free to drift from the first.
+    static void ensureFactoryMascot();
 
     // ---- preset save ----
     //  Writes the live state out as a Vital preset (.vital, the engine's own
@@ -107,14 +152,17 @@ public:
     //  from and makes it audible.
     //
     //  It is deliberately not an import. An import installs a whole preset; a
-    //  generated clip is one new sound source dropped into whatever the user is
-    //  already building, so the preset stays and only the sample changes.
+    //  sample is one new sound source dropped into whatever the user is already
+    //  building, so the preset stays and only the sample changes. Its first
+    //  caller was the AI page, but nothing about it is specific to generated
+    //  audio: the sample page's name strip and the editor's file drop go in
+    //  through this same door.
     //
     //  Message thread only - it swaps a buffer the audio thread reads, and it
     //  spins on the engine's own hand-off exactly like a preset load does. See
     //  the note above importFxp about why no extra lock belongs around this.
     //  Returns "" on success or the reason it failed.
-    juce::String loadGeneratedSample (const juce::File& wav, const juce::String& name);
+    juce::String loadSampleFile (const juce::File& wav, const juce::String& name);
 
     // Where generated clips are written: Documents/ErraSynth/Generated. Inside
     // the content tree so it is covered by whatever backs that up, and its own
@@ -134,7 +182,11 @@ public:
     // the sound is caught by diffing numbers instead of by ear.
     juce::String analyseLoadedPreset (double seconds, int note, float velocity);
 
-    juce::String lastImportMessage { "Init" };
+    // Empty until something has actually happened. It used to start at "Init",
+    // which is the very word the preset field falls back to when the engine has
+    // no name - so a fresh launch already said it twice, in two places, before
+    // the user had done anything. See the 2026-10-08 note on the top bar.
+    juce::String lastImportMessage;
     bool lastImportOk = true;
     int missingWavetables = 0;                 // external refs the last import could not find
     // What the last import had to approximate or skip, so it is data rather than
@@ -145,6 +197,14 @@ public:
     juce::File lastPresetDir { erraSynthPresetsDir() };
 
     VitalEngine& engine() { return *vital; }
+
+    // ---- recording the synth's own output ----
+    //  The REC page's buffer. It lives on the processor rather than on the page
+    //  because the tap that fills it is in processBlock - the audio thread - and
+    //  the page is a component that may not exist at all (a host can run the
+    //  plugin with no editor open). See TakeRecorder.h for the threading rules.
+    errasynth::TakeRecorder& recorder() { return recorder_; }
+
     ValueBridge* findBridge (const std::string& name) const;
     SynthGuiInterface* guiInterface();
     void refreshGui();                         // rebuild the interface from engine state
@@ -177,12 +237,137 @@ public:
         bool bypassed = false;
     };
 
+    // How deep a connection goes when it is made without anyone asking for a
+    // depth.
+    //
+    //  The engine has no such default - a connection starts at 0, which is a
+    //  connection that does nothing at all - so every way of making one has to
+    //  apply the same floor, or the same gesture gives different results
+    //  depending on where it was made. It is the value the editor's own drag
+    //  ends up at (kDefaultModulationRatio in vital's
+    //  modulation_manager.cpp:28). One author for the number: the control port
+    //  and the matrix both use this, because two copies would drift and the
+    //  drift would look like one of them being broken.
+    static constexpr float kDefaultModulationAmount = 0.25f;
+
     std::vector<std::string> modulationSources();               // everything that can drive
+    // Everything that can be driven - the two maps together, each name once, so
+    // a control that is both a mono and a poly destination is not listed twice.
+    //
+    //  One thing is deliberately absent: a slot's own amount knob. The engine
+    //  publishes every "modulation_<n>_amount" as a destination and then refuses
+    //  to connect it, because pointing a modulator at the knob that says how much
+    //  it modulates is a feedback loop (synth_types.cpp:60-63). Offering it in a
+    //  menu would put nineteen items in it that can only ever fail.
+    std::vector<std::string> modulationDestinations();
     bool isModulationDestination (const std::string& name);      // can this be driven
     int connectModulation (const std::string& source, const std::string& destination);
     bool disconnectModulation (const std::string& source, const std::string& destination);
+
+    // Change what a connection connects, without moving it to another slot.
+    //
+    //  Disconnect-then-connect would not do. ModulationConnectionBank::
+    //  createConnection() takes the first *free* slot (synth_types.cpp:59-71),
+    //  so a rebuilt connection lands wherever the first hole is and a row the
+    //  user is editing jumps to a different line of the table. Vital's matrix
+    //  avoids this by keeping the connection object and rewriting only its two
+    //  names (modulation_matrix.cpp:491-499); this is that, spelled out.
+    //
+    //  Keeping the object keeps the slot, and the slot is what owns amount,
+    //  power, bipolar, stereo and bypass - they are modulation_<n>_* parameters,
+    //  not fields of the connection - so the row's settings come with it. False
+    //  means nothing was changed: either there is no such connection, or the new
+    //  pair is one the engine would refuse.
+    bool reassignModulation (const std::string& source, const std::string& destination,
+                             const std::string& newSource, const std::string& newDestination);
+
+    // What to draw for a modulation destination.
+    //
+    //  Vital's own display_name - "Filter 1 Cutoff" for filter_1_cutoff - which
+    //  is what its matrix shows, so this is not a second naming scheme. It lives
+    //  here rather than in the UI because it needs synth_parameters.h, and that
+    //  header cannot come into an editor translation unit: vital's
+    //  `using namespace juce` and ours collide there on every
+    //  `juce::Rectangle<int>` (C2872). Returns the name unchanged when it is not
+    //  a destination, because getDetails() on an unknown name is UB in release -
+    //  its only guard is a VITAL_ASSERT, which is compiled out.
+    std::string modulationDestinationLabel (const std::string& name);
+
     std::vector<ModulationLink> modulationLinks();               // what is driving what
     int modulationSlotCount();                                   // the engine's ceiling
+
+    // ---- the remap curve of a connection ----
+    //  Every connection owns a curve that re-shapes its source before the amount
+    //  is applied. The engine has always had it - it is what
+    //  ModulationConnectionProcessor's map_generator_ is, and what
+    //  processAudioRateRemapped() / processControlRate() sample - but nothing in
+    //  the fork could reach it, so every connection was stuck on the identity
+    //  line. This is that curve in plain types: the editor may not include
+    //  vital's headers, and a point needs a name rather than a bit of explaining.
+    //
+    //  Keyed to the *slot*, not to the pair, because the curve lives on the
+    //  connection object and a connection is what a slot holds. That is also why
+    //  reassignModulation() can rename a row without disturbing its curve: the
+    //  object survives the rename.
+    struct ModulationCurvePoint
+    {
+        float x = 0.0f;      // 0..1 along the source's own range, low to high
+        // 0..1, where the segment arrives. The engine plays `1 - y`: the stored
+        // shape reads as a graph with the *low* output at the top, which is how
+        // vital's own line editor draws it and how the identity comes out as the
+        // points (0,1) (1,0) rather than the other way round.
+        float y = 0.0f;
+        float power = 0.0f;  // the exponent bending the segment that leaves here
+    };
+
+    struct ModulationCurve
+    {
+        int slot = 0;                          // 1-based; 0 means "no such connection"
+        std::vector<ModulationCurvePoint> points;
+        bool smooth = false;                   // s-curve every segment
+        // The engine's own answer to "is this still the identity", and the
+        // switch it uses: processAudioRate() takes the remap path only when
+        // `!map_generator_->linear()` (modulation_connection_processor.cpp:76).
+        // Reading it out rather than inferring it from the points matters,
+        // because a two-point curve dragged back to the identity *is* linear
+        // again while one that is merely close is not.
+        bool linear = true;
+        // Bumped by the engine on every render (LineGenerator::render_count_).
+        // A poller uses this to tell "the curve changed" from "the curve is the
+        // same" without comparing point lists, and it also catches a preset
+        // load - which rewrites the curve without going through any setter here.
+        int revision = 0;
+    };
+
+    ModulationCurve modulationCurve (int slot);
+
+    // Replace the whole curve. All-or-nothing on purpose: the shape is rendered
+    // once after every point has been written, so the audio thread never samples
+    // a half-written curve, and a rejected list leaves the previous one intact.
+    //
+    //  Rejected when the slot has no connection, when there are fewer than two
+    //  points or more than LineGenerator::kMaxPoints, when a coordinate is
+    //  outside 0..1, or when x steps backwards. The last is not fussiness:
+    //  render() walks the points in order and divides by
+    //  (current.first - last.first), so a point that moves left makes a segment
+    //  of negative width and the shape stops meaning anything.
+    bool setModulationCurve (int slot, const std::vector<ModulationCurvePoint>& points,
+                             bool smooth);
+
+    // The six shapes vital's own remap panel offers in its preset selector:
+    // "linear", "triangle", "square", "sin", "saw_up", "saw_down". False for an
+    // unknown name, so a typo is a refusal rather than a silent identity.
+    bool setModulationCurvePreset (int slot, const std::string& preset);
+
+    bool resetModulationCurve (int slot);                    // back to the identity
+    bool flipModulationCurve (int slot, bool horizontal);
+
+    // The curve as the engine samples it: `count` values evenly spaced across the
+    // source's range, read from the generator's own rendered buffer rather than
+    // recomputed here from the points. Deliberate - the picture then cannot
+    // disagree with the sound about what a power bend or a smooth segment does,
+    // because there is only one implementation of either.
+    std::vector<float> modulationCurveSamples (int slot, int count);
 
     // ---- what a control is worth *after* modulation ----
     //  The engine keeps a readout per modulatable control: the base value plus
@@ -224,8 +409,15 @@ public:
     //  part is a vital::VoiceState (1 attack, 2 hold, 3 decay, 4 release) and
     //  the fraction is the position inside that stage. The view maps it onto
     //  the timeline it draws, exactly like vital's EnvelopeEditor does.
+    //
+    //  samplePhase decodes "sample_phase" the same way lfoPhase does - it is
+    //  written by the sample source with the same packed encoding, and is the
+    //  readout vital's own SampleViewer animates from. It is a position inside
+    //  the sample, 0..1, so the view multiplies it by the sample's length in
+    //  milliseconds rather than treating it as a cycle.
     float lfoPhase (int index);
     float envPhase (int index);
+    float samplePhase();
     bool voicesActive();       // at least one voice is sounding
 
     // ---- external control (see ControlServer.h) ----
@@ -241,6 +433,35 @@ public:
     //  being closed and reopened.  Null until the engine has been prepared.
     errasynth::WasmModuleChain* getUserModuleChain() const { return userChain.get(); }
 
+    // A module the project asked for that is not on disk right now.
+    //
+    // Nothing is loaded for it, but the project's claim is remembered rather
+    // than dropped: a module that has moved is far more common than one that has
+    // been deleted, and the saved knob values are still the user's work.  The
+    // rack draws these as cards that can be pointed at a new file.
+    struct MissingUserModule
+    {
+        juce::String path;    // where the module was when the project was saved
+        juce::String name;
+        juce::String reason;  // "file not found" / the loader's own complaint
+        std::vector<std::pair<juce::String, float>> params;   // keyed by address
+    };
+
+    std::vector<MissingUserModule> missingUserModules() const;   // message thread
+    // Forgets one entry, so it is not written back on the next save.
+    void discardMissingUserModule (const juce::String& path);
+    // Points a missing entry at a file the user chose, loads it, and re-applies
+    // whatever saved addresses the new module actually has.  Returns a line to
+    // show the user - always, because "loaded but matched none of the saved
+    // settings" is an outcome, not a success.
+    juce::String relocateMissingUserModule (const juce::String& path, const juce::File& wasm);
+
+    // Where a module of this name lives, per the folder layout - checked in the
+    // user folder first, then the factory one, since that is the order a scan
+    // resolves them in.  An empty File means "not by this name anywhere", which
+    // is what turns a moved module from a re-pointing chore back into a load.
+    static juce::File findUserModuleByName (const juce::String& name);
+
     // Serum's external wavetable / noise library (".../Serum Presets"). A preset
     // only stores a reference into it, so the folder has to be located at import.
     // Serum 2 has its own library, laid out the same way. Vital's is the native
@@ -251,13 +472,114 @@ public:
     static const juce::File& vitalPresetsDir();
 
     // The synth's own content tree under Documents (Presets / Wavetables /
-    // Skins), created on first use - the default home for SAVE and the
-    // preset browser, the fourth AI library, and the future skin loader.
+    // Samples / Skins / Modules / Agent), created on first use - the home for
+    // the preset library and the sample browser, the fourth AI library, the
+    // folder the user module scan reads, and the AI's user-written knowledge.
     // Machine state stays in AppData; this is what a user backs up.
     static const juce::File& erraSynthContentDir();
     static const juce::File& erraSynthPresetsDir();
     static const juce::File& erraSynthWavetablesDir();
+    // Where the sample browser starts when the current patch has no sample of
+    // its own, and where anything the synth records lands.  A sample is content
+    // the user made, like a wavetable, so it lives in the tree a backup copies
+    // rather than beside the machine's settings - which is where this pointed
+    // before, and meant a user who backed up their content lost their samples.
+    static const juce::File& erraSynthSamplesDir();
     static const juce::File& erraSynthSkinsDir();
+    // One folder per character, the same shape as Modules. Created empty with
+    // the rest of the tree, because an empty folder named after the feature is
+    // the only manual it gets - and because nothing reads it yet: the character
+    // this build ships is drawn in code, so the folder is where the next
+    // version will look for one the user made.
+    static const juce::File& erraSynthMascotsDir();
+    // One .wasm + a same-named .json beside it.  Scanned on demand, never
+    // created from here: an empty folder is the correct state for a user who
+    // has not written a module yet.
+    static const juce::File& erraSynthModulesDir();
+    // The AI's knowledge the *user* wrote: one .md per document, the file name
+    // being the id.  Documents here are merged over the ones compiled into the
+    // binary, so a user can add a document the build never had or replace one
+    // it did (Source/ai/AgentKnowledge.h decides which wins).
+    //
+    // Created empty with the rest of the tree, because an empty folder named
+    // after the feature is the only manual this gets: `Agent\skills` sitting
+    // beside their presets is something a user can work out for themselves,
+    // where the same folder under AppData would be hidden by default.
+    static const juce::File& erraSynthAgentSkillsDir();
+    // The modules this build ships, found beside whichever binary is running
+    // (standalone exe / VST2 dll / VST3 bundle).  A same-named file in
+    // erraSynthModulesDir() overrides one here, so this folder is what the user
+    // replaces rather than edits.
+    //
+    // Returns an empty File when the platform or the install gives no answer -
+    // callers must treat that as "no factory modules", never as a reason to
+    // fall back to a Documents path.
+    static const juce::File& erraSynthFactoryModulesDir();
+
+    // ---- host transport, for the interface --------------------------------
+    // processBlock already reads both of these every block, for the engine's own
+    // tempo-synced modulators and delays; these two are the same facts kept
+    // where the GUI can see them. Plain atomics rather than a lock: the audio
+    // thread stores them every block and the mascot window's timer reads them
+    // thirty times a second, and neither side can afford to wait for the other.
+    //
+    // uiPpq() is the host's song position in quarter notes. Animating on it is
+    // how the mascot lands on the beat by construction: a timer that counted its
+    // own frames would be a whole bar behind by the end of the second bar, and
+    // no amount of tuning would fix it - the host moves, and the counter does
+    // not.
+    double uiBpm() const { return uiBpm_.load (std::memory_order_relaxed); }
+    double uiPpq() const { return uiPpq_.load (std::memory_order_relaxed); }
+
+    // A preset library root: a name the menu shows and the folder it scans.  The
+    // synth's own tree is always a root; the three foreign libraries appear only
+    // when their folder actually resolves, so a user who never installed Serum
+    // gets no empty "Serum" group to wonder about.
+    struct PresetRoot
+    {
+        juce::String name;
+        juce::File dir;
+    };
+
+    // One loadable preset together with the root it came from, so the browser can
+    // group it and the by-name loader can find it again.  Built by
+    // scanPresetLibrary() alone - the browser, `preset list`, `preset load` and
+    // `preset scan` all go through here, so they cannot disagree about what the
+    // library is or what a preset is called.
+    struct PresetEntry
+    {
+        juce::File   file;      // what to hand to importPreset
+        juce::String library;   // "ErraSynth" / "Serum" / "Serum 2" / "Vital"
+        juce::String relPath;   // "Factory/Bass/BA - Deep.SerumPreset", within its root
+        juce::String name;      // "Serum 2/Factory/Bass/BA - Deep" - the display name
+    };
+
+    // The roots, in menu order, the synth's own first and always.  A root whose
+    // folder is absent is left out; two libraries pointed at one folder are
+    // folded into one.
+    static std::vector<PresetRoot> presetRoots();
+
+    // The extensions a preset can have.  One list: it used to be written twice
+    // (the scanner here, and the by-name loader, which needed the same four
+    // strings to retry an extension) and that is how the two drift apart.
+    static juce::StringArray presetExtensions();
+
+    // Drop the extension only if it is one of presetExtensions().  A dot in a
+    // folder name is not an extension, and the obvious upToLastOccurrenceOf('.')
+    // cannot tell the difference.  Public because the by-name loader has to
+    // compare an extension-less display name against a path that has one, and
+    // the two must agree on which suffix is an extension.
+    static juce::String stripPresetExtension (juce::String name);
+
+    // Every loadable preset in every root, recursively, in display-name order.
+    // Cached: the walk is ~750 ms and the preset bar asks for it on every click.
+    // Re-resolved when the roots change, when a preset is saved, and otherwise
+    // after a few seconds - see the implementation for why each of those.
+    static std::vector<PresetEntry> scanPresetLibrary();
+
+    // Called after anything that writes a preset into a root.  A caller that
+    // just saved one should not have to wait out the cache to see it.
+    static void invalidatePresetLibraryCache();
 
 private:
     void setUpHostParameters();                // one ValueBridge per engine control
@@ -265,17 +587,37 @@ private:
     void ensureControlServer();
     void attachUserModuleChain();              // message thread; must follow ensureVitalReady
     void detachUserModuleChain();              // message thread; must precede userChain's death
+
+    // The wasm rack rides inside the host's state blob, after the engine state:
+    // two length-prefixed strings rather than one, so a project saved before the
+    // rack existed still reads back byte for byte as it always did.
+    juce::String userModulesToJson() const;
+    void userModulesFromJson (const juce::String& json);   // message thread
     bool failImport (const juce::String& why);
     bool succeedImport (const juce::String& what);
 
     void handleAsyncUpdate() override;         // flush pending host notifications
 
     std::unique_ptr<VitalEngine> vital;
+
+    // The REC page's capture buffer. Sized in prepareToPlay; written by the
+    // audio thread and read by the page. Declaration order matters here as
+    // everywhere else: it is destroyed before the engine, and it holds no
+    // reference to it.
+    errasynth::TakeRecorder recorder_;
     std::unique_ptr<errasynth::WasmModuleChain> userChain;
+    // Written by userModulesFromJson (which the host may call off the message
+    // thread) and read by the rack UI's timer, so it gets a lock of its own.
+    mutable juce::CriticalSection missingModulesLock;
+    std::vector<MissingUserModule> missingModules;
     bool vitalInitialised = false;
     bool inPresetLoad = false;                 // suppress host writes while loading
     double lastRate = 0.0;
     double lastSecondsTime = 0.0;
+    // Stored on the audio thread in processBlock, read by the mascot window's
+    // timer. See uiBpm() / uiPpq() above for why they are atomics.
+    std::atomic<double> uiBpm_ { 0.0 };
+    std::atomic<double> uiPpq_ { 0.0 };
 
     ValueBridge* bypassParameter = nullptr;
     std::map<std::string, ValueBridge*> bridgeLookup;

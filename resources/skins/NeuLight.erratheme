@@ -1,0 +1,67 @@
+{
+  "format": "erratheme",
+  "version": 1,
+  "name": "NeuLight",
+  "author": "erra",
+  "description": "Neumorphic light. Surfaces carry the page's own colour and are read by soft shading rather than by borders; the accent palette is the stock one, lifted so it sits on a light ground without glowing.",
+
+  "palette": {
+    "background":   "#e0e6ef",
+    "widgetBg":     "#e8ecf4",
+    "headingBg":    "#d7dde9",
+    "body":         "#bcc6d6",
+    "bodyText":     "#556072",
+    "headingText":  "#384253",
+    "border":       "#33000000",
+    "textBg":       "#dce2ec",
+    "rotaryBody":   "#edf1f8",
+    "rotaryBorder": "#ffffff",
+    "hand":         "#4a576d",
+    "arcUnselect":  "#cbd3e1"
+  },
+
+  "editor": {
+    "pageBg":      "#e0e6ef",
+    "offText":     "#939dae",
+    "danger":      "#e05b5b",
+    "fieldBg":     "#d9dfea",
+    "fieldBgDeep": "#d0d7e4",
+    "plotBg":      "#e2e7f0",
+    "minor":       "#c98a2e",
+    "warning":     "#b8811f",
+    "remove":      "#d0483f",
+    "keyWhite":    "#f6f9fd",
+    "keyBlack":    "#3a4353",
+    "keyLabel":    "#8892a2"
+  },
+
+  "accents": {
+    "osc":     ["#4c8df6", "#6fa8ff"],
+    "env":     ["#3ba98f", "#57c6aa"],
+    "filter":  ["#d5942f", "#ecb358"],
+    "fx":      ["#c9a126", "#e0bd45"],
+    "reverb":  ["#7183e0", "#8f9ff2"],
+    "delay":   ["#d472b4", "#e993cc"],
+    "voice":   ["#8f6fd8", "#ac8ae8"],
+    "lfo":     ["#2f9cb8", "#4fb8d2"],
+    "random":  ["#6fae46", "#8cc663"],
+    "matrix":  ["#9a5cbc", "#b57ed2"],
+    "distort": ["#d4504b", "#e87470"],
+    "eq":      ["#3a9484", "#57ae9d"],
+    "comp":    ["#8d7a6e", "#a6907f"],
+    "chorus":  ["#459a55", "#63b972"],
+    "phaser":  ["#9a5cbc", "#b57ed2"],
+    "shift":   ["#2b8ed4", "#4fabe8"],
+    "engine":  ["#5f88b4", "#7fa5cc"]
+  },
+
+  "style": {
+    "shape": "neu",
+    "radius": 11,
+    "shadow": 7,
+    "depth": 3.0,
+    "lightBias": 1.0,
+    "light": "#ffffff",
+    "dark": "#aab8cc"
+  }
+}

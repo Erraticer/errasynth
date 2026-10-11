@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Render every `site/*.template.html` to the matching `site/*.html`.
+
+Every number on the site comes through here, and every number here is either
+
+  * computed at build time  (the packaged commit, installer size, installer
+    md5, build date)
+  * or cross-checked against the file that actually enforces it
+    (`scripts/_acceptance.py`'s  WANT_CONTROLS / WANT_ENGINE_PARAMS).
+
+Nothing is typed by hand into the HTML.  `README.md`'s `772 host parameters` is
+what happens when it is: the value had drifted from the assertion, and nothing
+noticed.  Here a drift is a build failure instead of a wrong sentence on the
+front page.
+
+The commit shown is the one that can actually be DOWNLOADED, so it is read off
+the newest package in `releases/`, not off HEAD.  HEAD moves on every
+development commit; `releases/` moves only when something is packaged.  While
+this was anchored to HEAD, the download block went blank the moment a commit
+landed without a package -- which is what happened when e9eff42 was committed.
+
+    python site/build.py            # render all templates
+    python site/build.py --check    # resolve and verify, write nothing
+
+Exit code 0 = rendered (or checked clean); 1 = a fact disagreed with its source.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import date
+
+SITE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(SITE)
+ACCEPTANCE = os.path.join(ROOT, "scripts", "_acceptance.py")
+
+
+def die(msg):
+    print("FAIL: " + msg, file=sys.stderr)
+    return 1
+
+
+def git_commit():
+    out = subprocess.run(
+        ["git", "-C", ROOT, "rev-parse", "--short", "HEAD"],
+        capture_output=True, text=True,
+    )
+    if out.returncode != 0:
+        raise RuntimeError("git rev-parse failed: " + out.stderr.strip())
+    return out.stdout.strip()
+
+
+def parse_acceptance():
+    """Pull the two asserted counts out of the script that asserts them.
+
+    Reading the expectation from _acceptance.py rather than restating it keeps
+    one source of truth: if the engine's control count is intentionally changed,
+    that file has to change first, and this build then follows it instead of
+    silently disagreeing with it.
+    """
+    src = open(ACCEPTANCE, encoding="utf-8").read()
+    want = {}
+    for key in ("WANT_CONTROLS", "WANT_ENGINE_PARAMS", "EXPECTED_FXP_CHECKS"):
+        m = re.search(rf"^{key}\s*=\s*(\d+)", src, re.M)
+        if not m:
+            raise RuntimeError(f"{key} not found in {ACCEPTANCE}")
+        want[key] = int(m.group(1))
+    return want
+
+
+INSTALLER_RE = re.compile(r"^ErraSynth_Setup_v(.+?)_([0-9a-f]{7,40})\.exe$")
+
+
+def newest_installer():
+    """The newest package in `releases/`, with the version and commit in its name.
+
+    Anchored to the artefact rather than to HEAD, because a download page has to
+    describe what a visitor can actually download.  A `_dirty` package is never
+    advertised: it was built from a working tree that no longer exists anywhere,
+    so the commit in its name would not point at the code that produced it.
+    """
+    rel = os.path.join(ROOT, "releases")
+    if not os.path.isdir(rel):
+        return None
+    found = []
+    for name in os.listdir(rel):
+        m = INSTALLER_RE.match(name)
+        if m and "_dirty" not in name:
+            path = os.path.join(rel, name)
+            found.append((os.path.getmtime(path), path, m.group(1), m.group(2)))
+    if not found:
+        return None
+    # newest first, so a rebuild of the same commit wins
+    found.sort(reverse=True)
+    _, path, version, commit = found[0]
+    return path, version, commit
+
+
+def human(nbytes):
+    return f"{nbytes / 1024 / 1024:.1f} MB"
+
+
+def build(check_only):
+    facts = json.load(open(os.path.join(SITE, "facts.json"), encoding="utf-8"))
+    want = parse_acceptance()
+    c = facts["controls"]
+
+    # --- the guard: our 口径 must agree with the assertion -------------------
+    problems = []
+    if c["runtime"] != want["WANT_CONTROLS"]:
+        problems.append(
+            f"controls.runtime={c['runtime']} but _acceptance.py asserts "
+            f"WANT_CONTROLS={want['WANT_CONTROLS']}")
+    if c["engine_params"] != want["WANT_ENGINE_PARAMS"]:
+        problems.append(
+            f"controls.engine_params={c['engine_params']} but _acceptance.py asserts "
+            f"WANT_ENGINE_PARAMS={want['WANT_ENGINE_PARAMS']}")
+    if c["engine_base"] + c["module_slots"] != c["runtime"]:
+        problems.append(
+            f"engine_base({c['engine_base']}) + module_slots({c['module_slots']}) "
+            f"!= runtime({c['runtime']})")
+    if c["engine_params_base"] + c["module_slots"] != c["engine_params"]:
+        problems.append(
+            f"engine_params_base({c['engine_params_base']}) + module_slots"
+            f"({c['module_slots']}) != engine_params({c['engine_params']})")
+    if c["fxp_roundtrip_checks"] != want["EXPECTED_FXP_CHECKS"]:
+        problems.append(
+            f"fxp_roundtrip_checks={c['fxp_roundtrip_checks']} but _acceptance.py "
+            f"asserts EXPECTED_FXP_CHECKS={want['EXPECTED_FXP_CHECKS']}")
+    if problems:
+        for p in problems:
+            print("FAIL: " + p, file=sys.stderr)
+        return 1
+
+    # --- derived, never typed -----------------------------------------------
+    head = git_commit()
+    pkg = newest_installer()
+    if pkg is None:
+        print("FAIL: no ErraSynth_Setup_*.exe in releases/ -- there is nothing "
+              "to advertise, and the page must not invent one", file=sys.stderr)
+        return 1
+    exe, pkg_version, commit = pkg
+    if pkg_version != facts["version"]:
+        print(f"FAIL: {os.path.basename(exe)} is v{pkg_version} but facts.json "
+              f"says {facts['version']}", file=sys.stderr)
+        return 1
+    nbytes = os.path.getsize(exe)
+    md5 = hashlib.md5(open(exe, "rb").read()).hexdigest()
+    inst = {"name": os.path.basename(exe), "size": human(nbytes),
+            "bytes": f"{nbytes:,}", "md5": md5}
+    if commit != head:
+        print(f"note: the newest package is {pkg_version} @ {commit}, while HEAD is "
+              f"{head}. The page describes the package, since that is what a "
+              f"visitor downloads.", file=sys.stderr)
+
+    vals = {
+        "PRODUCT": facts["product"],
+        "VERSION": facts["version"],
+        "COMMIT": commit,
+        "BUILD_DATE": date.today().isoformat(),
+        "PLATFORMS": facts["platforms"],
+        "PLATFORMS_UNAVAILABLE": facts["platforms_unavailable"],
+        "FORMATS": " / ".join(facts["formats"]),
+        "LICENCE": facts["licence"],
+        "CONTROLS": f"{c['runtime']:,}",
+        "ENGINE_PARAMS": f"{c['engine_params']:,}",
+        "CONTROLS_BASE": f"{c['engine_base']:,}",
+        "ENGINE_PARAMS_BASE": f"{c['engine_params_base']:,}",
+        "MODULE_SLOTS": f"{c['module_slots']:,}",
+        "FXP_CHECKS": str(c["fxp_roundtrip_checks"]),
+        "INSTALLER_NAME": inst["name"],
+        "INSTALLER_SIZE": inst["size"],
+        "INSTALLER_BYTES": inst["bytes"],
+        "INSTALLER_MD5": inst["md5"],
+    }
+
+    # Every *.template.html in site/ renders to the matching *.html.  One layout
+    # can be restyled without touching the other, and both are still fed by the
+    # same `vals` -- so a style variant can never quietly disagree on a number.
+    tpls = sorted(n for n in os.listdir(SITE) if n.endswith(".template.html"))
+    if not tpls:
+        print("FAIL: no *.template.html found in " + SITE, file=sys.stderr)
+        return 1
+
+    pages = {}
+    for name in tpls:
+        raw = open(os.path.join(SITE, name), encoding="utf-8").read()
+        unresolved = sorted(set(re.findall(r"\{\{([A-Z_]+)\}\}", raw)) - set(vals))
+        if unresolved:
+            print(f"FAIL: {name} asks for facts we do not have: "
+                  + ", ".join(unresolved), file=sys.stderr)
+            return 1
+        html = raw
+        for k, v in vals.items():
+            html = html.replace("{{" + k + "}}", v)
+        pages[name[: -len(".template.html")] + ".html"] = html
+
+    width = max(len(k) for k in vals)
+    print(f"--- facts ({facts['product']} {facts['version']} @ {commit}) ---")
+    for k in sorted(vals):
+        print(f"  {k:<{width}}  {vals[k]}")
+
+    if check_only:
+        print(f"\n--check: {len(pages)} template(s) resolved cleanly, nothing written")
+        return 0
+
+    print()
+    for out_name in sorted(pages):
+        out = os.path.join(SITE, out_name)
+        open(out, "w", encoding="utf-8", newline="\n").write(pages[out_name])
+        print(f"wrote {out}  ({len(pages[out_name].encode('utf-8')):,} B)")
+    return 0
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true",
+                    help="resolve and verify without writing index.html")
+    sys.exit(build(ap.parse_args().check))

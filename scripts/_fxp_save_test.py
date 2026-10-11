@@ -35,7 +35,17 @@ sys.path.insert(0, TOOLS)
 
 import errasynth_client as osx                                   # noqa: E402
 
-EXE = os.environ.get("ERRA_EXE") or r"D:/Plugins/Erraticer/ErraSynth/ErraSynth.exe"
+# 装机位置已收敛到 D:/errasynth，旧的 D:/Plugins/Erraticer/ErraSynth 被删了 ——
+# 默认值留在旧路径上的后果与 _acceptance.py 那处一模一样（无端报「起不来」）。
+# （同一份解析在 _acceptance.py 里有一份，改这里记得同步那个。）
+def _pick_exe():
+    for path in (r"D:/errasynth/ErraSynth.exe",                                       # 装机点
+                 r"C:/osb/ErraSynth_artefacts/Release/Standalone/ErraSynth.exe"):     # 主构建树
+        if os.path.exists(path):
+            return path
+    return r"D:/errasynth/ErraSynth.exe"
+
+EXE = os.environ.get("ERRA_EXE") or _pick_exe()
 FXP = os.path.join(HERE, "_rt_save.fxp")
 
 # name -> (value to set, tolerance for the round trip)

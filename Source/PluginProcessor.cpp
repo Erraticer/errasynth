@@ -1,10 +1,13 @@
 #include "PluginProcessor.h"
+#include "ErraTrace.h"
 #include "PluginEditor.h"
 #include "ui/ErraSynthEditor.h"
 #include "ControlServer.h"
 #include "FxpImporter.h"
 #include "FxpVitalConverter.h"
 #include "ui/UiSettings.h"
+#include "ui/MascotPack.h"      // kDefaultPackName - the factory character's folder
+#include "ai/AgentKnowledge.h"  // the user half of the AI's knowledge lives in Documents
 #include "FxpExporter.h"
 #include "Serum2Importer.h"
 #include "Serum2Converter.h"
@@ -14,12 +17,31 @@
 #include "synth_parameters.h"
 #include "load_save.h"
 #include "user_module_rack.h"   // vital::UserModuleRack — the wire in the audio path
+// The remap curve of a connection lives on the connection's own processor, and
+// the fork's headers only forward-declare that class - synth_types.h holds a
+// unique_ptr to it. Reading or writing a curve therefore needs the definition,
+// which is also what brings in LineGenerator. Included for
+// modulationCurve()/setModulationCurve() and nothing else.
+#include "modulation_connection_processor.h"
+#include "mini_json.h"          // parsing the user module rack back out of a project
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
+#include <set>
 
 #include <juce_dsp/juce_dsp.h>
+
+// erraSynthFactoryModulesDir() asks the OS which file this plugin was loaded
+// from.  juce::File::getSpecialLocation (currentApplicationFile) cannot answer
+// that inside a host - it is the host's exe.  Same NOMINMAX as SapiSpeech.cpp,
+// which includes this header in the same binary.
+#if JUCE_WINDOWS
+ #define NOMINMAX
+ #include <windows.h>
+#endif
 
 // ================= VitalEngine =================
 VitalEngine::VitalEngine (ErraSynthAudioProcessor& owner) : owner_ (owner) {}
@@ -99,6 +121,18 @@ ErraSynthAudioProcessor::ErraSynthAudioProcessor()
     // and any exception here silently kills the scan (learned the hard way).
     vital = std::make_unique<VitalEngine> (*this);
 
+    // The AI knowledge layer's user half, resolved once - and the one file IO
+    // that does happen here, deliberately: the content tree is already built by
+    // the lastPresetDir member initialiser before this body runs, so the folder
+    // is a child of a directory that exists by now.
+    //
+    // Here rather than in AiPage even though AiPage is the only reader today:
+    // the path has to be set before any request can exist, and "the page that
+    // happens to read it also sets it" is a promise that breaks the first time
+    // something else reads the documents.  AgentKnowledge.h is JUCE-free on
+    // purpose, so the path cannot be worked out in there either.
+    agent::setUserDocsDir (erraSynthAgentSkillsDir().getFullPathName().toStdString());
+
     // one host-visible parameter per engine control (794 of them), the same way
     // Vital's own plugin exposes them - so the DAW can automate anything the GUI can
     setUpHostParameters();
@@ -107,9 +141,30 @@ ErraSynthAudioProcessor::ErraSynthAudioProcessor()
 ErraSynthAudioProcessor::~ErraSynthAudioProcessor()
 {
     // The engine's rack holds a raw pointer to userChain, so the pointer has to
-    // go before either object does.  detach first; the unique_ptr members then
-    // tear down in declaration order (chain, then engine).
+    // go before either object does.  detach first; the members then tear down
+    // explicitly, in the same order reverse-declaration would have given them.
+    //
+    // They are torn down by hand, and one at a time, because the order is the
+    // only thing that can be observed from outside.  Removing the plugin from a
+    // rack can freeze the host, and nothing Windows keeps can be made to say
+    // which step did it (see ErraTrace.h).  These three lines turn "somewhere in
+    // teardown" into a named step: the last line in
+    // %APPDATA%\ErraSynth\shutdown_trace_<pid>.log is the step that finished,
+    // and the one after it is the one that never returned.
+    ERRA_TRACE ("~processor enter");
     detachUserModuleChain();
+    ERRA_TRACE ("~processor user module chain detached");
+
+    controlServer.reset();
+    ERRA_TRACE ("~processor control server destroyed");
+
+    userChain.reset();
+    ERRA_TRACE ("~processor wasm module chain destroyed");
+
+    vital.reset();
+    ERRA_TRACE ("~processor engine destroyed");
+
+    ERRA_TRACE ("~processor exit");
 }
 
 void ErraSynthAudioProcessor::setUpHostParameters()
@@ -196,6 +251,39 @@ std::vector<std::string> ErraSynthAudioProcessor::modulationSources()
     return out;
 }
 
+std::vector<std::string> ErraSynthAudioProcessor::modulationDestinations()
+{
+    std::vector<std::string> out;
+    if (vital == nullptr || vital->getEngine() == nullptr)
+        return out;
+
+    auto* synth = vital->getEngine();
+
+    // A set, because the two maps are not disjoint: a control can be driveable
+    // both per voice and globally, and it must not appear twice in a menu.
+    std::set<std::string> names;
+    for (const auto& entry : synth->getMonoModulations())
+        names.insert (entry.first);
+    for (const auto& entry : synth->getPolyModulations())
+        names.insert (entry.first);
+
+    // The one name the engine publishes and will not connect: a slot's own
+    // amount knob. Filtered here so a menu never offers it; the rule itself
+    // lives in modulationPairIsLegal(), which is also what the connect path
+    // enforces, so the list and the check cannot drift apart.
+    for (auto it = names.begin(); it != names.end(); )
+    {
+        const std::string& name = *it;
+        const bool isAmount = name.rfind ("modulation_", 0) == 0
+                           && name.size() > 8
+                           && name.compare (name.size() - 7, 7, "_amount") == 0;
+        it = isAmount ? names.erase (it) : std::next (it);
+    }
+
+    out.assign (names.begin(), names.end());
+    return out;
+}
+
 bool ErraSynthAudioProcessor::isModulationDestination (const std::string& name)
 {
     if (vital == nullptr || vital->getEngine() == nullptr)
@@ -206,36 +294,105 @@ bool ErraSynthAudioProcessor::isModulationDestination (const std::string& name)
         || synth->getPolyModulations().count (name) > 0;
 }
 
+namespace
+{
+    // The one place that decides whether a pair of names may be connected.
+    //
+    //  Both connectModulation() and reassignModulation() need this, and they
+    //  must not be able to disagree, because the engine's own guard is a
+    //  VITAL_ASSERT and asserts are compiled out of a release build. Vital's
+    //  connectModulation() therefore lets an unknown destination through as a
+    //  null mono_destination, queues it, and the audio thread dereferences it on
+    //  the next processModulationChanges() - a hard crash with no diagnostic.
+    //  Checking here turns that into a clean refusal, and the cost is a walk of
+    //  two maps we already keep.
+    bool modulationPairIsLegal (ErraSynthAudioProcessor& proc, const std::string& source,
+                                const std::string& destination)
+    {
+        if (source.empty() || destination.empty())
+            return false;
+
+        bool knownSource = false;
+        for (const auto& name : proc.modulationSources())
+            if (name == source) { knownSource = true; break; }
+        if (! knownSource || ! proc.isModulationDestination (destination))
+            return false;
+
+        // A modulation slot's own amount knob is not a legal destination, even
+        // though the engine publishes it as one: pointing a modulator at the
+        // knob that says how much it modulates is a feedback loop. Vital
+        // enforces this inside createConnection() by refusing the name
+        // "modulation_<n>_amount" for its own slot (synth_types.cpp:60-63), so
+        // this has to match that rule rather than just ask whether the name
+        // appears in the destination map.
+        if (destination.rfind ("modulation_", 0) == 0
+            && destination.size() > 8
+            && destination.compare (destination.size() - 7, 7, "_amount") == 0)
+            return false;
+
+        return true;
+    }
+
+    // The remap curve a slot owns, or nullptr when there is nothing there.
+    //
+    //  Reached through the connection rather than through a table of curves: the
+    //  generator belongs to the connection's processor
+    //  (ModulationConnectionProcessor::map_generator_), which is what makes a
+    //  curve travel with its slot. The bank is indexed from 0 and the slot is
+    //  numbered from 1, the same off-by-one the rest of this section keeps here.
+    //
+    //  "Nothing there" has to mean *no connection*, and that is not the same as
+    //  "no processor": ModulationConnectionBank's constructor
+    //  (synth_types.cpp:50-56) allocates all kMaxModulationConnections
+    //  connections - each with a modulation_processor - before anything is
+    //  plugged into any of them. So a test for the processor alone is never true
+    //  for a slot in range, and the guard that was written to reject an empty
+    //  slot could not fire: `mod action=curve op=get slot=64` on an untouched
+    //  matrix answered with a linear identity curve and a real revision instead
+    //  of refusing, and a `set` into that slot was accepted and would have been
+    //  applied the moment a connection later landed there. The test below is the
+    //  same one modulationLinks() uses to decide whether a row is connected
+    //  (source_name/destination_name non-empty, :450-452), so the table and the
+    //  curve can no longer disagree about whether a slot is in use.
+    //
+    //  A null answer is ordinary and expected: every setter below has to treat an
+    //  empty slot as a refusal rather than as an error.
+    LineGenerator* curveForSlot (ErraSynthAudioProcessor& proc, int slot)
+    {
+        if (slot < 1 || slot > (int) vital::kMaxModulationConnections)
+            return nullptr;
+
+        auto* engine = proc.engine().getEngine();
+        if (engine == nullptr)
+            return nullptr;
+
+        auto* conn = proc.engine().getModulationBank().atIndex (slot - 1);
+        if (conn == nullptr || conn->modulation_processor == nullptr)
+            return nullptr;
+
+        if (conn->source_name.empty() || conn->destination_name.empty())
+            return nullptr;
+
+        return conn->modulation_processor->lineMapGenerator();
+    }
+
+    // How hard a curve point may bend the segment that leaves it.
+    //
+    //  The engine's own limit, not one invented here: vital's line editor clamps
+    //  every power it writes to +/-SynthLfo::kMaxPower (line_editor.cpp:254-261),
+    //  which is 20 (synth_lfo.h:76). A larger exponent is not merely extreme -
+    //  powerScale() is (exp(power*t) - 1) / (exp(power) - 1) (futils.h:360-369),
+    //  so a power past ~90 overflows a float and the whole curve becomes inf.
+    constexpr float kMaxCurvePointPower = 20.0f;
+}
+
 int ErraSynthAudioProcessor::connectModulation (const std::string& source,
                                                 const std::string& destination)
 {
     if (vital == nullptr || vital->getEngine() == nullptr)
         return 0;
 
-    // Refuse a name the engine does not know, *before* handing it to the
-    // engine. Vital's own connectModulation() only asserts that lookups
-    // succeeded, and asserts are compiled out of a release build: an unknown
-    // destination sails through as a null mono_destination, gets queued, and
-    // the audio thread dereferences it on the next processModulationChanges().
-    // That is a hard crash with no diagnostic - the control port reported
-    // "created: true" and the process was gone a millisecond later. Checking
-    // both names here turns a crash into a clean refusal, and the only cost is
-    // a walk of two maps we already keep.
-    bool knownSource = false;
-    for (const auto& entry : vital->getEngine()->getModulationSources())
-        if (entry.first == source) { knownSource = true; break; }
-    if (! knownSource || ! isModulationDestination (destination))
-        return 0;
-
-    // A modulation slot's own amount knob is not a legal destination, even
-    // though the engine publishes it as one: pointing a modulator at the knob
-    // that says how much it modulates is a feedback loop. Vital enforces this
-    // inside createConnection() by refusing the name "modulation_<n>_amount"
-    // for its own slot, so the check here has to match that rule rather than
-    // just asking whether the name appears in the destination map.
-    if (destination.rfind ("modulation_", 0) == 0
-        && destination.size() > 8
-        && destination.compare (destination.size() - 7, 7, "_amount") == 0)
+    if (! modulationPairIsLegal (*this, source, destination))
         return 0;
 
     // Returns whether the connection is new rather than whether it worked, so
@@ -246,6 +403,60 @@ int ErraSynthAudioProcessor::connectModulation (const std::string& source,
 
     const int index = vital->getConnectionIndex (source, destination);
     return index < 0 ? 0 : index + 1;
+}
+
+bool ErraSynthAudioProcessor::reassignModulation (const std::string& source,
+                                                  const std::string& destination,
+                                                  const std::string& newSource,
+                                                  const std::string& newDestination)
+{
+    if (vital == nullptr || vital->getEngine() == nullptr)
+        return false;
+
+    // The index is also the slot: the bank is indexed by it and every parameter
+    // this connection owns is named from it. getConnectionIndex() is the
+    // authority - the active queue is in *insertion* order and has nothing to do
+    // with slot numbers.
+    const int index = vital->getConnectionIndex (source, destination);
+    if (index < 0)
+        return false;
+
+    if (source == newSource && destination == newDestination)
+        return true;                              // already what was asked for
+
+    if (! modulationPairIsLegal (*this, newSource, newDestination))
+        return false;
+
+    auto* connection = vital->getModulationBank().atIndex (index);
+    if (connection == nullptr)
+        return false;
+
+    // The same object, renamed. disconnectModulation() reads the names to build
+    // its change *before* clearing them (synth_base.cpp:193-204), so this order
+    // is required: the engine has to be told to drop the old pair, and only then
+    // may the names change. Nothing else is touched - in particular the
+    // processor's bipolar_ still points at modulation_<n>_bipolar
+    // (modulation_connection_processor.cpp:40-41), which is the same control the
+    // row's switch writes, so no setting needs re-applying.
+    vital->disconnectModulation (connection);
+    connection->source_name = newSource;
+    connection->destination_name = newDestination;
+    vital->connectModulation (connection);
+    return true;
+}
+
+std::string ErraSynthAudioProcessor::modulationDestinationLabel (const std::string& name)
+{
+    // getDetails() has no guard but a VITAL_ASSERT, and that is compiled out of
+    // a release build: calling it with a name the table does not have reads a
+    // std::string out of a default-constructed ValueDetails, which is a
+    // confident crash rather than a wrong caption. A connection's
+    // destination_name can come from a preset, so it is not safe to assume.
+    if (name.empty() || ! isModulationDestination (name))
+        return name;
+
+    const std::string& display = vital::Parameters::getDetails (name).display_name;
+    return display.empty() ? name : display;
 }
 
 bool ErraSynthAudioProcessor::disconnectModulation (const std::string& source,
@@ -302,6 +513,154 @@ std::vector<ErraSynthAudioProcessor::ModulationLink> ErraSynthAudioProcessor::mo
 int ErraSynthAudioProcessor::modulationSlotCount()
 {
     return (int) vital::kMaxModulationConnections;
+}
+
+// ---- the remap curve of a connection ----
+//
+//  The curve is the engine's (LineGenerator), and every write here renders it
+//  once at the end. That is the contract the engine already has rather than one
+//  invented here: vital's own editor mutates the model and calls render() per
+//  gesture step (line_editor.cpp:190, 228, 274). The generator carries no lock
+//  and the audio thread samples its buffer while a write is in flight - which is
+//  also upstream's situation, and the reason a write is kept to one render
+//  rather than one per point.
+ErraSynthAudioProcessor::ModulationCurve
+ErraSynthAudioProcessor::modulationCurve (int slot)
+{
+    ModulationCurve out;
+
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr)
+        return out;
+
+    out.slot = slot;
+    out.smooth = gen->smooth();
+    out.linear = gen->linear();
+    out.revision = gen->getRenderCount();
+
+    const int count = gen->getNumPoints();
+    if (count > 0)
+    {
+        out.points.reserve ((size_t) count);
+        for (int i = 0; i < count; ++i)
+        {
+            const std::pair<float, float> p = gen->getPoint (i);
+            out.points.push_back ({ p.first, p.second, gen->getPower (i) });
+        }
+    }
+
+    return out;
+}
+
+bool ErraSynthAudioProcessor::setModulationCurve (
+    int slot, const std::vector<ModulationCurvePoint>& points, bool smooth)
+{
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr)
+        return false;
+
+    if (points.size() < 2 || points.size() > (size_t) LineGenerator::kMaxPoints)
+        return false;
+
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        const ModulationCurvePoint& p = points[i];
+        if (! (p.x >= 0.0f && p.x <= 1.0f) || ! (p.y >= 0.0f && p.y <= 1.0f))
+            return false;
+        if (! (std::abs (p.power) <= kMaxCurvePointPower))
+            return false;
+        // Non-decreasing rather than strictly increasing: two points may share
+        // an x, which is how a step is written. render() divides by the width of
+        // a segment but guards it with `if (current_point.first >
+        // last_point.first)`, so a zero-width segment is well defined while a
+        // backwards one silently stops meaning anything.
+        if (i > 0 && p.x < points[i - 1].x)
+            return false;
+    }
+
+    // The count first, then the points. setNumPoints() re-checks linearity on
+    // its own, and running that check last would run it over a shape that is
+    // still half the old one.
+    gen->setNumPoints ((int) points.size());
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        gen->setPoint ((int) i, { points[i].x, points[i].y });
+        gen->setPower ((int) i, points[i].power);
+    }
+
+    // setSmooth() renders and is the only way to reach smooth_; the render()
+    // after it covers the case where smooth_ was already what was asked for and
+    // setSmooth() therefore had nothing to do. A render is 2048 samples, and
+    // each one bumps render_count_ - the revision a poller reads - so "wrote the
+    // same curve again" stays visible as a write instead of vanishing.
+    gen->setSmooth (smooth);
+    gen->render();
+    return true;
+}
+
+bool ErraSynthAudioProcessor::setModulationCurvePreset (int slot, const std::string& preset)
+{
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr)
+        return false;
+
+    // vital's own six, each already a method on the generator and each already
+    // ending in render(). Naming them here rather than re-deriving the point
+    // lists keeps one author for what "a triangle" is.
+    if (preset == "linear")            gen->initLinear();
+    else if (preset == "triangle")     gen->initTriangle();
+    else if (preset == "square")       gen->initSquare();
+    else if (preset == "sin")          gen->initSin();
+    else if (preset == "saw_up")       gen->initSawUp();
+    else if (preset == "saw_down")     gen->initSawDown();
+    else
+        return false;
+
+    return true;
+}
+
+bool ErraSynthAudioProcessor::resetModulationCurve (int slot)
+{
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr)
+        return false;
+
+    // initLinear() is both the identity shape and the thing that makes linear_
+    // true again - which is the switch that puts the engine back on the cheap
+    // path (modulation_connection_processor.cpp:76).
+    gen->initLinear();
+    return true;
+}
+
+bool ErraSynthAudioProcessor::flipModulationCurve (int slot, bool horizontal)
+{
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr)
+        return false;
+
+    if (horizontal)
+        gen->flipHorizontal();
+    else
+        gen->flipVertical();
+    return true;
+}
+
+std::vector<float> ErraSynthAudioProcessor::modulationCurveSamples (int slot, int count)
+{
+    std::vector<float> out;
+
+    LineGenerator* gen = curveForSlot (*this, slot);
+    if (gen == nullptr || count < 2)
+        return out;
+
+    out.reserve ((size_t) count);
+    for (int i = 0; i < count; ++i)
+    {
+        const float phase = (float) i / (float) (count - 1);
+        out.push_back (juce::jlimit (0.0f, 1.0f, gen->valueAtPhase (phase)));
+    }
+
+    return out;
 }
 
 std::string ErraSynthAudioProcessor::drivenReadoutState (const std::string& name)
@@ -448,6 +807,40 @@ float ErraSynthAudioProcessor::envPhase (int index)
     return phase;
 }
 
+float ErraSynthAudioProcessor::samplePhase()
+{
+    if (vital == nullptr)
+        return -1.0f;
+    auto* engine = vital->getEngine();
+    if (engine == nullptr)
+        return -1.0f;
+    const auto* status = engine->getStatusOutput ("sample_phase");
+    if (status == nullptr)
+        return -1.0f;
+
+    const float encoded = status->value()[0];
+    if (status->isClearValue (encoded))
+        return -1.0f;
+
+    // Same packed word as the LFO phases, so the same undo: the integer part is
+    // the playing voice and the fraction is the position times 0.9. The floor
+    // strips the voice, and it also makes a note-free but still-running sample
+    // decode unchanged - the sample source writes the word whether or not a key
+    // is held, and a bouncing sample is mirrored, so the position travels back
+    // down the same way vital's SampleViewer draws it.
+    const float fraction = encoded - std::floor (encoded);
+    const float phase = fraction * (1.0f / 0.9f);
+
+    // Exactly zero is the idle word, not a playhead resting on the first
+    // sample: the source holds sample_index_ at 0 with nothing playing, which
+    // is indistinguishable from "at the start" in the fraction. Vital's viewer
+    // draws nothing there for the same reason. A transient zero at a real
+    // sample start costs one poll of the cursor, not a wrong reading.
+    if (phase <= 0.0f)
+        return -1.0f;
+    return juce::jlimit (0.0f, 1.0f, phase);
+}
+
 bool ErraSynthAudioProcessor::voicesActive()
 {
     if (vital == nullptr)
@@ -552,6 +945,12 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int)
     // prepareToPlay() again after releaseResources(), and the chain has to be
     // re-attached then too.  setChain() re-prepares only on an actual change.
     attachUserModuleChain();
+
+    // The REC page's buffer, sized here because this is the message thread and
+    // the size depends on the rate. Two channels at most: the page records what
+    // leaves the synth, and a take wider than stereo has no consumer - the
+    // sample oscillator is mono or stereo and the baker writes what it is given.
+    recorder_.prepare (sampleRate, juce::jmin (2, getTotalNumOutputChannels()));
 
     ensureControlServer();
 }
@@ -721,10 +1120,12 @@ const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
 }
 
 // The synth's own content tree under Documents, laid out the way the Serum /
-// Vital libraries are: Presets, Wavetables, Skins. Created on first use and
-// re-derived if Documents ever moves. Machine state (settings, instance
-// cards, traces) stays in AppData; this tree is the user's content, the
-// thing a backup copies and a release later ships factory material into.
+// Vital libraries are: Presets, Wavetables, Samples, Skins, Modules, Mascots.
+// (Agent\skills is added by erraSynthAgentSkillsDir, which owns that shape.)
+// Created on first use and re-derived if Documents ever moves. Machine state
+// (settings, instance cards, traces) stays in AppData; this tree is the user's
+// content - the thing a backup copies and a release later ships factory
+// material into.
 const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
 {
     static juce::File dir;
@@ -739,7 +1140,7 @@ const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
         // createDirectory() on an existing folder is the one thing to avoid
         if (! dir.isDirectory())
             dir.createDirectory();
-        for (const char* sub : { "Presets", "Wavetables", "Skins" })
+        for (const char* sub : { "Presets", "Wavetables", "Samples", "Skins", "Modules", "Mascots" })
         {
             const juce::File f = dir.getChildFile (sub);
             if (! f.isDirectory())
@@ -769,13 +1170,344 @@ const juce::File& ErraSynthAudioProcessor::erraSynthWavetablesDir()
     return dir;
 }
 
+// Samples are content, not machine state.  The sample browser used to fall back
+// to a folder under AppData, which meant a user who backed up their content -
+// the one thing the README tells them to back up - lost every sample they had
+// ever recorded.  It is created with the rest of the tree so the folder exists
+// to be found before the user has anything to put in it.
+const juce::File& ErraSynthAudioProcessor::erraSynthSamplesDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("Samples");
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    return dir;
+}
+
 const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
 {
     static juce::File dir;
     const juce::File f = erraSynthContentDir().getChildFile ("Skins");
+
+    // Every skin path comes through here - the editor's bootstrap asks for the
+    // folder, and so does the SKIN menu - which makes it the one place that can
+    // guarantee the shipped example has had its chance to exist before anything
+    // lists what is in the folder. Same reasoning as presetRoots() calling
+    // ensureFactoryPreset(), and the same shape: idempotent, once per session.
+    //
+    // Reentrant by construction, not by luck: the seeding exchanges its own
+    // once-only flag before it asks for this folder, so the inner call returns
+    // immediately and the outer call then finds `dir` already resolved.
+    ensureFactorySkin();
+
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
     return dir;
+}
+
+// One folder per character, the same shape Modules uses.  Created with the rest
+// of the tree, and the shipped character is seeded from here - for the same
+// reason the shipped skin is seeded in erraSynthSkinsDir: every path that lists
+// characters comes through this function, which makes it the one place that can
+// guarantee the shipped example has had its chance to exist before anything
+// enumerates the folder.
+//
+// Reentrant by construction, not by luck - ensureFactoryMascot exchanges its
+// own once-only flag before it asks for this folder, so the inner call returns
+// immediately and this call then finds `dir` already resolved.
+const juce::File& ErraSynthAudioProcessor::erraSynthMascotsDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("Mascots");
+
+    ensureFactoryMascot();
+
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    return dir;
+}
+
+// User wasm modules live here, one .wasm per module with a same-named .json
+// beside it (Faust emits the pair).  The folder is created with the rest of the
+// tree; nothing else is done to it, because a scan is cheap and the folder is
+// allowed to be empty - that is the correct state before the user writes one.
+const juce::File& ErraSynthAudioProcessor::erraSynthModulesDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("Modules");
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    return dir;
+}
+
+// The AI's user layer: documents the user writes themselves, laid out beside
+// their presets rather than hidden in AppData.  Same reasoning as Modules - it
+// is content, it belongs in the tree a backup copies, and the user has to be
+// able to open it, edit it and delete it without being told where to look.
+//
+// Agent/skills is created even though it starts empty, and that is the point:
+// an empty folder named after the feature is the only documentation it gets.
+const juce::File& ErraSynthAudioProcessor::erraSynthAgentSkillsDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("Agent").getChildFile ("skills");
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    if (! dir.isDirectory())
+        dir.createDirectory();
+    return dir;
+}
+
+// Factory modules ship beside whichever binary is running: the standalone exe,
+// the VST2 dll, or the VST3 bundle.  Only the OS can say which of those it is -
+// inside a host, juce::File::currentApplicationFile is the *host's* exe, so JUCE
+// has no answer here.
+//
+// The folder is deliberately not created when absent.  An install that ships no
+// factory modules is a valid install; creating an empty folder would turn "not
+// shipped" into "shipped, empty", and the override rule would then report on a
+// folder that was only ever a side effect.
+const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
+{
+    static const juce::File dir = []
+    {
+#if JUCE_WINDOWS
+        HMODULE module = nullptr;
+        // FROM_ADDRESS wants an address inside *this* module.  The function's own
+        // address is the shortest way to say that; the UNCHANGED_REFCOUNT flag
+        // means nothing has to be released afterwards.
+        if (::GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                                      | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                  reinterpret_cast<LPCWSTR> (&erraSynthFactoryModulesDir),
+                                  &module) != 0)
+        {
+            wchar_t path[4096] = {};
+            if (::GetModuleFileNameW (module, path, (DWORD) (sizeof (path) / sizeof (path[0]))) > 0)
+                return juce::File (juce::String (path))
+                           .getParentDirectory()
+                           .getChildFile ("Modules");
+        }
+#endif
+        return juce::File();
+    }();
+    return dir;
+}
+
+// A module's path, as recorded in a project, is absolute.  That makes moving or
+// renaming the folder it lived in break every project that used it, and the only
+// repair is a file picker per module.  The layout, though, is a rule, and a rule
+// can be asked: a module called X lives at <Modules>/X/X.wasm.  So when a
+// recorded path no longer resolves, this runs before the module is written off -
+// it is the difference between "I reorganised my modules" and "I have to
+// re-point forty projects".
+juce::File ErraSynthAudioProcessor::findUserModuleByName (const juce::String& name)
+{
+    if (name.isEmpty())
+        return {};
+
+    // User first, factory second - the order collectFrom() resolves a name in,
+    // so a lookup and a scan can never disagree about which file a name means.
+    const juce::File roots[] = { erraSynthModulesDir(), erraSynthFactoryModulesDir() };
+
+    for (const auto& root : roots)
+    {
+        if (! root.isDirectory())
+            continue;
+
+        const juce::File f = root.getChildFile (name)
+                                 .getChildFile (name)
+                                 .withFileExtension ("wasm");
+        if (f.existsAsFile())
+            return f;
+    }
+
+    return {};
+}
+
+// The preset library, defined once.  Three things about it are not obvious and
+// each was wrong at some point:
+//
+//   * It is scanned recursively.  A "library" folder is subfolders all the way
+//     down - the Serum 1, Serum 2 and Vital packs each keep their own - so a
+//     top-level-only scan of this folder finds exactly nothing.  Pointing the
+//     browser at the library and seeing the library are not the same change.
+//
+//   * A preset is *named* by its root and its path within it.  Two packs can
+//     both contain a "Bass", and a menu of bare file names would offer two
+//     identical entries with no way to tell which is which.
+//
+//   * There is more than one root.  The Serum and Vital libraries hold thousands
+//     of presets the browser never showed, because this scanned one folder and
+//     the three external-directory helpers were wired to the AI's `library`
+//     command instead.  The roots are found where those libraries live, not
+//     copied here: Serum's own folder is 1.4 GB and a copy would be stale the
+//     next time Xfer shipped anything.
+namespace
+{
+    const juce::StringArray& presetExtensionList()
+    {
+        static const juce::StringArray exts { ".fxp", ".SerumPreset", ".vital", ".errasynth" };
+        return exts;
+    }
+
+    bool hasPresetExtension (const juce::String& fileName)
+    {
+        for (const auto& ext : presetExtensionList())
+            if (fileName.endsWithIgnoreCase (ext))
+                return true;
+
+        return false;
+    }
+}
+
+juce::StringArray ErraSynthAudioProcessor::presetExtensions()
+{
+    return presetExtensionList();
+}
+
+// Strip only an extension we actually list.  A dot in a folder name is not an
+// extension, and upToLastOccurrenceOf cannot tell the difference.
+juce::String ErraSynthAudioProcessor::stripPresetExtension (juce::String s)
+{
+    for (const auto& ext : presetExtensionList())
+        if (s.endsWithIgnoreCase (ext))
+            return s.dropLastCharacters (ext.length());
+
+    return s;
+}
+
+std::vector<ErraSynthAudioProcessor::PresetRoot> ErraSynthAudioProcessor::presetRoots()
+{
+    // Every listing path goes through here - the browser, `preset list`, `preset
+    // load`, the AI's library command - which makes it the one place that can
+    // guarantee the factory preset has had its chance to exist before anyone
+    // asks what is in the library.  Seeding after the roots were built would be
+    // too late: a root whose folder does not exist yet is dropped from the list.
+    ensureFactoryPreset();
+
+    std::vector<PresetRoot> roots;
+
+    auto add = [&roots] (const juce::String& name, const juce::File& dir)
+    {
+        if (! dir.isDirectory())
+            return;                    // not installed, or a stale SETUP path
+
+        for (const auto& r : roots)
+            if (r.dir == dir)
+                return;                // two libraries pointed at one folder
+
+        roots.push_back ({ name, dir });
+    };
+
+    // First and never conditional: this is the folder the synth owns and the one
+    // the AI writes into, so "the library" is never an empty list.
+    add ("ErraSynth", erraSynthPresetsDir());
+    add ("Serum",     serumPresetsDir());     // Serum 1's library, not Serum 2's
+    add ("Serum 2",   serum2PresetsDir());
+    add ("Vital",     vitalPresetsDir());
+
+    return roots;
+}
+
+namespace
+{
+    // The scan is cached because it is expensive and answered constantly: four
+    // roots and ~7900 presets is a ~750 ms walk, and the preset bar asks for it
+    // on every click - once for the menu, once for each press of prev/next.
+    //
+    // The key is the roots, so editing a SETUP path takes effect on the very
+    // next call rather than after a timeout.  A file appearing inside an
+    // unchanged root is not observable that way, which is what the age limit is
+    // for - it is seconds rather than minutes on purpose.  Saving a preset is
+    // the one change the synth makes itself, and goes through
+    // invalidatePresetLibraryCache().
+    struct PresetCache
+    {
+        juce::CriticalSection lock;
+        std::vector<ErraSynthAudioProcessor::PresetEntry> entries;
+        juce::String key;
+        juce::uint32 scannedAt = 0;
+    };
+
+    PresetCache& presetCache()
+    {
+        static PresetCache c;      // thread-safe init; both threads reach this
+        return c;
+    }
+
+    constexpr juce::uint32 kPresetCacheMs = 5000;
+}
+
+std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibrary()
+{
+    const auto roots = presetRoots();
+
+    juce::String key;
+    for (const auto& r : roots)
+        key << r.name << '\n' << r.dir.getFullPathName() << '\n';
+
+    // Two threads reach this - the message thread and the control server's one
+    // connection thread - so the cache is guarded.  The walk itself happens
+    // outside the lock: a second caller may duplicate the work, but neither can
+    // read a half-built list, and the other thread is never held up by a walk
+    // it did not ask for.
+    {
+        auto& c = presetCache();
+        const juce::ScopedLock sl (c.lock);
+        if (c.key == key
+            && juce::Time::getMillisecondCounter() - c.scannedAt < kPresetCacheMs)
+            return c.entries;
+    }
+
+    std::vector<PresetEntry> out;
+
+    for (const auto& root : roots)
+    {
+        // One walk per root, not one per extension: the Serum library is 1.4 GB
+        // and four recursive passes over it answer the same question four times.
+        juce::Array<juce::File> found;
+        root.dir.findChildFiles (found, juce::File::findFiles, true);
+
+        for (const auto& f : found)
+        {
+            if (! hasPresetExtension (f.getFileName()))
+                continue;
+
+            PresetEntry e;
+            e.file    = f;
+            e.library = root.name;
+            // Forward slashes: the name is shown in a menu, sent to an AI and
+            // used as a load argument, so it should not change shape per platform.
+            e.relPath = f.getRelativePathFrom (root.dir).replaceCharacter ('\\', '/');
+            e.name    = root.name + "/" + stripPresetExtension (e.relPath);
+            out.push_back (std::move (e));
+        }
+    }
+
+    std::sort (out.begin(), out.end(),
+               [] (const PresetEntry& a, const PresetEntry& b)
+               { return a.name.compareNatural (b.name) < 0; });
+
+    {
+        auto& c = presetCache();
+        const juce::ScopedLock sl (c.lock);
+        c.entries = out;
+        c.key = key;
+        c.scannedAt = juce::Time::getMillisecondCounter();
+    }
+
+    return out;
+}
+
+void ErraSynthAudioProcessor::invalidatePresetLibraryCache()
+{
+    // Lives next to the scanner so the key it builds and the thing this throws
+    // away cannot drift apart.  Only the key is cleared, not the entries: a
+    // reader that gets in between will find a mismatched key and rescan, which
+    // is correct, whereas clearing the entries would hand it an empty library.
+    auto& c = presetCache();
+    const juce::ScopedLock sl (c.lock);
+    c.key = juce::String();
 }
 
 // Generated material gets its own folder rather than sharing Wavetables or
@@ -885,7 +1617,13 @@ bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
 
     // a preset names wavetables that ship outside it, so some may be absent here
     missingWavetables = (int)missing.size();
-    juce::String msg = "Serum 1  " + f.getFileNameWithoutExtension();
+    // No file name in this line. The bar's preset field shows the name right
+    // next to it, so the two used to say the same word side by side (reported
+    // 2026-10-08). What is left is what the field cannot say: where the preset
+    // came from, and what the import could not find. Anything that does need
+    // the file name has it - the control port echoes `file` alongside this, and
+    // the engine keeps it as the preset's own name.
+    juce::String msg = "Serum 1";
     if (! missing.empty())
     {
         msg << "  [" << (int)missing.size() << " wavetable/sample ref(s) not found";
@@ -976,7 +1714,9 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     lastPresetDir = f.getParentDirectory();
 
     missingWavetables = (int) missing.size();
-    juce::String msg = "Serum 2  " + f.getFileNameWithoutExtension();
+    // As in importFxp: the name is in the preset field already, so this carries
+    // only what the field cannot - the source and the damage.
+    juce::String msg = "Serum 2";
     // ctx.notes holds four kinds of compromise and only one of them is
     // "unsupported" (see ImportReport.h for the vocabulary), so the old
     // "(n unsupported)" here was wrong four times out of five. The editor shows
@@ -1005,7 +1745,9 @@ bool ErraSynthAudioProcessor::importVital (const juce::File& f)
 
     lastPresetDir = f.getParentDirectory();
     refreshGui();
-    return succeedImport (".vital  " + f.getFileNameWithoutExtension());
+    // As in importFxp: the engine has just taken this file's name as the preset
+    // name, so repeating it here is the same word twice on one bar.
+    return succeedImport (".vital");
 }
 
 // dispatch on content, not on the extension: presets get renamed constantly
@@ -1035,16 +1777,353 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
     return result;
 }
 
-void ErraSynthAudioProcessor::ensureDefaultPreset()
+void ErraSynthAudioProcessor::ensureFactoryPreset()
 {
-    // deliberately does nothing on a machine without the author's preset folders -
-    // it exists so the plugin has something musical loaded during development
-    ensureVitalReady();
-    lastImportMessage = vital != nullptr ? vital->getPresetName() : juce::String ("Init");
+    // Once per session.  The answer could only change if the user empties the
+    // library while the plugin is loaded, and re-arming on the next load is
+    // soon enough - while re-listing a folder on every preset menu click is not.
+    static std::atomic<bool> done { false };
+    if (done.exchange (true))
+        return;
+
+    // No engine, no GUI, no host: this is reached from the scanner, which the
+    // control server's thread calls as well as the message thread.
+    const juce::File dir = erraSynthPresetsDir();      // builds the tree if needed
+    const juce::File target = dir.getChildFile ("Default.errasynth");
+
+    if (target.existsAsFile())
+        return;
+
+    // Empty means no preset of any kind - not "no file called Default".  A user
+    // who renamed ours, or imported their own, owns that library and does not
+    // need seeding; this is also the case that shuts the door on the factory
+    // patch coming back after it was deleted.
+    //
+    // Recursive, because the library itself is scanned recursively: a user who
+    // files everything under Bass/ and Leads/ has a full library and an empty
+    // top level, and a top-level-only check would drop a Default into it.
+    {
+        juce::Array<juce::File> existing;
+        dir.findChildFiles (existing, juce::File::findFiles, true);
+
+        for (const auto& f : existing)
+            if (hasPresetExtension (f.getFileName()))
+                return;
+    }
+
+    if (! dir.isDirectory() && dir.createDirectory().failed())
+        return;
+
+    // The bytes are the accepted Default.errasynth, compiled in verbatim: the
+    // file a release ships and the file the plugin writes cannot drift apart,
+    // because there is only one of them.
+    if (target.replaceWithData (BinaryData::Default_errasynth,
+                                (size_t) BinaryData::Default_errasynthSize))
+        invalidatePresetLibraryCache();
 }
 
-bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
+void ErraSynthAudioProcessor::ensureFactorySkin()
 {
+    // Once per session, and for the same reason ensureFactoryPreset is: the
+    // answer cannot change except by the user emptying the folder while the
+    // plugin is loaded, and re-arming on the next load is soon enough.
+    static std::atomic<bool> done { false };
+    if (done.exchange (true))
+        return;
+
+    const juce::File dir = erraSynthSkinsDir();
+    const juce::File target = dir.getChildFile ("NeuLight.erratheme");
+
+    // Any .erratheme at all means the folder is in use - a user who wrote their
+    // own, or renamed ours, owns it and does not need seeding. This is also what
+    // makes deleting the example a real deletion rather than something that
+    // comes back next launch.
+    {
+        juce::Array<juce::File> existing;
+        if (dir.isDirectory())
+            dir.findChildFiles (existing, juce::File::findFiles, false);
+
+        for (const auto& f : existing)
+            if (f.hasFileExtension ("erratheme"))
+                return;
+    }
+
+    if (! dir.isDirectory() && dir.createDirectory().failed())
+        return;
+
+    // Verbatim from resources/skins/, so the file a release ships and the file
+    // the plugin writes cannot drift: there is only one of them.
+    target.replaceWithData (BinaryData::NeuLight_erratheme,
+                            (size_t) BinaryData::NeuLight_errathemeSize);
+}
+
+namespace
+{
+    //  The stage the character is drawn into, in logical pixels: the 120x120
+    //  window reduced by 6 on each side, less the 20px BPM strip along the
+    //  bottom (ErraSynthEditor.cpp:24-26, 125-126).  A frame carries the stage
+    //  and nothing else - the panel and the readout belong to the window, not
+    //  to the character.
+    constexpr int kMascotStageW     = 108;
+    constexpr int kMascotStageH     = 88;
+    constexpr int kMascotStageScale = 2;      // frames are delivered at 2x
+
+    //  One frame's worth of geometry, character for character what
+    //  MascotBody::paint computes.  bodyW / bodyH / eyeH / ground / lift are in
+    //  logical units inside the stage.
+    void paintCharacter (juce::Graphics& g, float bodyW, float bodyH, float eyeH,
+                         float ground, float lift)
+    {
+        const float cx = (float) kMascotStageW * 0.5f;
+
+        // Feet first, so the body sits on them rather than over them.
+        g.setColour (osui::kAccentVoice.base.withAlpha (0.7f));
+        {
+            const float footW = bodyW * 0.26f;
+            const float footY = ground - lift - 2.5f;
+            g.fillRoundedRectangle (cx - bodyW * 0.30f - footW * 0.5f, footY, footW, 3.5f, 1.75f);
+            g.fillRoundedRectangle (cx + bodyW * 0.30f - footW * 0.5f, footY, footW, 3.5f, 1.75f);
+        }
+
+        const juce::Rectangle<float> body (cx - bodyW * 0.5f,
+                                           ground - lift - bodyH - 4.0f,
+                                           bodyW, bodyH);
+        g.setColour (osui::kAccentVoice.base);
+        g.fillRoundedRectangle (body, bodyW * 0.34f);
+
+        // The only expression there is: the eyes close as it lands.
+        const float eyeW = bodyW * 0.17f;
+        const float eyeY = body.getY() + bodyH * 0.30f;
+        g.setColour (osui::kPageBg);
+        g.fillRoundedRectangle (cx - bodyW * 0.20f - eyeW * 0.5f, eyeY, eyeW, eyeH, eyeW * 0.5f);
+        g.fillRoundedRectangle (cx + bodyW * 0.20f - eyeW * 0.5f, eyeY, eyeW, eyeH, eyeW * 0.5f);
+    }
+
+    //  The two motions, again straight off the vector version: one beat of sine
+    //  for the jump (zero on the beat, one halfway through) and a slow 3.5%
+    //  breath for the idle.  hop / breath is the only thing that differs between
+    //  the frames of a clip.
+    void paintActiveFrame (juce::Graphics& g, float hop)
+    {
+        const float bodyH = (float) kMascotStageH * 0.46f * (0.86f + 0.20f * hop);
+
+        paintCharacter (g,
+                        (float) kMascotStageW * 0.42f * (1.0f + 0.16f * (1.0f - hop)),
+                        bodyH,
+                        bodyH * (0.09f + 0.17f * (1.0f - hop)),
+                        (float) kMascotStageH - 5.0f,
+                        hop * 10.0f);
+    }
+
+    void paintIdleFrame (juce::Graphics& g, float breath)
+    {
+        const float bodyH = (float) kMascotStageH * 0.46f * 0.86f * breath;
+
+        paintCharacter (g,
+                        (float) kMascotStageW * 0.42f * 1.16f,
+                        bodyH,
+                        bodyH * 0.19f,
+                        (float) kMascotStageH - 5.0f,
+                        0.0f);
+    }
+
+    //  Writes frames + manifest into `packDir`.  Best effort: a folder that
+    //  cannot be created is left alone, and the built-in drawing covers for it
+    //  (see MascotBody), which is why nothing here reports a failure the caller
+    //  would have to decide about.
+    void writeCharacterPack (const juce::File& packDir)
+    {
+        if (! packDir.isDirectory() && packDir.createDirectory().failed())
+            return;
+
+        const int pxW = kMascotStageW * kMascotStageScale;
+        const int pxH = kMascotStageH * kMascotStageScale;
+
+        struct StateJob { const char* dirName; int frames; bool active; };
+
+        for (const StateJob job : { StateJob { "active", 8, true },
+                                    StateJob { "idle",   8, false } })
+        {
+            const juce::File stateDir = packDir.getChildFile (job.dirName);
+
+            if (! stateDir.isDirectory() && stateDir.createDirectory().failed())
+                continue;
+
+            juce::PNGImageFormat png;
+
+            for (int i = 0; i < job.frames; ++i)
+            {
+                //  Frame *centres*, not frame starts.  Sampling at i/n would put
+                //  the first frame exactly on the beat and the last one exactly
+                //  on the next beat, so the clip would spend two frames at the
+                //  bottom of the jump and none at the top.
+                const double phase = ((double) i + 0.5) / (double) job.frames;
+
+                juce::Image img (juce::Image::ARGB, pxW, pxH, true);
+
+                {
+                    juce::Graphics g (img);
+
+                    //  Drawn in logical units through one transform, so the
+                    //  geometry above is exactly the geometry the editor draws.
+                    g.addTransform (juce::AffineTransform::scale ((float) kMascotStageScale));
+
+                    if (job.active)
+                        paintActiveFrame (g, std::sin ((float) phase
+                                                       * juce::MathConstants<float>::pi));
+                    else
+                        paintIdleFrame (g, 1.0f + 0.035f * std::sin ((float) phase
+                                                                     * juce::MathConstants<float>::twoPi));
+                }
+
+                const juce::File out = stateDir.getChildFile (
+                                           juce::String (i).paddedLeft ('0', 2) + ".png");
+
+                if (auto stream = std::unique_ptr<juce::FileOutputStream> (out.createOutputStream()))
+                    png.writeImageToStream (img, *stream);
+            }
+        }
+
+        //  The manifest.  This file is the one thing a user copies when they
+        //  make their own character, so it is written out indented, with the
+        //  keys spelled the way docs/MASCOT_FORMAT.md spells them - an example
+        //  a human can read is the whole point of seeding one at all.
+        juce::Array<juce::var> canvas;
+        canvas.add (kMascotStageW);
+        canvas.add (kMascotStageH);
+
+        juce::DynamicObject::Ptr activeClip = new juce::DynamicObject();
+        activeClip->setProperty ("dir", "active");
+        {
+            juce::DynamicObject::Ptr loop = new juce::DynamicObject();
+            loop->setProperty ("unit", "beats");
+            loop->setProperty ("value", 1);
+            activeClip->setProperty ("loop", juce::var (loop.get()));
+        }
+
+        juce::DynamicObject::Ptr idleClip = new juce::DynamicObject();
+        idleClip->setProperty ("dir", "idle");
+        {
+            juce::DynamicObject::Ptr loop = new juce::DynamicObject();
+            loop->setProperty ("unit", "seconds");
+            loop->setProperty ("value", 2.6);
+            idleClip->setProperty ("loop", juce::var (loop.get()));
+        }
+
+        juce::DynamicObject::Ptr states = new juce::DynamicObject();
+        states->setProperty ("active", juce::var (activeClip.get()));
+        states->setProperty ("idle",   juce::var (idleClip.get()));
+
+        juce::DynamicObject::Ptr root = new juce::DynamicObject();
+        root->setProperty ("format", "erramascot");
+        root->setProperty ("version", 1);
+        root->setProperty ("name", "Default");
+        root->setProperty ("author", "ErraSynth");
+        root->setProperty ("description",
+                           "The shipped character: the built-in drawing, baked into frames. "
+                           "Copy this folder to make your own. See docs/MASCOT_FORMAT.md.");
+        root->setProperty ("canvas", juce::var (canvas));
+        root->setProperty ("states", juce::var (states.get()));
+
+        packDir.getChildFile ("mascot.json")
+               .replaceWithText (juce::JSON::toString (juce::var (root.get()), false) + "\n");
+    }
+
+    //  The manual, written next to the characters.  Not compiled in and not
+    //  shown in a dialog: the user who wants to make a character is already
+    //  going to be looking at this folder, and a folder with nothing in it
+    //  teaches nobody anything.  Kept short enough to read in one screen -
+    //  the long version is docs/MASCOT_AUTHORING.md, which only the source
+    //  tree has.
+    const char* const kMascotReadmeText = R"MASCOT(ErraSynth  ——  自己做一个小人（mascot）
+
+这个文件夹里，每个子文件夹就是一个小人。插件自带的是 Default。
+（把 Default 删掉，小人会回到内置的那个，而且不会自己长回来。）
+
+换小人：右键点小人，选 Character，再选一个。不用重启。
+
+
+【自己做】
+
+1. 把 Default 整个复制一份，改成你想要的名字。
+   文件夹名就是菜单里显示的名字。
+
+2. 画一套帧，替换里面的 PNG：
+
+   尺寸   画布 216 x 176 像素，透明背景
+          角色宽 <= 112、高 <= 116
+          落地那一帧，脚底离画布底边 8 像素
+
+   命名   00.png  01.png  02.png  …
+          扩展名之前必须全是数字，否则会被忽略
+
+   active\   播放中 —— 跟着拍子跳，通常 8 张
+   idle\     停着时 —— 慢慢呼吸，这个文件夹必须有
+             （只做 idle 也能跑：播放时也用它的图）
+
+3. 放回这个文件夹，右键切换，当场生效。
+
+mascot.json 不用动。里面的 "name" 改了，菜单就显示那个名字。
+
+
+【两点容易踩的】
+
+· 画布不是正方形（108 x 88），因为窗口底部有一条 BPM 字条。
+  按方图导出不会报错，但左右会留空，角色显得小。
+
+· 跳跃要画进帧里 —— 引擎不帮你抬、不帮你变形，它只负责挑第几张。
+  你画成什么样，它就跑成什么样。
+)MASCOT";
+
+    void writeMascotReadme (const juce::File& rootDir)
+    {
+        const juce::File readme = rootDir.getChildFile ("README.txt");
+
+        if (readme.existsAsFile())
+            return;
+
+        readme.replaceWithText (juce::String::fromUTF8 (kMascotReadmeText));
+    }
+} // namespace
+
+void ErraSynthAudioProcessor::ensureFactoryMascot()
+{
+    // Once per session, and for the same reason the other two are: the answer
+    // can only change if the user empties the folder while the plugin is
+    // loaded, and re-arming on the next load is soon enough.  The flag is
+    // exchanged *first*, because erraSynthMascotsDir() calls back in here.
+    static std::atomic<bool> done { false };
+    if (done.exchange (true))
+        return;
+
+    const juce::File dir = erraSynthMascotsDir();
+
+    if (! dir.isDirectory() && dir.createDirectory().failed())
+        return;
+
+    //  The readme goes down before the "is this library in use" test below, and
+    //  that is deliberate: it is for whoever opens this folder, and the user who
+    //  has already drawn a character is exactly the one who might come back to
+    //  it for a detail.  It is also the one thing here that *is* restored - a
+    //  missing manual is a missing manual, not a statement about the library.
+    writeMascotReadme (dir);
+
+    //  Any character folder at all means the folder is in use - a user who drew
+    //  one, or renamed ours, owns it and does not need seeding.  This is also
+    //  what makes deleting the shipped character a real deletion rather than
+    //  something that comes back next launch.
+    {
+        juce::Array<juce::File> existing;
+        dir.findChildFiles (existing, juce::File::findDirectories, false);
+
+        if (! existing.isEmpty())
+            return;
+    }
+
+    writeCharacterPack (dir.getChildFile (osui::mascot::kDefaultPackName));
+}
+
+bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
     if (vital == nullptr)
         return failImport ("engine not ready");
     if (f == juce::File())
@@ -1117,9 +2196,20 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
     {
         if (! out.getParentDirectory().exists())
             out.getParentDirectory().createDirectory();
+
+        // The rename has to happen *before* the state is serialised: preset_name
+        // is one of the fields stateToString() writes, so setting it afterwards
+        // stamps the document with whatever preset was loaded when it was saved.
+        // That is how the first save used to land in the library under the
+        // previous preset's name - and why the menu then showed two entries with
+        // one name.  If the write fails, put the name back: a name with no file
+        // behind it is worse than the old one.
+        const juce::String previous = vital->getPresetName();
+        vital->setPresetName (out.getFileNameWithoutExtension());
         ok = out.replaceWithText (vital->stateToString());
-        if (ok)
-            vital->setPresetName (out.getFileNameWithoutExtension());
+
+        if (! ok)
+            vital->setPresetName (previous);
     }
     else
     {
@@ -1129,15 +2219,23 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f)
     if (! ok)
         return failImport ("could not write " + out.getFileName());
 
+    // A saved preset is a new file in the library, and the browser is usually
+    // opened right after saving.  Nothing else in this change can see a file
+    // appear inside an unchanged root, so this is the one place that says so.
+    invalidatePresetLibraryCache();
+
     lastPresetDir = out.getParentDirectory();
     lastImportOk = true;
-    lastImportMessage = "saved  " + out.getFileName();
+    // savePreset has just named the preset after this file (see the
+    // setPresetName above), so the name is in the field already. The one word
+    // left here is the verb - it is the only thing the field cannot say.
+    lastImportMessage = "saved";
     refreshGui();
     return true;
 }
 
-juce::String ErraSynthAudioProcessor::loadGeneratedSample (const juce::File& wav,
-                                                           const juce::String& name)
+juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
+                                                      const juce::String& name)
 {
     if (vital == nullptr)
         return "the engine is not ready";
@@ -1178,6 +2276,13 @@ juce::String ErraSynthAudioProcessor::loadGeneratedSample (const juce::File& wav
         sample->loadSample (buffer.getReadPointer (0), length, (int) reader->sampleRate);
 
     sample->setName (name.toStdString());
+    // A different file is a different file, and the edit describes the one it
+    // was made on. The edit now travels inside the sample (vital::Sample) so a
+    // preset can carry a trim, which means a plain load has to clear it here:
+    // without this the previous sample's handles would sit over the new one -
+    // the reset the editor used to do, moved to the only place that knows a
+    // *new file* arrived rather than that *a different path* was read.
+    sample->setEdit (vital::Sample::Edit());
     // Remembering the file is what lets a later save or a browsed-again sample
     // point at it; the sample editor does the same after its own load.
     sample->setLastBrowsedFile (wav.getFullPathName().toStdString());
@@ -1540,6 +2645,11 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 {
     juce::ScopedNoDenormals noDenormals;
 
+    // One relaxed add per block.  The stall watchdog reports this counter next
+    // to its thread table, so "the audio thread is gone" stops looking like
+    // "the audio thread is alive and the message thread is still waiting".
+    erratrace::countAudioBlock();
+
     if (vital == nullptr || ! vitalInitialised)
     {
         buffer.clear();
@@ -1564,10 +2674,19 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
             if (bpm.hasValue() && *bpm > 0.0)
             {
                 vital->getEngine()->setBpm ((vital::mono_float) *bpm);
+                uiBpm_.store (*bpm, std::memory_order_relaxed);
                 if (position->getIsPlaying())
                     if (auto ppq = position->getPpqPosition())
                         lastSecondsTime = *ppq * 60.0 / *bpm;
             }
+
+            // The song position is read whether or not the transport is rolling.
+            // A stopped host still reports where the playhead sits, and the
+            // mascot tells playing from stopped by watching this number move -
+            // which it could not do from a value it only ever received while the
+            // value was already moving. See uiPpq().
+            if (auto ppq = position->getPpqPosition())
+                uiPpq_.store (*ppq, std::memory_order_relaxed);
         }
     }
 
@@ -1592,9 +2711,304 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         lastSecondsTime += numSamples * sampleTime;
         offset += numSamples;
     }
+
+    // The REC page's tap: the finished block, once the engine has written all of
+    // it. Read-only, and the last thing this function does - so what gets
+    // recorded is what the synth actually output rather than an intermediate of
+    // it, and no channel index moves, which is why the VST3 and VST builds
+    // behave exactly as they did before this line existed.
+    //
+    // Nothing is copied unless a take is running, and the copy is a plain
+    // loop over a preallocated buffer - no allocation, no lock and no file on
+    // this thread. See TakeRecorder.h.
+    recorder_.write (buffer.getArrayOfReadPointers(),
+                     juce::jmin (numChannels, buffer.getNumChannels()),
+                     totalSamples);
 }
 
 // ================= host state =================
+//
+//  The blob is two length-prefixed strings: the engine state first, exactly what
+//  this used to write, then the user module rack.  JUCE's writeString carries a
+//  length, so a project saved before the rack existed reads back as (state,
+//  empty) and behaves exactly as it did - the empty second string is the signal,
+//  no version probe needed.
+namespace
+{
+    // Fixed shape, exactly one field that can hold a quote or a backslash (a
+    // path), and mini_json.h parses but does not write - so a small hand-rolled
+    // emitter rather than a general one.
+    void appendJsonString (juce::String& out, const juce::String& s)
+    {
+        out << '"';
+        for (auto c : s)
+        {
+            if (c == '"' || c == '\\')  out << '\\' << c;
+            else if (c == '\n')         out << "\\n";
+            else if (c == '\r')         out << "\\r";
+            else if (c == '\t')         out << "\\t";
+            else                        out << c;
+        }
+        out << '"';
+    }
+}
+
+juce::String ErraSynthAudioProcessor::userModulesToJson() const
+{
+    auto* chain = getUserModuleChain();
+    if (chain == nullptr)
+        return {};
+
+    juce::String out ("{\"version\":1,\"modules\":[");
+    bool firstModule = true;
+
+    for (auto& entry : chain->modules())
+    {
+        auto* host = entry.second;
+        // Loaded straight from bytes with no file behind it: there is nothing a
+        // project could point back at, so it is not saved.
+        if (host == nullptr || host->sourcePath().empty())
+            continue;
+
+        if (! firstModule) out << ',';
+        firstModule = false;
+
+        out << "{\"path\":";
+        // Forward slashes: a backslash would need escaping, and Windows accepts
+        // either separator when the path is read back.
+        appendJsonString (out, juce::String (host->sourcePath()).replaceCharacter ('\\', '/'));
+        out << ",\"name\":";
+        appendJsonString (out, juce::String (host->info().name));
+        out << ",\"params\":{";
+
+        bool firstParam = true;
+        for (int i = 0; i < host->numParameters(); ++i)
+        {
+            const auto& p = host->parameterInfo (i);
+            if (p.address.empty())
+                continue;
+            if (! firstParam) out << ',';
+            firstParam = false;
+            // Keyed by address, never by index: an index is a byte offset into
+            // the DSP struct and moves whenever the module is recompiled.
+            appendJsonString (out, juce::String (p.address));
+            out << ':' << juce::String (host->pendingValue (i), 6);
+        }
+        out << "}}";
+    }
+
+    out << "]}";
+    return out;
+}
+
+void ErraSynthAudioProcessor::userModulesFromJson (const juce::String& json)
+{
+    // A project states its whole rack, so this call restates the list of things
+    // it could not find as well: entries from the previously loaded project must
+    // not survive into this one.
+    {
+        const juce::ScopedLock sl (missingModulesLock);
+        missingModules.clear();
+    }
+
+    if (json.isEmpty())
+        return;   // a project saved before the rack existed
+
+    auto* chain = getUserModuleChain();
+    if (chain == nullptr)
+        return;   // engine not up yet: nothing to attach modules to
+
+    minijson::Value root;
+    std::string err;
+    if (! minijson::parse (json.toStdString(), root, &err) || ! root.isObj())
+    {
+        traceImport ("user modules: state JSON did not parse, rack left empty");
+        return;
+    }
+
+    const minijson::Value* modules = root.find ("modules");
+    if (modules == nullptr || ! modules->isArr())
+        return;
+
+    // Everything the project asked for and did not get, with enough of the claim
+    // kept to offer it back: where it was, what it was called, and the knob
+    // values, keyed by address so they stay meaningful across a recompile.
+    auto remember = [this] (const minijson::Value& mod, const juce::String& path,
+                            const juce::String& reason)
+    {
+        MissingUserModule m;
+        m.path   = path;
+        m.name   = juce::String (mod.strOr ("name", ""));
+        if (m.name.isEmpty())
+            m.name = juce::File (path).getFileNameWithoutExtension();
+        m.reason = reason;
+
+        if (const minijson::Value* params = mod.find ("params"))
+            if (params->isObj())
+                for (const auto& kv : params->fields)
+                    if (kv.second != nullptr && kv.second->isNum())
+                        m.params.emplace_back (juce::String (kv.first), (float) kv.second->number);
+
+        const juce::ScopedLock sl (missingModulesLock);
+        missingModules.push_back (std::move (m));
+    };
+
+    int restored = 0, missing = 0;
+
+    for (const auto& mod : modules->items)
+    {
+        if (mod == nullptr || ! mod->isObj())
+            continue;
+
+        const juce::String path (mod->strOr ("path", ""));
+        if (path.isEmpty())
+            continue;
+
+        juce::File wasm (path);
+        juce::File meta (wasm.withFileExtension ("json"));
+
+        // A module the user moved or deleted must not stop the project from
+        // opening - the rest of the rack still comes back.  But "moved" and
+        // "deleted" are worth telling apart before writing it off: the layout is
+        // a rule (a module called X lives at <Modules>/X/X.wasm), so when the
+        // recorded path is gone, ask the rule.  A project file records an
+        // absolute path, so reorganising the folder used to mean re-pointing
+        // every project by hand - which is exactly the chore that stops people
+        // from reorganising.
+        if (! wasm.existsAsFile() || ! meta.existsAsFile())
+        {
+            const juce::File found = findUserModuleByName (wasm.getFileNameWithoutExtension());
+            if (found != juce::File() && found.withFileExtension ("json").existsAsFile())
+            {
+                wasm = found;
+                meta = found.withFileExtension ("json");
+                traceImport ("user modules: relocated " + path + " -> "
+                             + found.getFullPathName());
+            }
+        }
+
+        if (! wasm.existsAsFile() || ! meta.existsAsFile())
+        {
+            ++missing;
+            remember (*mod, path, "file not found");
+            traceImport ("user modules: missing " + path);
+            continue;
+        }
+
+        auto host = std::make_unique<errasynth::UserModuleHost>();
+        if (! host->loadFromFile (wasm.getFullPathName().toStdString(),
+                                  meta.getFullPathName().toStdString()))
+        {
+            // The file is there but will not load.  Same card either way: from
+            // the user's seat both mean "this slot needs a working module", and
+            // the reason line is what tells the two apart.
+            ++missing;
+            remember (*mod, path, juce::String (host->lastError()));
+            traceImport ("user modules: load failed " + path + " - "
+                         + juce::String (host->lastError()));
+            continue;
+        }
+
+        if (const minijson::Value* params = mod->find ("params"))
+            if (params->isObj())
+                for (const auto& kv : params->fields)
+                    if (kv.second != nullptr && kv.second->isNum())
+                        host->setParameterByName (kv.first, (float) kv.second->number);
+
+        if (chain->addModule (std::move (host)) >= 0)
+            ++restored;
+    }
+
+    if (restored > 0 || missing > 0)
+        traceImport ("user modules: restored " + juce::String (restored)
+                     + ", missing " + juce::String (missing));
+}
+
+std::vector<ErraSynthAudioProcessor::MissingUserModule>
+ErraSynthAudioProcessor::missingUserModules() const
+{
+    const juce::ScopedLock sl (missingModulesLock);
+    return missingModules;
+}
+
+void ErraSynthAudioProcessor::discardMissingUserModule (const juce::String& path)
+{
+    const juce::ScopedLock sl (missingModulesLock);
+    for (auto it = missingModules.begin(); it != missingModules.end(); ++it)
+        if (it->path == path)
+        {
+            missingModules.erase (it);
+            return;
+        }
+}
+
+juce::String ErraSynthAudioProcessor::relocateMissingUserModule (const juce::String& path,
+                                                                 const juce::File& wasm)
+{
+    auto* chain = getUserModuleChain();
+    if (chain == nullptr)
+        return "engine not ready - cannot relocate yet";
+
+    if (! wasm.existsAsFile())
+        return "missing: " + wasm.getFileName();
+
+    const juce::File meta = wasm.withFileExtension ("json");
+    if (! meta.existsAsFile())
+        return "missing metadata: " + meta.getFileName();
+
+    // Take the claim out under the lock, but build the new module outside it -
+    // wasmtime instantiation is slow, and the UI's timer reads this list.
+    MissingUserModule claim;
+    {
+        const juce::ScopedLock sl (missingModulesLock);
+        bool found = false;
+        for (const auto& m : missingModules)
+            if (m.path == path)
+            {
+                claim = m;
+                found = true;
+                break;
+            }
+        if (! found)
+            return "no such missing module";
+    }
+
+    auto host = std::make_unique<errasynth::UserModuleHost>();
+    if (! host->loadFromFile (wasm.getFullPathName().toStdString(),
+                              meta.getFullPathName().toStdString()))
+        return "load failed: " + juce::String (host->lastError());
+
+    // The replacement is usually a different build of the same module but not
+    // always the same module.  Apply by address, count what took, and say so:
+    // "5/5 restored" and "0/5 restored" are different outcomes and a silent
+    // success for the second one is how a wrong file goes unnoticed.
+    int applied = 0;
+    for (const auto& kv : claim.params)
+        if (host->setParameterByName (kv.first.toStdString(), kv.second))
+            ++applied;
+
+    const int id = chain->addModule (std::move (host));
+    if (id < 0)
+        return "add failed: " + juce::String (chain->lastError());
+
+    {
+        const juce::ScopedLock sl (missingModulesLock);
+        for (auto it = missingModules.begin(); it != missingModules.end(); ++it)
+            if (it->path == path)
+            {
+                missingModules.erase (it);
+                break;
+            }
+    }
+
+    traceImport ("user modules: relocated " + path + " -> " + wasm.getFullPathName());
+
+    juce::String report = "relocated to " + wasm.getFileName();
+    if (! claim.params.empty())
+        report << " - " << applied << "/" << (int) claim.params.size() << " settings restored";
+    return report;
+}
+
 void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (vital == nullptr)
@@ -1606,6 +3020,7 @@ void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     {
         juce::MemoryOutputStream stream (destData, false);
         stream.writeString (vital->stateToString());
+        stream.writeString (userModulesToJson());
     }
     catch (...)
     {
@@ -1618,16 +3033,32 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
         return;
 
     juce::MemoryInputStream stream (data, (size_t) sizeInBytes, false);
-    const juce::String text = stream.readEntireStreamAsString();
+
+    // readString() twice, not readEntireStreamAsString(): the blob now carries a
+    // second length-prefixed string, and handing the engine the state with JSON
+    // stuck to the end would fail its own parse.
+    const juce::String text    = stream.readString();
+    const juce::String modules = stream.readString();
 
     inPresetLoad = true;
     vital->pauseProcessing (true);
+
+    // Rebuild rather than merge, and do it inside the pause: clear() drops the
+    // hosts outright, which its contract allows only once audio has stopped -
+    // and the pause is the one place that can be promised.
+    if (auto* chain = getUserModuleChain())
+        chain->clear();
+
     const bool ok = vital->loadStateFromString (text);
     vital->pauseProcessing (false);
     inPresetLoad = false;
 
     if (ok)
+    {
+        attachUserModuleChain();   // idempotent; covers a load before the first prepare
+        userModulesFromJson (modules);
         refreshGui();
+    }
 }
 
 const juce::String ErraSynthAudioProcessor::getProgramName (int)

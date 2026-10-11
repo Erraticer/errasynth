@@ -1,6 +1,8 @@
 #include "PluginEditor.h"
+#include "ErraTrace.h"               // which teardown step froze the host
 #include "default_look_and_feel.h"
 #include "load_save.h"
+#include "ui/ErraSynthTheme.h"       // the shared palette: the strip is furniture, not a module
 
 #include <cstdlib>
 
@@ -8,11 +10,21 @@
 // ================= toolbar =================
 namespace
 {
-    // Vital's skin colours, so the strip reads as part of the same instrument
-    const juce::Colour kBarBg     { 0xff2c3033 };
-    const juce::Colour kBarText   { 0xffdfdfdf };
-    const juce::Colour kBarAccent { 0xff1de9b6 };
-    const juce::Colour kBarBad    { 0xffff8180 };
+    // The strip is furniture, not a module, so it takes the palette instead of
+    // owning colours. These four names are roles *inside the bar* - which of the
+    // palette's colours plays "background", "text", "accent" and "bad" in this
+    // one component - and the values behind them are the skin's. They used to be
+    // Vital's skin values copied in as literals, which says the same thing with
+    // no way to reskin it.
+    //
+    // The "bad" red is the palette's filter tip (0xffff8180). The palette has no
+    // error red of its own yet, and this toolbar only exists in the official-UI
+    // build, so borrowing the red that is already there beats inventing a key
+    // used by one label. Give it its own key when a second caller wants one.
+    const juce::Colour kBarBg     { oslaf::kTextBg };
+    const juce::Colour kBarText   { oslaf::kHeadingText };
+    const juce::Colour kBarAccent { oslaf::kOsc };
+    const juce::Colour kBarBad    { oslaf::kFilter2 };
 }
 
 ErraSynthToolbar::ErraSynthToolbar (ErraSynthAudioProcessor& p) : proc_ (p)
@@ -182,8 +194,12 @@ ErraSynthAudioProcessorEditor::ErraSynthAudioProcessorEditor (ErraSynthAudioProc
 
 ErraSynthAudioProcessorEditor::~ErraSynthAudioProcessorEditor()
 {
+    ERRA_TRACE ("~ErraSynthAudioProcessorEditor enter");
+
     // drop our reference to the shared look and feel before the children go away
     setLookAndFeel (nullptr);
+
+    ERRA_TRACE ("~ErraSynthAudioProcessorEditor exit");
 }
 
 void ErraSynthAudioProcessorEditor::paint (juce::Graphics& g)

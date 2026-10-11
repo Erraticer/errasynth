@@ -292,7 +292,13 @@ bool UserModuleHost::loadFromFile(const std::string& wasm_path, const std::strin
     error_ = "读不到元数据: " + json_path;
     return false;
   }
-  return loadFromBytes(wasm.data(), wasm.size(), std::string(json.begin(), json.end()));
+
+  const bool ok = loadFromBytes(wasm.data(), wasm.size(), std::string(json.begin(), json.end()));
+  // Remember where it came from.  The rack stores the path rather than the
+  // bytes, so this is what lets a saved project bring the module back.
+  if (ok)
+    source_path_ = wasm_path;
+  return ok;
 }
 
 // ---------------------------------------------------------------------------

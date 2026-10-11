@@ -1,0 +1,20 @@
+{
+  "_comment": "站点上出现的每个数字都从这里来。build.py 会把它与 scripts/_acceptance.py 里实际生效的断言交叉核对 —— 对不上就构建失败。",
+
+  "product": "ErraSynth",
+  "version": "0.4.0",
+  "platforms": "Windows 10 / 11 (64-bit)",
+  "platforms_unavailable": "macOS and Linux",
+  "formats": ["Standalone", "VST3", "VST2"],
+  "licence": "GPLv3",
+
+  "controls": {
+    "_comment": "runtime/engine_params 是运行期真值（=_acceptance.py 的 WANT_*）；*_base 是引擎本体基数，各 + module_slots 才是真值。",
+    "runtime": 850,
+    "engine_params": 872,
+    "engine_base": 786,
+    "engine_params_base": 808,
+    "module_slots": 64,
+    "fxp_roundtrip_checks": 22
+  }
+}

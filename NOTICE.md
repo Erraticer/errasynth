@@ -1,0 +1,112 @@
+# NOTICE — third-party components
+
+ErraSynth's own source code is licensed under the **GNU General Public License,
+version 3** (`LICENSE`). This file lists everything else that ends up inside the
+built plugin or is shipped alongside it, and where each licence text lives.
+
+If you are redistributing a build, ship `LICENSE` and this file with it. The
+release packages made by `pack-release.sh` already do that (they carry a
+`licences/` folder with all of the texts below).
+
+---
+
+## 1. The synthesis engine — vital
+
+| | |
+|---|---|
+| Component | Fork of [vital](https://github.com/mtytel/vital) (Matt Tytel) |
+| Licence | **GPLv3** |
+| Form in this repo | The fork is distributed as a patch, `patches/vital-errasynth.patch`, applied to a pristine vital checkout — see `scripts/setup-vital.sh`. The engine sources are therefore built from upstream vital plus that patch, both GPLv3. |
+
+vital's own README asks for four things of forks. ErraSynth complies with all
+four: it does not use the name "vital" or its logo in the product, it does not
+redistribute vital's presets or wavetables (there are none in this repo), it
+does not connect to vital.audio's account services, and it is not an iOS build.
+
+## 2. Application framework — JUCE
+
+| | |
+|---|---|
+| Component | JUCE **8.0.6** |
+| Licence | **AGPLv3**, or a commercial JUCE licence |
+| Text | `../JUCE/LICENSE.md` (in the source tree) and `licences/JUCE-AGPLv3.md` (in a release) |
+
+JUCE 8 changed from the GPLv3 (JUCE 7) to the **AGPLv3**. Because this project
+links JUCE's AGPLv3 code with GPLv3 code, GPLv3 §13 applies to the combined
+work: **anyone who offers ErraSynth to users over a network must offer those
+users the source code.** Running the plugin or the standalone locally does not
+trigger this. Building from source with a commercial JUCE licence instead of the
+AGPLv3 removes the obligation.
+
+`JUCE/LICENSE.md` also lists JUCE's 18 bundled dependencies with their licences;
+it is copied into release packages unchanged rather than summarised here.
+
+## 3. Bundled libraries
+
+| Component | Licence | Text |
+|---|---|---|
+| **zstd** (decompressor only) | Simplified BSD | `Source/third_party/zstd/LICENSE`, `.../ZSTD_LICENSE` |
+| **wasmtime 49.0.1** (C API, linked statically) | Apache-2.0 WITH LLVM-exception | `third_party/wasmtime/LICENSE` |
+| **Microsoft Visual C++ Runtime** (3 DLLs, shipped beside each binary) | Microsoft Visual Studio licence terms (redistributable) | — |
+
+wasmtime's static library is not committed (`.gitignore` excludes `*.lib`); see
+`third_party/wasmtime/README.md` for the exact upstream release and how to fetch
+it.
+
+The MSVC runtime is the one component here that is **not** compiled in. The
+binaries link the CRT dynamically, so they import `MSVCP140.dll`,
+`VCRUNTIME140.dll` and `VCRUNTIME140_1.dll`. A release carries those three beside
+each binary — in all three format folders — so the package runs on a machine that
+has never had a Visual C++ redistributable installed. Without them the plugin
+fails to load and the host reports nothing that points at the cause, which is why
+they are shipped rather than left to the user to obtain.
+
+They are copied from Visual Studio's own `VC/Redist/MSVC/<ver>/x64/
+Microsoft.VC143.CRT` folder by `pack-release.sh`, which refuses to pack without
+it — not from `System32`, whose copies arrived with whatever other installer last
+put them there and carry no licence to pass on.
+
+Redistribution is permitted by the Visual Studio licence terms: the DLLs may
+travel with an application built using Visual Studio and may not be distributed
+or sold on their own. They ship unmodified, beside the binaries that need them,
+and are not offered separately — which is what those terms describe. No separate
+licence text has to accompany them.
+
+## 4. Fonts
+
+The five interface fonts are **not** covered by ErraSynth's GPLv3 grant; each
+stays under its own licence, and both licences require the text to travel with
+the font — including when the font is embedded in a binary, which is the case
+here (they are compiled in through `juce_add_binary_data`).
+
+| File | Family | Licence | Text |
+|---|---|---|---|
+| `DroidSansMono.ttf` | Droid Sans Mono Regular | **Apache License 2.0** | `resources/fonts/Apache-2.0.txt` |
+| `Lato-Light.ttf`, `Lato-Regular.ttf` | Lato (Reserved Font Name "Lato") | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
+| `Montserrat-Light.otf`, `Montserrat-Regular.ttf` | Montserrat | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
+
+Copyright notices, per-font licence strings and md5s are recorded in
+`resources/fonts/README.md`.
+
+## 5. Preset-import parameter tables
+
+`Source/SerumTables.h` carries the Serum parameter names used by the preset
+importer. Those tables were **transplanted from the serum2vital project (GPLv3,
+Ben Tesser)** — they are not extracted from Xfer's binaries. See the header
+comment in that file.
+
+## 6. Trademarks
+
+- **vital** is a project by Matt Tytel. ErraSynth is a fork of it and is not
+  affiliated with or endorsed by its author.
+- **Serum** is a trademark of **Xfer Records**. ErraSynth is not affiliated with,
+  endorsed by, or sponsored by Xfer Records. Its preset importer reads the file
+  formats those products write, in order to interoperate with them.
+- **JUCE** is a trademark of Raw Material Software Limited.
+
+## 7. Not in this repository
+
+- **VST2 SDK headers.** Steinberg's licence forbids redistributing them, so they
+  are not committed; a VST2 build needs the user to supply them (see `README.md`).
+- **VST3 SDK** is vendored inside JUCE, under the GPLv3 / Steinberg proprietary
+  dual licence.

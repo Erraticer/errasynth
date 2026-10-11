@@ -1,0 +1,1090 @@
+#pragma once
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <array>
+#include <cstdint>
+
+// ============================================================================
+//  The skin layer: every colour in the editor, behind a runtime table.
+//
+//  Before this file, `oslaf::kBodyText` and its 71 siblings were `const
+//  juce::Colour` objects - compile-time values with no address a running program
+//  could change. A skin therefore could not exist: recolouring the editor meant
+//  recompiling it.
+//
+//  Each one is now a four-byte handle (`ThemeColour`) holding only a slot id.
+//  The 658 call sites do not change: `ThemeColour` converts to `juce::Colour`
+//  when it is used, and forwards the four methods the tree actually calls on a
+//  colour - `withAlpha` / `withMultipliedAlpha` / `brighter` / `darker`. That
+//  list is measured, not assumed: a grep over Source/ finds those four and
+//  nothing else (docs/SKIN_FORMAT.md 2.2).
+//
+//  Two consequences are the whole point, so they are stated rather than implied:
+//
+//   * With no skin loaded the table holds exactly the values that used to be
+//     hard coded, so the editor paints pixel-for-pixel what it always painted.
+//     The default look is not "similar to" the old one, it is the old one.
+//   * A slot id is a literal type, so the constants in ErraSynthTheme.h still
+//     initialise statically, in any order - no static-init-order trap. The
+//     lookup happens at the moment the colour is used, never at load.
+//
+//  This file also carries the *shape* half of a skin: corner radius, and the
+//  two-tone soft shading that makes a surface read as raised or pressed.
+//  Colour alone cannot draw neumorphism - that style is a lighting model, not a
+//  palette - so the shape parameters live next to the colours and travel with
+//  the same file.
+// ============================================================================
+namespace ostheme
+{
+    // ------------------------------------------------------------------------
+    //  The 58 colour slots.
+    //
+    //  Order is load-bearing: the ids are what a skin file's keys resolve to, so
+    //  inserting one in the middle would silently re-point every later key.
+    //  Append at the end and bump nothing; the file format is keyed by *name*,
+    //  not by index, so a reorder would only break code, never a user's skin.
+    //
+    //  Counted: 12 palette + 12 editor + 17 accent pairs. The 17 pairs are 34
+    //  slots, so 12 + 12 + 34 = 58.
+    // ------------------------------------------------------------------------
+    enum class ColorId : std::uint32_t
+    {
+        // palette - the instrument's base colours (oslaf in the old code)
+        background, widgetBg, headingBg, body, bodyText, headingText, border,
+        textBg, rotaryBody, rotaryBorder, hand, arcUnselect,
+
+        // editor - things only the editor paints (osui in the old code)
+        pageBg, offText, danger, fieldBg, fieldBgDeep, plotBg,
+        minor, warning, remove, keyWhite, keyBlack, keyLabel,
+
+        // accents - one pair per module or engine view. `base` paints the
+        // thing, `tip` is the far stop of any gradient through it.
+        accentOsc,     accentOsc2,
+        accentEnv,     accentEnv2,
+        accentFilter,  accentFilter2,
+        accentFx,      accentFx2,
+        accentReverb,  accentReverb2,
+        accentDelay,   accentDelay2,
+        accentVoice,   accentVoice2,
+        accentLfo,     accentLfo2,
+        accentRandom,  accentRandom2,
+        accentMatrix,  accentMatrix2,
+        accentDistort, accentDistort2,
+        accentEq,      accentEq2,
+        accentComp,    accentComp2,
+        accentChorus,  accentChorus2,
+        accentPhaser,  accentPhaser2,
+        accentShift,   accentShift2,
+        accentEngine,  accentEngine2,
+
+        count
+    };
+
+    constexpr std::size_t kColorCount = (std::size_t) ColorId::count;
+
+    // The slot a name maps to, and back. Kept here so the parser and any future
+    // skin generator cannot disagree about spelling.
+    struct KeySlot
+    {
+        const char* section;   // "palette" | "editor" | "accents"
+        const char* key;       // the key inside that section
+        ColorId     id;
+        bool        isAccent;  // true => the value is a 2-string array
+    };
+
+    inline const KeySlot* keySlots (int& countOut)
+    {
+        static const KeySlot kSlots[] =
+        {
+            { "palette", "background",   ColorId::background,   false },
+            { "palette", "widgetBg",     ColorId::widgetBg,     false },
+            { "palette", "headingBg",    ColorId::headingBg,    false },
+            { "palette", "body",         ColorId::body,         false },
+            { "palette", "bodyText",     ColorId::bodyText,     false },
+            { "palette", "headingText",  ColorId::headingText,  false },
+            { "palette", "border",       ColorId::border,       false },
+            { "palette", "textBg",       ColorId::textBg,       false },
+            { "palette", "rotaryBody",   ColorId::rotaryBody,   false },
+            { "palette", "rotaryBorder", ColorId::rotaryBorder, false },
+            { "palette", "hand",         ColorId::hand,         false },
+            { "palette", "arcUnselect",  ColorId::arcUnselect,  false },
+
+            { "editor",  "pageBg",       ColorId::pageBg,       false },
+            { "editor",  "offText",      ColorId::offText,      false },
+            { "editor",  "danger",       ColorId::danger,       false },
+            { "editor",  "fieldBg",      ColorId::fieldBg,      false },
+            { "editor",  "fieldBgDeep",  ColorId::fieldBgDeep,  false },
+            { "editor",  "plotBg",       ColorId::plotBg,       false },
+            { "editor",  "minor",        ColorId::minor,        false },
+            { "editor",  "warning",      ColorId::warning,      false },
+            { "editor",  "remove",       ColorId::remove,       false },
+            { "editor",  "keyWhite",     ColorId::keyWhite,     false },
+            { "editor",  "keyBlack",     ColorId::keyBlack,     false },
+            { "editor",  "keyLabel",     ColorId::keyLabel,     false },
+
+            { "accents", "osc",     ColorId::accentOsc,     true },
+            { "accents", "env",     ColorId::accentEnv,     true },
+            { "accents", "filter",  ColorId::accentFilter,  true },
+            { "accents", "fx",      ColorId::accentFx,      true },
+            { "accents", "reverb",  ColorId::accentReverb,  true },
+            { "accents", "delay",   ColorId::accentDelay,   true },
+            { "accents", "voice",   ColorId::accentVoice,   true },
+            { "accents", "lfo",     ColorId::accentLfo,     true },
+            { "accents", "random",  ColorId::accentRandom,  true },
+            { "accents", "matrix",  ColorId::accentMatrix,  true },
+            { "accents", "distort", ColorId::accentDistort, true },
+            { "accents", "eq",      ColorId::accentEq,      true },
+            { "accents", "comp",    ColorId::accentComp,    true },
+            { "accents", "chorus",  ColorId::accentChorus,  true },
+            { "accents", "phaser",  ColorId::accentPhaser,  true },
+            { "accents", "shift",   ColorId::accentShift,   true },
+            { "accents", "engine",  ColorId::accentEngine,  true },
+        };
+        countOut = (int) (sizeof (kSlots) / sizeof (kSlots[0]));
+        return kSlots;
+    }
+
+    // ------------------------------------------------------------------------
+    //  Sections: the same skin, per region.
+    //
+    //  A slot without a section is one value for the whole window. That is what
+    //  a palette is, and it is not what a *style* is: "the dock is sunk into the
+    //  page while the cards float on top of it" cannot be said with 58 global
+    //  colours. `sections` says it per region, and it is the axis the format
+    //  grows along (docs/SKIN_ECOSYSTEM.md D2) - never a new flat key.
+    //
+    //  Granularity is the *region*, on purpose. Per-module already exists: the
+    //  17 accent pairs each address one module. What was missing is "this whole
+    //  block looks different", and 30 module-level sections would buy no new
+    //  ability while adding a key to maintain every time the engine grows.
+    //  `plots` is the one non-region entry: it is a drawing *layer* (EngineView
+    //  is the single exit for every plot in the editor), and a layer nests
+    //  inside a region, so scopes compose instead of competing.
+    //
+    //  ⚠ THE ONE THING THAT MAKES THIS WORK, AND THE ONE THAT DOES NOT.
+    //  JUCE paints a component's own paint() and *then* its children, so a scope
+    //  opened in a container's paint() is closed before any child paints:
+    //  wrapping a page in a scope does nothing for the page's contents. A scope
+    //  therefore has to be opened by whatever is actually drawing, and the
+    //  section has to be derivable *from that component* - which is what
+    //  sectionOf() below is for: it walks up the parent chain to the nearest
+    //  tagged ancestor. Containers are tagged once where the structure is known
+    //  (ErraSynthEditor), leaves open a scope from themselves, and the
+    //  LookAndFeel does it for every widget it is asked to draw, which is what
+    //  covers all the gadgets inside a region.
+    // ------------------------------------------------------------------------
+    enum class SectionId : std::uint32_t
+    {
+        none = 0,   // no scope open: the global table is the answer
+        bar,        // the preset bar
+        tabs,       // the tab strip
+        osc, sample, fx, matrix, modules, ai, rec,   // the seven self-drawn pages
+        dock,       // the standing modulation-source dock
+        keyboard,   // the MIDI keyboard
+        plots,       // the plot layer: every EngineView plate, wherever it sits
+        count
+    };
+
+    constexpr std::size_t kSectionCount = (std::size_t) SectionId::count;
+
+    // The name a skin file uses for a section. Same spelling rule as the colour
+    // keys: short, lowercase, semantic.
+    struct SectionKey { const char* key; SectionId id; };
+
+    inline const SectionKey* sectionKeys (int& countOut)
+    {
+        static const SectionKey kKeys[] =
+        {
+            { "bar",      SectionId::bar      },
+            { "tabs",     SectionId::tabs     },
+            { "osc",      SectionId::osc      },
+            { "sample",   SectionId::sample   },
+            { "fx",       SectionId::fx       },
+            { "matrix",   SectionId::matrix   },
+            { "modules",  SectionId::modules  },
+            { "ai",       SectionId::ai       },
+            { "rec",      SectionId::rec      },
+            { "dock",     SectionId::dock     },
+            { "keyboard", SectionId::keyboard },
+            { "plots",    SectionId::plots    },
+        };
+        countOut = (int) (sizeof (kKeys) / sizeof (kKeys[0]));
+        return kKeys;
+    }
+
+    // `count` means "no such section" - the loader counts those and carries on
+    // rather than refusing the file, so a skin written for a later version does
+    // not lose the parts this version does understand.
+    inline SectionId sectionIdFromKey (const juce::String& key)
+    {
+        int n = 0;
+        const auto* keys = sectionKeys (n);
+        for (int i = 0; i < n; ++i)
+            if (key.equalsIgnoreCase (keys[i].key))
+                return keys[i].id;
+        return SectionId::count;
+    }
+
+    // Back again, for the writer. Empty for `none` / out of range, which is what
+    // a caller should treat as "no such section" rather than as a name.
+    inline const char* sectionKeyFor (SectionId id)
+    {
+        int n = 0;
+        const auto* keys = sectionKeys (n);
+        for (int i = 0; i < n; ++i)
+            if (keys[i].id == id)
+                return keys[i].key;
+        return "";
+    }
+
+    // The section a component belongs to: its own tag if it has one, otherwise
+    // the nearest tagged ancestor. A tag is a component property, so it survives
+    // reparenting and costs one small-integer lookup per level.
+    inline SectionId sectionOf (const juce::Component& c)
+    {
+        for (const juce::Component* p = &c; p != nullptr; p = p->getParentComponent())
+        {
+            const int id = (int) p->getProperties().getWithDefault ("erraSection",
+                                                                    (int) SectionId::none);
+            if (id > (int) SectionId::none && id < (int) SectionId::count)
+                return (SectionId) id;
+        }
+        return SectionId::none;
+    }
+
+    inline void tagSection (juce::Component& c, SectionId s)
+    {
+        c.getProperties().set ("erraSection", (int) s);
+    }
+
+    // Which section is being painted right now.
+    //
+    // One ambient rather than a parameter, for the same reason the colour
+    // slots are handles: `ThemeColour` converts to a colour at 658 call sites,
+    // and none of them can be asked to pass a section through. A plain global
+    // rather than thread_local because only the message thread paints, and the
+    // audio thread never reads a colour.
+    inline SectionId& currentSection_()
+    {
+        static SectionId s = SectionId::none;
+        return s;
+    }
+    inline SectionId currentSection() { return currentSection_(); }
+
+    // RAII. Constructed either from an id or from the component being drawn
+    // (the common case), and it restores whatever was there before, so the
+    // innermost scope wins and sibling regions cannot leak into each other.
+    struct SectionScope
+    {
+        explicit SectionScope (SectionId s)
+            : prev_ (currentSection_()) { currentSection_() = s; }
+
+        // A section that is not ours leaves the ambient alone rather than
+        // clearing it: an untagged component inside a tagged region is still
+        // part of that region, and clearing would silently drop it back to the
+        // global table.
+        explicit SectionScope (const juce::Component& c)
+            : prev_ (currentSection_())
+        {
+            const auto s = sectionOf (c);
+            if (s != SectionId::none)
+                currentSection_() = s;
+        }
+
+        ~SectionScope() { currentSection_() = prev_; }
+
+        SectionScope (const SectionScope&) = delete;
+        SectionScope& operator= (const SectionScope&) = delete;
+
+    private:
+        SectionId prev_;
+    };
+
+    // ------------------------------------------------------------------------
+    //  Shape half of a skin.
+    //
+    //  `neu` selects the neumorphic lighting model: surfaces are shaded with a
+    //  light source at the top-left instead of being outlined, and depth is
+    //  carried by two soft shadows rather than by borders. Everything else is
+    //  geometry the drawing code reads instead of hard coding.
+    //
+    //  Defaults are "exactly today": flat, radius 5 (the literal every call site
+    //  passes to fillRoundedRectangle right now), shading off.
+    // ------------------------------------------------------------------------
+    struct StyleParams
+    {
+        bool         neu        = false;
+        float        radius     = 5.0f;         // panels and controls
+        float        shadow     = 7.0f;         // soft-shading layers
+        juce::Colour neuLight   { 0xffffffff }; // the light source, top-left
+        juce::Colour neuDark    { 0xffb9c3d1 }; // the shadow, bottom-right
+        // How far the light sits from straight-on. 0 = pure vertical lighting
+        // (shadow directly under), 1 = a 45-degree key light. The reference art
+        // is a soft 45 from the top left, which is why the default is not 0.
+        float        lightBias  = 1.0f;
+        // How dark the shading is, as a multiplier on the primitives' own peak
+        // alpha. Separate from `shadow`, which is how *far* it spreads: a crisp
+        // shadow and a soft one are different decisions, and the reference art
+        // is a deep shadow over a short distance, which no combination of
+        // radius and colour can express on its own.
+        //
+        // It is a skin field rather than a constant in NeuStyle.h because
+        // getting it right is a matter of looking at it. Measured against the
+        // reference: at 1.0 a card's edge shaded to 215 against a 240 surface
+        // (delta 25) where the reference reads 137 against 224 (delta 87) - so
+        // the useful range is around 1 to 4, and tuning it costs a JSON edit
+        // instead of a rebuild.
+        float        depth      = 1.0f;
+    };
+
+    // The global shape, and the only mutable one: the parser writes here.
+    inline StyleParams& baseStyle()
+    {
+        static StyleParams s;
+        return s;
+    }
+
+    // ------------------------------------------------------------------------
+    //  What one section may say.
+    //
+    //  A colour is stored as raw ARGB with **zero meaning "not named"**. That
+    //  sentinel is free rather than invented: colourFromVar() already refuses
+    //  ARGB 0 (a transparent-black surface is not a thing in this editor), so a
+    //  named colour can never collide with "unset".
+    //
+    //  The style is stored as a *whole* StyleParams seeded from the global one
+    //  at load time and then patched with the keys the section named. Resolving
+    //  it once at load rather than per frame is why `style()` can keep returning
+    //  a reference - the primitives call it several times per layer, and a
+    //  rebuilt copy there would be a per-frame allocation of a struct that never
+    //  changes. It also makes the inheritance rule exact: a section that names
+    //  only `radius` keeps the global shape, depth and light.
+    // ------------------------------------------------------------------------
+    struct SectionOverride
+    {
+        std::array<juce::uint32, kColorCount> colours {};   // 0 = not named
+        bool        hasStyle = false;
+        StyleParams style;
+    };
+
+    inline std::array<SectionOverride, kSectionCount>& sections()
+    {
+        static std::array<SectionOverride, kSectionCount> s;
+        return s;
+    }
+
+    // How many sections the loaded skin actually overrides.
+    //
+    // Used by the writer to decide whether the file needs a `sections` block at
+    // all, and by the runtime trace - "the skin is loaded" and "the skin's
+    // sections are loaded" turned out to be two different questions, and the
+    // second one answers "why does the dock look unchanged" without anyone
+    // having to guess which of three files was actually read.
+    inline int sectionsInUse()
+    {
+        int n = 0;
+        for (std::size_t s = 1; s < kSectionCount; ++s)
+        {
+            const auto& o = sections()[s];
+            bool any = o.hasStyle;
+            for (std::size_t c = 0; c < kColorCount && ! any; ++c)
+                if (o.colours[c] != 0)
+                    any = true;
+            n += any ? 1 : 0;
+        }
+        return n;
+    }
+
+    // What the drawing code reads. The section's copy if this section named a
+    // style, else the global one - both live in stable storage, so a reference
+    // is safe to hand out.
+    inline const StyleParams& style()
+    {
+        const auto sec = currentSection();
+        if (sec != SectionId::none)
+        {
+            const auto& o = sections()[(std::size_t) sec];
+            if (o.hasStyle)
+                return o.style;
+        }
+        return baseStyle();
+    }
+
+    // ------------------------------------------------------------------------
+    //  The table itself.
+    //
+    //  A function-local static rather than a namespace-scope one: it is built on
+    //  first use, which is after JUCE's own statics are up, so there is no
+    //  initialisation-order question to reason about.
+    // ------------------------------------------------------------------------
+    inline std::array<juce::Colour, kColorCount> defaultTable()
+    {
+        {
+            std::array<juce::Colour, kColorCount> d {};
+            auto put = [&d] (ColorId id, juce::uint32 argb) { d[(std::size_t) id] = juce::Colour (argb); };
+
+            // ---- palette (verbatim from vital's default.vitalskin) ----
+            put (ColorId::background,   0xff262a2d);
+            put (ColorId::widgetBg,     0xff1d2125);
+            put (ColorId::headingBg,    0xff3e4245);
+            put (ColorId::body,         0xff4c4f52);
+            put (ColorId::bodyText,     0xffd3d6d6);
+            put (ColorId::headingText,  0xffdfdfdf);
+            put (ColorId::border,       0x8fffffff);
+            put (ColorId::textBg,       0xff2c3033);
+            put (ColorId::rotaryBody,   0xff262a2e);
+            put (ColorId::rotaryBorder, 0xff4c4f52);
+            put (ColorId::hand,         0xffffffff);
+            put (ColorId::arcUnselect,  0xff4c4f52);
+
+            // ---- editor ----
+            put (ColorId::pageBg,       0xff202427);
+            put (ColorId::offText,      0xff7b8083);
+            put (ColorId::danger,       0xffff6e6e);
+            put (ColorId::fieldBg,      0xff1b1e21);
+            put (ColorId::fieldBgDeep,  0xff14171a);
+            put (ColorId::plotBg,       0xff181b1e);
+            put (ColorId::minor,        0xffffb74d);
+            put (ColorId::warning,      0xffe8a33d);
+            put (ColorId::remove,       0xffe64a19);
+            put (ColorId::keyWhite,     0xffe6e9ea);
+            put (ColorId::keyBlack,     0xff171a1d);
+            put (ColorId::keyLabel,     0xff5a6066);
+
+            // ---- accents ----
+            put (ColorId::accentOsc,     0xff1de9b6);  put (ColorId::accentOsc2,     0xff40c4ff);
+            put (ColorId::accentEnv,     0xff64ffda);  put (ColorId::accentEnv2,     0xff40c4ff);
+            put (ColorId::accentFilter,  0xffffb74d);  put (ColorId::accentFilter2,  0xffff8180);
+            put (ColorId::accentFx,      0xffffd740);  put (ColorId::accentFx2,      0xffffc900);
+            put (ColorId::accentReverb,  0xff8fa0ff);  put (ColorId::accentReverb2,  0xff8fa0ff);
+            put (ColorId::accentDelay,   0xffff99e9);  put (ColorId::accentDelay2,   0xffff99e9);
+            put (ColorId::accentVoice,   0xffaa88ff);  put (ColorId::accentVoice2,   0xff8464d2);
+            put (ColorId::accentLfo,     0xff4dd0e1);  put (ColorId::accentLfo2,     0xff26c6da);
+            put (ColorId::accentRandom,  0xff9ccc65);  put (ColorId::accentRandom2,  0xff7cb342);
+            put (ColorId::accentMatrix,  0xffba68c8);  put (ColorId::accentMatrix2,  0xff8e24aa);
+            put (ColorId::accentDistort, 0xffef5350);  put (ColorId::accentDistort2, 0xffc62828);
+            put (ColorId::accentEq,      0xff80cbc4);  put (ColorId::accentEq2,      0xff00897b);
+            put (ColorId::accentComp,    0xffa1887f);  put (ColorId::accentComp2,    0xff6d4c41);
+            put (ColorId::accentChorus,  0xff66bb6a);  put (ColorId::accentChorus2,  0xff2e7d32);
+            put (ColorId::accentPhaser,  0xffba68c8);  put (ColorId::accentPhaser2,  0xff7b1fa2);
+            put (ColorId::accentShift,   0xff29b6f6);  put (ColorId::accentShift2,   0xff0277bd);
+            put (ColorId::accentEngine,  0xff7fb6cc);  put (ColorId::accentEngine2,  0xff5a92aa);
+
+            return d;
+        }
+    }
+
+    inline std::array<juce::Colour, kColorCount>& table()
+    {
+        static std::array<juce::Colour, kColorCount> t = defaultTable();
+        return t;
+    }
+
+    // The global value of a slot. Still used where a caller means *this slot*
+    // rather than "the slot as it should be drawn here" - the skin writer and
+    // the designer both do.
+    inline juce::Colour colour (ColorId id) { return table()[(std::size_t) id]; }
+
+    // The value to draw with: the current section's override if it has one, else
+    // the global value. This is what a ThemeColour resolves through, so a paint
+    // function that opens a SectionScope gets its region's colours for free.
+    inline juce::Colour colourFor (ColorId id)
+    {
+        const auto sec = currentSection();
+        if (sec != SectionId::none)
+        {
+            const auto argb = sections()[(std::size_t) sec].colours[(std::size_t) id];
+            if (argb != 0)
+                return juce::Colour (argb);
+        }
+        return table()[(std::size_t) id];
+    }
+
+    // The name of the skin currently in the table, for the UI to echo back.
+    inline juce::String& loadedName_()
+    {
+        static juce::String name ("Default");
+        return name;
+    }
+    inline juce::String loadedName() { return loadedName_(); }
+
+    inline void resetToDefaults()
+    {
+        table() = defaultTable();
+        baseStyle() = StyleParams();
+        // The section overrides are part of the loaded skin, not part of the
+        // table, so they have to be cleared here as well - a skin whose
+        // `sections` survived into the next one would be a skin that leaked.
+        sections() = {};
+        loadedName_() = "Default";
+    }
+
+    // ------------------------------------------------------------------------
+    //  The handle.
+    //
+    //  Deliberately tiny and trivially copyable: it is a member of `Accent`
+    //  (which is copied into a table in accentForName), it initialises at static
+    //  scope, and it must never own anything.
+    // ------------------------------------------------------------------------
+    struct ThemeColour
+    {
+        // A default that names a real slot rather than leaving the id
+        // uninitialised: a handle is copied around as a member of Accent, and a
+        // default-initialised one should land on *some* colour rather than on
+        // whatever bit pattern the stack had.
+        ColorId id = ColorId::background;
+
+        operator juce::Colour() const { return colourFor (id); }
+
+        juce::Colour withAlpha (float a) const              { return colourFor (id).withAlpha (a); }
+        juce::Colour withMultipliedAlpha (float a) const    { return colourFor (id).withMultipliedAlpha (a); }
+        juce::Colour brighter (float a) const               { return colourFor (id).brighter (a); }
+        juce::Colour darker (float a) const                 { return colourFor (id).darker (a); }
+    };
+
+    // ------------------------------------------------------------------------
+    //  Live update: what a widget cached, and how to put it right.
+    //
+    //  A widget that stored a resolved colour at construction holds a copy of
+    //  the table as it was *then*. Repainting cannot fix that, and neither can
+    //  LookAndFeel::refresh() - Component::findColour returns the widget's own
+    //  stored colour and only falls back to the LookAndFeel when it has none
+    //  (measured: 101 such calls, all of them in constructors; the scanner is
+    //  _ws/_skin_cache_scan.py). So the designer needs, for each of them, the
+    //  slot it came from - and that is the whole of `skinColour`: setColour that
+    //  also writes the slot down, in the component's own properties.
+    //
+    //  Properties rather than a registry, for the same reason `erraSection` is a
+    //  property: the record dies with the component. A registry of pointers would
+    //  have to be unwound by hand and would crash on the first widget a rebuild
+    //  forgot to unregister - and this editor rebuilds plenty of children.
+    //
+    //  One property per colour id, prefix `erraSkin.`:
+    //      "erraSkin.<colourId>" = "<slot>"          follow the slot's own alpha
+    //      "erraSkin.<colourId>" = "<slot>:<alpha>"  pin the alpha (withAlpha)
+    //  The two are not the same and must not be merged. `setColour (id, kBodyText)`
+    //  should track the slot's alpha wherever a *later* skin puts it, while
+    //  `kBodyText.withAlpha (0.7f)` deliberately overrides it; recording one
+    //  alpha for both would freeze the first kind at today's skin.
+    //
+    //  A colour that is *computed* - style-dependent (`neu::on() ? a : b`) or
+    //  state-dependent (`bad ? kDanger : kOffText`) - cannot be written down as a
+    //  slot at all. Those components implement SkinAware and recompute instead.
+    // ------------------------------------------------------------------------
+    inline const char* kSkinColourPropPrefix = "erraSkin.";
+
+    inline void skinColour (juce::Component& c, int colourId,
+                            const ThemeColour& tc, float alpha = -1.0f)
+    {
+        c.setColour (colourId, alpha >= 0.0f ? ((juce::Colour) tc).withAlpha (alpha)
+                                             : (juce::Colour) tc);
+
+        juce::String rec ((int) tc.id);
+        if (alpha >= 0.0f)
+            rec << ":" << juce::String (alpha, 4);
+        c.getProperties().set (juce::String (kSkinColourPropPrefix) + juce::String (colourId), rec);
+    }
+
+    // Puts one component's recorded colours back. Collects the keys first:
+    // setColour rewrites the same names rather than adding any, but reading the
+    // set while writing to it is the kind of coupling that breaks silently the
+    // first time the encoding changes.
+    // Returns how many colours it put back.
+    //
+    // The count is not decoration. "The walk ran it and found nothing" and "the
+    // walk ran and found everything" look identical from outside - same pixels
+    // either way if the skin did not move - and telling those two apart is the
+    // whole of the bug this pair of functions exists to fix. A caller that can
+    // print the number can answer it from a log instead of from a diff.
+    inline int reapplySkinColours (juce::Component& c)
+    {
+        auto& props = c.getProperties();
+        juce::Array<juce::Identifier> keys;
+        for (int i = 0; i < props.size(); ++i)
+            if (props.getName (i).toString().startsWith (kSkinColourPropPrefix))
+                keys.add (props.getName (i));
+
+        int restored = 0;
+        for (const auto& k : keys)
+        {
+            const auto rec  = props[k].toString();
+            const auto slot = rec.upToFirstOccurrenceOf (":", false, false).getIntValue();
+            if (slot < 0 || slot >= (int) ColorId::count)
+                continue;
+
+            const auto id   = (ColorId) slot;
+            const auto tail = rec.fromFirstOccurrenceOf (":", false, false);
+            const juce::Colour v = tail.isEmpty() ? colour (id)
+                                                  : colour (id).withAlpha (tail.getFloatValue());
+
+            c.setColour (k.toString().fromFirstOccurrenceOf (kSkinColourPropPrefix, false, false)
+                           .getIntValue(), v);
+            ++restored;
+        }
+        return restored;
+    }
+
+    // For a component whose colours are computed rather than named. It has to be
+    // this narrow: a colour that depends on the style or on a runtime state
+    // cannot be re-derived from a slot, so the component has to be asked to run
+    // its own assignment again. Same shape as ErraSynthLookAndFeel::refresh() -
+    // one method, called from the constructor and from here, so the two cannot
+    // list different colours.
+    struct SkinAware
+    {
+        virtual ~SkinAware() = default;
+        virtual void refreshSkinColours() = 0;
+    };
+
+    // The one entry point for "the table just changed". Returns the number of
+    // components it reached - one per recorded colour put back, plus one per
+    // SkinAware component asked to recompute itself. Recursion in a tree of
+    // components whose height is a handful, so the running total costs nothing
+    // next to the setColour calls it is counting.
+    inline int refreshSkinTree (juce::Component& c)
+    {
+        int reached = reapplySkinColours (c);
+        if (auto* aware = dynamic_cast<SkinAware*> (&c))
+        {
+            aware->refreshSkinColours();
+            ++reached;              // asked to recompute rather than given a slot
+        }
+
+        for (auto* child : c.getChildren())
+            reached += refreshSkinTree (*child);
+
+        return reached;
+    }
+
+    // ------------------------------------------------------------------------
+    //  Parsing a .erratheme file.
+    // ------------------------------------------------------------------------
+    constexpr int kFormatVersion = 1;
+
+    inline juce::String normaliseHex (juce::String s)
+    {
+        s = s.trim().removeCharacters ("#");
+        if (s.length() == 6)  s = "ff" + s;
+        if (s.length() != 8)  return {};
+        return "#" + s;
+    }
+
+    // Returns true and writes `out` when `v` is a usable colour string.
+    inline bool colourFromVar (const juce::var& v, juce::Colour& out)
+    {
+        const auto s = normaliseHex (v.toString());
+        if (s.isEmpty())
+            return false;
+        // juce::Colour::fromString wants #aarrggbb and is happy with our form.
+        const auto c = juce::Colour::fromString (s);
+        if (c.getARGB() == 0 && s != "#00000000")
+        {
+            // fromString returns transparent black for anything it cannot read,
+            // and a skin deliberately asking for transparent black is not a thing
+            // worth supporting - no surface in this editor is.
+            return false;
+        }
+        out = c;
+        return true;
+    }
+
+    struct LoadResult
+    {
+        bool        ok = true;
+        juce::String name;
+        juce::String detail;   // one line, for the UI
+    };
+
+    // Applies a skin file over the *defaults* (not over whatever was loaded
+    // before), so a missing key falls back to the stock look rather than to the
+    // previous skin. Failing leaves the table on defaults - a half-applied skin
+    // is worse than none, because it looks deliberate.
+    // One colour parser for both levels.
+    //
+    // The top-level sections and a `sections.<name>` block have the *same*
+    // skeleton - that is the contract (docs/SKIN_ECOSYSTEM.md D3) - so they get
+    // the same code and `set` decides where a colour lands: the live table at
+    // the top level, a section's override array inside. Writing this loop twice
+    // is how the two would drift.
+    template <typename SetFn>
+    inline void applyColours (const juce::DynamicObject& container, SetFn&& set,
+                              int& applied, int& refused)
+    {
+        for (const auto* sectionName : { "palette", "editor", "accents" })
+        {
+            auto* sec = container.getProperty (sectionName).getDynamicObject();
+            if (sec == nullptr)
+                continue;
+
+            int n = 0;
+            const auto* slots = keySlots (n);
+            for (int i = 0; i < n; ++i)
+            {
+                const auto& slot = slots[i];
+                if (juce::String (slot.section) != sectionName || ! sec->hasProperty (slot.key))
+                    continue;
+
+                const auto v = sec->getProperty (slot.key);
+                if (! slot.isAccent)
+                {
+                    juce::Colour c;
+                    if (colourFromVar (v, c)) { set (slot.id, c); ++applied; }
+                    else                      { ++refused; }
+                }
+                else
+                {
+                    // Two colours, and the second slot is always the one after
+                    // the first - the enum keeps base/tip adjacent on purpose.
+                    juce::Array<juce::var>* arr = v.getArray();
+                    if (arr == nullptr || arr->size() < 2) { ++refused; continue; }
+
+                    juce::Colour a, b;
+                    if (! colourFromVar (arr->getReference (0), a)
+                        || ! colourFromVar (arr->getReference (1), b)) { ++refused; continue; }
+
+                    set (slot.id, a);
+                    set ((ColorId) ((std::size_t) slot.id + 1), b);
+                    applied += 2;
+                }
+            }
+        }
+    }
+
+    // Likewise one `style` parser. `out` is passed in so the top level patches
+    // the global shape and a section patches its own copy.
+    inline void applyStyle (const juce::DynamicObject& st, StyleParams& out)
+    {
+        const auto shape = st.getProperty ("shape").toString();
+        if (shape.equalsIgnoreCase ("neu"))       out.neu = true;
+        else if (shape.equalsIgnoreCase ("flat")) out.neu = false;
+
+        if (st.hasProperty ("radius"))    out.radius    = (float) (double) st.getProperty ("radius");
+        if (st.hasProperty ("shadow"))    out.shadow    = (float) (double) st.getProperty ("shadow");
+        if (st.hasProperty ("lightBias")) out.lightBias = (float) (double) st.getProperty ("lightBias");
+        // Clamped rather than trusted: `depth` multiplies every shading alpha,
+        // so a zero or negative value silently erases the lighting model - the
+        // surfaces would still be there but nothing would read as raised or
+        // pressed, which looks like a rendering bug and not like a skin.
+        if (st.hasProperty ("depth"))
+            out.depth = juce::jlimit (0.0f, 6.0f, (float) (double) st.getProperty ("depth"));
+
+        juce::Colour c;
+        if (st.hasProperty ("light") && colourFromVar (st.getProperty ("light"), c)) out.neuLight = c;
+        if (st.hasProperty ("dark")  && colourFromVar (st.getProperty ("dark"),  c)) out.neuDark  = c;
+    }
+
+    inline LoadResult loadFromFile (const juce::File& file)
+    {
+        LoadResult r;
+
+        if (! file.existsAsFile())
+        {
+            r.ok = false;
+            r.detail = "skin not found: " + file.getFileName();
+            return r;
+        }
+
+        const auto parsed = juce::JSON::parse (file.loadFileAsString());
+        auto* obj = parsed.getDynamicObject();
+        if (obj == nullptr)
+        {
+            r.ok = false;
+            r.detail = "not a JSON object";
+            return r;
+        }
+
+        if (obj->getProperty ("format").toString() != "erratheme")
+        {
+            r.ok = false;
+            r.detail = "format is not \"erratheme\"";
+            return r;
+        }
+
+        const int ver = (int) obj->getProperty ("version");
+        if (ver > kFormatVersion)
+        {
+            r.ok = false;
+            r.detail = "written for a newer version (" + juce::String (ver) + ")";
+            return r;
+        }
+
+        // From here the file is acceptable, so clear the table to the stock
+        // values and overlay what the file actually names.
+        resetToDefaults();
+
+        int applied = 0, refused = 0;
+
+        applyColours (*obj, [&] (ColorId id, juce::Colour c) { table()[(std::size_t) id] = c; },
+                      applied, refused);
+
+        // ---- style: the shape half ----
+        if (auto* st = obj->getProperty ("style").getDynamicObject())
+            applyStyle (*st, baseStyle());
+
+        // ---- sections: the same skeleton, per region ----
+        //
+        //  A section that names nothing usable is simply not counted. An
+        //  unrecognised section *name* is ignored and counted rather than
+        //  refused - a skin written against a later build must not lose the
+        //  parts this build does understand (docs/SKIN_ECOSYSTEM.md D4).
+        //
+        //  A `null` section is "this section says nothing", not bad data: it is
+        //  exactly how vital writes "no override here", and a reader that calls
+        //  it an error would reject files that are correct.
+        int sectionsUsed = 0, sectionsUnknown = 0;
+        if (auto* secs = obj->getProperty ("sections").getDynamicObject())
+        {
+            const auto& props = secs->getProperties();
+            for (int i = 0; i < props.size(); ++i)
+            {
+                const auto sid = sectionIdFromKey (props.getName (i).toString());
+                auto* so = props.getValueAt (i).getDynamicObject();
+
+                if (sid == SectionId::count || so == nullptr) { ++sectionsUnknown; continue; }
+
+                auto& target = sections()[(std::size_t) sid];
+                int a = 0, rf = 0;
+                applyColours (*so, [&target] (ColorId id, juce::Colour c)
+                              { target.colours[(std::size_t) id] = c.getARGB(); }, a, rf);
+
+                if (auto* st = so->getProperty ("style").getDynamicObject())
+                {
+                    // Seeded from the *global* shape, so a section that names
+                    // only `radius` keeps the global depth, light direction and
+                    // both shading colours. Resolved here rather than per frame;
+                    // see SectionOverride.
+                    target.hasStyle = true;
+                    target.style = baseStyle();
+                    applyStyle (*st, target.style);
+                }
+
+                if (a > 0 || target.hasStyle) ++sectionsUsed;
+                applied += a;
+                refused += rf;
+            }
+        }
+
+        r.name = obj->getProperty ("name").toString();
+        if (r.name.isEmpty())
+            r.name = file.getFileNameWithoutExtension();
+
+        loadedName_() = r.name;
+
+        if (refused > 0)
+            r.detail = juce::String (applied) + " colours applied, "
+                     + juce::String (refused) + " refused";
+        else
+            r.detail = juce::String (applied) + " colours applied";
+
+        if (sectionsUsed > 0)
+            r.detail += ", " + juce::String (sectionsUsed) + " section"
+                      + (sectionsUsed == 1 ? "" : "s");
+        if (sectionsUnknown > 0)
+            r.detail += ", " + juce::String (sectionsUnknown) + " section"
+                      + (sectionsUnknown == 1 ? "" : "s") + " skipped";
+
+        return r;
+    }
+
+    // ------------------------------------------------------------------------
+    //  Loading by name.
+    //
+    //  The directory is passed in rather than derived here: it belongs to the
+    //  processor (it is the same Documents/ErraSynth tree that holds Presets and
+    //  Wavetables), and a skin layer that recomputed the path would be a second
+    //  answer to a question that already has one.
+    // ------------------------------------------------------------------------
+    inline juce::String skinFileName (const juce::String& name)
+    {
+        return name.endsWithIgnoreCase (".erratheme") ? name : name + ".erratheme";
+    }
+
+    // Empty or "Default" means the stock table. Anything else is a file; a file
+    // that is missing or bad leaves the stock table in place and says why.
+    inline LoadResult applyByName (const juce::String& name, const juce::File& skinsDir)
+    {
+        if (name.isEmpty() || name.equalsIgnoreCase ("Default"))
+        {
+            resetToDefaults();
+            LoadResult r;
+            r.name = "Default";
+            r.detail = "stock colours";
+            return r;
+        }
+
+        return loadFromFile (skinsDir.getChildFile (skinFileName (name)));
+    }
+
+    // "Default" first, then the directory, alphabetically. The default is listed
+    // even when the directory does not exist, because it always applies.
+    inline juce::StringArray listSkins (const juce::File& skinsDir)
+    {
+        juce::StringArray out;
+        out.add ("Default");
+
+        juce::StringArray found;
+        if (skinsDir.isDirectory())
+            for (const auto& entry : juce::RangedDirectoryIterator (skinsDir, false, "*.erratheme"))
+                found.add (entry.getFile().getFileNameWithoutExtension());
+
+        found.sort (true);
+        for (const auto& f : found)
+            if (! f.equalsIgnoreCase ("Default"))
+                out.add (f);
+
+        return out;
+    }
+
+    // ------------------------------------------------------------------------
+    //  Writing the format back out.
+    //
+    //  The designer's SAVE and "start from what is on screen" are the same
+    //  operation, and both are deliberately the *inverse of the reader*: the
+    //  same keySlots table drives both, so a file the designer writes is one a
+    //  hand-editor could have written (docs/SKIN_ECOSYSTEM.md D6). There is no
+    //  designer-only field, and nothing here knows that a designer exists.
+    // ------------------------------------------------------------------------
+    inline juce::String hexOf (juce::Colour c) { return c.toDisplayString (true); }
+
+    // A fresh object as a var. `var` takes a reference (it does not adopt), so
+    // the var is the owner from here on and there is no raw pointer to leak.
+    inline juce::var newJsonObject() { return juce::var (new juce::DynamicObject()); }
+
+    inline bool writeFile (const juce::File& file, const juce::String& name,
+                           const juce::String& author, const juce::String& description,
+                           juce::String& detail)
+    {
+        const auto root = newJsonObject();
+        auto* o = root.getDynamicObject();
+        o->setProperty ("format", "erratheme");
+        o->setProperty ("version", kFormatVersion);
+        o->setProperty ("name", name);
+        if (author.isNotEmpty())      o->setProperty ("author", author);
+        if (description.isNotEmpty()) o->setProperty ("description", description);
+
+        // Every slot is written, including the ones still holding the stock
+        // value. The point of an export is that it is a *complete* starting
+        // point: "which 41 of the 58 do I have to write" is exactly the question
+        // a partial file leaves the author guessing at.
+        //
+        // `ov == nullptr` means the top level; otherwise only the slots that
+        // section actually overrides are written, because writing all of them
+        // would turn every section into a copy of the whole skin and the file
+        // would stop saying what it means.
+        auto putColours = [] (juce::DynamicObject& into,
+                              const std::array<juce::Colour, kColorCount>& src,
+                              const SectionOverride* ov)
+        {
+            const auto pal = newJsonObject();
+            const auto ed  = newJsonObject();
+            const auto ac  = newJsonObject();
+
+            int n = 0;
+            const auto* slots = keySlots (n);
+            for (int i = 0; i < n; ++i)
+            {
+                const auto& slot = slots[i];
+                const juce::String sec (slot.section);
+                auto* target = sec == "palette" ? pal.getDynamicObject()
+                             : sec == "editor"  ? ed.getDynamicObject()
+                                                : ac.getDynamicObject();
+
+                const auto global0 = (juce::uint32) src[(std::size_t) slot.id].getARGB();
+                const auto global1 = (juce::uint32) src[(std::size_t) slot.id + 1].getARGB();
+                const auto over0 = ov != nullptr ? ov->colours[(std::size_t) slot.id] : 0;
+                const auto over1 = ov != nullptr ? ov->colours[(std::size_t) slot.id + 1] : 0;
+
+                if (slot.isAccent)
+                {
+                    // A pair has to be complete to be readable, so an override
+                    // that named only one half writes the global value for the
+                    // other; the format has no "leave this one alone" spelling
+                    // for half a pair.
+                    if (ov != nullptr && over0 == 0 && over1 == 0)
+                        continue;
+
+                    juce::Array<juce::var> pair;
+                    pair.add (hexOf (juce::Colour (over0 != 0 ? over0 : global0)));
+                    pair.add (hexOf (juce::Colour (over1 != 0 ? over1 : global1)));
+                    target->setProperty (slot.key, pair);
+                }
+                else
+                {
+                    if (ov != nullptr && over0 == 0)
+                        continue;
+                    target->setProperty (slot.key,
+                                         hexOf (juce::Colour (over0 != 0 ? over0 : global0)));
+                }
+            }
+
+            into.setProperty ("palette", pal);
+            into.setProperty ("editor",  ed);
+            into.setProperty ("accents", ac);
+        };
+
+        // A section's style is stored as a *resolved* copy, so all seven keys
+        // are written even if the author named one. Re-reading it gives the same
+        // shape back; the only cost is that the file no longer records which key
+        // was the author's - and that is a note about the file's history, not
+        // about what it means.
+        auto styleObject = [] (const StyleParams& s)
+        {
+            const auto v = newJsonObject();
+            auto* sv = v.getDynamicObject();
+            sv->setProperty ("shape",     s.neu ? "neu" : "flat");
+            sv->setProperty ("radius",    s.radius);
+            sv->setProperty ("shadow",    s.shadow);
+            sv->setProperty ("depth",     s.depth);
+            sv->setProperty ("lightBias", s.lightBias);
+            sv->setProperty ("light",     hexOf (s.neuLight));
+            sv->setProperty ("dark",      hexOf (s.neuDark));
+            return v;
+        };
+
+        putColours (*o, table(), nullptr);
+        o->setProperty ("style", styleObject (baseStyle()));
+
+        // Only the sections that say something are written; a skin that does not
+        // use `sections` produces a file that does not mention it, which is what
+        // keeps the format additive rather than mandatory.
+        int used = 0;
+        const auto secsVar = newJsonObject();
+        for (std::size_t s = 1; s < kSectionCount; ++s)
+        {
+            const auto& ov = sections()[s];
+
+            bool any = ov.hasStyle;
+            for (std::size_t c = 0; c < kColorCount && ! any; ++c)
+                if (ov.colours[c] != 0)
+                    any = true;
+            if (! any)
+                continue;
+
+            const auto one = newJsonObject();
+            putColours (*one.getDynamicObject(), table(), &ov);
+            if (ov.hasStyle)
+                one.getDynamicObject()->setProperty ("style", styleObject (ov.style));
+
+            secsVar.getDynamicObject()->setProperty (sectionKeyFor ((SectionId) s), one);
+            ++used;
+        }
+        if (used > 0)
+            o->setProperty ("sections", secsVar);
+
+        if (! file.getParentDirectory().isDirectory()
+            && file.getParentDirectory().createDirectory().failed())
+        {
+            detail = "could not create " + file.getParentDirectory().getFullPathName();
+            return false;
+        }
+
+        const auto text = juce::JSON::toString (root, false);
+        if (! file.replaceWithText (text))
+        {
+            detail = "could not write " + file.getFileName();
+            return false;
+        }
+
+        detail = juce::String (text.length()) + " chars, " + juce::String (used) + " sections";
+        return true;
+    }
+}

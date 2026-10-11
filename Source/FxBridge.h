@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ErraTrace.h"               // which teardown step froze the host
+
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
 
@@ -33,7 +35,13 @@
 // Every field it touches after start() is either atomic or guarded by mutex_,
 // because the page reads the state from the message thread while the worker
 // writes it. The audio thread never sees this object at all.
-class FxBridge
+//
+// A fourth contract, learned the hard way (2026-10-07): the object keeps itself
+// alive for as long as a request runs, so a caller must hold it by
+// std::shared_ptr. start() refuses to run otherwise. That is what makes the
+// destructor safe to return without waiting for the worker - see it for the
+// measurement that forced this.
+class FxBridge : public std::enable_shared_from_this<FxBridge>
 {
 public:
     // Which dialect the service speaks. The two differ in more than field names
@@ -71,15 +79,38 @@ public:
 
     ~FxBridge()
     {
-        // The worker outlives nothing: if a request is still in flight when the
-        // page is destroyed, the thread is asked to stop and then joined. The
-        // worker checks the flag between the phases it can be interrupted at,
-        // and the socket read has a timeout of its own, so this terminates.
+        ERRA_TRACE ("    ~FxBridge enter (never waits, by design)");
+
+        // No join, and there cannot be one.
+        //
+        // A worker parked in read() is reachable - cancel() closes the stream
+        // under it and it comes back in about a tenth of a second, measured - but
+        // a worker parked in createInputStream() is not reachable at all: the
+        // stream does not exist until that call returns, and on Windows it waits
+        // inside the socket timeout for the response headers (see the reference
+        // at the call site). That timeout is 300 s here. A join would therefore
+        // be a wait of up to 300 s on whichever thread destroys this object -
+        // for the plugin, the message thread, which is the thread a host pumps
+        // its own messages on. Removing the plugin from a rack during a
+        // generation froze FL Studio exactly this way. The measurement:
+        //
+        //   stub answers headers, then withholds the body (worker in read(),
+        //   stream published)              -> shutdown 0.388 s  (== baseline)
+        //   stub says nothing at all (worker in createInputStream)
+        //                                   -> shutdown 9.426 s, and the 9 s was
+        //                                      stopThread's timeout killing it
+        //
+        // Nothing needs the wait. The worker touches this object and never the
+        // page, and start() hands it a shared_ptr to this object, so letting go
+        // early cannot leave it holding a dangling pointer. When the worker does
+        // finish it drops the last reference and this destructor runs on that
+        // thread, with worker_ naming the current thread - which is why the only
+        // thing left to do here is release the handle. A joinable std::thread
+        // must not be destroyed, and joining your own thread is not a thing.
         if (worker_.joinable())
-        {
-            cancel_.store (true);
-            worker_.join();
-        }
+            worker_.detach();
+
+        ERRA_TRACE ("    ~FxBridge exit (worker detached, nothing waited)");
     }
 
     FxBridge (const FxBridge&) = delete;
@@ -113,6 +144,17 @@ public:
             return false;
         }
 
+        // Refused here rather than discovered later, because shared_from_this()
+        // would throw bad_weak_ptr out of the middle of the call below - and
+        // because the destructor's promise (return at once, never wait for the
+        // worker) holds only when the worker is holding a reference of its own.
+        auto self = weak_from_this().lock();
+        if (self == nullptr)
+        {
+            whyNot = "the caller must own this bridge by shared_ptr";
+            return false;
+        }
+
         // A previous run's answer must not be mistaken for this one's: clear the
         // slot before the worker can possibly write to it.
         {
@@ -124,11 +166,11 @@ public:
         running_.store (true);
 
         if (worker_.joinable())
-            worker_.join();     // the previous worker has finished; reap it
+            worker_.detach();       // the previous worker is done; let the handle go
 
-        worker_ = std::thread ([this, endpointBase, model, key, prompt, seconds, outFile, protocol]
+        worker_ = std::thread ([self, endpointBase, model, key, prompt, seconds, outFile, protocol]
         {
-            run (endpointBase, model, key, prompt, seconds, outFile, protocol);
+            self->run (endpointBase, model, key, prompt, seconds, outFile, protocol);
         });
         return true;
     }
@@ -152,9 +194,38 @@ public:
         return r;
     }
 
-    // Ask the worker to give up. It notices between phases; a socket read that
-    // is already blocked finishes or times out first. Best effort by design.
-    void cancel() { cancel_.store (true); }
+    // Ask the worker to give up - and make it true, rather than merely asked.
+    //
+    // The flag alone never was enough: a thread parked inside read() cannot see
+    // a flag, which is why a request in flight made removing the plugin from a
+    // rack freeze the host for minutes. The handle that can reach such a thread
+    // is the response stream itself, so the stream in flight is published in
+    // live_ and cut here - the same mechanism, for the same measured reason, as
+    // AIProvider::abort() on the chat side.
+    //
+    // The cut is handed to a short-lived thread rather than done inline, and
+    // that is not belt-and-braces. WebInputStream::cancel() takes an internal
+    // lock that the connection path holds while it is inside InternetConnect(),
+    // so calling it synchronously from the message thread could itself wait out
+    // a connect - precisely the freeze this exists to remove. The stream is
+    // held by shared_ptr and the keep-alive is captured by the lambda, so the
+    // canceller cannot outlive what it cancels. Nothing waits for that thread:
+    // the worker's own read returns as soon as the socket closes, and that is
+    // what releases the join in the destructor.
+    void cancel()
+    {
+        cancel_.store (true);
+
+        std::shared_ptr<juce::InputStream> keep;
+        {
+            const juce::ScopedLock sl (streamLock_);
+            keep = live_.lock();
+        }
+
+        if (keep != nullptr)
+            if (auto* web = dynamic_cast<juce::WebInputStream*> (keep.get()))
+                juce::Thread::launch ([web] { web->cancel(); });
+    }
 
 private:
     // ---- the request -------------------------------------------------------
@@ -279,7 +350,10 @@ private:
             juce::URL url = generationUrl (endpointBase, protocol)
                                 .withPOSTData (juce::JSON::toString (juce::var (bodyObj.get()), false));
 
-            std::unique_ptr<juce::InputStream> stream (
+            // shared_ptr rather than unique_ptr: cancel() keeps a copy alive
+            // while it cuts the socket from its own thread, so the stream cannot
+            // be destroyed under the canceller's feet.
+            std::shared_ptr<juce::InputStream> stream (
                 url.createInputStream (juce::URL::InputStreamOptions (
                                            juce::URL::ParameterHandling::inPostData)
                                            .withExtraHeaders (headers)
@@ -290,6 +364,14 @@ private:
                                            // were about to succeed. A measured
                                            // Seed-Audio call for a few seconds of
                                            // audio has taken eleven.
+                                           //
+                                           // On Windows this number lands on
+                                           // WinINet's RECEIVE and DATA_RECEIVE
+                                           // timeouts as well as the connect one
+                                           // (juce_win32_Network.cpp:311-315), so
+                                           // it is also the worst case the
+                                           // destructor would have waited out
+                                           // before cancel() could cut the read.
                                            .withConnectionTimeoutMs (300000)
                                            .withResponseHeaders (&responseHeaders)
                                            .withStatusCode (&status)));
@@ -303,6 +385,24 @@ private:
             if (stream == nullptr)
                 throw std::runtime_error ("could not reach " + where.toStdString());
 
+            // Published so cancel() has something to cut while the read below is
+            // blocked, and withdrawn on every exit path - including a throw out
+            // of the reading code. Set on the way in, so a cancel aimed at the
+            // previous request cannot cut this one.
+            {
+                const juce::ScopedLock sl (streamLock_);
+                live_ = stream;
+            }
+            struct Withdraw
+            {
+                FxBridge& b;
+                ~Withdraw()
+                {
+                    const juce::ScopedLock sl (b.streamLock_);
+                    b.live_.reset();
+                }
+            } withdraw { *this };
+
             // JSON answers are text; a service that replies with the wav bytes
             // directly is also reasonable, so the content type decides which
             // reading to attempt rather than assuming.
@@ -311,6 +411,11 @@ private:
             if (status >= 400)
             {
                 const juce::String text = stream->readEntireStreamAsString();
+                // A cut socket comes back as a short or empty body, and "HTTP
+                // 500: " with nothing after it reads like the service failed
+                // rather than like the user took the plugin away.
+                if (cancel_.load())
+                    throw std::runtime_error ("cancelled");
                 juce::String hint = text.length() > 300 ? text.substring (0, 300) : text;
                 throw std::runtime_error ("HTTP " + std::to_string (status) + ": " + hint.toStdString());
             }
@@ -322,6 +427,8 @@ private:
                 // make sense of them, which also covers a wav with a header.
                 juce::MemoryBlock block;
                 stream->readIntoMemoryBlock (block);
+                if (cancel_.load())
+                    throw std::runtime_error ("cancelled");
                 if (block.getSize() == 0)
                     throw std::runtime_error ("the service returned an empty body");
 
@@ -330,6 +437,8 @@ private:
             else
             {
                 const juce::String text = stream->readEntireStreamAsString();
+                if (cancel_.load())
+                    throw std::runtime_error ("cancelled");
                 decodeJsonAnswer (text, outFile, r);
             }
 
@@ -457,18 +566,37 @@ private:
     void fetchUrl (const juce::String& url, const juce::File& outFile, Result& r)
     {
         int status = 0;
-        std::unique_ptr<juce::InputStream> stream (
+        std::shared_ptr<juce::InputStream> stream (
             juce::URL (url).createInputStream (juce::URL::InputStreamOptions (
                                                    juce::URL::ParameterHandling::inAddress)
                                                    .withConnectionTimeoutMs (120000)
                                                    .withStatusCode (&status)));
         if (stream == nullptr)
             throw std::runtime_error ("could not download the generated audio");
+
+        // Published for the same reason as the POST above: this download is the
+        // other place the worker can be parked on a socket when the page goes.
+        {
+            const juce::ScopedLock sl (streamLock_);
+            live_ = stream;
+        }
+        struct Withdraw
+        {
+            FxBridge& b;
+            ~Withdraw()
+            {
+                const juce::ScopedLock sl (b.streamLock_);
+                b.live_.reset();
+            }
+        } withdraw { *this };
+
         if (status >= 400)
             throw std::runtime_error ("HTTP " + std::to_string (status) + " downloading the audio");
 
         juce::MemoryBlock block;
         stream->readIntoMemoryBlock (block);
+        if (cancel_.load())
+            throw std::runtime_error ("cancelled");
         if (block.getSize() == 0)
             throw std::runtime_error ("the downloaded audio was empty");
         writeBytes (block.getData(), (int) block.getSize(), outFile, r);
@@ -515,6 +643,13 @@ private:
     std::thread worker_;
     std::atomic<bool> running_ { false };
     std::atomic<bool> cancel_ { false };
+
+    // The response stream of the request in flight, held for exactly as long as
+    // cancel() has something worth cancelling. Weak because the worker owns it:
+    // cancel() upgrades it under the lock and keeps the result alive on its own
+    // thread, so a stream that is already finished can never be touched.
+    juce::CriticalSection streamLock_;
+    std::weak_ptr<juce::InputStream> live_;
 
     mutable juce::CriticalSection lock_;
     Result result_;

@@ -1,4 +1,5 @@
 #include "ControlServer.h"
+#include "ErraTrace.h"               // which teardown step froze the host
 #include "ControlServerInternal.h"
 #include "PluginProcessor.h"
 #include "ui/UiSettings.h"           // the editor preferences, see the settings command
@@ -192,13 +193,37 @@ ControlServer::ControlServer (ErraSynthAudioProcessor& p)
 
 ControlServer::~ControlServer()
 {
+    ERRA_TRACE ("  ~control server enter");
     signalThreadShouldExit();
     listener.close();                 // unblocks waitUntilReady
+    ERRA_TRACE ("  ~control server listener closed");
+
+    // Release the sockets *before* waiting, not after - the ordering rule
+    // ~AiPage's destructor states, and the one this file still had backwards.
+    // A control thread parked in socket->write() (a client that stopped
+    // reading, which is what a crashed AI page or MCP tool leaves behind)
+    // cannot see a flag; the socket is the only handle that reaches it.
+    //
+    // The cost of getting it wrong is not a slow close but a forced one:
+    // juce::Thread::stopThread() kills the thread when the wait runs out, and
+    // its own source calls that "very bad karma ... bound to be locks and
+    // events left in silly states" (juce_Thread.cpp).  A thread killed while
+    // inside a command that talks to the host can strand a lock the host itself
+    // needs, and that is a permanent freeze rather than a slow shutdown.
+    releaseClientSockets();
+    ERRA_TRACE ("  ~control server client sockets released");
+
+    // BEGIN, not a completion line: if the 2 s is not enough the thread is
+    // killed where it stands.  The dt= on the next line is then the measurement
+    // - a dt at or above the timeout means it was killed, not joined.
+    ERRA_TRACE_BEGIN ("  ~control server stopThread (2000 ms, then it kills)");
     stopThread (2000);
+    ERRA_TRACE ("  ~control server thread stopped");
 
     clients.clear();
     if (discoveryFile.existsAsFile())
         discoveryFile.deleteFile();
+    ERRA_TRACE ("  ~control server exit");
 }
 
 juce::File ControlServer::instanceDir()
@@ -300,6 +325,19 @@ void ControlServer::closeClient (Client& client)
         client.socket->close();
         client.socket.reset();
     }
+}
+
+// The destructor's version: close the handle, keep the object.  closeClient()
+// above is called by the control thread on itself, where resetting the
+// unique_ptr is safe; calling it from the destructor would reset a pointer the
+// thread may be inside right now.  Closing the socket is the part a blocked
+// read() or write() can actually see - the same mechanism, for the same reason,
+// as FxBridge::cancel() and AIProvider::abort().
+void ControlServer::releaseClientSockets()
+{
+    for (auto& client : clients)
+        if (client->socket != nullptr)
+            client->socket->close();
 }
 
 void ControlServer::send (Client& client, const juce::String& line)

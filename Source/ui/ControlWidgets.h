@@ -1,9 +1,14 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
+#include <functional>
 #include <string>
 #include "PluginProcessor.h"
 #include "ErraSynthTheme.h"
+#include "NeuStyle.h"
+// The collar a modulation is drawn in, and the geometry that decides where it
+// is. One direction only - ModDrag.h does not know about this file.
+#include "ModDrag.h"
 
 // ============================================================================
 //  Parameter controls for the ErraSynth editor.
@@ -248,7 +253,19 @@ namespace osui
     class ControlKnob : public juce::Slider
     {
     public:
-        ControlKnob (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent, juce::Colour accentTip)
+        // The accent arrives as a *handle*, not as a resolved colour.
+        //
+        // Two separate reasons, and both have to hold. `accent_` is read by
+        // paint() for the arc and for the collar, so a resolved copy would
+        // freeze the dial at the table it was born with. And the three Slider
+        // ColourIds below are the kind of colour a Component *stores* -
+        // findColour() returns the stored value and only falls back to the
+        // LookAndFeel when it has none - so they need writing down as slots
+        // (`skinColour`) to be reachable at all. Resolving here would have left
+        // the arc and the readout as the two things in this window the designer
+        // could not touch.
+        ControlKnob (ErraSynthAudioProcessor& p, const std::string& name,
+                     ostheme::ThemeColour accent, ostheme::ThemeColour accentTip)
             : proc_ (p), name_ (name)
         {
             details_ = detailsFor (name);
@@ -257,11 +274,11 @@ namespace osui
             setSliderStyle (juce::Slider::RotaryVerticalDrag);
             setTextBoxStyle (juce::Slider::TextBoxBelow, false, kReadoutBoxWidth, osui::metrics::kKnobValue);
             setDoubleClickReturnValue (true, details_ ? details_->default_value : 0.0);
-            setColour (juce::Slider::rotarySliderFillColourId, accent);
-            setColour (juce::Slider::thumbColourId, accentTip);
+            ostheme::skinColour (*this, juce::Slider::rotarySliderFillColourId, accent);
+            ostheme::skinColour (*this, juce::Slider::thumbColourId, accentTip);
             setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
-            setColour (juce::Slider::textBoxTextColourId, osui::kHeadingText);
-            setColour (juce::Slider::textBoxHighlightColourId, accent.withAlpha (0.35f));
+            ostheme::skinColour (*this, juce::Slider::textBoxTextColourId, osui::kHeadingText);
+            ostheme::skinColour (*this, juce::Slider::textBoxHighlightColourId, accent, 0.35f);
             setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
 
             if (details_ != nullptr)
@@ -284,6 +301,28 @@ namespace osui
             // decimals). Refresh it once now that the formatter is in place -
             // syncFromEngine() will not have done it, because the engine value
             // usually already equals the slider's.
+            //
+            // This pass is not enough on its own: getWidth() is still 0 here, and
+            // displayText() budgets its characters from the width it was given. So
+            // the label is formatted here against an empty box and keeps the
+            // number but loses the unit ("80.00" where the cell has room for
+            // "80.00 st"). resized() below is where the real width arrives.
+            updateText();
+        }
+
+        // The readout is fitted to the cell, and the cell is only known once JUCE
+        // lays the control out - so the formatting has to be redone here.
+        //
+        // Without this, a readout is only ever correct if something else happens
+        // to re-run updateText() at a moment when getWidth() is real, and the
+        // only thing that does is syncFromEngine()'s value-changed branch. A knob
+        // whose engine value never changes after construction therefore keeps the
+        // unit-less text it was born with: on the FX page EQ's unselected BAND
+        // CUTOFF read "80.00" while DIST's endlessly-polled DRIVE read "8.00 st",
+        // which is the same formatter giving two answers for the same reason.
+        void resized() override
+        {
+            juce::Slider::resized();
             updateText();
         }
 
@@ -327,7 +366,11 @@ namespace osui
         float baseValue() const { return baseValue_; }
         bool modulated() const { return live_; }
 
-        juce::Colour accent() const { return accent_; }
+        // Handed back as the handle, so a caller that keeps it keeps following
+        // the slot. Callers that want a colour for right now get one for free
+        // (ThemeColour converts), and that is the correct reading of "accent" at
+        // a call site: the colour as of this moment.
+        ostheme::ThemeColour accent() const { return accent_; }
 
         // A dial with no readout box under it, for the dock's dim tier.
         //
@@ -357,6 +400,111 @@ namespace osui
         }
 
         bool isCompact() const { return compact_; }
+
+        // ---- the collar: retuning a connection on the control itself ---------
+        //  A connection can already be *seen* on the dial - that is what the
+        //  collar is for - but seeing it is not the same as being able to change
+        //  it without leaving the control. This is the rest of it: press in the
+        //  band and drag up or down and the modulation deepens or shallows.
+        //
+        //  Vital hands this job to a second, separate knob it floats over the
+        //  control. That knob needs a place to live, and here there is none: a
+        //  dock cell is 57x34 and already holds a dial and a caption. What there
+        //  is instead is a ring of the dial that nothing else is using - the
+        //  collar the bands are drawn in - so the gesture goes there.
+        //
+        //  The decisions are the cell's: it owns the connections, their colours
+        //  and the anchor the bands are measured from. What this class owns is
+        //  the geometry, because it is the only thing that knows which rectangle
+        //  the dial was actually given. So the order is: geometry first (is this
+        //  press in the collar at all, and is the dial big enough to have one),
+        //  then the cell. A press the collar does not claim is never reported to
+        //  the cell, and the dial's own drag is untouched - which is the whole
+        //  reason this is not built on intercepting the cell's mouse events.
+        // `apply` is told whether the drag is over. While it is not, the cell
+        // must hold the amount itself and keep quiet to the change handler - see
+        // ModDropTarget::setAmount - and the last call, with `commit` set, is
+        // what settles it.
+        void setCollarHandlers (std::function<moddrag::CollarHit (float)> probe,
+                                std::function<void (int)> hover,
+                                std::function<void (int, double, bool)> apply)
+        {
+            collarProbe_ = std::move (probe);
+            collarHover_ = std::move (hover);
+            collarApply_ = std::move (apply);
+        }
+
+        // One whole unit of amount per this many pixels of drag. Deliberately the
+        // same order as the dial's own travel, so the hand does not have to learn
+        // a second sensitivity for the same knob.
+        static constexpr float kCollarPixelsPerUnit = 100.0f;
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            // Left only. A right press in the collar is still the modulation
+            // menu, which the cell opens from its own listener.
+            if (e.mods.isLeftButtonDown() && claimCollar (e.getPosition()))
+                return;
+
+            juce::Slider::mouseDown (e);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (collarGrabbed_)
+            {
+                // Up is deeper, matching the dial underneath and every other
+                // knob in the plugin.
+                const double amount = juce::jlimit (-1.0, 1.0, collarStart_
+                        + (double) (-e.getDistanceFromDragStartY()) / kCollarPixelsPerUnit);
+                if (std::abs (amount - collarAmount_) > 1.0e-4)
+                {
+                    collarAmount_ = amount;
+                    if (collarApply_)
+                        collarApply_ (collarGrabbedIndex_, amount, false);
+                }
+                return;
+            }
+
+            juce::Slider::mouseDrag (e);
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (collarGrabbed_)
+            {
+                collarGrabbed_ = false;
+                if (collarApply_)
+                    collarApply_ (collarGrabbedIndex_, collarAmount_, true);
+                collarGrabbedIndex_ = -1;
+                return;
+            }
+
+            juce::Slider::mouseUp (e);
+        }
+
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            // The dial's double-click returns it to its default value. In the
+            // collar that would reset a value the user was not aiming at.
+            moddrag::CollarGeometry geo;
+            if (inCollar (e.getPosition(), &geo))
+                return;
+
+            juce::Slider::mouseDoubleClick (e);
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            updateHover (e.getPosition());
+            juce::Slider::mouseMove (e);
+        }
+
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            setHoverIndex (-1);
+            juce::Slider::mouseExit (e);
+        }
 
         // How many characters of *number* the box shows.
         //
@@ -469,14 +617,123 @@ namespace osui
             return fromDisplayed (input, *details_);
         }
 
+        // Whether a point lands in the collar, and where the collar is. Answers
+        // the geometry question alone, so the press, the hover and the
+        // double-click can all ask it without any of them claiming anything.
+        bool inCollar (juce::Point<int> local, moddrag::CollarGeometry* out)
+        {
+            const auto geo = moddrag::collarOf (
+                                 getLookAndFeel().getSliderLayout (*this).sliderBounds);
+            if (out != nullptr)
+                *out = geo;
+            if (! geo.valid || geo.size < moddrag::kCollarMinDialSize)
+                return false;
+
+            const float r = (local.toFloat() - geo.centre).getDistanceFromOrigin();
+            return r <= geo.body && r >= moddrag::collarGrabInner (geo);
+        }
+
+        // Where a point sits across the dial's sweep, 0..1. The collar picks a
+        // band by angle - lanes are a pixel apart, angles are not - so this is
+        // the whole of what the cell gets to decide with.
+        //
+        // getAngleToPoint, not atan2. JUCE measures a rotary slider's angles
+        // from twelve o'clock, clockwise, and this call is the inverse of the
+        // getPointOnCircumference that every arc in this project is drawn with.
+        // A hand-rolled atan2 here reads a quarter turn out from the band the
+        // user is looking at.
+        float sweepPosition (const moddrag::CollarGeometry& geo, juce::Point<int> local) const
+        {
+            const auto sweep = getRotaryParameters();
+            const float span = std::abs (sweep.endAngleRadians - sweep.startAngleRadians);
+            if (span < 1.0e-4f)
+                return 0.0f;
+
+            const float twoPi = juce::MathConstants<float>::twoPi;
+            float a = geo.centre.getAngleToPoint (local.toFloat()) - sweep.startAngleRadians;
+            a = std::fmod (a + twoPi * 4.0f, twoPi);
+            return juce::jlimit (0.0f, 1.0f, a / span);
+        }
+
+        bool claimCollar (juce::Point<int> local)
+        {
+            moddrag::CollarGeometry geo;
+            const bool inside = inCollar (local, &geo);
+
+            // Published for the same reason the collar's own geometry is: the
+            // band is a couple of pixels wide and whether a press landed in it
+            // is not something a screenshot can answer.
+            const float r = (local.toFloat() - geo.centre).getDistanceFromOrigin();
+            const float sweep01 = inside ? sweepPosition (geo, local) : -1.0f;
+
+            moddrag::CollarHit hit;
+            if (inside && collarProbe_ != nullptr)
+                hit = collarProbe_ (sweep01);
+
+            moddrag::trace ("collarGrab " + juce::String (name_)
+                            + "  size " + juce::String (geo.size, 1)
+                            + "  band " + juce::String (moddrag::collarGrabInner (geo), 2)
+                            + " " + juce::String (geo.body, 2)
+                            + "  r " + juce::String (r, 2)
+                            + "  inside " + juce::String (inside ? 1 : 0)
+                            + "  sweep " + juce::String (sweep01, 3)
+                            + "  hit " + juce::String (hit.index));
+
+            if (! inside || ! hit.found())
+                return false;
+
+            collarGrabbed_ = true;
+            collarGrabbedIndex_ = hit.index;
+            collarStart_ = hit.amount;
+            collarAmount_ = hit.amount;
+            return true;
+        }
+
+        void updateHover (juce::Point<int> local)
+        {
+            if (collarProbe_ == nullptr || collarGrabbed_)
+                return;
+
+            moddrag::CollarGeometry geo;
+            int index = -1;
+            if (inCollar (local, &geo))
+            {
+                const auto hit = collarProbe_ (sweepPosition (geo, local));
+                if (hit.found())
+                    index = hit.index;
+            }
+            setHoverIndex (index);
+        }
+
+        void setHoverIndex (int index)
+        {
+            if (index == collarHoverIndex_)
+                return;
+
+            collarHoverIndex_ = index;
+            setMouseCursor (index >= 0 ? juce::MouseCursor::UpDownResizeCursor
+                                       : juce::MouseCursor::NormalCursor);
+            if (collarHover_)
+                collarHover_ (index);
+        }
+
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         bool syncing_ = false;
         bool compact_ = false;
         float baseValue_ = 0.0f;     // the engine's own value, modulation excluded
         bool live_ = false;          // a modulator is currently moving the readout
+
+        std::function<moddrag::CollarHit (float)> collarProbe_;
+        std::function<void (int)> collarHover_;       // -1 = nothing under the pointer
+        std::function<void (int, double, bool)> collarApply_;
+        bool collarGrabbed_ = false;
+        int collarGrabbedIndex_ = -1;
+        int collarHoverIndex_ = -1;
+        double collarStart_ = 0.0;    // the amount the grab started from
+        double collarAmount_ = 0.0;
     };
 
     // ---- dropdown -----------------------------------------------------------
@@ -484,7 +741,8 @@ namespace osui
     class ControlChoice : public juce::ComboBox
     {
     public:
-        ControlChoice (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
+        ControlChoice (ErraSynthAudioProcessor& p, const std::string& name,
+                       ostheme::ThemeColour accent)
             : proc_ (p), name_ (name), accent_ (accent)
         {
             details_ = detailsFor (name);
@@ -498,10 +756,14 @@ namespace osui
                 addItem (label, i + 1);          // ComboBox ids are 1-based
             }
 
-            setColour (juce::ComboBox::backgroundColourId, osui::kTextBg);
-            setColour (juce::ComboBox::outlineColourId, accent.withAlpha (0.55f));
-            setColour (juce::ComboBox::textColourId, osui::kBodyText);
-            setColour (juce::ComboBox::arrowColourId, accent);
+            // All four are colours the ComboBox *stores*, so all four are
+            // recorded as slots. This is the widest accent surface on the OSC
+            // page - it is the "Init" field, and its frame was the largest
+            // single stale block in the completeness diff.
+            ostheme::skinColour (*this, juce::ComboBox::backgroundColourId, osui::kTextBg);
+            ostheme::skinColour (*this, juce::ComboBox::outlineColourId, accent, 0.55f);
+            ostheme::skinColour (*this, juce::ComboBox::textColourId, osui::kBodyText);
+            ostheme::skinColour (*this, juce::ComboBox::arrowColourId, accent);
 
             onChange = [this]
             {
@@ -548,23 +810,38 @@ namespace osui
             syncing_ = false;
         }
 
-        juce::Colour accent() const { return accent_; }
+        ostheme::ThemeColour accent() const { return accent_; }
 
     private:
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         bool syncing_ = false;
     };
 
     // ---- switch -------------------------------------------------------------
 
+    // What an on/off switch is *drawn* as.
+    //
+    //  A matrix row holds three of these side by side and every one of them is
+    //  a two-state parameter, so the only thing that can tell them apart is the
+    //  mark. Vital reaches the same conclusion from the other end: its bipolar
+    //  is a glyph (paths.h:577-599), its stereo is the literal text "L/R" and
+    //  its bypass is a number that becomes an X
+    //  (modulation_matrix.cpp:361-372, all three setNoBackground + a text or
+    //  shape LookAndFeel). Three identical dots labelled only from the header
+    //  row above is what we had, and it is why the columns read as one.
+    //
+    //  Dot stays the default so the dock and any other caller is unchanged.
+    enum class SwitchMark { dot, bipolar, stereo, bypass };
+
     class ControlSwitch : public juce::Button
     {
     public:
-        ControlSwitch (ErraSynthAudioProcessor& p, const std::string& name, juce::Colour accent)
-            : juce::Button (name), proc_ (p), name_ (name), accent_ (accent)
+        ControlSwitch (ErraSynthAudioProcessor& p, const std::string& name, ostheme::ThemeColour accent,
+                       SwitchMark mark = SwitchMark::dot)
+            : juce::Button (name), proc_ (p), name_ (name), accent_ (accent), mark_ (mark)
         {
             details_ = detailsFor (name);
             setClickingTogglesState (true);
@@ -593,12 +870,19 @@ namespace osui
             repaint();
         }
 
-        // A small rounded pill: dim when off, module-coloured when on. This is
-        // the LED that Vital draws next to a module title.
+        // Dim when off, module-coloured when on. This is the LED that Vital
+        // draws next to a module title - and for the two marked kinds it is the
+        // mark itself that carries the meaning.
         void paintButton (juce::Graphics& g, bool over, bool down) override
         {
             const bool on = getToggleState();
             auto r = getLocalBounds().toFloat().reduced (1.0f);
+
+            if (mark_ != SwitchMark::dot)
+            {
+                paintMark (g, r, on, over || down);
+                return;
+            }
 
             const float radius = juce::jmin (r.getHeight(), r.getWidth()) * 0.5f;
             juce::Rectangle<float> pill (r.getCentreX() - radius, r.getCentreY() - radius,
@@ -607,6 +891,25 @@ namespace osui
             juce::Colour fill = on ? accent_ : osui::kArcUnselect;
             if (over || down)
                 fill = fill.brighter (0.25f);
+
+            if (neu::on())
+            {
+                // A lamp in a socket, not a disc painted on the panel. The recess
+                // is what makes the light look like it comes from behind the
+                // surface - and it is also why an *off* switch still reads as a
+                // control rather than as a smudge: the socket is the control, the
+                // light is only its state.
+                neu::insetDisc (g, pill.expanded (1.5f),
+                                osui::kArcUnselect.darker (0.08f), 0.4f);
+                neu::raisedDisc (g, pill.reduced (0.5f), fill.withAlpha (on ? 1.0f : 0.80f), 0.45f);
+
+                if (on)
+                {
+                    g.setColour (accent_.withAlpha (0.35f));
+                    g.drawEllipse (pill.expanded (2.5f), 2.0f);
+                }
+                return;
+            }
 
             g.setColour (fill.withAlpha (on ? 1.0f : 0.75f));
             g.fillEllipse (pill);
@@ -621,13 +924,429 @@ namespace osui
             }
         }
 
-        juce::Colour accent() const { return accent_; }
+        ostheme::ThemeColour accent() const { return accent_; }
 
     private:
+        // The three marked kinds. Each draws in a square of side `s` centred in
+        // `r`, because they are all glyphs whose proportions are what makes them
+        // readable and stretching them to a wide cell would not.
+        void paintMark (juce::Graphics& g, juce::Rectangle<float> r, bool on, bool hot)
+        {
+            const float s = juce::jmin (r.getWidth(), r.getHeight());
+            const juce::Colour ink = on ? accent_ : osui::kOffText;
+            const juce::Colour lit = hot ? ink.brighter (0.25f) : ink;
+            const float x = r.getCentreX() - s * 0.5f;
+            const float y = r.getCentreY() - s * 0.5f;
+
+            if (mark_ == SwitchMark::bipolar)
+            {
+                // Vital's glyph, from the unit-square path in paths.h:577-599:
+                // a dot at the centre with an arrow leaving it both ways. The
+                // proportions are its; the arrowheads are drawn here rather than
+                // with createStrokeWithArrowheads, because that call's argument
+                // order cannot be recovered from the one call site (a JUCE fork
+                // can change it and nothing at the call site says which).
+                const float cy = y + s * 0.5f;
+                const float stroke = s * 0.12f;
+
+                g.setColour (lit);
+                g.fillEllipse (juce::Rectangle<float> (x + s * 0.4f, y + s * 0.4f,
+                                                       s * 0.2f, s * 0.2f));
+                g.drawLine (x + s * 0.30f, cy, x + s * 0.22f, cy, stroke);
+                g.drawLine (x + s * 0.70f, cy, x + s * 0.78f, cy, stroke);
+
+                const float head = s * 0.20f;
+                juce::Path left, right;
+                left.startNewSubPath (x + s * 0.02f, cy);
+                left.lineTo (x + s * 0.02f + head, cy - head * 0.65f);
+                left.lineTo (x + s * 0.02f + head, cy + head * 0.65f);
+                left.closeSubPath();
+                right.startNewSubPath (x + s * 0.98f, cy);
+                right.lineTo (x + s * 0.98f - head, cy - head * 0.65f);
+                right.lineTo (x + s * 0.98f - head, cy + head * 0.65f);
+                right.closeSubPath();
+                g.fillPath (left);
+                g.fillPath (right);
+                return;
+            }
+
+            if (mark_ == SwitchMark::bypass)
+            {
+                // Drawn as a stroked circle and slash rather than set as the
+                // U+2298 character. Measured on the first build: the character
+                // rasterises at this size to 6 accent pixels when on, against
+                // 112 for the bipolar arrows - so the on state of this one
+                // switch was the faintest thing in the row, which is the
+                // opposite of what a mark is for. A stroke of the same weight
+                // as the arrows gives all three the same ink.
+                const float d = s * 0.62f;
+                const float stroke = s * 0.12f;
+                const auto circle = juce::Rectangle<float> (r.getCentreX() - d * 0.5f,
+                                                            r.getCentreY() - d * 0.5f, d, d);
+                if (on)
+                {
+                    g.setColour (accent_.withAlpha (0.22f));
+                    g.fillEllipse (circle);
+                }
+                g.setColour (lit);
+                g.drawEllipse (circle, stroke);
+                const float k = d * 0.5f * 0.70710678f;    // the rim, at 45 degrees
+                g.drawLine (r.getCentreX() - k, r.getCentreY() + k,
+                            r.getCentreX() + k, r.getCentreY() - k, stroke);
+                return;
+            }
+
+            // "L/R" says what it means in either state, and the state is carried
+            // by the colour alone - the same way vital's text buttons do it. A
+            // mark that vanished when the switch was off would leave the column
+            // unidentifiable without its header, which is the problem this whole
+            // mark is here to fix.
+            g.setFont (osui::valueFont (s * 0.34f));
+            g.setColour (lit);
+            g.drawText (juce::String ("L/R"), r, juce::Justification::centred, false);
+        }
+
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
+        SwitchMark mark_ = SwitchMark::dot;
         bool syncing_ = false;
+    };
+
+    // A modulation amount, drawn as the bar Vital draws it.
+    //
+    //  The matrix row spends its leftover width on this control, which is what
+    //  makes the table read as a table rather than as a list with a gap in it
+    //  (see MatrixPage::resized). Two things about it are not obvious and both
+    //  are load-bearing:
+    //
+    //  * The amount runs -1..+1 with a default of 0 (synth_parameters.cpp:725),
+    //    so the bar is CENTRE-anchored: the fill grows left for a negative
+    //    amount and right for a positive one. A left-anchored bar draws +0.5 and
+    //    -0.5 as mirror images, which is the one distinction this control exists
+    //    to make.
+    //
+    //  * The number lives *inside* the bar. A knob cell spends 11px on a caption
+    //    and 12 on a readout before the dial gets anything at all
+    //    (ErraSynthTheme.h:204-221), which is 67px for a control that a 34px row
+    //    was giving 34 - so the readout hung into the row below. Nothing here is
+    //    below the bar, so there is nothing to overlap.
+    //
+    //  Like ControlKnob it shows the *driven* value while the engine is moving
+    //  it and the base value while a hand is on it, and it draws a tick at the
+    //  base value whenever the two differ - the only way to see what a
+    //  modulation will settle back to without touching the control.
+    class AmountBar : public juce::Component,
+                      public juce::SettableTooltipClient
+    {
+    public:
+        AmountBar (ErraSynthAudioProcessor& p, const std::string& name, ostheme::ThemeColour accent)
+            : proc_ (p), name_ (name), accent_ (accent)
+        {
+            details_ = detailsFor (name);
+            if (details_ != nullptr)
+            {
+                min_     = (double) details_->min;
+                max_     = (double) details_->max;
+                default_ = (double) details_->default_value;
+            }
+            setTooltip (details_ != nullptr ? juce::String (details_->display_name)
+                                            : juce::String (name));
+            syncFromEngine();
+        }
+
+        const std::string& paramName() const { return name_; }
+
+        void syncFromEngine()
+        {
+            const double raw = (double) engineRawValue (proc_, name_);
+            base_ = raw;
+
+            double shown = raw;
+            if (! dragging_)
+                shown = (double) engineDrivenValue (proc_, name_, (float) raw);
+            const bool live = std::abs (shown - raw) > 1.0e-5;
+
+            if (std::abs (shown - value_) >= 1.0e-5 || live != live_)
+            {
+                value_ = shown;
+                live_ = live;
+                repaint();
+            }
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            dragging_ = true;
+            // The event's own screen position beside the bar's rectangle: a
+            // click that lands on a *neighbour* looks exactly like a click that
+            // was aimed here and ignored, unless both numbers are on the record.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("amountbar  down  param " + juce::String (name_)
+                                + "  at " + juce::String (e.getScreenPosition().x) + " "
+                                + juce::String (e.getScreenPosition().y)
+                                + "  local " + juce::String (e.position.x, 1)
+                                + "  screen " + getScreenBounds().toString());
+            setFromX (e.position.x);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override { setFromX (e.position.x); }
+
+        void mouseUp (const juce::MouseEvent&) override
+        {
+            dragging_ = false;
+            syncFromEngine();
+        }
+
+        void mouseDoubleClick (const juce::MouseEvent&) override { apply (default_); }
+
+        void paint (juce::Graphics& g) override
+        {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+            const auto r = getLocalBounds().toFloat().reduced (2.0f);
+            const float h = juce::jlimit (8.0f, 14.0f, r.getHeight() * 0.5f);
+            const auto track = juce::Rectangle<float> (r.getX(), r.getCentreY() - h * 0.5f,
+                                                       r.getWidth(), h);
+            const float mid = track.getCentreX();
+
+            if (neu::on())
+            {
+                // A groove with the fill lying in it. The fill is not raised even
+                // though it is the "value" part: an amount is read as how far a
+                // band has travelled along a slot, and a band floating above the
+                // slot would read as two separate objects.
+                neu::inset (g, track, h * 0.5f, osui::kArcUnselect, 0.35f);
+            }
+            else
+            {
+                g.setColour (osui::kArcUnselect);
+                g.fillRoundedRectangle (track, h * 0.5f);
+            }
+
+            const float at = xFor ((float) value_);
+            if (std::abs (at - mid) > 0.5f)
+            {
+                g.setColour (accent_.withAlpha (neu::on() ? 0.70f : 0.55f));
+                g.fillRoundedRectangle (juce::Rectangle<float> (juce::jmin (mid, at), track.getY(),
+                                                               std::abs (at - mid), h),
+                                        h * 0.5f);
+            }
+
+            // The zero line, so "no modulation" has somewhere to be read from.
+            g.setColour (osui::kBodyText.withAlpha (0.55f));
+            g.fillRect (mid - 0.5f, track.getY() - 1.0f, 1.0f, h + 2.0f);
+
+            if (live_)
+            {
+                g.setColour (osui::kHeadingText);
+                g.fillRect (xFor ((float) base_) - 0.5f, track.getY() - 2.0f, 1.0f, h + 4.0f);
+            }
+
+            g.setColour (osui::kHeadingText);
+            g.setFont (osui::valueFont (11.0f));
+            g.drawText (formatNumber (value_), getLocalBounds(),
+                        juce::Justification::centred, false);
+        }
+
+    private:
+        // 2px of inset on each side, so the fill's end never sits on the track's
+        // rounded edge and looks like it overshot.
+        float xFor (float v) const
+        {
+            if (max_ - min_ < 1.0e-9)
+                return (float) getWidth() * 0.5f;
+            const double t = ((double) v - min_) / (max_ - min_);
+            return 2.0f + (float) juce::jlimit (0.0, 1.0, t) * (float) (getWidth() - 4);
+        }
+
+        void setFromX (float px)
+        {
+            const double span = (double) juce::jmax (1, getWidth() - 4);
+            const double t = juce::jlimit (0.0, 1.0, ((double) px - 2.0) / span);
+            apply (min_ + t * (max_ - min_));
+        }
+
+        void apply (double v)
+        {
+            value_ = juce::jlimit (min_, max_, v);
+            live_ = false;
+            proc_.setControlValue (name_, (vital::mono_float) value_);
+            repaint();
+        }
+
+        ErraSynthAudioProcessor& proc_;
+        std::string name_;
+        ostheme::ThemeColour accent_;
+        const vital::ValueDetails* details_ = nullptr;
+        double min_ = -1.0, max_ = 1.0, default_ = 0.0;
+        double value_ = 0.0, base_ = 0.0;
+        bool live_ = false, dragging_ = false;
+    };
+
+    // ---- a cell whose text you can click to change --------------------------
+    //
+    // Named MenuCell, not ChoiceCell: `osui::ChoiceCell` is already taken by the
+    // parameter dropdown cell in ControlCells.h, and the two are different
+    // things - that one wraps a juce::ComboBox bound to one parameter, this one
+    // is a caption whose list comes from somewhere else entirely.
+    //
+    // The matrix's SOURCE and DESTINATION are the two names that say what a row
+    // connects, and they were the only two things in the row that could not be
+    // changed from the row: both were plain juce::Labels, and the only way to
+    // build a connection was to drag one in from the dock. Vital gives both to a
+    // ModulationSelector - a slider whose mouseDown opens a popup
+    // (modulation_matrix.cpp:307-317) - and this is that idea with the table's
+    // own typography kept.
+    //
+    // A juce::Label does the painting, as a child. That is the whole "make it
+    // editable without making it look edited" requirement: idle, this cell is
+    // the label it replaced, because it *is* a label. The font, the 1px inset
+    // and the squeeze-to-fit are not re-derived here, so none of them can be
+    // subtly wrong. What this component adds is the hover state - the accented
+    // text and a quiet well behind it - and the click.
+    class MenuCell : public juce::Component,
+                     public juce::SettableTooltipClient,
+                     public ostheme::SkinAware
+    {
+    public:
+        MenuCell()
+        {
+            // The child must not eat the click or the tooltip: this component is
+            // the target, and the label is only how it paints.
+            label_.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (label_);
+        }
+
+        void setText (const juce::String& text)
+        {
+            label_.setText (text, juce::dontSendNotification);
+        }
+
+        // The same two properties the plain label was given: the font, and how
+        // far the text may be squeezed before it is ellipsised.
+        void setFont (const juce::Font& font) { label_.setFont (font); }
+        void setMinimumHorizontalScale (float s) { label_.setMinimumHorizontalScale (s); }
+        void setJustificationType (juce::Justification j) { label_.setJustificationType (j); }
+
+        // A plain colour rather than a Label ColourId, because the caller is the
+        // one that knows which state it is drawing: the matrix dims the source
+        // of an empty row and lights the destination of a used one.
+        //
+        // Kept as a slot *and* an alpha rather than as one resolved colour, and
+        // that pair is the reason this component is SkinAware: idle and accent
+        // are combined in setColours() below, so either half left resolved would
+        // pin the cell to the skin it was built with. A single stored colour
+        // could have been written down as one `skinColour` property; a decision
+        // between two of them cannot, so it gets recomputed instead.
+        void setTextColour (ostheme::ThemeColour c, float alpha = -1.0f)
+        {
+            idle_ = c;
+            idleAlpha_ = alpha;
+            setColours();
+        }
+
+        // A handle rather than a colour: this cell paints its own hover tint and
+        // tells its label which colour to be, and both of those come from here.
+        // A resolved copy would be the table as of the cell's construction, and
+        // the modulation matrix is rebuilt far less often than the skin changes.
+        void setAccent (ostheme::ThemeColour c)
+        {
+            accent_ = c;
+            setColours();
+        }
+
+        // Clickable only when there is something to choose. A cell that opens a
+        // menu with nothing useful in it is worse than a cell that opens none.
+        void setChoosable (bool on)
+        {
+            if (choosable_ == on)
+                return;
+            choosable_ = on;
+            setColours();
+            setMouseCursor (on ? juce::MouseCursor::PointingHandCursor
+                               : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+
+        bool isChoosable() const { return choosable_; }
+
+        void onClick (std::function<void()> fn) { onClick_ = std::move (fn); }
+
+        juce::Label& label() { return label_; }
+
+        void resized() override { label_.setBounds (getLocalBounds()); }
+
+        void paint (juce::Graphics& g) override
+        {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+            if (! hot_ || ! choosable_)
+                return;
+
+            // Behind the text, and deliberately quiet: the row already carries a
+            // table's worth of rules, and this is a hover, not a state. In neu
+            // the outline goes - a 1px ring is a border, and a border is the one
+            // thing this skin never draws - so the tint alone carries the hover,
+            // which is also why it goes a little further than it used to.
+            const auto r = getLocalBounds().toFloat();
+            g.setColour (accent_.withAlpha (neu::on() ? 0.17f : 0.13f));
+            g.fillRoundedRectangle (r, neu::corner (3.0f, juce::jmin (r.getWidth(), r.getHeight())));
+
+            if (! neu::on())
+            {
+                g.setColour (accent_.withAlpha (0.40f));
+                g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+            }
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override { setHot (true); }
+        void mouseExit  (const juce::MouseEvent&) override { setHot (false); }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            // Same reason as AmountBar's: the only way to tell a click that
+            // missed from one that arrived on a neighbour is to record where the
+            // event says it was, next to where this cell says it is.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("menucell  down  at "
+                                + juce::String (e.getScreenPosition().x) + " "
+                                + juce::String (e.getScreenPosition().y)
+                                + "  choosable " + juce::String (choosable_ ? 1 : 0)
+                                + "  screen " + getScreenBounds().toString());
+
+            if (choosable_ && onClick_)
+                onClick_();
+        }
+
+    private:
+        void setHot (bool on)
+        {
+            if (hot_ == on)
+                return;
+            hot_ = on;
+            setColours();
+            repaint();
+        }
+
+        void setColours()
+        {
+            const juce::Colour idle = idleAlpha_ >= 0.0f
+                                        ? ((juce::Colour) idle_).withAlpha (idleAlpha_)
+                                        : (juce::Colour) idle_;
+            label_.setColour (juce::Label::textColourId,
+                              (hot_ && choosable_) ? (juce::Colour) accent_ : idle);
+        }
+
+        // See setTextColour: the "which of the two" decision lives in setColours,
+        // so a skin change re-runs it rather than trying to store its result.
+        void refreshSkinColours() override { setColours(); }
+
+        juce::Label label_;
+        std::function<void()> onClick_;
+        ostheme::ThemeColour idle_ = osui::kBodyText;
+        float idleAlpha_ = -1.0f;
+        ostheme::ThemeColour accent_ = osui::kAccentMatrix.base;
+        bool hot_ = false;
+        bool choosable_ = false;
     };
 }

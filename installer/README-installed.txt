@@ -1,0 +1,97 @@
+ErraSynth - installed
+=====================
+
+The installer has already put everything in place. There is nothing left to
+copy by hand - just restart your DAW and rescan plug-ins.
+
+Where things went
+-----------------
+  Standalone app    this folder (ErraSynth.exe). Keep the folder together:
+                    it looks for Modules\ beside itself.
+
+  VST3 plug-in      the VST3 folder belonging to the install mode you chose:
+                      installed for yourself   ->  %LOCALAPPDATA%\Programs\Common\VST3\
+                      installed for all users  ->  C:\Program Files\Common Files\VST3\
+                    ErraSynth.vst3 is a bundle *folder*. Leave it whole - it
+                    needs its Contents\, and Contents\x86_64-win\Modules\ has
+                    to stay beside the binary or the factory effects vanish.
+
+  VST2 plug-in      only if you gave the installer a folder. It went into an
+                    ErraSynth\ subfolder of that folder, together with its
+                    Modules\. (FL Studio: Options > File settings - make sure
+                    that folder is in the VST search path, then rescan.)
+
+  MSVC runtime      MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll sit
+                    beside each binary - all three formats carry their own
+                    copy. Leave them there: Windows loads them out of the
+                    plug-in's own folder, which is what lets this install work
+                    on a machine that has never had a Visual C++
+                    redistributable. They are not junk and not leftovers.
+
+First launch creates your content folders automatically.
+
+  %APPDATA%\ErraSynth\      machine state: settings, logs. Nothing here is
+                            worth keeping if you move to another machine.
+
+  Documents\ErraSynth\      your content. This is the folder to back up;
+                            it is the only one holding material you made.
+
+    Presets\                your preset library. Scanned recursively, so
+                            subfolders are fine and are shown as part of
+                            the preset name.
+    Wavetables\             wavetables.
+    Modules\                your own DSP effects, one <name>.wasm plus a
+                            same-named <name>.json beside it. Two factory
+                            modules ship in a Modules\ folder next to the
+                            plugin binary; a module of the same name here
+                            takes precedence.
+    Agent\skills\           plain .md files that steer the built-in AI:
+                            your own skills and notes. Edit them in any
+                            text editor; they take effect on the next
+                            message. This folder starts empty on purpose.
+    Generated\              audio the AI wrote for you. Created the first
+                            time it writes any.
+    Skins\                  reserved. Not read by this version yet.
+
+Everything the synth reads or writes for you stays inside those two trees.
+
+Optional: SETUP > LIBRARY lets you point at your Serum 1 / Serum 2 /
+Vital preset folders so the AI page can browse and import from them.
+
+AI page (bring your own key): any OpenAI-compatible endpoint works.
+Enter the endpoint / model / API key on the AI tab; keys stay on your
+machine. Everything the AI changes is applied immediately.
+
+
+Updating
+--------
+Run a newer installer. It recognises the existing install and replaces it in
+place: the same folders, the same VST2 folder you chose, and one entry in
+Add/Remove Programs rather than two. The VST2 folder from last time is filled
+in for you, so you can click through the same way as before.
+
+Close your DAW first, then rescan in the host - the same as after a first
+install.
+
+Documents\ErraSynth and %APPDATA%\ErraSynth are not part of an install or an
+update. Presets, wavetables, your own modules, AI skills and settings all
+carry over untouched.
+
+
+Uninstalling
+------------
+Uninstalling removes the app and the plug-ins, and deliberately leaves
+Documents\ErraSynth and %APPDATA%\ErraSynth alone - those two hold your
+material, not ours. Delete them yourself if you really want them gone.
+
+
+Licensing
+---------
+ErraSynth is free software under the GNU GPL version 3. It embeds JUCE 8
+(AGPLv3) and is built on a fork of vital (GPLv3), plus the fonts and
+libraries listed in licences\. See:
+  licences\GPLv3.txt      ErraSynth itself
+  licences\NOTICE.md      everything else, component by component
+  SOURCE.md               where the source for this exact build comes from
+Distributing this folder means distributing those licences with it - leave
+the licences\ folder where it is.

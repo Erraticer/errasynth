@@ -1,0 +1,1322 @@
+# UI 缺口台账 —— 自研 UI vs vital 原生
+
+> 来源：`_ws/ALL_MODULE_AUDIT.md`（2026-10-03，`main @ 14cace5`）、`_ws/FX_VS_VITAL_AUDIT.md`
+> 口径：**在线权威普查**（standalone 同进程起控制端口 `cmd:list`）—— **850** 个真实控件 / **872** 个引擎参数。
+> ⚠ **计数基数换过一次，本文正文里出现的 786 / 808 都是那之前的数，勿当现状**：`3be20f8`
+> （2026-10-01，模块 API 线并入 main 的「S4 参数槽」）之后两处各 **+64** —— S4.1 往 `parameter_list`
+> 末尾追加「8 个链位 × 8 参数」= 64 个引擎参数（808 → **872**），S4.2 让 `UserModuleRack` 为这 64 个
+> 名字逐个 `createBaseModControl()`（786 → **850**）。**两边的缺口 22 条不变**（872−850 = 808−786）。
+> 判据以运行期为准，别读本文的数字：`scripts/_acceptance.py` 里 `WANT_CONTROLS = 850` /
+> `WANT_ENGINE_PARAMS = 872` 就是这两个数。
+> 离线工具（`tools/param_coverage.py`）会虚报约 20 条，**以在线数为准**。
+> 用法：做完一项把「状态」改成 `✅ 已修 <commit>`。新增缺口直接在对应模块下追加，ID 用 `<模块字母>-<序号>`。
+
+## 结论一句话
+
+**接线层面已满分**：850 个控件零遗漏、零幽灵（`named-but-absent = 0`）。
+差距全在**「看得见」和「够得着」**。
+
+| | 数值 |
+|---|---|
+| 在线控件 | 850 |
+| 引擎参数 | 872（在线控件是运行期活 map，比静态表少 22 —— 表里的名字未必有模块去实例化它） |
+| layout 点名的幽灵参数 | 0 |
+| 引擎 138 个 DSP 槽里的死槽 | 2（`vocal_tract` 的 kTongueHeight / kTonguePosition） |
+| 调制器数量（ENV/LFO/RND/MACRO/MATRIX） | 6/8/4/4/64，与 vital 逐个相等 |
+
+---
+
+## UI 语汇收口（2026-10-11，`5a1dd32`）—— 方案甲第一批：四种「选一个」→ 一种、三种「开/关」→ 一种
+
+erra 的口径是「语言太不简并」。量化后的现状（逐行深色像素扫描真实帧，见 `_ws/_r_cmp_osc.png`）：
+说「选一个」有 **4 种画法**（填充药丸 / 描边药丸 / 平面段 / 只有文字），说「开/关」有 **3 种**
+（`On` 药丸 / 6 点阵 `QUANT` / 纯文字 `MIDI TRACK`）。neu 是有光照模型的语汇，预算支持不了七种说法
+—— C6 已定案「**颜色=分区、状态=形状**」，本轮把它贯彻到这两个控件族。
+
+**落地四处（`Source/ui/ControlCells.h` + `Source/ui/ModuleTrain.h`，2 files，+118/−32）**：
+
+| 处 | 位置 | 改前 | 改后 |
+|---|---|---|---|
+| 开关 | `ControlCells.h:1228` `SwitchCell::paintOverChildren` | 占满格的 accent 色块 + `On`/`Off` 文字（实测 35×25 逻辑） | 居中**方块 + 白勾**；边长 `jlimit(14, 26, side×0.62)` 与格子解耦 ⇒ 列里/组行里/dock 里读作同一个控件 |
+| 组行 | `ModuleTrain.h:586` `paintGroups` | accent 10% 平面 wash + 30% 平面段（`WAVETABLE` 选中段 82×33） | `neu::inset` 槽 + `neu::raised` 块 |
+| 双 pill | `ModuleTrain.h:478` `PairTabs::paintPill` | 描边药丸，选中 = 填充 + 0.80 描边 | 同一对原语（槽 + 块），两组 pill 不再各自漂移 |
+| chip | `ModuleTrain.h:113` `train::Chip::paint` | 选中 = 填充 + 0.80 描边 | `raised` 块，**描边去掉** —— neu 语言里没有线（`NeuStyle.h` 只有 fill + rim） |
+
+**为什么先打这四处**：它们的共同病是「形状承载了本该由颜色承载的分区信息、反之亦然」。
+`MIDI TRACK` 与 `QUANT` 相邻时两者读作同一族 —— 而**方块+勾是选择器永远不是的那两样东西**，
+两种语义从此不用比宽度来区分。
+
+**全部在 neu 分支上收口，flat 一行未动** ⇒「flat 逐像素零差异」判据继续成立
+（`NeuStyle.h` 的 `neu::on()==false` 一律走 `fillRoundedRectangle` 平面路径）。
+
+**验证（真帧，同一窗口区域，PrintWindow；改前 `shots_skin/oscraw.png` vs 改后 `shots_skin/vocab1.png`）**：
+
+| 判据 | 值 |
+|---|---|
+| 全帧差异 | **93460 px / 1741149（5.4%）**，`bbox (9,133,1581,901)` |
+| 变化带 | **5 条，全部命中被改控件，没有第六处**：<br>· y 133..160 x 1185..1406 —— FILTER 的 `FILTER 1/FILTER 2` tab 行（`paintPill`）<br>· y 363..383 x 1188..1281 —— FILTER 的路由 chips `OSC1/OSC2/OSC3/SMP`（`paintPill`）<br>· y 391..441 x 9..1580 —— 四列的 `WAVETABLE\|UNISON\|MORPH` 组行（`paintGroups`；跨度=全宽，因三列 + FILTER 都有）<br>· y 454..491 x 328..1564 —— 各列第一行开关（`SwitchCell`；**不含 x<328**，PITCH 列没有开关）<br>· y 874..899 x 801..1561 —— dock 的开关（`SwitchCell`，dock 复用同一个类） |
+| 槽外表面 | **逐点相同** —— frame bar 等其它凹槽未受影响 |
+| 槽内取色 | `(232,236,244)` = 槽外表面色 ⇒ 新凹槽只是 rim，不再是一块蓝（⚠ 采样点必须落在**未选中**段：`x=420` 会落到 OSC 2 的 lit `WAVETABLE` 上报 `(187,208,244)`，那是选中块不是槽） |
+| 语法 | `_ws/_syntax_check_tu.py` **2/2 OK**（`ErraSynthEditor.cpp` + `PluginProcessor.cpp` —— 唯二同时覆盖这两个头的 TU） |
+| 构建 | 三目标 20.2s / 5.2s / 4.6s，`errorC=0 errorLNK=0` |
+| 安装点 | `sync-build.sh` 末行 `all destinations match`；安装点帧 vs 构建树帧 **y≥100 零差异**（3311 px 全是顶栏 `control :976N` 端口读数，每次启动不同，属已知噪声） |
+| 包 | `ErraSynth_v0.4.0_5a1dd32_2026-10-11`，70 MB，**无 `_dirty`**（`19f3b08` 已把 `site/` 从 dirty 判据里豁免） |
+
+**方案甲还剩两项（本轮未做 —— 都会大面积改 flat 外观，等 erra 点头）**：
+
+- **② 读数框**：`ControlKnob` 的 `setTextBoxStyle(TextBoxBelow, …)`（`ControlWidgets.h:275`）→ 值不常驻
+  （拖动/悬停浮出；dock 的 `setCompact` 已有 `NoTextBox` 先例，`ControlWidgets.h:391-400`），行高 67 → 约 55。
+- **③ 波表下空槽 → 读数行**（`PanelLayouts.h` 的 `oscColumn` 值槽 + `ModuleTrain.h` 列组装）。
+
+⚠ **做了这两项，「flat 逐像素零差异」判据必失效**（它们改的就是 flat 也会走的布局/字号）
+⇒ 流程须换成「**冻结新参考帧 + 逐改动 A/B 对照**」，需 erra 明示同意后再动。
+
+---
+
+## OSC 页（源列车）
+
+现状：4 列 —— OSC1/2/3 + 合并 FILTER 列，列宽 `{246,246,246,266}`（`Source/ui/PanelLayouts.h:296-299`，实测每列落到 258）。
+每列 = 一张 `WaveView`（3D / 2D / SP 三视图 + 拖拽 scrub + 帧条）+ 主旋钮行 + chip 切换的次级旋钮组。
+
+| ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| O-0 | ~~**重复控件 bug**：`filter_1/2_model`、`filter_1/2_style` 同时出现在 OSC 页滤波器图的名条 **和** SETUP→MORE 的 4 个下拉里 —— 编辑器没 claim 这 4 个名字~~ | — | 4 行 | P0（是 bug 不是设计） | ✅ **已修**（`ErraSynthEditor.cpp:1852-1864`；实测 MORE 7 → 0） |
+| O-1 | **没有波表编辑器**（vital 有整套：`wavetable_edit_section.cpp` 808 行 + `WaveSourceEditor` 手绘波形 + 谐波幅值/相位两个 `BarRenderer` + `WavetableOrganizer` 160 行 + component list + playhead） | `src/interface/editor_sections/wavetable_edit_section.*`、`src/interface/wavetable/**` | 独立立项 | P1 | ✅ **方案 A 已验证可行** —— 渲染实测 900+ 帧无 fault，见下 |
+| O-1b | ✅ **波表编辑器已接入 OSC 页**：**双击**任一振荡器的波表图打开（单击/拖拽仍是「scrub 帧」，Serum 的手势），**ESC 或再双击**关闭；编辑的是**被双击的那个 OSC**（不再硬编码 0）。仍要自接的：`Save to Wavetables`、6 个弹出菜单 helper、overlay 迷你控制面板与配色 | `Visualisers.h`(`WaveView`)、`ModuleTrain.h`(`ModuleColumn`/`ModuleTrainPage`)、`ErraSynthEditor.{h,cpp}`、`WavetableEditorOverlay.{h,cpp}` | 见下 | P1 | ✅ **已实现** |
+| O-1c | **覆盖层里那一份**「未接的边角」（**不是** O-4）。实测后的真实清单是 **3 个死控件 + 1 处菜单耦合 + 2 处配色**，不是原先写的「2 项 + 6 helper」：① `saveAsWavetable()` 找 `FullInterface`，无则**静默**；② `exit_button_`（✕）**台账漏记**，同样找 `FullInterface`；③ `resynthesizeToWavetable()` 找 `SynthGuiInterface`（本产品的 `ErraSynthAudioProcessorEditor` **本身**就是 `SynthGuiInterface`，所以它靠树就能走通 —— 但宿主改为**直接交 synth**，因为宿主手上那个才是权威）；④ **`SynthSection::showPopupSelector` 也找 `FullInterface`** —— 这才是 ①②③ **点都点不到**的原因（菜单按钮点了什么都不弹，静默）；⑤⑥ 两处 overlay 配色守卫（`wavetable_component_overlay.cpp:27`、`wave_source_overlay.cpp:112`）。⚠ 与 O-4 是**两处不同的菜单**：O-4 是自研 OSC 页波表图的右键菜单（已做），这里是 vital 编辑器**内部**那条按钮链 | `/d/vital/src/interface/editor_sections/wavetable_edit_section.cpp:86-97/408-419/688-713`、`synth_section.cpp:116-160`、`wavetable/overlays/*.cpp` | 中 | P3 | ✅ **已修**（两个新钩子 `SynthSection::hostPopupSelector` + `WavetableEditSection::setHostSynth/setHostSaveWavetableCallback/setHostCloseCallback`；宿主用原生 `juce::PopupMenu` 弹在按钮旁 —— 与 O-4 同一套观感。**实测 3/3 PASS**，见下） |
+| O-1d | **整页自绘波表编辑器**（不再托管 vital 的 `WavetableEditSection`）。2026-10-07 实测认定托管的代价已超过收益：① 两条频谱 `BarRenderer` 取不到皮肤色 ⇒ 纯白 `#ffffff`，且 1025 bin 画在 1030px 上柱宽 4px/槽位 1px ⇒ 幅值糊成实心白板、相位糊成 12px 条码（详见上「更正」）；② 底部三分之一（元件列表 / 帧网格 / playhead）没有可辨识内容；③ GL 关掉组件绘制（`setComponentPaintingEnabled(false)`）⇒ 连 ✕ 都放不了，**没有任何可见关闭控件**。**示意图 + 8 区域 y/h 规格**：`_ws/wt_editor_mockup.html`（生成器 `_ws/_wt_mockup.py`，改常量重跑即出图；⚠ 已同步成 **1060×701** —— 旧记录的 742 是错的，见右列）。引擎侧数据（`getWavetable()->getBuffer(i)` / `frequency_domain` / 9 类元件 + 关键帧）全部复用，只重画 | `Source/ui/WavetableEditorOverlay.*`（**保留不删**）、新增 `Source/ui/WavetableEditorPage.h`（header-only） | 大 | P1 | ✅ **第一期（只读骨架）已落、已装机：`1f4b5b3`（2026-10-07）** —— erra 定 A。新页 `Source/ui/WavetableEditorPage.h`（**header-only，CMake 不动**，纯 JUCE 绘制 ⇒ **PrintWindow 能拍真像素**，旧覆盖层是 GL 只能整屏抓）：8 区域 **44+22+270+68+66+6+66+22 = 564**、时间轴 = `metrics::kHeight − 564` = **137**（**余额不是第九个常量**）；三处真数据 = min/max 波形包络 + 竖向帧滑条 / **1024 复 bin → 64 柱**幅相频谱（峰值保持、对数轴）/ 组件列表 + 80 格帧网格 + 关键帧记号；**全页唯一写口 = `osc_N_wave_frame`**。⚠ **编辑器真实高度是 701 不是 742**（`ErraSynthTheme.h` 的算术 34+24+311+256+76）—— 第一版按 742 写，被页面自己的 `static_assert` 拦下。⚠ 老覆盖层**不删**：它是全树唯一走 vital `open_gl_component.cpp` 那条路的东西 = fork 补丁的**回归测试**，仍由 `ERRA_SYNTH_WT_EDIT` 驱动 |
+
+| O-1e | **自绘波表编辑器·第二期（编辑能力）**：第一期只读，页内直书 `READ-ONLY - COMPONENT CONTROLS LAND NEXT`。三块待做：① **组件列表编辑** —— 增删（`+ ADD COMPONENT` 的 9 类选单，`WavetableComponentFactory` 给名，`kNumSourceTypes = 3` 是源/修饰分界）、重排、行右键菜单；⚠ **vital 没有"逐元件启用"字段** —— section 菜单里的 Power 是 **Power Scale**（振幅轴开关），别假装有 enable ② **上下文条右半 ~20 个参数旋钮**（`ControlKnob`/`ControlSwitch`/`AmountBar` 都在，缺的是绑定） ③ **波形画布上的 9 类元件手柄**（vital 在 `wavetable/overlays/*` 每类一套） | `/d/vital/src/interface/wavetable/overlays/*`、`common/wavetable/wavetable_component_factory.cpp` | 大 | P1 | ⬜ **未开始**（第一期已落，见 O-1d；接口位 `onAddComponent`/`onRowMenu` 已在页里留好，为空则不画） |
+
+| O-2 | ~~**`transpose_quantize` 表达不了取值**：参数表里它是 `0..8191` 且 `string_lookup == nullptr`（`synth_parameters.cpp:519`），而 `isSwitch`/`isChoice` 都要求有字符串表（`ControlWidgets.h:173-181`）⇒ 落进 `KnobCell`，成了「0..8191 的旋钮」~~ | `src/interface/editor_components/transpose_quantize.*` | 新控件 | P1 | ✅ **已修**（`QuantizeCell`/`QuantizeCallOut`，几何照搬 vital、类不搬；实测点 0/4/7 + Global Snap 写到 **4241**） |
+| O-3 | ~~**没有 Text to Wavetable**（vital：`ttwt_` 文本输入 + `ttwt_settings_` 语言菜单 + `ttwt_error_text_`，`oscillator_section.cpp:465-492`）。`grep -rni "ttwt" Source/ui/` 零命中。**它需要联网**（错误文案就是 "Check internet connection"）⇒ 要不要搬是产品决定~~ ⚠ **"需要联网"只对 vital 那份实现成立，不是这个功能的性质**：上游的 URL 前缀与 Firebase 凭据**本身就是空串**（`oscillator_section.cpp:137`、`authentication.h:59-61`）⇒ 它**发布版也永远只回那句错误文案**。本产品改用 **Windows 自带的 SAPI**（`ISpVoice` + `ISpStream`）在本地渲染句子，不联网、不加第三方库、不增安装包体积（`sapi.lib` 只带进 GUID 数据，见下「无新增 DLL 依赖」） | `src/interface/editor_sections/oscillator_section.cpp:465-492`；自研落点 `Source/ui/SapiSpeech.{h,cpp}` + `Visualisers.h`(`WaveView`) | 独立立项 | P2 | ✅ **已修**（`a22145c`；入口于 `f3a7ae6` 改为右键菜单浮层）—— 波表图右键 → **Text to Wavetable...** → 浮层输入 → 回车 → 后台线程合成 → `initFromAudioFile(..., kTtwt, ...)`。**真手势 + 两条独立量测实测 PASS**，见下 |
+| O-4 | ~~**没有波表文件操作，也没有波表图右键菜单**~~ | `src/interface/editor_components/wavetable_3d.cpp:273`（右键菜单）| 中 | P2 | ✅ **已修**（`WaveView` 右键 → Load Wavetable File… / Save to Wavetables / Synthesize Preset to Table / Browse Library；实测三项） |
+| O-5 | ~~**滤波器 model/style 只能逐级步进，没有跳转菜单**：名条 ◀▶ 走 `step()`（跨 model 回绕），vital 有 `FilterSection::setFilterSelected(menu_id)` 的 model+style 子菜单。是 O-0 的另一半——补 claim 只去掉重复，不给出「直接选」~~ | `src/interface/editor_sections/filter_section.cpp:502` | 小 | P2 | ✅ **已修**（名条 `onBrowse` → `chooseModel()`，model 一级 / style 二级；实测点选写到 (2,1)） |
+| **O-6** | **波表图没有拖放导入**（2026-10-04 复查**新发现**，旧审计只字未提）。vital 的 `Wavetable3d` **自己是 `FileDragAndDropTarget`**：拖 `.wav` 到图上 → `fileDragEnter/Move` → `updateDraggingPosition(x,y)` 按 y 划**三个投放区**（上 3/8 = `kWavetableSplice`、中 = `kVocoded`、下 3/8 = `kPitched`），落下时 `audioFileLoaded` → `listener->loadAudioAsWavetable(name, stream, drag_load_style_)`，并渲染 `import_overlay_` + 三段文字。我们只有**编辑器级**的 `ErraSynthEditor::filesDropped`，而它把音频文件送进 **sample 槽**（`proc_.loadSampleFile`，是 `SampleViewer` 的行为）⇒ **丢到 OSC 波表图上不会变成波表**。⚠ 波表**编辑器**里补不了：`WaveSourceEditor::audioFileLoaded` 只写 `dragging_audio_file_ = false;`，什么都不导 | `src/interface/editor_components/wavetable_3d.{h,cpp}:129/261-300/700-720`、`wavetable_creator.h`（`AudioFileLoadStyle`）| 中 | P2 | ✅ **已修**（`690140c`）—— `WaveView` 自己实现 `FileDragAndDropTarget`，按 `plot_` 的 y 划三区。**真 OLE 拖放实测 PASS**，见下 |
+| **O-7** | **波表右键没有 Copy / Paste / Initialize**（vital 右键 7 项，我们 4 项）。旧审计把这 3 项**主动判为「属编辑不属文件操作」而排除**；按「零遗漏」口径它们是缺口。`respondToMenuCallback` 侧：`kCopy` → `stateToJson()` 进**系统剪贴板**；`kPaste` → 从剪贴板读回（`hasMatchingSystemClipboard()` 校验）；`kInit` → `loadDefaultWavetable()`。`grep -rn '"Copy"\|"Paste"\|"Initialize"' src/interface/wavetable/` **零命中** ⇒ vital 的编辑器里也补不了，只有 OSC 页右键一条路。⚠ 部分绕行：`kInit` 的等价物能从波表库浏览里选 `Init.vitaltable`；Copy/Paste 没有等价物 | `src/interface/editor_components/wavetable_3d.cpp:261-278`、`:618-660` | 小 | P3 | ✅ **已修**（`690140c`）—— 右键加 Copy / Paste（有匹配才出现）/ Initialize。**5 轴实测 PASS**，见下 |
+| **O-8** | **`distortion_phase` 常显**（旧审计已记为「形态差异」，仍未修）。vital：构造即 `setVisible(false)`，再由 `setDistortionPhaseVisible(SynthOscillator::usesDistortionPhase(type))` 按**失真类型**开关 —— 只有 `kSync / kFormant / kQuantize / kBend / kSqueeze / kPulseWidth` 6 型需要它。我们是 `PanelLayouts.h:158` 的**静态条目**（MORPH 组 7 项、其余组 6 项）⇒ 对不需要的类型是个**转了没反应**的旋钮。修法要动 MORPH 网格：**跳过隐藏格**而不是留空 | `src/interface/editor_sections/oscillator_section.cpp:356-361/982/1087/1302`、`src/synthesis/producers/synth_oscillator.cpp:1198` | 中 | P2 | ✅ **已修**（`690140c`）—— `ModuleTrain` 按 `distortion_type` 条件显隐，**13/13 类型实测 PASS**，见下。⚠ 只留空位不重排（`layoutRow` 按 `size()` 计数） |
+
+已对齐（别再当缺口）：`osc_N_view_2d` 徽章、UNISON 六参数、MORPH、HI-RES 开关、NOTRACK、**波表库浏览（帧条 ◀▶ + 点名单弹分组菜单）**、**双击波表图开编辑器**、**`destination` 的滤波列 chips**、**滤波器 model/style 的逐级步进 + 点名单弹 model/style 两级菜单**（O-5 已补）、**`transpose_quantize` 的 12 键音阶键盘 + Global Snap**（O-2 已补）、**波表图右键的文件菜单**（O-4 已补）、**波表图的拖放导入三分区**（O-6 已补）、**波表右键的 Copy / Paste / Initialize**（O-7 已补）、**`distortion_phase` 按失真类型条件显隐**（O-8 已补）、**波表图右键菜单的 Text to Wavetable 浮层（本地 SAPI，不联网）**（O-3 已补）、**vital 的两个纯视觉件 `UnisonViewer`/`SpreadVisualizer`**（vital 自己就 `setInterceptsMouseClicks(false,false)`，才算视觉缺口不算交互缺口）。
+
+### ★★ 2026-10-04 二次复查：「OSC 交互完全没遗漏了吗」→ **不是**
+
+口径必须分开，混起来就会答错：
+
+| 口径 | 结论 |
+|---|---|
+| **参数覆盖** | ✅ **29/29 完整**。重跑 `python tools/param_coverage.py`：`DRAWN IN 'MORE' 22`，**22 条全是 `compressor`(1) / `filter`(13) / `sub`(8)，一条 `osc_*` 都没有** |
+| **可交互功能** | ✅ **已闭合**：O-6（拖放导入）、O-7（Copy/Paste/Initialize）、O-8（`distortion_phase` 常显）于 `690140c`，O-3（Text to Wavetable）于 `a22145c`、入口改为菜单浮层于 `f3a7ae6` —— 全部真手势实测（见下节）。⚠ 复查时那句「O-3 需联网、是产品决定」**作废**：需联网的是 vital 的实现（且上游凭据为空 ⇒ 它自己也做不到），本产品用系统 SAPI 本地合成，联网这一条不成立 |
+
+复查方法：**从 vital 源码正向枚举**（`oscillator_section.cpp` 构造的 34 处 `add*` +
+`oscillator_advanced_section.cpp` + `wavetable_3d.cpp`），逐个对照，**不信 12:45 那份旧表** ——
+那份写在 `4b9d893`，早于 O-1c（`143fcbf`），且表里根本没有「编辑器内部按钮链」这一维。
+
+复查中被重新钉死的两件事（**别再当缺口**）：
+
+- **`dimension_button_` 不是缺的参数**。它是 `SynthButton("osc_N_dimension")` —— 一个**文字标签**
+  （点击时只 `setText(kWavetableDimensionNames[...])`），真正写参数的是
+  `dimension_value_ = SynthSlider("osc_N_view_2d")`，而且 `setVisible(false)`。
+  所以 vital 的视图切换 = 会循环的文字按钮 → `osc_N_view_2d`；我们的徽章写同一参数 ⇒ 对等。
+  旧审计结论对，但只说「指的是不存在的控制」不够精确：**标签 + 隐藏载体是两个对象**。
+- **`unison_viewer_` / `spread_visualizer_` 仍是纯视觉**，vital 自己就
+  `setInterceptsMouseClicks(false, false)` ⇒ 算视觉缺口不算交互缺口。
+
+> **O-2 的两条纪律**（否则会白干）：① **不能搬 vital 的 `TransposeQuantizeCallOut`/`TransposeQuantizeButton`**
+> —— 它们继承 `SynthSection`，构造里 `setSkinOverride(Skin::kOscillator)`、`paint` 走
+> `parent_->findColour(...)`，搬进自研宿主会重演 O-1 那个 FullInterface 耦合。**只抄几何常量**
+> （`transpose_quantize.cpp:24-59`：7 白 5 黑、`kPaddingRatio=0.03`、`kOuterPaddingRatio=0.11`、
+> 黑键抬高 `0.866`）。② 分派按**名字后缀**判断（`endsWith("transpose_quantize")`），
+> 一次覆盖 `osc_N_` / `sample_` / `sub_` 三处；两处建 cell 的地方
+> （`ModuleTrain::buildRow` 与 `ParamPanel`）都要加，否则 SAMPLE 页仍是旧旋钮。
+>
+> **O-4 的两条纪律**：① `Save to Wavetables` **不覆盖同名文件**（本处没有命名框也没有覆盖确认，
+> 静默替换掉别人库里的文件是不可撤销的），撞名取 ` 2`/` 3`；② `Synthesize Preset to Table`
+> **不要去找 `SynthGuiInterface`**（`HeadlessSynth::getGuiInterface()` 恒返回 `nullptr`），
+> 直接调 `proc_.engine().renderAudioForResynthesis()` —— `VitalEngine : HeadlessSynth : SynthBase`
+> 本来就有这个公开方法（`synth_base.h:87`）。
+
+> **三条名条现在共用一个弹层件**：`showBarMenu()`（`Visualisers.h:158-204`）。波表名条、SAMPLE 名条、滤波器名条各只剩「菜单怎么拼」，`showMenuAsync` + `SafePointer` + 每 30 项断列的纪律收在一处 —— 那两条此前**各错过一次**（`showMenu` 丢结果、回调活得比宿主长），不该再各错一遍。
+
+> **参数覆盖不是功能覆盖 —— 复查请分两套口径。** `_ws/OSC_VS_VITAL_AUDIT.md`（2026-10-04）
+> 逐条对过：引擎 `osc_parameter_list` 的 **29 个 `osc_N_*` 全部有落点（29/29，零缺口）**，
+> 但可交互件当时仍差 O-2/O-3/O-4（**四件现已全部补齐**）。
+>
+> ✅ **`tools/param_coverage.py` 的假阳性已治本**（2026-10-04，随 O-0 一起）。它此前
+> **定义了 `EDITOR` 却从未使用**，看不见编辑器在 `ErraSynthEditor.cpp` 里手写的 claim，
+> 于是把 `osc_N_view_2d`（画在图片上的徽章）和 filter 的 model/style 全报成「在 MORE 里」
+> —— 一个号称"诚实分母"的工具，对唯一要它查的那件事持续说谎，也恰好让它无法验收 O-0。
+> 现在它解析那两处循环（`editor_claim()`，只认实际用到的两种写法：字面量 + `1..N` 计数循环）。
+> `--live` 实测 **MORE 7 → 0**；`named by layouts` 443 → 451（+8 = 3 个徽章 + 4 个 filter
+> + `sample_on`，最后这个本就同时算在面板开关里，所以配平关系不变）。⚠ 这一句记的是
+> **2026-10-04 那一刻**，基数当时是 786；后来因 S4 变成 850，与这次改写无关。
+> 2026-10-06 复量离线读数（配平用）：`engine control set 872`、`named by layouts 451`、
+> `panel on/off switches 16`、`modulation matrix 320`、`DRAWN IN 'MORE' 86`（其中 64 条是 `user_mod_*`）。
+> **往后新增手工 claim 会自动被算进去；这张表里的状态可以信 `--live` 的数字了。**
+> ⚠ **2026-10-10 更正：上面这句只对两种写法成立** —— 裸字面量，和
+> `for (int i = …) { claimed.insert ("stem" + std::to_string (i) + "tail"); }`。
+> **第三种写法它看不见**：嵌套循环 + 函数拼名（`claimed.insert (osui::userModSlotName (pos, slot))`）。
+> 后果不是崩溃而是**静默说谎** —— 64 个**确实被认领**的用户模块槽被一直报成"MORE 里的"，而报告
+> 恰恰是"实测 MORE 7 → 0"这条结论的出处，谁也没再去核。现已在 `user_mod_claim()` 里补上：命名格式
+> 从 `userModSlotName` 的函数体正则读、两个计数从 `kMaxModules` / `kUserModSlotsPerPosition` 读，
+> **一个字符都不复制**；形状变了它会往 `unknown` 里写一条，而不是给个更小的假总数。见 SETUP 章节 S-2b。
+
+### O-1 结论（方案 A = 复用 vital 的 `WavetableEditSection`）—— ✅ 已验证
+
+报告：`_ws/WT_EDITOR_PROBE.md`（完整实测日志、耦合面普查表、补丁代码、复现步骤）。
+复现：`python _ws/_wt_verify.py`（`--log-only` 不抢前台）。画面：`_ws/shots_wt/mode1_screen.png`。
+
+| 问题 | 答案 |
+|---|---|
+| 能跑起来吗 | 构造 ✅ / Skin ✅ / GL 3.2 (GLSL 1.50) ✅ / 全部 shader ✅ / 全树 `initOpenGlComponents` ✅ / **渲染 ✅** |
+| 实测 | 补丁前：**第 1 帧崩** `0xC0000005`。补丁后：**900+ 帧无 fault**，画面是 vital 波表编辑器本体（波形显示 + `In1` 名条 + `WaveSource` 列表），坐标无错位 |
+| 崩在哪 | `OpenGlComponent::setViewPort` 里写死的 `FullInterface` 祖先假设（`open_gl_component.cpp:57`），紧接 `:100` 的 `setScissorBounds` 同一写法。全树 `findParentComponentOfClass<FullInterface>` 共 32 处，其中**无 null 保护的 7 处**，子树里只有这 2 处 |
+| 补丁面 | **1 个文件 / 4 个函数**（`open_gl_component.cpp`：两个函数各 2 处 + 两个匿名 ns helper 加 `anchor` 形参）——已进 `patches/vital-errasynth.patch` |
+| 补丁锚点 | `OpenGLContext::getTargetComponent()`（**不是** `getTopLevelComponent()`，后者仍带窗口屏幕坐标）。对 vital 正常路径**逐位不变**，因为 `full_interface.cpp:253` 就是 `attachTo(*this)`；且 fork 早已把 `display_scale_` 钉成 1.0 / `resized_width_` 钉成 `width_`（`full_interface.cpp:448`/`:462`），正是无 FullInterface 时用的那一对值 |
+
+> ⚠ **2026-10-07 更正：那张画面里没有键盘。** 上表原来记的是「波形显示 + `In1` 名条 + **键盘** +
+> `WaveSource` 列表」，而 `WavetableEditSection` 的成员里**没有任何键盘类**
+> （`wavetable_edit_section.h:189-199`，11 个成员逐个查过）。实测那一带
+> （`_ws/shots_wt/entry_post.png`，1593×1093）：**63 段等宽 12 物理像素的纯白/纯黑交替条纹、周期 24px
+> = 相位频谱柱状图**；它上面一块是**幅值频谱**（1121+204+189 px 连续近白 = 一块实心板）。
+> 成因可算：原生 bin 数 `kNumRealComplex = (1<<11)/2 + 1 = 1025`（`kWaveformBits=11`，
+> `synthesis/lookups/wave_frame.h:27-29`），柱宽 `= max(4/width, 2/num_points)`
+> （`bar_renderer.cpp:138-139`）⇒ **4px 柱 / 1.005px 槽位，四倍重叠**，必然糊。
+> ⚠ 这个错描述**自我加固过一次**：6 天后的会话把同一片像素又读成键盘、并判定"验收过、本来就这样"。
+> 已在技能里立成陷阱 **6.108**（数出来的是现象，常量才是定义）。
+
+### ⚠ O-1 落地前置（两条都已办）
+
+1. ✅ **`src/interface/**` 不再是 dead code —— banner 已改。** `scripts/regen-vital-patch.sh` 的 heredoc
+   与 `patches/README.md` 都已重写：删掉"ErraSynth never draws that editor … dead code"那句，
+   改成"marked 的是真行为，其中 `open_gl_component.cpp` 就在自研编辑器的活路径上"。
+   ⚠ 顺带发现 **README 早就失真**：它写着"14 patches / no functional changes"，而实际是
+   **44 文件（52 个 `--- ` 头 = 44 改 + 8 新）**、且含 `frequency_shifter`（新效果器）、
+   `user_module_rack`（新模块）这类**改音频**的东西。
+   已一并改正并明确标注"engine is not untouched"。
+2. ✅ **改 `D:/vital` 必须回写 patch —— 已按流程走。** `D:/vital` = `vital-src` 快照 +
+   `patches/vital-errasynth.patch`；`scripts/setup-vital.sh --force` 会 `rm -rf D:/vital` 重建。
+   本次：改树 → 打 `// OpenSynth fork patch` 标记 → `regen-vital-patch.sh` → `setup-vital.sh --check`
+   （`all 40 files patch cleanly`）。
+   ⚠ `--check` 在 WorkBuddy 的 agent shell 里**退出码是 1**：`rm` 被沙箱 shim 拦（`mktemp -d` 返回
+   `C:\...\Temp/tmp.xxx` 混合路径，shim 报 `embedded drive prefix`），trap 里的清理失败污染了退出码。
+   **脚本没改**（那是 agent 环境的事，你自己终端里是 0）；但用它做 `&&` 串联时要当心。
+3. **A 不白拿的东西**：入口见下面的 O-1b。仍需自接："Save to Wavetables"、
+   6 个弹出菜单 helper、overlay 的迷你控制面板与 overlay 配色。
+
+### O-1b 实现（双击 OSC 页的波表图）—— ✅ 已实测
+
+复现：`python _ws/_wt_entry.py --real`（`--close-via double|escape` 顺带测关闭；
+默认的 post 模式**不抢前台**，但 PostMessage 送不进 JUCE —— 见下）。画面：`_ws/shots_wt/entry_real.png`。
+
+回调链：`WaveView::onEditRequest`（带自己的 0-based 振荡器号）→ `ModuleColumn` 转发
+→ `ModuleTrainPage::setWavetableEditHandler` → `ErraSynthEditor::openWavetableEditor(osc)`
+→ `WavetableEditorOverlay`。**打开是运行时的**（不再只在构造期由 env 起），关闭走
+`onClose` → `callAsync` → `closeWavetableEditor()`。
+
+四个不写下来就会重踩的点：
+
+1. **手势只能取双击。** `WaveView` 的单击/拖拽已经是"scrub 帧"（Serum 与 vital 的既定手势），
+   抢不得。双击顺手消掉了它自己的副作用：`mouseDown` 里 `if (e.getNumberOfClicks() >= 2) return;`
+   —— 否则双击的**第二下**也会 scrub 一次，画面会先跳一下才被覆盖层盖住。
+2. **覆盖层上放不了 JUCE 按钮。** GL 宿主是 `setComponentPaintingEnabled(false)`
+   （`full_interface.cpp:250`），整棵组件树的软件绘制被跳过，而 `renderOpenGlComponents`
+   只在 `renderOpenGL()` 里后画 —— 任何非 vital 的 JUCE 子组件都会被 GL 输出盖住。
+   所以关闭走 **ESC + 再双击**，不做 CLOSE 按钮。
+3. **鼠标事件不冒泡**，必须监听整棵子树。`section_` 是一棵组件树，双击落在它的子组件上
+   时 `WavetableEditorOverlay::mouseDoubleClick` 根本不会响（实测：第一版双击开得起来、
+   关不掉）。修法是 `section_->addMouseListener (this, true)` —— 旁听不拦截，section 自己的
+   控件照常工作。
+4. **`onClose` 不能同步删除自己。** 它从 overlay 自己的 mouse/key 回调里进来，而 JUCE
+   在那之后还要用这个组件（listener 扇出、mouse-up 处理）。所以 `callAsync` + `SafePointer`
+   回到消息队列再 `closeWavetableEditor()`。
+5. **`Component::keyPressed` 返回 `bool`**（不是 `void`）；另外 `PostMessage(WM_LBUTTONDOWN)`
+   送不进 JUCE（列表控件与这里都是），驱动 GUI 手势**必须**真实鼠标事件
+   （`SetForegroundWindow` + `SetCursorPos` + `mouse_event`），即会短暂抢前台。
+
+### O-1c 实现（vital 编辑器内部那条按钮链）—— ✅ 3/3 实测 PASS
+
+复现：`python _ws/_wt_menu.py`（`--item save|resynth|exit` 分开跑）。画面：
+`_ws/shots_wtmenu/`（`menu_open_save.png` 里原生菜单与 5 项俱全）、配色 A/B
+`colour_BEFORE_guards.png` / `colour_AFTER_guards.png`，基线 `_ws/shots_wt/BASELINE_preO1c_mode1_*.png`。
+
+验收输出（真鼠标点按钮 → 键盘选菜单项 → 从**引擎侧**读数）：
+
+```
+save     PASS   wteditsave osc 1 file Init 5.vitaltable / 文件回读 11153 B，name 'Init' 与 section 一致
+resynth  PASS   engine wavetables before [('Init',1),...] → after [('Resynthesize',2),...]
+exit     PASS   mousedown 1179,139 on Exit + probe overlay destroyed
+```
+
+**修法**：vital 侧 2 个新钩子（都不设值时与上游逐位一致）——
+`SynthSection::hostPopupSelector`（`SynthSection::showPopupSelector` 走不到 `FullInterface` 时改问宿主）
+与 `WavetableEditSection::setHostSynth / setHostSaveWavetableCallback / setHostCloseCallback`。
+宿主侧用**原生 `juce::PopupMenu`** 弹在菜单按钮旁，与 O-4 同一套观感。
+
+七个不写下来就会重踩的点：
+
+1. **★★ 控制端口必须自发现，绝不能写死 9765。** 这台机器上 **FL Studio（`FL64.exe`）挂着两个
+   ErraSynth VST3 实例，长期占着 9765 与 9766**，于是被测的 standalone 落到 9767。写死 9765
+   的读数会**全部答在 FL 里那个实例上**，读到的是「改动之前」的状态 —— 与「功能坏了」长得一模一样。
+   本轮就被这条骗了一整轮：`resynth FAIL` 是假的。真判据是 `{"cmd":"hello"}` 回的 `pid` 必须等于
+   本次 launch 的 pid（`_wt_menu.py` 的 `port_for()`），并且 `taskkill /IM ErraSynth.exe`
+   **杀不掉 FL**（映像名不同），所以「sweep 干净」不能当作端口也干净。
+2. **宿主发布的是逻辑坐标**，应用非 per-monitor DPI aware（自认 1060×727，DPI aware 读作 1593×1093）。
+   直接把发布值喂给 `SetCursorPos` 会落在窗口外，而且**静默**（点击根本没送达）。
+   所以 `publishButtonGeometry()` 连 `origin` 与 `scale` 一起发，探针换算后再点。
+   同理：`resized()` 里 `getScreenPosition()` 还是 `(0,0)`，必须**上屏后重发**（`timerCallback`）。
+3. **键盘驱动 JUCE 菜单要用 `PostMessageW` 直投菜单窗，`keybd_event` 不行。** 菜单窗拿不到前台
+   （`SetForegroundWindow` 被拒），键会落到主窗，而「键落在被 modal 挡住的窗口」= JUCE 的
+   `inputAttemptWhenModal` → `dismissMenu`。实测菜单活到第一次按键为止。
+4. **`MenuWindow::selectNextItem` 在无高亮时从 `items[0]` 起**（`juce_PopupMenu.cpp:1248-1257`），
+   且菜单弹在按钮下方、光标不落在菜单上 ⇒ 选第 i 项要按 **i+1** 次 ↓。
+5. **vital 自己的菜单不是原生窗口** —— `FullInterface::popupSelector` 用的是
+   `SinglePopupSelector : public SynthSection`，画在 FullInterface **内部**。所以「`EnumWindows` 求差
+   判菜单」在真 vital 里原理上测不到；只有宿主改用真 `PopupMenu` 之后这套检测才成立。
+6. **`PopupItems` 的 id 0 就是 `kCancelled`**，而 `juce::PopupMenu` 回调的 0 也是「没选」——
+   两条语义撞车，必须重编号再映射回去，否则某一项与「取消」不可区分（又一种静默失败）。
+7. **库的「不覆盖同名」规则改的是文件名不是表名**：第二次保存落成 `Init 3.vitaltable`，表内
+   `name` 仍是 `Init`。拿文件名比表名会报假 FAIL。真判据是文件内 `name` 与 **section 当场持有的表名**
+   （宿主日志 `after item 1: section table X`）一致。
+
+### O-2 / O-4 实现（2026-10-04）—— 都是实测，不是推断
+
+复现：`python _ws/_quant_probe.py --pick 0 4 7 --global-snap`、
+`python _ws/_tablemenu_probe.py --click-frac 0.315`（`0.113` = Load、`0.610` = Synthesize）。
+画面：`_ws/shots_quant/`、`_ws/shots_table/`。
+
+| 项 | 落点 | 验收数据 |
+|---|---|---|
+| O-2 控件 | `ControlCells.h` `QuantizeCell` + `QuantizeCallOut` + `layoutQuantizeKeys()` | 点键 0/4/7 + Global Snap → **控制端口读回 4241**（= bit0+bit4+bit7+bit12；图上亮的正是 1/3/5 号白键 = C 大三和弦） |
+| O-2 分派 | `ModuleTrain.h::buildRow` + `ParamPanel.h`（按名字后缀，两处都要加） | SAMPLE 页 PITCH 行第三个也变成键盘（`_ws/shots_table/sample_page.png`） |
+| O-4 菜单 | `Visualisers.h` `WaveView::showTableMenu()` + 三个 action | 右键弹 350×168 菜单（4 项 + 2 分隔） |
+| O-4 保存 | `saveToWavetables()` | trace `wtsave osc 1 file Init.vitaltable`；文件真的落盘且是合法 JSON（`groups`/`name`/`version` 齐全，1 组） |
+| O-4 重合成 | `resynthesizeToTable()` | trace `wtresynth osc 1 samples 192000`（4s@48k）；引擎表由 `Init`/1 帧 → **`Resynthesize`/257 帧** |
+| O-4 载入 | `chooseTableFile()` | 弹出原生 `#32770` 对话框，标题正是 **"Load a wavetable"** |
+
+**两条只能靠真鼠标才能验的事实**：① 量化控件是「小预览 + 点开弹出」两层，
+弹出层是 `CallOutBox`（自己的顶层窗口，`PrintWindow` 看不见），判定要 `EnumWindows` 按 pid 求差；
+② `CallOutBox` 有 LookAndFeel 边框，**窗口矩形推不出键的位置**，所以键心由程序自己发布
+（`quantkey`/`quantglobal`，从 `paint()` 发而不是 `resized()` —— 后者跑的时候盒子还没摆位）。
+
+> 顺带排掉两条错路，别再试：**插一个空 `FullInterface` 祖先**——`getResizingScale()`
+> 全树只有一个声明且**非虚**（`full_interface.h:157`），默认构造不给 `width_`/`resized_width_`
+> 赋值 ⇒ 除零。**旧草案"退到 `getTopLevelComponent()`"**——会带进窗口屏幕坐标，已作废。
+>
+> 另：`wavetable_3d.cpp:202/659` 看起来像下一个崩点，但 **`WavetableEditSection` 不持有
+> `Wavetable3d`**（那个 3D 视图属 `OscillatorSection`）。将来若搬 `OscillatorSection`，
+> `:659` 会变成新的必补项。
+
+### O-6 / O-7 / O-8 实现（2026-10-04，`690140c`）—— 三件都是**真手势**实测
+
+复现：`python _ws/_osc_o8.py`（拖旋钮 + 像素判定）／`python _ws/_osc_o7.py`（右键菜单 + 系统剪贴板）／
+`python _ws/_osc_o6.py`（真 OLE 拖放）。画面：`_ws/shots_morph/`、`_ws/shots_o7/`、
+`_ws/shots_o6/`（含 `compare_overlay.png`，拖动中三分区高亮）。
+
+| 项 | 落点 | 验收数据（真手势 → 从引擎/系统观测面读数） |
+|---|---|---|
+| O-8 显隐 | `ModuleTrain.h` `cellShown()` + `syncDistortionPhase()` | 13 个失真类型逐个数**格内亮点**：6 个需要它的（`Sync/Formant/Quantize/Bend/Squeeze/Pulse`）全 **416**；7 个不需要的全 **0** |
+| O-8 是活控件 | — | 拖动轴：`type=0` 不动（`+0.5000 → +0.5000`）、`type=1` 动（`+0.5000 → +0.6600`）|
+| O-7 Copy | `Visualisers.h` `copyTable()` | 系统剪贴板得 **11153 B** 合法 JSON（`name=Init`、1 组、`version=99999.9.9`）|
+| O-7 Paste 条件 | `hasMatchingClipboard()` 守卫 | 剪贴板为空/不匹配时菜单**矮 33px**（264 → 297，正好一个 item）⇒ 条件项真的按内容出现 |
+| O-7 Paste | `pasteTable()` | 贴手写 line-generator 表后 Copy 报 `name=probe-line`，且像素变了 |
+| O-7 round-trip | — | 贴回原 JSON → **逐字节相同** |
+| O-7 Initialize | `initializeTable()` | 回到 `Init`，且与**启动态逐字节相同** |
+| O-6 三分区 | `WaveView : FileDragAndDropTarget` + `importAudioFile()` | 三轮放手带与实到分区逐轮对上：`[421,475,367] → wavetable splice`、`[367,475,421] → vocode`、`[367,421,475] → pitch splice` |
+| O-6 切法 | `creator->initFromAudioFile(..., style, FileSource::kFreqInterpolate)` | 三表**内容互不相同**（判据 `len(set(json)) == 3`）⇒ 三种 `AudioFileLoadStyle` 真的走了不同分支。⚠ **别拿字节数当判据** —— 两次复跑字节数是 `44255/44266/44265` 与 `44255/44266/44266`，长度会撞，内容不会 |
+
+trace：`wtdrop osc 1 file <name> zone <zone> samples <n>` / `wtcopy osc 1 bytes 11153` /
+`wtpaste osc 1 name 'probe-line'` / `wtinit osc 1 name 'Init'`。
+
+**O-8 的两条纪律（都在验收侧，"实现是对的但测不出来"）**：
+
+1. **★ 拖动旋钮要落在 cell 高的 `0.30`，不能落中心。** `ControlKnob` 是 `juce::Slider`
+   配 `setTextBoxStyle(TextBoxBelow, …)`（`ControlWidgets.h:247-249`）⇒ **cell 上半是旋钮表盘、
+   下半是可编辑读数框**。按在读数框上会**开始文本编辑并吞掉拖动**。同一格实测：
+   `0.30 → MOVED`、`0.50 → unchanged`、`0.85 → unchanged`。
+   诊断脚本 `_ws/_o8_drag_probe.py --fracs 0.30 0.50 0.70 0.85`。
+2. **`SetForegroundWindow` 要先 ALT 点按解锁**，否则对不拥有前台的脚本进程必被拒
+   （`focus() -> False` 是常态）。正确写法在 `_ws/_click_probe.py` 的 `force_foreground`
+   （`keybd_event(VK_MENU,0,0,0)` + `(…,2,0)` → `BringWindowToTop` → `SetForegroundWindow`），
+   本轮并入了共享的 `_filter_menu.focus()`。按下前再补一次 `MOUSEEVENTF_MOVE` 微动
+   —— JUCE 要有一次 move 才建 drag。
+
+**O-7 的两条纪律**：
+
+1. **`copyTable()` 与 vital 的 `kCopy` 逐字同源** —— 都是
+   `stateToJson().dump()`（vital 侧是 `wavetable_edit_section.h:146` 的 `getWavetableJson()`）。
+   vital 的 `kPaste` 是 `clear() → jsonToState() → reset()`，而 `jsonToState` 两个分支
+   **内部各自先 `clear()`**（line 分支走 `initFromLineGenerator`，其第一句就是 `clear()`，
+   `wavetable_creator.cpp:288`）⇒ 我们**不加**显式 `clear()` 与 vital 等价。
+2. **没有「读当前波表 JSON」的控制命令** ⇒ 观测面只能用**系统剪贴板**
+   （`CF_UNICODETEXT`，Python 直读直写）。菜单项索引：Copy=2 / Paste=3 / Initialize=4。
+
+**O-6 的三条纪律**：
+
+1. **判定按 `plot_` 的 y，不是 cell 的 y。** `WaveView::resized`（`Visualisers.h:772+`）=
+   `getLocalBounds().reduced(3)` → 取 `kBarH=17` 的选择条（`:1942`）→ 2px → 若
+   `captionVisible_ && caption_.isNotEmpty()` 取 `kCaptionH=11.0f`（`:150`）。
+   **`WaveView` 恒有 caption**（`setCaption(position)`，`:767`）⇒ `py = vy+3+17+2+11`、
+   `ph = vh-2*3-17-2-11`。三分界就是 `plot_` 高的 3/8 与 5/8。
+2. **不能用 `fxp2vital::wavetableToJson`**（`FxpVitalConverter.h:182`）—— 它**不带 style**，
+   而 O-6 的全部意义就是三种切法。必须调 `WavetableCreator::initFromAudioFile(buf, n, sr, style, fade)`
+   （`wavetable_creator.h:61/:195` 是 public）。另：`AudioFormatReader::read` 是**四参**
+   （`read(dest, startSample, numSamples, readerIndex)` —— 第 2 参不是 `numSamples`）。
+3. **我们的编辑器级 `filesDropped` 是有意设计**（`ErraSynthEditor.cpp:2337` 把音频送进 sample 槽），
+   别去改它；O-6 是**另开**一个投放目标。`WaveSourceEditor::audioFileLoaded`
+   （`wavetable/editors/wave_source_editor.cpp:292`）只写 `dragging_audio_file_ = false;`
+   ⇒ 波表**编辑器**里补不了，只在 OSC 页。
+
+**O-6 验收侧清单（真 OLE 拖放 —— 不写下来下次要从零重推）**：
+
+- (a) 剪贴板放真 `CF_HDROP`（`DROPFILES` 头 + UTF-16 文件列表 + 空名，`fWide=True`）；
+- (b) `ole32.OleGetClipboard` 拿剪贴板自己的 `IDataObject`；
+- (c) 自写 `IDropSource`（ctypes vtable），`QueryContinueDrag` 在 `STATE["mode"]=="drop"` 时返回
+  `DRAGDROP_S_DROP (0x00040100)`。`DoDragDrop` 是**模态循环**，跑在**子进程**里，父进程读它的 stdout。
+- **★ 前提：调用线程必须拥有前台窗口。** 否则 OLE 拖放窗口的 `SetCapture` 被拒 → 消息队列空转 →
+  `QueryContinueDrag` **一次不被调**、`DoDragDrop` **永不返回**。解法：子进程先
+  `CreateWindowExW` 造 260×160 的 `WS_POPUP|WS_EX_TOOLWINDOW` 窗口并置前台，
+  **且 LEFTDOWN 必须落在该窗口内**（否则编辑器夺回前台，`capture=0`）。
+  成功后第一行日志就是 `[qcd] #2 keys=0x1 (MK_LBUTTON) mode=drag`。
+- **`qi {0000012B-…}` 不是错误** —— 那是 `IDropSourceNotify`（Win8+ 可选，`oleidl.h:3835`），
+  不是 `IDropSource` `{00000121-…}`（`oleidl.h:3567`）。拒绝它不影响流程。
+- **截图时序**：`hover …` 必须**停稳后**再打印，否则父进程抓到的是上一档，overlay 上的标签会"反"。
+
+> 施工面很小：O-6/O-7 全在 `Source/ui/Visualisers.h`，O-8 全在 `Source/ui/ModuleTrain.h`。
+> **不在 Muse 线冲突面**（那条线改 `AiPage.h` / `ErraSynthEditor.{h,cpp}` / `CMakeLists.txt`），
+> 所以这三件不加深后续合并冲突。
+
+### O-3 实现（2026-10-04，`a22145c` → 入口 `f3a7ae6`）—— 系统语音，真手势实测
+
+复现：`python _ws/_osc_o3.py`（右键菜单 → 浮层 → 合成 → 波表）／
+`python _ws/_osc_o3_frame.py`（同一入口 + 在波表图上真点击 scrub 帧 + 两条独立量测）／
+`python _ws/_vst3_load.py`（**装机 VST3** 的可加载性与依赖面）。
+画面：`_ws/shots_o3/`（含 `o3_pair.png` 四格：菜单 / 空浮层 / 有字浮层 / 换表后）、
+`_ws/shots_o3frame/`。
+
+| 项 | 落点 | 验收数据（真手势 → 从引擎/系统观测面读数） |
+|---|---|---|
+| 入口在菜单里 | 右键波表图 → `WaveView::mouseDown` 的 `isPopupMenu()` 分支 → `showTableMenu()` | 菜单弹出（`350x297`，7 行）；`Text to Wavetable...` 在 `Initialize` 与 `Synthesize Preset to Table` 之间 |
+| 浮层按需出现 | 菜单项 → `showTextToWavetable()` → `TtwtPrompt` 覆盖 `plot_` | `ttwtprompt  screen x y w h  field x y w h` trace；OSC1 的 field 落在 `(158, 264, 230, 22)`（逻辑） |
+| 字符进框 | 真点击落焦（浮层自带 focus）+ 逐字符 `WM_CHAR` | 框内亮度 `153.97 → 165.87`（空框 vs 有字，**同框相比**）⇒「你好世界」在框里 |
+| 全链通 | `erraSapiSynthesizeWav`（后台）→ `importWavBytes` → `initFromAudioFile(..., kTtwt, ...)` | `wtttw  osc 1  bytes 75640  name TTWT`；名条 `Init`→`TTWT`；caption `FRAME 1 / 257` |
+| **表里有内容** | 在图上真点击 scrub 帧（`scrubTo`：`rel = (x-plot_.getX())/plot_.getWidth()`）| 帧 0/128/220 的**墨迹 y 标准差** = `0.82 / 4.20 / 0.82` px |
+| **两条量测一致** | 同一次运行 dump 出 `spoken.wav`，逐 100ms RMS 独立算一遍 | 帧 0 ↔ bucket 0 `rms 1`（静音）、帧 128 ↔ bucket 8 `rms 1558`（有声）、帧 220 ↔ bucket 14 `rms 0`（尾静音）—— 三点全「agree」 |
+| 浮层会收掉 | 回车提交后自收；Esc 收；点别处收 | 换表后的截图里浮层已不在，波形区恢复且已是 TTWT 的帧 |
+| 等价性 | C++ 桥 vs 上一轮已验证的 **Python 探针**输出 | 同一句话、同一台机器 ⇒ `md5 9575b5d611ea0a6e4ac0f5807548815f`，`cmp` **逐字节相同**（75640 B，含 44 B RIFF 头 + 75594 B data）|
+| 装机 VST3 | `_vst3_load.py` 加载**已装机** bundle + 问工厂 | 加载成功、`GetPluginFactory` 导出、`countClasses = 3`、`release()` 归零；4 个 SAPI GUID 与 `CoInitializeEx`/`CoCreateInstance` **都在镜像里** |
+| **无新增依赖** | 与 `sync-build.sh` 安装前的备份比**导入表** | 41 → 41 个 DLL，**对称差为空**；`sapi.dll` **不是**导入项（GUID 由 `sapi.lib` 作数据带进、COM 运行期查注册表）⇒ 改这条链接**不会**让 DAW 少一个能加载的理由 |
+| 描述符未变 | 与备份的 `moduleinfo.json` 比 | 1414 B、Version 0.4.0、3 个类；**`f3a7ae6` 装机后重验：与改动前逐字节相同**（本轮 `CMakeLists.txt` 另有他人改动，故这条重跑过）|
+
+**★ 入口修订（`f3a7ae6`）—— 从常驻文本框改成菜单浮层**
+
+第一版（`a22145c`）在每个振荡器的选择条下放了一条**常驻**的 16px 文本框，等于把波表图
+131px 里的 16px 永久让给一个绝大多数时候是空的控件。erra 的判断是「这个不算常用功能」——
+于是改成**只有菜单要它的时候才出现**的浮层，右键菜单成为唯一入口（顺带把 `plot_` 从 79px
+还给 95px，`kTtwtH` 与 `topInset_` 里那一段一起删掉）。
+
+**为什么是自绘浮层，不是 `juce::CallOutBox` / `AlertWindow`**：那两个作为桌面浮动窗口时
+**没有 target component ⇒ 不继承编辑器的 LookAndFeel**（`ErraSynthEditor.cpp:1625` 是
+`setLookAndFeel(&laf_)` 设在编辑器自身、不是全局；JUCE 的 LF 查找链只有「自身 → parent 链 →
+default」，**没有 parent 的就继承不到**），会以 juce 默认的 V4 浅色皮肤出现在一片近黑的面板上。
+自绘的 `paint()` 没有这个问题，而且作为子组件它随视图一起销毁、不会活过视图。
+
+> ⚠ **2026-10-04 复核修正**：这里原写「旁证：右键菜单实测为浅色」——**那是错的**，
+> 当时看图误判、没采样。实际采样（`shots_o3/10_menu.png`，(300,540)/(400,700)/(240,505)
+> 同值）菜单体是 `(50, 62, 68)` **深色**：`Visualisers.h:232` 的
+> `showMenuAsync (Options().withTargetComponent (&bar))` 会让 `MenuWindow` 对 target 组件
+> `setLookAndFeel` ⇒ **带 target 的 `PopupMenu` 跟主题**。所以「菜单深色」不是反例，
+> 恰恰是「有 target 就继承、无 target 才落到默认」的**对照证据**。
+> 另注：`CallOutBox`/`AlertWindow` 落 V4 浅色这条是**代码推断、本轮未实测**（我们选了自绘，
+> 没去触发它们）。教训：**判颜色要采样像素，别靠肉眼**。
+
+**两个坑（第一个只在运行时暴露，第二个编译期就报）**：
+
+1. **`visibilityChanged()` 是在 `setVisible()` 内部同步调用的**，此时组件还没经由 peer
+   变成 "showing"，直接 `grabKeyboardFocus()` 是**空操作** —— 浮层会起来却没有光标，
+   看起来像「输入框坏了」。⇒ 聚焦必须**延后一个消息**（`MessageManager::callAsync` +
+   `Component::SafePointer`）。这也是为什么"回车能出表"这条链里，焦点这一步不能省。
+2. **`juce::Component` 没有 `hide()`**（那是别的框架的写法），是 `setVisible(false)`。
+   编译器直接报 `C2039: "hide": 不是 ... 的成员`，不会静默。
+
+**三处交互细节（都写在代码注释里了）**：右键弹菜单前先收掉浮层；浮层可见时点别处
+**只收浮层、不 scrub 帧**（否则会移动用户看不见的那张表）；Esc 关闭、回车提交后自收，
+调用方不必管。
+
+**验收脚本的一个自省**：`_osc_o3.py` 原来把「before」截图放在**右键之前**，于是
+「字段像素变化」比的其实是**波表图的一角 vs 输入框**——结论对（字符确实进框了），
+但推理不成立。改成在**浮层出现后、打字前**拍空框，同框相比才是那条判据该有的样子。
+
+**菜单项定位为什么不写死比例**：菜单项高、分隔高、总高都由 juce 的 LookAndFeel 与显示器
+缩放决定，写死一个比例在换机器/换 DPI 后必错。脚本改成**从截图的文字行剖面量**（菜单是
+深底浅字，一行文字就是一段连续的亮像素），并且**从底部数第 3 行**取目标 —— 这样剪贴板里
+恰好有波表、菜单多出一个 `Paste` 项时，索引自动跟着走，不需要分支。
+
+**架构纪律（与 O-1c 同源）**：SAPI 走 **plain-C++ seam + 独立 TU**（`SapiSpeech.{h,cpp}`），
+理由与既有的 `WavetableFaultTrap` 一模一样 —— `<sapi.h>` 会拖进 `<windows.h>`，其 GDI `Rectangle`
+与 vital 头的 `using namespace juce` 落进同一 TU 会把**每个** `juce::Rectangle<int>` 变成 C2872
+歧义（60+ 错，没有一条是真正在编的东西）。头文件两侧都不含 JUCE。
+`CMakeLists.txt` 只在**主目标** `ErraSynth` 上加源文件与 `sapi` 链接，**没碰**
+`erra_add_engine_library` 的模块宏 —— 构建日志只有 **5 步**、7 个引擎 archive **零重编**。
+合成跑在 `juce::Thread::launch` 的 worker 里（自持 COM apartment），回 `MessageManager::callAsync`，
+用 `Component::SafePointer` 防「编辑器关掉了语音还在说」。
+
+**★ 写 WAV 的两个坑（各耗掉一轮构建；与上一轮 Python 探针同一处，C++ 侧又踩一遍）**：
+
+1. **`ISpStream::SetBaseStream` + `SPDFID_WaveFormatEx` 写的是裸 PCM，不套 RIFF 壳。**
+   那个 format id 的意思只是「流里的字节是这种格式」，**不是**「套一个 WAV 容器」。
+   实测写出 **75594 字节、文件头全是 `\x00`**，`AudioFormatReader` 报 `0 samples`。
+   ⇒ 必须用 `ISpStream::BindToFile(tempFile, SPFM_CREATE_ALWAYS, ...)` + 读回 + `DeleteFileW`。
+   （旁证：75594 正是今天真 RIFF 里的 `data` 尺寸 —— 当时缺的恰好是那 46 字节容器。）
+2. **`BindToFile` 的格式参数不能为 `null`。** `null` 意为「从**已存在的**文件读格式」，
+   对新建文件无效 —— 而且 SAPI **不在 `BindToFile` 报错，会一路拖到一步之后的 `Speak`**
+   才回 `SPERR_UNSUPPORTED_FORMAT (0x80045003)`（`sperror.h:38`），读起来像「这个机器不支持这个格式」。
+   ⇒ 必须显式给 `WAVEFORMATEX`（22050 Hz / 16-bit / mono）。
+
+**★ 验收侧的三个坑（"实现是对的但会测错"）**：
+
+1. **`FRAME 1 / 257` 不构成内容证据。** 257 是 `kNumOscillatorWaveFrames`
+   （`synth_constants.h:27`）这个**常数** —— `initFromVocodedAudioFile` 无条件往 0 与 256 两个位置插关键帧，
+   **静音缓冲同样得到 257**。（`getFirstNonZeroSample` 在全零时返回 0 而不是 `num_samples`，
+   所以「全静音 ⇒ 帧数坍缩」这条推理也不成立。）本轮差点拿它当证据，写到一半查源才发现。
+2. **「逐列墨迹跨度」是错的指标。** 曲线是细线，无论幅度多大，单列里它都只占 2–4 行 ⇒
+   平线与元音帧都报「约 4px」，指标看不见它要看见的东西。**正确的是墨迹 y 的标准差**
+   （平线每列同一行 ⇒ 1.1px；振荡帧铺开 ⇒ 4.7px）。
+3. **`_acceptance.py` 的「检3 构建洁净」要求日志里出现过 `Linking`** ⇒ `ninja: no work to do`
+   的日志会被判 FAIL。本轮提交后源码字节未变、产物已最新，于是 `touch Source/ui/SapiSpeech.cpp`
+   （**只改 mtime、内容不变 ⇒ `git status` 仍干净**）逼一次真重链，拿到诚实的日志。
+
+**与 Muse 线的冲突面**：O-1c 已经把 `ErraSynthEditor.{h,cpp}` 与 `CMakeLists.txt` 放进冲突面，
+**O-3 又落在 `CMakeLists.txt`**（`target_sources` + `target_link_libraries` 各一行）。
+下次合 Muse **必须 `merge`**，别用 `git checkout main -- CMakeLists.txt`。
+
+---
+
+## FX 页（踏板板）
+
+现状：10 个踏板，顶栏是真实信号顺序（读 `effect_chain_order`，拖拽改写），每踏板一个 LED 开关。
+面是**一张图 + 一条 MIX**（168px，见下面那一节），下面的**细节带**（125px）装选中踏板的整个 Layout（`c608a44`）；
+十张卡**各有自己的色相**、EQ 那条 MIX 是**固定 100%**（两者同属 `9ef728c`，2026-10-07，见下面「三个色相 + 一条假条 + 一个字号」那一节）；
+带图的踏板（`view != none`，见 F-1a/F-1b/F-1e/F-1f/F-1g/F-1d-1/F-1d-2）先按 `kCellMaxW = 96` 封顶格宽，
+右侧让出的宽度**不是常数**：`viewW = 988 − gridW − 6`，`gridW = capped × cols + 4 × (cols − 1)`，
+`cw = (988 − 4 × (cols − 1)) / cols`（`FxPedals.h:795-835`，`988` 是 1036 扣掉 44px 名牌再左右各让 2，
+且 `cw` 是 **C++ 整除**）。于是 4 列 ⇒ 586px（DIST）、5 列 ⇒ 486（FLAN）、6 列 ⇒ 386（PHAS/EQ/SHIFT）、
+7 列 ⇒ 286（CHOR/DELAY/REV/**F.FX**，实测 `view 748 0 286 125`）；这些列的 `cw` 本来就在 96 以下，
+**一趟封顶就够，实测宽度一个都没动**（`_fx_views3.py` 回归：586/386/286 全等）——
+**封顶是上限，不是每一列都会赶上它**。
+**11 列 ⇒ 986 格宽 ⇒ viewW = −4**，封顶救不了（COMP 的 `cw = 86 < 96`），所以加了第二道下探：
+`while (capped > kCellMinW=37 && viewW < kViewMinW=80) --capped` —— 逐格往下让，直到够画或触底。
+COMP 走 86 → **78** ⇒ `gridW = 78×11 + 40 = 898` ⇒ **viewW = 84**，而
+`dial = min(cw, rh − 11 − 12) = min(78, 37) = 37` —— **和 86 时一模一样**（高度先触底，横向让 8px 不疼），
+所以这条窄化是**零成本**的，而且**对任何"cols 多到一张图都塞不下"的踏板通用**（不是给 COMP 硬编码 78）。
+⚠ 触底 37 仍不够就**不画**：`view_->setBounds(..., 0, height)`，view 仍被拥有、仍每帧同步，只是没像素。
+⚠ 「没图」有**两态**、别和上面触底那支混：剩下三个没图的踏板是 `PedalView::none`
+（`FxPedals.h:111` 的默认值 —— `PedalSpec` 里没写的都取它），
+**根本不建 view**，它自报的 `view 0 0 0 0` 是"没有 view"的空矩形 —— 不是 0 宽那一支
+（那一支要 `view_ != nullptr`，且会印成 `view <right> <y> 0 <h>`）。
+
+⚠ **`cols` 是"每组分别取 ceil(n/2) 再求和"，不是 `ceil(总格数/2)`**
+（`FxPedals.h:696-702` 对 `groups_` 逐组调 `columnsFor`，`:875` 是 `(n + kRows − 1) / kRows`）。
+用总数算会把 FLAN 算成 4 列 ⇒ 586，实际 `[3,4,1]` ⇒ `ceil(3/2)+ceil(4/2)+ceil(1/2)` = `2+2+1` = **5** 列 ⇒ **486**。
+按组求和能一次对上全部 6 个实测值（DIST 4⇒586、EQ 6⇒386、REV 7⇒286、CHOR 7⇒286、
+DELAY 7⇒286、COMP 11⇒−4），**这是这条式子唯一的验证方式**（COMP 那个 −4 是"封顶前"的读数；加上下探 ⇒ **84**）。
+
+⚠ **COMP 的 −4 已修（`1513613`）**：窄化不是"只对 COMP 硬编码 78"，而是上面那条通用的
+`while (capped > kCellMinW) --capped`；COMP 恰好落在 86 → **78** ⇒ `viewW = 84`，而
+`dial = min(cw, rh − 11 − 12) = min(78, 60 − 23 = 37) = 37`，**与 86 时一模一样**
+（高度先触底，横向让 8px 一格都不疼；86→78 之间每一档 `dial` 都是 37）。
+图是三段**上下堆**（vital 那张是"三段并排 + 实时电平表"，我们这块 84×125 是**竖长**的），
+每帧自报 `fxcomp band N lower L lower_ratio LR upper U upper_ratio UR on O running R` 一行；
+**不含 band 的 `gain`**（它在音频路上确实活着 —— `dbToMagnitude`，`compressor.cpp:123-138,291-294`
+—— 但那是**电平不是形状**，vital 自己的编辑器也不画它）。
+验收 `_ws/_fx_comp_check.py` PASS：三段最差 **1.67 / 1.15 / 1.40 dB**，六个膝点 ≤ **0.63 dB**。
+
+### ★★ 2026-10-07 卡内改成「一张图 + 一条 MIX」（`3c11aad`）—— 面不再放参数
+
+**改了什么。** 十张卡的面从「2×2 四个旋钮格」换成「一张效果图 + 一条 MIX 横条」。
+井区 124 = 图 **84** + 间隔 6 + 横条 **34**；**EQ 没有 mix**（`equalizerLayout()` 三段增益
+本身即 mix）⇒ 它的井由图占满 124，是这页上最大的一张图。条带 168 / 井 124 / 细节带 125 /
+细节带拨盘 37 **一个像素没动**。
+
+**为什么。** 原来那四个旋钮是**全应用最小**的（拨盘 37），题头 10px 缩写（`DRIVE` / `F.CUT`），
+而且**和细节带是同一批参数** —— 它们是"免选中的快捷方式"，不是唯一入口（`fullCells_` 里
+全都在）。在屏参数 40 → **9**，换来的是十张一眼能认出是哪个效果的图 + 一条
+"要不要听得见"的条。⚠ 顺带：`CHOR / F.FX / FLAN / PHAS / SHIFT` 五个共用
+`kAccentFx = #ffd740`，**靠颜色分不出来，图能** —— 这本身就是"用图代替颜色"的论据。
+
+**168 不是随手定的。** `20 + 124 + 24`，而 `124 = 2×60 = 2×(kKnobLabel 11 + kKnobValue 12 + dial 37)` ——
+「面 = 细节带同拨盘」这条不变量原先**靠 2×2 撑起来**；改成图 + 条之后它由井高 124 与
+细节带格高 60 各自独立成立。反过来说：**拨盘 = 条带高/2 − 45**（带数字），
+每砍 2px 条带掉 1px 拨盘，三个门限 37（面=带不变量）/ 30（主题最小可瞄准）/ 22（调制外圈）。
+
+**★ 两个视图实例，不是借来借去。** 以前 `FxPedal` 只建一个 view，细节带**借走**它 ——
+选中那张卡上就会留个洞。现在 `buildView(editable)` 建两份：`view_` 给卡片
+（`setEditable(false)`、`setCaptionVisible(false)`），`detailView_` 给细节带（`setEditable(true)`）。
+`viewComponent()` 返回的是**后者**。CPU 代价 ≈ 0：卡的图每帧都轮询，细节带那份只在
+**它是选中踏板时**才轮询（`if (detailView_ != nullptr && selected_)`），另外 `setSelected(true)`
+时补一次同步，否则带会先空一帧。
+
+**★ 为什么卡里的图必须"不拦截鼠标"（本轮的承重推理）。**
+`PedalStrip` 用 `ped->addMouseListener(this, false)` —— 第二个参数 false 表示**不监听子控件**，
+所以任何拦截鼠标的子控件都会把"点卡选中"吃掉（旧注释原话 "swallowed here by design"）。
+卡里的图来自 `EngineView`：构造时就 `setInterceptsMouseClicks(false,false)`，
+而 `setEditable(true)` 才是那唯一的开关（`Pull::setEditable` → `host.setInterceptsMouseClicks(on, false)`）。
+只对**细节带那份**调 true ⇒ 卡里那份不拦截 ⇒ **70% 的卡面积是可点区而不是死区**。
+实测（`_ws/_fx_picture_click.py`，四条全 PASS）：先点 DIST 名牌（选中 3），
+再点 CHOR 的**图中心** ⇒ 选中 **0**；同一块图区拖一格 ⇒ `effect_chain_order 0 → 1814400`。
+
+**★ `FxMixBar` 的读数复用旋钮那套换算。** `toDisplayed` + `shortenUnits`
+⇒ `distortion_mix`/`compressor_mix` 显示 `0.00-1.00`、九个 `*_dry_wet` 显示百分比、
+**flanger 的到 200%**（`display_multiply 200`）—— 全是引擎 `ValueDetails` 自己定的，
+横条**没有自己的算术**。值域 `{0,1}` ⇒ 单极、无中线（和 `AmountBar` 相反：
+那个是调制量、零在中点、两边长）。条本身是 `moddrag::ModDropTarget` ⇒ 有落点提示
+（`dropHot`/`dropHint`，和旋钮同两种记号）、能接调制、右键开调制菜单。
+⚠ 拨盘在 34px 条里只剩 **11px**（34 − 11 − 12），远低于主题的 30 ⇒ 这一格**只能**是横条。
+
+**★ 整卡 `setAlpha(0.55)` 删了。** 它把图和条一起压暗，十种效果全关时整条带是一片灰，
+读起来是"这页是灰的"而不是"这十个效果是关的"。现在"关"由**名牌**承担：
+开 = accent 淡底 + 亮字，关 = 素底 + 灰字；边框 alpha 三段（选中 0.95 / 开 0.35 / 关 0.14）。
+LED 14 → 16（`kLedTop 3 + 16 = 19 ≤ kWellTop 20`，17 就顶到底了）；名牌 11 → **16**
+（牌内可用高 20，17 是上限）。⚠ 真机默认**十种效果全关** ⇒ 不打开几个是验不出状态表达的
+（`_ws/_fx_mix_probe.py` 会把 CHOR/FLAN/SHIFT/DIST 打开再抓第二张）。
+
+**验收。** 三目标串行 `exit=0 errorC=0 errorLNK=0 Linking=2/1/1`；三份二进制里
+`FxMixBar / FxLed / FilterResponseView / FxCompressorView / KnobCell` 计数各为 1、三份一致。
+实拍 `_ws/shots_fx/fx_mix.png` + `fx_mix_states.png`。
+
+| ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| F-1 | 10/10 个效果**都没有专属可视化**（自研 `FxPedals.h` 781 行全文无曲线绘制，唯一图形是 LED） | DIST 454+136 / CHOR 249+201 / FLAN 135 / PHAS 144 / **COMP 172（可拖拽三频段）** / **EQ 162+87** / DELAY·REV 420 | 大 | P1 | ✅ **10/10 已有**（F-1a、F-1b、F-1e、F-1f、F-1g、F-1d-1、F-1d-2、**F-1d-3**）。★ 这一格原先写「7/10 / 只剩 3 个」，是旧账：`8e12696` 把 FLAN/PHAS 做完后没回写台账，`3308ed0` 把 SHIFT 做完后也漏了一拍（本次一起补上）。逐一数过 `FxPedals.h:139-169` 的十行 `PedalSpec`（`FLAN`→`PedalView::comb` `:148`、`PHAS`→`PedalView::phaser` `:151`、`SHIFT`→`PedalView::shift` `:164-165`）⇒ 十个全有 view 字段。另加 DIST 的滤波响应（F-1c，与踏板本身无关） |
+| F-1a | **F.FX 的滤波响应曲线**：286×125（F.FX = 7 列，实测 `view 748 0 286 125`），落在细节带右侧，可直接拖（横 cutoff / 竖 resonance） | `distortion_section.h:42-54` | 中 | P1 | ✅ `861226c` 曲线 + `e68165a` 手势 |
+| F-1b | **DELAY / CHOR 的通带**：286×125，可直接拖（横 cutoff / 竖 spread）。两者共用 vital 的 `DelayFilterViewer`，所以一个 `FxBandResponseView` 供两个踏板 | `delay_section.h:64-93`、`delay.h:35-37` | 中 | P1 | ✅ `2b14747`（`_ws/_fx_band_view.py` 两踏板全绿） |
+| F-1c | **DIST 的滤波响应**（**不是**它的整形曲线 —— 那条是 F-1e）：图形同 F-1a，但形状不在参数里 —— `distortion_section.cpp:218-235` 的 `mix` 写死 1.0、形状来自 `filter_state_.style`（GLSL shader） | 同 F-1a | 中 | P2 | 🔶 **堵点已解开，只差接线**：原先记「要画就得把 shader 算式重写成软件版」，而那份重写**已经做完了** —— `filterdraw::combResponseDb` / `phaserResponseDb` 连同复数工具在 `Visualisers.h`（`8e12696` 搬进来、`68d1163` 把滤波器路径那套 uniform 也补齐）。DIST 的形状走的是**同一份** `kFilterResponseVertexShader`（`shaders.cpp:239-270`、`:472-496`），所以现在只差把它接进一个 DIST 用的视图，不需要再移植一次 |
+| F-1d | FLAN / PHAS / SHIFT 的专属可视化 | FLAN 135 / PHAS 144；2 列（下） | 大 | P2 | ✅ **三个全做完**：FLAN / PHAS 是 `PedalView::comb` / `PedalView::phaser`（`FxPedals.h:148`/`:151`，`8e12696`，驱动它们的着色器移植见 F-1d-2）；SHIFT 是 `PedalView::shift`（`FxPedals.h:164-165`，`3308ed0`，方案 A，见 F-1d-3） |
+| F-1d-1 | ✅ **COMP 已做**：`FxCompressorView` 三段**上下堆**、可直接拖。vital 的 `CompressorEditor` 本是**纯 CPU 算术**（quad + `getCompressedDb` 四行，`compressor_editor.cpp:705-712`），**没有 GLSL**，所以是**照抄**不是移植 | `compressor_editor.cpp:294-362`、`:705-712` | 中 | P1 | ✅ `1513613` —— 版面的堵点由上面那条**通用下探**解开（86→**78** ⇒ viewW **84**、`dial` 仍 **37**），验收 `_ws/_fx_comp_check.py` PASS（三段最差 **1.67 / 1.15 / 1.40 dB**，膝点 ≤ **0.63 dB**）。图要自己定形（vital 那张是"三段并排 + 实时电平表"，我们要的 84×125 是**竖长**的，三段**上下堆**比并排合适；电平表要 `compressor_low_input` 这类 statusOutput，可以不画） |
+| F-1d-2 | **FLAN / PHAS**：两个"shader"是**闭式复数算式**，不是逐像素着色 —— `FlangerResponse`/`PhaserResponse` 都是 `OpenGlLineRenderer`（`flanger_section.h:30`），曲线由**顶点着色器**在 `kResolution` 个点上求值后经 transform feedback 读回（`flanger_section.cpp:172-192`）。**无像素级效果、无迭代状态**，只是把同一个算式算 512 次 | `shaders.cpp:239-270`（comb）、`:472-496`（phaser）；uniform 源：**滤波器路径**是 `filter_response.cpp:429-445`（comb）/ `:528-538`（phaser），**效果器路径**是 `comb_filter.cpp:142-196` + `comb_filter.h:77-81` / `phaser_filter.cpp:59-73` + `phaser_filter.h:49-53` —— 两条路径给的数**不一样**，别混用 | 中 | P1 | ✅ `8e12696`（FLAN/PHAS 两个踏板）+ `68d1163`（把**滤波器**路径的 uniform 也补齐，供 F-1h 用）。两条路径的差别已写进 `filterdraw::combFilterUniforms` / `phaserFilterUniforms` 的注释，验收 `_ws/_fx_comb_phas_shot.py` / `_ws/_fh_filter_model_shot.py` 全绿 |
+| F-1d-3 | **SHIFT**：vital **没有**频移器的响应图，得自己设计 | 无 | 中 | P2 | ✅ **`3308ed0` 已落 = 方案 A「两个声道的偏移对」**（`PedalView::shift`，`FxPedals.h:164-165`；地方 386px 用上）。⚠ **本行旧账的算式是错的**（把存储值 log2 与端口 Hz 混用）：`frequency_shifter_range` 在**参数面 / 控制口 / 我们 UI 上都存 log2(Hz)** —— `kExponential` ⇒ `ExponentialScale(min,max,2.0f)` 把 `pow(2,·)` 接到端口（`synth_module.cpp:130-134` + `operators.h:622`），显示层同样 `powf(2,·)`（`value_bridge.h:143`、`synth_slider.cpp:183,455`）；而模块的 `kRange` **端口**才是 Hz（`frequency_shifter.h:69-70` "Hz of shift at \|kShift\| = 1"）⇒ **整条链只换算一次**。正确式子：`shift_hz = clamp(shift,−1,1) × 2^clamp(range_stored, −3.321928, 14.287712)`（min/max/default 恰是 log2(0.1 Hz / 20 kHz / 1024 Hz)，`list` 实测）。`width`/`direction` 决定右声道被拉向镜像那侧多少：`mirrored = shift_hz × (1 − 2·width)`，`direction > 0.5` 时 L/R 对调（`frequency_shifter.cpp:255-259`）。**erra 定了方案 A**：**不画**那条"频谱平移"的谐波梳（引擎里没有频谱，那是自编的理想图，违背"图与声音同源"），改画**双声道那一对**（`L = shift_hz` / `R = mirrored`），正好把 width/direction 这两个"从标签看不出含义"的旋钮摊开。**★ 承重读数（探针实测）**：width **0.5** ⇒ `L +512.00 Hz / R 0.00 Hz`（被拉的那路是**没移的**那路，不是"变窄"）；width 1 ⇒ 严格镜像；direction 1 ⇒ 两路交换；关电源 ⇒ 仍画偏移、变暗（`running 0`）。容差是推出来的（`2·5e-5·full + 0.01`），不是试出来的。验收 `_ws/_fx_shift_shot.py` **51 项 0 失败 0 跳过**。⚠ 全树没有可抄的频移界面（`/d/vital/src/interface/` 零命中）⇒「参照 vital」只能理解成参照它的**视觉语言**（响应曲线 + `OpenGlLineRenderer` 那一套） |
+| F-1e | **DIST 的传递曲线**：586×125，可直接拖（竖直 = drive，且**只有**这一根轴，因为图的横轴是波形而不是参数）。六个整形器逐行照抄 vital 的 `getDrivenValue`，**驱动器标度**也照抄 `getDriveValue` —— bitCrush 的 drive 是步长、downSample 是周期，各自刻度不同，所以画的是 shaper 本身而不是它的近似 | `synthesis/effects/distortion.cpp:78-93`、`distortion.h:44-85` | 中 | P1 | ✅ `80168ce`（`_ws/_fx_views3.py` DIST 全绿：type 0→4 重画 5122px / 同 type 写两次 0px；横拖 0 条手势行、画面 0px；竖拖 6 事件逐条对上） |
+| F-1f | **EQ 的三段堆栈**：386×125，可直接拖（按**最近手柄**取段，横 cutoff / 竖 gain）。mode 开关的语义按 vital 挂按钮的位置取：低段 ⇒ 12dB 高通、中段 ⇒ **notch**、高段 ⇒ 12dB 低通 | `equalizer_section.cpp:45-64,280-289` | 中 | P1 | ✅ `80168ce`（三条 band 自报 hz 与参数逐个一致；mode 0→1 重画 1176px；按在 band 1 上抓的就是 band 1） |
+| F-1g | **REV 的两条 shelf**：286×125，同样可拖。vital 交给 `EqualizerResponse` 的**只有**两条 shelf（`reverb_pre_*` 不进图），所以是两条对角、不是四个角；两个 shelf 增益都是 −6..0（只衰减） | `reverb_section.cpp:81-82` | 中 | P1 | ✅ `80168ce` |
+| F-1h | ⚠ **不在 FX 页，但同一份算式**：OSC 的合并 FILTER 列把滤波器设成 **Comb** 或 **Phase** 时，画出来的曲线是**错的**（不是近似） | 见右 | 小 | P1 | ✅ `68d1163`（原缺陷：`filterdraw::magnitudeDb`（`Visualisers.h:4123-4146`）里 `case Kind::comb: num = abs(sin(pi·w/2))` 是**编出来的**，不是 vital 的梳状反馈网络；而 **`phaser` 连分支都没有** ⇒ 落到 `default: num = 1.0` ⇒ 一个谐振低通峰，而相位器其实是一排**陷波**。可达：`kindFor` 在 model 6/7 返回这两个 Kind，`numModels() = 8` 对上 `vital::constants::kNumFilterModels`）。**两处手绘已删，改由 `filterdraw::combResponseDb`/`phaserResponseDb` 求值**。★ 顺带修掉一个更宽的 bug：合并列的 `FilterResponseView(p, int)` 从不初始化 `secondParam_` ⇒ 拼出 `filter_1_`（引擎不认识的名字）⇒ **所有模型、所有风格的 resonance 一直在按 0 画**，不只是 Comb/Phase。验收 `_ws/_fh_filter_model_shot.py` 7 用例 ALL PASS（uniform 容差 5e-3；可分辨列中位误差 0.14–0.86 dB；升 24 半音预测 +77.3px / 实测 +77px） |
+| F-2 | 116 个参数里 **76 个在 UI 上完全没有入口** | vital 每踏板全参数可及 | 中 | P1 | ✅ `c608a44` 细节带上屏，借 `addChildComponent` 复用 `fullCells_` ⇒ **116 个全部可达**（最宽的 COMP 19 参数 = 11 列，容量 22，无需分段选择器） |
+
+已对齐：116 个参数**逐个存在**，`named-but-absent: 0`。DIST 的 `amount/phase/spread` vital 自己也不摆；COMP 的 `low_band_unused`、DELAY 的 `delay_time` 是废弃/迁移名，本 build 不创建。
+
+> 便宜的点：`fullCells_` 已经建好了，F-2 只差一个"展开"开关 + 重排。
+
+**图的形状也验过，不只是"图会变"**：`_ws/_fx_views3.py` 证的是**接线**（参数一动就重画）——画噪声的图也能全绿。
+`_ws/_fx_shape_check.py` 把**开着效果**拍下的那三张图的笔画从像素里读回来，逐列对**本仓库自己重抄的**
+`filterdraw::shelfDb`/`peakDb`（`Visualisers.h:4159,4172`）与 `FxDistortionView::shape`（`Visualisers.h:5749`）：
+EQ 最差 **0.8px**（533/571 列）、REV **0.7px**（395/421）、DIST **1.7px = 满量程 0.020**（869/872）；
+再加两组地标 —— "shelf 到端点必须到自己的增益""每个手柄点必须落在它旋钮的 (hz, gain) 上"（`Visualisers.h:5304-5320` 原话是
+"the marker and the number cannot come apart"），五个手柄中心实测都在 **0.61px / 0.62dB** 以内。
+两条标尺纪律（都被骗过，记下来别再踩）：**x 必须用图自己画的十进网格线来标定** —— 截图比 app 公布的矩形**左偏 ~2.3px**，
+在钟形 Q≈4.75 的斜坡上就是 1.8dB；**y 反过来不能**用画出来的 0dB 线，因为 `drawHorizontalLine((int) yForDb(...))`
+是**先取整到逻辑像素再乘 DPI**（`Visualisers.h:5272`）—— 真 0dB 在 64.1 物理 px，取整后落 63.1，
+**实测在 62–63**（高约 1.5px），拿它标定会把对的曲线判成错的。
+
+---
+
+### ★★ 2026-10-07 三个色相 + 一条假条 + 一个字号（`9ef728c`，erra 逐项拍板）
+
+三件事都是 erra 看图提出来的，都落在同一张条带上。**决策是 erra 做的**：EQ 那条要「满强度但拖不动」（不是压暗），配色要「连 `ErraSynthTheme.h` 的表一起改」（全应用一致），BYPASSED 要「十张都画统一字」。
+
+#### 1 配色：五张卡共用一个黄 → 十个色相
+
+`kAccentFx` = `oslaf::kFlanger` = **`#ffd740`**，被 **5 张**卡共用（CHOR / FLAN / PHAS / SHIFT / F.FX）。
+根因不是配错：vital **每模块家族只给一个颜色**，而 chorus / flanger / phaser / frequency_shifter 在它那里同属一族，所以四张卡进来时就是 flanger 的黄。灯（16px）、名牌底、边框、MIX 条**四处都带这个色** ⇒ 16px 上分不出谁是谁。
+
+| 卡 | 旧 | 新 | 依据 |
+|---|---|---|---|
+| DIST | `#ff8a65` 橙 | **`#ef5350` 红** | 削波=红；把橙位腾出来 |
+| F.FX | `#ffd740` 黄 | **`#ffb74d` 琥珀**（= `kAccentFilter`） | **顺手修掉一处已有不一致**：`accentForName` 表里 `filter_fx_` 一直给橙、卡上却是黄 |
+| FLAN | `#ffd740` | **保留黄** | 它就是这个颜色的来源（上游 flanger） |
+| CHOR | `#ffd740` | `#66bb6a` 绿 | |
+| PHAS | `#ffd740` | `#ba68c8` 兰紫 | ⚠ 与 `kAccentMatrix` 的 base 同值（巧合）。两者不同屏（矩阵不在 FX 页），先留着 |
+| SHIFT | `#ffd740` | `#29b6f6` 天蓝 | |
+| COMP / EQ / DELAY / REV | — | 不变 | 棕 / 青 / 粉 / 蓝紫本来就唯一 |
+
+**★ 拆在 `ErraSynthTheme.h` 而不是 `FxPedals` 的 spec 表里，是这次的关键决定**：`accentForName()`（`ErraSynthTheme.h:56`）是**共享解析器**，源列车（`ModuleTrain.h:788`）与调制源取色（`ErraSynthEditor.cpp:1821`）都走它。只改卡上的表 ⇒ 同一个效果「FX 页一个色、列车里另一个色」。一张表，一个答案。
+
+**★ 顺手修掉一个静默兜底**：`accentForName` 的表里**根本没有 `frequency_shifter_` 这一行**（而 `ErraSynthEditor.cpp:1271` 把它当调制源列着，标签 "Freq Shifter"），于是它落到 `best = kAccentOsc` 的兜底分支 ⇒ **频移器这个源在列车和调制点上一直画成振荡器的青色**。加一行即修好（最长前缀规则接管）。**兜底不报错，只给错答案** —— 这张表以后再加模块时记得同一次改两处。
+
+#### 2 EQ 的固定 MIX 条：让它的脸和另外九张一样切
+
+均衡器没有 mix 参数（三个 band gain 就是它的 mix），此前它的**图独占井里 124px**，是十张里唯一切法不同的一张。一张切法不同的卡看起来是**另一种卡**，而不是「一张图更大的卡」——器主原话是「这样样式可以和其他的保持一致」。
+
+做法：`FxMixBar` 加**第二个构造函数**（`FxMixBar(proc, accent)`）而不是新写一个类 ——
+值锁 `1.0`、读数 `"100%"`、**`setInterceptsMouseClicks(false,false)`**（所以按压穿过去给踏板选中，和上面那张图一样，井仍然整块可点）、不给拖拽光标。
+`apply()` 是**所有手势唯一的写口**，固定那条在这里挡一次就够（不在每个调用点各挡一次）；`syncFromEngine()` 直接 return（它连参数名都是空的）。
+
+**画满强度而不是压暗，是 erra 选的（B 案）**，理由也记在这儿：一条比谁都淡的条读起来像 *disabled*，而它不是 disabled，它只是**不是输入**。区别写在 tooltip 里（`"EQ has no mix - its three band gains are the mix"`）。数字本身是真的 —— 100% wet 就是一个均衡器，没有东西可以拿来和它混。
+
+⚠ **`mix == nullptr` 的语义变了**：以前是「没有条」，现在是「**条是固定的**」。`PedalSpec::mix` 的注释、`buildMixCell(nullptr)`、`resized()` 的注释都跟着改了。
+⚠ **它不是调制目标**（名字是空串 ⇒ `isDestination()` 恒假），所以 `Cell` 加了 `modulatable` 标记，**drop hint 与 show-in-matrix 两条遍历都跳过它** —— 否则拖一个源在空中会让均衡器这条亮起来，许一个它兑现不了的愿。
+
+#### 3 BYPASSED 的字号原来靠**继承**：四个字号加一个缺席
+
+| 卡 | 视图 | 改前 | 改后 |
+|---|---|---|---|
+| CHOR / DELAY | `FxBandResponseView` | 字 ~15px（继承） | 11.1px |
+| **COMP** | `FxCompressorView` | **字 9px bold（自己设的）** | 11.1px |
+| DIST | `FxDistortionView` | ~15px（继承） | 11.1px |
+| EQ / REV | `FxSectionStackView` | ~15px（继承） | 11.1px |
+| F.FX | `FilterResponseView` | ~15px（继承） | 11.1px |
+| **FLAN / PHAS / SHIFT** | `FxCombView` / `FxPhaserView` / `FxShiftView` | **没有字** | 11.1px |
+
+**根因一条**：`EngineView::paint` 只在 `if (captionVisible_ && caption_.isNotEmpty())` **分支内**才 `setFont(FontOptions(9.0f, bold))`（`Visualisers.h:120`），然后才 `drawPlot(g, plot_)`。
+⇒ 卡里那份视图 `setCaptionVisible(false)`（89px 放不下 caption，丙 的改动）⇒ **分支不走** ⇒ 那个字画在 `Graphics` 的默认 ~15px 上；
+⇒ 详情带那份 caption 开着 ⇒ 9px —— **同一张图，选中前后字会变大小**；
+⇒ `FxCompressorView` 自己 `setFont(9px bold)`（`Visualisers.h:6099`），于是它是条带上唯一"小一号"的那张。
+
+**修法**：加 `fxview::drawBypassed(g, r)`（`Visualisers.h`，紧跟 `fxview::running`）—— **显式设色（`kOffText` α 0.60）与字号，不再继承**，并按框缩放：
+
+```
+size = jlimit(9, 15, jmin(r.getWidth() * 0.125, r.getHeight() * 0.20))
+```
+
+卡 89×84 ⇒ **11.1px**（原来的 ~15px 占卡宽 **83%**，几乎是撑满的）；详情带（586 宽）⇒ 封顶 15px。
+**宽度项领跑**是因为这个字是八个大写字母，宽度才是它要装进去的量；高度项是"宽而扁"的框的天花板。
+八个视图（覆盖全部十张卡）都换成它；FLAN/PHAS/SHIFT 在**曲线与网格之后**补画。
+⚠ SHIFT 那条**居中在整块上、不是轴上**：轴是 78px 读数栏左边那条窄缝（89−78=11px），字放那儿会被压没；居中落在两个字道（30% 与 72% 高）之间，**既不碰条也不碰两个读数**（算过再画，不是试出来的）。
+
+**验收**（三个都记下来，因为都是"看像素"的判据）：
+- 全关一张（控制口把十个 `*_on` 全写 0，20/20 `ok: True`）：**十张卡都有 BYPASSED，且一样大**；EQ 底下是**满条 + `MIX 100%`**，井不再独占 124。
+- 全开一张（十个 `*_on` 全写 1）：**十个色相两两可分**，灯 / 名牌底 / 边框 / MIX 条四处同色。
+- `_ws/_fx_bp2_probe.py` 出图；`_bp2_strip_alloff.png` / `_bp2_strip_allon.png` / `_bp2_eq_card.png` / `_bp2_comp_delay.png` 在 `_ws/shots_fx/`。
+
+**四步**：单 TU 语法检查 `ErraSynthEditor` exit=0 / errorC=0（不占构建树）；三目标串行 `exit=0 errorC=0 errorLNK=0` 且三份都有 `Linking`；sync `exit=0`（放后台，2m29s —— 前台 120s 会被 SIGTERM，技能 6.113）三目的地与构建树**逐字节一致**、`INSTALLED.json` = `head 9ef728c / dirty false`；pack `releases/ErraSynth_v0.4.0_9ef728c_2026-10-07`；`_acceptance.py --skip-fxp` **PASS (2/2) controls=850 engineParams=872**（controls 数与上一版相同 —— 没加参数，符合预期）。
+⚠ 行尾按字节查过：三个改动文件 CRLF 计数与 HEAD 一致（技能 6.115 的常规动作）。
+
+---
+
+### ★★ 2026-10-07 SHIFT 卡的 BYPASSED 被它自己的读数列裁掉了（`05e21c7`）
+
+erra 报：「这里 bypass 状态下没有 bypass 字样」—— 同一屏上 REV 有 `BYPASSED`、SHIFT 没有。
+
+**根因**（`FxShiftView::drawPlot`）：`r.removeFromRight (kReadoutW)` 是**原地修改** ——
+`with*` 返回副本，`removeFrom*` 吃掉的是**调用它的那个矩形**。切出 78px 读数列之后，
+**同一个 `r`** 又被传给了 `fxview::drawBypassed()` ⇒ 89px 宽的卡只剩 **11px**；
+而 `drawBypassed` 的字号宽度项是 `r.getWidth() * 0.125f` ⇒ 1.375，撞
+`jlimit(9, 15, …)` 的 **9px 下限** ⇒ 八个粗体大写字母在 11px 宽的框里不是「挤」，
+是**什么都画不出来**。上一版（`9ef728c`）给 SHIFT 补 BYPASSED 时，call site 注释写的是
+"centred on the whole rect rather than on the axis"，而代码传进去的**正是那条轴**。
+
+**修法**：切割前 `const auto whole = r;`，调用点传 `whole`。**全树只此一处** ——
+`grep -n "r\.removeFrom" Source/ui/Visualisers.h` 的 13 处命中里**只有 1 处在
+`drawPlot`/`paint` 内**（6649，就是 SHIFT），其余全在 `resized()`，与「十张卡只有
+SHIFT 缺字」逐字对上。
+
+**判据**（`_ws/_fx_shift_bypass_probe.py` —— 看**视图自己打的** `fxshift … running N`，
+不靠肉眼判 16px 的 LED；那个布尔量就是 `paint` 里 `if (! shown_.running)` 用的那一个）：
+
+| 状态 | `frequency_shifter_on` | `running` | 卡上 |
+|---|---|---|---|
+| 默认（冷启动） | 0 | 0 | **有** BYPASSED |
+| `set 0` | 0 | 0 | **有** |
+| `set 1` | 1 | 1 | 无（正确） |
+
+修复前 `default` 与 `off` **逐像素相同**（0 px）、卡上无字 ⇒ 复现了 erra 的报告；
+修复后 `off vs on` 差异 **6657 → 7076 px**（+419 ≈ 那行字）。
+装机产物上的逐张确认：`_ws/shots_page_check/p1.png`（十张卡**全部**已显示 BYPASSED，含 SHIFT）。
+
+**顺带两条**：① `engineRawValue()` 对**不存在**的参数返回 `0.0f` ⇒「`frequency_shifter_on`
+没进引擎，所以 `running()` 恒真」这个假设会推出**相反**的结论（那样反而**会**画字），
+可当场排除 —— **假设的推论与观测相反时，它是被证伪而不是被证实**；② SHIFT 的
+`frequency_shifter_on` **默认就是 0**（开箱即 off），所以这不是「用户看错状态」。
+
+**四步**：三目标串行 `exit=0 errorC=0 errorLNK=0`（`Linking` 2/1/1）；sync `exit=0`
+（后台 3m25s，前台会被 SIGTERM），`all destinations match`、`slot 'shared' now holds:
+main (main @ 05e21c7)`；pack `releases/ErraSynth_v0.4.0_05e21c7_2026-10-07`（无 `_dirty`）；
+`_acceptance.py --skip-fxp` **PASS (2/2) controls=850 engineParams=872**。
+
+⚠ **验收教训（技能 6.123）**：上一版我是靠**一张整页截图**宣布「十张都有 BYPASSED」的，
+而 99px 宽的卡在 1593px 的整页里只占 **1/16** —— 少一行 16px 的灰字根本看不出来。
+**验收粒度必须对齐「报告的最小单位」**：说「**某一张**卡没有」就要**逐卡裁切 + 每卡一个
+机器判据**（`_ws/_fx_all_cards_bypass.py` 用中央带 44%~57% 的非主色像素数）。
+⚠ 同一次探针还暴露一件**我连着判错两次、最后才查清**的事：那张 `MODULES` 页**既不是
+`ERRA_SYNTH_TAB` 落空，也不是"抓到别的窗口"** —— 变量是好的（`FX` / `MATRIX` 两种值、
+plain 与 `DETACHED_PROCESS` 两种启动标志，按 pid 认领的抓图都落在目标页），
+`cap.window(title, pid=)` 也**真的**按 pid 过滤（`scripts/_win_capture.py:80`），
+而探针那张整页右上角写着 `control :9766` —— 正是它给自己认领的端口 ⇒ 照片就是它自己的进程。
+**确定的事实是"页面会在启动之后离开目标页签"**：探针自带 pid 认领、slot dump 也拿到 10/10
+（该 dump 只在 FX 显示时才发），却拍到了 MODULES；A/B 里旧包（`05e21c7`）的页面在
+**20–24s 之间自己换了**（帧差 24%），装机那份 24s 内没变 ⇒ **时有时无，机制未查明**
+（已排除：全树无 `getCurrentTabIndex` 读点、`setCurrentTabIndex` 只有 env 与 `showPage("MATRIX")`
+两处、MODULES 页自身无 tab 代码）。
+⇒ 纪律：**抓图前当场判据、抓完当场验页面**（最省事 = 两次"必须不同"的抓图若逐像素相同就报错），
+**窗口按 pid 认领**。另：原 band 判据取卡高 44%~57% 而字落在 **~37%**（井 124 = 图 84 + 缝 6 + 条 34，
+图中心 = 20+42 ⇒ 62/168）⇒ **带根本没盖住字**，已换成逐卡 off/on 图区差
+（`DIST 1745 CHOR 10473 FLAN 1479 PHAS 2297 SHIFT 1743 COMP 2578 EQ 10382 DELAY 10438 REV 10192 F.FX 7077` ⇒ **10/10**）。
+
+---
+
+## MATRIX 页
+
+现状（`29d5bf1` 版）：槽位仍是 64 行 × 5 控件（amount / power / bipolar / stereo / bypass），
+但**版面照 vital 重排过**（`modulation_matrix.cpp:379-414`）：
+列序 `# / SOURCE / BIPOLAR / STEREO / BYPASS / POWER / AMOUNT / DESTINATION`，
+源与目标各占固定 **20%**（实测 1060 逻辑宽下各 209px），**amount 拿中间剩下的全部**
+（434px）并且是**条形不是旋钮** —— 一格旋钮要 11px 标题 + 12px 读数才轮到表盘
+（`ErraSynthTheme.h:204-221`），在 34px 的行里放不下，读数会溢到下一行去。
+表头与每一行共用同一个 `columnsFor` lambda，两者不可能对不上；行里的 `→` 列删掉了
+（源在行头、目标在行尾，箭头指向的地方什么都没有）。
+
+行数按 vital 的 `checkNumModulationsShown`（`:976-994`）：空表 1 行，否则最后一条连接 +2，
+其余 `setVisible(false)` 而不是画短 —— 原先铺满 64 行，13 条 `--  empty` 堆在几条真连接下面。
+实测：空表 1 行、6 条连接的表 7 行。
+
+三个开关各有记号（`ControlSwitch` 的 `SwitchMark`）：bipolar 是箭头图形
+（`paths.h:577-599`）、stereo 是 `L/R`、bypass 是描边圆+斜杠。三种记号在两种状态下都画，
+状态只由颜色表示。★ bypass 的记号改过一版：第一版直接画 U+2298 字符，实测 on 状态只有
+**6** 个 accent 像素，而 bipolar 箭头有 **112** —— 一行里最不显眼的偏偏是正开着的开关；
+改成同粗细描边后是 **372**，三个记号墨量才拉平。
+
+| ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| M-1 | 行内**不能指派**源与目标 —— `src`/`dst` 是只读 `juce::Label`（`ErraSynthEditor.cpp:565-568`），建线唯一途径是从 dock 拖到目标控件 | `modulation_matrix.cpp:328/336` 两个 `ModulationSelector` 下拉（vital 的主要建线方式） | 小~中 | P1 | ✅ **`e07c931` 已做**：行内 `src`/`dst` 从只读 `juce::Label` 换成 `osui::MenuCell`（`ControlWidgets.h`，**把 Label 当子组件**画字 ⇒ 静息时就是原来那个 label，字体/1px 内缩/压缩比都不重推）。空行选源后**自动接着问目标**；**有连接的行就地改名**（`reassignModulation` —— `createConnection` 取首个空槽会把行**跳走** ⇒ 不能重建；槽留着 ⇒ amount/power/bipolar/stereo/bypass 全留）。**顺带修掉** `refreshCaptions()` 拿队列**位置**当槽号的 bug。验收 `_ws/_matrix_menu.py` **23 项 0 失败 0 跳过**；**静息时整张客户区与改前逐像素相同** |
+| M-2 | 没有 **modulated remap 曲线**编辑（vital 有 `grid_size_x/y` + 涂改曲线 + `MOD REMAP n`）—— 这些不是引擎参数而是引擎状态，**引擎支持**（`synthesis/modules/modulation_connection_processor.h:48-50` `processAudioRateRemapped`） | `modulation_matrix.cpp` | 中 | P1 | ✅ **`2f6da0d` 已做**：**点行号**就地打开**该连接自己**的 remap 曲线编辑器（曲线是引擎 state 不是参数 ⇒ 读 `mod action=curve op=get slot=N`、写 `op=set`，与参数面两条路由；`refreshCaptions()` 的缓存键含 `curveRow_` ⇒ 换行会重画标题）。**顺带逼出一个真缺陷**：`curveForSlot` 的空槽守卫**不可达** —— `ModulationConnectionBank` 构造时把 64 条连接**连 `modulation_processor` 一起预分配**（`synth_types.cpp:50-56`）⇒「有 processor」恒真，空槽读曲线会**答一条线性曲线 + 一个真 revision 而不是拒绝**；已改按 `source_name`/`destination_name` 非空判（`modulationLinks()` 用的同一条）。验收 `_ws/_matrix_curves.py` **50 项 0 失败 0 跳过**（含**静息 0px 差** vs M-2 前基线 = 没变丑；`A5` 六选五、`linear`/`saw_up` 恰撞一对；`B5` 断开后恰好 1 行） |
+| M-3 | 没有实时调制读数（vital `ModulationMeterReadouts` + 每行 meter） | `modulation_manager.cpp:403/511` | 小 | P2 | ⬜ **仍未做**（按 erra 说的顺序排在 M-2 之后）。地基已在：`AmountBar` 会显示被驱动值 + 画 base 刻度；`drivenControlValue`/`readout` 是「调制之后的值」的现成 oracle。⚠ 注意控制率/音频率两套语义（见技能 6.102） |
+
+已对齐：320 个控件全接（64 行 × 5）；旋钮上的调制环有（`ControlWidgets.h:345`）。
+⚠ 但**只有 `KnobCell` 调用了** `paintModulationRing` / `makeModRing` / `setCollarHandlers`
+⇒ 下拉 / 开关 / 量化格被调制后在屏上是**没有记号**的（见技能「交互层现状」）。
+
+---
+
+## 调制器（ENV / LFO / RANDOM）+ dock
+
+**结论：参数层对等（96/96）；渲染层**曾经**不是 —— 20 个参数实例被 tier 规则吞掉（P-5），2026-10-05 全部补上（P-5 → ✅）。** ENV/LFO/RND/MACRO = 6/8/4/4，与 vital 逐个相等。`ModDock.h:29-39` 论证的「三族同屏可对比」仍优于 vital。
+参数层：引擎 `lfo_N_*` 共 **96 个 = 12 × 8**，12 个尾名与 `PanelLayouts.h:354` 的 `lfoLayout` **逐字一致**，实测 **MORE 0**（`_ws/_coverage_out.txt`）。
+⚠ **但 `MORE 0` 只证明「被 layout 提名过」，不证明「真的画出来了」**（判据盲区，见 P-5）。2026-10-05 实拍 dock 后，交互/渲染层共 **2 条真缺口**：P-4 ✅、P-5 ✅（同日修完）。
+
+| ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| P-3 | ★ **`sync` 决定谁有效，而三组参数全都常驻**：`sync = Seconds` 时只有 `frequency` 有效；`Tempo / Tempo Dotted / Tempo Triplets` 时轮到 `tempo`（**引擎此时完全丢弃 `frequency`**，`operators.cpp:337-343`）；`Keytrack` 时是 `keytrack_transpose` + `keytrack_tune`。vital 做成**一格三用**（`TempoSelector::setValue` 对三组分别 `setVisible`，`tempo_selector.cpp:56-62`），我们这边是 **4 个常驻格**（`FREQ` 主行 / `KEYTRK TUNE` 主行 / `TEMPO` 暗行 / `KEYTRK TRANS` 暗行）⇒ 在 **Tempo 模式（引擎默认）**下 `FREQ` 是死格，`KEYTRK` 两格也是死格。⚠ **原描述（2026-10-05 前）写的是「三格」并断言「选 Seconds 后 tempo 格仍可写」—— 前提是错的，那时 `tempo` 格根本不存在（P-5）** | `tempo_selector.cpp:56-62`（5 模式枚举，选中后隐藏不相干滑块）、`operators.cpp:337-343` | 中 | P3 | ⬜ 未做（P-5 已解阻；这一项问的是「谁**该**显示」，不是「谁没有格」） |
+| P-4 | **LFO 曲线没有 smooth 开关**：`LineGenerator::setSmooth()` 改的是引擎 `render()` 出来的曲线**本身**，且写进 preset 的 `smooth` 字段（`data["smooth"] = smooth_`）⇒ 别人的 patch 里带 smooth，我们的编辑器**看得见、改不了**（自研只在 caption 里**读** `line_->smooth()`，全树零 `setSmooth`）。vital 在 LFO 面板标题栏放了个半正弦图标的 `OpenGlShapeButton`（`lfo_section.cpp:167-173`） | `src/interface/editor_sections/lfo_section.cpp:167-173/334-335`、`src/common/line_generator.h:41`、`line_generator.cpp:183-184/128` | 小 | **P0（丢的是能力，不是便利）** | ✅ **已修**（`93a101a`），见下 |
+| P-5 | ★★ **`lfo_N_tempo` ×8 + `random_N_tempo` ×4 + `random_N_style` ×4 + `random_N_stereo` ×4 = 20 个实例根本没有格**（原记录只列了 LFO `tempo` 与 RND `style`；实拍补齐了 RND 的 `tempo` / `stereo`）—— 参数**被两条 tier 规则同时拒收**：主行轮 `accepts`（不是连续量）否决它，暗行轮 `wanted()` 又因为它在 `primaryTails` 里而返回 false ⇒ **两个 tier 都不要它**。不是形态差异、是**无 UI** | `tempo_selector.cpp:36-70`（一格里画 sync 图标 + tempo 数值）、`lfo_module.cpp:42`、`random_lfo_module.cpp:31-33` | 中 | **P0（丢能力）** | ✅ **已修**（2026-10-05），见下 |
+
+### P-4 实现（2026-10-05，`93a101a`）—— 真鼠标 + 引擎侧读回
+
+落点：**曲线视图自己的 caption 行右端**（11px 高、整行可点），左半仍是 `N PT`。这行是**从 `plot_` 里切出来**的、不是盖上去的 —— saw 的最后一个点就在右上角，盖上去正好压住它，**抓不到的 handle 等于形状再也改不了**。代价是 plot 61px（原 72），比留一个死角划算。
+
+图标画的就是开关选的那条插值：**关 = 直线，开 = 引擎真正用的抬余弦**（`LineGenerator::smoothTransition`），所以 11px 里不需要文字标签。`commit()` 里把「`render()` + 回读 + caption + 轨迹」抽成 `afterEdit(tag)`，切换走 `setSmooth()`（它自己 render）→ `afterEdit("smooth")`，**一次手势一次 render**。
+
+| 观测面 | 结果 |
+|---|---|
+| 控件存在且可定位 | 切换前 dock 发布 `curveswitch screen 808 527 30 11  smooth 0  renders 6` |
+| 一次真点击 | `smooth 1`、`renders 7`（**正好 +1** ⇒ `setSmooth` 真的跑了，不是只重画） |
+| 形状**为何**变 | 画面变 **5214/46184 px（11.29%）**，而引擎报的 3 个点、2 个 power **逐字节未变** ⇒ 变的是插值，不是 handle 动了 |
+| 可逆 | 再点一次 → `smooth 0`、`renders 8`，画面与初始**逐像素相同**（0/46184，mean 0.00）。**单向 latch 也能骗过上面两条，这条防它** |
+| 引擎完整性 | `_acceptance.py --skip-fxp` → `PASS (2/2)` `controls=786 engineParams=808 version=0.4.0`（开关不是参数，计数不变，符合预期）。⚠ **786/808 是 S4 之前的基数**，现在这两项是 **850/872**（见文首「计数基数」注）；结论（开关不改变计数）不随基数变 |
+| 三产物 | 特征串 `curveswitch` 1/1/1；O-3 的 `ttwtprompt` 仍 1/1/1 |
+
+复现 `python _ws/_lfo_smooth.py`；画面 `_ws/shots_lfo_smooth/lfo_smooth_sheet.png`（四格：直线 → 空的开关 → 同点变 S 曲线 → 点亮的开关）。
+
+⚠ **判据陷阱（我第一版就写错）**：trace 是**追加**的，`findall` 拿到的是全部历史行，前后长度必然不同 ⇒ 会报「点变了」的**假 FAIL**。要比的是**每个点索引的最新值**（`_lfo_smooth.engine_shape()`）。
+
+### ★★ P-5 证据与机制（2026-10-05）—— 实拍 dock，不是推断；**同日已修**
+
+erra 拿 vital 的 LFO 面板截图问「**这个地方（`Trigger` / MODE + `1/4` ♪ / TEMPO）我们有吗**」。
+答案：**MODE 那一格有（且显示同一个值），TEMPO 那一格没有** —— 而这不是排版差异，是 `tempo` 参数**压根没有控件**。
+
+复现：`python _ws/_lfo_panel_shot.py` → `_ws/shots_lfo_panel/00_window.png`；对比图 `_ws/shots_lfo_panel/tempo_pair.png`。
+
+**自研 LFO block 实拍（8 个 LFO 都一样）**
+
+| tier | 格数 | 逐格 | 对应参数 |
+|---|---|---|---|
+| 主行（旋钮） | 6 | `FREQ` / `PHASE` / `SMOOTH TIME` / `DELAY TIME` / `FADE TIME` / `KEYTRK TUNE` | frequency / phase / smooth_time / delay_time / fade_time / keytrack_tune |
+| 暗行（dim） | 5 | `SYNC TYPE`(Trig▾) / `SYNC`(Te▾) / `SMOOTH MODE`(On) / `STEREO` / `KEYTRK TRANS` | sync_type / sync / smooth_mode / stereo / keytrack_transpose |
+
+12 个参数里只有 **11 个**上了屏 —— 缺的正是 **`tempo`**。
+
+**机制：`PanelLayouts.h` 的两条规则打架，参数掉进缝里**
+
+```cpp
+// :398  primaryTails("LFO") —— 「谁该上主行」
+lfo { "frequency", "tempo", "phase", "smooth_time",
+      "delay_time", "fade_time", "keytrack_tune" };      // ← tempo 在里面
+// :437  limit = primary ? kDockMainColumns(=6) : 无限
+// :440  wanted()：尾名 ∈ tails ⇒ return primary
+//              （即：主行轮「要」，暗行轮「不要」）
+// :457  && (accepts == nullptr || accepts (name))
+// :1036 accepts = isContinuous = 不是 choice、不是 switch
+//            isChoice = lookup != nullptr && (max - min) > 1
+```
+
+- `lfo_N_tempo` 的 `string_lookup = kSyncedFrequencyNames`（`Freeze/32/1/…/1/4/…/1/64`，max−min = 12）⇒ **是 choice**
+  ⇒ 主行轮 `accepts` **否决**它（设计意图：56px 的下拉只显示首字母，放主行没意义，代码注释在 `:1029-1035`）；
+- 但它的尾名**在** `primaryTails` 里 ⇒ 暗行轮 `wanted()` 返回 `!primary` = **false**，**也不收**；
+- ⇒ **两个 tier 都不要它** ⇒ 没有格。
+
+`primaryTails("LFO")` 有 **7** 个尾名而 `kDockMainColumns = 6`，本来就会挤掉一个 —— 但挤掉的是「最后一名」，`tempo` 不是被挤掉的，它是**被 `accepts` 判出局、又被 tails 挡在暗行外**。`PanelLayouts.h:423-425` 那句「a parameter can be dim but it **cannot be absent**」被这条组合违反了。
+
+**两处交叉验证（同一机制，不同家族）**
+
+| block | primaryTails | 主行实拍 | 暗行实拍 | 缺谁 |
+|---|---|---|---|---|
+| `LFO 1` | 7 个（含 tempo） | 6 格 | 5 格 | **`tempo`** |
+| `RANDOMs` | 6 个（含 tempo / style / stereo） | 3 格（FREQ / KEYTRK TRANS / KEYTRK TUNE） | 2 格（SYNC TYPE / SYNC） | **`style`**（+`tempo`；`stereo` 是 2 值 switch，同判） |
+
+两个 block 的主/暗行逐格都能被同一套规则推出来（顺序、`accepts`、`limit` 全对得上），所以这是机制、不是我看走眼。
+
+**影响（是能力，不是便利）**
+
+- LFO 的 `sync` 选 **Tempo / Tempo Dotted / Tempo Triplets** 后，速度由 **`tempo`**（音符时值）决定 —— 而 `tempo` 无格 ⇒ **这三种模式下速度调不了**（只有 preset 带进来的值有效）。
+- RANDOM 的 **`style`** 无格 ⇒ **波形风格（Perlin / S&H / Sine …）选不了**，只能吃默认。
+
+**★★ 而且引擎默认就在 Tempo 模式 —— 所以是「开箱速率不可调」，不只是「某个模式下调不了」**（2026-10-05 补，源码链）
+
+```cpp
+// synth_module.cpp:253  createTempoSyncSwitch 里 sync 的初值就是 1
+cr::Value* sync = new cr::Value(1.0f);      // kFrequencySyncNames[1] = "Tempo"
+// lfo_module.cpp:42/49   速率先过这层选择器，才接到 LFO
+Output* frequency = createTempoSyncSwitch(prefix_, free_frequency->owner,
+                                          beats_per_second_, true, input(kMidi));
+lfo_->plug(frequency, SynthLfo::kFrequency);
+// operators.cpp:337-343  TempoChooser::process —— 二选一，互斥
+poly_mask frequency_mask = poly_float::equal(sync, kFrequencyMode);     // 仅 Seconds
+poly_float tempo_adjusted = triplet_mult * dotted_mult * tempo_value;   // 时值 × BPM
+poly_float result = utils::maskLoad(tempo_adjusted, input(kFrequency)->at(0), frequency_mask);
+```
+
+⇒ 默认 `sync = Tempo` ⇒ LFO 速率 = `tempo` × BPM，`lfo_N_frequency` **被完全丢弃**；而 `tempo` 没有格、
+`FREQ` 格却仍常驻且可写（P-3）⇒ **默认状态下 LFO 速度是调不了的**，除非先去 `SYNC` 格把模式切成 Seconds
+（那已经是换一种同步模式，不是「调速度」）。实拍佐证：`_ws/shots_lfo_panel/00_window.png` 里
+`SYNC` 显示 `Te…`(Tempo)、`FREQ` 显示 `0.5 s`（冷启动零点击）。
+
+**整块面板的逐件对照**（顶栏那 6 个件、`phase` 条的形态差异、5 件取舍的判据）见
+`_ws/LFO_PANEL_VS_VITAL.md`，实拍对照图 `_ws/shots_lfo_panel/panel_pair.png`。
+
+**⚠ 这条也暴露了 `param_coverage.py` 的判据盲区**：它的口径是「参数是否被某个 layout 提名」，`tempo` / `style` 都在 `lfoLayout` / `randomLayout` 里 ⇒ 报 **MORE 0**。**提名 ≠ 渲染**（后面还有 `primaryTails` / `accepts` / `limit` 三道筛）。以后拿 `MORE 0` 当「UI 全覆盖」的证据时，要补一句「不含 tier 规则吞掉的」。
+
+### ✅ P-5 实现（2026-10-05）—— 修规则，不删数据
+
+改的是那两条规则的**接缝**，不是把 `tempo` / `style` 从 `primaryTails` 里划掉。划掉也能修，但那样「这些参数值得上主行」这条信息就永久丢了 —— 而它是对的：`tempo` 确实该在主行，只是主行**收不下**它（不是连续量，一个 56px 的下拉只会显示首字母）。所以让 veto **降档**而不是**抹除**：
+
+```cpp
+// PanelLayouts.h  splitSourceTier  —— 主行轮不变，暗行轮接住被否决的白名单成员
+for (const auto& t : tails)
+    if (t == tail)
+        return primary || (accepts != nullptr && ! accepts (param));
+// 收选过滤只在主行生效（暗行不按类型筛）
+&& (! primary || accepts == nullptr || accepts (name))
+```
+
+```cpp
+// ErraSynthEditor.cpp  同一个 veto 传给暗行轮，否则暗行无从知道谁被主行拒了
+const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
+```
+
+**为什么不是「放行 choice 上主行」**：主行是**旋钮**的语言（连续量），暗行是**模式/选择**的语言（caption + 胶囊下拉）。`sync` / `sync_type` / `smooth_mode` / `stereo` 本来就在暗行，把 `tempo` / `style` 放到它们旁边才是自洽的；放主行还会挤掉一个真正的旋钮。
+
+**改前 / 改后（实拍，`ERRA_SYNTH_DOCK` 冷启动零点击）**
+
+| block | 改前 | 改后 |
+|---|---|---|
+| LFO 1 主行 | 6 格 FREQ / PHASE / SMOOTH TIME / DELAY TIME / FADE TIME / KEYTRK TUNE | **不变** |
+| LFO 1 暗行 | 5 格 SYNC TYPE / SYNC / SMOOTH MODE / STEREO / KEYTRK TRANS | **6 格**，`TEMPO`(1/2) 插在 SYNC 后 |
+| RANDOM 1 主行 | 3 格 FREQ / KEYTRK TRANS / KEYTRK TUNE | **不变**（留 3 个空位，见 P-3） |
+| RANDOM 1 暗行 | 2 格 SYNC TYPE / SYNC | **5 格**，`TEMPO`(1/4) / `STYLE`(Perl…) / `STEREO`(Off) 补入 |
+| ENV 1 | 6 + 3 | **不变**（回归对照） |
+
+**验收（不只截图）**
+
+| 观测面 | 结果 |
+|---|---|
+| 三个产物同源 | `Standalone` 16:19:10 / `VST3` 16:19:15 / `VST` 16:19:20，`error C` = 0、`LNK` = 0 |
+| 单 TU 语法 | `_ws/_syntax_check_tu.py Source/ui/ErraSynthEditor.cpp` → `1/1 OK` |
+| 格子在屏上 | `_ws/_dock_shot.py` 实拍，逐格点名（上表） |
+| 暗行格**能改引擎**（switch） | `_ws/_dock_tier.py`：点 RANDOM 暗行 `STEREO` 格 → `random_1_stereo` 0 → 1，**再点一次 → 0**（防单向 latch） |
+| 暗行格**能改引擎**（choice） | 同脚本：点 LFO 暗行 `TEMPO` 格 → 弹出 13 项音符时值菜单（'menu' 窗口 +132 高），当前选中 `1/2` 与引擎 `lfo_1_tempo = 7` 一致 |
+| 证据图 | `_ws/shots_gap/tier_pair.png`（改前 LFO 暗行 / 改后 LFO / 改后 RANDOM / 弹出的 tempo 表）+ `tempo_menu.png` |
+
+⚠ 探针两个坐标坑（已修，见技能 6.38）：trace 的 `screen` 是**屏幕逻辑坐标**（×scale 即可，**不能**再加 `client_origin`，否则整体偏出目标 ~200px）；`ERRA_SYNTH_DOCK` 的成员号是 **0-based**（`setSelected(member - 1)`），而 RANDOM 家族的第 0 个成员是 **`ALL`**——它没有自己的参数，"RND 1" 会打开一个空暗行，要点 RND 1 得传 `RND 2`。
+
+**修法（三选一，等 erra 定）**
+
+- **A**：`primaryTails` 里删掉 `tempo` / `style` ⇒ 它们落到暗行，与 `sync` 相邻（最贴 vital 的语义：`TempoSelector` 就是把 sync+tempo 画在一起）。改动 2 行。
+- **B**：`accepts` 放行「在 tails 里但放得下」的 choice ⇒ 但主行 6 列已被 7 个 tails 中的连续项占满，等于换个人掉缝里，不解决。
+- **C**：把 `sync` + `tempo` 合成一个 `ChoiceCell` 那样的复合格（照 vital）⇒ 最贴参考实现，但要新写控件。
+
+---
+
+## SETUP 覆盖层 + 全局区
+
+现状：6 个 ParamPanel（VOICE / PORTAMENTO / WHEELS / GLOBAL / DISPLAY / MIX）+ MORE 兜底 + ANALYSIS（示波器 + 频谱）+ LIBRARY 三目录框。
+
+| ID | 缺口 | vital 参照 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| S-1 | 没有输出电平表（自研全 UI 零电平表，grep `levelMeter\|PeakMeter\|getMagnitude` 在 `Source/ui/` 全空） | `volume_section.cpp:55-60` `PeakMeterViewer` 左右各一 | 小 | P2 | ⬜ |
+| S-2 | 预设浏览器深度：单目录弹窗列表 vs vital 全屏浏览器（分类/搜索/收藏，1075+1401 行） | `preset_browser.cpp`、`popup_browser.cpp` | 大 | P2 | ⬜ |
+| **S-2b** | ~~**MORE 兜底里 64 个恒零空旋钮**（erra 2026-10-09 截图发现：一整列 `MOD 1 PARAM 1…`）。那是用户模块机架的调制槽 `user_mod_<k>_param_1..8`，**8 个链位 × 8 个槽 = 64 个**。引擎**无条件**注册它们（`D:/vital/src/common/synth_parameters.cpp:423-550`，理由写在 :417-419：`load_save` 会丢弃目标找不到的调制连接，所以名字必须常驻），而 MODULES 页只在链位上**真的坐着模块**时才把槽画成卡片上的旋钮（`UserModulesPage.h:1684-1718` 走 `chain()->modules()`）⇒ **空机架时没有任何控件认领这 64 个名字**，全部落进 SETUP 的 MORE，读数恒 0、拧了也没作用，正是用户打开 SETTINGS 会去找的那个面板~~ | 引擎参数表 → 编辑器 claim | 3 行 | P2（是 bug 不是设计） | ✅ **已修**（2026-10-10）—— 在算 `leftover` 之前整组认领（`ErraSynthEditor.cpp` `buildPages()` 里 MATRIX 段之后、SETUP 段之前，`for pos × for slot`）；槽数提成命名常量 `kUserModSlotsPerPosition`（`UserModulesPage.h`，紧挨 `userModSlotName` —— 那里已是"引擎拼写"的单一真源）。**判据**：`tools/param_coverage.py --live` 实测 **64 → 0**、离线 86 → 22（那 22 条是引擎从不创建的 name，与本条无关）、`named by layouts` 451 → 515（+64）。⚠ 顺带治本了工具的第三种盲区，见 OSC 章节 |
+
+已对齐（曾误判成缺口）：屏幕键盘（`ErraSynthEditor.h:518` `MidiKeyboardComponent`）、预设条（点名弹列表 / `‹ ›` 挨着名字 / SAVE 三格式 / 导入报告 / 控制端口显示；名字的**字段外观**是 2026-10-08 补的，见下一节「预设条」）、分析视图（示波器 + 频谱，位置不同能力相同）。
+`tuning` / `frequency_display` / `skin` 本 fork 引擎表里根本没有 → 不适用。
+
+---
+
+## SAMPLE 页波形编辑器（自研独有，第一期）
+
+vital 的 `SampleViewer` 是**只读**的：它画峰值、画播放提亮，没有任何编辑手势，也没有把采样倒出插件的路。这里加的是一层编辑手势 + 一条导出通路，`Source/ui/SampleEdit.h`（编辑模型 + bake + 写 wav，纯头）持有唯一真源，`SampleView` 只负责画和接手势。
+
+八个抓手，全部几何从 `waveArea()` 推（不是各画各的）：出点/入点竖线、两个淡变圆点（停靠在**天花板高度 + `kParkOffset` 偏移**，所以零长度的淡变不会躲在裁剪线上）、电平菱形、RESET 字形（**有编辑才画**）、右上角十字标（**有源文件才画**）。手势：拖 = 改；**Alt 拖**裁剪线 = 不吸零交叉；**双击** 电平/入点/出点 = 单项归零（第一期唯一的撤销）；**右键淡变** = 选曲线（linear / exp / S）；**右键 RESET** = 全清；**拖十字标出去** = 写 `Generated/<stem>_edit.wav`（24 bit，裁切 + 包络 + 电平，顶到满刻度就**整体缩放而不是逐样削波**）并交给 OLE 拖放。名称去掉尾部 `_edit` 再拼，重复导出不会长出 `_edit_edit`。
+
+判据（`_ws/_sampleedit_probe.py`，九项全 PASS）：抓手矩形由 App 自己发（`fxedit ... screen x y w h`，**别在 Python 里重算**）；导出文件 **21349 帧 = 0.8068 × 26460 精确相等**、峰值 `min(1.0, 0.89996 × 3.162) = 1.00000`、淡变按「导出 ÷ 原文件同窗口」的**比值**量（原素材自带窗形，绝对峰值会把"没写淡变"读成"有淡变"），16 个点最差 0.018 = 440 Hz 半个周期的量测分辨率；原文件 md5 不变。
+
+**第九项是唯一读像素的一项**（`check_picture()`），因为它要挡的那类 bug 在**所有数字里都看不出来**：2026-10-07 erra 截图发现屏上多了一条横穿采样的对称线，而八项判据全绿 —— `fxedit state` 说的就是它该说的、抓手矩形就在抓手的真实位置、导出的文件分毫不差。所以这一项**不看 App 的话，只看图**：逐行问"这一行比它上下各 5px 亮多少、能亮多长"，一条横线就是"亮很久"的行。允许长横线的只有四处 —— 包络平顶 / 天花板（都在 `plateauY`，用 App 自己的 `jlimit(0,1,10^(db/20))` 算，且是**高度比例**所以不用换算逻辑↔物理）、采样自身在波形顶底的平段（**从图里量**填充区边界，不预测，因为素材形状不是这个文件该管的事）、中心线。其余一律失败并报出行号与它距波形区顶的距离。
+
+**它抓不到什么，也写在注释里**：非水平的杂散笔画（镜像的*斜坡*每像素爬 3px，永远填不满一行），以及恰好落在采样边缘上的杂散。这两类这个模型不管，说清楚比假装管得住好。
+
+**自证能力**（判据必须能抓到旧 bug，否则只是被教成 PASS）：`python _ws/_sampleedit_probe.py --image-only _ws/shots_sampleedit/sample_edited_buggy.png` —— 对 `d38d032` 那张**带着旧 bug** 的留档截图，报 `STRAY row 309/310 … 0% explained` 并 FAIL；把那条线用填充色抹掉再跑同一张图（`_ws/_unmirror.py`）→ `strokes with no reason: 0` 并 PASS。两端都验过才写进这里。
+
+| ID | 缺口 | 说明 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| S-3 | **编辑听不到**：引擎里跑的仍是未编辑的采样，编辑只活在导出文件里 | 要把 bake 结果送回 `Sample::loadSample` 才有 A/B。第一期没做（用户口径：「拖出去的是编辑后的版本」） | 中 | P2 | ⬜ |
+| S-4 | ~~编辑**不进预设**~~ | **已做**（erra 定「要进」，2026-10-08）。落点选在 `vital::Sample` 而**不是** `LoadSave`：`settings_data["sample"]` 是三条保存路径（`getStateInformation` / `.errasynth` / `.vital`）的**唯一汇合点**，加一个 `edit` 字段三条自动全覆盖，保存/加载逻辑一行不动。引擎侧只在**非默认**时写键（旧预设字节不变），读时**先清零再读**（否则继承上一次采样的编辑）。新增 `Sample::getVersion()` 作「预设换了采样」的信号 —— 预设加载替换音频却**不命名文件**，只靠路径会让连续两个预设都读到空路径、旧编辑留在屏上 ⇒ `SampleView` 用 **version + path 双信号**。「抓手是这文件的」是**加载**这件事的事实而不是两条路径之差 ⇒ `loadSampleFile` 里显式清零。判据 `_ws/_s4_probe.py` **7/7**（含两条边界：无编辑时**不写** `edit` 键 / 再 import 无编辑的 state 编辑**不残留**） | 小 | P3 | ✅ |
+| S-5 | 没有多级撤销 | 用户明确「一期只给 RESET」 | 中 | P3 | ⬜ |
+| S-6 | 曲线只有右键菜单，屏上没有记号 | 淡变圆点不表示自己是什么曲线 | 小 | P3 | ⬜ |
+| S-7 | ~~包络的镜像副本画在错误的轴上（波形上方多出一条横穿采样的对称线）~~ | **已修（`d38d032` 之后）**：`juce::AffineTransform::verticalFlip` 的参数是**高度不是轴**（矩阵 `{1,0,0, 0,-1,h}` ⇒ 绕 `h/2` 反射），代码却把 `w.getCentreY()`（一条线）当高度传 ⇒ 镜像轴落在 `waveArea` 高度的 1/4 处（实测 = 波形区顶下 21 逻辑 px），而不是中线。这条笔画**从来就不是信息**（天花板 + 带形填充已经说明被削掉多少），所以按 erra 的决定**删掉副本**，而不是改成 `2*w.getCentreY()` 保留对称。技能 `errasynth-ui-capture` 6.130 | 小 | — | ✅ |
+
+已确认的非问题（别再当 bug 修）：
+
+- **波形画成椭圆不是画错**：测试素材 `Samples/zztst_sine_440.wav` 本身带窗（峰值包络就是椭圆）。`peaks_` 是逐列 max-abs（`Visualisers.h:3486-3495`），原文件 md5 前后不变 ⇒ 与编辑器无关。
+- **拖十字标落到插件窗口上会把导出文件当采样载入**：编辑器本来就是 `FileDragAndDropTarget`（`ErraSynthEditor::filesDropped`），"丢进来的文件就是采样"是既有语义。探针记的「拖动不自我导入」是**往标题栏放**的结果。
+- **OSC 列车 58px 的 SMP 页签没有抓手**：被 `plot ≥ 240×150`（`kEditMinWidth`/`kEditMinHeight`）挡掉的；那里是读数位不是编辑位，有意为之。
+
+---
+
+## REC 页（自研独有，第一期，2026-10-08）
+
+新增**最后一个页签** `REC`（`Source/ui/RecordingPage.h`，header-only，由 `ErraSynthEditor.cpp` include ⇒ **CMake 不用改**）。它做的事情只有一句：**把合成器正在出的声音录下来，交给 SAMPLE 页那同一个编辑器，然后要么拖出去、要么一键变成振荡器的采样。**
+
+**一期口径（= erra 选的 A + C + E）**：只录**引擎自身输出**（OUT）；档位 **3 / 5 / 10 s**（10 s 是上限）；随时可 STOP；录完可编辑；两个出口 = **拖十字标出去**（走 `SampleView` 既有的那条 OLE 拖放）+ **TO SAMPLE**（bake 后写 `Generated/`，再走 `loadSampleFile` 那唯一一道门进引擎）。**不碰音频总线** ⇒ VST3 / VST 行为**零变化**，也就不存在 `processBlockBypassed` 那条啸叫路径。麦克风输入（IN）与跨 tab 拖拽明确留**二期**；IN 按钮**照画**、按下把原因写在行下方 —— `setEnabled(false)` 会同时吞掉点击和可测性，「按钮在那儿」和「按钮说自己为什么不干活」不是同一个断言。
+
+**录制引擎（`Source/TakeRecorder.h`，新文件）的硬纪律**：音频线程**不 allocate / 不 lock / 不做文件 IO** —— 预分配 `10 s × 采样率 × 声道` 的 float 区 + 原子写指针 + `std::atomic_flag` 门（音频线程 `try_lock` 失败**即丢块，绝不等待**），到点自己停；只有消息线程的 `settle()` 会自旋等音频线程离开缓冲区。`processBlock` 末尾只是一个**只读 tap**（通道索引不变，`prepareToPlay` 末尾 `recorder_.prepare(...)`）。⚠ `JUCE_DECLARE_NON_COPYABLE` 会声明构造函数因而**抑制隐式默认构造** ⇒ 必须显式写 `TakeRecorder() = default;`。
+
+**编辑器是复用不是重写**：给 `SampleView` 加 take 模式（`setTake/clearTake/hasTake/edit()/takeAudio()/takeRate()/takeName()`），**四处门控**：`syncFromEngine()` 直接 return / `ensurePcm()` 直接 return / `resized()` 的 `showBar` 加 `! takeMode_` / `canExport()` 改判 `takeMode_ ? pcm_.ok() : File(...).existsAsFile()`。`peaksOf(src,len,out)` 抽成 static 供 `syncFromEngine` 与新的 `buildPeaks(buffer)`（take 用，两声道取 max）共用；`editChanged()` 回写引擎（take 模式除外）。**两个实现「淡变是什么意思」就是图和文件开始不一致的方式**，所以 bake / 命名 / 拖出全是同一份代码。
+
+**版面**：页 311 高 ⇒ `kPagePadY 6 + kBarH 40 + kGap 6 + kInfoH 22 + kGap 6 = 74`，编辑器得 **225** > `SampleView` 的 `kEditMinHeight 150` ⇒ **八个抓手真的开启**（不是只画）。行内从左到右：REC/STOP（86）· OUT/IN（50+50）· 3s/5s/10s（44×3）· 进度灯 · 读数 · TO SAMPLE（100）。限档存 `UiSettings::recLimitSeconds()`，与 `uiScale` 同类：它说编辑器**怎么表现**，导入别人的 patch 不该改它。
+
+**判据** `_ws/_rec_probe.py`（**18 项**，端到端、纯靠 App 自报）：行与**大**编辑器都发布（`recctl` 只可能来自本页，而 `fxedit rect` 会被 OSC 列车 58px 那列污染 ⇒ 要求宽度 ≥ 400）；限档按钮真的改到 limit；IN 拒绝并**说出来**（`recsrc in refused`）；REC 启动（`recstart src=out limit= rate= ch=`）；**限档自己停：`samples == limit × rate` 精确相等，不是「大约」**；`peak −20.91 dBFS > −60`（录到的是音频不是静音）；STOP 早停（`auto=0` 且更短）；拖 trim-out 后 **文件帧数 72917 == `round(0.8347 × 87360)` 精确相等**（把屏和盘钉在一起的那个数）；TO SAMPLE 写出并载入（`recload ok=1 file=…Take 2_edit.wav`）、文件 24 bit / 48000 Hz / 峰值 `file=0.0953` vs `take=0.0954`。
+
+**★ 这一轮的两条实测教训**（写在这里因为它们是**判据本身**的问题，不是产品的问题）：
+
+1. **「这个视图归谁 tick」和「它会不会发自己的矩形」是两个独立的问题。** take 模式下 `SampleView::syncFromEngine()` 在 `publishEditRects()` **之前**就 return，而 REC 页从不 tick 它的编辑器 ⇒ **take 编辑器的抓手一个写者都没有**（SAMPLE 页有，REC 页没有；现象是 `recctl` 全发了、`fxedit` **一条都没有**）。修法 = 把 `publishEditRects()` 提到 take 早退**之前**（它自带 250ms 节流 + `isShowing()` 门，代价可忽略），并让 `RecordingPage::syncFromEngine()` 顺手 tick 自己的 `view_`。**`resized()` 里那次 `interactive_` 由 false→true 的转移只发一次**，而那一刻窗口往往还没上屏（`! isShowing()` 直接吃掉）⇒ **定时路径才是唯一可靠的写者**。
+2. **逻辑屏幕坐标 × scale = 物理像素，不加 client origin。** `moddrag::trace` 发的是 `getScreenBounds()` 已除以 DPI 的值。实测 App 自报 `rec screen (549,189)`、`client origin (805,142)`、`scale 1.5028` —— 不乘 scale 就落不到按钮上（六个判据齐报「点了没反应」，看着像六个死按钮）；乘了 scale 又**加** origin 则会右移 200px 下移 130px（`_dock_tier.py:50-61` 早就记过这条）。`SetCursorPos`/`mouse_event` 吃物理像素，所以 `centre()` 的乘法和 `_drag()` 位移的乘法**都不是装饰**。
+3. **探针自己的解析也要能装下带空格的值。** take 名是 `Take 2`，`recload ok=1 file=C:\…\Take 2_edit.wav` 按空格切会得到一条被腰斩的路径，然后报 `the file it named exists FAIL` —— **那是在报解析器，不是在报产品**。改成「值取到**下一个 key** 而不是下一个空格」（`FIELD_RE = (\w+)=`），单测 `_ws/_rec_fields_unit.py` 5/5。
+
+---
+
+## UI 缩放（档位制，自研独有，2026-10-08）
+
+vital / Serum 都能整体按百分比缩放，自研这边原来**完全没有缩放这个概念**（全树 `Source/` 搜 `scaleFactor|zoom|uiScale` 是 0 命中），窗口被 `setSize(kWidth, kHeight)` + `setResizeLimits(kW,kH,kW,kH)`（min == max）钉死在 1060 × 701。
+
+**做法**：加一个 `juce::Component body_` 当唯一子容器，**所有可视子组件（bar / dock / tabs / keyboard / 四个 overlay）都挂在它上面**；`body_` 恒为 1060 × 701（逻辑），缩放只是 `body_.setTransform(AffineTransform::scale(s))`，窗口本身 `setSize(round(1060·s), round(701·s))` + limits 跟着改。**389 处 `getWidth()/getHeight()`、69 处 `osui::metrics::k*` 一行都不用动** —— 它们读的是组件自己的局部坐标，`setTransform` 不改这些。
+
+档位 **5 个离散值：100 / 125 / 150 / 175 / 200 %**（`osui::kUiScales`，`UiSettings.h`）。离散不是偷懒：11px 的字在 137% 落在半像素上会发虚。
+
+入口 = 顶栏 **`SIZE` 按钮**（MASCOT 左边，宽 76 逻辑，是顶栏第二宽的按钮），按钮文字自带当前档（`SIZE 150%`），点开是五档 PopupMenu，当前档打勾。持久化 = `%APPDATA%/ErraSynth/settings.json` 的 **`uiScale`**（**不是预设** —— 预设说的是合成器听起来怎样，这个说的是窗口多大）。`setUiScale()` 会先 `snapUiScale()` 到最近的档，所以手改坏的文件也不会让窗口停在一个菜单点不到的尺寸。
+
+**mascot 没做**（erra 2026-10-08 决定：后续可能把 mascot 独立出去，先做非 mascot 的部分）。所以编辑器缩放后 mascot 窗口**仍是 120 × 120**。
+
+判据（两个探针，都在 `_ws/`，`_scale_probe.py` **12 项全 PASS**、`_scale_button_probe.py` **6 项全 PASS**）：
+
+- 窗口逻辑宽 **1060 / 1590 / 2120**（100/150/200%）逐档精确；
+- 显示系数跨档恒定（spread 0.09%）；
+- **★ 按钮的逻辑位置跨档一致**：`[48,127,199,690,766,814,836,893]` 与 `[47,127,199,690,767,814,837,893]` / `[47,127,199,691,767,815,837,893]`，最大偏移 **0.5 逻辑 px** —— 这一条才是"整体缩放"而不是"重新排版"的证据（重排会让这些数变）；
+- 画面缩回 100% 后与 100% 逐像素平均差 **3.4（150%）/ 4.3（200%）**（残差是文字：JUCE 按 scale 各自光栅化，不是放大位图）；
+- 端到端：点 SIZE → 菜单弹出 → 键盘选 150% → 窗口变 1589 逻辑宽 → `settings.json` 写 1.5 → **重启后 1590**。
+
+**两条量测陷阱（都是这轮踩出来的，探针注释里都写了）**：
+
+1. **standalone 自画的标题条在客户区里、而且不缩放**（26 逻辑 = 39 物理恒定）。直接拿整张抓图缩放对比会得到 **12** 的假差异（看着像失败），裁掉它才是 **3.4** —— 判定"图是不是同一个编辑器"必须先 `editor_top()` 找 editor 起始行。
+2. **空白图片缩放回去还是空白图片** —— 第一版探针就是这么假通过的：`body_` 漏了 `addAndMakeVisible(body_)`，整棵树没父组件、屏上只有 editor 自己画的背景，而"150% 与 100% 相似"照样 PASS。所以**任何相似度判据前面必须先问"图上有东西吗"**（这里查三种结构色 `kWidgetBg/kPageBg/kHeadingBg` 的像素数）。
+
+**已知通病（不是 bug，所有插件都这样）**：`PopupMenu`、ComboBox 弹出、文件选择器、Tooltip 都是**桌面窗口，永远 100% 大小**，只有位置跟着按钮走。JUCE 8.0.6 的 `DragAndDropContainer::transformOffsetCoordinates()` 显式处理父组件变换，所以调制拖拽不受影响（这是本方案最大的技术风险，已排除）。
+
+| ID | 缺口 | 说明 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| Z-1 | 官方 vital 那半边**也不能缩放** | fork 补丁把 vital 自己的比例逻辑整段换成 `setSizeRatio(1.0f)`（`patches/vital-errasynth.patch`，`full_interface.cpp:499`），所以现在拉大窗口只多出空白。要恢复得把 ratio 传回去 + 修补丁里 6 处硬编码设计值 | 中 | P2 | ⬜ |
+| Z-2 | mascot 窗口不跟主档缩放 | erra 定"先不做"，见上 | 小 | P3 | ⬜ |
+| Z-3 | 非整数百分比会让小字发虚 | 所以只给五档。若将来要连续滑块，得先解决文字光栅化 | — | — | 有意为之 |
+
+---
+
+## 预设条：名字字段化 + 导入回执去重（2026-10-08）
+
+erra 报了两条（截图 + 「是不是和右侧的重复了」），查下来是**三条**：
+
+| # | 症状 | 证据 |
+|---|---|---|
+| ① | **选预设没有按钮外观** | 入口是裸 `juce::Label preset_`：无底色、无 hover（没接 `mouseEnter/Exit`）、无指针变化、无 ▼；`PresetBar::paint` 只画整条背景 + 一条底线 ⇒ 在屏上和静态说明文字同像素 |
+| ② | **和右侧状态行重复** | `status_` 显示 `lastImportMessage`，而**名字被烘进消息里**：`"Serum 1  "+名字`、`"Serum 2  "+名字`、`".vital  "+名字`、`"saved  "+文件名` —— 而 `preset_` 显示的就是同一个名字 |
+| ③ | **默认值也重复**（③ 是我在查 ② 时发现的） | `lastImportMessage { "Init" }`，而 `preset_` 空名也回退 `"Init"` ⇒ **刚打开什么都没导，两边就都写 "Init"** |
+
+另外 `status_` 为塞进 172px 被 `setMinimumHorizontalScale(0.6f)` 压扁 —— 那是 ② 的代价。
+
+**做法 A（去重）**：四条消息删掉名字拼接 ⇒ 只留"哪来的 + 丢了多少"（`Serum 2  (15 mapping note(s))`）。`lastImportMessage` 默认值改空。**名字的去处是现成的**：AI 回执里本来就单独回 `file`（`ControlServer_Preset.cpp:66/104`），引擎也把文件名当 preset name。
+> ⚠ **连带修好官方 vital 那半边**：`PluginEditor.cpp:50` 的 `statusLabel_` 同样是 `"ErraSynth  "+presetName` 与回执并排。
+
+**做法 B（字段化）**：`preset_` 的**底色与 chevron 由 `PresetBar::paint` 画**（label 仍是 label，保住文字样式）；label 的 bounds **等于整个字段**、内边距改用 `BorderSize<int>(0,8,0,16)` ⇒ **点 chevron 也算点名字**（用户要下拉就是去点 chevron 的）。hover = `mouseEnter/Exit` 转发到 `PresetBar`（`eventComponent == &preset_`）+ `presetField_` / `presetHover_` 两个成员，底色 `brighter(0.22)`。**`prev_/next_` 从顶栏最右端挪到名字两侧**（原来离名字约 300px，屏上没人知道那俩箭头是干嘛的）。
+顺带把 `preset_` / `status_` 的 `setMinimumHorizontalScale` **0.6 → 0.8**（文本短了，不必再压扁）。
+
+**判据（三个探针，都在 `_ws/`）**：
+
+- `_preset_field_probe.py` **7/7 PASS** —— 顶栏填充带 **8 → 9 个**（字段是第 9 个，因为 paint 给了它底色）；组宽 **19.3 / 219.6 / 19.3**（期望 22/220/22，差的是圆角）；chevron 宽 **11 物理 px、7 行高、上宽下窄 11→1**；字段底色 hover **62 → 96**；**点 chevron 顶层窗口 1 → 6**（菜单弹出）；启动时 receipt 区 **0 亮像素**。
+- `_preset_receipt_probe.py` **3/3 PASS** —— 走真实控制端口 `save`：回执 `message='saved'`（改前 `'saved  <文件名>'`）；屏上 receipt **0 → 118 亮像素**、读出来 **25 逻辑 px 宽**（就是 "saved" 这个词，不是一条路径）。
+- 回归：`_scale_probe.py` **12/12**（按钮逻辑位置 `[48,127,199,254,379,504,738,814,893]`，与 `resized()` 的算术逐个对上）+ `_scale_button_probe.py` **6/6** + `scripts/_acceptance.py` **PASS (3/3)**。
+
+**两条量测陷阱（这轮踩出来的）**：
+
+1. **`button_bands()` 认不出 hover 态的按钮**：hover 底色比 `kHeadingBg` 亮一档 ⇒ 不匹配。上一次探针误点 IMPORT 后鼠标留在那儿，下一次抓图就少了 IMPORT 这个带（9 → 8），把整个宽度排名挪了一位、SIZE 被读成 REPORT。⇒ **抓图前先把鼠标停到 (2,2)**。
+2. **`showBrowser()` 不是立刻弹菜单**：它先做一次全库扫描（源码注释自己写 "~7900 presets, ~750ms"），冷缓存更久。等固定 0.6s 会把一次成功的点击报成"点了没反应"。⇒ **轮询到 25s**，且空库分支（写 receipt 不弹菜单）也算点击生效。
+3. 附带的：探针按**宽度**找 SIZE 会失效（IMPORT 被圆角吃掉后是 77.2 逻辑，比 SIZE 实测的 71.2 更接近 76）⇒ `_scale_button_probe.py` 改成**先把字段（>150 逻辑）剔出排名**。
+
+| ID | 缺口 | 说明 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|---|
+| Y-1 | 回执行信息太薄 | 现在只剩"哪来的 + 丢了多少"，"上次导入的是哪个文件"这条线索要靠 preset 名反推（`.fxp` 内部另有名字时两者可能不同） | 小 | P3 | 有意为之 |
+| Y-2 | 回执**永不消失** | 导一次挂一辈子，直到下次导入 | 小 | P3 | ⬜ |
+| Y-3 | 方案 C 没做 | 把 receipt 缩成小徽章（`SERUM2 · 15⚠`）或并入已有 `! 15` 的 REPORT 按钮，能再腾出 ~170px | 小-中 | P3 | ⬜ |
+
+---
+
+## 皮肤：自建私有格式 `.erratheme`（2026-10-08，**设计已定，实现未开始**）
+
+**决策（erra）**：走**自建私有格式**，不对齐 vital 的 `.vitalskin` 键名。理由是我们自己的功能拓展
+比 vital 多（AI / SAMPLE / REC / MODULES / MATRIX + dock + train + pedal 条带），且希望出现
+**风格化**的皮肤 —— 风格化得能命名我们自己的东西。完整规格见 **`docs/SKIN_FORMAT.md`**。
+
+**这一轮只做两件（都是它的前置）**：
+
+1. **修 fork 里 `"Vial"` 的全局替换残留（7 处）**。上游 vital 的 `"Vital"` 被换成无意义的
+   `"Vial"`，落在 `load_save.cpp`（3 处 `applicationName` + `getDataDirectory()` 的
+   `Documents/Vial` / `Music/Vial` / xdg `vial`）与 `download_section.cpp`（2 处）。
+   后果是"用户按文档把皮肤放进内容目录"根本读不到。改成品牌名 **`ErraSynth` / `errasynth`** 之后，
+   `getDataDirectory()` 指向 `Documents/ErraSynth` —— **与 `erraSynthContentDir()` 成了同一个目录**。
+   **零迁移风险**：`Documents/Vial` 在磁盘上从不存在，`%APPDATA%\errasynth\` 里也没有任何 `Vial.*`。
+   验收：三个二进制的 `Vial` 计数 **1 → 0**。
+   ⚠ 引擎改动只活在 `patches/vital-errasynth.patch`（`/d/vital` 不是 git 仓库）；补丁 **46 → 47 文件**。
+
+2. **主题外的颜色散点收编**。原本 **21 行 / 23 处** hex 字面量散在 7 个文件里
+   （`AiPage.h` 7 · `ErraSynthEditor.cpp` 6 · `PluginEditor.cpp` 4 · `UserModulesPage.h` 2 ·
+   `WavetableEditorPage.h` 1 · `Visualisers.h` 2 · `ImportReportPanel.h` 1 · `ModDrag.h` 1）。
+   现在**主题文件之外一个字面量都没有**；新增 13 个键（`kFieldBg` / `kFieldBgDeep` / `kPlotBg` /
+   `kMinor` / `kWarning` / `kRemove` / `kKeyWhite` / `kKeyBlack` / `kKeyLabel` / `kAccentEngine`），
+   能复用的直接复用（`0xff2c3033→kTextBg`、`0xffdfdfdf→kHeadingText`、`0xff1de9b6→kOsc`、
+   `0xffff8180→kFilter2`）。
+   验收：`python _ws/_hex_collect_check.py` **PASS** —— 15 条"被删字面量 vs 取代它的常量的值"
+   逐条相等，且再无残留。**为什么用脚本而不是特征串**：这次改动没加任何新字符串字面量，
+   纯颜色改动只能靠"值相等"来证，`git diff` 只看得出形状。
+
+**键名总表**（机器抽出，改完重跑 `python _ws/_theme_keys.py`）：
+
+| 项 | 数 |
+|---|---|
+| 真源文件 | 2（`ErraSynthLookAndFeel.h` / `ui/ErraSynthTheme.h`） |
+| C++ 颜色常量名 | 72（38 单独 + 17 个 `Accent`×2） |
+| 引用点 | 658 |
+| **皮肤条目 / 颜色槽** | **41 / 58**（palette 12 + editor 12 + accents 17 条色对） |
+
+> 72 个 C++ 名字 ≠ 72 个键：多出的 14 个是 `oslaf::kOsc … kMaster2`，它们就是 7 个 accent 的
+> **别名槽**，在皮肤文件里合成了 7 条色对。
+
+**机制（`ThemeColour` 句柄，已**真编译**验证，不是推理）**：`probe.cpp`（33 处混合三元 + 各种
+调用形态，全部按 `file:line` 抄自真实代码）**编译通过**；`probe_neg_literal.cpp` 得 **C2440**；
+`probe_amb_min.cpp`（真歧义）得 **C2668**。⇒ 658 处引用点不用改，**9 行必须改**
+（`ErraSynthTheme.h` 里用匿名字面量初始化的 9 个 `Accent`）。⚠ 上一轮的两条说法是**错的**，别照做：
+"加 `operator uint32` 会二选一歧义"（`Graphics::setColour` 只有一个重载）、"加 from-Colour 构造会
+让三元歧义"（MSVC 不诊断，负控实测通过）。
+
+| ID | 项 | 规模 | 优先级 | 状态 |
+|---|---|---|---|---|
+| S-8 | `ui/Theme.h`：`ThemeColour` 句柄 + `Theme` 表（默认值 = 今天的常量）+ 改 9 处匿名 `Accent` | 中 | P2 | ✅ **已落**（2026-10-09，见 §皮肤-实现） |
+| S-9 | `.erratheme` 文件 IO + `UiSettings.themeName` + 顶栏 `SKIN` 按钮 | 中 | P2 | ✅ **已落**（2026-10-09） |
+| S-10 | `resources/skins/default.erratheme`（从 C++ 表生成，示例 + 文档） | 小 | P3 | ⬜ |
+| S-11 | 皮肤面板（SkinDesigner 式） | 中 | P3 | ✅ **已落**（2026-10-09/10：58 槽网格 + 内嵌 `ColourSelector` + 形状控件 + `SAVE`/`SAVE AS`/`REVERT`，**含即时生效**，见 §皮肤-第三轮） |
+| S-12 | 可选：读 `.vitalskin` 当基础色板（社区皮肤基础色直接可用） | 中 | P3 | ⬜ |
+| S-13 | `metrics`（尺寸/圆角/字体）可调 | 大 | P3 | ⬜ 独立立项 |
+| S-14 | **新拟态（neu）光照模型**：`ui/NeuStyle.h` 原语 + 全部绘制点的 neu 分支 + `styles.depth` 字段 | 大 | P2 | ✅ **已落**（2026-10-09） |
+| S-15 | 皮肤 `style` 段文档（`docs/SKIN_FORMAT.md` §3.3） | 小 | P3 | ✅ **已落**（2026-10-09） |
+| S-16 | **neu 第二轮**：`insetBehind` / `areaAlpha` 两个原语 + `fillTextEditorBackground`/`drawTextEditorOutline` 两个 L&F override + AI / REC / MODULES / OSC 四页补分支 | 中 | P2 | ✅ **已落**（2026-10-09，`de6ff65`，见 §皮肤-第二轮） |
+| S-17 | neu：`ui/WavetableEditorPage.h`（波表编辑页，8 区域全是描边盒）、`ui/ImportReportPanel.h`、`ui/RemapCurvePanel.h`、`ui/SampleEdit.h`、`ui/ModDrag.h` 尚未铺 neu 分支 | 中 | P3 | ⬜ |
+| S-18 | **即时生效收口**：accent 由「已解析 `juce::Colour` 成员/形参」全改成 `ostheme::ThemeColour` **槽句柄**（17 个 accent 名 / 9 个文件 / 41 处），让设计器改一格能真的动全窗；并把「读数框字号取决于控件**什么时候**被造」这件事一次性除掉（构造末尾一次 `sendLookAndFeelChange`） | 中 | P2 | ✅ **已落**（2026-10-10，见 §皮肤-第三轮） |
+
+### §皮肤-实现（2026-10-09 补写：设计已实现，含与设计的两处偏离）
+
+**一句话**：flat 是原路径，neu 是每条绘制函数里的一个前置分支；皮肤文件多一个 `style` 段
+（形状半边）。**默认（`themeName = "Default"`）逐像素等于改动前** —— 见下「验收」。
+
+**落地文件**：新增 `Source/ui/Theme.h`（色槽表 + 句柄 + `.erratheme` 读入）、`Source/ui/NeuStyle.h`
+（`raised`/`inset`/`raisedDisc`/`insetDisc`/`raisedBehind` + `corner`、`resolveCorner`、`depth`）、
+`Source/ui/NeuKeyboard.h`（键盘）；改 `ErraSynthLookAndFeel.h`、`ui/ErraSynthTheme.h`、
+`ui/ParamPanel.h`、`ui/SubTabs.h`、`ui/ControlCells.h`、`ui/ControlWidgets.h`、`ui/FxPedals.h`、
+`ui/ModDock.h`、`ui/Visualisers.h`（`EngineView::paint` —— **一处覆盖全部曲线/可视化**）、
+`ui/ErraSynthEditor.{h,cpp}`（`SKIN` 按钮 + `ErraSynthSkinBootstrap` + dock 背景/卡片）、`ui/UiSettings.h`。
+
+**与设计的两处偏离（都是实测逼出来的，别按原设计改回去）**：
+
+1. **`corner()` 从「返回皮肤 radius」改成「`min(radius, 短边 × 0.30)`」**。JUCE 把圆角钳到短边
+   的一半，所以定值 11 把所有短于 22px 的控件变成胶囊——实测受害的是**黑键**（16×30）、dock
+   家族页签（39×18）、dock 的 chip，整排像糖果。参考图守的是**比例**。
+2. **新增 `style.depth`（强度倍率），与 `style.shadow`（层数=铺多远）正交**。实测锚点：卡片边缘
+   在 depth 1.0 时 240→215（Δ25）；参考图同位置量级是 Δ 数十。**写成皮肤字段而不是常量**，
+   因为调它靠眼睛 —— 数据化后「改 JSON → 重开」即可迭代，不必重编三个目标。
+
+**验收（本轮真跑，判据与命令）**：
+
+- **flat 逐像素**：`_ws/_flat_diff.py base_flat.png <新装版截图>`。基线 `base_flat.png` = 改动前
+  的装机版（`D:/errasynth/ErraSynth.exe`），新图 = 新构建，同一 1593×1093 / scale 1.5028。
+  ⚠ **`SKIN` 按钮是新增控件，它自己那 90×36 物理像素必然不同**，所以判据是
+  `--exclude <SKIN 按钮矩形>` 之后 **差异像素 = 0**（实测：3199 全在框内，框外 0，
+  `diff bbox outside the box = None`）。
+  ⚠ 中途踩过：SKIN 按钮一版宽 **96** 会把预设名从 220 挤到 208 ⇒ `▾` 与 `>` **左移 12 逻辑像素**
+  （实测 18 物理像素），**那是改了既有布局，不是"只多了一个按钮"**。降到 **60** 后零位移。
+- **neu 目视 + 量化**：`SHOT_TABS=OSC,MATRIX,FX,MODULES,SAMPLE,REC` 一跑六张（脚本
+  `_ws/_skin_shot.py`，每页一个进程，因为页面用 `ERRA_SYNTH_TAB` 请求而**不能用 posted
+  WM_LBUTTONDOWN 点页签**）。阴影深度用**剖面**量（单像素受 JPEG 振铃骗，要按列/行平均）。
+- **每次绘制改动都复验 flat** —— 这是「原来的是要保留的」唯一客观证据。
+
+**⚠ 新踩到的坑（新增 `resources/` 下的文件时必读）**：`CMakeLists.txt:265` 的
+`file(GLOB ERRA_SYNTH_RESOURCES …)` **没有 `CONFIGURE_DEPENDS`** ⇒ 往 `resources/skins/`
+放一个新文件（S-10 的 `NeuLight.erratheme`）**不会**进 `BinaryData`，`ninja` 也不会重生成
+`BinaryData.h`，症状是 **`error C2039: "NeuLight_erratheme": 不是 "BinaryData" 的成员`**。
+必须**先重跑 configure**。而 `cmake` **不在 PATH 上** —— 本机这份来自 pip 安装：
+`C:\Users\weixi\.workbuddy\binaries\python\envs\default\Lib\site-packages\cmake\data\bin\cmake.exe`
+（`CMakeCache.txt` 第 3 行的注释里有它的来源）。`ninja` 本身在 PATH 上，所以
+`build-line.ps1` 平时看不出这个区别。
+
+
+**"即时生效"已做**（2026-10-10 口径，取代 2026-10-08 的"先不做"）：P4 带上了即时生效，落地形状见
+`docs/SKIN_FORMAT.md` §6.1（`skinColour` 记槽 + `refreshSkinTree` 走树 + **一次性 LAF 通过**）。
+判据是**完备性**而不是"看起来变了"：`ERRA_SYNTH_SKIN=C5Red` 与
+`ERRA_SYNTH_SKIN=C5AllGreen + ERRA_SYNTH_SKIN_EDIT=<17 对全红>` 逐像素相等（**PASS 0 px**，
+噪声底 0）。它同时还证明了一件事：**accent 只是"记住值"是不够的**，必须记住"它来自哪个槽"
+（S-18 之后的收口）。
+
+### §皮肤-第三轮（2026-10-10：即时生效收口 —— accent 全走槽句柄 + 一次性 LAF 通过）
+
+**一句话**：上一轮把 accent 从"已解析值"改成句柄只做了一半 —— **跟随槽的一半还是把值冻在构造期**
+（`juce::Colour accent_`），所以设计器改一格，那一格在画面上**不动**。这一轮把剩下的改造完，
+并顺手除掉一个"字号取决于控件什么时候被造"的旧不一致。
+
+**规模（可复跑的量法，别改口径）**：`juce::Colour accent` 现存 **0** 处 →
+`ostheme::ThemeColour accent` 形参 **46** 处；**9 个文件、41 处成员/形参**。
+⚠ 别用 `git diff` 里 `setColour`/`skinColour` 的行数当量（行尾括号会把计数读错）。改动文件：
+`ui/ControlWidgets.h`（`ControlKnob`/`ControlChoice`/`ControlSwitch`/`AmountBar`/`MenuCell`）、
+`ui/ControlCells.h`（8 处）、`ui/FxPedals.h`（`FxLed`/`FxMixBar`/弹出面板）、`ui/ModDrag.h`
+（`accentHandleForSource` 出句柄，`colourForSource` 给需要即时值的调用者）、`ui/ModDock.h`、
+`ui/ModuleTrain.h`、`ui/Visualisers.h`、`ui/SubTabs.h`、`ui/UserModulesPage.h`、
+`ui/AiPage.h`、`ui/RecordingPage.h`、`ui/ImportReportPanel.h`、`ui/RemapCurvePanel.h`、`ui/Theme.h`、
+`ui/ErraSynthEditor.{h,cpp}`。
+
+**三条不变量（这一轮真正学到的东西）**：
+
+1. **句柄不是"更省事的颜色"，是"谁拥有它"**。持 `Accent`（句柄）⇒ 自动跟随；持 `juce::Colour`
+   ⇒ 冻在构造期。**只有把后者全清成 0，"即时生效"才不是一句口号。**
+2. **`skinColour` 写颜色会顺带重建读数框**（JUCE `Slider::colourChanged → lookAndFeelChanged →
+   valueBox.reset(createSliderTextBox)`，`juce_Slider.cpp:1498/566`）⇒ **在 Slider 上写颜色有
+   颜色以外的副作用**，而 `Slider` 没有 `parentHierarchyChanged()` ⇒ 读数框只在构造那一刻定字体。
+   于是"`dock_` 是成员、在 `setLookAndFeel(&laf_)` 之前造"这件事本身就变成了 **dock 的读数是
+   14 物理行高、页面是 9** 的观感差（出厂观感、无 flag 实测）。
+3. **一次 live 改 accent 因此会改字体**（4896 px，不带任何 accent）⇒ 判据必须**同时**检查
+   「差异像素里有多少带新 accent」；带 0 个就说明问题不在颜色，去别处找。修法 = 构造末尾对
+   `body_` 做**一次** `sendLookAndFeelChange()`（每个进程都走、只走一次 ⇒ 不可能造成两臂差异）。
+
+**验收**（全在 `docs/SKIN_FORMAT.md` §6.1，含命令与坑）：三目标 `exit=0`、feature-string **13/13**、
+完备性 **PASS 0 px**（噪声底 0，17 对全改与单对两版都过）、出厂观感逐像素差异 **= 那 4896 px 本身**
+（全部落在 dock 读数行）。
+
+### §皮肤-第二轮（2026-10-09，`de6ff65`：把"看着像"的地方按数据改对）
+
+第一轮把 neu 铺开之后跑了一轮截图复盘，挑出**三处"看着不对但说不清哪不对"**，都量了数据
+才动手。三条都不是调参，是**概念错了**：
+
+1. **曲线板是"更暗的盒子"，不是凹槽。** `drawWave2d` 那层 `accent 0.10` 的 `fillRect` 覆盖
+   绘图矩形的**每一个像素，包括凹槽自己的边** ⇒ 槽的阴影被它自己里面的东西擦掉了。实测：
+   板 `(206,217,237)` vs 卡片 `(216,226,244)` —— **板比卡片暗**，那是 flat 的读法。
+   修：neu 下不画 wash；并且把 `EngineView::paint` 的槽从 `inset` 换成新的 **`insetBehind`**
+   （只画边、不填色）。
+   **为什么非要新原语**：`inset` 要填色 ⇒ 每个调用点必须说出它切进去的那个面是谁。而
+   `EngineView` 是全编辑器所有绘图板的唯一出口，**同一行代码既在抬起卡片里**（dock 的
+   包络/LFO/随机磁贴）**又在页面底上**（采样/录音编辑器、各 Fx 响应）—— 给它 `kTextBg`
+   对卡片错，给它 `kWidgetBg` 对磁贴错（页面底色不等于卡片色）。**不填 = 两个上下文都对**，
+   而且这正是参考图的读法：参考图的振荡器板 `(227,232,238)` vs 卡片 `(223,228,234)`，
+   **就是同一个面**。
+2. **面积填充的 alpha 是按"深色底板"调的。** 十几处绘图面积填充用的 0.14–0.30，每一个都是
+   为了在 `kTextBg` 那块**故意更暗的板**上还能看见才选的。neu 的板就是卡片的颜色 ⇒ 同一个
+   数落到浅面上就成了色块。修：新增 **`neu::areaAlpha(flat)`**（neu 下 `×0.60`，flat 下原值
+   不动），10 处面积填充统一接上 —— 与 `layers()` 同一个道理：差异是**系统性**的，修正也该
+   是系统性的，不是手挑十个数。
+3. **OSC 模块卡与 Fx 踏板用彩色描边表示开/关与选中。** 本皮肤语言里**没有描边**。
+   修：改成形状 —— 模块卡 开 = `raised` / 关 = `inset`（"关"本来就是被按进面里）；
+   Fx 选中 = 名字 plate 加宽 + 2px 短下划线（原来那圈红环是描边）。
+
+**另一处高杠杆的漏网**：`fillTextEditorBackground` / `drawTextEditorOutline` **此前两个都没被
+override** ⇒ 全 app 的输入框（AI 页七个、预设名、采样名、波表名、所有搜索框）都是
+`LookAndFeel_V4` 的 **平填 + 1px 描边**。这是**描边**，正是本皮肤唯一不用的东西，AI 页整页
+都是输入框所以最难看。修：新增两个 override —— 文本框 = `inset` 槽，下拉框改 `raised`
+（参考图里每个下拉都是抬起的，"按的"与"往里输的"两种读法正好把这对控件分开）。
+
+**新增的运行时诊断钩子（也是本轮的验收字面量）**：`ErraSynthSkinBootstrap` 现在写一行
+`moddrag::trace`，内容是**这个进程实际解析出的**皮肤名 + `shape` + radius/depth/shadow +
+条目数。理由：能回答近似问题的有三个文件（`settings.json` 说上次要什么、`.erratheme` 说读得到
+会怎样、装机版自带的那份说打包时以为什么是当前），**没有一个记录的是"跑起来的是什么"**，
+而这个误读已经发生过一次。实测输出：
+`skin        "NeuLight"  ok=1 shape=neu  radius=11.0 depth=3.0 shadow=7.0  58 colours applied`
+⚠ 它只在 `ERRA_SYNTH_TRACE_DRAG=1` 时落盘（`%APPDATA%/ErraSynth/drag_trace_<pid>.log`），
+但字面量**无论如何都编进二进制**，所以能当特征串用。
+
+**⚠ 一个会反复踩的探针坑**：`shape=neu` 在二进制里搜到 **0 次**。因为 `" shape="` 与 `"neu"`
+是两个独立字面量，**运行时拼出来的字符串不是编译期字面量** —— 拿"运行时才会出现的那串"当
+特征串永远搜不到。要么搜组件字面量，要么去 trace 文件里看（本轮就是后者）。
+
+**验收（第二轮，全部真跑）**：三目标 `errorC=0 errorLNK=0`；`_acceptance.py` PASS (3/3)
+`controls=850 engineParams=872 version=0.4.0`；`_ws/_rec_strings_check.py` **5/5**；
+flat 逐像素仍**零差异**（3199 全在 SKIN 按钮 90×36 框内，框外 0）。
+⚠ `_rec_strings_check.py` 的 `WANT` 已改成**按条目声明期望计数**（不再是假定的"恰好 1"）：
+`'lightBias'` 的 2 是确定的 —— MSVC 把 `hasProperty("lightBias")` 与同一行的
+`getProperty("lightBias")` **池化成一个字面量**，再加内嵌皮肤 JSON 里的那一份。
+
+---
+
+## 自研独有（vital 无对立面，不算缺口）
+
+- **MODULES 页**：wasm 用户模块台（load / collect / 每模块卡 + 旋钮 + 说明），运行在效果链之后、输出抽取之前。净增能力。
+- **AI 页**：3833 行，默认落地页 + 首个 tab，工具调用卡 + 毛玻璃抽屉 + 本地库目录。工作归 Muse 线（`ws/agent-preset`）。
+- **SAMPLE 页波形编辑器**：见上一节。编辑模型 + 导出通路 vital 都没有（vital 只有只读 viewer）。
+
+---
+
+## 下一轮别再重扫（白名单）
+
+| 项 | 为什么不是缺口 |
+|---|---|
+| `sub_*` 8 个参数（看着像"整个 SUB 模块没 UI"） | legacy：vital 0.5.0 起 sub 即 OSC 3，引擎只做迁移读取（`load_save.cpp:736-737` 把 `sub_on` 迁到 `osc_3_on`），合成侧零引用 |
+| `compressor_low_band_unused` / `delay_time` / 12 个 `filter_N_*_input` / `filter_fx_filter_input` | 参数表里有、本 build 不创建（共 22 条），在线报告已单列 |
+| `osc_N_view_2d` ×3 | 由 `WaveView` 的 2D/3D/SP 徽章拥有，`ErraSynthEditor.cpp:1830` 运行时已 claim（离线工具看不到这段簿记，故虚报） |
+| FX 116 参数接线 | `named-but-absent: 0` |
+| 调制器 / 宏数量 | 与 vital 逐个相等。⚠ **但「数量相等」≠「每个都有格」** —— `lfo_N_tempo` ×8 与 `random_N_style` ×4 在 dock 上**没有控件**（P-5，参数被 tier 规则吞掉）。数格数才对，别只数参数 |
+| 键盘 / 预设条 / 示波器+频谱 / 调制拖拽 / 右键调制菜单 / 效果链拖拽重排 | 全都在 |
+| 引擎未接线能力 | 138 个槽里只有 2 个死槽 |
+| `FullInterface` / `SynthGuiInterface` 祖先耦合（`open_gl_component.cpp:57`/`:100`，2026-10-04 已修；O-1c 又修 4 处） | 已补丁。全树 32 处引用里**无 null 保护的只有 7 处**，`WavetableEditSection` 子树里只有那 2 处（那 2 处是**崩**）。⚠ **但「有 `if (parent)` 保护」≠「没问题」：** 其余那些写的是「没有祖先就什么都不做」，也就是**哑**。O-1c 就在这一档里认出了真问题 —— `SynthSection::showPopupSelector` 的 `if (parent)` 让编辑器的菜单按钮**点了什么都不弹**，而 3 个控件全挂在这个菜单后面。**别再重扫这 32 处**；要重扫的是「哑掉的那几处还有没有别的影响面」 |
+
+---
+
+## 顺手要清的（P3）
+
+| ID | 事项 | 位置 |
+|---|---|---|
+| C-1 | 零引用死代码：`LfoShapeView`、`MacroBarView` | `Source/ui/Visualisers.h:1629`、`:2864` |
+| C-2 | 密集格里的下拉标签截断（`OVERSAMP` / `SPECTROG` / dock 里的 `Te ▾` = "Tempo"） | `Source/ui/ControlWidgets.h:533` 有既有注释，属可读性。⚠ `Te ▾` 那格的**邻居 `tempo` 连格都没有**（P-5）—— 别把这块当纯可读性问题 |
+| C-3 | `UI_LAYOUT_MAP.md` 已过时且方向错误（待办全是 vital 线的） | 建议改名或标注废弃 |
+| C-4 | `Source/ui/ErraSynthEditor.cpp:1900-1903` 注释断言 "scope needs nothing" 与事实不符（组件不会自发重绘） | 要么补 `scope_.repaint()`，要么改注释 |
+| C-5 | ~~旋钮读数丢单位~~：`ControlKnob` 的字符预算来自 `getWidth()`（`charsFitting`），而构造函数里那次 `updateText()` 跑在宽度 **0** ⇒ `jlimit` 把预算压到下限 3 ⇒ `fitToCell` 走「保数字、丢单位」那条分支。表现是**同一个格式化器两个答案**：未选中、没被动过的 EQ `BAND CUTOFF` 显示 `80.00`，而每 tick 被轮询的 DIST `DRIVE` 显示 `8.00 st` | ✅ **已修**（`4da3934`，2026-10-07）—— `ControlKnob` 加 `resized()` override 重跑 `updateText()`。判据：同一格 `80.00` → **`80.00 st`**。⚠ **凡依赖 `getWidth()`/`getHeight()` 的派生量都不能只算一次在构造函数里**（技能 6.112）。⚠ C-2 那种**下拉标签**截断是另一条路（`ComboCell` 自己的字号/预算），本轮没碰 |
+
+## 已确认的非问题（别再当 bug 修）
+
+- FX 卡上下留白是**设计语言**（`FxPedals.h:188-191`）；`fullCells_` **有意封存**（`:230-234` "留给下次改版"）。
+- 4 处零调用函数全是**备用 API**（都有注释）：`ParamPanel::setHeaderView`、`FilterResponseView::activeFilter`/`setShowsOtherFilter`、`FxPedal::selectedEffect`。
+- PORTAMENTO 的 SCALE/FORCE/LEGATO 灰圆盘是**开关**（`isSwitch()` 判定 → `ParamPanel.h:82` 交 `SwitchCell`），不是没接线的旋钮。
+- SETUP 的 OUTPUT 示波器是零幅值直线：`oscilloscope_memory_` 只在新音符按下或触发周期到点才 copy（`/d/vital/src/common/synth_base.cpp:645/671`），**上游行为**。
+- `PedalStrip` 选中"无消费者"是错的：`FxPedals.h:675-676` → `:733-735` 点亮 FILTER-FX 提示条 + 跳转按钮。

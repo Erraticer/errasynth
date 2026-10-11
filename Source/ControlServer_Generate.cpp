@@ -136,23 +136,31 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
             toSend = osui::AiPage::withDurationClause (prompt, seconds);
 
         // The same request the AI page makes, issued the same way, so the two
-        // paths cannot drift. A local, temporary bridge: this call owns it from
-        // start to finish, which is why it does not live on the server.
-        FxBridge bridge;
+        // paths cannot drift. A local bridge, held by shared_ptr because the
+        // class requires it: it keeps itself alive while a request runs, which
+        // is what makes abandoning it here (the 5-minute cap below) a matter of
+        // letting go rather than of waiting for a socket.
+        auto bridge = std::make_shared<FxBridge>();
         juce::String whyNot;
-        if (! bridge.start (endpoint, model, key, toSend, seconds, out, whyNot, protocol))
+        if (! bridge->start (endpoint, model, key, toSend, seconds, out, whyNot, protocol))
             return fail (whyNot);
 
         // Wait for it, with the service's own generous timeout plus slack.
         const double began = juce::Time::getMillisecondCounterHiRes();
-        while (bridge.isRunning()
+        while (bridge->isRunning()
                && juce::Time::getMillisecondCounterHiRes() - began < 320000.0)
             juce::Thread::sleep (50);
 
-        if (bridge.isRunning())
+        if (bridge->isRunning())
+        {
+            // Cutting the socket first is what the caller would expect from the
+            // word "gave up": without it the request carries on in the
+            // background until the service answers or the socket times out.
+            bridge->cancel();
             return fail ("the sound-generation service did not answer within 5 minutes");
+        }
 
-        const FxBridge::Result r = bridge.takeResult();
+        const FxBridge::Result r = bridge->takeResult();
         if (! r.ok)
         {
             // The extra fields are the point of this failure, so it goes out
@@ -176,7 +184,7 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
             juce::WaitableEvent done;
             juce::MessageManager::callAsync ([this, &r, &stem, &swapError, &done]
             {
-                swapError = processor.loadGeneratedSample (r.file, stem);
+                swapError = processor.loadSampleFile (r.file, stem);
                 done.signal();
             });
             if (! done.wait (30000))

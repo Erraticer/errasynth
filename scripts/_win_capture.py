@@ -19,6 +19,7 @@ pixels with (0, 0) at the client's top-left corner, so a logical screen rect
 lands in the bitmap at logical * scale - client origin.
 """
 import ctypes
+import time
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -41,6 +42,38 @@ class WindowNotFound(SystemExit, RuntimeError):
     """
 
 EDITOR_W = 1060.0                                   # osui::metrics::kWidth, logical
+
+# The steps the editor may be drawn at - osui::kUiScales in UiSettings.h. Kept
+# here as well rather than asked of the running app, because a probe needs the
+# divisor before there is a window to ask.
+UI_SCALE_STEPS = (1.0, 1.25, 1.5, 1.75, 2.0)
+
+
+def ui_scale():
+    """The step the editor is drawing itself at, from its own settings file.
+
+    The client width is EDITOR_W times this *and* the display factor, so a probe
+    that divides by EDITOR_W alone reads a scale 1.5x too large on a window at
+    150% - and every coordinate derived from it then lands somewhere else, with
+    no error anywhere. That is the same failure `scale_for` warns about,
+    arriving by a different road.
+
+    Read from the file rather than asked of the app: it is the file the app
+    itself read on the way in, and a probe needs the answer before the window
+    exists. Snapped to the table, and 1.0 on anything unexpected - a settings
+    file that is missing, half-written or hand-edited must not become a wrong
+    divisor silently.
+    """
+    try:
+        import json
+        import os
+        path = os.path.join (os.environ.get ("APPDATA", ""), "ErraSynth", "settings.json")
+        with open (path, "r", encoding="utf-8") as fh:
+            raw = float (json.load (fh).get ("uiScale", 1.0))
+    except Exception:
+        return 1.0
+    return min (UI_SCALE_STEPS, key=lambda c: abs (c - raw))
+
 
 
 class RECT(ctypes.Structure):
@@ -155,19 +188,69 @@ def client_origin(hwnd):
 
 
 def dpi_scale(hwnd=None):
+    """Logical -> physical. The divisor carries the editor's own size step too:
+    the window is EDITOR_W times that as well, so it is not a display factor on
+    its own - see ui_scale()."""
     w, _ = client_size(hwnd or window())
-    return w / EDITOR_W
+    return w / (EDITOR_W * ui_scale())
 
 
 def scale_for(hwnd):
-    """The desktop scale, taken from the window frame rather than the client.
+    """The logical->physical factor, as `client width / EDITOR_W`.
 
-    The client height is not a reliable yardstick: the standalone build draws
-    its own title strip inside the client area, so the height varies while the
-    width does not. The width is fixed by the editor's layout, which is why the
-    scale is derived from it.
+    It is NOT the system DPI scale and it is not read from the frame: it is a
+    ratio taken from the live client width, which means **it is only meaningful
+    once the window has stopped being built**.  Read too early it returns
+    whatever fraction the frame happened to have, and every coordinate derived
+    from it lands somewhere else with no error anywhere - measured, twice:
+    192/1060 = 0.1811, from a probe that accepted `client_size > 100` as "laid
+    out", after which twelve clicks in a row all aimed at nothing.
+
+    So: call `settled_scale()` rather than this, unless you have already
+    established the width is final.  The height is deliberately not used - the
+    standalone draws its own title strip inside the client area, so the height
+    moves while the width does not.
     """
     return dpi_scale(hwnd)
+
+
+# The scale the divisor carries, kept so the wait loop below does not re-read
+# the settings file ten times a second for an answer that cannot change under
+# it: a probe that wants to step the scale restarts the app to do it.
+_SETTLED_UI_SCALE = None
+
+
+def settled_scale(hwnd, deadline=60.0, quiet=1.0):
+    """`scale_for()` once the client width has held still for `quiet` seconds.
+
+    Returns the scale, or None if the width never settled - which the caller
+    must treat as a failure.  Falling back to an unsettled scale is how a probe
+    ends up measuring a window that was never the window.
+    """
+    global _SETTLED_UI_SCALE
+    _SETTLED_UI_SCALE = ui_scale()
+    divisor = EDITOR_W * _SETTLED_UI_SCALE
+
+    end = time.time() + deadline
+    prev, since = None, None
+    while time.time() < end:
+        w, h = client_size(hwnd)
+        if w <= 0:
+            # A window that exists but has not been laid out yet is 0 x 0 - and
+            # 0 is perfectly stable, so without this the loop calls it settled
+            # about a second after the window is created and returns a scale of
+            # 0.0, after which every coordinate derived from it is nothing. The
+            # wait is on the window being a window, not on it holding still.
+            prev, since = None, None
+            time.sleep(0.1)
+            continue
+        if w == prev:
+            if since is not None and time.time() - since >= quiet:
+                return w / divisor
+        else:
+            prev, since = w, time.time()
+        time.sleep(0.1)
+    return None
 
 
 def capture(hwnd=None):

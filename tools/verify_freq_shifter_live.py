@@ -57,6 +57,24 @@ so a naive "expect -700" check reports a failure that is not there.  The sign of
 the shift is tested with a shift small enough to stay in band (-60 Hz keeps both
 notes positive); folding is checked separately and on purpose.
 
+WARNING - this cannot run against current builds (2026-10-06)
+-------------------------------------------------------------
+`analyze` is gated off in the shipped build: the control server replies
+"analysis tools are disabled (they froze the UI; need a worker thread)"
+(Source/ControlServer_Analyze.cpp:54) and it does not appear in `help`.  Every
+reading below goes through analyze(), so the script dies on its first
+measurement.  `readout` is not a workaround - its "driven" is the modulation
+result and equals "raw" for a parameter nothing is driving, so it does not
+expose the post-ExponentialScale port value either.
+
+What that leaves is source, and it is enough: `frequency_shifter_range` is
+declared kExponential, so SynthModule::createMonoModControl inserts
+cr::ExponentialScale(min, max, 2.0f) (synth_module.cpp:130-134) whose process()
+is pow(2, clamp(v, min, max)) (operators.h:622).  The control port therefore
+carries log2(Hz) and the module's kRange port sees Hz - one conversion, not two.
+The declared min/max/default say the same: -3.321928 / 14.287712 / 10.0 are
+log2 of 0.1 Hz / 20 kHz / 1024 Hz, and `list` reports the unit as " Hz".
+
 Usage
 -----
     python tools/verify_freq_shifter_live.py --pid 1234
@@ -64,7 +82,9 @@ Usage
     python tools/verify_freq_shifter_live.py --pid 1234 --repeats 5 --keep-params
 
 The instance must be a build that has the tenth effect; the script says so and
-exits rather than silently measuring nothing.
+exits rather than silently measuring nothing.  Do not trust `tasklist` to tell
+you whether that instance is up - it cannot see ErraSynth.exe under the agent
+shell; the only judge is the pid `hello` returns.
 """
 
 from __future__ import annotations

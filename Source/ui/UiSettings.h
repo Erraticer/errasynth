@@ -1,6 +1,11 @@
 #pragma once
 #include <juce_core/juce_core.h>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
+
 // Where the editor keeps the few choices a user makes about the editor itself.
 //
 // There was no such place before this: nothing in the tree persisted a UI
@@ -17,6 +22,33 @@
 
 namespace osui
 {
+    // The sizes the editor may be drawn at, as a fraction of its layout.
+    //
+    // The layout is arithmetic - see kWidth / kHeight in ErraSynthTheme.h - so
+    // it is one shape at one size, and this is the whole of what makes it
+    // bigger: one factor applied to the entire window. Five discrete steps
+    // rather than a slider, and the reason is the text. Every caption here is
+    // 11px with a 1.2px stroke; at 137% that lands on half pixels, and half
+    // pixels are exactly what makes small text go soft. 100% is the first step,
+    // so "put it back" is a menu entry rather than a number to remember.
+    inline constexpr std::array<float, 5> kUiScales { 1.0f, 1.25f, 1.5f, 1.75f, 2.0f };
+
+    // The nearest step to `s`. A settings file can be hand-edited, and a later
+    // build can have a different table, so a value that is not itself a step is
+    // read as the closest one - the alternative is a window at a size no menu
+    // entry claims, which is a state the menu cannot get the user out of.
+    inline float snapUiScale (float s)
+    {
+        if (! (s > 0.0f))                       // also catches NaN
+            return kUiScales[0];
+
+        float best = kUiScales[0];
+        for (const float c : kUiScales)
+            if (std::abs (c - s) < std::abs (best - s))
+                best = c;
+        return best;
+    }
+
     class UiSettings
     {
     public:
@@ -71,6 +103,87 @@ namespace osui
             aiKey_ = s; save();
         }
 
+        // Connections the user has saved, on top of the ones the provider header
+        // ships.
+        //
+        // The built-in list is code, so it can only hold the services whoever
+        // wrote it thought of; every other OpenAI-compatible address - a
+        // work machine, a gateway, a service that did not exist yet - was
+        // reachable only by typing the address again next launch. These are the
+        // same three facts (label, address, model) kept as data.
+        //
+        // No key here on purpose: this file is plain JSON in the profile
+        // directory, and a connection is a place, not a credential.
+        struct AiConnection
+        {
+            juce::String label;
+            juce::String baseUrl;
+            juce::String model;
+        };
+
+        const std::vector<AiConnection>& aiConnections() const { return aiConnections_; }
+
+        // Adds, or replaces the entry that already points at the same address.
+        // An address is what identifies a connection, so saving one twice is an
+        // edit - otherwise the list would grow entries that behave identically
+        // and cannot be told apart.
+        void addAiConnection (const AiConnection& c)
+        {
+            for (auto& e : aiConnections_)
+                if (e.baseUrl == c.baseUrl)
+                {
+                    e = c;
+                    save();
+                    return;
+                }
+            aiConnections_.push_back (c);
+            save();
+        }
+
+        void removeAiConnection (const juce::String& baseUrl)
+        {
+            const auto before = aiConnections_.size();
+            aiConnections_.erase (std::remove_if (aiConnections_.begin(), aiConnections_.end(),
+                                                  [&baseUrl] (const AiConnection& c)
+                                                  { return c.baseUrl == baseUrl; }),
+                                  aiConnections_.end());
+            if (aiConnections_.size() != before)
+                save();
+        }
+
+        // The sound-generation connection keeps a list of its own, and one SAVE
+        // writes to both. They are saved together because they are configured
+        // together; they are chosen apart because they are often two services on
+        // two machines - a cloud chat model beside a local audio server, or the
+        // reverse. A single combined record would make picking a chat entry move
+        // the audio one as well, which is the kind of change that is noticed
+        // only when a sound comes out wrong.
+        const std::vector<AiConnection>& genConnections() const { return genConnections_; }
+
+        void addGenConnection (const AiConnection& c)
+        {
+            for (auto& e : genConnections_)
+                if (e.baseUrl == c.baseUrl)
+                {
+                    e = c;
+                    save();
+                    return;
+                }
+            genConnections_.push_back (c);
+            save();
+        }
+
+        void removeGenConnection (const juce::String& baseUrl)
+        {
+            const auto before = genConnections_.size();
+            genConnections_.erase (std::remove_if (genConnections_.begin(), genConnections_.end(),
+                                                   [&baseUrl] (const AiConnection& c)
+                                                   { return c.baseUrl == baseUrl; }),
+                                   genConnections_.end());
+            if (genConnections_.size() != before)
+                save();
+        }
+
         // The sound-generation model - a second, optional connection the AI page
         // may reach for when a sound cannot be synthesised.
         //
@@ -119,9 +232,11 @@ namespace osui
             genMaxSeconds_ = s; save();
         }
 
-        // The AI page's chat shows only the answer by default; the tool steps
-        // behind it appear when this is on. Off is the default because the
-        // steps are the how, and the answer is the what.
+        // The AI page's chat shows the tool steps behind the answer when this is
+        // on. On by default, which it was not while those steps were plain grey
+        // lines: a step is now a card with the call's name, how long it took and
+        // what came back, and that is the record of what changed the synth
+        // rather than noise around the prose. Turn it off for the answer alone.
         bool aiShowProcess() const { return aiShowProcess_; }
         void setAiShowProcess (bool on)
         {
@@ -153,6 +268,92 @@ namespace osui
         void setSerum2Dir (const juce::String& s) { if (s == serum2Dir_) return; serum2Dir_ = s; save(); }
         void setVitalDir (const juce::String& s)  { if (s == vitalDir_) return;  vitalDir_ = s; save(); }
 
+        // How big the editor draws itself, as a multiple of its layout. See
+        // kUiScales above for why it is a step and not a number. Stored beside
+        // the other editor preferences rather than in the preset, because a
+        // preset says what the synth sounds like and this says how big the
+        // window is - importing someone else's patch must not resize it.
+        float uiScale() const { return uiScale_; }
+
+        void setUiScale (float s)
+        {
+            s = snapUiScale (s);
+            if (s == uiScale_) return;
+            uiScale_ = s; save();
+        }
+
+        // ---- which skin the editor wears ------------------------------------
+        //  Stored by *name* rather than by path: a skin lives in one fixed
+        //  directory (Documents/ErraSynth/Skins), and a stored absolute path
+        //  would break the first time that folder moved or the machine changed.
+        //  "Default" means the colours compiled into the skin table, and it is
+        //  also what an absent key reads as - so a settings file written before
+        //  skins existed keeps exactly the look it was written with.
+        juce::String themeName() const { return themeName_; }
+
+        void setThemeName (const juce::String& s)
+        {
+            if (s == themeName_) return;
+            themeName_ = s; save();
+        }
+
+        // ---- how long the REC page records for ------------------------------
+        //  Three steps, and they are a preference rather than preset state for
+        //  the same reason uiScale is: it says how the editor behaves, so
+        //  importing someone else's patch must not change it. Ten is the ceiling
+        //  the recorder's buffer is sized for (TakeRecorder::kMaxSeconds), and
+        //  the clamp here is what keeps a hand-edited file from asking for a
+        //  take longer than the buffer can hold.
+        static constexpr int kMaxRecLimitSeconds = 10;
+
+        int recLimitSeconds() const { return recLimitSeconds_; }
+
+        void setRecLimitSeconds (int s)
+        {
+            s = juce::jlimit (1, kMaxRecLimitSeconds, s);
+            if (s == recLimitSeconds_) return;
+            recLimitSeconds_ = s; save();
+        }
+
+        // The mascot window. Its position is the reason it lives here at all:
+        // the window is a bare desktop window with no title bar, so where the
+        // user last left it is the only thing that makes it theirs rather than
+        // a dialog that forgot where it was. A negative coordinate means "never
+        // placed" and the window picks a corner itself - coordinates rather than
+        // a corner name, because a draggable window that could only sit in one
+        // of four places would not be draggable.
+        bool mascotOn() const { return mascotOn_; }
+
+        void setMascotOn (bool on)
+        {
+            if (mascotOn_ == on) return;
+            mascotOn_ = on; save();
+        }
+
+        int mascotX() const { return mascotX_; }
+        int mascotY() const { return mascotY_; }
+
+        void setMascotPos (int x, int y)
+        {
+            if (mascotX_ == x && mascotY_ == y) return;
+            mascotX_ = x; mascotY_ = y; save();
+        }
+
+        // ---- which character the mascot window shows ------------------------
+        //  Stored by *name* rather than by path, for the same reason the skin
+        //  is: a character lives in one fixed folder (Documents/ErraSynth/
+        //  Mascots), and a stored absolute path would break the first time that
+        //  folder moved or the machine changed.  "Default" is the shipped
+        //  character, and it is also what an absent key reads as - so a
+        //  settings file written before characters existed keeps the one it had.
+        juce::String mascotName() const { return mascotName_; }
+
+        void setMascotName (const juce::String& s)
+        {
+            if (s == mascotName_) return;
+            mascotName_ = s; save();
+        }
+
     private:
         UiSettings() { load(); }
 
@@ -181,8 +382,51 @@ namespace osui
                 aiModel_ = obj->getProperty ("aiModel").toString();
             if (obj->hasProperty ("aiKey"))
                 aiKey_ = obj->getProperty ("aiKey").toString();
+            // An array, so it is read element by element and an entry that lost
+            // its address on the way is dropped rather than kept as a row that
+            // fills in nothing.
+            if (obj->hasProperty ("aiConnections"))
+            {
+                if (const auto* arr = obj->getProperty ("aiConnections").getArray())
+                    for (const auto& v : *arr)
+                        if (const auto* o = v.getDynamicObject())
+                        {
+                            AiConnection c;
+                            c.label   = o->getProperty ("label").toString();
+                            c.baseUrl = o->getProperty ("baseUrl").toString();
+                            c.model   = o->getProperty ("model").toString();
+                            if (c.baseUrl.isNotEmpty())
+                            {
+                                if (c.label.isEmpty())
+                                    c.label = c.baseUrl;
+                                aiConnections_.push_back (c);
+                            }
+                        }
+            }
             if (obj->hasProperty ("aiShowProcess"))
                 aiShowProcess_ = (bool) obj->getProperty ("aiShowProcess");
+
+            // Read exactly like the chat list, and with the same tolerance: an
+            // entry whose address did not survive is dropped rather than kept as
+            // a row that fills in nothing.
+            if (obj->hasProperty ("genConnections"))
+            {
+                if (const auto* arr = obj->getProperty ("genConnections").getArray())
+                    for (const auto& v : *arr)
+                        if (const auto* o = v.getDynamicObject())
+                        {
+                            AiConnection c;
+                            c.label   = o->getProperty ("label").toString();
+                            c.baseUrl = o->getProperty ("baseUrl").toString();
+                            c.model   = o->getProperty ("model").toString();
+                            if (c.baseUrl.isNotEmpty())
+                            {
+                                if (c.label.isEmpty())
+                                    c.label = c.baseUrl;
+                                genConnections_.push_back (c);
+                            }
+                        }
+            }
             // Guards a default that is ON, which is why the test above matters:
             // an existing user's file has no such key, and reading it blind
             // would fold their settings away on the next launch.
@@ -204,6 +448,33 @@ namespace osui
                 serum2Dir_ = obj->getProperty ("serum2Dir").toString();
             if (obj->hasProperty ("vitalDir"))
                 vitalDir_ = obj->getProperty ("vitalDir").toString();
+
+            // Snapped, so a hand-edited file or one written by a build with a
+            // different table still lands on a step the menu can tick.
+            if (obj->hasProperty ("uiScale"))
+                uiScale_ = snapUiScale ((float) (double) obj->getProperty ("uiScale"));
+
+            // Left as "Default" when absent, which is the stock skin and the
+            // only value that means "no file to read".
+            if (obj->hasProperty ("themeName"))
+                themeName_ = obj->getProperty ("themeName").toString();
+
+            // Clamped rather than trusted: this number decides how long a take
+            // may be, and the recorder's buffer is sized from a constant.
+            if (obj->hasProperty ("recLimitSeconds"))
+                recLimitSeconds_ = juce::jlimit (1, kMaxRecLimitSeconds,
+                                                 (int) obj->getProperty ("recLimitSeconds"));
+
+            // hasProperty for mascotOn, like the flags above: an absent key and
+            // an explicit false both convert to false, and the default is on.
+            if (obj->hasProperty ("mascotOn"))
+                mascotOn_ = (bool) obj->getProperty ("mascotOn");
+            if (obj->hasProperty ("mascotX"))
+                mascotX_ = (int) obj->getProperty ("mascotX");
+            if (obj->hasProperty ("mascotY"))
+                mascotY_ = (int) obj->getProperty ("mascotY");
+            if (obj->hasProperty ("mascotName"))
+                mascotName_ = obj->getProperty ("mascotName").toString();
         }
 
         void save() const
@@ -213,6 +484,28 @@ namespace osui
             obj->setProperty ("aiEndpoint", aiEndpoint_);
             obj->setProperty ("aiModel", aiModel_);
             obj->setProperty ("aiKey", aiKey_);
+
+            juce::Array<juce::var> conns;
+            for (const auto& c : aiConnections_)
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("label", c.label);
+                o->setProperty ("baseUrl", c.baseUrl);
+                o->setProperty ("model", c.model);
+                conns.add (juce::var (o));
+            }
+            obj->setProperty ("aiConnections", conns);
+
+            juce::Array<juce::var> genConns;
+            for (const auto& c : genConnections_)
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("label", c.label);
+                o->setProperty ("baseUrl", c.baseUrl);
+                o->setProperty ("model", c.model);
+                genConns.add (juce::var (o));
+            }
+            obj->setProperty ("genConnections", genConns);
             obj->setProperty ("aiShowProcess", aiShowProcess_);
             obj->setProperty ("aiSettingsOpen", aiSettingsOpen_);
             obj->setProperty ("genEndpoint", genEndpoint_);
@@ -222,6 +515,13 @@ namespace osui
             obj->setProperty ("serumDir", serumDir_);
             obj->setProperty ("serum2Dir", serum2Dir_);
             obj->setProperty ("vitalDir", vitalDir_);
+            obj->setProperty ("uiScale", uiScale_);
+            obj->setProperty ("themeName", themeName_);
+            obj->setProperty ("recLimitSeconds", recLimitSeconds_);
+            obj->setProperty ("mascotOn", mascotOn_);
+            obj->setProperty ("mascotX", mascotX_);
+            obj->setProperty ("mascotY", mascotY_);
+            obj->setProperty ("mascotName", mascotName_);
 
             const juce::File f = file();
             f.getParentDirectory().createDirectory();
@@ -233,7 +533,9 @@ namespace osui
         juce::String aiEndpoint_ { "http://127.0.0.1:8080" };
         juce::String aiModel_ { "local" };
         juce::String aiKey_;
-        bool aiShowProcess_ = false;
+        std::vector<AiConnection> aiConnections_;
+        std::vector<AiConnection> genConnections_;
+        bool aiShowProcess_ = true;
         bool aiSettingsOpen_ = true;
 
         juce::String genEndpoint_;
@@ -244,5 +546,17 @@ namespace osui
         juce::String serumDir_;
         juce::String serum2Dir_;
         juce::String vitalDir_;
+
+        float uiScale_ = 1.0f;   // one of kUiScales; 1.0f is the layout's own size
+        juce::String themeName_ { "Default" };   // "Default" = the compiled-in table
+
+        // Five is the middle step, so the page opens on a length that suits a
+        // phrase without being the one the user cannot extend without noticing.
+        int recLimitSeconds_ = 5;
+
+        bool mascotOn_ = true;
+        int mascotX_ = -1;      // negative = never placed; the window decides
+        int mascotY_ = -1;
+        juce::String mascotName_ { "Default" };   // the shipped character's folder
     };
 }

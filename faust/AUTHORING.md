@@ -1,0 +1,364 @@
+# ErraSynth wasm 模块 — 作者手册
+
+> 面向**只做模块**的工作区 / 人。看完这份就能从零写出一个能进 ErraSynth 的模块。
+> 宿主侧（C++ 怎么加载、内存怎么划、机架怎么增删）不在本文范围 —— 见
+> `Source/usermod/`（`user_module_host.h` 有全部注释）与 skill `wasm-dsp-module-host`。
+>
+> 快速上手在 `README.md`；本文是完整手册，两者的结论如有出入以本文为准。
+
+---
+
+## 0. 一张图
+
+```
+  faust/src/*.dsp  ──(node build.mjs)──>  faust/out/<name>/<name>.wasm + .json
+        ↑ 真源                                    │
+        │                                         │ 整个文件夹拷进
+   tools/render_check.mjs                         ▼
+   （离线行为体检，不需要宿主）       Modules/<name>/（factory 或 user）
+                                                  │
+                                    ErraSynth 运行时扫描并加载 → 挂进效果链
+```
+
+**模块是可执行内容，不是编译进二进制的代码。** 所以：
+- 你**不需要**编译整个插件（`faust/` 完全不在 CMake 目标里）。
+- 只要把模块文件夹放进模块目录，点一下 `REFRESH` 就能试听。
+
+---
+
+## 1. 你需要的 / 不需要的
+
+| | |
+|---|---|
+| ✅ **需要** | `node`（≥18；本机在 `C:\Users\weixi\.workbuddy\binaries\node\...`）。仅此而已。 |
+| ⛔ **不需要** | 系统安装 Faust —— `@grame/faustwasm` 是编译成 wasm 的 Faust 编译器，跑在 node 里 |
+| ⛔ **不需要** | Visual Studio / CMake / 构建整个插件（`faust/` 不在编译目标里，没有构建树也能干活） |
+| 🔸 **只在试听时需要** | 一份已安装的 ErraSynth（standalone 或插件形态都行） |
+
+一次性准备：
+
+```bash
+cd faust && npm install        # 装 @grame/faustwasm，只需一次（约几十 MB，进 node_modules，不入 git）
+```
+
+> 依赖只声明在 `package.json`（`@grame/faustwasm ^0.18.5`）。**不要**手工改
+> `package-lock.json` 里的 `name`/`version` 来"对齐"——那是 `npm` 自己会重写的。
+
+---
+
+## 2. 目录约定
+
+### 2.1 仓库内（源）
+
+```
+faust/
+├── src/*.dsp                ← 真源。改模块改这里
+├── out/<name>/*.wasm        ┐ 编译产物，**进 git**（装机/打包不该要求目标机器有 node）
+├── out/<name>/*.json        ┘ 元数据：宿主靠它才知道 DSP 状态区多大、有哪些参数
+├── build.mjs                编译 + import 白名单闸门
+├── tools/render_check.mjs   离线行为体检（不需要宿主）
+├── package.json             依赖声明
+└── node_modules/            （不入 git）
+```
+
+**一个模块 = 一个文件夹，文件夹名就是模块名，里面的文件也都用这个名字。**
+（这是宿主扫描的契约，不是建议 —— 详见 2.2。）
+
+```
+out/color_motion/
+    color_motion.wasm     ← 算法（必需）
+    color_motion.json     ← 参数表 + 状态区大小（必需）
+    color_motion.png      ← 脸（可选，见 2.3）
+```
+
+`src/foo.dsp` ⇄ `out/foo/foo.wasm` + `out/foo/foo.json`，**三者同名**。模块名会被用作参数地址前缀
+（`/foo/drive`），所以只能含 `[A-Za-z0-9_]`，且不能以数字开头（`build.mjs` 会自动替换）。
+
+现有三个模块可当范例：
+- `saturator.dsp` —— 最小模板（4 控件、软失真、干湿），**从它开始改**
+- `auto_wah.dsp` —— 模块**内部自带 LFO** 的例子（宿主调制槽不到位时也能做动态效果）
+- `color_resonator.dsp` —— 复杂的：36 个谐振器的调谐滤波器组，带完整踩坑注释
+
+### 2.2 运行期（模块去哪）
+
+| | 位置 | 谁写 | 说明 |
+|---|---|---|---|
+| **factory** | `<install>/Modules/` | 我们（随安装包） | 装机/打包**整个文件夹 `cp -r`** `faust/out/<name>/`，不列文件类型 ⇒ 新增模块、新增附属文件都自动进包 |
+| **user** | `Documents\ErraSynth\Modules\` | 用户 / 你自己试 | **同名时 user 覆盖 factory**，UI 上标 `user, overrides factory` |
+
+开发期最省事：把整个 `out/x/` 文件夹拷进 `Documents\ErraSynth\Modules\`，
+在 MODULES 页点 `REFRESH`（**重扫不缓存**，丢进去点一下就行，不用重启）。
+
+> ⚠ **必须是文件夹，平铺的文件不再被识别。** 扫描器只下一层，且只认
+> 「文件夹里有**跟自己同名**的 `.wasm`」的目录：
+>
+> ```
+> Modules/color_motion/color_motion.wasm    ✅
+> Modules/color_motion.wasm                 ❌ 看不见（顶层文件）
+> Modules/color_motion/v2.wasm              ❌ 看不见（跟文件夹不同名）
+> Modules/_wip/notes.txt                    ❌ 没有同名 wasm ⇒ 整个目录跳过（正是想要的效果）
+> ```
+>
+> 好消息：**旧工程不会因此报废**。工程里存的是绝对路径，搬家后会失效，但加载时
+> 宿主会按「模块名 → `<Modules>/<name>/<name>.wasm`」再找一次（`findUserModuleByName`），
+> 找得到就自动接上。
+
+> ⚠ 必须 **成对**（`.wasm` + `.json`）。缺 `.json` 会列出但标 `(no .json)`，
+> 加载时因为不知道 DSP 状态区大小而**拒绝加载**（fail loud，不猜）。
+
+### 2.3 贴图（可选）：文件夹里与 `.wasm` 同名的 `.png`
+
+MODULES 页每张卡片右侧有一个贴图槽，画的是**模块自己的脸**。它读
+**和 `.wasm` 同名的 `.png`** —— `color_motion.wasm` 配 `color_motion.png`，
+和 `.json` 完全一样的命名规则（只是多了一层文件夹）。所以给模块配图 = 往文件夹里
+多放一个文件，**不用改 `.dsp`、不用改 `.json`、不用改任何元数据**。
+
+| | 约定 |
+|---|---|
+| 位置 | 与 `.wasm` 同文件夹、同名：`Modules\<name>\<name>.png` |
+| 格式 | JUCE `ImageFileFormat::loadFrom` 能解的。**PNG 已实测**（1348×272 原样解出，非等比、无预乘问题）；JPEG 同理 |
+| 尺寸 | 槽是**固定 260 × 136**（卡片定宽 622，不再随窗口伸缩）⇒ 按 **260×136** 出图，2x 就是 **520×272** |
+| 比例 | **约 1.9:1**。拿 16:9 或方形图进来，cover 会把两侧/上下裁掉一大块 |
+| 缩放 | **cover**：填满槽、保持比例、**居中**裁掉溢出。所以主体放正中间，别贴边 |
+| 没有图 | 槽画点阵 + 右下角 `no artwork` —— 是"还没有"，不是"加载失败" |
+| 多一个 `.png` | 无害，不会因此多出一个假模块 |
+
+```
+Documents\ErraSynth\Modules\color_motion\
+    color_motion.wasm     ← 算法（必需）
+    color_motion.json     ← 参数表（必需）
+    color_motion.png      ← 脸（可选）
+```
+
+> ⚠ 走 **factory** 目录的模块，贴图要放进 `faust/out/<name>/`。放别处的话，
+> 安装到别人机器上就是"没有脸"——不过现在整个文件夹是一起拷的，只要它在文件夹里就不会漏。
+
+---
+
+## 3. 宿主与模块的契约（硬约束）
+
+**违反下面任何一条，要么加载失败，要么"看着能跑但行为错"。** 这些不是风格问题。
+
+### 3.1 通道：`in = out`，且只能是 1/1 或 2/2
+
+ErraSynth 的效果器节点是"进多少出多少"，**没有侧链**。所以：
+
+- `process(x) = ...` 单声道（1/1，宿主会自动跑两路）或显式立体声 `process = _, _ : ...`（2/2）。
+- 经典 color bass 那套 **carrier + modulator 的 Vocoder 做不了**（需要两条独立输入）。
+  要在无侧链约束下出效果，得靠"**对输入自身做非线性/调谐处理**"（`color_resonator` 就是这么干的）。
+
+### 3.2 参数：必须用滑块/复选框声明
+
+```faust
+drive  = hslider("drive", 2.0, 1.0, 20.0, 0.1);
+scale  = nentry("scale[major:minor:dorian]", 0, 0, 2, 1);   // [a:b:c] 是枚举标签
+stereo = checkbox("stereo");
+tap    = button("tap");
+```
+
+宿主**只从 JSON 元数据里发现参数**。用 `let` / 常量 / `declare` 写的量宿主**看不见**（旋钮都不出现）。
+
+- `hslider` / `vslider` / `nentry` / `checkbox` / `button` 是**全部**可调类型。
+- `[a:b:c]` 会变成枚举标签（`nentry` 的 `scale` 在 UI 上显示成下拉/命名档位）。
+- **参数是"块边界下发"**：宿主在一个音频块的开头统一下发参数值，**不做采样级平滑**。
+  所以任何"被调制的量"都要自己在 DSP 里做平滑，否则会有 zipper noise：
+  ```faust
+  smooth(v) = si.smoo(v);   // 一阶低通，最常用
+  ```
+
+### 3.3 ★ 每个模块位只有 8 个参数能进调制矩阵
+
+宿主为每个模块位建了固定 8 个调制槽：`user_mod_<位置>_param_<1..8>`
+（位置 1..8 ⇒ 全机 64 槽）。**第 9 个参数起，旋钮能拖、但不能被 LFO/包络驱动。**
+
+⇒ 想让模块"能被调制出音色"，**参数控制在 ≤ 8 个**。
+
+UI 侧跟着这条走：卡片的旋钮格位按实际参数个数排（4 列一行，最多画满 8 个），
+`bypass` 被拎到标题栏（它恒占第 1 槽）。参数超过 8 个时卡片会多长一行，
+但多出来那些**没有调制目的地**——拖上去不亮、不接，**不报错、静默失效**，
+比报错更难查。所以这条是硬的。
+
+> ★ **槽的绑定顺序 = JSON `ui` 递归摊平顺序，而这个顺序不由你写代码的顺序决定。**
+> 实测 3/3（`color_resonator` / `saturator` / `auto_wah`）输出都是**按参数名字母序**：
+>
+> | 源码里写的 | JSON `ui` 实际输出（宿主就用这个顺序） |
+> |---|---|
+> | `root scale decay tone spread mix level bypass` | `bypass` `decay` `level` `mix` `root` `scale` `spread` `tone` |
+> | `drive tone level bypass` | `bypass` `drive` `level` `tone` |
+> | `rate depth q level bypass` | `bypass` `depth` `level` `q` `rate` |
+>
+> 两个后果必须知道：
+>
+> 1. **`bypass` 稳定占掉第 1 个槽**（`b` 开头排最前）—— 一个开/关量白占一个调制位，
+>    实际可用槽只剩 7 个。想避开只能把它改名到字母表末尾（`z_bypass`，难听但有效），
+>    或者让宿主改成**跳过后再绑**（`UserParamInfo::is_bool` 现成，属宿主侧改动）。
+> 2. **"把最想被调制的参数写在前面"做不到。** 想精确控制落位只能靠命名前缀，
+>    或者等宿主支持显式布局（当前没有此机制）。
+>
+> ⚠ `item.index` 是 DSP 结构体的**内存字节偏移**（宿主用它找值槽），**不是** UI 顺序，
+> 别拿它去排格子 —— 实测它也不等于书写顺序。
+
+### 3.4 `bypass` 必须**真直通**
+
+```faust
+// ✅ 正确：bypass 时输出原信号
+process(x) = select2(bypass, wet(x), x);
+
+// ✅ 也可以（乘 0 掉湿支路，再叠加干信号）
+process(x) = (x * (1.0 - bypass)) : wet : ... + x * bypass;
+
+// ❌ 错误：只乘 (1-bypass)，打开 bypass 变成**静音**而不是直通
+process(x) = x * (1.0 - bypass) : wet;
+```
+
+`tools/render_check.mjs` 会自动测这一条（`max|out-in|` 必须为 0）。
+
+### 3.5 数学函数有白名单
+
+Faust 的 wasm 后端把一部分数学函数**留给宿主实现**，以 `env._tanhf` 这样的名字出现在
+wasm 的 import 段。宿主只注册了**签名确定的纯 f32** 函数（清单在
+`Source/usermod/libm_shim.h`）：
+
+```
+sin cos tan asin acos atan atan2  sinh cosh tanh asinh acosh atanh
+exp exp2 expm1 log log2 log10 log1p pow  sqrt cbrt hypot
+fabs floor ceil round trunc copysign fmin fmax fdim  fmod remainder
+erf erfc tgamma lgamma  fma
+```
+
+`build.mjs` 编译完立刻扫 import 段，**撞上白名单外的符号就报错退出**（把"装进去才发现加载失败"
+提前到编译期）。**故意不注册**的是签名含 int/指针的：`_ldexpf _scalbnf _frexpf _modff _remquof`
+—— 用到它们要改写 .dsp，或在 C++ 侧扩白名单（那是宿主改动，需要重新构建插件）。
+
+### 3.6 采样率
+
+宿主用实际采样率（可能含 oversample）调 `init(sr)`。**不要硬编码 48000**；
+要用采样率就让它从 `ma.SR` 走：
+
+```faust
+coef = 2.0 * ma.PI * fc / ma.SR;
+```
+
+---
+
+## 4. 从零写一个模块
+
+```bash
+# 0. 在 faust/ 下
+cd faust
+
+# 1. 从最小模板开始
+cp src/saturator.dsp src/my_thing.dsp
+#    改：declare name、参数、process
+
+# 2. 编译（顺带跑白名单闸门）
+node build.mjs src/my_thing.dsp
+
+# 3. 行为体检（不需要宿主）
+node tools/render_check.mjs my_thing
+
+# 4. 试听：拷进模块目录（整个文件夹）
+cp -r out/my_thing "$USERPROFILE/Documents/ErraSynth/Modules/"
+#    然后在 ErraSynth 的 MODULES 页点 REFRESH → 拖进链里
+
+# 5. 交付前过一遍正式闸门
+node build.mjs --check
+```
+
+---
+
+## 5. 验收：三层，缺一层都可能漏
+
+### 5.1 编译闸门（秒级）
+
+```bash
+node build.mjs --check      # 校验 out/ 里产物存在 + import 段全部在白名单内
+```
+
+这是**"宿主能不能加载"**的判据。
+
+### 5.2 离线行为体检（秒级，不需要宿主）
+
+```bash
+node tools/render_check.mjs my_thing
+node tools/render_check.mjs my_thing --sine 65.4 --secs 6      # 窄带响应用单频
+node tools/render_check.mjs my_thing --param decay=0.8 --wav /tmp/a.wav
+node tools/render_check.mjs --all
+```
+
+自动判：**是否出声 / 是否削顶 / 有无直流 / bypass 是否真直通 / mix=0 是否全干 / level=0 是否静音**。
+退出码非 0 可以直接当闸门。这是**"行为对不对"**的判据。
+
+### 5.3 宿主实测（可选，最后的确认）
+
+在 ErraSynth 里挂上模块，用**控制口**（`127.0.0.1:9765`，JSON over TCP）验：
+
+```jsonc
+{"cmd":"list","args":"user_mod"}                  // 看 64 个参数槽
+{"cmd":"mod","args":"destinations"}               // 调制目的地里应出现 user_mod_*
+{"cmd":"readout","name":"user_mod_1_param_1"}     // 槽的实际驱动值（确认"槽 → DSP"真的通了）
+{"cmd":"note","args":"on","note":36}              // 弹个音试听
+{"cmd":"watch","args":"on","hz":10}               // 实时推参数变化
+```
+
+> ⚠ 控制口是**单实例**的：如果你的 DAW 里已经开着 ErraSynth，它可能占用 9765，
+> 脚本会连到**那个**实例（改动的是你正在用的工程状态）。跑自动化时先确认端口归属。
+
+---
+
+## 6. 踩坑表
+
+写 Faust 模块时**编译通过但行为错**的坑，按血泪程度排序：
+
+| 坑 | 症状 | 正解 |
+|---|---|---|
+| **`select2(sel,x,y)` = `(1-sel)*x + sel*y`** | 5 个音阶全落到同一个值（`scale` 选了像没选） | **sel≠0 取第二个参数** ⇒ "条件成立时想要的值"放**第二位**：`select2(cond, 否值, 是值)` |
+| **Faust 的 `/` 是浮点除法** | `i/12` = 0.0833，算半音序号全盘错位（freq(4) 得 103.8 Hz，应 82.4） | 要整数就写 `int(i/12)`；频率直接用 `pow(2.0, float(i)/12.0)` |
+| **`pow` 是内建关键字** | `ma.pow(...)` 报 `syntax error, unexpected POWFUN` | 直接写 `pow(x, y)`；`fma` 等同理 |
+| **`fi.resonbp(fc,q,g,x)` 的峰增益 = `g·q`** | 谐振器组整机 +27~31 dB，必削顶 | 传 `g = 1/sqrt(q)`（峰增益定成 √q），或用后级归一化 |
+| **`rdtable` 不接受多通道 init** | `too much arguments`（`(a,b,c)` / `waveform{...}` 都报） | 该版本 init 只吃单值；改用 `select2` 嵌套或 `rdtable` 逐个 |
+| **多个滤波器/谐振器并联会互调** | 单点频谱读数忽高忽低，像"某个频点永远最强" | 高 Q 时相邻谐振器带宽远大于音程间隔 ⇒ 会拍频。评级"均匀性"必须用**逐频纯正弦**，不要用噪声 + 单点 Goertzel |
+| **噪声 + 单点 Goertzel 本身就是坏测量** | 报出"某索引永远 100%"这种过于整齐的假故障 | RNG 要 32 位整数运算（mulberry32）。`seed*1103515245` 在 float64 下乘积 2^61 ≫ 2^53，低位是舍入垃圾 ⇒ 序列退化成短周期 ⇒ 频谱变线谱 ⇒ 读数被线谱支配 |
+| **高 Q 谐振器起振慢** | 测试前 1 秒看着"没声音" | Q≈145、65 Hz 的时间常数约 0.7 s ⇒ 渲染到稳态要 ≥4–8 s（`--secs 6`） |
+| **bypass 写成 `x*(1-bypass)`** | 打开 bypass 静音 | 见 §3.4 |
+
+---
+
+## 7. FAQ
+
+**Q：我要改 C++ 吗？**
+基本不用。只有在要用**白名单外的数学函数**时才需要动 `Source/usermod/libm_shim.h`（那要重建整个插件）。
+
+**Q：模块能不能有状态（延迟线、混响尾巴）？**
+能。DSP 状态区大小由 JSON `size` 声明，宿主据此划分线性内存。每个通道一个 wasm 实例（`instances`），
+状态互不共享 —— **不要靠"实例间共享状态"实现立体声耦合**。
+
+**Q：为什么产物（.wasm）要进 git？**
+因为装机与打包**不该要求目标机器上有 node 和这套依赖**。产物很小（3–17 KB），变更不频繁。
+验证一致性的方法：`node build.mjs` 之后 `git status` 应当只有预期内的变化。
+
+**Q：模块名/参数名有什么限制？**
+模块名（文件名）→ 参数地址前缀，只能 `[A-Za-z0-9_]`、不能数字开头。
+参数 address 是**稳定标识**（`/my_thing/drive`）；存档与调制都该用它，别用 label（label 会变）。
+
+**Q：一个模块最多几个参数？**
+技术上不限（JSON 会有全部）。但**只有前 8 个**能进调制矩阵（§3.3）。超了 `render_check.mjs` 会提醒。
+
+**Q：怎么"上交"？**
+见下。
+
+---
+
+## 8. 交付清单
+
+1. `src/<name>.dsp` —— 带注释（尤其把踩过的坑写进注释，免得后人重踩）。
+2. `out/<name>/<name>.wasm` + `out/<name>/<name>.json` —— 重新编译过的，与源一致
+   （`node build.mjs` 后 `git status` 干净）。**一个模块一个文件夹**，见 2.2。
+3. **两份闸门报告**：`node build.mjs --check` 全 OK + `node tools/render_check.mjs <name>` 全 PASS。
+4. 提交（本仓库约定：`feat(modules): <name> —— <一句话>`，正文里写清参数表 + 验收数字 + 踩坑）。
+5. 试听素材（可选的 `.wav`）**不要**提交进仓库 —— 放临时目录即可。
+6. 贴图（可选的 `<name>.png`）—— 想让它成为工厂模块的固定门面，就放进
+   `out/<name>/<name>.png`（见 2.3）。放进文件夹就不会漏，装机/打包是整目录拷的。
+
+> 仓库是 **worktree 结构**：`main` 是主干，各线在 `ws/*` 分支。只动 `faust/` 的话，
+> 与其它线的 C++ 改动天然不冲突（文件集不相交）。

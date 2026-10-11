@@ -1,0 +1,14 @@
+{
+  "name": "errasynth-modules",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ErraSynth factory wasm modules -- .dsp source and the build script that turns them into loadable modules",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check"
+  },
+  "dependencies": {
+    "@grame/faustwasm": "^0.18.5"
+  }
+}

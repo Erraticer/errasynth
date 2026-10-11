@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 #include "ErraSynthTheme.h"
+#include "NeuStyle.h"
 
 // ============================================================================
 //  A second, smaller row of tabs.
@@ -29,7 +30,7 @@ namespace osui
     public:
         SubTabStrip() = default;
 
-        void addTab (juce::String label, juce::Colour accent)
+        void addTab (juce::String label, ostheme::ThemeColour accent)
         {
             tabs_.push_back ({ std::move (label), accent });
             repaint();
@@ -57,11 +58,48 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             if (tabs_.empty())
                 return;
 
             const int w = tabWidth();
             int x = 0;
+
+            // ---- neumorphic path --------------------------------------------
+            //  Only the selected tab is an object; the rest are text on the page.
+            //  A strip of four raised pills would read as four buttons, and a tab
+            //  strip is not four buttons - it is one choice.
+            if (neu::on())
+            {
+                for (int i = 0; i < (int) tabs_.size(); ++i)
+                {
+                    const auto& tab = tabs_[(size_t) i];
+                    juce::Rectangle<int> r (x, 0, w, getHeight());
+
+                    const bool selected = i == current_;
+                    const bool hot = i == hover_;
+
+                    if (selected)
+                    {
+                        auto pill = r.toFloat().reduced (3.0f, 1.5f);
+                        const auto underline = pill.removeFromBottom (2.5f);
+                        neu::raised (g, pill, 4.0f, osui::kWidgetBg, 0.55f);
+                        g.setColour (tab.second);
+                        g.fillRoundedRectangle (underline.withWidth (juce::jmax (10.0f, pill.getWidth() * 0.5f))
+                                                    .withCentre (underline.getCentre()), 1.0f);
+                    }
+
+                    g.setColour (selected ? osui::kHeadingText
+                                          : osui::kBodyText.withAlpha (hot ? 0.95f : 0.62f));
+                    g.setFont (juce::FontOptions (10.5f, selected ? juce::Font::bold : juce::Font::plain));
+                    g.drawText (tab.first, r.reduced (6, 0), juce::Justification::centred, false);
+
+                    x += w;
+                }
+                return;
+            }
+
+            // ---- flat path: the stock drawing --------------------------------
             for (int i = 0; i < (int) tabs_.size(); ++i)
             {
                 const auto& tab = tabs_[(size_t) i];
@@ -142,7 +180,7 @@ namespace osui
             return index < count() ? index : -1;
         }
 
-        std::vector<std::pair<juce::String, juce::Colour>> tabs_;
+        std::vector<std::pair<juce::String, ostheme::ThemeColour>> tabs_;
         int current_ = 0;
         int hover_ = -1;
     };

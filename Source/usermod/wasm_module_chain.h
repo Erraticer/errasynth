@@ -61,6 +61,23 @@ class WasmModuleChain : public vital::UserModuleChain {
   void process(const float* const* audio_in, float* const* audio_out, int num_samples) override;
   void reset() override;
 
+  // Audio thread; the rack calls this once per block with each parameter slot's
+  // current value.  module_index is the position in the chain (not a module id)
+  // — the same index the user_mod_<k>_param_<j> slots in
+  // common/synth_parameters.cpp name — and normalized_value is 0..1.
+  //
+  // An unknown position or parameter index is a silent no-op, and that is
+  // normal rather than an error: slots outlive the modules they are bound to
+  // (load_save.cpp drops a modulation connection it cannot resolve, so the
+  // slots have to exist whether or not anything is loaded), and a user's cable
+  // pointing at an empty position is a state, not a fault.
+  //
+  // Read off active_, not owned_: active_ is the order the signal actually
+  // runs in after any mid-chain moves, and it is audio-thread only, which is
+  // the same thread this call arrives on — so no lock, and nothing to race
+  // applyCommands() with.
+  void setParameter(int module_index, int param_index, float normalized_value) override;
+
   // ======================= message thread =======================
 
   // Duration of the fade a module gets when it joins or leaves the chain.
@@ -76,6 +93,16 @@ class WasmModuleChain : public vital::UserModuleChain {
   // Marks the module for removal and mutes it; the audio thread does the actual
   // detach once the fade has finished.
   bool removeModule(int id);
+
+  // Moves a module to a new position in the chain.  new_index is clamped to the
+  // range of slots that exist; a move to where it already is does nothing.
+  //
+  // Order is audible here and nowhere else: the modules are serial, so a rack
+  // UI that only re-drew its cards would be lying about the signal.  The move
+  // is applied at a block boundary like every other structural change, and it
+  // costs no fade - a module keeps its own state and gain, it only starts seeing
+  // a different input.
+  bool moveModule(int id, int new_index);
 
   // Frees modules the audio thread has already detached.  Call periodically.
   // Returns how many were destroyed.
@@ -105,7 +132,7 @@ class WasmModuleChain : public vital::UserModuleChain {
   std::string describe() const;
 
  private:
-  enum CmdKind { kCmdAdd };
+  enum CmdKind { kCmdAdd, kCmdMove };
 
   struct Command {
     CmdKind         kind = kCmdAdd;

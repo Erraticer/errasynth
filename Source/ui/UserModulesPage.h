@@ -1,11 +1,16 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
 #include <functional>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include "ControlWidgets.h"
 #include "ErraSynthTheme.h"
+#include "ModDrag.h"
+#include "NeuStyle.h"
 #include "PluginProcessor.h"
 #include "wasm_module_chain.h"
 
@@ -13,11 +18,26 @@
 //  USER MODULES — the tab where a patch can be extended with DSP the engine did
 //  not ship with.
 //
-//  This page is deliberately a bench rather than a product surface: load a
-//  .wasm, turn its knobs, hear it.  It exists so the audio path can be checked
-//  by ear for the things assertions cannot check — that a knob changes the
-//  sound, that a module added while a note is held does not click, that an
-//  unloaded module leaves the dry signal exactly as it found it.
+//  This page started as a bench rather than a product surface: load a .wasm,
+//  turn its knobs, hear it - so the audio path can be checked by ear for the
+//  things assertions cannot check: that a knob changes the sound, that a module
+//  added while a note is held does not click, that an unloaded module leaves the
+//  dry signal exactly as it found it.  That is still what it is for.
+//
+//  What it gained is a home.  A module is a folder named after it, holding the
+//  .wasm and whatever belongs to it - its .json (required: the state size lives
+//  in it) and its .png face (optional).  Like this:
+//
+//      Documents\ErraSynth\Modules\color_motion\color_motion.wasm
+//                                                 color_motion.json
+//                                                 color_motion.png
+//
+//  There are two such folders: Documents\ErraSynth\Modules for what the user
+//  writes, and a Modules folder beside the plugin binary for what this build
+//  ships.  Both are read as one list; on a name clash the user's copy wins,
+//  which is what makes a shipped module a starting point rather than a fixed
+//  part.  The rack rides inside the host's state, so a project brings its
+//  modules back when it is reopened.
 //
 //  It is header-only like every other page here, and follows the same two rules
 //  the rest of this UI does:
@@ -34,6 +54,34 @@
 // ============================================================================
 namespace osui
 {
+    // ---- the engine's spelling of a parameter slot, in one place -------------
+    //  UserModuleRack builds these names in D:/vital, the control port takes them
+    //  as strings, and this page has to drop onto exactly the same ones. A second
+    //  spelling living here would present as "the drag does nothing", with no
+    //  error printed anywhere.
+    //
+    //  POSITION, not identity: slot m belongs to whichever module currently sits
+    //  at chain position m, so moving a module moves its slots and a connection
+    //  made before the move keeps pointing at the position it was made against.
+    //  That is the gap this project calls P2 - not something this page can fix.
+    inline std::string userModSlotName (int position, int paramIndex)
+    {
+        return "user_mod_" + std::to_string (position + 1)
+             + "_param_" + std::to_string (paramIndex + 1);
+    }
+
+    //  How many slots the engine registers per rack position.  It is not a
+    //  property of the module sitting there: a module with five parameters still
+    //  gets eight slots (user_mod_<k>_param_1..8), because the table registers
+    //  them unconditionally - load_save.cpp drops a modulation connection whose
+    //  destination it cannot find, so a slot a patch once aimed at has to keep
+    //  its name whether or not a module is loaded.  The card grid is built to
+    //  this number (four to a row, see ModuleCard::kGridCols) and the editor
+    //  names exactly this many when it retires them from the SETUP overlay's
+    //  MORE catch-all, so the number lives beside the one function that spells
+    //  the names rather than being written out at both call sites.
+    inline constexpr int kUserModSlotsPerPosition = 8;
+
     class UserModulesPage : public juce::Component,
                             private juce::Timer
     {
@@ -45,6 +93,19 @@ namespace osui
 
             loadButton_.onClick = [this] { loadModuleViaChooser(); };
             addAndMakeVisible (loadButton_);
+
+            // The Modules folder is the one place a user is told to put a
+            // module, so it gets a picker of its own: LOAD .WASM is for coming
+            // in from anywhere, this is for a module already sitting where it
+            // belongs.  Re-scanned, never cached - a module dropped in while the
+            // synth is open should show up, and a stale list is wrong rather
+            // than slow.
+            availableBox_.setTextWhenNothingSelected ("From Modules folder");
+            availableBox_.onChange = [this] { loadFromAvailableBox(); };
+            addAndMakeVisible (availableBox_);
+
+            refreshButton_.onClick = [this] { scanModulesDir(); };
+            addAndMakeVisible (refreshButton_);
 
             // collectGarbage() is what actually frees a removed module (after the
             // audio thread has confirmed it detached).  Exposing it here means a
@@ -58,35 +119,55 @@ namespace osui
             addAndMakeVisible (collectButton_);
 
             status_.setFont (osui::labelFont (10.5f));
-            status_.setColour (juce::Label::textColourId, osui::kBodyText);
+            ostheme::skinColour (status_, juce::Label::textColourId, osui::kBodyText);
             status_.setJustificationType (juce::Justification::centredLeft);
             addAndMakeVisible (status_);
 
             hint_.setFont (osui::labelFont (10.5f));
-            hint_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.7f));
+            ostheme::skinColour (hint_, juce::Label::textColourId, osui::kBodyText, 0.7f);
             hint_.setJustificationType (juce::Justification::centredLeft);
             hint_.setText ("Modules are mono-in/stereo-out DSP compiled from Faust to wasm. "
                            "They run after the effect chain and before the output decimator, "
                            "so they see the oversampled signal.",
                            juce::dontSendNotification);
+            // The origin suffixes are short enough to read at a glance and too
+            // short to explain themselves, so the explanation lives here.
+            hint_.setTooltip ("factory - shipped with this build, found beside the plugin binary.\n"
+                              "user - Documents\\ErraSynth\\Modules.\n"
+                              "Same name in both: the user's copy wins, and is marked "
+                              "\"overrides factory\".");
             addAndMakeVisible (hint_);
 
             empty_.setFont (osui::labelFont (12.0f));
-            empty_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.5f));
+            ostheme::skinColour (empty_, juce::Label::textColourId, osui::kBodyText, 0.5f);
             empty_.setJustificationType (juce::Justification::centred);
             empty_.setText ("No user modules loaded.  Use LOAD .WASM to add one.", juce::dontSendNotification);
             content_.addAndMakeVisible (empty_);
 
             viewport_.setViewedComponent (&content_, false);
             viewport_.setScrollBarsShown (true, false);
-            viewport_.setColour (juce::ScrollBar::thumbColourId, osui::kBody.withAlpha (0.4f));
+            ostheme::skinColour (viewport_, juce::ScrollBar::thumbColourId, osui::kBody, 0.4f);
             addAndMakeVisible (viewport_);
 
+            scanModulesDir();   // fill the folder picker before the first paint
             rebuild();
             startTimerHz (12);
         }
 
         ~UserModulesPage() override { stopTimer(); }
+
+        // ---- what the editor asks of every page that owns drop targets --------
+
+        // When a modulation drag starts the editor walks its pages and the dock
+        // so every control that would take the drop says so at once.  This page
+        // is a tab of its own and sits in none of those lists, which is exactly
+        // why its dials used to sit there silently while the native pages lit up
+        // - the drop worked, and nothing on screen said it could.
+        void setDropHintVisible (bool on)
+        {
+            for (auto& card : cards_)
+                card->setDropHintVisible (on);
+        }
 
         // ---- layout -----------------------------------------------------------
 
@@ -94,90 +175,941 @@ namespace osui
         {
             int h = metrics::kPanelGap;
             for (auto& card : cards_)
-                h += card->getHeight() + metrics::kPanelGap;
+                h += card->getCardHeight() + metrics::kPanelGap;
+            for (auto& card : missingCards_)
+                h += card->getCardHeight() + metrics::kPanelGap;
             return juce::jmax (180, h);
         }
 
         void resized() override
         {
-            auto area = getLocalBounds().reduced (10, 8);
+            auto area = getLocalBounds().reduced (10, 6);
 
             auto top = area.removeFromTop (26);
-            loadButton_.setBounds (top.removeFromLeft (120).reduced (0, 2));
-            collectButton_.setBounds (top.removeFromRight (90).reduced (0, 2));
-            status_.setBounds (top.reduced (8, 0));
+            loadButton_.setBounds (top.removeFromLeft (110).reduced (0, 2));
+            top.removeFromLeft (6);
+            availableBox_.setBounds (top.removeFromLeft (240).reduced (0, 2));
+            top.removeFromLeft (6);
+            refreshButton_.setBounds (top.removeFromLeft (78).reduced (0, 2));
+            collectButton_.setBounds (top.removeFromRight (80).reduced (0, 2));
+            if (top.getWidth() > 20)
+                status_.setBounds (top.reduced (8, 0));
 
-            area.removeFromTop (4);
+            // Two pixels rather than four and six.  The viewport is the only
+            // thing on this page that grows, so every pixel spent above it is a
+            // pixel off the bottom of a module card - and a card is exactly the
+            // height the frame constants say, which is the height that fits.
+            area.removeFromTop (2);
             hint_.setBounds (area.removeFromTop (18));
-            area.removeFromTop (6);
+            area.removeFromTop (2);
 
             viewport_.setBounds (area);
             content_.setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()), contentHeight());
 
             // lay the cards out inside the (possibly wider) content component
             auto inner = content_.getLocalBounds().reduced (2);
-            if (cards_.empty())
+            if (cards_.empty() && missingCards_.empty())
             {
                 empty_.setBounds (inner);
             }
             else
             {
+                // A card is a fixed width (ModuleCard::kCardW), not the window's.
+                // The viewport is as wide as the window, so without this the
+                // artwork slot was whatever grew - and a frame that changes with
+                // the window is not a fixed frame.  Clamped only for the tab's
+                // one 0x0 layout pass.
+                const int cardW = juce::jmin (ModuleCard::kCardW, inner.getWidth());
+
                 empty_.setBounds ({});
                 for (auto& card : cards_)
-                    card->setBounds (inner.removeFromTop (card->getHeight())
-                                          .withTrimmedBottom (metrics::kPanelGap));
+                    card->setBounds (inner.removeFromTop (card->getCardHeight()
+                                                          + metrics::kPanelGap)
+                                          .withTrimmedBottom (metrics::kPanelGap)
+                                          .withWidth (cardW));
+                // Missing modules go last: they are what the rack could not
+                // restore, not what it is running, and a card that does nothing
+                // should not sit among the ones that do.
+                for (auto& card : missingCards_)
+                    card->setBounds (inner.removeFromTop (card->getCardHeight())
+                                          .withTrimmedBottom (metrics::kPanelGap)
+                                          .withWidth (cardW));
             }
+
+            traceLayoutOnce();
+        }
+
+        // A layout question and a screenshot are a bad pair: the frame is
+        // arithmetic, but whether the arithmetic arrived is a fact about the
+        // running build, and reading it off pixels means guessing at the
+        // bitmap's scale.  ERRA_SYNTH_TRACE_DRAG=1 routes the numbers into the
+        // same log a drag writes to - the window the page gave the cards, and
+        // where each card's own parts landed inside it.
+        //
+        //  Not on the first resized() call: the page is a tab, so it is laid
+        //  out once at 0x0 before anything has a size, and the content
+        //  component's 100px floor then sizes every card to 96 wide with a
+        //  0-wide artwork slot.  Waiting for a real width is what makes the
+        //  numbers below the ones the user is looking at.
+        void traceLayoutOnce()
+        {
+            if (tracedLayout_ || ! moddrag::traceEnabled() || getWidth() < 100)
+                return;
+
+            tracedLayout_ = true;
+            moddrag::trace ("page        bounds " + getLocalBounds().toString()
+                            + "  viewport " + viewport_.getBounds().toString()
+                            + "  visible " + viewport_.getViewArea().toString()
+                            + "  content " + content_.getBounds().toString());
+
+            for (auto& card : cards_)
+                card->traceLayout();
         }
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             g.fillAll (osui::kPageBg);
+
+            // The rack is a channel cut into the page, not a card floating on it.
+            // A raised card has to be raised out of *something*, and with the
+            // rack empty there was nothing saying where the cards would appear -
+            // the page was a single flat field from the hint text to the dock.
+            //
+            // The rectangle is the viewport's, not the page's, so the groove ends
+            // where the scrolling ends; drawn across the whole page it would run
+            // out from under the last card and read as one more, empty card.
+            if (neu::on() && ! viewport_.getBounds().isEmpty())
+                neu::inset (g, viewport_.getBounds().toFloat(), 5.0f, osui::kPageBg, 0.45f);
         }
 
     private:
+        // ---- a module knob a modulation source can be dropped on -------------
+        //  The engine has accepted these names as destinations since S4.2:
+        //  UserModuleRack calls createBaseModControl() for all 64 of them, so
+        //  isModulationDestination(), the control port's mod_connect and the
+        //  editor's drag guard already agree that they exist. What was missing was
+        //  a control to drop onto - this page drew plain juce::Sliders, and a
+        //  plain Slider is not a ModDropTarget. The drag was correct and had
+        //  nowhere to land.
+        //
+        //  Subclassed rather than wrapped, so knobs_ can stay a
+        //  vector<unique_ptr<juce::Slider>>: an extra owning component around
+        //  every dial would add a second lifetime to keep straight for nothing.
+        //
+        //  ---- B2: the gesture half, borrowed from the native cells ----------
+        //  A drop can be made (U1) and seen (B1). What was still missing is the
+        //  rest of what the native pages do with a connection once it exists:
+        //  press the band it is drawn in and drag up or down to retune it, and
+        //  right-click for the menu that reads it back and takes it off again.
+        //  Nothing on screen said so before, and the only way off a mis-drop was
+        //  the matrix page.
+        //
+        //  None of it is reimplemented here. ControlKnob owns the collar - the
+        //  ring the bands are drawn in - and the press/drag/double-click routing
+        //  that retunes one, because it is the only thing that knows which
+        //  rectangle the dial was actually given; the menu is
+        //  ModDropTarget::showMenu, which is what the native cells open too.
+        //  What is left over is the half native keeps in the *cell*: the
+        //  connection list, its colours, and the write that follows a collar
+        //  drag. This knob is its own cell.
+        //
+        //  ★ Three things ControlKnob does that must not happen on a slot, all
+        //    shadowed below rather than left to be picked up by accident. They
+        //    are all one cause: ControlKnob's value model is vital's, where the
+        //    number the engine holds *is* the number on the dial. A slot's is
+        //    not - see basePosition().
+        //
+        //      baseValue()       would answer in the slot's normalised domain
+        //                        while the dial's range is the module's own.
+        //      modulated()       would answer false forever, because the flag
+        //                        behind it is only set by the sync we shadow.
+        //      syncFromEngine()  would write that 0..1 into a dial that runs
+        //                        20..20000, parking every knob at the bottom.
+        //                        The one-argument version below hides it, so a
+        //                        call through this type cannot pick the wrong
+        //                        one - it stops compiling instead.
+        class SlotKnob : public ControlKnob,
+                         public moddrag::ModDropTarget
+        {
+        public:
+            SlotKnob (ErraSynthAudioProcessor& proc, const std::string& name,
+                      ostheme::ThemeColour accent, ostheme::ThemeColour accentTip)
+                : ControlKnob (proc, name, accent, accentTip),
+                  moddrag::ModDropTarget (proc, *this, name, accent)
+            {
+                // No readout box: a card already carries the parameter name under
+                // the dial, and the modulation this page is about is the band, not
+                // a number. Compact gives the whole cell to the dial - which also
+                // keeps the collar above kCollarMinDialSize.
+                setCompact (true);
+
+                // ★ Kept as it was, not inherited: ControlKnob's default is
+                //   RotaryVerticalDrag, and these dials have always taken a drag
+                //   on either axis. Which axis turns a knob is a feel question
+                //   that this change was not asked to answer, and the two are not
+                //   interchangeable in practice - JUCE drives a rotary through
+                //   handleVelocityDrag, whose sign and axis both come from the
+                //   style. One line to align it with the rest of the plugin if
+                //   that is what the page should do.
+                setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+
+                // A dial knows where it sits, so a source dropped on it takes the
+                // travel that is left rather than a flat amount, and the band a
+                // connection draws is measured from that same place. The base
+                // value, not the live one - see moddrag::defaultAmount.
+                setAnchor ([this] { return basePosition(); });
+
+                // Geometry first (is this press in the collar at all, and is the
+                // dial big enough to have one), then the connections. See
+                // ControlKnob::setCollarHandlers for why the split falls there.
+                setCollarHandlers ([this] (float a) { return collarProbe (a); },
+                                   [this] (int i) { setCollarHover (i); },
+                                   [this] (int i, double v, bool commit)
+                                   { setCollarAmount (i, v, commit); });
+
+                // The menu writes amounts and disconnects behind this page's back,
+                // and the 12Hz tick is up to 80ms away - long enough for a band to
+                // visibly lie about what the user just did.
+                setChangeHandler ([this] { refreshConnections(); repaint(); });
+            }
+
+            // The ring is the whole of what tells the user a drop can land here.
+            // Without it the feature works and looks exactly like one that does
+            // not - the failure mode this project has already paid for once on the
+            // engine side.
+            //
+            // Everything here is drawn with the same free functions the native
+            // pages draw with (moddrag::paintModulationRing / makeModRing /
+            // paintDropMark), so this page cannot drift from the others: there is
+            // only one definition of what a modulation band looks like.
+            void paint (juce::Graphics& g) override
+            {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+                juce::Slider::paint (g);
+
+                // The rectangle drawRotarySlider() was actually given, not this
+                // component's own bounds.  A slider reserves room for its readout
+                // before painting, so the two differ by the height of the text box
+                // - and computing the collar from the larger rectangle put the
+                // bands at a radius intended for a dial that was never drawn.
+                // NoTextBox here, so the two agree today; it is the call, not the
+                // coincidence, that is load-bearing.
+                const auto dial = getLookAndFeel().getSliderLayout (*this).sliderBounds;
+
+                std::vector<moddrag::ModRing> rings;
+                rings.reserve (pending_.size() + 1);
+
+                const double anchor = basePosition();
+                for (int i = 0; i < (int) pending_.size(); ++i)
+                {
+                    const auto& p = pending_[(size_t) i];
+                    auto ring = moddrag::makeModRing (p.colour, anchor, p.amount,
+                                                      p.bipolar, p.bypassed);
+                    ring.hot = (i == collarHover_);   // the band a press would take
+                    rings.push_back (ring);
+                }
+
+                // What a source still in the air would land as.  There is no
+                // connection to read yet, so the only place this can come from is
+                // the drag itself - see ModDropTarget::incomingAmount.
+                if (hasIncoming())
+                {
+                    auto preview = moddrag::makeModRing (moddrag::colourForSource (incomingSource()),
+                                                         anchor, incomingAmount(), false, false);
+                    preview.preview = true;
+                    rings.push_back (preview);
+                }
+
+                if (! rings.empty())
+                {
+                    const auto sweep = getRotaryParameters();
+                    moddrag::paintModulationRing (g, dial,
+                                                  sweep.startAngleRadians, sweep.endAngleRadians,
+                                                  rings);
+                    paintBaseTick (g, dial);
+                }
+
+                moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
+            }
+
+            // Right-click is how a connection is read back, retuned and taken off;
+            // the dial's own drag and the collar both live in ControlKnob, which
+            // decides between them. This override exists only to keep the popup
+            // away from the slider: Slider::mouseDown treats a right press as the
+            // start of a drag (its own popup menu is off by default), so a
+            // right-drag would turn the knob as well as open the menu.
+            void mouseDown (const juce::MouseEvent& e) override
+            {
+                if (e.mods.isPopupMenu())
+                {
+                    showMenu (this);
+                    return;
+                }
+
+                ControlKnob::mouseDown (e);
+            }
+
+            // What the dial shows, in the module's own range: the value the module
+            // is running with, which is the base plus whatever the modulators are
+            // adding (UserModuleRack::pushSlotValues writes that sum into the
+            // module every block, so this page reads it rather than adding it up).
+            //
+            // ★ Except while a hand is on the dial: then it shows the base. The
+            //   user is setting that value, not watching the one it is being
+            //   dragged towards, and without this the next tick pulls the dial out
+            //   from under the finger the moment anything is connected - a knob
+            //   that cannot be turned while it is modulated. ControlKnob does the
+            //   same thing for the same reason.
+            //
+            // Shadows ControlKnob::syncFromEngine() on purpose; see the note on
+            // the class.
+            void syncFromEngine (float moduleValue)
+            {
+                const double shown = isMouseButtonDown() ? (double) baseValue()
+                                                         : (double) moduleValue;
+
+                if (std::abs (shown - getValue()) > 1.0e-5)
+                    setValue (shown, juce::dontSendNotification);
+            }
+
+            // The base in the module's own range.
+            //
+            // The slot is a 0..1 linear parameter in the engine (synth_parameters
+            // .cpp) and a module parameter maps linearly onto it
+            // (UserParamInfo::fromNormalized is min + t * (max - min)), so the two
+            // end up measuring the same travel: the engine's 0..1 is this dial's
+            // own range. Not Slider::getPositionOfValue(), which is about a linear
+            // track and asserts on a rotary.
+            //
+            // Shadows ControlKnob::baseValue(): that one answers in the engine's
+            // domain, which for a slot is not the dial's.
+            float baseValue() const
+            {
+                const double lo = getMinimum();
+                const double hi = getMaximum();
+                const float raw = engineRawValue (processor(), destination());
+
+                return (float) juce::jlimit (lo, hi,
+                                             lo + (double) juce::jlimit (0.0f, 1.0f, raw) * (hi - lo));
+            }
+
+            // Is a modulator moving this dial right now? The dial holds the
+            // module's value and the base is what it was told to be, so the
+            // difference between them is the whole answer - no extra engine call,
+            // and the same test ControlKnob makes. Shadows
+            // ControlKnob::modulated() for the note on the class.
+            bool modulated() const
+            {
+                return std::abs ((double) baseValue() - getValue()) > 1.0e-4;
+            }
+
+            // Called on the page's timer.  Reads the engine's own link table
+            // rather than keeping a second copy of it, so a connection made
+            // anywhere else - the matrix, a preset load - shows up here too.
+            void refreshConnections()
+            {
+                std::vector<Pending> pending;
+                for (const auto& link : processor().modulationLinks())
+                {
+                    if (link.destination != destination())
+                        continue;
+                    pending.push_back ({ link.slot, link.source,
+                                         moddrag::colourForSource (link.source), link.amount,
+                                         link.bipolar, link.bypassed });
+                }
+
+                if (pending != pending_)
+                {
+                    pending_ = std::move (pending);
+                    repaint();
+
+                    // Once, when the set of connections here actually changes - not
+                    // on every tick. Same call and same reason as the native cells:
+                    // the collar is a couple of pixels wide, its position depends
+                    // on where the dial ended up, and nothing outside this knob can
+                    // work out where to press to take hold of a band.
+                    publishCollar();
+                }
+            }
+
+        private:
+            // One connection pointing at this slot, minus the part only the paint
+            // can know.  Same shape as KnobCell::Pending, and for the same reason:
+            // the band is drawn from the connection's own depth, not from the
+            // slot's current value.
+            struct Pending
+            {
+                int slot = 0;
+                std::string source;
+                juce::Colour colour;
+                double amount = 0.0;
+                bool bipolar = false;
+                bool bypassed = false;
+
+                bool operator== (const Pending& o) const
+                {
+                    return slot == o.slot && source == o.source && colour == o.colour
+                        && amount == o.amount
+                        && bipolar == o.bipolar && bypassed == o.bypassed;
+                }
+                bool operator!= (const Pending& o) const { return ! (*this == o); }
+            };
+
+            // 0..1 where the dial's *base* sits - the same measure
+            // defaultAmount() takes, and the one the band is drawn against.
+            //
+            // ★ Read from the engine, *not* from the dial. The dial does not hold
+            //   the base: while a slot is connected, UserModuleRack::pushSlotValues
+            //   writes the modulated sum into the module every block, so the number
+            //   this page reads back and displays is base + modulation. Anchoring a
+            //   band on that makes it chase the modulator around the collar, and
+            //   makes a collar press aim at wherever the band happened to be at
+            //   that instant rather than where it is drawn.
+            //
+            //   The base is the slot control's own value - the thing a drag on this
+            //   knob writes, and the thing the modulators are added to.
+            //
+            // Not Slider::getPositionOfValue(): that one is about a linear track
+            // and asserts and returns zero on a rotary slider.
+            double basePosition() const
+            {
+                const double lo = getMinimum();
+                const double hi = getMaximum();
+                return hi > lo ? juce::jlimit (0.0, 1.0, ((double) baseValue() - lo) / (hi - lo))
+                               : 0.0;
+            }
+
+            // ---- the collar: retuning a connection on the dial itself ----------
+            //  Which band a press at this point along the sweep would take hold of.
+            //  Picked by angle rather than by radius, because three lanes live
+            //  inside two pixels and a press cannot be aimed at one of them - but
+            //  it can be aimed at a place on the sweep, which is what the hand has
+            //  to go on anyway. Nearest band wins, ties going to the one drawn
+            //  outermost, which the iteration order already gives us.
+            //
+            //  Nearest is not the same as aimed at: a press past the end of every
+            //  band is a press on the dial, and must fall through to the dial's own
+            //  drag. The tolerance is a length along the ring, so it has to be
+            //  asked for at the radius this band is drawn at - see
+            //  moddrag::collarAimRadians.
+            //
+            //  Same body as KnobCell::collarProbe, and deliberately so: the cell
+            //  half of the collar is the half this knob has to be its own. It works
+            //  off pending_, which is refreshed from the engine's own link table,
+            //  so a connection made anywhere else is grabbable here too.
+            moddrag::CollarHit collarProbe (float angle01)
+            {
+                moddrag::CollarHit hit;
+                if (pending_.empty())
+                    return hit;
+
+                const auto sweep = getRotaryParameters();
+                const float span = sweep.endAngleRadians - sweep.startAngleRadians;
+                const float press = sweep.startAngleRadians + angle01 * span;
+                const double anchor = basePosition();
+
+                float best = 0.0f;
+                bool have = false;
+                for (int i = 0; i < (int) pending_.size(); ++i)
+                {
+                    const auto& p = pending_[(size_t) i];
+                    const auto ring = moddrag::makeModRing (p.colour, anchor, p.amount,
+                                                            p.bipolar, p.bypassed);
+                    const float lo = sweep.startAngleRadians
+                                   + juce::jmin (ring.from, ring.to) * span;
+                    const float hi = sweep.startAngleRadians
+                                   + juce::jmax (ring.from, ring.to) * span;
+                    const float d = press < lo ? lo - press : (press > hi ? press - hi : 0.0f);
+
+                    if (! have || d < best)
+                    {
+                        have = true;
+                        best = d;
+                        hit.index = i;
+                        hit.amount = p.amount;
+                    }
+                }
+
+                if (! have)
+                    return moddrag::CollarHit {};
+
+                const auto geo = moddrag::collarOf (getLookAndFeel().getSliderLayout (*this)
+                                                        .sliderBounds);
+                const float bandRadius = moddrag::collarLaneRadius (geo, hit.index,
+                                                                   (int) pending_.size());
+                if (best > moddrag::collarAimRadians (bandRadius))
+                    return moddrag::CollarHit {};
+
+                return hit;
+            }
+
+            // The drag that follows the grab. Written to the engine, and to the
+            // local copy as well, because the band has to follow the hand: a write
+            // through the change handler would rebuild this list from the engine's
+            // last poll and pull the band back out from under the finger. The 12Hz
+            // tick settles the two afterwards.
+            //
+            // `commit` is the release. Only then is the change handler allowed to
+            // run, which is what tells the host the state moved and lets this knob
+            // re-read the engine - by which time the engine already holds this
+            // value, so the band does not move.
+            void setCollarAmount (int index, double amount, bool commit)
+            {
+                if (index < 0 || index >= (int) pending_.size())
+                    return;
+
+                auto& p = pending_[(size_t) index];
+                p.amount = juce::jlimit (-1.0, 1.0, amount);
+                setAmount (p.slot, p.amount, commit);
+                repaint();
+            }
+
+            void setCollarHover (int index)
+            {
+                if (index == collarHover_)
+                    return;
+
+                collarHover_ = index;
+                repaint();
+            }
+
+            // Where a test should press to take hold of each band, and how big the
+            // dial resolved. Published for the same reason the native cells publish
+            // it: the collar is a couple of pixels wide and the band's position
+            // depends on where the dial is sitting, which nothing outside this knob
+            // can work out. Only while a trace is on.
+            void publishCollar()
+            {
+                if (! moddrag::traceEnabled() || pending_.empty() || ! isShowing())
+                    return;
+
+                const auto localDial = getLookAndFeel().getSliderLayout (*this).sliderBounds;
+                const auto geo = moddrag::collarOf (localDial);
+                if (! geo.valid)
+                    return;
+
+                const auto dial = localPointToGlobal (localDial.getTopLeft());
+                const auto sweep = getRotaryParameters();
+                const float span = sweep.endAngleRadians - sweep.startAngleRadians;
+                const float grabInner = moddrag::collarGrabInner (geo);
+
+                // Midway through what a press can actually take hold of, not midway
+                // through the band that is drawn. The grab is biased outward and is
+                // wider than the ink, and aiming at the drawn band's centre puts the
+                // published point half a pixel inside the grab - enough to miss once
+                // it is rounded to whole pixels.
+                const float r = (grabInner + geo.body) * 0.5f;
+
+                juce::String line ("collar     " + juce::String (destination())
+                                   + "  size " + juce::String (geo.size, 1)
+                                   + "  draggable "
+                                   + juce::String (geo.size >= moddrag::kCollarMinDialSize ? 1 : 0)
+                                   + "  dial " + juce::String (dial.x) + " " + juce::String (dial.y)
+                                   + " " + juce::String (localDial.getWidth())
+                                   + " " + juce::String (localDial.getHeight())
+                                   + "  grab " + juce::String (grabInner, 2)
+                                   + " " + juce::String (geo.body, 2)
+                                   + "  rings " + juce::String ((int) pending_.size()));
+
+                for (int i = 0; i < (int) pending_.size(); ++i)
+                {
+                    const auto& p = pending_[(size_t) i];
+                    const auto ring = moddrag::makeModRing (p.colour, basePosition(), p.amount,
+                                                            p.bipolar, p.bypassed);
+                    const float a = sweep.startAngleRadians
+                                  + (ring.from + ring.to) * 0.5f * span;
+
+                    // getPointOnCircumference, not cos/sin: JUCE measures a rotary
+                    // slider's angles from twelve o'clock and runs clockwise, and
+                    // this call is the inverse of the getAngleToPoint the sweep
+                    // position is measured with. Hand-rolled trig lands a quarter
+                    // turn away - inside the collar, so the press still looks
+                    // plausible, and then finds no band.
+                    const auto point = geo.centre.getPointOnCircumference (r, a);
+                    const auto screen = localPointToGlobal (point.roundToInt());
+
+                    line << "  grab" << i << " " << screen.x << " " << screen.y
+                         << " amount " << juce::String (p.amount, 3);
+                }
+
+                moddrag::trace (line);
+            }
+
+            // Where the dial settles when the modulators let go. Drawn only while
+            // something is actually driving the slot: with nothing driving it, the
+            // tick would sit exactly under the pointer and say nothing.
+            void paintBaseTick (juce::Graphics& g, juce::Rectangle<int> dial)
+            {
+                if (! modulated())
+                    return;
+
+                const auto geo = moddrag::collarOf (dial);
+                if (! geo.valid)
+                    return;
+
+                const auto sweep = getRotaryParameters();
+                const float span = sweep.endAngleRadians - sweep.startAngleRadians;
+                const float angle = sweep.startAngleRadians + (float) basePosition() * span;
+                const auto dir = juce::Point<float> (std::cos (angle), std::sin (angle));
+
+                const float r0 = geo.arcRadius - geo.thickness * 1.4f;
+                const float r1 = geo.arcRadius + geo.thickness * 0.4f;
+
+                juce::Path tick;
+                tick.startNewSubPath (geo.centre + dir * r0);
+                tick.lineTo (geo.centre + dir * r1);
+                g.setColour (juce::Colours::white.withAlpha (0.85f));
+                g.strokePath (tick, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                               juce::PathStrokeType::rounded));
+            }
+
+            std::vector<Pending> pending_;
+            int collarHover_ = -1;   // the band a press would take, -1 for none
+        };
+
+        // ---- the artwork slot -------------------------------------------------
+        //
+        //  The right-hand side of a card, and the reason a card is as tall as it
+        //  is: a module is an algorithm *and* a face.  Every module that exists
+        //  today predates this slot, so the state that has to look right today
+        //  is the empty one - and an empty frame with a caption reads as "there
+        //  is a place for a picture here", which a card offering no such place
+        //  cannot say.
+        //
+        //  What fills it meanwhile is a pattern generated once from a fixed
+        //  seed: no file, no I/O, nothing that can fail on a machine with a
+        //  locked user folder.  It is deliberately identical on every module,
+        //  so it reads as "not supplied" rather than as "this module's picture".
+        // ---- the picture slot on the right of a card ---------------------------
+        //  A module's face, if it has one.  Nothing declares it: the picture is
+        //  a file whose name is the module's own, beside the .wasm -
+        //  color_motion.wasm gets color_motion.png - which is the same rule the
+        //  sidecar .json already follows, so a module with a picture is a module
+        //  with one more file in the same folder and no metadata change at all.
+        //
+        //  A slot with nothing in it still has to look deliberate, so it draws a
+        //  dot field and says "no artwork" rather than sitting empty: an empty
+        //  rectangle beside four dials reads as a loading failure.
+        class ArtSlot : public juce::Component
+        {
+        public:
+            void setArtFile (const juce::File& file)
+            {
+                if (file == file_)
+                    return;
+
+                file_ = file;
+                picture_ = file.existsAsFile() ? juce::ImageFileFormat::loadFrom (file)
+                                               : juce::Image();
+                repaint();
+            }
+
+            bool hasArtwork() const { return picture_.isValid(); }
+            const juce::File& artFile() const { return file_; }
+            juce::Point<int> getArtworkSize() const { return { picture_.getWidth(),
+                                                               picture_.getHeight() }; }
+
+            void paint (juce::Graphics& g) override
+            {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+                const auto r = getLocalBounds().toFloat().reduced (0.5f);
+                if (r.getWidth() < 4.0f || r.getHeight() < 4.0f)
+                    return;
+
+                g.setColour (osui::kPageBg.withAlpha (0.6f));
+                g.fillRoundedRectangle (r, 4.0f);
+
+                {
+                    const juce::Graphics::ScopedSaveState save (g);
+                    g.reduceClipRegion (r.toNearestInt());
+
+                    if (picture_.isValid())
+                        drawCover (g, r);
+                    else
+                        drawDotField (g, r);
+                }
+
+                // The frame last, so it is the picture's frame rather than the
+                // picture's neighbour - a picture that reaches the edge would
+                // otherwise cover it.
+                g.setColour (osui::kBody.withAlpha (0.16f));
+                g.drawRoundedRectangle (r, 4.0f, 1.0f);
+
+                if (! picture_.isValid() && r.getWidth() > 110.0f && r.getHeight() > 34.0f)
+                {
+                    g.setColour (osui::kBodyText.withAlpha (0.30f));
+                    g.setFont (osui::labelFont (9.0f));
+                    g.drawText ("no artwork", r.reduced (7.0f).toNearestInt(),
+                                juce::Justification::bottomRight, false);
+                }
+            }
+
+        private:
+            //  Cover rather than contain: the slot is the frame, so the picture
+            //  fills it and the overhang is cropped.  Containing would letterbox
+            //  a picture whose proportions differ from the slot's, which is the
+            //  case that always happens - the slot's width follows the window
+            //  while its 136px height is fixed by the grid.
+            void drawCover (juce::Graphics& g, juce::Rectangle<float> r) const
+            {
+                const auto src = picture_.getBounds().toFloat();
+                if (src.isEmpty())
+                    return;
+
+                const float s = juce::jmax (r.getWidth()  / src.getWidth(),
+                                            r.getHeight() / src.getHeight());
+                const auto dst = juce::Rectangle<float> (
+                    r.getCentreX() - src.getWidth()  * s * 0.5f,
+                    r.getCentreY() - src.getHeight() * s * 0.5f,
+                    src.getWidth()  * s,
+                    src.getHeight() * s);
+
+                g.drawImage (picture_, dst, juce::RectanglePlacement::stretchToFit);
+            }
+
+            // Built once and shared by every card: the pattern is not per
+            // module, so neither is the image. Same 0x45525241 ("ERRA") seed
+            // AiPage uses for its own grain, for the same reason - a texture
+            // that comes out the same on every build is one you can recognise.
+            void drawDotField (juce::Graphics& g, juce::Rectangle<float> r) const
+            {
+                const auto& t = tile();
+                for (int y = (int) r.getY(); y < (int) r.getBottom(); y += t.getHeight())
+                    for (int x = (int) r.getX(); x < (int) r.getRight(); x += t.getWidth())
+                        g.drawImageAt (t, x, y);
+            }
+
+            static const juce::Image& tile()
+            {
+                static const juce::Image image = []
+                {
+                    constexpr int kTile = 48;
+                    juce::Image im (juce::Image::ARGB, kTile, kTile, true);
+                    juce::Graphics g (im);
+                    juce::Random rng (0x45525241);
+
+                    for (int y = 0; y < kTile; ++y)
+                        for (int x = 0; x < kTile; ++x)
+                        {
+                            const float n = rng.nextFloat();
+                            if (n < 0.78f)
+                                continue;   // sparse: a field of dots, not a wash
+
+                            g.setColour (juce::Colours::white.withAlpha ((n - 0.78f) * 0.8f));
+                            g.fillRect (x, y, 1, 1);
+                        }
+                    return im;
+                }();
+
+                return image;
+            }
+
+            juce::File  file_;
+            juce::Image picture_;   // invalid while there is no artwork
+        };
+
         // ---- one loaded module -------------------------------------------------
         class ModuleCard : public juce::Component
         {
         public:
-            ModuleCard (errasynth::UserModuleHost& host, std::function<void (int)> onRemove)
-                : host_ (host), onRemove_ (std::move (onRemove)), id_ (host.id())
+            ModuleCard (ErraSynthAudioProcessor& proc,
+                        errasynth::UserModuleHost& host, int position, int chainSize,
+                        std::function<void (int)> onRemove,
+                        std::function<void (int, int)> onNudge)
+                : proc_ (proc),
+                  host_ (host),
+                  onRemove_ (std::move (onRemove)),
+                  onNudge_ (std::move (onNudge)),
+                  position_ (position),
+                  id_ (host.id())
             {
+                // Behind everything: the picture slot is the card's background
+                // panel, and the header and the dials sit on top of it.
+                addAndMakeVisible (art_);
+
+                // The picture beside the dials, if this module ships one. Named
+                // after the .wasm in the same folder, so the same rule that finds
+                // the .json finds this - and a module without one is not a
+                // special case, it is a slot that draws its dot field.
+                art_.setArtFile (juce::File (juce::String (host_.sourcePath()))
+                                     .withFileExtension ("png"));
+
                 const auto& info = host_.info();
                 title_.setText (juce::String (info.name.empty() ? "user module" : info.name)
                                     + "   #" + juce::String (id_)
-                                    + "   " + juce::String ((int) host_.numParameters()) + " params",
+                                    + "   " + juce::String ((int) host_.numParameters()) + " params"
+                                    + "   (" + juce::String (position + 1)
+                                    + " of " + juce::String (chainSize) + ")",
                                 juce::dontSendNotification);
                 title_.setFont (osui::valueFont (11.0f));
-                title_.setColour (juce::Label::textColourId, osui::kHeadingText);
+                ostheme::skinColour (title_, juce::Label::textColourId, osui::kHeadingText);
                 title_.setJustificationType (juce::Justification::centredLeft);
                 addAndMakeVisible (title_);
+
+                // The loader reports non-fatal problems: an env symbol the host
+                // could not register, a JSON channel count that disagrees with
+                // the wasm.  None of them stop the module running - which is
+                // exactly why they have to be on screen.  A warning nobody can
+                // read is a behaviour difference nobody can explain.
+                const auto& w = host_.warnings();
+                if (! w.empty())
+                {
+                    juce::String text;
+                    for (size_t i = 0; i < w.size(); ++i)
+                        text << (i ? juce::String ("   |   ") : juce::String())
+                             << juce::String (w[i]);
+
+                    warning_.setText (juce::String ((int) w.size())
+                                          + (w.size() == 1 ? " warning: " : " warnings: ")
+                                          + text,
+                                      juce::dontSendNotification);
+                    warning_.setFont (osui::labelFont (9.5f));
+                    // Amber rather than the error red: this module works, it just
+                    // is not doing quite what its JSON says.
+                    ostheme::skinColour (warning_, juce::Label::textColourId, osui::kWarning);
+                    warning_.setJustificationType (juce::Justification::centredLeft);
+                    warning_.setTooltip (text);   // the label truncates; the tooltip does not
+                    addAndMakeVisible (warning_);
+                    hasWarnings_ = true;
+                }
 
                 remove_.setButtonText ("REMOVE");
                 remove_.onClick = [this] { if (onRemove_) onRemove_ (id_); };
                 addAndMakeVisible (remove_);
 
-                // One rotary per Faust UI parameter.  Colours are left at the
-                // LookAndFeel's; this page has no accent of its own and inventing
-                // one would imply a category the module does not have.
+                // Order is audible, so the rack has to be able to change it.  Two
+                // arrows rather than a drag: a chain is at most eight long, and a
+                // button is reachable with a keyboard and provable from a script,
+                // which a drag is not.  Disabled at the ends so the card never
+                // offers a move that does nothing.
+                auto makeArrow = [this] (juce::TextButton& b, const char* glyph,
+                                         int delta, bool enabled)
+                {
+                    b.setButtonText (juce::String (juce::CharPointer_UTF8 (glyph)));
+                    b.setEnabled (enabled);
+                    b.onClick = [this, delta] { if (onNudge_) onNudge_ (id_, delta); };
+                    addAndMakeVisible (b);
+                };
+                makeArrow (up_,   "\xe2\x96\xb2", -1, position > 0);
+                makeArrow (down_, "\xe2\x96\xbc", +1, position + 1 < chainSize);
+
+                // ★ bypass is a switch, not a dial - and on every module that
+                //   ships one it used to be the FIRST dial, which also made it
+                //   the first modulation slot (user_mod_<k>_param_1).  A
+                //   modulator dropped there bypasses the module the moment it
+                //   moves, which is never what that gesture meant.  It comes out
+                //   of the grid and goes to the header, where a two-state
+                //   parameter belongs, and the grid is left as eight dials.
+                bypassParam_ = findBypassParameter();
+
+                if (bypassParam_ >= 0)
+                {
+                    const auto& bp = host_.parameterInfo (bypassParam_);
+                    const std::string bypassSlot = userModSlotName (position_, bypassParam_);
+
+                    bypass_ = std::make_unique<ControlSwitch> (proc_, bypassSlot,
+                                                               osui::kDanger,
+                                                               osui::SwitchMark::bypass);
+                    bypass_->setTooltip (juce::String (bp.label.empty() ? bp.address : bp.label)
+                                             + "   -   " + juce::String (bypassSlot)
+                                             + "   (on = bypassed)");
+
+                    // ControlSwitch's own click handler goes through the
+                    // engine's ValueDetails table to find what to write, and a
+                    // chain slot is a parameter the module brought with it
+                    // rather than one this build declares - detailsFor() returns
+                    // null there.  The switch would then do nothing at all,
+                    // silently, which is the worst of the three possible
+                    // outcomes.  So the click is taken over here and aimed at
+                    // the module's own parameter, the same way the dials are.
+                    bypass_->onClick = [this, bp]
+                    {
+                        const bool on = bypass_->getToggleState();
+                        const float v = on ? bp.max : bp.min;
+
+                        host_.setParameter (bypassParam_, v);
+                        proc_.setControlValue (userModSlotName (position_, bypassParam_),
+                                               (vital::mono_float) bp.toNormalized (v));
+                    };
+                    bypass_->setToggleState (host_.pendingValue (bypassParam_) >= 0.5f,
+                                             juce::dontSendNotification);
+                    addAndMakeVisible (*bypass_);
+
+                    // The mark says on/off, not which switch it is, so the word
+                    // has to be next to it.  A label this narrow, on a card that
+                    // already carries the module's name, is cheaper than a
+                    // tooltip nobody hovers.
+                    bypassLabel_.setText ("BYPASS", juce::dontSendNotification);
+                    bypassLabel_.setFont (osui::labelFont (9.0f));
+                    ostheme::skinColour (bypassLabel_, juce::Label::textColourId, osui::kBodyText, 0.75f);
+                    bypassLabel_.setJustificationType (juce::Justification::centredRight);
+                    bypassLabel_.setInterceptsMouseClicks (false, false);
+                    addAndMakeVisible (bypassLabel_);
+                }
+
+                // One rotary per Faust UI parameter.  The dial itself is left at
+                // the LookAndFeel's colours; this page has no accent of its own
+                // and inventing one would imply a category the module does not
+                // have.  The accent passed in is only ever drawn as the drop
+                // ring, so it says "modulation", which is true of every dial
+                // here, rather than "category", which is true of none.
                 for (int i = 0; i < host_.numParameters(); ++i)
                 {
-                    const auto& p = host_.parameterInfo (i);
+                    if (i == bypassParam_)
+                        continue;   // it is in the header now, above
 
-                    auto knob = std::make_unique<juce::Slider> (juce::Slider::RotaryHorizontalVerticalDrag,
-                                                                juce::Slider::NoTextBox);
+                    const auto& p = host_.parameterInfo (i);
+                    const std::string slotName = userModSlotName (position_, i);
+
+                    auto knob = std::make_unique<SlotKnob> (proc_, slotName,
+                                                            osui::kAccentMatrix.base,
+                                                            osui::kAccentMatrix.tip);
                     knob->setRange ((double) p.min, (double) p.max, (double) juce::jmax (1e-6f, p.step));
                     knob->setValue ((double) host_.pendingValue (i), juce::dontSendNotification);
                     knob->setDoubleClickReturnValue (true, (double) p.init);
                     knob->setTooltip (juce::String (p.label.empty() ? p.address : p.label)
-                                          + "   [" + juce::String (p.min, 3) + " .. " + juce::String (p.max, 3) + "]");
+                                          + "   [" + juce::String (p.min, 3) + " .. " + juce::String (p.max, 3) + "]"
+                                          + "   -   " + juce::String (slotName)
+                                          + " (drag a modulator onto it)");
 
                     const int index = i;
-                    knob->onValueChange = [this, index, knobPtr = knob.get()]
+                    knob->onValueChange = [this, index, slotName, info = p,
+                                           knobPtr = knob.get()]
                     {
-                        host_.setParameter (index, (float) knobPtr->getValue());
+                        const float value = (float) knobPtr->getValue();
+                        host_.setParameter (index, value);
+
+                        // ★ The slot's BASE is the knob's position, not the other
+                        //   way round.  Without this line a drop would modulate
+                        //   from 0 and throw the knob's setting away the moment a
+                        //   source landed on it; with it, the drop swings around
+                        //   where the user left the dial - which is what the same
+                        //   gesture does everywhere else in this plugin.
+                        //   The slot is a 0..1 parameter (synth_parameters.cpp),
+                        //   so the normalised value is what setControlValue wants.
+                        proc_.setControlValue (slotName,
+                                               (vital::mono_float) info.toNormalized (value));
                     };
+
+                    // Seed the base from the value the module initialised the
+                    // parameter to, so the first drop swings around the sound the
+                    // user already has instead of snapping it to 0.  Harmless
+                    // while nothing is connected: pushSlotValues() skips a slot
+                    // with no connection, so this alone changes no audio.
+                    proc_.setControlValue (slotName,
+                                           (vital::mono_float) p.toNormalized ((float) host_.pendingValue (i)));
+
                     addAndMakeVisible (*knob);
                     knobs_.push_back (std::move (knob));
+
+                    // Which parameter this cell drives.  Not the same as the
+                    // cell's own index any more: bypass was taken out above, so
+                    // every cell after it is one parameter further along.  Both
+                    // the readback and the "pull it back when the connection
+                    // goes" code below go through this, which is why it exists
+                    // rather than being recomputed at each use.
+                    cellParams_.push_back (i);
 
                     auto caption = std::make_unique<juce::Label>();
                     caption->setText (juce::String (p.label.empty() ? p.address : p.label), juce::dontSendNotification);
@@ -187,6 +1119,442 @@ namespace osui
                     addAndMakeVisible (*caption);
                     captions_.push_back (std::move (caption));
                 }
+
+                // One flag per parameter: whether its slot had a modulation
+                // connection as of the last timer tick.  See syncFromEngine().
+                slotWasConnected_.assign (knobs_.size(), false);
+            }
+
+            // ---- the frame --------------------------------------------------------
+            //
+            //  Where a dial sits is a property of the module, not of how many
+            //  dials it happens to have: cell 0 is the top-left corner of every
+            //  card, cell 4 is the first cell of the second row, and a module
+            //  with five parameters leaves the last three cells of its second
+            //  row empty rather than stretching its five dials across the whole
+            //  width.  That is what makes two modules readable against each
+            //  other, and what makes "the third dial" a place a modulator can be
+            //  aimed at without counting.
+            //
+            //  Four to a row is not a taste: the engine gives a chain position
+            //  eight modulation slots (user_mod_<k>_param_1..8, from
+            //  D:/vital/src/common/synth_parameters.cpp), so eight cells is the
+            //  shape of the contract.  A ninth parameter would be a dial that
+            //  turns and can never be modulated, which is why there is no ninth
+            //  cell rather than no room for one.
+            void resized() override
+            {
+                auto area = getLocalBounds().reduced (kCardPadX, kCardPadY);
+
+                auto header = area.removeFromTop (kHeaderH);
+                remove_.setBounds (header.removeFromRight (72).reduced (0, 1));
+                header.removeFromRight (4);
+                down_.setBounds (header.removeFromRight (24).reduced (0, 1));
+                header.removeFromRight (2);
+                up_.setBounds (header.removeFromRight (24).reduced (0, 1));
+
+                if (bypass_ != nullptr)
+                {
+                    header.removeFromRight (6);
+                    bypass_->setBounds (header.removeFromRight (22).reduced (0, 1));
+                    bypassLabel_.setBounds (header.removeFromRight (50));
+                }
+
+                title_.setBounds (header);
+
+                if (hasWarnings_)
+                {
+                    area.removeFromBottom (kWarnGap);
+                    warning_.setBounds (area.removeFromBottom (kWarnH));
+                }
+
+                area.removeFromTop (kHeaderGap);
+
+                // The dials sit in the middle of the full grid rather than hard
+                // against its left edge, so a two-dial module reads as a
+                // complete face with room either side instead of as a card that
+                // ran out of dials.  A module with all eight fills the grid and
+                // this offset is zero - which is the case that must not move,
+                // and does not.
+                const int cells   = (int) cellParams_.size();
+                const int gridW   = kGridCols * kCellW;
+                const int usedW   = juce::jmin (kGridCols, juce::jmax (1, cells)) * kCellW;
+                const int gridX   = area.getX() + (gridW - usedW) / 2;
+                // Vertically too: a one-row module sits in the middle of the two
+                // rows' worth of height the card keeps for its picture, rather
+                // than at the top with a hole underneath it.
+                const int gridY   = area.getY() + (cardRows() - gridRows()) * kCellH / 2;
+
+                for (int c = 0; c < cells; ++c)
+                {
+                    auto cell = juce::Rectangle<int> (gridX + (c % kGridCols) * kCellW,
+                                                      gridY + (c / kGridCols) * kCellH,
+                                                      kCellW, kCellH);
+
+                    // The dial takes the cell less its caption line.  The
+                    // caption keeps the full cell width, so a long parameter
+                    // name still centres under the dial it belongs to.
+                    knobs_[(size_t) c]->setBounds (cell.removeFromTop (kCellH - kCaptionH)
+                                                       .reduced (kCellPad, 2));
+                    captions_[(size_t) c]->setBounds (cell);
+                }
+
+                // The artwork slot starts where the full grid ends, never where
+                // the last dial happened to end - so the picture lines up down
+                // the page even when the modules above it have different
+                // parameter counts.  Its width is kArtW, not the remainder: the
+                // card is kCardW wide, the grid and the gap are fixed, so the
+                // remainder is the same number every time.  The clamp is only
+                // for the degenerate first layout (the page is a tab and is
+                // resized at 0x0 once), where the card has no width to divide.
+                const int artX = area.getX() + gridW + kArtGap;
+                art_.setBounds (juce::Rectangle<int> (artX, area.getY(),
+                                                      juce::jmax (0, juce::jmin (kArtW,
+                                                                                 area.getRight() - artX)),
+                                                      area.getHeight()));
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+                auto r = getLocalBounds().toFloat().reduced (0.5f);
+
+                // Two states, one shape. A draining card keeps the old outline
+                // because the outline is the only thing that can say "this one is
+                // on its way out" without also reading as a different kind of
+                // card - a danger-tinted fill would compete with the raise, which
+                // is what every card has.
+                if (neu::on())
+                {
+                    neu::raised (g, r, 5.0f, osui::kWidgetBg, 0.85f);
+
+                    if (host_.isRemoveRequested())
+                    {
+                        g.setColour (osui::kRemove);
+                        g.drawRoundedRectangle (r, neu::resolveCorner (5.0f, r), 1.0f);
+                    }
+                    return;
+                }
+
+                g.setColour (osui::kWidgetBg);
+                g.fillRoundedRectangle (r, 5.0f);
+
+                // A removed module is still draining its fade, so say so rather
+                // than leaving a card that looks live but is silent.
+                g.setColour (host_.isRemoveRequested() ? osui::kRemove
+                                                       : osui::kBody.withAlpha (0.35f));
+                g.drawRoundedRectangle (r, 5.0f, 1.0f);
+            }
+
+            // The editor lights every reachable drop target for the duration of a
+            // drag - that is how a user sees where a source can land before
+            // letting go.  It reaches these dials the same way it reaches the
+            // native ones, one level down: card by card.
+            void setDropHintVisible (bool on)
+            {
+                for (auto& k : knobs_)
+                    if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (k.get()))
+                    {
+                        if (on)
+                            target->beginDragHint();
+                        else
+                            target->endDragHint();
+                    }
+            }
+
+            // Called on the page's timer.  dontSendNotification, or every tick
+            // would look like the user turning a knob.
+            void syncFromEngine()
+            {
+                dumpDestsOnce();
+
+                // The header switch is fed the way the dials are - from the
+                // module, not from the engine - so a bypass restored with a
+                // project reads as on before anyone touches it.
+                if (bypass_ != nullptr)
+                    bypass_->setToggleState (host_.pendingValue (bypassParam_) >= 0.5f,
+                                             juce::dontSendNotification);
+
+                // What each dial draws a band from.  Read before the values are
+                // synced below, so the bands and the numbers they are measured
+                // against come from the same tick.
+                for (auto& k : knobs_)
+                    if (auto* slot = dynamic_cast<SlotKnob*> (k.get()))
+                        slot->refreshConnections();
+
+                for (int i = 0; i < (int) knobs_.size(); ++i)
+                    if (auto* slot = dynamic_cast<SlotKnob*> (knobs_[(size_t) i].get()))
+                        slot->syncFromEngine (host_.pendingValue (cellParams_[(size_t) i]));
+
+                // ★ A disconnected slot stops being pushed - UserModuleRack::
+                //   pushSlotValues only speaks for a slot while something is
+                //   connected to it, which is what keeps an idle slot from
+                //   dragging every dial down to its 0 default.  The cost is that
+                //   the module keeps the last modulated value forever, so the dial
+                //   on screen would go on lying about the sound.  Pull the module
+                //   back to the dial the moment the connection goes away.
+                //
+                //   ★★ The *base*, not the value the dial is showing. After the
+                //   disconnect the module still holds the last modulated value and
+                //   the dial was last told to show it, so pushing that back would
+                //   freeze the sound at the very value this is here to undo.
+                for (int i = 0; i < (int) knobs_.size(); ++i)
+                {
+                    const int param = paramOfCell (i);
+                    const bool live = proc_.engine().getNumModulations (
+                                          userModSlotName (position_, param)) > 0;
+
+                    if (slotWasConnected_[(size_t) i] && ! live)
+                        if (auto* slot = dynamic_cast<SlotKnob*> (knobs_[(size_t) i].get()))
+                            host_.setParameter (param, slot->baseValue());
+
+                    slotWasConnected_[(size_t) i] = live;
+                }
+            }
+
+            // The dump every other page that owns drop targets already does, for
+            // the same reason ParamPanel gives: a test finds a target by reading
+            // its rectangle instead of deriving the layout through three levels
+            // of arithmetic and getting it wrong.  Deferred to the first timer
+            // tick that finds the card showing, because before that the
+            // rectangles are not on screen yet and the dump would be a lie.
+            void dumpDestsOnce()
+            {
+                if (dumpedDests_ || ! moddrag::traceEnabled() || ! isShowing())
+                    return;
+
+                dumpedDests_ = true;
+                for (auto& k : knobs_)
+                    if (auto* target = dynamic_cast<moddrag::ModDropTarget*> (k.get()))
+                        if (target->acceptsDrop())
+                            moddrag::trace ("dest        "
+                                            + juce::String (target->destination())
+                                            + "  screen " + k->getScreenBounds().toString());
+            }
+
+            // Where this card's parts actually landed, once, into the drag
+            // trace.  The caption is the last thing in a cell, so a card whose
+            // height and a cell's height disagree shows up here as a caption
+            // whose bottom is past the card's - before anyone crops a
+            // screenshot to look for it.
+            void traceLayout()
+            {
+                if (tracedLayout_ || ! moddrag::traceEnabled() || getWidth() < 100)
+                    return;
+
+                tracedLayout_ = true;
+                const juce::String tag = title_.getText().upToFirstOccurrenceOf (" ", false, false);
+
+                moddrag::trace ("card        " + tag
+                                + "  bounds " + getLocalBounds().toString()
+                                + "  wantH " + juce::String (getCardHeight())
+                                + "  cells " + juce::String (cellCount())
+                                + "  rows " + juce::String (gridRows()));
+
+                for (size_t i = 0; i < captions_.size(); ++i)
+                    moddrag::trace ("cardcap     " + tag + "  #" + juce::String ((int) i)
+                                    + "  " + captions_[i]->getBounds().toString()
+                                    + "  \"" + captions_[i]->getText() + "\"");
+
+                moddrag::trace ("cardart     " + tag + "  " + art_.getBounds().toString()
+                                + "  art " + (art_.hasArtwork()
+                                                  ? art_.artFile().getFileName()
+                                                        + " "
+                                                        + art_.getArtworkSize().toString()
+                                                  : juce::String ("none"))
+                                + (bypass_ != nullptr
+                                       ? "  bypass " + bypass_->getBounds().toString()
+                                       : juce::String()));
+            }
+
+            int moduleId() const { return id_; }
+
+            // ---- the fixed frame (see resized) ----------------------------------
+            //  Every number a dial's position depends on is here, so the slot
+            //  the artwork goes in and the cells the dials sit in cannot drift
+            //  apart: resized() reads these and getCardHeight() is arithmetic
+            //  on them, rather than the two being independent guesses.
+            //
+            //  They are also sized against the window the page actually hands a
+            //  card, which was measured rather than assumed.  Read off a living
+            //  build, that window is 1060x173, so the card is
+            //  4 + 16 + 4 + 2 * 68 = 164 and the 6px gap between cards still
+            //  fits - a module is never a module whose second row of dials sits
+            //  under the viewport edge, which is what the first cut of this
+            //  frame did at 188.  The dial keeps 68 - 12 - 4 = 52 of its cell,
+            //  against 44 for a native knob cell: a module's face is the thing
+            //  being looked at, so it gets the larger dial and the page keeps
+            //  the height.
+            //
+            //  ★ The page has to hand a card exactly this height, and the gap
+            //  has to be taken out of the slot rather than out of the card.
+            //  It used to do `removeFromTop (card->getHeight())
+            //  .withTrimmedBottom (kPanelGap)` - the live height, minus the
+            //  gap - so every resized() call took another 6px off, 164 -> 158
+            //  -> 152, and contentHeight() read the shrunken height back so
+            //  the two errors agreed and it never recovered.  At 152 the
+            //  second row's captions, which end at 160, are clipped by the
+            //  card's own edge and the artwork slot loses the same 12px.  The
+            //  arithmetic below is the height; nothing downstream may re-derive
+            //  it from a live rectangle.
+            static constexpr int kGridCols   = 4;    // dials across - the engine's
+                                                     // eight slots, four to a row
+            static constexpr int kCellW      = 84;   // one cell, the same size on
+            static constexpr int kCellH      = 68;   // every card, always
+            static constexpr int kCaptionH   = 12;   // the name under a dial
+            static constexpr int kCellPad    = 5;
+
+            static constexpr int kCardPadX   = 8;
+            static constexpr int kCardPadY   = 4;
+            static constexpr int kHeaderH    = 16;
+            static constexpr int kHeaderGap  = 4;
+            static constexpr int kWarnH      = 13;
+            static constexpr int kWarnGap    = 2;
+            static constexpr int kArtGap     = 10;   // grid | artwork slot
+
+            // The frame's two outer numbers.  The picture slot is a fixed
+            // width, and the card is the sum of its parts rather than whatever
+            // the window happens to be: at 1060 the slot used to take all the
+            // width the dials left, which was 674 - two thirds of the card -
+            // and that is why the card read as a picture with some dials
+            // attached rather than the other way round.  Nothing here grows,
+            // so a module's face is the same size in a 1060-wide window and in
+            // a 4000-wide one.
+            static constexpr int kArtW       = 260;
+            static constexpr int kCardW      = kCardPadX * 2 + kGridCols * kCellW
+                                             + kArtGap + kArtW;   // = 622
+
+            int cellCount() const { return (int) cellParams_.size(); }
+
+            // How many rows this module's dials actually need: one for up to
+            // four parameters, two for eight, three for twelve.  This is the
+            // count that gets drawn - there are no empty cells, so a
+            // three-dial module is three dials rather than three dials and
+            // five holes.
+            int gridRows() const
+            {
+                return juce::jmax (1, (cellCount() + kGridCols - 1) / kGridCols);
+            }
+
+            // ...but the card is never shorter than two rows, and that floor is
+            // about the picture, not the dials: kCellH * 2 is exactly the 136
+            // the artwork slot needs.  A card that shrank to one row would
+            // squash its picture into a letterbox strip (260x68, under 4:1),
+            // and then the artwork's shape would change from module to module -
+            // which is the one thing the frame exists to hold still.
+            int cardRows() const { return juce::jmax (2, gridRows()); }
+
+            // Arithmetic rather than a constant, read from cardRows() so one
+            // place decides the height.  What varies between cards is the
+            // dials; the frame they sit in does not.
+            int getCardHeight() const
+            {
+                return kCardPadY * 2 + kHeaderH + kHeaderGap + cardRows() * kCellH
+                     + (hasWarnings_ ? kWarnGap + kWarnH : 0);
+            }
+
+            // Which parameter, if any, is this module's bypass.  Nothing in the
+            // JSON flags it - Faust compiles a checkbox out to a plain 0..1
+            // parameter and the .dsp's own label is all that survives - so the
+            // name is what gets matched, and only against a parameter the loader
+            // has already called a bool.
+            int findBypassParameter() const
+            {
+                for (int i = 0; i < (int) host_.numParameters(); ++i)
+                {
+                    const auto& p = host_.parameterInfo (i);
+                    if (! p.is_bool)
+                        continue;
+
+                    if (juce::String (p.label).toLowerCase().contains ("bypass")
+                        || juce::String (p.address).toLowerCase().contains ("bypass"))
+                        return i;
+                }
+                return -1;
+            }
+
+            // The parameter a grid cell drives.  Cells are numbered by the
+            // layout and parameters are numbered by the module; the two stopped
+            // being the same number the moment bypass left the grid.
+            int paramOfCell (int cell) const
+            {
+                return juce::isPositiveAndBelow (cell, cellCount()) ? cellParams_[(size_t) cell]
+                                                                    : -1;
+            }
+
+        private:
+            ErraSynthAudioProcessor&    proc_;
+            errasynth::UserModuleHost& host_;
+            std::function<void (int)>    onRemove_;
+            std::function<void (int, int)> onNudge_;
+            int                        position_ = 0;
+            int                        id_ = -1;
+            bool                       hasWarnings_ = false;
+            bool                       dumpedDests_ = false;
+            bool                       tracedLayout_ = false;
+            std::vector<bool>          slotWasConnected_;   // per parameter
+
+            juce::TextButton remove_;
+            juce::TextButton up_, down_;      // move within the chain
+            std::unique_ptr<ControlSwitch> bypass_;   // null when the module has none
+            juce::Label      bypassLabel_;
+            int              bypassParam_ = -1;
+            juce::Label      title_;
+            juce::Label      warning_;
+            ArtSlot          art_;            // the right-hand picture slot
+            std::vector<std::unique_ptr<juce::Slider>> knobs_;
+            std::vector<std::unique_ptr<juce::Label>>  captions_;
+            std::vector<int> cellParams_;     // grid cell -> parameter index
+        };
+
+        // ---- one module the project wanted and did not get ---------------------
+        //
+        //  Drawn where the module's own card would have been.  It is deliberately
+        //  inert and grey: nothing here is running, and the two buttons are the
+        //  only honest actions left.  The saved knob values live behind RELOCATE,
+        //  which is the whole reason to point the slot at a file rather than
+        //  start over - a module that has moved is far more common than one that
+        //  has been deleted.
+        class MissingCard : public juce::Component
+        {
+        public:
+            MissingCard (ErraSynthAudioProcessor::MissingUserModule info,
+                         std::function<void (const juce::String&)> onRelocate,
+                         std::function<void (const juce::String&)> onDiscard)
+                : info_ (std::move (info)),
+                  onRelocate_ (std::move (onRelocate)),
+                  onDiscard_ (std::move (onDiscard))
+            {
+                title_.setText (info_.name + "   MISSING"
+                                    + (info_.params.empty()
+                                           ? juce::String()
+                                           : "   -   " + juce::String ((int) info_.params.size())
+                                                 + " saved setting"
+                                                 + (info_.params.size() == 1 ? "" : "s") + " kept"),
+                                juce::dontSendNotification);
+                title_.setFont (osui::valueFont (11.0f));
+                ostheme::skinColour (title_, juce::Label::textColourId, osui::kHeadingText, 0.75f);
+                title_.setJustificationType (juce::Justification::centredLeft);
+                addAndMakeVisible (title_);
+
+                // The reason and the path on one line: between them they are the
+                // only thing that tells the user whether to hunt for a file or
+                // stop looking, and the tooltip carries them in full when the
+                // label runs out of room.
+                detail_.setText (info_.reason + "   " + info_.path, juce::dontSendNotification);
+                detail_.setFont (osui::labelFont (9.5f));
+                ostheme::skinColour (detail_, juce::Label::textColourId, osui::kBodyText, 0.65f);
+                detail_.setJustificationType (juce::Justification::centredLeft);
+                detail_.setTooltip (info_.reason + "\n" + info_.path);
+                addAndMakeVisible (detail_);
+
+                relocate_.setButtonText ("RELOCATE");
+                relocate_.onClick = [this] { if (onRelocate_) onRelocate_ (info_.path); };
+                addAndMakeVisible (relocate_);
+
+                discard_.setButtonText ("DISCARD");
+                discard_.onClick = [this] { if (onDiscard_) onDiscard_ (info_.path); };
+                addAndMakeVisible (discard_);
             }
 
             void resized() override
@@ -194,64 +1562,63 @@ namespace osui
                 auto area = getLocalBounds().reduced (8, 6);
 
                 auto header = area.removeFromTop (18);
-                remove_.setBounds (header.removeFromRight (72).reduced (0, 1));
+                discard_.setBounds (header.removeFromRight (72).reduced (0, 1));
+                header.removeFromRight (4);
+                relocate_.setBounds (header.removeFromRight (84).reduced (0, 1));
                 title_.setBounds (header);
 
-                if (knobs_.empty())
-                    return;
-
                 area.removeFromTop (4);
-                const int n = (int) knobs_.size();
-                const int cellW = juce::jlimit (56, 86, area.getWidth() / juce::jmax (1, n));
-                int x = area.getX();
-                for (int i = 0; i < n; ++i)
-                {
-                    auto cell = juce::Rectangle<int> (x, area.getY(), cellW, area.getHeight());
-                    knobs_[(size_t) i]->setBounds (cell.removeFromTop (cell.getHeight() - 12).reduced (6, 2));
-                    captions_[(size_t) i]->setBounds (cell);
-                    x += cellW;
-                }
+                detail_.setBounds (area.removeFromTop (13));
             }
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
-                g.setColour (osui::kWidgetBg);
+
+                // Faded fill and a dashed edge: this card is a placeholder, and
+                // the dashes say "something is missing here" without needing a
+                // colour that would read as an error.
+                //
+                // Under a neu skin the placeholder is a *slot*, so it is pressed
+                // into the rack instead of raised out of it: a live card comes
+                // towards you, a card that is not there is a hole the same size.
+                // The dashes stay - they are the part that says the hole is
+                // temporary rather than a bug - but they move to the rim the
+                // inset just drew, or the two edges would disagree by a pixel.
+                if (neu::on())
+                {
+                    neu::inset (g, r, 5.0f, osui::kWidgetBg.withAlpha (0.45f), 0.60f);
+
+                    juce::Path outline;
+                    outline.addRoundedRectangle (r.reduced (1.0f), neu::resolveCorner (5.0f, r) - 1.0f);
+                    const float dashNeu[] = { 4.0f, 3.0f };
+                    juce::PathStrokeType (1.0f).createDashedStroke (outline, outline, dashNeu, 2);
+                    g.setColour (osui::kBody.withAlpha (0.45f));
+                    g.fillPath (outline);
+                    return;
+                }
+
+                g.setColour (osui::kWidgetBg.withAlpha (0.45f));
                 g.fillRoundedRectangle (r, 5.0f);
 
-                // A removed module is still draining its fade, so say so rather
-                // than leaving a card that looks live but is silent.
-                g.setColour (host_.isRemoveRequested() ? juce::Colour (0xffe64a19)
-                                                       : osui::kBody.withAlpha (0.35f));
-                g.drawRoundedRectangle (r, 5.0f, 1.0f);
+                juce::Path outline;
+                outline.addRoundedRectangle (r, 5.0f);
+                const float dashes[] = { 4.0f, 3.0f };
+                juce::PathStrokeType (1.0f).createDashedStroke (outline, outline, dashes, 2);
+                g.setColour (osui::kBody.withAlpha (0.45f));
+                g.fillPath (outline);
             }
 
-            // Called on the page's timer.  dontSendNotification, or every tick
-            // would look like the user turning a knob.
-            void syncFromEngine()
-            {
-                for (int i = 0; i < (int) knobs_.size(); ++i)
-                {
-                    const float v = host_.pendingValue (i);
-                    if (std::abs ((float) knobs_[(size_t) i]->getValue() - v) > 1e-6f)
-                        knobs_[(size_t) i]->setValue ((double) v, juce::dontSendNotification);
-                }
-            }
-
-            int moduleId() const { return id_; }
-
-            // Comfortably fits a header row plus one row of knobs and captions.
-            static constexpr int kCardHeight = 96;
+            static constexpr int kCardHeight = 62;
+            int getCardHeight() const { return kCardHeight; }
 
         private:
-            errasynth::UserModuleHost& host_;
-            std::function<void (int)>  onRemove_;
-            int                        id_ = -1;
+            ErraSynthAudioProcessor::MissingUserModule info_;
+            std::function<void (const juce::String&)> onRelocate_, onDiscard_;
 
-            juce::TextButton remove_;
-            juce::Label      title_;
-            std::vector<std::unique_ptr<juce::Slider>> knobs_;
-            std::vector<std::unique_ptr<juce::Label>>  captions_;
+            juce::Label      title_, detail_;
+            juce::TextButton relocate_, discard_;
         };
 
         // -----------------------------------------------------------------------
@@ -260,15 +1627,61 @@ namespace osui
             return proc_.getUserModuleChain();
         }
 
+        // status_ is the chain's own one-line description, repainted 12 times a
+        // second.  Anything a load reports has to outlive that tick, or it is
+        // on screen for about 80 ms and the user never sees why nothing loaded -
+        // which is exactly how a deliberately broken module (missing .json, a
+        // symbol outside the host's libm whitelist) turns into "it just does
+        // nothing".  hold() wins until the hold expires; after that the chain
+        // takes the line back.
+        void hold (const juce::String& message)
+        {
+            status_.setText (message, juce::dontSendNotification);
+            statusHoldUntil_ = juce::Time::getMillisecondCounter() + 6000;
+        }
+
+        void statusFromChain()
+        {
+            auto* c = chain();
+
+            if (c == nullptr)
+            {
+                status_.setText ("audio engine not ready", juce::dontSendNotification);
+                return;
+            }
+
+            if (juce::Time::getMillisecondCounter() < statusHoldUntil_)
+                return;   // a recent hold() still owns the line
+
+            status_.setText (juce::String (c->describe()), juce::dontSendNotification);
+        }
+
         void timerCallback() override
         {
             auto* c = chain();
 
+            // This is the only place in the program that runs it.  A removed
+            // module is flagged and muted by removeModule(), but the actual free
+            // waits for the audio thread to confirm it detached, and only
+            // collectGarbage() takes it off the chain after that.  Without the
+            // call here a REMOVE leaves the module in the chain for ever: the
+            // owned count below never moves, so the cards are never rebuilt and
+            // the card sits there looking like a failed delete, while the module
+            // keeps occupying one of the eight slots although it stopped
+            // running.  Cheap when there is nothing to collect - one lock and a
+            // size check.
+            if (c != nullptr)
+                c->collectGarbage();
+
             // A module can leave the chain without this page asking (it faded out
-            // after a REMOVE, or collectGarbage() ran).  Owned count is the cheap
-            // signal; when it moves, every card is rebuilt.
+            // after a REMOVE), and a project load can change what the rack is
+            // missing.  Either count moving means the cards no longer describe
+            // the rack, so both are watched here rather than only where a change
+            // is expected.
             const int owned = (c != nullptr) ? c->ownedModuleCount() : 0;
-            if (owned != lastOwnedCount_)
+            const int missing = (int) proc_.missingUserModules().size();
+
+            if (owned != lastOwnedCount_ || missing != lastMissingCount_)
             {
                 rebuild();
                 return;
@@ -277,13 +1690,13 @@ namespace osui
             for (auto& card : cards_)
                 card->syncFromEngine();
 
-            if (c != nullptr)
-                status_.setText (juce::String (c->describe()), juce::dontSendNotification);
+            statusFromChain();
         }
 
         void rebuild()
         {
             cards_.clear();
+            missingCards_.clear();
             content_.removeAllChildren();
             content_.addAndMakeVisible (empty_);
 
@@ -292,80 +1705,343 @@ namespace osui
 
             if (c != nullptr)
             {
-                for (auto& entry : c->modules())
+                // The chain's own order, which is the order the audio runs in -
+                // cards drawn in any other order would be a picture of something
+                // that is not happening.
+                const auto list = c->modules();
+                const int size = (int) list.size();
+
+                for (int i = 0; i < size; ++i)
                 {
                     auto card = std::make_unique<ModuleCard> (
-                        *entry.second, [this] (int id)
+                        proc_, *list[(size_t) i].second, i, size,
+                        [this] (int id)
                         {
                             if (auto* ch = chain())
                                 ch->removeModule (id);
                             rebuild();
-                        });
-                    card->setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()), ModuleCard::kCardHeight);
+                        },
+                        [this] (int id, int delta) { nudge (id, delta); });
+                    card->setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()),
+                                   card->getCardHeight());
                     content_.addAndMakeVisible (*card);
                     cards_.push_back (std::move (card));
                 }
-                status_.setText (juce::String (c->describe()), juce::dontSendNotification);
-            }
-            else
-            {
-                status_.setText ("audio engine not ready", juce::dontSendNotification);
             }
 
+            const auto missing = proc_.missingUserModules();
+            lastMissingCount_ = (int) missing.size();
+
+            for (const auto& m : missing)
+            {
+                auto card = std::make_unique<MissingCard> (
+                    m,
+                    [this] (const juce::String& path) { relocateMissing (path); },
+                    [this] (const juce::String& path)
+                    {
+                        proc_.discardMissingUserModule (path);
+                        hold ("forgotten: " + juce::File (path).getFileName());
+                        rebuild();
+                    });
+                card->setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()),
+                               card->getCardHeight());
+                content_.addAndMakeVisible (*card);
+                missingCards_.push_back (std::move (card));
+            }
+
+            statusFromChain();
             resized();
             repaint();
         }
 
-        void loadModuleViaChooser()
+        // Move one step along the chain.  The index is read from the same list
+        // the cards were built from, so the arrows act on the order on screen.
+        void nudge (int id, int delta)
         {
             auto* c = chain();
             if (c == nullptr)
+                return;
+
+            const auto list = c->modules();
+            int index = -1;
+            for (int i = 0; i < (int) list.size(); ++i)
+                if (list[(size_t) i].first == id)
+                {
+                    index = i;
+                    break;
+                }
+
+            if (index < 0)
+                return;
+
+            const int target = index + delta;
+            if (target < 0 || target >= (int) list.size())
+                return;
+
+            const juce::String name (list[(size_t) index].second->info().name);
+
+            if (! c->moveModule (id, target))
+                hold ("move failed: " + juce::String (c->lastError()));
+            else
+                hold (name + " moved to position " + juce::String (target + 1)
+                      + " of " + juce::String ((int) list.size()));
+
+            rebuild();
+        }
+
+        // Point a slot the project could not restore at a file that exists.  The
+        // outcome is always shown, including the partial one: a replacement that
+        // matched none of the saved addresses loaded fine and silently kept none
+        // of the user's settings, and that is worth knowing.
+        void relocateMissing (const juce::String& path)
+        {
+            relocateTarget_ = path;
+
+            relocateChooser_ = std::make_unique<juce::FileChooser> (
+                "Point this slot at a module (.wasm beside .json)",
+                ErraSynthAudioProcessor::erraSynthModulesDir(),
+                "*.wasm");
+
+            relocateChooser_->launchAsync (juce::FileBrowserComponent::openMode |
+                                           juce::FileBrowserComponent::canSelectFiles,
+                                           [this] (const juce::FileChooser& fc)
             {
-                status_.setText ("engine not ready - cannot load yet", juce::dontSendNotification);
+                const juce::File file = fc.getResult();
+                if (file == juce::File())
+                    return;
+
+                hold (proc_.relocateMissingUserModule (relocateTarget_, file));
+                rebuild();
+            });
+        }
+
+        // ---- the two Modules folders -------------------------------------------
+        //
+        //  There are two places a module can live, and they are read as one list:
+        //
+        //    factory  beside the binary that is running - what this build ships
+        //    user     Documents\ErraSynth\Modules      - what the user wrote
+        //
+        //  Both use the same layout: one folder per module, the folder named
+        //  after the module, and everything the module owns inside it.
+        //
+        //    Modules/color_motion/color_motion.wasm    the DSP
+        //    Modules/color_motion/color_motion.json    its parameters + state size
+        //    Modules/color_motion/color_motion.png     its face, if it has one
+        //
+        //  Flat files directly in Modules/ are *not* read any more.  A folder is
+        //  what makes a module a thing you can hand someone, copy aside, or
+        //  delete without hunting for the two or three files that belonged to it.
+        //
+        //  Same name in both folders means the user's copy wins.  That is the
+        //  whole point of shipping modules as files rather than compiling them
+        //  in: a factory module is a starting point a user can replace, not a
+        //  fixed part.
+        //
+        //  The scan is never cached: it is a handful of directory entries, and a
+        //  module dropped in while the synth is open should show up.
+
+        enum class ModuleOrigin { factory, user };
+
+        struct AvailableModule
+        {
+            juce::File   wasm;
+            juce::String name;
+            bool         complete = true;    // a .json sits beside it
+            ModuleOrigin origin   = ModuleOrigin::user;
+            bool         overrides = false;  // a user module shadowing a factory one
+        };
+
+        static constexpr int kPlaceholderId = 1;
+        static constexpr int kFirstItemId   = 2;
+
+        void collectFrom (const juce::File& dir, ModuleOrigin origin)
+        {
+            if (! dir.isDirectory())
+                return;   // an absent factory folder is normal, not an error
+
+            // One folder per module, named after it:
+            //   Modules/color_motion/color_motion.wasm  (+ .json, + .png)
+            // The folder name *is* the module name, and the .wasm inside has to
+            // carry it too.  Two things follow, and both are the point:
+            //
+            //  - a folder holding no wasm of its own name is not a module, so it
+            //    is skipped whole.  This is what keeps a scratch folder
+            //    (Modules/_wip, or a copy kept for comparison) off the list - the
+            //    alternative is every directory in there becoming a permanent
+            //    entry that reads as broken.
+            //  - the identity is one thing (the folder) instead of two that can
+            //    disagree (a folder named one thing, holding a wasm named
+            //    another).
+            for (const auto& entry : juce::RangedDirectoryIterator (
+                                         dir, false, "*", juce::File::findDirectories))
+            {
+                const juce::File folder = entry.getFile();
+                const juce::File wasm   = folder.getChildFile (folder.getFileName())
+                                                .withFileExtension ("wasm");
+
+                if (! wasm.existsAsFile())
+                    continue;
+
+                AvailableModule m;
+                m.wasm = wasm;
+                m.name = wasm.getFileNameWithoutExtension();
+                // The metadata JSON is not optional - the DSP state size lives
+                // in it - so an unpaired .wasm is listed but flagged rather than
+                // hidden: the user should see the file they dropped, and see why
+                // it cannot be used.
+                m.complete = wasm.withFileExtension ("json").existsAsFile();
+                m.origin   = origin;
+
+                auto it = std::find_if (available_.begin(), available_.end(),
+                                        [&m] (const AvailableModule& o)
+                                        { return o.name.equalsIgnoreCase (m.name); });
+
+                if (it == available_.end())
+                {
+                    available_.push_back (std::move (m));
+                }
+                else if (origin == ModuleOrigin::user)
+                {
+                    // The user's copy wins, but the fact that it displaced a
+                    // factory one is worth saying: that is the difference between
+                    // "mine" and "mine, replacing the built-in one".
+                    m.overrides = true;
+                    *it = std::move (m);
+                }
+                // A factory file can never land on a user one here - factory is
+                // collected first, so by the time user runs, factory is the only
+                // thing it can find.
+            }
+        }
+
+        void scanModulesDir()
+        {
+            available_.clear();
+
+            collectFrom (ErraSynthAudioProcessor::erraSynthFactoryModulesDir(), ModuleOrigin::factory);
+            collectFrom (ErraSynthAudioProcessor::erraSynthModulesDir(),        ModuleOrigin::user);
+
+            std::sort (available_.begin(), available_.end(),
+                       [] (const AvailableModule& a, const AvailableModule& b)
+                       { return a.name.compareIgnoreCase (b.name) < 0; });
+
+            // Rebuilt wholesale on every scan.  The placeholder carries the count
+            // and is not selectable, so the box always reads as a list summary
+            // rather than as a chosen module.
+            availableBox_.clear (juce::dontSendNotification);
+            availableBox_.addItem ("Available modules (" + juce::String ((int) available_.size()) + ")",
+                                   kPlaceholderId);
+            availableBox_.setItemEnabled (kPlaceholderId, false);
+
+            for (int i = 0; i < (int) available_.size(); ++i)
+            {
+                const auto& m = available_[(size_t) i];
+
+                juce::String label = m.name;
+
+                if (m.origin == ModuleOrigin::factory)
+                    label << "   " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + " factory";
+                else if (m.overrides)
+                    label << "   " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + " user, overrides factory";
+
+                if (! m.complete)
+                    label << "  (no .json)";
+
+                availableBox_.addItem (label, kFirstItemId + i);
+            }
+
+            availableBox_.setSelectedId (kPlaceholderId, juce::dontSendNotification);
+        }
+
+        void loadFromAvailableBox()
+        {
+            const int id = availableBox_.getSelectedId();
+            if (id < kFirstItemId)
+                return;
+
+            const int index = id - kFirstItemId;
+            if (index < 0 || index >= (int) available_.size())
+                return;
+
+            loadModuleFile (available_[(size_t) index].wasm);
+
+            // Snap back to the folder summary: the box reports the folder, the
+            // loaded rack below reports what is in the chain.
+            availableBox_.setSelectedId (kPlaceholderId, juce::dontSendNotification);
+        }
+
+        // ---- loading -----------------------------------------------------------
+
+        // The one place a module actually joins the chain.  Both the folder picker
+        // and the .wasm chooser end here, so they cannot drift apart.
+        void loadModuleFile (const juce::File& wasmFile)
+        {
+            if (chain() == nullptr)
+            {
+                hold ("engine not ready - cannot load yet");
                 return;
             }
 
+            if (! wasmFile.existsAsFile())
+            {
+                hold ("missing: " + wasmFile.getFileName());
+                return;
+            }
+
+            // The metadata JSON is not optional: without it the DSP state size is
+            // unknown and the memory layout cannot be laid out safely.  Same
+            // directory, same stem, as Faust emits them.
+            const juce::File json = wasmFile.withFileExtension ("json");
+            if (! json.existsAsFile())
+            {
+                hold ("missing metadata: " + json.getFileName());
+                return;
+            }
+
+            auto host = std::make_unique<errasynth::UserModuleHost>();
+            if (! host->loadFromFile (wasmFile.getFullPathName().toStdString(),
+                                      json.getFullPathName().toStdString()))
+            {
+                hold ("load failed: " + juce::String (host->lastError()));
+                return;
+            }
+
+            auto* c = chain();
+            const int id = (c != nullptr) ? c->addModule (std::move (host)) : -1;
+            if (id < 0)
+                hold ("add failed: " + juce::String (c ? c->lastError() : "no chain"));
+            else
+                hold ("added module #" + juce::String (id));
+
+            rebuild();
+        }
+
+        void loadModuleViaChooser()
+        {
+            if (chain() == nullptr)
+            {
+                hold ("engine not ready - cannot load yet");
+                return;
+            }
+
+            // Opens in the Modules folder rather than the home directory: it is
+            // where a module is meant to live, so it is where the user is most
+            // likely to be looking.
             chooser_ = std::make_unique<juce::FileChooser> (
                 "Load a user module (.wasm beside .json)",
-                juce::File::getSpecialLocation (juce::File::userHomeDirectory),
+                ErraSynthAudioProcessor::erraSynthModulesDir(),
                 "*.wasm");
 
             chooser_->launchAsync (juce::FileBrowserComponent::openMode |
                                    juce::FileBrowserComponent::canSelectFiles,
                                    [this] (const juce::FileChooser& fc)
             {
-                auto file = fc.getResult();
+                const juce::File file = fc.getResult();
                 if (file == juce::File())
                     return;
 
-                // The metadata JSON is not optional: without it the DSP state
-                // size is unknown and the memory layout cannot be laid out
-                // safely.  Same directory, same stem, as Faust emits them.
-                auto json = file.withFileExtension ("json");
-                if (!json.existsAsFile())
-                {
-                    status_.setText ("missing metadata: " + json.getFileName(), juce::dontSendNotification);
-                    return;
-                }
-
-                auto host = std::make_unique<errasynth::UserModuleHost>();
-                if (!host->loadFromFile (file.getFullPathName().toStdString(),
-                                         json.getFullPathName().toStdString()))
-                {
-                    status_.setText ("load failed: " + juce::String (host->lastError()),
-                                     juce::dontSendNotification);
-                    return;
-                }
-
-                auto* c2 = chain();
-                const int id = (c2 != nullptr) ? c2->addModule (std::move (host)) : -1;
-                if (id < 0)
-                    status_.setText ("add failed: " + juce::String (c2 ? c2->lastError() : "no chain"),
-                                     juce::dontSendNotification);
-                else
-                    status_.setText ("added module #" + juce::String (id), juce::dontSendNotification);
-
-                rebuild();
+                loadModuleFile (file);
             });
         }
 
@@ -374,15 +2050,25 @@ namespace osui
         juce::Viewport  viewport_;
         juce::Component content_;
 
+        bool tracedLayout_ = false;
+
         juce::TextButton loadButton_    { "LOAD .WASM" };
+        juce::TextButton refreshButton_ { "REFRESH" };
         juce::TextButton collectButton_ { "COLLECT" };
+        juce::ComboBox   availableBox_;
         juce::Label      status_;
         juce::Label      hint_;
         juce::Label      empty_;
 
         std::unique_ptr<juce::FileChooser> chooser_;
-        std::vector<std::unique_ptr<ModuleCard>> cards_;
+        std::unique_ptr<juce::FileChooser> relocateChooser_;   // why: the two pickers answer different questions
+        juce::String                       relocateTarget_;    // the missing entry the picker is for
+        std::vector<std::unique_ptr<ModuleCard>>  cards_;
+        std::vector<std::unique_ptr<MissingCard>> missingCards_;
+        std::vector<AvailableModule> available_;   // what the Modules folders hold now
         int lastOwnedCount_ = -1;
+        int lastMissingCount_ = -1;
+        juce::uint32 statusHoldUntil_ = 0;         // see hold() / statusFromChain()
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UserModulesPage)
     };

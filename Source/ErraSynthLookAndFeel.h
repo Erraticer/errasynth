@@ -1,6 +1,8 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
+#include "ui/Theme.h"
+#include "ui/NeuStyle.h"
 
 // ============================================================================
 //  ErraSynth panel styling.
@@ -10,47 +12,63 @@
 //  clashing; the per-module accents are that file's "Widget Primary 1" values
 //  for Oscillator / Envelope / Filter / Flanger / Delay / Reverb.
 //
+//  The values are now *defaults in the skin table* rather than compile-time
+//  constants: `kBodyText` is a 4-byte slot handle that happens to resolve to
+//  vital's #d3d6d6 until a skin says otherwise. Nothing about the default look
+//  changed - see Source/ui/Theme.h.
+//
 //  Only appearance lives here - no parameter, attachment or engine code.
 // ============================================================================
 namespace oslaf
 {
     // ---- default.vitalskin, verbatim ----
-    inline const juce::Colour kBackground   { 0xff262a2d };  // "Background"
-    inline const juce::Colour kWidgetBg     { 0xff1d2125 };  // "Widget Background"
-    inline const juce::Colour kHeadingBg    { 0xff3e4245 };  // "Body Heading Background"
-    inline const juce::Colour kBody         { 0xff4c4f52 };  // "Body"
-    inline const juce::Colour kBodyText     { 0xffd3d6d6 };  // "Body Text"
-    inline const juce::Colour kHeadingText  { 0xffdfdfdf };  // "Heading Text"
-    inline const juce::Colour kBorder       { 0x8fffffff };  // "Border" (8ffffff)
-    inline const juce::Colour kTextBg       { 0xff2c3033 };  // "Text Component Background"
-    inline const juce::Colour kRotaryBody   { 0xff262a2e };  // "Rotary Body"
-    inline const juce::Colour kRotaryBorder { 0xff4c4f52 };  // "Rotary Body Border"
-    inline const juce::Colour kHand         { 0xffffffff };  // "Rotary Hand"
-    inline const juce::Colour kArcUnselect  { 0xff4c4f52 };  // "Rotary Arc Unselected"
+    inline const ostheme::ThemeColour kBackground   { ostheme::ColorId::background   };  // "Background"
+    inline const ostheme::ThemeColour kWidgetBg     { ostheme::ColorId::widgetBg     };  // "Widget Background"
+    inline const ostheme::ThemeColour kHeadingBg    { ostheme::ColorId::headingBg    };  // "Body Heading Background"
+    inline const ostheme::ThemeColour kBody         { ostheme::ColorId::body         };  // "Body"
+    inline const ostheme::ThemeColour kBodyText     { ostheme::ColorId::bodyText     };  // "Body Text"
+    inline const ostheme::ThemeColour kHeadingText  { ostheme::ColorId::headingText  };  // "Heading Text"
+    inline const ostheme::ThemeColour kBorder       { ostheme::ColorId::border       };  // "Border" (8ffffff)
+    inline const ostheme::ThemeColour kTextBg       { ostheme::ColorId::textBg       };  // "Text Component Background"
+    inline const ostheme::ThemeColour kRotaryBody   { ostheme::ColorId::rotaryBody   };  // "Rotary Body"
+    inline const ostheme::ThemeColour kRotaryBorder { ostheme::ColorId::rotaryBorder };  // "Rotary Body Border"
+    inline const ostheme::ThemeColour kHand         { ostheme::ColorId::hand         };  // "Rotary Hand"
+    inline const ostheme::ThemeColour kArcUnselect  { ostheme::ColorId::arcUnselect  };  // "Rotary Arc Unselected"
 
     // ---- module accents ("Widget Primary 1" per section) ----
-    inline const juce::Colour kOsc     { 0xff1de9b6 };  // Oscillator
-    inline const juce::Colour kEnv     { 0xff64ffda };  // Envelope
-    inline const juce::Colour kFilter  { 0xffffb74d };  // Filter
-    inline const juce::Colour kFlanger { 0xffffd740 };  // Flanger
-    inline const juce::Colour kDelay   { 0xffff99e9 };  // Delay
-    inline const juce::Colour kReverb  { 0xff8fa0ff };  // Reverb
-    inline const juce::Colour kMaster  { 0xffaa88ff };  // UI Action Button
+    inline const ostheme::ThemeColour kOsc     { ostheme::ColorId::accentOsc    };  // Oscillator
+    inline const ostheme::ThemeColour kEnv     { ostheme::ColorId::accentEnv    };  // Envelope
+    inline const ostheme::ThemeColour kFilter  { ostheme::ColorId::accentFilter };  // Filter
+    inline const ostheme::ThemeColour kFlanger { ostheme::ColorId::accentFx     };  // Flanger
+    inline const ostheme::ThemeColour kDelay   { ostheme::ColorId::accentDelay  };  // Delay
+    inline const ostheme::ThemeColour kReverb  { ostheme::ColorId::accentReverb };  // Reverb
+    inline const ostheme::ThemeColour kMaster  { ostheme::ColorId::accentVoice  };  // UI Action Button
 
     // ---- matching "Widget Primary 2": the far stop of each module gradient ----
-    inline const juce::Colour kOsc2     { 0xff40c4ff };
-    inline const juce::Colour kEnv2     { 0xff40c4ff };
-    inline const juce::Colour kFilter2  { 0xffff8180 };
-    inline const juce::Colour kFlanger2 { 0xffffc900 };
-    inline const juce::Colour kDelay2   { 0xffff99e9 };
-    inline const juce::Colour kReverb2  { 0xff8fa0ff };
-    inline const juce::Colour kMaster2  { 0xff8464d2 };
+    inline const ostheme::ThemeColour kOsc2     { ostheme::ColorId::accentOsc2    };
+    inline const ostheme::ThemeColour kEnv2     { ostheme::ColorId::accentEnv2    };
+    inline const ostheme::ThemeColour kFilter2  { ostheme::ColorId::accentFilter2 };
+    inline const ostheme::ThemeColour kFlanger2 { ostheme::ColorId::accentFx2     };
+    inline const ostheme::ThemeColour kDelay2   { ostheme::ColorId::accentDelay2  };
+    inline const ostheme::ThemeColour kReverb2  { ostheme::ColorId::accentReverb2 };
+    inline const ostheme::ThemeColour kMaster2  { ostheme::ColorId::accentVoice2  };
 }
 
 class ErraSynthLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     ErraSynthLookAndFeel()
+    {
+        refresh();
+    }
+
+    // (Re)apply every colour this LookAndFeel owns, from the skin table.
+    //
+    // Called from the constructor and again by the editor once a skin has been
+    // read, because the constructor runs during member initialisation - before
+    // the editor's own body, which is where the skin is loaded. One method means
+    // the two calls cannot end up listing different colours.
+    void refresh()
     {
         setColour (juce::Slider::textBoxBackgroundColourId,  oslaf::kTextBg);
         setColour (juce::Slider::textBoxOutlineColourId,     juce::Colours::transparentBlack);
@@ -73,6 +91,18 @@ public:
         setColour (juce::TooltipWindow::backgroundColourId,  oslaf::kWidgetBg);
         setColour (juce::TooltipWindow::textColourId,        oslaf::kBodyText);
         setColour (juce::TooltipWindow::outlineColourId,     oslaf::kBody.withAlpha (0.9f));
+
+        // A raised button on a light card has to *be* the card's colour, or the
+        // lighting reads as a dark brick lying on a surface rather than as the
+        // surface rising. Only neu takes this over: flat has always used V4's
+        // own button scheme, and changing that would move the stock look.
+        if (ostheme::style().neu)
+        {
+            setColour (juce::TextButton::buttonColourId,     oslaf::kWidgetBg);
+            setColour (juce::TextButton::textColourOffId,    oslaf::kBodyText);
+            setColour (juce::TextButton::textColourOnId,     oslaf::kBodyText);
+            setColour (juce::ComboBox::outlineColourId,      juce::Colours::transparentBlack);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -83,6 +113,7 @@ public:
                            float sliderPos, float rotaryStartAngle, float rotaryEndAngle,
                            juce::Slider& slider) override
     {
+        ostheme::SectionScope sectionScope (slider);   // this paint's region (Theme.h)
         const juce::Colour accent  = slider.findColour (juce::Slider::rotarySliderFillColourId);
         const juce::Colour accent2 = slider.findColour (juce::Slider::thumbColourId);
         const juce::Rectangle<float> area ((float) x, (float) y, (float) width, (float) height);
@@ -95,11 +126,81 @@ public:
 
         const float centreX = area.getCentreX();
         const float centreY = area.getCentreY();
+        const bool live = slider.isMouseOverOrDragging (true) || slider.isMouseButtonDown();
+
+        // ---- neumorphic path ------------------------------------------------
+        //  A raised disc with the value arc outside it, instead of a dark ball
+        //  with an arc wrapped around it. The two are the same information drawn
+        //  as two different objects: this one has no outline anywhere, which is
+        //  the whole point of the style - if a knob has a visible border, the
+        //  lighting has failed and the border is covering for it.
+        if (osui::neu::on())
+        {
+            const float R = size * 0.5f;
+            const float thickness = juce::jmax (2.5f, size * 0.085f);
+            const float arcRadius = R - thickness * 0.5f;
+            const float angle = rotaryStartAngle
+                              + juce::jlimit (0.0f, 1.0f, sliderPos) * (rotaryEndAngle - rotaryStartAngle);
+
+            auto arcStroke = [&g] (const juce::Path& p, juce::Colour c, float w)
+            {
+                g.setColour (c);
+                g.strokePath (p, juce::PathStrokeType (w, juce::PathStrokeType::curved,
+                                                          juce::PathStrokeType::rounded));
+            };
+
+            // 1. the full sweep, as a groove rather than as an unlit ring
+            {
+                juce::Path p;
+                p.addCentredArc (centreX, centreY, arcRadius, arcRadius, 0.0f,
+                                 rotaryStartAngle, rotaryEndAngle, true);
+                arcStroke (p, oslaf::kArcUnselect, thickness);
+            }
+
+            // 2. the travelled part
+            if (std::abs (angle - rotaryStartAngle) > 0.004f)
+            {
+                juce::Path p;
+                p.addCentredArc (centreX, centreY, arcRadius, arcRadius, 0.0f,
+                                 rotaryStartAngle, angle, true);
+                if (live)
+                    arcStroke (p, accent.withAlpha (0.22f), thickness * 2.2f);
+
+                juce::ColourGradient grad (accent,  centreX, centreY - arcRadius,
+                                           accent2, centreX, centreY + arcRadius, false);
+                g.setGradientFill (grad);
+                g.strokePath (p, juce::PathStrokeType (thickness, juce::PathStrokeType::curved,
+                                                                  juce::PathStrokeType::rounded));
+            }
+
+            // 3. the body, raised off the panel
+            const float bodyR = juce::jmax (4.0f, arcRadius - thickness * 1.15f);
+            osui::neu::raisedDisc (g, { centreX - bodyR, centreY - bodyR,
+                                        bodyR * 2.0f, bodyR * 2.0f },
+                                   oslaf::kRotaryBody.brighter (live ? 0.05f : 0.0f), 0.85f);
+
+            // 4. the hand. It takes the module's colour while the knob is live,
+            //    which is the only hover feedback the style allows - a highlight
+            //    drawn as a lighting change would look like the light moved.
+            {
+                const float inner = bodyR * 0.20f;
+                const float outer = bodyR * 0.66f;
+                juce::Path hand;
+                hand.startNewSubPath (centreX + inner * std::sin (angle), centreY - inner * std::cos (angle));
+                hand.lineTo          (centreX + outer * std::sin (angle), centreY - outer * std::cos (angle));
+                g.setColour (live ? accent : juce::Colour (oslaf::kHand));
+                g.strokePath (hand, juce::PathStrokeType (juce::jmax (2.0f, size * 0.058f),
+                                                          juce::PathStrokeType::curved,
+                                                          juce::PathStrokeType::rounded));
+            }
+            return;
+        }
+
+        // ---- flat path: everything from here down is the stock drawing ------
         const float thickness = juce::jmax (2.0f, size * 0.052f);
         const float arcRadius = size * 0.5f - thickness * 0.5f;
         const float angle = rotaryStartAngle
                           + juce::jlimit (0.0f, 1.0f, sliderPos) * (rotaryEndAngle - rotaryStartAngle);
-        const bool live = slider.isMouseOverOrDragging (true) || slider.isMouseButtonDown();
 
         auto stroke = [&g] (const juce::Path& p, juce::Colour c, float w)
         {
@@ -187,12 +288,40 @@ public:
     // A dropdown sits in the same narrow cell as a knob readout, and a
     // parameter's values are words ("Unison", "Positive", "Analog"), so the
     // default size clips them. Smaller face, and allow it to compress.
+    //
+    // The face is set again in positionComboBoxText below, which runs on every
+    // resize and is the one that actually wins - keep the two in step.
     juce::Label* createComboBoxTextBox (juce::ComboBox& box) override
     {
         auto* label = juce::LookAndFeel_V4::createComboBoxTextBox (box);
         label->setFont (juce::FontOptions (10.0f));
         label->setMinimumHorizontalScale (0.62f);
         return label;
+    }
+
+    // The stock V4 body fights both of the things above: it reserves a flat 30px
+    // for the arrow (drawComboBox draws ours in the right ~15px), and it calls
+    // getComboBoxFont(), whose jmin(16, height * 0.85) throws away the 10px face
+    // createComboBoxTextBox just asked for. A dock cell is ~57px wide, so the
+    // text area came out 23px under a 16px face and every value that was not a
+    // single letter was ellipsised - "Tempo" showed as "T...".
+    //
+    // Cells that really are wide (a page, the AI panel) keep the stock layout, so
+    // nothing already readable changes size; only the narrow ones take the
+    // compact rule.
+    void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
+    {
+        if (box.getWidth() >= 100)
+        {
+            juce::LookAndFeel_V4::positionComboBoxText (box, label);
+            return;
+        }
+
+        constexpr int kArrowW = 17;      // our arrow lives in the right ~15px
+        label.setBounds (3, 1,
+                         juce::jmax (14, box.getWidth() - 3 - kArrowW),
+                         box.getHeight() - 2);
+        label.setFont (juce::FontOptions (10.0f));
     }
 
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override
@@ -205,6 +334,24 @@ public:
                                bool shouldDrawButtonAsHighlighted,
                                bool shouldDrawButtonAsDown) override
     {
+        ostheme::SectionScope sectionScope (button);   // this paint's region (Theme.h)
+        // ---- neumorphic path: pressed is the same object, lit from the other
+        //      side. That is the only "state" the style can express, so it is
+        //      what carries a press.
+        if (osui::neu::on())
+        {
+            auto base = backgroundColour;
+            if (! button.isEnabled())
+                base = base.withMultipliedAlpha (0.5f);
+
+            const auto r = button.getLocalBounds().toFloat().reduced (1.0f);
+            if (shouldDrawButtonAsDown)
+                osui::neu::inset (g, r, 5.0f, base, 0.6f);
+            else
+                osui::neu::raised (g, r, 5.0f, base, 0.6f);
+            return;
+        }
+
         auto base = backgroundColour;
         if (button.isEnabled())
         {
@@ -233,6 +380,34 @@ public:
     void drawTabButton (juce::TabBarButton& button, juce::Graphics& g,
                         bool isMouseOver, bool isMouseDown) override
     {
+        ostheme::SectionScope sectionScope (button);   // this paint's region (Theme.h)
+        // ---- neumorphic path ------------------------------------------------
+        //  The selected tab is the only raised thing in the bar; the bottom edge
+        //  keeps its accent underline because that underline is the one piece of
+        //  the old drawing that already said "selected" without a border.
+        if (osui::neu::on())
+        {
+            auto r = button.getLocalBounds().toFloat().reduced (2.0f, 3.0f);
+            const bool selected = button.getToggleState();
+
+            if (selected)
+            {
+                auto pill = r;
+                const auto underline = pill.removeFromBottom (2.5f);
+                osui::neu::raised (g, pill, 6.0f, oslaf::kWidgetBg, 0.65f);
+                g.setColour (oslaf::kOsc);
+                g.fillRoundedRectangle (underline.withWidth (juce::jmin (underline.getWidth(), 28.0f))
+                                            .withCentre (underline.getCentre()), 1.25f);
+            }
+
+            g.setColour (selected ? oslaf::kHeadingText
+                                  : oslaf::kBodyText.withAlpha (isMouseOver ? 0.95f : 0.62f));
+            g.setFont (getTabButtonFont (button, (float) button.getHeight()));
+            g.drawText (button.getButtonText().toUpperCase(),
+                        r.reduced (6.0f, 0.0f).toNearestInt(), juce::Justification::centred);
+            return;
+        }
+
         auto r = button.getLocalBounds().toFloat().reduced (0.5f);
         const bool selected = button.getToggleState();
 
@@ -269,11 +444,31 @@ public:
     void drawComboBox (juce::Graphics& g, int width, int height, bool,
                        int, int, int, int, juce::ComboBox& box) override
     {
+        ostheme::SectionScope sectionScope (box);   // this paint's region (Theme.h)
         const auto r = juce::Rectangle<float> (0.5f, 0.5f, (float) width - 1.0f, (float) height - 1.0f);
-        g.setColour (box.findColour (juce::ComboBox::backgroundColourId));
-        g.fillRoundedRectangle (r, 5.0f);
-        g.setColour (box.findColour (juce::ComboBox::outlineColourId));
-        g.drawRoundedRectangle (r, 5.0f, 1.0f);
+
+        if (osui::neu::on())
+        {
+            // Raised, and raised on purpose rather than by symmetry with the
+            // text fields: a combo is a thing you *press*, so it stands out of
+            // the surface, while a text field is a thing you type *into* and is
+            // a groove. Two readings for the two controls is the only place in
+            // this app where the pair can be told apart at a glance - the old
+            // drawing gave both the same 1px outline and neither state.
+            //
+            // It also matches the reference, which stands every dropdown out of
+            // the card it sits on ("Square", "Modern Saw", the LFO's Normal/8iG)
+            // and recesses nothing but the keys and the tabs.
+            osui::neu::raised (g, r.reduced (0.5f), 4.0f,
+                               box.findColour (juce::ComboBox::backgroundColourId), 0.55f);
+        }
+        else
+        {
+            g.setColour (box.findColour (juce::ComboBox::backgroundColourId));
+            g.fillRoundedRectangle (r, 5.0f);
+            g.setColour (box.findColour (juce::ComboBox::outlineColourId));
+            g.drawRoundedRectangle (r, 5.0f, 1.0f);
+        }
 
         const float cx = (float) width - 11.0f;
         const float cy = (float) height * 0.5f;
@@ -282,6 +477,46 @@ public:
         g.setColour (box.findColour (juce::ComboBox::arrowColourId)
                         .withAlpha (box.isEnabled() ? 0.9f : 0.35f));
         g.fillPath (arrow);
+    }
+
+    // ------------------------------------------------------------------
+    //  Text editors. Neither of these was overridden, so every field in the
+    //  app - the AI page's seven, the preset name, the sample and wavetable
+    //  name boxes, every search box - was drawn by LookAndFeel_V4: a flat fill
+    //  and a one-pixel outline. That is a *border*, which is the single thing
+    //  this style is built without, and it showed worst on the AI page, whose
+    //  whole body is fields.
+    //
+    //  A field is a groove cut into whatever it is on. Like EngineView, this
+    //  class cannot know what that surface is, so it takes the fill it is given
+    //  - the editor's own backgroundColourId - and lets the rim do the work.
+    void fillTextEditorBackground (juce::Graphics& g, int width, int height,
+                                   juce::TextEditor& ed) override
+    {
+        ostheme::SectionScope sectionScope (ed);   // this paint's region (Theme.h)
+        if (osui::neu::on())
+        {
+            osui::neu::inset (g,
+                              juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (0.5f),
+                              3.0f,
+                              ed.findColour (juce::TextEditor::backgroundColourId), 0.45f);
+            return;
+        }
+
+        juce::LookAndFeel_V4::fillTextEditorBackground (g, width, height, ed);
+    }
+
+    void drawTextEditorOutline (juce::Graphics& g, int width, int height,
+                                juce::TextEditor& ed) override
+    {
+        ostheme::SectionScope sectionScope (ed);   // this paint's region (Theme.h)
+        // The groove's own rim is the edge. Drawing the stock outline on top of
+        // it puts a hard line around a recess that has already been described
+        // twice, and it is the line, not the recess, that then reads.
+        if (osui::neu::on())
+            return;
+
+        juce::LookAndFeel_V4::drawTextEditorOutline (g, width, height, ed);
     }
 
 private:

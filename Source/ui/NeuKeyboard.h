@@ -1,0 +1,146 @@
+#pragma once
+#include <juce_audio_utils/juce_audio_utils.h>
+#include "NeuStyle.h"
+
+// ============================================================================
+//  The keyboard, in this skin.
+//
+//  It was the last thing in the window still drawn by somebody else.
+//  juce::MidiKeyboardComponent paints its own keys through two virtuals, which
+//  means the LookAndFeel has no say in them and neither does a skin - so a key
+//  was the one control the theme could not reach. Overriding the two is the
+//  whole change: everything else about this class is the JUCE one, which is
+//  deliberate. Note tracking, the mouse behaviour, the computer-keyboard
+//  mapping, the scroll buttons and the MPE paths all stay exactly as they are,
+//  because none of them are what a skin is allowed to touch.
+//
+//  White keys are raised tiles and black keys are raised caps, which is what the
+//  reference does. A *held* key goes the other way and presses in, which is the
+//  only way this style can say "down" - and the reason the seam between two
+//  white keys is the tiles' own edges rather than a drawn line is that the
+//  keyboard should read as one padded surface and not as a grid with rules.
+//
+//  The shading here is deliberately shallow (0.35 of the skin's depth). A
+//  horizontal keyboard is up to seventy-odd keys, each shading twice, and at
+//  23px a key the eye reads the row and not the key: full-depth shading per key
+//  costs several hundred fills a frame to say something nobody is looking at.
+// ============================================================================
+namespace osui
+{
+    class NeuKeyboard : public juce::MidiKeyboardComponent
+    {
+    public:
+        NeuKeyboard (juce::MidiKeyboardState& state, Orientation orientation)
+            : juce::MidiKeyboardComponent (state, orientation)
+        {
+        }
+
+    protected:
+        void drawWhiteNote (int midiNoteNumber, juce::Graphics& g, juce::Rectangle<float> area,
+                            bool isDown, bool isOver, juce::Colour lineColour,
+                            juce::Colour textColour) override
+        {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+            if (! neu::on())
+            {
+                juce::MidiKeyboardComponent::drawWhiteNote (midiNoteNumber, g, area, isDown, isOver,
+                                                            lineColour, textColour);
+                return;
+            }
+
+            const auto white = juce::Colour (findColour (whiteNoteColourId));
+            const auto tile = area.reduced (1.0f, 0.0f);
+
+            if (isDown)
+            {
+                // A held key is a groove with the finger in it, and it keeps the
+                // accent it always had: `keyDownOverlay` is the editor's own
+                // "this one is sounding" colour, and a skin that dropped it would
+                // lose the only cue on the keyboard that is about the engine
+                // rather than about the light. Darkened *and* tinted, because an
+                // inset whose fill is the raised fill is an inset nobody sees.
+                const auto down = juce::Colour (findColour (keyDownOverlayColourId));
+                neu::inset (g, tile, 1.5f, white.overlaidWith (down), 0.35f);
+            }
+            else
+            {
+                auto fill = white;
+                if (isOver)
+                    fill = fill.brighter (0.30f);
+                neu::raised (g, tile, 1.5f, fill, 0.35f);
+            }
+
+            const auto text = getWhiteNoteText (midiNoteNumber);
+            if (text.isNotEmpty())
+            {
+                const float fontHeight = juce::jmin (12.0f, getKeyWidth() * 0.9f);
+                g.setColour (juce::Colour (textColour)
+                                 .withAlpha (isDown ? 1.0f : 0.85f));
+                // Set through a named Font rather than a temporary: this fork's
+                // withHorizontalScale returns a reference, and chaining it off a
+                // temporary is the kind of thing that compiles until the day it
+                // does not.
+                auto font = juce::Font (juce::FontOptions (fontHeight));
+                font.setHorizontalScale (0.8f);
+                g.setFont (font);
+
+                switch (getOrientation())
+                {
+                    case horizontalKeyboard:
+                        g.drawText (text, area.withTrimmedLeft (1.0f).withTrimmedBottom (2.0f),
+                                    juce::Justification::centredBottom, false);
+                        break;
+                    case verticalKeyboardFacingLeft:
+                        g.drawText (text, area.reduced (2.0f), juce::Justification::centredLeft, false);
+                        break;
+                    case verticalKeyboardFacingRight:
+                        g.drawText (text, area.reduced (2.0f), juce::Justification::centredRight, false);
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+
+        void drawBlackNote (int midiNoteNumber, juce::Graphics& g, juce::Rectangle<float> area,
+                            bool isDown, bool isOver, juce::Colour noteFillColour) override
+        {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+            if (! neu::on())
+            {
+                juce::MidiKeyboardComponent::drawBlackNote (midiNoteNumber, g, area, isDown, isOver,
+                                                            noteFillColour);
+                return;
+            }
+
+            const auto black = juce::Colour (noteFillColour);
+            const auto cap = area.reduced (0.5f, 0.0f);
+
+            if (isDown)
+            {
+                // Same accent cue a held white key gets. Brightening alone was
+                // the obvious move and the wrong one: a black key that only got
+                // lighter would read as a hover, and "sounding" is not "touched".
+                const auto down = juce::Colour (findColour (keyDownOverlayColourId));
+                neu::inset (g, cap, 2.0f, black.overlaidWith (down), 0.35f);
+                return;
+            }
+
+            auto fill = black;
+            if (isOver)
+                fill = fill.brighter (0.22f);
+
+            // The cap needs its own shading rather than the panel's: it stands on
+            // a white tile, not on the page, so a shadow tinted for the page
+            // would read as a dirty edge along the whole rack.
+            neu::raised (g, cap, 2.0f, fill, 0.35f);
+
+            // A hairline of light along the top, which is what stops a dark
+            // rectangle from reading as a hole. Drawn as a gradient-free stroke
+            // because the cap is 30px tall and a gradient across it would be
+            // indistinguishable from the shadow behind it.
+            g.setColour (juce::Colours::white.withAlpha (0.16f));
+            g.fillRect (cap.withHeight (1.0f).reduced (2.0f, 0.0f));
+        }
+    };
+}

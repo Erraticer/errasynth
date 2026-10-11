@@ -4,6 +4,8 @@
 
 #include "wasm_module_chain.h"
 
+#include "../ErraTrace.h"           // which teardown step froze the host
+
 #include <algorithm>
 #include <cstring>
 
@@ -19,8 +21,17 @@ WasmModuleChain::~WasmModuleChain() {
   // Precondition: audio has stopped.  Same contract every audio component here
   // assumes.  Destructing a UserModuleHost tears down a wasmtime store, which is
   // not something to do while a block is in flight.
+  // The one wait on this path, and the reason the trace exists.  api_mutex_ is
+  // plain std::mutex: whoever held it when the control-server thread was killed
+  // cannot release it, and this line then blocks for the rest of the process's
+  // life.  BEGIN rather than a completion line, so a stall report here names
+  // the wait itself instead of the step before it.
+  ERRA_TRACE_BEGIN ("  ~WasmModuleChain waiting for api_mutex_");
   std::lock_guard<std::mutex> lock(api_mutex_);
+  ERRA_TRACE ("  ~WasmModuleChain api_mutex_ acquired");
+
   owned_.clear();
+  ERRA_TRACE ("  ~WasmModuleChain owned_ cleared (wasm stores freed)");
 }
 
 // ---------------------------------------------------------------------------
@@ -114,6 +125,53 @@ bool WasmModuleChain::removeModule(int id) {
   return false;
 }
 
+bool WasmModuleChain::moveModule(int id, int new_index) {
+  std::lock_guard<std::mutex> lock(api_mutex_);
+  error_.clear();
+
+  size_t from = owned_.size();
+  for (size_t i = 0; i < owned_.size(); ++i) {
+    if (owned_[i]->id() == id) {
+      from = i;
+      break;
+    }
+  }
+  if (from == owned_.size()) {
+    error_ = "no module with id=" + std::to_string(id);
+    return false;
+  }
+  // A module already on its way out must not be shuffled: the audio thread would
+  // move it only to detach it a block later, and the UI order it is about to
+  // lose is the one owned_ would have to be corrected against.
+  if (owned_[from]->isRemoveRequested())
+    return true;
+
+  const int target = std::max(0, std::min(new_index, static_cast<int>(owned_.size()) - 1));
+  if (target == static_cast<int>(from))
+    return true;
+
+  // Queue first, reorder second: on a full queue nothing has happened yet, so
+  // there is nothing to roll back and the two orders cannot drift apart.
+  UserModuleHost* raw = owned_[from].get();
+
+  Command command;
+  command.kind  = kCmdMove;
+  command.host  = raw;
+  command.index = target;
+  if (!pushCommand(command)) {
+    error_ = "command queue full (audio thread not consuming?), try again";
+    return false;
+  }
+
+  // owned_ is the order the rack lists, and it is message-thread only, so it
+  // moves in step with active_ here.  Without this the cards would snap back to
+  // the old order on the next rebuild.
+  std::unique_ptr<UserModuleHost> host = std::move(owned_[from]);
+  owned_.erase(owned_.begin() + from);
+  owned_.insert(owned_.begin() + target, std::move(host));
+  return true;
+}
+
 int WasmModuleChain::collectGarbage() {
   std::lock_guard<std::mutex> lock(api_mutex_);
   const uint64_t blocks = block_count_.load(std::memory_order_acquire);
@@ -192,7 +250,23 @@ bool WasmModuleChain::popCommand(Command& out) {
 void WasmModuleChain::applyCommands() {
   Command command;
   while (popCommand(command)) {
-    if (command.kind != kCmdAdd || command.host == nullptr)
+    if (command.host == nullptr)
+      continue;
+
+    if (command.kind == kCmdMove) {
+      const auto it = std::find(active_.begin(), active_.end(), command.host);
+      if (it == active_.end())
+        continue;   // it faded out before the move got here - nothing to move
+      UserModuleHost* host = *it;
+      active_.erase(it);
+      int index = command.index;
+      if (index < 0 || index > static_cast<int>(active_.size()))
+        index = static_cast<int>(active_.size());
+      active_.insert(active_.begin() + index, host);   // reserved: no alloc
+      continue;
+    }
+
+    if (command.kind != kCmdAdd)
       continue;
     if (active_.size() >= static_cast<size_t>(kMaxModules))
       continue;   // capacity guard
@@ -276,6 +350,23 @@ void WasmModuleChain::process(const float* const* audio_in, float* const* audio_
 void WasmModuleChain::reset() {
   for (size_t i = 0; i < active_.size(); ++i)
     active_[i]->reset();
+}
+
+void WasmModuleChain::setParameter(int module_index, int param_index, float normalized_value) {
+  // Audio thread, same thread that owns active_ (see the header).  A position
+  // past the end of the chain is the normal "that slot is not occupied" case,
+  // not a bug: the slots exist independently of what is loaded.
+  if (module_index < 0 || module_index >= static_cast<int>(active_.size()))
+    return;
+
+  UserModuleHost* host = active_[static_cast<size_t>(module_index)];
+  if (host == nullptr)
+    return;
+
+  // The host clamps to the module's real range (UserParamInfo::fromNormalized)
+  // and ignores an out-of-range index, so a module with fewer parameters than
+  // the slot table has simply leaves the extra slots inert.
+  host->setParameterNormalized(param_index, normalized_value);
 }
 
 // ---------------------------------------------------------------------------

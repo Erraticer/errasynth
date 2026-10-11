@@ -15,15 +15,26 @@ ART="${ERRA_BUILD_TREE:-C:/osb}/ErraSynth_artefacts/Release"
 # and packing from main needs no extra arguments.
 SRC_TREE="${ERRA_SOURCE_TREE:-$ROOT}"
 
+# Where the JUCE licence text lives (JUCE sits beside the project, not inside it).
+JUCE_DIR="${ERRA_JUCE_DIR:-$(dirname "$ROOT")/JUCE}"
+
 VERSION=$(sed -n 's/^project(ErraSynth VERSION \(.*\))$/\1/p' "$SRC_TREE/CMakeLists.txt" | head -1)
 HASH=$(git -C "$SRC_TREE" rev-parse --short HEAD)
+FULL_HASH=$(git -C "$SRC_TREE" rev-parse HEAD)
 BRANCH=$(git -C "$SRC_TREE" rev-parse --abbrev-ref HEAD)
 DATE=$(date +%Y-%m-%d)
 
 # Uncommitted work is not a commit. A folder named after a hash that never
 # contained this code is a trap for whoever opens it a week later, so say
 # "dirty" out loud instead of implying a provenance the hash cannot back up.
-if [ -n "$(git -C "$SRC_TREE" status --porcelain 2>/dev/null || true)" ]; then
+#
+# One path is exempt: site/, the marketing website. Nothing under it is copied
+# into a release folder - the payload is the three format folders, the factory
+# modules and the licences, all assembled further down this script - so a
+# half-written page there cannot make the folder's contents disagree with its
+# commit hash, which is the only thing this marker warns about. Every other
+# path still counts, so real work in progress in Source/ still says dirty.
+if [ -n "$(git -C "$SRC_TREE" status --porcelain 2>/dev/null | grep -v '^.. site/' || true)" ]; then
   DIRTY="_dirty"
 else
   DIRTY=""
@@ -32,11 +43,12 @@ fi
 # Which editor got built into these artefacts. Two builds of the same commit
 # differ only by this, so the folder has to say which one it is or the two are
 # indistinguishable a week later.
-UI=$(grep -m1 '^ERRA_SYNTH_OFFICIAL_UI:' "$(dirname "$ART")/../CMakeCache.txt" 2>/dev/null \
-     | sed 's/.*=//' || true)
-case "${UI:-OFF}" in
-  ON|1|TRUE|true) UI_TAG="_officialui" ;;
-  *)              UI_TAG="" ;;
+CACHE="$(dirname "$ART")/../CMakeCache.txt"
+UI_RAW=$(grep -m1 '^ERRA_SYNTH_OFFICIAL_UI:' "$CACHE" 2>/dev/null | sed 's/.*=//' || true)
+BUILD_TYPE=$(grep -m1 '^CMAKE_BUILD_TYPE:' "$CACHE" 2>/dev/null | sed 's/.*=//' || true)
+case "${UI_RAW:-OFF}" in
+  ON|1|TRUE|true) UI_TAG="_officialui"; UI_NAME="vital editor (vital's FullInterface)" ;;
+  *)              UI_TAG="";            UI_NAME="ErraSynth editor (Source/ui/ErraSynthEditor)" ;;
 esac
 DIR="$ROOT/releases/ErraSynth_v${VERSION}_${HASH}_${DATE}${UI_TAG}${DIRTY}"
 
@@ -52,11 +64,138 @@ for f in "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" \
   [ -f "$f" ] || { echo "MISSING artefact: $f (build first)"; exit 1; }
 done
 
-mkdir -p "$DIR/VST3" "$DIR/VST" "$DIR/Standalone"
-# VST3 ships as the bare DLL renamed (same form as the installed copy)
-cp "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" "$DIR/VST3/ErraSynth.vst3"
+# VST3 ships as the standard bundle, not as a bare file. A bare .vst3 is legal
+# (Vital ships one) but the plugin looks for its factory Modules/ next to the
+# binary it was loaded from: as a bare file in Common Files\VST3\ that lookup
+# lands on Common Files\VST3\Modules\ - a folder shared with every other vendor
+# on the machine. Inside a bundle the same lookup lands in
+# ErraSynth.vst3\Contents\x86_64-win\Modules\ and stays ours. The bundle also
+# carries moduleinfo.json, which the bare-file form silently dropped.
+VST3_SRC="$ART/VST3/ErraSynth.vst3"
+VST3_DST="$DIR/VST3/ErraSynth.vst3"
+mkdir -p "$VST3_DST/Contents/x86_64-win" "$VST3_DST/Contents/Resources" \
+         "$DIR/VST" "$DIR/Standalone"
+cp "$VST3_SRC/Contents/x86_64-win/ErraSynth.vst3" "$VST3_DST/Contents/x86_64-win/"
+# The ErraSynth.map beside it is the linker's symbol table (~38 MB) and is not
+# part of the plugin. Deliberately left behind.
+if [ -f "$VST3_SRC/Contents/Resources/moduleinfo.json" ]; then
+  cp "$VST3_SRC/Contents/Resources/moduleinfo.json" "$VST3_DST/Contents/Resources/"
+else
+  echo "WARNING: no moduleinfo.json in $VST3_SRC (hosts still load the plugin)"
+fi
 cp "$ART/VST/ErraSynth.dll"       "$DIR/VST/"
 cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
+
+# ---- the MSVC runtime, travelling with the binaries --------------------------
+# The three binaries link the CRT dynamically (/MD), so their import tables name
+# MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll. A redistributable
+# package normally supplies those - but a clean Windows supplies none of them,
+# and on such a machine the plugin fails to load while the host reports nothing
+# that points at the cause. Measured on the machine this was written on: it has
+# 2010/2012/2013 installed and nothing newer, and the MSVCP140.dll sitting in
+# System32 arrived with Visual Studio rather than with a redistributable. That
+# is precisely the case a release handed to a stranger cannot rely on.
+#
+# So the three DLLs travel *beside each binary*. Windows resolves an import from
+# the directory of the module being loaded before it looks in System32, so the
+# local copy wins and the package needs nothing installed first. They go into
+# all three format folders for the same reason the factory modules do: each
+# format looks next to the binary it was loaded from, so a copied VST3 bundle
+# has to carry its own.
+#
+# The source is Visual Studio's own redist folder, not System32. That folder is
+# the copy Microsoft licenses for redistribution, and it matches the toolchain
+# the binaries were linked with; System32 holds whatever some other installer
+# last dropped there, with no licence to pass on.
+#
+# The set is closed, and that was checked rather than assumed: MSVCP140.dll's
+# import table names only VCRUNTIME140.dll and VCRUNTIME140_1.dll, and neither
+# of those names anything further. concrt140, msvcp140_1/_2/_atomic_wait/
+# _codecvt_ids and vccorlib140 are not reachable from these binaries, so they
+# are deliberately not shipped - 10 files would be ~1.8 MB of dead weight.
+#
+# Not solved by switching to /MT instead: wasmtime.lib is a prebuilt /MD library
+# (see third_party/wasmtime/README.md), so a static CRT in the main target would
+# fail to link with LNK2038. Measured 2026-10-08.
+CRT_SRC=""
+for c in "/c/Program Files/Microsoft Visual Studio/2022/"*"/VC/Redist/MSVC/"*"/x64/Microsoft.VC143.CRT" \
+         "/c/Program Files (x86)/Microsoft Visual Studio/2022/"*"/VC/Redist/MSVC/"*"/x64/Microsoft.VC143.CRT"; do
+  if [ -d "$c" ]; then CRT_SRC="$c"; break; fi
+done
+if [ -z "$CRT_SRC" ]; then
+  echo "FATAL: no Visual Studio 2022 VC143 redist folder found."
+  echo "  Looked for: .../VC/Redist/MSVC/<ver>/x64/Microsoft.VC143.CRT"
+  echo "  Nothing in the repo carries these - install Visual Studio 2022 with the"
+  echo "  Desktop development with C++ workload, then pack again."
+  exit 1
+fi
+CRT_DLLS="msvcp140.dll vcruntime140.dll vcruntime140_1.dll"
+for dll in $CRT_DLLS; do
+  [ -f "$CRT_SRC/$dll" ] || { echo "FATAL: $dll missing from $CRT_SRC"; exit 1; }
+done
+for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
+  for dll in $CRT_DLLS; do
+    cp "$CRT_SRC/$dll" "$DIR/$d/$dll"
+  done
+done
+CRT_VER="$(printf '%s' "$CRT_SRC" | sed -n 's#.*/MSVC/\([^/]*\)/.*#\1#p')"
+
+# ---- factory modules ---------------------------------------------------------
+# Shipped as files beside the binary rather than compiled in (faust/README.md
+# has the reasoning: a wasm module is executable content, so keeping it a file
+# keeps its licence, its size and its update cycle separate from the plugin's).
+#
+# They go into *each* format folder, because the plugin finds them by asking the
+# OS which file it was loaded from: a copied VST3 folder carries its own
+# Modules/, and that is the point of the layout.
+MODULES_SRC="$SRC_TREE/faust/out"
+MODULE_COUNT=0
+if ls -d "$MODULES_SRC"/*/ >/dev/null 2>&1; then
+  # VST3's copy goes *inside* the bundle, one level under Contents/ - that is
+  # where the binary sits, and the lookup follows the binary.
+  for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
+    mkdir -p "$DIR/$d/Modules"
+    # One folder per module, copied whole: the .wasm, its .json and its .png
+    # are one thing that travels together, so a new kind of sidecar file needs
+    # no change here at all.  This used to be one glob per extension, which is
+    # precisely how the artwork got left out of the package - right on the
+    # machine it was drawn on, missing on every other one.
+    for m in "$MODULES_SRC"/*/; do
+      [ -d "$m" ] || continue
+      cp -r "$m" "$DIR/$d/Modules/"
+    done
+  done
+  MODULE_COUNT=$(ls -d "$MODULES_SRC"/*/ 2>/dev/null | wc -l | tr -d ' ')
+else
+  echo "WARNING: no factory modules in $MODULES_SRC"
+  echo "         build them first:  cd faust && node build.mjs"
+fi
+
+# ---- licence texts -----------------------------------------------------------
+# A folder you cannot hand to a stranger is not a release. GPLv3 §6 requires the
+# licence and the corresponding source to travel with the binary; OFL 1.1 and
+# Apache-2.0 require the same for the five fonts baked into it. Copy them all.
+LICE="$DIR/licences"
+mkdir -p "$LICE"
+
+MISSING_LICENCES=""
+copy_licence() {  # <source file> <name inside licences/>
+  if [ -f "$1" ]; then
+    cp "$1" "$LICE/$2"
+  else
+    echo "WARNING: licence text not found: $1"
+    MISSING_LICENCES="$MISSING_LICENCES $2"
+  fi
+}
+
+copy_licence "$SRC_TREE/LICENSE"                                 "GPLv3.txt"
+copy_licence "$SRC_TREE/NOTICE.md"                               "NOTICE.md"
+copy_licence "$JUCE_DIR/LICENSE.md"                              "JUCE-AGPLv3.md"
+copy_licence "$SRC_TREE/resources/fonts/OFL.txt"                 "OFL-1.1.txt"
+copy_licence "$SRC_TREE/resources/fonts/Apache-2.0.txt"          "Apache-2.0.txt"
+copy_licence "$SRC_TREE/third_party/wasmtime/LICENSE"            "wasmtime-Apache-2.0-LLVM-exception.txt"
+copy_licence "$SRC_TREE/Source/third_party/zstd/LICENSE"         "zstd-BSD-Datadog.txt"
+copy_licence "$SRC_TREE/Source/third_party/zstd/ZSTD_LICENSE"    "zstd-BSD-Meta.txt"
 
 BUILD_TIME=$(date "+%Y-%m-%d %H:%M")
 cat > "$DIR/VERSION.txt" <<EOF
@@ -64,27 +203,86 @@ ErraSynth release
 version:    $VERSION
 git commit: $HASH ($BRANCH)${DIRTY:+  [working tree had uncommitted changes]}
 built:      $BUILD_TIME
-source:     $SRC_TREE
-artefacts:  $ART
+interface:  $UI_NAME  (ERRA_SYNTH_OFFICIAL_UI=${UI_RAW:-OFF})
+config:     ${BUILD_TYPE:-unknown}
+source:     see SOURCE.md in this folder
+licences:   see licences/ in this folder
+modules:    $MODULE_COUNT factory module(s), in a Modules/ folder beside each
+            format's binary - keep them together, the plugin looks next to
+            itself for them
+runtime:    the MSVC runtime - MSVCP140.dll, VCRUNTIME140.dll and
+            VCRUNTIME140_1.dll from Visual Studio $CRT_VER - sits beside each
+            binary. Keep them there: the plugin loads them from its own folder,
+            so no Visual C++ redistributable has to be installed first.
 EOF
 
 cat > "$DIR/README.txt" <<'EOF'
 ErraSynth - installation
 ========================
 
-1. VST3/ErraSynth.vst3  ->  copy to:
+1. VST3\ErraSynth.vst3\  ->  copy the WHOLE folder to:
    C:\Program Files\Common Files\VST3\
+   The folder *is* the plugin. Do not pull the file out of it: it needs its
+   Contents\ folder, and Contents\x86_64-win\Modules\ must stay beside the
+   binary or the factory effects disappear.
 
-2. VST/ErraSynth.dll  ->  copy to your host's VST2 folder
+2. VST\ErraSynth.dll  ->  copy the whole VST\ folder (the dll and its
+   Modules\ together) into a folder your host scans.
    (FL Studio: Options > File settings > add the folder to the
    VST search path, then rescan)
+   VST2 has no standard install location, so this one is the only part you
+   have to place yourself.
 
-3. Standalone/ErraSynth.exe  ->  run from anywhere, double-click to start.
+3. Standalone\ErraSynth.exe  ->  keep the folder together and double-click
+   the exe. It looks for Modules\ beside itself too.
 
-First launch creates your content folders automatically:
-  %APPDATA%\ErraSynth\     machine state (settings, logs)
-  Documents\ErraSynth\     your content (Presets, Wavetables, Skins)
-Saved presets and AI-browsed presets live in Documents\ErraSynth.
+4. MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll  ->  already in place.
+   These are the Visual C++ runtime, and each of the three folders above
+   carries its own copy next to its binary. Leave them there: Windows loads
+   them out of the plugin's own folder, which is what lets this build run on
+   a machine that has never had a Visual C++ redistributable installed.
+   Putting a format folder somewhere on its own - the dll without them, or a
+   VST3 bundle with its Contents\x86_64-win\ emptied out - is the one way to
+   break a copy that otherwise just works.
+
+Updating from an earlier version
+--------------------------------
+Copy to the same destinations and let the files be replaced. Do not remove
+the old one first: there is no uninstall step and no upgrade step, and the
+file names have not changed. Close your DAW before overwriting, or Windows
+will not let go of a plug-in that is currently loaded. Then rescan in the
+host, exactly as after a first install.
+
+Nothing of yours is in these folders, so an update cannot touch your work.
+Documents\ErraSynth and %APPDATA%\ErraSynth are not part of any copy step.
+
+First launch creates your content folders automatically. There is no
+installer step for these - loading the plugin once is enough.
+
+  %APPDATA%\ErraSynth\      machine state: settings, logs. Nothing here is
+                            worth keeping if you move to another machine.
+
+  Documents\ErraSynth\      your content. This is the folder to back up;
+                            it is the only one holding material you made.
+
+    Presets\                your preset library. Scanned recursively, so
+                            subfolders are fine and are shown as part of
+                            the preset name.
+    Wavetables\             wavetables.
+    Modules\                your own DSP effects, one <name>.wasm plus a
+                            same-named <name>.json beside it. Two factory
+                            modules ship in a Modules\ folder next to the
+                            plugin binary; a module of the same name here
+                            takes precedence.
+    Agent\skills\           plain .md files that steer the built-in AI:
+                            your own skills and notes. Edit them in any
+                            text editor; they take effect on the next
+                            message. This folder starts empty on purpose.
+    Generated\              audio the AI wrote for you. Created the first
+                            time it writes any.
+    Skins\                  reserved. Not read by this version yet.
+
+Everything the synth reads or writes for you stays inside those two trees.
 
 Optional: SETUP > LIBRARY lets you point at your Serum 1 / Serum 2 /
 Vital preset folders so the AI page can browse and import from them.
@@ -92,7 +290,92 @@ Vital preset folders so the AI page can browse and import from them.
 AI page (bring your own key): any OpenAI-compatible endpoint works.
 Enter the endpoint / model / API key on the AI tab; keys stay on your
 machine. Everything the AI changes is applied immediately.
+
+
+Licensing
+---------
+ErraSynth is free software under the GNU GPL version 3. It embeds JUCE 8
+(AGPLv3) and is built on a fork of vital (GPLv3), plus the fonts and
+libraries listed in licences/. See:
+  licences/GPLv3.txt      ErraSynth itself
+  licences/NOTICE.md      everything else, component by component
+  SOURCE.md               where the source for this exact build comes from
+Distributing this folder means distributing those licences with it - leave
+the licences/ folder where it is.
 EOF
+
+# ---- SOURCE.md ---------------------------------------------------------------
+# GPLv3 §6 and AGPLv3 both say the recipient of a binary must be able to get the
+# source. Say where, and say honestly what is missing when a bare tarball cannot
+# be rebuilt on its own.
+SOURCE_URL="${ERRA_SOURCE_URL:-}"
+if [ -n "$SOURCE_URL" ]; then
+  SOURCE_HOW="This build was published from $SOURCE_URL. Get the exact revision with:
+
+    git clone $SOURCE_URL
+    git checkout $FULL_HASH"
+else
+  SOURCE_HOW="No public download URL was recorded for this build (pass
+ERRA_SOURCE_URL=<url> to pack-release.sh to embed one next time). If you were
+handed this folder without the source, then whoever gave it to you is required
+by the GPLv3 to make the corresponding source available to you - ask them, or
+use the contact that came with the folder."
+fi
+
+cat > "$DIR/SOURCE.md" <<EOF
+# Source for this build
+
+ErraSynth is GPLv3, and JUCE 8 is AGPLv3. Both licences say that whoever gets
+these binaries must also be able to get the source they were built from. This
+file records which revision this is and how to rebuild it.
+
+## Exact revision
+
+| | |
+|---|---|
+| project | ErraSynth $VERSION |
+| branch | $BRANCH |
+| commit | $FULL_HASH (\`$HASH\`) |
+| built | $BUILD_TIME |
+| interface | $UI_NAME |
+| config | ${BUILD_TYPE:-unknown} (ERRA_SYNTH_OFFICIAL_UI=${UI_RAW:-OFF}) |
+
+## How to get it
+
+$SOURCE_HOW
+
+## What a bare copy of the source still needs
+
+The project's own source is not enough to reproduce these binaries. The build
+also needs the components below, which are deliberately not committed here:
+
+| Component | Why it is missing | Where to get it |
+|---|---|---|
+| vital (engine) | upstream, GPLv3 | the vital project by Matt Tytel, plus \`patches/vital-errasynth.patch\` from this repo (apply with \`scripts/setup-vital.sh\`) |
+| JUCE 8.0.6 | vendored next to the project, not inside it | the JUCE repository, tag 8.0.6 |
+| wasmtime 49.0.1 static lib | \`*.lib\` is gitignored, 84 MB | see \`third_party/wasmtime/README.md\` for the exact upstream zip |
+| VST2 SDK headers | Steinberg forbids redistribution | supply your own; only needed for the VST2 format |
+
+See \`README.md\` in the source tree for the full build instructions.
+EOF
+
+# Optional: attach the project's own source as a tarball. Off by default because
+# it is large and, as the table above says, not sufficient on its own - turning it
+# on is a convenience, not a compliance substitute.
+if [ "${ERRA_RELEASE_SOURCE:-0}" = "1" ]; then
+  mkdir -p "$DIR/source"
+  git -C "$SRC_TREE" archive --format=tar.gz \
+      --prefix="ErraSynth-${HASH}/" -o "$DIR/source/ErraSynth-${HASH}-source.tar.gz" HEAD
+  echo "source archive attached: $(du -h "$DIR/source/ErraSynth-${HASH}-source.tar.gz" | cut -f1)"
+fi
 
 echo "Packed: $DIR"
 ls -lR "$DIR"
+
+if [ -n "$MISSING_LICENCES" ]; then
+  echo
+  echo "*** INCOMPLETE: these licence texts were not found and are NOT in the package:"
+  for m in $MISSING_LICENCES; do echo "      licences/$m"; done
+  echo "    Ship it anyway only if you know why they are absent."
+  exit 2
+fi

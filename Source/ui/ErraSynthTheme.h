@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <string>
 #include "ErraSynthLookAndFeel.h"
+#include "Theme.h"
 
 // ============================================================================
 //  Theme constants for the ErraSynth editor.
@@ -26,30 +27,92 @@ namespace osui
     using oslaf::kTextBg;
     using oslaf::kArcUnselect;
 
-    inline const juce::Colour kPageBg    { 0xff202427 };  // behind the module panels
-    inline const juce::Colour kOffText   { 0xff7b8083 };  // label of a disabled module
-    inline const juce::Colour kDanger    { 0xffff6e6e };
+    inline const ostheme::ThemeColour kPageBg    { ostheme::ColorId::pageBg   };  // behind the module panels
+    inline const ostheme::ThemeColour kOffText   { ostheme::ColorId::offText  };  // label of a disabled module
+    inline const ostheme::ThemeColour kDanger    { ostheme::ColorId::danger   };
+
+    // ---- surfaces and verdicts, promoted from loose literals ----------------
+    //  Every value below used to be a hex literal at its call site. They belong
+    //  here for the same reason the palette above does: a skin has to be able to
+    //  move every pixel from one place, and a colour that is only reachable by
+    //  reading a paint routine is not a colour a theme can name.
+    inline const ostheme::ThemeColour kFieldBg     { ostheme::ColorId::fieldBg     };  // text editors, combo boxes
+    inline const ostheme::ThemeColour kFieldBgDeep { ostheme::ColorId::fieldBgDeep };  // the same, under filled text
+    inline const ostheme::ThemeColour kPlotBg      { ostheme::ColorId::plotBg      };  // under a plot, behind a panel edge
+
+    //  Verdicts. kMinor happens to equal the filter's amber (kAccentFilter.base)
+    //  and is still a separate key on purpose: "mapped, but not the same" is not
+    //  a failure, and a skin that recolours the filter must not recolour a
+    //  severity badge along with it. The two agree today only because the first
+    //  was copied from the second.
+    inline const ostheme::ThemeColour kMinor       { ostheme::ColorId::minor   };  // mapped, but not the same
+    inline const ostheme::ThemeColour kWarning     { ostheme::ColorId::warning };  // works, but not as declared
+    inline const ostheme::ThemeColour kRemove      { ostheme::ColorId::remove  };  // a module mid-teardown
+
+    // ---- the on-screen keyboard --------------------------------------------
+    //  Literal rather than derived from the palette, because a keyboard is not
+    //  the palette: a key is a picture of a piano, and the surrounding furniture
+    //  darkening should not darken the piano with it.
+    inline const ostheme::ThemeColour kKeyWhite    { ostheme::ColorId::keyWhite };
+    inline const ostheme::ThemeColour kKeyBlack    { ostheme::ColorId::keyBlack };
+    inline const ostheme::ThemeColour kKeyLabel    { ostheme::ColorId::keyLabel };
 
     // ---- per-module accents -------------------------------------------------
     //  Keyed by parameter prefix so a control can ask "who do I belong to" and
     //  inherit that module's colour without a second lookup table.
-    struct Accent { juce::Colour base, tip; };
+    //  The members are slot handles, so an accent is part of a skin like every
+    //  other colour - a skin can move the oscillator without touching the panel.
+    struct Accent { ostheme::ThemeColour base, tip; };
 
     inline const Accent kAccentOsc     { oslaf::kOsc,     oslaf::kOsc2     };
     inline const Accent kAccentEnv     { oslaf::kEnv,     oslaf::kEnv2     };
     inline const Accent kAccentFilter  { oslaf::kFilter,  oslaf::kFilter2  };
-    //  juce::Colour's uint32 constructor is explicit, so the hex literals have
-    //  to be wrapped - a brace list alone will not convert.
-    inline const Accent kAccentLfo     { juce::Colour (0xff4dd0e1), juce::Colour (0xff26c6da) };
-    inline const Accent kAccentRandom  { juce::Colour (0xff9ccc65), juce::Colour (0xff7cb342) };
-    inline const Accent kAccentMatrix  { juce::Colour (0xffba68c8), juce::Colour (0xff8e24aa) };
+    inline const Accent kAccentLfo     { ostheme::ThemeColour { ostheme::ColorId::accentLfo    },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentLfo2   } };
+    inline const Accent kAccentRandom  { ostheme::ThemeColour { ostheme::ColorId::accentRandom },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentRandom2} };
+    inline const Accent kAccentMatrix  { ostheme::ThemeColour { ostheme::ColorId::accentMatrix },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentMatrix2} };
     inline const Accent kAccentFx      { oslaf::kFlanger, oslaf::kFlanger2 };
     inline const Accent kAccentReverb  { oslaf::kReverb,  oslaf::kReverb2  };
     inline const Accent kAccentDelay   { oslaf::kDelay,   oslaf::kDelay2   };
-    inline const Accent kAccentDistort { juce::Colour (0xffff8a65), juce::Colour (0xffe64a19) };
-    inline const Accent kAccentEq      { juce::Colour (0xff80cbc4), juce::Colour (0xff00897b) };
-    inline const Accent kAccentComp    { juce::Colour (0xffa1887f), juce::Colour (0xff6d4c41) };
+    inline const Accent kAccentDistort { ostheme::ThemeColour { ostheme::ColorId::accentDistort },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentDistort2} };
+    inline const Accent kAccentEq      { ostheme::ThemeColour { ostheme::ColorId::accentEq     },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentEq2    } };
+    inline const Accent kAccentComp    { ostheme::ThemeColour { ostheme::ColorId::accentComp   },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentComp2  } };
     inline const Accent kAccentVoice   { oslaf::kMaster,  oslaf::kMaster2  };
+
+    //  The "FX" family, split into the four colours upstream never gave it.
+    //
+    //  vital assigns one colour per module *family*, and chorus, flanger,
+    //  phaser and the frequency shifter are one family there - so all four
+    //  arrived as the flanger's yellow, and on the pedal strip that put the
+    //  same #ffd740 on five of the ten cards (the fifth being Filter FX). Five
+    //  cards in one colour is not a subtlety at 16px: the lamp, the name plate,
+    //  the frame and the mix bar all carry it, and the strip stops being
+    //  readable across.
+    //
+    //  Split here rather than inside FxPedals' spec table on purpose: the
+    //  source train (ModuleTrain) and the modulation dots resolve their colour
+    //  through accentForName, so a card-local table would have the same effect
+    //  one colour on the FX page and another in the train. One table, one
+    //  answer. The flanger keeps the family colour, because it is the module
+    //  that colour was taken from.
+    inline const Accent kAccentChorus  { ostheme::ThemeColour { ostheme::ColorId::accentChorus },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentChorus2} };
+    inline const Accent kAccentPhaser  { ostheme::ThemeColour { ostheme::ColorId::accentPhaser },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentPhaser2} };
+    inline const Accent kAccentShift   { ostheme::ThemeColour { ostheme::ColorId::accentShift  },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentShift2 } };
+
+    //  The accent an engine view falls back to when what it draws belongs to no
+    //  module: the wavetable strip drawn above a page, and the source chip of a
+    //  modulation source outside the four named families (LFO / ENV / RND /
+    //  MACRO). There is no module for a skin to key it to, so it gets its own.
+    inline const Accent kAccentEngine  { ostheme::ThemeColour { ostheme::ColorId::accentEngine },
+                                         ostheme::ThemeColour { ostheme::ColorId::accentEngine2} };
 
     // Resolve a control name to its module accent. Longest prefix wins, so
     // "filter_fx_..." does not get caught by "filter_".
@@ -65,9 +128,14 @@ namespace osui
             { "lfo_",        kAccentLfo     },
             { "random_",     kAccentRandom  },
             { "modulation_", kAccentMatrix  },
-            { "chorus_",     kAccentFx      },
+            { "chorus_",     kAccentChorus  },
             { "flanger_",    kAccentFx      },
-            { "phaser_",     kAccentFx      },
+            { "phaser_",     kAccentPhaser  },
+            //  Was missing from this table until 2026-10-07, and the fallback
+            //  below is silent: the frequency shifter's source chip and its
+            //  modulation dots were drawn in the *oscillator's* teal. Adding the
+            //  row is the whole fix - the longest-prefix rule then does the rest.
+            { "frequency_shifter_", kAccentShift },
             { "reverb_",     kAccentReverb  },
             { "delay_",      kAccentDelay   },
             { "distortion_", kAccentDistort },
@@ -129,7 +197,14 @@ namespace osui
         //  Money is the only reason these numbers are these numbers. Every pixel
         //  the dock takes comes off the pages, and a page needs ~350px under its
         //  view row before the densest module has to scroll.
-        constexpr int kDockHeaderH     = 14;
+        //  No kDockHeaderH here. The dock used to carry a 14px header row with
+        //  its own name on it ("MOD SOURCES") and a line of drag instructions;
+        //  both were read once and never again, and the 14px came off the blocks
+        //  on every frame. The header is gone, so the constant is gone with it -
+        //  leaving it behind as an unused 14 would be a number the next reader
+        //  has to prove is dead. The money argument above still governs what is
+        //  left: kDockHeight is 14 smaller than it was, and those 14px go back
+        //  to the pages.
         constexpr int kDockPad         = 6;
         constexpr int kDockGap         = 5;
 
@@ -152,7 +227,7 @@ namespace osui
         constexpr int kDockChipH       = 26;   // the MACRO / PERF strip
         constexpr int kDockChipGap     = 3;
 
-        constexpr int kDockHeight  = kDockBlockPad + kDockHeaderH + kDockBlockH
+        constexpr int kDockHeight  = kDockBlockPad + kDockBlockH
                                    + kDockBlockGap + kDockChipH + kDockBlockPad;
 
         // ---- a module page with a pinned view row ---------------------------
@@ -178,6 +253,13 @@ namespace osui
         // controls have 48px, so a short panel degrades instead of overflowing.
         constexpr int kWaveView      = 64;   // oscillator wavetable
         constexpr int kSampleView    = 58;   // noise/sample waveform
+        // How wide the sample page puts its picture. That page is the one place
+        // the waveform gets a column of its own instead of a strip above the
+        // controls (see ParamPanel::HeaderSide), and the width is the page's
+        // decision: the three groups beside it need about 390 to keep PLAYBACK's
+        // four switches on one line, so the rest of the content's 1017 goes to
+        // the picture.
+        constexpr int kSamplePictureW = 620;
         constexpr int kShapeView     = 46;   // LFO / envelope shape
 
         // Preferred knob diameter. This is not a free parameter: it is what the
@@ -235,12 +317,14 @@ namespace osui
         //
         //  Where 310.5 comes from, for the densest things that have to fit:
         //
-        //    OSC train   name 26 + gap 3+4 + pad 2+2 + picture 104 + gap 3
-        //                + input chips 16 + gap 3 + chips 24 + gap 3
-        //                + secondary row 38 + gap 3 + primary row 46   = 277
-        //                (picture 104 = 3 + 17+2+11 + 2%2.0 -3 rounding + 70 plot
-        //                 + 1+12+1 of frame bar + 3 margin; 70 is the cap at the
-        //                 widest column, and the cap is what a column can reach)
+        //    OSC train   name 26 + gap 3+4 + pad 2+2 + picture 123 + gap 3
+        //                + chips 24 + gap 3
+        //                + secondary row 38 + gap 3 + primary row 46   = 314
+        //                (picture 123 = 3 + 17+2+11 + 2%2.0 -3 rounding + 89 plot
+        //                 + 1+12+1 of frame bar + 3 margin; the plot grew from 70
+        //                 to 89 when the filter's private 16px routing row went
+        //                 back into the strip band every column shares, and the
+        //                 cap is what a column can reach at the widest column)
         //    FX page     header 22 + row of 2 view cells 140 + gap 6
         //                + panel header 22 + MIX header 12 + knobs 67   = 269
         //    MATRIX page header 20 + 7 real rows of 34 + padding 4       = 262

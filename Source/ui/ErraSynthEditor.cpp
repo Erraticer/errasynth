@@ -1,8 +1,14 @@
 #include "ErraSynthEditor.h"
+#include "../ErraTrace.h"           // which teardown step froze the host
+#include <cmath>
 #include "AiPage.h"
 #include "FxPedals.h"
 #include "ImportReport.h"
+#include "ModDrag.h"                // osui::moddrag::trace - the drag trail, and the mascot's
+#include "RecordingPage.h"          // the REC tab: the synth's own output, captured and edited
 #include "UserModulesPage.h"
+#include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
+#include "WavetableEditorPage.h"      // O-1d: the page a double click opens
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
 // ============================================================================
@@ -10,17 +16,530 @@
 // ============================================================================
 namespace osui
 {
+    // ========================================================================
+    //  The mascot
+    // ========================================================================
+    namespace
+    {
+        constexpr int kMascotSize = 120;    // the window, square
+        constexpr int kCloseBox   = 16;     // the x, top-right, hover only
+        constexpr int kBpmStrip   = 20;     // the readout along the bottom
+        // Item ids in the mascot's right-click menu. 1 and 2 are the two commands
+        // this menu shipped with; the character list starts well clear of them
+        // because its ids are an index plus this base.
+        constexpr int kCharacterItemBase = 100;
+
+        // Where a window with no remembered place goes: inside the bottom-right
+        // of the primary display, clear of the taskbar and inset from the corner
+        // so it does not look glued to the edge of the screen.
+        juce::Rectangle<int> defaultMascotBounds (int size)
+        {
+            const auto* primary = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+            const auto area = primary != nullptr ? primary->userArea
+                                                 : juce::Rectangle<int> (0, 0, 1280, 720);
+            return { area.getRight() - size - 32, area.getBottom() - size - 48, size, size };
+        }
+    }
+
+    MascotBody::MascotBody (ErraSynthAudioProcessor& proc) : proc_ (proc)
+    {
+        // Nothing in this window ever wants the keyboard: a plugin window that
+        // takes focus while someone is playing a MIDI keyboard swallows the
+        // notes they are playing, and this one is up the entire time.
+        setWantsKeyboardFocus (false);
+
+        // The character the user last chose.  A name that is no longer on disk
+        // is not an error here either: loadCharacter leaves the pack empty and
+        // the built-in drawing covers for it, which is the right answer for a
+        // folder someone deleted between two sessions.
+        loadCharacter (osui::UiSettings::get().mascotName());
+
+        startTimerHz (30);
+    }
+
+    MascotBody::~MascotBody()
+    {
+        stopTimer();
+    }
+
+    juce::Rectangle<int> MascotBody::closeButtonArea() const
+    {
+        return { getWidth() - kCloseBox - 5, 5, kCloseBox, kCloseBox };
+    }
+
+    //  Points the window at a character.  Deliberately silent about a name with
+    //  no folder: "Default" with nothing on disk is a legal state - it means the
+    //  built-in drawing - and the pack the user last picked can be deleted
+    //  between two sessions without either of those being a problem to report.
+    void MascotBody::loadCharacter (const juce::String& name)
+    {
+        pack_ = osui::mascot::Pack();
+        packError_.clear();
+
+        const juce::File dir =
+            ErraSynthAudioProcessor::erraSynthMascotsDir().getChildFile (name);
+
+        if (! dir.isDirectory())
+            return;
+
+        if (! osui::mascot::loadPack (dir, pack_))
+            packError_ = pack_.error;
+    }
+
+    void MascotBody::selectCharacter (const juce::String& name)
+    {
+        if (name.isEmpty())
+            return;
+
+        osui::UiSettings::get().setMascotName (name);
+        loadCharacter (name);
+        repaint();
+
+        //  A pack that is there but will not load gets said out loud rather than
+        //  silently drawn as the built-in character: "I picked mine and nothing
+        //  happened" is the one outcome that tells the author nothing about what
+        //  is wrong with their folder.
+        if (packError_.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                    "Character: " + name,
+                                                    packError_, "OK", this);
+    }
+
+    void MascotBody::timerCallback()
+    {
+        // The host's song position in quarter notes. A stopped host keeps
+        // reporting the same number, so "did this number move since the last
+        // tick" is the playing test - and the only one that works whether or not
+        // the host bothers to expose a flag saying so.
+        const double ppq = proc_.uiPpq();
+
+        if (std::abs (ppq - lastPpq_) > 1.0e-9)
+        {
+            moving_ = true;
+            lastPpq_ = ppq;
+            // fmod of the host's own position, not a counter incremented here.
+            // A counter drifts away from the music within a bar and no amount
+            // of tuning brings it back, because the host is the one keeping
+            // time and the host is what moves.
+            beatPhase_ = ppq - std::floor (ppq);
+        }
+        else
+        {
+            moving_ = false;
+            // Free-running while stopped, and deliberately not tied to the bpm:
+            // with the transport stopped there is no beat to be on, and a breath
+            // locked to a stopped clock would read as broken rather than idle.
+            // The period comes from the pack (2.6 s when it does not say, or
+            // when there is no pack) - it is a property of the animation, not of
+            // this window.
+            idlePhase_ = std::fmod (idlePhase_ + 1.0 / 30.0 / pack_.idleLoopSeconds(), 1.0);
+        }
+
+        // A screenshot can only say where the character is. It cannot say which
+        // beat that was or whether the host had anything to do with it - and
+        // "it moved" and "it moved to the host's beat" are different claims.
+        // So the mascot writes down the beat it believes it is on, and the
+        // number that beat was read from. One line every half second, and one
+        // immediately whenever the state flips, because "it stopped following
+        // the host" is the event worth having and a fixed cadence would date it
+        // only to the nearest half second.
+        if (moving_ != lastMoving_ || beatTicks_++ % 15 == 0)
+            osui::moddrag::trace ("mascot beat ppq " + juce::String (ppq, 4)
+                                  + "  phase " + juce::String (beatPhase_, 3)
+                                  + "  moving " + juce::String (moving_ ? 1 : 0)
+                                  + "  bpm " + juce::String (proc_.uiBpm(), 2)
+                                  // A timestamp, because the alternative is
+                                  // deriving the rate from the tick cadence -
+                                  // and a JUCE timer is not a clock, so that
+                                  // derivation was off by ~5% and looked like
+                                  // the tempo was wrong when it was not.
+                                  + "  ms " + juce::String (juce::Time::getMillisecondCounterHiRes(), 1));
+
+        lastMoving_ = moving_;
+
+        repaint();
+    }
+
+    void MascotBody::paint (juce::Graphics& g)
+    {
+        const auto card = getLocalBounds().toFloat().reduced (0.5f);
+
+        // An opaque rounded panel rather than a transparent window. A see-through
+        // top-level window has to have its alpha arranged with the peer, and that
+        // is a cost on every repaint - which for a window that is up all the time
+        // is a permanent tax. The character also needs something to be seen
+        // against.
+        g.setColour (osui::kWidgetBg);
+        g.fillRoundedRectangle (card, 10.0f);
+        g.setColour (osui::kBody.withAlpha (0.4f));
+        g.drawRoundedRectangle (card, 10.0f, 1.0f);
+
+        auto stage = getLocalBounds().reduced (6, 6);
+        auto readout = stage.removeFromBottom (kBpmStrip);
+
+        // The character: the user's frames when there is a pack, and the
+        // built-in drawing when there is not.  Since the shipped character is
+        // seeded as a pack on first run, the vector branch is the one that runs
+        // when a pack is missing, unreadable, or the whole Mascots folder has
+        // been emptied - which is why it is kept rather than deleted: a window
+        // with nothing in it reads as a crash, and this reads as the character
+        // the plugin shipped with.
+        if (pack_.isValid())
+            paintPack (g, stage);
+        else
+            paintVector (g, stage);
+
+        // The readout. It is here because "the synth can read the host's tempo"
+        // is otherwise a claim rather than an observation - this makes it a
+        // number you can watch move when you drag the tempo in the host.
+        const double bpm = proc_.uiBpm();
+        g.setColour (osui::kBody.withAlpha (0.7f));
+        g.setFont (osui::labelFont (10.5f));
+        g.drawText (bpm > 0.0 ? juce::String (bpm, 1) + " BPM" : juce::String ("no host"),
+                    readout, juce::Justification::centred);
+
+        // The close affordance, and only while the pointer is in the window: a
+        // permanent x on a character would make it a dialog about a character.
+        if (closeHot_)
+        {
+            const auto box = closeButtonArea().toFloat();
+            g.setColour (osui::kPageBg.withAlpha (0.85f));
+            g.fillRoundedRectangle (box, 4.0f);
+            g.setColour (osui::kBody);
+            g.drawLine (box.getX() + 5.0f, box.getY() + 5.0f,
+                        box.getRight() - 5.0f, box.getBottom() - 5.0f, 1.5f);
+            g.drawLine (box.getRight() - 5.0f, box.getY() + 5.0f,
+                        box.getX() + 5.0f, box.getBottom() - 5.0f, 1.5f);
+        }
+    }
+
+    //  The user's frames.  Nothing here moves, scales or deforms the picture: it
+    //  picks one and draws it.  The jump, the squash and the blink are all in
+    //  the frames, which is the point of the format - an engine that animated as
+    //  well would be animating twice (docs/MASCOT_FORMAT.md 8).
+    void MascotBody::paintPack (juce::Graphics& g, juce::Rectangle<int> stage)
+    {
+        const auto state = moving_ ? osui::mascot::State::active
+                                   : osui::mascot::State::idle;
+        const auto& clip = pack_.clipFor (state);
+
+        if (clip.isEmpty())
+            return;
+
+        const int idx = pack_.frameIndexFor (state, moving_ ? beatPhase_ : idlePhase_);
+
+        //  Centred rather than stretched: a frame is drawn at the aspect its
+        //  author made it at, so a canvas that is not exactly this window's
+        //  108x88 is letterboxed instead of squashed.  The canvas still decides
+        //  how much of the stage the character fills, because the frames are
+        //  sized against it.
+        g.drawImage (clip.frames.getReference (idx), stage.toFloat(),
+                     juce::RectanglePlacement::centred);
+    }
+
+    //  The built-in character, kept as the fallback.  This is the drawing the
+    //  plugin shipped before a character could be a folder, and its motion is
+    //  what the Default pack was baked from
+    //  (ErraSynthAudioProcessor::ensureFactoryMascot) - the two look the same on
+    //  purpose.
+    void MascotBody::paintVector (juce::Graphics& g, juce::Rectangle<int> stage)
+    {
+        // One beat of sine: zero at the beat itself and one halfway through.
+        // That is the shape of a step - down on the beat, up between beats.
+        const float hop = moving_
+                            ? std::sin ((float) beatPhase_ * juce::MathConstants<float>::pi)
+                            : 0.0f;
+        // A stopped window still breathes, slowly, so it does not read as frozen
+        // - which on a plugin usually means crashed.
+        const float breath = moving_
+                                ? 1.0f
+                                : 1.0f + 0.035f * std::sin ((float) idlePhase_
+                                                            * juce::MathConstants<float>::twoPi);
+
+        // Squash and stretch, keeping the volume roughly: shorter means wider.
+        const float bodyW  = (float) stage.getWidth()  * 0.42f * (1.0f + 0.16f * (1.0f - hop));
+        const float bodyH  = (float) stage.getHeight() * 0.46f * (0.86f + 0.20f * hop) * breath;
+        const float cx     = (float) stage.getCentreX();
+        const float ground = (float) stage.getBottom() - 5.0f;
+        const float lift   = hop * 10.0f;
+
+        // Feet first, so the body sits on them rather than over them.
+        g.setColour (osui::kAccentVoice.base.withAlpha (0.7f));
+        {
+            const float footW = bodyW * 0.26f;
+            const float footY = ground - lift - 2.5f;
+            g.fillRoundedRectangle (cx - bodyW * 0.30f - footW * 0.5f, footY, footW, 3.5f, 1.75f);
+            g.fillRoundedRectangle (cx + bodyW * 0.30f - footW * 0.5f, footY, footW, 3.5f, 1.75f);
+        }
+
+        const juce::Rectangle<float> body (cx - bodyW * 0.5f,
+                                           ground - lift - bodyH - 4.0f,
+                                           bodyW, bodyH);
+        g.setColour (osui::kAccentVoice.base);
+        g.fillRoundedRectangle (body, bodyW * 0.34f);
+
+        // The only expression there is: the eyes close as it lands, so a running
+        // window and a stopped one are two different pictures.
+        const float eyeW = bodyW * 0.17f;
+        const float eyeH = bodyH * (moving_ ? (0.09f + 0.17f * (1.0f - hop)) : 0.19f);
+        const float eyeY = body.getY() + bodyH * 0.30f;
+        g.setColour (osui::kPageBg);
+        g.fillRoundedRectangle (cx - bodyW * 0.20f - eyeW * 0.5f, eyeY, eyeW, eyeH, eyeW * 0.5f);
+        g.fillRoundedRectangle (cx + bodyW * 0.20f - eyeW * 0.5f, eyeY, eyeW, eyeH, eyeW * 0.5f);
+    }
+
+    void MascotBody::mouseDown (const juce::MouseEvent& e)
+    {
+        if (e.mods.isPopupMenu())
+            return;                     // the menu opens on mouse-up
+
+        if (closeHot_ && closeButtonArea().contains (e.getPosition()))
+        {
+            osui::moddrag::trace ("mascot close click pt " + juce::String (e.getPosition().x) + " "
+                         + juce::String (e.getPosition().y));
+            if (onCloseRequest != nullptr)
+                onCloseRequest();
+            return;
+        }
+
+        // Screen coordinates, not local ones. The window moves under the pointer
+        // while it is being dragged, so a local offset would be measured from a
+        // different origin every frame and the window would run away from the
+        // cursor. Screen coordinates are the one frame of reference that does
+        // not move.
+        dragFrom_ = e.getScreenPosition();
+        if (auto* top = getTopLevelComponent())
+            windowAt_ = top->getPosition();
+    }
+
+    void MascotBody::mouseDrag (const juce::MouseEvent& e)
+    {
+        if (e.mods.isPopupMenu())
+            return;
+
+        if (auto* top = getTopLevelComponent())
+            top->setTopLeftPosition (windowAt_ + (e.getScreenPosition() - dragFrom_));
+    }
+
+    void MascotBody::mouseUp (const juce::MouseEvent& e)
+    {
+        if (e.mods.isPopupMenu())
+        {
+            // The way back from a window dragged somewhere out of reach. It
+            // belongs on the window itself rather than in a preference, because
+            // the moment you need it is the moment you cannot reach the thing it
+            // would move.
+            juce::PopupMenu menu;
+            menu.addItem (1, "Put it back");
+
+            // The list is read off disk every time the menu opens, so a folder
+            // dropped in while the plugin is running appears without a restart -
+            // the same rule the skin menu follows, and cheaper here, because
+            // nothing has to be rebuilt to apply the choice.
+            //
+            // The names are *captured* rather than re-listed in the callback: the
+            // folder can change between opening the menu and clicking an item,
+            // and an index into a list that moved is a click on the wrong
+            // character.
+            const auto names = osui::mascot::packNames (
+                                   ErraSynthAudioProcessor::erraSynthMascotsDir());
+            const auto current = osui::UiSettings::get().mascotName();
+
+            juce::PopupMenu characters;
+
+            for (int i = 0; i < names.size(); ++i)
+                characters.addItem (kCharacterItemBase + i, names[i], true,
+                                    names[i] == current);
+
+            menu.addSubMenu ("Character", characters);
+            menu.addItem (2, "Hide the mascot");
+
+            juce::Component::SafePointer<MascotBody> safe (this);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                                [safe, names] (int result)
+                                {
+                                    if (safe == nullptr)
+                                        return;
+
+                                    if (result == 1)
+                                    {
+                                        if (safe->onResetPosition != nullptr)
+                                            safe->onResetPosition();
+                                    }
+                                    else if (result == 2)
+                                    {
+                                        if (safe->onCloseRequest != nullptr)
+                                            safe->onCloseRequest();
+                                    }
+                                    else if (result >= kCharacterItemBase)
+                                    {
+                                        const int idx = result - kCharacterItemBase;
+
+                                        if (idx >= 0 && idx < names.size())
+                                            safe->selectCharacter (names[idx]);
+                                    }
+                                });
+            return;
+        }
+
+        // Once per drag rather than once per frame: moved() fires on every frame
+        // of a drag and each one would rewrite settings.json.
+        if (auto* window = dynamic_cast<MascotWindow*> (getTopLevelComponent()))
+            window->savePosition();
+    }
+
+    void MascotBody::mouseMove (const juce::MouseEvent& e)
+    {
+        const bool wasHot = closeHot_;
+        const bool hot = closeButtonArea().contains (e.getPosition());
+
+        if (hot != closeHot_)
+        {
+            closeHot_ = hot;
+            repaint();
+        }
+
+        // The x only exists while the pointer is in the window, and "it never
+        // appears" has three causes a screenshot cannot tell apart: the move
+        // never arrived, it arrived at another point, or it arrived here and the
+        // hit test said no. Only the last of those is a bug in the hit test, so
+        // the trail has to carry the misses too - logging only the hits omits
+        // exactly the two cases worth looking at. Bounded, and with
+        // ERRA_SYNTH_TRACE_DRAG unset none of it runs.
+        if (hot != wasHot || movesLogged_++ < 24)
+            osui::moddrag::trace ("mascot move pt "
+                                  + juce::String (e.getPosition().x) + " "
+                                  + juce::String (e.getPosition().y)
+                                  + "  box " + closeButtonArea().toString()
+                                  + "  hot " + juce::String (hot ? 1 : 0));
+    }
+
+    void MascotBody::mouseEnter (const juce::MouseEvent& e)
+    {
+        osui::moddrag::trace ("mascot enter pt " + juce::String (e.getPosition().x) + " "
+                     + juce::String (e.getPosition().y) + "  size "
+                     + juce::String (getWidth()) + "x" + juce::String (getHeight())
+                     + "  box " + closeButtonArea().toString());
+    }
+
+    void MascotBody::mouseExit (const juce::MouseEvent&)
+    {
+        osui::moddrag::trace ("mascot exit");
+
+        if (closeHot_)
+        {
+            closeHot_ = false;
+            repaint();
+        }
+    }
+
+    juce::Rectangle<int> MascotWindow::restoredBounds (int size)
+    {
+        const int x = osui::UiSettings::get().mascotX();
+        const int y = osui::UiSettings::get().mascotY();
+
+        if (x >= 0 && y >= 0)
+        {
+            const juce::Rectangle<int> remembered (x, y, size, size);
+
+            // A remembered position is only usable if it still lands on a screen
+            // that is plugged in. Undocking a laptop, or unplugging the second
+            // display, would otherwise park the window somewhere no user can
+            // reach - and a window with no title bar cannot be dragged back, so
+            // it would be gone for good rather than merely misplaced.
+            const auto* display = juce::Desktop::getInstance().getDisplays()
+                                      .getDisplayForRect (remembered);
+            if (display != nullptr)
+            {
+                const auto visible = display->userArea.getIntersection (remembered);
+                if (visible.getWidth() >= 48 && visible.getHeight() >= 48)
+                    return remembered;
+            }
+        }
+
+        return defaultMascotBounds (size);
+    }
+
+    MascotWindow::MascotWindow (ErraSynthAudioProcessor& proc)
+        // Four arguments, not five: this JUCE's DocumentWindow has no
+        // nativeTitleBar parameter, and it does not need one - the title bar is
+        // taken off below, and the window is the same either way.
+        : juce::DocumentWindow ("ErraSynth Mascot",
+                                juce::Colours::transparentBlack,
+                                0,        // no title bar buttons
+                                true)     // add it to the desktop
+    {
+        // A bare window: no title bar to drag, no buttons to close. Both are
+        // rebuilt inside the body, because the frame is not what this window is
+        // for - it is a character sitting on the desktop, and a title bar would
+        // make it a dialog about a character.
+        setTitleBarHeight (0);
+        setResizable (false, false);
+        setOpaque (true);
+        setWantsKeyboardFocus (false);
+
+        body_ = new MascotBody (proc);
+        body_->onCloseRequest  = [this] { if (onCloseRequest != nullptr) onCloseRequest(); };
+        body_->onResetPosition = [this]
+        {
+            setBounds (defaultMascotBounds (kMascotSize));
+            savePosition();
+        };
+        setContentOwned (body_, false);
+
+        setBounds (restoredBounds (kMascotSize));
+
+        // Over everything, the host's own window included. That is the whole
+        // difference between this and an overlay: an overlay is inside the
+        // editor and goes behind the moment the editor does.
+        setAlwaysOnTop (true);
+        setVisible (true);
+    }
+
+    MascotWindow::~MascotWindow()
+    {
+        // The last chance to remember where it was: the host can tear the editor
+        // down without the user having dragged the window again since the last
+        // time it was written.
+        savePosition();
+    }
+
+    void MascotWindow::closeButtonPressed()
+    {
+        // Ask the owner; do not delete. A window that deleted itself here would
+        // be a second deletion path, and the unique_ptr holding it would free
+        // the same object a moment later.
+        if (onCloseRequest != nullptr)
+            onCloseRequest();
+    }
+
+    void MascotWindow::savePosition() const
+    {
+        osui::UiSettings::get().setMascotPos (getX(), getY());
+    }
+
+    // ========================================================================
+    //  PresetBar
+    // ========================================================================
+    // The face of every bar button. Two classes in this file build a toolbar
+    // button (PresetBar, SettingsOverlay) and both need the same answer, and it
+    // is the one colour here that no slot can describe: the two styles fill a
+    // button differently, so which slot is live is a property of the *style*
+    // rather than of a widget. Hence a function, not a slot record.
+    static juce::Colour barButtonFace()
+    {
+        return neu::on() ? juce::Colour (osui::kWidgetBg) : juce::Colour (osui::kHeadingBg);
+    }
+
     PresetBar::PresetBar (ErraSynthAudioProcessor& proc) : proc_ (proc)
     {
-        import_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
-        import_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        ostheme::skinColour (import_, juce::TextButton::textColourOffId, osui::kHeadingText);
         import_.onClick = [this] { if (onImport != nullptr) onImport(); };
         addAndMakeVisible (import_);
 
         // SAVE writes the live state; the popup picks the format. Serum (.fxp)
         // is the hand-assembled writer - see ErraSynthAudioProcessor::savePreset.
-        save_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
-        save_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        ostheme::skinColour (save_, juce::TextButton::textColourOffId, osui::kHeadingText);
         save_.onClick = [this] { showSaveMenu(); };
         addAndMakeVisible (save_);
 
@@ -28,19 +547,58 @@ namespace osui
         // to. It sits with the other bar buttons rather than on any page,
         // because voice management, routing and output are not about one page
         // - they are the patch as a whole.
-        setup_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
-        setup_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        ostheme::skinColour (setup_, juce::TextButton::textColourOffId, osui::kHeadingText);
         setup_.onClick = [this] { if (onSetup != nullptr) onSetup(); };
         addAndMakeVisible (setup_);
+
+        // The mascot switch. It sits with the other bar buttons because the
+        // window it controls is not on any page - it is not even in this editor
+        // - so there is nowhere inside the pages for a control over it to live.
+        ostheme::skinColour (mascot_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        mascot_.onClick = [this] { if (onMascot != nullptr) onMascot(); };
+        addAndMakeVisible (mascot_);
+
+        // The editor's own size. On the bar rather than in SETUP because a user
+        // who cannot read this window is not going to find it inside a window
+        // they cannot read, and its text carries the current step so the answer
+        // is visible without opening the menu. The steps themselves - and why
+        // they are steps - are in UiSettings.h.
+        ostheme::skinColour (size_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        size_.onClick = [this] { showSizeMenu(); };
+        addAndMakeVisible (size_);
+        updateSizeButton();
+
+        // The skin picker, beside SIZE for the same reason SIZE is on the bar at
+        // all: it is about the window rather than about the patch.
+        //
+        // It is deliberately 60px and labelled with the word alone. The bar has
+        // no room to spare at this end - the preset name and the status text both
+        // keep widths they were given on purpose - so a button that also printed
+        // the skin's name would be a button that narrowed the preset name. See
+        // the note on its setBounds: measured, not assumed.
+        //
+        // Changing it does not repaint the window. A skin is read while the
+        // editor is built - the bar's buttons and the LookAndFeel each resolve
+        // their colours once, at construction - so the honest answer is to say
+        // "reopen", rather than to repaint half the window in the new skin and
+        // call that live. That sentence is in the tooltip and in the dialog.
+        ostheme::skinColour (skin_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        skin_.onClick = [this] { showSkinMenu(); };
+        addAndMakeVisible (skin_);
+        updateSkinButton();
 
         // prev/next walk the same list the browser shows, the way a hardware
         // unit's patch buttons behave: next from the last patch wraps to the
         // first, and an unknown current patch starts the walk at an end.
+        //
+        // They sit tight against the preset field rather than out at the right
+        // end of the bar where they used to. Two arrows a quarter of a bar away
+        // from any name do not read as "step through these"; against the field
+        // they do, and the field is what they act on.
         for (auto* b : { &prev_, &next_ })
         {
-            b->setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
             b->setColour (juce::TextButton::textColourOffId,
-                          osui::kBodyText.withAlpha (0.85f));
+                          osui::kHeadingText.withAlpha (0.85f));
             addAndMakeVisible (*b);
         }
         prev_.onClick = [this] { stepPreset (-1); };
@@ -49,28 +607,49 @@ namespace osui
         // Sits next to IMPORT because it is about the last import, and it is on
         // the bar rather than on a tab because a preset that lost half its
         // modulation should be able to say so wherever you happen to be.
-        report_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
-        report_.setColour (juce::TextButton::textColourOffId,
-                           osui::kBodyText.withAlpha (0.8f));
+        ostheme::skinColour (report_, juce::TextButton::textColourOffId, osui::kBodyText, 0.8f);
         report_.onClick = [this] { if (onReport != nullptr) onReport(); };
         addAndMakeVisible (report_);
 
+        // The faces last, once, for every button on the bar: they are the one
+        // colour here that no slot can record (see barButtonFace), so they are
+        // produced in one place rather than restated per button - and the same
+        // call is what refreshSkinColours() makes when the table changes.
+        applyButtonFaces();
+
+        // The name is the browser's handle, so it takes the click - and the
+        // field around it is drawn by paint() rather than by the label, the way
+        // the reference synths draw theirs. It was a bare label before, which is
+        // the same pixels as a caption: nothing on screen said it could be
+        // clicked (reported 2026-10-08).
+        //
+        // The label covers the whole field, not just the text, so the chevron at
+        // the right end is clickable too - that is where a user reaches for a
+        // dropdown. The padding the field needs is therefore a border on the
+        // label rather than a smaller set of bounds. BorderSize is
+        // (top, left, bottom, right): 16 on the right is the chevron's room.
         preset_.setFont (osui::valueFont (13.0f));
-        preset_.setColour (juce::Label::textColourId, osui::kHeadingText);
-        preset_.setMinimumHorizontalScale (0.6f);
-        // The name is the browser's handle, so it takes the click. A button
-        // would fight the label look; a listener keeps the text style.
+        ostheme::skinColour (preset_, juce::Label::textColourId, osui::kHeadingText);
+        // Was 0.6, squeezed to fit the status text next to it - which no longer
+        // spells out the file name as well, so the name does not have to be
+        // squashed to make room for it.
+        preset_.setMinimumHorizontalScale (0.8f);
+        preset_.setBorderSize (juce::BorderSize<int> (0, 8, 0, 16));
+        preset_.setTooltip ("Preset: click to browse the library; the arrows step through it");
         preset_.setInterceptsMouseClicks (true, false);
         preset_.addMouseListener (this, false);
         addAndMakeVisible (preset_);
 
         status_.setFont (osui::labelFont (11.5f));
-        status_.setMinimumHorizontalScale (0.6f);
+        // Was 0.6 because the line used to carry the file name as well as the
+        // import's damage. Without the name it is short enough to read at a
+        // normal squeeze, which is also why it stopped looking squashed.
+        status_.setMinimumHorizontalScale (0.8f);
         addAndMakeVisible (status_);
 
         port_.setFont (osui::labelFont (11.0f));
         port_.setJustificationType (juce::Justification::centredRight);
-        port_.setColour (juce::Label::textColourId, osui::kAccentVoice.base.withAlpha (0.9f));
+        ostheme::skinColour (port_, juce::Label::textColourId, osui::kAccentVoice.base, 0.9f);
         addAndMakeVisible (port_);
 
         refresh();
@@ -126,27 +705,53 @@ namespace osui
             showBrowser();
     }
 
-    std::vector<juce::File> PresetBar::scanPresets() const
+    // The field's own hover. A juce::Button would do this for itself, but the
+    // name has to keep the label's text style, so the box behind it is ours to
+    // draw and its two states are ours to track.
+    //
+    // These arrive here because preset_ is registered as a mouse listener (see
+    // the constructor), which forwards enter/exit as well as clicks - so each
+    // one has to ask which component it came from. Only the field lights up:
+    // hovering the arrows is the arrows' own business.
+    void PresetBar::mouseEnter (const juce::MouseEvent& e)
     {
-        juce::Array<juce::File> found;
-        proc_.lastPresetDir.findChildFiles (found, juce::File::findFiles, false,
-                                            "*.fxp;*.SerumPreset;*.vital;*.errasynth");
-
-        std::vector<juce::File> out;
-        out.reserve ((size_t) found.size());
-        for (const auto& f : found)
-            out.push_back (f);
-        std::sort (out.begin(), out.end(),
-                   [] (const juce::File& a, const juce::File& b)
-                   { return a.getFileName().compareNatural (b.getFileName()) < 0; });
-        return out;
+        if (e.eventComponent == &preset_ && ! presetHover_)
+        {
+            presetHover_ = true;
+            repaint (presetField_);
+        }
     }
 
-    static int presetIndexOf (const std::vector<juce::File>& list, const juce::String& name)
+    void PresetBar::mouseExit (const juce::MouseEvent& e)
     {
+        if (e.eventComponent == &preset_ && presetHover_)
+        {
+            presetHover_ = false;
+            repaint (presetField_);
+        }
+    }
+
+    std::vector<ErraSynthAudioProcessor::PresetEntry> PresetBar::scanPresets() const
+    {
+        // The library, not "wherever the last save or load happened to be".
+        // This list has to be the one the AI's `preset list` sees, and it has to
+        // survive the user opening a preset from outside the library - which
+        // used to move lastPresetDir and silently empty the browser.
+        return ErraSynthAudioProcessor::scanPresetLibrary();
+    }
+
+    static int presetIndexOf (const std::vector<ErraSynthAudioProcessor::PresetEntry>& list,
+                              const juce::String& name)
+    {
+        // The engine's preset name is usually the bare file name while the
+        // library names a preset "Serum 2/Bass", so accept either - otherwise the
+        // current entry loses its tick after every load.
         for (int i = 0; i < (int) list.size(); ++i)
-            if (list[(size_t) i].getFileNameWithoutExtension() == name)
+        {
+            const auto& e = list[(size_t) i];
+            if (e.name == name || e.file.getFileNameWithoutExtension() == name)
                 return i;
+        }
         return -1;
     }
 
@@ -161,38 +766,161 @@ namespace osui
         const int next = idx < 0
             ? (delta > 0 ? 0 : count - 1)
             : (idx + delta + count) % count;
-        proc_.importPreset (list[(size_t) next]);
+        proc_.importPreset (list[(size_t) next].file);
         refresh();
     }
 
+    // What a menu item says.  A display name is the root, the path within it and
+    // the name joined by '/', so the item itself wants only the last piece - the
+    // folder is either the submenu above it or the root heading.
+    static juce::String presetLeafName (const juce::String& displayName)
+    {
+        const int slash = displayName.lastIndexOfChar ('/');
+        return slash < 0 ? displayName : displayName.substring (slash + 1);
+    }
+
+    // The folder a preset sits in, within its root, as components.
+    static juce::StringArray presetFolderParts (const juce::String& relPath)
+    {
+        const int slash = relPath.lastIndexOfChar ('/');
+        return juce::StringArray::fromTokens (
+            slash < 0 ? juce::String() : relPath.substring (0, slash), "/", "");
+    }
+
+    // The browser's one non-preset item.  Negative so it can never collide with
+    // the "index into the list + 1" that preset items use.
+    static const int kLibrarySettingsItem = -1;
+
     void PresetBar::showBrowser()
     {
-        // A copy per invocation: the popup outlives this click and the scan is
-        // cheap (one directory, no recursion).
+        // A copy per invocation: the popup outlives this click.  The scan is no
+        // longer "one directory, no recursion" - it is four roots and several
+        // thousand files.
         const auto list = scanPresets();
         if (list.empty())
         {
-            status_.setText ("no presets in " + proc_.lastPresetDir.getFullPathName(),
-                             juce::dontSendNotification);
+            status_.setText ("no presets in any library root", juce::dontSendNotification);
             return;
         }
 
         const juce::String current = proc_.engine().getPresetName();
+
+        // Two levels - the root, then the folder inside it - because one level
+        // does not fit.  Listing a root's presets 20 to a column needs 209
+        // columns for the Serum 2 library, and a PopupMenu clamps its columns to
+        // what fits the monitor (~85 here): the rest of the library is not off
+        // screen, it is unreachable.  The folder level bounds every menu at nine
+        // columns, since the widest folder in any of these libraries holds 165
+        // presets.
         juce::PopupMenu menu;
-        for (int i = 0; i < (int) list.size(); ++i)
+        for (const auto& root : ErraSynthAudioProcessor::presetRoots())
         {
-            const juce::String name = list[(size_t) i].getFileNameWithoutExtension();
-            menu.addItem (i + 1, name, true, name == current);
-            if (i % 20 == 19)
-                menu.addColumnBreak();
+            std::vector<int> indices;
+            for (int i = 0; i < (int) list.size(); ++i)
+                if (list[(size_t) i].library == root.name)
+                    indices.push_back (i);
+
+            if (indices.empty())
+                continue;   // installed but empty - or not installed at all
+
+            // Grouped by folder.  `list` is in name order and a name begins with
+            // its path, so a folder's presets arrive together; the map just
+            // remembers where each folder's row of the vector went.
+            std::vector<std::pair<juce::StringArray, std::vector<int>>> folders;
+            std::vector<int> atRoot;
+            juce::HashMap<juce::String, int> seen;
+
+            for (int i : indices)
+            {
+                const juce::StringArray parts = presetFolderParts (list[(size_t) i].relPath);
+                if (parts.isEmpty() || parts[0].isEmpty())
+                {
+                    atRoot.push_back (i);
+                    continue;
+                }
+
+                const juce::String key = parts.joinIntoString ("/");
+                if (! seen.contains (key))
+                {
+                    seen.set (key, (int) folders.size());
+                    folders.push_back ({ parts, {} });
+                }
+                folders[(size_t) seen[key]].second.push_back (i);
+            }
+
+            // The directory prefix every folder here shares is the same word
+            // repeated once per folder, so it is dropped - but never the last
+            // component, or a root whose presets all live in one folder would
+            // have a submenu with no name.
+            juce::StringArray shared;
+            if (! folders.empty() && ! folders.front().first.isEmpty())
+            {
+                shared = folders.front().first;
+                for (const auto& f : folders)
+                    for (int i = 0; i < shared.size(); ++i)
+                        if (i >= f.first.size() || f.first[i] != shared[i])
+                        {
+                            shared.removeRange (i, shared.size() - i);
+                            break;
+                        }
+            }
+
+            juce::PopupMenu sub;
+
+            for (int i : atRoot)
+                sub.addItem (i + 1, presetLeafName (list[(size_t) i].name), true,
+                             list[(size_t) i].name == current);
+
+            int rows = atRoot.empty() ? 0 : 1;
+            for (const auto& f : folders)
+            {
+                const auto& ids = f.second;
+                const int drop = juce::jmin (shared.size(), f.first.size() - 1);
+                const juce::String label =
+                    f.first.joinIntoString ("/", drop, f.first.size() - drop);
+
+                juce::PopupMenu pack;
+                for (size_t k = 0; k < ids.size(); ++k)
+                {
+                    pack.addItem (ids[k] + 1, presetLeafName (list[(size_t) ids[k]].name), true,
+                                  list[(size_t) ids[k]].name == current);
+                    if ((int) k % 20 == 19)
+                        pack.addColumnBreak();
+                }
+
+                sub.addSubMenu (label + "  (" + juce::String ((int) ids.size()) + ")", pack);
+
+                // A root can hold a hundred folders (Serum 2 has 138), so this
+                // level wraps too rather than running off the bottom.
+                if (++rows % 30 == 0)
+                    sub.addColumnBreak();
+            }
+
+            menu.addSubMenu (root.name + "  (" + juce::String ((int) indices.size()) + ")", sub);
         }
+
+        menu.addSeparator();
+        menu.addItem (kLibrarySettingsItem, "Library settings...");
 
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&preset_),
                             [safe = juce::Component::SafePointer (this), list] (int id)
         {
-            if (safe == nullptr || id <= 0 || id > (int) list.size())
+            if (safe == nullptr)
                 return;
-            safe->proc_.importPreset (list[(size_t) (id - 1)]);
+
+            if (id == kLibrarySettingsItem)
+            {
+                // Same overlay the SETUP button opens; the menu item is here
+                // because a missing library is noticed while looking at the
+                // browser, not while looking at the bar.
+                if (safe->onSetup != nullptr)
+                    safe->onSetup();
+                return;
+            }
+
+            if (id <= 0 || id > (int) list.size())
+                return;
+            safe->proc_.importPreset (list[(size_t) (id - 1)].file);
             safe->refresh();
         });
     }
@@ -206,8 +934,7 @@ namespace osui
         if (status_.getText() != proc_.lastImportMessage)
         {
             status_.setText (proc_.lastImportMessage, juce::dontSendNotification);
-            status_.setColour (juce::Label::textColourId,
-                               proc_.lastImportOk ? osui::kBodyText.withAlpha (0.75f) : osui::kDanger);
+            applyStatusColour();
         }
 
         const int port = proc_.getControlPort();
@@ -216,6 +943,43 @@ namespace osui
             port_.setText (portText, juce::dontSendNotification);
 
         updateReportButton();
+    }
+
+    // The bar's button faces. One list, called from the constructor and from
+    // refreshSkinColours(), so a button added later cannot be in one and not the
+    // other - which is the whole reason these are not restated per button.
+    void PresetBar::applyButtonFaces()
+    {
+        const juce::Colour face = barButtonFace();
+
+        for (auto* b : { &import_, &save_, &setup_, &mascot_, &size_, &skin_, &report_,
+                         &prev_, &next_ })
+            b->setColour (juce::TextButton::buttonColourId, face);
+    }
+
+    // Unconditional on purpose. refresh() only re-runs this when the status text
+    // moves, and a skin change moves no text - but a colour on an empty label
+    // draws nothing, so doing it here costs no pixels and is what makes a status
+    // line that is already on screen follow the new palette.
+    void PresetBar::applyStatusColour()
+    {
+        status_.setColour (juce::Label::textColourId,
+                           proc_.lastImportOk ? osui::kBodyText.withAlpha (0.75f)
+                                              : osui::kDanger);
+    }
+
+    // SkinAware. Three of the bar's colours are computed - the faces, the status
+    // line, and the report and mascot buttons, which paint from runtime state -
+    // so none of them can be recorded as a slot and re-read from the table.
+    void PresetBar::refreshSkinColours()
+    {
+        applyButtonFaces();
+        applyStatusColour();
+
+        // Forced: a skin moves no badge fingerprint, so the early-out in
+        // updateReportButton would leave the report button in the old palette.
+        updateReportButton (true);
+        updateMascotButton();
     }
 
     // What the report button says. Three states, not two:
@@ -227,17 +991,19 @@ namespace osui
     // The user's preference only silences the last two. It never hides the
     // button and never empties it, because "stop telling me" and "take away my
     // way to look" are different requests and only the first was asked for.
-    void PresetBar::updateReportButton()
+    void PresetBar::updateReportButton (bool force)
     {
         // refresh() runs at 20 Hz. Rebuilding the report that often would be
         // wasted work - it can only change when an import rewrites the three
-        // lists - so the rebuild is gated on a cheap fingerprint of them.
+        // lists - so the rebuild is gated on a cheap fingerprint of them. A skin
+        // change is the one caller that has to get past the gate without moving
+        // it (see refreshSkinColours).
         const juce::String key = juce::String ((int) proc_.lastImportNotes.size()) + "/"
                                + juce::String ((int) proc_.lastImportDropped.size()) + "/"
                                + juce::String ((int) proc_.lastImportMissing.size()) + "/"
                                + proc_.lastImportMessage + "/"
                                + (osui::UiSettings::get().flagImportGaps() ? "1" : "0");
-        if (key == badgeKey_)
+        if (! force && key == badgeKey_)
             return;
         badgeKey_ = key;
 
@@ -253,7 +1019,7 @@ namespace osui
         report_.setColour (juce::TextButton::buttonColourId,
                            speak ? (lost ? osui::kDanger : reportui::kMinor) : osui::kHeadingBg);
         report_.setColour (juce::TextButton::textColourOffId,
-                           speak ? juce::Colour (0xff14171a)
+                           speak ? osui::kFieldBgDeep
                                  : osui::kBodyText.withAlpha (0.8f));
     }
 
@@ -266,24 +1032,254 @@ namespace osui
         r.removeFromLeft (8);
         setup_.setBounds (r.removeFromLeft (64));
         r.removeFromLeft (12);
+        // From the right end: the control port, then the report. Neither has
+        // moved - the preset arrows used to come out of this end too and now
+        // belong with the name, which is the only layout change here.
         port_.setBounds (r.removeFromRight (112));
         r.removeFromRight (10);
         report_.setBounds (r.removeFromRight (74));
         r.removeFromRight (10);
-        next_.setBounds (r.removeFromRight (20));
-        r.removeFromRight (2);
-        prev_.setBounds (r.removeFromRight (20));
+        // The mascot switch takes the right end of what is left, and the status
+        // text keeps a floor of its own. This strip is the widest slack in the
+        // bar, so it is the only place a new button fits without taking width
+        // off the preset name.
+        mascot_.setBounds (r.removeFromRight (juce::jmin (64, juce::jmax (0, r.getWidth() - 80))));
         r.removeFromRight (6);
-        preset_.setBounds (r.removeFromLeft (juce::jmin (220, r.getWidth() / 2)));
+        // SIZE sits to the left of MASCOT, in the same slack: this strip is the
+        // only place in the bar with width to give that is not the preset name,
+        // and the status text it comes out of is empty on a normal launch. 76
+        // is the widest step's own text ("SIZE 200%") plus the button's padding,
+        // so the label never shrinks to a scale the button does not know.
+        size_.setBounds (r.removeFromRight (juce::jmin (76, juce::jmax (0, r.getWidth() - 80))));
+        r.removeFromRight (6);
+        // SKIN takes its width from the same slack SIZE does, and for the same
+        // reason: this strip is the only place in the bar with width to give
+        // that is not the preset name.
+        //
+        // 60 is a measured ceiling, not a preference. The preset name below is
+        // clamped by what is left of this row, and the status text keeps a floor
+        // of its own, so a wider SKIN does not come out of empty space - it comes
+        // out of the preset name, and the two preset arrows slide left with it.
+        // Measured at 96: the name went 220 -> 208 and both arrows moved 12px.
+        // At 60 the name stays 220 and the status floor stays 90. That is why the
+        // button reads "SKIN" and the name of the skin in force lives in its
+        // tooltip - the appearance is the readout for a skin anyway.
+        skin_.setBounds (r.removeFromRight (juce::jmin (60, juce::jmax (0, r.getWidth() - 80))));
+        r.removeFromRight (6);
+
+        // The preset group, left to right: step back, the name, step forward.
+        // The two arrows used to come out of the right end of the bar, past the
+        // name and past the status text - about 300px from the thing they step
+        // through, which is far enough that nothing said what they were for.
+        // Against the field they read as one control, and the field is what they
+        // act on.
+        const int arrowW = 22, gap = 4;
+        prev_.setBounds (r.removeFromLeft (arrowW));
+        r.removeFromLeft (gap);
+        // 220 is the width the name had before and it fits the longest preset
+        // names; the floor keeps the field on screen - with its chevron, which
+        // is what makes it look like a control - even in a bar squeezed by a
+        // large scale. Whatever is left goes to the status text, which after
+        // the 2026-10-08 change carries the import's damage and not the file
+        // name, so it needs far less than it used to.
+        presetField_ = r.removeFromLeft (juce::jmin (220, juce::jmax (0, r.getWidth() - arrowW - gap - 90)));
+        // The label covers the field rather than sitting inside it, so a click
+        // on the chevron counts as a click on the name. Its padding is the
+        // border set in the constructor.
+        preset_.setBounds (presetField_);
+        r.removeFromLeft (gap);
+        next_.setBounds (r.removeFromLeft (arrowW));
         r.removeFromLeft (12);
         status_.setBounds (r);
     }
 
+    void PresetBar::showSizeMenu()
+    {
+        const float current = osui::UiSettings::get().uiScale();
+
+        juce::PopupMenu menu;
+        for (int i = 0; i < (int) osui::kUiScales.size(); ++i)
+        {
+            const float s = osui::kUiScales[(size_t) i];
+            menu.addItem (i + 1, juce::String (juce::roundToInt (s * 100.0f)) + "%",
+                          true, juce::approximatelyEqual (s, current));
+        }
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&size_),
+                            [safe = juce::Component::SafePointer (this)] (int choice)
+        {
+            if (safe == nullptr || choice <= 0)
+                return;
+
+            if (safe->onScale != nullptr)
+                safe->onScale (osui::kUiScales[(size_t) (choice - 1)]);
+
+            // The editor's setUiScale snaps and may refuse the value, so the
+            // button reads the step back from the preference that actually took
+            // it rather than from the menu item that asked.
+            safe->updateSizeButton();
+        });
+    }
+
+    void PresetBar::updateSizeButton()
+    {
+        const int pct = juce::roundToInt (osui::UiSettings::get().uiScale() * 100.0f);
+        size_.setButtonText ("SIZE " + juce::String (pct) + "%");
+    }
+
+    void PresetBar::updateSkinButton()
+    {
+        auto name = osui::UiSettings::get().themeName();
+        if (name.isEmpty())
+            name = "Default";
+
+        // The label is the word alone. A skin's name is the author's to choose
+        // and there is 60px to print it in, so any name long enough to be worth
+        // reading is a name that would run out of its own button - and a clipped
+        // word is worse than no word. What the button is *for* is the part that
+        // has to fit; which skin is in force is answered by the window itself the
+        // moment you reopen it, and is in the tooltip in the meantime.
+        skin_.setButtonText ("SKIN");
+        skin_.setTooltip ("Skin: " + name + "   (changing it takes effect when you reopen this window)");
+    }
+
+    // ---- the SKIN menu's two non-skin entries -------------------------------
+    //  Above the list's own 1..n, so a skin can never take one of these ids,
+    //  and named so the lambda below reads as what it does rather than as two
+    //  magic numbers.
+    enum SkinMenuIds
+    {
+        kSkinMenuOpenDesigner = 9001,
+        kSkinMenuOpenFolder   = 9002
+    };
+
+    void PresetBar::showSkinMenu()
+    {
+        // Same shape as the size menu, and the list is read the same way: from
+        // disk, every time it is opened, so a skin dropped into the folder shows
+        // up without restarting the plugin.
+        const auto names = ostheme::listSkins (ErraSynthAudioProcessor::erraSynthSkinsDir());
+        const auto current = osui::UiSettings::get().themeName();
+
+        juce::PopupMenu menu;
+        for (int i = 0; i < names.size(); ++i)
+            menu.addItem (i + 1, names[(size_t) i], true, names[(size_t) i] == current);
+
+        // Two entries that are not skins, under a separator rather than mixed
+        // into the list: one is a skin and the other is where skins come from,
+        // and a menu that ran them together would make them look alike.
+        menu.addSeparator();
+        menu.addItem (kSkinMenuOpenDesigner, "Open skin designer");
+        menu.addItem (kSkinMenuOpenFolder,   "Open skin folder");
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&skin_),
+                            [safe = juce::Component::SafePointer (this)] (int choice)
+        {
+            if (safe == nullptr || choice <= 0)
+                return;
+
+            if (choice == kSkinMenuOpenDesigner)
+            {
+                if (safe->onOpenDesigner != nullptr)
+                    safe->onOpenDesigner();
+                return;
+            }
+
+            if (choice == kSkinMenuOpenFolder)
+            {
+                // The folder the list was read from, created if this is the
+                // first skin anybody has gone looking for: an author handed an
+                // explorer window pointing at a directory that does not exist
+                // has been told nothing at all.
+                auto dir = ErraSynthAudioProcessor::erraSynthSkinsDir();
+                dir.createDirectory();
+                dir.revealToUser();
+                return;
+            }
+
+            const auto list = ostheme::listSkins (ErraSynthAudioProcessor::erraSynthSkinsDir());
+            if (choice > list.size())
+                return;
+
+            const auto chosen = list[(std::size_t) (choice - 1)];
+            osui::UiSettings::get().setThemeName (chosen);
+            safe->updateSkinButton();
+
+            // The one thing this cannot do is show you the skin. It is read as
+            // the window is built, and saying so is better than repainting what
+            // happens to be on screen and leaving the rest of the window - the
+            // bar, the LookAndFeel, every cell that cached a colour - wearing the
+            // old one.
+            const juce::String message =
+                chosen == "Default"
+                    ? juce::String ("The stock look is selected. Reopen this window to see it.")
+                    : juce::String ("Reopen this window to see it.");
+
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                    "Skin: " + chosen,
+                                                    message, "OK",
+                                                    safe.getComponent());
+        });
+    }
+
+    // The button is a lamp rather than a latch: it shows whether the window is
+    // up, and the editor calls this immediately after it has changed that.
+    // Reading a preference here instead would let the two disagree the first
+    // time a close came from somewhere other than this button.
+    void PresetBar::updateMascotButton()
+    {
+        const bool up = osui::UiSettings::get().mascotOn();
+
+        mascot_.setColour (juce::TextButton::buttonColourId,
+                           up ? osui::kAccentVoice.base.withAlpha (0.45f) : osui::kHeadingBg);
+        mascot_.setColour (juce::TextButton::textColourOffId,
+                           up ? osui::kHeadingText : osui::kBody.withAlpha (0.65f));
+        mascot_.repaint();
+    }
+
     void PresetBar::paint (juce::Graphics& g)
     {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
         g.fillAll (osui::kWidgetBg);
-        g.setColour (osui::kBody.withAlpha (0.5f));
-        g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+
+        // With neu there is no rule under the bar: a line is exactly the border
+        // this style does not have, and the page below already reads as a
+        // separate surface because it is shaded as one.
+        if (! neu::on())
+        {
+            g.setColour (osui::kBody.withAlpha (0.5f));
+            g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+        }
+
+        // The preset field. Drawn here rather than by the label that sits in it,
+        // because that label has to stay a label - that is what keeps the name's
+        // text style - and a label painting its own background would read as a
+        // text box rather than as the browser's handle.
+        if (! presetField_.isEmpty())
+        {
+            if (neu::on())
+                neu::inset (g, presetField_.toFloat(), 3.0f, osui::kHeadingBg, 0.45f);
+            else
+            {
+                g.setColour (presetHover_ ? osui::kHeadingBg.brighter (0.22f) : osui::kHeadingBg);
+                g.fillRoundedRectangle (presetField_.toFloat(), 3.0f);
+            }
+
+            // A chevron rather than the word "menu": it is the mark every
+            // dropdown uses, and at 24px tall a word would not fit beside the
+            // name anyway. It lights with the field, because the click that
+            // opens the browser is the same click anywhere in the box.
+            const float cx = (float) presetField_.getRight() - 11.0f;
+            const float cy = (float) presetField_.getCentreY();
+
+            juce::Path chevron;
+            chevron.addTriangle (cx - 4.0f, cy - 2.0f,
+                                 cx + 4.0f, cy - 2.0f,
+                                 cx,        cy + 3.0f);
+
+            g.setColour (osui::kHeadingText.withAlpha (presetHover_ ? 0.95f : 0.7f));
+            g.fillPath (chevron);
+        }
     }
 
     // ========================================================================
@@ -323,7 +1319,7 @@ namespace osui
         // "find it the usual way"; each edit saves straight into UiSettings
         // and the next library command resolves from it - no restart.
         libTitle_.setFont (osui::labelFont (10.5f));
-        libTitle_.setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.6f));
+        ostheme::skinColour (libTitle_, juce::Label::textColourId, osui::kBodyText, 0.6f);
         libTitle_.setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (libTitle_);
         for (auto* tag : { &vitalTag_, &serumTag_, &serum2Tag_ })
@@ -338,7 +1334,7 @@ namespace osui
             addAndMakeVisible (ed);
             ed->setMultiLine (false, false);
             ed->setFont (osui::labelFont (12.0f));
-            ed->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1e21));
+            ed->setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
             ed->setColour (juce::TextEditor::textColourId, osui::kBodyText);
             ed->setColour (juce::TextEditor::outlineColourId, osui::kBorder);
         }
@@ -352,10 +1348,113 @@ namespace osui
         serumDir_.onTextChange = [this] { osui::UiSettings::get().setSerumDir (serumDir_.getText().trim()); };
         serum2Dir_.onTextChange = [this] { osui::UiSettings::get().setSerum2Dir (serum2Dir_.getText().trim()); };
 
-        close_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
-        close_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+        for (auto* st : { &vitalState_, &serumState_, &serum2State_ })
+        {
+            st->setFont (osui::labelFont (10.5f));
+            st->setJustificationType (juce::Justification::centredLeft);
+            addAndMakeVisible (st);
+        }
+
+        // Committed edits re-answer the verdict; keystrokes do not. Each edit
+        // changes the roots, which invalidates the scan cache, so refreshing on
+        // onTextChange would run a ~750 ms walk per character typed.
+        auto wireVerdict = [this] (juce::TextEditor& ed)
+        {
+            ed.onReturnKey = [this] { updateLibraryState(); };
+            ed.onFocusLost = [this] { updateLibraryState(); };
+        };
+        wireVerdict (vitalDir_);
+        wireVerdict (serumDir_);
+        wireVerdict (serum2Dir_);
+
+        // Deliberately *not* filled in here.  This overlay is built by
+        // buildPages(), which the editor constructor calls, so answering the
+        // question now would make every plugin instantiation walk the whole
+        // library before the window is even up - for a row that starts hidden.
+        // openSettings() is the only thing that makes the overlay visible, and
+        // that is where the answer belongs.
+
+        ostheme::skinColour (close_, juce::TextButton::textColourOffId, osui::kHeadingText);
+        // CLOSE wears the same computed face as the bar's buttons; the method is
+        // the single place that says so, and this is its other caller.
+        refreshSkinColours();
         close_.onClick = [this] { if (onClose != nullptr) onClose(); };
         addAndMakeVisible (close_);
+    }
+
+    // SkinAware. Only CLOSE is computed here; everything else in the overlay is
+    // a named slot and comes back from the table on its own.
+    void SettingsOverlay::refreshSkinColours()
+    {
+        close_.setColour (juce::TextButton::buttonColourId, barButtonFace());
+    }
+
+    // A path can be wrong in a way nothing else reports.  An empty box is fine -
+    // the resolver falls back to the usual Documents location, and the
+    // placeholder says so - but a box with a typo in it looks exactly like a
+    // working one, and the only symptom is a browser with fewer presets in it
+    // than the user expects.  So each box says which of the two it is.
+    //
+    // The verdict is about the folder the box *gets*, which is not the same
+    // question as "does the library resolve".  Every resolver falls back to a
+    // default when the configured path does not, so a typo still leaves a
+    // working library in place - and reporting that library's count next to the
+    // typo would say "fine" about a path that is being ignored, which is the
+    // exact failure this row exists to expose.  Hence: the typed value is
+    // compared against what was actually resolved, and a mismatch is the one
+    // thing that reads as wrong even though a count is available.
+    void SettingsOverlay::updateLibraryState()
+    {
+        const auto roots = ErraSynthAudioProcessor::presetRoots();
+        const auto entries = ErraSynthAudioProcessor::scanPresetLibrary();
+
+        auto verdict = [&roots, &entries] (const juce::String& typed,
+                                           const juce::File& resolved,
+                                           juce::Label& label)
+        {
+            if (typed.isNotEmpty() && juce::File (typed) != resolved)
+            {
+                label.setText ("not found", juce::dontSendNotification);
+                ostheme::skinColour (label, juce::Label::textColourId, osui::kDanger);
+                label.setTooltip ("this path did not resolve, so the default folder is in use");
+                return;
+            }
+
+            for (const auto& r : roots)
+            {
+                if (r.dir != resolved)
+                    continue;
+
+                int n = 0;
+                for (const auto& e : entries)
+                    if (e.library == r.name)
+                        ++n;
+
+                // Words rather than a tick: this row is set in whichever UI face
+                // the theme picked, and a symbol that is not in it renders as a
+                // box - which is worse than no symbol, because it looks like a
+                // broken count.  "0 presets" and "not found" are also honestly
+                // different states: the first folder resolves and is empty.
+                label.setText (juce::String (n) + (n == 1 ? " preset" : " presets"),
+                               juce::dontSendNotification);
+                ostheme::skinColour (label, juce::Label::textColourId, osui::kBodyText, 0.55f);
+                label.setTooltip ({});
+                return;
+            }
+
+            label.setText ("not found", juce::dontSendNotification);
+            ostheme::skinColour (label, juce::Label::textColourId, osui::kDanger);
+            label.setTooltip ("no folder resolved, and there is no default to fall back to");
+        };
+
+        // Through the resolvers, so the verdict is about where the box actually
+        // ends up pointing rather than about what was typed into it.
+        verdict (vitalDir_.getText().trim(),
+                 ErraSynthAudioProcessor::vitalPresetsDir(), vitalState_);
+        verdict (serumDir_.getText().trim(),
+                 ErraSynthAudioProcessor::serumPresetsDir(), serumState_);
+        verdict (serum2Dir_.getText().trim(),
+                 ErraSynthAudioProcessor::serum2PresetsDir(), serum2State_);
     }
 
     void SettingsOverlay::paint (juce::Graphics& g)
@@ -411,19 +1510,24 @@ namespace osui
 
         libTitle_.setBounds (lib.removeFromLeft (62));
         lib.removeFromLeft (8);
-        // Tag + inner gap is 58; two 12px gaps between the three groups. The
-        // last editor takes whatever is left, so rounding can never overflow.
-        const int cellW = juce::jmax (140, (lib.getWidth() - 58 * 3 - 12 * 2) / 3);
-        auto place = [&] (juce::Label& tag, juce::TextEditor& ed, int w)
+        // Tag 54 + gap 4 + gap 6 + verdict 74 + trailing gap 12 = 150 fixed per
+        // group, and two 12px gaps between the three groups.  The verdict fits
+        // "not found" and a five-digit "12345 presets"; the last editor takes
+        // whatever is left, so rounding can never overflow.
+        const int cellW = juce::jmax (140, (lib.getWidth() - 150 * 3 - 12 * 2) / 3);
+        auto place = [&] (juce::Label& tag, juce::TextEditor& ed,
+                          juce::Label& state, int w)
         {
             tag.setBounds (lib.removeFromLeft (54));
             lib.removeFromLeft (4);
             ed.setBounds (lib.removeFromLeft (w));
+            lib.removeFromLeft (6);
+            state.setBounds (lib.removeFromLeft (74));
             lib.removeFromLeft (12);
         };
-        place (vitalTag_, vitalDir_, cellW);
-        place (serumTag_, serumDir_, cellW);
-        place (serum2Tag_, serum2Dir_, juce::jmax (100, lib.getWidth() - 58));
+        place (vitalTag_, vitalDir_, vitalState_, cellW);
+        place (serumTag_, serumDir_, serumState_, cellW);
+        place (serum2Tag_, serum2Dir_, serum2State_, juce::jmax (100, lib.getWidth() - 150));
     }
 
     // ========================================================================
@@ -491,6 +1595,19 @@ namespace osui
         for (int h : rowH)
             totalH += h + gap;
 
+        // A page that does not fill its own height leaves a dead strip at the
+        // bottom. The sample page is that case: once its picture moved beside
+        // the controls instead of above them, its single panel asked for 228 of
+        // the 311 it was given. The slack goes to the last row - for a
+        // single-panel page that is the panel itself, and the picture inside it
+        // then takes whatever the controls beside it do not.
+        const int visibleH = juce::jmax (100, viewport_.getMaximumVisibleHeight());
+        if (fillHeight_ && totalH < visibleH)
+        {
+            rowH.back() += visibleH - totalH;
+            totalH = visibleH;
+        }
+
         content_.setSize (visibleW, totalH);
 
         int y = gap;
@@ -515,13 +1632,20 @@ namespace osui
     // ========================================================================
     //  MatrixPage
     // ========================================================================
-    MatrixPage::MatrixPage (ErraSynthAudioProcessor& proc) : proc_ (proc)
+    MatrixPage::MatrixPage (ErraSynthAudioProcessor& proc) : proc_ (proc), curvePanel_ (proc)
     {
         // The column strip sits on the page, above the scrolling rows, so the
         // names stay put while the connections scroll under them.
-        const char* columns[] = { "#", "SOURCE", "", "DESTINATION",
-                                  "AMOUNT", "POWER", "BIPOLAR", "STEREO", "BYPASS" };
-        for (int i = 0; i < 9; ++i)
+        //
+        // The order is the sentence the row reads: the source at the head, the
+        // switches and the amount in the middle, the destination at the tail.
+        // Vital's order is the same with its bypass folded into the leading
+        // index cell (modulation_matrix.cpp:379-414); ours has a real bypass
+        // switch, so it sits with the other two flags.
+        const char* columns[] = { "#", "SOURCE", "BIPOLAR", "STEREO", "BYPASS",
+                                  "POWER", "AMOUNT", "DESTINATION" };
+        constexpr int kNumColumns = 8;
+        for (int i = 0; i < kNumColumns; ++i)
         {
             auto* l = columnHeaders_.add (new juce::Label (juce::String(), columns[i]));
             l->setFont (osui::labelFont (9.0f));
@@ -530,10 +1654,24 @@ namespace osui
             l->setMinimumHorizontalScale (0.6f);
             addAndMakeVisible (l);
         }
+        // Everything between the pair heads a centred cell; the pair's own names
+        // are left-aligned over the names they head. Set once here rather than
+        // per resize, because it is a property of the column and not of the
+        // width.
+        for (int i = 2; i <= 6; ++i)
+            columnHeaders_[i]->setJustificationType (juce::Justification::centred);
 
         viewport_.setViewedComponent (&content_, false);
         viewport_.setScrollBarsShown (true, false);
         addAndMakeVisible (viewport_);
+
+        // The remap editor, under the table. Added hidden: it is a disclosure,
+        // so a matrix nobody has picked a row in must lay out exactly as it did
+        // before it existed. Its height comes off the table when it opens -
+        // MatrixPage::resized() is the only place that decides that, because
+        // only the page knows how much the table has left.
+        curvePanel_.onClose = [this] { closeCurvePanel(); };
+        addChildComponent (curvePanel_);
 
         const int numSlots = vital::kMaxModulationConnections;
         for (int i = 0; i < numSlots; ++i)
@@ -541,21 +1679,60 @@ namespace osui
             auto row = std::make_unique<Row>();
             const std::string base = "modulation_" + std::to_string (i + 1) + "_";
 
-            auto labelInit = [this] (juce::Label& l, float size)
+            // The row number. Same font, squeeze scale and justification the
+            // plain label had - a clickable row number must not read as a
+            // different row number - plus the accent and the click that make it
+            // this row's way into its remap curve.
             {
-                l.setFont (osui::labelFont (size));
-                l.setMinimumHorizontalScale (0.6f);
-                l.setJustificationType (juce::Justification::centredLeft);
-                content_.addAndMakeVisible (l);
+                auto* cell = new osui::MenuCell();
+                cell->setFont (osui::labelFont (10.0f));
+                cell->setMinimumHorizontalScale (0.6f);
+                cell->setJustificationType (juce::Justification::centredLeft);
+                cell->setTextColour (osui::kOffText);
+                cell->setAccent (osui::kAccentMatrix.tip);
+                cell->onClick ([this, i] { toggleCurvePanel (i); });
+                controls_.add (cell);
+                content_.addAndMakeVisible (*cell);
+                row->num = cell;
+            }
+
+            // The source and the destination are the row's two editable cells.
+            // Each gets the same font, squeeze scale and justification the plain
+            // labels had, so the table reads exactly as it did until the pointer
+            // is over one of them - which is the whole requirement: an editable
+            // table must not look like a different table.
+            auto choiceInit = [this, i] (osui::MenuCell*& cell, bool isSource)
+            {
+                cell = new osui::MenuCell();
+                cell->setFont (osui::labelFont (10.0f));
+                cell->setMinimumHorizontalScale (0.6f);
+                cell->setJustificationType (juce::Justification::centredLeft);
+                cell->setAccent (osui::kAccentMatrix.base);
+                cell->setChoosable (true);
+                // An empty source means "the source the row already has", which
+                // is only resolvable after the click - so it is resolved there.
+                if (isSource)
+                    cell->onClick ([this, i] { chooseSource (i); });
+                else
+                    cell->onClick ([this, i] { chooseDestination (i, juce::String()); });
+                content_.addAndMakeVisible (*cell);
             };
-            labelInit (row->num, 10.0f);
-            labelInit (row->src, 10.0f);
-            labelInit (row->arrow, 11.0f);
-            row->arrow.setJustificationType (juce::Justification::centred);
-            labelInit (row->dst, 10.0f);
-            row->arrow.setText (juce::String::fromUTF8 ("\xE2\x86\x92"),
-                                juce::dontSendNotification);
-            row->arrow.setColour (juce::Label::textColourId, osui::kOffText);
+            choiceInit (row->src, true);
+            choiceInit (row->dst, false);
+
+            // The amount is the one control here with a range that straddles its
+            // default - -1..1, default 0 (synth_parameters.cpp:725) - so it gets
+            // the bar that can say so.
+            {
+                const std::string name = base + "amount";
+                if (hasEngineControl (proc_, name))
+                {
+                    auto* bar = new AmountBar (proc_, name, osui::kAccentMatrix.base);
+                    controls_.add (bar);
+                    content_.addAndMakeVisible (*bar);
+                    row->amount = bar;
+                }
+            }
 
             auto knobFor = [&] (const char* field) -> ControlKnob*
             {
@@ -568,22 +1745,28 @@ namespace osui
                 return k;
             };
 
-            auto switchFor = [&] (const char* field) -> ControlSwitch*
+            auto switchFor = [&] (const char* field, osui::SwitchMark mark) -> ControlSwitch*
             {
                 const std::string name = base + field;
                 if (! hasEngineControl (proc_, name))
                     return nullptr;
-                auto* s = new ControlSwitch (proc_, name, osui::kAccentMatrix.base);
+                auto* s = new ControlSwitch (proc_, name, osui::kAccentMatrix.base, mark);
                 controls_.add (s);
                 content_.addAndMakeVisible (*s);
                 return s;
             };
 
-            row->amount  = knobFor ("amount");
-            row->power   = knobFor ("power");
-            row->bipolar = switchFor ("bipolar");
-            row->stereo  = switchFor ("stereo");
-            row->bypass  = switchFor ("bypass");
+            row->power = knobFor ("power");
+            // 67px of caption, readout and dial do not fit a 34px row, and the
+            // dial is the part worth keeping: the number is in the tooltip and
+            // appears the moment the control is touched. ControlKnob::setCompact
+            // exists for exactly this case.
+            if (row->power != nullptr)
+                row->power->setCompact (true);
+
+            row->bipolar = switchFor ("bipolar", osui::SwitchMark::bipolar);
+            row->stereo  = switchFor ("stereo",  osui::SwitchMark::stereo);
+            row->bypass  = switchFor ("bypass",  osui::SwitchMark::bypass);
 
             rows_.push_back (std::move (row));
         }
@@ -600,6 +1783,66 @@ namespace osui
     void MatrixPage::timerCallback()
     {
         refreshCaptions();
+
+        // After the captions, not before: a connection that went away closes the
+        // panel, and the caption pass is what would have noticed the row change.
+        if (curveRow_ >= 0)
+        {
+            curvePanel_.syncFromEngine();
+            if (! curvePanel_.alive())
+                closeCurvePanel();
+        }
+    }
+
+    // ---- the remap panel ----------------------------------------------------
+    //
+    //  Open, close, and nothing else: what the panel edits is the engine's, and
+    //  the panel does its own polling and its own writes. What lives here is the
+    //  one thing the panel cannot decide for itself - how much height it costs
+    //  the table - and that is a property of this page.
+    void MatrixPage::toggleCurvePanel (int row)
+    {
+        if (row < 0 || row >= (int) rows_.size())
+            return;
+
+        if (curveRow_ == row)
+        {
+            closeCurvePanel();
+            return;
+        }
+
+        // Only a row with a connection has a curve. Without one the panel would
+        // be editing a slot nothing occupies, and every write would be refused
+        // for a reason the panel could not show.
+        std::string source, destination;
+        rowPair (row, source, destination);
+        if (source.empty() || destination.empty())
+        {
+            closeCurvePanel();
+            return;
+        }
+
+        curveRow_ = row;
+        curvePanel_.setVisible (true);
+        // The layout first, the slot second: setSlot() re-reads the engine and
+        // traces where the plot ended up, and until resized() has run that
+        // rectangle is the previous one - or nothing at all on the first open.
+        refreshCaptions();
+        curvePanel_.setSlot (row + 1);
+    }
+
+    void MatrixPage::closeCurvePanel()
+    {
+        if (curveRow_ < 0)
+            return;
+
+        curveRow_ = -1;
+        curvePanel_.setSlot (0);
+        curvePanel_.setVisible (false);
+        // The selection is part of refreshCaptions()'s change key, so this pass
+        // runs for real: the row number goes back to plain and the table takes
+        // its height back.
+        refreshCaptions();
     }
 
     void MatrixPage::refreshCaptions()
@@ -607,26 +1850,31 @@ namespace osui
         const int numSlots = vital::kMaxModulationConnections;
         std::vector<std::pair<std::string, std::string>> pairs ((size_t) numSlots);
 
-        // ModulationConnection carries no slot number of its own, and
-        // mod_connections_ is a fixed-size queue indexed by matrix slot, so the
-        // order we iterate is the order the slots are in.
-        int slot = 0;
-        for (auto* connection : proc_.engine().getModulationConnections())
-        {
-            if (slot >= numSlots)
-                break;
-
-            if (connection != nullptr
-                && ! (connection->source_name.empty() && connection->destination_name.empty()))
-                pairs[(size_t) slot] = { connection->source_name,
-                                         connection->destination_name };
-
-            ++slot;
-        }
+        // Keyed by slot, not by position in the active queue.
+        //
+        //  This used to walk getModulationConnections() and treat the i-th entry
+        //  as slot i. That queue is in *insertion* order, which agrees with the
+        //  slot numbers only while connections happen to be made in ascending
+        //  order - and disconnecting one from the middle breaks the agreement for
+        //  every row after it, because the remaining entries close up. Row #02
+        //  would then draw slot 3's names while its amount bar and its three
+        //  switches still wrote modulation_2_*. The slot is what every one of
+        //  those parameters is named from, so the slot is what has to key the
+        //  table; modulationLinks() reports it (it is the bank index) and lives
+        //  where vital's headers are allowed to be included.
+        for (const auto& link : proc_.modulationLinks())
+            if (link.slot >= 1 && link.slot <= numSlots)
+                pairs[(size_t) (link.slot - 1)] = { link.source, link.destination };
 
         juce::String joined;
         for (const auto& p : pairs)
             joined += juce::String (p.first) + '\n' + juce::String (p.second) + '|';
+        // The row the remap panel is on is part of the key, not a detail of the
+        // pass: it decides which row number is lit, so a change of selection has
+        // to invalidate the layout even though no name moved. Without it, picking
+        // a row would leave the panel open and the table unshortened, because
+        // nothing else in this pass would have changed.
+        joined += "#" + juce::String (curveRow_);
 
         if (joined == lastCaptionText_)
             return;
@@ -639,23 +1887,68 @@ namespace osui
             const bool has = ! pairs[(size_t) i].first.empty();
             connected_[(size_t) i] = has;
 
-            row.num.setText ("#" + juce::String (i + 1).paddedLeft ('0', 2),
-                             juce::dontSendNotification);
-            row.num.setColour (juce::Label::textColourId,
-                               has ? osui::kAccentMatrix.base : osui::kOffText);
-            row.src.setText (has ? juce::String (pairs[(size_t) i].first)
-                                 : juce::String ("--  empty"),
-                             juce::dontSendNotification);
-            row.src.setColour (juce::Label::textColourId,
-                               has ? osui::kBodyText.withAlpha (0.92f)
-                                   : osui::kOffText.withAlpha (0.55f));
-            row.dst.setText (juce::String (pairs[(size_t) i].second),
-                             juce::dontSendNotification);
-            row.dst.setColour (juce::Label::textColourId,
-                               osui::kBodyText.withAlpha (0.92f));
+            row.num->setText ("#" + juce::String (i + 1).paddedLeft ('0', 2));
+            // Three states in one colour, without a second mark: an empty row's
+            // number is plain, a connected one is the module's accent, and the
+            // one whose curve is open is the lighter of the two - so the table
+            // says which row the panel below belongs to.
+            row.num->setTextColour (i == curveRow_ ? osui::kAccentMatrix.tip
+                                                   : (has ? osui::kAccentMatrix.base
+                                                          : osui::kOffText));
+            // The hand cursor and the hover fill are the whole promise that a row
+            // can be opened, so they follow the connection rather than the
+            // pointer. An empty row's number is not clickable and does not
+            // pretend to be.
+            row.num->setChoosable (has);
+            row.num->setTooltip (has ? "Click to edit this connection's remap curve"
+                                     : juce::String());
 
-            row.arrow.setVisible (has);
-            row.dst.setVisible (has);
+            // The engine's own names are not captions: "lfo_1" is not what the
+            // dock calls the chip it was dragged from. Both cells are named the
+            // way the dock names them, which is the reason sourceLabel() lives in
+            // one place instead of one per caller.
+            const juce::String source = has
+                ? moddrag::sourceLabel (pairs[(size_t) i].first)
+                : juce::String ("--  empty");
+            const juce::String destination = has
+                ? juce::String (proc_.modulationDestinationLabel (pairs[(size_t) i].second))
+                : juce::String();
+
+            row.src->setText (source);
+            // Slot and alpha separately, because that is what MenuCell can put
+            // right again: `kBodyText.withAlpha (0.92f)` resolves here and would
+            // leave the cell's two states pinned to this skin.
+            row.src->setTextColour (has ? osui::kBodyText : osui::kOffText,
+                                    has ? 0.92f : 0.55f);
+            // An empty row's source cell is the table's only way in, so on hover
+            // it says so rather than reading as a placeholder nobody can use.
+            row.src->setTooltip (has ? "Source:  " + source
+                                     : juce::String ("Click to choose a source"));
+            row.dst->setText (destination);
+            row.dst->setTextColour (osui::kBodyText, 0.92f);
+            // A 209px cell can only show part of "Filter 1 Resonance"; the
+            // tooltip is where the whole name always is.
+            row.dst->setTooltip (has ? "Destination:  " + destination : juce::String());
+        }
+
+        // Two passes, because how many rows there are to show decides which of
+        // them are visible, and that is not known until every slot has been
+        // read. Doing it in one pass would leave the tail of the table holding
+        // whatever the last connection happened to make it.
+        const int numShow = visibleRowCount();
+        for (int i = 0; i < (int) rows_.size(); ++i)
+        {
+            Row& row = *rows_[(size_t) i];
+            const bool shown = i < numShow;
+            const bool has   = shown && connected_[(size_t) i];
+
+            // A row past the last one in use is hidden, not drawn short: the
+            // table is only as long as the connections plus the one row about to
+            // be filled.
+            row.num->setVisible (shown);
+            row.src->setVisible (shown);
+            row.dst->setVisible (has);
+
             juce::Component* controls[] = { row.amount, row.power,
                                             row.bipolar, row.stereo, row.bypass };
             for (auto* c : controls)
@@ -663,9 +1956,311 @@ namespace osui
                     c->setVisible (has);
         }
 
-        // Empty slots collapse, so the rows a connection actually uses get the
-        // room; the layout must follow every change.
+        // The layout follows the visible count, so the rows a connection
+        // actually uses are the whole table rather than the first eighth of it.
         resized();
+    }
+
+    // How many rows the table shows.
+    //
+    //  Vital's rule, from checkNumModulationsShown
+    //  (modulation_matrix.cpp:976-994): one row when nothing is seated, and
+    //  otherwise two past the last seated slot - so the empty row a user is
+    //  about to fill is always there, and the rest are setVisible(false) rather
+    //  than drawn. Ours used to lay out all sixty-four, of which thirteen fitted
+    //  a page: a matrix with six connections in it showed six rows of content
+    //  and thirteen rows of "--  empty" underneath, which is most of what made
+    //  it look unfinished.
+    int MatrixPage::visibleRowCount() const
+    {
+        int last = -1;
+        for (int i = 0; i < (int) connected_.size(); ++i)
+            if (connected_[(size_t) i])
+                last = i;
+        return juce::jlimit (1, (int) rows_.size(), last + 2);
+    }
+
+    void MatrixPage::rowPair (int row, std::string& source, std::string& destination) const
+    {
+        source.clear();
+        destination.clear();
+
+        for (const auto& link : proc_.modulationLinks())
+            if (link.slot == row + 1)
+            {
+                source = link.source;
+                destination = link.destination;
+                return;
+            }
+    }
+
+    // The accumulator every menu here uses.
+    //
+    //  Item ids are indices into a list of actions, and the list has to outlive
+    //  the menu - which it does, because the callback the menu is handed is its
+    //  only owner. Ids are handed out in the order items are added, so they are
+    //  unique across the submenus as well as inside one: a popup reports an id,
+    //  not a submenu and an id. Same shape as ModulationDrag::showMenu, which
+    //  had to learn it once already.
+    namespace
+    {
+        using MenuActions = std::vector<std::function<void()>>;
+
+        void addMenuItem (juce::PopupMenu& parent, std::shared_ptr<MenuActions> actions,
+                          const juce::String& text, bool enabled, bool ticked,
+                          std::function<void()> fn)
+        {
+            parent.addItem (juce::PopupMenu::Item (text).setEnabled (enabled)
+                                .setTicked (ticked)
+                                .setID ((int) actions->size() + 1));
+            actions->push_back (std::move (fn));
+        }
+
+        void runMenu (juce::PopupMenu& menu, juce::Component* anchor,
+                      std::shared_ptr<MenuActions> actions)
+        {
+            juce::Component::SafePointer<juce::Component> safeAnchor (anchor);
+            juce::PopupMenu::Options options;
+            if (safeAnchor != nullptr)
+                options = options.withTargetComponent (safeAnchor);
+
+            menu.showMenuAsync (options, [actions] (int result)
+            {
+                if (result >= 1 && result <= (int) actions->size())
+                    (*actions)[(size_t) result - 1]();
+            });
+        }
+    }
+
+    void MatrixPage::chooseSource (int row)
+    {
+        if (row < 0 || row >= (int) rows_.size())
+            return;
+
+        std::string oldSource, oldDestination;
+        rowPair (row, oldSource, oldDestination);
+
+        // The menu outlives this call and the actions it holds capture whoever
+        // is going to apply them. A popup can still be open when the window is
+        // closed, and the click then arrives after this page is gone - so the
+        // lambdas hold a SafePointer rather than `this`. ModulationDrag's menu
+        // guards only its anchor; this guards the owner too, because unlike a
+        // cell this page owns sixty-four components.
+        juce::Component::SafePointer<MatrixPage> safe (this);
+
+        auto actions = std::make_shared<MenuActions>();
+        juce::PopupMenu menu;
+
+        // One submenu per family, in the dock's order and with the dock's names,
+        // so the same source is in the same place in both lists. A flat menu
+        // would be twenty-odd items with the LFOs and the voice controls
+        // interleaved alphabetically, which is the thing the families exist to
+        // avoid.
+        static const char* const kFamilies[] = { "LFO", "ENV", "RND", "MACRO", "PERF" };
+        for (const char* family : kFamilies)
+        {
+            juce::PopupMenu group;
+            for (const auto& name : proc_.modulationSources())
+                if (juce::String (moddrag::familyOf (name)) == family)
+                {
+                    const std::string chosen = name;   // by value: must outlive this
+                    addMenuItem (group, actions, moddrag::sourceLabel (name), true,
+                                 name == oldSource,
+                                 [safe, row, chosen, oldSource, oldDestination]
+                                 {
+                                     if (safe == nullptr)
+                                         return;
+                                     if (oldSource.empty())
+                                         // Nothing to keep, so the pair is not
+                                         // complete yet: ask for the other half
+                                         // and connect only once both are chosen.
+                                         safe->chooseDestination (row, juce::String (chosen));
+                                     else
+                                         // Renamed in place, so the row keeps its
+                                         // slot - and with it the amount, the
+                                         // power and the three switches, which are
+                                         // all named from the slot.
+                                         safe->assignDestination (row, chosen, oldDestination);
+                                 });
+                }
+
+            if (group.getNumItems() > 0)
+                menu.addSubMenu (family, group);
+        }
+
+        if (! oldSource.empty())
+        {
+            menu.addSeparator();
+            addMenuItem (menu, actions, "Disconnect", true, false,
+                         [safe, oldSource, oldDestination]
+                         {
+                             if (safe == nullptr)
+                                 return;
+                             safe->proc_.disconnectModulation (oldSource, oldDestination);
+                             safe->refreshCaptions();
+                         });
+        }
+
+        runMenu (menu, rows_[(size_t) row]->src, actions);
+    }
+
+    void MatrixPage::chooseDestination (int row, const juce::String& chosenSource)
+    {
+        if (row < 0 || row >= (int) rows_.size())
+            return;
+
+        std::string oldSource, oldDestination;
+        rowPair (row, oldSource, oldDestination);
+
+        // An empty argument means "the source this row already has". It stays
+        // empty only for a row that has nothing at all, which is exactly the case
+        // where there is nothing to hang a destination on.
+        const std::string source = chosenSource.isNotEmpty() ? chosenSource.toStdString()
+                                                             : oldSource;
+        if (source.empty())
+            return;
+
+        // As in chooseSource: the menu can outlive this page, so the actions hold
+        // a SafePointer to it rather than a raw `this`.
+        juce::Component::SafePointer<MatrixPage> safe (this);
+
+        // Which prefix gathers which group, and what the group is called. Vital's
+        // own table (modulation_matrix.cpp:52-73), with this fork's two extra
+        // modules appended: SHIFT and the S4 module slots are ours, so vital had
+        // nowhere to put them and without those two rows everything they own
+        // would sit in "Global" beside the bend and voice controls.
+        struct Group { const char* prefix; const char* name; };
+        static const Group kGroups[] = {
+            { "osc_1_",             "Oscillator 1" },
+            { "osc_2_",             "Oscillator 2" },
+            { "osc_3_",             "Oscillator 3" },
+            { "sample_",            "Sample"       },
+            { "filter_1_",          "Filter 1"     },
+            { "filter_2_",          "Filter 2"     },
+            { "filter_fx_",         "Filter FX"    },
+            { "lfo_",               "LFOs"         },
+            { "random_",            "Randoms"      },
+            { "env_",               "Envelopes"    },
+            { "modulation_",        "Mod Matrix"   },
+            { "chorus_",            "Chorus"       },
+            { "compressor_",        "Compressor"   },
+            { "delay_",             "Delay"        },
+            { "distortion_",        "Distortion"   },
+            { "phaser_",            "Phaser"       },
+            { "flanger_",           "Flanger"      },
+            { "reverb_",            "Reverb"       },
+            { "eq_",                "Equalizer"    },
+            { "frequency_shifter_", "Freq Shifter" },
+            { "user_mod_",          "Modules"      },
+        };
+        constexpr int kNumGroups = (int) (sizeof (kGroups) / sizeof (kGroups[0]));
+        constexpr int kGlobal = -1;
+
+        // The names and their captions, looked up once: there are several hundred
+        // of them and each caption is a walk of the parameter table, so doing it
+        // per group would walk that table twice over.
+        struct Entry { std::string name; juce::String label; int group; };
+        std::vector<Entry> entries;
+        entries.reserve (256);
+
+        for (const auto& name : proc_.modulationDestinations())
+        {
+            int group = kGlobal;
+            for (int g = 0; g < kNumGroups; ++g)
+                if (juce::String (name).startsWith (kGroups[g].prefix))
+                {
+                    group = g;
+                    break;
+                }
+            entries.push_back ({ name, juce::String (proc_.modulationDestinationLabel (name)),
+                                 group });
+        }
+
+        auto actions = std::make_shared<MenuActions>();
+        auto fill = [&] (juce::PopupMenu& parent, int wanted)
+        {
+            for (const auto& entry : entries)
+                if (entry.group == wanted)
+                {
+                    const std::string chosen = entry.name;   // by value: must outlive this
+                    addMenuItem (parent, actions, entry.label, true,
+                                 chosen == oldDestination,
+                                 [safe, row, source, chosen]
+                                 {
+                                     if (safe != nullptr)
+                                         safe->assignDestination (row, source, chosen);
+                                 });
+                }
+        };
+
+        juce::PopupMenu menu;
+
+        // "Global" first, the way vital puts its misc submenu first: it is the
+        // only group whose membership nobody can guess, so it is the worst one to
+        // bury at the bottom of a list of twenty.
+        juce::PopupMenu globals;
+        fill (globals, kGlobal);
+        if (globals.getNumItems() > 0)
+            menu.addSubMenu ("Global", globals);
+
+        for (int g = 0; g < kNumGroups; ++g)
+        {
+            juce::PopupMenu sub;
+            fill (sub, g);
+            if (sub.getNumItems() > 0)
+                menu.addSubMenu (kGroups[g].name, sub);
+        }
+
+        if (! oldDestination.empty())
+        {
+            menu.addSeparator();
+            addMenuItem (menu, actions, "Disconnect", true, false,
+                         [safe, oldSource, oldDestination]
+                         {
+                             if (safe == nullptr)
+                                 return;
+                             safe->proc_.disconnectModulation (oldSource, oldDestination);
+                             safe->refreshCaptions();
+                         });
+        }
+
+        runMenu (menu, rows_[(size_t) row]->dst, actions);
+    }
+
+    void MatrixPage::assignDestination (int row, const std::string& source,
+                                        const std::string& destination)
+    {
+        std::string oldSource, oldDestination;
+        rowPair (row, oldSource, oldDestination);
+
+        if (oldSource.empty())
+        {
+            // A new connection. The engine starts one at zero, which is a
+            // connection that does nothing, and a menu has no drag travel to take
+            // a depth from the way a drop does - so the same floor the control
+            // port applies. Bipolar is deliberately left alone: the engine sets
+            // it from the source's own default (an LFO is bipolar, an envelope is
+            // not) and the row's switch then shows whichever it chose.
+            const int slot = proc_.connectModulation (source, destination);
+            if (slot > 0)
+                proc_.setControlValue ("modulation_" + std::to_string (slot) + "_amount",
+                                       ErraSynthAudioProcessor::kDefaultModulationAmount);
+        }
+        else
+        {
+            // Same slot, so nothing has to be re-applied: amount, power, bipolar,
+            // stereo and bypass are parameters *of the slot*, not fields of the
+            // pair, and reassignModulation() never moves the connection.
+            proc_.reassignModulation (oldSource, oldDestination, source, destination);
+        }
+
+        // Both, and in this order: the captions and the row's visibility come
+        // from refreshCaptions(), the controls' own values from syncFromEngine().
+        // Without the second, a row created from a menu would draw its amount at
+        // zero until the editor's next tick, which reads as "the click did
+        // nothing".
+        refreshCaptions();
+        syncFromEngine();
     }
 
     void MatrixPage::syncFromEngine()
@@ -682,93 +2277,189 @@ namespace osui
 
     void MatrixPage::resized()
     {
-        // One column strip shared by the header and every row: number, source,
-        // arrow, destination, then the five shaping controls on the right. The
-        // destination takes what the fixed columns leave, so the row reads
-        // edge to edge instead of stopping short with dead air after it.
-        constexpr int kPad      = 6;
-        constexpr int kHeaderH  = 20;
-        constexpr int kNumW     = 34;
-        constexpr int kSrcW     = 190;
-        constexpr int kArrowW   = 24;
-        constexpr int kKnobW    = 64;
-        constexpr int kSwitchW  = 50;
-        constexpr int kBypassW  = 58;
-        constexpr int kConnectedH = 34;
-        constexpr int kEmptyH     = 22;
+        // One column walk, shared by the header and by every row, so the two
+        // cannot come to disagree about where a column starts. The header used
+        // to be the only thing that said which of the three identical dots was
+        // which, which is a lot to ask of a label 34px above its cell.
+        //
+        //  The order and the widths are Vital's (modulation_matrix.cpp:379-414):
+        //  the source and the destination each take a fixed 20% of the row and
+        //  the amount takes everything between them. A row is a sentence - this
+        //  source modulates this destination by this much - so the pair goes at
+        //  the two ends, and the one control whose value is a *size* is the one
+        //  drawn at a size. Ours gave the destination every pixel the fixed
+        //  columns did not claim, which was about half the row, and left the
+        //  amount a 64px dial that could not fit the row it was in.
+        constexpr int kPad     = 6;
+        constexpr int kHeaderH = 20;
+        constexpr int kNumW    = 34;
+        constexpr int kRowH    = 34;      // Vital: size_ratio * 34
+        constexpr int kFlagSide = 28;     // Vital's component_height = height - 2*y_padding
+        constexpr int kBipW    = kFlagSide + 6;
+        constexpr int kLRW     = kFlagSide + 12;   // "L/R" needs more width than height
+        constexpr int kBypassW = kFlagSide + 12;
+        constexpr int kPowerW  = kFlagSide + 8;
+        constexpr float kEndFraction = 0.20f;
 
         auto area = getLocalBounds();
         auto header = area.removeFromTop (kHeaderH);
+
+        // The remap panel, when it is open, comes off the bottom and the table
+        // takes what is left - the same thing vital's own matrix does with its
+        // remap section. Its height is the panel's own preferred height rather
+        // than a number repeated here, so the two cannot drift apart (see
+        // RemapCurvePanel::preferredHeight for what happens when they do). The
+        // clamp is only for a page squeezed far below the height it is built
+        // for: the table keeps 120px, so the panel degrades before the table
+        // disappears.
+        if (curveRow_ >= 0)
+        {
+            constexpr int kCurvePanelH = osui::RemapCurvePanel::preferredHeight;
+            const int h = juce::jmin (kCurvePanelH, juce::jmax (0, area.getHeight() - 120));
+            curvePanel_.setBounds (area.removeFromBottom (h));
+        }
+
         viewport_.setBounds (area);
 
         if (connected_.size() != rows_.size())
             connected_.assign (rows_.size(), false);
 
-        int contentH = 4;
-        for (bool has : connected_)
-            contentH += has ? kConnectedH : kEmptyH;
-        const int width = juce::jmax (560, viewport_.getMaximumVisibleWidth() - 2);
-        content_.setSize (width, contentH);
+        const int width   = juce::jmax (560, viewport_.getMaximumVisibleWidth() - 2);
+        const int inner   = width - kPad * 2;
+        const int endW    = juce::jmax (110, (int) ((float) inner * kEndFraction));
+        const int numShow = visibleRowCount();
 
-        // header: same column walk as a row, left group then right group
+        int contentH = 4;                 // the gap above the first row
+        for (int i = 0; i < numShow; ++i)
+            contentH += kRowH;
+        content_.setSize (width, contentH + 8);
+
+        struct Columns
         {
-            juce::Rectangle<int> r = header;
-            auto set = [&r] (juce::Component* c, int w)
-            {
-                if (c != nullptr)
-                    c->setBounds (r.removeFromLeft (w).reduced (1));
-            };
-            set (columnHeaders_[0], kPad + kNumW);   // "#"
-            set (columnHeaders_[1], kSrcW);          // "SOURCE"
-            set (columnHeaders_[2], kArrowW);        // (arrow, unnamed)
-            // The destination header spans the flex cell the rows give the
-            // destination column.
-            const int flexW = juce::jmax (120, header.getWidth() - (kPad + kNumW + kSrcW + kArrowW
-                                                               + kKnobW * 2 + kSwitchW * 2 + kBypassW + kPad));
-            columnHeaders_[3]->setBounds (juce::Rectangle<int> (
-                kPad + kNumW + kSrcW + kArrowW, 0, flexW, kHeaderH));
-            r.removeFromLeft (flexW);   // step over the destination span
-            set (columnHeaders_[4], kKnobW);         // "AMOUNT"
-            set (columnHeaders_[5], kKnobW);         // "POWER"
-            set (columnHeaders_[6], kSwitchW);       // "BIPOLAR"
-            set (columnHeaders_[7], kSwitchW);       // "STEREO"
-            set (columnHeaders_[8], kBypassW);       // "BYPASS"
-            for (int i = 4; i < 9; ++i)
-                columnHeaders_[i]->setJustificationType (juce::Justification::centred);
+            juce::Rectangle<int> num, source, bipolar, stereo, bypass, power, amount, destination;
+        };
+
+        auto columnsFor = [&] (juce::Rectangle<int> r)
+        {
+            Columns c;
+            c.num     = r.removeFromLeft (kNumW);
+            c.source  = r.removeFromLeft (endW);
+            c.bipolar = r.removeFromLeft (kBipW);
+            c.stereo  = r.removeFromLeft (kLRW);
+            c.bypass  = r.removeFromLeft (kBypassW);
+            c.power   = r.removeFromLeft (kPowerW);
+            // The destination is taken from the right of what is left, so the
+            // amount is exactly the space between the power dial and it, and
+            // both ends stay put whatever the width.
+            c.destination = r.removeFromRight (endW);
+            c.amount = r;
+            return c;
+        };
+
+        // A header cell is the column it heads, exactly - the justification of
+        // each label is set once in the constructor and never moves.
+        {
+            const auto c = columnsFor (juce::Rectangle<int> (kPad, header.getY(), inner,
+                                                             kHeaderH));
+            juce::Component* heads[] = { columnHeaders_[0], columnHeaders_[1], columnHeaders_[2],
+                                         columnHeaders_[3], columnHeaders_[4], columnHeaders_[5],
+                                         columnHeaders_[6], columnHeaders_[7] };
+            const juce::Rectangle<int> cells[] = { c.num, c.source, c.bipolar, c.stereo,
+                                                   c.bypass, c.power, c.amount, c.destination };
+            for (int i = 0; i < 8; ++i)
+                if (heads[i] != nullptr)
+                    heads[i]->setBounds (cells[i].reduced (1));
         }
 
         int y = 4;
-        for (size_t i = 0; i < rows_.size(); ++i)
+        for (int i = 0; i < (int) rows_.size(); ++i)
         {
-            Row& row = *rows_[i];
-            const bool has = connected_[i];
-            const int h = has ? kConnectedH : kEmptyH;
+            Row& row = *rows_[(size_t) i];
+            const auto c = columnsFor (juce::Rectangle<int> (kPad, y, inner, kRowH));
 
-            juce::Rectangle<int> r (kPad, y, width - kPad * 2, h);
-            const int flexW = juce::jmax (120, r.getWidth() - (kNumW + kSrcW + kArrowW
-                                                 + kKnobW * 2 + kSwitchW * 2 + kBypassW));
-            row.num.setBounds   (r.removeFromLeft (kNumW));
-            row.src.setBounds   (r.removeFromLeft (kSrcW).reduced (1));
-            row.arrow.setBounds (r.removeFromLeft (kArrowW));
-            row.dst.setBounds   (r.removeFromLeft (flexW).reduced (1));
-            if (row.amount != nullptr)  row.amount->setBounds  (r.removeFromLeft (kKnobW).reduced (1));
-            if (row.power != nullptr)   row.power->setBounds   (r.removeFromLeft (kKnobW).reduced (1));
-            // The switch paints a pill that fills its bounds; 50px of cell
-            // would make it a lamp the size of the row. Centre a 22px one.
-            auto switchCell = [] (juce::Rectangle<int> r)
+            row.num->setBounds (c.num);
+            row.src->setBounds (c.source.reduced (1));
+            row.dst->setBounds (c.destination.reduced (1));
+            if (row.amount != nullptr)
+                row.amount->setBounds (c.amount.reduced (2));
+            // Each of the four right-hand controls is a glyph or a dial whose
+            // shape decides its size, so each is given a square of the row's own
+            // height - the size vital gives its bipolar and its power knob.
+            if (row.power != nullptr)
+                row.power->setBounds (c.power.withSizeKeepingCentre (kFlagSide, kFlagSide));
+            if (row.bipolar != nullptr)
+                row.bipolar->setBounds (c.bipolar.withSizeKeepingCentre (kFlagSide, kFlagSide));
+            if (row.stereo != nullptr)
+                row.stereo->setBounds (c.stereo.withSizeKeepingCentre (kFlagSide, kFlagSide));
+            if (row.bypass != nullptr)
+                row.bypass->setBounds (c.bypass.withSizeKeepingCentre (kFlagSide, kFlagSide));
+
+            y += kRowH;
+        }
+
+        // Where the two editable cells ended up.
+        //
+        //  A popup is its own window and lands wherever it likes, so a screenshot
+        //  of a menu cannot say which row it belongs to. These rectangles can -
+        //  and they are also the only way a probe can aim a click at a cell that
+        //  is drawn as nothing but text. getScreenBounds() rather than
+        //  localAreaToGlobal(): these cells are children of content_, which is not
+        //  the component being laid out here.
+        //
+        //  Published once per geometry and not once per resize, because a trace
+        //  line is appended and one per resize would bury the line being looked
+        //  for. Same reason the dock's layout dump is one-shot.
+        if (moddrag::traceEnabled() && isShowing()
+            && (numShow != dumpedRows_ || width != dumpedWidth_))
+        {
+            dumpedRows_ = numShow;
+            dumpedWidth_ = width;
+
+            // The scroll offset goes in every line: a cell's screen bounds move
+            // with it, and resized() is not called when the viewport scrolls, so
+            // without this there would be no way to tell a current dump from one
+            // taken before a scroll.
+            const int scroll = viewport_.getViewPositionY();
+
+            // The window's own rectangle at the moment the cells were measured.
+            // The cells are published in *screen* coordinates, so a window that
+            // has not finished settling - or that moved - silently invalidates
+            // every one of them. This is what makes that visible.
+            if (auto* top = getTopLevelComponent())
+                moddrag::trace ("matrixwin   screen " + top->getScreenBounds().toString());
+
+            for (int i = 0; i < numShow; ++i)
             {
-                return r.withSizeKeepingCentre (22, 22);
-            };
-            if (row.bipolar != nullptr) row.bipolar->setBounds (switchCell (r.removeFromLeft (kSwitchW)));
-            if (row.stereo != nullptr)  row.stereo->setBounds  (switchCell (r.removeFromLeft (kSwitchW)));
-            if (row.bypass != nullptr)  row.bypass->setBounds  (switchCell (r.removeFromLeft (kBypassW)));
-
-            y += h;
+                const Row& row = *rows_[(size_t) i];
+                // The row number as well, because it is a third clickable thing
+                // in the row now - the way into the remap curve - and it is drawn
+                // in the same 34px as the number itself. A different word from
+                // "src"/"dst" rather than a third case of one, so a probe reading
+                // the older two is unaffected.
+                if (row.num != nullptr)
+                    moddrag::trace ("matrixnum " + juce::String (i + 1) + "  shown "
+                                    + juce::String (row.num->isVisible() ? 1 : 0)
+                                    + "  choosable "
+                                    + juce::String (row.num->isChoosable() ? 1 : 0)
+                                    + "  scroll " + juce::String (scroll) + "  screen "
+                                    + row.num->getScreenBounds().toString());
+                if (row.src != nullptr)
+                    moddrag::trace ("matrixcell " + juce::String (i + 1) + "  src  shown "
+                                    + juce::String (row.src->isVisible() ? 1 : 0) + "  scroll "
+                                    + juce::String (scroll) + "  screen "
+                                    + row.src->getScreenBounds().toString());
+                if (row.dst != nullptr)
+                    moddrag::trace ("matrixcell " + juce::String (i + 1) + "  dst  shown "
+                                    + juce::String (row.dst->isVisible() ? 1 : 0) + "  scroll "
+                                    + juce::String (scroll) + "  screen "
+                                    + row.dst->getScreenBounds().toString());
+            }
         }
     }
 
     void MatrixPage::paint (juce::Graphics& g)
     {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
         g.fillAll (osui::kPageBg);
 
         // the rule under the column strip: the one line the table needs
@@ -1026,7 +2717,9 @@ namespace osui
         };
 
         const Layout main = splitSourceTier (source, kind, layout, true, isContinuous);
-        const Layout rest = splitSourceTier (source, kind, layout, false);
+        // The same veto on the dim pass, so a name the main row refused lands
+        // here instead of falling off both tiers - see splitSourceTier.
+        const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
 
         // fitColumns is off and an explicit column count is supplied instead. The
         // block's width is fixed at a third of the dock, so there is nothing for
@@ -1148,18 +2841,35 @@ namespace osui
     void ModSourceDock::Block::paint (juce::Graphics& g)
     {
         auto full = getLocalBounds().toFloat().reduced (0.5f);
+        const bool neuOn = neu::on();
 
-        g.setColour (osui::kWidgetBg.darker (0.22f));
-        g.fillRoundedRectangle (full, 5.0f);
-        g.setColour (family_.colour.withAlpha (0.28f));
-        g.drawRoundedRectangle (full, 5.0f, 1.0f);
+        if (neuOn)
+        {
+            // A block is a card: a raised surface with no outline. The family's
+            // colour moves off the 1px border this skin has nowhere to put and
+            // onto the disc beside the title - which is where the reference puts
+            // a section's identity, and which survives being scaled down.
+            neu::raised (g, full, 5.0f, osui::kWidgetBg, 0.85f);
+
+            g.setColour (family_.colour.withAlpha (0.92f));
+            g.fillEllipse ((float) titleArea_.getX() + 3.0f,
+                           (float) titleArea_.getCentreY() - 3.5f, 7.0f, 7.0f);
+        }
+        else
+        {
+            g.setColour (osui::kWidgetBg.darker (0.22f));
+            g.fillRoundedRectangle (full, 5.0f);
+            g.setColour (family_.colour.withAlpha (0.28f));
+            g.drawRoundedRectangle (full, 5.0f, 1.0f);
+        }
 
         // Left: which family this is. Right: which member of it is on screen, in
         // full - the tab strip is numbers, and a number is only unambiguous once
         // something says what it is a number of.
         g.setColour (family_.colour);
         g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-        g.drawText (familyCaption (family_.title), titleArea_.withTrimmedLeft (3),
+        g.drawText (familyCaption (family_.title),
+                    neuOn ? titleArea_.withTrimmedLeft (14) : titleArea_.withTrimmedLeft (3),
                     juce::Justification::centredLeft, false);
 
         const std::string source = selectedSource();
@@ -1396,7 +3106,7 @@ namespace osui
 
             if (family == nullptr)
             {
-                found.push_back ({ title, moddrag::colourForSource (name), {} });
+                found.push_back ({ title, moddrag::accentHandleForSource (name), {} });
                 family = &found.back();
             }
 
@@ -1566,7 +3276,14 @@ namespace osui
     void ModSourceDock::resized()
     {
         auto r = getLocalBounds().reduced (osui::metrics::kDockPad, osui::metrics::kDockBlockPad);
-        r.removeFromTop (osui::metrics::kDockHeaderH);
+
+        // No header row. It carried the dock's own name and a line of instruction
+        // - "click a tab to edit that member - drag any chip onto a control" -
+        // and both were read once and then never again, while the 14px they cost
+        // came off the blocks on every frame. The chips below say what the dock
+        // is without being told, and the drag behaviour is what a chip on a
+        // modulation target *means*; a label explaining it is furniture, not
+        // information. The blocks take the room instead.
 
         // The chip strip comes off the bottom first, because it is one fixed row
         // and the blocks are the part that has to fit in what is left.
@@ -1580,23 +3297,92 @@ namespace osui
 
     void ModSourceDock::paint (juce::Graphics& g)
     {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+        if (neu::on())
+        {
+            // The dock stops being a darker band under a hairline. Both of those
+            // are ways of drawing a boundary, and this skin draws no boundaries -
+            // a section is told apart by what is raised *in* it. So the dock is
+            // the page's own colour and the blocks are the only structure on it,
+            // which is also how the reference treats a row of cards over a page.
+            g.fillAll (osui::kBackground);
+            return;
+        }
+
         g.fillAll (osui::kWidgetBg.darker (0.35f));
 
         // A hairline along the top, so the dock reads as a rail the pages sit on
         // rather than as the last band of the page above it.
         g.setColour (osui::kBody.withAlpha (0.4f));
         g.fillRect (0, 0, getWidth(), 1);
-
-        auto header = getLocalBounds().reduced (osui::metrics::kDockPad, 0)
-                                     .removeFromTop (osui::metrics::kDockHeaderH);
-        g.setColour (osui::kBodyText.withAlpha (0.7f));
-        g.setFont (osui::labelFont (9.0f));
-        g.drawText ("MOD SOURCES", header, juce::Justification::centredLeft, false);
-
-        g.setColour (osui::kBodyText.withAlpha (0.45f));
-        g.drawText ("click a tab to edit that member   -   drag any chip onto a control",
-                    header, juce::Justification::centredRight, false);
     }
+}
+
+// ============================================================================
+//  ErraSynthSkinBootstrap
+// ============================================================================
+ErraSynthSkinBootstrap::ErraSynthSkinBootstrap()
+{
+    const auto& skinsDir = ErraSynthAudioProcessor::erraSynthSkinsDir();
+
+    // A skin that is missing or unreadable leaves the stock table in place and
+    // says so once, in the log. It is deliberately not a dialog: the window has
+    // to open either way, and the default look is a complete answer.
+    auto loaded = ostheme::applyByName (osui::UiSettings::get().themeName(), skinsDir);
+
+    if (! loaded.ok)
+        juce::Logger::writeToLog ("skin \"" + osui::UiSettings::get().themeName()
+                                  + "\": " + loaded.detail);
+
+    // --- which skin this *launch* wears ------------------------------------
+    //  ERRA_SYNTH_SKIN=<name> overrides what settings.json asked for, and it is
+    //  read *here* - in the base class, before a single widget exists - rather
+    //  than in the editor's body where the other launch flags live. Applied
+    //  *after* the preference, so the flag wins.
+    //
+    //  The placement is the whole design, and it is measured rather than
+    //  argued. A skin applied after the window is built is a *change*, and a
+    //  change can only reach the colours the tree walk knows how to put back:
+    //  a `Default` applied after a NeuLight startup reproduces 90.14% of a
+    //  launch that started on `Default`, and the other 9.86% - every
+    //  accent-driven pixel, 28876 of them still literally the old skin's colour
+    //  - stays behind. Applied here there is nothing to put back, and the two
+    //  pictures are the same picture.
+    //
+    //  It is deliberately *not* a model of the SKIN menu. The menu writes the
+    //  preference and says to reopen the window (see showSkinMenu), exactly
+    //  because a live switch is the incomplete direction - so this flag is
+    //  "start as if this skin had been chosen", which is a thing the product
+    //  already does, and not "load a skin into a window that is on screen",
+    //  which it does not.
+    if (const char* want = std::getenv ("ERRA_SYNTH_SKIN"))
+        loaded = ostheme::applyByName (juce::String (want), skinsDir);
+
+    // Which skin *this* process resolved, and what shape it asked for.
+    //
+    // Three files can answer a question close to this one and none of them is a
+    // record of what ran: settings.json says what the last session asked for,
+    // the .erratheme says what would happen if it were read, and the installed
+    // build's own copy says what the packager thought was current. A skin
+    // problem has already been mis-read once because the answer was taken from
+    // the wrong one of the three, so the runtime writes its own.
+    //
+    // The shape and the two numbers are in the same line on purpose: "neu is on
+    // but the shadow is flat" is one question, and splitting it across three
+    // lines is how it becomes three.
+    //
+    // The name is the one that *won* - ostheme::loadedName(), i.e. the flag's
+    // skin when the flag is set, not what settings.json asked for. A line that
+    // echoed the preference would contradict the shape and the counts on either
+    // side of it in exactly the case this line exists to diagnose.
+    osui::moddrag::trace ("skin        \"" + ostheme::loadedName()
+                          + "\"  ok=" + juce::String (loaded.ok ? 1 : 0)
+                          + " shape=" + juce::String (ostheme::style().neu ? "neu" : "flat")
+                          + "  radius=" + juce::String (ostheme::style().radius, 1)
+                          + " depth=" + juce::String (ostheme::style().depth, 1)
+                          + " shadow=" + juce::String (ostheme::style().shadow, 1)
+                          + " sections=" + juce::String (ostheme::sectionsInUse())
+                          + "  " + loaded.detail);
 }
 
 // ============================================================================
@@ -1611,12 +3397,53 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
                  juce::MidiKeyboardComponent::horizontalKeyboard)
 {
     jassert (proc.engine().getKeyboardState() != nullptr);
+
+    // The skin is already loaded by the time this body runs: ErraSynthSkinBootstrap
+    // is a base of this class, and base initialisation happens before every
+    // member - including the bar, the dock and the LookAndFeel, each of which
+    // checks the table as it is constructed. Nothing here needs to apply it.
+
+    // The factory preset goes into the user's library as the window opens, not
+    // when the preset browser is first pulled down. "Installed" should mean the
+    // file is on disk: a user who goes looking in Documents - which the README
+    // tells them to do before anything else - ought to find it there, and not
+    // only after they happen to open the menu that would have seeded it. Costs
+    // one file check per session; see ensureFactoryPreset().
+    ErraSynthAudioProcessor::ensureFactoryPreset();
+
+    ostheme::tagSection (keyboard_, ostheme::SectionId::keyboard);
+    ostheme::tagSection (dock_,     ostheme::SectionId::dock);
+    ostheme::tagSection (tabs_,     ostheme::SectionId::tabs);
+    ostheme::tagSection (bar_,      ostheme::SectionId::bar);
+    //  paint before its children paint.
+    //  the containers opening one for them, because JUCE closes a container's
+    //  actually drawing - the leaves open a scope from themselves rather than
+    //  Tagged once, here, and sectionOf() (Theme.h) walks up from whatever is
+    //  region it is in, and the only place that knows the structure is here.
+    //  A skin's `sections` block can only reach a component that can say which
+    // ---- which region each band is -----------------------------------------
+
     setLookAndFeel (&laf_);
 
-    addAndMakeVisible (bar_);
+    // The body has to be in the window before anything in it can be. This one
+    // line is the difference between a window full of controls and a window
+    // showing nothing but the background the editor paints under them: every
+    // addAndMakeVisible below puts its component in the body, and a body with
+    // no parent draws none of them anywhere - and does it quietly, with the
+    // paint of the background still coming out right, which is what makes it
+    // look like a layout problem rather than a missing line.
+    addAndMakeVisible (body_);
+
+    // Everything below is added to body_ rather than to the editor itself; see
+    // the note on body_ in the header. Nothing else about them changes - not
+    // one setBounds, not one metrics constant - because body_ is exactly the
+    // size the layout was written for.
+    body_.addAndMakeVisible (bar_);
     bar_.onImport = [this] { chooseAndImport(); };
     bar_.onReport = [this] { openReport(); };
     bar_.onSetup = [this] { openSettings(); };
+    bar_.onOpenDesigner = [this] { openSkinDesigner(); };
+    bar_.onScale = [this] (float s) { setUiScale (s); };
 
     // The report is a child of this editor and is added invisible, so it costs
     // nothing until it is asked for and can never outlive the window it is
@@ -1626,7 +3453,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // Flipping the preference in the panel has to move the badge straight away,
     // rather than at the next import.
     reportPanel_->onSettingsChanged = [this] { bar_.refresh(); };
-    addChildComponent (*reportPanel_);
+    body_.addChildComponent (*reportPanel_);
 
     // The dock sits along the bottom of the window, outside the tabs, not above
     // the pages. Dragging a source onto a control is the gesture the whole
@@ -1643,7 +3470,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // cells of on/off and dry/wet under the toolbar - and it was the wrong shape
     // for the job: every one of those controls already sits on the FX page in
     // its own panel header and MIX group.
-    addAndMakeVisible (dock_);
+    body_.addAndMakeVisible (dock_);
     dock_.onDragSource = [this] (const std::string& source)
     {
         if (source.empty())
@@ -1653,23 +3480,28 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     };
 
     tabs_.setTabBarDepth (osui::metrics::kTabHeight);    tabs_.setOutline (0);
-    tabs_.setColour (juce::TabbedComponent::backgroundColourId, osui::kPageBg);
+    ostheme::skinColour (tabs_, juce::TabbedComponent::backgroundColourId, osui::kPageBg);
     tabs_.setColour (juce::TabbedComponent::outlineColourId, juce::Colours::transparentBlack);
-    addAndMakeVisible (tabs_);
+    body_.addAndMakeVisible (tabs_);
+
+    // Registered before the pages exist, because selecting one of them is what
+    // this listens for: buildPages() puts the first tab up, and ERRA_SYNTH_TAB
+    // may select another before the window is ever shown.
+    tabs_.getTabbedButtonBar().addChangeListener (this);
 
     // The engine owns the keyboard state and processKeyboardEvents() turns it
     // into notes, so this component makes sound without going through the host.
-    keyboard_.setColour (juce::MidiKeyboardComponent::whiteNoteColourId,       juce::Colour (0xffe6e9ea));
-    keyboard_.setColour (juce::MidiKeyboardComponent::blackNoteColourId,       juce::Colour (0xff171a1d));
-    keyboard_.setColour (juce::MidiKeyboardComponent::keySeparatorLineColourId, juce::Colour (0xff2c3033));
-    keyboard_.setColour (juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId,
-                         osui::kAccentOsc.base.withAlpha (0.30f));
-    keyboard_.setColour (juce::MidiKeyboardComponent::keyDownOverlayColourId,
-                         osui::kAccentOsc.base.withAlpha (0.75f));
-    keyboard_.setColour (juce::MidiKeyboardComponent::textLabelColourId,       juce::Colour (0xff5a6066));
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::whiteNoteColourId, osui::kKeyWhite);
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::blackNoteColourId, osui::kKeyBlack);
+    // The separator is not a keyboard colour: it is the same furniture grey the
+    // value readouts sit on, so it is the palette's, not the keyboard's.
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::keySeparatorLineColourId, oslaf::kTextBg);
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, osui::kAccentOsc.base, 0.30f);
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::keyDownOverlayColourId, osui::kAccentOsc.base, 0.75f);
+    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::textLabelColourId, osui::kKeyLabel);
     keyboard_.setKeyWidth (23.0f);
     keyboard_.setLowestVisibleKey (36);            // C2, where most patches sit
-    addAndMakeVisible (keyboard_);
+    body_.addAndMakeVisible (keyboard_);
 
     buildPages();
 
@@ -1693,17 +3525,70 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     if (std::getenv ("ERRA_SYNTH_SETUP") != nullptr)
         openSettings();
 
-    // The editor is the size its layout says it is. kWidth and kHeight are both
-    // arithmetic over the parts above them (see ErraSynthTheme.h), so they are
-    // derived and not chosen here, and the window is pinned to them: a resizable
-    // window that opens at a different size than the layout was computed for is
-    // the drift this whole block exists to stop. The lock is in the editor
-    // rather than in the standalone wrapper because a plugin editor has to say
-    // what it wants before the host asks.
-    setSize (osui::metrics::kWidth, osui::metrics::kHeight);
-    setResizeLimits (osui::metrics::kWidth, osui::metrics::kHeight,
-                     osui::metrics::kWidth, osui::metrics::kHeight);
+    // ERRA_SYNTH_WT_EDIT=1 forces Vital's own wavetable editor open on
+    // oscillator 1.  It is the host for the open_gl_component.cpp fork patch
+    // and the only thing in the tree that walks that path, so it stays as that
+    // patch's regression test even though the editor now also opens from a
+    // double click on the OSC page (see openWavetableEditor below).
+    if (const char* wtEdit = std::getenv ("ERRA_SYNTH_WT_EDIT"))
+    {
+        // The value picks how much of it to switch on, so one build can answer
+        // "the context came up" and "a frame was drawn" separately - see
+        // WavetableEditorOverlay::Mode.
+        openWavetableEditor (0, juce::jlimit (1, 3, std::atoi (wtEdit)));
+    }
+
+    // ERRA_SYNTH_WT_PAGE=<osc, 1-based> lands with our own wavetable editor
+    // open. Same reason as ERRA_SYNTH_SETUP: the page is opened by a double
+    // click, and a launch flag makes the page testable without one - which is
+    // what a screenshot probe wants, and what the GL overlay's own
+    // ERRA_SYNTH_WT_EDIT has always done.
+    if (const char* wtPage = std::getenv ("ERRA_SYNTH_WT_PAGE"))
+        openWavetablePage (juce::jlimit (0, 3, std::atoi (wtPage) - 1));
+
+    // The editor is its layout's size times the scale the user last chose. The
+    // layout itself is arithmetic over the parts above it (see ErraSynthTheme.h)
+    // and is not chosen here; what is pinned - and pinned to min == max, so
+    // neither the host nor a drag can move it - is the window. A window that
+    // opens at a size the layout was not computed for is the drift this block
+    // exists to stop, and that is as true at 150% as it is at 100%: 150% is a
+    // different size and the same rule. The lock lives in the editor rather than
+    // in the standalone wrapper because a plugin editor has to say what it wants
+    // before the host asks.
+    uiScale_ = osui::UiSettings::get().uiScale();
+    applyUiScale();
     autoReport_ = std::getenv ("ERRA_SYNTH_REPORT") != nullptr;
+
+    // The mascot, unless it has been hidden. Built here rather than lazily on
+    // first use: "installed" should mean the character is already sitting on the
+    // desktop, and the editor owns it either way.
+    bar_.onMascot = [this] { toggleMascot(); };
+    bar_.updateMascotButton();
+    if (osui::UiSettings::get().mascotOn())
+        toggleMascot();
+
+    // ERRA_SYNTH_SKIN_EDIT, applied here - after the whole tree exists and after
+    // the window has its size, which is the only moment at which "change the
+    // table and re-apply it" means anything. It is the acceptance path for live
+    // update, and it is a launch flag rather than a click for the same reason
+    // ERRA_SYNTH_TAB is: the designer is a control, and a control cannot be
+    // clicked from a test.
+    //
+    // ERRA_SYNTH_SKIN is *not* applied here - see ErraSynthSkinBootstrap. Which
+    // skin a launch wears is fixed before the first widget is built, because a
+    // later change cannot reach every cached colour (measured: 90.14%).
+    applySkinOverridesFromEnvironment();
+
+    // ERRA_SYNTH_SKIN_DESIGNER=1 lands with the designer open, the same way
+    // ERRA_SYNTH_SETUP opens the setup overlay - both are overlays, and an
+    // overlay cannot be clicked open from a test. Deliberately not folded into
+    // applySkinOverridesFromEnvironment: that one changes the *table* and this
+    // one opens a *surface*, which are different kinds of flag with different
+    // lifetimes (one is a value for the run, the other a window the user can
+    // close).
+    if (std::getenv ("ERRA_SYNTH_SKIN_DESIGNER") != nullptr)
+        openSkinDesigner();
+
     // 30 Hz, not 20: the sync pass is diff-guarded, so the cost of the extra
     // polls is a few comparisons - and the playheads on the curves (LFO phase,
     // envelope stage, the wave display's sweep) need better than 20 to read as
@@ -1713,8 +3598,43 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 
 ErraSynthEditor::~ErraSynthEditor()
 {
+    ERRA_TRACE ("~ErraSynthEditor enter");
     stopTimer();
+    tabs_.getTabbedButtonBar().removeChangeListener (this);
     setLookAndFeel (nullptr);
+    // mascot_ is a member, so the window is released just after this body runs.
+    // That is what makes "the window dies with the editor" true even when the
+    // host tears the editor down without the user ever closing the window.
+    ERRA_TRACE ("~ErraSynthEditor exit");
+}
+
+// ----------------------------------------------------------------------------
+//  The mascot window's lifetime
+// ----------------------------------------------------------------------------
+//  Both directions live here and nowhere else. The window's own close controls
+//  - the x, Alt+F4, the menu item - call back in rather than deleting anything,
+//  and the unique_ptr on the other side means there is no second free.
+void ErraSynthEditor::toggleMascot()
+{
+    if (mascot_ != nullptr)
+    {
+        closeMascot();
+        return;
+    }
+
+    mascot_ = std::make_unique<osui::MascotWindow> (proc_);
+    mascot_->onCloseRequest = [this] { closeMascot(); };
+    osui::UiSettings::get().setMascotOn (true);
+    bar_.updateMascotButton();
+}
+
+void ErraSynthEditor::closeMascot()
+{
+    mascot_.reset();
+    // Remembered, so the next launch does not put the window back in front of
+    // someone who has just said they do not want it.
+    osui::UiSettings::get().setMascotOn (false);
+    bar_.updateMascotButton();
 }
 
 void ErraSynthEditor::buildPages()
@@ -1735,40 +3655,51 @@ void ErraSynthEditor::buildPages()
     for (const auto& source : proc_.modulationSources())
         claim (osui::dockLayoutFor (source));
 
+    // ---- AI -----------------------------------------------------------------
+    //  First, because the tab order in this function is the tab order on
+    //  screen, and the page this instrument is now built around belongs at the
+    //  front of it - it is also the page the editor opens on.
+    //
+    //  A chat that can drive the synth. The model's tool calls go through the
+    //  same dispatcher the TCP clients use, so every guard that applies to a
+    //  script applies to it too; the page talks to the server object the
+    //  processor already owns, so without it there is nothing to offer and the
+    //  tab is simply absent. Being first is what makes this harmless rather
+    //  than awkward: with no control server the first tab is OSC again, not a
+    //  blank space where AI would have been.
+    if (auto* server = proc_.getControlServer())
+    {
+        aiPage_ = new osui::AiPage (proc_, *server);
+        ostheme::tagSection (*aiPage_,    ostheme::SectionId::ai);
+        tabs_.addTab ("AI", osui::kPageBg, aiPage_, true);
+    }
+
     // ---- OSC ---------------------------------------------------------------
-    //  The train: six columns - OSC 1..3, FILTER 1..2, FILTER FX - all on
+    //  The train: four columns - OSC 1..3 and the merged FILTER pair - all on
     //  screen at once, each with its own picture, a fixed row of primary knobs
-    //  and a chip-selected row of secondary ones. (The SAMPLE column that used
-    //  to sit between OSC 3 and FILTER became a page of its own - see below.)
-    //  The old shape kept four
-    //  pictures pinned and switched the knobs behind a tab strip, which worked
-    //  only because every module's knobs got the page's full width; the column
-    //  layout buys the filters into the same glance as the oscillators, and the
-    //  fixed-n row arithmetic in ModuleColumn is what makes 27px cells legible.
-    //  The routing controls (`*_destination`) live behind the SETUP
+    //  and a chip-selected row of secondary ones. SAMPLE and FILTER FX each
+    //  used to take a column here and have both moved out to pages of their
+    //  own; what is left is the set of modules you actually layer into a voice.
+    //  The fixed-n row arithmetic in ModuleColumn is what makes 27px cells
+    //  legible. The routing controls (`*_destination`) live behind the SETUP
     //  overlay, next to the other patch-wide controls.
     {
         auto* page = new osui::ModuleTrainPage (proc_);
+        ostheme::tagSection (*page,      ostheme::SectionId::osc);
         tabs_.addTab ("OSC", osui::kPageBg, page, true);
         trainPages_.push_back (page);
 
-        // The FILTER FX column doubles as the jump button into the FX page,
-        // counting the chain's switched-on effects so the button is a summary
-        // and not just a door. FILTER FX itself is edited on the train, so it
-        // does not count itself.
-        page->setFxFxJumpHandler ([this] { showPage ("FX"); },
-                                  [this]
-                                  {
-                                      int on = 0;
-                                      for (const auto& pedal : osui::fxpedals::pedalSpecs())
-                                      {
-                                          if (pedal.onOscPage)
-                                              continue;
-                                          if (osui::engineRawValue (proc_, pedal.prefix + std::string ("on")) >= 0.5f)
-                                              ++on;
-                                      }
-                                      return on;
-                                  });
+        // Double clicking an oscillator's picture opens the wavetable editor on
+        // that oscillator. The view knows its own index and this does not, which
+        // is why the index travels with the callback - see
+        // WaveView::onEditRequest.
+        //
+        // It opens *our* page (O-1d). It used to open the GL host for Vital's
+        // own section, which could not be made to read correctly inside this
+        // app - see the banner in WavetableEditorPage.h. The overlay is still
+        // built by ERRA_SYNTH_WT_EDIT above, for the fork patch's regression
+        // test.
+        page->setWavetableEditHandler ([this] (int osc) { openWavetablePage (osc); });
 
         // Same bookkeeping the panel pages do: the catch-all on the SETUP
         // overlay must not offer a second copy of anything the train placed.
@@ -1815,22 +3746,56 @@ void ErraSynthEditor::buildPages()
         // the MORE catch-all and grows a second, always-visible copy there.
         for (int i = 1; i <= 3; ++i)
             claimed.insert ("osc_" + std::to_string (i) + "_view_2d");
+
+        // The filter pair's `< model : style >` strip owns filter_N_model and
+        // filter_N_style for the same reason and by the same route: the strip is
+        // drawn by the picture, so neither name is a row in filterPairColumn()
+        // and the loop above cannot see them. Unclaimed they fell through to
+        // MORE as two dropdowns per filter - which is precisely the duplicate
+        // the pair was taken out of the TYPE group to avoid (PanelLayouts.h,
+        // filterPairColumn). Measured before the claim, --live reported
+        // "filter 4 filter_1_model, filter_1_style, filter_2_model,
+        // filter_2_style" and 7 names in MORE; the four are what this removes.
+        for (int i = 1; i <= 2; ++i)
+        {
+            claimed.insert ("filter_" + std::to_string (i) + "_model");
+            claimed.insert ("filter_" + std::to_string (i) + "_style");
+        }
     }
 
     // ---- SAMPLE ------------------------------------------------------------
     //  The sample engine used to be the fourth column of the OSC train, where
-    //  it had 104px, a stub picture and two dials - the rest of its ten
-    //  parameters were only reachable through the chips under it. It is a page
-    //  of its own now: a plain ParamPage, the same shape the SETUP overlay
-    //  uses, so nothing new had to be built to give it room. `sample_on` is
-    //  the panel's switch; everything else is the layout's rows. The editor
-    //  claims the same parameters here that the train used to claim for its
-    //  column, so the MORE catch-all on SETUP still does not grow a second
-    //  copy of them.
+    //  it had 104px, a picture and two dials - the rest of its ten parameters
+    //  were only reachable through the chips under it. It is a page of its own
+    //  now: a ParamPage, the same shape the SETUP overlay uses, so nothing new
+    //  had to be built to give it room. `sample_on` is the panel's switch;
+    //  everything else is the layout's rows. The editor claims the same
+    //  parameters here that the train used to claim for its column, so the MORE
+    //  catch-all on SETUP still does not grow a second copy of them.
+    //
+    //  The waveform comes back as the panel's header view. The train got it for
+    //  free - a column hosts an EngineView above its knobs - and a plain
+    //  ParamPage does not, which is how the first cut of this page shipped with
+    //  a blank half where the sample should have been. ParamPanel has carried
+    //  setHeaderView() all along for exactly this (an envelope curve, an LFO's
+    //  shape); the sample's peaks are the same kind of thing.
     {
         samplePage_ = new osui::ParamPage (proc_);
-        samplePage_->addPanel ("SAMPLE", osui::samplePageLayout(), osui::kAccentOsc,
-                               "sample_on");
+        // The page fills its own height and the picture sits beside the controls
+        // rather than above them. A top-mounted picture is a budget taken out of
+        // the one dimension this page cannot spare: three groups of dials
+        // already claim the full height, so every pixel the picture got came
+        // straight off the waveform's amplitude resolution - 41px of plot on a
+        // 311px page is a strip, not a picture. Beside them it takes the column
+        // the controls were leaving empty, and the full height along with it.
+        samplePage_->setFillHeight (true);
+        auto& samplePanel = samplePage_->addPanel ("SAMPLE", osui::samplePageLayout(),
+                                                   osui::kAccentOsc, "sample_on");
+        samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_),
+                                   osui::metrics::kSamplePictureW,
+                                   osui::ParamPanel::HeaderSide::Left);
+
+        ostheme::tagSection ((*samplePage_), ostheme::SectionId::sample);
         tabs_.addTab ("SAMPLE", osui::kPageBg, samplePage_, true);
 
         // Mirrors the train's old bookkeeping: the panel's switch, then every
@@ -1846,11 +3811,12 @@ void ErraSynthEditor::buildPages()
     // ---- FX ----------------------------------------------------------------
     //  The pedalboard. The chain across the top is the real signal order -
     //  it reads the engine's effect_chain_order and a drag rewrites it - and
-    //  the two-row card under it carries the selected effect's controls, cut
-    //  from the same panel layouts the old sub-tabbed page used so no
-    //  parameter list is maintained twice.
+    //  the card under it carries the selected effect's controls, cut from the
+    //  panel layouts in PanelLayouts.h so no parameter list is maintained
+    //  twice. Every one of the ten effects is edited here, FILTER FX included.
     {
-        auto* page = new osui::FxPedalsPage (proc_, [this] { tabs_.setCurrentTabIndex (0); });
+        auto* page = new osui::FxPedalsPage (proc_, nullptr);
+        ostheme::tagSection (*page,      ostheme::SectionId::fx);
         tabs_.addTab ("FX", osui::kPageBg, page, true);
         fxPedalPages_.push_back (page);
 
@@ -1861,11 +3827,33 @@ void ErraSynthEditor::buildPages()
     // ---- MODULATION MATRIX -------------------------------------------------
     {
         matrixPage_ = new osui::MatrixPage (proc_);
+        ostheme::tagSection (*matrixPage_, ostheme::SectionId::matrix);
         tabs_.addTab ("MATRIX", osui::kPageBg, matrixPage_, true);
         for (const auto& kv : proc_.engine().getControls())
             if (kv.first.compare (0, 11, "modulation_") == 0)
                 claimed.insert (kv.first);
     }
+
+    // ---- the user-module rack's modulation slots ---------------------------
+    //  The engine registers a modulation slot for every rack position, eight to
+    //  a position, whether or not a module is loaded - kUserModSlotsPerPosition
+    //  carries that contract and the reason it is unconditional. The MODULES
+    //  page is where these belong, and its cards do draw a dial per slot, but
+    //  only for a position that currently holds a module
+    //  (UserModulesPage::rebuild walks chain()->modules()). With the rack empty
+    //  there are no cards at all, nothing names the 64 slots, and every one of
+    //  them falls through to the SETUP overlay's MORE catch-all as a wall of
+    //  dials that read 0 and control nothing - the panel a user opens SETTINGS
+    //  to find.
+    //
+    //  Claimed here rather than at the MODULES page below on purpose: the
+    //  catch-all's ledger is settled at the end of the SETUP block and this is
+    //  the last point before it. The claim deliberately does not depend on what
+    //  is loaded - a parameter the engine has belongs to the page that draws it,
+    //  whether or not that page has anything to draw today.
+    for (int pos = 0; pos < errasynth::WasmModuleChain::kMaxModules; ++pos)
+        for (int slot = 0; slot < osui::kUserModSlotsPerPosition; ++slot)
+            claimed.insert (osui::userModSlotName (pos, slot));
 
     // ---- SETUP overlay: the former VOICE and MIX tabs -----------------------
     //  The macros are the dock's now, so they are not repeated here. Everything
@@ -1877,7 +3865,7 @@ void ErraSynthEditor::buildPages()
     {
         settingsPanel_ = std::make_unique<osui::SettingsOverlay> (proc_);
         settingsPanel_->onClose = [this] { closeSettings(); };
-        addChildComponent (*settingsPanel_);
+        body_.addChildComponent (*settingsPanel_);
 
         // claim the six panels the overlay built in its constructor
         claim (osui::voiceLayout());
@@ -1906,16 +3894,25 @@ void ErraSynthEditor::buildPages()
         pages_.push_back (&settingsPanel_->page());
     }
 
-    // ---- AI -----------------------------------------------------------------
-    //  A chat that can drive the synth. The model's tool calls go through the
-    //  same dispatcher the TCP clients use, so every guard that applies to a
-    //  script applies to it too; the page talks to the server object the
-    //  processor already owns, so without it there is nothing to offer and
-    //  the tab is simply absent.
-    if (auto* server = proc_.getControlServer())
+    // ---- the SKIN designer --------------------------------------------------
+    //  Built here and hidden, the shape the SETUP overlay has. It is handed the
+    //  skins folder rather than looking it up: the directory belongs to the
+    //  processor, and one answer to that question is enough (Theme.h
+    //  applyByName).
+    //
+    //  Its onChanged is this editor's applySkinChange, and not the tree walk
+    //  alone. That is the point of putting it here instead of inside the
+    //  designer: the tree an edit has to be re-applied to is this editor's body,
+    //  the designer owns no part of it, and a designer that walked its own
+    //  parent would be a component reaching upwards to fix something it does not
+    //  own - while the other half of the job (the LookAndFeel's cached block)
+    //  is not reachable from the designer at all.
     {
-        aiPage_ = new osui::AiPage (proc_, *server);
-        tabs_.addTab ("AI", osui::kPageBg, aiPage_, true);
+        skinDesigner_ = std::make_unique<osui::SkinDesigner> (
+            ErraSynthAudioProcessor::erraSynthSkinsDir());
+        skinDesigner_->onClose = [this] { closeSkinDesigner(); };
+        skinDesigner_->onChanged = [this] { applySkinChange(); };
+        body_.addChildComponent (*skinDesigner_);
     }
 
     // ---- USER MODULES -------------------------------------------------------
@@ -1926,7 +3923,56 @@ void ErraSynthEditor::buildPages()
     //  until something is loaded it is a wire, so the tab costs nothing when
     //  unused.
     modulesPage_ = new osui::UserModulesPage (proc_);
+    ostheme::tagSection ((*modulesPage_), ostheme::SectionId::modules);
     tabs_.addTab ("MODULES", osui::kPageBg, modulesPage_, true);
+
+    // ---- REC ----------------------------------------------------------------
+    //  Last, and on purpose. Every tab before this one is about the instrument;
+    //  this one is about what came out of it - record the synth playing, trim
+    //  the result, then either drag it into the DAW or put it back in as the
+    //  sample oscillator's source. It is next to SAMPLE in spirit rather than in
+    //  position, and the end of the strip is the only place a page can be added
+    //  without moving the ones a user already knows the position of.
+    recPage_ = new osui::RecordingPage (proc_);
+    ostheme::tagSection ((*recPage_),  ostheme::SectionId::rec);
+    tabs_.addTab ("REC", osui::kPageBg, recPage_, true);
+
+    // ---- one LookAndFeel pass over the finished tree ------------------------
+    //  Not a skin change. A construction step, and it belongs to every launch.
+    //
+    //  A Slider builds its readout's Label once, while it is being constructed,
+    //  out of whatever LookAndFeel is in scope at that moment
+    //  (Slider::lookAndFeelChanged(), juce_Slider.cpp:1385). Reparenting does
+    //  not rebuild it - Slider has no parentHierarchyChanged() - and the one
+    //  thing that does rebuild it is a colour write that really moves a value:
+    //  colourChanged() calls lookAndFeelChanged() (juce_Slider.cpp:1498), which
+    //  does valueBox.reset (lf.createSliderTextBox()) (juce_Slider.cpp:566).
+    //
+    //  So a readout's font is decided by *when its Slider was built*. bar_,
+    //  dock_ and keyboard_ are members, so they are built before this body runs
+    //  - i.e. before setLookAndFeel (&laf_) above - and resolved the default
+    //  LookAndFeel instead of ours. Measured on the shipped look, no flags: the
+    //  same ControlKnob's readout is 14 physical rows tall in the dock's panels
+    //  and 9 on a page. Neither number was chosen by anything; the 10.5f bold in
+    //  ErraSynthLookAndFeel::createSliderTextBox is the only readout font this
+    //  project states.
+    //
+    //  Left alone it is invisible until something re-creates one of those boxes
+    //  - and the one thing that does is a skin change, because the walk in
+    //  applySkinChange() rewrites every recorded slot and a slot whose value
+    //  really moved fires colourChanged(). That is how a live accent edit came
+    //  to change a font: 4896 physical px of readout, not one of them wearing
+    //  any accent, while a restart into the same skin kept the 14. The two paths
+    //  disagreed for a reason that had nothing to do with colour, which is the
+    //  one thing the completeness judgement cannot see by looking at colours.
+    //
+    //  One pass, at the end, once, for every launch - and only here. A pass that
+    //  depended on whether a skin had moved would put the difference straight
+    //  back; this one cannot, because every launch takes it and none of them can
+    //  take it twice. It walks body_ because body_ is the tree the skin walk
+    //  owns (see applySkinChange): the two have to cover the same components, or
+    //  one of them could move something the other cannot put back.
+    body_.sendLookAndFeelChange();
 }
 
 void ErraSynthEditor::timerCallback()
@@ -1957,8 +4003,25 @@ void ErraSynthEditor::timerCallback()
     if (settingsPanel_ != nullptr && settingsPanel_->isVisible())
         settingsPanel_->pumpAnalysis();
 
+    // The wavetable editor reads the table, the frame and the creator's
+    // component list, all of which other things move - a modulator on the frame
+    // parameter, an import, the control port. It has to be on this list or none
+    // of those would ever reach the picture. Only while it is up, for the same
+    // reason the settings overlay's analyses are gated: a closed page should
+    // cost nothing, and reading a frame is 8KB.
+    if (wtPage_ != nullptr)
+        wtPage_->syncFromEngine();
+
     if (matrixPage_ != nullptr)
         matrixPage_->syncFromEngine();
+
+    // The REC page has to be polled rather than notified for the same reason the
+    // wavetable editor does: the event it waits for - a take ending - can be
+    // raised by the audio thread, when the limit runs out with nobody touching
+    // anything. A page that only updated on a click would sit on a finished take
+    // showing "recording".
+    if (recPage_ != nullptr)
+        recPage_->syncFromEngine();
 
     bar_.refresh();
 
@@ -1972,8 +4035,81 @@ void ErraSynthEditor::timerCallback()
     }
 }
 
+bool ErraSynthEditor::dockAppliesToCurrentPage() const
+{
+    // Everything in the dock is used by dragging it: a curve or a chip onto a
+    // control, which is the one gesture the whole editor is arranged around.
+    // The AI page is a conversation - it has no control to drop onto, and the
+    // model's changes arrive as parameter moves rather than as cells - so on
+    // that page the dock is the source half of a gesture with nowhere to land,
+    // sitting on the one page whose entire content is a list that wants the
+    // height. 256px of instrument nobody can act on is not worth a scrollbar.
+    //
+    // The keyboard is not part of this decision. You go to the AI page to hear
+    // what it did, and that means keys under your fingers while you read.
+    return aiPage_ == nullptr || tabs_.getCurrentContentComponent() != aiPage_;
+}
+
+void ErraSynthEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
+{
+    // Only one thing is listened to, and it fires on every tab click: the band
+    // at the bottom changes with the page, so the layout has to be re-run.
+    if (source == &tabs_.getTabbedButtonBar())
+        resized();
+}
+
+void ErraSynthEditor::setUiScale (float s)
+{
+    s = osui::snapUiScale (s);
+
+    // The step is the state, so a request for the step already in force is not a
+    // change - re-running applyUiScale for it would only resize a window that is
+    // already the right size and make it flicker.
+    if (juce::approximatelyEqual (s, uiScale_))
+        return;
+
+    uiScale_ = s;
+    osui::UiSettings::get().setUiScale (s);
+    applyUiScale();
+
+    // The button's text is the readout, so it is refreshed from the value that
+    // was actually taken rather than from the one that was asked for.
+    bar_.updateSizeButton();
+}
+
+void ErraSynthEditor::applyUiScale()
+{
+    // The body is the layout's size and the transform is the scale, in that
+    // order - setBounds first, because setSize below runs resized(), and
+    // resized() lays the whole tree out against body_'s bounds. Setting them the
+    // other way round lays everything out against an empty rectangle once, on
+    // the way in.
+    body_.setBounds (0, 0, osui::metrics::kWidth, osui::metrics::kHeight);
+    body_.setTransform (juce::AffineTransform::scale (uiScale_));
+
+    const int w = juce::roundToInt ((float) osui::metrics::kWidth  * uiScale_);
+    const int h = juce::roundToInt ((float) osui::metrics::kHeight * uiScale_);
+
+    // Limits and then size, both to the same number. The editor says how big it
+    // wants to be and then refuses to be anything else, which is the lock
+    // construction has always set - it just moves with the step now, so the size
+    // a user cannot drag their way to is 1060 x 701 at 100% and 2120 x 1402 at
+    // 200%.
+    setResizeLimits (w, h, w, h);
+    setSize (w, h);
+
+    repaint();
+}
+
 void ErraSynthEditor::resized()
 {
+    // The body is the layout's own size no matter how big the window is: the
+    // scale is a transform on it (see applyUiScale), not a size. So a window a
+    // host has stretched - or one that is simply not the size we asked for -
+    // shows the picture at the size it was designed for rather than stretching
+    // it, and every number below stays the number it has always been.
+    body_.setBounds (0, 0, osui::metrics::kWidth, osui::metrics::kHeight);
+
     // The page is not "whatever is left over" any more. Bar, tabs, dock and
     // keyboard come off first, and the remainder is already exactly
     // kPageHeight whenever the window is the size it was set up for; taking it
@@ -1983,7 +4119,7 @@ void ErraSynthEditor::resized()
     // stretches the editor, a resize) grows the page, because a page is the one
     // thing here that can use the room; a window shorter than kHeight shrinks
     // it, and every page is a Viewport that scrolls.
-    auto r = getLocalBounds();
+    auto r = body_.getLocalBounds();
     bar_.setBounds (r.removeFromTop (osui::metrics::kBarHeight));
     keyboard_.setBounds (r.removeFromBottom (osui::metrics::kKeyboardHeight));
 
@@ -1991,7 +4127,18 @@ void ErraSynthEditor::resized()
     // rather than below it because it is part of the instrument, not part of
     // the input: everything that is edited is above the keys, and the keys are
     // the one strip that never has anything under it.
-    dock_.setBounds (r.removeFromBottom (osui::metrics::kDockHeight));
+    //
+    // Not every page wants it - see dockAppliesToCurrentPage() - and the band
+    // is only taken on the pages that do, so the page that does not want it
+    // gets the height rather than a hole the height of the dock. The keyboard
+    // is deliberately not part of this: it is the input rather than the
+    // instrument, and hearing what the model just did is the point of the page
+    // that hides the dock.
+    const bool dockHere = dockAppliesToCurrentPage();
+    dock_.setVisible (dockHere);
+
+    if (dockHere)
+        dock_.setBounds (r.removeFromBottom (osui::metrics::kDockHeight));
 
     r.setHeight (juce::jmax (120, r.getHeight()));
     tabs_.setBounds (r);
@@ -2000,12 +4147,29 @@ void ErraSynthEditor::resized()
     // preset, and leaving half the editor live underneath it invites edits to a
     // patch the user is being told is incomplete.
     if (reportPanel_ != nullptr)
-        reportPanel_->setBounds (getLocalBounds());
+        reportPanel_->setBounds (body_.getLocalBounds());
 
     // Same overlay treatment as the report: the whole window, so the page
     // underneath is out of reach while the setup is being edited.
     if (settingsPanel_ != nullptr)
-        settingsPanel_->setBounds (getLocalBounds());
+        settingsPanel_->setBounds (body_.getLocalBounds());
+
+    // And the designer, which is the same overlay shape in the same bounds.
+    if (skinDesigner_ != nullptr)
+        skinDesigner_->setBounds (body_.getLocalBounds());
+
+    // Same shape as the settings overlay. This one is created after the editor
+    // already has its size when it is opened by a double click, but the
+    // ERRA_SYNTH_WT_EDIT path builds it during construction - before setSize -
+    // so both callers need the bounds set here as well.
+    if (wtEditor_ != nullptr)
+        wtEditor_->setBounds (body_.getLocalBounds());
+
+    // Same shape again, for our own wavetable editor. Its layout is the whole
+    // editor by construction - the page's regions add up to metrics::kHeight -
+    // so it is given the editor's bounds and nothing else.
+    if (wtPage_ != nullptr)
+        wtPage_->setBounds (body_.getLocalBounds());
 }
 
 // ---- modulation drag, seen from the container ------------------------------
@@ -2042,6 +4206,13 @@ void ErraSynthEditor::setDropHintVisible (bool on)
 
     for (auto* page : fxPedalPages_)
         page->setDropHintVisible (on);
+
+    // MODULES is a tab of its own and is in none of the lists above, so its
+    // dials had no idea a drag was in the air: the drop landed, and nothing on
+    // screen had said it could.  Null-checked because the page is created with
+    // the tabs, after this editor exists.
+    if (modulesPage_ != nullptr)
+        modulesPage_->setDropHintVisible (on);
 
     // The dock's own knobs take drops too, and it is the one place where the
     // source and the destination are on screen together.
@@ -2107,6 +4278,10 @@ void ErraSynthEditor::openSettings()
 
     settingsPanel_->setVisible (true);
     settingsPanel_->toFront (true);
+    // Re-answered on open rather than kept fresh in the background: the verdict
+    // depends on folders another program owns, and a library someone installed
+    // while this window was closed should not still read "missing".
+    settingsPanel_->updateLibraryState();
     repaint();
 }
 
@@ -2116,6 +4291,278 @@ void ErraSynthEditor::closeSettings()
         return;
 
     settingsPanel_->setVisible (false);
+    repaint();
+}
+
+void ErraSynthEditor::openSkinDesigner()
+{
+    if (skinDesigner_ == nullptr)
+        return;
+
+    // Not exclusive in principle, exclusive in practice: both are overlays in
+    // the same bounds, so opening one over the other would leave the lower one
+    // hidden but still on this editor's timer. Closing the other keeps "which
+    // overlay is up" a one-line answer instead of a bitmask.
+    closeSettings();
+    skinDesigner_->setVisible (true);
+    skinDesigner_->toFront (true);
+    repaint();
+}
+
+void ErraSynthEditor::closeSkinDesigner()
+{
+    if (skinDesigner_ == nullptr)
+        return;
+
+    skinDesigner_->setVisible (false);
+    repaint();
+}
+
+// The one place that puts this window right after the table moved.
+//
+// Two calls, and the honest split between what each one buys is measured rather
+// than assumed, because the first guess here was wrong twice:
+//
+//   1. ostheme::refreshSkinTree (body_) - every widget that recorded the slot it
+//      came from at construction (Theme.h skinColour). A repaint cannot fix
+//      those: the component holds its own copy and findColour returns that copy.
+//      **This is the half that does the work.**
+//
+//   2. laf_.refresh() - the colours this LookAndFeel caches, and only
+//      ErraSynthLookAndFeel::refresh ever writes them. Its own comment has
+//      claimed since it was written that "the editor calls it once a skin has
+//      been read" and nothing ever did, until this round. It is kept for the
+//      colours no component owns: PopupMenu and TooltipWindow are desktop
+//      windows that take every colour from this LookAndFeel at the moment they
+//      are shown, so without it the SKIN menu opens in the skin before last.
+//      No client-area screenshot can see that - measured cost on a NeuLight ->
+//      Default switch: 1222 of 1741149 px - so an absent line here is not free.
+//
+//   3. sendLookAndFeelChange() - **deliberately not called**, and that is the
+//      second wrong guess. It reads as the obvious partner of (2) and it is not:
+//      Slider::lookAndFeelChanged() re-applies getSliderTextBoxFont() to the
+//      readout box of every dial, so notifying the tree after a *live* edit left
+//      the readouts in a different font from the same skin loaded at launch.
+//      Measured, C5Green edited to red against C5Red loaded: 4896 px of the
+//      readout row differed, in glyph weight, and not one of them carried either
+//      accent. Dropping the call took that to 0. A skin change moves colours; a
+//      font is not a colour, and this window must not acquire one from a repaint
+//      it did not ask for.
+//
+// The completeness judgement is the strongest available form of "right": the
+// same table, reached the other way, has to render the same. ERRA_SYNTH_SKIN_EDIT
+// rewrites one slot after startup, and that frame must equal a launch that had
+// the value from the beginning. Measured on the OSC page, control-port readout
+// excluded:
+//
+//      before this round                        75308 px
+//      after the accent handles (the C3 tail)    4896 px
+//      after dropping the LAF notification          0 px
+//
+// Order follows from (1): the LAF is rewritten first so anything that reads it
+// later gets the new values; the tree walk follows; the repaint asks for the
+// frame.
+void ErraSynthEditor::applySkinChange()
+{
+    laf_.refresh();
+    const int reached = ostheme::refreshSkinTree (body_);
+    body_.repaint();
+
+    // Which skin the window ended up wearing, after the change rather than
+    // before it - the bootstrap's own `skin "..."` line reports the startup
+    // load and so cannot answer this. Same trace channel, so one log answers
+    // "what was asked for" and "what it became" together.
+    //
+    // `reached` is the count refreshSkinTree walked over. It is here because it
+    // is the one number that separates "the tree was put right" from "the walk
+    // found nothing to put right" - the two look the same on screen whenever
+    // nothing moved, and conflating them is what made the accent class of bugs
+    // invisible for a round.
+    osui::moddrag::trace ("skinchg     \"" + ostheme::loadedName()
+                          + "\"  shape=" + juce::String (ostheme::style().neu ? "neu" : "flat")
+                          + "  reached=" + juce::String (reached));
+}
+
+// The designer, reached without a mouse. What matters here is that it does
+// nothing the designer does not do - the same table write, the same "the table
+// moved" call, in the same order.
+//
+// ERRA_SYNTH_SKIN is *not* here. It lives in ErraSynthSkinBootstrap, because
+// "which skin does this launch wear" has to be answered before there are any
+// widgets to re-colour; see the block there for the measurement that settled it.
+void ErraSynthEditor::applySkinOverridesFromEnvironment()
+{
+    bool changed = false;
+
+    // ENVIRONMENT: ERRA_SYNTH_SKIN_EDIT="name=#aarrggbb[,name=...]"
+    //
+    //  The designer, reached without a click: a control cannot be clicked from
+    //  a test, which is the same reason ERRA_SYNTH_TAB is a flag rather than a
+    //  tab index. It performs *exactly* what the designer's onChanged performs
+    //  (write the slot, then applySkinChange), so running one binary over a skin
+    //  and another over that skin plus one edit is the proof that "live" and
+    //  "restart" land on the same picture. If they did not, live update would
+    //  be a second renderer rather than the same one applied earlier, and every
+    //  skin would have two correct answers.
+    //
+    //  The names are the ones the designer draws its grid from
+    //  (osui::skinSlotItems), so a test says "osc=#ffff0000" rather than a slot
+    //  index. An index would be a second spelling of the same table, and the
+    //  one property this format is most careful about is having exactly one -
+    //  the ids are load-bearing and only Theme.h may change them (Theme.h,
+    //  "Order is load-bearing").
+    const auto spec = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_SKIN_EDIT", {});
+    if (spec.isNotEmpty())
+    {
+        for (const auto& tok : juce::StringArray::fromTokens (spec, ",", ""))
+        {
+            const auto name = tok.upToFirstOccurrenceOf ("=", false, false).trim();
+
+            juce::Colour c;
+            if (name.isEmpty()
+                || ! ostheme::colourFromVar (tok.fromFirstOccurrenceOf ("=", false, false).trim(), c))
+                continue;
+
+            for (const auto& item : osui::skinSlotItems())
+                if (item.name == name)
+                {
+                    ostheme::table()[(std::size_t) item.slot] = c;
+                    changed = true;
+                    break;
+                }
+        }
+    }
+
+    if (! changed)
+        return;
+
+    // The designer's own onChanged, verbatim - one implementation, so a flag and
+    // a click cannot drift into two different definitions of "applied".
+    applySkinChange();
+}
+
+void ErraSynthEditor::openWavetableEditor (int oscIndex, int mode)
+{
+    // One at a time. The overlay binds an oscillator's WavetableCreator at
+    // construction, so a second request is the same one - and rebuilding it
+    // would tear a GL context down and put another one up for no visible gain.
+    if (wtEditor_ != nullptr)
+        return;
+
+    // Both editors fill the window, so the other one has to be down first - a
+    // page behind an overlay would be invisible but still receiving this
+    // editor's timer, which is a state with no visible symptom and no upside.
+    closeWavetablePage();
+
+    wtEditor_ = std::make_unique<osui::WavetableEditorOverlay> (
+        oscIndex, proc_.engine().getWavetableCreator (oscIndex), &proc_.engine(), mode);
+
+    // Escape and the closing double click both arrive from the overlay's own
+    // event handlers, and JUCE keeps using a component after one of those
+    // returns - so the overlay cannot be destroyed inside it. Hop back to the
+    // message queue and take it down from there. The SafePointer covers the
+    // other half: this editor can be gone by the time the queue runs.
+    juce::Component::SafePointer<ErraSynthEditor> safe (this);
+    wtEditor_->onClose = [safe]
+    {
+        juce::MessageManager::callAsync ([safe]
+        {
+            if (safe != nullptr)
+                safe->closeWavetableEditor();
+        });
+    };
+
+    // The editor's own "Save As Wavetable" item reaches for the FullInterface
+    // ancestor to do the saving, and there is none - so the section hands the
+    // request back out here. It goes through the same helper the picture's right
+    // click menu uses, which is what makes the two writes agree on the folder and
+    // on never replacing an existing library entry.
+    wtEditor_->onSaveWavetable = [this] (int index)
+    {
+        auto* creator = proc_.engine().getWavetableCreator (index);
+        auto* table = proc_.engine().getWavetable (index);
+        if (creator == nullptr || table == nullptr)
+            return;
+
+        const juce::File file = osui::saveWavetableToLibrary (creator,
+                                                             juce::String (table->getName()));
+        if (! file.existsAsFile())
+            return;
+
+        if (osui::moddrag::traceEnabled())
+            osui::moddrag::trace ("wteditsave  osc " + juce::String (index + 1) + "  file "
+                                  + file.getFileName());
+    };
+
+    body_.addAndMakeVisible (*wtEditor_);
+    wtEditor_->setBounds (body_.getLocalBounds());
+    wtEditor_->toFront (true);
+
+    // Escape only reaches keyPressed while the overlay holds the focus, and the
+    // section's controls are all click-driven, so nothing else wants it.
+    wtEditor_->grabKeyboardFocus();
+
+    repaint();
+}
+
+void ErraSynthEditor::closeWavetableEditor()
+{
+    if (wtEditor_ == nullptr)
+        return;
+
+    // Hide first: the destructor detaches the GL context, and a frame of the
+    // editor left on screen while that happens reads as a flash of the page
+    // underneath.
+    wtEditor_->setVisible (false);
+    wtEditor_.reset();
+    repaint();
+}
+
+// O-1d: our own wavetable editor. Nothing here is a GL context or a Vital
+// interface type - the page reads the table, the frame and the creator's
+// component list and draws them itself - so unlike the overlay above it needs
+// no mode, no fault trap and no fork patch, and it can hold keyboard focus for
+// the duration because its own handlers are the only thing listening.
+void ErraSynthEditor::openWavetablePage (int oscIndex)
+{
+    if (wtPage_ != nullptr)
+        return;
+
+    closeWavetableEditor();
+
+    wtPage_ = std::make_unique<osui::WavetableEditorPage> (proc_, oscIndex);
+
+    // Escape and the page's own close button both arrive from its event
+    // handlers, and JUCE keeps using a component after one of those returns -
+    // so the page cannot be destroyed inside it. Hop back to the message queue
+    // and take it down from there, with a SafePointer for the other half:
+    // this editor can be gone by the time the queue runs.
+    juce::Component::SafePointer<ErraSynthEditor> safe (this);
+    wtPage_->onClose = [safe]
+    {
+        juce::MessageManager::callAsync ([safe]
+        {
+            if (safe != nullptr)
+                safe->closeWavetablePage();
+        });
+    };
+
+    body_.addAndMakeVisible (*wtPage_);
+    wtPage_->setBounds (body_.getLocalBounds());
+    wtPage_->toFront (true);
+    wtPage_->grabKeyboardFocus();
+    wtPage_->syncFromEngine();
+
+    repaint();
+}
+
+void ErraSynthEditor::closeWavetablePage()
+{
+    if (wtPage_ == nullptr)
+        return;
+
+    wtPage_->setVisible (false);
+    wtPage_.reset();
     repaint();
 }
 
@@ -2130,12 +4577,27 @@ void ErraSynthEditor::paint (juce::Graphics& g)
     }
 }
 
+// The sample slot reads whatever JUCE's basic formats cover, and the drop
+// target has to accept exactly that list - the reader is what turns away a file
+// that merely looks like audio. Kept beside the drag handling because the two
+// have to agree.
+static bool erraIsAudioFile (const juce::String& path)
+{
+    return path.endsWithIgnoreCase (".wav")
+        || path.endsWithIgnoreCase (".aiff")
+        || path.endsWithIgnoreCase (".aif")
+        || path.endsWithIgnoreCase (".flac")
+        || path.endsWithIgnoreCase (".ogg")
+        || path.endsWithIgnoreCase (".mp3");
+}
+
 bool ErraSynthEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (const auto& f : files)
         if (f.endsWithIgnoreCase (".fxp")
             || f.endsWithIgnoreCase (".SerumPreset")
-            || f.endsWithIgnoreCase (".vital"))
+            || f.endsWithIgnoreCase (".vital")
+            || erraIsAudioFile (f))
             return true;
     return false;
 }
@@ -2158,8 +4620,21 @@ void ErraSynthEditor::filesDropped (const juce::StringArray& files, int, int)
     repaint();
 
     for (const auto& f : files)
+    {
+        // An audio file goes into the sample slot, not through the importer.
+        // Deliberately not an import: the patch the user is working on stays
+        // exactly as it is and only the noise layer's sample changes - the same
+        // thing a drop on vital's own sample viewer does.
+        if (erraIsAudioFile (f))
+        {
+            const juce::File file (f);
+            proc_.loadSampleFile (file, file.getFileNameWithoutExtension());
+            continue;
+        }
+
         if (proc_.importPreset (juce::File (f)))
             break;
+    }
 
     bar_.refresh();
 }

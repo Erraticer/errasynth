@@ -10,14 +10,20 @@
 #include "ControlCells.h"
 #include "ModDrag.h"
 #include "ErraSynthTheme.h"
+#include "NeuStyle.h"
 #include "futils.h"
 #include "memory.h"                 // vital::StereoMemory: the engine's audio history
 #include "fourier_transform.h"      // vital::FFT<>: same transform WaveFrame uses
 #include "line_generator.h"
 #include "wavetable.h"
+#include "wavetable_creator.h"       // saveWavetableToLibrary: creator->stateToJson()
+#include "file_source.h"            // FileSource::kWaveBlend: the resynthesis fade
 #include "sample_source.h"
+#include "sound_engine.h"           // getStatusOutput: the audio-rate readouts
 #include "json/json.h"              // the nlohmann json vendored with vital
 #include "FxpVitalConverter.h"      // fxp2vital::wavetableToJson: .wav -> engine JSON
+#include "SapiSpeech.h"             // O-3: the system voice, behind a no-JUCE seam
+#include "SampleEdit.h"             // the sample editor's model: trim, fades, level, bake
 
 // ============================================================================
 //  Engine views.
@@ -63,7 +69,7 @@ namespace osui
     // the picture is the modulator. `x` is already in local coordinates;
     // negative means "nothing playing", which draws nothing.
     inline void drawTimeCursor (juce::Graphics& g, juce::Rectangle<float> r, float x,
-                                juce::Colour accent)
+                                ostheme::ThemeColour accent)
     {
         if (x < r.getX() || x > r.getRight() || r.getWidth() < 4.0f)
             return;
@@ -86,6 +92,11 @@ namespace osui
         EngineView (ErraSynthAudioProcessor& p, Accent accent)
             : proc_ (p), accent_ (accent)
         {
+            // The plot layer, not a region: an EngineView is an EngineView wherever it
+            // is put down, so it carries its own tag and wins over whatever region
+            // it happens to sit in. That is what makes `sections.plots` reach the
+            // dock's envelope tiles and the sample editor with one word.
+            ostheme::tagSection (*this, ostheme::SectionId::plots);
             setInterceptsMouseClicks (false, false);
         }
 
@@ -98,12 +109,35 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             auto full = getLocalBounds().toFloat().reduced (0.5f);
 
-            g.setColour (osui::kTextBg);
-            g.fillRoundedRectangle (full, 4.0f);
-            g.setColour (osui::kBody.withAlpha (0.55f));
-            g.drawRoundedRectangle (full, 4.0f, 1.0f);
+            if (neu::on())
+            {
+                // Every plot in the editor goes through this one function - the
+                // four oscillator pictures, both envelope curves, the LFO editor,
+                // the sample editor, every filter and Fx response, and both
+                // analysis scopes - so this is the highest-leverage line of the
+                // whole skin. A plate becomes a groove, because a plate here is
+                // something you look *into*: it is the one surface in the
+                // reference that is recessed rather than raised, and making it
+                // the only recessed thing is what keeps a page of raised cards
+                // from reading as one flat sheet of plastic.
+                //
+                // `insetBehind` rather than `inset`, because this one call site
+                // has to work inside a raised card (the dock tiles) and on the
+                // page (the sample and take editors) and there is no single fill
+                // that is the surface in both. The groove's own shading is the
+                // whole of what it has to say, so it draws that and no floor.
+                neu::insetBehind (g, full, 4.0f, 0.6f);
+            }
+            else
+            {
+                g.setColour (osui::kTextBg);
+                g.fillRoundedRectangle (full, 4.0f);
+                g.setColour (osui::kBody.withAlpha (0.55f));
+                g.drawRoundedRectangle (full, 4.0f, 1.0f);
+            }
 
             // A subclass may park a strip of its own (WaveView's selector bar)
             // above the caption line; the caption follows below it.
@@ -120,6 +154,13 @@ namespace osui
 
             drawPlot (g, plot_);
         }
+
+        // A picture that can be pulled overrides this; the ones that are
+        // readouts leave it alone. Interception is the whole switch - this class
+        // starts with mouse clicks off - so a view that does not override it
+        // cannot be dragged at all, which is what the merged FILTER column and
+        // every dock tile rely on.
+        virtual void setEditable (bool) {}
 
         // A view dropped into a dock tile brings its title with it, and a tile is
         // about 120px wide - the caption would be an ellipsis over the curve. The
@@ -155,6 +196,85 @@ namespace osui
         int topInset_ = 0;
     };
 
+    // ---- writing a table into the library folder ---------------------------
+    //
+    //  Two callers do it: the picture's right click menu, and Vital's own
+    //  editor's "Save As Wavetable" - which in this host has no FullInterface to
+    //  hand the job to, so the editor asks us instead (O-1c). They share this
+    //  rather than keep two copies because "never overwrite" is the rule that
+    //  cannot be got wrong twice: there is no name field and no overwrite prompt
+    //  here, so silently replacing a library entry is a way to lose work that
+    //  cannot be undone. A collision takes the next free suffix instead, and both
+    //  callers trace which one landed.
+    //
+    //  Returns the file that was written, or a default File() if nothing was.
+    inline juce::File saveWavetableToLibrary (WavetableCreator* creator,
+                                             const juce::String& tableName)
+    {
+        if (creator == nullptr)
+            return {};
+
+        // The library's own folder, because that is what the arrows, the name
+        // menu and the browser all read: a table saved anywhere else would be
+        // saved out of reach.
+        auto dir = ErraSynthAudioProcessor::erraSynthWavetablesDir();
+        if (! dir.isDirectory())
+            dir.createDirectory();
+
+        juce::String stem = tableName.trim();
+        if (stem.isEmpty())
+            stem = "Untitled";
+        // The name is also what the library shows and the frame bar prints, so
+        // it may not be able to name a folder or a sibling.
+        stem = juce::File::createLegalFileName (stem);
+
+        juce::File file = dir.getChildFile (stem).withFileExtension (".vitaltable");
+        for (int n = 2; file.existsAsFile() && n < 1000; ++n)
+            file = dir.getChildFile (stem + " " + juce::String (n))
+                       .withFileExtension (".vitaltable");
+
+        if (! file.replaceWithText (juce::String (creator->stateToJson().dump())))
+            return {};
+
+        return file;
+    }
+
+    // ---- the `< name >` strips' shared menu plumbing -----------------------
+    //
+    //  Every bar in this file opens the same kind of menu: a possibly long list
+    //  anchored to the bar's name pill, chosen by 1-based item id, broken into a
+    //  fresh column every kMenuColumnBreak entries so a folder of a hundred
+    //  names does not run off the bottom of the screen.
+    //
+    //  What the three of them also share is the part that is easy to get wrong.
+    //  showMenuAsync, not showMenu - the synchronous call throws the result away,
+    //  so a click closes the menu and changes nothing. And the callback outlives
+    //  the call that set it up: a view here lives and dies with the page it is
+    //  on, so the result has to arrive through a SafePointer rather than through
+    //  `this`, or a menu still open when its page is torn down writes into freed
+    //  memory. Both of those were bugs once; neither should have to be
+    //  rediscovered per bar.
+    inline constexpr int kMenuColumnBreak = 30;
+
+    // `owner` is the view the bar belongs to, and `onChosen` is handed that same
+    // view rather than a captured `this` - so a caller cannot forget the guard,
+    // because there is nothing to capture. `onChosen` is taken as a deduced
+    // callable rather than a std::function: a lambda does not deduce to one, and
+    // asking every caller to spell the type out is how a helper stops being
+    // worth having.
+    template <typename Owner, typename OnChosen>
+    inline void showBarMenu (juce::Component& bar, juce::PopupMenu menu, Owner* owner,
+                             OnChosen onChosen)
+    {
+        juce::Component::SafePointer<Owner> safe (owner);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar),
+                            [safe, onChosen] (int result)
+                            {
+                                if (safe != nullptr && result > 0)
+                                    onChosen (*safe, result);
+                            });
+    }
+
     // The `< name >` strip along a WaveView's top edge. The arrows step through
     // the synth's own wavetable library in sorted order; the name opens a menu
     // grouped by the library's top-level folders. A separate component so its
@@ -164,7 +284,7 @@ namespace osui
     public:
         std::function<void()> onPrev, onNext, onBrowse;
 
-        explicit WavetableBar (juce::Colour accent) : accent_ (accent)
+        explicit WavetableBar (ostheme::ThemeColour accent) : accent_ (accent)
         {
             auto* prev = new Zone (*this, "<", false);
             prev->setTooltip ("Previous wavetable");
@@ -194,6 +314,21 @@ namespace osui
             name_->text = std::move (text);
             name_->repaint();
         }
+
+        // The bar is a `< name >` strip, not a wavetable one - the filter page
+        // already uses it for its model name, and the sample page uses it for
+        // the loaded file. The tooltips therefore have to be settable rather
+        // than baked into the constructor, which is what they were when the
+        // wavetable page was the only caller.
+        void setZoneTooltips (const juce::String& prev, const juce::String& name,
+                              const juce::String& next)
+        {
+            zones_[0]->setTooltip (prev);
+            name_->setTooltip (name);
+            zones_[2]->setTooltip (next);
+        }
+
+        void setName (juce::String text) { setWavetableName (std::move (text)); }
 
         void resized() override
         {
@@ -228,6 +363,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat();
                 if (isName)
                 {
@@ -257,9 +393,172 @@ namespace osui
             WavetableBar& owner;
         };
 
-        juce::Colour accent_;
+        ostheme::ThemeColour accent_;
         juce::OwnedArray<Zone> zones_;
         Zone* name_ = nullptr;
+    };
+
+    // ---- O-3: the sentence field the table menu opens ----------------------
+    //
+    //  An overlay, not a strip. The field is only ever wanted in the moment
+    //  the menu has just asked for it, and a permanent one costs the picture
+    //  16px of its 131 to say nothing the rest of the time. Vital draws its own
+    //  over the wavetable picture (ttwt_overlay_ / ttwt_,
+    //  oscillator_section.cpp:465-492) for the same reason: the field is about
+    //  the picture underneath it, so it belongs on top of it, not beside it.
+    //
+    //  Self-drawn rather than a juce::CallOutBox or an AlertWindow - both are
+    //  added to the desktop, and a desktop component does not inherit the
+    //  editor's LookAndFeel (ErraSynthEditor.cpp:1625 sets it on the editor, not
+    //  globally), so either would come up in the stock V4 light skin on a
+    //  near-black panel. Its own paint() has no such problem, and being a child
+    //  means it dies with the view rather than outliving it.
+    class TtwtPrompt : public juce::Component
+    {
+    public:
+        //  Handed the trimmed, non-empty sentence. Committing hides the prompt,
+        //  so the caller never has to put it away itself.
+        std::function<void (const juce::String&)> onCommit;
+
+        explicit TtwtPrompt (ostheme::ThemeColour accent) : accent_ (accent)
+        {
+            field_.setMultiLine (false, false);
+            field_.setReturnKeyStartsNewLine (false);
+            field_.setTextToShowWhenEmpty ("type a sentence, then return",
+                                           osui::kBodyText.withAlpha (0.42f));
+            field_.setFont (osui::labelFont (12.0f));
+            field_.setJustification (juce::Justification::centredLeft);
+            ostheme::skinColour (field_, juce::TextEditor::backgroundColourId, osui::kFieldBg);
+            ostheme::skinColour (field_, juce::TextEditor::textColourId, osui::kBodyText);
+            ostheme::skinColour (field_, juce::TextEditor::outlineColourId, osui::kBorder);
+            //  Deliberately *not* SkinAware. `accent_` arrives as an already
+            //  resolved colour from the oscillator that opened this prompt, not
+            //  as a slot, so there is nothing here for a table change to
+            //  re-derive - converting it to a slot means changing who calls this
+            //  constructor, and the prompt is rebuilt per gesture anyway.
+            field_.setColour (juce::TextEditor::focusedOutlineColourId,
+                              accent_.withAlpha (0.9f));
+            field_.setColour (juce::TextEditor::highlightColourId,
+                              accent_.withAlpha (0.35f));
+            //  Vital caps the sentence at 100 characters (kMaxTTWTLength,
+            //  oscillator_section.cpp:70). Past that the table is longer than
+            //  anyone will scrub through and the wait is all down to the voice.
+            field_.setInputRestrictions (100);
+            field_.onReturnKey = [this] { commit(); };
+            field_.onEscapeKey = [this] { setVisible (false); };
+            addAndMakeVisible (field_);
+
+            title_.setText ("TEXT TO WAVETABLE", juce::dontSendNotification);
+            title_.setFont (osui::labelFont (9.5f));
+            ostheme::skinColour (title_, juce::Label::textColourId, accent_, 0.9f);
+            title_.setJustificationType (juce::Justification::centredLeft);
+            title_.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (title_);
+
+            hint_.setText ("return builds the table      esc closes",
+                           juce::dontSendNotification);
+            hint_.setFont (osui::labelFont (9.5f));
+            ostheme::skinColour (hint_, juce::Label::textColourId, osui::kBodyText, 0.45f);
+            hint_.setJustificationType (juce::Justification::centredLeft);
+            hint_.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (hint_);
+        }
+
+        //  Focus arrives with visibility, so the caller only has to say "show
+        //  it" - a prompt you then have to click into would be a worse field
+        //  than the strip this replaced. Select-all so a second sentence can be
+        //  typed straight over the first.
+        void visibilityChanged() override
+        {
+            if (! isVisible())
+                return;
+
+            field_.selectAll();
+            publishRect();
+
+            //  Deferred by one message: visibilityChanged() runs inside
+            //  setVisible(), and a component that has only just become visible
+            //  is not yet "showing" through its peer - grabKeyboardFocus() on
+            //  such a component is a no-op, and the field would come up with no
+            //  caret at all.
+            juce::Component::SafePointer<TtwtPrompt> safe (this);
+            juce::MessageManager::callAsync ([safe]
+            {
+                if (safe != nullptr)
+                    safe->field_.grabKeyboardFocus();
+            });
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+            auto r = getLocalBounds().toFloat();
+            g.setColour (osui::kPageBg.withAlpha (0.95f));
+            g.fillRoundedRectangle (r, 4.0f);
+            g.setColour (accent_.withAlpha (0.65f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (9, 7);
+            const int titleH = 12, gap = 5, hintH = 11;
+
+            //  The field sits in the middle of whatever height the picture left
+            //  us, so a single-frame table - which reserves no caption line -
+            //  does not leave the text hugging the top edge.
+            auto col = r.withSizeKeepingCentre (r.getWidth(),
+                                                titleH + gap + kFieldH + gap + hintH);
+            title_.setBounds (col.removeFromTop (titleH));
+            col.removeFromTop (gap);
+            field_.setBounds (col.removeFromTop (kFieldH));
+            col.removeFromTop (gap);
+            hint_.setBounds (col.removeFromTop (hintH));
+
+            //  Published from layout rather than from the view's sync: this is
+            //  only ever on screen after the menu has closed, long after every
+            //  layout has settled, so the stale-origin trap the name pill has to
+            //  dodge does not apply. Sent again from visibilityChanged() because
+            //  the common case - show, at a size that has not changed since the
+            //  last hide - reaches no resized() at all.
+            if (isVisible())
+                publishRect();
+        }
+
+    private:
+        //  The field's screen rectangle, for the test that drives this: it is
+        //  the only place a character can land, and it is not derivable from the
+        //  view's rectangle.
+        void publishRect()
+        {
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("ttwtprompt  screen " + getScreenBounds().toString()
+                                + "  field " + field_.getScreenBounds().toString());
+        }
+
+        void commit()
+        {
+            const juce::String sentence = field_.getText().trim();
+            if (sentence.isEmpty())
+                return;
+
+            //  Hidden first: setVisible(false) runs visibilityChanged() and
+            //  hands focus back, but the sentence is a copy by then and the
+            //  callback is free to put a "Synthesizing..." caption on the
+            //  picture.
+            setVisible (false);
+            if (onCommit)
+                onCommit (sentence);
+        }
+
+        static constexpr int kFieldH = 22;
+        // kFieldBg moved to osui (ErraSynthTheme.h) when the loose hex literals
+        // were collected: it was a palette colour living inside a paint routine,
+        // which is exactly what a skin cannot reach.
+
+        ostheme::ThemeColour accent_;
+        juce::TextEditor field_;
+        juce::Label title_, hint_;
     };
 
     // The wavetable position bar along a WaveView's right edge - the same
@@ -319,6 +618,7 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             auto full = getLocalBounds().toFloat().reduced (0.5f);
             g.setColour (osui::kTextBg);
             g.fillRoundedRectangle (full, 2.5f);
@@ -462,7 +762,8 @@ namespace osui
     //  "wave frame" parameter picks the frame, and dragging the picture moves
     //  it - the gesture Serum and Vital both use.
     // ========================================================================
-    class WaveView : public EngineView
+    class WaveView : public EngineView,
+                     public juce::FileDragAndDropTarget
     {
     public:
         WaveView (ErraSynthAudioProcessor& p, int oscNumber)
@@ -479,14 +780,41 @@ namespace osui
             setInterceptsMouseClicks (true, true);
             setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
             setTooltip ("Drag left and right to scrub the wavetable frame; "
-                        "click the badge to change the view");
+                        "click the badge to change the view; "
+                        "right-click the picture for the table menu");
             addAndMakeVisible (bar_);
             bar_.onPrev = [this] { step (-1); };
             bar_.onNext = [this] { step (1); };
             bar_.onBrowse = [this] { browse(); };
             addAndMakeVisible (dimension_);
             dimension_.onClick = [this] { cycleView(); };
-            addAndMakeVisible (frameBar_);
+
+            // ---- O-3: Text to Wavetable ---------------------------------
+            //  The entry point is the picture's own right-click menu; the field
+            //  it opens is the overlay declared below, shown on demand and gone
+            //  again as soon as the sentence is committed. See TtwtPrompt for
+            //  why it is not a permanent strip.
+            //
+            //  Vital's oscillator carries the same field on its wavetable
+            //  picture: type a sentence and press return, and the sentence
+            //  becomes a table (oscillator_section.cpp:1050-1077). That
+            //  implementation asks a server for the rendered waveform, and the
+            //  server's URL prefix and Firebase credentials are empty strings
+            //  *upstream* (oscillator_section.cpp:137, authentication.h:59-61) -
+            //  so as shipped, its field can only ever answer "Error rendering
+            //  speech. Check internet connection". This is the same feature
+            //  without the network: the speech engine Windows already ships
+            //  renders the sentence, and the table is built by
+            //  initFromAudioFile(..., kTtwt, ...) - the very call the drop
+            //  gesture above already uses for a vocoded file. Half of Vital's
+            //  TTWT was always local; this is that half with a local front end.
+            addChildComponent (prompt_);
+            prompt_.onCommit = [this] (const juce::String& sentence)
+                               { synthesizeSentence (sentence); };
+
+            // The selector bar is the only strip now, so it alone is what the
+            // caption has to clear to sit under the right picture
+            // (EngineView::paint honours this).
             topInset_ = kBarH + 2;
             syncFromEngine();
         }
@@ -522,29 +850,19 @@ namespace osui
                 repaint();
             }
 
-            // The play sweep is checked before any early return: the cursor has
-            // to keep moving (or stop) even on a tick where nothing about the
-            // wavetable changed. One sweep every 1.6 s - a wavetable has no time
-            // axis of its own, so this is a "the display is live and the engine
-            // is sounding" pointer, not a measurement.
-            const bool playing = proc_.voicesActive();
-            float sweep = -1.0f;
-            if (playing && plot_.getWidth() > 4.0f)
-            {
-                const double period = 1600.0;
-                const double phase = std::fmod (juce::Time::getMillisecondCounterHiRes(), period) / period;
-                sweep = plot_.getX() + plot_.getWidth() * (float) phase;
-            }
-            if (sweep != sweepX_)
-            {
-                sweepX_ = sweep;
-                repaint();
-            }
+            // There is no play sweep here. A wavetable has no time axis of its
+            // own - one 1.6 s cursor sliding across the picture said "the engine
+            // is sounding" and nothing else, and it read as a scrub handle the
+            // reader could not grab. Vital's own wavetable picture has no such
+            // line, and the frame axis is already carried by the position bar
+            // underneath. The envelope and LFO views keep their cursors: those
+            // pictures *do* have a time axis.
 
             auto* table = proc_.engine().getWavetable (osc_ - 1);
             if (table == nullptr)
             {
-                frameBar_.setState (0, 0);
+                barFrames_ = 0;
+                barFrame_ = 0;
                 return;
             }
 
@@ -552,7 +870,8 @@ namespace osui
             const int frames = (data != nullptr) ? data->num_frames : 0;
             if (frames <= 0)
             {
-                frameBar_.setState (0, 0);
+                barFrames_ = 0;
+                barFrame_ = 0;
                 return;
             }
 
@@ -571,8 +890,8 @@ namespace osui
             const float frameValue = engineDrivenValue (proc_, frameParam_, rawFrame);
 
             const int frame = juce::jlimit (0, frames - 1, juce::roundToInt (frameValue));
-            frameBar_.setState (frames, frame);
-            frameBar_.publishRect();
+            barFrames_ = frames;
+            barFrame_ = frame;
 
             // ---- SP: the spectrum is the whole picture ---------------------
             //  Spectrum view draws every harmonic of the current frame, not a
@@ -691,32 +1010,29 @@ namespace osui
             auto r = getLocalBounds().reduced (3);
             bar_.setBounds (r.removeFromTop (kBarH));
             r.removeFromTop (2);
+
             // Only reserve the caption line when there is a caption to draw.
             // A single-frame table leaves it empty, and those 11px go to the
             // picture instead of to a blank strip.
             if (captionVisible_ && caption_.isNotEmpty())
                 r.removeFromTop ((int) kCaptionH);
 
-            // The position bar lies under the picture, spanning its width,
-            // rather than standing down its right edge. It is the frame axis -
-            // one frame after another - so a horizontal travel matches what it
-            // means; vertical it read as a scrollbar for a picture that does
-            // not scroll, and it ate the width the waveform needed. Underneath,
-            // the picture keeps every pixel of its width and gives up 12px of
-            // height, and the bar is the same width as the shape it moves
-            // through. It is laid out before `plot_` is assigned so `plot_` -
-            // which the scrub, the sweep and the badge all measure from - is the
-            // picture and never the bar.
-            //
-            // Below a certain height the strip would squeeze the picture into a
-            // sliver, so it is dropped there and the waveform takes the whole
-            // box, exactly as it did before the bar existed.
-            const bool barFits = r.getWidth() >= 60 && r.getHeight() >= 70;
-            frameBar_.setHorizontal (true);
-            frameBar_.setVisible (barFits);
-            if (barFits)
-                frameBar_.setBounds (r.removeFromBottom (kWaveFrameBarH).reduced (0, 1));
+            // The position bar no longer lives here. It was laid under the plot,
+            // 12px of the picture's height, and it could not go any lower - the
+            // view's own bounds stop above the column's strip band, and that
+            // band is where the filter's OSC1..SMP sit. The bar was therefore
+            // always a line short of the routing chips it belongs beside. The
+            // column owns it now and lays it on that band (ModuleColumn), level
+            // with OSC1..SMP across all four columns. The picture takes the 12px
+            // back: `plot_` is the whole remaining box, exactly as it was before
+            // the bar existed.
             plot_ = r.toFloat();
+
+            // O-3's sentence field covers the picture rather than taking a strip
+            // of it: it is visible only while the menu has just asked for it, so
+            // it can afford to sit on top of the thing it is about, and the
+            // waveform keeps every pixel the rest of the time.
+            prompt_.setBounds (plot_.toNearestInt());
 
             const int bw = 26, bh = 13;
             dimension_.setBounds ((int) plot_.getX() + 2, (int) plot_.getBottom() - bh - 2,
@@ -733,10 +1049,273 @@ namespace osui
                                 + "  mode " + dimensionName (viewMode_));
         }
 
-        void mouseDown (const juce::MouseEvent& e) override { scrubTo ((float) e.position.x); }
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            // The right button is the table's file menu. Vital puts the same
+            // actions on its own wavetable picture (wavetable_3d.cpp:273), and
+            // the picture is where the table is - the library menu on the name
+            // strip can only reach tables that are already in the library, so
+            // without this there is no way to bring one in or take one out.
+            if (e.mods.isPopupMenu())
+            {
+                prompt_.setVisible (false);   // the menu is the next thing on screen
+                showTableMenu();
+                return;
+            }
+
+            // O-3: a press anywhere outside the sentence prompt puts the prompt
+            // away, and does only that. The press is aimed at dismissing the
+            // thing covering the picture, so letting it ALSO scrub a frame
+            // behind the prompt would move the table the user cannot see.
+            if (prompt_.isVisible())
+            {
+                prompt_.setVisible (false);
+                return;
+            }
+
+            // The second press of a double click is the editor's opening
+            // gesture, not another scrub. Without this the frame jumps to
+            // wherever that press landed a frame before the editor opens, so a
+            // double click near the edge of the picture looks like it moved the
+            // wavetable. The first press still scrubs - it has to, a double
+            // click starts as a single one and there is no way to know yet.
+            if (e.getNumberOfClicks() >= 2)
+                return;
+
+            scrubTo ((float) e.position.x);
+        }
         void mouseDrag (const juce::MouseEvent& e) override { scrubTo ((float) e.position.x); }
 
+        // Double click opens the wavetable editor. The single click is already
+        // spoken for - it scrubs the frame, which is the gesture Serum and
+        // Vital both use - so the editor has to take the second one. The
+        // argument is the oscillator index, 0-based, the same indexing
+        // getWavetableCreator() and getWavetable() use: the view knows its own
+        // number and the column above it does not.
+        void mouseDoubleClick (const juce::MouseEvent&) override
+        {
+            if (onEditRequest != nullptr)
+                onEditRequest (osc_ - 1);
+        }
+
+        // ---- dropping an audio file on the picture ---------------------------
+        //  Vital's wavetable picture is a FileDragAndDropTarget itself
+        //  (wavetable_3d.h:129-140), and which *kind* of table you get depends on
+        //  where you let go: the top three eighths of the picture splice the file
+        //  as it stands, the middle vocodes it, and the bottom three eighths
+        //  pitch it (updateDraggingPosition, wavetable_3d.cpp:711-720). Nothing
+        //  else in either project offers that gesture - the wavetable editor's
+        //  own file-drop handler is a stub that only clears a flag
+        //  (WaveSourceEditor::audioFileLoaded, wave_source_editor.cpp:292) - so
+        //  without this there is no way to bring a sample into a table except by
+        //  the frame-slicing conversion the file menu already does.
+        //
+        //  The three conversions are not written here: initFromAudioFile()
+        //  dispatches to vital's own spliced / vocoded / pitched generators
+        //  (wavetable_creator.cpp:195). This decides which one, and feeds it the
+        //  samples.
+        enum DropZone
+        {
+            kZoneNone = -1,
+            kZoneSplice,
+            kZoneVocode,
+            kZonePitch
+        };
+
+        bool isInterestedInFileDrag (const juce::StringArray& files) override
+        {
+            // Only what initFromAudioFile can read as samples. A .vitaltable is
+            // deliberately not accepted here even though loadTable() reads one:
+            // this gesture is vital's, and vital hands the file straight to the
+            // audio-file path, which would find no samples in a JSON document.
+            for (const auto& f : files)
+                if (f.endsWithIgnoreCase (".wav") || f.endsWithIgnoreCase (".aif")
+                    || f.endsWithIgnoreCase (".aiff") || f.endsWithIgnoreCase (".flac")
+                    || f.endsWithIgnoreCase (".ogg"))
+                    return true;
+            return false;
+        }
+
+        void fileDragEnter (const juce::StringArray&, int, int y) override { setDropZone (zoneFor (y)); }
+        void fileDragMove  (const juce::StringArray&, int, int y) override { setDropZone (zoneFor (y)); }
+        void fileDragExit  (const juce::StringArray&) override { setDropZone (kZoneNone); }
+
+        void filesDropped (const juce::StringArray& files, int, int y) override
+        {
+            // The band is re-derived from the drop point rather than read from
+            // dropZone_: a fileDragExit that never arrived must not be able to
+            // leave the wrong conversion armed.
+            const int zone = zoneFor (y);
+            setDropZone (kZoneNone);
+
+            if (! files.isEmpty())
+                importAudioFile (juce::File (files[0]), zone);
+        }
+
+        // Measured against the picture, not the component. The selector bar and
+        // the caption line sit above plot_, and counting them in would move
+        // every boundary up for a drop aimed at the drawn waveform.
+        int zoneFor (int y) const
+        {
+            if (plot_.getHeight() <= 1.0f)
+                return kZoneVocode;
+
+            const float rel = juce::jlimit (0.0f, 1.0f,
+                                            ((float) y - plot_.getY()) / plot_.getHeight());
+            if (rel < 3.0f / 8.0f)
+                return kZoneSplice;
+            if (rel > 5.0f / 8.0f)
+                return kZonePitch;
+            return kZoneVocode;
+        }
+
+        static const char* zoneName (int zone)
+        {
+            switch (zone)
+            {
+                case kZoneSplice: return "wavetable splice";
+                case kZonePitch:  return "pitch splice";
+                default:          return "vocode";
+            }
+        }
+
+        void setDropZone (int zone)
+        {
+            if (zone == dropZone_)
+                return;
+            dropZone_ = zone;
+            repaint();
+        }
+
+        void importAudioFile (const juce::File& file, int zone)
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+            if (reader == nullptr || reader->lengthInSamples <= 0)
+                return;
+
+            const auto style = zone == kZoneSplice ? WavetableCreator::kWavetableSplice
+                             : zone == kZonePitch  ? WavetableCreator::kPitched
+                                                   : WavetableCreator::kVocoded;
+
+            const int numSamples = applySamples (*creator, *reader, style,
+                                                 file.getFileNameWithoutExtension());
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtdrop  osc " + juce::String (osc_) + "  file "
+                                + file.getFileName() + "  zone " + zoneName (zone)
+                                + "  samples " + juce::String (numSamples));
+        }
+
+        // Hand a reader's samples to the engine's own table generator. Shared by
+        // the drop gesture above and by O-3's text synthesis below, which differ
+        // only in where the samples come from and which conversion they ask for;
+        // a second copy of this is how the "kFreqInterpolate because there is no
+        // metadata" reasoning ends up true in one place and stale in the other.
+        int applySamples (WavetableCreator& creator, juce::AudioFormatReader& reader,
+                          WavetableCreator::AudioFileLoadStyle style, const juce::String& name)
+        {
+            // One channel, because one is all initFromAudioFile takes: vital reads
+            // every channel and then hands over getReadPointer(0)
+            // (WavetableEditSection::loadAudioAsWavetable, wavetable_edit_section
+            // .cpp:670). The cap is a guard on a very long file - the generator
+            // slices the buffer into 2048-sample frames, and doing that to a
+            // half-hour recording would block the message thread.
+            const int numSamples = (int) juce::jmin<juce::int64> (
+                reader.lengthInSamples, (juce::int64) (1 << 24));
+
+            std::vector<float> buffer ((size_t) numSamples, 0.0f);
+            float* channel[1] = { buffer.data() };
+            // Four arguments: this JUCE's AudioFormatReader::read() has no
+            // fillLeftoverChannelsWithCopies, which is why FxpVitalConverter's
+            // own read is spelled the same way (FxpVitalConverter.h:199).
+            reader.read (&channel[0], 1, 0, numSamples);
+
+            creator.clear();
+            // kFreqInterpolate is what vital hands a plain audio file. The other
+            // fade styles only arrive with the metadata a .vitaltable carries,
+            // and a dropped wav has none (getFadeStyleFromWavetableString,
+            // wavetable_edit_section.cpp:53).
+            creator.initFromAudioFile (buffer.data(), numSamples, (int) reader.sampleRate,
+                                       style, FileSource::kFreqInterpolate);
+            creator.setName (name.toStdString());
+            creator.render();
+
+            shownVersion_ = -1;
+            shownName_ = juce::String();
+            syncFromEngine();
+            return numSamples;
+        }
+
+        // What the frame bar needs, and all it needs. The bar is no longer this
+        // view's child - it lives on the column's strip band, on the same line
+        // as the filter's routing chips - so the column drives it from these
+        // two numbers instead of reaching into the view. Both are the values
+        // syncFromEngine() has just written: frames is the table's frame count
+        // (0 = nothing to show), frame is the modulator-aware position the
+        // picture is actually drawn at, so the bar follows a modulator exactly
+        // as the picture does.
+        int frameCount() const { return barFrames_; }
+        int currentFrame() const { return barFrame_; }
+
+        // Fired on a double click, with this view's oscillator index (0-based).
+        // The page that owns the view installs it - see
+        // ModuleTrainPage::setWavetableEditHandler - because only the editor
+        // knows how to open the wavetable editor and what to open it on.
+        std::function<void (int)> onEditRequest;
+
+        // The engine parameter the bar writes when it is dragged. The bar is
+        // built by the column and needs the name the view already computed
+        // ("osc_N_wave_frame"); handing it out keeps the name in one place
+        // instead of the column rebuilding it from the oscillation number.
+        const std::string& frameParamForBar() const { return frameParam_; }
+
     protected:
+        // The drop zones, drawn only while a file is over the picture. Vital
+        // tints the whole thing and lights one caption; the bands are drawn
+        // instead, because a tint says *which* conversion is armed but not where
+        // the boundary lies - and the boundary is the whole gesture: a drop
+        // twenty pixels lower vocodes instead of splicing.
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            if (dropZone_ < 0 || plot_.isEmpty())
+                return;
+
+            const float band = plot_.getHeight() * 3.0f / 8.0f;
+
+            struct Zone
+            {
+                juce::Rectangle<float> area;
+                const char* label;
+                int zone;
+            };
+            const Zone zones[] =
+            {
+                { plot_.withHeight (band),                              "Wavetable Splice", kZoneSplice },
+                { plot_.withTrimmedTop (band).withTrimmedBottom (band), "Vocode",           kZoneVocode },
+                { plot_.withTop (plot_.getBottom() - band),             "Pitch Splice",     kZonePitch  },
+            };
+
+            g.setColour (osui::kTextBg.withAlpha (0.78f));
+            g.fillRect (plot_);
+
+            for (const auto& z : zones)
+            {
+                const bool hot = z.zone == dropZone_;
+                const auto body = z.area.reduced (2.0f);
+
+                g.setColour ((hot ? accent_.base : osui::kBody).withAlpha (hot ? 0.95f : 0.40f));
+                g.drawRect (body, hot ? 2.0f : 1.0f);
+                g.setFont (juce::FontOptions (hot ? 12.0f : 11.0f, juce::Font::bold));
+                g.drawText (z.label, body.toNearestInt(), juce::Justification::centred, false);
+            }
+        }
+
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
             if (r.getWidth() < 4.0f || r.getHeight() < 6.0f)
@@ -749,9 +1328,6 @@ namespace osui
                 case kWave2d:
                 default:        drawWave2d (g, r);    break;
             }
-            // The sweep is a "the engine is sounding" pointer and belongs on
-            // every view; it is drawn last so it reads over the picture.
-            drawTimeCursor (g, r, sweepX_, accent_.base);
         }
 
     private:
@@ -777,8 +1353,19 @@ namespace osui
             // lifts it off the panel, not part of the curve. Doing it after the
             // grid would bury the grid, and doing it after the curve would bury
             // the curve.
-            g.setColour (accent_.base.withAlpha (0.10f));
-            g.fillRect (r);
+            //
+            // Under neu it is not drawn at all. The box is already an inset
+            // groove, and this wash covers every pixel of it including the rim -
+            // so the one thing the groove had to say was erased by the thing
+            // meant to sit inside it. That is measurable rather than a matter of
+            // taste: the oscillator plate came out (206,217,237) against a card
+            // of (216,226,244), a darker box, which is the flat reading and the
+            // opposite of a groove.
+            if (! neu::on())
+            {
+                g.setColour (accent_.base.withAlpha (0.10f));
+                g.fillRect (r);
+            }
 
             // Amplitude grid over the wash, before the curve, so the picture has
             // a scale to read against instead of floating in an empty box. The
@@ -817,7 +1404,7 @@ namespace osui
             fill.lineTo (r.getX(), midY);
             fill.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.22f));
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.22f)));
             g.fillPath (fill);
 
             // The axis: last of the horizontal lines, and the only one drawn
@@ -923,17 +1510,24 @@ namespace osui
 
             // The frame the control points at is the one you are listening to;
             // mark it so the stack is a picture of a position, not a texture.
-            if (! wave_.empty())
+            //
+            // This reads allFrames_, NOT wave_. wave_ is the 2D cache and the
+            // 3D branch above clears it: the guard used to be `! wave_.empty()`,
+            // which is false on every 3D tick, so the highlight line was written
+            // but never once drawn. The data it needs is already here - frame
+            // `shownFrame_` of the stack being drawn.
+            const int frame = juce::jlimit (0, frames - 1, shownFrame_);
+            if (! allFrames_[(size_t) frame].empty())
             {
-                const int frame = juce::jlimit (0, frames - 1, shownFrame_);
+                const auto& buf = allFrames_[(size_t) frame];
                 const float frameT = frames > 1 ? (float) frame / (float) (frames - 1) : 0.0f;
                 juce::Path p;
                 const int steps = juce::jmax (2, (int) r.getWidth());
                 for (int i = 0; i < steps; ++i)
                 {
                     const float waveT = (float) i / (float) (steps - 1);
-                    const float v = juce::jlimit (-1.0f, 1.0f, wave_[(size_t) juce::jlimit (
-                        0, (int) wave_.size() - 1, (int) ((int64_t) i * wave_.size() / steps))]);
+                    const float v = juce::jlimit (-1.0f, 1.0f, buf[(size_t) juce::jlimit (
+                        0, (int) buf.size() - 1, (int) ((int64_t) i * buf.size() / steps))]);
                     const float x = startX + frameT * frameRangeX + waveT * waveRangeX;
                     const float y = startY + frameT * frameRangeY + waveT * waveRangeY - waveHeight * v;
                     if (i == 0)
@@ -993,7 +1587,7 @@ namespace osui
             }
             env.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.55f));
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.55f)));
             g.fillPath (env);
             g.setColour (accent_.base);
             g.strokePath (env, juce::PathStrokeType (1.2f));
@@ -1210,7 +1804,7 @@ namespace osui
                 juce::PopupMenu& menu = groups[rel.contains ("/")
                     ? rel.upToFirstOccurrenceOf ("/", false, false)
                     : juce::String ("Root")];
-                if (menu.getNumItems() > 0 && menu.getNumItems() % 30 == 0)
+                if (menu.getNumItems() > 0 && menu.getNumItems() % kMenuColumnBreak == 0)
                     menu.addColumnBreak();
                 menu.addItem ((int) i + 1,
                               rel.contains ("/") ? rel.fromFirstOccurrenceOf ("/", false, false) : rel,
@@ -1222,24 +1816,17 @@ namespace osui
                 top.addSubMenu (entry.first, entry.second, true, nullptr,
                                 entry.first == currentGroup);
 
-            // showMenuAsync, not showMenu: the synchronous call throws the
-            // result away, so a click on any of these items did nothing at all
-            // - the menu closed and the table never changed. Item ids are the
-            // table index + 1, which is how they were added above.
-            //
-            // The callback outlives this function and therefore this component
-            // could be gone by the time it runs, so it holds a SafePointer
-            // rather than `this` (a browser is torn down with its page).
-            juce::Component::SafePointer<WaveView> safe (this);
-            top.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar_),
-                               [safe] (int result)
-                               {
-                                   if (safe == nullptr || result <= 0)
-                                       return;
-                                   const int index = result - 1;
-                                   if (index >= 0 && index < (int) safe->tables_.size())
-                                       safe->loadTable (safe->tables_[(size_t) index]);
-                               });
+            // Item ids are the table index + 1, which is how they were added
+            // above. The folder grouping is this bar's own contribution; the
+            // showMenuAsync-and-SafePointer half is showBarMenu's, along with
+            // the reason it has to be that way.
+            showBarMenu (bar_, std::move (top), this,
+                         [] (WaveView& v, int result)
+                         {
+                             const int index = result - 1;
+                             if (index < (int) v.tables_.size())
+                                 v.loadTable (v.tables_[(size_t) index]);
+                         });
         }
 
         void loadTable (const juce::File& file)
@@ -1272,6 +1859,391 @@ namespace osui
             syncFromEngine();
         }
 
+        // ---- the table's own file operations ---------------------------------
+        //  Right-clicking the picture. Vital's Wavetable3d carries the same
+        //  short list (wavetable_3d.cpp:273); the three that are about the file
+        //  are here, and its Copy/Paste/Initialize are not - those are edits,
+        //  not file operations, and the editor that opens on a double click
+        //  already owns editing.
+        enum TableMenu
+        {
+            kLoadFile = 1,
+            kSaveToWavetables,
+            kCopy,
+            kPaste,
+            kInitialize,
+            kTextToWavetable,
+            kResynthesize,
+            kBrowseLibrary
+        };
+
+        void showTableMenu()
+        {
+            juce::PopupMenu menu;
+            menu.addItem (kLoadFile, "Load Wavetable File...");
+            menu.addItem (kSaveToWavetables, "Save to Wavetables");
+            menu.addSeparator();
+            menu.addItem (kCopy, "Copy");
+            // Offered only when there is something to paste - vital gates the
+            // same item on hasMatchingSystemClipboard() (wavetable_3d.cpp:267),
+            // and an item that is there but does nothing half the time is worse
+            // than one that is not there.
+            if (hasMatchingClipboard())
+                menu.addItem (kPaste, "Paste");
+            menu.addSeparator();
+            menu.addItem (kInitialize, "Initialize");
+            menu.addSeparator();
+            // O-3. Beside "Synthesize Preset to Table" because it is the same
+            // kind of thing - both fill the table from something that is not a
+            // file already on disk - and Vital puts its own text item on the
+            // line above its resynthesize one (wavetable_3d.cpp:273-274).
+            menu.addItem (kTextToWavetable, "Text to Wavetable...");
+            menu.addItem (kResynthesize, "Synthesize Preset to Table");
+            menu.addSeparator();
+            menu.addItem (kBrowseLibrary, "Browse Library");
+
+            // Anchored on the view, because that is what was right-clicked - the
+            // library menu's own bar is a strip at the top edge and a menu there
+            // for a click down here would read as belonging to the wrong thing.
+            // The launch and the lifetime guard are showBarMenu's; see its banner.
+            showBarMenu (*this, std::move (menu), this,
+                         [] (WaveView& v, int result)
+                         {
+                             switch (result)
+                             {
+                                 case kLoadFile:          v.chooseTableFile();      break;
+                                 case kSaveToWavetables:  v.saveToWavetables();     break;
+                                 case kCopy:              v.copyTable();            break;
+                                 case kPaste:             v.pasteTable();           break;
+                                 case kInitialize:        v.initializeTable();      break;
+                                 case kTextToWavetable:   v.showTextToWavetable();  break;
+                                 case kResynthesize:      v.resynthesizeToTable();  break;
+                                 case kBrowseLibrary:     v.browse();               break;
+                                 default: break;
+                             }
+                         });
+        }
+
+        void chooseTableFile()
+        {
+            // A .vitaltable is the library's own format and a .wav is what
+            // almost every third-party table ships as - the two loadTable()
+            // already knows how to read, so the picker offers exactly those.
+            chooser_ = std::make_unique<juce::FileChooser> (
+                "Load a wavetable",
+                ErraSynthAudioProcessor::erraSynthWavetablesDir(),
+                "*.wav;*.vitaltable");
+
+            juce::Component::SafePointer<WaveView> safe (this);
+            chooser_->launchAsync (juce::FileBrowserComponent::openMode
+                                       | juce::FileBrowserComponent::canSelectFiles,
+                                   [safe] (const juce::FileChooser& fc)
+                                   {
+                                       if (safe == nullptr)
+                                           return;
+                                       const juce::File file = fc.getResult();
+                                       if (file.existsAsFile())
+                                           safe->loadTable (file);
+                                   });
+        }
+
+        void saveToWavetables()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            auto* table = proc_.engine().getWavetable (osc_ - 1);
+            if (creator == nullptr || table == nullptr)
+                return;
+
+            // Shared with Vital's own editor's "Save As Wavetable" - see
+            // saveWavetableToLibrary above for the folder and the no-overwrite
+            // rule, which is the one that has to be identical in both places.
+            juce::File file = saveWavetableToLibrary (creator, juce::String (table->getName()));
+            if (! file.existsAsFile())
+                return;
+
+            // The scan is cached on first use, and the whole point of saving
+            // into the library is that the new file is reachable - so the cache
+            // is dropped rather than left to age.
+            scanned_ = false;
+            tables_.clear();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtsave  osc " + juce::String (osc_) + "  file "
+                                + file.getFileName());
+        }
+
+        // ---- the three edits vital puts beside the file operations ----------
+        //  Vital's Wavetable3d carries Copy / Paste / Initialize in the same
+        //  right-click menu (wavetable_3d.cpp:264-270). An earlier audit left
+        //  them out on the reasoning that they are edits, not file operations.
+        //  That is true, and it is also the whole problem: the menu is the only
+        //  place either project offers them - the wavetable editor has none of
+        //  the three (grep '"Copy"\|"Paste"\|"Initialize"' over vital's
+        //  src/interface/wavetable/ comes back empty) - so leaving them off the
+        //  picture menu is not deferring them to somewhere better, it is not
+        //  having them.
+        //
+        //  None of the three is a second implementation of anything. The engine's
+        //  own serialisation is what a library file holds: stateToJson() is what
+        //  saveToWavetables() writes out, jsonToState() is what loadTable() reads
+        //  in, and vital's loadDefaultWavetable() is one call to init()
+        //  (wavetable_edit_section.cpp:567). The clipboard is system-wide text,
+        //  so a table copied in Vital inside the DAW pastes here, and the other
+        //  way round.
+        void copyTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            const juce::String text (creator->stateToJson().dump());
+            juce::SystemClipboard::copyTextToClipboard (text);
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtcopy  osc " + juce::String (osc_) + "  bytes "
+                                + juce::String (text.length()));
+        }
+
+        // Whether Paste is worth offering. The clipboard holds whatever was
+        // copied last - usually not a wavetable at all - so the test is the same
+        // one the paste itself makes.
+        bool hasMatchingClipboard() const
+        {
+            const juce::String text = juce::SystemClipboard::getTextFromClipboard();
+            if (text.isEmpty())
+                return false;
+
+            const nlohmann::json wt = nlohmann::json::parse (text.toStdString(),
+                                                             nullptr, false);
+            return ! wt.is_discarded() && WavetableCreator::isValidJson (wt);
+        }
+
+        void pasteTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            const juce::String text = juce::SystemClipboard::getTextFromClipboard();
+            if (text.isEmpty())
+                return;
+
+            // Parsed with exceptions off: throwing on ordinary clipboard text
+            // would be using an exception for a case that is not exceptional.
+            const nlohmann::json wt = nlohmann::json::parse (text.toStdString(),
+                                                             nullptr, false);
+            if (wt.is_discarded() || ! WavetableCreator::isValidJson (wt))
+                return;
+
+            creator->jsonToState (wt);
+
+            // The picture is keyed off the table version and the name, and a
+            // paste can land on a table with the same frame count and the same
+            // name as the one it replaces; without this the picture would keep
+            // showing the old table's trace.
+            shownVersion_ = -1;
+            shownName_ = juce::String();
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtpaste  osc " + juce::String (osc_) + "  name '"
+                                + juce::String (creator->getName()) + "'");
+        }
+
+        void initializeTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            creator->init();
+
+            shownVersion_ = -1;
+            shownName_ = juce::String();
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtinit  osc " + juce::String (osc_) + "  name '"
+                                + juce::String (creator->getName()) + "'");
+        }
+
+        // ---- O-3: Text to Wavetable -----------------------------------------
+        //  The menu's way in. The field itself is the overlay declared above and
+        //  is shown only while it is wanted, so this is show-and-focus rather
+        //  than a dialog. It is now the only entry point, which is why the
+        //  picture's right-click menu carries it in the same place Vital puts
+        //  its own (wavetable_3d.cpp:273).
+        void showTextToWavetable()
+        {
+            prompt_.setVisible (true);
+            prompt_.toFront (false);
+        }
+
+        void synthesizeSentence (const juce::String& sentence)
+        {
+            if (sentence.isEmpty() || ttwtBusy_)
+                return;
+
+            if (! erraSapiAvailable())
+            {
+                setCaption ("No speech voice installed");
+                repaint();
+                return;
+            }
+
+            ttwtBusy_ = true;
+            setCaption ("Synthesizing...");
+            repaint();
+
+            // A second of blocking COM in there, so it runs on a worker and comes
+            // back through the message queue. SafePointer because the editor can
+            // be closed while the voice is still talking, and this view would be
+            // gone by the time it answers.
+            juce::Component::SafePointer<WaveView> safe (this);
+            const std::string utf8 = sentence.toStdString();
+
+            juce::Thread::launch ([safe, utf8]
+            {
+                unsigned char* data = nullptr;
+                unsigned int size = 0;
+                const bool ok = erraSapiSynthesizeWav (utf8.c_str(), &data, &size);
+
+                juce::MessageManager::callAsync ([safe, ok, data, size]
+                {
+                    if (safe == nullptr)
+                    {
+                        erraSapiFree (data);   // the view is gone; nobody else can
+                        return;
+                    }
+                    safe->synthesisFinished (data, size, ok);
+                });
+            });
+        }
+
+        void synthesisFinished (unsigned char* data, unsigned int size, bool ok)
+        {
+            ttwtBusy_ = false;
+
+            // Copied out before the free, so the wav the worker produced does not
+            // have to outlive the message that hands it over.
+            const juce::MemoryBlock wav (data, (size_t) size);
+            erraSapiFree (data);
+
+            if (! ok || wav.getSize() < 44)   // 44 = a bare RIFF header
+            {
+                // The reason goes to the trace, not to the caption: the caption
+                // is 11px of accent type and the message is an HRESULT.
+                if (moddrag::traceEnabled())
+                    moddrag::trace ("wtttwfail  " + juce::String (erraSapiLastError()));
+
+                setCaption ("Speech synthesis failed");
+                repaint();
+                return;
+            }
+
+            if (! importWavBytes (wav.getData(), (size_t) wav.getSize(),
+                                  WavetableCreator::kTtwt, "TTWT"))
+                setCaption ("Speech to wavetable failed");
+
+            repaint();
+        }
+
+        // A wav in memory, through the same generator the drop gesture uses for
+        // a wav on disk. kTtwt is the one conversion no drop can reach: it is the
+        // vocoded generator with the pitch tracker's period cap lowered for
+        // speech (wavetable_creator.cpp:242-250), which is what makes a spoken
+        // sentence come out as a table instead of as noise.
+        bool importWavBytes (const void* data, size_t size,
+                             WavetableCreator::AudioFileLoadStyle style, const juce::String& name)
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return false;
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            // This JUCE's createReaderFor takes the stream by unique_ptr and owns
+            // it; there is no (stream, deleteStreamIfOpeningFails) overload here,
+            // which is also why the reader - not this function - is what keeps
+            // the wav alive. keepInternalCopy=true because the bytes handed in
+            // belong to the caller (a MemoryBlock in synthesisFinished) and that
+            // object is gone by the time the reader is read again.
+            auto stream = std::make_unique<juce::MemoryInputStream> (data, size, true);
+            std::unique_ptr<juce::AudioFormatReader> reader (
+                formats.createReaderFor (std::move (stream)));
+            if (reader == nullptr || reader->lengthInSamples <= 0)
+            {
+                // Distinguishable from "the voice failed", which is why this is
+                // its own line: the caller above already traced that one.
+                if (moddrag::traceEnabled())
+                    moddrag::trace ("wtttwfail  unreadable wav: "
+                                    + juce::String ((int) size) + " bytes, "
+                                    + juce::String (reader == nullptr ? 0 : (int) reader->lengthInSamples)
+                                    + " samples, "
+                                    + juce::String (reader == nullptr ? 0.0 : reader->sampleRate)
+                                    + " Hz");
+                return false;
+            }
+
+            applySamples (*creator, *reader, style, name);
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtttw  osc " + juce::String (osc_) + "  bytes "
+                                + juce::String ((int) size) + "  name " + name);
+
+            return true;
+        }
+
+        // Vital's own resynthesis (wavetable_edit_section.cpp:683-706): play the
+        // current patch and cut a table from the result. Four seconds at note 16
+        // are its numbers, not tunables - the note sets the window the pitch
+        // tracker is given and the length is what the tracker needs to settle.
+        void resynthesizeToTable()
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_ - 1);
+            if (creator == nullptr)
+                return;
+
+            constexpr float kSeconds = 4.0f;
+            constexpr int kNote = 16;
+
+            const int sampleRate = proc_.engine().getSampleRate();
+            if (sampleRate <= 0)
+                return;
+
+            const int totalSamples = juce::roundToInt ((float) sampleRate * kSeconds);
+            if (totalSamples <= 0)
+                return;
+
+            std::vector<float> audio ((size_t) totalSamples, 0.0f);
+            proc_.engine().renderAudioForResynthesis (audio.data(), totalSamples, kNote);
+
+            creator->clear();
+            creator->initFromAudioFile (audio.data(), totalSamples, sampleRate,
+                                        WavetableCreator::kPitched, FileSource::kWaveBlend);
+            creator->setName ("Resynthesize");
+
+            // The pitch tracker's window is one cycle of the note it was played
+            // at; without this it keeps the default 2048-sample window and
+            // tracks a different harmonic than the one the note names.
+            if (auto* group = creator->getGroup (0))
+                if (auto* source = dynamic_cast<FileSource*> (group->getComponent (0)))
+                    source->setWindowSize ((double) sampleRate
+                            / (double) vital::utils::midiNoteToFrequency ((vital::mono_float) kNote));
+
+            creator->render();
+
+            // The engine bumps its table version, so syncFromEngine() rebuilds
+            // the picture; the shown-frame guard is cleared too because the new
+            // table can land on the same frame count as the old one.
+            shownVersion_ = -1;
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("wtresynth  osc " + juce::String (osc_) + "  samples "
+                                + juce::String (totalSamples));
+        }
+
         void scrubTo (float x)
         {
             if (shownFrames_ <= 1 || plot_.getWidth() <= 1.0f)
@@ -1299,7 +2271,18 @@ namespace osui
         std::vector<float> fftBuffer_;
         std::vector<juce::File> tables_;
         bool scanned_ = false;
+        // Held, not created on the stack: launchAsync() returns immediately and
+        // the browser is still reading this object when it does.
+        std::unique_ptr<juce::FileChooser> chooser_;
         WavetableBar bar_ { kAccentOsc.base };
+
+        // O-3: the sentence field, shown over the picture only while the table
+        // menu has asked for it. A TextEditor rather than a Label because it
+        // takes the keyboard - an IME included - with no plumbing of our own.
+        TtwtPrompt prompt_ { kAccentOsc.base };
+        // True from the return key until the worker answers, so a second press
+        // cannot stack a second synthesis on a field that is already busy.
+        bool ttwtBusy_ = false;
 
         // The view switch, sitting on the plot's bottom-left corner the way
         // Vital's dimension badge does. It is a child component rather than a
@@ -1327,6 +2310,7 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
                 g.setColour (osui::kWidgetBg);
                 g.fillRoundedRectangle (r, 2.5f);
@@ -1371,14 +2355,24 @@ namespace osui
         }
 
         DimensionBadge dimension_;
-        WaveFrameBar frameBar_ { proc_, frameParam_ };
 
         static constexpr int kBarH = 17;
-        // The position bar's height, now that it lies under the picture. Tall
-        // enough for the handle to read as a block and for a drag to be worth
-        // aiming at, short enough that the waveform above it keeps its size.
-        static constexpr int kWaveFrameBarH = 12;
+
         int viewMode_ = -1;
+        // The band the pointer is over while a file is dragged across the
+        // picture, or kZoneNone when no drag is in progress. Only the overlay
+        // reads it: the drop itself re-derives the band from the final y, so a
+        // drag that leaves without a fileDragExit cannot arm the wrong one.
+        int dropZone_ = kZoneNone;
+        // What the column reads to drive the frame bar it now owns. Kept apart
+        // from shownFrames_/shownFrame_ on purpose: those only move when the
+        // picture is rebuilt, and a single-frame table (or no table at all)
+        // returns early without touching them - so a bar driven from those would
+        // keep showing the last table's frame count. These are written on every
+        // path through syncFromEngine, which is what makes "no table" a value
+        // the bar can render instead of a stale one.
+        int barFrames_ = 0;
+        int barFrame_ = 0;
         int shownFrame_ = -1;
         int shownFrames_ = -1;
         int shownVersion_ = -1;
@@ -1389,7 +2383,6 @@ namespace osui
         float tracedValue_ = -1.0e9f;
         juce::String shownName_;
         juce::String tracedName_;
-        float sweepX_ = -1.0f;
     };
 
     // ========================================================================
@@ -1532,7 +2525,7 @@ namespace osui
             filled.lineTo (r.getX(), yBottom);
             filled.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.16f));
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.16f)));
             g.fillPath (filled);
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
@@ -1717,8 +2710,68 @@ namespace osui
             setInterceptsMouseClicks (true, false);
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
             setTooltip ("Drag a handle to reshape this LFO - double-click the line to add "
-                        "one, right-click a handle to remove it or flip the shape");
+                        "one, right-click a handle to remove it or flip the shape. "
+                        "The curve in the top right switches the interpolation between a "
+                        "straight line and the engine's smooth curve");
+            // The caption row belongs to this view rather than to the base class. It
+            // carries the smooth switch, and the only place this view is used is a
+            // dock tile that turns the base caption off for every curve it shows -
+            // so the row is drawn here, and stays reachable whatever the tile
+            // decides about captions.
+            captionVisible_ = false;
             syncFromEngine();
+        }
+
+        // The row the switch lives in comes out of the plot rather than being drawn
+        // over it. For a saw the last point sits in the top right corner - exactly
+        // where an overlay would have to go - and a handle that cannot be grabbed is
+        // a shape that can no longer be edited. Eleven pixels off a 61px plot costs
+        // less than a dead corner.
+        void resized() override
+        {
+            plot_ = getLocalBounds().toFloat().reduced (3.0f);
+            captionArea_ = plot_.removeFromTop (kCaptionH);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+            EngineView::paint (g);
+
+            // What the shape is made of on the left, how it is interpolated on the
+            // right - the second half of the sentence is the part the base class had
+            // no room for.
+            g.setColour (accent_.base.withAlpha (0.9f));
+            g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+            g.drawText (captionText(), captionArea_.reduced (5.0f, 0.0f).withTrimmedRight (kSwitchW),
+                        juce::Justification::centredLeft, false);
+
+            const auto box = smoothSwitchRect().reduced (1.5f, 1.5f);
+            const bool on = line_ != nullptr && line_->smooth();
+
+            g.setColour (on ? accent_.base.withAlpha (0.20f) : osui::kTextBg);
+            g.fillRoundedRectangle (box, 2.5f);
+            g.setColour ((on ? accent_.base : osui::kBody).withAlpha (on ? 0.95f : 0.45f));
+            g.drawRoundedRectangle (box, 2.5f, 1.0f);
+
+            // The icon is the interpolation the switch selects: a straight line when
+            // it is off, and the raised cosine the engine applies when it is on
+            // (LineGenerator::smoothTransition). A glyph that answers "what does this
+            // do" is the only kind of label that fits in eleven pixels.
+            const auto curve = box.reduced (4.0f, 2.5f);
+            constexpr int kSteps = 20;
+            juce::Path p;
+            for (int i = 0; i <= kSteps; ++i)
+            {
+                const float t = (float) i / (float) kSteps;
+                const float y = on ? 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * t)
+                                   : t;
+                const juce::Point<float> at (curve.getX() + curve.getWidth() * t,
+                                             curve.getBottom() - curve.getHeight() * y);
+                if (i == 0) p.startNewSubPath (at);
+                else        p.lineTo (at);
+            }
+            g.strokePath (p, juce::PathStrokeType (1.2f));
         }
 
         void syncFromEngine() override
@@ -1794,6 +2847,20 @@ namespace osui
                             + juce::String (juce::roundToInt (plot.getHeight()))
                             + "  points " + juce::String (count)
                             + "  drawn " + juce::String ((int) points_.size())
+                            + "  renders " + juce::String (line_->getRenderCount()));
+
+            // The switch, for the same reason the handles are published: it is a
+            // control inside this view, and a caller that only has the plot
+            // rectangle cannot work out where the caption row put it. The state
+            // travels with the rectangle so a test reads the engine's answer and
+            // not the one it was hoping for.
+            const auto sw = smoothSwitchRect().translated (origin.x, origin.y);
+            moddrag::trace ("curveswitch screen "
+                            + juce::String (juce::roundToInt (sw.getX())) + " "
+                            + juce::String (juce::roundToInt (sw.getY())) + " "
+                            + juce::String (juce::roundToInt (sw.getWidth())) + " "
+                            + juce::String (juce::roundToInt (sw.getHeight()))
+                            + "  smooth " + (line_->smooth() ? "1" : "0")
                             + "  renders " + juce::String (line_->getRenderCount()));
 
             auto dump = [&] (const juce::String& kind, int index, juce::Point<float> centre,
@@ -1891,6 +2958,16 @@ namespace osui
 
             const auto pos = e.position;
             gestureScreen_ = e.getScreenPosition();
+
+            // The smooth switch lives in the caption row, above the plot, so it
+            // cannot collide with a handle - checked before the plot logic all the
+            // same, because a press there is a press on a control and not an
+            // attempt to reshape anything.
+            if (! e.mods.isPopupMenu() && smoothSwitchRect().contains (pos))
+            {
+                toggleSmooth();
+                return;
+            }
 
             // The second press of a double-click must not arm anything. A power
             // handle sits on the line at the middle of its segment, and the
@@ -2027,7 +3104,9 @@ namespace osui
             if (line_ == nullptr || points_.empty())
                 return;
 
-            const int hover = hitPoint (e.position) >= 0 || hitPower (e.position) >= 0 ? 1 : 0;
+            const int hover = smoothSwitchRect().contains (e.position)
+                                  || hitPoint (e.position) >= 0
+                                  || hitPower (e.position) >= 0 ? 1 : 0;
             if (hover != hover_)
             {
                 hover_ = hover;
@@ -2062,6 +3141,22 @@ namespace osui
             }
         }
 
+        // The switch is a shape property rather than a parameter: it selects the
+        // interpolation LineGenerator renders with - the same smoothTransition the
+        // engine applies to a value - and it travels in the preset's "smooth"
+        // field. Vital puts it on a button in the panel's own title bar; this view
+        // has no title bar of its own, so it sits in the caption row.
+        void toggleSmooth()
+        {
+            if (line_ == nullptr)
+                return;
+
+            // setSmooth() re-renders, so this gesture costs one render rather than
+            // the two a render() inside commit() would make of it.
+            line_->setSmooth (! line_->smooth());
+            afterEdit ("smooth");
+        }
+
         void commit()
         {
             if (line_ == nullptr)
@@ -2070,6 +3165,13 @@ namespace osui
             // render() is what the audio thread reads next block, so this is the
             // edit landing rather than a cache being refreshed.
             line_->render();
+            afterEdit ("edit");
+        }
+
+        // What every edit owes once the engine holds the new shape: the read-back
+        // the drawing is made of, the caption beside the switch, and the trail.
+        void afterEdit (const char* tag)
+        {
             readCurve();
             shownRender_ = line_->getRenderCount();
             setCaption (juce::String (points_.size()) + " PT"
@@ -2078,10 +3180,10 @@ namespace osui
 
             // The edit trail. A drag is a dozen commits and the useful question
             // when one does not land is which of them never ran, which a
-            // screenshot cannot answer - so every commit says what the engine now
+            // screenshot cannot answer - so every edit says what the engine now
             // holds, plot rectangle included. Nothing is written unless tracing
             // was asked for.
-            traceEngine ("edit");
+            traceEngine (tag);
         }
 
         // One line: where the plot is, and what the engine holds underneath it.
@@ -2224,6 +3326,27 @@ namespace osui
                                 });
         }
 
+        // The caption row, in two halves: the text the base class used to draw, and
+        // the switch it had nowhere to put. Both are computed from the engine at
+        // paint time rather than from a cached string, so a preset load that flips
+        // smooth shows up on the next frame without being wired for.
+        juce::String captionText() const
+        {
+            const int count = line_ != nullptr ? line_->getNumPoints() : 0;
+            return juce::String (count) + " PT"
+                   + (line_ != nullptr && line_->smooth() ? "  SMOOTH" : "");
+        }
+
+        // The click target is the whole caption row's right end, not the drawn box
+        // inside it: an 11px row is already the smallest thing on this panel and
+        // there is no reason to make its control smaller than the row that holds
+        // it. The drawn box is this rect reduced, in paint().
+        juce::Rectangle<float> smoothSwitchRect() const
+        {
+            auto row = captionArea_;
+            return row.removeFromRight (kSwitchW);
+        }
+
         LineGenerator* line_ = nullptr;
         int lfo_ = 0;
         std::vector<std::pair<float, float>> points_;
@@ -2238,9 +3361,58 @@ namespace osui
         int activePoint_ = -1;
         int activePower_ = -1;
         int hover_ = 0;
+        // The caption row the switch lives in, and its width at the right end of
+        // that row. Empty until the first resized(), which is why the switch rect
+        // is asked for rather than computed from the bounds each time.
+        juce::Rectangle<float> captionArea_;
+        static constexpr float kSwitchW = 30.0f;
         juce::Point<float> powerDragStart_;
         float powerDragStartPower_ = 0.0f;
     };
+
+    // ========================================================================
+    //  The sample editor's edit, in and out of the engine.
+    //
+    //  The edit is stored inside the sample (vital::Sample) so that it travels
+    //  with the preset - see the OpenSynth fork patch note on that struct. The
+    //  engine cannot include a juce-side header, so the two copies of the seven
+    //  numbers exist; these two functions are the only place they are
+    //  translated, and they are deliberately next to each other. A second
+    //  conversion somewhere else is how the picture and the file start
+    //  disagreeing, which is the one thing SampleEdit.h was written to prevent.
+    // ========================================================================
+    inline osui::sampleedit::Edit editFromEngine (const vital::Sample* sample)
+    {
+        osui::sampleedit::Edit out;
+        if (sample == nullptr)
+            return out;
+
+        const auto& edit = sample->getEdit();
+        out.in       = edit.in;
+        out.out      = edit.out;
+        out.fadeIn   = edit.fade_in;
+        out.fadeOut  = edit.fade_out;
+        out.levelDb  = edit.level_db;
+        out.curveIn  = edit.curve_in;
+        out.curveOut = edit.curve_out;
+        return out;
+    }
+
+    inline void editToEngine (vital::Sample* sample, const osui::sampleedit::Edit& e)
+    {
+        if (sample == nullptr)
+            return;
+
+        vital::Sample::Edit edit;
+        edit.in       = e.in;
+        edit.out      = e.out;
+        edit.fade_in  = e.fadeIn;
+        edit.fade_out = e.fadeOut;
+        edit.level_db = e.levelDb;
+        edit.curve_in  = e.curveIn;
+        edit.curve_out = e.curveOut;
+        sample->setEdit (edit);
+    }
 
     // ========================================================================
     //  Loaded noise sample.
@@ -2255,11 +3427,243 @@ namespace osui
         explicit SampleView (ErraSynthAudioProcessor& p) : EngineView (p, kAccentOsc)
         {
             setTooltip ("The noise layer's sample, loaded from outside the preset");
+
+            // The name strip is made of child zones, and the base class turns
+            // clicks off for children as well as for itself - a picture whose
+            // only interactive part is the bar along its top edge needs the
+            // second argument left on. The first flag is what resized() turns on
+            // for the boxes big enough to carry the editor, and only for those.
+            setInterceptsMouseClicks (false, true);
+            addAndMakeVisible (bar_);
+            bar_.onPrev = [this] { stepSample (-1); };
+            bar_.onNext = [this] { stepSample (1); };
+            bar_.onBrowse = [this] { browseSamples(); };
+            bar_.setZoneTooltips ("Previous sample", "Sample list", "Next sample");
+
             syncFromEngine();
+        }
+
+        // ---- a recorded take instead of the engine's sample -----------------
+        //  The REC page records the synth's own output and then wants the same
+        //  editor the SAMPLE page has. Rather than a second copy of eight grips
+        //  and one envelope - which is the way to get two editors that disagree
+        //  about what a fade means - the view is handed the audio and stops
+        //  asking the engine for anything.
+        //
+        //  Only three things changed source: the peaks, the caption and the
+        //  decoded audio. The grips, the snapping, the bake and the export drag
+        //  are the same code, which is the whole reason this mode exists.
+        //
+        //  The edit stays the view's. The page reads it back through edit()
+        //  rather than keeping a copy, so "what the picture shows" and "what
+        //  gets baked" cannot drift apart here either.
+        void setTake (juce::AudioBuffer<float> audio, double sampleRate, const juce::String& name)
+        {
+            takeMode_ = true;
+            takeName_ = name;
+            pcmPath_ = {};                 // not a file: nothing to stale-check
+            pcm_.buffer = std::move (audio);
+            pcm_.sampleRate = sampleRate;
+            edit_.reset();                 // a new take is a new file
+
+            shownLength_ = pcm_.length();
+            shownRate_ = (int) sampleRate;
+            shownName_ = name;
+
+            buildPeaks (pcm_.buffer, 0);
+            boost_.clear();
+            resized();                     // the bar's visibility depends on the mode
+            bar_.setName (name);
+            refreshCaption();
+            publishEditRects (true);
+            repaint();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("rectake name " + name
+                                + " samples=" + juce::String (pcm_.length())
+                                + " rate=" + juce::String (shownRate_));
+        }
+
+        // Back to the engine's sample. The page calls this when a take is
+        // discarded, so a view that has been in take mode is not left drawing a
+        // buffer the engine knows nothing about.
+        void clearTake()
+        {
+            if (! takeMode_)
+                return;
+
+            takeMode_ = false;
+            takeName_ = {};
+            pcm_ = sampleedit::Pcm();
+            pcmPath_ = {};
+            shownLength_ = -1;
+            shownRate_ = -1;
+            shownName_ = {};
+            peaks_.clear();
+            boost_.clear();
+            edit_ = editFromEngine (proc_.engine().getSample());
+            resized();
+            syncFromEngine();
+            repaint();
+        }
+
+        bool hasTake() const { return takeMode_ && pcm_.ok(); }
+
+        // What the picture is showing, which is also what the bake writes.
+        const sampleedit::Edit& edit() const { return edit_; }
+
+        // The audio under the editor, for the page that owns the take: it needs
+        // it to hand the clip to the engine's sample slot without going back
+        // through a file.
+        const juce::AudioBuffer<float>& takeAudio() const { return pcm_.buffer; }
+        double takeRate() const { return pcm_.sampleRate; }
+        const juce::String& takeName() const { return takeName_; }
+
+        // The strip is only worth its 17 pixels when the view has the height to
+        // spare. In the OSC train's SMP tab the whole view is 58px tall, where
+        // the bar would take a third of it and leave the picture a sliver - so
+        // those columns get the waveform alone.
+        void resized() override
+        {
+            // A take has no folder behind it, so the strip's two arrows would be
+            // arrows into nothing. The name it would have shown is on the page
+            // that owns the take, and in the caption.
+            const bool showBar = ! takeMode_
+                              && getHeight() >= kBarMinHeight && getWidth() >= kBarMinWidth;
+            bar_.setVisible (showBar);
+            topInset_ = showBar ? kBarHeight + 2 : 0;
+
+            auto r = getLocalBounds().reduced (3);
+            if (showBar)
+            {
+                bar_.setBounds (r.removeFromTop (kBarHeight));
+                r.removeFromTop (2);
+            }
+            if (captionVisible_ && caption_.isNotEmpty())
+                r.removeFromTop ((int) kCaptionH);
+            plot_ = r.toFloat();
+
+            // The editor turns itself on with the room, not with the page. The
+            // same view is the OSC train's SMP tab at 58px, where eight grips
+            // would be the whole picture and every drag would be a guess; there
+            // the waveform stays what it has always been - a readout. Size is the
+            // switch rather than a flag set by the caller because neither home
+            // knows the other exists, and a dock tile that hosts a picture
+            // tomorrow should not have to learn about this one either.
+            const bool canEdit = plot_.getHeight() >= kEditMinHeight
+                              && plot_.getWidth()  >= kEditMinWidth;
+            if (canEdit != interactive_)
+            {
+                interactive_ = canEdit;
+                setInterceptsMouseClicks (canEdit, true);
+                if (! canEdit)
+                    hover_ = Grip::none;
+                else
+                    publishEditRects (true);
+            }
+        }
+
+        // The picture the waveform is drawn into: the plot minus the editor's own
+        // action strip at the top, and minus the time ruler at the bottom when
+        // there is one. Every grip below is derived from this rectangle and so is
+        // the drawing, which is the only reason a handle cannot end up somewhere
+        // the sample is not.
+        //
+        // The action strip exists because of where a zero-length fade parks its
+        // grip: on the ceiling, kParkOffset inside its own trim edge - which is
+        // the picture's top corner, and the top corner is where the export
+        // crosshair and the reset glyph were. Two things the mouse can press in
+        // the same pixel is one of them being unreachable, and the measured
+        // version of that was a press on the fade-out grip starting a file drag
+        // instead. A strip is the one arrangement where neither can happen, and
+        // it costs the waveform the 24px it is drawn 24px shorter for.
+        juce::Rectangle<float> waveArea() const
+        {
+            auto r = plot_;
+            if (interactive_)
+                r.removeFromTop (kActionStrip);
+            if (shownRate_ > 0 && shownLength_ > 0 && r.getHeight() >= kAxisMinPlotH)
+                r = r.withTrimmedBottom (kAxisStrip);
+            return r;
         }
 
         void syncFromEngine() override
         {
+            // The grips go out first, ahead of the take-mode return below - the
+            // order is the whole point. A take is exactly the view a test has to
+            // be able to find, and every read underneath is skipped in that mode,
+            // so publishing only from inside the block further down left the take
+            // editor's rectangles with no writer on the periodic path at all: the
+            // SAMPLE page's grips were published and the REC page's were not.
+            // Cheap and self-throttling - publishEditRects() returns at once
+            // unless 250ms have passed, and again unless the view is on screen.
+            publishEditRects();
+
+            // A take is not the engine's sample and none of the reads below
+            // would find anything: setTake() put the peaks, the caption and the
+            // pcm in place, and nothing in the engine can move them.
+            if (takeMode_)
+                return;
+
+            // The playback position is read before every early return below.
+            // The playhead has to keep moving on ticks where the sample itself
+            // has not changed - that is the whole difference between a playhead
+            // and a marker. Same readout, same packed encoding and same idle
+            // value (-1) as the LFO views above.
+            const float phase = proc_.samplePhase();
+
+            // The trail advances on every tick, for the same reason: a highlight
+            // that only moved when the sample changed would sit still through
+            // the whole of a held note.
+            advanceTrail (phase);
+
+            // A different sample is a different file, and an edit describes a
+            // file. Two signals, because neither alone is enough: the path
+            // catches a different *file* being browsed to, and the sample's own
+            // version catches a preset load - which replaces the audio without
+            // ever naming a file, so two presets in a row both read as an empty
+            // path and a path-only check would leave the previous edit on
+            // screen. See Sample::getVersion in the engine.
+            //
+            // What happens next is not a reset. The edit is carried inside the
+            // sample (see vital::Sample::stateToJson), so a new sample means
+            // "show the edit that came with it": a preset saved with a trim
+            // arrives with the trim, and a file the user just loaded arrives
+            // with none - which is the default this used to force, and which is
+            // now written down rather than assumed. The one case that would be
+            // wrong is a file loaded over a sample that had an edit; that is
+            // cleared where the file is loaded (loadSampleFile), because "the
+            // handles are about this file" is a fact about the load and not
+            // about the difference between two paths.
+            {
+                auto* sample = proc_.engine().getSample();
+                const int version = sample != nullptr ? sample->getVersion() : 0;
+                const juce::String path = currentSamplePath();
+                if (version != sampleVersion_ || path != pcmPath_)
+                {
+                    sampleVersion_ = version;
+                    pcmPath_ = path;
+                    pcm_ = sampleedit::Pcm();
+
+                    const auto fromEngine = editFromEngine (sample);
+                    if (sampleedit::describe (fromEngine) != sampleedit::describe (edit_))
+                    {
+                        edit_ = fromEngine;
+                        refreshCaption();
+                    }
+                }
+                // The bar's zones too. WaveView has published its own since the
+                // strip was testable; this view never did, and the arrows either
+                // side of the name are the only way to load a sample without a
+                // file drop - so without this a test has to derive their 15px
+                // geometry from the name zone's rectangle, which is a copy of
+                // the layout kept outside the file that owns it.
+                // (The editor's own rectangles are not published here: they go
+                // out at the top of this method, which is also the path a take
+                // reaches - see the note there.)
+                bar_.publishNameRect();
+            }
+
             auto* sample = proc_.engine().getSample();
             if (sample == nullptr)
                 return;
@@ -2282,35 +3686,70 @@ namespace osui
             // allocation and took the process down; originalLength() is the length
             // that belongs to this pointer, and is what vital's own sample viewer uses.
             const int drawLength = length;
-            const float* src = drawLength > 0 ? sample->buffer() : nullptr;
-            if (src != nullptr)
-            {
-                constexpr int kPoints = 320;         // one peak per drawn column
-                peaks_.resize ((size_t) kPoints);
-                for (int i = 0; i < kPoints; ++i)
-                {
-                    const int from = (int) ((juce::int64) i * drawLength / kPoints);
-                    const int to = juce::jmax (from + 1,
-                                               (int) ((juce::int64) (i + 1) * drawLength / kPoints));
-                    float peak = 0.0f;
-                    for (int j = from; j < to && j < drawLength; ++j)
-                        peak = juce::jmax (peak, std::abs (src[j]));
-                    peaks_[(size_t) i] = peak;
-                }
-            }
+            peaksOf (drawLength > 0 ? sample->buffer() : nullptr, drawLength, peaks_);
 
             if (name.isEmpty() && length <= 0)
             {
                 setCaption ("NO SAMPLE");
+                bar_.setName ("-");
             }
             else
             {
-                const juce::String ms (rate > 0 ? 1000.0 * length / rate : 0.0, 0);
-                setCaption ((name.isEmpty() ? juce::String ("SAMPLE") : name)
-                            + "   " + juce::String (length) + " @ "
-                            + juce::String (rate / 1000.0, 1) + "k   " + ms + " ms");
+                bar_.setName (name.isEmpty() ? juce::String ("SAMPLE") : name);
+                refreshCaption();
             }
+
+            // The peaks are new, so a trail describing the old ones means
+            // nothing - and its length has to match the new array anyway.
+            boost_.clear();
             repaint();
+        }
+
+        // One peak per drawn column, so the picture is the same shape whatever
+        // the file's length. Pulled out of syncFromEngine when the REC page
+        // needed the same envelope for a recorded take: the two sources differ
+        // in where the samples come from and in nothing else, and a second copy
+        // of this loop is a second answer to "what does the waveform look like".
+        static void peaksOf (const float* src, int length, std::vector<float>& out)
+        {
+            constexpr int kPoints = 320;
+            out.clear();
+            if (src == nullptr || length <= 0)
+                return;
+
+            out.resize ((size_t) kPoints);
+            for (int i = 0; i < kPoints; ++i)
+            {
+                const int from = (int) ((juce::int64) i * length / kPoints);
+                const int to = juce::jmax (from + 1,
+                                           (int) ((juce::int64) (i + 1) * length / kPoints));
+                float peak = 0.0f;
+                for (int j = from; j < to && j < length; ++j)
+                    peak = juce::jmax (peak, std::abs (src[j]));
+                out[(size_t) i] = peak;
+            }
+        }
+
+        // A recorded take's envelope. The loudest channel rather than the first
+        // one, because a take is a stereo recording of whatever was on the
+        // output and a clip panned right is not a clip that drew silence.
+        void buildPeaks (const juce::AudioBuffer<float>& buffer, int)
+        {
+            peaks_.clear();
+            if (buffer.getNumSamples() <= 0)
+                return;
+
+            if (buffer.getNumChannels() <= 1)
+            {
+                peaksOf (buffer.getReadPointer (0), buffer.getNumSamples(), peaks_);
+                return;
+            }
+
+            std::vector<float> other;
+            peaksOf (buffer.getReadPointer (0), buffer.getNumSamples(), peaks_);
+            peaksOf (buffer.getReadPointer (1), buffer.getNumSamples(), other);
+            for (size_t i = 0; i < peaks_.size() && i < other.size(); ++i)
+                peaks_[i] = juce::jmax (peaks_[i], other[i]);
         }
 
     protected:
@@ -2319,17 +3758,34 @@ namespace osui
             if (peaks_.empty() || r.getWidth() < 4.0f || r.getHeight() < 6.0f)
                 return;
 
+            const float totalMs = shownRate_ > 0
+                                ? 1000.0f * (float) shownLength_ / (float) shownRate_ : 0.0f;
+
+            // The ruler takes a strip off the bottom of the picture, and only
+            // when there is both something to scale and height to spare. The
+            // same view sorts into a dock tile a few dozen pixels high, where
+            // an axis would eat the waveform it is meant to describe. The
+            // rectangle is asked for rather than worked out again here, because
+            // the grips are placed against waveArea() and two copies of this
+            // rule is how a handle ends up drawn inside the ruler.
+            const auto wave = waveArea();
+            juce::Rectangle<float> strip;
+            if (wave.getBottom() < r.getBottom())
+                strip = r.withTop (wave.getBottom());
+
             const int n = (int) peaks_.size();
-            const float midY = r.getCentreY();
-            const float halfH = r.getHeight() * 0.46f;
+            const float midY = wave.getCentreY();
+            const float halfH = wave.getHeight() * 0.46f;
             auto ampAt = [&](int i) { return juce::jlimit (0.0f, 1.0f, peaks_[(size_t) i]); };
+            // The waveform and the ruler share this mapping, so a tick and the
+            // sample it labels line up by construction rather than by luck.
             auto xAt = [&](int i)
             {
-                return r.getX() + r.getWidth() * (float) i / (float) juce::jmax (1, n - 1);
+                return wave.getX() + wave.getWidth() * (float) i / (float) juce::jmax (1, n - 1);
             };
 
             g.setColour (osui::kBody.withAlpha (0.35f));
-            g.drawHorizontalLine ((int) midY, r.getX(), r.getRight());
+            g.drawHorizontalLine ((int) midY, wave.getX(), wave.getRight());
 
             juce::Path p;
             p.startNewSubPath (xAt (0), midY - ampAt (0) * halfH);
@@ -2339,17 +3795,1068 @@ namespace osui
                 p.lineTo (xAt (i), midY + ampAt (i) * halfH);
             p.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.30f));
-            g.fillPath (p);
+            if (neu::on())
+            {
+                // A 26% wash is right on a 40px oscillator picture and wrong on a
+                // plate this big: over the width of a page it stops describing the
+                // waveform and becomes the largest coloured *field* in the window,
+                // which is the one thing a skin whose accents are lines and marks
+                // cannot have. So it fades towards the baseline, and what the
+                // colour then describes is the envelope - which is what it was
+                // always there to describe. The reference measures its own
+                // envelope the same way: 0.24 at the curve, 0.02 at the baseline.
+                //
+                // Both ends go through areaAlpha rather than being moved down by
+                // hand, so this gradient and every flat plot fill stay in step.
+                g.setGradientFill (juce::ColourGradient (accent_.base.withAlpha (neu::areaAlpha (0.26f)),
+                                                         0.0f, wave.getY(),
+                                                         accent_.base.withAlpha (neu::areaAlpha (0.05f)),
+                                                         0.0f, wave.getBottom(), false));
+                g.fillPath (p);
+            }
+            else
+            {
+                g.setColour (accent_.base.withAlpha (0.30f));
+                g.fillPath (p);
+            }
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.0f));
+
+            // The played region, as a brightening of the waveform itself rather
+            // than a line drawn over it. Vital does the same, and the reason
+            // holds here: a line says where the playhead *is*, while the
+            // brightening says where it has *been* - which is what someone
+            // auditioning a sample is listening for. The waveform has the
+            // amplitude to carry it, so the highlight never has to cover the
+            // thing being measured, which is what the line used to do.
+            if (boost_.size() == peaks_.size())
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    const float amount = boost_[(size_t) i];
+                    if (amount <= 0.01f)
+                        continue;
+
+                    const float amp = ampAt (i);
+                    if (amp <= 0.01f)
+                        continue;
+
+                    const float x0 = xAt (i);
+                    const float x1 = (i + 1 < n) ? xAt (i + 1) : wave.getRight();
+                    const float h = amp * halfH * 2.0f;
+                    g.setColour (accent_.base.brighter (0.85f).withAlpha (0.60f * amount));
+                    g.fillRect (x0, midY - h * 0.5f, juce::jmax (1.0f, x1 - x0), h);
+                }
+            }
+
+            if (! strip.isEmpty())
+                drawTimeAxis (g, strip, totalMs);
+
+            // Last, so the envelope and the grips sit on top of the played-region
+            // trail. The trail is a fact about the last second of playback; the
+            // handle the mouse is about to grab has to be in front of it, or the
+            // thing being reached for is the thing being covered.
+            if (interactive_)
+                drawEditor (g, wave);
+        }
+
+        // ---- the played-region highlight ------------------------------------
+        //  Vital's mechanism, on a CPU: every segment loses a little of itself
+        //  each tick, and the segments the playhead crossed since the last tick
+        //  are set back to full. What is left is a comet tail that says both
+        //  "here" and "where it has been". The two numbers are vital's own -
+        //  SampleViewer's kBoostDecay and kSpeedDecayMult - so a sample half a
+        //  second long fades at the same rate here as it does there.
+        void advanceTrail (float phase)
+        {
+            if (boost_.size() != peaks_.size())
+                boost_.assign (peaks_.size(), 0.0f);
+
+            const bool playing = phase >= 0.0f && ! boost_.empty();
+            bool dirty = false;
+
+            if (playing && ! wasPlaying_)
+            {
+                // A fresh note: the playhead reappears wherever the sample
+                // starts, and the stretch between the old position and the new
+                // one was never played. Snap to it rather than light it up.
+                phase_ = phase;
+            }
+            wasPlaying_ = playing;
+
+            if (playing)
+            {
+                const float delta = std::abs (phase - phase_);
+                const float decay = juce::jlimit (kBoostDecay, 1.0f,
+                                                  1.0f - delta * kSpeedDecayMult);
+                for (auto& b : boost_)
+                    b *= decay;
+
+                const int n = (int) boost_.size();
+                const int from = juce::jlimit (0, n - 1, (int) (phase_ * (float) n));
+                const int to   = juce::jlimit (0, n - 1, (int) (phase  * (float) n));
+
+                if (to >= from)
+                {
+                    for (int i = from; i <= to; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                }
+                else
+                {
+                    // The loop wrapped under the playhead. The tail belongs to
+                    // both ends of the picture, not to the long stretch that
+                    // lies between them on screen.
+                    for (int i = from; i < n; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                    for (int i = 0; i <= to; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                }
+
+                phase_ = phase;
+                dirty = true;
+            }
+            else
+            {
+                // Nothing sounding. Let the tail die rather than freeze it - a
+                // frozen highlight claims the sample is still playing.
+                for (auto& b : boost_)
+                {
+                    if (b <= 0.0f)
+                        continue;
+                    b = (b * kBoostDecay < kBoostFloor) ? 0.0f : b * kBoostDecay;
+                    dirty = true;
+                }
+            }
+
+            if (dirty)
+                repaint();
+        }
+
+        // ---- the sample library ---------------------------------------------
+        //  Whatever folder the current sample came from. The page has no library
+        //  of its own the way the wavetables do, and inventing one would make
+        //  the arrows walk a folder nobody has ever put anything in. A sample
+        //  that arrived from the AI page or from a drop carries its own file, so
+        //  the folder is known; a fresh patch falls back to Samples\ under the
+        //  content tree, which is where the README tells a user to put one.
+        juce::File sampleDirectory() const
+        {
+            auto* sample = proc_.engine().getSample();
+            if (sample != nullptr)
+            {
+                const juce::File file (currentSamplePath());
+                if (file.getParentDirectory().isDirectory())
+                    return file.getParentDirectory();
+            }
+
+            // Content, not machine state: this used to point under AppData, so a
+            // user who backed up Documents\ErraSynth - the one folder the README
+            // tells them to back up - lost every sample they had recorded.
+            return ErraSynthAudioProcessor::erraSynthSamplesDir();
+        }
+
+        juce::String currentSamplePath() const
+        {
+            auto* sample = proc_.engine().getSample();
+            return sample != nullptr ? juce::String (sample->getLastBrowsedFile())
+                                     : juce::String();
+        }
+
+        static juce::Array<juce::File> audioFilesIn (const juce::File& dir)
+        {
+            juce::Array<juce::File> files;
+            if (dir.isDirectory())
+                dir.findChildFiles (files, juce::File::findFiles, false,
+                                    "*.wav;*.aiff;*.aif;*.flac;*.ogg;*.mp3");
+            return files;
+        }
+
+        void loadSample (const juce::File& file)
+        {
+            proc_.loadSampleFile (file, file.getFileNameWithoutExtension());
+        }
+
+        void stepSample (int direction)
+        {
+            const auto files = audioFilesIn (sampleDirectory());
+            if (files.isEmpty())
+                return;
+
+            const juce::String current = currentSamplePath();
+            int index = -1;
+            for (int i = 0; i < files.size(); ++i)
+                if (files[i].getFullPathName() == current)
+                {
+                    index = i;
+                    break;
+                }
+
+            // No match means the current sample did not come from this folder -
+            // a preset's own sample, or one whose file has since moved. Falling
+            // in at the end makes the first press of either arrow land on the
+            // folder's first or last entry rather than doing nothing.
+            if (index < 0)
+                index = (direction > 0) ? 0 : files.size() - 1;
+            else
+                index = (index + direction + files.size()) % files.size();
+
+            loadSample (files[index]);
+        }
+
+        void browseSamples()
+        {
+            const auto files = audioFilesIn (sampleDirectory());
+            if (files.isEmpty())
+                return;
+
+            const juce::String current = currentSamplePath();
+            juce::PopupMenu menu;
+            for (int i = 0; i < files.size(); ++i)
+            {
+                // Column breaks keep a folder of a hundred one-shots from
+                // running off the bottom of the screen - the same shape the
+                // wavetable list uses.
+                if (i > 0 && i % kMenuColumnBreak == 0)
+                    menu.addColumnBreak();
+                menu.addItem (i + 1, files[i].getFileName(), true,
+                              files[i].getFullPathName() == current);
+            }
+
+            // The list is flat here - a sample folder is not the tree the
+            // wavetable library is - so all this bar brings is the file list.
+            showBarMenu (bar_, std::move (menu), this,
+                         [files] (SampleView& v, int result)
+                         {
+                             const int index = result - 1;
+                             if (index < files.size())
+                                 v.loadSample (files[(size_t) index]);
+                         });
         }
 
     private:
+        // The scale under the waveform: round millisecond values, so that the
+        // numbers a player reads off the picture are the ones a person says out
+        // loud. A 1-2-5 ladder rather than an even division, for that reason.
+        static float niceStep (float totalMs, int maxDivs)
+        {
+            static constexpr float kLadder[] = { 1.0f, 2.0f, 5.0f, 10.0f, 20.0f, 25.0f, 50.0f,
+                                                 100.0f, 200.0f, 250.0f, 500.0f, 1000.0f,
+                                                 2000.0f, 2500.0f, 5000.0f, 10000.0f,
+                                                 20000.0f, 30000.0f, 60000.0f };
+            constexpr size_t kCount = sizeof (kLadder) / sizeof (kLadder[0]);
+            const float raw = totalMs / (float) juce::jmax (1, maxDivs);
+            for (size_t i = 0; i < kCount; ++i)
+                if (kLadder[i] >= raw)
+                    return kLadder[i];
+            return kLadder[kCount - 1];
+        }
+
+        // A spine along the waveform's bottom edge, a tick per step, and the
+        // numbers only when the spacing leaves room for them. Too narrow for
+        // the numbers, the ruler keeps its ticks and drops the text: unlabelled
+        // graduations still say "this is time", where overlapping digits say
+        // nothing at all.
+        void drawTimeAxis (juce::Graphics& g, juce::Rectangle<float> strip, float totalMs) const
+        {
+            if (totalMs <= 0.0f || strip.getWidth() < 32.0f)
+                return;
+
+            const int maxDivs = juce::jlimit (2, 12, (int) (strip.getWidth() / 88.0f));
+            const float step = niceStep (totalMs, maxDivs);
+            if (step <= 0.0f)
+                return;
+
+            const bool labels = step * (strip.getWidth() / totalMs) >= kAxisLabelMinSpacing;
+
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) strip.getY(), strip.getX(), strip.getRight());
+
+            constexpr int kMaxTicks = 16;
+            float tickX[kMaxTicks];
+            int tickCount = 0;
+            for (float t = 0.0f; t <= totalMs + 1.0e-3f && tickCount < kMaxTicks; t += step)
+                tickX[tickCount++] = strip.getX() + strip.getWidth() * (t / totalMs);
+
+            const float tickBot = strip.getY() + kAxisTickH;
+            g.setColour (osui::kBody.withAlpha (labels ? 0.5f : 0.38f));
+            for (int i = 0; i < tickCount; ++i)
+                g.drawVerticalLine ((int) tickX[i], strip.getY(), tickBot);
+
+            if (! labels)
+                return;
+
+            // The unit tag owns the right end, so a number that would land
+            // under it is dropped rather than drawn through it.
+            constexpr float kUnitW = 16.0f;
+            const float labelLimit = strip.getRight() - kUnitW;
+
+            g.setFont (osui::labelFont (8.5f));
+            g.setColour (osui::kBodyText.withAlpha (0.75f));
+            for (int i = 0; i < tickCount; ++i)
+            {
+                const juce::String text (juce::roundToInt (step * (float) i));
+                auto area = juce::Rectangle<float> (juce::jmax (20.0f, 6.0f * (float) text.length()),
+                                                    kAxisLabelH)
+                                .withCentre ({ tickX[i], tickBot + kAxisLabelH * 0.5f });
+                if (area.getRight() > labelLimit)
+                    continue;
+                if (area.getX() < strip.getX())
+                    area.setX (strip.getX());
+                g.drawText (text, area, juce::Justification::centred, false);
+            }
+
+            g.setColour (osui::kBodyText.withAlpha (0.5f));
+            g.drawText ("ms", strip.withTrimmedLeft (strip.getWidth() - kUnitW),
+                        juce::Justification::centredRight, false);
+        }
+
+        // ---- the editor ------------------------------------------------------
+        //  Eight grips, one mapping. Every rectangle below comes out of
+        //  waveArea(), the same rectangle drawPlot fills, so a grip cannot end up
+        //  somewhere the sample is not - which is the failure that makes an
+        //  editor feel broken rather than merely limited.
+        enum class Grip { none, trimIn, trimOut, fadeIn, fadeOut, level, reset, exportDrag };
+
+        float xAt (float u) const
+        {
+            const auto w = waveArea();
+            return w.getX() + w.getWidth() * juce::jlimit (0.0f, 1.0f, u);
+        }
+
+        float uAt (float x) const
+        {
+            const auto w = waveArea();
+            return w.getWidth() > 1.0f
+                 ? juce::jlimit (0.0f, 1.0f, (x - w.getX()) / w.getWidth()) : 0.0f;
+        }
+
+        // How tall the envelope is drawn. A level may be a boost and the picture
+        // may not - a frame that grew past the box would be drawing amplitude
+        // there is no room to show at this zoom, and there is a caption for the
+        // number a picture cannot carry.
+        float displayLevel() const { return juce::jlimit (0.0f, 1.0f, edit_.levelGain()); }
+        float envelopeY (float gain) const
+        {
+            const auto w = waveArea();
+            return w.getCentreY() - gain * w.getHeight() * 0.46f * displayLevel();
+        }
+        float plateauY() const { return envelopeY (1.0f); }
+
+        // A zero-length fade would park its grip exactly on the trim line, where
+        // one press would have to mean two things. The grip is offset until there
+        // is room for both. Only the grip: the envelope is not, so the picture
+        // never claims a fade that is not there.
+        juce::Point<float> fadeCentre (bool isIn) const
+        {
+            const float line = isIn ? xAt (edit_.in) : xAt (edit_.out);
+            const float at = xAt (isIn ? edit_.in + edit_.fadeIn : edit_.out - edit_.fadeOut);
+            return { isIn ? juce::jmax (at, line + kParkOffset)
+                          : juce::jmin (at, line - kParkOffset), plateauY() };
+        }
+
+        juce::Point<float> levelCentre() const
+        {
+            const auto w = waveArea();
+            return { xAt (0.5f * (edit_.in + edit_.out)),
+                     juce::jmax (w.getY() + 10.0f, envelopeY (1.0f)) };
+        }
+
+        juce::Rectangle<float> resetRect() const
+        {
+            const auto p = plot_;
+            return { p.getX() + 4.0f, p.getY() + (kActionStrip - kResetSize) * 0.5f,
+                     kResetSize, kResetSize };
+        }
+
+        juce::Rectangle<float> exportRect() const
+        {
+            const auto p = plot_;
+            return { p.getRight() - kExportSize - 4.0f,
+                     p.getY() + (kActionStrip - kExportSize) * 0.5f,
+                     kExportSize, kExportSize };
+        }
+
+        // An export needs a file behind the sample. The engine remembers the one
+        // it loaded, which is the whole of the answer - a sample that came from
+        // the AI page, from the list or from a drop all carry it.
+        bool canExport() const
+        {
+            // A take has no file behind it, which is exactly why it has to be
+            // exportable: the recorded buffer in memory is the whole of it.
+            return takeMode_ ? pcm_.ok()
+                             : juce::File (currentSamplePath()).existsAsFile();
+        }
+
+        // Hit testing, in the order the eye reads: the two boxes, then the round
+        // grips, then the lines. The round grips have to beat the trim bands even
+        // though they are checked later in the drawing, because a fade dragged to
+        // zero sits beside its own trim line and "the dot I can see" must win over
+        // "the line I can also see".
+        Grip gripAt (juce::Point<float> p) const
+        {
+            if (! edit_.isDefault() && resetRect().expanded (2.0f).contains (p))
+                return Grip::reset;
+            if (canExport() && exportRect().expanded (2.0f).contains (p))
+                return Grip::exportDrag;
+
+            const auto w = waveArea();
+            // The trim bands reach outside the picture by their own width. A full
+            // trim puts its line exactly ON the edge, and `Rectangle::contains`
+            // excludes the right and bottom edges - so the band a user is meant to
+            // grab sat half outside the rectangle the hit test accepted, which
+            // measured as "the trim-out line does not move when dragged".
+            if (! w.expanded (kTrimBand, 0.0f).contains (p))
+                return Grip::none;
+
+            if (p.getDistanceFrom (fadeCentre (true))  <= kGripR) return Grip::fadeIn;
+            if (p.getDistanceFrom (fadeCentre (false)) <= kGripR) return Grip::fadeOut;
+            if (w.contains (p) && p.getDistanceFrom (levelCentre()) <= kGripR) return Grip::level;
+
+            if (std::abs (p.x - xAt (edit_.in))  <= kTrimBand) return Grip::trimIn;
+            if (std::abs (p.x - xAt (edit_.out)) <= kTrimBand) return Grip::trimOut;
+            return Grip::none;
+        }
+
+        // The same name the trace prints, so a probe and the app are talking about
+        // one set of grips rather than two. A press that lands on the wrong one is
+        // invisible in the result - the edit simply does not change - so the name
+        // is written down at the moment of the press.
+        static const char* gripName (Grip g)
+        {
+            switch (g)
+            {
+                case Grip::trimIn:     return "trimIn";
+                case Grip::trimOut:    return "trimOut";
+                case Grip::fadeIn:     return "fadeIn";
+                case Grip::fadeOut:    return "fadeOut";
+                case Grip::level:      return "level";
+                case Grip::reset:      return "reset";
+                case Grip::exportDrag: return "exportDrag";
+                default:               return "none";
+            }
+        }
+
+        static juce::MouseCursor cursorFor (Grip g)
+        {
+            switch (g)
+            {
+                case Grip::trimIn:
+                case Grip::trimOut:
+                case Grip::fadeIn:
+                case Grip::fadeOut:    return juce::MouseCursor::LeftRightResizeCursor;
+                case Grip::level:      return juce::MouseCursor::UpDownResizeCursor;
+                case Grip::reset:      return juce::MouseCursor::PointingHandCursor;
+                case Grip::exportDrag: return juce::MouseCursor::DraggingHandCursor;
+                default:               return juce::MouseCursor::NormalCursor;
+            }
+        }
+
+        juce::String tooltipFor (Grip g) const
+        {
+            switch (g)
+            {
+                case Grip::trimIn:     return "Trim in - drag, hold Alt for a free edge";
+                case Grip::trimOut:    return "Trim out - drag, hold Alt for a free edge";
+                case Grip::fadeIn:     return "Fade in - drag the length, right click for the curve";
+                case Grip::fadeOut:    return "Fade out - drag the length, right click for the curve";
+                case Grip::level:      return "Level - drag up or down, double click for 0 dB";
+                case Grip::reset:      return "Reset the edit";
+                case Grip::exportDrag: return "Drag the edited sample into a host or onto the desktop";
+                default: return "The noise layer's sample, loaded from outside the preset";
+            }
+        }
+
+        // ---- what the edit does to the caption -------------------------------
+        //  The row is shared with the OSC train's 58px picture, so the two
+        //  additions appear only while there is an edit. A row that always carried
+        //  "-> 1774 ms   LVL 0.0 dB" would be three numbers wider on the common
+        //  case of no edit at all, and the first two fields still read exactly as
+        //  they always have - a test that greps them is not run over by this.
+        void refreshCaption()
+        {
+            if (shownLength_ <= 0 && shownName_.isEmpty())
+            {
+                setCaption ("NO SAMPLE");
+                return;
+            }
+
+            const juce::String shown (shownName_.isEmpty() ? juce::String ("SAMPLE") : shownName_);
+            const juce::String ms (shownRate_ > 0 ? 1000.0 * shownLength_ / shownRate_ : 0.0, 0);
+            juce::String text = shown + "   " + juce::String (shownLength_) + " @ "
+                              + juce::String (shownRate_ / 1000.0, 1) + "k   " + ms + " ms";
+
+            if (! edit_.isDefault())
+            {
+                const double keptMs = shownRate_ > 0
+                    ? 1000.0 * (double) shownLength_ * (double) edit_.kept() / shownRate_ : 0.0;
+                text << "   -> " << juce::String (keptMs, 0) << " ms";
+                if (std::abs (edit_.levelDb) > 0.05f)
+                    text << "   LVL " << juce::String (edit_.levelDb, 1) << " dB";
+            }
+            setCaption (text);
+        }
+
+        void editChanged()
+        {
+            // The edit is part of the preset, so every gesture writes it back
+            // into the sample it describes - that is what makes SAVE capture a
+            // trim. A take is not the engine's sample, so there it stays here:
+            // the REC page owns that one and reads it back through edit().
+            if (! takeMode_)
+                editToEngine (proc_.engine().getSample(), edit_);
+
+            refreshCaption();
+            publishEditRects (true);
+            repaint();
+        }
+
+        void resetEdit()
+        {
+            edit_.reset();
+            editChanged();
+        }
+
+        // The decode happens here rather than on every tick: snapping and the bake
+        // both need the file, and neither is needed until the user touches
+        // something. Stepping through a folder with the arrows therefore costs
+        // nothing, which is the case a decode-per-sample-change would ruin.
+        void ensurePcm()
+        {
+            if (takeMode_)
+                return;               // the take is already in pcm_; there is no file
+
+            const juce::String path = currentSamplePath();
+            if (path == pcmPath_ && (pcm_.ok() || path.isEmpty()))
+                return;
+
+            pcmPath_ = path;
+            pcm_ = sampleedit::load (juce::File (path));
+            if (moddrag::traceEnabled())
+                moddrag::trace ("sampleedit pcm " + path + " samples=" + juce::String (pcm_.length()));
+        }
+
+        void setTrim (bool isIn, juce::Point<float> p, bool freeEdge)
+        {
+            const int n = juce::jmax (1, pcm_.ok() ? pcm_.length() : shownLength_);
+            float u = uAt (p.x);
+            if (! freeEdge && pcm_.ok())
+            {
+                int index = (int) std::lround (u * (float) n);
+                index = sampleedit::snapToZeroCrossing (pcm_, index, kSnapWindow);
+                u = (float) index / (float) n;
+            }
+
+            // The two edges may not cross, and may not meet: a trim of no samples
+            // is a trim of no sound, and the exported file would be empty with
+            // nothing on screen to say why.
+            const float gap = juce::jmax ((float) kMinTrimSamples / (float) n, 1.0e-5f);
+            if (isIn) edit_.in  = juce::jlimit (0.0f, juce::jmax (0.0f, edit_.out - gap), u);
+            else      edit_.out = juce::jlimit (juce::jmin (1.0f, edit_.in + gap), 1.0f, u);
+
+            const float span = juce::jmax (1.0e-5f, edit_.out - edit_.in);
+            edit_.fadeIn  = juce::jmin (edit_.fadeIn,  span * 0.999f);
+            edit_.fadeOut = juce::jmin (edit_.fadeOut, span * 0.999f);
+            editChanged();
+        }
+
+        void setFade (bool isIn, juce::Point<float> p)
+        {
+            const float span = juce::jmax (1.0e-5f, edit_.out - edit_.in);
+            const float t = uAt (p.x);
+            float length = isIn ? (t - edit_.in) : (edit_.out - t);
+            length = juce::jlimit (0.0f, span * 0.999f, length);
+            if (length < span * 0.004f)
+                length = 0.0f;     // a fade nobody can see is a fade nobody wants
+            if (isIn) edit_.fadeIn = length; else edit_.fadeOut = length;
+            editChanged();
+        }
+
+        void setLevel (juce::Point<float> p)
+        {
+            edit_.levelDb = juce::jlimit (sampleedit::kMinDb, sampleedit::kMaxDb,
+                                          startDb_ - (p.y - pressAt_.y) * kDbPerPixel);
+            editChanged();
+        }
+
+        void showCurveMenu (bool isIn)
+        {
+            juce::PopupMenu menu;
+            const int current = isIn ? edit_.curveIn : edit_.curveOut;
+            for (int i = 0; i < 3; ++i)
+                menu.addItem (i + 1, sampleedit::curveName (i), true, i == current);
+
+            // Anchored on the grip rather than on the mouse: the menu belongs to
+            // the fade, and a click that moved a pixel should not move the menu
+            // with it.
+            const auto origin = getScreenBounds().getPosition();
+            const auto c = fadeCentre (isIn);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (
+                                    juce::Rectangle<int> (origin.getX() + (int) c.x - 24,
+                                                          origin.getY() + (int) c.y - 8, 48, 16)),
+                                [this, isIn] (int result)
+                                {
+                                    if (result <= 0)
+                                        return;
+                                    if (isIn) edit_.curveIn = result - 1;
+                                    else      edit_.curveOut = result - 1;
+                                    editChanged();
+                                });
+        }
+
+        void startExportDrag()
+        {
+            ensurePcm();
+
+            // Named after the file the sample came from, with any `_edit` this
+            // editor put there itself taken off. Naming it after the *sample*
+            // instead gave the second drag of the same sound `..._edit_edit.wav`:
+            // the first export is a legitimate thing to drop back on the synth and
+            // become the loaded sample, and from then on the name had grown a
+            // suffix per round trip.
+            juce::String stem = takeMode_
+                ? takeName_.trim()
+                : juce::File (currentSamplePath()).getFileNameWithoutExtension().trim();
+            while (stem.endsWithIgnoreCase ("_edit"))
+                stem = stem.dropLastCharacters (5).trim();
+            if (stem.isEmpty())
+                stem = shownName_.trim();
+            if (stem.isEmpty())
+                stem = "sample";
+
+            juce::String whyNot;
+            const juce::File out = sampleedit::bakeToFile (
+                pcm_, edit_, ErraSynthAudioProcessor::generatedAudioDir(), stem, whyNot);
+
+            if (! takeMode_)
+                pcmPath_ = currentSamplePath();
+            if (! out.existsAsFile())
+            {
+                // A drag that carried the wrong edit and a drag that carried none
+                // are the same file name, so the numbers the gesture produced are
+                // written down next to the file it produced - or next to the
+                // reason there is no file.
+                moddrag::trace ("sampleedit drag refused " + whyNot
+                                + " " + sampleedit::describe (edit_));
+                return;
+            }
+
+            moddrag::trace ("sampleedit drag " + out.getFullPathName()
+                            + " bytes=" + juce::String (out.getSize())
+                            + " " + sampleedit::describe (edit_));
+
+            // The native drag, owned by the OS from here on: it takes the file
+            // and the mouse, and JUCE hands the job to a worker thread, so this
+            // returns immediately and never sees the mouse up.
+            juce::DragAndDropContainer::performExternalDragDropOfFiles (
+                { out.getFullPathName() }, false, this);
+        }
+
+        // ---- publishing the grips --------------------------------------------
+        //  Same mechanism as WavetableBar::publishNameRect: the rectangles go into
+        //  the drag trace so a test can press where the app says the grip is.
+        //  Recomputing them in Python is how the two versions of the geometry
+        //  drift apart, and a test that presses the wrong pixel is a test that
+        //  reports "the gesture does nothing" about a gesture nobody made.
+        //
+        //  `force` is for the moment a gesture lands: throttled publishing would
+        //  otherwise hand the test the rectangles from before the drag.
+        void publishEditRects (bool force = false) const
+        {
+            if (! interactive_ || ! moddrag::traceEnabled() || ! isShowing())
+                return;
+
+            const auto now = juce::Time::getMillisecondCounter();
+            if (! force && now - lastPublish_ < 250)
+                return;
+            lastPublish_ = now;
+
+            const auto origin = getScreenBounds().getPosition();
+            auto line = [&origin] (const char* what, juce::Rectangle<float> r)
+            {
+                return juce::String ("fxedit ") + what + " screen "
+                     + juce::String (origin.getX() + (int) std::lround (r.getX())) + " "
+                     + juce::String (origin.getY() + (int) std::lround (r.getY())) + " "
+                     + juce::String ((int) std::lround (r.getWidth())) + " "
+                     + juce::String ((int) std::lround (r.getHeight()));
+            };
+
+            const auto w = waveArea();
+            moddrag::trace (line ("rect", w));
+            moddrag::trace (line ("reset", resetRect()));
+            moddrag::trace (line ("crosshair", exportRect()));
+            // The trim bands are published as their lower part only. The fade
+            // grips live on the ceiling, and a test that pressed the middle of the
+            // band would be testing whichever of the two the hit test happens to
+            // prefer rather than the line it meant.
+            const juce::Rectangle<float> band (0.0f, w.getY() + w.getHeight() * 0.55f,
+                                               kTrimBand * 2.0f, w.getHeight() * 0.45f);
+            moddrag::trace (line ("trimin",  band.withCentre ({ xAt (edit_.in),  band.getCentreY() })));
+            moddrag::trace (line ("trimout", band.withCentre ({ xAt (edit_.out), band.getCentreY() })));
+            auto dot = [&] (const char* what, juce::Point<float> c)
+            {
+                moddrag::trace (line (what, juce::Rectangle<float> (0.0f, 0.0f,
+                                                                    kGripR * 2.0f, kGripR * 2.0f)
+                                                 .withCentre (c)));
+            };
+            dot ("fadein",  fadeCentre (true));
+            dot ("fadeout", fadeCentre (false));
+            dot ("level",   levelCentre());
+            moddrag::trace ("fxedit state " + sampleedit::describe (edit_));
+            // What the picture is editing. In take mode there is no file behind
+            // it - the REC page's clip is named and not yet written anywhere - so
+            // reporting the engine's *sample* path there would tell a test about
+            // a different sound than the one on screen, which is the one thing
+            // this line exists not to do.
+            moddrag::trace ("fxedit file "
+                            + (takeMode_ ? takeName_ : currentSamplePath()));
+        }
+
+        // ---- drawing the editor ---------------------------------------------
+        void drawEditor (juce::Graphics& g, juce::Rectangle<float> w)
+        {
+            const float xin = xAt (edit_.in), xout = xAt (edit_.out);
+            const float left = juce::jmin (xin, xout), right = juce::jmax (xin, xout);
+
+            // What the trim leaves out is washed over rather than covered up. The
+            // reason to trim is almost always something visible in the part being
+            // cut, and hiding it would take away the thing being looked at.
+            g.setColour (osui::kTextBg.withAlpha (0.66f));
+            if (left > w.getX())
+                g.fillRect (juce::Rectangle<float> (w.getX(), w.getY(), left - w.getX(), w.getHeight()));
+            if (right < w.getRight())
+                g.fillRect (juce::Rectangle<float> (right, w.getY(), w.getRight() - right, w.getHeight()));
+
+            // The envelope, from the same function the bake uses. The band between
+            // it and the ceiling is filled because it is literally the energy being
+            // removed - the one fact in this picture that can be read without
+            // moving anything.
+            const int steps = juce::jlimit (24, 240, (int) w.getWidth());
+            juce::Path top, band;
+            bool started = false;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const float u = edit_.in + (edit_.out - edit_.in) * (float) i / (float) steps;
+                const float x = xAt (u);
+                const float y = envelopeY (sampleedit::envelopeAt (edit_, u));
+                if (! started)
+                {
+                    top.startNewSubPath (x, y);
+                    band.startNewSubPath (x, plateauY());
+                    started = true;
+                }
+                else
+                {
+                    top.lineTo (x, y);
+                }
+                band.lineTo (x, y);
+            }
+
+            if (started)
+            {
+                band.lineTo (right, plateauY());
+                band.closeSubPath();
+                g.setColour (accent_.base.brighter (0.7f).withAlpha (0.13f));
+                g.fillPath (band);
+
+                // One stroke, deliberately. There used to be a mirrored copy of
+                // this envelope below it, and it was wrong twice over. It was
+                // made with juce::AffineTransform::verticalFlip, whose argument
+                // is a *height* and not a mirror line - its matrix is
+                // {1,0,0, 0,-1,height}, so it reflects about height/2, and
+                // handing it `getCentreY()` (a line) therefore put the copy at
+                // a quarter of the box instead of at the middle. Measured on
+                // d38d032: the stray outline sat 21px under the top of the
+                // picture, drawn across the sample, reading as a symmetric shape
+                // that is not there. And it was never information: the ceiling
+                // and the filled band already say how much is being taken off.
+                g.setColour (accent_.base.brighter (0.35f).withAlpha (0.80f));
+                g.strokePath (top, juce::PathStrokeType (1.2f));
+            }
+
+            // The ceiling, dashed, and only while there is a fade to climb it.
+            // Without it the two fade curves look like a shape rather than like a
+            // distance from unity.
+            if (edit_.fadeIn > 0.0f || edit_.fadeOut > 0.0f)
+            {
+                const float dashes[] = { 3.0f, 3.0f };
+                g.setColour (osui::kBodyText.withAlpha (0.35f));
+                g.drawDashedLine (juce::Line<float> (left, plateauY(), right, plateauY()),
+                                  dashes, 2, 1.0f);
+            }
+
+            // The trim lines, full height. The line is the thing being moved, and
+            // a 2px target is one nobody can hit; the flag on top is what says it
+            // is a thing and not a gridline.
+            for (int side = 0; side < 2; ++side)
+            {
+                const bool isIn = (side == 0);
+                const float x = isIn ? xin : xout;
+                const bool hot = hover_ == (isIn ? Grip::trimIn : Grip::trimOut);
+                g.setColour (hot ? juce::Colours::white : juce::Colours::white.withAlpha (0.78f));
+                g.fillRect (juce::Rectangle<float> (x - 0.75f, w.getY(), 1.5f, w.getHeight()));
+                juce::Path flag;
+                flag.addTriangle (x - 3.5f, w.getY(), x + 3.5f, w.getY(), x, w.getY() + 6.5f);
+                g.fillPath (flag);
+            }
+
+            for (int side = 0; side < 2; ++side)
+            {
+                const bool isIn = (side == 0);
+                const auto c = fadeCentre (isIn);
+                const bool hot = hover_ == (isIn ? Grip::fadeIn : Grip::fadeOut);
+                g.setColour (osui::kTextBg.withAlpha (0.92f));
+                g.fillEllipse (juce::Rectangle<float> (kHandleR * 2.0f, kHandleR * 2.0f).withCentre (c));
+                g.setColour (accent_.base.brighter (hot ? 0.95f : 0.45f));
+                g.fillEllipse (juce::Rectangle<float> (kHandleR * 1.5f, kHandleR * 1.5f).withCentre (c));
+            }
+
+            {
+                const auto c = levelCentre();
+                const bool hot = hover_ == Grip::level;
+                const float outer = hot ? 7.0f : 6.0f;
+                juce::Path shell;
+                shell.addQuadrilateral (c.x, c.y - outer, c.x + outer, c.y,
+                                        c.x, c.y + outer, c.x - outer, c.y);
+                g.setColour (osui::kTextBg.withAlpha (0.92f));
+                g.fillPath (shell);
+
+                juce::Path core;
+                core.addQuadrilateral (c.x, c.y - 4.2f, c.x + 4.2f, c.y,
+                                       c.x, c.y + 4.2f, c.x - 4.2f, c.y);
+                g.setColour (accent_.base.brighter (hot ? 0.95f : 0.5f));
+                g.fillPath (core);
+            }
+
+            // Reset, drawn only while there is something to reset. A glyph that is
+            // always there and usually inert is a glyph nobody presses.
+            if (! edit_.isDefault())
+            {
+                const auto r = resetRect();
+                const auto c = r.getCentre();
+                g.setColour (hover_ == Grip::reset ? juce::Colours::white
+                                                   : osui::kBodyText.withAlpha (0.75f));
+                juce::Path arc;
+                arc.addCentredArc (c.x, c.y, 4.6f, 4.6f, 0.0f,
+                                   -juce::MathConstants<float>::halfPi,
+                                   1.15f * juce::MathConstants<float>::pi, true);
+                g.strokePath (arc, juce::PathStrokeType (1.4f));
+                juce::Path head;
+                head.addTriangle (c.x + 1.0f, c.y - 6.4f, c.x + 5.8f, c.y - 4.6f,
+                                  c.x + 1.4f, c.y - 1.8f);
+                g.fillPath (head);
+            }
+
+            // The export crosshair, drawn even when the sample has no file behind
+            // it - greyed, because the answer to "why can I not drag this" has to
+            // be visible rather than in a tooltip.
+            {
+                const auto r = exportRect();
+                const bool live = canExport();
+                const bool hot = hover_ == Grip::exportDrag;
+                g.setColour (osui::kTextBg.withAlpha (live ? 0.75f : 0.45f));
+                g.fillRoundedRectangle (r, 4.0f);
+                g.setColour ((live ? accent_.base : osui::kOffText).withAlpha (hot ? 0.95f : 0.62f));
+                g.drawRoundedRectangle (r, 4.0f, 1.0f);
+
+                const auto c = r.getCentre();
+                constexpr float arm = 7.0f, wing = 2.6f;
+                juce::Path cross;
+                cross.startNewSubPath (c.x - arm, c.y);
+                cross.lineTo (c.x + arm, c.y);
+                cross.startNewSubPath (c.x, c.y - arm);
+                cross.lineTo (c.x, c.y + arm);
+                g.strokePath (cross, juce::PathStrokeType (1.3f));
+
+                juce::Path arrows;
+                arrows.addTriangle (c.x - arm, c.y, c.x - arm + wing, c.y - wing,
+                                    c.x - arm + wing, c.y + wing);
+                arrows.addTriangle (c.x + arm, c.y, c.x + arm - wing, c.y - wing,
+                                    c.x + arm - wing, c.y + wing);
+                arrows.addTriangle (c.x, c.y - arm, c.x - wing, c.y - arm + wing,
+                                    c.x + wing, c.y - arm + wing);
+                arrows.addTriangle (c.x, c.y + arm, c.x - wing, c.y + arm - wing,
+                                    c.x + wing, c.y + arm - wing);
+                g.fillPath (arrows);
+            }
+        }
+
+        // ---- gestures --------------------------------------------------------
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            if (! interactive_)
+                return;
+
+            const Grip g = gripAt (e.position);
+            if (g == hover_)
+                return;
+            hover_ = g;
+            setMouseCursor (cursorFor (g));
+            setTooltip (tooltipFor (g));
+            repaint();
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hover_ == Grip::none)
+                return;
+            hover_ = Grip::none;
+            setTooltip (tooltipFor (Grip::none));
+            repaint();
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! interactive_)
+                return;
+
+            pressGrip_ = gripAt (e.position);
+            pressAt_ = e.position;
+            startDb_ = edit_.levelDb;
+            dragging_ = false;
+
+            if (pressGrip_ == Grip::none)
+                return;
+
+            // A press that grabs the wrong grip does not look like anything: the
+            // edit simply does not change, or changes the wrong way. The name is
+            // written down where the gesture actually starts.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("fxedit press " + juce::String (gripName (pressGrip_))
+                                + " at " + juce::String (juce::roundToInt (e.position.x))
+                                + "," + juce::String (juce::roundToInt (e.position.y)));
+
+            // A right click on a fade picks its shape instead of starting a drag:
+            // three shapes have no place on a 620px strip, and a menu on the grip
+            // is where the user's hand already is.
+            if (e.mods.isPopupMenu())
+            {
+                if (pressGrip_ == Grip::fadeIn || pressGrip_ == Grip::fadeOut)
+                    showCurveMenu (pressGrip_ == Grip::fadeIn);
+                else if (pressGrip_ == Grip::reset)
+                    resetEdit();
+                pressGrip_ = Grip::none;
+                return;
+            }
+
+            if (pressGrip_ == Grip::reset)
+            {
+                resetEdit();
+                pressGrip_ = Grip::none;
+                return;
+            }
+
+            ensurePcm();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (pressGrip_ == Grip::none)
+                return;
+
+            // The export grip is the one case with no follow-through: it hands the
+            // file to the OS, which owns the mouse from then on, so it gets exactly
+            // one movement and never sees a mouse up.
+            if (pressGrip_ == Grip::exportDrag)
+            {
+                if (dragging_)
+                    return;
+                dragging_ = true;
+                startExportDrag();
+                return;
+            }
+
+            dragging_ = true;
+            switch (pressGrip_)
+            {
+                case Grip::trimIn:  setTrim (true,  e.position, e.mods.isAltDown()); break;
+                case Grip::trimOut: setTrim (false, e.position, e.mods.isAltDown()); break;
+                case Grip::fadeIn:  setFade (true,  e.position); break;
+                case Grip::fadeOut: setFade (false, e.position); break;
+                case Grip::level:   setLevel (e.position); break;
+                default: break;
+            }
+        }
+
+        void mouseUp (const juce::MouseEvent&) override
+        {
+            pressGrip_ = Grip::none;
+            dragging_ = false;
+        }
+
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            if (! interactive_)
+                return;
+
+            // The only undo this version has, and the only one a couple of handles
+            // needs: put the thing that was grabbed back where it started.
+            switch (gripAt (e.position))
+            {
+                case Grip::level:   edit_.levelDb = 0.0f; editChanged(); break;
+                case Grip::trimIn:  edit_.in = 0.0f;      editChanged(); break;
+                case Grip::trimOut: edit_.out = 1.0f;     editChanged(); break;
+                default: break;
+            }
+        }
+
+        static constexpr int kBarHeight    = 17;      // matches WaveView's own bar
+        static constexpr int kBarMinHeight = 90;      // shorter: the picture goes alone
+        static constexpr int kBarMinWidth  = 150;
+        static constexpr float kBoostDecay = 0.9f;    // vital's SampleViewer numbers
+        static constexpr float kSpeedDecayMult = 5.0f;
+        static constexpr float kBoostFloor = 0.02f;   // below this a segment is spent
+
+        static constexpr float kAxisStrip = 14.0f;          // spine + ticks + numbers
+        static constexpr float kAxisTickH = 4.0f;           // how far a tick drops
+        static constexpr float kAxisLabelH = 10.0f;         // the number's own box
+        static constexpr float kAxisLabelMinSpacing = 34.0f;
+        static constexpr float kAxisMinPlotH = 40.0f;       // shorter: no ruler at all
+
+        // ---- the editor's measures ------------------------------------------
+        //  The floor is a picture tall enough for eight grips to be eight things
+        //  rather than a smear. The OSC train's SMP tab is 58px, which is exactly
+        //  the case this pair of numbers exists to exclude.
+        static constexpr float kEditMinHeight  = 150.0f;
+        static constexpr float kEditMinWidth   = 240.0f;
+        static constexpr float kActionStrip    = 24.0f;   // the reset / export row
+        static constexpr float kGripR          = 10.0f;   // grab radius of a round grip
+        static constexpr float kTrimBand       = 7.0f;    // half-width of a trim line's band
+        static constexpr float kHandleR        = 4.6f;    // what a round grip is drawn as
+        static constexpr float kParkOffset     = 11.0f;   // where a zero-length fade waits
+        static constexpr float kExportSize     = 22.0f;
+        static constexpr float kResetSize      = 15.0f;
+        static constexpr float kDbPerPixel     = 0.25f;   // 36 dB of range over 144px
+        static constexpr int   kSnapWindow     = 256;     // how far a trim edge may be pulled
+        static constexpr int   kMinTrimSamples = 64;      // a trim smaller than this is silent
+
         std::vector<float> peaks_;
+        std::vector<float> boost_;   // the played-region highlight, one entry per peak
         int shownLength_ = -1;
         int shownRate_ = -1;
         juce::String shownName_;
+        float phase_ = 0.0f;         // the last tick's position: the trail's delta
+        bool wasPlaying_ = false;
+        WavetableBar bar_ { kAccentOsc.base };
+
+        // ---- the editor's state ----------------------------------------------
+        sampleedit::Edit edit_;
+        sampleedit::Pcm  pcm_;          // decoded on the first gesture, not before
+        juce::String pcmPath_;          // which file the edit and pcm_ describe
+        // The sample's own load counter at the last sync: a preset load replaces
+        // the audio without naming a file, which is the case a path cannot see.
+        int sampleVersion_ = -1;
+        // Set by setTake(). Everything below that reads the engine, the bar or a
+        // path is gated on it, because in this mode none of the three exist: the
+        // pcm_ above holds the take, and the name is the page's.
+        bool takeMode_ = false;
+        juce::String takeName_;
+        bool interactive_ = false;      // set from the box's size in resized()
+        Grip hover_ = Grip::none;
+        Grip pressGrip_ = Grip::none;
+        juce::Point<float> pressAt_;
+        float startDb_ = 0.0f;
+        bool dragging_ = false;
+        mutable juce::uint32 lastPublish_ = 0;   // the trace is throttled, not the state
     };
 
     // ========================================================================
@@ -2532,7 +5039,7 @@ namespace osui
     {
     public:
         PerfGlyphView (ErraSynthAudioProcessor& p, std::string source, juce::String label)
-            : EngineView (p, Accent { juce::Colour (0xff7fb6cc), juce::Colour (0xff5a92aa) }),
+            : EngineView (p, osui::kAccentEngine),
               source_ (std::move (source)), label_ (std::move (label))
         {
             live_ = detailsFor (source_) != nullptr;
@@ -2679,6 +5186,17 @@ namespace osui
 
         // Magnitude of the idealised second-order section, in dB. `w` is the
         // frequency as a fraction of the corner.
+        //
+        // Comb and Phaser are deliberately NOT here. They are the two models
+        // vital draws with a vertex shader, and an idealised magnitude cannot
+        // stand in for them: the comb's shape comes from a saturating feedback
+        // loop and the phaser's from a chain of all-pass sections, so the
+        // "obvious" formula for either (a sine of w, a row of Gaussians) is a
+        // picture of what a comb or a phaser is *called*, not of the response.
+        // They are evaluated by filterdraw::combResponseDb /
+        // filterdraw::phaserResponseDb from the shader's own uniforms, and a
+        // caller that reaches here with one of those two kinds has gone wrong -
+        // the flat 0dB of the default arm is the signal, not a fallback shape.
         inline double magnitudeDb (Kind kind, double w, double q, int order)
         {
             const double w2 = w * w;
@@ -2694,7 +5212,6 @@ namespace osui
                 case Kind::band:   num = imag;       break;
                 case Kind::notch:  num = std::abs (real); break;
                 case Kind::peak:   num = denom;      break;      // flat, drawn by hand below
-                case Kind::comb:   num = std::abs (std::sin (juce::MathConstants<double>::pi * w * 0.5)); break;
                 default:           num = 1.0;        break;
             }
 
@@ -2702,6 +5219,639 @@ namespace osui
             if (order >= 2 && (kind == Kind::low || kind == Kind::high))
                 db *= 2.0;                       // 24dB is two of the same section
             return db;
+        }
+
+        // A shelf, in dB, as a function of `w` - the frequency as a fraction of
+        // the corner. Flat on the far side, `gainDb` on the near one:
+        //
+        //   lowShelf    |H|^2 = (w^2 + A^2) / (w^2 + 1)      A at dc, 1 at infinity
+        //   highShelf   |H|^2 = (A^2 w^2 + 1) / (w^2 + 1)    1 at dc, A at infinity
+        //
+        // First order, so the transition is gentle. A caller wanting the steeper
+        // shelf an SVF makes asks for half the gain twice: the slope doubles and
+        // the plateau still lands exactly on the knob, because two half-gains in
+        // series is the gain. That is what the EQ and the reverb's own shelves
+        // do - measured, it puts the plateau on the knob to 0.00 dB.
+        inline double shelfDb (bool lowSide, double w, double gainDb)
+        {
+            const double a = std::pow (10.0, gainDb / 20.0);
+            const double w2 = w * w;
+            const double num = lowSide ? (w2 + a * a) : (a * a * w2 + 1.0);
+            return 10.0 * std::log10 (juce::jmax (1.0e-9, num / (w2 + 1.0)));
+        }
+
+        // A bell - a peaking section - in dB. The analogue prototype puts A/Q in
+        // the numerator where the denominator carries 1/(A*Q), so the response is
+        // exactly `gainDb` at w = 1 and exactly 0 at both ends whatever the
+        // width; `A = 10^(gainDb/40)` is what makes that come out, where a plain
+        // A would put twice the knob on the centre.
+        inline double peakDb (double w, double gainDb, double q)
+        {
+            const double a = std::pow (10.0, gainDb / 40.0);
+            const double qq = juce::jmax (0.05, q);
+            const double real = 1.0 - w * w;
+            const double numImag = w * a / qq;
+            const double denImag = w / (a * qq);
+            const double num = std::sqrt (real * real + numImag * numImag);
+            const double den = std::sqrt (real * real + denImag * denImag);
+            return 20.0 * std::log10 (juce::jmax (1.0e-9, num / juce::jmax (1.0e-9, den)));
+        }
+
+        // ---- the comb and the phaser, ported from the shader -----------------
+        //
+        // Unlike every other response in this file, these two have no CPU
+        // version to copy: vital draws them in a vertex shader over a
+        // complex-valued transfer function, so the GLSL *is* the definition
+        // (shaders.cpp:239-270 for the comb, :472-496 for the phaser). What
+        // follows is that same arithmetic transcribed - a complex pair, the
+        // four helpers the shader's own RESPONSE_TOOLS block defines
+        // (shaders.cpp:54-97), then the two bodies line for line.
+        //
+        // Three things about these curves that are not like the curves above:
+        //
+        //   - the vertical axis is the shader's, 20*log10|H| over [-30, +20] dB
+        //     (shaders.cpp:51-52), not this page's own window;
+        //   - x is *not* a frequency. getCutoffRatio() turns the shader's
+        //     position.x into a ratio against the cutoff, so the axis is
+        //     position.x and a caller decides what its ends mean;
+        //   - the comb reads position.y as well (shaders.cpp:262-263), a
+        //     rounding selector. vital feeds it `(i / 3) % 2`
+        //     (flanger_section.cpp:52), alternating the two denominators every
+        //     three columns; `y` is an argument here, and 0.5 - the mean of the
+        //     two things vital draws - is what a line through the points means.
+        //
+        // Both return dB so a caller can put them on whatever axis it has.
+
+        static constexpr double kShaderMinDb = -30.0;
+        static constexpr double kShaderMaxDb = 20.0;
+        static constexpr double kShaderMinMidiNote = 8.0;
+        static constexpr double kShaderMaxMidiNote = 137.0;
+
+        struct Cplx
+        {
+            double re = 1.0, im = 0.0;
+        };
+
+        inline Cplx cMul (Cplx a, Cplx b)
+        {
+            return { a.re * b.re - a.im * b.im, a.im * b.re + a.re * b.im };
+        }
+
+        // complexReciprocal: conjugate over |a|^2.
+        inline Cplx cRecip (Cplx a)
+        {
+            const double d = a.re * a.re + a.im * a.im;
+            return { a.re / juce::jmax (1.0e-12, d), -a.im / juce::jmax (1.0e-12, d) };
+        }
+
+        inline Cplx cDiv (Cplx a, Cplx b) { return cMul (a, cRecip (b)); }
+        inline Cplx onePole (double cutoff) { return cRecip ({ 1.0, cutoff }); }
+
+        // shaders.cpp:78-82. The 2^min(..., 8) cap is real: without it the
+        // comb's cycle count runs away at the top of the axis.
+        inline double cutoffRatio (double x, double midiCutoff)
+        {
+            const double percent = 0.5 * (x + 1.0);
+            const double midi = kShaderMinMidiNote + percent * (kShaderMaxMidiNote - kShaderMinMidiNote);
+            return std::pow (2.0, juce::jmin ((midi - midiCutoff) / 12.0, 8.0));
+        }
+
+        // getYForResponse() inverted: magnitudeToDb is 8.685889638065037 * ln|H|
+        // (shaders.cpp:75-77), i.e. plain 20*log10.
+        inline double responseDb (Cplx response)
+        {
+            return 8.685889638065037
+                 * std::log (juce::jmax (1.0e-9, std::sqrt (response.re * response.re
+                                                          + response.im * response.im)));
+        }
+
+        // shaders.cpp:239-270. The uniforms are exactly the ones
+        // FlangerResponse::loadShader sets for the *effect* (its own
+        // setupFilterState hardcodes midi_cutoff 0, pass_blend 1, style 0, so
+        // the two cutoffs and the two amounts come out of the comb filter's
+        // setupFilter on those); for a *filter model* the caller passes the
+        // filter's own values instead, which is the same shader.
+        inline double combResponseDb (double x, double y, double midiCutoff,
+                                      double resonance, double drive, double mix,
+                                      double lowAmount, double highAmount,
+                                      double cutoff1, double cutoff2)
+        {
+            const double kMaxCycles = 6.0;
+            const double ratio = cutoffRatio (x, midiCutoff);
+            const double ratioDiff = cutoffRatio (x + 0.02, midiCutoff) - ratio;
+            const double maxStep = ratio >= kMaxCycles ? 1.0 : 0.0;
+
+            const Cplx tick { resonance * std::cos (juce::MathConstants<double>::twoPi * ratio),
+                              resonance * -std::sin (juce::MathConstants<double>::twoPi * ratio) };
+            const Cplx lowPass = onePole (cutoffRatio (x, cutoff1));
+            const Cplx highPass { 1.0 - lowPass.re, -lowPass.im };
+            const Cplx onePoleResp { lowAmount * lowPass.re + highAmount * highPass.re,
+                                     lowAmount * lowPass.im + highAmount * highPass.im };
+            const Cplx hp2Stage = onePole (cutoffRatio (x, cutoff2));
+            const Cplx hp2 { 1.0 - hp2Stage.re, -hp2Stage.im };
+
+            Cplx filterInput { 1.0 - 0.5 * std::abs (resonance), 0.0 };
+            filterInput = cMul (cMul (filterInput, onePoleResp), hp2);
+
+            const Cplx tickThrough = cMul (cMul (tick, onePoleResp), hp2);
+            Cplx denominator { 1.0 - tickThrough.re, -tickThrough.im };
+
+            const Cplx opTimesHp2 = cMul (onePoleResp, hp2);
+            const double roundValue = opTimesHp2.re * std::abs (resonance);
+            const Cplx roundUp { 1.0 - roundValue, 0.0 };
+            const Cplx roundDown { 1.0 + roundValue, 0.0 };
+
+            const double maxStepMult = 1.0 - y;
+            const Cplx maxStepDenominator { maxStepMult * roundUp.re + (1.0 - maxStepMult) * roundDown.re,
+                                            0.0 };
+            denominator.re = maxStep * maxStepDenominator.re + (1.0 - maxStep) * denominator.re;
+            denominator.im = maxStep * maxStepDenominator.im + (1.0 - maxStep) * denominator.im;
+
+            const double denominatorLength = std::sqrt (denominator.re * denominator.re
+                                                      + denominator.im * denominator.im);
+            const double roundStep = 1.0 - juce::jmax (maxStep, ratioDiff <= denominatorLength ? 1.0 : 0.0);
+            denominator.re = roundStep * roundUp.re + (1.0 - roundStep) * denominator.re;
+            denominator.im = roundStep * roundUp.im + (1.0 - roundStep) * denominator.im;
+
+            Cplx response = cDiv ({ drive * filterInput.re, drive * filterInput.im }, denominator);
+            response = { mix * response.re + (1.0 - mix), mix * response.im };
+            return responseDb (response);
+        }
+
+        // shaders.cpp:472-496. `db24` is the shader's name for what the CPU side
+        // calls "not 12dB": vital sets it to `style != k12Db`
+        // (filter_response.cpp:424, phaser_section.cpp:154), and invert_mult
+        // here is the shader's own `1 - 2*db24`.
+        inline double phaserResponseDb (double x, double midiCutoff, double resonance,
+                                        double db24, double peak1, double peak3,
+                                        double peak5, double mix)
+        {
+            const double g = cutoffRatio (x, midiCutoff);
+            const Cplx op = onePole (g);
+            const Cplx allPass { 1.0 - 2.0 * op.re, -2.0 * op.im };
+            const Cplx halfPeak = cMul (allPass, allPass);
+            const Cplx p1 = cMul (halfPeak, halfPeak);
+            const Cplx p3 = cMul (p1, p1);
+            const Cplx p5 = cMul (p3, p1);
+
+            const Cplx chain { peak1 * p1.re + peak3 * p3.re + peak5 * p5.re,
+                               peak1 * p1.im + peak3 * p3.im + peak5 * p5.im };
+
+            const double invertMult = 1.0 - 2.0 * db24;
+            Cplx feedbackChain = cMul (chain, onePole (0.05 * g));
+            feedbackChain = cMul (feedbackChain, { 1.0 - onePole (20.0 * g).re, -onePole (20.0 * g).im });
+
+            Cplx denominator { 1.0, 0.0 };
+            const Cplx scaled { invertMult * resonance * feedbackChain.re,
+                                invertMult * resonance * feedbackChain.im };
+            denominator.re -= scaled.re;
+            denominator.im -= scaled.im;
+
+            const Cplx phaseResponse = cDiv (chain, denominator);
+            Cplx response { 0.5 + 0.5 * invertMult * phaseResponse.re,
+                            0.5 * invertMult * phaseResponse.im };
+            response = { mix * response.re + (1.0 - mix), mix * response.im };
+            return responseDb (response);
+        }
+
+        // ---- the axis the two shaders are drawn on ---------------------------
+        //
+        //  Combo/Phase are *filter models* (kFilterModelNames[6]/[7]) as well as
+        //  effects, and a filter model feeds those same two shaders from
+        //  FilterResponse::loadShader (filter_response.cpp:432-444, :528-539)
+        //  rather than from the effect's own section. The uniforms differ, so
+        //  they are built here from the filter's parameters instead of being
+        //  baked into the shader transcriptions above.
+        //
+        //  The shaders are 2D only in name: `position.x` is a position along a
+        //  *midi-note* axis, not a frequency fraction. getCutoffRatio turns it
+        //  back into a ratio with
+        //    note = kMinMidiNote + (x + 1)/2 * (kMaxMidiNote - kMinMidiNote)
+        //    ratio = 2^min((note - midiCutoff)/12, 8)
+        //  so x = 0 is the middle of midi 8..137 and every octave is a constant
+        //  fraction of the width. Our axis is log-frequency, which is the same
+        //  thing, so the two agree as soon as the note is computed the way
+        //  flanger_section.cpp publishes flanger_delay_frequency:
+        //    midi = 12 * log2 (hz / kMidiZeroHz)
+        static constexpr double kMidiZeroHz = 8.175798915643707;
+
+        inline double hzForMidiNote (double note)
+        {
+            return kMidiZeroHz * std::pow (2.0, note / 12.0);
+        }
+
+        inline double midiNoteForHz (double hz)
+        {
+            return 12.0 * std::log2 (juce::jmax (1.0e-6, hz) / kMidiZeroHz);
+        }
+
+        // Our plot's axis is 20Hz..20kHz and the shader's is midi 8..137, which
+        // is 12.98Hz..22.35kHz - ours fits inside it, so nothing is clamped and
+        // the whole width of the plot is real curve.
+        inline double shaderXForHz (double hz)
+        {
+            return 2.0 * (midiNoteForHz (hz) - kShaderMinMidiNote)
+                       / (kShaderMaxMidiNote - kShaderMinMidiNote) - 1.0;
+        }
+
+        // CombFilter::setupFilter (comb_filter.cpp:142-196) transcribed.
+        //
+        //  `style` is the filter's own style index and the comb reads it as
+        //  *two packed fields* (comb_filter.h:42-48): feedback style is `%3`
+        //  and filter style is `/3`, over 3 feedback styles. So a style in
+        //  0..5 is
+        //      0 Low High Comb          3 Band Spread Comb
+        //      1 Low High Flange+       4 Band Spread Flange+
+        //      2 Low High Flange-       5 Band Spread Flange-
+        //  - which is exactly the list our own styleName() already shows for
+        //  model 6, so the branches line up with the names the user picked.
+        //
+        //  The `/= sqrt(...)` is inside the kComb arm only. The flange arms use
+        //  the raw percent as feedback, and that asymmetry is the whole
+        //  difference between a comb and a flange - porting the division into
+        //  both would flatten every flange preset.
+        //
+        //  The band-spread arm converts each cutoff to a frequency, clamps it to
+        //  [1Hz, sampleRate/2.1], and converts back - and four of these numbers
+        //  come out of that round trip. The sample rate is NOT the engine's:
+        //  FilterResponse's constructor puts both draw-time filters on
+        //  kDefaultVisualSampleRate = 200000 (filter_response.cpp:138-141), so
+        //  the ceiling is 95238Hz and the clamp only bites when a band-spread
+        //  transpose pushes the cutoff above midi ~137. Getting this from
+        //  kDefaultSampleRate instead would have made the top of every
+        //  band-spread sweep a different curve from the one vital draws.
+        static constexpr double kCombVisualSampleRate = 200000.0;
+        static constexpr double kCombMaxCutoffHz =
+            kCombVisualSampleRate / 2.1;                          // filter_response / comb_filter.cpp:170
+        static constexpr double kCombBandOctaveRange = 8.0;      // comb_filter.h:51
+        static constexpr double kCombBandOctaveMin   = 0.0;      // comb_filter.h:52
+        static constexpr double kCombInputScale      = 0.5;      // comb_filter.h:54
+        static constexpr double kCombMaxFeedback     = 1.0;      // comb_filter.h:55
+        static constexpr int    kCombNumFeedbackStyles = 3;      // comb_filter.h:26
+
+        struct CombFilterUniforms
+        {
+            double midiCutoff = 60.0, resonance = 0.0, drive = 1.0, mix = 1.0;
+            double lowAmount = 1.0, highAmount = 0.0;
+            double cutoff1 = 60.0, cutoff2 = 12.0;
+        };
+
+        inline CombFilterUniforms combFilterUniforms (double cutoffNote, double resonancePercent,
+                                                      double blend, int style, double transpose,
+                                                      double mix)
+        {
+            const int feedbackStyle = style % kCombNumFeedbackStyles;
+            const bool bandSpread   = (style / kCombNumFeedbackStyles) != 0;
+            const double percent    = juce::jlimit (0.0, 1.0, resonancePercent);
+
+            CombFilterUniforms u;
+            u.midiCutoff = cutoffNote;
+            u.mix = mix;
+
+            double feedback = 0.0;
+            if (feedbackStyle == 0)                  // CombFilter::kComb
+            {
+                feedback = juce::jmap (percent, 0.0, 1.0, -kCombMaxFeedback, kCombMaxFeedback);
+                feedback /= std::sqrt (std::abs (feedback) + 1.0e-5);
+                u.drive = -feedback * feedback * kCombInputScale + 1.0;
+            }
+            else                                     // kPositiveFlange / kNegativeFlange
+            {
+                feedback = juce::jmap (percent, 0.0, 1.0, 0.0, kCombMaxFeedback);
+                u.drive = 1.0 / (feedback + 1.0);
+            }
+
+            // FilterResponse::loadShader clamps what it hands the shader
+            // (filter_response.cpp:435); `drive` above keeps the unclamped one.
+            u.resonance = juce::jlimit (-0.99, 0.99, feedback);
+
+            if (bandSpread)
+            {
+                const double center = cutoffNote + transpose;
+                const double range  = (blend * 0.5 * kCombBandOctaveRange + kCombBandOctaveMin) * 12.0;
+                double first  = hzForMidiNote (center + range);
+                double second = hzForMidiNote (juce::jmax (cutoffNote - 48.0, center - range));
+                first  = juce::jlimit (1.0, kCombMaxCutoffHz, first);
+                second = juce::jlimit (1.0, kCombMaxCutoffHz, second);
+                u.cutoff1 = midiNoteForHz (first);
+                u.cutoff2 = midiNoteForHz (second);
+                u.lowAmount  = second / first + 1.0;
+                u.highAmount = 0.0;
+            }
+            else
+            {
+                u.lowAmount  = juce::jlimit (0.0, 1.0, -blend + 2.0);   // getLowGain
+                u.highAmount = juce::jlimit (0.0, 1.0, blend);          // getHighGain
+                u.cutoff1 = cutoffNote + transpose;
+                u.cutoff2 = cutoffNote - 4.0 * 12.0;
+            }
+            return u;
+        }
+
+        // PhaserFilter::setupFilter (phaser_filter.cpp:59-73) transcribed. Short
+        // because the filter does almost nothing: kMinResonance/kMaxResonance are
+        // 0 and 1 (phaser_filter.h:28-29), so resonance is the parameter itself.
+        //
+        //  `db24` is `style != k12Db`, and k12Db is the *first* SynthFilter::Style
+        //  (synth_filter.h:56-58) - i.e. 0. Our styleName(7, ...) reads 0 as
+        //  "Positive" and 1 as "Negative", and db24 0 gives the shader
+        //  invert_mult = 1 - 2*0 = +1, which is the positive one. The names and
+        //  the arithmetic agree.
+        struct PhaserFilterUniforms
+        {
+            double midiCutoff = 60.0, resonance = 0.0, db24 = 0.0, mix = 1.0;
+            double peak1 = 0.0, peak3 = 1.0, peak5 = 0.0;
+        };
+
+        inline PhaserFilterUniforms phaserFilterUniforms (double cutoffNote, double resonancePercent,
+                                                          double blend, int style, double mix)
+        {
+            PhaserFilterUniforms u;
+            u.midiCutoff = cutoffNote;
+            u.resonance  = juce::jlimit (0.0, 1.0, resonancePercent);
+            u.peak1 = juce::jlimit (0.0, 1.0, -blend + 1.0);
+            u.peak5 = juce::jlimit (0.0, 1.0, blend - 1.0);
+            u.peak3 = 1.0 - u.peak1 - u.peak5;
+            u.db24  = style != 0 ? 1.0 : 0.0;
+            u.mix   = mix;
+            return u;
+        }
+    }
+
+    // ---- what a filter control is worth right now ---------------------------
+    //
+    //  Driven, not raw, matching Vital: FilterResponse reads every one of its
+    //  settings through getOutputsTotal(outputs_, slider->getValue())
+    //  (filter_response.cpp:356-370), which is the modulated value, so an LFO on
+    //  cutoff swings the drawn curve with it. An unmodulated control still reads
+    //  as itself - drivenControlValue falls back when the modulator is inactive.
+    //
+    //  The one case that fallback does not cover, and the reason `gatePrefix` is
+    //  an argument: a filter *section* always runs - filter_1_on only mutes its
+    //  output, which is why filter_1_cutoff still reads its 60 while filter 1 is
+    //  off - but a filter in the *effects chain* stops processing when its pedal
+    //  is off, and vital writes the audio-rate readouts from inside that
+    //  processing. So a bypassed pedal's cutoff readout is an empty buffer, and
+    //  reading it as "the value" pins the drawn corner at 8Hz instead of the
+    //  261Hz the knob beside it shows. Nothing is modulated while the effect is
+    //  not running, so there the knob is the truth. Empty for a section.
+    namespace fxview
+    {
+        // The frequency and level window every picture on this page draws in.
+        // One scale for the whole band: a filter curve and a delay's pass band
+        // sitting next to each other should not make the eye re-learn what
+        // "high" means.
+        static constexpr double kFMin = 20.0, kFMax = 20000.0;
+        static constexpr double kDbTop = 24.0, kDbBottom = -48.0;
+
+        inline float xForHz (juce::Rectangle<float> r, double hz)
+        {
+            const double t = (std::log10 (juce::jlimit (kFMin, kFMax, hz)) - std::log10 (kFMin))
+                           / (std::log10 (kFMax) - std::log10 (kFMin));
+            return r.getX() + r.getWidth() * (float) t;
+        }
+
+        inline float yForDb (juce::Rectangle<float> r, double db)
+        {
+            const double t = (kDbTop - juce::jlimit (kDbBottom, kDbTop, db)) / (kDbTop - kDbBottom);
+            return r.getY() + r.getHeight() * (float) t;
+        }
+
+        inline bool running (ErraSynthAudioProcessor& proc, const std::string& gatePrefix)
+        {
+            return gatePrefix.empty()
+                || engineRawValue (proc, gatePrefix + "on") >= 0.5f;
+        }
+
+        //  The word that says a picture is switched out - one helper rather than
+        //  ten, because the font used to be *inherited* and inheritance here was
+        //  the bug:
+        //
+        //    EngineView::paint only sets a font inside its caption branch. The
+        //    card's copy of a picture has its caption turned off (at 89px a
+        //    caption is an ellipsis over the curve), so for six of the views the
+        //    word was drawn in whatever the Graphics happened to default to -
+        //    about 15px - while the detail band's copy, whose caption is on, drew
+        //    it at 9. The compressor's view set 9px itself and was therefore the
+        //    odd one out *on the strip*; the frequency shifter, the flanger and
+        //    the phaser drew no word at all. Four sizes and a missing word, all
+        //    from one unset font.
+        //
+        //  Setting colour and font here makes the word independent of what ran
+        //  before it, and every view that can be switched off calls it.
+        //
+        //  Sized from the box because the box is two sizes: 89x84 on the card and
+        //  up to 988x98 in the detail band. The word is eight capitals, so its
+        //  width is the term that leads; the height is the ceiling for a box that
+        //  is wide but short.
+        //
+        //  ⚠ Pass the *whole* plotting rectangle. The size is derived from the
+        //  box, so a box that has already been through removeFrom* is smaller
+        //  than it reads: SHIFT's 89x84 card is 11px wide by the time its 78px
+        //  readout column has been taken off, and eight bold capitals in an 11px
+        //  box are invisible rather than merely cramped. That was a real
+        //  regression; the copy it needs is kept in FxShiftView::drawPlot.
+        inline void drawBypassed (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            const float size = juce::jlimit (9.0f, 15.0f,
+                                             juce::jmin (r.getWidth() * 0.125f,
+                                                         r.getHeight() * 0.20f));
+            g.setColour (osui::kOffText.withAlpha (0.60f));
+            g.setFont (juce::FontOptions (size, juce::Font::bold));
+            g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+        }
+
+        inline float liveValue (ErraSynthAudioProcessor& proc, const std::string& gatePrefix,
+                                const std::string& name)
+        {
+            const float raw = engineRawValue (proc, name);
+            return running (proc, gatePrefix) ? engineDrivenValue (proc, name, raw) : raw;
+        }
+
+        // Cutoff is a MIDI note number (8..136), which is how the engine hands
+        // it to the filters - vital's utils::midiNoteToFrequency, kMidi0Frequency
+        // * 2 ^ (note / 12), written out here rather than included so a view
+        // depends on the parameter and not on the framework header.
+        inline float hzForNote (ErraSynthAudioProcessor& proc, const std::string& gatePrefix,
+                                const std::string& name)
+        {
+            const float note = liveValue (proc, gatePrefix, name);
+            return 8.175798915643707f * std::pow (2.0f, juce::jlimit (0.0f, 136.0f, note) / 12.0f);
+        }
+
+        inline juce::String hzText (float hz)
+        {
+            if (hz >= 1000.0f)
+                return juce::String (hz / 1000.0f, 2) + " kHz";
+            return juce::String (hz, 0) + " Hz";
+        }
+
+        // A status output - one of the audio-rate readouts vital creates with
+        // createStatusOutput (sound_engine.cpp:104-108), which are not
+        // parameters and so are not in the controls map engineRawValue reads.
+        // `flanger_delay_frequency` (Hz) and `phaser_cutoff` (already a midi
+        // note) are the two this page needs; both are per-channel, and channel
+        // 0 is the left one. Zero when the effect has not published yet.
+        inline float statusValue (ErraSynthAudioProcessor& proc, const std::string& name)
+        {
+            const auto* out = proc.engine().getEngine()->getStatusOutput (name);
+            return out != nullptr ? out->value()[0] : 0.0f;
+        }
+
+        // The vertical window the comb and the phaser are drawn in: the
+        // shader's own -30..+20 dB (shaders.cpp:51-52), deliberately not
+        // kDbTop/kDbBottom above. Those two curves are the shader's formula
+        // transcribed, and that formula's axis is these numbers - drawing them
+        // on the page's window instead would silently rescale the thing being
+        // transcribed.
+        inline float yForShaderDb (juce::Rectangle<float> r, double db)
+        {
+            const double t = (filterdraw::kShaderMaxDb
+                              - juce::jlimit (filterdraw::kShaderMinDb,
+                                              filterdraw::kShaderMaxDb, db))
+                           / (filterdraw::kShaderMaxDb - filterdraw::kShaderMinDb);
+            return r.getY() + r.getHeight() * (float) t;
+        }
+
+        // The lines that window is read against: 0 dB, and its two ends.
+        inline void drawShaderGrid (juce::Graphics& g, juce::Rectangle<float> r)
+        {
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) yForShaderDb (r, 0.0), r.getX(), r.getRight());
+            g.setColour (osui::kBody.withAlpha (0.16f));
+            g.drawHorizontalLine ((int) yForShaderDb (r, filterdraw::kShaderMinDb),
+                                  r.getX(), r.getRight());
+            g.drawHorizontalLine ((int) yForShaderDb (r, filterdraw::kShaderMaxDb),
+                                  r.getX(), r.getRight());
+        }
+
+        // How much travel one parameter's whole range is worth. Zero when the
+        // parameter is not in the details table - the nudge below then does
+        // nothing, rather than dividing by a range this file would have had to
+        // invent.
+        inline float rangeOf (const std::string& name)
+        {
+            if (const auto* d = detailsFor (name))
+                return d->max - d->min;
+            return 0.0f;
+        }
+
+        // One parameter moved by an amount, clamped to what it can hold. False
+        // when nothing changed - either the parameter is unknown or the value
+        // was already against the end the drag pushed it towards, and neither
+        // deserves a repaint or a line in the trace.
+        inline bool nudge (ErraSynthAudioProcessor& proc, const std::string& name, float amount)
+        {
+            const auto* d = detailsFor (name);
+            if (d == nullptr || amount == 0.0f)
+                return false;
+
+            const float before = engineRawValue (proc, name);
+            const float next = juce::jlimit (d->min, d->max, before + amount);
+            if (std::abs (next - before) < 1.0e-4f)
+                return false;
+
+            proc.setControlValue (name, (vital::mono_float) next);
+            return true;
+        }
+    }
+
+    // ---- a picture you can also pull ----------------------------------------
+    //
+    //  Vital's filter pictures are all read-and-dragged the same way
+    //  (distortion_section.h:46-54, delay_section.h:137-141): the pointer's
+    //  travel across the full width is the first parameter's whole range, its
+    //  travel down the full height the second's, and a diagonal drag moves both
+    //  at once. More than one picture here does that, so it lives once.
+    namespace fxdrag
+    {
+        // The two parameters a picture edits, in the order its two axes mean
+        // them: across is the corner, down is whatever the other knob is. Named
+        // rather than hard-coded because the same picture stands behind
+        // different pairs - F.FX writes a resonance, a delay's filter a spread -
+        // and neither name belongs in the code that draws a curve.
+        struct Axes
+        {
+            std::string across;
+            std::string down;
+        };
+
+        // The gesture, as a member of whichever picture has one. Interception
+        // *is* the state - EngineView starts with mouse clicks off - so turning
+        // the gesture on is turning them on, and there is no second flag that
+        // could come to disagree with what the component actually does.
+        class Pull
+        {
+        public:
+            void setEditable (EngineView& host, bool on,
+                              const juce::String& whenOn, const juce::String& whenOff)
+            {
+                if (on == editable_)
+                    return;
+                editable_ = on;
+                host.setInterceptsMouseClicks (on, false);
+                host.setMouseCursor (on ? juce::MouseCursor::UpDownLeftRightResizeCursor
+                                        : juce::MouseCursor::NormalCursor);
+                // The tooltip travels with the capability, so the promise and
+                // the gesture cannot come apart: a curve that cannot be dragged
+                // must not say that it can.
+                host.setTooltip (on ? whenOn : whenOff);
+            }
+
+            bool on() const noexcept { return editable_; }
+
+            void begin (const juce::MouseEvent& e) { last_ = e.getPosition(); }
+
+            // The travel this event added, or false when the gesture is off, the
+            // button is not the left one, or the pointer has not actually moved.
+            // Left button only because JUCE reports a drag of *any* button here
+            // and on this page the other one is spoken for: every cell in the
+            // grid beside these pictures opens its modulation menu on a right
+            // click, and a right drag that quietly moved a cutoff would be that
+            // gesture doing something else.
+            bool travel (const juce::MouseEvent& e, juce::Point<int>& delta)
+            {
+                if (! editable_ || ! e.mods.isLeftButtonDown())
+                    return false;
+
+                const juce::Point<int> pos = e.getPosition();
+                delta = pos - last_;
+                last_ = pos;
+                return ! delta.isOrigin();
+            }
+
+        private:
+            bool editable_ = false;
+            juce::Point<int> last_;
+        };
+
+        // One parameter moved by what that travel is worth - the same
+        // read-modify-write a knob does, so the control, the picture and
+        // anything else reading the parameter all see one number. `plot` is the
+        // rectangle the hand is on, and its two edges are the ends of the
+        // travel.
+        //
+        // A picture may have only one axis: the distortion's transfer curve
+        // reads its input along the plot and its output up it, so neither is a
+        // parameter and the only thing there is to pull is the drive. Naming
+        // one axis and leaving the other empty is how that is said - `nudge`
+        // would refuse an empty name anyway, but only by falling through a
+        // lookup that is not meant to be asked, which is a thinner guarantee
+        // than a check.
+        inline bool apply (const Axes& ax, juce::Point<int> delta,
+                           juce::Rectangle<float> plot, ErraSynthAudioProcessor& proc)
+        {
+            const float w = juce::jmax (1.0f, plot.getWidth());
+            const float h = juce::jmax (1.0f, plot.getHeight());
+
+            bool moved = false;
+            if (! ax.across.empty())
+                moved = fxview::nudge (proc, ax.across,
+                                       (float) delta.x * fxview::rangeOf (ax.across) / w);
+            if (! ax.down.empty())
+                moved = fxview::nudge (proc, ax.down,
+                                       -(float) delta.y * fxview::rangeOf (ax.down) / h) || moved;
+            return moved;
         }
     }
 
@@ -2717,16 +5867,124 @@ namespace osui
             setTooltip ("Which way the filter points, from its own settings");
 
             // The `< Analog : 24dB >` strip: the same selector vital puts on
-            // its filter title line, stepping model and style in one motion.
-            // It replaces the model/style dropdowns the TYPE group used to
-            // carry - the picture itself is the model's identity.
+            // its filter title line. The arrows step model and style in one
+            // motion, the way vital's do; the name opens the full list behind
+            // them, which is the part stepping cannot reach - Analog to Comb is
+            // five styles of travel when what you have in mind is Comb.
             bar_.onPrev = [this] { step (-1); };
             bar_.onNext = [this] { step (1); };
+            bar_.onBrowse = [this] { chooseModel(); };
+            // The bar is the shared `< name >` strip; its default tooltips say
+            // "wavetable", which is wrong on a filter's.
+            bar_.setZoneTooltips ("Previous filter model", "Filter model list",
+                                  "Next filter model");
             addAndMakeVisible (bar_);
             setInterceptsMouseClicks (false, true);
             topInset_ = kBarH + 2;
 
             syncFromEngine();
+        }
+
+        // The FX page's F.FX pedal wants the same curve on different terms: the
+        // effect is filter_fx_, its own filter rather than one of the pair the
+        // OSC column merges, and its model and style are two of the knobs in
+        // the grid beside the curve. So there is no second curve to compare
+        // against, and the selector strip would be a second copy of a choice
+        // the grid already offers. Both are subtracted here - what is left is
+        // the picture - and the prefix is an argument rather than a convention,
+        // so a suffix other than filter_N_ is something this view was built for
+        // rather than something it has to be talked into.
+        //
+        // `gatePrefix_` is also set here, and it is the one thing this build
+        // needs that the merged column does not: a filter *section* runs whether
+        // or not it is switched on - filter_1_on only mutes its output, which is
+        // why filter_1_cutoff still reads its 60 while filter 1 is off - but a
+        // filter in the *effects chain* stops processing when its pedal is off,
+        // and vital writes the audio-rate readouts from inside that processing.
+        // So a bypassed pedal's cutoff readout is an empty buffer, and reading
+        // it as "the value" would pin the drawn corner at 8Hz instead of the
+        // 261Hz the knob says. Nothing is modulated while the effect is not
+        // running, so the control's own value is the truth here and the driven
+        // one is the truth there. See fxview::liveValue.
+        // `secondParam` is the **suffix** the vertical axis is read from and
+        // written to - `"resonance"` under `"filter_fx_"`. A full parameter name
+        // here composes one the engine has never heard of, which reads back as a
+        // constant and takes no writes.
+        FilterResponseView (ErraSynthAudioProcessor& p, const std::string& soloPrefix,
+                            const std::string& secondParam = "resonance")
+            : EngineView (p, kAccentFilter),
+              prefix_ (soloPrefix),
+              otherPrefix_ (soloPrefix),
+              gatePrefix_ (soloPrefix),
+              secondParam_ (secondParam),
+              bar_ (kAccentFilter.base)
+        {
+            setTooltip ("The shape this filter makes, from its own settings");
+            otherOnScreen_ = false;       // no pair behind it
+            setCaptionVisible (false);    // the band's own plate names the pedal
+            syncFromEngine();
+        }
+
+        // ---- the curve is something you pull --------------------------------
+        //
+        // Vital's own arithmetic, from its distortion filter picture
+        // (interface/editor_sections/distortion_section.h:46-54): the pointer's
+        // travel across the full width is the first parameter's whole range, its
+        // travel down the full height the second's, and a diagonal drag moves
+        // both at once. The ranges are read off the parameters rather than
+        // written down here - filter_fx_cutoff is a MIDI note (8..136) and its
+        // resonance is 0..1, and neither number belongs in drawing code. The
+        // arithmetic itself is fxdrag::apply, next to the other picture that
+        // uses it.
+        //
+        // Off by default. The merged FILTER column edits through its controls
+        // and uses the curve to read them back, so a gesture there would be a
+        // second way to do what the knobs already do; the FX band is the home
+        // where the shape *is* the thing being tuned.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Filter shape - drag sideways to move the cutoff,"
+                               " up and down for resonance",
+                               "The shape this filter makes, from its own settings");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            pull_.begin (e);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
+                return;
+
+            // `secondParam_`, not the word "resonance": the same picture is what
+            // a delay's filter draws, where the vertical axis is the pass band's
+            // width, and only the parameter name differs.
+            const fxdrag::Axes ax { prefix_ + "cutoff", prefix_ + secondParam_ };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
+                return;
+
+            syncFromEngine();
+
+            // The gesture, not only its result: a drag that changed nothing and
+            // a drag that never arrived look the same from the outside, and the
+            // arithmetic (travel x range / width) is only checkable against the
+            // travel the app itself measured.
+            if (moddrag::traceEnabled())
+            {
+                const float w = juce::jmax (1.0f, plot_.getWidth());
+                const float h = juce::jmax (1.0f, plot_.getHeight());
+                moddrag::trace ("filterdrag  " + juce::String (prefix_)
+                                + " dx " + juce::String (delta.x)
+                                + " dy " + juce::String (delta.y)
+                                + " w " + juce::String ((int) w)
+                                + " h " + juce::String ((int) h)
+                                + " cutoff " + juce::String (engineRawValue (proc_, prefix_ + "cutoff"), 2)
+                                + " reso " + juce::String (engineRawValue (proc_, prefix_ + secondParam_), 4));
+            }
         }
 
         // The merged FILTER column edits one filter at a time and shows both.
@@ -2762,10 +6020,17 @@ namespace osui
         {
             // The selector bar takes a strip at the top, the caption keeps its
             // own line under it, and the response curve takes what is left -
-            // the same split the waveform column uses.
+            // the same split the waveform column uses. A view built without the
+            // bar has no inset, and one without a caption no caption line, so
+            // the curve gets the whole rectangle: that is the case the FX band
+            // relies on, where 125px of band leaves the plot 119 and the shape
+            // has to hold its own next to the knobs.
             auto r = getLocalBounds().reduced (3);
-            bar_.setBounds (r.removeFromTop (kBarH));
-            r.removeFromTop (2);
+            if (topInset_ > 0)
+            {
+                bar_.setBounds (r.removeFromTop (kBarH));
+                r.removeFromTop (2);
+            }
             if (captionVisible_)
                 r.removeFromTop ((int) kCaptionH);
             plot_ = r.toFloat();
@@ -2791,14 +6056,50 @@ namespace osui
             // hz/reso/blend/spread come from readSettings(), which asks the
             // engine for the driven value, so an LFO on cutoff shows up here.
             if (moddrag::traceEnabled() && isShowing())
-                moddrag::trace ("filtercurve  " + juce::String (prefix_)
-                                + "  hz " + juce::String (s.hz, 2)
-                                + "  reso " + juce::String (s.reso, 4)
-                                + "  blend " + juce::String (s.blend, 4)
-                                + "  spread " + juce::String (s.spread, 4)
-                                + "  model " + juce::String (s.model)
-                                + "  style " + juce::String (s.style)
-                                + "  on " + juce::String (s.on ? 1 : 0));
+            {
+                juce::String line = "filtercurve  " + juce::String (prefix_)
+                                  + "  hz " + juce::String (s.hz, 2)
+                                  + "  reso " + juce::String (s.reso, 4)
+                                  + "  blend " + juce::String (s.blend, 4)
+                                  + "  spread " + juce::String (s.spread, 4)
+                                  + "  model " + juce::String (s.model)
+                                  + "  style " + juce::String (s.style)
+                                  + "  on " + juce::String (s.on ? 1 : 0)
+                                  // Combo and Phase are drawn from the shader's
+                                  // uniforms now, so the uniforms themselves are
+                                  // published: the curve can be checked against
+                                  // the numbers that produced it instead of
+                                  // against a memory of what a comb looks like.
+                                  + "  note " + juce::String (s.cutoffNote, 2)
+                                  + "  trans " + juce::String (s.transpose, 2)
+                                  + "  mix " + juce::String (s.mix, 4);
+
+                if (s.model == 6)
+                {
+                    const auto u = filterdraw::combFilterUniforms (
+                        (double) s.cutoffNote, (double) s.reso, (double) s.blend,
+                        s.style, (double) s.transpose, (double) s.mix);
+                    line += "  comb res " + juce::String (u.resonance, 4)
+                          + " drive " + juce::String (u.drive, 4)
+                          + " low " + juce::String (u.lowAmount, 4)
+                          + " high " + juce::String (u.highAmount, 4)
+                          + " c1 " + juce::String (u.cutoff1, 2)
+                          + " c2 " + juce::String (u.cutoff2, 2);
+                }
+                else if (s.model == 7)
+                {
+                    const auto u = filterdraw::phaserFilterUniforms (
+                        (double) s.cutoffNote, (double) s.reso, (double) s.blend,
+                        s.style, (double) s.mix);
+                    line += "  phase res " + juce::String (u.resonance, 4)
+                          + " db24 " + juce::String (u.db24, 1)
+                          + " p1 " + juce::String (u.peak1, 4)
+                          + " p3 " + juce::String (u.peak3, 4)
+                          + " p5 " + juce::String (u.peak5, 4);
+                }
+
+                moddrag::trace (line);
+            }
 
             if (s.sameAs (shown_) && ! otherChanged)
                 return;
@@ -2806,7 +6107,7 @@ namespace osui
 
             setCaption (modelName (s.model) + "  "
                         + filterdraw::styleName (s.model, s.style) + "   "
-                        + hzText (s.hz) + "   Q "
+                        + fxview::hzText (s.hz) + "   Q "
                         + juce::String (juce::roundToInt (s.reso * 100.0f)) + "%"
                         + (s.on ? juce::String() : juce::String ("   OFF")));
             repaint();
@@ -2815,6 +6116,11 @@ namespace osui
         struct Settings
         {
             float hz = 440.0f, reso = 0.0f, blend = 0.0f, spread = 0.0f;
+            // Combo and Phase are drawn by the two ported shaders, and those want
+            // the filter's own numbers rather than the display ones: the cutoff
+            // as the raw midi note the shader is written in, the comb's blend
+            // offset, and the dry/wet the response is finally blended with.
+            float cutoffNote = 60.0f, transpose = 42.0f, mix = 1.0f;
             int model = 0, style = 0;
             bool on = true;
 
@@ -2822,7 +6128,9 @@ namespace osui
             {
                 auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
                 return near (hz, o.hz) && near (reso, o.reso) && near (blend, o.blend)
-                    && near (spread, o.spread) && model == o.model && style == o.style
+                    && near (spread, o.spread) && near (cutoffNote, o.cutoffNote)
+                    && near (transpose, o.transpose) && near (mix, o.mix)
+                    && model == o.model && style == o.style
                     && on == o.on;
             }
         };
@@ -2837,21 +6145,98 @@ namespace osui
             // (filter_response.cpp:356-370), which is the modulated value, so an
             // LFO on cutoff/resonance swings the drawn curve with it. An
             // unmodulated control still reads as itself - drivenControlValue
-            // falls back when the modulator is inactive.
-            auto driven = [this] (const std::string& name)
-            {
-                return engineDrivenValue (proc_, name, engineRawValue (proc_, name));
-            };
-            s.reso    = juce::jlimit (0.0f, 1.0f, driven (prefix + "resonance"));
-            s.blend   = driven (prefix + "blend");
+            // falls back when the modulator is inactive, and liveValue below
+            // falls back when the filter is not running at all.
+            s.reso    = juce::jlimit (0.0f, 1.0f, liveValue (prefix + secondParam_));
+            s.blend   = liveValue (prefix + "blend");
+            // The two shader-driven models are handed the filter's own numbers,
+            // so the curve cannot disagree with the sound: the raw cutoff note
+            // (the parameter *is* a midi note - synth_parameters.cpp:623), the
+            // comb blend offset, and the filter's dry/wet.
+            s.cutoffNote = liveValue (prefix + "cutoff");
+            s.transpose  = liveValue (prefix + "blend_transpose");
+            s.mix        = juce::jlimit (0.0f, 1.0f, liveValue (prefix + "mix"));
             // Discrete settings stay raw: a switch or a model number is picked,
             // not swept, and Vital leaves those on the plain slider too.
             s.on      = engineRawValue (proc_, prefix + "on") >= 0.5f;
             s.model   = juce::roundToInt (engineRawValue (proc_, prefix + "model"));
             s.style   = juce::roundToInt (engineRawValue (proc_, prefix + "style"));
-            s.spread  = driven (prefix + "formant_spread");
+            s.spread  = liveValue (prefix + "formant_spread");
             return s;
         }
+
+        // What a control is worth right now: the driven readout when there is
+        // one to read, and the control's own value when the thing that fills it
+        // is not running. The reasoning is fxview::liveValue's, beside the other
+        // picture that needs it; this is the view's own gate.
+        float liveValue (const std::string& name) const
+        {
+            return fxview::liveValue (proc_, gatePrefix_, name);
+        }
+
+        // How much travel one parameter's whole range is worth, and the
+        // read-modify-write that turns travel into a value, are fxview::rangeOf
+        // and fxview::nudge: the band's other picture needs the same two, and
+        // the arithmetic that uses them is fxdrag::apply.
+
+        // One write path for anything that picks a model/style pair, so the
+        // strip's arrows and the list behind its name cannot come to disagree
+        // about which two parameters carry the choice.
+        void applyModelStyle (int model, int style)
+        {
+            proc_.setControlValue (prefix_ + "model", (vital::mono_float) model);
+            proc_.setControlValue (prefix_ + "style", (vital::mono_float) style);
+            syncFromEngine();
+        }
+
+        // What the strip's name opens. Two levels - model, then that model's
+        // styles - because the style list is model-dependent (analog five,
+        // diode two, comb six) and a flat list of the pairs would read as
+        // twenty-eight unrelated names, losing the one fact the pair is built
+        // on. Ticks at both levels, so the menu answers "where am I" as well as
+        // "what else is there".
+        void chooseModel()
+        {
+            const int models = filterdraw::numModels();
+            if (models <= 0)
+                return;
+
+            const int currentModel =
+                juce::jlimit (0, models - 1,
+                              juce::roundToInt (engineRawValue (proc_, prefix_ + "model")));
+            const int currentStyle =
+                juce::jlimit (0, filterdraw::numStyles (currentModel) - 1,
+                              juce::roundToInt (engineRawValue (proc_, prefix_ + "style")));
+
+            juce::PopupMenu top;
+            for (int model = 0; model < models; ++model)
+            {
+                juce::PopupMenu styles;
+                for (int style = 0; style < filterdraw::numStyles (model); ++style)
+                    styles.addItem (kItemBase * model + style + 1,
+                                    filterdraw::styleName (model, style), true,
+                                    model == currentModel && style == currentStyle);
+
+                top.addSubMenu (modelName (model), styles, true, nullptr,
+                                model == currentModel);
+            }
+
+            showBarMenu (bar_, std::move (top), this,
+                         [] (FilterResponseView& v, int result)
+                         {
+                             const int id = result - 1;
+                             const int model = id / kItemBase;
+                             const int style = id % kItemBase;
+                             if (model < filterdraw::numModels()
+                                 && style < filterdraw::numStyles (model))
+                                 v.applyModelStyle (model, style);
+                         });
+        }
+
+        // Item ids carry the pair rather than a running count, so nothing has to
+        // survive between building the menu and reading the answer. One more
+        // than the longest style list (comb's six), with room to spare.
+        static constexpr int kItemBase = 16;
 
         // One notch through the model/style pair, vital's prev/next semantics:
         // the styles run out into the next model and wrap around the last.
@@ -2877,9 +6262,7 @@ namespace osui
                 style = filterdraw::numStyles (model) - 1;
             }
 
-            proc_.setControlValue (prefix_ + "model", (vital::mono_float) model);
-            proc_.setControlValue (prefix_ + "style", (vital::mono_float) style);
-            syncFromEngine();
+            applyModelStyle (model, style);
         }
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
@@ -2887,24 +6270,25 @@ namespace osui
             if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                 return;
 
-            constexpr double kFMin = 20.0, kFMax = 20000.0;
-            constexpr double kDbTop = 24.0, kDbBottom = -48.0;
+            // Where the picture is, published for the same reason filterbar and
+            // filtercurve are. It exists because of a limit of the other two: a
+            // curve drawn from the wrong horizontal axis has correct uniforms
+            // and a correct vertical shape, so nothing but the position of the
+            // picture can show it. Two octaves of cutoff is a fixed fraction of
+            // the plot's width, so measuring the shift needs the plot's width -
+            // and this is the only thing that knows it.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("filterplot  " + juce::String (prefix_) + "  screen "
+                                + localAreaToGlobal (r.toNearestInt()).toString());
 
-            auto xFor = [&] (double hz)
-            {
-                const double t = (std::log10 (juce::jlimit (kFMin, kFMax, hz)) - std::log10 (kFMin))
-                               / (std::log10 (kFMax) - std::log10 (kFMin));
-                return r.getX() + r.getWidth() * (float) t;
-            };
-            auto yFor = [&] (double db)
-            {
-                const double t = (kDbTop - juce::jlimit (kDbBottom, kDbTop, db)) / (kDbTop - kDbBottom);
-                return r.getY() + r.getHeight() * (float) t;
-            };
+            // One frequency and level window for the whole band - fxview's, so
+            // this curve and a delay's pass band read on the same scale.
+            auto xFor = [&] (double hz) { return fxview::xForHz (r, hz); };
+            auto yFor = [&] (double db) { return fxview::yForDb (r, db); };
 
             // Decade grid, and the 0dB line it is read against.
             g.setColour (osui::kBody.withAlpha (0.18f));
-            for (double hz = 100.0; hz < kFMax; hz *= 10.0)
+            for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
                 g.drawVerticalLine ((int) xFor (hz), r.getY(), r.getBottom());
             g.setColour (osui::kBody.withAlpha (0.35f));
             g.drawHorizontalLine ((int) yFor (0.0), r.getX(), r.getRight());
@@ -2920,10 +6304,29 @@ namespace osui
 
                 juce::Path p;
                 const int steps = juce::jmax (32, (int) r.getWidth());
+
+                // Combo and Phase are the two models whose shape cannot be
+                // written down as a magnitude: vital draws both with a vertex
+                // shader and, as far as the code is concerned, the GLSL *is* the
+                // filter response. So they are evaluated with the transcription
+                // beside the complex arithmetic (filterdraw::combResponseDb /
+                // phaserResponseDb) and the uniforms that
+                // FilterResponse::loadShader hands them for a *filter model*.
+                //
+                // Neither set of uniforms moves across the sweep, so both are
+                // built once here rather than inside the loop.
+                const filterdraw::CombFilterUniforms combUniforms =
+                    filterdraw::combFilterUniforms ((double) s.cutoffNote, (double) s.reso,
+                                                    (double) s.blend, s.style,
+                                                    (double) s.transpose, (double) s.mix);
+                const filterdraw::PhaserFilterUniforms phaseUniforms =
+                    filterdraw::phaserFilterUniforms ((double) s.cutoffNote, (double) s.reso,
+                                                      (double) s.blend, s.style, (double) s.mix);
+
                 for (int i = 0; i <= steps; ++i)
                 {
                     const double t = (double) i / (double) steps;
-                    const double hz = kFMin * std::pow (kFMax / kFMin, t);
+                    const double hz = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t);
                     const double w = hz / juce::jmax (1.0, (double) s.hz);
 
                     double db = 0.0;
@@ -2942,16 +6345,37 @@ namespace osui
                             }
                             break;
                         }
-                        case filterdraw::Kind::phaser:
-                        {
-                            db = 0.0;
-                            for (int notch = 0; notch < 4; ++notch)
-                            {
-                                const double x = std::log (w / std::pow (1.8, notch)) * 2.4;
-                                db -= 16.0 * std::exp (-x * x);
-                            }
+                        // The comb's second axis is the rounding selector: vital
+                        // alternates it 0/1 in runs of kCombAlternatePeriod and
+                        // draws a line strip, so what is on screen is really two
+                        // interleaved curves. y = 0.5 is the mean of those two,
+                        // which is the curve a single continuous line through the
+                        // points has to be. The period differs per host - 3 for
+                        // the filter (filter_response.h:38), 2 for the flanger
+                        // (flanger_section.h:34) - and the mean does not care.
+                        case filterdraw::Kind::comb:
+                            db = filterdraw::combResponseDb (filterdraw::shaderXForHz (hz), 0.5,
+                                                             combUniforms.midiCutoff,
+                                                             combUniforms.resonance,
+                                                             combUniforms.drive, combUniforms.mix,
+                                                             combUniforms.lowAmount,
+                                                             combUniforms.highAmount,
+                                                             combUniforms.cutoff1,
+                                                             combUniforms.cutoff2);
                             break;
-                        }
+                        case filterdraw::Kind::phaser:
+                            // The phaser's x axis is the plain 2t-1 vital lays its
+                            // own vertices out on (filter_response.cpp:135), which
+                            // is the same mapping shaderXForHz produces.
+                            db = filterdraw::phaserResponseDb (filterdraw::shaderXForHz (hz),
+                                                              phaseUniforms.midiCutoff,
+                                                              phaseUniforms.resonance,
+                                                              phaseUniforms.db24,
+                                                              phaseUniforms.peak1,
+                                                              phaseUniforms.peak3,
+                                                              phaseUniforms.peak5,
+                                                              phaseUniforms.mix);
+                            break;
                         case filterdraw::Kind::peak:
                             db = juce::jlimit (-12.0, 18.0, 18.0 * (double) s.reso - 6.0)
                                * std::exp (-std::pow (std::log (w) * 2.2, 2.0));
@@ -2993,8 +6417,7 @@ namespace osui
             // where the background one is thin. The word is the final tell.
             if (! shown_.on)
             {
-                g.setColour (osui::kOffText.withAlpha (0.55f));
-                g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+                fxview::drawBypassed (g, r);
                 g.setColour (accent_.base.withAlpha (0.75f));
                 g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                             juce::PathStrokeType::rounded));
@@ -3002,11 +6425,11 @@ namespace osui
             }
 
             auto filled = juce::Path (p);
-            filled.lineTo (r.getRight(), yFor (kDbBottom));
-            filled.lineTo (r.getX(), yFor (kDbBottom));
+            filled.lineTo (r.getRight(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
             filled.closeSubPath();
 
-            g.setColour (accent_.base.withAlpha (0.14f));
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
             g.fillPath (filled);
             g.setColour (accent_.base.withAlpha (0.28f));
             g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
@@ -3029,22 +6452,13 @@ namespace osui
         // it to the filters - vital's utils::midiNoteToFrequency, kMidi0Frequency
         // * 2 ^ (note / 12), written out here rather than included so this view
         // depends on the parameter and not on the framework header.
+        // Cutoff is a MIDI note number (8..136), which is how the engine hands
+        // it to the filters. Driven, matching Vital: FilterResponse's cutoff is
+        // getOutputsTotal(midi_cutoff_outputs_, cutoff_slider_->getValue()), so
+        // a modulator on cutoff moves the curve's corner, not just the knob.
         float hzFor (const std::string& name) const
         {
-            // Driven, matching Vital: FilterResponse's cutoff is
-            // getOutputsTotal(midi_cutoff_outputs_, cutoff_slider_->getValue()),
-            // so a modulator on cutoff moves the curve's corner, not just the
-            // knob. filters are the one picture where this is obvious - the
-            // corner visibly tracks the sweep.
-            const float note = engineDrivenValue (proc_, name, engineRawValue (proc_, name));
-            return 8.175798915643707f * std::pow (2.0f, juce::jlimit (0.0f, 136.0f, note) / 12.0f);
-        }
-
-        static juce::String hzText (float hz)
-        {
-            if (hz >= 1000.0f)
-                return juce::String (hz / 1000.0f, 2) + " kHz";
-            return juce::String (hz, 0) + " Hz";
+            return fxview::hzForNote (proc_, gatePrefix_, name);
         }
 
         static juce::String modelName (int model)
@@ -3057,13 +6471,1672 @@ namespace osui
 
         std::string prefix_;
         std::string otherPrefix_;
+        // Empty for a filter section, whose readouts are always live; set to the
+        // effect's own prefix for a filter that the chain can stop running.
+        std::string gatePrefix_;
         Settings shown_;
         Settings other_;
         // The merged column draws both filters; the dock tile and any other
         // single-filter home keep the picture to themselves.
         bool otherOnScreen_ = true;
+        // The gesture, off until a home asks for it. Its state and the
+        // arithmetic both live in fxdrag, shared with the band's other picture.
+        fxdrag::Pull pull_;
+        // The parameter the vertical axis means. "resonance" on a filter
+        // section; a delay's filter names its pass band's width instead.
+        //
+        // The default matters, and the merged column is why. Its constructor
+        // does not pass a secondParam - it has no suffix to pass, the pair it
+        // draws is fixed - so leaving this to default-construct made it the
+        // empty string, and `prefix_ + secondParam_` composed `"filter_1_"`. The
+        // engine has never heard of that name, so it read back as a constant:
+        // resonance 0, for every model and every style, which silently flattened
+        // the whole merged column's Q and draw the Comb as a plain filter. A
+        // wrong suffix is not a compile error, is not a missing control and
+        // prints no warning - it is just a number that is always zero, so the
+        // default has to be one the engine knows.
+        std::string secondParam_ = "resonance";
         WavetableBar bar_;
         static constexpr int kBarH = 17;
+    };
+
+    // ---- the filter inside a delay or a chorus ------------------------------
+    //
+    //  Vital draws this one on different terms from its filter sections
+    //  (delay_section.h:64-93): a delay's filter is two first-order corners a
+    //  fixed distance apart, and `spread` *is* that distance. So the picture is
+    //  a pass band whose width is the knob - not a peak whose sharpness is - and
+    //  drawing it with the resonance curve beside it would answer a question the
+    //  engine does not ask. Its own class, its own maths, taken from that
+    //  function line for line:
+    //
+    //    radius   = max(spread * 8 * 12, 0)                    (delay.h:35-37)
+    //    high     = cutoff - radius, low = cutoff + radius
+    //    response = gain / sqrt(1 + low_ratio^2)
+    //                    * high_ratio / sqrt(1 + high_ratio^2)
+    //
+    //  where each ratio is how far the point is from that corner in octaves and
+    //  gain is what puts the middle of the band back on the 0dB line whatever
+    //  its width. Two pedals use it - DELAY and CHOR share vital's viewer and
+    //  differ only in prefix - so the prefix, the gate and the second axis are
+    //  arguments rather than conventions.
+    class FxBandResponseView : public EngineView
+    {
+    public:
+        // `secondParam` is a **suffix** of `prefix`, exactly as FilterResponseView
+        // takes one: `"spread"` under `"delay_filter_"`. Handing either of these
+        // its full parameter name composes a name the engine does not have, and
+        // the axis then reads a constant and refuses every write.
+        FxBandResponseView (ErraSynthAudioProcessor& proc, Accent accent,
+                            const std::string& prefix, const std::string& gatePrefix,
+                            const std::string& secondParam)
+            : EngineView (proc, accent),
+              prefix_ (prefix),
+              gatePrefix_ (gatePrefix),
+              secondParam_ (secondParam)
+        {
+            // The band's own plate already names the pedal, and this filter has
+            // no pair to compare against.
+            setCaptionVisible (false);
+            setTooltip ("This filter's pass band, from its own settings");
+            syncFromEngine();
+        }
+
+        // The gesture vital puts on this picture too (delay_section.h:137-141):
+        // across for the centre, up and down for the width. Interception is the
+        // whole switch - EngineView starts with mouse clicks off - so a band on
+        // a read-only home lets the press through instead of swallowing it.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Band shape - drag sideways to move the centre,"
+                               " up and down for the width",
+                               "This filter's pass band, from its own settings");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
+                return;
+
+            const fxdrag::Axes ax { prefix_ + "cutoff", prefix_ + secondParam_ };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
+                return;
+
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+            {
+                const float w = juce::jmax (1.0f, plot_.getWidth());
+                const float h = juce::jmax (1.0f, plot_.getHeight());
+                moddrag::trace ("banddrag  " + juce::String (prefix_)
+                                + " dx " + juce::String (delta.x)
+                                + " dy " + juce::String (delta.y)
+                                + " w " + juce::String ((int) w)
+                                + " h " + juce::String ((int) h)
+                                + " cutoff " + juce::String (engineRawValue (proc_, prefix_ + "cutoff"), 2)
+                                + " second " + juce::String (engineRawValue (proc_, prefix_ + secondParam_), 4));
+            }
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            // Published before the early return so a test can read the numbers
+            // the band is actually drawn from on every tick, the way the filter
+            // curve publishes its own.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("filterband  " + juce::String (prefix_)
+                                + "  hz " + juce::String (s.hz(), 2)
+                                + "  spread " + juce::String (s.spread, 4)
+                                + "  on " + juce::String (s.on ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            // The same decade grid and 0dB line the filter curves are read
+            // against, so both families of picture sit on one scale.
+            g.setColour (osui::kBody.withAlpha (0.18f));
+            for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
+                g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), r.getBottom());
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0), r.getX(), r.getRight());
+
+            const juce::Path p = buildBand (r, shown_);
+
+            // Off, drawn the way a switched-out filter curve is: a thin line,
+            // the word, no fill. The pedal's LED is the switch; this says which
+            // way it is thrown.
+            if (! shown_.on)
+            {
+                fxview::drawBypassed (g, r);
+                g.setColour (accent_.base.withAlpha (0.75f));
+                g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                            juce::PathStrokeType::rounded));
+                return;
+            }
+
+            juce::Path filled (p);
+            filled.lineTo (r.getRight(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
+            g.fillPath (filled);
+            g.setColour (accent_.base.withAlpha (0.28f));
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+            g.setColour (accent_.base);
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+        }
+
+    private:
+        struct Settings
+        {
+            float note = 60.0f;      // the corner, as the MIDI note the engine uses
+            float spread = 1.0f;
+            bool on = true;
+
+            // What the caption and the trace print: the same note the drawing
+            // uses, turned back into the frequency a reader thinks in.
+            float hz() const
+            {
+                return (float) (8.175798915643707 * std::pow (2.0, (double) note / 12.0));
+            }
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (note, o.note) && near (spread, o.spread) && on == o.on;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            // Driven while the pedal runs, so an LFO on either moves the band
+            // the way it moves the sound; the knob's own value while it does not
+            // - fxview::liveValue's reasoning, and the reason gatePrefix_ exists
+            // at all. Built as a picture of a filter the effects chain can stop.
+            s.note   = fxview::liveValue (proc_, gatePrefix_, prefix_ + "cutoff");
+            s.spread = fxview::liveValue (proc_, gatePrefix_, prefix_ + secondParam_);
+            s.on     = fxview::running (proc_, gatePrefix_);
+            return s;
+        }
+
+        // Vital's band, sampled on this page's axes.
+        static juce::Path buildBand (juce::Rectangle<float> r, const Settings& s)
+        {
+            const double radius = juce::jmax (0.0, (double) s.spread) * 8.0 * 12.0;
+            const double high = (double) s.note - radius;    // the low corner
+            const double low  = (double) s.note + radius;    // the high one
+            // Each first-order response is 3dB down at its own corner, so this
+            // is what lifts the middle back onto 0dB whatever the band's width.
+            const double gain = std::pow (2.0, (high - low) / 12.0) + 1.0;
+
+            juce::Path p;
+            const int steps = juce::jmax (32, (int) r.getWidth());
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = (double) i / (double) steps;
+                const double hz = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t);
+                const double note = 12.0 * std::log2 (hz / 8.175798915643707);
+                const double hiRatio = std::pow (2.0, (note - high) / 12.0);
+                const double loRatio = std::pow (2.0, (note - low) / 12.0);
+                const double response = gain
+                    * (1.0 / std::sqrt (1.0 + loRatio * loRatio))
+                    * (hiRatio / std::sqrt (1.0 + hiRatio * hiRatio));
+                const double db = 20.0 * std::log10 (juce::jmax (1.0e-6, response));
+
+                const float x = fxview::xForHz (r, hz);
+                const float y = fxview::yForDb (r, db);
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+            return p;
+        }
+
+        std::string prefix_;
+        std::string gatePrefix_;
+        std::string secondParam_;
+        Settings shown_;
+        fxdrag::Pull pull_;
+    };
+
+    // ---- an equaliser's worth of corners ------------------------------------
+    //
+    //  Vital draws its EQ as one curve with three whole bands behind it
+    //  (editor_components/equalizer_response.cpp:450-470): each band's cutoff,
+    //  resonance and gain go into computeFilterCoefficients() and the three come
+    //  out as the single line drawResponse() paints. It is also the class vital
+    //  hands its *reverb* - the same picture, set up with two shelf pairs
+    //  instead of three full bands (reverb_section.cpp:79-83). So this is one
+    //  picture with a stack behind it and two pedals that differ only in which
+    //  stack, not two classes.
+    //
+    //  What a band's `mode` switch does is vital's too, read off the buttons it
+    //  hangs them on (equalizer_section.cpp:45-64, :280-289): the low band
+    //  toggles to a 12dB high-pass, the middle one to a notch, the high band to
+    //  a 12dB low-pass - and the shelf each replaces is the side it sits on.
+    //
+    //  The curve is the **sum of the bands' dB**, which is how a band display is
+    //  read: exact where the bands are apart, and the same answer vital's shader
+    //  gives by summing its three amounts.
+    class FxSectionStackView : public EngineView
+    {
+    public:
+        // `reverbShelves` picks the stack: two shelf pairs standing over a
+        // reverb's low and high shelf controls, or the EQ's three full bands.
+        // Named for which pedal rather than for the shape because what separates
+        // them is the parameters behind the picture, not the picture.
+        FxSectionStackView (ErraSynthAudioProcessor& proc, Accent accent,
+                            const std::string& gatePrefix, bool reverbShelves)
+            : EngineView (proc, accent),
+              gatePrefix_ (gatePrefix),
+              name_ (reverbShelves ? "reverb" : "eq")
+        {
+            setCaptionVisible (false);
+            setTooltip (reverbShelves
+                            ? "The reverb's own low and high shelf, from their settings"
+                            : "This effect's three bands, from their own settings");
+            buildBands (reverbShelves);
+            syncFromEngine();
+        }
+
+        // The whole picture is draggable and the grab decides what moves: the
+        // press picks the band whose handle is nearest, and the travel then
+        // moves that band's corner and its gain. That is vital's own EQ gesture -
+        // it remembers the band it caught and drags it
+        // (equalizer_response.cpp:371-385) - minus the separate band selector
+        // vital needs, because the grid beside this picture already reaches
+        // every one of these parameters by name.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Band shape - drag a handle sideways to move its corner,"
+                               " up and down for its gain",
+                               "The bands, from their own settings");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            pull_.begin (e);
+            grabbed_ = nearestBand (e.position.toFloat());
+            repaint();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
+                return;
+            if (grabbed_ < 0 || grabbed_ >= (int) bands_.size())
+                return;
+
+            // The band under the hand borrows both axes: sideways its corner,
+            // up and down its gain. `gain` is the vertical axis here rather than
+            // the second knob some other picture reads, because that is what a
+            // band handle means.
+            const Band& b = bands_[(size_t) grabbed_];
+            const fxdrag::Axes ax { b.prefix + "cutoff", b.prefix + "gain" };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
+                return;
+
+            syncFromEngine();
+
+            // The gesture, not only its outcome: a drag that changed nothing and
+            // a drag that never arrived look the same from outside, and the
+            // arithmetic is only checkable against the travel the app measured.
+            if (moddrag::traceEnabled())
+            {
+                const float w = juce::jmax (1.0f, plot_.getWidth());
+                const float h = juce::jmax (1.0f, plot_.getHeight());
+                moddrag::trace ("stackdrag  " + juce::String (name_)
+                                + "  band " + juce::String (grabbed_)
+                                + "  dx " + juce::String (delta.x)
+                                + "  dy " + juce::String (delta.y)
+                                + "  w " + juce::String ((int) w)
+                                + "  h " + juce::String ((int) h)
+                                + "  cutoff " + juce::String (engineRawValue (proc_, b.prefix + "cutoff"), 2)
+                                + "  gain " + juce::String (engineRawValue (proc_, b.prefix + "gain"), 3));
+            }
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            // One line per band, published before the early return so a test can
+            // read every number the curve is drawn from on every tick.
+            if (moddrag::traceEnabled() && isShowing())
+                for (size_t i = 0; i < s.bands.size(); ++i)
+                    moddrag::trace ("fxstack  " + juce::String (name_)
+                                    + "  band " + juce::String ((int) i)
+                                    + "  hz " + juce::String (s.bands[i].hz(), 2)
+                                    + "  gain " + juce::String (s.bands[i].gain, 3)
+                                    + "  mode " + juce::String (s.bands[i].mode ? 1 : 0)
+                                    + "  reso " + juce::String (s.bands[i].reso, 4)
+                                    + "  on " + juce::String (s.on ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            // The same decade grid and 0dB line every other frequency picture on
+            // this page is read against, so the band means one thing here.
+            g.setColour (osui::kBody.withAlpha (0.18f));
+            for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
+                g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), r.getBottom());
+            g.setColour (osui::kBody.withAlpha (0.35f));
+            g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0), r.getX(), r.getRight());
+
+            const juce::Path p = buildCurve (r, shown_);
+
+            if (! shown_.on)
+            {
+                fxview::drawBypassed (g, r);
+                g.setColour (accent_.base.withAlpha (0.75f));
+                g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                            juce::PathStrokeType::rounded));
+                return;
+            }
+
+            juce::Path filled (p);
+            filled.lineTo (r.getRight(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
+            g.fillPath (filled);
+            g.setColour (accent_.base.withAlpha (0.28f));
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+            g.setColour (accent_.base);
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+
+            // A handle per band, at its corner and at the gain its knob holds, so
+            // the marker and the number cannot come apart. The one under the hand
+            // is drawn larger with a ring - vital's own mark for the dragged band
+            // (equalizer_response.cpp:243-267), in this page's colours.
+            for (size_t i = 0; i < shown_.bands.size(); ++i)
+            {
+                const BandSettings& bs = shown_.bands[i];
+                const float hx = fxview::xForHz (r, (double) bs.hz());
+                const float hy = fxview::yForDb (r, (double) bs.gain);
+                const bool held = (int) i == grabbed_;
+                const float radius = held ? 4.6f : 3.4f;
+
+                g.setColour (accent_.tip);
+                g.fillEllipse (hx - radius, hy - radius, radius * 2.0f, radius * 2.0f);
+                if (held)
+                {
+                    g.setColour (accent_.base);
+                    g.drawEllipse (hx - radius - 2.5f, hy - radius - 2.5f,
+                                   (radius + 2.5f) * 2.0f, (radius + 2.5f) * 2.0f, 1.4f);
+                }
+            }
+        }
+
+    private:
+        // One band of the stack. `prefix` is a whole parameter prefix and not a
+        // suffix: a band carries four parameters and the three bands of an EQ are
+        // three unrelated names, so there is nothing for a suffix to hang off.
+        // `lowSide` says which shelf the mode switch replaces, `middle` marks the
+        // band whose switch is a notch.
+        struct Band
+        {
+            std::string prefix;
+            bool lowSide = true;
+            bool middle = false;
+            // Whether the engine has these two at all. Asked once, where the
+            // stack is built: it is a property of the name.
+            bool hasReso = false;
+            bool hasMode = false;
+        };
+
+        struct BandSettings
+        {
+            float note = 60.0f;      // the corner, as the MIDI note the engine uses
+            float gain = 0.0f;
+            float reso = 0.0f;
+            bool mode = false;
+            bool hasMode = false;
+            bool lowSide = true;
+            bool middle = false;
+
+            float hz() const
+            {
+                return (float) (8.175798915643707 * std::pow (2.0, (double) note / 12.0));
+            }
+
+            bool sameAs (const BandSettings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (note, o.note) && near (gain, o.gain) && near (reso, o.reso)
+                    && mode == o.mode;
+            }
+        };
+
+        struct Settings
+        {
+            std::vector<BandSettings> bands;
+            bool on = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                if (on != o.on || bands.size() != o.bands.size())
+                    return false;
+                for (size_t i = 0; i < bands.size(); ++i)
+                    if (! bands[i].sameAs (o.bands[i]))
+                        return false;
+                return true;
+            }
+        };
+
+        void buildBands (bool reverbShelves)
+        {
+            auto add = [this] (const char* prefix, bool lowSide, bool middle)
+            {
+                Band b;
+                b.prefix  = prefix;
+                b.lowSide = lowSide;
+                b.middle  = middle;
+                b.hasReso = detailsFor (b.prefix + "resonance") != nullptr;
+                b.hasMode = detailsFor (b.prefix + "mode") != nullptr;
+                bands_.push_back (b);
+            };
+
+            if (reverbShelves)
+            {
+                add ("reverb_low_shelf_",  true,  false);
+                add ("reverb_high_shelf_", false, false);
+            }
+            else
+            {
+                add ("eq_low_",  true,  false);
+                add ("eq_band_", true,  true);
+                add ("eq_high_", false, false);
+            }
+        }
+
+        Settings read() const
+        {
+            Settings s;
+            s.on = fxview::running (proc_, gatePrefix_);
+
+            for (const Band& b : bands_)
+            {
+                BandSettings bs;
+                bs.note    = fxview::liveValue (proc_, gatePrefix_, b.prefix + "cutoff");
+                bs.gain    = fxview::liveValue (proc_, gatePrefix_, b.prefix + "gain");
+                bs.lowSide = b.lowSide;
+                bs.middle  = b.middle;
+                bs.hasMode = b.hasMode;
+
+                // Driven while the effect runs, the knob's own value while it
+                // does not - fxview::liveValue's reasoning, and the reason
+                // gatePrefix_ is an argument at all.
+                if (b.hasReso)
+                    bs.reso = juce::jlimit (0.0f, 1.0f,
+                                            fxview::liveValue (proc_, gatePrefix_, b.prefix + "resonance"));
+
+                // A switch is picked, not swept, so it stays raw.
+                bs.mode = b.hasMode && engineRawValue (proc_, b.prefix + "mode") >= 0.5f;
+                s.bands.push_back (bs);
+            }
+            return s;
+        }
+
+        static double bandDb (const BandSettings& bs, double hz)
+        {
+            const double w = hz / juce::jmax (1.0, (double) bs.hz());
+            const double q = 0.5 + (double) bs.reso * 9.5;
+
+            // The switch is on: the band stops being a shelf and becomes the
+            // filter vital hangs that switch on. The gain is not folded in - a
+            // 12dB high-pass has nothing for a gain to lift - and a notch is
+            // floored so its depth reads as a notch rather than as the bottom of
+            // the window.
+            if (bs.hasMode && bs.mode)
+            {
+                if (bs.middle)
+                    return juce::jmax (-30.0, filterdraw::magnitudeDb (filterdraw::Kind::notch, w, q, 1));
+                return filterdraw::magnitudeDb (bs.lowSide ? filterdraw::Kind::high
+                                                           : filterdraw::Kind::low, w, q, 1);
+            }
+
+            if (bs.middle)
+                return filterdraw::peakDb (w, (double) bs.gain, q);
+
+            // Half the gain twice: twice the slope of a single first-order
+            // corner, and the plateau still lands exactly on the knob.
+            return 2.0 * filterdraw::shelfDb (bs.lowSide, w, (double) bs.gain * 0.5);
+        }
+
+        static juce::Path buildCurve (juce::Rectangle<float> r, const Settings& s)
+        {
+            juce::Path p;
+            const int steps = juce::jmax (32, (int) r.getWidth());
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = (double) i / (double) steps;
+                const double hz = fxview::kFMin * std::pow (fxview::kFMax / fxview::kFMin, t);
+
+                double db = 0.0;
+                for (const BandSettings& bs : s.bands)
+                    db += bandDb (bs, hz);
+
+                const float x = fxview::xForHz (r, hz);
+                const float y = fxview::yForDb (r, db);
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+            return p;
+        }
+
+        // Which band the hand is on: the nearest handle, within a grab radius
+        // that scales with the picture rather than being a pixel count, so the
+        // same gesture works on a 286px band and a 586px one.
+        int nearestBand (juce::Point<float> at) const
+        {
+            int best = -1;
+            float bestDistance = 0.0f;
+            const float grab = juce::jmax (10.0f, plot_.getHeight() * 0.22f);
+
+            for (size_t i = 0; i < shown_.bands.size(); ++i)
+            {
+                const float hx = fxview::xForHz (plot_, (double) shown_.bands[i].hz());
+                const float hy = fxview::yForDb (plot_, (double) shown_.bands[i].gain);
+                const float d = std::hypot (at.x - hx, at.y - hy);
+                if (d <= grab && (best < 0 || d < bestDistance))
+                {
+                    bestDistance = d;
+                    best = (int) i;
+                }
+            }
+            return best;
+        }
+
+        std::string gatePrefix_;
+        std::string name_;          // "eq" or "reverb", for the traces
+        std::vector<Band> bands_;
+        Settings shown_;
+        fxdrag::Pull pull_;
+        int grabbed_ = -1;
+    };
+
+    // ---- a compressor's three transfer curves -------------------------------
+    //
+    //  Vital's CompressorEditor draws the same picture once per band
+    //  (editor_components/compressor_editor.cpp): the input level swept across,
+    //  the level the band's compressor answers with up it. Its arithmetic is
+    //  three lines (:705-712) over vital::utils::interpolate, which is
+    //  from + t * (to - from) (framework/utils.h:133-135):
+    //
+    //      in < lower  ->  in + lower_ratio * (lower - in)
+    //      in > upper  ->  in + upper_ratio * (upper - in)
+    //      otherwise   ->  in
+    //
+    //  Taken rather than approximated: this curve is a knee and two straight
+    //  pieces, so an interpolate that is off by a little puts the knee in the
+    //  wrong place and the picture stops being evidence. The same reasoning the
+    //  shaper below is written under.
+    //
+    //  Two departures from vital's layout, both because the rectangle here is
+    //  84x125 where vital's editor is a wide panel:
+    //
+    //    - The bands are stacked rather than side by side. Across, three ways of
+    //      78px is 26px of input axis each, and a 26px axis cannot show where a
+    //      knee is; down, every band gets the whole 78px.
+    //    - The band `gain` is not drawn. It is live - the engine applies it
+    //      after the compressor, as dbToMagnitude on that band's output
+    //      (effects/compressor.cpp:123-138, :291-294) - but that makes it a
+    //      level rather than part of the shape, and vital's own editor leaves it
+    //      out of this picture too (compressor_editor.cpp:520-533 reads only the
+    //      thresholds and the ratios).
+    //
+    //  The mode switch decides which bands are live, with vital's own reading of
+    //  it (editor_sections/compressor_section.cpp:137-143): a band is engaged
+    //  when the mode names it or names the multiband, and the middle band is
+    //  always there - in single-band mode it *is* the whole compressor
+    //  (effects/compressor.cpp:330-333). An idle band is drawn dim rather than
+    //  dropped, so the panel count never changes under the eye.
+    class FxCompressorView : public EngineView
+    {
+    public:
+        FxCompressorView (ErraSynthAudioProcessor& proc, Accent accent,
+                          const std::string& gatePrefix)
+            : EngineView (proc, accent), gatePrefix_ (gatePrefix)
+        {
+            setCaptionVisible (false);
+            setTooltip ("Each band's compression curve, from its own thresholds and ratios");
+
+            for (const char* p : { "compressor_low_", "compressor_band_", "compressor_high_" })
+            {
+                Band b;
+                b.prefix = p;
+                bands_.push_back (b);
+            }
+
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            // Every number the three curves are drawn from, published before the
+            // early return so a test can read them on every tick.
+            if (moddrag::traceEnabled() && isShowing())
+                for (size_t i = 0; i < s.bands.size(); ++i)
+                    moddrag::trace ("fxcomp  band " + juce::String ((int) i)
+                                    + "  lower " + juce::String (s.bands[i].lower, 2)
+                                    + "  lower_ratio " + juce::String (s.bands[i].lowerRatio, 3)
+                                    + "  upper " + juce::String (s.bands[i].upper, 2)
+                                    + "  upper_ratio " + juce::String (s.bands[i].upperRatio, 3)
+                                    + "  on " + juce::String (s.bands[i].on ? 1 : 0)
+                                    + "  running " + juce::String (s.running ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+        // Deliberately not editable: this picture is four numbers per band and
+        // three bands in 78px, and a grab radius that small would be a coin
+        // toss. The grid beside it reaches all twelve by name.
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 24.0f)
+                return;
+
+            static constexpr float kGap = 3.0f;
+            const float panelH = (r.getHeight() - kGap * 2.0f) / 3.0f;
+            if (panelH < 8.0f)
+                return;
+
+            for (int i = 0; i < (int) shown_.bands.size(); ++i)
+            {
+                const juce::Rectangle<float> panel (r.getX(),
+                                                    r.getY() + (float) i * (panelH + kGap),
+                                                    r.getWidth(), panelH);
+                drawBand (g, panel, shown_.bands[(size_t) i], bandName (i), shown_.running);
+            }
+
+            if (! shown_.running)
+            {
+                fxview::drawBypassed (g, r);
+            }
+        }
+
+    private:
+        // One band of the compressor. `prefix` is a whole parameter prefix and
+        // not a suffix: the three bands are three unrelated names, so there is
+        // nothing for a suffix to hang off.
+        struct Band
+        {
+            std::string prefix;
+            float lower = -80.0f, upper = 0.0f;
+            float lowerRatio = 0.0f, upperRatio = 1.0f;
+            bool on = true;
+
+            bool sameAs (const Band& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (lower, o.lower) && near (upper, o.upper)
+                    && near (lowerRatio, o.lowerRatio) && near (upperRatio, o.upperRatio)
+                    && on == o.on;
+            }
+        };
+
+        struct Settings
+        {
+            std::vector<Band> bands;
+            bool running = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                if (running != o.running || bands.size() != o.bands.size())
+                    return false;
+                for (size_t i = 0; i < bands.size(); ++i)
+                    if (! bands[i].sameAs (o.bands[i]))
+                        return false;
+                return true;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            s.running = fxview::running (proc_, gatePrefix_);
+
+            // The mode is a picker, not a sweep, so it is read raw and rounded.
+            // vital's own values (effects/compressor.h:102-108): multiband 0,
+            // low 1, high 2, single 3.
+            const int mode = juce::roundToInt (engineRawValue (proc_, "compressor_enabled_bands"));
+            const bool lowOn  = (mode == 0 || mode == 1);
+            const bool highOn = (mode == 0 || mode == 2);
+
+            for (size_t i = 0; i < bands_.size(); ++i)
+            {
+                const Band& src = bands_[i];
+                Band b;
+                b.prefix = src.prefix;
+                b.on = (i == 1) || (i == 0 ? lowOn : highOn);
+                b.lower      = juce::jlimit (-80.0f, 0.0f,
+                                             fxview::liveValue (proc_, gatePrefix_,
+                                                                src.prefix + "lower_threshold"));
+                b.upper      = juce::jlimit (-80.0f, 0.0f,
+                                             fxview::liveValue (proc_, gatePrefix_,
+                                                                src.prefix + "upper_threshold"));
+                b.lowerRatio = juce::jlimit (-1.0f, 1.0f,
+                                             fxview::liveValue (proc_, gatePrefix_,
+                                                                src.prefix + "lower_ratio"));
+                b.upperRatio = juce::jlimit (0.0f, 1.0f,
+                                             fxview::liveValue (proc_, gatePrefix_,
+                                                                src.prefix + "upper_ratio"));
+                s.bands.push_back (b);
+            }
+            return s;
+        }
+
+        // vital's CompressorEditor::getCompressedDb (compressor_editor.cpp:705-712),
+        // with utils::interpolate written out.
+        static double compressedDb (double in, const Band& b)
+        {
+            if (in < (double) b.lower)
+                return in + (double) b.lowerRatio * ((double) b.lower - in);
+            if (in > (double) b.upper)
+                return in + (double) b.upperRatio * ((double) b.upper - in);
+            return in;
+        }
+
+        // The window both axes share: the engine's own -80..0 dB, which is
+        // vital's CompressorEditor::kMinDb/kMaxDb (compressor_editor.h:32-33) and
+        // the range every threshold here is held in too (SerumTables.h:1333-1346).
+        static constexpr double kMinDb = -80.0, kMaxDb = 0.0;
+
+        static float xForDb (juce::Rectangle<float> r, double db)
+        {
+            return r.getX() + r.getWidth() * (float) ((db - kMinDb) / (kMaxDb - kMinDb));
+        }
+
+        // Clamped, so an expander asked for more than 80dB of reduction piles up
+        // on the floor of its panel instead of leaving the rectangle.
+        static float yForDb (juce::Rectangle<float> r, double db)
+        {
+            const double t = (kMaxDb - juce::jlimit (kMinDb, kMaxDb, db)) / (kMaxDb - kMinDb);
+            return r.getY() + r.getHeight() * (float) t;
+        }
+
+        static juce::String bandName (int i)
+        {
+            return i == 0 ? "LOW" : (i == 1 ? "MID" : "HIGH");
+        }
+
+        void drawBand (juce::Graphics& g, juce::Rectangle<float> r, const Band& b,
+                       const juce::String& name, bool running) const
+        {
+            const bool live = b.on && running;
+            const juce::Colour ink = live ? accent_.base : osui::kOffText.withAlpha (0.70f);
+
+            // Where the input passes straight through. Drawn first and under the
+            // curve, so an idle band still shows what it is declining to do.
+            g.setColour (osui::kBody.withAlpha (0.20f));
+            g.drawLine (xForDb (r, kMinDb), yForDb (r, kMinDb),
+                        xForDb (r, kMaxDb), yForDb (r, kMaxDb), 1.0f);
+
+            juce::Path p;
+            const int steps = juce::jmax (24, (int) r.getWidth() * 2);
+            for (int k = 0; k <= steps; ++k)
+            {
+                const double in = kMinDb + (kMaxDb - kMinDb) * (double) k / (double) steps;
+                const float x = xForDb (r, in);
+                const float y = yForDb (r, compressedDb (in, b));
+                if (k == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+            g.setColour (ink);
+            g.strokePath (p, juce::PathStrokeType (live ? 1.8f : 1.2f,
+                                                  juce::PathStrokeType::curved,
+                                                  juce::PathStrokeType::rounded));
+
+            // The two knees, where the curve stops following the input. Both sit
+            // on the straight-through line, because a threshold is a level the
+            // compressor leaves alone - that is what makes it a threshold.
+            g.setColour (live ? accent_.tip : osui::kOffText.withAlpha (0.70f));
+            for (double thr : { (double) b.lower, (double) b.upper })
+                g.fillEllipse (xForDb (r, thr) - 1.6f, yForDb (r, thr) - 1.6f, 3.2f, 3.2f);
+
+            // The band's name, top left, the way the shaper names its type - three
+            // identical panels have to say which is which.
+            g.setColour ((live ? accent_.tip : osui::kOffText).withAlpha (0.90f));
+            g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
+            g.drawText (name, r.reduced (3.0f, 0.0f), juce::Justification::topLeft, false);
+        }
+
+        std::string gatePrefix_;
+        std::vector<Band> bands_;
+        Settings shown_;
+    };
+
+    // ---- what the distortion does to a wave ---------------------------------
+    //
+    //  Vital's DistortionViewer (distortion_section.cpp:30-86) plots the
+    //  transfer curve: the input swept across the plot, the shaper's answer up
+    //  it. It is also the one FX picture vital lets you pull, the vertical travel
+    //  being the drive (distortion_section.cpp:92-102) - and the only one whose
+    //  two axes are not two parameters, which is why its gesture is single-axis.
+    //
+    //  The six shapers are vital::Distortion's, taken line for line from
+    //  synthesis/effects/distortion.cpp:31-93, and so is the drive each one
+    //  measures the knob on: four read it as dB, a bit crush reads it as a step
+    //  size and a downsample as a period, and those two have their own scales
+    //  (distortion.h:55-85). Taken rather than approximated, because a picture of
+    //  a shaper that is not the shaper is worse than no picture.
+    //
+    //  `type` reaches the engine as the distortion's own type control
+    //  (synthesis/modules/distortion_module.cpp:35-41), so the six indices here
+    //  are vital's order and not a renumbering.
+    // ---- the comb (FLAN) and the phaser (PHAS) -------------------------------
+    //
+    // Both draw the shader's own curve through filterdraw::combResponseDb /
+    // phaserResponseDb, on the shader's own axes - and that is worth saying out
+    // loud, because both axes differ from every other picture on this page.
+    // Vertically: -30..+20 dB (shaders.cpp:51-52), not the page's -48..+24.
+    // Horizontally: position.x, an axis the shader slides rather than a
+    // frequency, so each class below writes out how a pixel becomes that x.
+    //
+    // Three of the flanger's four uniforms are constants, because vital's own
+    // setupFilterState hardcodes midi_cutoff 0 and pass_blend 1 and leaves
+    // style 0 (flanger_section.cpp:131-136); on those, the comb filter's
+    // setupFilter gives low gain 1, high gain 1 and cutoffs 0 and -48 midi
+    // notes (comb_filter.cpp:142-199, kNotesPerOctave 12). So FEEDBACK is the
+    // only thing that moves the comb's shape and the delay frequency is the
+    // only thing that moves it sideways - which is exactly what the two knobs
+    // beside the picture would suggest.
+    class FxCombView : public EngineView
+    {
+    public:
+        FxCombView (ErraSynthAudioProcessor& proc, Accent accent)
+            : EngineView (proc, accent)
+        {
+            setCaptionVisible (false);
+            setTooltip ("The comb the flanger makes, from its own feedback and delay frequency");
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxcomb  feedback " + juce::String (s.feedback, 4)
+                                + "  resonance " + juce::String (s.resonance, 4)
+                                + "  mix " + juce::String (s.mix, 3)
+                                + "  delay_hz " + juce::String (s.delayHz, 2)
+                                + "  midi " + juce::String (s.delayMidi, 3)
+                                + "  running " + juce::String (s.running ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            // flanger_section.cpp:181-189, solved for the shader's x. vital
+            // draws point i at 3W*i/(N-1) + offset with the vertex reading
+            // 6*i/(N-1) - 4, and offset = midi*(W/128) - 1.5W:
+            //
+            //     shaderX(p) = 2p/W - midi/64 - 1
+            const double midi = shown_.delayMidi;
+            auto shaderX = [&] (double p) { return 2.0 * p / (double) r.getWidth() - midi / 64.0 - 1.0; };
+
+            juce::Path p;
+            const int steps = juce::jmax (32, (int) r.getWidth());
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double px = (double) i / (double) steps * (double) r.getWidth();
+                const double db = filterdraw::combResponseDb (
+                    shaderX (px), 0.5, 0.0, shown_.resonance, 1.0, shown_.mix,
+                    1.0, 1.0, 0.0, -48.0);
+                const float x = r.getX() + (float) px;
+                const float y = fxview::yForShaderDb (r, db);
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+
+            g.setColour (accent_.base.withAlpha (shown_.running ? 0.95f : 0.45f));
+            g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+
+            fxview::drawShaderGrid (g, r);
+
+            // Last, so it sits over the grid. These two views used to say the
+            // bypass in dimming alone - the curve drops to 45% and the grid
+            // stays - which on a comb's flat line is the same picture as "depth
+            // turned down". The word is the same word the other eight pictures
+            // use, at the same size.
+            if (! shown_.running)
+                fxview::drawBypassed (g, r);
+        }
+
+    private:
+        struct Settings
+        {
+            float feedback = 0.0f, resonance = 0.0f, mix = 1.0f, delayHz = 0.0f, delayMidi = 0.0f;
+            bool running = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (feedback, o.feedback) && near (resonance, o.resonance)
+                    && near (mix, o.mix) && near (delayMidi, o.delayMidi)
+                    && running == o.running;
+            }
+        };
+
+        static constexpr float kMidi0Hz = 8.175798915643707f;
+
+        static float midiForHz (float hz)
+        {
+            return 12.0f * std::log2 (juce::jmax (1.0e-3f, hz) / kMidi0Hz);
+        }
+
+        Settings read() const
+        {
+            Settings s;
+            s.running = fxview::running (proc_, "flanger_");
+            s.feedback = fxview::liveValue (proc_, "flanger_", "flanger_feedback");
+            s.mix = juce::jlimit (0.0f, 1.0f,
+                                  fxview::liveValue (proc_, "flanger_", "flanger_dry_wet"));
+            s.delayHz = fxview::statusValue (proc_, "flanger_delay_frequency");
+
+            // comb_filter.cpp:144-148 with kMaxFeedback 1. The sqrt is the
+            // engine's own normalisation, not a fudge: it is what makes the
+            // drawn notch depth match the audible one.
+            const float percent = juce::jlimit (0.0f, 1.0f, s.feedback * 0.5f + 0.5f);
+            float fb = -1.0f + percent * 2.0f;
+            fb /= std::sqrt (std::abs (fb) + 0.00001f);
+            s.resonance = juce::jlimit (-0.99f, 0.99f, fb);
+            s.delayMidi = midiForHz (s.delayHz);
+            return s;
+        }
+
+        Settings shown_;
+    };
+
+    // The phaser's picture is the other way round: its four shaping numbers all
+    // come from parameters (phaser_filter.cpp:59-73 is four lines of them), and
+    // its horizontal position is the phaser's own cutoff, which the engine
+    // publishes as a midi note. Its style is not a parameter of the effect, so
+    // vital reads it as the default 0 - which is k12Db, which is db24 = 0.
+    class FxPhaserView : public EngineView
+    {
+    public:
+        FxPhaserView (ErraSynthAudioProcessor& proc, Accent accent)
+            : EngineView (proc, accent)
+        {
+            setCaptionVisible (false);
+            setTooltip ("The all-pass notches the phaser makes, from its own frequency and feedback");
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxphas  cutoff_note " + juce::String (s.cutoffNote, 3)
+                                + "  resonance " + juce::String (s.resonance, 4)
+                                + "  peak1 " + juce::String (s.peak1, 3)
+                                + "  peak3 " + juce::String (s.peak3, 3)
+                                + "  peak5 " + juce::String (s.peak5, 3)
+                                + "  mix " + juce::String (s.mix, 3)
+                                + "  running " + juce::String (s.running ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            // This one needs no solving: vital's line_data_ x is 2t-1 over the
+            // whole width (phaser_section.cpp:50), so the shader's x is just the
+            // plot's own -1..1.
+            juce::Path p;
+            const int steps = juce::jmax (32, (int) r.getWidth());
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = (double) i / (double) steps;
+                const double db = filterdraw::phaserResponseDb (
+                    2.0 * t - 1.0, shown_.cutoffNote, shown_.resonance, 0.0,
+                    shown_.peak1, shown_.peak3, shown_.peak5, shown_.mix);
+                const float x = r.getX() + (float) (t * (double) r.getWidth());
+                const float y = fxview::yForShaderDb (r, db);
+                if (i == 0)
+                    p.startNewSubPath (x, y);
+                else
+                    p.lineTo (x, y);
+            }
+
+            g.setColour (accent_.base.withAlpha (shown_.running ? 0.95f : 0.45f));
+            g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+
+            fxview::drawShaderGrid (g, r);
+
+            // Last, so it sits over the grid. These two views used to say the
+            // bypass in dimming alone - the curve drops to 45% and the grid
+            // stays - which on a comb's flat line is the same picture as "depth
+            // turned down". The word is the same word the other eight pictures
+            // use, at the same size.
+            if (! shown_.running)
+                fxview::drawBypassed (g, r);
+        }
+
+    private:
+        struct Settings
+        {
+            float cutoffNote = 0.0f, resonance = 0.0f, mix = 1.0f;
+            float peak1 = 1.0f, peak3 = 0.0f, peak5 = 0.0f;
+            bool running = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-3f; };
+                return near (cutoffNote, o.cutoffNote) && near (resonance, o.resonance)
+                    && near (mix, o.mix) && near (peak1, o.peak1)
+                    && near (peak5, o.peak5) && running == o.running;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            s.running = fxview::running (proc_, "phaser_");
+            // The status output is already a midi note - vital assigns it
+            // straight into FilterState::midi_cutoff (phaser_section.cpp:139).
+            s.cutoffNote = juce::jlimit (0.0f, 136.0f, fxview::statusValue (proc_, "phaser_cutoff"));
+            s.resonance = juce::jlimit (0.0f, 1.0f,
+                                        fxview::liveValue (proc_, "phaser_", "phaser_feedback"));
+            s.mix = juce::jlimit (0.0f, 1.0f,
+                                  fxview::liveValue (proc_, "phaser_", "phaser_dry_wet"));
+
+            const float blend = juce::jlimit (0.0f, 2.0f,
+                                              fxview::liveValue (proc_, "phaser_", "phaser_blend"));
+            s.peak1 = juce::jlimit (0.0f, 1.0f, -blend + 1.0f);
+            s.peak5 = juce::jlimit (0.0f, 1.0f, blend - 1.0f);
+            s.peak3 = 1.0f - s.peak1 - s.peak5;
+            return s;
+        }
+
+        Settings shown_;
+    };
+
+    // ---- SHIFT: the two channels' offsets -----------------------------------
+    //
+    //  A frequency shifter is not a pitch shifter, and the difference is the
+    //  whole sound: it adds a constant number of *hertz*, so a 100Hz partial
+    //  moves as far as a 5kHz one and the result stops being harmonic. What the
+    //  knobs beside this picture then decide is how the two channels differ - and
+    //  that is something a picture can say exactly, because the engine's own code
+    //  for it is five lines (frequency_shifter.cpp:248-259):
+    //
+    //    amount   = shift_hz                          (the signed offset)
+    //    mirrored = amount * (1 - 2 * width)
+    //    swapped  = direction > 0.5
+    //    left_hz  = swapped ? mirrored : amount
+    //    right_hz = swapped ? amount   : mirrored
+    //
+    //  So `width` is NOT a stereo width. It pulls one channel's offset from
+    //  +shift_hz, *through zero*, to -shift_hz - the exact mirror. That is why
+    //  this is drawn as two signed offsets against a common zero rather than as
+    //  the textbook L/R spread bar a "width" knob usually gets: the textbook
+    //  picture would be wrong, and wrong in the way that matters, because at
+    //  width 0.5 the channel is not "narrow" - it is *unshifted*. A bar drawn
+    //  from zero to the value says both of those things at once, since its length
+    //  is the amount and its side is the sign.
+    //
+    //  One horizontal axis, two lanes: aligned at width 0, the lower bar at zero
+    //  at width 0.5, and mirrored at width 1. The mirror is a tick, because
+    //  nothing is ever *at* it unless width is 1 - it is there to be read towards.
+    class FxShiftView : public EngineView
+    {
+    public:
+        FxShiftView (ErraSynthAudioProcessor& proc, Accent accent, const std::string& gatePrefix)
+            : EngineView (proc, accent), gatePrefix_ (gatePrefix)
+        {
+            setCaptionVisible (false);
+            syncFromEngine();
+        }
+
+        // Across is the shift, because the horizontal axis *is* the shift
+        // parameter: a bar moves exactly as far as one unit of the knob. Down is
+        // the width - the only other knob this picture is about, and the one
+        // whose effect the vertical gap between the lanes shows.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Drag across for the shift, up and down for the width",
+                               "The two channels' shift offsets, against a common zero and the "
+                               "mirror the width pulls towards");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
+                return;
+
+            const fxdrag::Axes ax { gatePrefix_ + "shift", gatePrefix_ + "width" };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
+                return;
+
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxshift  span " + juce::String (s.span, 4)
+                                + "  width " + juce::String (s.width, 4)
+                                + "  full " + juce::String (s.fullHz, 3)
+                                + "  swapped " + juce::String (s.swapped ? 1 : 0)
+                                + "  leftHz " + juce::String (leftHz (s), 2)
+                                + "  rightHz " + juce::String (rightHz (s), 2)
+                                + "  running " + juce::String (s.running ? 1 : 0)
+                                + "  plot " + juce::String ((int) plot_.getX()) + " "
+                                + juce::String ((int) plot_.getY()) + " "
+                                + juce::String ((int) plot_.getWidth()) + " "
+                                + juce::String ((int) plot_.getHeight()));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 60.0f || r.getHeight() < 24.0f)
+                return;
+
+            // Before anything is carved off: `with*` returns a new rectangle but
+            // `removeFrom*` eats the one it is called on, so by the time the
+            // word is drawn below this `r` is the 11px strip left of the readout
+            // column (89 - 78 on the card) and eight capitals have nowhere to
+            // go - the size below is derived from the box, so a tiny box gives a
+            // font at the 9px floor and a word far too wide for it, i.e. nothing.
+            // Keeping a copy is the whole fix; the comment at the call site
+            // saying "centred on the whole rect" was true of the intent and
+            // false of the code.
+            const auto whole = r;
+
+            // The readout column is taken off the axis rather than drawn over it:
+            // a bar that runs under its own number is a bar whose length cannot
+            // be judged, and judging the length is the whole picture.
+            constexpr float kReadoutW = 78.0f;
+            auto axis = r.withTrimmedRight (kReadoutW);
+            auto readout = r.removeFromRight (kReadoutW).reduced (5.0f, 0.0f);
+
+            const float zeroX = axis.getCentreX();
+            const float halfW = juce::jmax (1.0f, axis.getWidth() * 0.5f - 2.0f);
+            auto xFor = [&] (float n)
+            {
+                return zeroX + juce::jlimit (-1.0f, 1.0f, n) * halfW;
+            };
+
+            const float laneL = axis.getY() + axis.getHeight() * 0.30f;
+            const float laneR = axis.getY() + axis.getHeight() * 0.72f;
+            const float barH = juce::jlimit (4.0f, 11.0f, axis.getHeight() * 0.17f);
+            const float alpha = shown_.running ? 1.0f : 0.42f;
+
+            // The grid every picture on this band draws: full scale at the two
+            // ends, and zero. Zero is the bright one - it is the line the whole
+            // reading is against.
+            g.setColour (osui::kBody.withAlpha (0.18f));
+            g.drawVerticalLine ((int) xFor (-1.0f), axis.getY(), axis.getBottom());
+            g.drawVerticalLine ((int) xFor ( 1.0f), axis.getY(), axis.getBottom());
+            g.setColour (osui::kBodyText.withAlpha (0.34f));
+            g.drawVerticalLine ((int) zeroX, axis.getY(), axis.getBottom());
+
+            // The mirror, and what the width pulls towards. Drawn even at width 0
+            // - it is the destination, not the current value - but only when
+            // there is a shift to mirror, since at zero it is the zero line.
+            if (std::abs (shown_.span) > 1.0e-3f)
+            {
+                g.setColour (osui::kBodyText.withAlpha (0.28f));
+                g.drawVerticalLine ((int) xFor (-shown_.span), axis.getY(), axis.getBottom());
+            }
+
+            const float value = shown_.span;                        // one channel, before the swap
+            const float pulled = value * (1.0f - 2.0f * shown_.width);
+            const float leftN = shown_.swapped ? pulled : value;
+            const float rightN = shown_.swapped ? value : pulled;
+
+            drawLane (g, axis, zeroX, laneL, barH, xFor (leftN), accent_.base, alpha,
+                      "L", readout, readout.getY(), leftHz (shown_));
+            drawLane (g, axis, zeroX, laneR, barH, xFor (rightN), accent_.tip, alpha,
+                      "R", readout, readout.getBottom() - 13, rightHz (shown_));
+
+            // What "the two channels are the same" looks like. With width 0 the
+            // bars are one bar, and saying so beats leaving the reader to notice
+            // that the two lanes happen to agree.
+            if (std::abs (leftN - rightN) < 1.0e-3f && std::abs (value) > 1.0e-3f)
+            {
+                g.setColour (osui::kOffText.withAlpha (alpha));
+                g.setFont (osui::labelFont (8.5f));
+                g.drawText ("both channels", axis.toNearestInt(),
+                            juce::Justification::centredTop, false);
+            }
+
+            // Centred on the whole rect rather than on the axis: the axis is the
+            // narrow strip left of the 78px readout column, and a word put there
+            // is squeezed to nothing - which is what `r` has become by now, the
+            // reason this passes `whole`. At the middle of the rect it lands
+            // between the two lanes (30% and 72% of the height) and therefore
+            // touches neither the bars nor the two readouts.
+            if (! shown_.running)
+                fxview::drawBypassed (g, whole);
+        }
+
+    private:
+        struct Settings
+        {
+            // The shift parameter itself, -1..1. It is also the full-scale
+            // fraction, which is why no conversion is needed to place a bar.
+            float span = 0.0f;
+            float width = 0.0f;
+            float fullHz = 1024.0f;      // 2 ^ range, for the readouts only
+            bool swapped = false;
+            bool running = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-4f; };
+                return near (span, o.span) && near (width, o.width)
+                    && near (fullHz, o.fullHz) && swapped == o.swapped
+                    && running == o.running;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            s.running = fxview::running (proc_, gatePrefix_);
+            s.span = juce::jlimit (-1.0f, 1.0f,
+                                   fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "shift"));
+            s.width = juce::jlimit (0.0f, 1.0f,
+                                    fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "width"));
+            // `range` is stored as log2(hz), not hz - synth_parameters.cpp:192 has
+            // it at -3.321928..14.287712, which is 0.1Hz to 20kHz.
+            const float range = juce::jlimit (-3.321928f, 14.287712f,
+                                              fxview::liveValue (proc_, gatePrefix_,
+                                                                 gatePrefix_ + "range"));
+            s.fullHz = std::pow (2.0f, range);
+            s.swapped = fxview::liveValue (proc_, gatePrefix_,
+                                           gatePrefix_ + "direction") > 0.5f;
+            return s;
+        }
+
+        static float leftHz (const Settings& s)
+        {
+            return (s.swapped ? s.span * (1.0f - 2.0f * s.width) : s.span) * s.fullHz;
+        }
+
+        static float rightHz (const Settings& s)
+        {
+            return (s.swapped ? s.span : s.span * (1.0f - 2.0f * s.width)) * s.fullHz;
+        }
+
+        // Hz to a short string. Not fxview::hzText(): that one rounds to whole
+        // hertz, and this effect's range starts at a tenth of one - so a knob
+        // turned to the bottom would read "0 Hz" rather than "0.1 Hz".
+        static juce::String hzLabel (float hz)
+        {
+            const float a = std::abs (hz);
+            const juce::String sign = hz < -5.0e-3f ? "-" : (hz > 5.0e-3f ? "+" : " ");
+            if (a >= 1000.0f)  return sign + juce::String (a / 1000.0f, 2) + " kHz";
+            if (a >= 10.0f)    return sign + juce::String (a, 0) + " Hz";
+            if (a >= 0.5f)     return sign + juce::String (a, 1) + " Hz";
+            return sign + juce::String (a, 2) + " Hz";
+        }
+
+        static void drawLane (juce::Graphics& g, juce::Rectangle<float> lane, float zeroX,
+                              float laneY, float barH, float x, juce::Colour colour, float alpha,
+                              const juce::String& tag, juce::Rectangle<float> readout, float textY,
+                              float hz)
+        {
+            const float top = laneY - barH * 0.5f;
+
+            // The lane's own track, full width, so an empty lane reads as "this
+            // channel is at zero" rather than as a row that failed to draw.
+            g.setColour (osui::kBody.withAlpha (0.10f * alpha));
+            g.fillRoundedRectangle (lane.getX(), top, lane.getWidth(), barH, barH * 0.5f);
+
+            const float from = juce::jmin (zeroX, x);
+            const float to   = juce::jmax (zeroX, x);
+            g.setColour (colour.withAlpha (0.85f * alpha));
+            g.fillRoundedRectangle (from, top, juce::jmax (barH, to - from), barH, barH * 0.5f);
+
+            // The cap, so a value of zero is a mark at the centre instead of a
+            // lane with nothing in it.
+            const float capW = 3.0f;
+            g.setColour (colour.withAlpha (alpha));
+            g.fillRoundedRectangle (x - capW * 0.5f, top - 1.0f, capW, barH + 2.0f, 1.0f);
+
+            g.setColour (osui::kBodyText.withAlpha (0.85f * alpha));
+            g.setFont (osui::labelFont (9.5f));
+            g.drawText (tag + "  " + hzLabel (hz),
+                        juce::Rectangle<float> (readout.getX(), textY, readout.getWidth(), 13.0f)
+                            .toNearestInt(),
+                        juce::Justification::centredLeft, false);
+        }
+
+        std::string gatePrefix_;
+        Settings shown_;
+        fxdrag::Pull pull_;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FxShiftView)
+    };
+
+    class FxDistortionView : public EngineView
+    {
+    public:
+        FxDistortionView (ErraSynthAudioProcessor& proc, Accent accent,
+                          const std::string& gatePrefix)
+            : EngineView (proc, accent), gatePrefix_ (gatePrefix)
+        {
+            setCaptionVisible (false);
+            setTooltip ("What this distortion does to a wave, from its own settings");
+            syncFromEngine();
+        }
+
+        // One axis, and it is neither of the plot's: both of those are the wave.
+        // Naming the across axis and leaving the other empty is how fxdrag is
+        // told there is only one, and up-and-down is the drive because that is
+        // the gesture vital puts here.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Curve shape - drag up and down for the drive",
+                               "What this distortion does to a wave, from its own settings");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
+                return;
+
+            const fxdrag::Axes ax { {}, gatePrefix_ + "drive" };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
+                return;
+
+            syncFromEngine();
+
+            if (moddrag::traceEnabled())
+            {
+                const float w = juce::jmax (1.0f, plot_.getWidth());
+                const float h = juce::jmax (1.0f, plot_.getHeight());
+                moddrag::trace ("shapedrag  " + juce::String (gatePrefix_)
+                                + "  dx " + juce::String (delta.x)
+                                + "  dy " + juce::String (delta.y)
+                                + "  w " + juce::String ((int) w)
+                                + "  h " + juce::String ((int) h)
+                                + "  drive " + juce::String (engineRawValue (proc_, gatePrefix_ + "drive"), 2));
+            }
+        }
+
+        void syncFromEngine() override
+        {
+            const Settings s = read();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxshape  " + juce::String (gatePrefix_)
+                                + "  type " + juce::String (s.type)
+                                + "  driveDb " + juce::String (s.driveDb, 2)
+                                + "  on " + juce::String (s.on ? 1 : 0));
+
+            if (s.sameAs (shown_))
+                return;
+            shown_ = s;
+            repaint();
+        }
+
+    protected:
+        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
+        {
+            if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
+                return;
+
+            // These axes are the wave, not the spectrum, so this picture does not
+            // use fxview's frequency window: the input runs the full width from
+            // -1 to +1 and the output the full height. The identity line down the
+            // middle is what the shaper is read against.
+            const float midY = r.getCentreY();
+            const double scale = (double) r.getHeight() * 0.5 * 0.92;
+            auto outY = [&] (double out) { return midY - (float) (out * scale); };
+
+            g.setColour (osui::kBody.withAlpha (0.18f));
+            g.drawVerticalLine ((int) r.getCentreX(), r.getY(), r.getBottom());
+            g.setColour (osui::kBody.withAlpha (0.30f));
+            g.drawHorizontalLine ((int) midY, r.getX(), r.getRight());
+
+            const int type = shown_.type;
+            const double drive = driveFor (type, (double) shown_.driveDb);
+            const int steps = juce::jmax (32, (int) r.getWidth());
+
+            juce::Path p, identity;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double t = (double) i / (double) steps;
+                const double in = t * 2.0 - 1.0;
+                const float x = r.getX() + (float) (t * (double) r.getWidth());
+
+                // Clamped into the window: two of the six shapers can leave it at
+                // extreme drive, and a curve drawn off the top of the picture is
+                // a curve the reader cannot finish.
+                const float y = outY (juce::jlimit (-1.0, 1.0, shape (type, in, drive)));
+
+                if (i == 0)
+                {
+                    p.startNewSubPath (x, y);
+                    identity.startNewSubPath (x, outY (in));
+                }
+                else
+                {
+                    p.lineTo (x, y);
+                    identity.lineTo (x, outY (in));
+                }
+            }
+
+            g.setColour (osui::kBody.withAlpha (0.22f));
+            g.strokePath (identity, juce::PathStrokeType (1.0f));
+
+            if (! shown_.on)
+            {
+                fxview::drawBypassed (g, r);
+                g.setColour (accent_.base.withAlpha (0.75f));
+                g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                            juce::PathStrokeType::rounded));
+                return;
+            }
+
+            // Filled back to the identity rather than to the floor: a transfer
+            // curve is read as how far the wave has been bent away from the line
+            // it went in on, so that is what the area between them means.
+            juce::Path filled (p);
+            for (int i = steps; i >= 0; --i)
+            {
+                const double t = (double) i / (double) steps;
+                filled.lineTo (r.getX() + (float) (t * (double) r.getWidth()),
+                               outY (t * 2.0 - 1.0));
+            }
+            filled.closeSubPath();
+
+            g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
+            g.fillPath (filled);
+            g.setColour (accent_.base.withAlpha (0.28f));
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+            g.setColour (accent_.base);
+            g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
+
+            // The shaper's name and the drive, so the shape on screen can be
+            // checked against the two numbers it came from without a second trip
+            // to the grid. The names are vital's own (distortion.h:46-53); the
+            // parameter table carries no list for this enum, so the grid beside
+            // this picture shows the index.
+            g.setColour (osui::kOffText.withAlpha (0.9f));
+            g.setFont (osui::labelFont (10.0f));
+            g.drawText (typeName (type) + "   " + juce::String (shown_.driveDb, 1) + " dB",
+                        r.reduced (4.0f, 2.0f), juce::Justification::topLeft, false);
+        }
+
+    private:
+        struct Settings
+        {
+            float driveDb = 0.0f;
+            int type = 0;
+            bool on = true;
+
+            bool sameAs (const Settings& o) const
+            {
+                return std::abs (driveDb - o.driveDb) < 1.0e-3f && type == o.type && on == o.on;
+            }
+        };
+
+        Settings read() const
+        {
+            Settings s;
+            s.driveDb = fxview::liveValue (proc_, gatePrefix_, gatePrefix_ + "drive");
+            s.type    = juce::roundToInt (engineRawValue (proc_, gatePrefix_ + "type"));
+            s.on      = fxview::running (proc_, gatePrefix_);
+            return s;
+        }
+
+        static juce::String typeName (int type)
+        {
+            static const char* const names[] = { "Soft Clip", "Hard Clip", "Linear Fold",
+                                                 "Sine Fold", "Bit Crush", "Down Sample" };
+            if (type >= 0 && type < (int) (sizeof (names) / sizeof (names[0])))
+                return names[type];
+            return "Distortion";
+        }
+
+        // vital's utils::mod (poly_utils.h:541): the positive fractional part,
+        // which is what makes the two fold shapes repeat the way they do.
+        static double mod1 (double v) { return v - std::floor (v); }
+
+        // vital::Distortion::getDriveValue (distortion.h:76-85) - the knob's dB
+        // turned into whatever the shaper below measures its drive in.
+        static double driveFor (int type, double db)
+        {
+            const double kMinDrive = -30.0, kMaxDrive = 30.0;
+            const double kPeriodScale = 1.0 / 88200.0;
+            const double kMinMult = 32.0 / 2147483647.0;
+            const double clamped = juce::jlimit (kMinDrive, kMaxDrive, db);
+            const double travel = juce::jmax (0.0, clamped - kMinDrive) / (kMaxDrive - kMinDrive);
+
+            if (type == 4)                       // bit crush: travel squared, as a step size
+                return juce::jlimit (kMinMult, 1.0, travel * travel);
+
+            if (type == 5)                       // downsample: the same travel inverted
+            {
+                const double inv = 1.0 / juce::jlimit (kMinMult, 1.0, (1.0 - travel) * (1.0 - travel));
+                return juce::jmax (inv * 0.99, 1.0) * kPeriodScale;
+            }
+
+            return std::pow (10.0, clamped / 20.0);      // the other four: plain dB
+        }
+
+        // vital::Distortion::getDrivenValue (distortion.cpp:78-93), in its own
+        // order. `drive` is what driveFor above returned, which is why the last
+        // two divide by it rather than multiply.
+        static double shape (int type, double value, double drive)
+        {
+            switch (type)
+            {
+                case 0:  return std::tanh (value * drive);
+                case 1:  return juce::jlimit (-1.0, 1.0, value * drive);
+                case 2:
+                {
+                    const double range = mod1 (value * drive * 0.25 + 0.75);
+                    return std::abs (range * -4.0 + 2.0) - 1.0;
+                }
+                case 3:
+                    return std::sin (juce::MathConstants<double>::twoPi
+                                     * mod1 (value * drive * -0.25 + 0.5));
+                case 4:
+                    return std::floor (value / drive + 0.5) * drive;
+                case 5:
+                {
+                    const double period = 1.001 - 1.0 / 88200.0 / drive;
+                    return std::floor (value / period + 0.5) * period;
+                }
+                default: return value;
+            }
+        }
+
+        std::string gatePrefix_;
+        Settings shown_;
+        fxdrag::Pull pull_;
     };
 
     // ---- ANALYSIS: the output, as it is happening ---------------------------

@@ -8,6 +8,7 @@
 #include <vector>
 #include "ModDrag.h"
 #include "ErraSynthTheme.h"
+#include "NeuStyle.h"
 #include "PanelLayouts.h"
 #include "ParamPanel.h"
 #include "PluginProcessor.h"
@@ -103,7 +104,7 @@ namespace osui
         struct Family
         {
             juce::String title;
-            juce::Colour colour;
+            ostheme::ThemeColour colour;
             std::vector<std::string> members;
         };
 
@@ -116,7 +117,7 @@ namespace osui
                            public juce::SettableTooltipClient
         {
         public:
-            SourceChip (std::string source, juce::String label, juce::Colour accent)
+            SourceChip (std::string source, juce::String label, ostheme::ThemeColour accent)
                 : source_ (std::move (source)), label_ (std::move (label)), accent_ (accent)
             {
                 setMouseCursor (juce::MouseCursor::DraggingHandCursor);
@@ -196,7 +197,7 @@ namespace osui
         protected:
             std::string source_;
             juce::String label_;
-            juce::Colour accent_;
+            ostheme::ThemeColour accent_;
             int count_ = 0;
             bool selected_ = false;
 
@@ -217,14 +218,35 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
                 const bool used = count_ > 0;
+                const bool neuOn = neu::on();
 
-                g.setColour (selected_ ? accent_.withAlpha (0.88f)
-                                       : osui::kTextBg.withAlpha (used ? 0.95f : 0.62f));
-                g.fillRoundedRectangle (r, 3.0f);
+                // The selected member keeps its family's colour in both skins.
+                // What changes in neu is what that colour *is*: a surface stand-
+                // ing proud of the block rather than a box painted onto it, with
+                // the unselected ones as grooves. Which is also the reading the
+                // strip wants, because "which member am I looking at" is the one
+                // question it is answering.
+                if (neuOn)
+                {
+                    if (selected_)
+                        neu::raised (g, r, 3.0f, accent_.withAlpha (0.92f), 0.45f);
+                    else
+                        neu::inset (g, r, 3.0f, osui::kTextBg.withAlpha (used ? 0.90f : 0.55f), 0.35f);
+                }
+                else
+                {
+                    g.setColour (selected_ ? accent_.withAlpha (0.88f)
+                                           : osui::kTextBg.withAlpha (used ? 0.95f : 0.62f));
+                    g.fillRoundedRectangle (r, 3.0f);
+                }
 
-                g.setColour (selected_ ? juce::Colours::black.withAlpha (0.85f)
+                // A raised accent needs light text on it; a flat accent box has
+                // always taken dark text. Same family of colours, opposite ends.
+                g.setColour (selected_ ? (neuOn ? juce::Colours::white.withAlpha (0.96f)
+                                                 : juce::Colours::black.withAlpha (0.85f))
                                        : osui::kBodyText.withAlpha (used ? 1.0f : 0.62f));
                 g.setFont (juce::FontOptions (10.0f, selected_ ? juce::Font::bold : juce::Font::plain));
                 g.drawText (label_, getLocalBounds(), juce::Justification::centred, false);
@@ -251,7 +273,7 @@ namespace osui
         {
         public:
             FamilyChip (ErraSynthAudioProcessor& proc, std::string source, juce::String label,
-                        juce::Colour accent, bool withKnob)
+                        ostheme::ThemeColour accent, bool withKnob)
                 : SourceChip (std::move (source), std::move (label), accent)
             {
                 if (! withKnob || osui::viewsDisabled())
@@ -276,18 +298,41 @@ namespace osui
 
             void paint (juce::Graphics& g) override
             {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
                 auto r = getLocalBounds().toFloat().reduced (0.5f);
                 const bool used = count_ > 0;
+                const bool neuOn = neu::on();
 
-                g.setColour (osui::kTextBg.withAlpha (used ? 0.95f : 0.7f));
-                g.fillRoundedRectangle (r, 3.0f);
+                if (neuOn)
+                {
+                    // A chip is draggable, so it is raised - a groove would say
+                    // "something goes in here", and what goes in here is a
+                    // modulation drag coming *out*.
+                    neu::raised (g, r, 3.0f, osui::kTextBg.withAlpha (used ? 0.95f : 0.72f), 0.5f);
+                }
+                else
+                {
+                    g.setColour (osui::kTextBg.withAlpha (used ? 0.95f : 0.7f));
+                    g.fillRoundedRectangle (r, 3.0f);
 
-                g.setColour (accent_.withAlpha (used ? 0.9f : 0.3f));
-                g.fillRoundedRectangle (r.withWidth (2.0f), 1.0f);
+                    g.setColour (accent_.withAlpha (used ? 0.9f : 0.3f));
+                    g.fillRoundedRectangle (r.withWidth (2.0f), 1.0f);
+                }
+
+                // In use is said with a dot in neu and with the flat skin's 2px
+                // left stripe before it. The stripe cannot survive here - a
+                // stripe along an edge is a border, and this skin has no borders
+                // - so the family's colour becomes a mark beside the name, which
+                // is also the shape the reference gives a section's identity.
+                if (neuOn)
+                {
+                    g.setColour (accent_.withAlpha (used ? 0.95f : 0.38f));
+                    g.fillEllipse (r.getX() + 4.0f, r.getCentreY() - 2.5f, 5.0f, 5.0f);
+                }
 
                 g.setColour (osui::kBodyText.withAlpha (used ? 1.0f : 0.7f));
                 g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
-                auto text = getLocalBounds().withTrimmedLeft (6);
+                auto text = getLocalBounds().withTrimmedLeft (neuOn ? 12 : 6);
                 if (knob_ != nullptr)
                     text = text.withTrimmedRight (32);
                 else if (used)

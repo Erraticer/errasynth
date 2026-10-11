@@ -5,18 +5,30 @@
 # script or the tree and regenerate. The DSP, parameter and load/save changes
 # are marked in place with an "OpenSynth fork patch" comment, so
 #   grep -rn "OpenSynth fork patch" <tree>/src
-# lists them. Two kinds of change it does not list, and neither is an accident:
+# lists them. Three kinds of change it does not list:
 #
-#   - src/synthesis/effects/frequency_shifter.* and the matching module are new
-#     files, so the whole file is the fork's.
-#   - src/interface/** is patched mechanically so that the *unmodified* vital
-#     editor still compiles against JUCE 8 (removed Font::getGlyphPositions,
-#     glBindBufferBase moving to juce::gl, virtual override drift). ErraSynth
-#     never draws that editor - it has its own - so those hunks are dead code
-#     kept alive only to keep the build green, and they are left unmarked.
+#   - src/synthesis/effects/frequency_shifter.*, src/synthesis/modules/
+#     user_module_rack.* and src/interface/editor_sections/sample_interface.*
+#     are new files, so the whole file is the fork's.
+#   - the *unmarked* src/interface/** hunks are mechanical: the unmodified vital
+#     editor has to keep compiling against JUCE 8 (removed
+#     Font::getGlyphPositions, glBindBufferBase moving to juce::gl, virtual
+#     override drift). Those are dead code kept alive only to keep the build
+#     green, and they are deliberately left unmarked.
 #
 # Which means the authoritative list of what this patch touches is the one the
 # script prints while generating it, not a grep. See "-- unmarked" there.
+#
+# One thing *is* worth stating twice, because it used to be the opposite:
+#
+#   src/interface/** is not inert any more. Its marked hunks are real
+#   behaviour. Most of them only run in the vital-panel build
+#   (ERRA_SYNTH_OFFICIAL_UI=ON), but open_gl_component.cpp is on the live path
+#   of ErraSynth's *own* editor - it hosts vital's WavetableEditSection
+#   (Source/ui/WavetableEditorOverlay.h), where no FullInterface sits above the
+#   section, so the render anchor has to come from the OpenGL context instead.
+#   Do not re-add the "ErraSynth never draws that editor" line; it is no longer
+#   true and never was for this file.
 
 --- a/src/common/load_save.cpp
 +++ b/src/common/load_save.cpp
@@ -105,6 +117,61 @@
      data = updateFromOldVersion(data);
    
    json settings = data["settings"];
+@@ -1129,7 +1183,12 @@
+ File LoadSave::getConfigFile() {
+ #if defined(JUCE_DATA_STRUCTURES_H_INCLUDED)
+   PropertiesFile::Options config_options;
+-  config_options.applicationName = "Vial";
++  // "ErraSynth" and not "Vial": the fork's global rename of the upstream
++  // "Vital" strings left a nonsense spelling behind, and applicationName is
++  // what names the file (folderName only names the folder). It has to match
++  // the ErraSynth.settings the application properties already write into the
++  // same directory, or one product would own two spellings of its own name.
++  config_options.applicationName = "ErraSynth";
+   config_options.osxLibrarySubFolder = "Application Support";
+   config_options.filenameSuffix = "config";
+ 
+@@ -1165,7 +1224,7 @@
+ File LoadSave::getFavoritesFile() {
+ #if defined(JUCE_DATA_STRUCTURES_H_INCLUDED)
+   PropertiesFile::Options config_options;
+-  config_options.applicationName = "Vial";
++  config_options.applicationName = "ErraSynth";   // see getConfigFile()
+   config_options.osxLibrarySubFolder = "Application Support";
+   config_options.filenameSuffix = "favorites";
+ 
+@@ -1184,7 +1243,7 @@
+ File LoadSave::getDefaultSkin() {
+ #if defined(JUCE_DATA_STRUCTURES_H_INCLUDED)
+   PropertiesFile::Options config_options;
+-  config_options.applicationName = "Vial";
++  config_options.applicationName = "ErraSynth";   // see getConfigFile()
+   config_options.osxLibrarySubFolder = "Application Support";
+   config_options.filenameSuffix = "skin";
+ 
+@@ -1745,14 +1804,19 @@
+   String xdg_data_home = SystemStats::getEnvironmentVariable ("XDG_DATA_HOME", {});
+ 
+   if (!xdg_data_home.trim().isEmpty())
+-    directory = File(xdg_data_home).getChildFile("vial");
++    directory = File(xdg_data_home).getChildFile("errasynth");
+ 
+ #elif defined(__APPLE__)
+   File home_directory = File::getSpecialLocation(File::userHomeDirectory);
+-  File directory = home_directory.getChildFile("Music").getChildFile("Vial");
++  File directory = home_directory.getChildFile("Music").getChildFile("ErraSynth");
+ #else
++  // Deliberately the same folder the host's own content tree uses
++  // (ErraSynthAudioProcessor::erraSynthContentDir()): presets, wavetables,
++  // samples and skins live in Documents/ErraSynth/*, and pointing the engine's
++  // data directory at "Vial" - the fork's half-applied rename - meant the two
++  // halves of the product disagreed about where the user's files are.
+   File documents_dir = File::getSpecialLocation(File::userDocumentsDirectory);
+-  File directory = documents_dir.getChildFile("Vial");
++  File directory = documents_dir.getChildFile("ErraSynth");
+ #endif
+ 
+   return directory;
 --- a/src/common/synth_constants.h
 +++ b/src/common/synth_constants.h
 @@ -40,7 +40,15 @@
@@ -214,6 +281,162 @@
      { "sub_on", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
        ValueDetails::kIndexed, false, "", "Sub Switch", strings::kOffOnNames },
      { "sub_direct_out", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
+@@ -346,6 +399,155 @@
+       ValueDetails::kIndexed, false, "", "MPE Enabled", strings::kOffOnNames },
+     { "view_spectrogram", 0x000803, 0.0, 2.0, 0.0, 0.0, 1.0,
+       ValueDetails::kIndexed, false, "", "View Spectrogram", strings::kOffOnNames },
++    // ErraSynth fork patch (WS-E / S4 road A) — user-module parameter slots.
++    //
++    // A user wasm module's own controls can be modulation targets only if
++    // their names exist in this table: createBaseModControl() reads
++    // Parameters::getDetails(name).default_value as its first act, and the
++    // GUI only opens a drag on names Parameters::isParameter() accepts.
++    //
++    // One slot per (chain position, module parameter) rather than one set bound
++    // to 'the selected module': a selection is UI state the engine cannot see,
++    // so a preset could not record which module a cable belonged to.  Position
++    // (not load order) is the index, because wasm_module_chain supports removing
++    // a module from the middle and load order would renumber everything after it.
++    //
++    // Values are normalised 0..1; WasmModuleChain maps a slot to the module's own
++    // range via UserParamInfo::fromNormalized().  Slots exist whether or not a
++    // module is loaded — load_save.cpp drops a modulation connection whose
++    // destination cannot be found, so they must be registered unconditionally.
++    //
++    // 0x000902: next value in the fork band, per the rule stated above this table
++    // ('never reuse 0x000900 or lower').  Sorting is by (version_added, name), so
++    // these land after every existing parameter and no index shifts.
++    { "user_mod_1_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 1", nullptr },
++    { "user_mod_1_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 2", nullptr },
++    { "user_mod_1_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 3", nullptr },
++    { "user_mod_1_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 4", nullptr },
++    { "user_mod_1_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 5", nullptr },
++    { "user_mod_1_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 6", nullptr },
++    { "user_mod_1_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 7", nullptr },
++    { "user_mod_1_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 1 Param 8", nullptr },
++    { "user_mod_2_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 1", nullptr },
++    { "user_mod_2_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 2", nullptr },
++    { "user_mod_2_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 3", nullptr },
++    { "user_mod_2_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 4", nullptr },
++    { "user_mod_2_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 5", nullptr },
++    { "user_mod_2_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 6", nullptr },
++    { "user_mod_2_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 7", nullptr },
++    { "user_mod_2_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 2 Param 8", nullptr },
++    { "user_mod_3_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 1", nullptr },
++    { "user_mod_3_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 2", nullptr },
++    { "user_mod_3_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 3", nullptr },
++    { "user_mod_3_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 4", nullptr },
++    { "user_mod_3_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 5", nullptr },
++    { "user_mod_3_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 6", nullptr },
++    { "user_mod_3_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 7", nullptr },
++    { "user_mod_3_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 3 Param 8", nullptr },
++    { "user_mod_4_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 1", nullptr },
++    { "user_mod_4_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 2", nullptr },
++    { "user_mod_4_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 3", nullptr },
++    { "user_mod_4_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 4", nullptr },
++    { "user_mod_4_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 5", nullptr },
++    { "user_mod_4_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 6", nullptr },
++    { "user_mod_4_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 7", nullptr },
++    { "user_mod_4_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 4 Param 8", nullptr },
++    { "user_mod_5_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 1", nullptr },
++    { "user_mod_5_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 2", nullptr },
++    { "user_mod_5_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 3", nullptr },
++    { "user_mod_5_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 4", nullptr },
++    { "user_mod_5_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 5", nullptr },
++    { "user_mod_5_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 6", nullptr },
++    { "user_mod_5_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 7", nullptr },
++    { "user_mod_5_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 5 Param 8", nullptr },
++    { "user_mod_6_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 1", nullptr },
++    { "user_mod_6_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 2", nullptr },
++    { "user_mod_6_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 3", nullptr },
++    { "user_mod_6_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 4", nullptr },
++    { "user_mod_6_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 5", nullptr },
++    { "user_mod_6_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 6", nullptr },
++    { "user_mod_6_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 7", nullptr },
++    { "user_mod_6_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 6 Param 8", nullptr },
++    { "user_mod_7_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 1", nullptr },
++    { "user_mod_7_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 2", nullptr },
++    { "user_mod_7_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 3", nullptr },
++    { "user_mod_7_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 4", nullptr },
++    { "user_mod_7_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 5", nullptr },
++    { "user_mod_7_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 6", nullptr },
++    { "user_mod_7_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 7", nullptr },
++    { "user_mod_7_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 7 Param 8", nullptr },
++    { "user_mod_8_param_1", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 1", nullptr },
++    { "user_mod_8_param_2", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 2", nullptr },
++    { "user_mod_8_param_3", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 3", nullptr },
++    { "user_mod_8_param_4", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 4", nullptr },
++    { "user_mod_8_param_5", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 5", nullptr },
++    { "user_mod_8_param_6", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 6", nullptr },
++    { "user_mod_8_param_7", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 7", nullptr },
++    { "user_mod_8_param_8", 0x000902, 0.0, 1.0, 0.0, 0.0, 1.0,
++      ValueDetails::kLinear, false, "", "User 8 Param 8", nullptr },
+   };
+ 
+   const ValueDetails ValueDetailsLookup::env_parameter_list[] = {
 --- a/src/interface/editor_components/equalizer_response.cpp
 +++ b/src/interface/editor_components/equalizer_response.cpp
 @@ -162,7 +162,7 @@
@@ -300,6 +523,124 @@
 +  juce::gl::glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
    glDisable(GL_BLEND);
  }
+--- a/src/interface/editor_components/open_gl_component.cpp
++++ b/src/interface/editor_components/open_gl_component.cpp
+@@ -21,9 +21,16 @@
+ #include "skin.h"
+ 
+ namespace {
+-  Rectangle<int> getGlobalBounds(Component* component, Rectangle<int> bounds) {
++  // OpenSynth fork patch ------------------------------------------------------
++  // Both walks used to stop at the nearest FullInterface, because that was the
++  // only component the OpenGL context was ever attached to. They now stop at
++  // the render anchor instead (see getRenderAnchor below), which is that same
++  // FullInterface in the stock plugin - so on that path the term added here is
++  // always already false and the arithmetic is unchanged.
++  // ---------------------------------------------------------------------------
++  Rectangle<int> getGlobalBounds(Component* component, Rectangle<int> bounds, Component* anchor) {
+     Component* parent = component->getParentComponent();
+-    while (parent && dynamic_cast<FullInterface*>(component) == nullptr) {
++    while (parent && dynamic_cast<FullInterface*>(component) == nullptr && component != anchor) {
+       bounds = bounds + component->getPosition();
+       component = parent;
+       parent = component->getParentComponent();
+@@ -32,9 +39,9 @@
+     return bounds;
+   }
+ 
+-  Rectangle<int> getGlobalVisibleBounds(Component* component, Rectangle<int> visible_bounds) {
++  Rectangle<int> getGlobalVisibleBounds(Component* component, Rectangle<int> visible_bounds, Component* anchor) {
+     Component* parent = component->getParentComponent();
+-    while (parent && dynamic_cast<FullInterface*>(parent) == nullptr) {
++    while (parent && dynamic_cast<FullInterface*>(parent) == nullptr && parent != anchor) {
+       visible_bounds = visible_bounds + component->getPosition();
+       parent->getLocalBounds().intersectRectangle(visible_bounds);
+       component = parent;
+@@ -43,6 +50,29 @@
+ 
+     return visible_bounds + component->getPosition();
+   }
++
++  // OpenSynth fork patch ------------------------------------------------------
++  // "Nearest FullInterface ancestor" is no longer the only way to host this
++  // renderer. ErraSynth draws vital's WavetableEditSection inside its own editor
++  // (Source/ui/WavetableEditorOverlay.h), where nothing above the section is a
++  // FullInterface - findParentComponentOfClass returned null and both callers
++  // below dereferenced it. Fall back to the component the OpenGL context is
++  // attached to instead.
++  //
++  // That fallback is not a guess: in the stock plugin OpenGLContext::
++  // getTargetComponent() *is* the FullInterface, because full_interface.cpp
++  // attaches the context to itself, so this returns the old pointer verbatim
++  // there. And in this host it is the value the numbers were already pinned to
++  // anyway - ErraSynth's fork pins display_scale_ to 1.0 and resized_width_ to
++  // width_ (full_interface.cpp:448 and :462), which is exactly the scale == 1.0f
++  // / resize_scale == 1.0f pair used when there is no FullInterface.
++  // ---------------------------------------------------------------------------
++  Component* getRenderAnchor(FullInterface* full_interface, OpenGlWrapper& open_gl) {
++    if (full_interface != nullptr)
++      return full_interface;
++
++    return open_gl.context.getTargetComponent();
++  }
+ }
+ 
+ OpenGlComponent::OpenGlComponent(String name) : Component(name), only_bottom_corners_(false),
+@@ -55,17 +85,25 @@
+ 
+ bool OpenGlComponent::setViewPort(Component* component, Rectangle<int> bounds, OpenGlWrapper& open_gl) {
+   FullInterface* top_level = component->findParentComponentOfClass<FullInterface>();
++  Component* anchor = getRenderAnchor(top_level, open_gl);
++  if (anchor == nullptr)
++    return false;
++
+   float scale = open_gl.display_scale;
+-  float resize_scale = top_level->getResizingScale();
++  // OpenSynth fork patch: no FullInterface means no HiDPI down-scaling to undo,
++  // and the fork pins getResizingScale() to 1.0 in the host we do support
++  // (resized_width_ == width_, full_interface.cpp:462), so 1.0 is the value this
++  // has in both places rather than a placeholder.
++  float resize_scale = top_level != nullptr ? top_level->getResizingScale() : 1.0f;
+   float render_scale = 1.0f;
+   if (scale == 1.0f)
+     render_scale *= open_gl.context.getRenderingScale();
+ 
+   float gl_scale = render_scale * resize_scale;
+ 
+-  Rectangle<int> top_level_bounds = top_level->getBounds();
+-  Rectangle<int> global_bounds = getGlobalBounds(component, bounds);
+-  Rectangle<int> visible_bounds = getGlobalVisibleBounds(component, bounds);
++  Rectangle<int> top_level_bounds = anchor->getBounds();
++  Rectangle<int> global_bounds = getGlobalBounds(component, bounds, anchor);
++  Rectangle<int> visible_bounds = getGlobalVisibleBounds(component, bounds, anchor);
+ 
+   glViewport(gl_scale * global_bounds.getX(),
+              std::ceil(scale * render_scale * top_level_bounds.getHeight()) - gl_scale * global_bounds.getBottom(),
+@@ -98,16 +136,21 @@
+     return;
+ 
+   FullInterface* top_level = component->findParentComponentOfClass<FullInterface>();
++  Component* anchor = getRenderAnchor(top_level, open_gl);
++  if (anchor == nullptr)
++    return;
++
+   float scale = open_gl.display_scale;
+-  float resize_scale = top_level->getResizingScale();
++  // OpenSynth fork patch: same fallback as setViewPort above.
++  float resize_scale = top_level != nullptr ? top_level->getResizingScale() : 1.0f;
+   float render_scale = 1.0f;
+   if (scale == 1.0f)
+     render_scale *= open_gl.context.getRenderingScale();
+ 
+   float gl_scale = render_scale * resize_scale;
+ 
+-  Rectangle<int> top_level_bounds = top_level->getBounds();
+-  Rectangle<int> visible_bounds = getGlobalVisibleBounds(component, bounds);
++  Rectangle<int> top_level_bounds = anchor->getBounds();
++  Rectangle<int> visible_bounds = getGlobalVisibleBounds(component, bounds, anchor);
+ 
+   if (visible_bounds.getHeight() > 0 && visible_bounds.getWidth() > 0) {
+     glScissor(gl_scale * visible_bounds.getX(),
 --- a/src/interface/editor_sections/distortion_section.cpp
 +++ b/src/interface/editor_sections/distortion_section.cpp
 @@ -250,22 +250,22 @@
@@ -339,6 +680,19 @@
  }
  
  void DistortionFilterResponse::drawFilterResponse(OpenGlWrapper& open_gl, bool animate) {
+--- a/src/interface/editor_sections/download_section.cpp
++++ b/src/interface/editor_sections/download_section.cpp
+@@ -386,8 +386,8 @@
+   FileChooser open_box("Choose Install Directory", install_location_);
+   if (open_box.browseForDirectory()) {
+     File result = open_box.getResult();
+-    if (result.getFileName() != "Vial")
+-      result = result.getChildFile("Vial");
++    if (result.getFileName() != "ErraSynth")
++      result = result.getChildFile("ErraSynth");
+ 
+     result.createDirectory();
+     File errors_file = result.getChildFile("errors.txt");
 --- a/src/interface/editor_sections/effects_interface.cpp
 +++ b/src/interface/editor_sections/effects_interface.cpp
 @@ -164,8 +164,14 @@
@@ -1717,7 +2071,18 @@
    placeKnobsInArea(Rectangle<int>(section2_x, 0, level_pan_width, getHeight()), { level_.get(), pan_.get() });
 --- a/src/interface/editor_sections/synth_section.cpp
 +++ b/src/interface/editor_sections/synth_section.cpp
-@@ -266,6 +266,39 @@
+@@ -137,6 +137,10 @@
+   FullInterface* parent = findParentComponentOfClass<FullInterface>();
+   if (parent)
+     parent->popupSelector(source, position, options, callback, cancel);
++  // OpenSynth fork patch: no FullInterface above us does not have to mean no
++  // menu at all - see hostPopupSelector in synth_section.h.
++  else if (hostPopupSelector)
++    hostPopupSelector(source, position, options, callback, cancel);
+ }
+ 
+ void SynthSection::showDualPopupSelector(Component* source, Point<int> position, int width,
+@@ -266,6 +270,39 @@
      sub_section->setSizeRatio(ratio);
  }
  
@@ -1757,7 +2122,7 @@
  void SynthSection::paintKnobShadows(Graphics& g) {
    for (auto& slider : slider_lookup_) {
      if (slider.second->isVisible() && slider.second->getWidth() && slider.second->getHeight())
-@@ -587,12 +620,21 @@
+@@ -587,12 +624,21 @@
  
  void SynthSection::placeJointControls(int x, int y, int width, int height,
                                        SynthSlider* left, SynthSlider* right, Component* widget) {
@@ -1783,7 +2148,37 @@
  }
 --- a/src/interface/editor_sections/synth_section.h
 +++ b/src/interface/editor_sections/synth_section.h
-@@ -243,6 +243,56 @@
+@@ -159,6 +159,29 @@
+     static constexpr double kTransposeMouseSensitivity = 0.2;
+     static constexpr float kJointLabelBorderRatioX = 0.05f;
+ 
++    // --- OpenSynth fork patch: a host that renders the skin itself ----------
++    //  Two places in interface/wavetable/ only colour themselves when they can
++    //  find a SynthGuiInterface ancestor, because that is the only host vital
++    //  ships. A host that is not SynthGuiInterface but has still applied a real
++    //  Skin to the tree (SynthSection::setSkinValues) - the fork's own wavetable
++    //  editor overlay - can resolve those same colours, and would otherwise draw
++    //  its curves, bars and the controls background with no colour at all. That
++    //  host sets this true while it is up and false again when it goes away.
++    //  Default false, so upstream and every existing caller behave as before.
++    static inline bool hostRendersSkin = false;
++
++    // --- OpenSynth fork patch: a host that shows the popups itself ----------
++    //  showPopupSelector() and its siblings route through FullInterface, the
++    //  only host vital ships. With no such ancestor above it, each one is a
++    //  silent no-op - no menu, no error - so the control that asked for one
++    //  looks broken. A host that has no FullInterface but does have a window
++    //  can answer here instead; the fork's wavetable editor overlay does, with
++    //  a plain PopupMenu. Unset (nullptr, the default) keeps upstream and
++    //  every existing caller byte for byte the same.
++    static inline std::function<void(Component*, Point<int>, const PopupItems&,
++                                     std::function<void(int)>, std::function<void()>)>
++        hostPopupSelector = nullptr;
++
+     static constexpr int kDefaultBodyRounding = 4;
+     static constexpr int kDefaultLabelHeight = 10;
+     static constexpr int kDefaultLabelBackgroundHeight = 16;
+@@ -243,6 +266,56 @@
      Rectangle<int> getLabelBackgroundBounds(Component* component, bool text_component = false) {
        return getLabelBackgroundBounds(component->getBounds(), text_component);
      }
@@ -1840,7 +2235,7 @@
      void drawLabel(Graphics& g, String text, Rectangle<int> component_bounds, bool text_component = false);
      void drawLabelForComponent(Graphics& g, String text, Component* component, bool text_component = false) {
        drawLabel(g, std::move(text), component->getBounds(), text_component);
-@@ -361,6 +411,12 @@
+@@ -361,6 +434,12 @@
      bool active_;
      bool sideways_heading_;
  
@@ -2105,6 +2500,122 @@
  
      JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SynthesisInterface)
  };
+--- a/src/interface/editor_sections/wavetable_edit_section.cpp
++++ b/src/interface/editor_sections/wavetable_edit_section.cpp
+@@ -25,6 +25,7 @@
+ #include "oscillator_section.h"
+ #include "synth_slider.h"
+ #include "synth_gui_interface.h"
++#include "synth_base.h"          // OpenSynth fork patch: host_synth_ fallback
+ #include "text_look_and_feel.h"
+ #include "utils.h"
+ #include "wavetable_playhead_info.h"
+@@ -572,6 +573,10 @@
+   FullInterface* parent = findParentComponentOfClass<FullInterface>();
+   if (parent)
+     parent->saveWavetable(index_);
++  // OpenSynth fork patch: a host that is not FullInterface saves it itself -
++  // see setHostSaveWavetableCallback in the header.
++  else if (host_save_wavetable_)
++    host_save_wavetable_(index_);
+ }
+ 
+ void WavetableEditSection::importWavetable() {
+@@ -684,15 +689,18 @@
+   static constexpr float kResynthesizeTime = 4.0f;
+   static constexpr int kResynthesizeNote = 16;
+ 
++  // OpenSynth fork patch: this host has no SynthGuiInterface to walk up to, but
++  // it does hand the synth over directly - see setHostSynth in the header.
+   SynthGuiInterface* synth_interface = findParentComponentOfClass<SynthGuiInterface>();
+-  if (synth_interface == nullptr)
++  SynthBase* synth = synth_interface ? synth_interface->getSynth() : host_synth_;
++  if (synth == nullptr)
+     return;
+ 
+-  int sample_rate = synth_interface->getSynth()->getSampleRate();
++  int sample_rate = synth->getSampleRate();
+   int total_samples = sample_rate * kResynthesizeTime;
+   std::unique_ptr<float[]> data = std::make_unique<float[]>(total_samples);
+ 
+-  synth_interface->getSynth()->renderAudioForResynthesis(data.get(), total_samples, kResynthesizeNote);
++  synth->renderAudioForResynthesis(data.get(), total_samples, kResynthesizeNote);
+   clear();
+   wavetable_creator_->initFromAudioFile(data.get(), total_samples, sample_rate,
+                                         WavetableCreator::kPitched, FileSource::kWaveBlend);
+@@ -711,6 +719,10 @@
+     FullInterface* parent = findParentComponentOfClass<FullInterface>();
+     if (parent)
+       parent->hideWavetableEditSection();
++    // OpenSynth fork patch: no FullInterface here, so the exit button was a
++    // dead control in this host - see setHostCloseCallback in the header.
++    else if (host_close_)
++      host_close_();
+   }
+   else if (clicked_button == frequency_amplitude_settings_.get()) {
+     PopupItems options;
+--- a/src/interface/editor_sections/wavetable_edit_section.h
++++ b/src/interface/editor_sections/wavetable_edit_section.h
+@@ -32,6 +32,10 @@
+ class BarRenderer;
+ class WavetablePlayheadInfo;
+ 
++// SynthBase is a global class - it is declared outside the (already closed)
++// namespace vital block in src/common/synth_base.h:39-43.
++class SynthBase;
++
+ class WavetableEditSection : public SynthSection,
+                              public PresetSelector::Listener,
+                              WavetableOrganizer::Listener,
+@@ -102,6 +106,34 @@
+     void nextClicked() override;
+     void textMouseDown(const MouseEvent& e) override;
+ 
++    // --- OpenSynth fork patch: host hooks -----------------------------------
++    //  saveAsWavetable(), resynthesizeToWavetable() and the exit button each
++    //  find their host by walking up the component tree for FullInterface or
++    //  SynthGuiInterface, and do nothing when there is none. This fork's editor
++    //  is neither class, so it hands the same three things over directly here.
++    //  Left unset - upstream, and every existing caller - each of the three
++    //  keeps its walk and its old outcome.
++    void setHostSaveWavetableCallback(std::function<void(int)> callback) {
++      host_save_wavetable_ = std::move(callback);
++    }
++
++    void setHostCloseCallback(std::function<void()> callback) {
++      host_close_ = std::move(callback);
++    }
++
++    void setHostSynth(SynthBase* synth) { host_synth_ = synth; }
++
++    // The host drives the menu and exit buttons from a screenshot test, and
++    // both are private here - so it has to be able to ask where they are rather
++    // than re-derive their bounds from resized()'s arithmetic.
++    Rectangle<int> getMenuButtonBounds() const {
++      return menu_button_ ? menu_button_->getBounds() : Rectangle<int>();
++    }
++
++    Rectangle<int> getExitButtonBounds() const {
++      return exit_button_ ? exit_button_->getBounds() : Rectangle<int>();
++    }
++
+     void loadDefaultWavetable();
+     void saveAsWavetable();
+     void importWavetable();
+@@ -168,6 +200,13 @@
+ 
+     Slider* wave_frame_slider_;
+ 
++    // OpenSynth fork patch: filled in by a host that is not FullInterface or
++    // SynthGuiInterface - see setHostSaveWavetableCallback above. Empty/null for
++    // upstream, where the component-tree walk is the only route.
++    std::function<void(int)> host_save_wavetable_;
++    std::function<void()> host_close_;
++    SynthBase* host_synth_ = nullptr;
++
+     vital::WaveFrame compute_frame_;
+     WavetableCreator* wavetable_creator_;
+     std::map<WavetableComponent*, WavetableComponentFactory::ComponentType> type_lookup_;
 --- a/src/interface/look_and_feel/fonts.cpp
 +++ b/src/interface/look_and_feel/fonts.cpp
 @@ -28,10 +28,13 @@
@@ -2153,6 +2664,32 @@
    };
  
    const std::string kSyncedFrequencyNames[] = {
+--- a/src/interface/wavetable/overlays/wave_source_overlay.cpp
++++ b/src/interface/wavetable/overlays/wave_source_overlay.cpp
+@@ -109,7 +109,9 @@
+ 
+ void WaveSourceOverlay::resized() {
+   WavetableComponentOverlay::resized();
+-  if (findParentComponentOfClass<SynthGuiInterface>() == nullptr)
++  // OpenSynth fork patch: a host that applied the Skin itself resolves these
++  // colours just as well - see SynthSection::hostRendersSkin.
++  if (findParentComponentOfClass<SynthGuiInterface>() == nullptr && !SynthSection::hostRendersSkin)
+     return;
+ 
+   Colour line_color = findColour(Skin::kWidgetPrimary1, true);
+--- a/src/interface/wavetable/overlays/wavetable_component_overlay.cpp
++++ b/src/interface/wavetable/overlays/wavetable_component_overlay.cpp
+@@ -24,7 +24,9 @@
+   static constexpr float kTextHeightRatio = 0.6f;
+   static constexpr int kMaxLines = WavetableComponentOverlay::ControlsBackground::kMaxLines;
+ 
+-  if (findParentComponentOfClass<SynthGuiInterface>() == nullptr)
++  // OpenSynth fork patch: a host that applied the Skin itself resolves these
++  // colours just as well - see SynthSection::hostRendersSkin.
++  if (findParentComponentOfClass<SynthGuiInterface>() == nullptr && !SynthSection::hostRendersSkin)
+     return;
+ 
+   background_.setColor(findColour(Skin::kBody, true));
 --- /dev/null
 +++ b/src/synthesis/effects/frequency_shifter.cpp
 @@ -0,0 +1,325 @@
@@ -3067,6 +3604,732 @@
      reverb_->plug(reverb_wet, Reverb::kWet);
  
      SynthModule::init();
+--- /dev/null
++++ b/src/synthesis/modules/user_module_rack.cpp
+@@ -0,0 +1,327 @@
++/* Copyright 2013-2019 Matt Tytel
++ *
++ * vital is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * vital is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with vital.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "user_module_rack.h"
++
++#include "common.h"
++#include "poly_utils.h"
++#include "value_switch.h"
++
++#include <mutex>
++#include <string>
++
++namespace vital {
++
++  UserModuleRack::UserModuleRack() : SynthModule(kNumInputs, 1), chain_(nullptr), stride_(0) {
++    for (int c = 0; c < UserModuleChain::kMaxChannels; ++c) {
++      in_pointers_[c] = nullptr;
++      out_pointers_[c] = nullptr;
++    }
++    for (int m = 0; m < kSlotModuleCount; ++m) {
++      for (int p = 0; p < kSlotParamCount; ++p)
++        slot_switch_[m][p] = nullptr;
++    }
++
++    buildParameterSlots();
++  }
++
++  UserModuleRack::~UserModuleRack() { }
++
++  void UserModuleRack::buildParameterSlots() {
++    // Names are 1-based to match the parameter list E1 added (user_mod_1_param_1
++    // .. user_mod_8_param_8); the chain positions we hand to setParameter() are
++    // 0-based, which is why every index below is offset by one only on the name.
++    //
++    // createBaseModControl() has to find every name in the static Parameters
++    // table -- createBaseControl() reads getDetails(name).default_value on its
++    // first line, and a miss is an assert plus an undefined default, not a
++    // graceful skip.  E1 is what guarantees the hit; this loop is the other half
++    // of that contract and cannot be widened without widening the list.
++    for (int m = 0; m < kSlotModuleCount; ++m) {
++      for (int p = 0; p < kSlotParamCount; ++p) {
++        const std::string name = "user_mod_" + std::to_string(m + 1) +
++                                 "_param_" + std::to_string(p + 1);
++        createBaseModControl(name);
++
++        // Taken from the map createBaseModControl() just filled rather than cast
++        // down from its return value: the map is already typed ValueSwitch*, so
++        // this needs no dynamic_cast and therefore no RTTI.  A name that somehow
++        // did not register lands here as nullptr and is simply skipped later.
++        auto found = data_->mono_modulation_switches.find(name);
++        slot_switch_[m][p] = (found == data_->mono_modulation_switches.end())
++                                 ? nullptr : found->second;
++      }
++    }
++  }
++
++  void UserModuleRack::pushSlotValues(UserModuleChain* chain) {
++    for (int m = 0; m < kSlotModuleCount; ++m) {
++      for (int p = 0; p < kSlotParamCount; ++p) {
++        ValueSwitch* slot = slot_switch_[m][p];
++        // 0 means "showing the base value", i.e. no modulator attached: skip.
++        // See the table note in the header for why this is the whole design and
++        // not a shortcut.
++        if (slot == nullptr || slot->value() <= 0.5f)
++          continue;
++
++        // The switch's output buffer aliases whichever Source is live, so this
++        // read is base + sum(modulation) without a second processor to tick.
++        const Output* out = slot->output(ValueSwitch::kSwitch);
++        if (out == nullptr)
++          continue;
++        chain->setParameter(m, p, out->buffer[0][0]);
++      }
++    }
++  }
++
++  void UserModuleRack::ensureBuffers(int samples_per_channel) {
++    if (samples_per_channel <= 0 || samples_per_channel == stride_)
++      return;
++
++    stride_ = samples_per_channel;
++    const int channels = UserModuleChain::kMaxChannels;
++    planar_in_.assign(static_cast<size_t>(channels) * samples_per_channel, 0.0f);
++    planar_out_.assign(static_cast<size_t>(channels) * samples_per_channel, 0.0f);
++
++    for (int c = 0; c < channels; ++c) {
++      in_pointers_[c] = planar_in_.data() + static_cast<size_t>(c) * samples_per_channel;
++      out_pointers_[c] = planar_out_.data() + static_cast<size_t>(c) * samples_per_channel;
++    }
++  }
++
++  void UserModuleRack::setOversampleAmount(int oversampling) {
++    SynthModule::setOversampleAmount(oversampling);
++
++    // Buffer sizes track the same rule the rest of the engine uses, and that
++    // rule is not "num_samples verbatim".  ProcessorRouter::process
++    // (framework/processor_router.cpp:76-82) hands each child
++    //     max(1, num_samples / my_oversample) * child->getOversampleAmount()
++    // samples, so at 2x oversampling this rack is asked for 256 while the
++    // Decimator just downstream is asked for 128.  Stride the planar buffers to
++    // match, or processWithInput() is handed a block it cannot hold.
++    //
++    // Nothing has to be resized by hand here.  A processor's own output is grown
++    // inside Processor::setOversampleAmount (framework/processor.h:164-173),
++    // which the SynthModule::setOversampleAmount call above reaches through
++    // ProcessorRouter, and the upstream output_total_ is grown by
++    // SoundEngine::setOversamplingAmount (synth_engine/sound_engine.cpp:259)
++    // *before* it calls us on line 264.  Reaching across into
++    // input(kAudio)->source to resize it would (a) be redundant and (b) collapse
++    // that ordering, reallocating a buffer another processor may still be
++    // reading -- which is the shape of a heap-corruption bug, not a fix for one.
++    const int samples = kMaxBufferSize * oversampling;
++    ensureBuffers(samples);
++
++    // Hand the chain the rate the engine is really running at.  getSampleRate()
++    // already includes the oversample factor (framework/processor.h:160-168
++    // multiplies it in on every setSampleRate/setOversampleAmount), so it must
++    // NOT be multiplied again here.  Getting this wrong is the difference
++    // between a user's 1 kHz filter sitting where they wrote it and sitting an
++    // octave down.
++    //
++    // chain_ is a std::atomic<UserModuleChain*> and std::atomic<T*> has no
++    // operator-> (only a conversion to T*), so `chain_->prepare()` does not
++    // compile -- it is a load, then a call.  One acquire load for the whole
++    // function also means the prepare and the getSampleRate above cannot
++    // disagree about which chain they are configuring.
++    UserModuleChain* chain = chain_.load(std::memory_order_acquire);
++    if (chain != nullptr)
++      chain->prepare(getSampleRate(), samples, getOversampleAmount());
++  }
++
++  void UserModuleRack::process(int num_samples) {
++    const Output* source = input(kAudio)->source;
++    if (source == nullptr) {
++      poly_float zero = poly_float(0.0f);
++      poly_float* audio_out = output()->buffer;
++      for (int i = 0; i < num_samples; ++i)
++        audio_out[i] = zero;
++      return;
++    }
++
++    processWithInput(source->buffer, num_samples);
++  }
++
++  void UserModuleRack::processWithInput(const poly_float* audio_in, int num_samples) {
++    // Tick the control-rate processors this module owns.
++    //
++    // This single line is what makes a modulation slot actually move.  Each slot
++    // is built by SynthModule::createBaseModControl (framework/synth_module.cpp:54),
++    // which for every slot puts one cr::VariableAdd into this router's
++    // local_order_ (line 65: addMonoProcessor -> getMonoRouter()->addProcessor;
++    // the rack is not polyphonic, so the mono router is the rack itself).  A
++    // control-rate VariableAdd recomputes nothing until it is processed -- its
++    // whole body is "sum the inputs into buffer[0]" (framework/operators.h:639)
++    // -- so without this call every slot would read a permanently stale zero
++    // while looking perfectly connected.  That failure is silent: the
++    // modulation line draws, the value never moves, no assert fires.
++    //
++    // UserModuleRack overrides process() to forward straight here, which skips
++    // the base ProcessorRouter::process() -- and that function IS the walk over
++    // local_order_ (framework/processor_router.cpp:77).  So the walk has to
++    // happen here instead.
++    //
++    // SynthModule::process, not ProcessorRouter::process: SynthModule declares
++    // no process() of its own, so the qualified name resolves to the inherited
++    // ProcessorRouter::process, and writing it this way is what stops the call
++    // from resolving back to THIS file's override and recursing.  Every other
++    // effect in the tree that owns a mod control calls it exactly like this
++    // (chorus_module.cpp:93, delay_module.cpp:76, ... fourteen of them).
++    //
++    // Before any slot exists this is a no-op, and deliberately so: the rack adds
++    // no processor in its constructor, so local_order_ is empty, the walk has
++    // nothing to iterate and the audio path below is bit-for-bit unchanged.
++    // The early return in process() (input source == nullptr) skips this call on
++    // purpose: it writes silence, so no slot's output can be observed that block.
++    SynthModule::process(num_samples);
++
++    poly_float* audio_out = output()->buffer;
++
++    // One acquire load, then work off the local: see setOversampleAmount() for
++    // why the atomic cannot be dereferenced directly, and why a single load is
++    // the honest reading of the contract (the chain is set on the message
++    // thread and must not change mid-block).
++    UserModuleChain* chain = chain_.load(std::memory_order_acquire);
++
++    // Nothing loaded (or the chain was detached): be a wire, not a mute.  A user
++    // module appearing and disappearing should never take the synth's output
++    // with it.
++    if (chain == nullptr) {
++      utils::copyBuffer(audio_out, audio_in, num_samples);
++      return;
++    }
++
++    if (num_samples > stride_.load(std::memory_order_acquire)) {
++      // Only reachable if something upstream bypassed setOversampleAmount.  Copy
++      // through rather than write past the planar buffers.
++      VITAL_ASSERT(false);
++      utils::copyBuffer(audio_out, audio_in, num_samples);
++      return;
++    }
++
++    // Deinterleave lanes 0/1 -> planar stereo.  See the header for why lanes 2/3
++    // are not a second pair of speakers.
++    float* in_l = in_pointers_[0];
++    float* in_r = in_pointers_[1];
++    for (int i = 0; i < num_samples; ++i) {
++      const poly_float value = audio_in[i];
++      in_l[i] = value[0];
++      in_r[i] = value[1];
++    }
++
++    // Parameter slots ride the same block boundary the audio does: push before
++    // the chain runs, so one block of DSP sees one consistent set of parameter
++    // values instead of half of it seeing the previous block's.
++    pushSlotValues(chain);
++
++    chain->process(in_pointers_, out_pointers_, num_samples);
++
++    // Interleave back into lanes 0/1 and mirror onto 2/3, restoring the
++    // lane0 == lane2 / lane1 == lane3 invariant the voice mixer established.
++    float* out_l = out_pointers_[0];
++    float* out_r = out_pointers_[1];
++    for (int i = 0; i < num_samples; ++i) {
++      const float l = out_l[i];
++      const float r = out_r[i];
++      poly_float value = audio_in[i];
++      value.set(0, l);
++      value.set(1, r);
++      value.set(2, l);
++      value.set(3, r);
++      audio_out[i] = value;
++    }
++  }
++
++  void UserModuleRack::reset(poly_mask reset_mask) {
++    Processor::reset(reset_mask);
++    if (UserModuleChain* chain = chain_.load(std::memory_order_acquire))
++      chain->reset();
++  }
++
++  // ---- rack lookup by engine pointer ------------------------------------------
++  // See the long note in the header for why the key is an opaque engine pointer
++  // rather than a SoundEngine*.  Four slots is not a guess about how many plugins
++  // anyone runs: it is "one standalone, or a couple of instances in a host",
++  // which is what registering from init() has to cover.  The table is touched
++  // only from the message thread (init / destructor / the host's prepareToPlay),
++  // never from process(), so the mutex costs nothing that matters.
++  namespace {
++    constexpr int kMaxRegisteredEngines = 4;
++
++    struct RackRegistration {
++      const void* engine = nullptr;
++      UserModuleRack* rack = nullptr;
++    };
++
++    RackRegistration g_rack_registrations[kMaxRegisteredEngines];
++    std::mutex g_rack_registration_mutex;
++  }
++
++  void registerUserModuleRack(const void* engine, UserModuleRack* rack) {
++    if (engine == nullptr)
++      return;
++
++    std::lock_guard<std::mutex> lock(g_rack_registration_mutex);
++
++    // Re-registering the same engine overwrites: init() can run again if a host
++    // tears the engine down and rebuilds it without destroying the object.
++    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
++      if (g_rack_registrations[i].engine == engine) {
++        g_rack_registrations[i].rack = rack;
++        return;
++      }
++    }
++    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
++      if (g_rack_registrations[i].engine == nullptr) {
++        g_rack_registrations[i].engine = engine;
++        g_rack_registrations[i].rack = rack;
++        return;
++      }
++    }
++
++    // Out of slots.  Failing loudly beats silently handing the host a nullptr and
++    // letting it conclude user modules are unsupported; the assert is compiled
++    // out in release, which is the same trade every other VITAL_ASSERT makes.
++    VITAL_ASSERT(false);
++  }
++
++  void unregisterUserModuleRack(const void* engine) {
++    if (engine == nullptr)
++      return;
++
++    std::lock_guard<std::mutex> lock(g_rack_registration_mutex);
++    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
++      if (g_rack_registrations[i].engine == engine) {
++        g_rack_registrations[i].engine = nullptr;
++        g_rack_registrations[i].rack = nullptr;
++        return;
++      }
++    }
++  }
++
++  UserModuleRack* findUserModuleRack(const void* engine) {
++    if (engine == nullptr)
++      return nullptr;
++
++    std::lock_guard<std::mutex> lock(g_rack_registration_mutex);
++    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
++      if (g_rack_registrations[i].engine == engine)
++        return g_rack_registrations[i].rack;
++    }
++    return nullptr;
++  }
++
++} // namespace vital
+--- /dev/null
++++ b/src/synthesis/modules/user_module_rack.h
+@@ -0,0 +1,244 @@
++/* Copyright 2013-2019 Matt Tytel
++ *
++ * vital is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * vital is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with vital.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include "synth_module.h"
++
++#include <atomic>
++#include <vector>
++
++namespace vital {
++
++  // ==========================================================================
++  //  UserModuleRack — a place in the audio path for DSP the engine did not
++  //  ship with.
++  //
++  //  This file deliberately knows nothing about wasm, files, or user code.  It
++  //  knows one thing: that some other object can turn a block of planar float
++  //  audio into another block of planar float audio.  Whoever implements
++  //  UserModuleChain owns everything else — where the code comes from, how it
++  //  is compiled, how many modules are chained.  ErraSynth implements that
++  //  interface with a wasm runtime (see Source/usermod/); vital links no wasm
++  //  runtime at all, which is what keeps the engine buildable on its own.
++  //
++  //  Shapes, and why:
++  //
++  //  · UserModuleChain is *stereo* (2 channels).  A poly_float carries four
++  //    lanes, but at this point in the path they are two identical stereo
++  //    pairs, not four channels — VoiceHandler::combineAccumulatedOutputs()
++  //    (framework/voice_handler.cpp:246) folds lane 2/3 onto lane 0/1 with
++  //    utils::swapVoices(), and StereoEncoder only ever mixes lanes 0/1
++  //    (framework/operators.cpp:289 uses swapStereo).  So the rack deinter-
++  //    leaves lanes 0/1, runs the chain once, and mirrors the result back into
++  //    lanes 2/3.  Running the chain twice instead would advance every filter
++  //    and delay line inside it at double speed.
++  //
++  //  · process() forwards to processWithInput() with our input's buffer, the
++  //    same shape Reverb uses (effects/reverb.cpp:88).  It has to be that way:
++  //    the base ProcessorRouter::process() runs local_order_, and a module with
++  //    no sub-processors would silently pass nothing through.
++  // ==========================================================================
++
++  class UserModuleChain {
++    public:
++      static constexpr int kMaxChannels = 2;
++
++      virtual ~UserModuleChain() { }
++
++      // Message thread, before any audio reaches process().  sample_rate is the
++      // real processing rate (oversampling already folded in — see
++      // setOversampleAmount in the .cpp), max_block_size is the largest block
++      // that will arrive, and oversample_amount is passed along only so the
++      // implementation can report or size for it.
++      virtual void prepare(double sample_rate, int max_block_size, int oversample_amount) = 0;
++
++      // Audio thread.  audio_in/audio_out are arrays of kMaxChannels planar
++      // buffers of num_samples floats.  Must not allocate or free.
++      virtual void process(const float* const* audio_in, float* const* audio_out,
++                           int num_samples) = 0;
++
++      // Audio thread.  Drop all internal state (filter memories, delay lines).
++      virtual void reset() = 0;
++
++      // Audio thread, once per block, called by UserModuleRack as it pushes the
++      // parameter-slot values down.  module_index is a position in the chain and
++      // param_index is that module's own parameter index; normalized_value is
++      // 0..1, the same domain the modulation system works in, and the
++      // implementation maps it into the parameter's real range.
++      //
++      // Deliberately audio thread only.  Resolving module_index needs the
++      // authoritative chain order, which lives on the audio thread — a caller
++      // that wants to move a user module's control from the UI already has
++      // UserModuleHost::setParameter, which is message-thread and safe.
++      //
++      // Deliberately NOT pure virtual.  This source tree is built by five
++      // worktrees at once, so a pure virtual here would stop every other line's
++      // Source from compiling until it too grew an override.  A no-op default
++      // keeps the addition additive: a chain that never overrides it simply
++      // never hears about slots, which is exactly what a stock vital wants.
++      virtual void setParameter(int module_index, int param_index, float normalized_value) {
++        (void) module_index;
++        (void) param_index;
++        (void) normalized_value;
++      }
++  };
++
++  class UserModuleRack : public SynthModule {
++    public:
++      enum {
++        kAudio,
++        kNumInputs
++      };
++
++      // ---------------------------------------------------------------------
++      //  Parameter slots (S4.2)
++      //
++      //  The rack owns a fixed table of modulation destinations, one per
++      //  (chain position, module parameter) pair, and pushes the driven ones
++      //  down to the chain every block.  Neither the names nor the shape are
++      //  invented here: they are the 64 parameters E1 added to
++      //  synth_parameters.cpp -- user_mod_<k>_param_<j>, k and j both 1-based --
++      //  and the table is 8x8 because that is how wide the parameter list was
++      //  bought.  Both bounds live here as constants rather than being read off
++      //  UserModuleChain, for the same reason vital cannot see a host's chain:
++      //  the interface deliberately hides it, and the slot table is fixed by
++      //  the parameter list anyway.
++      //
++      //  A slot only pushes while something is actually connected to it.  That
++      //  is not an optimisation but the difference between "a new input" and "a
++      //  new authority": an idle slot reports its base value, which is 0 for
++      //  every entry E1 added, so pushing it would drag a knob the user set on
++      //  the MODULES page down to its minimum.  Nothing connected therefore
++      //  means nothing said, and the chain keeps whatever the UI last wrote.
++      //  Once a modulator is attached the slot owns the parameter, which is the
++      //  semantics vital's own controls already have.
++      // ---------------------------------------------------------------------
++      static constexpr int kSlotModuleCount = 8;
++      static constexpr int kSlotParamCount = 8;
++
++      UserModuleRack();
++      virtual ~UserModuleRack();
++
++      virtual Processor* clone() const override { VITAL_ASSERT(false); return nullptr; }
++
++      // Message thread.  The rack stores the pointer and never takes ownership;
++      // the caller must call setChain(nullptr) (or clear it) before the chain
++      // dies.  Pass nullptr to disconnect, which makes the rack a pass-through.
++      //
++      // Calling this with a real chain also prepares it on the spot, if the
++      // engine has already announced its rate.  That ordering is the normal
++      // case and the reason this is not a plain assignment: the engine's
++      // oversampling is broadcast once during SoundEngine::init(), which has
++      // long since happened by the time a host builds a chain to hand over.  A
++      // chain that only got prepared on the next rate change would never be
++      // prepared at all.
++      void setChain(UserModuleChain* chain) {
++        // Release/acquire, not a plain assignment: the audio thread reads this
++        // every block while a host may be swapping it from the message thread.
++        // The caller still has to keep the chain alive until it has stored
++        // nullptr here — this orders the pointer, it does not own anything.
++        UserModuleChain* previous = chain_.exchange(chain, std::memory_order_acq_rel);
++
++        // Prepare only on a real change.  A host calls prepareToPlay() again
++        // every time the buffer size changes, and re-preparing would tear down
++        // and rebuild every loaded module for nothing.
++        if (chain != nullptr && chain != previous && stride_.load(std::memory_order_acquire) > 0)
++          chain->prepare(getSampleRate(), stride_.load(std::memory_order_relaxed),
++                         getOversampleAmount());
++      }
++      UserModuleChain* chain() const { return chain_.load(std::memory_order_acquire); }
++
++      void process(int num_samples) override;
++      void processWithInput(const poly_float* audio_in, int num_samples) override;
++      void setOversampleAmount(int oversampling) override;
++      void reset(poly_mask reset_mask) override;
++
++    private:
++      // Sized once in setOversampleAmount(); the audio thread only indexes it.
++      void ensureBuffers(int samples_per_channel);
++
++      // Message thread, constructor only.  Builds the kSlotModuleCount x
++      // kSlotParamCount destinations through createBaseModControl(), which is
++      // what puts each name into mono_mod_destinations / mono_modulation_switches
++      // and therefore what makes the mod system (and the control port, and the
++      // editor's drag) accept it as a destination at all.
++      void buildParameterSlots();
++
++      // Audio thread, once per block, before the chain runs.  Pushes every slot
++      // that currently has a modulator attached; see the table note above for
++      // why the idle ones are skipped.
++      void pushSlotValues(UserModuleChain* chain);
++
++      // Written by the audio thread in setOversampleAmount() and read by the
++      // message thread in setChain(), hence atomic on both.
++      std::atomic<UserModuleChain*> chain_;
++      std::atomic<int> stride_;
++
++      // One per slot, in the same (position, parameter) order the names use:
++      // entry [m][p] drives user_mod_<m+1>_param_<p+1> and chain position m.
++      // This is the ValueSwitch createBaseModControl() hands back -- its output
++      // is base + modulation once a modulator is attached, and its own value()
++      // reports which branch is live (0 = base, 1 = base + modulation).
++      ValueSwitch* slot_switch_[kSlotModuleCount][kSlotParamCount];
++
++      // planar[channel * stride_ + i]; one allocation, channel-major.
++      std::vector<float> planar_in_;
++      std::vector<float> planar_out_;
++
++      // Non-const so they can be filled in place; passing float** to a
++      // const float* const* parameter is a standard qualification conversion.
++      float* in_pointers_[UserModuleChain::kMaxChannels];
++      float* out_pointers_[UserModuleChain::kMaxChannels];
++
++      JUCE_LEAK_DETECTOR(UserModuleRack)
++  };
++
++  // ---------------------------------------------------------------------------
++  //  Rack lookup (OpenSynth fork patch)
++  //
++  //  SoundEngine cannot be the handle for this even though it owns the rack, and
++  //  the reason is specific to this tree.  There are TWO classes called
++  //  vital::SoundEngine with DIFFERENT member layouts:
++  //
++  //    synthesis/effects_engine/sound_engine.h   upstream's, upsample based
++  //    synthesis/synth_engine/sound_engine.h     the fork's, decimator based
++  //
++  //  Which header a translation unit gets is an accident of the include path:
++  //  MSVC searches the including file's own directory first, so each
++  //  sound_engine.cpp sees its own class, while everything else in the project
++  //  (common/, interface/, plugin/, and ErraSynth's Source/) falls through to
++  //  whichever -I comes first -- effects_engine, because the include list is a
++  //  sorted glob.  Which IMPLEMENTATION is linked is a second, independent
++  //  accident: both objects sit in the same static archive and the linker pulls
++  //  whichever member it reaches first, so the other is never linked at all
++  //  (which is why the duplicate does not show up as a link error).
++  //
++  //  A host that reached the rack by including a SoundEngine header and calling
++  //  a member on it would therefore compile against one layout and run against
++  //  the other.  That is a heap corruption waiting to happen, and it is
++  //  pre-existing -- not something this patch should quietly depend on.
++  //
++  //  So the handle is the engine POINTER, used only as an identity key.  A host
++  //  that already holds the engine as an opaque pointer (VitalEngine::getEngine())
++  //  can look the rack up without seeing any SoundEngine at all.  Message thread
++  //  only: SoundEngine::init() and ~SoundEngine() are the only writers.
++  // ---------------------------------------------------------------------------
++  void registerUserModuleRack(const void* engine, UserModuleRack* rack);
++  void unregisterUserModuleRack(const void* engine);
++  UserModuleRack* findUserModuleRack(const void* engine);
++
++} // namespace vital
+--- a/src/synthesis/producers/sample_source.cpp
++++ b/src/synthesis/producers/sample_source.cpp
+@@ -278,6 +278,7 @@
+     createBandLimitedBuffers(data_->left_buffers, data_->left_loop_buffers, buffer, size);
+ 
+     current_data_ = data_.get();
++    ++version_;                       // OpenSynth fork patch: see getVersion()
+     while (active_audio_data_.load())
+       std::this_thread::yield(); // Wait for audio thread to finish using old_data.
+   }
+@@ -289,12 +290,15 @@
+     createBandLimitedBuffers(data_->right_buffers, data_->right_loop_buffers, right_buffer, size);
+ 
+     current_data_ = data_.get();
++    ++version_;                       // OpenSynth fork patch: see getVersion()
+     while (active_audio_data_.load())
+       std::this_thread::yield(); // Wait for audio thread to finish using old_data.
+   }
+ 
+   void Sample::init() {
+     name_ = kDefaultName;
++    // OpenSynth fork patch: a re-initialised engine has no edit either.
++    edit_ = Edit();
+     mono_float buffer[kDefaultSampleLength];
+     utils::RandomGenerator random_generator(-0.9f, 0.9f);
+ 
+@@ -318,14 +322,48 @@
+       String encoded_stereo = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * data_->length);
+       data["samples_stereo"] = encoded_stereo.toStdString();
+     }
++
++    // OpenSynth fork patch. The sample editor's edit, written only when there is
++    // one: a preset saved with no edit then reads exactly as it did before this
++    // field existed, so the field costs a preset nothing until it is used.
++    if (! edit_.isDefault()) {
++      json edit;
++      edit["in"] = edit_.in;
++      edit["out"] = edit_.out;
++      edit["fade_in"] = edit_.fade_in;
++      edit["fade_out"] = edit_.fade_out;
++      edit["level_db"] = edit_.level_db;
++      edit["curve_in"] = edit_.curve_in;
++      edit["curve_out"] = edit_.curve_out;
++      data["edit"] = edit;
++    }
++
+     return data;
+   }
+ 
+   void Sample::jsonToState(json data) {
+     name_ = "";
++    // OpenSynth fork patch. Cleared first so that loading a preset written
++    // before this field existed - or one saved with no edit - comes back as the
++    // default rather than as whatever the previous sample's edit was. The
++    // engine keeps one Sample for the life of the process, so "absent" without
++    // this line would mean "the last one".
++    edit_ = Edit();
++
+     if (data.count("name"))
+       name_ = data["name"].get<std::string>();
+ 
++    if (data.count("edit")) {
++      const json& edit = data["edit"];
++      if (edit.count("in"))       edit_.in = edit["in"];
++      if (edit.count("out"))      edit_.out = edit["out"];
++      if (edit.count("fade_in"))  edit_.fade_in = edit["fade_in"];
++      if (edit.count("fade_out")) edit_.fade_out = edit["fade_out"];
++      if (edit.count("level_db")) edit_.level_db = edit["level_db"];
++      if (edit.count("curve_in")) edit_.curve_in = edit["curve_in"];
++      if (edit.count("curve_out")) edit_.curve_out = edit["curve_out"];
++    }
++
+     int length = data["length"];
+     int sample_rate = data["sample_rate"];
+ 
+--- a/src/synthesis/producers/sample_source.h
++++ b/src/synthesis/producers/sample_source.h
+@@ -31,6 +31,41 @@
+       static constexpr int kBufferSamples = 4;
+       static constexpr int kMinSize = 4;
+ 
++      // OpenSynth fork patch.
++      //
++      // The sample editor's trim, fades, curves and level, kept beside the name
++      // because that is what makes them part of the preset: every path that
++      // carries a sample - the host's project blob, a .vital preset, a
++      // .errasynth preset - goes through the stateToJson/jsonToState pair at the
++      // bottom of this class, so those two functions are the whole of "the edit
++      // is saved". Before this the edit lived only in the editor and was thrown
++      // away on the next sample change.
++      //
++      // Nothing reads these for audio. The engine still plays the untouched
++      // sample; the edit describes the file that leaves the synth.
++      //
++      // The field names and ranges are the interface's own (Source/ui/SampleEdit.h
++      // osui::sampleedit::Edit) - positions normalised to the whole file, fades
++      // as lengths inward from the trim, level in dB. They are duplicated here
++      // rather than shared because the engine cannot include a juce-side header;
++      // the only place the two are translated is one pair of functions above
++      // SampleView in Visualisers.h.
++      struct Edit {
++        float in = 0.0f;        // trim, 0..1 of the file
++        float out = 1.0f;
++        float fade_in = 0.0f;   // length, measured inward from `in`
++        float fade_out = 0.0f;
++        float level_db = 0.0f;  // -24 .. +12
++        int curve_in = 0;       // 0 linear, 1 exponential, 2 S
++        int curve_out = 0;
++
++        bool isDefault() const {
++          return in <= 0.0f && out >= 1.0f && fade_in <= 0.0f && fade_out <= 0.0f
++                 && curve_in == 0 && curve_out == 0
++                 && level_db > -1.0e-4f && level_db < 1.0e-4f;
++        }
++      };
++
+       struct SampleData {
+         SampleData(int l, int sr, bool s) : length(l), sample_rate(sr), stereo(s) { }
+         
+@@ -54,6 +89,20 @@
+       void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
+       std::string getLastBrowsedFile() const { return last_browsed_file_; }
+ 
++      // OpenSynth fork patch. Message thread only: the audio thread never reads
++      // the edit, and stateToJson/jsonToState both run where the host or the
++      // loader already has the engine paused, so there is no shared state here
++      // to synchronise.
++      const Edit& getEdit() const { return edit_; }
++      void setEdit(const Edit& edit) { edit_ = edit; }
++
++      // OpenSynth fork patch. Bumped by every loadSample(), which is how the
++      // interface tells "the same clip is still loaded" from "a clip was
++      // loaded" - a question a name or a path cannot answer, because loading a
++      // preset replaces the audio without ever naming a file. Wavetable has had
++      // the same counter for the same reason since the frame editor needed it.
++      int getVersion() const { return version_; }
++
+       force_inline int originalLength() const { return current_data_->length; }
+       force_inline int upsampleLength() { return originalLength() * (1 << kUpsampleTimes); }
+       force_inline int sampleRate() const { return current_data_->sample_rate; }
+@@ -106,6 +155,8 @@
+     protected:
+       std::string name_;
+       std::string last_browsed_file_;
++      Edit edit_;                          // OpenSynth fork patch
++      int version_ = 0;                    // OpenSynth fork patch
+       SampleData* current_data_;
+       std::atomic<SampleData*> active_audio_data_;
+       std::unique_ptr<SampleData> data_;
 --- a/src/synthesis/synth_engine/sound_engine.cpp
 +++ b/src/synthesis/synth_engine/sound_engine.cpp
 @@ -16,6 +16,9 @@
@@ -3079,7 +4342,83 @@
  #include "compressor_module.h"
  #include "flanger_module.h"
  #include "phaser_module.h"
-@@ -241,6 +244,13 @@
+@@ -27,11 +30,14 @@
+ #include "operators.h"
+ #include "reorderable_effect_chain.h"
+ #include "value_switch.h"
++// OpenSynth fork patch: user module rack (B2)
++#include "user_module_rack.h"
+ 
+ namespace vital {
+ 
+   SoundEngine::SoundEngine() : SynthModule(0, 1), voice_handler_(nullptr), effect_chain_(nullptr),
+-                               output_total_(nullptr), last_oversampling_amount_(-1), last_sample_rate_(-1),
++                               output_total_(nullptr),
++                               last_oversampling_amount_(-1), last_sample_rate_(-1),
+                                oversampling_(nullptr), legato_(nullptr), decimator_(nullptr), peak_meter_(nullptr) {
+     SoundEngine::init();
+     bps_ = data_->controls["beats_per_minute"];
+@@ -39,6 +45,10 @@
+   }
+ 
+   SoundEngine::~SoundEngine() {
++    // OpenSynth fork patch: the rack is owned by the processor map and dies with
++    // the router, which is after this body -- so drop the lookup entry first and
++    // no host can be handed a rack that is mid-destruction.
++    unregisterUserModuleRack(this);
+     voice_handler_->prepareDestroy();
+   }
+ 
+@@ -102,8 +112,34 @@
+     output_total_->plug(voice_handler_->getDirectOutput(), 1);
+     addProcessor(output_total_);
+ 
++    // OpenSynth fork patch -- user module rack, position B2.
++    //
++    // Sits between output_total_ and decimator_, which is the last point in the
++    // path that is still inside the oversampling domain (setOversamplingAmount()
++    // below propagates to it) and the last point before the decimator folds 2x
++    // back down to the output rate.  Everything upstream is already summed:
++    // effect chain plus the voice handler's dry path.
++    //
++    // The rack is a wire until someone calls setChain() on it, so a stock vital
++    // build behaves exactly as before.  The host gets at it through
++    // findUserModuleRack(getEngine()) -- see the registration below.
++    //
++    // It is a local, not a member: this class must keep the member layout of a
++    // stock vital SoundEngine (see the note in the header), and init() is the
++    // only place that needs the pointer directly.
++    UserModuleRack* user_rack = new UserModuleRack();
++    user_rack->plug(output_total_, UserModuleRack::kAudio);
++    addSubmodule(user_rack);
++    addProcessor(user_rack);
++
++    // OpenSynth fork patch: publish the rack so the host can find it without
++    // naming vital::SoundEngine (duplicated in this tree -- see the note in
++    // modules/user_module_rack.h).  Keyed on `this`, looked up with
++    // findUserModuleRack(getEngine()).
++    registerUserModuleRack(this, user_rack);
++
+     decimator_ = new Decimator(3);
+-    decimator_->plug(output_total_);
++    decimator_->plug(user_rack, 0);
+     addProcessor(decimator_);
+ 
+     StereoEncoder* decoder = new StereoEncoder(true);
+@@ -235,12 +271,26 @@
+     voice_handler_->setOversampleAmount(oversample);
+     effect_chain_->setOversampleAmount(oversample);
+     output_total_->setOversampleAmount(oversample);
++    // OpenSynth fork patch: the rack runs in the oversampled domain (B2), so it
++    // needs the same factor every other stage here gets.  It is what makes the
++    // sample rate it hands the user's DSP come out as the real processing rate
++    // rather than secretly being the output rate.  Looked up rather than cached
++    // in a member -- see the layout note in the header.
++    if (UserModuleRack* user_rack = findUserModuleRack(this))
++      user_rack->setOversampleAmount(oversample);
+     last_oversampling_amount_ = oversampling_amount;
+     last_sample_rate_ = sample_rate;
+   }
  
    void SoundEngine::process(int num_samples) {
      VITAL_ASSERT(num_samples <= output()->buffer_size);
@@ -3093,6 +4432,48 @@
  
      FloatVectorOperations::disableDenormalisedNumberSupport();
      voice_handler_->setLegato(legato_->value());
+--- a/src/synthesis/synth_engine/sound_engine.h
++++ b/src/synthesis/synth_engine/sound_engine.h
+@@ -31,6 +31,7 @@
+   class StereoMemory;
+   class SynthVoiceHandler;
+   class SynthLfo;
++  class UserModuleRack;
+   class Value;
+   class ValueSwitch;
+   class WaveFrame;
+@@ -97,6 +98,31 @@
+ 
+       void checkOversampling();
+ 
++      // OpenSynth fork patch -- user module rack.
++      // The rack is created and wired by init(), but the DSP behind it is the
++      // host's business: it is a wasm runtime in ErraSynth and nothing at all in
++      // a stock vital build, where the rack is simply a wire.  Whoever owns the
++      // chain calls UserModuleRack::setChain() on it from the message thread.
++      //
++      // Deliberately NOT exposed as a member accessor.  There are two classes
++      // named vital::SoundEngine in this tree with different layouts, and only
++      // one of them -- not necessarily this one -- is the class a given
++      // translation unit sees; an accessor here would compile against the wrong
++      // layout somewhere and corrupt the heap.  init() registers the rack by
++      // engine pointer instead; callers use findUserModuleRack(getEngine()).
++      // See the note in modules/user_module_rack.h.
++      //
++      // The rack is deliberately NOT a data member of this class either, for the
++      // same reason one step further: a member would shift every field declared
++      // after it, and several of those fields are reached through accessors that
++      // this header inlines (getOversamplingAmount() returns
++      // last_oversampling_amount_ directly).  The other SoundEngine definition
++      // inlines those same accessors at its own offsets, so moving the field
++      // would make one definition read another's bytes.  Keeping this class's
++      // layout byte-for-byte identical to a stock vital SoundEngine is worth the
++      // extra map lookup.  init() owns the rack's lifetime; find it by `this`.
++      // -- end OpenSynth fork patch
++
+     private:
+       void setOversamplingAmount(int oversampling_amount, int sample_rate);
+     
 --- a/src/unity_build/interface_editor_sections2.cpp
 +++ b/src/unity_build/interface_editor_sections2.cpp
 @@ -18,6 +18,7 @@

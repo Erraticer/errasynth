@@ -7,6 +7,7 @@
 #include <string>
 #include "ControlCells.h"
 #include "ErraSynthTheme.h"
+#include "NeuStyle.h"
 #include "PanelLayouts.h"
 #include "Visualisers.h"
 
@@ -79,7 +80,17 @@ namespace osui
                     // them the same is what forced every panel to be tall.
                     int ideal = osui::metrics::kShortCellH;
 
-                    if (isSwitch (*d))
+                    // See ModuleTrain::buildRow: `*_transpose_quantize` is a
+                    // 13-bit semitone mask with no label table, so both rules
+                    // below decline it. Without this branch it is a knob reading
+                    // 0..8191, which is not a shape that can express the value.
+                    if (juce::String (name).endsWith ("transpose_quantize"))
+                    {
+                        auto* c = new QuantizeCell (proc, name, accent.base);
+                        comp = c;
+                        sync = c;
+                    }
+                    else if (isSwitch (*d))
                     {
                         auto* c = new SwitchCell (proc, name, accent.base);
                         comp = c;
@@ -139,10 +150,20 @@ namespace osui
         // content area but is never allowed to squeeze the controls out, and if
         // what is left is too thin to read it is hidden rather than drawn as a
         // sliver.
-        void setHeaderView (std::unique_ptr<EngineView> view, int height)
+        // Where the header view sits. `Top` is the shape every caller was
+        // written against: a picture above the controls, spending a slice of the
+        // panel's height. `Left` is for a page that is nearly all width - the
+        // picture takes a full-height column instead and the controls keep the
+        // rest. The sample page asked for it because a picture stacked on top of
+        // four rows of dials spends the one dimension that page does not have.
+        enum class HeaderSide { Top, Left };
+
+        void setHeaderView (std::unique_ptr<EngineView> view, int extent,
+                            HeaderSide side = HeaderSide::Top)
         {
             headerView_ = std::move (view);
-            headerHeight_ = height;
+            headerHeight_ = extent;
+            headerSide_ = side;
 
             if (headerView_ != nullptr)
                 addAndMakeVisible (*headerView_);
@@ -245,22 +266,31 @@ namespace osui
             if (headerView_ != nullptr)
             {
                 // The picture is asked for first, and the controls keep at least
-                // one readable row plus its caption underneath it. A short panel
+                // one readable row plus its caption under a top-mounted picture,
+                // or one readable grid beside a side-mounted one. A short panel
                 // therefore shrinks the picture rather than reducing the controls
                 // to labels with no dials, which is how the OSC page used to end
                 // up with 25px cells and nothing drawn in them.
-                const int keep = osui::metrics::kGoodCellH + osui::metrics::kGroupCaption;
-                const int room = juce::jmax (0, content.getHeight() - keep);
-                const int h = juce::jmin (headerHeight_, room);
-                headerView_->setVisible (h > 12);
-                if (h > 12)
+                const bool onLeft = (headerSide_ == HeaderSide::Left);
+                const int keep = onLeft
+                    ? juce::jmin (content.getWidth() / 2, kSideHeaderMinContentW)
+                    : osui::metrics::kGoodCellH + osui::metrics::kGroupCaption;
+                const int room = juce::jmax (0, (onLeft ? content.getWidth()
+                                                        : content.getHeight()) - keep);
+                const int extent = juce::jmin (headerHeight_, room);
+                headerView_->setVisible (extent > 12);
+                if (extent > 12)
                 {
-                    headerView_->setBounds (content.removeFromTop (h));
-                    content.removeFromTop (osui::metrics::kViewGap);
-                }
-                else
-                {
-                    headerView_->setVisible (false);
+                    if (onLeft)
+                    {
+                        headerView_->setBounds (content.removeFromLeft (extent));
+                        content.removeFromLeft (osui::metrics::kViewGap);
+                    }
+                    else
+                    {
+                        headerView_->setBounds (content.removeFromTop (extent));
+                        content.removeFromTop (osui::metrics::kViewGap);
+                    }
                 }
             }
 
@@ -383,6 +413,45 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+            // ---- neumorphic path --------------------------------------------
+            //  The plate is the page's own colour and is read by its shading, not
+            //  by a border or a darker header band. Somebody looking for the
+            //  "5.0f" that used to be here will find it below, one branch down.
+            if (neu::on())
+            {
+                const auto panel = getLocalBounds().toFloat().reduced (1.5f);
+                neu::raised (g, panel, 5.0f, osui::kWidgetBg);
+
+                if (showHeader_)
+                {
+                    auto header = panel.withHeight ((float) osui::metrics::kPanelHeader);
+
+                    // A lamp replaces the bar that used to sit across the top: it
+                    // carries the same signal (this module is on) without putting
+                    // a second colour on a surface that has to read as one.
+                    const float d = 7.0f;
+                    const juce::Rectangle<float> lamp (header.getX() + 10.0f,
+                                                       header.getCentreY() - d * 0.5f, d, d);
+                    g.setColour (accent_.base.withAlpha (moduleOn_ ? 1.0f : 0.32f));
+                    g.fillEllipse (lamp);
+
+                    g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
+                    g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+                    g.drawText (title_, header.withTrimmedLeft (23).withTrimmedRight (22).toNearestInt(),
+                                juce::Justification::centredLeft, false);
+                }
+
+                // Group rules stay, but faint: they are the only structure left
+                // once the outline is gone, and at 0.13 they read as a change of
+                // surface rather than as a line drawn on one.
+                g.setColour (osui::kBody.withAlpha (0.13f));
+                for (int dividerY : dividers_)
+                    g.fillRect (10.0f, (float) dividerY, (float) getWidth() - 20.0f, 1.0f);
+                return;
+            }
+
+            // ---- flat path: the stock look, unchanged -----------------------
             auto full = getLocalBounds().toFloat().reduced (0.5f);
 
             g.setColour (osui::kWidgetBg);
@@ -435,7 +504,10 @@ namespace osui
             const int contentWidth = juce::jmax (1, width - 2 * osui::metrics::kCellPad);
             int content = 0;
 
-            if (headerView_ != nullptr)
+            // A side-mounted picture is exactly as tall as the rows beside it, so
+            // it asks for no height of its own - charging it here would make the
+            // panel taller than the rows it is trying to sit level with.
+            if (headerView_ != nullptr && headerSide_ == HeaderSide::Top)
                 content += headerHeight_ + osui::metrics::kViewGap;
 
             for (const auto& row : rows_)
@@ -595,8 +667,14 @@ namespace osui
         juce::OwnedArray<juce::Label> labels_;
         std::set<std::string> claimed_;
         std::unique_ptr<ControlSwitch> onSwitch_;
+        // The narrowest strip of controls a side-mounted picture may leave
+        // behind. A little over three 90px grids - enough for the sample page's
+        // widest group (PLAYBACK's four switches) to stay on one line.
+        static constexpr int kSideHeaderMinContentW = 300;
+
         std::unique_ptr<EngineView> headerView_;
         int headerHeight_ = 0;
+        HeaderSide headerSide_ = HeaderSide::Top;
         bool moduleOn_ = true;
         bool dumpedLayout_ = false;
         bool showHeader_ = true;

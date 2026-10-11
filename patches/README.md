@@ -11,9 +11,11 @@ sits outside it:
 set(VITAL_SRC "D:/vital")
 ```
 
-That outside copy is an unmodified vital snapshot plus the 14 patches in
-`vital-errasynth.patch`. Before this file existed, those patches lived *only*
-inside `D:/vital` — deleting it, reinstalling Windows or moving to another
+That outside copy is an unmodified vital snapshot plus the fork patch in
+`vital-errasynth.patch` (48 files at the time of writing — the number moves
+whenever another worktree edits `D:/vital`, so the script's own output is the
+authoritative one, not this line). Before this file existed, those patches lived
+*only* inside `D:/vital` — deleting it, reinstalling Windows or moving to another
 machine would have silently thrown them away, and the build would break with
 ~200 `glEnable` undeclared errors.
 
@@ -29,11 +31,18 @@ The snapshot it patches against is `serum-synth/vital-src` (a full vital
 checkout: `src/`, `fonts/`, `icons/`, `tunings/`, `default.vitalskin`).
 Override with `VITAL_SRC=...`.
 
-## What the 14 patches do
+## What the patches do
 
-Two groups, no functional changes — the engine's audio behaviour is untouched.
+Three groups by reason, not by size. This is a summary and it drifts — the
+counts below were last checked against the regeneration output, and that output
+is the authoritative list.
 
-### Build fixes (6 files) — unity-build-hidden includes
+**The engine is not untouched.** An earlier version of this file said the
+patches made "no functional changes", which was already false when it was
+written: the fork adds an effect and a module, adds parameters, and changes
+engine behaviour. Assume anything here can change audio.
+
+### Build fixes — unity-build-hidden includes
 
 Vital compiles as unity builds, where translation units share one another's
 includes by accident. ErraSynth compiles per-file, so each of these needs the
@@ -48,7 +57,7 @@ include it was unknowingly relying on:
 | `src/synthesis/modules/envelope_module.h` | `+ #include "envelope.h"` |
 | `src/synthesis/modules/equalizer_module.h` | `+ #include "memory.h"` |
 
-### JUCE 8 API migration (8 files)
+### JUCE 8 API migration
 
 Vital targets JUCE 6/7; ErraSynth builds against JUCE 8.0.6 (the copy in
 `serum-synth/JUCE`).
@@ -62,6 +71,34 @@ Vital targets JUCE 6/7; ErraSynth builds against JUCE 8.0.6 (the copy in
 **Not a patch:** the remaining ~200 GL symbols (`glEnable`, `glClear`, `GL_TRIANGLES`, …)
 resolve via `using namespace juce::gl;` in `Source/vital_compat/JuceHeader.h`.
 Don't "fix" those in vital's sources.
+
+### Functional changes — engine, parameters and the editor's hostability
+
+The rest, and all of it marked with `// OpenSynth fork patch`:
+
+| area | files | what |
+|---|---|---|
+| new effect | `synthesis/effects/frequency_shifter.*`, `synthesis/modules/frequency_shifter_module.*` | a whole new effect plus its module |
+| new module | `synthesis/modules/user_module_rack.*` | the rack the user-module API runs in |
+| parameters | `common/synth_parameters.cpp`, `common/synth_constants.h` | parameters added for the above |
+| preset compatibility | `common/load_save.cpp` | version-gated migration; effect counts are literals on purpose |
+| engine | `synthesis/effects/reverb.*`, `modules/reverb_module.cpp`, `modules/delay_module.cpp`, `modules/reorderable_effect_chain.cpp`, `synthesis/synth_engine/sound_engine.*`, `synthesis/effects_engine/sound_engine.cpp` | routing and engine plumbing |
+| editor layout | `editor_sections/full_interface.*`, `editor_sections/synth_section.*`, `editor_sections/sample_interface.*` | pins vital's display scale so pages land on their design size, and adds the opt-in `setDesignSize()` / `fitDesignSize()` API |
+
+Two of these are worth knowing before you touch them:
+
+- **`editor_components/open_gl_component.cpp` is on ErraSynth's own render path.**
+  It used to dereference the nearest `FullInterface` ancestor unconditionally.
+  ErraSynth hosts vital's `WavetableEditSection` inside its *own* editor
+  (`Source/ui/WavetableEditorOverlay.h`), where no `FullInterface` sits above the
+  section, so the render anchor now falls back to
+  `OpenGLContext::getTargetComponent()`. In the stock plugin that is the
+  `FullInterface` itself — `full_interface.cpp` attaches the context to itself —
+  so the stock path is unchanged.
+- **`src/interface/**` is not inert.** Its *unmarked* hunks are the mechanical
+  JUCE 8 compile fixes above and are dead code. Its marked hunks are real
+  behaviour. Most only run in the vital-panel build
+  (`ERRA_SYNTH_OFFICIAL_UI=ON`), but the render-anchor patch does not.
 
 ## Notes
 

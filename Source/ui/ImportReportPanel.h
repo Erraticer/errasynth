@@ -34,7 +34,10 @@ namespace osui
     namespace reportui
     {
         // Amber rather than red: "mapped, but not the same" is not a failure.
-        inline const juce::Colour kMinor { 0xffffb74d };
+        // The value lives in the theme (osui::kMinor) so a skin can move it; the
+        // name stays here because this panel is the only thing that shows the
+        // verdict, and its callers read better for it.
+        inline const juce::Colour kMinor { osui::kMinor };
 
         inline juce::AttributedString attributed (const juce::String& text,
                                                   const juce::Font& font,
@@ -218,16 +221,15 @@ namespace osui
             viewport_.setScrollBarsShown (true, false);
             addAndMakeVisible (viewport_);
 
-            close_.setColour (juce::TextButton::buttonColourId, osui::kHeadingBg);
-            close_.setColour (juce::TextButton::textColourOffId, osui::kHeadingText);
+            ostheme::skinColour (close_, juce::TextButton::buttonColourId, osui::kHeadingBg);
+            ostheme::skinColour (close_, juce::TextButton::textColourOffId, osui::kHeadingText);
             close_.onClick = [this] { if (onClose != nullptr) onClose(); };
             addAndMakeVisible (close_);
 
             flag_.setButtonText ("Flag mapping gaps when a preset is imported");
-            flag_.setColour (juce::ToggleButton::textColourId, osui::kBodyText.withAlpha (0.85f));
-            flag_.setColour (juce::ToggleButton::tickColourId, osui::kAccentVoice.base);
-            flag_.setColour (juce::ToggleButton::tickDisabledColourId,
-                             osui::kBodyText.withAlpha (0.35f));
+            ostheme::skinColour (flag_, juce::ToggleButton::textColourId, osui::kBodyText, 0.85f);
+            ostheme::skinColour (flag_, juce::ToggleButton::tickColourId, osui::kAccentVoice.base);
+            ostheme::skinColour (flag_, juce::ToggleButton::tickDisabledColourId, osui::kBodyText, 0.35f);
             flag_.setToggleState (UiSettings::get().flagImportGaps(), juce::dontSendNotification);
             flag_.onClick = [this]
             {
