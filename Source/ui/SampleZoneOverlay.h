@@ -82,7 +82,8 @@ namespace osui
 {
     class SampleZoneOverlay : public juce::Component,
                               private juce::Timer,
-                              private juce::ChangeListener
+                              private juce::ChangeListener,
+                              private juce::KeyListener
     {
     public:
         explicit SampleZoneOverlay (ErraSynthAudioProcessor& proc)
@@ -180,6 +181,45 @@ namespace osui
             };
 
             addAndMakeVisible (bar_);      // after the keyboard, so it is on top
+
+            // ------------------------------------------------------------------
+            //  The table's cell field. Hidden until a cell is opened, and painted
+            //  in this sheet's colours rather than left to the LookAndFeel: the
+            //  editor's LookAndFeel is ErraSynth's own, but a stock field outline
+            //  over a dark plate reads as borrowed - the same complaint that made
+            //  this overlay self-drawn (TtwtPrompt, above). skinColour rather
+            //  than setColour, so the field follows a skin change like everything
+            //  else on the screen.
+            // ------------------------------------------------------------------
+            edit_.setMultiLine (false);
+            edit_.setJustification (juce::Justification::centredLeft);
+            edit_.setIndents (3, 1);
+            edit_.setFont (labelFont (10.5f));
+            edit_.setBorder (juce::BorderSize<int> (1));
+            edit_.addKeyListener (this);
+
+            edit_.onReturnKey = [this] { commitCellEditor(); };
+            edit_.onEscapeKey = [this] { closeCellEditor (false); };
+
+            // Clicking the map, the keys, or another page takes the focus away:
+            // the typed value is written rather than dropped. That is the whole
+            // difference between "Enter commits" and "Enter is the only way to
+            // commit".
+            edit_.onFocusLost = [this] { commitCellEditor(); };
+
+            ostheme::skinColour (edit_, juce::TextEditor::backgroundColourId, kWidgetBg);
+            ostheme::skinColour (edit_, juce::TextEditor::textColourId, kHeadingText);
+            ostheme::skinColour (edit_, juce::TextEditor::highlightColourId, kAccentOsc.base, 0.30f);
+            ostheme::skinColour (edit_, juce::TextEditor::highlightedTextColourId, kHeadingText);
+            ostheme::skinColour (edit_, juce::TextEditor::outlineColourId, kAccentOsc.base);
+            ostheme::skinColour (edit_, juce::TextEditor::focusedOutlineColourId, kAccentOsc.base);
+            ostheme::skinColour (edit_, juce::CaretComponent::caretColourId, kAccentOsc.base);
+
+            // No drop shadow: it is a 17px box on a dark plate, not a dialog.
+            edit_.setColour (juce::TextEditor::shadowColourId, juce::Colours::transparentBlack);
+
+            addAndMakeVisible (edit_);
+            edit_.setVisible (false);
 
             setWantsKeyboardFocus (true);
 
@@ -321,10 +361,67 @@ namespace osui
                 }
             }
 
-            line += "  mapX=" + juce::String (mapPlot().getX())
-                  + " mapW=" + juce::String (mapPlot().getWidth())
-                  + " keysY=" + juce::String (keysPlot().getY())
-                  + " keysW=" + juce::String (keysPlot().getWidth());
+            //  Every rectangle in this line is in *logical screen* space, which
+            //  is the project's convention (wtname / wtzslot / fxedit say
+            //  "screen") and the space a mouse takes once it is multiplied by
+            //  the scale. That needs an origin, and there is none until the
+            //  window is on the desktop: with no peer, getScreenBounds()
+            //  answers with the *local* rectangle - measured here as
+            //  `ovl=0 0 1060 701  peer=0` while the table was really drawn at
+            //  bitmap y=78 of a window whose client sat at physical y=435,
+            //  with the editor 26px below the client top behind the
+            //  standalone build's own strip. A probe that believed that origin
+            //  pressed 359px above the window and the click landed on the
+            //  desktop, so the failure looked like "the press never reached a
+            //  cell" with no line in the log to say why.
+            //
+            //  So the rectangles are published only once there is a peer to
+            //  ask, and before that the line says frame=unplaced and carries
+            //  none of them - a fact a reader can act on, rather than a number
+            //  it would trust. zoneoverlay placed is the first line that has
+            //  them; see timerCallback. A host is the same story one level
+            //  out: the editor has a peer as soon as the DAW shows it.
+            const auto frame = getScreenBounds().getTopLeft();
+            const bool placed = getPeer() != nullptr;
+
+            if (placed)
+            {
+                line += "  frame=" + juce::String (frame.getX())
+                      + "," + juce::String (frame.getY());
+
+                line += "  mapX=" + juce::String (frame.getX() + mapPlot().getX())
+                      + " mapW=" + juce::String (mapPlot().getWidth())
+                      + " keysY=" + juce::String (frame.getY() + keysPlot().getY())
+                      + " keysW=" + juce::String (keysPlot().getWidth());
+
+                // The table's own geometry, so a probe can aim at a cell
+                // instead of deriving one from a screenshot - the same reason
+                // the map publishes its plot. Rows are headH down plus rowH
+                // each; columns are one entry per editable column, as screen
+                // x : width.
+                const auto tb = tableBand();
+                const auto cols = tableColumns (tb);
+                const int bandX = frame.getX() + tb.getX();
+                const int bandY = frame.getY() + tb.getY();
+
+                line += "  table=" + juce::String (bandX) + "," + juce::String (bandY)
+                      + "," + juce::String (tb.getWidth())
+                      + "," + juce::String (kHeadH) + "," + juce::String (kRowH);
+
+                for (int i = kColRoot; i <= kColGain; ++i)
+                    line += "  c" + juce::String (i) + "="
+                          + juce::String (bandX + cols[(size_t) i].getX() - tb.getX())
+                          + ":" + juce::String (cols[(size_t) i].getWidth());
+            }
+            else
+            {
+                line += "  frame=unplaced";
+            }
+
+            // The open cell travels with the line either way: "the field is on
+            // row 2's gain" is a fact in the log rather than an inference from
+            // a picture, and it is readable before the window is up.
+            line += "  cell=" + juce::String (editRow_) + ":" + juce::String (editCol_);
 
             moddrag::trace (line);
         }
@@ -429,6 +526,18 @@ namespace osui
             keyboard_.setBounds (keysPlot());
             bar_.setBounds (keysPlot());
 
+            // A field on a cell is placed by the same geometry the number was
+            // drawn with, so a window resize keeps it over the cell it is
+            // editing - and a row that is no longer there takes its field with
+            // it, rather than leaving a box over whatever moved up into it.
+            if (editRow_ >= 0)
+            {
+                if (editRow_ < table_.count())
+                    edit_.setBounds (cellBounds (editRow_, editCol_).reduced (1));
+                else
+                    closeCellEditor (false);
+            }
+
             // The first layout is also the first moment the band has a width, so
             // it is the first moment "is the selected zone on screen" can be
             // answered at all - and the resync that ran in the constructor had
@@ -495,6 +604,12 @@ namespace osui
 
             if (titleBand().contains (p))
             {
+                // A field on a cell is committed before any of these, because
+                // + and - change the table the field's row index is about: a
+                // typed value is written first, and only then is the row taken
+                // away. Nothing is lost by pressing + straight after typing.
+                closeCellEditor (true);
+
                 // Close first, and note it is safe to call onClose from here:
                 // the editor's handler is deferred through callAsync (see
                 // openZoneOverlay), so this object is still alive when this
@@ -508,13 +623,27 @@ namespace osui
             if (tableBand().contains (p))
             {
                 const int row = rowAt (p);
-                if (row >= 0)
-                    selectRow (row);
+                if (row < 0)
+                    return;
+
+                selectRow (row);
+
+                // The row is selected either way - that is what a press in the
+                // table has always meant - and a number cell also opens its
+                // field. Aiming at NAME, or at the pad outside the band, leaves
+                // the field closed: that is the "just select" gesture.
+                const int col = columnAt (p);
+                if (isEditableColumn (col))
+                    openCellEditor (row, col);
+                else
+                    closeCellEditor (true);
+
                 return;
             }
 
             if (mapBand().contains (p))
             {
+                closeCellEditor (true);
                 grabFromMap (p);
                 return;
             }
@@ -606,6 +735,14 @@ namespace osui
                 if (hit.zone >= 0)
                     want = hit.edge ? CursorKind::resize : CursorKind::cross;
             }
+            else if (tableBand().contains (p))
+            {
+                // The table's one gesture, advertised the same way: an I-beam
+                // over the cells that take a number, and the plain cursor over
+                // NAME and AUDIO, which take nothing.
+                if (rowAt (p) >= 0 && isEditableColumn (columnAt (p)))
+                    want = CursorKind::caret;
+            }
 
             if (want != cursor_)
             {
@@ -614,7 +751,9 @@ namespace osui
                                     ? juce::MouseCursor::LeftRightResizeCursor
                                     : want == CursorKind::cross
                                           ? juce::MouseCursor::CrosshairCursor
-                                          : juce::MouseCursor::NormalCursor);
+                                          : want == CursorKind::caret
+                                                ? juce::MouseCursor::IBeamCursor
+                                                : juce::MouseCursor::NormalCursor);
             }
         }
 
@@ -630,6 +769,20 @@ namespace osui
         static constexpr int kMidiMax   = 127;
         static constexpr float kEdgePx  = 7.0f;   // how close to an edge counts as it
 
+        // tableColumns()' index of each column, named rather than written as a
+        // literal in the several places that care which column a point fell in.
+        static constexpr int kColName  = 0;
+        static constexpr int kColRoot  = 1;
+        static constexpr int kColLow   = 2;
+        static constexpr int kColHigh  = 3;
+        static constexpr int kColGain  = 4;
+        static constexpr int kColAudio = 5;
+
+        // The gain a cell can be typed or stepped to. The floor is the table's
+        // own - below it the column has nothing left to show - and the ceiling is
+        // the engine's: Zone::gain is documented as linear 0..2, which is +6dB.
+        static constexpr float kGainCeilDb = 6.0f;
+
         struct RowGrab
         {
             int zone = -1;      // which row the drag is on
@@ -639,7 +792,16 @@ namespace osui
         // Two grabs, not three: the keyboard band is a hosted component and
         // cannot be dragged any more, so the only root drag is the map's.
         enum class Grab { none, lowEdge, highEdge, rootInMap };
-        enum class CursorKind { normal, resize, cross };
+
+        // The map's two gestures need two cursors, and the table's one needs a
+        // third: same reason as the map's - a cursor is documentation that costs
+        // no text.
+        enum class CursorKind { normal, resize, cross, caret };
+
+        static bool isEditableColumn (int col)
+        {
+            return col == kColRoot || col == kColLow || col == kColHigh || col == kColGain;
+        }
 
         // ------------------------------------------------------------------
         //  Model
@@ -664,6 +826,17 @@ namespace osui
 
             if (! force && bv == bankVersion_ && sel == table_.selected)
                 return;
+
+            // A field on a cell belongs to the table it was opened on. If the
+            // table was replaced by something else in the meantime, the field's
+            // row index is not a stale copy to refresh - removeZone shifts every
+            // row below the one it drops, so the index may name a different zone
+            // entirely - and the field goes away rather than being re-aimed at
+            // whatever now sits in that row. (This is the second line behind the
+            // setters' own bounds guard, and the only one that can see a *moved*
+            // row rather than a missing one.)
+            if (editRow_ >= 0 && bv != editBank_)
+                closeCellEditor (false);
 
             const int wasSelected = table_.selected;
 
@@ -700,6 +873,31 @@ namespace osui
             // and the block would jump back to where it started under the mouse.
             if (dragging_)
                 return;
+
+            //  The window's own position, republished whenever it changes, and
+            //  the reason a probe waits for a line rather than for a resize.
+            //  Two moments need it. The first is the first tick after the
+            //  window is on the desktop, which is the first moment publish()
+            //  has an origin at all - the layout that publishes the table runs
+            //  during construction, always before this, so without this line
+            //  a test has no geometry until it has already clicked something.
+            //  The second is a move: ErraSynthAudioProcessorEditor::resized()
+            //  re-asserts the design size once the peer is up, which moves the
+            //  window, and an origin published one tick earlier would then be
+            //  stale by exactly the distance moved. Each line carries a whole
+            //  set of rectangles, so a reader that takes the newest placed line
+            //  gets one that was true when it was written.
+            if (getPeer() != nullptr)
+            {
+                const auto frame = getScreenBounds().getTopLeft();
+
+                if (! haveFrame_ || frame != lastFrame_)
+                {
+                    haveFrame_ = true;
+                    lastFrame_ = frame;
+                    publish ("placed");
+                }
+            }
 
             resync (false);
         }
@@ -881,6 +1079,188 @@ namespace osui
             publish ("root-keys");
         }
 
+        // ------------------------------------------------------------------
+        //  The table's cells (M2c)
+        // ------------------------------------------------------------------
+        //  A field sits on one cell at a time, and there are three ways out:
+        //  Enter writes, Escape throws the text away, and clicking anywhere else
+        //  writes - a field that silently dropped what was typed when the user
+        //  moved on would be the one place in this overlay where moving the mouse
+        //  loses data.
+        //
+        //  One click opens a cell rather than "select the row, then click the
+        //  cell". Nothing is written unless something is typed or stepped into
+        //  it, so opening costs nothing, and the two-click version taxes the
+        //  common case. Aiming at the NAME cell - or at the pad beside the band -
+        //  is how you ask for "just select this row", which is why columnAt()
+        //  answers -1 there instead of picking the nearest column.
+        void openCellEditor (int row, int col)
+        {
+            if (! isEditableColumn (col) || row < 0 || row >= table_.count())
+                return;
+
+            closeCellEditor (false);          // a field cannot be on two cells
+
+            auto* s = proc_.engine().getSample();
+            if (s == nullptr)
+                return;
+
+            editBank_ = s->getBankVersion();
+            editRow_  = row;
+            editCol_  = col;
+
+            edit_.setText (cellText (table_.rows[(size_t) row], col),
+                           juce::dontSendNotification);
+            edit_.setBounds (cellBounds (row, col).reduced (1));
+            edit_.setVisible (true);
+            edit_.grabKeyboardFocus();
+            edit_.selectAll();
+            repaint();
+            publish ("cell-open");
+        }
+
+        // Writes one cell, once. The clamps are the map's own (a key stays on the
+        // keyboard, low never crosses high) plus the gain range in the constants,
+        // so a typed value and a dragged one cannot end up written differently.
+        // A value already equal to what the engine holds writes nothing at all,
+        // rather than a republish the table would have to read back to learn
+        // "unchanged".
+        bool writeCell (int row, int col, const juce::String& text)
+        {
+            auto* s = proc_.engine().getSample();
+            if (s == nullptr || row < 0 || row >= table_.count())
+                return false;
+
+            // The field's row index names a zone only in the table it was opened
+            // on. Anything else that replaced the table in the meantime - the `-`
+            // button, a preset load, the sample page - leaves the index pointing
+            // at a row it was never about (removeZone shifts every row below the
+            // one it drops), so the write is dropped rather than aimed at a guess.
+            if (s->getBankVersion() != editBank_)
+            {
+                closeCellEditor (false);
+                return false;
+            }
+
+            const sampleedit::ZoneRow& r = table_.rows[(size_t) row];
+            const double typed = text.getDoubleValue();
+            const int    key   = juce::jlimit (0, kMidiMax, (int) std::round (typed));
+
+            bool wrote = false;
+
+            switch (col)
+            {
+                case kColRoot:
+                    wrote = (key != r.root);
+                    if (wrote)
+                        s->setZoneRoot (row, key);
+                    break;
+
+                case kColLow:
+                case kColHigh:
+                {
+                    // One engine call for both columns, because a range is a pair
+                    // there and setZoneRange is where "never inverted" already
+                    // lives for the map's two edge drags.
+                    const int lo = col == kColLow  ? juce::jmin (key, r.highKey) : r.lowKey;
+                    const int hi = col == kColHigh ? juce::jmax (key, r.lowKey)  : r.highKey;
+                    wrote = (lo != r.lowKey || hi != r.highKey);
+                    if (wrote)
+                        s->setZoneRange (row, lo, hi);
+                    break;
+                }
+
+                case kColGain:
+                {
+                    const float db = juce::jlimit ((float) sampleedit::kMinDb, kGainCeilDb,
+                                                   (float) typed);
+                    const float gain = juce::Decibels::decibelsToGain (db);
+                    wrote = (std::abs (gain - r.gain) > 1.0e-6f);
+                    if (wrote)
+                        s->setZoneGain (row, gain);
+                    break;
+                }
+
+                default:
+                    break;
+            }
+
+            if (! wrote)
+                return false;
+
+            // Re-armed before the resync, and that order matters: a step writes
+            // immediately, so the version this field is holding is stale the
+            // moment the setter returns - and the resync below is where a stale
+            // field gets closed.
+            editBank_ = s->getBankVersion();
+            resync (true);
+            publish ("cell-write");
+            return true;
+        }
+
+        // Up/down in an open field step the number, instead of moving a caret
+        // that has one line to move across.
+        //
+        // A step writes immediately, the way a key on the band does
+        // (setRootFromKey) and unlike the map's drags: it is not a gesture with a
+        // beginning and an end to wait for. Hearing the gain move as it steps is
+        // most of the reason the column is editable at all.
+        void stepCell (int dir)
+        {
+            if (editRow_ < 0 || editCol_ < 0)
+                return;
+
+            const bool dB = (editCol_ == kColGain);
+            const double v = edit_.getText().getDoubleValue() + dir * (dB ? 0.5 : 1.0);
+            const juce::String text (v, dB ? 1 : 0);
+
+            edit_.setText (text, juce::dontSendNotification);
+            edit_.selectAll();
+            writeCell (editRow_, editCol_, text);
+        }
+
+        // Enter, focus loss, or anything that takes the field's place.
+        void commitCellEditor() { closeCellEditor (true); }
+
+        // The one way out. `commit` separates "write what is in it" (Enter, focus
+        // loss, a click somewhere else) from "throw it away" (Escape).
+        void closeCellEditor (bool commit)
+        {
+            if (editRow_ < 0)
+                return;
+
+            const int row = editRow_;
+            const int col = editCol_;
+
+            // Cleared first: hiding a focused field makes it lose focus, and that
+            // arrives back here as a second commit unless this is already -1.
+            editRow_ = -1;
+            editCol_ = -1;
+
+            if (commit)
+                writeCell (row, col, edit_.getText());
+
+            editBank_ = -1;
+            edit_.setVisible (false);
+            repaint();
+        }
+
+        // The field's keys, through a KeyListener rather than through this
+        // class's own keyPressed: while a field has focus it is the one that gets
+        // the keys, which is exactly what should happen. Only up and down are
+        // taken from the text caret. Digits, a minus, a decimal point, backspace
+        // and Home are what a field is for, and TextEditor already does them
+        // better than a hand-rolled caret would.
+        bool keyPressed (const juce::KeyPress& key, juce::Component*) override
+        {
+            if (editRow_ < 0)
+                return false;
+
+            if (key.getKeyCode() == juce::KeyPress::upKey)   { stepCell (1);  return true; }
+            if (key.getKeyCode() == juce::KeyPress::downKey) { stepCell (-1); return true; }
+            return false;
+        }
+
         // Where a note sits inside the keyboard component is now zonebar::keyX()
         // in ZoneRangeBar.h, and it is the same function the range handle is
         // positioned with. That is the point of it living there rather than here:
@@ -988,6 +1368,53 @@ namespace osui
                 return -1;
             const int row = y / kRowH;
             return row < table_.count() ? row : -1;
+        }
+
+        // Which column a point is in, by the same rectangles paintTable draws the
+        // numbers into. -1 for the pad either side of the band, which is the
+        // honest answer and is what makes a click there mean "just select".
+        int columnAt (juce::Point<int> p) const
+        {
+            const auto cols = tableColumns (tableBand());
+            for (int i = 0; i < (int) cols.size(); ++i)
+                if (p.x >= cols[(size_t) i].getX() && p.x < cols[(size_t) i].getRight())
+                    return i;
+            return -1;
+        }
+
+        // A cell as painted: the column's x and width, the row's y and height.
+        // Built from the two functions paintTable itself uses, so the box the
+        // field lands in is the box the number was drawn in - the same reason
+        // zoneBlock() exists for the map.
+        juce::Rectangle<int> cellBounds (int row, int col) const
+        {
+            if (row < 0 || row >= table_.count() || col < 0 || col > kColAudio)
+                return {};
+
+            const auto band = tableBand();
+            const auto cols = tableColumns (band);
+            return { cols[(size_t) col].getX(),
+                     band.getY() + kHeadH + row * kRowH,
+                     cols[(size_t) col].getWidth(),
+                     kRowH };
+        }
+
+        // What the field is filled with when a cell opens: the number, not the
+        // label. The table draws ROOT as "D#3" because that is what a key is
+        // called, but a field you type into has to contain what you type - so it
+        // holds 63, and the note name comes back when the field closes. Spelling
+        // it the other way would mean parsing note names here, i.e. a second
+        // speller that can disagree with noteLabel().
+        static juce::String cellText (const sampleedit::ZoneRow& r, int col)
+        {
+            switch (col)
+            {
+                case kColRoot: return juce::String (r.root);
+                case kColLow:  return juce::String (r.lowKey);
+                case kColHigh: return juce::String (r.highKey);
+                case kColGain: return juce::String (r.gain, 1);
+                default:       return {};
+            }
         }
 
         // Which zone's block is under p, and whether p is on one of its edges
@@ -1403,6 +1830,30 @@ namespace osui
         int grabZone_ = -1;
         bool dragging_ = false;
         CursorKind cursor_ = CursorKind::normal;
+
+        // The cell field: one instance, moved onto whichever cell is open and
+        // hidden the rest of the time. One rather than one per cell because the
+        // table can be 128 rows and every row is thrown away and rebuilt by the
+        // engine on every write; 128 fields would be 128 copies of a table that
+        // is replaced wholesale to keep in step.
+        //
+        // editRow_/editCol_ are the cell the field is on, and editBank_ is the
+        // table it was opened against. The three are one fact: a row index means
+        // nothing without the table it indexes, and removeZone() shifts every row
+        // below the one it drops, so a field left open across a removal would
+        // otherwise write into a different zone than the one it is drawn over.
+        // That is what the setters' own bounds guard is the second line of.
+        juce::TextEditor edit_;
+        int editRow_ = -1;
+        int editCol_ = -1;
+        int editBank_ = -1;
+
+        // Frame state about the window rather than about the table, which is
+        // why it is not editBank_: whether publish() has ever had a screen
+        // origin to report, and what it was the last time it did. See the
+        // branch in timerCallback.
+        bool haveFrame_ = false;
+        juce::Point<int> lastFrame_;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SampleZoneOverlay)
     };
