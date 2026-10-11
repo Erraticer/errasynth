@@ -28,10 +28,17 @@
 #
 # What is deliberately NOT in it:
 #   vst3sdk/ (498 MB)   nothing references it - JUCE 8 carries its own VST3 SDK
-#   opensynth/site      the product web page; tracked, but not part of the plugin
+#   opensynth/site, opensynth/third_party/vst2sdk   tracked, but neither is part
+#                       of a macOS build (excluded by pathspec, not --exclude)
 #   opensynth/build*, _ws, _zt_scratch, _refactor_baseline, releases
 #                       (6.6 GB of local scratch - build-ninja alone is 633 MB)
-#   any .git            so no history and no author paths travel with it
+#   any .git            so no history travels with it.  ⚠️ Author paths still
+#                       do: dozens of tracked files name this machine (weixi,
+#                       D:/vital, D:/errasynth) - CMakeLists.txt, docs/, guides/,
+#                       faust/AUTHORING.md, patches/README.md.  patches/ cannot
+#                       be dropped, setup-vital.sh needs it.  Harmless for a
+#                       test build between us; it does NOT clear the tree for
+#                       public release.
 #   wasmtime's windows .lib (84 MB)   the Mac build fetches the .a itself
 #
 set -euo pipefail
@@ -121,11 +128,17 @@ if [ "$FROM_WORKTREE" = 1 ]; then
         opensynth | tar -xf - -C "$STAGE"
 else
     ok "source: commit $HASH - disk edits and gitignored paths excluded"
-    # ':!site' is a pathspec exclusion: site/ is tracked, but it is the product
-    # web page, not part of the plugin, and git archive has no --exclude to say
-    # so.  (The check below fails loudly if this ever stops working.)
-    git -C "$HERE" archive --format=tar --prefix="opensynth/" HEAD ':!site' \
-        | tar -xf - -C "$STAGE"
+    # Pathspec exclusions, because git archive has no --exclude and both of these
+    # are TRACKED:
+    #   site/                the product web page, not part of the plugin
+    #   third_party/vst2sdk/ Windows-only.  Only its .gitignore and README are in
+    #                        the repository (Steinberg's headers are gitignored),
+    #                        so this is not about shipping them - it is that a Mac
+    #                        never asks for VST2 and a distributed archive should
+    #                        not carry the folder at all.
+    # The checks further down fail loudly if either stops being excluded.
+    git -C "$HERE" archive --format=tar --prefix="opensynth/" HEAD \
+        ':!site' ':!third_party/vst2sdk' | tar -xf - -C "$STAGE"
 fi
 ok "$(du -sh "$STAGE/opensynth" | cut -f1)"
 
