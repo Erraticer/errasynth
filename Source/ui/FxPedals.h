@@ -247,6 +247,12 @@ namespace fxpedals
 
         bool isOn() const { return on_; }
 
+        // How big the lamp is *drawn*. The component it lives in is wider than
+        // this on purpose - see FxPedal::kLedHitW - because drawing size and
+        // target size are answers to different questions, and only one of them
+        // is about how a lamp looks.
+        static constexpr int kLampSize = 16;
+
         void syncFromEngine()
         {
             const bool on = engineRawValue (proc_, name_) >= 0.5f;
@@ -259,7 +265,14 @@ namespace fxpedals
         void paint (juce::Graphics& g) override
         {
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
-            auto socket = getLocalBounds().toFloat().reduced (0.5f);
+
+            // Centred rather than filling the component: the bounds are the hit
+            // shape, which is wider than the lamp (see kLampSize). Painting the
+            // whole rectangle would make the widening visible - a lamp the width
+            // of the target is a lamp that changed size.
+            auto socket = juce::Rectangle<float> ((float) kLampSize, (float) kLampSize)
+                              .withCentre (getLocalBounds().toFloat().getCentre())
+                              .reduced (0.5f);
 
             // A socket first, then the lamp inside it. The socket is what keeps
             // a bypassed pedal reading as a pedal whose light is out rather
@@ -311,12 +324,32 @@ namespace fxpedals
             g.drawEllipse (lamp, 1.0f);
         }
 
-        void mouseDown (const juce::MouseEvent&) override
+        // Elliptical, because the component is wider than the lamp it draws:
+        // the four corners the widening added stay with the card. A press aimed
+        // at a pedal's upper corner is a press meant for the pedal, not for its
+        // lamp, and the card is where "select this" lives.
+        bool hitTest (int x, int y) override
+        {
+            const float rx = getWidth() * 0.5f;
+            const float ry = getHeight() * 0.5f;
+            const float dx = ((float) x + 0.5f - rx) / rx;
+            const float dy = ((float) y + 0.5f - ry) / ry;
+            return dx * dx + dy * dy <= 1.0f;
+        }
+
+        // One act with two callers: this component, and a double-click anywhere
+        // on the card (FxPedal::togglePower, from PedalStrip). It lives here
+        // rather than in FxPedal because `on_` is this component's own copy of
+        // the switch, and a second place that wrote the parameter would be a
+        // second thing that could get out of step with it.
+        void toggle()
         {
             on_ = ! on_;
             proc_.setControlValue (name_, on_ ? 1.0f : 0.0f);
             repaint();
         }
+
+        void mouseDown (const juce::MouseEvent&) override { toggle(); }
 
     private:
         ErraSynthAudioProcessor& proc_;
@@ -930,8 +963,8 @@ namespace fxpedals
         {
             auto r = getLocalBounds();
             if (led_ != nullptr)
-                led_->setBounds (juce::Rectangle<int> (kLedSize, kLedSize)
-                                     .withX (r.getCentreX() - kLedSize / 2)
+                led_->setBounds (juce::Rectangle<int> (kLedHitW, kLedSize)
+                                     .withX (r.getCentreX() - kLedHitW / 2)
                                      .withY (kLedTop));
 
             // The name plate, 24 of the card's 168. It carries the largest type
@@ -968,6 +1001,20 @@ namespace fxpedals
                 view_->setBounds (well);
         }
 
+        // Switch this pedal out, from a double-click anywhere on the card.
+        //
+        // The card takes no presses of its own - PedalStrip listens in on it
+        // (addMouseListener, below) to do the selecting and the reordering - so
+        // this is the one gesture handed back, and it is handed back because
+        // the alternative is aiming at a 16px lamp in the top band. Forwards to
+        // the lamp rather than writing the parameter, so the double-click and
+        // the lamp cannot disagree about what is on.
+        void togglePower()
+        {
+            if (led_ != nullptr)
+                led_->toggle();
+        }
+
     private:
         struct Cell
         {
@@ -988,6 +1035,14 @@ namespace fxpedals
         //  is kWellTop 20, so 3 + 16 = 19 still fits with a pixel to spare -
         //  this is the ceiling, not a step on the way to a bigger one.
         static constexpr int kLedSize   = 16;
+
+        //  ...and the lamp's own component is wider than the lamp. The band has
+        //  no height to give (above), so the extra target area is spent
+        //  sideways, where the card is empty: 28x16 is an ellipse ~1.75x the
+        //  area of the 16px circle a hand was aiming at before, with the lamp
+        //  itself unchanged. FxLed::hitTest cuts the corners off so a press
+        //  that overshoots upwards still belongs to the card.
+        static constexpr int kLedHitW   = 28;
         static constexpr int kLedTop    = 3;    // LED centre sits in the top band
         static constexpr int kWellTop   = 20;   // top of the inset face
         static constexpr int kWellPad   = 5;    // horizontal inset of the face
@@ -1629,6 +1684,33 @@ namespace fxpedals
             dragFrom_ = dragTo_ = -1;
             dragging_ = false;
             repaint();
+        }
+
+        // A double-click on a pedal switches it out - the same act as pressing
+        // its lamp, without having to find the lamp.
+        //
+        // The press that reaches here is the one that landed on the card and
+        // not on a knob or the lamp, which is exactly the press this wants:
+        // those two swallow their own events (addMouseListener is registered
+        // with wantsEventsForAllNestedChildComponents = false).
+        //
+        // The selecting still happens first, and that is worth stating rather
+        // than working around: JUCE delivers a double-click as
+        // down / up / down / doubleClick / up, so the first up has already run
+        // the "not dragging, so select it" branch. Worked around - by undoing
+        // the selection here - the gesture would be "switch a pedal you cannot
+        // see the controls of"; left alone it is "show me this one and switch
+        // it", and on the pedal already selected, which is the common case, it
+        // is a plain bypass.
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            auto* ped = dynamic_cast<FxPedal*> (e.eventComponent);
+            if (moddrag::traceEnabled())
+                moddrag::trace ("pedal dbl    at " + e.getScreenPosition().toString()
+                                + "  on " + juce::String (ped != nullptr ? ped->title()
+                                                                        : "<not a pedal>"));
+            if (ped != nullptr)
+                ped->togglePower();
         }
 
         void resized() override { layoutPedals(); }

@@ -1450,3 +1450,36 @@ erra 报（截图 = FLANGER 详情带，梳状曲线只占上半、下面全空�
   `LOW/BAND/HIGH MODE` 最明显）；
 - `FxBandResponseView`（`Visualisers.h:6900`）仍用 `filterMagnitude()` 的 +24/-48 —— 它是
   另一张图，本轮**未动**，要改需单独确认它画的是什么。
+
+---
+
+## ★ 2026-10-11 FX 踏板：双击开关 + 灯的命中区横向加宽
+
+erra：「点上方效果块 → 下方显示对应模块；开关只能点那颗小圆灯，用着不爽，能不能双击开关？」
+评估后按 **方案 B** 落地（双击 + 加宽命中区），纯 UI，一个文件。
+
+| 改动 | 位置 | 说明 |
+|---|---|---|
+| 双击踏板 = 开关该模块 | `PedalStrip::mouseDoubleClick` → `FxPedal::togglePower()` → `FxLed::toggle()` | 卡的鼠标事件本来就走 `addMouseListener(this, false)` 进 PedalStrip（选中/换序都在那里），双击是**把手势还回去**，不是新开路径 |
+| 灯的命中区 16 → **28 宽**（高不变） | `FxPedal::kLedHitW`、`FxLed::hitTest`（椭圆） | 纵向没空间：`kLedTop 3` + `kWellTop 20` = 17px 顶带就是上限（原注释写着 "this is the ceiling"）⇒ 多出的目标面积花在横向。`FxLed::paint` 改为按 `kLampSize` **居中画**，不再铺满 bounds |
+
+**判据**：
+
+| 量 | 结果 |
+|---|---|
+| 真鼠标双击踏板中心，`flanger_on` | 1.0 → **0.0（关）** → **1.0（开回）** |
+| trace | `pedal dbl  at 686, 464  on FLAN` ×2 |
+| 灯的命中矩形（28×16）像素差（prev f0dd3e1 官方包 vs 本次） | **0 / 1008** |
+| 卡顶部带 y91..112 整宽像素差 | **0 / 4768** |
+| 噪声底（同版本跑两遍） | 7 samples |
+
+`ACCEPTANCE: PASS (3/3) controls=850 engineParams=872 version=0.4.0`。
+
+**行为说明（不是 bug，是 JUCE 的事件序）**：双击被拆成 `down/up/down/doubleClick/up`，
+第一次 `up` 已经跑了「没拖 → 选中」那一支 ⇒ **未选中的卡双击 = 选中 + 开关**；
+**已选中的卡（常见情形）= 纯 bypass**。不打算"撤销选中"：那会让手势变成
+「开关一个你看不见参数的模块」。
+
+⚠ **探针坑**：`pedal slot … screen` 是**绝对屏幕坐标**，而 `window screen` 是窗口**当前**
+位置 —— 两者在不同次运行里不能直接相减当"窗口内坐标"（窗口可能被重摆，实测 `sx-wx`
+在两次间差了 198px）。要比对卡片像素，必须用**同一次布局**的两份 trace，或改用图像对齐。
