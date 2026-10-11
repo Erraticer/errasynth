@@ -62,39 +62,14 @@ erra 的口径是「语言太不简并」。量化后的现状（逐行深色像
 | 安装点 | `sync-build.sh` 末行 `all destinations match`；安装点帧 vs 构建树帧 **y≥100 零差异**（3311 px 全是顶栏 `control :976N` 端口读数，每次启动不同，属已知噪声） |
 | 包 | `ErraSynth_v0.4.0_5a1dd32_2026-10-11`，70 MB，**无 `_dirty`**（`19f3b08` 已把 `site/` 从 dirty 判据里豁免） |
 
-**方案甲 ② 已落（`0295965`，2026-10-11）；③ 未做。**
+**方案甲还剩两项（本轮未做 —— 都会大面积改 flat 外观，等 erra 点头）**：
 
-- **② 读数框**：`ControlKnob` 的 `setTextBoxStyle(TextBoxBelow, …)`（`ControlWidgets.h:275`）撤掉；
-  新增 `ControlKnob::setReadoutHidden`，与 dock 的 `setCompact` **各自独立**（一个所有者是"格子太小"、
-  另一个是"数字搬家了"，不能互相关掉对方的模式）。悬停或按住时在标签正下方浮出 `osui::ValueBubble`
-  （`Source/ui/ValueBubble.h`），松手/移开消失。
-  - 气泡挂 `body_` 而不是 cell：cell 只有 34px 而气泡 30px，做子组件只能盖住它要说明的那个旋钮；
-    挂 `body_` 顺带拿到 UI 缩放变换与 `refreshSkinTree` 的遍历。
-  - 配色全是 `ThemeColour` 槽（`kWidgetBg` 板底 / `kHeadingText` 名字 / `kBodyText` hairline，
-    数值用传入的 accent 句柄）⇒ 跟着 `.erratheme` 走；形状走 `neu::raised`/`neu::corner`，
-    flat 下补一条 hairline（flat 没有 rim 把浮框和它浮在的面对分开）。
-  - 名字取**屏幕上真正显示的那个**：被列括号接管的 cell（`PITCH` 跨 TRANSPOSE + TUNE），它自己的
-    Label 是隐藏的、文本仍是 `TRANS`。列现在把 `kBracketCaption` 同时交给绘制与读数。
-  - 位置必须 `host->getLocalArea()` 而非 `this->` —— 用气泡自己的坐标系量，会把上一次的摆放减进去，
-    每刷新一次漂一次（实测同一 cell 从 y 470 漂到 y 123 撞钳位；悬停对而拖动不对，因为悬停还没摆过）。
-- **③ 波表下空槽 → 读数行**：未做。
+- **② 读数框**：`ControlKnob` 的 `setTextBoxStyle(TextBoxBelow, …)`（`ControlWidgets.h:275`）→ 值不常驻
+  （拖动/悬停浮出；dock 的 `setCompact` 已有 `NoTextBox` 先例，`ControlWidgets.h:391-400`），行高 67 → 约 55。
+- **③ 波表下空槽 → 读数行**（`PanelLayouts.h` 的 `oscColumn` 值槽 + `ModuleTrain.h` 列组装）。
 
-⚠ **判据变更已兑现**：本改动动 flat（走的正是布局/字号）⇒「flat 逐像素零差异」失效，
-本轮换成「**冻结新参考帧 + 逐改动 A/B**」，见下表。
-
-**验收（`0295965`）**：
-
-| 判据 | 值 |
-|---|---|
-| 三目标 | exit=0，mtime 10:24:24 / 10:25:28 / 10:25:33 |
-| 特征串 | `_ws/_rec_strings_check.py` **15/15** —— 新增 `readout     ` / `readout off ` 三角各 1。纯行为改动没有形状可数，这两个字面量是"三个目标里真的编进了这条读数路径"的全部证据 |
-| 行为 | `_ws/_bubble_shot.py`（NeuLight + 默认皮肤各一次）：hover 起气泡；按住拖动值跟着走（`PITCH` 0 → 12.67、`PAN` 0.0% → 26.4%）；松手消失 |
-| 几何 | 气泡恒在 cell 下方 `y 470`；实测 primary 行在**列内 258**、图片高 **131**，与改后的算术吻合（`1+30+131+3+16+3+34+3+34+3`），不是从设计式推的 |
-| 主题 | 同一个气泡：NeuLight 板色 `(232,236,244)` / 默认皮肤 `(29,33,37)`，每种皮肤下**左右两点一致**（两点是自检：不一致说明文字跑到采样点下面，而不是皮肤变了） |
-| 安装点 | `sync-build.sh` 末行 `all destinations match`，`slot 'shared' now holds: main (main @ 0295965)` |
-| 包 | `releases/ErraSynth_v0.4.0_0295965_2026-10-11_dirty` —— **带 `_dirty`**，来源是别的会话的 `docs/SAMPLER_PLAN.md`、`docs/SKIN_TEXTURE_*.md`（`19f3b08` 只豁免了 `site/`）。三个二进制是本提交的构建产物，`_dirty` 只标记工作树不干净 |
-
-**③ 波表下空槽 → 读数行**（`PanelLayouts.h` 的 `oscColumn` 值槽 + `ModuleTrain.h` 列组装）：未做。
+⚠ **做了这两项，「flat 逐像素零差异」判据必失效**（它们改的就是 flat 也会走的布局/字号）
+⇒ 流程须换成「**冻结新参考帧 + 逐改动 A/B 对照**」，需 erra 明示同意后再动。
 
 ---
 
@@ -963,72 +938,6 @@ const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
 - **A**：`primaryTails` 里删掉 `tempo` / `style` ⇒ 它们落到暗行，与 `sync` 相邻（最贴 vital 的语义：`TempoSelector` 就是把 sync+tempo 画在一起）。改动 2 行。
 - **B**：`accepts` 放行「在 tails 里但放得下」的 choice ⇒ 但主行 6 列已被 7 个 tails 中的连续项占满，等于换个人掉缝里，不解决。
 - **C**：把 `sync` + `tempo` 合成一个 `ChoiceCell` 那样的复合格（照 vital）⇒ 最贴参考实现，但要新写控件。
-
-### ✅ 拖放的 bipolar 与深度（2026-10-11）—— 让「以当前值为中心」的语义归位
-
-**erra 的问题**：「一般我们旋钮的调制是不是以当前值为中心，然后相当于内圈搞一个目标值……但是当前我们的 lfo 不是这样的」。
-只读排查 + 实机探针后的结论：**引擎的语义本来是对的，是自研 UI 的拖放把它改掉了**。
-
-**两侧的规则（排查结论）**：
-
-| 侧 | 规则 | 出处 |
-|---|---|---|
-| 引擎：谁双极 | 按源名**第一个 `_` 之前的前缀**判 —— `{lfo, stereo, random, pitch}` 双极、其余单极；新建连接时写入 | `synth_types.cpp:24-42`、`:59-71`（`createConnection`） |
-| 引擎：偏移形状 | 双极 `amount×(源值−0.5)` ⇒ 以当前值 ± amount/2；单极 `amount×源值` ⇒ 当前值单向扫到 +amount | `modulation_connection_processor` |
-| 自研 UI（改前） | `ModDrag.h` 的 `connect()` **无条件写 `modulation_n_bipolar = 0`** | 唯一凶手 |
-
-同一个功能两条路径在改前行为不一致：**矩阵里加连接**不覆盖（引擎默认 ⇒ LFO 双极），**dock 拖放**强制单极。实测 32 个源里 **15 个**被拖放翻成单极（`lfo_1..8` · `random`+`random_1..4` · `stereo` · `pitch_wheel`）。
-
-**修法（erra 拍板 A）**：
-1. `connect()` 不再写 bipolar —— 引擎按源默认给什么就是什么（复用已存在的连接时，引擎本来就不重设，两边自洽）；
-2. 深度公式补上 vital 缺的那一半，逐字对齐（`modulation_manager.cpp:807-809`）：
-   `amount = 1−p；if (bipolar) amount = min(amount, p)×2；amount = max(amount, 0.25)`；
-3. 深度需要形状 ⇒ 新增 `sourceIsBipolar(source)`：**已存在的连接问自己**（可能被菜单改过），**新连接预测**引擎将给的规则（四词前缀逐字复刻——预览没法等连接建好）；
-4. 拖动预览环与落点**同一答案**：`ControlCells.h` / `UserModulesPage.h` 两处 `makeModRing(..., false, ...)` → `incomingBipolar()`。
-
-**验收（`_ws/_moddrop_probe.py`，真实鼠标把 dock 的 tab 拖到 OSC 1 的 PHASE，a=0.5）**：
-
-| 场景 | trace `base`（app 自报） | 公式验算 | 引擎真值 `bipolar` / `amount` |
-|---|---|---|---|
-| 拖 LFO（新连接） | **1.000** | `2×min(0.5,0.5)` | **1.0** / 1.0 |
-| 拖 ENV（新连接） | **0.500** | `1−0.5` | **0.0** / 0.5 |
-| 拖 LFO（复用**已手动改成单极**的连接，`DROPD_SEED=1`） | **0.500** | 读回分支 ⇒ `1−0.5` | **0.0** / 0.5 |
-
-第三行是 `sourceIsBipolar` 读回分支的判别性证据：**若改用源名预测**（LFO⇒双极）它会给出 1.000。
-
-**环的像素证据（含一次更正）**：`ef5519f` 的提交信息里写着「预览帧宽而矮、落点帧窄而高 ⇒ 双极对称铺开 / 单极单向」——
-**那是从 bbox 反推的解释，不成立**。重做之后：
-
-| 比什么 | 差异 bbox | 结论 |
-|---|---|---|
-| **空中**两帧（`lfo_mid` vs `env_mid`） | `(127,463,208,490)` | ⚠ **不能用**：差异主要是**拖放高亮把整个 cell 染色**（LFO `(72,192,206)` / ENV 的对应色，各 200+ px），不是环的形状 |
-| **落点**两帧（`lfo_dropped` vs `env_dropped`） | `(155,464,178,485)` = **23×21** | ✓ 站得住，但**只值 23×21 px**（见下） |
-
-落点帧的差异逐像素分类（`_ws/_ring_span.py` 里那版 ASCII 渲染）显示：**LFO 在 dial 左侧多一条内圈弧，ENV 没有** —— 与 `makeModRing` 的几何一致
-（双极 `[anchor ± |amount|/2]` ⇒ `[0,1]` 覆盖整段行程；单极 `[anchor, anchor+amount]` ⇒ `[0.5,1]` 只覆盖右半）。
-⚠ 但在 1.5× 下的 23px dial 上，这条弧只有二十几个像素宽，**肉眼几乎看不出** ⇒
-**它不作为验收判据**，验收仍然只有上表那三个场景（trace + 控制端口）。
-教训：**bbox 是"哪里变了"，不是"变成了什么"** —— 用 bbox 的形状去命名语义，就是拿测量去替代阅读。
-
-**两处早前错误陈述的更正**：① vital 拖放的**默认也是单极**（`modulationDragged` 里 `bipolar = e.mods.isAnyModifierKeyDown()`，按住修饰键才双极）——本修**不抄修饰键**，走引擎默认（erra 选的 A）；② 控制旋钮的右键菜单里**本来就有** `Bipolar` 开关（`ModDrag.h:534`）。
-
-⚠ **判据说明**：本次是**纯行为改动**（新增字面量只有四个源前缀词，全部被字符串池合并、差分计数 d+0，不能当归因钩子）⇒ 验收靠**行为前后对照**（上表），并顺手在 `dropped` trace 行加了 `bip` 字段当钩子（`"  bip "`）。
-
-**安装与包（`ef5519f`，2026-10-11 11:47）**：三目标 mtime 11:40:46 / 11:40:52 / 11:40:57；
-`sync-build.sh` 末行 `all destinations match`，`slot 'shared' now holds: main (main @ ef5519f)`；
-特征串**在已安装的三个二进制上**复查 16/16（`D:/errasynth/ErraSynth.exe`、
-DAW 读的 `…/Common/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3`、`D:/errasynth/ErraSynth.dll`）。
-包 `releases/ErraSynth_v0.4.0_ef5519f_2026-10-11_dirty` —— `_dirty` 来自同一棵工作树上别的会话的
-`site/*` 改动与未跟踪文件（`19f3b08` 只豁免 `site/`）。
-
-⚠ 这三个二进制里还编着 **`8fb8457`** 的引擎 zone 改动（vital 侧 `sample_source.{h,cpp}`）——
-它是同树另一条会话的成果，不属于本次提交。判它不陈旧的办法**不是看构建日志**（日志里 vital 的
-TU 一个都没出现，正说明它们已是最新），而是比 mtime：
-`C:/osb/CMakeFiles/ErraSynthProducers.dir/D_/vital/…/sample_source.cpp.obj` = **11:37:40** 晚于
-源文件的 **11:37:28**；同理 `ErraSynthEditor.cpp.obj` = 11:40:43 晚于 `ModDrag.h` 的 11:39:54
-（头文件改动最容易踩这个：编译与保存谁先谁后决定二进制里是哪一版）。
-两个目标文件都晚于各自源码 ⇒ 三个二进制是「`8fb8457` + 本提交」的产物，既不陈旧也不夹带。
-连带后果：**用这版就得连带看 SAMPLE 页**，zone 的 trim / level 已进入运行期播放窗。
 
 ---
 

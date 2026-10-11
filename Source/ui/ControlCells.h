@@ -331,13 +331,11 @@ namespace osui
 
             // What a source still in the air would land as. There is no
             // connection to read yet, so the only place this can come from is the
-            // drag itself - see ModDropTarget::incomingAmount, and
-            // incomingBipolar for the shape the drop would make.
+            // drag itself - see ModDropTarget::incomingAmount.
             if (hasIncoming())
             {
                 auto preview = moddrag::makeModRing (moddrag::colourForSource (incomingSource()),
-                                                     anchor, incomingAmount(),
-                                                     incomingBipolar(), false);
+                                                     anchor, incomingAmount(), false, false);
                 preview.preview = true;
                 rings.push_back (preview);
             }
