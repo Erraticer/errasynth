@@ -284,9 +284,10 @@ namespace osui
         int mapH() const  { return juce::jlimit (64, 170, bodyBand().getHeight() * 28 / 100); }
         int keysH() const { return kBandLabelH + osui::metrics::kKeyboardHeight; }
 
-        // The map's drawing area, below its own little label strip. A key's x
-        // is the only conversion the map and the keyboard share, so it lives
-        // once (keyX) and both take their rectangle from it.
+        // The map's drawing area, below its own little label strip. It is a
+        // window onto the keyboard band: same x for the same key, so a block
+        // here sits directly over the keys whose range it draws. mapKeyX() is
+        // that one conversion and this rectangle is what it is anchored to.
         juce::Rectangle<int> mapPlot() const
         {
             return mapBand().withTrimmedTop (kBandLabelH).reduced (kPad, 0);
@@ -324,12 +325,20 @@ namespace osui
         // A zone's block on the map: low_key..high_key inclusive, as pixel
         // columns. Shared by paint and the map's hit test, so a block drawn at
         // one place is the block a click lands in.
+        //
+        // The two edges are the low key's left and the high key's *right*, not
+        // the left of high_key + 1: a black key's rectangle is narrower than
+        // the white key it sits in, so "the next key's left edge" lands inside
+        // the key above it when that key is a C and the next is a C#. KeyEdge
+        // is the same pair ZoneRangeBar uses for the strip it draws on the
+        // keys below, which is what makes a block here and a strip there two
+        // drawings of one range rather than two ranges.
         juce::Rectangle<float> zoneBlock (int i) const
         {
             const auto plot = mapPlot().toFloat();
             const auto& r = table_.rows[(size_t) i];
-            const float x0 = keyX (plot, r.lowKey);
-            const float x1 = keyX (plot, r.highKey + 1);
+            const float x0 = mapKeyX (r.lowKey,  zonebar::KeyEdge::left);
+            const float x1 = mapKeyX (r.highKey, zonebar::KeyEdge::right);
             return { x0, plot.getY(), juce::jmax (2.0f, x1 - x0), plot.getHeight() };
         }
 
@@ -389,10 +398,21 @@ namespace osui
                 line += "  frame=" + juce::String (frame.getX())
                       + "," + juce::String (frame.getY());
 
+                //  Both plots, whole. The map and the keyboard are drawn on one
+                //  axis now, so a reader that means to check that has to be able
+                //  to crop both bands - and a test that takes a band's height
+                //  from a constant in this file is a test that is wrong the day
+                //  the constant moves. These are the rectangles resized() hands
+                //  the keyboard and paintMap the panel, not a second measurement
+                //  of them.
                 line += "  mapX=" + juce::String (frame.getX() + mapPlot().getX())
+                      + " mapY=" + juce::String (frame.getY() + mapPlot().getY())
                       + " mapW=" + juce::String (mapPlot().getWidth())
+                      + " mapH=" + juce::String (mapPlot().getHeight())
+                      + " keysX=" + juce::String (frame.getX() + keysPlot().getX())
                       + " keysY=" + juce::String (frame.getY() + keysPlot().getY())
-                      + " keysW=" + juce::String (keysPlot().getWidth());
+                      + " keysW=" + juce::String (keysPlot().getWidth())
+                      + " keysH=" + juce::String (keysPlot().getHeight());
 
                 // The table's own geometry, so a probe can aim at a cell
                 // instead of deriving one from a screenshot - the same reason
@@ -412,6 +432,26 @@ namespace osui
                     line += "  c" + juce::String (i) + "="
                           + juce::String (bandX + cols[(size_t) i].getX() - tb.getX())
                           + ":" + juce::String (cols[(size_t) i].getWidth());
+
+                //  The keyboard's window, and where the selected zone's block
+                //  lands in it - the two numbers that let a reader say "the map
+                //  followed the keyboard" without measuring either axis for
+                //  itself. `mwin` is the note the band starts at, so a scroll
+                //  shows up in the log as a changed number rather than as a
+                //  changed picture, and `blk` is the same rectangle paintMap
+                //  fills (zoneBlock), in screen x : width like the columns. The
+                //  keyboard is only asked once it has a width: before the first
+                //  layout there is no key under any pixel, and zonebar::keyX
+                //  says so by answering -1.
+                line += "  mwin=" + juce::String (keyboard_.getLowestVisibleKey());
+
+                if (keyboard_.getWidth() > 1
+                    && table_.selected >= 0 && table_.selected < table_.count())
+                {
+                    const auto b = zoneBlock (table_.selected);
+                    line += "  blk=" + juce::String (frame.getX() + juce::roundToInt (b.getX()))
+                          + ":" + juce::String (juce::roundToInt (b.getWidth()));
+                }
             }
             else
             {
@@ -667,7 +707,7 @@ namespace osui
                 case Grab::lowEdge:
                 {
                     auto& r = rowRef (grabZone_);
-                    const int k = keyAt (mapPlot(), p.x);
+                    const int k = keyAt (p.x);
                     // Never cross the high edge, and never invert: a zone whose
                     // low is above its high has no key map entry that is not a
                     // surprise, and the engine would have to invent a rule for
@@ -679,7 +719,7 @@ namespace osui
                 case Grab::highEdge:
                 {
                     auto& r = rowRef (grabZone_);
-                    const int k = keyAt (mapPlot(), p.x);
+                    const int k = keyAt (p.x);
                     r.highKey = juce::jlimit (r.lowKey, kMidiMax, k);
                     repaint();
                     break;
@@ -1046,9 +1086,8 @@ namespace osui
             if (grabZone_ < 0 || grabZone_ >= table_.count())
                 return;
 
-            const auto plot = mapPlot();
             auto& r = rowRef (grabZone_);
-            r.root = keyAt (plot, p.x);
+            r.root = keyAt (p.x);
             repaint();
         }
 
@@ -1290,19 +1329,29 @@ namespace osui
             return false;
         }
 
-        // Where a note sits inside the keyboard component is now zonebar::keyX()
-        // in ZoneRangeBar.h, and it is the same function the range handle is
-        // positioned with. That is the point of it living there rather than here:
-        // the handle is drawn on the keys, so the two have to agree about where a
-        // key is down to the pixel, and one function cannot disagree with itself.
+        // Where a note sits inside the keyboard component is zonebar::keyX() in
+        // ZoneRangeBar.h - the same function the range handle is positioned with
+        // and, since the map became a window onto the band, the same one the map
+        // draws with (mapKeyX, below). That is the point of it living there
+        // rather than here: three things are drawn against this axis, so all
+        // three have to agree about where a key is down to the pixel, and one
+        // function cannot disagree with itself.
 
-        // The component scrolls itself and the range bar is drawn from where its
-        // keys are, so a scroll has to repaint the bar. It is a child component
-        // too, which is why this repaints rather than calling bar_.repaint() - the
-        // bar is inside the rectangle being invalidated either way.
+        // The component scrolls itself and the map and the range bar are drawn
+        // from where its keys are, so a scroll has to repaint both. It is a
+        // child component too, which is why this repaints rather than calling
+        // bar_.repaint() - the bar is inside the rectangle being invalidated
+        // either way.
+        //
+        // It re-publishes as well, and that is not decoration: the map's
+        // geometry now moves with the keyboard, so a reader that took the last
+        // line before a scroll would be holding rectangles for a window that no
+        // longer exists. ChangeBroadcaster coalesces, so a held-down arrow
+        // still produces a handful of lines rather than one per key.
         void changeListenerCallback (juce::ChangeBroadcaster*) override
         {
             repaint();
+            publish ("scrolled");
         }
 
         // Bring a zone's range into the octaves the keyboard is showing. Called
@@ -1376,17 +1425,58 @@ namespace osui
                                                        keyboard_.getOctaveForMiddleC());
         }
 
-        static float keyX (juce::Rectangle<float> plot, int key)
+        // ------------------------------------------------------------------
+        //  One axis for the map and the keyboard
+        // ------------------------------------------------------------------
+        //  The map is a window onto the keyboard band: the x a key has here is
+        //  the x the keyboard itself gives that key, moved from the keyboard
+        //  band's origin to the map's. That is the whole of the conversion, and
+        //  it is deliberately not an arithmetic of its own. What was here
+        //  before - key / 128 across the plot's width - was a second opinion
+        //  about where a key is, and it parted company with the keys the day
+        //  this band started hosting a keyboard (8.19px per semitone up here,
+        //  13.42 down there) and then walked off the page entirely the first
+        //  time a scroll arrow was pressed, because a scroll moves one axis and
+        //  not the other. ZoneRangeBar.h:30 already had this written down for
+        //  the range handle; this is the map learning the same lesson.
+        //
+        //  Both bands are inset by kPad today, so the keyboard starts at the same
+        //  x as the map's plot - which is why the same key lands on the same
+        //  pixel in both. The shift is still written as the keyboard's own
+        //  position rather than as zero, because zero is a fact about today's
+        //  insets and this has to keep holding on the day one of them changes.
+        //  The keyboard's scroll buttons live inside its own width, so the map
+        //  shows them as the gap they are: a window onto the keyboard includes
+        //  the part of the keyboard that is a scroll arrow.
+        //
+        //  Overlay-local x, not screen: zoneBlock pairs this with mapPlot()'s y,
+        //  and paint() draws in this component's own coordinates.
+        float mapKeyX (int note, zonebar::KeyEdge edge) const
         {
-            return plot.getX() + plot.getWidth() * (float) key / (float) (kMidiMax + 1);
+            return zonebar::keyX (keyboard_, note, edge) + (float) keyboard_.getX();
         }
 
-        static int keyAt (juce::Rectangle<int> plot, int x)
+        // The inverse, asked of the same function so that it cannot disagree
+        // with the drawing. Key centres rise with the note, so this is a binary
+        // search for the last key whose centre is at or left of x - and no
+        // clamp beyond [0, 127], because the map's leftmost pixel is the
+        // keyboard's leftmost pixel and the honest answer there is the key
+        // hanging off that edge, not the first whole one.
+        int keyAt (int x) const
         {
-            if (plot.getWidth() <= 0)
+            if (keyboard_.getWidth() <= 1)
                 return 0;
-            const float t = (float) (x - plot.getX()) / (float) plot.getWidth();
-            return juce::jlimit (0, kMidiMax, (int) std::floor (t * (float) (kMidiMax + 1)));
+
+            int lo = 0, hi = kMidiMax;
+            while (lo < hi)
+            {
+                const int mid = (lo + hi + 1) / 2;
+                if (mapKeyX (mid, zonebar::KeyEdge::centre) <= (float) x)
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            return lo;
         }
 
         int rowAt (juce::Point<int> p) const
@@ -1710,9 +1800,9 @@ namespace osui
             const auto plot = mapPlot();
 
             // The map and the keyboard below it are one panel, not two: they are
-            // the same 128 columns drawn twice, and two boxes would say they are
-            // two different things. The plate spans both bands; the keyboard
-            // band simply draws no second header.
+            // the same keys drawn twice, on one axis, so the block above a range
+            // sits over the keys that range names. The plate spans both bands;
+            // the keyboard band simply draws no second header.
             paintPanel (g, bodyBand().withTop (band.getY()).withTrimmedTop (kPad / 2),
                         "KEY MAP",
                         // The separator has to be decoded: juce::String's
@@ -1720,7 +1810,8 @@ namespace osui
                         // codepoint, so a raw U+00B7 arrives on screen as two
                         // characters. tools/scan_utf8_literals.py.
                         juce::String::fromUTF8 ("drag an edge for the range, its middle for root  \xC2\xB7  "
-                                                "click a key to set it"));
+                                                "click a key to set it  \xC2\xB7  "
+                                                "scrolls with the piano below"));
 
             const auto pf = plot.toFloat();
 
@@ -1741,12 +1832,28 @@ namespace osui
 
             // Octave lines: C of every octave, plus a brighter one at middle C
             // (60), which is kMidiTrackCenter and the engine's default root.
+            // Only the octaves the keyboard is showing: the map is a window now,
+            // so a line for an octave outside it has no x inside the plot and
+            // would be painted across the table above or the keys below.
             for (int key = 0; key <= kMidiMax; key += 12)
             {
-                const float x = keyX (plot.toFloat(), key);
+                const float x = mapKeyX (key, zonebar::KeyEdge::left);
+
+                if (x < (float) plot.getX() || x > (float) plot.getRight())
+                    continue;
+
                 g.setColour (kBodyText.withAlpha (key == 60 ? 0.30f : 0.13f));
                 g.fillRect (x, (float) plot.getY(), 1.0f, (float) plot.getHeight());
             }
+
+            // The blocks are clipped to the plot, because a zone's range is not:
+            // a zone running past the window's edge is a block that would
+            // otherwise be painted over the table above it and the keys below.
+            // Clipped, the map reads as the window it is - the part of the range
+            // you can see, ending at the edge, until the keyboard is scrolled to
+            // bring the rest in.
+            juce::Graphics::ScopedSaveState clipped (g);
+            g.reduceClipRegion (plot);
 
             for (int i = 0; i < table_.count(); ++i)
             {
@@ -1772,7 +1879,8 @@ namespace osui
                 // root's x, which is the one piece of the map's information that
                 // has no other home (the number is in the table; its *place* is
                 // here).
-                const float rx = keyX (plot.toFloat(), table_.rows[(size_t) i].root);
+                const float rx = mapKeyX (table_.rows[(size_t) i].root,
+                                          zonebar::KeyEdge::centre);
                 juce::Path tri;
                 const float top = b.getBottom() - 12.0f;
                 tri.addTriangle (rx, top, rx - 4.5f, b.getBottom() - 2.0f,
