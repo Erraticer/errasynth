@@ -1000,6 +1000,22 @@ const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
 
 ⚠ **判据说明**：本次是**纯行为改动**（新增字面量只有四个源前缀词，全部被字符串池合并、差分计数 d+0，不能当归因钩子）⇒ 验收靠**行为前后对照**（上表），并顺手在 `dropped` trace 行加了 `bip` 字段当钩子（`"  bip "`）。
 
+**安装与包（`ef5519f`，2026-10-11 11:47）**：三目标 mtime 11:40:46 / 11:40:52 / 11:40:57；
+`sync-build.sh` 末行 `all destinations match`，`slot 'shared' now holds: main (main @ ef5519f)`；
+特征串**在已安装的三个二进制上**复查 16/16（`D:/errasynth/ErraSynth.exe`、
+DAW 读的 `…/Common/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3`、`D:/errasynth/ErraSynth.dll`）。
+包 `releases/ErraSynth_v0.4.0_ef5519f_2026-10-11_dirty` —— `_dirty` 来自同一棵工作树上别的会话的
+`site/*` 改动与未跟踪文件（`19f3b08` 只豁免 `site/`）。
+
+⚠ 这三个二进制里还编着 **`8fb8457`** 的引擎 zone 改动（vital 侧 `sample_source.{h,cpp}`）——
+它是同树另一条会话的成果，不属于本次提交。判它不陈旧的办法**不是看构建日志**（日志里 vital 的
+TU 一个都没出现，正说明它们已是最新），而是比 mtime：
+`C:/osb/CMakeFiles/ErraSynthProducers.dir/D_/vital/…/sample_source.cpp.obj` = **11:37:40** 晚于
+源文件的 **11:37:28**；同理 `ErraSynthEditor.cpp.obj` = 11:40:43 晚于 `ModDrag.h` 的 11:39:54
+（头文件改动最容易踩这个：编译与保存谁先谁后决定二进制里是哪一版）。
+两个目标文件都晚于各自源码 ⇒ 三个二进制是「`8fb8457` + 本提交」的产物，既不陈旧也不夹带。
+连带后果：**用这版就得连带看 SAMPLE 页**，zone 的 trim / level 已进入运行期播放窗。
+
 ---
 
 ## SETUP 覆盖层 + 全局区
