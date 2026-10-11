@@ -70,9 +70,27 @@ erra 的口径是「语言太不简并」。量化后的现状（逐行深色像
   `aa23efb`（2026-10-11）把 **`ParamPanel` 这条路**也接上（**dock 的 ENV/LFO/RND + 标签页**），
   **默认 on、不做成调用方的开关**（漏一个 panel 就会读成不一致）。dock 的高度是固定的 ⇒ 这 12px
   进的是**旋钮**：`dial` 变大（`NoTextBox` 把整个格子交给旋钮，直径 = `jmin(格宽, 格高, 94)`）。
-  ⚠ **`FxPedals.h:1054` 自己 new 的 `KnobCell` 是另一条路，本轮没动** ⇒ FX 页踏板的旋钮仍带常驻数字。
-  验收：`_ws/_dock_readout_probe.py`（行为，改前 0 条 `readout` / 改后六个 ENV 参数都有）+
+  验收：`_ws/_dock_readout_probe.py`（行为，改前 0 条 `readout` / 改后 ENV 六个参数都有）+
   `_ws/_page_readout_shot.py`（像素，SAMPLE 页 `changed>24: 22337 px`），图 `_ws/shots_dock/pair_sample_page.png`。
+  · `FxPedals.h:1054` 自己 new 的 `KnobCell` 是**另一条路**（不经过 `ParamPanel`）。
+  ✅ **`2f3023b`（2026-10-11）补上这最后一处**：`buildCell()` 里对 `KnobCell` 调
+  `setFloatingReadout (true)`，十个踏板共用这一条路 ⇒ **全编辑器不再有常驻读数框**。
+  详情带的理由和前面两处都不同：那行**有 room**，读数框花掉的是**旋钮自己的尺寸**
+  （`NoTextBox` 把整个格子交给旋钮）⇒ 行高 60 = 11 caption + 12 读数框 + 37 dial
+  变成 11 + 49，**dial 37 → 49**（红弧横向跨度实测 37 → 49 px）。最窄的 COMP
+  （11 列、格子压到 78 宽）仍 > 49 ⇒ 没有一格被宽度卡住，全部踏板一致。
+  验收：`_ws/_fx_band_readout_probe.py`（行为，瞄 FX 页自己发布的
+  `detail screen … pedal N cells C cols K view …`）—— 改前 DIST 扫 206 点 `readout 0 条`；
+  改后 DIST **5/5**（DRIVE / FILTER BLEND / FILTER CUTOFF / FILTER RESO / MIX，两个选择框
+  本来不出气泡）、COMP **18/18**；像素 `_ws/_page_readout_shot.py`（SAMPLE_TAB=FX）——
+  **踏板条 0 px / dock 0 px / 键盘 0 px**，差异只在详情带内且右界 x 706 < 图中左边缘 735
+  ⇒ 右边那块响应图逐像素未变；几何 `view (448,0,586,125)` 与 `(950,0,84,125)` 改前=改后。
+  图 `_ws/shots_dock/pair_fx_band.png`。
+  ⚠ **两个读数的正则都踩过同一个坑**：`traceReadout` 把参数名和读数**原样拼进 trace**，
+  两者都含空格（`DELAY TIME`、`8.00 st`），而 `\S+` 只吃一个词 ⇒ **静默漏报**。实测影响面：
+  LFO 面板 **6 个只数出 2 个**（丢掉的正是四个带空格的），FX 的 DIST **5 个只数出 1 个**
+  （只剩 MIX）。改用非贪婪 `(.+?)` 并以 `  value ` / `  screen ` 为锚。**改读者之后，
+  对照的另一侧必须用同一个读者重跑** —— 否则两侧读者不同。
 - **③ 波表下空槽 → 读数行**（`PanelLayouts.h` 的 `oscColumn` 值槽 + `ModuleTrain.h` 列组装）。
 
 ⚠ **做了这两项，「flat 逐像素零差异」判据必失效**（它们改的就是 flat 也会走的布局/字号）
