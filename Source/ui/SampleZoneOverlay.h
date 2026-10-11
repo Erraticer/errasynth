@@ -1007,7 +1007,12 @@ namespace osui
             // band simply draws no second header.
             paintPanel (g, bodyBand().withTop (band.getY()).withTrimmedTop (kPad / 2),
                         "KEY MAP",
-                        "drag an edge for the range, its middle for root  ·  click a key to set it");
+                        // The separator has to be decoded: juce::String's
+                        // `const char*` constructor reads one byte to one
+                        // codepoint, so a raw U+00B7 arrives on screen as two
+                        // characters. tools/scan_utf8_literals.py.
+                        juce::String::fromUTF8 ("drag an edge for the range, its middle for root  \xC2\xB7  "
+                                                "click a key to set it"));
 
             const auto pf = plot.toFloat();
 

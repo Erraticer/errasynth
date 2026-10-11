@@ -3625,16 +3625,29 @@ private:
         // vocabulary of this page, the same as every other control in the
         // editor. The sentence around them is the part that has to be read
         // without effort, so that is the part that follows the user.
+        //
+        // Every Chinese literal below goes through String::fromUTF8, and that is
+        // load-bearing rather than tidy. juce::String's `const char*` constructor
+        // decodes one byte to one codepoint - latin-1, so UTF-8 arrives as the
+        // pile of garbage one user reported - while operator+= and fromUTF8
+        // decode the same bytes as UTF-8. Which of the two a literal reaches
+        // depends on where it sits in the expression: as the left operand of a
+        // `+` it took the constructor, and that is why the head of this line was
+        // mangled while the sentence after it, on the right of a `+`, came out as
+        // Chinese. Handing every literal to fromUTF8 takes the position out of
+        // the question, and tools/scan_utf8_literals.py is what keeps it that way.
         const bool zh = lookupLanguage (prompt);
 
         if (zh)
-            genBar_.setText ("\xe7\x94\x9f\xe6\x88\x90 \xe2\x80\x9c" + prompt + "\xe2\x80\x9d"
-                             "  \xef\xbc\x88" + juce::String (seconds, 1) + " s"
-                             + (clamped ? "\xef\xbc\x8c\xe5\xb7\xb2\xe9\x99\x90\xe9\x95\xbf" : "")
-                             + "\xef\xbc\x89  \xe2\x80\x94  \xe8\xbf\x99\xe4\xbc\x9a\xe8\xb0\x83"
-                               "\xe7\x94\xa8\xe4\xbd\xa0\xe7\x9a\x84\xe5\xa3\xb0\xe9\x9f\xb3"
-                               "\xe7\x94\x9f\xe6\x88\x90\xe6\x9c\x8d\xe5\x8a\xa1\xef\xbc\x8c"
-                               "\xe9\x9c\x80\xe8\xa6\x81\xe5\x87\xa0\xe7\xa7\x92\xe3\x80\x82",
+            genBar_.setText (juce::String::fromUTF8 ("\xe7\x94\x9f\xe6\x88\x90 \xe2\x80\x9c") + prompt
+                             + juce::String::fromUTF8 ("\xe2\x80\x9d  \xef\xbc\x88")
+                             + juce::String (seconds, 1) + " s"
+                             + juce::String::fromUTF8 (clamped
+                                     ? "\xef\xbc\x8c\xe5\xb7\xb2\xe9\x99\x90\xe9\x95\xbf" : "")
+                             + juce::String::fromUTF8 ("\xef\xbc\x89  \xe2\x80\x94  \xe8\xbf\x99\xe4\xbc\x9a\xe8\xb0\x83"
+                                                       "\xe7\x94\xa8\xe4\xbd\xa0\xe7\x9a\x84\xe5\xa3\xb0\xe9\x9f\xb3"
+                                                       "\xe7\x94\x9f\xe6\x88\x90\xe6\x9c\x8d\xe5\x8a\xa1\xef\xbc\x8c"
+                                                       "\xe9\x9c\x80\xe8\xa6\x81\xe5\x87\xa0\xe7\xa7\x92\xe3\x80\x82"),
                              juce::dontSendNotification);
         else
             genBar_.setText ("generate \"" + prompt + "\"  ("
@@ -3649,16 +3662,19 @@ private:
         resized();
 
         // The question goes in the log too, so a user who scrolled away - or
-        // who has the tool steps hidden - still has it on the record.
+        // who has the tool steps hidden - still has it on the record. The whole
+        // ternary is decoded, not its branches: a ?: over two `const char*` is
+        // still a `const char*`, and handing that to juce::String picks the
+        // one-byte-one-codepoint constructor that made this line mojibake.
         push (AiLog::Kind::note,
-              zh ? "\xe7\xad\x89\xe4\xbd\xa0\xe5\x9c\xa8\xe4\xb8\x8a\xe6\x96\xb9\xe9\x80\x89"
-                   "\xe6\x8b\xa9\xef\xbc\x9a\xe7\x94\x9f\xe6\x88\x90\xe8\xbf\x99\xe4\xb8\xaa"
-                   "\xe5\xa3\xb0\xe9\x9f\xb3\xef\xbc\x8c\xe8\xbf\x98\xe6\x98\xaf\xe7\x94\xa8"
-                   "\xe5\x90\x88\xe6\x88\x90\xe5\x99\xa8\xe5\x81\x9a\xef\xbc\x9f"
-                 : "waiting for your answer above: generate this sound, "
-                   "or build it with the synth?");
-        setStatus (zh ? "\xe7\xad\x89\xe5\xbe\x85\xe4\xbd\xa0\xe7\x9a\x84\xe7\xa1\xae\xe8\xae\xa4..."
-                      : "waiting for your go-ahead...");
+              juce::String::fromUTF8 (zh ? "\xe7\xad\x89\xe4\xbd\xa0\xe5\x9c\xa8\xe4\xb8\x8a\xe6\x96\xb9\xe9\x80\x89"
+                                            "\xe6\x8b\xa9\xef\xbc\x9a\xe7\x94\x9f\xe6\x88\x90\xe8\xbf\x99\xe4\xb8\xaa"
+                                            "\xe5\xa3\xb0\xe9\x9f\xb3\xef\xbc\x8c\xe8\xbf\x98\xe6\x98\xaf\xe7\x94\xa8"
+                                            "\xe5\x90\x88\xe6\x88\x90\xe5\x99\xa8\xe5\x81\x9a\xef\xbc\x9f"
+                                          : "waiting for your answer above: generate this sound, "
+                                            "or build it with the synth?"));
+        setStatus (juce::String::fromUTF8 (zh ? "\xe7\xad\x89\xe5\xbe\x85\xe4\xbd\xa0\xe7\x9a\x84\xe7\xa1\xae\xe8\xae\xa4..."
+                                               : "waiting for your go-ahead..."));
 
         // Published the way every other clickable rectangle in this editor is:
         // a test has no other way to be sure where a button ended up, and
