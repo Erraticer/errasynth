@@ -1,0 +1,457 @@
+# Sampler 键区（Zone / Multisample）第一版设计与施工方案
+
+> 本文件是 `SAMPLER_PLAN.md` 里 **T3（G4 zone + G5 容器）** 的第一版落地设计。
+> `SAMPLER_PLAN.md` 是总规划，本文件只负责"第一次实现：纯键盘分区 + per-zone 根音"。
+> 目标形态参照 Kontakt Mapping Editor / Serum 2 multisample：一个音色 = 多个采样，按音高区间分派。
+>
+> 全部行号基于 2026-10-11 的树（`D:/vital` 上游 + `opensynth` fork），已逐条核对。
+
+---
+
+## 0. 一页结论
+
+| 问题 | 结论 |
+|---|---|
+| 能不能做 | **能**。最低层取值原语 `utils::getValueMatrix(const mono_float* const*, poly_int)` 本来就是 4 指针独立取值，不假设等长（`/d/vital/src/synthesis/framework/poly_utils.h:171-177`） |
+| 工作量落在哪 | **M1 只碰 `sample_source.{h,cpp}` 两个文件** + 补丁同步。不改 UI、不改模块图、不改格式 |
+| 为什么这么小 | 「活跃缓冲」整套 API（`getActiveLeftBuffer` / `getActiveRightBuffer` / `getActiveIndex` / `activeLength` / `activeSampleRate` / `markUsed` / `markUnused`）**全树只在 `sample_source.{h,cpp}` 内部被调用**（外部零使用点）。而 UI/CLI/AI 那 23 处 `getSample()` 只读 `originalLength()` / `buffer()` / `sampleRate()` |
+| 分几期 | **M1 引擎管道 → M2 zone 编辑 overlay → M3 容器/格式** |
+| Edit 怎么办 | **每 zone 一份**（必须），且 **`trim` + `level` 进音频**（方案 C，运行期播放窗，不烘焙）—— 两者都并入 M1，见 §2.5 / §3.7 |
+| 第一版不做什么 | 力度层、循环点(G2)、zone 级 FX、**重叠区**、round robin、预设格式改动 |
+
+---
+
+## 1. 范围
+
+### 1.1 做（第一版）
+
+- 一个 **zone 表**，每项 = 一个采样 + 自己的 **根音 Root** + 自己的 **键区 [L-Key, H-Key]** + 自己的 **音量**
+- 键区**任意划定**：起止任意、可不对称、可留空档（`[Root-1, Root+2]` 只是惯例，不锁死）
+- 空档（无 zone 覆盖的键）**静音**——不是回落到 zone 0
+- 播放时按**按下的键**选 zone，再在 zone 内按**该 zone 的根音**变调
+- 每个 zone 有**自己的一份 Edit**：`trim`（= 播放窗）+ `level` **进音频**，
+  `fade` / `curve` 保持导出专用 ⇒ 在 zone A 剪好的东西不会串到 zone B（§2.5 / §3.7）
+
+### 1.2 不做（第一版，明确划出）
+
+| 不做 | 为什么 |
+|---|---|
+| 力度分层（L-Vel / H-Vel） | 需要新接一路 velocity。`SampleSource` 只收 `kMidi` + `kNoteCount`（`sample_module.cpp:40-42`），velocity 要由 `ProducersModule` / `SynthVoiceHandler` 侧提供，**横切复音架构** |
+| 循环点（G2） | 独立缺口，循环逻辑现在只有一行整文件回绕（`sample_source.cpp:511-515`） |
+| zone 级包络 / LFO / FX | 我们完全没有这套，别抄 Kontakt |
+| **重叠区**（交叉淡化 / 优先级） | 不是"数量问题"，是一个**独立的混合功能**：每 lane 要取 2 个缓冲 + 淡化曲线 + 相位处理。第一版禁止重叠 ⇒ 128 键是干净的数学上限，且**不需要优先级规则** |
+| round robin | 第二版以后 |
+| 预设格式改动 | 等 D3 容器决定（见 §7） |
+
+> **「自由选区」≠「重叠」。** 任意划边界、留空档 → 零额外成本（表里就是两个 int）；重叠 → 要优先级或混合，是另一件事。
+
+---
+
+## 2. 数据模型
+
+### 2.1 两个结构
+
+```cpp
+// sample_source.h —— 放进 class Sample 内（或命名空间级）
+
+struct Zone {
+  std::string name;
+  int   low_key  = 0;      // L-Key
+  int   high_key = 127;    // H-Key（闭区间）
+  int   root     = 60;     // Root：这个采样"原音高"落在哪个键
+  float gain     = 1.0f;   // 线性，0..2
+  Edit  edit;              // ★ 每 zone 一份（2026-10-11 定，见 §2.5）
+
+  // —— 下面三个是 edit 的**预计算**结果，只由消息线程写 ——
+  int   play_start = 0;    // = round(edit.in  * length)   ← 采样点
+  int   play_end   = 0;    // = round(edit.out * length)
+  float play_gain  = 1.0f; // = dbToRatio(edit.level_db)  ← 只有 trim+level 进音频（方案 C）
+
+  // PCM 不在这里 —— 由 Bank::data 按同一 index 平行持有，避免结构体里塞指针
+};
+
+struct Bank {
+  std::vector<Zone> zones;
+  std::vector<std::unique_ptr<SampleData>> data;   // 与 zones 一一对应
+  std::unique_ptr<SampleData> silent;              // 全零，长度 kMinSize
+  uint8_t key_to_zone[kMidiSize];                  // kMidiSize = 128
+};
+```
+
+> ⚠ 声明顺序：`Edit` 必须先于 `Zone` 可见。今天 `Edit` 是 `Sample` 的嵌套类型
+> （`sample_source.h:34`），`Zone` / `Bank` 要一起放进 `class Sample` 里，
+> 或把 `Edit` 提到命名空间级（**不要**改字段名与取值范围 —— 它们是
+> `Source/ui/SampleEdit.h` 的接口，见 §3.8）。
+
+### 2.2 查表：O(1)，且成本与 zone 数无关
+
+```cpp
+// 消息线程建好，音频线程只读
+// 值域 0 .. zones.size()-1  → 命中某 zone
+// 值    zones.size()        → bank->silent（空档，静音）
+```
+
+- **每音频块只查一次/每 lane**（`sample_source.cpp:453-471` 那个循环本来就是 per-block 的）
+- 从 2 个 zone 加到 128 个，音频线程成本**一分不涨**
+- 「空档静音」靠 `silent` 槽实现 ⇒ **内循环里不需要任何 if 分支**
+
+### 2.3 默认态 = 今天（零回归的关键）
+
+默认 zone 表 = **一个 zone：`{low 0, high 127, root 60, gain 1.0}`**。
+
+- 128 个键全指向 zone 0 → 与今天"所有音符读同一个采样"**逐样本等价**
+- 变调从 `input_midi - kMidiTrackCenter`（`sample_source.cpp:413`）变成 `input_midi - zone.root`；root = 60 = `kMidiTrackCenter` ⇒ **数值完全相同**
+
+⇒ **单 zone 用户零感知、零回归。** 这是默认值唯一正确的选法，也是 A1 判据的依据。
+
+### 2.4 约束
+
+| 项 | 值 | 依据 |
+|---|---|---|
+| 硬上限 | **128** | = `kMidiSize`（`framework/common.h:55`）。超过 128 必然有两个 zone 覆盖同一个键 ⇒ 那是"重叠"，语义已变 |
+| 软上限 | **不设人为禁令** | 只受内存约束。UI 实时显示"库总 RAM / 总时长"，由用户自己看 |
+| 界面拐点 | **≈16 个** | 480px ÷ 128 键 = 3.75px/键。16 个 zone 每段约 30px 仍好点，32 个每段 15px 已放不下标签 ⇒ 超过 ~16 自动切**列表视图**（M2） |
+| 重叠 | **禁止** | 新增/移动边界时自动从邻居切 |
+
+### 2.5 ★ 每 zone 一份 `Edit`（2026-10-11 erra 拍板：**必须做**）
+
+今天 `Edit` 是 `Sample` 上的**单份成员**（`sample_source.h:158`）。有了多 zone 之后，
+若仍是单份：在 zone A 剪好、切到 zone B，A 的裁剪会**串到 B 上**。
+
+| 项 | 今天 | 改成 |
+|---|---|---|
+| 存在哪 | `Sample::edit_`（单份，`sample_source.h:158`） | `Zone::edit`（每 zone 一份） |
+| 谁读 | 只有 `SampleView::startExportDrag()` → `bakeToFile`（离线导出） | 同上 **+ `process()`**（在线播放窗，见 §3.7） |
+| 外部 API | `Sample::getEdit()` / `setEdit()`（`sample_source.h:120-121`） | **签名不变**，语义变为"当前选中 zone 的 Edit" ⇒ `Visualisers.h:3384-3417` 那一对翻译函数一行不改 |
+| 序列化 | `stateToJson` / `jsonToState` 写 `data["edit"]` | **M1 不动**（只写选中 zone）。多 zone 序列化属 M3 |
+
+> 这一条是**零回归的又一道保险**：默认单 zone 时"选中 zone 的 edit"恒等于"那个唯一的 edit"，
+> 行为与今天逐字相同。
+
+---
+
+## 3. M1：引擎管道（只碰两个文件）
+
+> **M1 的唯一目的：证明"每声部能读不同缓冲"这根管子通了。** 不改 UI、不改预设格式。
+> 判据是"弹 C2 与 C6 听到两段不同采样"（见 §6 A2）。
+
+### 3.1 事实前提
+
+| # | 事实 | 位置 |
+|---|---|---|
+| 1 | `input(kMidi)` **已经在这个函数里**（keytrack 用），触发点 `reset_mask` 也在同处 | `sample_source.cpp:411-413, 424-439` |
+| 2 | `poly_int length = audio_length;` **已声明但整个 process 从未使用** —— 上游留的座位 | `sample_source.cpp:482` |
+| 3 | `audio_buffers[poly_float::kSize]` 本来就是**每声部一个指针** | `sample_source.cpp:453-471` |
+| 4 | `getValueMatrix` 的 4 指针重载**不假设等长、不共享基址** | `poly_utils.h:171-177` |
+| 5 | 底层 `audio_length` / `sample_rate_ratio` 是**标量** | `sample_source.cpp:419, 423` |
+
+⚠ **一条必须知道的语义**：`input(kMidi)` 携带的是 **`bent_midi_`（滑音 + 弯音 + tune + transpose 之后的浮点音高）**，不是原始键号：
+
+```
+synth_voice_handler.cpp:146   producers_->plug(bent_midi_, ProducersModule::kMidi);
+synth_voice_handler.cpp:256-261  bent_midi_ = current_midi_note_ + pitch_bend + local_pitch_bend + voice_tune + voice_transpose;
+producers_module.cpp:52       sampler_->useInput(input(kMidi), SampleModule::kMidi);
+```
+
+⇒ 第一版用 `round(kMidi)` 查表，**能跑通判据**，但有一个已知边界：**滑音过程中音高会穿过键区边界**（一个音在 glide 中换 zone）。正确修法见 §3.6。
+
+### 3.2 `sample_source.h` 改动
+
+| 位置 | 现在 | 改成 |
+|---|---|---|
+| `:29-32` | `kDefaultSampleLength` / `kUpsampleTimes` / `kBufferSamples` / `kMinSize` | 新增 `static constexpr int kMaxZones = 128;` |
+| `:69-81` | `struct SampleData` | 不变 |
+| `:85-86` | 两个 `loadSample(...)` 重载 | **保留为语法糖**：内部变成"建一个默认 zone 并写它的 PCM"（外部调用方零改动） |
+| `:106-113` | `originalLength()` / `upsampleLength()` / `sampleRate()` / `buffer()` —— 读 `current_data_` | **不变**。`current_data_` 改为指向 **当前选中的 zone** ⇒ 23 处 UI/AI/CLI 调用点一行不改，且自动显示"你在编辑的那个 zone" |
+| `:110-111` | `activeLength()` / `activeSampleRate()` —— 读 `active_audio_data_` | 改成读 `active_bank_` 的**选中 zone**（仅内部用） |
+| `:116-147` | `getActiveIndex` / `getActiveLeftBuffer` / `getActiveRightBuffer` / `getActiveLeftLoopBuffer` / `getActiveRightLoopBuffer` | 全部改成 **bank + zone 参数**版本（`(int zone, int index)`）。仅内部用 |
+| `:149-150` | `markUsed()` / `markUnused()`（设 `active_audio_data_`） | `markUsed()` 改为 **返回 `Bank*`** 并把 `current_bank_` 发布到 `active_bank_`；`markUnused()` 置空 |
+| `:155-165` | `data_` / `current_data_` / `active_audio_data_` | 删除 `data_`（所有权移交 `bank_->data`）；`current_data_` 保留为"选中 zone 的 SampleData*"；`active_audio_data_` → `active_bank_`（`std::atomic<Bank*>`）。新增 `std::unique_ptr<Bank> bank_;` / `Bank* current_bank_;` / `int selected_zone_ = 0;` |
+| — | — | 新增公开 API（M1 先给最小集，M2 补全）：`int zoneCount()` / `const Zone& zone(int)` / `int addZone(const Zone&)` / `void setZoneSample(int, const mono_float*, const mono_float*, int, int)` / `void rebuildKeyMap()` / `void selectZone(int)` |
+
+> **为什么 `std::atomic<Bank*>` 不破形态**：现在 `active_audio_data_` 就是单指针（`sample_source.h:161`），换 bank 后**还是单指针**，整组一次性原子替换。zone 数不受原子指针形态限制。
+
+### 3.3 `sample_source.cpp` 改动
+
+| 位置 | 现在 | 改成 |
+|---|---|---|
+| `:266-268` | `Sample()` 构造 → `init()` | 构造建**一个默认 zone** 的 bank |
+| `:270-296` | 两个 `loadSample`（mono/stereo），各自 `std::make_unique<SampleData>` → `createBandLimitedBuffers` → `current_data_ = data_.get(); ++version_; while(active_audio_data_) yield()` | 抽成一个私有 `setZoneSampleInternal(int zone, left, right, size, rate)`：建 `SampleData`、跑 `createBandLimitedBuffers`、`rebuildKeyMap()`、`current_data_` 指向选中 zone、`++version_`。两个 `loadSample` 变成"写 zone 0"。⚠ **顺手修 G6 的不对称**（mono 有 `kMaxSize` 闸、stereo 无）——见 §8 |
+| `:311-391` | `stateToJson` / `jsonToState` | **M1 不动**（只序列化选中 zone，行为与今天一致）。多 zone 序列化属 M3，等容器 |
+| `:404-405` | `sample_->markUsed();` | `Bank* bank = sample_->markUsed();` —— 块首**一次**取到本地指针 |
+| `:411-417` | `input_midi = input(kMidi)->at(0) - kMidiTrackCenter`；`transpose = snapTranspose(input_midi, ...)` | 先 `poly_float midi = input(kMidi)->at(0);`；逐 lane 查 zone → 拿到 `poly_float root`（用 `poly_float` 装每 lane 的 root）；`input_midi = keytrack ? (midi - root) : 0.0f`。**zone 选择不看 keytrack**（keytrack 关也照样分键区，只是不变调） |
+| `:419-421` | `mono_float sample_rate_ratio = (1.0f * sample_->activeSampleRate()) / getSampleRate();` | → **`poly_float sample_rate_ratio`**（各 zone 采样率可不同）。`phase_inc_` 本来就是 `poly_float`，公式不变 |
+| `:423` | `int audio_length = sample_->activeLength();` | → **`poly_int length`**（每 lane 一个）；删掉 `:482` 那个死变量 |
+| `:433-434` | `reset_value = random_generator_.next() * audio_length;` | 用 per-lane `length`（随机起点也要逐 lane） |
+| `:453-471` | `for i: index = getActiveIndex(phase_inc_[i]); audio_buffers[i] = getActiveLeftBuffer(index) / ...Loop...` | 逐 lane：`int z = bank->key_to_zone[note_i];`（`note_i = round(midi[i])` 且 clamp 到 `[0,127]`）→ `const SampleData& d = *bank->data[z];` → `index = mipIndex(z, phase_inc_[i])` → `audio_buffers[i] = d.left_buffers[index].get()`（loop/bounce 分支同理）。`length.set(i, d.length * (1 << kUpsampleTimes));` |
+| `:479` | `poly_float current_index = utils::min(sample_index_, audio_length);` | per-lane `length` |
+| `:486` | `poly_float(audio_length) - current_index` | `utils::toFloat(length) - current_index` |
+| `:496-497` | 两条 `VITAL_ASSERT` 用标量 `audio_length` | **必须**改成 per-lane `length`，否则多 zone 下会误报/漏报（也掩盖越界） |
+| `:510` | `done_mask = greaterThanOrEqual(current_index, audio_length)` | `length` |
+| `:515-516` | `current_index - audio_length`；`min(audio_length, current_index)` | per-lane `length`（`map` 版本） |
+| `:536-538` | `phase = ... (1.0f / audio_length);` | per-lane `length` |
+| `:202-208` | `createBandLimitedBuffers` 里 `memcpy` 大小 / `size + 2*kBufferSamples` | 不变（每个 zone 各调一次） |
+
+### 3.4 `sample_module.cpp`
+
+**M1 零改动。** `sampler_->useInput(input(kMidi), SampleSource::kMidi)`（`:41`）已经在，zone 选择所需信息现成。
+
+### 3.5 不这么做（写成纪律）
+
+- ❌ **不要改成 N 个 `SampleModule`** —— `getSample()` 有 23 处调用点（UI / AI / CLI / `PluginProcessor`），改多实例就是全线返工。
+- ✅ **正确形状**：**保持一个 `Sample` 对象，内部持有 zone 表**。外面 23 处一行不动。
+
+### 3.6 M1 已知限制 + 正确修法（留给 M2）
+
+| 限制 | 症状 | 修法 |
+|---|---|---|
+| 用 `round(bent_midi)` 查表 | 滑音（portamento）**穿过边界时换 zone**；弯音把音推出键区 | 给 `SampleSource` 加一路 **`kNote` 输入**，接 `SynthVoiceHandler::note()`（按下的键，滑音时不变）。要动 `SampleSource::kNumInputs` 枚举 + `SampleModule` + `ProducersModule` 接线 |
+| 无每 lane 交叉淡化 | 边界处直接切换（无重叠，这是设计而非缺陷） | 第二版 |
+
+### 3.7 ★ Edit 进音频：走「运行期播放窗」，**不走烘焙**（2026-10-11 erra 选 C）
+
+**现状（实测）**：`edit_` **从未到达音频**。全树只有三处读它，全在 `sample_source.cpp`：
+`:301`（reset）、`:329-337`（写 JSON）、`:351-364`（读 JSON）；`process()` 一次都不读。
+唯一的出声路径是 `startExportDrag()`（`Visualisers.h:4407-4452`）→ `bakeToFile` →
+`performExternalDragDropOfFiles`，即"导出 wav 再拖回合成器"。
+
+**方案 C = 只把 `trim` + `level` 接进音频**，`fade` / `curve` 保持导出专用：
+
+| Edit 字段 | 进音频？ | 变成什么 |
+|---|---|---|
+| `in` / `out` | ✅ | **运行期播放窗** `[play_start, play_end]`，替代"整文件回绕" |
+| `level_db` | ✅ | `play_gain` 线性乘子（乘在 `process()` 的输出上） |
+| `fade_in` / `fade_out` / `curve_in` / `curve_out` | ❌ | 留在导出（`sampleedit::bake`）；进音频要每样本算包络，代价与收益不成比例 |
+
+**为什么是"运行期播放窗"而不是"把 edit 烘焙进缓冲"**（四条，按重要性）：
+
+| # | 原因 |
+|---|---|
+| 1 | **烘焙会把裁过的 PCM 持久化进预设** ⇒ 预设体积按 zone 数线性膨胀，且**存回来的第二个裁剪会在已裁的数据上再裁一次**（round-trip 双重裁剪） |
+| 2 | 烘焙改 `buffer()` 的**长度** ⇒ UI 的 in/out 抓手位置、波形横轴全部失准；而运行期窗不动 `buffer()`，`SampleView` 的坐标映射一行不改 |
+| 3 | 烘焙要**重建 22 级带限金字塔**（`createBandLimitedBuffers`，`:199-263`）。实时拖动时每帧重建是不行的；运行期窗是纯整数比较 |
+| 4 | 运行期窗**不额外占内存**，且拖动时**实时生效**（这正是"把 Edit 接进音频"的意义） |
+
+**落点（消息线程换算，音频线程只读整数）**：
+
+```
+消息线程（setEdit / 拖动结束）：  zone.play_start = round(edit.in  * data.length)
+                                  zone.play_end   = round(edit.out * data.length)
+                                  zone.play_gain  = dbToRatio(edit.level_db)
+音频线程（process()，每块每 lane）：读 zone 的这三个数，不做任何浮点换算
+```
+
+⚠ **`play_end - play_start` 必须 ≥ `kMinSize`（= 4）**，否则除零 / 越界 ⇒ 在消息线程钳位。
+
+### 3.8 Edit 的字段契约：**不可改**
+
+`sample_source.h` 里 `Edit` 的字段名与取值范围**不是本 fork 的自由**，它们是
+`Source/ui/SampleEdit.h` 的 `osui::sampleedit::Edit` 的镜像。补丁注释写得很明确：
+
+> The field names and ranges are the interface's own (`Source/ui/SampleEdit.h` `osui::sampleedit::Edit`) …
+> **the engine cannot include a juce-side header**; the only place the two are translated is one pair of
+> functions above `SampleView` in `Visualisers.h`. （`patches/vital-errasynth.patch:4278-4283`）
+
+⇒ 加 zone 时**只动"有几份"，不动"长什么样"**。两边唯一的翻译点在
+`Visualisers.h:3384-3399`（`editFromEngine`）与 `:3401-3417`（`editToEngine`）。
+
+---
+
+## 4. M2：zone 编辑 UI（overlay 三段式）
+
+### 4.1 复用的现成模板
+
+编辑器已有"铺满整个窗口的 overlay"机制，**范本就是 `WavetableEditorOverlay`（695 行）**：
+
+```cpp
+// ErraSynthEditor.cpp:4511-4513 —— 打开方式
+body_.addAndMakeVisible (*wtEditor_);
+wtEditor_->setBounds (body_.getLocalBounds());   // 铺满
+wtEditor_->toFront (true);
+wtEditor_->grabKeyboardFocus();                  // Escape 才收得到
+
+// :4480-4490 —— 关闭回调走消息队列（组件不能在自身事件里析构）
+wtEditor_->onClose = [safe]{ juce::MessageManager::callAsync([safe]{ if (safe) safe->closeWavetableEditor(); }); };
+```
+
+⇒ 新增 `Source/ui/SampleZoneOverlay.h/.cpp`，**不需要 GL context**（纯 JUCE 组件 + 自绘），比 wavetable 那个简单。
+在 `ErraSynthEditor` 加 `std::unique_ptr<SampleZoneOverlay> zoneEditor_;` + `openZoneEditor()` / `closeZoneEditor()`，与 `wtEditor_` 同构（`ErraSynthEditor.h:937` 旁边）。
+
+### 4.2 入口
+
+`SampleView` 顶部的 `bar_`（`WavetableBar`，已有 `onPrev`/`onNext`/`onBrowse`，`Visualisers.h:3437-3441`）加第四个回调 **`onZones`**，`publishEditRects` 路径旁边挂一个按钮区域。
+
+### 4.3 三段布局
+
+| 段 | 内容 | 交互 |
+|---|---|---|
+| 上：**zone 表格** | 行 = zone；列 = Name / Root / L-Key / H-Key / Gain / 采样名 | 点行选中；数字列可拖动步进或直接输入（3.75px/键 ⇒ 光靠拖不够，**数值框是必需品**，Kontakt 自己也配了）；`+` / `-` 增删行 |
+| 中：**键区图** | 横轴 = 128 键（0–127），每个 zone 画一个色块，块内画 root 三角 | **直接在图上拖出选区**（你截图那种）；拖块左右边缘改 L/H-Key（吸附半音）；块中央拖动改 **Root**；右键 → Split here / Delete（仅剩 1 个时禁用 Delete） |
+| 下：**全键盘** | 复用 `osui::NeuKeyboard`（`ErraSynthEditor.h:908`，为避开 `juce::MidiKeyboardComponent` 而自建），或自绘 128 键 | 点击设 Root；顶部叠一条 14px 键区色带，与上面两块**双向联动** |
+
+### 4.4 三个已定的界面决策
+
+1. **多 zone 时波形显示"当前选中的 zone"**（= 你在编辑它）。全局总览交给键区图，各司其职。
+2. **Root 与键区解耦**：各自独立（像 Kontakt），另配一个 **"auto-map"（每 N 半音自动铺 root）** 按钮帮你铺，但不锁死关系。
+3. **超过 ~16 个 zone 自动切列表视图**（色带在这个密度下已不能点准）。
+
+### 4.5 校验：把项目自身的纪律做成一个**可执行**脚本
+
+这个仓库有一条硬规矩（`AGENT_DOC_AUTHORING.md` / `agent-context-doc` 技能）：文档里任何 `文件:行` 引用必须能被机器校验。
+
+⇒ 本方案每一条 `文件:行` 都应当可被脚本核对。建议随 M1 一起落一个 `scripts/_zone_refs_check.py`（约几十行）：
+
+- 输入：本文件（`docs/SAMPLER_ZONE_PLAN.md`）；
+- 用正则抓出所有 `` `path:line` `` 与 `` `path:A-B` ``；
+- 对每条断言"该行存在、且包含预期关键字"（关键字写在行内注释或用一张 `(path, line, expect)` 表）；
+- 失败即非零退出。
+
+不为形式主义——M1 要改的 20 多处行号会**随着每次上游同步整体漂移**，靠人眼重核是本项目已经吃过亏的地方（见 `AGENT_PITFALLS.md`）。
+
+### 4.6 M2 需要补的引擎 API
+
+```
+int  addZone(const Zone&)                 // 返回新 index，自动从邻居切边界
+void removeZone(int)
+void setZoneRange(int, int low, int high) // 自动切邻居；拒绝重叠
+void setZoneRoot(int, int)
+void setZoneGain(int, float)
+void setZoneName(int, const std::string&)
+bool loadZoneSample(int, const juce::File&)   // 读文件 → PCM → setZoneSample
+void selectZone(int)                      // 决定 current_data_ / UI 显示
+```
+
+---
+
+## 5. 分期与提交边界
+
+| 期 | 内容 | 文件 | 判据 | 回退代价 |
+|---|---|---|---|---|
+| **M1** | 引擎管道：bank + per-lane 缓冲/根音/长度/采样率 **+ 每 zone 一份 Edit + trim/level 运行期播放窗** | `sample_source.{h,cpp}` + `patches/vital-errasynth.patch` | A1–A9 | 小（一次 revert，2 文件） |
+| **M2** | zone 编辑 overlay（表格 + 键区图 + 全键盘）+ 引擎 zone 编辑 API | 新 `Source/ui/SampleZoneOverlay.{h,cpp}` + `ErraSynthEditor.{h,cpp}` + 上方 API | B1–B4 | 中（UI 新增，不动引擎语义） |
+| **M3** | 多 zone 序列化 + 容器（D3） | `stateToJson/jsonToState` + 格式 doc | C1–C3 | 大（**动用户数据**） |
+
+> **M3 是分水岭。** M1/M2 出问题回退代价小；M3 要迁移用户数据。所以 M3 之前**不碰预设格式**（`SAMPLER_PLAN.md` 原有纪律，保留）。
+
+---
+
+## 6. 判据（验收）
+
+| # | 判据 | 怎么验 |
+|---|---|---|
+| **A1** | **零回归**：默认单 zone 下，输出与改动前**逐样本一致** | 同一 wav + 同一 MIDI 序列，改动前后各渲染一次，`ffmpeg`/`numpy` 对拍（差值 < -120 dBFS） |
+| **A2** | **管子通**：2 个 zone（低音区 / 高音区），弹 **C2 与 C6 命中不同采样** | 两段明显不同的采样；输出可辨（频谱质心 或 时长） |
+| **A3** | **根音正确**：zone `root = 48`，弹 48 时输出音高 = 采样**原音高**（不升不降） | 对拍：直接播该采样 vs 经 sampler 弹 48 |
+| **A4** | **空档静音**：键区留空档，弹空档键 → 输出 **-inf** | 不是回落到 zone 0 |
+| **A5** | **区内变调**：zone `[55,58] root 56` ⇒ 弹 55..58 变调 **−1..+2 半音** | 音高测量 |
+| **A6** | **外部调用点未破**：23 处 `getSample()` 编译通过，UI 波形显示**所选 zone** | 编译器 + 手动点选 |
+| **A7** | **keytrack 语义**：keytrack 关 → 各 zone 按**各自 root** 播（不变调），但**仍按键选 zone** | 手动 |
+| **A8** | **补丁干净**：`git apply --check patches/vital-errasynth.patch` 无冲突 | CI/手动 |
+| **A9** | **裁剪生效**：把 `in/out` 拖到中段 ⇒ 听到的**只有那一段**，且 `out` 处**立即结束**（不再回绕到 `in`） | 手动 + 波形/A-B 对拍 |
+| **A10** | **电平生效**：`level_db = -12` ⇒ 输出实测下降 **≈12 dB**（±0.5） | 幅度测量 |
+| **A11** | **zone 隔离**：zone A 设 `level_db=-12`，zone B 保持 0 ⇒ 弹 B 的音**不受 A 影响** | 幅度测量 |
+| **B1** | overlay 能开能关（Escape / 关闭按钮），不泄漏、不影响后面的页面 | 手动 + 反复开关 |
+| **B2** | 表格 ↔ 键区图**双向联动**：点行高亮块，拖块更新行 | 手动 |
+| **B3** | 拖边缘改 L/H-Key 吸附半音；中央改 Root | 手动 |
+| **B4** | 禁止重叠：拖到邻居身上时**自动切邻居**或拒绝并提示 | 手动 |
+| **C1** | 多 zone 存盘 / 读回 round-trip 一致 | 存→读→再存，JSON 比对 |
+| **C2** | **旧预设读回不炸**：`jsonToState` 对缺键加存在性判断（现在 `data["length"]` 是无条件取键，`sample_source.cpp:367`） | 拿旧 `.errasynth` 载入 |
+| **C3** | 容器：预设不因 zone 数线性爆炸 | 体积测量 |
+
+---
+
+## 7. M3 的前置：容器（D3）未定
+
+30 键区 × 5s 立体声 ≈ **预设 33.6 MB / RAM 202 MB**（详见 `SAMPLER_PLAN.md` 的规模表）。
+⇒ **内嵌方案在这里彻底死掉**，M3 的容器基本只剩一个答案：
+
+> **文件夹 = 资产（多个 .wav）+ json 清单**，与 `MASCOT_FORMAT.md` 的"文件夹 = 资产 + json 清单"保持一致。
+
+**但这是 M3 的事，M1/M2 不依赖它** —— M1 只有内存表，M2 只编辑内存表，落盘形态可后置。**不要在 M1 就开始定格式。**
+
+---
+
+## 8. 顺手要带上的两件（同属 `sample_source.cpp`）
+
+| 项 | 内容 | 为什么在这一期 |
+|---|---|---|
+| **G6 不对称** | mono 重载有 `kMaxSize = 1764000` 闸（`:271-275`），**stereo 重载没有**（`:286-296`）⇒ 立体声一路到入口上限 400s。修法：给 stereo 加同一道闸 + 钳位时**在界面报错** | M1 本来就要重写这两个函数 |
+| **钳位提示** | 现在 `std::min(size, kMaxSize)` 后**无任何提示**，界面 caption 直接显示被砍后的长度 | 同上 |
+
+> 注：「采样不进预设」（省 67%）已**明确不做**（2026-10-11 决定），不在本方案范围。
+
+---
+
+## 9. 纪律
+
+1. **改 `D:/vital` 的文件必须同步 `patches/vital-errasynth.patch`**，否则下次同步上游会丢。这是这个仓库最容易犯的错。
+2. 新增 UI 文件在 `Source/ui/`（opensynth 树），**不进补丁**。
+3. **M1 完成前不写任何 UI**，避免"UI 假设了尚未验证的引擎行为"。
+4. 每期做完先跑判据，再进入下一期。
+
+---
+
+## 10. 待 erra 拍板
+
+| # | 问题 | 状态 | 我的倾向 |
+|---|---|---|---|
+| ① | 重叠：第一版不做 | 设计已按"禁止"落定，待你点头 | **不做**（代价见 §1.2） |
+| ② | Root 与键区：强制 `[Root-1, Root+2]` / 完全解耦 | 待拍板（你提过"默认全覆盖 + 要更灵活"） | **解耦 + auto-map 按钮** |
+| ③ | 是否接受「M1 用 `round(bent_midi)` 查表」这个已知限制 | 待拍板 | **接受**（M2 补 `kNote` 输入） |
+| ④ | 是否要 §4.5 的 `_zone_refs_check.py` | 待拍板 | **要**（行号会随上游漂移） |
+
+---
+
+## 11. 现有 SAMPLE 页能做什么 + 与 zone 的分工（2026-10-11 实测补入）
+
+### 11.1 现有编辑器精确能力（不是"大概能剪"，是逐项实测）
+
+| 能力 | 抓手 | 落点 |
+|---|---|---|
+| 入点裁剪 | `Grip::trimIn` | `Edit::in` |
+| 出点裁剪 | `Grip::trimOut` | `Edit::out` |
+| 淡入 / 淡出 | `Grip::fadeIn` / `fadeOut` | `Edit::fade_in` / `fade_out` |
+| 电平 | `Grip::level` | `Edit::level_db`（`kDbPerPixel = 0.25`） |
+| 复位 | `Grip::reset` | `resetEdit()`（`Visualisers.h:4312-4316`） |
+| 导出（拖拽） | `Grip::exportDrag` | `startExportDrag()`（`:4407-4452`） |
+
+全部 8 个枚举值在 `Visualisers.h:4118`；命中判定 `gripAt()` 在 `:4195-4220`。
+⇒ **7 个手势 + 波形 + 轴，一行都不用改。**
+
+### 11.2 决定性事实：`Edit` 有两条出口，**都不是音频**
+
+1. **进预设**：`editToEngine()` → `Sample::setEdit()` → `stateToJson` / `jsonToState`
+   （`sample_source.cpp:329-337` / `:351-364`）
+2. **只出声**：`startExportDrag()` → `bakeToFile` → `performExternalDragDropOfFiles`
+   —— 代码注释原话是"拖回合成器就变成加载的采样"
+
+`process()` **一次都没读过 `edit_`**。这就是 §3.7 要处理的事。
+
+### 11.3 分工：两层，**不合并、不替换**
+
+| 层 | 管什么 | 轴 | 状态 |
+|---|---|---|---|
+| `SampleZoneOverlay`（新增） | **哪个键弹哪个采样** + Root | **键位轴（横向）** | 新增 |
+| 现有 `SampleView` | **这个采样怎么剪**（trim/fade/level） | **时域轴（纵向）** | **保留，一行不砍** |
+
+⇒ 两轴正交，**交汇点 = 一个 zone = 文件 + 一份 `Edit` + 一个 `Root`**。
+UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBarHeight`）挤进一个 zone 指示
++ `ZONE MAP` 按钮 ⇒ **零新增高度、零布局改动**。
+
+> 为什么必须新增一层而不是改 `SampleView`：`SampleView` 天然是"跟着一个文件走"的控件
+> （`pcmPath_` / `pcm_` / `edit_` 三件套，`Visualisers.h:4836-4855`）——它是**时域**控件，
+> 让它在横向上表达键区只会把它变成两个控件塞进一个 box。
+
+---
+
+## 12. 本轮已定（2026-10-11）
+
+| # | 决定 | 影响 |
+|---|---|---|
+| ① | **`Edit` 必须 per-zone** | 改 §2.5、§3.3；`Sample::edit_` 单份 → `Zone::edit` |
+| ② | **Edit 进音频选 C**：只接 `trim` + `level`；`fade`/`curve` 留导出 | 新增 §3.7；M1 工作量增加，但**与 M1 同批**（`audio_length` 本来就有 10 处要从标量改 per-lane，分两次做等于改两遍） |
+| ③ | **落点走 A** | 引擎改动落 `D:/vital` + 同步 `patches/vital-errasynth.patch`（带 `// OpenSynth fork patch` 标记）；UI 改动全部落 `opensynth/Source/ui/`，**不进补丁** |
+
+---
+
+*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11。*
