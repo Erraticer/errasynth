@@ -1576,3 +1576,46 @@ erra（截图）：「filter1 filter2 是不是格格不入，能不能和左侧
   有分辨力的是**平均亮度**，而且必须在**同一张图内**比两半（跨图比会被窗口重摆的噪声淹掉）。
 - ⚠ **光靠标题色差不够，必须有形状级标记**：heading 与 body 色在这么宽的半条上差 <1 luma 步，
   用户根本读不出「我在编辑哪个」。最终落成标签大小的 `neu::raised` 块 —— 它不是装饰，是判据的一部分。
+
+### 追加（同日 19:46，`1c0d8ef`）：两半各占满整条 + 灯入块内 + 去掉上下死区
+
+erra（截图）：「这俩能不能再宽一点，最好两个加起来占满这个格子，那个颜色区包裹住那个点，
+就是不要有空区域点到不跳转，就像 osc 那边一样，一个大横条，点哪个位置都是可以跳的」。
+两个选项里定了 **①A（灯单击 = 开关，块内其余 = 跳转）+ ②未激活半画淡底**。
+
+**根因**（源码 + `_ws/_filter_edge_probe.py` 实测）：`tabRects()` 的 lamps 分支给的是
+`h = jmin (getHeight(), kTabStripH - kGroupLineH - kTabGap)` = **16**、y 居中，而组件高 **24**
+⇒ **上下各 4pt 不属于任何矩形**，`hit()` 返回 −1、`mouseUp` 直接 `return`：按下去既不切也不选，
+而那条带子既看不见、也躲不开。四个位置（x 都取半条中心，避开左端灯）：
+
+| 位置 | 旧版 `c62ef11` | 新版 `1c0d8ef` |
+|---|---|---|
+| 中 `y+12` | 切成功 | 切成功 |
+| **上 `y+2`** | **NO EFFECT** | 切成功 |
+| **下 `y+21`** | **NO EFFECT** | 切成功 |
+| 右端 `x+128` | 切成功 | 切成功 |
+| 合计 | **2/4** | **4/4 ALL SPOTS LIVE** |
+
+判据 = **黄度**（半条内 `mean(r-b)`，灯列与描边排除），同一张图内比两半：旧版激活 0.4 /
+未激活 12.5（小块），新版**激活 +28.2 / 未激活 −12.7**（整块 vs 凹陷槽）。
+每步先点另一半把状态摆好再点目标 —— 否则「点了已激活的那半」会被误读成「没效」。
+
+**改法**（`Source/ui/ModuleTrain.h`，`PairTabs` 的 lamps 分支，纯绘制 + 布局）：
+
+- `tabRects()`：`h = getHeight()`、`y = 0`。该分支是 `! hasGroups()`，没有 group 行要让，
+  所以**半条就是整条**。
+- `paint()`：每半各画一整块（`row.toFloat().reduced (0.5f, 0.5f)`，边到边）。激活 =
+  `neu::raised` accent 0.22（与 `train::Chip::selected_`、`paintPill`、`paintGroups` 同原语同数值）；
+  未激活 = `neu::inset` `osui::kWidgetBg`（同一条的另一截，不是空档）。灯画在块**内**左端 ——
+  原先块只有标签宽（约 86 / 132）且在灯右边，读起来是「一个按钮 + 一个圆点」。
+  块画在 `tabRects()` 自己的矩形上 ⇒ **画出来的和回应按下的现在是同一块面积**。
+- 灯仍 `onToggle`、其余仍 `onSelect`。⚠ 灯的 15×15 方块是 `filter_1_on / filter_2_on`
+  **唯一入口**（`ModuleColumn::onSwitch()` 在 `paired_` 时返回 nullptr），不能删。
+
+图 `_ws/shots_flt/head_new_filter.png`（FILTER 列放大 6×，`head_cur_tab*.png` 是旧版对照）、
+`_ws/shots_flt/edge_before_*.png` / `edge_after_*.png`。
+`ACCEPTANCE: PASS (3/3) controls=850 engineParams=872 version=0.4.0`。
+
+**可复用判据**：⚠ **`h = jmin(getHeight(), <常量>)` 再垂直居中 = 死区** —— 只要布局矩形比组件
+高度小而又居中，就一定有两条谁也点不到的带子。凡遇到「点了没反应」，先把该控件自己的
+`xxxRects()` 和 `getBounds()` 叠在一起看一眼，别先从事件分发查起。
