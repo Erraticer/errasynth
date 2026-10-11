@@ -366,6 +366,8 @@ Source/ControlServer_Analyze.cpp:52-54
 
 ⇒ 要真做 A1，得先有一个渲染出口（把那个 render 挪到 worker 线程，或加一个 offline 渲染的 test target）。**这是 M1 之后欠着的一笔账**，记在 §13。
 
+> **2026-10-11 更正**：上面这段写的时候假定 "渲染出口 ⇒ 就能对拍"。**不成立** —— 引擎本身不是位精的（同一份二进制重复渲染就有 6 dB / 42.6 Hz 的散布），所以"各渲一次、差值 < −120 dBFS"这条判据**对同一个构建也会失败**。A1 的正确形式是**双构建逐字节差分**，而 `tools/zone_test` 已经把那条路铺好了。详见 §3.11 之二与 §13 第 1 条。
+
 **已经验过的（自动，全绿）**
 
 ```
@@ -379,6 +381,54 @@ setup-vital.sh --check   →   OK: all 47 files patch cleanly
 ```
 
 > 检1 的 **850 / 872 没有变化**本身是一条判据：M1 没增删任何控件或参数，只改了已有槽的内部行为。
+
+---
+
+### 3.11 ★ 行为验证（2026-10-11 完成）：`tools/zone_test.{cpp,ps1}`
+
+§13 第 2 条欠的账。M1 当时只验了"不崩、不回归"，zone 的真实行为**没人听过**。现在过了：**23 项全绿**。
+
+**为什么不写成控制口脚本，而是直接驱动 `SampleSource`**
+
+两条硬事实，都是实测的：
+
+1. **唯一的音频出口被 fork 显式关掉了。** 对一个运行中的实例调 `client.analyze(...)`，拿回来的就是那句拒绝：
+   ```
+   analyze FAILED: ErraSynthError analysis tools are disabled (they froze the UI; need a worker thread)
+   ```
+2. **就算打开，也读不出这件事。** `tools/README.md` 自己记着：同一份**未改动**的 patch 重复渲染"lands on a small set of values"，实测 **6.07 dB / 42.6 Hz** 的散布；而且"参数改动后的第一次渲染是暂态"。A9 问的是播放头去了哪里 —— 6 dB 的电平散布比被测的效应还大。
+
+⇒ 直接驱动一个 `SampleSource`：没有宿主、没有声卡、不加载预设；reset 输入让每个音都从**窗口头部**开始；读到的就是**采样值本身**，不是它的指纹。比"插件能渲染出这个"是小得多的断言，也锋利得多。
+
+**怎么跑**
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\zone_test.ps1
+```
+
+宏与包含路径是**照抄** `C:\osb\build.ninja` 里编 `sample_source.cpp` 那条语句的 DEFINES/FLAGS/INCLUDES（宏不一致 = ABI 不一致，不是风格问题）；链接集就是 Standalone 的那一串（`ErraSynth_SharedCode.lib` + 6 个引擎库 + wasmtime + 系统库）。**不碰构建树**，所以能和别的线并行 —— 与 `tools/ai_provider_test.ps1` 同一个取舍。
+
+**实测结果**
+
+| 判据 | 验法 | 实测 |
+|---|---|---|
+| **A2** | 两个 zone（220.5 Hz / 630 Hz），键 40 与键 80 | `220.5 / 630.0 Hz` ✅ |
+| **A3** | root = **48**（刻意不是 60） | 键 48 → `220.5`；键 60 → `441`；键 36 → `110.25` |
+| **A5** | 区 `[55,58]` root 56 | 键 55 → `208.124`；56 → `220.5`；58 → `247.503` |
+| **A4** | 键 65 落在 `[0,59]` 与 `[70,127]` 之间 | 峰值**恰好 0**（不是"很轻"） |
+| **A7** | keytrack 关 | 各 zone 按各自 root 播，但**仍按键选 zone** |
+| **A9** | 用**斜坡**采样（第 i 点值 = `i/(N−1)`）⇒ 输出*就是*播放头 | 起点 `0.24998`（in = 0.25）；峰值 `0.5003`（out = 0.5）；之后不再回绕；默认 edit 仍走满全程 |
+| **A10** | `level_db` = −12 / +6 | `−12.00 / +6.00 dB` |
+| **A11** | zone A 设 −12 dB，zone B 不动 | A `−12.00 dB`、B `0.00 dB`；且**切选 zone 不改发声** |
+
+A3/A5 是**逐位精确**的（`220.5 / 441 / 110.25 / 208.124 / 247.503` 与 `220.5·2^(Δ/12)` 六位有效数字全对）⇒ root → keytrack → 变调 → mip 选择 → 播放头这整条链**没有任何一处差半个音分**。
+
+> 一个方法论备注：第一版用的是"数过零 / 窗长"，在 220 Hz / 4096 点下**一格就是 5.38 Hz**，比判据容差（1% = 2.2 Hz）还大 ⇒ 报了 3 个假失败。改成"首个到末个过零点的**跨距**（亚采样插值，掐掉首尾 5%）"后全部对上。**尺子比被测精度粗时，失败的是尺子。**
+
+**两条要上报的（不是失败，是行为事实）**
+
+1. ★ **`out` 处是"停住并保持"，不是静音。** loop 关时 `current_index` 被 `min(window_end, …)` 钳住、`loop_over_mask = 0` ⇒ 播放头**停在 `out` 并持续读那一点**（直流保持）。这与改动前"文件末尾 `min(audio_length, index)`"的行为**同构**，是继承来的、不是 zone 引入的。但对"裁剪"这个语义来说，`out` 之后该是静音还是保持，**需要 erra 定**。测试里这条是显式断言（`parks at out and holds`），所以将来改它会有回声。
+2. ★ **A1 的原判据按字面不可能达成。** 原文写"同一 wav + 同一 MIDI，改动前后各渲一次，差值 < −120 dBFS"。但引擎**本身不是位精的**（同一份二进制重复渲染就有 6 dB 散布）⇒ 这个比较**对同一个构建也会失败**。A1 的正确形式是**双构建位对位差分**：把 pre-M1 的 `sample_source.{h,cpp}` 编成第二个可执行文件，同一个 driver 各渲一遍，逐字节比。这个 infra 现在**已经有了**（同一个 driver + 另一组 `-I`/库），所以 A1 从"得先造一条渲染出口"变成"再写一个 exe"。见 §13 第 1 条。
 
 ---
 
@@ -464,7 +514,7 @@ void selectZone(int)                      // 决定 current_data_ / UI 显示
 
 | # | 判据 | 怎么验 |
 |---|---|---|
-| **A1** | **零回归**：默认单 zone 下，输出与改动前**逐样本一致** | 同一 wav + 同一 MIDI 序列，改动前后各渲染一次，`ffmpeg`/`numpy` 对拍（差值 < -120 dBFS） |
+| **A1** | **零回归**：默认单 zone 下，输出与改动前**逐样本一致** | **双构建位对位差分**：pre-M1 与 M1 各编一个 exe，同一 driver 各渲一遍，**逐字节**比。原写的"各渲一次、差值 < −120 dBFS"**不可达**——引擎非位精（§3.11 之二） |
 | **A2** | **管子通**：2 个 zone（低音区 / 高音区），弹 **C2 与 C6 命中不同采样** | 两段明显不同的采样；输出可辨（频谱质心 或 时长） |
 | **A3** | **根音正确**：zone `root = 48`，弹 48 时输出音高 = 采样**原音高**（不升不降） | 对拍：直接播该采样 vs 经 sampler 弹 48 |
 | **A4** | **空档静音**：键区留空档，弹空档键 → 输出 **-inf** | 不是回落到 zone 0 |
@@ -579,17 +629,18 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 
 ---
 
-## 13. 欠账（M1 之后、进 M2 之前该还的）
+## 13. 欠账
 
-| # | 欠什么 | 为什么必须还 | 大概怎么还 |
+| # | 欠什么 | 状态 | 怎么还 |
 |---|---|---|---|
-| 1 | **A1 的数值对拍** | §3.10 只给了逐行代数等价，不是实测 | 先有离线渲染出口：把 `ControlServer_Analyze.cpp` 那个被禁的 render 挪到 worker 线程，**或**加一个 offline 渲染 test target。然后同一 wav + 同一 MIDI 序列前后对拍（目标差值 < −120 dBFS） |
-| 2 | **A2/A3/A4/A5/A9/A10/A11 的行为验证** | M1 只验了"不崩、不回归"；zone 的实际行为（换采样、根音、空档静音、裁剪立即结束、电平、zone 隔离）还没听过 | 需要一个能造多 zone 的入口。**要么等 M2 的 overlay，要么先写个临时 CLI 走 `addZone` / `setZoneSample`** —— zone API 已经在引擎里了 |
-| 3 | **钳位的界面提示**（G6 后半） | `setZoneSample` 现在会钳位但不说 | M2：采样页 caption 显示"已截断到 40s" |
-| 4 | **M1 已知限制**：`round(bent_midi)` 查表 | 滑音穿过键区边界会换 zone | M2：给 `SampleSource` 加 `kNote` 输入接 `SynthVoiceHandler::note()`（要动 `kNumInputs` 枚举 + `SampleModule` + `ProducersModule` 接线，见 §3.6） |
-| 5 | `scripts/_zone_refs_check.py`（§4.5） | 本文件的行号会随上游同步漂移 | 见 §4.5，待拍板（§10 之④） |
+| 1 | **A1 的位对位差分** | **未做**（infra 已就绪） | 判据已改写（§3）：不是"渲一次对拍"，是**双构建逐字节比**。pre-M1 的 `sample_source.{h,cpp}` 有备份（`_zt_scratch/vital-sample-20261011-1110/`），也可以从 `git show 7fbfa8b:patches/vital-errasynth.patch` 反推。driver 就是 `tools/zone_test.cpp` 的那套 `Rig`，只保留新旧共有的 API（`loadSample` / `getEdit` / `setEdit`） |
+| 2 | ~~A2/A3/A4/A5/A7/A9/A10/A11 的行为验证~~ | ✅ **已完成（2026-10-11）** | `tools/zone_test.{cpp,ps1}`，**23 项全绿**，数字见 §3.11。不需要 M2 的 overlay：zone API 已在引擎里，直接驱动 `SampleSource` 即可 |
+| 3 | ★ **`out` 之后是保持还是静音** | **待 erra 定** | 现在 loop 关时播放头钳在 `out` 并**直流保持**（继承自改动前"文件末尾"的行为）。若"裁剪"应意味着静音，改法是 loop 关且越过 `window_end` 时把 `raw_output` 写零。测试已把现状写成断言，改了会有回声（§3.11） |
+| 4 | **钳位的界面提示**（G6 后半） | 未做 | M2：采样页 caption 显示"已截断到 40s" |
+| 5 | **M1 已知限制**：`round(bent_midi)` 查表 | 未做 | M2:给 `SampleSource` 加 `kNote` 输入接 `SynthVoiceHandler::note()`（要动 `kNumInputs` 枚举 + `SampleModule` + `ProducersModule` 接线，见 §3.6）。加了之后 `zone_test` 应同时加一条"滑音穿过边界不换 zone" |
+| 6 | `scripts/_zone_refs_check.py`（§4.5） | 待拍板（§10 之④） | 本文件行号会随上游同步漂移 |
 
-**M1 状态：已完成（2026-10-11）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim/level 进音频）+ G6 钳位修复；构建、三件套、补丁校验全绿。分项见 §3.10。
+**M1 状态：已完成（2026-10-11）；行为验证亦已完成（同日）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim/level 进音频）+ G6 钳位修复；构建、三件套、补丁校验全绿；A2/A3/A4/A5/A7/A9/A10/A11 由 `tools/zone_test` 实测通过。分项见 §3.10 与 §3.11。
 
 ---
 

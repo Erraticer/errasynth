@@ -30,6 +30,14 @@ tools/ai_provider_test.exe
 tools/ai_provider_test.txt
 tools/ai_provider_test_obj/
 
+# same bargain for tools/zone_test.ps1: the sampler zone behaviour test. It is
+# tracked because it is the only thing that listens to a zone; the exe, the log
+# and the object directory it produces are not.
+tools/zone_test.exe
+tools/zone_test.exe.manifest
+tools/zone_test.txt
+tools/zone_test_obj/
+
 # ---- editor / OS cruft ----
 .DS_Store
 Thumbs.db
