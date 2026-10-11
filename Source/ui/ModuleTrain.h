@@ -477,13 +477,19 @@ namespace osui
                     return;
                 }
 
-                // Lamp-dot header (the merged FILTER column): each half is a
-                // lamp and a centred label, and nothing else is drawn. No pill
-                // and no outline, because the thing this row has to match is
-                // the name strip next door - and a name chip is a label sitting
-                // on the surface, not a pane of glass. Which of the two you are
-                // editing is said by the label: the one you are on is the
-                // heading colour, the other is body text.
+                // Lamp-dot header (the merged FILTER column): two halves, each
+                // a block with a lamp at its left end and a label centred in
+                // what the lamp leaves. The two blocks sit edge to edge and
+                // together they ARE the row - there is no gutter between them
+                // and none around them.
+                //
+                // That is the shape the oscillators' name row has: one bar per
+                // column, spanning it. This header answers the same question
+                // ("which instance of this module am I on") about a column that
+                // holds two of them, so it is the same bar, cut in two. Which
+                // half you are editing is said by the block: the chosen one is
+                // the raised accent block every other chosen thing on the page
+                // draws, the other is the row's own surface, recessed.
                 if (lamps_ && ! hasGroups())
                 {
                     const auto rects = tabRects();
@@ -492,51 +498,66 @@ namespace osui
                     for (int i = 0; i < (int) rects.size(); ++i)
                     {
                         const auto row = rects[(size_t) i];
+                        const bool lit = i == active_;
 
-                        // Same size and same offset the name strip gives its
+                        // Drawn at tabRects()' own rectangle, so the block and
+                        // the press that answers it are the same area. They
+                        // were not: the block used to be only as wide as the
+                        // label - about 86 of the half's 132 - and only the
+                        // chosen half had one, so most of the header was a
+                        // press that selected with nothing drawn to say so, and
+                        // the 4px bands top and bottom answered nothing at all.
+                        const auto body = row.toFloat().reduced (0.5f, 0.5f);
+                        const float pill = body.getHeight() * 0.5f;
+
+                        if (lit)
+                        {
+                            if (neu::on())
+                                neu::raised (g, body, pill, accent_.withAlpha (0.22f), 0.6f);
+                            else
+                            {
+                                g.setColour (accent_.withAlpha (0.22f));
+                                g.fillRoundedRectangle (body, pill);
+                                g.setColour (accent_.withAlpha (0.80f));
+                                g.drawRoundedRectangle (body, pill, 1.0f);
+                            }
+                        }
+                        else
+                        {
+                            // The half that is not in use still has to look
+                            // like the other end of the same bar rather than
+                            // like a hole where a block would go - a row with
+                            // one block and one blank reads as a button, not
+                            // as a choice - so it keeps the row's surface and
+                            // is cut in rather than left out.
+                            if (neu::on())
+                                neu::inset (g, body, pill, osui::kWidgetBg, 0.35f);
+                            else
+                            {
+                                g.setColour (osui::kWidgetBg);
+                                g.fillRoundedRectangle (body, pill);
+                            }
+                        }
+
+                        // The lamp, INSIDE the block and at its left end: same
+                        // size and same offset the name strip gives its own
                         // switch (layoutStrip): d = jmin(15, rowH - 6) at x + 2,
-                        // centred vertically.
+                        // centred vertically. It is this half's power, so it
+                        // belongs to the half rather than floating beside it -
+                        // the block stopping short of the lamp is what made the
+                        // pair read as a button and a dot instead of as one
+                        // control.
                         const auto lamp = juce::Rectangle<int> (d, d).withCentre (
                             { row.getX() + 2 + d / 2, row.getCentreY() });
                         ControlSwitch::paintLamp (g, lamp.toFloat(), on_[(size_t) i],
                                                   accent_, i == hover_);
 
-                        // What is left of the half once the lamp has taken its
-                        // column is this tab's chip, and it is insetted the same
-                        // way the name strip next door insets its own: the label
-                        // centred in it, and - when this is the half you are
-                        // editing - the raised block a chosen Chip carries
-                        // (train::Chip::paint's selected_ branch, same numbers).
-                        //
-                        // Only the chosen half draws one, and only as wide as its
-                        // own label. A block spanning the whole half would be the
-                        // pane of glass this header moved away from; a header
-                        // with no block at all is not enough, because heading and
-                        // body text differ by under a luma step across a half
-                        // this wide - so it looked the same whichever filter the
-                        // column was pointed at.
+                        // The label, centred in what the lamp has left of the
+                        // half - the same inset the name chip next door gives
+                        // its own text, so the two rows read as the same
+                        // widget.
                         const auto textRow = row.withTrimmedLeft (2 + d + 3);
-                        if (i == active_)
-                        {
-                            const int tw = juce::jmin (
-                                textRow.getWidth(),
-                                (int) std::ceil (f.getStringWidthFloat (tabs_[i])) + 16);
-                            const auto body = juce::Rectangle<int> (tw, row.getHeight())
-                                                  .withCentre (textRow.getCentre());
-                            const auto bf = body.toFloat().reduced (0.5f, 1.0f);
-                            const float pill = bf.getHeight() * 0.5f;
-                            if (neu::on())
-                                neu::raised (g, bf, pill, accent_.withAlpha (0.22f), 0.6f);
-                            else
-                            {
-                                g.setColour (accent_.withAlpha (0.22f));
-                                g.fillRoundedRectangle (bf, pill);
-                                g.setColour (accent_.withAlpha (0.80f));
-                                g.drawRoundedRectangle (bf, pill, 1.0f);
-                            }
-                        }
-
-                        g.setColour (i == active_ ? osui::kHeadingText : osui::kBodyText);
+                        g.setColour (lit ? osui::kHeadingText : osui::kBodyText);
                         g.setFont (f);
                         g.drawText (tabs_[i], textRow, juce::Justification::centred, true);
                     }
@@ -892,8 +913,27 @@ namespace osui
                 if (lamps_ && ! hasGroups())
                 {
                     const int n = juce::jmax (1, (int) tabs_.size());
-                    const int h = juce::jmin (getHeight(), kTabStripH - kGroupLineH - kTabGap);
-                    const int y = (getHeight() - h) / 2;
+
+                    // The whole strip, not the label row.
+                    //
+                    // This arithmetic used to be `jmin(getHeight(), kTabStripH
+                    // - kGroupLineH - kTabGap)` with the band centred, which is
+                    // 16 of the strip's 24 - so the 4px above and the 4px below
+                    // belonged to no rectangle at all. `hit()` therefore found
+                    // nothing there and mouseUp returned without doing
+                    // anything: a press on the header that neither switched nor
+                    // selected, in a band you cannot see and so cannot avoid.
+                    // Measured 2026-10-11 (skills 6.x, the probe reports the
+                    // strip as 132x24 in a 24px row).
+                    //
+                    // A lamp-dot header has no group line to leave room for -
+                    // the branch is `! hasGroups()` - so the half IS the strip,
+                    // and the two halves IS the row: every pixel of the header
+                    // is one of the two targets or the other. The blocks in
+                    // paint() are drawn at this same rectangle, so what looks
+                    // pressable and what answers are now the same area.
+                    const int h = getHeight();
+                    const int y = 0;
                     for (int i = 0; i < (int) tabs_.size(); ++i)
                     {
                         const int x0 = total * i / n;
