@@ -5494,8 +5494,10 @@ namespace osui
         //
         // Three things about these curves that are not like the curves above:
         //
-        //   - the vertical axis is the shader's, 20*log10|H| over [-30, +20] dB
-        //     (shaders.cpp:51-52), not this page's own window;
+        //   - the vertical value is 20*log10|H|, in dB. The shader maps it over
+        //     [-30, +20] to colour (shaders.cpp:51-52, kept below as
+        //     kShaderMinDb / kShaderMaxDb); what a *curve* is drawn against is
+        //     the caller's business - see fxview::kPlotMinDb / kPlotMaxDb;
         //   - x is *not* a frequency. getCutoffRatio() turns the shader's
         //     position.x into a ratio against the cutoff, so the axis is
         //     position.x and a caller decides what its ends mean;
@@ -5966,19 +5968,33 @@ namespace osui
             return out != nullptr ? out->value()[0] : 0.0f;
         }
 
-        // The vertical window the comb and the phaser are drawn in: the
-        // shader's own -30..+20 dB (shaders.cpp:51-52), deliberately not the
-        // filter window above (fxview::DbWindow::filterMagnitude). Those two
-        // curves are the shader's formula
-        // transcribed, and that formula's axis is these numbers - drawing them
-        // on the page's window instead would silently rescale the thing being
-        // transcribed.
+        // The vertical window the comb and the phaser are drawn in.
+        //
+        // It used to be the shader's own -30..+20 dB (shaders.cpp:51-52), on
+        // the argument that those two curves are that shader's formula
+        // transcribed, and that drawing them on the page's window instead would
+        // silently rescale the thing being transcribed. That argument holds for
+        // the *response* and not for the *axis*: -30..+20 is the range the
+        // shader maps to colour across a whole spectrum, and in it 0 dB sits a
+        // third of the way down. A single curve drawn there uses the top half
+        // and leaves the bottom half empty, because a comb never travels far
+        // below unity - measured on the shipped build across
+        // flanger_feedback 0.50..0.99, the trough stays at -4.7..-5.6 dB and
+        // only the peaks move (from +3.9 dB at 0.50 to past +20 dB at 0.95).
+        //
+        // So the drawn window is the one those numbers ask for: the trough just
+        // inside the bottom edge, the peaks the room they use, and 0 dB at 0.83
+        // of the height instead of 0.40. filterdraw::kShaderMinDb /
+        // kShaderMaxDb stay what the shader says they are; these two are what
+        // the picture is read against.
+        static constexpr double kPlotMinDb = -6.0;
+        static constexpr double kPlotMaxDb = 30.0;
+
         inline float yForShaderDb (juce::Rectangle<float> r, double db)
         {
-            const double t = (filterdraw::kShaderMaxDb
-                              - juce::jlimit (filterdraw::kShaderMinDb,
-                                              filterdraw::kShaderMaxDb, db))
-                           / (filterdraw::kShaderMaxDb - filterdraw::kShaderMinDb);
+            const double t = (kPlotMaxDb
+                              - juce::jlimit (kPlotMinDb, kPlotMaxDb, db))
+                           / (kPlotMaxDb - kPlotMinDb);
             return r.getY() + r.getHeight() * (float) t;
         }
 
@@ -5988,9 +6004,9 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.35f));
             g.drawHorizontalLine ((int) yForShaderDb (r, 0.0), r.getX(), r.getRight());
             g.setColour (osui::kBody.withAlpha (0.16f));
-            g.drawHorizontalLine ((int) yForShaderDb (r, filterdraw::kShaderMinDb),
+            g.drawHorizontalLine ((int) yForShaderDb (r, kPlotMinDb),
                                   r.getX(), r.getRight());
-            g.drawHorizontalLine ((int) yForShaderDb (r, filterdraw::kShaderMaxDb),
+            g.drawHorizontalLine ((int) yForShaderDb (r, kPlotMaxDb),
                                   r.getX(), r.getRight());
         }
 

@@ -751,8 +751,27 @@ float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, floa
             if (auto* status = engine->getStatusOutput ("num_voices"))
                 voices = status->value()[0];
 
+    // Nothing is playing, so the readout has to hand back the value the user
+    // dialled rather than whatever the readout happens to hold.
+    //
+    // For a per-voice parameter those are the same number: the modulator is
+    // summed into the polyphonic half, which is not being computed here, and
+    // `mono` is already the base - an oscillator's transpose reads back as
+    // itself. For a global one they are not, and that difference is the whole
+    // bug: an effect's parameters live in the *mono* chain, so an LFO driving
+    // one is summed into `mono` itself. When the last voice releases, the mono
+    // chain stops recomputing that slot and the buffer keeps the LFO's final
+    // value forever - measured on the shipped build, `distortion_drive` set to
+    // 12 with lfo_1 attached and amount 0.6 read back 32.77 eight seconds after
+    // note off, while `osc_1_transpose` under the same LFO returned to 7. The
+    // dial then sat at 32.77 with the collar's base tick still at 12, which is
+    // the "the modulation value and the knob value are fighting" report: two
+    // readings of one control, disagreeing, with nothing left to resolve them.
+    //
+    // `fallback` is that dialled value (see the gate above), so returning it
+    // here is the same answer the no-modulator case gives.
     if (voices <= 0.0f)
-        return mono;
+        return fallback;
 
     auto poly = polyModulationReadouts.find (name);
     if (poly == polyModulationReadouts.end() || poly->second == nullptr

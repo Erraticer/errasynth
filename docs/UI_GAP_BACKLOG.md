@@ -1407,3 +1407,46 @@ erra 报：「详情带的旋钮太大、都超出边框了」「各个曲线的
   vs `removeFromBottom + centred`。
 - 「mod（下方调制）的值和旋钮的值打架」：代码里一台控件上确实有三个量（base / live / amount，
   `ControlWidgets.h:350-367`、`ControlCells.h:314-318`），但**没能独立复现** erra 说的那一种，等指认。
+
+---
+
+## ★★ 2026-10-11 FX 详情带第二批：comb/phaser 图窗口 + 调制读数停在最后值
+
+erra 报（截图 = FLANGER 详情带，梳状曲线只占上半、下面全空）：「图线没办法向下，整体图像
+应该往下些」；以及「FX 挂上控制后，演奏时走 LFO，**停了不回到按钮初始位置**，OSC 界面那些
+按钮看上去没这个问题，这块好像是打架的」。**两条都改了**（显示 / 读数层，不碰音频与预设）。
+探针 `_ws/_fx_comb_probe.py` / `_ws/_fx_mod_home.py`，前后同一条量法。
+
+| # | 症状 | 根因 | 修法 |
+|---|---|---|---|
+| ① | comb / phaser 图只占上半、下面空 | 图一直画在 **shader 的着色窗口 -30..+20 dB** 上（0 dB 落 0.40）。实测 `flanger_feedback` 0.50..0.99：**谷底稳定在 -4.7..-5.6 dB**，只有峰在动（+3.9 dB @0.50 → 超 +20 被截平） | `fxview::kPlotMinDb / kPlotMaxDb = -6 / +30`（0 dB → 0.833）；`yForShaderDb` / `drawShaderGrid` 改用它；`filterdraw::kShaderMinDb / MaxDb` 保留 shader 原值不动 |
+| ② | 挂了调制的 FX 旋钮停手后不回 base | `drivenControlValue` 无 voice 时返回 `mono`。per-voice 参数（osc/filter）的调制在 **poly** 分量里、voice 归零就没了 ⇒ `mono` 正是 base；**全局 effect 参数在 mono 链上，调制量就加在 `mono` 里**，最后一个 voice 放开后这条链不再重算 ⇒ buffer 永远停在 LFO 最后一个取值 | `voices <= 0` 时 `return fallback`（用户拨的那个值），不再 `return mono` |
+
+**判据（同一量法，改前 / 改后）**：
+
+| 量 | 改前 | 改后 | 理论 |
+|---|---|---|---|
+| comb 曲线竖直占用（fb 0.50..0.99） | 0.02..0.51（49%） | **0.07..0.965（90%）** | — |
+| comb 谷底高度 | 0.493..0.512 | **0.941..0.965** | -4.7 dB → 0.964 |
+| comb 0 dB 线高度 | 0.40 | **0.833** | 30 / 36 |
+| `distortion_drive` 松开后 driven（lfo_1, amount 0.6, base 12） | **32.77 冻结不回** | **12.0 = raw ✓** | = raw |
+| `osc_1_transpose` 松开后 driven（同一 LFO, base 7） | 7.0 = raw | 7.0 = raw（**未受影响**） | = raw |
+
+`ACCEPTANCE: PASS (3/3) controls=850 engineParams=872 version=0.4.0`。对照图 `_ws/shots_fxaudit/ab_comb_window.png`。
+
+### 本轮判据坑（都可复用）
+
+- ⚠ **颜色判据要先量再信**：第一版用「高饱和 or 深灰」认曲线，把视图边框与旋钮的**琥珀色圆环**
+  都算了进去，五档 feedback 给出同一个 `top=0.052` —— **又是假绿**。收紧成「明显偏黄
+  （`r-b>60` 且 `r>130` 且 `r-g>10`）」才有分辨力。
+- ⚠ **`detail … view x y w h` 的 x/y 是相对详情带的，不是屏幕坐标**。按屏幕坐标算，会把扫描
+  窗口落到左边那排旋钮上 —— 而它们**恰好也是琥珀色**，所以错得"更像对的"。
+- ⚠ **`ninja: no work to do.` 可能只是 VST3 段复用 obj 只重链**。判「有没有真编」看 Unity TU 的
+  obj mtime（`PluginProcessor.cpp.obj` / `ErraSynthEditor.cpp.obj`），别看那一行日志。
+
+### 仍未动
+
+- `ChoiceCell` 的框贴顶 / 标签贴底（与 `KnobCell` 的 dial+caption 不是一套，EQ 的
+  `LOW/BAND/HIGH MODE` 最明显）；
+- `FxBandResponseView`（`Visualisers.h:6900`）仍用 `filterMagnitude()` 的 +24/-48 —— 它是
+  另一张图，本轮**未动**，要改需单独确认它画的是什么。
