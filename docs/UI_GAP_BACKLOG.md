@@ -794,6 +794,26 @@ plain 与 `DETACHED_PROCESS` 两种启动标志，按 pid 认领的抓图都落�
 | P-3 | ★ **`sync` 决定谁有效，而三组参数全都常驻**：`sync = Seconds` 时只有 `frequency` 有效；`Tempo / Tempo Dotted / Tempo Triplets` 时轮到 `tempo`（**引擎此时完全丢弃 `frequency`**，`operators.cpp:337-343`）；`Keytrack` 时是 `keytrack_transpose` + `keytrack_tune`。vital 做成**一格三用**（`TempoSelector::setValue` 对三组分别 `setVisible`，`tempo_selector.cpp:56-62`），我们这边是 **4 个常驻格**（`FREQ` 主行 / `KEYTRK TUNE` 主行 / `TEMPO` 暗行 / `KEYTRK TRANS` 暗行）⇒ 在 **Tempo 模式（引擎默认）**下 `FREQ` 是死格，`KEYTRK` 两格也是死格。⚠ **原描述（2026-10-05 前）写的是「三格」并断言「选 Seconds 后 tempo 格仍可写」—— 前提是错的，那时 `tempo` 格根本不存在（P-5）** | `tempo_selector.cpp:56-62`（5 模式枚举，选中后隐藏不相干滑块）、`operators.cpp:337-343` | 中 | P3 | ⬜ 未做（P-5 已解阻；这一项问的是「谁**该**显示」，不是「谁没有格」） |
 | P-4 | **LFO 曲线没有 smooth 开关**：`LineGenerator::setSmooth()` 改的是引擎 `render()` 出来的曲线**本身**，且写进 preset 的 `smooth` 字段（`data["smooth"] = smooth_`）⇒ 别人的 patch 里带 smooth，我们的编辑器**看得见、改不了**（自研只在 caption 里**读** `line_->smooth()`，全树零 `setSmooth`）。vital 在 LFO 面板标题栏放了个半正弦图标的 `OpenGlShapeButton`（`lfo_section.cpp:167-173`） | `src/interface/editor_sections/lfo_section.cpp:167-173/334-335`、`src/common/line_generator.h:41`、`line_generator.cpp:183-184/128` | 小 | **P0（丢的是能力，不是便利）** | ✅ **已修**（`93a101a`），见下 |
 | P-5 | ★★ **`lfo_N_tempo` ×8 + `random_N_tempo` ×4 + `random_N_style` ×4 + `random_N_stereo` ×4 = 20 个实例根本没有格**（原记录只列了 LFO `tempo` 与 RND `style`；实拍补齐了 RND 的 `tempo` / `stereo`）—— 参数**被两条 tier 规则同时拒收**：主行轮 `accepts`（不是连续量）否决它，暗行轮 `wanted()` 又因为它在 `primaryTails` 里而返回 false ⇒ **两个 tier 都不要它**。不是形态差异、是**无 UI** | `tempo_selector.cpp:36-70`（一格里画 sync 图标 + tempo 数值）、`lfo_module.cpp:42`、`random_lfo_module.cpp:31-33` | 中 | **P0（丢能力）** | ✅ **已修**（2026-10-05），见下 |
+| P-6 | ★ **LFO 曲线编辑器整条上下反了**：自研把引擎点空间的 `point.y` 当成「高度」用（`r.getBottom() - r.getHeight() * v`），而 vital 的点空间 y 是**「从顶往下量」**的（`point.y = 1` 在**底边**）⇒ 曲线连同三个手柄一起上下镜像，默认 Triangle 画成 **V**（vital 是 **∧**），**初始状态就是反的**。`readCurve()` 的 `curve_ = 1 - buffer = point.y` 与 `points_.second` 同语义、内部自洽 —— 错的不是数据，是最后一步屏幕映射 | `line_editor.cpp:745`（`padY` 是恒等缩放的 padding）/`:964`（`y = 1 - padY(h*point.y)*2/h` ⇒ `point.y=1` 落底边）/`:1025`,`:1060`（显示给用户的数 = `1 - point.y`）；`line_generator.cpp:189`（`buffer_[i+1] = 1-y` 才是「从底往上量的高度」）；参考图 `_ws/shots_lfo_panel/ref_vital_panel.png` | 小 | P1 | ✅ **已修**（`e4e89e5`），见下 |
+
+### P-6 实现（2026-10-11，`e4e89e5`）—— 只翻显示映射，逻辑一个字节都没动
+
+vital 的三条独立证据同向：`LineEditor::padY()`（`:745`）是**恒等缩放**的 padding，所以 `setPointPositions()`（`:964`）的 `y = 1 - padY(height * point.y) * 2 / height` 把 `point.y = 1` 映到 GL 的 `y ≈ -1`，即**底边**；同一个面板显示给用户的数 = `1 - point.y`（`:1025`/`:1060`），Triangle 两端读出 0、顶点读出 1；参考图里 Triangle 是 **∧**。⇒ 引擎 `render()` 写的 `buffer_[i + 1] = 1 - y` 才是「从底往上量的高度」（GL y-up 直接用），**点空间的 y 是「从顶往下量」**。
+
+改 **5 处**、全在 `Source/ui/Visualisers.h`、**纯显示层**：`yAt` / `pointCentre` / `segmentCentre` 三处 `r.getBottom() - r.getHeight() * v` → `r.getY() + r.getHeight() * v`；`mouseDoubleClick` / `mouseDrag` 两处 `(plot_.getBottom() - pos.y)/h` → `(pos.y - plot_.getY())/h`。**前 3 处是「画在哪」、后 2 处是「点在哪」，必须成对翻** —— 只改一边会让手柄和它的倒影分家。`hitPoint()` / `hitPower()` 走的就是那两个 centre 函数，自动跟着对。
+
+**没动**：`LfoShapeView::drawPlot`（用**没翻**的 buffer，配 `bottom - h*v` 本来就画 ∧；且它在 `Source/` 里**没有任何实例化点** = 死代码，改完两条路反而一致）、`RandomShapeView`（自建值序列，值空间，对）、`readCurve()` 的 `1.0f - buffer[i]`（**保留** —— 它是上面 5 处能一起翻的前提，只把注释里说反的理由改对）、smooth 开关图标。右键 `Flip vertical`（`line_->flipVertical()`）是**引擎级**翻转（改 `points_`、进预设、音频听得见），与显示轴是两件事，未碰。
+
+**验收 = 行为前后对照**（`python _ws/_lfo_axis_pair.py`）：同一动作跑 `D:\errasynth\ErraSynth.exe`（12:12:56 = `6620147`）与 `C:\osb\...\Standalone\ErraSynth.exe`（12:50:16），只启动 / 等 dock 发布 `curve screen` 矩形 / 抓图 / 关掉，**不点击、不改参数**。按列取「最靠下的曲线像素」（整列都是曲线像素的列按 playhead 丢弃），比左端列与中间列：
+
+| tag | left | mid | right | 形状 |
+|---|---|---|---|---|
+| before `6620147` | 33 | **104** | 33 | **V**（中间更低） |
+| after `e4e89e5` | 86 | **33** | 87 | **∧**（中间更高） |
+
+整窗并排 `_ws/shots_lfo_axis/{before,after}_window.png`：OSC / ENV / RANDOMS / FILTER / 旋钮行**逐像素一致**，只有 LFO 那条曲线翻了 ⇒ 外科手术式。`scripts/_acceptance.py`：**PASS (3/3)**。
+
+⚠ **两个判据陷阱（本轮真踩了）**：① `cap.rect_in_client(hwnd, box)` 的 `box` 是 **(x, y, w, h)**、不是 `(l, t, r, b)`（对照 `_lfo_panel_shot.py` 的 `(0, 0, 1060, 742)`）—— 传错会裁出**整窗**，判据因此报 `平 / 无法区分`，**先怀疑测量、别怀疑改动**；② 曲线区顶部 ~11 逻辑 px 是 caption 行（写青色文字）⇒ 列扫描必须从 `y0 ≈ 22~30%` 起，否则文字混进曲线像素。
 
 ### P-4 实现（2026-10-05，`93a101a`）—— 真鼠标 + 引擎侧读回
 
