@@ -284,6 +284,12 @@ namespace osui
     public:
         std::function<void()> onPrev, onNext, onBrowse;
 
+        // The zone map's way in. A fourth button, and hidden by default: the
+        // bar is shared with the filter and wavetable pages, where a key-range
+        // editor means nothing, so only the page that has zones turns it on
+        // (SampleView::setZonesVisible, below).
+        std::function<void()> onZones;
+
         explicit WavetableBar (ostheme::ThemeColour accent) : accent_ (accent)
         {
             auto* prev = new Zone (*this, "<", false);
@@ -298,6 +304,14 @@ namespace osui
             zones_.add (prev);
             zones_.add (name_);
             zones_.add (next);
+
+            // Index 3, kept after the name so the tooltip setter's 0/1/2
+            // indices keep meaning what they meant before this button existed.
+            auto* zoneBtn = new Zone (*this, "Z", false);
+            zoneBtn->setTooltip ("Zone map");
+            zoneBtn->onClick = [this] { if (onZones) onZones(); };
+            zones_.add (zoneBtn);
+
             for (auto* z : zones_)
             {
                 // The waveform underneath drags with the resize cursor; the
@@ -305,6 +319,8 @@ namespace osui
                 z->setMouseCursor (juce::MouseCursor::PointingHandCursor);
                 addAndMakeVisible (z);
             }
+
+            zones_[3]->setVisible (false);
         }
 
         void setWavetableName (juce::String text)
@@ -330,11 +346,24 @@ namespace osui
 
         void setName (juce::String text) { setWavetableName (std::move (text)); }
 
+        // Turns the fourth button on for the one page that has zones. Off is
+        // the default because the bar is also the filter's model strip and the
+        // wavetable's list strip, and neither has a key map behind it.
+        void setZonesVisible (bool shouldShow)
+        {
+            zonesVisible_ = shouldShow;
+            if (zones_.size() > 3)
+                zones_[3]->setVisible (shouldShow);
+            resized();
+        }
+
         void resized() override
         {
             auto r = getLocalBounds();
             const int arrow = 15;
             zones_[0]->setBounds (r.removeFromLeft (arrow));
+            if (zonesVisible_ && zones_.size() > 3)
+                zones_[3]->setBounds (r.removeFromRight (arrow));
             zones_[2]->setBounds (r.removeFromRight (arrow));
             name_->setBounds (r.reduced (1, 0));
         }
@@ -396,6 +425,7 @@ namespace osui
         ostheme::ThemeColour accent_;
         juce::OwnedArray<Zone> zones_;
         Zone* name_ = nullptr;
+        bool zonesVisible_ = false;
     };
 
     // ---- O-3: the sentence field the table menu opens ----------------------
@@ -3525,10 +3555,17 @@ namespace osui
             bar_.onPrev = [this] { stepSample (-1); };
             bar_.onNext = [this] { stepSample (1); };
             bar_.onBrowse = [this] { browseSamples(); };
+            bar_.onZones = [this] { if (onZones) onZones(); };
+            bar_.setZonesVisible (true);
             bar_.setZoneTooltips ("Previous sample", "Sample list", "Next sample");
 
             syncFromEngine();
         }
+
+        // Fired by the bar's Z button. The editor wires this to
+        // openZoneOverlay() - the view cannot own that overlay, because the
+        // overlay fills the whole window and the editor is what fills it.
+        std::function<void()> onZones;
 
         // ---- a recorded take instead of the engine's sample -----------------
         //  The REC page records the synth's own output and then wants the same

@@ -18,7 +18,7 @@
 | 分几期 | **M1 引擎管道 → M2 zone 编辑 overlay → M3 容器/格式** |
 | Edit 怎么办 | **每 zone 一份**（必须），且 **`trim` + `level` 进音频**（方案 C，运行期播放窗，不烘焙）—— 两者都并入 M1，见 §2.5 / §3.7 |
 | 第一版不做什么 | 力度层、循环点(G2)、zone 级 FX、**重叠区**、round robin、预设格式改动 |
-| 现在的验证状态 | **零回归（A1）已过位对位差分** —— 34 case / 1,114,112 样本 / 4,456,448 字节全等（§3.12）；**A2–A11 行为已过实测** —— 23 项全绿（§3.11）；**A12 = `out` 之后的行为已拍板并实测**（B+，裁过才淡出，§3.13）—— `tools/zone_test` 现在 **32 项全绿**。M1 的判据现在**全部**有实测数字，不再有"只验了不崩"的项 |
+| 现在的验证状态 | **零回归（A1）已过位对位差分** —— 34 case / 1,114,112 样本 / 4,456,448 字节全等（§3.12）；**A2–A13 行为已过实测** —— `tools/zone_test` **57 项全绿**（§3.11 / §3.13 / §3.14）；**M2 zone 编辑 UI 已落并截图实测** —— M2a 读写口（§3.14）+ M2b overlay 三段式（§3.15，**未动引擎、不重生成补丁**）。仍欠 **M3 容器/落盘**（§13 第 7 条：多 zone 现在存不进预设） |
 
 ---
 
@@ -596,6 +596,58 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\zone_compare.ps1
 
 **A1 已重跑**（§3.12）：加完这一整层后 34 case / 1,114,112 样本 / 4,456,448 字节**仍然逐字节全等**——默认（单 zone）路径一个字节没动。
 
+### 3.15 ★ M2b「zone 地图」实做记录（2026-10-11 完成）：overlay 三段式
+
+**交付**：`Source/ui/SampleZoneOverlay.h`（header-only，单文件，照 `WavetableEditorPage.h` 先例——**不进构建清单、不进补丁**）。**无 GL**：它不是 Vital section 的宿主，是 `juce::Component` + `paint`，因此不需要 3.2 core 上下文、也不需要任何 fork patch。这是"自己画"那条路的另一端：§4.1 那个 GL 宿主保留着当 `open_gl_component.cpp` 补丁的复现用例，这一页与它无关。
+
+#### 入口（两条，都可脚本化）
+
+| 入口 | 怎么走 | 用途 |
+|---|---|---|
+| bar 第四个按钮 **`Z`** | `SampleView` 构造里 `bar_.setZonesVisible(true)` + `onZones` → `ErraSynthEditor::openZoneOverlay()`（在 `samplePanel.setHeaderView(...)` 处接线） | 人手 |
+| `ERRA_SYNTH_ZONE_EDIT=<n>` | 启动即开；`n>1` 再把键盘**均分**成 n 行（`seedZones`） | 截图 / 回归，照 `ERRA_SYNTH_WT_EDIT` 的成例 |
+
+`WavetableBar` 的 `Z` 按钮**默认隐藏**：那根 bar 也是 filter 的型号条和 wavetable 的列表条，只有 SAMPLE 页有键区可言。
+
+#### 三段（几何函数在 `SampleZoneOverlay.h` 里是**唯一真源**，paint / 命中 / probe 三处共读）
+
+| 段 | 内容 | 手势 |
+|---|---|---|
+| **table**（吃剩余高度） | `NAME / ROOT / L-KEY / H-KEY / GAIN / AUDIO`；选中行 accent 底色 + 左侧竖条；行首色块与地图同源 | 点行选中；`↑`/`↓` 移动 |
+| **key map**（`bodyH*28%`，钳 64–170） | 128 键横轴；每 zone 一个块（低/高键）；块底 root 三角；每 C 画八度线，60 更亮 | 拖**左/右边缘**改 L/H-Key；拖**中央**改 root；点块选中 |
+| **root picker**（`bodyH*15%`，钳 58–118） | 自绘 128 键（白键全高、黑键 62% 叠其上，每 C 标名）；**非选中** zone 的覆盖区染 accent 色 | 点键 = 把**选中** zone 的 root 移到那 |
+
+标题栏：`ZONE MAP` + `N zones  ESC closes` + `−`/`+`（`+` 满 128 zone 禁用、`−` 只剩 1 个时禁用；`Delete`/`Backspace` 同 `−`）。
+
+#### 写引擎的纪律
+
+- **拖动中只改本地快照，`mouseUp` 才写引擎**——按手势**二选一**调 `setZoneRange` **或** `setZoneRoot`。理由：一秒的拖动是**一次** bank 重发而不是每像素一次；实时写会让每个 `mouseMoved` 都走一遍 COW + 等音频线程撒手。
+- **timer 在拖动中站开**（`timerCallback` 里 `if (dragging_) return;`）。否则 12 Hz 的 `resync` 会拿引擎重建快照——而引擎还不知道这次拖动——块会在鼠标底下跳回原处。这是"运行期播放窗 vs 烘焙"（§3.7）在 UI 侧的对应物。
+- **新行默认键区 = 第一段没人占的 12 键**（`freeRange`），全占用时退化到全宽。放在 UI 侧而不是引擎侧：M2a 刻意让 `addZone` 保持**显式**，"新行放哪"是调用方的决定，而调用方看得见表。
+- **`seedZones` 均分键盘，不复用 `+`**：默认单 zone 覆盖全部 128 键，`+` 找不到空档，seed 出来会是 n 个全宽块**重叠**（第一版正是如此，截图一片同色）。均分才让地图有意义。引擎调用与按钮**同一批**，没有第二条造 zone 的路。
+
+#### 实测
+
+`ERRA_SYNTH_ZONE_EDIT=5` + `ERRA_SYNTH_TRACE_DRAG=1` 启动，probe 行（`zoneoverlay` 前缀，落 `%APPDATA%/ErraSynth/drag_trace_<pid>.log`）：
+
+```
+zoneoverlay seed    zones=5 sel=0 bank=18  lo=0 hi=24 root=12 gain=0.00 audio=1  mapX=6 mapW=0
+zoneoverlay resized zones=5 sel=0 bank=18  lo=0 hi=24 root=12 gain=0.00 audio=1  mapX=6 mapW=1048 keysY=615 keysW=1048
+```
+
+`bank=4 → 18` 是 5 次加行 + 4 次改键区 + 1 次改 root 的累计重发数（每个 setter 一次 COW，可数）。截图 `tools/_zt_out/zone_overlay.png`：5 行表 + 5 块均分地图 + 键盘，`mapW = keysW = 1048`。
+
+#### 两个踩到的坑（留在此处免得再踩）
+
+1. **构造期打开的 overlay 尺寸是 0**。`ERRA_SYNTH_ZONE_EDIT` 在 `ErraSynthEditor` 构造中处理，那时 `body_` 还没 `setSize`，`body_.getLocalBounds()` 为空 ⇒ overlay 存在、publish 出 `mapW=0`、**不可见**。wavetable 那两个 overlay 早就在 `ErraSynthEditor::resized()` 里重新定位（`reportPanel_`/`settingsPanel_`/`skinDesigner_`/`wtEditor_`/`wtPage_` 同一组），`zoneOverlay_` 必须跟它们一样。第一版截图正是"打开在 AI 页、overlay 不见"。
+2. **`removeFromRight` 的列序会装反**。`tableColumns()` 依次 `removeFromRight` 取值，**先取的落在最右**。第一版按 `ROOT → L-KEY → … → AUDIO` 的顺序剥，表头从左到右成了 `NAME | AUDIO | GAIN | H-KEY | L-KEY | ROOT`。按**读取顺序的逆序**剥才对。
+
+#### 刻意不做（→ M2c）
+
+数值直接输入框、auto-map（每 N 半音铺 root）、右键 `Split here` / `Delete` 菜单、>16 zone 的列表视图（§4.3 / §4.4）、拖文件到某行（`setZoneSample`）。**引擎调用全都已经存在**，缺的是手势设计——猜错返工比留到下一轮贵。
+
+**A1 不受影响**：本轮**只动 UI**（`SampleZoneOverlay.h` 新增；`Visualisers.h` 的 bar / SampleView；`ErraSynthEditor.h/.cpp`），**一个引擎文件都没碰**，补丁不重生成。
+
 ---
 
 ## 4. M2：zone 编辑 UI（overlay 三段式）
@@ -821,6 +873,8 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 **M1 状态：已完成（2026-10-11）；行为验证、零回归、`out` 语义均已完成（同日）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim / level / `out` 后淡出进音频，§3.13）+ G6 钳位修复；构建、三件套、补丁校验全绿；A2/A3/A4/A5/A7/A9/A10/A11/A12 由 `tools/zone_test` 实测通过（**32 项全绿**，§3.11 / §3.13）；**A1 由 `tools/zone_dump` 双构建逐字节差分通过 —— 34 case / 1,114,112 样本全等（§3.12；B+ 与 M2a 落地后各重跑一次仍全等）**。
 
 **M2a（zone 表读写口）状态：已完成（2026-10-11）。** 补齐 `setZoneEdit` / `getBankVersion` / `zoneSampleLength` / `zoneSampleRate` 四个引擎口 + UI 侧 `ZoneTable` 快照与 `zonesFromEngine` 翻译层 + `SampleView` 的 `zoneTable()` / `selectZone()` / `[i/n]` 名条；`tools/zone_test` 加 A13（25 项）后 **57 项全绿**；本轮三件套与 A1 亦全绿。分项见 §3.14。**⚠ 记住 §13 第 7 条：M2 只编辑内存表，落盘在 M3。**
+
+**M2b（zone 地图 overlay）状态：已完成（2026-10-11）。** `Source/ui/SampleZoneOverlay.h`（header-only、**无 GL**、**不进补丁**）+ bar 第四个按钮 `Z` + `ERRA_SYNTH_ZONE_EDIT=<n>` 可脚本化入口；三段式（表 / 键区图 / 根音键）；拖动只改本地快照、`mouseUp` 才写引擎，timer 在拖动中站开；`tools/zone_test` 复跑 **57 项全绿**（**本轮未动任何引擎文件**，补丁不重生成），截图与 probe 数字见 §3.15。**仍未做**（→ M2c）：数值输入框、auto-map、右键 `Split/Delete` 菜单、>16 zone 列表视图、拖文件到行。
 
 ---
 

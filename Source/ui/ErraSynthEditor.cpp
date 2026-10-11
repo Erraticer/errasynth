@@ -9,6 +9,7 @@
 #include "UserModulesPage.h"
 #include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
 #include "WavetableEditorPage.h"      // O-1d: the page a double click opens
+#include "SampleZoneOverlay.h"        // M2b: the sampler's zone map, our own component
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
 // ============================================================================
@@ -3560,6 +3561,18 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     if (const char* wtPage = std::getenv ("ERRA_SYNTH_WT_PAGE"))
         openWavetablePage (juce::jlimit (0, 3, std::atoi (wtPage) - 1));
 
+    // ERRA_SYNTH_ZONE_EDIT=1 lands with the zone map open. Same reason as the
+    // two above: the overlay has no tab to select and a screenshot test cannot
+    // click the bar button that opens it (SampleView::onZones). A value above 1
+    // additionally seeds that many rows, so a multi-zone table is reachable
+    // without a click either - a non-numeric value reads as 1 and just opens.
+    if (const char* zoneEdit = std::getenv ("ERRA_SYNTH_ZONE_EDIT"))
+    {
+        openZoneOverlay();
+        if (zoneOverlay_ != nullptr)
+            zoneOverlay_->seedZones (juce::jlimit (1, 8, std::atoi (zoneEdit)));
+    }
+
     // The editor is its layout's size times the scale the user last chose. The
     // layout itself is arithmetic over the parts above it (see ErraSynthTheme.h)
     // and is not chosen here; what is pinned - and pinned to min == max, so
@@ -3805,7 +3818,13 @@ void ErraSynthEditor::buildPages()
         samplePage_->setFillHeight (true);
         auto& samplePanel = samplePage_->addPanel ("SAMPLE", osui::samplePageLayout(),
                                                    osui::kAccentOsc, "sample_on");
-        samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_),
+        // The bar's Z button opens the zone map. Wired before the ownership
+        // moves into the panel - ParamPanel keeps its header view private and
+        // publishes no accessor, and the view does not open the overlay itself
+        // because the overlay fills the window and only the editor owns that.
+        auto sampleView = std::make_unique<osui::SampleView> (proc_);
+        sampleView->onZones = [this] { openZoneOverlay(); };
+        samplePanel.setHeaderView (std::move (sampleView),
                                    osui::metrics::kSamplePictureW,
                                    osui::ParamPanel::HeaderSide::Left);
 
@@ -4184,6 +4203,14 @@ void ErraSynthEditor::resized()
     // so it is given the editor's bounds and nothing else.
     if (wtPage_ != nullptr)
         wtPage_->setBounds (body_.getLocalBounds());
+
+    // And the zone map, same overlay shape for the same reason: the
+    // ERRA_SYNTH_ZONE_EDIT path builds it during construction, before setSize,
+    // so the bounds it is handed at open time are empty and this is what fills
+    // them in. Without it the overlay exists, publishes a zero-width map, and
+    // is invisible - which is exactly what the first screenshot showed.
+    if (zoneOverlay_ != nullptr)
+        zoneOverlay_->setBounds (body_.getLocalBounds());
 }
 
 // ---- modulation drag, seen from the container ------------------------------
@@ -4467,6 +4494,7 @@ void ErraSynthEditor::openWavetableEditor (int oscIndex, int mode)
     // page behind an overlay would be invisible but still receiving this
     // editor's timer, which is a state with no visible symptom and no upside.
     closeWavetablePage();
+    closeZoneOverlay();
 
     wtEditor_ = std::make_unique<osui::WavetableEditorOverlay> (
         oscIndex, proc_.engine().getWavetableCreator (oscIndex), &proc_.engine(), mode);
@@ -4543,6 +4571,7 @@ void ErraSynthEditor::openWavetablePage (int oscIndex)
         return;
 
     closeWavetableEditor();
+    closeZoneOverlay();
 
     wtPage_ = std::make_unique<osui::WavetableEditorPage> (proc_, oscIndex);
 
@@ -4577,6 +4606,61 @@ void ErraSynthEditor::closeWavetablePage()
 
     wtPage_->setVisible (false);
     wtPage_.reset();
+    repaint();
+}
+
+// ---------------------------------------------------------------------------
+//  M2b: the sampler's zone map.
+//
+//  Same shape as the wavetable editors above - fill the window, hold the focus
+//  so Escape arrives, and report the leave gesture back out through a callback
+//  that hops onto the message queue - and for the same two reasons: JUCE keeps
+//  using a component after one of its own handlers returns, so the overlay can
+//  never close itself; and only one thing can fill the window at a time.
+// ---------------------------------------------------------------------------
+void ErraSynthEditor::openZoneOverlay()
+{
+    if (zoneOverlay_ != nullptr)
+        return;
+
+    // Both wavetable editors fill the window too. A page left behind an overlay
+    // would be invisible but still receive this editor's timer, which is a state
+    // with no visible symptom and no upside - the same note openWavetableEditor
+    // makes about the pair it has to take down.
+    closeWavetableEditor();
+    closeWavetablePage();
+
+    zoneOverlay_ = std::make_unique<osui::SampleZoneOverlay> (proc_);
+
+    juce::Component::SafePointer<ErraSynthEditor> safe (this);
+    zoneOverlay_->onClose = [safe]
+    {
+        juce::MessageManager::callAsync ([safe]
+        {
+            if (safe != nullptr)
+                safe->closeZoneOverlay();
+        });
+    };
+
+    body_.addAndMakeVisible (*zoneOverlay_);
+    zoneOverlay_->setBounds (body_.getLocalBounds());
+    zoneOverlay_->toFront (true);
+    zoneOverlay_->grabKeyboardFocus();
+
+    // The constructor's probe ran at zero size; this one carries the geometry
+    // the screenshot will actually show, which is what makes a published
+    // rectangle worth reading.
+    zoneOverlay_->publish ("open");
+    repaint();
+}
+
+void ErraSynthEditor::closeZoneOverlay()
+{
+    if (zoneOverlay_ == nullptr)
+        return;
+
+    zoneOverlay_->setVisible (false);
+    zoneOverlay_.reset();
     repaint();
 }
 

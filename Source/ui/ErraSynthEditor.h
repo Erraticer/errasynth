@@ -31,6 +31,7 @@ class FxPedalsPage;   // defined in FxPedals.h, owned by the tabs
 class RecordingPage;   // defined in RecordingPage.h, owned by the tabs
 class UserModulesPage;   // defined in UserModulesPage.h, owned by the tabs
 class WavetableEditorOverlay;   // see WavetableEditorOverlay.h
+class SampleZoneOverlay;        // see SampleZoneOverlay.h
 class WavetableEditorPage;   // see WavetableEditorPage.h
 }
 
@@ -848,6 +849,14 @@ private:
     void openWavetableEditor (int oscIndex, int mode = 1);
     void closeWavetableEditor();
 
+    // The sampler's zone map (M2b). Fills the window like the two wavetable
+    // editors, and only one of the three is ever up - see openZoneOverlay.
+    // Opened by the SAMPLE page's bar button (SampleView::onZones), or forced
+    // open by ERRA_SYNTH_ZONE_EDIT=1, which is what makes it screenshot-testable
+    // without a click.
+    void openZoneOverlay();
+    void closeZoneOverlay();
+
     // The mascot window is created and destroyed here and nowhere else; its own
     // close controls call back into these rather than deleting themselves.
     void toggleMascot();
@@ -939,6 +948,11 @@ private:
     // two can be up at a time: both fill the window, and the page is what the
     // double click opens now.
     std::unique_ptr<osui::WavetableEditorPage> wtPage_;
+    // The zone map. No GL and no engine patch - it is our own component, drawn
+    // against our own palette - so unlike wtEditor_ it needs no mode and no
+    // fault trap. Same forward declaration trick as the two above: the type is
+    // complete only in the .cpp, which is where the destructor is reached.
+    std::unique_ptr<osui::SampleZoneOverlay> zoneOverlay_;
     std::unique_ptr<juce::FileChooser> chooser_;
     // The one floating value readout, shared by every control that has one. One
     // and not one per cell: only one control can be under the pointer, so a
