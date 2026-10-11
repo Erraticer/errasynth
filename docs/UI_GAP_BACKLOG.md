@@ -66,6 +66,13 @@ erra 的口径是「语言太不简并」。量化后的现状（逐行深色像
 
 - **② 读数框**：`ControlKnob` 的 `setTextBoxStyle(TextBoxBelow, …)`（`ControlWidgets.h:275`）→ 值不常驻
   （拖动/悬停浮出；dock 的 `setCompact` 已有 `NoTextBox` 先例，`ControlWidgets.h:391-400`），行高 67 → 约 55。
+  ✅ **已落**：`0295965` 先做 OSC 那条 train（行高 67→34，把这 12px 还给行高）；
+  `aa23efb`（2026-10-11）把 **`ParamPanel` 这条路**也接上（**dock 的 ENV/LFO/RND + 标签页**），
+  **默认 on、不做成调用方的开关**（漏一个 panel 就会读成不一致）。dock 的高度是固定的 ⇒ 这 12px
+  进的是**旋钮**：`dial` 变大（`NoTextBox` 把整个格子交给旋钮，直径 = `jmin(格宽, 格高, 94)`）。
+  ⚠ **`FxPedals.h:1054` 自己 new 的 `KnobCell` 是另一条路，本轮没动** ⇒ FX 页踏板的旋钮仍带常驻数字。
+  验收：`_ws/_dock_readout_probe.py`（行为，改前 0 条 `readout` / 改后六个 ENV 参数都有）+
+  `_ws/_page_readout_shot.py`（像素，SAMPLE 页 `changed>24: 22337 px`），图 `_ws/shots_dock/pair_sample_page.png`。
 - **③ 波表下空槽 → 读数行**（`PanelLayouts.h` 的 `oscColumn` 值槽 + `ModuleTrain.h` 列组装）。
 
 ⚠ **做了这两项，「flat 逐像素零差异」判据必失效**（它们改的就是 flat 也会走的布局/字号）
