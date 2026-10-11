@@ -18,6 +18,7 @@
 #include "wavetable_component.h"
 #include "wavetable_component_factory.h"
 #include "wavetable_keyframe.h"
+#include "synth_constants.h"          // vital::kNumOscillatorWaveFrames - the frame axis
 #include "wave_source.h"             // WaveSource / WaveSourceKeyframe - the first editable picture
 
 // ============================================================================
@@ -206,6 +207,26 @@ namespace osui
         static constexpr int kGridCells   = kGridCols * kGridRows;
         static constexpr int kNumBars     = 64;   // bins aggregated into one bar
         static constexpr int kThumbPoints = 13;
+
+        // The frame axis is 257 positions wide - vital::kNumOscillatorWaveFrames,
+        // the same axis Vital's own organizer draws. A cell names a position by a
+        // FIXED mapping (positionForCell), not one scaled to however many frames
+        // the table happens to hold.
+        //
+        // That distinction is the whole point of the keyframe layer. A double
+        // click has to be able to say "put a keyframe HERE", and with a scaled
+        // mapping the same cell means a different position before and after the
+        // click that created one: a one-frame table maps all eighty cells onto
+        // frame 0, so a "create" there could only ever produce the frame that
+        // already exists, and the table could only grow one frame per click no
+        // matter which cell was aimed at. Fixed positions make the grid a
+        // coordinate system the user can point into; the table's length is
+        // content inside it.
+        //
+        // It is what Vital does: WavetableOrganizer::resized() sets
+        // frame_width_ = width / (max_frames_ - 1) once, and the handles, the
+        // playhead and the hit test all read that one scale.
+        static constexpr int kMaxFrames = vital::kNumOscillatorWaveFrames;
 
         // The two spectrum panels. The measurements live here rather than in
         // paintSpectrum() because the editor reads all of them backwards - a drag
@@ -413,9 +434,33 @@ namespace osui
 
             if (gridR_.contains (p))
             {
-                if (const int cell = cellAt (p); cell >= 0)
-                    applyCell (cell);
+                const int cell = cellAt (p);
+                if (cell < 0)
+                    return;
+
+                if (e.mods.isPopupMenu())
+                {
+                    showFrameMenu (cell);
+                    return;
+                }
+
+                applyCell (cell);
             }
+        }
+
+        // A double click on a cell is the keyframe layer: create at that position,
+        // or remove the keyframe already there. It runs after mouseDown, so the
+        // single click has already moved the frame onto the cell - which is the
+        // right order, because the frame the user is looking at when they aim is
+        // the one the create should land next to.
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            const auto p = e.getPosition();
+            if (! gridR_.contains (p))
+                return;
+
+            if (const int cell = cellAt (p); cell >= 0)
+                toggleKeyframeAtCell (cell);
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
@@ -561,12 +606,24 @@ namespace osui
             // like "the drag wrote nothing". The stamp has to be a function of
             // what the line prints.
             const juce::String digest = curveDigest();
+
+            // The keyframe marks are part of the stamp for the same reason the
+            // samples are, one step further out: adding or removing a keyframe
+            // changes no frame number, and the table's length does not move
+            // either when the edit lands between two existing keyframes - so
+            // without them here the line that describes the layer would sit stale
+            // through the one edit that is entirely about it.
+            juce::String marks;
+            for (int position : keyframeFrames_)
+                marks += " " + juce::String (position);
+
             const juce::String stamp = getScreenBounds().toString()
                                      + " v" + juce::String (version_)
                                      + " f" + juce::String (frames_)
                                      + " F" + juce::String (frame_)
                                      + " n" + juce::String ((int) rows_.size())
                                      + " s" + juce::String (selGroup_) + ":" + juce::String (selComp_)
+                                     + " k" + juce::String (marks.hashCode())
                                      + " c" + juce::String (digest.hashCode());
             if (stamp == published_)
                 return;
@@ -628,6 +685,19 @@ namespace osui
                 curve += digest;
 
             moddrag::trace (curve);
+
+            // The keyframe layer's own answer, so a probe can tell "the grid did
+            // nothing" apart from "the grid did something the curve does not
+            // show" - a create at a position far from the frame being edited
+            // moves neither the curve nor the frame count in a way the two lines
+            // above would reveal.
+            auto* selComp = selectedComponent();
+            moddrag::trace ("wtkeys  osc " + juce::String (osc_ + 1)
+                            + "  frames " + juce::String (frames_)
+                            + "  frames_here " + juce::String (selComp != nullptr
+                                                                   ? selComp->numFrames() : 0)
+                            + "  marks " + juce::String ((int) keyframeFrames_.size())
+                            + "  pos" + (marks.isEmpty() ? juce::String (" -") : marks));
         }
 
         // The 32 samples `wtcurve` prints, as one string, so the line and the
@@ -729,24 +799,43 @@ namespace osui
             }
         }
 
-        // Which frame a grid cell shows. The grid is 80 cells wide and a table
-        // can hold 257 frames, so a cell is a *sample* of the table rather than
-        // a frame of its own; cell 0 and the last cell are pinned to the two
-        // ends, so the first and the last frame are always on screen.
-        static int frameForCell (int cell, int frames)
+        // The position a grid cell names. Fixed - see kMaxFrames - so position
+        // 256 lands on the last cell and the two ends of the axis are the two ends
+        // of the grid however long the table is.
+        static int positionForCell (int cell)
         {
-            if (frames <= 1 || kGridCells <= 1)
-                return 0;
-            return juce::jlimit (0, frames - 1,
-                                 (int) std::lround (cell * (frames - 1) / (double) (kGridCells - 1)));
+            return juce::jlimit (0, kMaxFrames - 1,
+                                 (int) std::lround (cell * (kMaxFrames - 1) / (double) (kGridCells - 1)));
         }
 
-        static int cellForFrame (int frame, int frames)
+        // The cell a position is on: the inverse of positionForCell, with the same
+        // rounding. It is the single definition of "that keyframe is on that
+        // cell", shared by the paint, the double click and the menu - so a mark
+        // that is drawn is exactly a mark that a click removes. Two definitions
+        // (a distance test for the click, an index test for the paint) would let
+        // a mark exist that cannot be deleted, or a delete happen on a cell that
+        // shows nothing.
+        static int cellForPosition (int position)
         {
-            if (frames <= 1 || kGridCells <= 1)
-                return 0;
             return juce::jlimit (0, kGridCells - 1,
-                                 (int) std::lround (frame * (kGridCells - 1) / (double) (frames - 1)));
+                                 (int) std::lround (position * (kGridCells - 1) / (double) (kMaxFrames - 1)));
+        }
+
+        // The frame a cell draws. Reading past the end of the table clamps to its
+        // last frame (Wavetable::clampFrame), so the cells to the right of the
+        // last keyframe all show that frame - which is the honest picture: those
+        // positions ARE the same frame until something puts a keyframe there.
+        static int frameForCell (int cell, int frames)
+        {
+            return juce::jlimit (0, juce::jmax (0, frames - 1), positionForCell (cell));
+        }
+
+        // True for a cell whose position the table has no frame for. Drawn empty,
+        // so the axis ends where the table ends rather than at the right-hand edge
+        // of a grid that is always eighty cells wide.
+        static bool cellBeyondTable (int cell, int frames)
+        {
+            return frames > 0 && positionForCell (cell) > frames - 1;
         }
 
         void rebuildSpectra()
@@ -827,7 +916,6 @@ namespace osui
             const int groups = creator != nullptr ? creator->numGroups() : 0;
 
             std::vector<Row> rows;
-            std::vector<int> keyframes;
 
             for (int gi = 0; gi < groups; ++gi)
             {
@@ -853,31 +941,20 @@ namespace osui
                     if (row.name.isEmpty())
                         row.name = "-";
                     rows.push_back (row);
-
-                    // Keyframes are a property of a component, so the marks on
-                    // the ruler are read from the components and not from the
-                    // table. The union across the chain is what the structure
-                    // actually is.
-                    if (component->hasKeyframes())
-                        for (int k = 0; k < component->numFrames(); ++k)
-                            if (auto* keyframe = component->getFrameAt (k))
-                                keyframes.push_back (keyframe->position());
                 }
             }
-
-            std::sort (keyframes.begin(), keyframes.end());
-            keyframes.erase (std::unique (keyframes.begin(), keyframes.end()), keyframes.end());
 
             const bool changed = rows.size() != rows_.size();
             if (changed)
                 rowsChanged_ = true;
 
             rows_ = std::move (rows);
-            keyframeFrames_ = std::move (keyframes);
 
             // The selection is kept as a (group, component) pair rather than as
             // a row index: rows are rebuilt from the creator on every sync, and
-            // a row index would drift the moment one is inserted.
+            // a row index would drift the moment one is inserted. It is resolved
+            // HERE, before the keyframe marks are read, because the marks are the
+            // selected component's.
             if (selIndex() < 0)
             {
                 if (rows_.empty())
@@ -890,6 +967,43 @@ namespace osui
                     selGroup_ = rows_.front().group;
                     selComp_ = rows_.front().component;
                 }
+            }
+
+            // The marks on the ruler and the frame grid are the SELECTED
+            // component's keyframes, not the union across the chain.
+            //
+            // A union answers a different question from the one the grid is
+            // asked. The grid's marks say what a double click on that cell would
+            // do, and that click lands on the selected component alone - so a
+            // union would draw a mark where a click deletes nothing, and a
+            // keyframe the click IS about to remove could be hidden by another
+            // component's sharing the position.
+            keyframeFrames_.clear();
+            keyframeCells_.clear();
+
+            if (auto* component = selectedComponent(); component != nullptr
+                && component->hasKeyframes())
+            {
+                const int count = component->numFrames();
+                keyframeFrames_.reserve ((size_t) count);
+                for (int k = 0; k < count; ++k)
+                    if (auto* keyframe = component->getFrameAt (k))
+                        keyframeFrames_.push_back (keyframe->position());
+
+                std::sort (keyframeFrames_.begin(), keyframeFrames_.end());
+                keyframeFrames_.erase (std::unique (keyframeFrames_.begin(), keyframeFrames_.end()),
+                                       keyframeFrames_.end());
+
+                // The cells those positions land on, deduplicated. Paint looks up
+                // a cell here rather than mapping positions itself, so the mark
+                // and the click cannot disagree about which cell a keyframe is on.
+                keyframeCells_.reserve (keyframeFrames_.size());
+                for (int position : keyframeFrames_)
+                    keyframeCells_.push_back (cellForPosition (position));
+
+                std::sort (keyframeCells_.begin(), keyframeCells_.end());
+                keyframeCells_.erase (std::unique (keyframeCells_.begin(), keyframeCells_.end()),
+                                      keyframeCells_.end());
             }
 
             selName_ = selected() != nullptr ? selected()->name : juce::String();
@@ -964,7 +1078,155 @@ namespace osui
 
         void applyCell (int cell)
         {
+            // frameForCell clamps to the table's last frame, so a cell past the
+            // end of the table moves the frame to that end rather than failing.
             writeFrame (frameForCell (cell, juce::jmax (1, frames_)));
+        }
+
+        // ---- the keyframe layer ---------------------------------------------
+        //  Double clicking a cell adds a keyframe at that position, or removes the
+        //  one already on it - Vital's rule exactly (wavetable_organizer.cpp's
+        //  mouseDoubleClick: a frame under the pointer is deleted, empty space
+        //  creates one there).
+        //
+        //  This is what the grid was missing. It could move the frame, and it
+        //  lit the cell that was current, but with a fresh table - one keyframe -
+        //  every position mapped onto frame 0, so there was no cell that could
+        //  mean a position the table did not already have. Fixed positions
+        //  (kMaxFrames) are what let a click say "here", and this is the click.
+        void toggleKeyframeAtCell (int cell)
+        {
+            auto* component = selectedComponent();
+            if (component == nullptr || ! component->hasKeyframes())
+                return;
+
+            int landOn = -1;
+
+            if (auto* hit = keyframeAtCell (component, cell); hit != nullptr)
+            {
+                // A component with no keyframes renders as nothing and the chain
+                // is built on at least one (Wavetable::loadDefaultWavetable), so
+                // the last keyframe stays. Vital allows the delete to empty the
+                // list; there is nothing this page could do with a component in
+                // that state, so it declines instead.
+                if (component->numFrames() <= 1)
+                    return;
+                component->remove (hit);
+            }
+            else
+            {
+                // What the new keyframe contains is not empty: Vital seeds it
+                // with the position's own interpolation (WaveSource::
+                // createKeyframe renders into the fresh wave_frame), so it
+                // sounds like what was already audible there.
+                const int target = positionForCell (cell);
+                component->insertNewKeyframe (target);
+                landOn = target;
+            }
+
+            commitKeyframeEdit (landOn);
+        }
+
+        // The keyframe a cell means: the one whose position lands on that cell,
+        // by the same mapping the marks are drawn with. Shared by the double
+        // click, the right-click menu and nothing else - one definition, so a
+        // mark that is drawn is exactly a mark that can be removed.
+        static WavetableKeyframe* keyframeAtCell (WavetableComponent* component, int cell)
+        {
+            if (component == nullptr)
+                return nullptr;
+
+            const int count = component->numFrames();
+            for (int i = 0; i < count; ++i)
+                if (auto* keyframe = component->getFrameAt (i); keyframe != nullptr
+                    && cellForPosition (keyframe->position()) == cell)
+                    return keyframe;
+            return nullptr;
+        }
+
+        // Everything a structural edit to the table has to do afterwards.
+        //
+        // The version is invalidated by hand rather than waited on, and that is
+        // the one non-obvious line here. `Wavetable::setNumFrames` returns early
+        // when the new count matches the old (wavetable.cpp:38-40), so a keyframe
+        // added BETWEEN two others leaves the length - and therefore the table's
+        // version - exactly where it was, even though every frame between them was
+        // just re-rendered. syncFromEngine() decides whether to re-read the
+        // thumbnails with `version != version_`; without this the grid would keep
+        // showing the table's old frames after an edit that changed them.
+        void commitKeyframeEdit (int landOn = -1)
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_);
+            if (creator == nullptr)
+                return;
+
+            creator->render();
+
+            version_ = -1;
+            shownFrame_ = -1;
+            published_.clear();
+            syncFromEngine();   // re-read frames, rows, marks and thumbnails
+
+            // The frame a create lands on is written AFTER the sync, not before
+            // it: the position is only reachable in a table that has just grown
+            // to include it, and syncFromEngine() reads the table's length before
+            // it reads the frame. Written into the parameter as well as the page,
+            // because the parameter is what the oscillator plays and the page is
+            // what the canvas above edits - the two have to agree or the next
+            // drag draws into a keyframe nobody is looking at.
+            if (landOn >= 0 && frames_ > 0)
+            {
+                const int value = juce::jlimit (0, frames_ - 1, landOn);
+                if (value != frame_)
+                {
+                    frame_ = value;
+                    proc_.setControlValue (frameParam_, (vital::mono_float) value);
+                    shownFrame_ = -1;
+                    published_.clear();
+                }
+            }
+
+            repaint();
+        }
+
+        // Right click on the grid: the two things a press there can do, named.
+        // Vital's own organizer carries the same pair
+        // (wavetable_organizer.cpp:495-501), with Remove disabled when there is
+        // nothing under the pointer to remove.
+        void showFrameMenu (int cell)
+        {
+            auto* component = selectedComponent();
+            if (component == nullptr)
+                return;
+
+            const bool has = keyframeAtCell (component, cell) != nullptr;
+
+            juce::PopupMenu menu;
+            menu.addItem (1, "Create Keyframe");
+            menu.addItem (2, "Remove Keyframe", has && component->numFrames() > 1);
+            menu.addSeparator();
+            menu.addItem (3, "What can be done here");
+
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                                [this, cell] (int result)
+                                {
+                                    if (result == 1 || result == 2)
+                                        toggleKeyframeAtCell (cell);
+                                    else if (result == 3)
+                                        juce::AlertWindow::showMessageBoxAsync (
+                                            juce::MessageBoxIconType::InfoIcon,
+                                            "Frame grid",
+                                            "Each cell is a position on the frame axis, 0 to 256, "
+                                            "not a frame the table is required to have - a table "
+                                            "can hold up to 257 keyframes.\n\n"
+                                            "Click a cell to move the oscillator's frame there. "
+                                            "Double click to put a keyframe at that position, or "
+                                            "to remove the one already on it. Right click for the "
+                                            "same two actions by name.\n\n"
+                                            "The marks on the ruler are the keyframes of the "
+                                            "component selected in the list, because that is the "
+                                            "one a click here would edit.");
+                                });
         }
 
         void selectRow (int row)
@@ -1417,6 +1679,19 @@ namespace osui
             auto* creator = proc_.engine().getWavetableCreator (osc_);
             auto* group = creator != nullptr ? creator->getGroup (row.group) : nullptr;
             return group != nullptr ? group->getComponent (row.component) : nullptr;
+        }
+
+        // The component a grid click acts on. `selectedWaveSource()` below asks
+        // the narrower question the canvas asks - "can a waveform be drawn into
+        // this" - and answers no for a modifier. Keyframes are not narrow like
+        // that: every component in the chain carries its own, and Vital's
+        // organizer creates and removes them on whichever row the pointer is in
+        // (wavetable_organizer.cpp's createKeyframeAtPosition). This page has one
+        // selection for both jobs, so it is the row the list says is current.
+        WavetableComponent* selectedComponent() const
+        {
+            const Row* row = selected();
+            return row != nullptr ? componentFor (*row) : nullptr;
         }
 
         // ---- the edit target ------------------------------------------------
@@ -2013,12 +2288,15 @@ namespace osui
                         rulerR_.getX() + 120, rulerR_.getY(), 130, rulerR_.getHeight(),
                         juce::Justification::centredRight, false);
 
-            if (frames_ <= 1)
-                return;
-
             // The frame axis, drawn once and shared with the grid below it: the
             // ticks are the grid's column rules, so a mark on the ruler and the
-            // cell under it are the same frame by construction.
+            // cell under it are the same position by construction.
+            //
+            // Drawn even for a one-frame table. The axis is a coordinate system,
+            // not a read-out of how long the table is, and the keyframe marks on
+            // it are the only thing on this page that says a table can be longer
+            // than what is on screen. Hiding it until the table had two frames
+            // concealed it in exactly the state where it was the only way out.
             const float y1 = (float) rulerR_.getBottom();
             for (int col = 0; col <= kGridCols; ++col)
             {
@@ -2030,10 +2308,9 @@ namespace osui
                 g.drawLine (x, y1 - (tall ? 8.0f : 5.0f), x, y1, 1.0f);
             }
 
-            for (int frame : keyframeFrames_)
+            for (int cell : keyframeCells_)
             {
-                const auto cell = cellRect (cellForFrame (frame, frames_));
-                const float x = (float) cell.getCentreX();
+                const float x = (float) cellRect (cell).getCentreX();
                 g.setColour (kAccentOsc.tip);
                 g.fillRoundedRectangle (juce::Rectangle<float> (x - 3.5f,
                                                                 (float) rulerR_.getY() + 4.0f,
@@ -2042,7 +2319,7 @@ namespace osui
                 g.drawLine (x, (float) rulerR_.getY() + 11.0f, x, y1, 1.0f);
             }
 
-            const auto here = cellRect (cellForFrame (frame_, frames_));
+            const auto here = cellRect (cellForPosition (frames_ > 0 ? frame_ : 0));
             const float x = (float) here.getCentreX();
             g.setColour (kAccentOsc.base);
             g.drawLine (x, (float) rulerR_.getY() + 2.0f, x, y1, 1.6f);
@@ -2151,18 +2428,18 @@ namespace osui
             g.setColour (kBody);
             g.drawRoundedRectangle (gridR_.toFloat().reduced (0.5f), 3.0f, 1.0f);
 
-            const int here = frames_ > 0 ? cellForFrame (frame_, frames_) : -1;
-            const int last = frames_ - 1;
+            const int here = frames_ > 0 ? cellForPosition (frame_) : -1;
 
             for (int c = 0; c < kGridCells; ++c)
             {
                 const auto cell = cellRect (c);
                 const bool isHere = (c == here);
-                const bool isKey = frames_ > 0 && isKeyframeCell (c);
+                const bool isKey = isKeyframeCell (c);
                 const bool isHot = (hoverCell_ == c);
-                const bool isEdge = frames_ > 1
-                                 && (frameForCell (c, frames_) == 0
-                                     || frameForCell (c, frames_) == last);
+                // Past the end of the table: the axis keeps going to 256, but the
+                // table does not, and those cells are drawn as empty rather than
+                // as a frame the table does not have.
+                const bool isBeyond = cellBeyondTable (c, frames_);
 
                 g.setColour (isHot ? osui::kPlotBg.brighter (0.12f) : osui::kPlotBg);
                 g.fillRoundedRectangle (cell.toFloat(), 2.0f);
@@ -2183,13 +2460,14 @@ namespace osui
                         else
                             shape.lineTo (x, y);
                     }
-                    g.setColour (kAccentOsc.base.withAlpha (isHere ? 0.85f : 0.42f));
+                    g.setColour (kAccentOsc.base.withAlpha (isHere ? 0.85f
+                                                                   : (isBeyond ? 0.22f : 0.42f)));
                     g.strokePath (shape, juce::PathStrokeType (1.0f));
                 }
 
                 g.setColour (isHere ? kAccentOsc.base
                                     : isKey ? kAccentOsc.tip
-                                            : kBody.withAlpha (isEdge ? 0.9f : 0.6f));
+                                            : kBody.withAlpha (isBeyond ? 0.35f : 0.6f));
                 g.drawRoundedRectangle (cell.toFloat().reduced (0.5f), 2.0f,
                                         isHere ? 1.6f : (isKey ? 1.0f : 0.6f));
 
@@ -2204,19 +2482,30 @@ namespace osui
                     g.setColour (kAccentOsc.tip.withAlpha (0.8f));
                     g.fillRect (cell.getX(), cell.getY(), cell.getWidth(), 2);
                 }
+
+                // The one thing this grid can do that is not a single click - a
+                // double click makes or removes a keyframe - said before the
+                // click rather than only after it. A mark only appears once the
+                // pointer is on the cell, so the grid stays quiet when it is not
+                // being aimed at.
+                if (isHot && ! isKey && ! isBeyond)
+                {
+                    const float cx = (float) cell.getCentreX();
+                    const float cy = (float) cell.getCentreY();
+                    g.setColour (kAccentOsc.tip.withAlpha (0.55f));
+                    g.drawLine (cx - 3.0f, cy, cx + 3.0f, cy, 1.4f);
+                    g.drawLine (cx, cy - 3.0f, cx, cy + 3.0f, 1.4f);
+                }
             }
         }
 
         bool isKeyframeCell (int cell) const
         {
-            if (frames_ <= 1 || keyframeFrames_.empty())
-                return false;
-
-            // A cell is a *sample* of the table, so a keyframe marks a cell when
-            // the frame that cell shows is one - the table is sorted and
-            // deduplicated in rebuildRows().
-            return std::binary_search (keyframeFrames_.begin(), keyframeFrames_.end(),
-                                       frameForCell (cell, frames_));
+            // The selected component's keyframes, mapped to cells once in
+            // rebuildRows() - paint then asks a cell, not a position, so a mark
+            // and the click that removes it cannot disagree about which cell a
+            // keyframe is on.
+            return std::binary_search (keyframeCells_.begin(), keyframeCells_.end(), cell);
         }
 
         // ---- state ----------------------------------------------------------
@@ -2232,6 +2521,7 @@ namespace osui
         std::vector<Row> rows_;
         std::vector<std::array<float, kThumbPoints>> thumbs_;
         std::vector<int> keyframeFrames_;
+        std::vector<int> keyframeCells_;   // sorted, deduplicated - see rebuildRows
         std::vector<float> wave_;
         std::vector<float> ampBars_, phaseBars_;
         std::vector<float> fftBuffer_;
