@@ -67,6 +67,10 @@
 // is no cycle: NeuKeyboard.h knows about juce_audio_utils and NeuStyle.h and
 // nothing about the sampler.
 #include "NeuKeyboard.h"
+// The range handle that sits on the keys. It carries the geometry both classes
+// use to find a key on the keyboard, so this file asks it rather than keeping a
+// second copy - the handle has to land on the same key the keyboard drew.
+#include "ZoneRangeBar.h"
 // Visualisers.h brings the whole translation layer with it: zonesFromEngine /
 // zoneEditToEngine (M2a), osui::kAccentOsc, and - through it - sample_source.h
 // and ErraSynthAudioProcessor.h, so `vital::Sample` and `proc_.engine()` are
@@ -84,7 +88,8 @@ namespace osui
         explicit SampleZoneOverlay (ErraSynthAudioProcessor& proc)
             : proc_ (proc),
               keyboard_ (*proc.engine().getKeyboardState(),
-                         juce::MidiKeyboardComponent::horizontalKeyboard)
+                         juce::MidiKeyboardComponent::horizontalKeyboard),
+              bar_ (keyboard_)
         {
             jassert (proc.engine().getKeyboardState() != nullptr);
 
@@ -108,12 +113,14 @@ namespace osui
             //  whites, the note name, the scroll arrows at both ends, and the
             //  colour every one of them is drawn in.
             //
-            //  What it costs is the two gestures this band used to own. A click
-            //  no longer drags the root along the keys and no longer sets the
-            //  zone's range: the component takes the mouse, so a press picks a
-            //  root through onKeyTap() and a drag is a glissando. The range is
-            //  the map's job and always was - it is the band that can show where
-            //  the gaps are, and the keyboard never could at 14.4px a key.
+            //  What it costs is the two gestures this band used to own, and only
+            //  one of them is still gone. A click picks a root through onKeyTap()
+            //  and a drag across the keys is a glissando - but the range gesture
+            //  comes back as ZoneRangeBar, a component above the keys that takes
+            //  the mouse only where it draws something. Hosting the keyboard gave
+            //  this band the one thing it could never fake, the real key
+            //  positions; the handle on top is what turns those back into a range
+            //  you can take hold of.
             // ------------------------------------------------------------------
             // The same six colours, section tag and key width the piano under
             // the pages gets - one call, so the two cannot drift.
@@ -134,6 +141,45 @@ namespace osui
             // them. Nothing else about it is a ChangeBroadcaster.
             keyboard_.addChangeListener (this);
             addAndMakeVisible (keyboard_);
+
+            // ------------------------------------------------------------------
+            //  The range handle, above the keys.
+            //
+            //  It is a component and not another paintOverChildren pass for one
+            //  reason: a strip drawn over a child component is a strip nobody can
+            //  grab, because the child takes the mouse first. ZoneRangeBar's
+            //  hitTest answers true only for the strip and its two end handles, so
+            //  a press on a key still reaches the key - the band stays playable
+            //  with a range control sitting on it.
+            //
+            //  It writes nothing. A drag moves the bar's own copy of the range and
+            //  tells this object; the release comes back to commitRow(), the same
+            //  single write the map's two edge drags already make.
+            // ------------------------------------------------------------------
+            bar_.onDrag = [this] (int lo, int hi)
+            {
+                // The snapshot follows the drag, so a resync landing mid-drag
+                // cannot pull the range back to where the drag started.
+                if (table_.selected < 0 || table_.selected >= table_.count())
+                    return;
+
+                auto& r = table_.rows[(size_t) table_.selected];
+                r.lowKey = lo;
+                r.highKey = hi;
+            };
+
+            bar_.onCommit = [this] (int, int)
+            {
+                if (table_.selected < 0 || table_.selected >= table_.count())
+                    return;
+
+                // Grab::lowEdge is how commitRow spells "the range changed" - the
+                // same write the map's edges make, so a range dragged here and a
+                // range dragged on the map cannot end up written differently.
+                commitRow (table_.selected, Grab::lowEdge);
+            };
+
+            addAndMakeVisible (bar_);      // after the keyboard, so it is on top
 
             setWantsKeyboardFocus (true);
 
@@ -346,80 +392,42 @@ namespace osui
             paintTitle (g);
             paintTable (g);
             paintMap (g);
-            // No paintKeys(): the keyboard band is a child component now and
-            // draws itself. Whatever this class still has to say about the table
-            // is said in paintOverChildren - above the keys rather than instead
-            // of them.
+            // No paintKeys() and no paintOverChildren(): the keyboard band is a
+            // child component now and draws itself, and the zone strip above it is
+            // ZoneRangeBar - a component as well, because what is painted over a
+            // child component is what nobody can grab.
         }
 
         // The two marks the old hand-drawn keyboard carried that were about the
-        // *table* rather than about the instrument: the selected zone's range as
-        // a strip along the top of the keys, and its root as a bar. Everything
-        // else that band used to draw - the keys, their colours, the seams
-        // between them, the note names, the scroll arrows - belongs to
-        // NeuKeyboard now, which draws it exactly as it draws the piano under
-        // the pages.
-        void paintOverChildren (juce::Graphics& g) override
+        // *table* rather than about the instrument - the selected zone's range as
+        // a strip along the top of the keys, and its root as a bar - moved into
+        // ZoneRangeBar when the range became draggable. They are drawn by the
+        // component that also hit-tests them, so what you see and what you can
+        // grab cannot drift apart. What this class still owes them is the data,
+        // and this is the one place it is handed over.
+        void pushZoneToBar()
         {
             if (table_.selected < 0 || table_.selected >= table_.count())
+            {
+                bar_.setVisible (false);
                 return;
-
-            const auto keys = keyboard_.getBounds();
-
-            if (keys.getWidth() <= 1 || keys.getHeight() <= 1)
-                return;
+            }
 
             const auto& r = table_.rows[(size_t) table_.selected];
-
-            // The strip runs from the left edge of the low key to the right edge
-            // of the high one. The right end used to be the left edge of the key
-            // *after* the high one, which is the same x only while the top of the
-            // range is a white key: a black key's rectangle sticks out about 6px
-            // past where the next white key starts, so every zone topping out on
-            // a sharp had 6px of its strip cropped.
-            const auto x0 = keyXOnKeyboard (r.lowKey, KeyEdge::left);
-            const auto x1 = keyXOnKeyboard (juce::jmax (r.lowKey, r.highKey), KeyEdge::right);
-
-            // Clamped twice: to the keys at all (a zone running past the visible
-            // octaves would otherwise draw its strip out of the band) and to the
-            // keys the scroll arrows do not sit on.
-            const auto area = keyDrawArea();
-            const float left  = juce::jmax (area.getStart(), x0);
-            const float right = juce::jmin (area.getEnd(), x1);
-
-            if (right > left)
-            {
-                const float stripH = (float) juce::jlimit (3, 5, keys.getHeight() / 16);
-                g.setColour (kAccentOsc.base.withAlpha (0.80f));
-                g.fillRoundedRectangle ({ left, (float) keys.getY(), right - left, stripH }, 1.0f);
-            }
-
-            // The root mark goes in the middle of its key. On the left edge it
-            // read as the seam between two keys rather than as a mark on one -
-            // measured off a shot, the line sat at x=252 while the C-1 key it
-            // belongs to runs 252..286 at that size.
-            //
-            // And it is drawn only when that middle is on screen and clear of the
-            // arrows. Clamped to the edge of a scrolled band it would say the
-            // leftmost key is the root, which is usually not true; leaving it out
-            // says only that the root is elsewhere, which is. The strip above
-            // still shows where the zone is, so nothing is left unsaid.
-            const auto rx = keyXOnKeyboard (r.root, KeyEdge::centre);
-
-            if (rx >= area.getStart() && rx <= area.getEnd())
-            {
-                g.setColour (kAccentOsc.base);
-                g.fillRect (rx - 1.0f, (float) keys.getY(), 2.0f, (float) keys.getHeight());
-            }
+            bar_.setZone (r.lowKey, r.highKey, r.root);
+            bar_.setZoneColour (zoneColour (table_.selected));
+            bar_.setVisible (true);
         }
 
         void resized() override
         {
-            // The keyboard is the one child component - the rest of the bands
-            // are painted - so this is where it gets its rectangle, and the
-            // probe is re-published for the same reason it always was: a reading
-            // taken at 1000px stops describing 1200px.
+            // The two child components are the whole of the bottom band - the
+            // rest of the bands are painted - so this is where they get their
+            // rectangles. Same rectangle for both: the handle is positioned by
+            // asking the keyboard where its keys are, which only works while the
+            // two agree about where "here" is.
             keyboard_.setBounds (keysPlot());
+            bar_.setBounds (keysPlot());
 
             // The first layout is also the first moment the band has a width, so
             // it is the first moment "is the selected zone on screen" can be
@@ -645,6 +653,7 @@ namespace osui
                 {
                     table_ = {};
                     bankVersion_ = -1;
+                    pushZoneToBar();      // no table, no range: the bar goes away
                     repaint();
                 }
                 return;
@@ -676,6 +685,10 @@ namespace osui
             if (table_.selected != wasSelected)
                 ensureZoneVisible (table_.selected);
 
+            // The range handle is a second view of the same row, so it is refreshed
+            // on the same sync that refreshes everything else - a preset load, a
+            // table edit made elsewhere and a click on a row all arrive here.
+            pushZoneToBar();
             repaint();
             publish ("sync");
         }
@@ -705,6 +718,11 @@ namespace osui
             // in the table leaves a keyboard showing row 1's root and no sign of
             // why.
             ensureZoneVisible (index);
+            // No resync() here: the row is already this object's, and the engine's
+            // copy only says which zone the *interface* is looking at. But the
+            // handle is a view of this row, so it moves with it on the same click
+            // rather than on the next 12Hz tick.
+            pushZoneToBar();
             repaint();
             publish ("select");
         }
@@ -863,56 +881,16 @@ namespace osui
             publish ("root-keys");
         }
 
-        // Where a note sits inside the keyboard component, in overlay
-        // coordinates.
-        //
-        // Which part of a key's rectangle a caller is asking for. A range starts
-        // at a key's left edge and ends at another's right edge; a root mark goes
-        // in the middle of its own key.
-        enum class KeyEdge { left, centre, right };
+        // Where a note sits inside the keyboard component is now zonebar::keyX()
+        // in ZoneRangeBar.h, and it is the same function the range handle is
+        // positioned with. That is the point of it living there rather than here:
+        // the handle is drawn on the keys, so the two have to agree about where a
+        // key is down to the pixel, and one function cannot disagree with itself.
 
-        // getRectangleForKey() is the rectangle JUCE itself draws the key into,
-        // in the component's own coordinates - so it already carries the scroll
-        // offset, the two scroll buttons' width and the difference between a
-        // black key's rectangle and the white one it stands on. Re-deriving any
-        // of that here would be a second opinion about where a key is, and the
-        // strip and the key would part company the first time a scroll happened.
-        float keyXOnKeyboard (int note, KeyEdge edge = KeyEdge::left) const
-        {
-            if (keyboard_.getWidth() <= 1)
-                return -1.0f;
-
-            // It asserts on a note outside the component's range.
-            const auto key = keyboard_.getRectangleForKey (juce::jlimit (0, kMidiMax, note));
-
-            const float x = edge == KeyEdge::left    ? key.getX()
-                          : edge == KeyEdge::centre  ? key.getCentreX()
-                                                     : key.getRight();
-
-            return (float) keyboard_.getX() + x;
-        }
-
-        // Where a mark may be drawn: the keys the two scroll arrows are painted
-        // over are not on this list. Both conditions are the component's own -
-        // the arrows sit on the outermost keys whenever the keyboard is scrolled,
-        // and getKeyStartPosition() past the width is exactly what JUCE tests
-        // before showing the right-hand one.
-        juce::Range<float> keyDrawArea() const
-        {
-            const float arrowW = (float) keyboard_.getScrollButtonWidth();
-            const bool  lowArrow  = keyboard_.getLowestVisibleKey() > 0;
-            const bool  highArrow = keyboard_.getKeyStartPosition (kMidiMax)
-                                      > (float) keyboard_.getWidth();
-
-            const float x = (float) keyboard_.getX();
-            const float w = (float) keyboard_.getWidth();
-
-            return { x + (lowArrow  ? arrowW : 0.0f),
-                     x + w - (highArrow ? arrowW : 0.0f) };
-        }
-
-        // The component scrolls itself and the strip and the root mark are drawn
-        // over it, so a scroll has to repaint them.
+        // The component scrolls itself and the range bar is drawn from where its
+        // keys are, so a scroll has to repaint the bar. It is a child component
+        // too, which is why this repaints rather than calling bar_.repaint() - the
+        // bar is inside the rectangle being invalidated either way.
         void changeListenerCallback (juce::ChangeBroadcaster*) override
         {
             repaint();
@@ -927,27 +905,29 @@ namespace osui
             if (index < 0 || index >= table_.count())
                 return;
 
-            const auto keys = keyboard_.getBounds();
-
-            if (keys.getWidth() <= 1)
+            if (keyboard_.getWidth() <= 1)
                 return;
 
             const auto& r = table_.rows[(size_t) index];
-            const auto x0 = keyXOnKeyboard (r.lowKey);
-            const auto x1 = keyXOnKeyboard (juce::jmin (kMidiMax, r.highKey + 1));
+
+            // Keyboard coordinates, which is what zonebar::keyX answers in - the
+            // band's own left edge is 0, not the overlay's.
+            const auto x0 = zonebar::keyX (keyboard_, r.lowKey, zonebar::KeyEdge::left);
+            const auto x1 = zonebar::keyX (keyboard_, juce::jmin (kMidiMax, r.highKey + 1),
+                                           zonebar::KeyEdge::left);
 
             // Both edges, not just the low one: a zone whose low key is on
             // screen and whose high key is not is a zone you are being shown the
             // wrong half of.
-            if (x0 >= (float) keys.getX() && x1 <= (float) keys.getRight())
+            if (x0 >= 0.0f && x1 <= (float) keyboard_.getWidth())
                 return;
 
             // How much fits, in semitones. From the components' own numbers
             // rather than a constant, so a change of key width does not leave
             // this scrolling to a distance it made up.
-            const float usable = (float) keys.getWidth()
+            const float usable = (float) keyboard_.getWidth()
                                - 2.0f * (float) juce::jmin (keyboard_.getScrollButtonWidth(),
-                                                            keys.getWidth() / 2);
+                                                            keyboard_.getWidth() / 2);
             const int whites = juce::jmax (1, (int) (usable / juce::jmax (1.0f, keyboard_.getKeyWidth())));
             const int semis = juce::jmax (6, whites * 12 / 7);
 
@@ -1412,9 +1392,12 @@ namespace osui
         int bankVersion_ = -1;
 
         // The bottom band. Declared after proc_ so it can be built from proc_'s
-        // engine in the initialiser list, and it is the only child component
-        // this overlay has - the other two bands are painted.
+        // engine in the initialiser list. Two components share this rectangle:
+        // the keys, and the range handle above them that takes the mouse only
+        // where it draws something (ZoneRangeBar::hitTest). Declared after
+        // keyboard_ because it is built from it.
         osui::NeuKeyboard keyboard_;
+        osui::ZoneRangeBar bar_;
 
         Grab grab_ = Grab::none;
         int grabZone_ = -1;
