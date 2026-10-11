@@ -18,6 +18,7 @@
 #include "wavetable_component.h"
 #include "wavetable_component_factory.h"
 #include "wavetable_keyframe.h"
+#include "wave_source.h"             // WaveSource / WaveSourceKeyframe - the first editable picture
 
 // ============================================================================
 //  The wavetable editor, drawn by us (O-1d, 方案 A).
@@ -50,17 +51,28 @@
 //  host and its `open_gl_component.cpp` anchor patch are then only needed by
 //  `ERRA_SYNTH_WT_EDIT`, which stays as that patch's regression test.
 //
-//  Read in, draw nothing else
-//  --------------------------
-//  This is the first stage of O-1d and it is deliberately read-only: it reads
-//  the table, the creator's component list and the frame parameter, and writes
-//  exactly one thing back (the frame index, through the same `setControlValue`
-//  path the oscillator's own picture uses for its scrub). Adding, removing,
-//  reordering and re-parameterising components is stage two - and the reason it
-//  is not here is that a control which looks live and is not is worse than no
-//  control at all, which is the defect this page exists to undo. A row's action
-//  button is therefore drawn only when the editor has installed a handler for
-//  it (`onRowMenu`), so an unwired action cannot appear on screen.
+//  What writes, and what does not
+//  ------------------------------
+//  The first stage of O-1d was read-only: it wrote exactly one thing back, the
+//  frame index, through the same `setControlValue` path the oscillator's own
+//  picture uses for its scrub. The second stage starts with the one picture a
+//  table is *for* - a Wave Source's own waveform - so selecting that component
+//  turns the plot into its canvas and a drag draws into it.
+//
+//  The rule the first stage set still holds for everything else: a control that
+//  looks live and is not is worse than no control at all. Adding, removing,
+//  reordering and re-parameterising *components* is therefore still absent; a
+//  row's action button is still drawn only when the editor installed a handler
+//  for it (`onRowMenu`); and the plot only draws when the selection is something
+//  it can actually store - on any other component it stays a picture, and says
+//  so rather than swallowing the drag.
+//
+//  The write is direct: the keyframe's time domain is edited and the creator is
+//  re-rendered, which is exactly how Vital's own editor does it
+//  (`WaveSourceOverlay::valuesChanged` -> `WavetableCreator::render`). The audio
+//  thread only ever reads the rendered table, so the same split holds here - a
+//  drag re-renders the frame on screen, a release re-renders the table
+//  (`wavetable_edit_section.cpp:469-478`).
 //
 //  Layout
 //  ------
@@ -261,9 +273,14 @@ namespace osui
                 repaint();
             }
 
-            setMouseCursor (close || seg >= 0 || row >= 0 || cell >= 0
-                            ? juce::MouseCursor::PointingHandCursor
-                            : juce::MouseCursor::NormalCursor);
+            // A canvas that can be drawn on says so with the cursor, the way a
+            // text field does - and this plot is the only region on the page
+            // whose cursor is not the generic hand.
+            setMouseCursor (plotR_.contains (p) && editKeyframe() != nullptr
+                            ? juce::MouseCursor::CrosshairCursor
+                            : (close || seg >= 0 || row >= 0 || cell >= 0
+                                   ? juce::MouseCursor::PointingHandCursor
+                                   : juce::MouseCursor::NormalCursor));
         }
 
         void mouseExit (const juce::MouseEvent&) override
@@ -305,6 +322,25 @@ namespace osui
                 return;
             }
 
+            // The wave source canvas. A press inside the plot draws when the
+            // selection is something this page can store - see the banner. The
+            // press writes its own sample straight away, so a single click is a
+            // one-sample edit rather than a gesture that needs a drag to do
+            // anything at all.
+            if (plotR_.contains (p) && editKeyframe() != nullptr)
+            {
+                if (e.mods.isPopupMenu())
+                {
+                    showWaveMenu();
+                    return;
+                }
+
+                paintIndex_ = waveIndexAt (p.x);
+                paintValue_ = waveValueAt (p.y);
+                paintTo (paintIndex_, paintIndex_, paintValue_, paintValue_);
+                return;
+            }
+
             if (listR_.contains (p))
             {
                 if (const int row = rowAt (p); row >= 0)
@@ -328,12 +364,52 @@ namespace osui
         void mouseDrag (const juce::MouseEvent& e) override
         {
             if (draggingSlider_)
+            {
                 applySlider (e.getPosition().y);
+                return;
+            }
+
+            // Drawing tracks the pointer rather than a line back to where the
+            // press landed: each event fills the span between the previous
+            // sampled index and this one, so the curve follows the path the hand
+            // took. That is what Vital's editor does - its changeValues() fills
+            // by slope between the last edited point and the current one - and
+            // it is why a fast drag lands a continuous curve instead of a dotted
+            // line of samples nobody passed through.
+            if (paintIndex_ >= 0 && editKeyframe() != nullptr)
+            {
+                const auto p = e.getPosition();
+                const int index = waveIndexAt (p.x);
+                const float value = waveValueAt (p.y);
+
+                if (index != paintIndex_)
+                {
+                    paintTo (paintIndex_, index, paintValue_, value);
+                    paintIndex_ = index;
+                }
+
+                paintValue_ = value;
+            }
         }
 
         void mouseUp (const juce::MouseEvent&) override
         {
             draggingSlider_ = false;
+
+            if (paintIndex_ >= 0)
+            {
+                paintIndex_ = -1;
+
+                // The whole table now, not just the frame the drag kept current:
+                // a release is the point at which the edit has to be true
+                // everywhere, because an oscillator can be reading any frame.
+                if (auto* creator = proc_.engine().getWavetableCreator (osc_); creator != nullptr)
+                    creator->render();
+
+                shownFrame_ = -1;      // the next sync reads the new table back
+                published_.clear();    // and republish, so a probe sees the curve
+                repaint();
+            }
         }
 
         bool keyPressed (const juce::KeyPress& key) override
@@ -398,6 +474,39 @@ namespace osui
                             + "  grid " + gridR_.toString()
                             + "  cell0 " + cellRect (0).toString()
                             + "  cell79 " + cellRect (kGridCells - 1).toString());
+
+            // The canvas's own state, for the same reason the rectangles are
+            // published: a probe has to read the engine's answer rather than the
+            // one it was hoping for. The curve is sampled rather than dumped -
+            // 2048 floats per poll would swamp the trace file - and the question
+            // a test asks is whether a drag moved it at all, which 32 points
+            // answer. `drawable` is the page's own verdict on whether that drag
+            // would have gone anywhere.
+            auto* source = selectedWaveSource();
+            auto* keyframe = editKeyframe();
+
+            juce::String curve ("wtcurve  osc " + juce::String (osc_ + 1)
+                                + "  frame " + juce::String (frame_)
+                                + "  frames " + juce::String (frames_)
+                                + "  drawable " + (keyframe != nullptr ? "1" : "0")
+                                + "  sel " + (selName_.isEmpty() ? juce::String ("-") : selName_));
+
+            if (source != nullptr)
+                curve += "  kf " + juce::String (juce::jmax (1, source->numFrames()));
+
+            if (keyframe != nullptr)
+            {
+                auto* frame = keyframe->wave_frame();
+                if (frame != nullptr)
+                {
+                    const int size = vital::WaveFrame::kWaveformSize;
+                    const int stride = juce::jmax (1, size / 32);
+                    for (int i = 0; i < size; i += stride)
+                        curve += "  " + juce::String (frame->time_domain[i], 4);
+                }
+            }
+
+            moddrag::trace (curve);
         }
 
     private:
@@ -1058,6 +1167,22 @@ namespace osui
                 const float len = (i % 4 == 0) ? 6.0f : 3.0f;
                 g.drawLine (track.getRight() + 1.0f, y, track.getRight() + 1.0f + len, y, 1.0f);
             }
+
+            // ---- canvas or picture? ------------------------------------------
+            //  An outline and a label, drawn only when a drag in here would
+            //  actually store something. The alternative - a plot that looks the
+            //  same either way - is how a page teaches people that dragging does
+            //  nothing, which is the defect this whole rewrite exists to undo.
+            if (editKeyframe() != nullptr)
+            {
+                g.setColour (kAccentOsc.base.withAlpha (0.75f));
+                g.drawRoundedRectangle (area.reduced (0.5f), 3.0f, 1.0f);
+
+                g.setFont (osui::labelFont (9.0f));
+                g.setColour (kAccentOsc.base.withAlpha (0.9f));
+                g.drawText ("DRAG TO DRAW", plotR_.reduced (7, 5),
+                            juce::Justification::bottomRight, false);
+            }
         }
 
         // ---- painting: the selected component -------------------------------
@@ -1112,10 +1237,30 @@ namespace osui
                         contextR_.getX() + 34, contextR_.getY() + 26, 700, 16,
                         juce::Justification::centredLeft, false);
 
+            // The right end reports this component's actual status rather than a
+            // fixed caption, which would be a lie one way or the other: a Wave
+            // Source has a canvas and says which keyframe it is drawing, and
+            // anything else says why the plot will not take a drag.
             g.setFont (osui::labelFont (9.0f));
-            g.setColour (kOffText.withAlpha (0.7f));
-            g.drawText ("READ-ONLY - COMPONENT CONTROLS LAND NEXT",
-                        contextR_.reduced (20, 0), juce::Justification::centredRight, false);
+
+            if (auto* keyframe = editKeyframe(); keyframe != nullptr)
+            {
+                auto* source = selectedWaveSource();
+                const int total = source != nullptr ? juce::jmax (1, source->numFrames()) : 1;
+
+                g.setColour (kAccentOsc.base.withAlpha (0.9f));
+                g.drawText ("DRAWING KEYFRAME 1 OF " + juce::String (total)
+                                + "  \u00b7  DRAG THE WAVEFORM, RIGHT-CLICK FOR MORE",
+                            contextR_.reduced (20, 0), juce::Justification::centredRight, false);
+            }
+            else
+            {
+                g.setColour (kOffText.withAlpha (0.7f));
+                g.drawText (row->isSource
+                                ? "READ-ONLY - THIS SOURCE TYPE HAS NO CANVAS YET"
+                                : "READ-ONLY - COMPONENT CONTROLS LAND NEXT",
+                            contextR_.reduced (20, 0), juce::Justification::centredRight, false);
+            }
         }
 
         int rowsInGroup (int group) const
@@ -1132,6 +1277,197 @@ namespace osui
             auto* creator = proc_.engine().getWavetableCreator (osc_);
             auto* group = creator != nullptr ? creator->getGroup (row.group) : nullptr;
             return group != nullptr ? group->getComponent (row.component) : nullptr;
+        }
+
+        // ---- the edit target ------------------------------------------------
+        //  Which component, if any, the plot can draw into. It is tied to the
+        //  selection because the two things being matched are "what the picture
+        //  shows" and "what a drag would write" - and a drag that wrote into a
+        //  component other than the one named in the context bar would be a
+        //  picture of something else.
+        WaveSource* selectedWaveSource() const
+        {
+            const Row* row = selected();
+            if (row == nullptr || ! row->isSource)
+                return nullptr;
+
+            auto* component = componentFor (*row);
+            if (component == nullptr
+                || component->getType() != WavetableComponentFactory::kWaveSource)
+                return nullptr;
+
+            return static_cast<WaveSource*> (component);
+        }
+
+        // The keyframe the plot edits. Keyframes are a property of a component
+        // and their own layer is not written yet, so a single-keyframe source -
+        // what a fresh patch has - is edited directly, and one with several is
+        // edited at its first. The context bar names the keyframe either way, so
+        // a drag that landed on a different one than the oscillator is reading
+        // is visible rather than mysterious.
+        WaveSourceKeyframe* editKeyframe() const
+        {
+            auto* source = selectedWaveSource();
+            if (source == nullptr || source->numFrames() <= 0)
+                return nullptr;
+
+            return source->getKeyframe (0);
+        }
+
+        // x -> sample index. The frame is 2048 samples across ~988 px, so a
+        // column covers about two of them; this is the sample under the pointer,
+        // because the write is per sample and not per drawn pixel.
+        int waveIndexAt (int x) const
+        {
+            const float w = juce::jmax (1.0f, (float) plotR_.getWidth());
+            const float t = juce::jlimit (0.0f, 1.0f, ((float) x - (float) plotR_.getX()) / w);
+            const int last = vital::WaveFrame::kWaveformSize - 1;
+            return juce::jlimit (0, last, juce::roundToInt (t * (float) last));
+        }
+
+        // y -> sample value: the mapping the picture is drawn with, inverted -
+        // including the zoom. At 4x the top of the plot is a quarter of full
+        // scale, so a drag up there has to mean a quarter rather than a clip.
+        float waveValueAt (int y) const
+        {
+            const float half = juce::jmax (1.0f, plotR_.getHeight() * 0.5f);
+            const float v = ((float) plotR_.getCentreY() - (float) y) / half;
+            return juce::jlimit (-1.0f, 1.0f, v / juce::jmax (0.01f, (float) zoom_));
+        }
+
+        // Writes one span of samples and puts the result into the engine.
+        //
+        // The samples between the two ends are filled by slope rather than by
+        // the pointer's own path, so a drag that skips a hundred samples in one
+        // event still lands a straight segment. Vital's editor fills the same
+        // way (wave_source_editor.cpp's changeValues).
+        void paintTo (int from, int to, float fromValue, float toValue)
+        {
+            auto* keyframe = editKeyframe();
+            if (keyframe == nullptr)
+                return;
+
+            auto* frame = keyframe->wave_frame();
+            if (frame == nullptr)
+                return;
+
+            const int size = vital::WaveFrame::kWaveformSize;
+            const int ia = juce::jlimit (0, size - 1, from);
+            const int ib = juce::jlimit (0, size - 1, to);
+            const int lo = juce::jmin (ia, ib);
+            const int hi = juce::jmax (ia, ib);
+
+            const float vLo = (lo == ia) ? fromValue : toValue;
+            const float vHi = (hi == ia) ? fromValue : toValue;
+
+            // Published so a probe can tell "the drag never arrived" apart from
+            // "the drag arrived and wrote almost nothing" - two failures that
+            // look identical from the curve alone.
+            moddrag::trace ("wtpaint  " + juce::String (lo) + " .. " + juce::String (hi)
+                            + "  v " + juce::String (vLo, 4) + " -> " + juce::String (vHi, 4));
+
+            for (int i = lo; i <= hi; ++i)
+            {
+                const float t = (hi > lo) ? (float) (i - lo) / (float) (hi - lo) : 0.0f;
+                frame->time_domain[i] = vLo + (vHi - vLo) * t;
+            }
+
+            // The keyframe keeps its own spectrum and the renderer interpolates
+            // in the frequency domain, so the transform is part of the write and
+            // not a later step.
+            frame->toFrequencyDomain();
+
+            // One frame, not the whole table: this runs on every drag event, and
+            // the full render is what the release pays for. That split is
+            // Vital's (wavetable_edit_section.cpp:469-478).
+            if (auto* creator = proc_.engine().getWavetableCreator (osc_); creator != nullptr)
+                creator->render (juce::jmax (0, shownFrame_ >= 0 ? shownFrame_ : frame_));
+
+            repaint();
+        }
+
+        void showWaveMenu()
+        {
+            juce::PopupMenu menu;
+            menu.addItem (1, "Clear");
+            menu.addItem (2, "Flip vertical");
+            menu.addItem (3, "Flip horizontal");
+            menu.addSeparator();
+            menu.addItem (4, "What can be drawn here");
+
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                                [this] (int result)
+                                {
+                                    if (result == 0)
+                                        return;
+
+                                    if (result == 4)
+                                    {
+                                        juce::AlertWindow::showMessageBoxAsync (
+                                            juce::MessageBoxIconType::InfoIcon,
+                                            "Wave source canvas",
+                                            "Drag to draw this Wave Source's waveform; the samples "
+                                            "between two drag events are filled in, so the curve "
+                                            "follows the path your hand took.\n\n"
+                                            "Only a Wave Source can be drawn on - its waveform is "
+                                            "the one thing in the chain this page can store. "
+                                            "Select any other component and the plot goes back to "
+                                            "being a picture of what the oscillators play.");
+                                        return;
+                                    }
+
+                                    applyWaveCommand (result);
+                                });
+        }
+
+        // The three commands Vital's own editor offers on this canvas
+        // (wave_source_editor.cpp's clear() / flipVertical() / flipHorizontal()),
+        // with the same meaning - including Clear, which is a flat line at zero
+        // rather than silence: the table re-normalises on render.
+        void applyWaveCommand (int command)
+        {
+            auto* keyframe = editKeyframe();
+            if (keyframe == nullptr)
+                return;
+
+            auto* frame = keyframe->wave_frame();
+            if (frame == nullptr)
+                return;
+
+            const int size = vital::WaveFrame::kWaveformSize;
+
+            if (command == 1)
+            {
+                for (int i = 0; i < size; ++i)
+                    frame->time_domain[i] = 0.0f;
+            }
+            else if (command == 2)
+            {
+                for (int i = 0; i < size; ++i)
+                    frame->time_domain[i] = -frame->time_domain[i];
+            }
+            else if (command == 3)
+            {
+                for (int i = 0; i < size / 2; ++i)
+                {
+                    const float other = frame->time_domain[size - 1 - i];
+                    frame->time_domain[size - 1 - i] = frame->time_domain[i];
+                    frame->time_domain[i] = other;
+                }
+            }
+            else
+            {
+                return;
+            }
+
+            frame->toFrequencyDomain();
+
+            if (auto* creator = proc_.engine().getWavetableCreator (osc_); creator != nullptr)
+                creator->render();
+
+            shownFrame_ = -1;
+            published_.clear();
+            repaint();
         }
 
         static juce::String interpolationName (int style)
@@ -1485,6 +1821,13 @@ namespace osui
         bool ampPowerScale_ = true;
         bool rowsChanged_ = false;
         bool draggingSlider_ = false;
+
+        // The draw gesture, in flight. `paintIndex_` is -1 when nothing is being
+        // drawn, and that single value is how mouseDrag and mouseUp both know
+        // whether there is an edit to continue or to finish - one flag rather
+        // than two, so the two handlers cannot disagree about it.
+        int paintIndex_ = -1;
+        float paintValue_ = 0.0f;
         bool hoverClose_ = false;
         int hoverSeg_ = -1;
         int hoverRow_ = -1;
