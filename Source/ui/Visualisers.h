@@ -3101,9 +3101,26 @@ namespace osui
                 // Vital scales a power drag by 9 so the full -1..1 range is a
                 // ninth of the height; the same feel is kept, because a power
                 // that needs the whole box to reach the end is unusable.
+                //
+                // Which way is "up" depends on the segment, and that is the half
+                // of vital's movePower() that copying its constant alone loses:
+                // a power bends the curve in t (futils::powerScale), while the
+                // drawn height is from + t * (to - from). Raising the power
+                // lowers t, so the middle of the segment climbs while to > from
+                // and sinks while to < from. Vital carries a per-segment
+                // multiplier for exactly this (line_editor.cpp:245-246, and the
+                // same flip again at :257-258 for the shifted case). Without it,
+                // pulling the handle up bends a rising line *down* - the handle
+                // walks away from the pointer, and only on the segments that run
+                // the other way, which is what makes it look like a stray sign.
+                const bool rising = (size_t) (activePower_ + 1) < points_.size()
+                                    && points_[(size_t) activePower_].second
+                                         > points_[(size_t) activePower_ + 1].second;
                 const float dy = (pos.y - powerDragStart_.y) / plot_.getHeight();
+                const float towards = rising ? 1.0f : -1.0f;
                 line_->setPower (activePower_,
-                                 juce::jlimit (-1.0f, 1.0f, powerDragStartPower_ - dy * 9.0f));
+                                 juce::jlimit (-1.0f, 1.0f,
+                                               powerDragStartPower_ + towards * dy * 9.0f));
                 commit();
                 return;
             }

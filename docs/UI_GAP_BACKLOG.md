@@ -1483,3 +1483,38 @@ erra：「点上方效果块 → 下方显示对应模块；开关只能点那�
 ⚠ **探针坑**：`pedal slot … screen` 是**绝对屏幕坐标**，而 `window screen` 是窗口**当前**
 位置 —— 两者在不同次运行里不能直接相减当"窗口内坐标"（窗口可能被重摆，实测 `sx-wx`
 在两次间差了 198px）。要比对卡片像素，必须用**同一次布局**的两份 trace，或改用图像对齐。
+
+---
+
+## ★ 2026-10-11 LFO 曲线：斜率手柄在**上升段**上反着走（下降段正常）
+
+erra：「如果是上升曲线，调整斜率的话，和我们要调制的方向是反着的，但是下降的曲线就没这个问题」。
+默认 LFO 的初始形状就是 `initLinear` 之外的那份 Triangle（点空间 `(0,1) (0.5,0) (1,1)`，屏幕上 ∧），
+前一段上升、后一段下降 —— 所以这个毛病一上手就能撞上。
+
+**根因**：`LfoCurveEditor::mouseDrag` 的 power 分支只抄了 vital 的**倍率 9**，没抄它的**逐段符号**。
+`vital::LineGenerator::render`（`common/line_generator.cpp:186-188`）里
+`t = futils::powerScale(t_lin, power)`、`y = from + t * (to - from)`：
+power 变大 ⇒ t 变小 ⇒ 段的**中点**在 `to > from`（屏幕上往下走）时升高、在 `to < from`（往上走）时降低。
+vital 的 `LineEditor::movePower` 为此带了 `alternate_mult`（`line_editor.cpp:245-246`，
+shift 分支 `:257-258` 再来一次）。少了这一半，拖拽方向就在上升段上被镜像 ——
+**手柄往远离指针的方向走**，而下降段恰好是对的，看起来就像某个符号写反了。
+
+**判据**（`_ws/_lfo_power_dir.py`，真鼠标；默认 Triangle，把每个斜率手柄往上拖 6 逻辑 px，
+读 **`handle pw i screen y`（手柄自己）** 与 engine 里的 power）：
+
+| 段 | 改前 Δy / power | 改后 Δy / power |
+|---|---|---|
+| pw0 **上升段** | **+7（往上拖、它往下走）** / **+0.885** | **−7** / **−0.885** |
+| pw1 **下降段** | −7 / +0.885 | −7 / +0.885 |
+
+注意改前**两段拿到同一个 power 符号**（+0.885）却画出相反的弯曲 —— 同一份数值、两种视觉含义。
+`ACCEPTANCE: PASS (3/3) controls=850 engineParams=872 version=0.4.0`。
+判别方向不必依赖"哪个符号才对"：**手柄跟指针**是拖拽这件手势的定义，用它当判据，两种方向都得满足。
+
+### 顺手记：本仓库里同一个文件被多条线同时在改时的提交办法
+`Source/ui/Visualisers.h` 这次同时有别线（SampleView 的文件拖放）在途改动。
+按「提交只 add 自己那几个」的规矩，整文件 `git add` 会把别人的在途工作一起提交掉 ⇒
+用 `_ws/_stage_hunk.py <file> <needle>`（`git diff -U3` 拆 hunk → 挑含 needle 的那一个 →
+`git apply --cached --recount`），只把自己的 hunk 送进 index。代价：发布包会带 `_dirty`
+（`Source/` 里仍有别人的未提交改动）—— 合法，申报即可。
