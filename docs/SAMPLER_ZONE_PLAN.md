@@ -713,6 +713,46 @@ D:/errasynth/ErraSynth.exe                                             <- 装机
 
 ---
 
+### 3.18 ★ overlay 的视觉语言对齐（2026-10-11 erra："这块的 ux 和界面有点丑丑的，感觉看着和合成器别的地方不是一套的"）
+
+**诊断：不像一套的根因是「画法」，不是配色。**
+
+| # | 症状 | 依据 |
+|---|---|---|
+| 1 | 无面板容器 | 合成器里成组内容都装圆角面板（`● SAMPLE` / `● ENVELOPES`）；overlay 两段裸铺在灰底上。对照 `ParamPanel.h:290` 面板头走 `metrics::kPanelHeader` |
+| 2 | 无新拟态层次 | `NeuStyle.h` 的 `inset / raised / raisedDisc / insetDisc` 在 overlay 里**零调用** |
+| 3 | 直角 vs 圆角 | 行 / 块 / 键盘全是 `fillRect`，无一处圆角 |
+| 4 | accent 用法反了 | 合成器里 `kAccentXxx.base` 只做小点 / 细线 / 曲线；overlay 把它泼成整块背景（块 `:987/:1029`）和整行选中底（`:861-863`） |
+| 5 | **硬编码绕过主题** | `juce::Colour (0xffe8e8ee)`（白键 `:988`）、`juce::Colour (0xff20202a)`（黑键 `:1014`）—— 主题里已有 `kKeyWhite / kKeyBlack / kKeyLabel` |
+| 6 | 信息层级弱 | 列头裸小字、行无分隔线、选中态是整行实心 accent（太重） |
+| 7 | 留白与文案 | 表下方一大片灰；右下 `drag a block's edge…` 像调试残留 |
+
+**一条重要事实**：`WavetableEditorOverlay.h` 只有 171 行、**零 `setColour`** —— 它 host 的是 Vital 原生 GL 的 `WavetableEditSection`，所以天然"是合成器的"。**zone overlay 是仓库里第一块自绘 overlay**，没有可抄的先例；真正该抄的是 `ParamPanel` 的面板头 + `NeuStyle` 的新拟态。
+
+**方案 A（erra 选，同日实做）—— 只换画法，几何 / 交互 / 引擎零改动**（`Source/ui/SampleZoneOverlay.h`，**+167 −50**）：
+
+| # | 改动 |
+|---|---|
+| ① | `#include "NeuStyle.h"`；新增 `paintPlate` / `paintPanel` 两个 helper，**照 `ParamPanel::paint` 写两条分支**（`neu::on()` → `neu::raised`；否则圆角填充 + 细边框） |
+| ② | `paintTitle` → 标题带：`kHeadingBg` 底 + accent 圆点 + 粗体 12px + 底部 hairline |
+| ③ | 三个圆钮 → `neu::raisedDisc`（flat 分支是 `fillEllipse` + 描边）；禁用态用 `kOffText` |
+| ④ | 表格 → 面板底；表头加 `kHeadingBg` 带 + 底线；选中行改成 **0.16 accent 淡底 + 左侧 3px 圆角轨**（原来是整行 0.22 实心） |
+| ⑤ | 键区图 + 键盘 → **合成一个面板**（同一块板，键盘段不再画第二个标题条）；plot 改 `neu::inset` 井；块改 **0.14/0.26 淡底 + 1px 描边**（原来 0.55/0.90 实心） |
+| ⑥ | 键盘 → **`kKeyWhite / kKeyBlack / kKeyLabel` 主题键色**，删掉两处 `juce::Colour (0x...)`；键改圆角 |
+| ⑦ | 删除 `paintBandLabel`（无调用者） |
+
+**两处顺带的判断修正**（不在原方案里，落地时才看出来）：
+- **键盘 tint 语义反转**：原来 tint 的是"**其他** zone 覆盖的键"，而 5 个均分 zone 里有 4/5 是"别人的"⇒ 整排键盘变蓝。改成 `inSelectedRange(k)` —— **高亮正在编辑的那个 zone 的键区**，键盘重回白 / 黑底。
+- **块之间加缝**：绘制时 `b.reduced(1.5f, 0.0f)`，让共享边界的两个 zone 读成两块而不是一片色；**命中测试仍用完整的 `b`**，点击落点不变。
+
+**验收**：构建 `exit=0` / 0 个 `error C` / 0 个 `error LNK`；`tools/zone_test` **57 passed, 0 failed**（几何未动 ⇒ 断言不受影响）；截图 `tools/_zt_out/_ovlA_full.png`（改后）对照 `_ovl_close_full.png`（改前）。
+
+**★ 皮肤验证的诚实交代**：仓库里只有 `resources/skins/NeuLight.erratheme`，且 `ERRA_SYNTH_SKIN=NeuLight` 实测**未生效**（截图与默认图 **md5 完全相同** = `4b47c099…`，`Skins/` 目录未建立，`ensureFactorySkin` 未 seed 成功）。它的 palette 值（widgetBg `#e8ecf4` / headingBg `#d7dde9` / headingText `#384253`）**与默认表一致** ⇒ **当前没有可切换的深色皮肤**。深色下的正确性因此改为**结构性保证**：本轮 grep 后 **0 处硬编码颜色**，全部走主题句柄 ⇒ 换任何皮肤自动跟随。真机深色验证等有皮肤文件时补。
+
+**★ JUCE 坑**：`juce::Path::addRoundedRectangle` 的多角重载签名是 **`(x, y, w, h, cornerSizeX, cornerSizeY, curveTL, curveTR, curveBL, curveBR)`** —— cornerSize **只有 2 个**（不是 4 个角各一个），共 **10 个参数**。按 4 个 cornerSize 写会得到 `error C2661: 没有重载函数接受 12 个参数`。
+
+---
+
 ## 4. M2：zone 编辑 UI（overlay 三段式）
 
 ### 4.1 复用的现成模板
@@ -946,6 +986,8 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 
 **清场链路（按路径）+ REC 的 `Z` 状态：已完成（2026-10-11）。** 见 §3.17。(a) `build-line.ps1` / `_acceptance.py` / `_fxp_save_test.py` 三处「按名杀」改成按**路径**杀，新增共享助手 `tools/erra_procs.py`；(b) `SampleView` 的 `Z` opt-in 从构造函数移到宿主，REC 页不再有死按钮。引擎零改动。
 
+**overlay 的视觉语言对齐状态：已完成（2026-10-11）。** 见 §3.18。**只改 `Source/ui/SampleZoneOverlay.h` 一个文件（+167 −50）**：面板化（`paintPlate` / `paintPanel`，照 `ParamPanel` 的两条分支）、圆形按钮、表格圆角选中行 + accent 轨、键区图 `neu::inset` 井 + 淡底描边块、键盘改用 `kKeyWhite / kKeyBlack / kKeyLabel`。**几何 / 交互 / 引擎零改动** ⇒ 补丁不重生成、`zone_test` 57/57 不受影响。**⚠ 仓库当前没有可切换的深色皮肤**（`ERRA_SYNTH_SKIN=NeuLight` 实测未生效），深色正确性由「0 处硬编码色」结构性保证。
+
 ---
 
-*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14；M2b 的 zone 地图见 §3.15，其关闭按钮补丁见 §3.16；按路径清场与 REC 的 `Z` 收口见 §3.17**。*
+*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14；M2b 的 zone 地图见 §3.15，其关闭按钮补丁见 §3.16；按路径清场与 REC 的 `Z` 收口见 §3.17；overlay 的视觉语言对齐见 §3.18**。*

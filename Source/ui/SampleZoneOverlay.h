@@ -61,6 +61,7 @@
 
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"
+#include "NeuStyle.h"
 // Visualisers.h brings the whole translation layer with it: zonesFromEngine /
 // zoneEditToEngine (M2a), osui::kAccentOsc, and - through it - sample_source.h
 // and ErraSynthAudioProcessor.h, so `vital::Sample` and `proc_.engine()` are
@@ -793,11 +794,25 @@ namespace osui
         {
             const auto band = titleBand();
 
-            g.setColour (kHeadingText);
-            g.setFont (labelFont (12.0f));
-            g.drawText ("ZONE MAP", band.reduced (kPad, 0), juce::Justification::centredLeft, false);
+            // The sheet's own header, in the shape a panel header has: a
+            // heading plate, the module lamp, the name in the same bold the
+            // pages use for their module titles, and a hairline under it. This
+            // is the one band that is not a panel, so it gets no rounded plate.
+            g.setColour (kHeadingBg.withAlpha (0.85f));
+            g.fillRect (band);
 
-            g.setColour (kBodyText.withAlpha (0.55f));
+            const float d = 8.0f;
+            const juce::Rectangle<float> lamp ((float) band.getX() + kPad + 1.0f,
+                                               (float) band.getCentreY() - d * 0.5f, d, d);
+            g.setColour (kAccentOsc.base);
+            g.fillEllipse (lamp);
+
+            g.setColour (kHeadingText);
+            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+            g.drawText ("ZONE MAP", band.withTrimmedLeft (kPad + 17),
+                        juce::Justification::centredLeft, false);
+
+            g.setColour (kBodyText.withAlpha (0.5f));
             g.setFont (labelFont (10.0f));
             g.drawText (juce::String (table_.count()) + (table_.count() == 1 ? " zone" : " zones")
                             + "   ESC / x closes",
@@ -807,7 +822,7 @@ namespace osui
             paintRoundButton (g, plusRect(), "+", table_.count() < vital::Sample::kMaxZones);
             paintRoundButton (g, minusRect(), "-", table_.count() > 1);
 
-            g.setColour (kAccentOsc.base.withAlpha (0.5f));
+            g.setColour (kBorder.withAlpha (0.55f));
             g.fillRect (band.getX(), band.getBottom() - 1, band.getWidth(), 1);
         }
 
@@ -815,13 +830,89 @@ namespace osui
                                bool enabled)
         {
             const auto rf = r.toFloat();
-            g.setColour (kWidgetBg);
-            g.fillRoundedRectangle (rf, 4.0f);
+
+            // A disc, because that is what a button is everywhere else in this
+            // UI - the panel switchers, the dock lamps, the sample page's own
+            // round controls. The flat branch keeps the old rounded square, so a
+            // skin that does not ask for neu draws exactly what it drew before.
+            if (neu::on())
+            {
+                neu::raisedDisc (g, rf, kWidgetBg);
+            }
+            else
+            {
+                g.setColour (kWidgetBg);
+                g.fillEllipse (rf);
+                g.setColour (kBorder.withAlpha (0.6f));
+                g.drawEllipse (rf, 1.0f);
+            }
+
             g.setColour (kAccentOsc.base.withAlpha (enabled ? 0.55f : 0.18f));
-            g.drawRoundedRectangle (rf, 4.0f, 1.0f);
-            g.setColour (enabled ? kHeadingText : kBodyText.withAlpha (0.35f));
+            g.drawEllipse (rf.reduced (0.5f), 1.0f);
+
+            g.setColour (enabled ? kHeadingText : kOffText);
             g.setFont (labelFont (13.0f));
             g.drawText (glyph, r, juce::Justification::centred, false);
+        }
+
+        // The plate a band is drawn on. Same two branches ParamPanel::paint has
+        // (ParamPanel.h:457-525), for the same reason: the neumorphic look is
+        // the skin's decision, and a skin that does not ask for it has to get
+        // exactly the old drawing - a rounded fill and a hairline border.
+        void paintPlate (juce::Graphics& g, juce::Rectangle<int> band)
+        {
+            const auto r = band.toFloat().reduced (0.5f);
+
+            if (neu::on())
+            {
+                neu::raised (g, r, 6.0f, kWidgetBg);
+                return;
+            }
+
+            g.setColour (kWidgetBg);
+            g.fillRoundedRectangle (r, 6.0f);
+            g.setColour (kBorder.withAlpha (0.5f));
+            g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        }
+
+        // A plate plus its name plate: the lamp, the title in the same bold the
+        // module panels use, and the hint at the right end. Every band of this
+        // overlay is grouped through here, so the bands cannot drift into two
+        // different ideas of what a heading looks like.
+        void paintPanel (juce::Graphics& g, juce::Rectangle<int> band,
+                         const juce::String& title, const juce::String& hint)
+        {
+            paintPlate (g, band);
+
+            auto strip = band.removeFromTop (kBandLabelH);
+
+            // Only the top two corners are rounded: the strip is the plate's own
+            // top edge, not a bar resting on it.
+            juce::Path top;
+            top.addRoundedRectangle ((float) strip.getX(), (float) strip.getY(),
+                                     (float) strip.getWidth(), (float) strip.getHeight(),
+                                     6.0f, 6.0f, true, true, false, false);
+            g.setColour (kHeadingBg.withAlpha (0.85f));
+            g.fillPath (top);
+
+            const float d = 7.0f;
+            const juce::Rectangle<float> lamp ((float) strip.getX() + kPad + 1.0f,
+                                               (float) strip.getCentreY() - d * 0.5f, d, d);
+            g.setColour (kAccentOsc.base);
+            g.fillEllipse (lamp);
+
+            g.setColour (kHeadingText);
+            g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+            g.drawText (title, strip.withTrimmedLeft (kPad + 14),
+                        juce::Justification::centredLeft, false);
+
+            if (hint.isNotEmpty())
+            {
+                g.setColour (kBodyText.withAlpha (0.5f));
+                g.setFont (labelFont (9.5f));
+                g.drawText (hint, strip.withTrimmedRight (kPad),
+                            juce::Justification::centredRight, false);
+            }
         }
 
         void paintTable (juce::Graphics& g)
@@ -830,10 +921,17 @@ namespace osui
             if (band.getHeight() <= kHeadH)
                 return;
 
+            // The list is a plate like every other grouping in this UI, rather
+            // than a table floated on the sheet. Its header row is the name
+            // plate, so the plate costs no height the rows did not already have.
+            paintPlate (g, band.withTrimmedBottom (kPad / 2));
+
             const auto cols = tableColumns (band);
 
             // Header
             auto head = band.removeFromTop (kHeadH);
+            g.setColour (kHeadingBg.withAlpha (0.45f));
+            g.fillRect (head);
             g.setColour (kBodyText.withAlpha (0.55f));
             g.setFont (labelFont (9.5f));
             drawCell (g, head, cols[0], "NAME");
@@ -843,7 +941,7 @@ namespace osui
             drawCell (g, head, cols[4], "GAIN");
             drawCell (g, head, cols[5], "AUDIO");
 
-            g.setColour (kBodyText.withAlpha (0.18f));
+            g.setColour (kBorder.withAlpha (0.45f));
             g.fillRect (band.getX(), head.getBottom(), band.getWidth(), 1);
 
             for (int i = 0; i < table_.count(); ++i)
@@ -858,14 +956,18 @@ namespace osui
 
                 if (sel)
                 {
-                    g.setColour (kAccentOsc.base.withAlpha (0.22f));
-                    g.fillRect (row);
+                    // A wash and a rail, not a bar of colour. An accent at 0.22
+                    // across a whole row was the loudest thing on the sheet, and
+                    // the row still has to read as one of sixteen.
+                    const auto hl = row.toFloat().reduced (2.0f, 1.0f);
+                    g.setColour (kAccentOsc.base.withAlpha (0.16f));
+                    g.fillRoundedRectangle (hl, 4.0f);
                     g.setColour (kAccentOsc.base);
-                    g.fillRect (row.getX(), row.getY(), 2, row.getHeight());
+                    g.fillRoundedRectangle (hl.withWidth (3.0f), 1.5f);
                 }
                 else if (i % 2 == 1)
                 {
-                    g.setColour (kWidgetBg.withAlpha (0.35f));
+                    g.setColour (kWidgetBg.withAlpha (0.25f));
                     g.fillRect (row);
                 }
 
@@ -899,12 +1001,30 @@ namespace osui
             const auto band = mapBand();
             const auto plot = mapPlot();
 
-            paintBandLabel (g, band, "KEY MAP", "drag a block's edge for the range, its middle for root");
+            // The map and the keyboard below it are one panel, not two: they are
+            // the same 128 columns drawn twice, and two boxes would say they are
+            // two different things. The plate spans both bands; the keyboard
+            // band simply draws no second header.
+            paintPanel (g, bodyBand().withTop (band.getY()).withTrimmedTop (kPad / 2),
+                        "KEY MAP",
+                        "drag an edge for the range, its middle for root  ·  click a key to set it");
+
+            const auto pf = plot.toFloat();
 
             // The plot's well, so an empty map still reads as "a map with
-            // nothing in it" rather than as blank space.
-            g.setColour (kWidgetBg.darker (0.25f));
-            g.fillRect (plot);
+            // nothing in it" rather than as blank space. A groove cut into the
+            // plate - the same thing a knob's well is.
+            if (neu::on())
+            {
+                neu::inset (g, pf, 4.0f, kWidgetBg.darker (0.10f));
+            }
+            else
+            {
+                g.setColour (kWidgetBg.darker (0.10f));
+                g.fillRoundedRectangle (pf, 4.0f);
+                g.setColour (kBorder.withAlpha (0.35f));
+                g.drawRoundedRectangle (pf, 4.0f, 1.0f);
+            }
 
             // Octave lines: C of every octave, plus a brighter one at middle C
             // (60), which is kMidiTrackCenter and the engine's default root.
@@ -919,12 +1039,21 @@ namespace osui
             {
                 const auto b = zoneBlock (i);
                 const bool sel = (i == table_.selected);
+                const juce::Colour col = zoneColour (i);
 
-                g.setColour (zoneColour (i).withAlpha (sel ? 0.90f : 0.55f));
-                g.fillRoundedRectangle (b, 3.0f);
+                // A block is a key range, not a bar: the fill stays a wash and
+                // the colour lives in the outline, which is how every other
+                // accent in this UI is spent. The selected block is the one
+                // exception, and only by one step of alpha plus a thicker line.
+                // Inset horizontally so two zones that share a boundary read as
+                // two blocks rather than as one field of colour - the hit test
+                // still uses the full `b`, so what a click lands in is unchanged.
+                const auto bd = b.reduced (1.5f, 0.0f);
+                g.setColour (col.withAlpha (sel ? 0.26f : 0.14f));
+                g.fillRoundedRectangle (bd, 5.0f);
 
-                g.setColour (sel ? kHeadingText : zoneColour (i).brighter (0.4f));
-                g.drawRoundedRectangle (b, 3.0f, sel ? 1.6f : 1.0f);
+                g.setColour (sel ? col : col.withAlpha (0.55f));
+                g.drawRoundedRectangle (bd.reduced (0.5f), 5.0f, sel ? 1.6f : 1.0f);
 
                 // The root marker: a triangle sitting on the block's floor at the
                 // root's x, which is the one piece of the map's information that
@@ -935,12 +1064,12 @@ namespace osui
                 const float top = b.getBottom() - 12.0f;
                 tri.addTriangle (rx, top, rx - 4.5f, b.getBottom() - 2.0f,
                                  rx + 4.5f, b.getBottom() - 2.0f);
-                g.setColour (sel ? kHeadingText : kBodyText.withAlpha (0.85f));
+                g.setColour (sel ? col : col.withAlpha (0.75f));
                 g.fillPath (tri);
 
                 if (b.getWidth() > 46.0f)
                 {
-                    g.setColour (sel ? kHeadingText : kBodyText.withAlpha (0.85f));
+                    g.setColour (sel ? kHeadingText : kBodyText.withAlpha (0.7f));
                     g.setFont (labelFont (9.5f));
                     g.drawText (table_.rows[(size_t) i].name.isEmpty()
                                     ? juce::String ("Z") + juce::String (i + 1)
@@ -950,17 +1079,15 @@ namespace osui
                 }
             }
 
-            g.setColour (kBodyText.withAlpha (0.22f));
-            g.drawRect (plot, 1);
         }
 
         void paintKeys (juce::Graphics& g)
         {
-            const auto band = keysBand();
             const auto plot = keysPlot();
 
-            paintBandLabel (g, band, "ROOT PICKER",
-                            "click a key to move the selected zone's root");
+            // No header of its own: the plate above already names the panel, and
+            // a second strip 15px under the first is a second heading for one
+            // thing.
 
             // White keys first (full height), then black keys on top (shorter),
             // which is the standard piano layout and needs no component: the
@@ -984,17 +1111,21 @@ namespace osui
 
                 const juce::Rectangle<float> key ((float) plot.getX() + wi * w, (float) plot.getY(),
                                                   w, whiteH);
-                g.setColour (coverForKey (k) ? kAccentOsc.base.withAlpha (0.55f)
-                                             : juce::Colour (0xffe8e8ee));
-                g.fillRect (key);
+                // kKeyWhite / kKeyBlack / kKeyLabel are the theme's own piano.
+                // The two literals that used to be here were the one place in
+                // this file no skin could reach, and 0xe8e8ee white over a light
+                // page is a key you cannot see the edge of.
+                g.setColour (inSelectedRange (k) ? kAccentOsc.base.withAlpha (0.26f)
+                                                 : (juce::Colour) kKeyWhite);
+                g.fillRoundedRectangle (key, 3.0f);
 
-                g.setColour (kWidgetBg);
-                g.drawRect (key, 0.6f);
+                g.setColour (kBorder.withAlpha (0.5f));
+                g.drawRoundedRectangle (key, 3.0f, 0.6f);
 
                 // Name every C - the only label that fits at 5-6px per key.
                 if (k % 12 == 0)
                 {
-                    g.setColour (kWidgetBg.withAlpha (0.75f));
+                    g.setColour (kKeyLabel.withAlpha (0.7f));
                     g.setFont (labelFont (7.5f));
                     g.drawText (noteLabel (k), key.reduced (0.0f, 2.0f),
                                 juce::Justification::bottom, false);
@@ -1010,9 +1141,12 @@ namespace osui
                 {
                     const float x = (float) plot.getX() + wi * w - blackW * 0.5f;
                     const juce::Rectangle<float> key (x, (float) plot.getY(), blackW, blackH);
-                    g.setColour (coverForKey (k) ? kAccentOsc.tip
-                                                 : juce::Colour (0xff20202a));
-                    g.fillRect (key);
+                    // Same wash as the white keys, one step stronger: a black
+                    // key is a darker surface, so the same alpha reads weaker on
+                    // it.
+                    g.setColour (inSelectedRange (k) ? kAccentOsc.base.withAlpha (0.75f)
+                                                     : (juce::Colour) kKeyBlack);
+                    g.fillRoundedRectangle (key, 2.0f);
                 }
                 else
                 {
@@ -1030,36 +1164,23 @@ namespace osui
                 g.fillRect (rx - 1.0f, (float) plot.getY(), 2.0f, whiteH);
             }
 
-            g.setColour (kBodyText.withAlpha (0.22f));
-            g.drawRect (plot, 1);
+            // A hairline frame, because the keys sit on the plate and a white
+            // key against a near-white plate has no edge of its own at the ends.
+            g.setColour (kBorder.withAlpha (0.4f));
+            g.drawRoundedRectangle (plot.toFloat(), 4.0f, 1.0f);
         }
 
-        void paintBandLabel (juce::Graphics& g, juce::Rectangle<int> band,
-                             const juce::String& title, const juce::String& hint)
+        // Is `key` inside the selected zone's own range? Used only to tint the
+        // keyboard, so the zone being edited reads as a patch of colour among
+        // 128 keys without a legend. The other four zones are already drawn on
+        // the map above; painting those instead was what turned four fifths of
+        // the keyboard into one coloured block.
+        bool inSelectedRange (int key) const
         {
-            auto strip = band.removeFromTop (kBandLabelH).reduced (kPad, 0);
-            g.setColour (kBodyText.withAlpha (0.5f));
-            g.setFont (labelFont (9.0f));
-            g.drawText (title, strip, juce::Justification::centredLeft, false);
-
-            g.setColour (kBodyText.withAlpha (0.30f));
-            g.drawText (hint, strip, juce::Justification::centredRight, false);
-        }
-
-        // Is `key` inside some zone other than the selected one? Used only to
-        // tint the keyboard, so the selected zone's coverage reads against
-        // everyone else's without a legend.
-        bool coverForKey (int key) const
-        {
-            for (int i = 0; i < table_.count(); ++i)
-            {
-                if (i == table_.selected)
-                    continue;
-                const auto& r = table_.rows[(size_t) i];
-                if (key >= r.lowKey && key <= r.highKey)
-                    return true;
-            }
-            return false;
+            if (table_.selected < 0 || table_.selected >= table_.count())
+                return false;
+            const auto& r = table_.rows[(size_t) table_.selected];
+            return key >= r.lowKey && key <= r.highKey;
         }
 
         // The columns, in one place, left to right. Built by peeling off the
