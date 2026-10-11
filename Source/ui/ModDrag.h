@@ -124,8 +124,19 @@ namespace moddrag
     // ---- how deep a connection goes when it is made by dragging -------------
     //  A knob is rarely sitting at zero when a source lands on it, so "how much"
     //  has an obvious answer available for free: spend the travel that is left.
-    //  Drop an LFO on a cutoff parked at 30% and the modulation takes the other
-    //  70%, which is the connection the user was reaching for.
+    //  Drop an envelope on a cutoff parked at 30% and the modulation takes the
+    //  other 70%, which is the connection the user was reaching for.
+    //
+    //  A source that swings both ways asks for a different shape: centred on
+    //  where the knob sits, taking the shorter of the two sides twice over, so
+    //  the swing is symmetric and cannot leave the range. LFOs, random and the
+    //  wheels are that kind; envelopes are the first kind, and which is which
+    //  is the engine's answer rather than this file's - see sourceIsBipolar().
+    //
+    //  Both halves are vital's own depth rule (modulation_manager.cpp:807-809)
+    //  and both are needed at once: the depth and the shape are one answer.
+    //  Spending the left-hand travel on a bipolar source would put the whole
+    //  swing on one side of a knob that is already near an edge.
     //
     //  The floor matters more than it looks. Without it, dropping onto a knob
     //  already at the top makes a connection that does nothing at all, and the
@@ -134,12 +145,17 @@ namespace moddrag
     //
     //  A negative anchor means the control has no travel of its own to give -
     //  a dropdown or a switch - and gets the floor exactly.
-    inline double defaultAmount (double anchor01)
+    inline double defaultAmount (double anchor01, bool bipolar)
     {
         constexpr double kFloor = 0.25;
         if (anchor01 < 0.0)
             return kFloor;
-        return std::max (kFloor, 1.0 - juce::jlimit (0.0, 1.0, anchor01));
+
+        const double anchor = juce::jlimit (0.0, 1.0, anchor01);
+        double amount = 1.0 - anchor;
+        if (bipolar)
+            amount = std::min (amount, anchor) * 2.0;
+        return std::max (kFloor, amount);
     }
 
     // ---- what a source looks like -------------------------------------------
@@ -354,7 +370,8 @@ namespace moddrag
             // How deep it lands is the base unless the hand kept travelling
             // after the source arrived; then it is what that travel asked for.
             // See kAmountArmPixels.
-            const double amount = incoming_ ? incomingAmount_ : defaultAmountFor();
+            const double amount = incoming_ ? incomingAmount_
+                                            : defaultAmountFor (source.toStdString());
             const bool tuned = incomingArmed_;
             clearIncoming();
 
@@ -372,10 +389,14 @@ namespace moddrag
                    + "  dead " + juce::String (kAmountDeadZonePixels, 1)
                    + "  unit " + juce::String (kAmountPixelsPerUnit, 1)
                    + "  off " + juce::String (incomingTravel_, 1)
-                   + "  armed " + juce::String (tuned ? 1 : 0));
+                   + "  armed " + juce::String (tuned ? 1 : 0)
+                   // The shape the connection landed with, read back after the
+                   // connection was made rather than predicted: this is what
+                   // the engine decided, which is the thing being recorded.
+                   + "  bip " + juce::String (sourceIsBipolar (source.toStdString()) ? 1 : 0));
 
-            // The connection is finished now - amount written, bipolar undone -
-            // so this is the first moment a refresh can be trusted to see it.
+            // The connection is complete now - depth written, shape the
+            // engine's - so a refresh can be trusted to see all of it.
             if (changed_)
                 changed_();
 
@@ -395,30 +416,57 @@ namespace moddrag
             if (slot <= 0)
                 return 0;
 
-            const std::string slotName = "modulation_" + std::to_string (slot);
-
-            // Silent on purpose. The notification belongs to whoever finishes the
-            // connection, because the engine hands a fresh one over bipolar and
-            // this function undoes that two lines down: notifying from here would
-            // rebuild the cell from a connection that still reads bipolar, and
-            // draw it that way until the next 20Hz tick.
+            // Silent on purpose. The notification belongs to whoever finishes
+            // the connection - the drop refreshes once it is done - so a notify
+            // from in here would only make the same rebuild happen twice.
             setAmount (slot, amount, false);
 
-            // One direction, explicitly. The engine leaves a fresh connection
-            // bipolar, which would turn "spend the remaining travel" into a
-            // symmetric +/- of half that - the wrong shape, and not what the
-            // amount next to it says. Bipolar is a deliberate choice, and the
-            // place to make it is the control's own menu, not a side effect of
-            // having dragged something onto it.
-            proc_.setControlValue (slotName + "_bipolar", 0.0f);
+            // Bipolar is deliberately not written. The engine decided it when
+            // the connection was made, and it decided from the source's own
+            // shape: an LFO swings both ways, an envelope sweeps one. What is
+            // written here is the depth, and the depth was worked out for that
+            // same shape (see defaultAmount) - so the amount and the connection
+            // describe the same thing.
+            //
+            // Writing 0 here was what forced every dragged source single-ended,
+            // and left this path disagreeing with the matrix, which has always
+            // let the engine choose.
             return slot;
         }
 
-        // How much a fresh connection should take: the travel the control has
-        // left. See defaultAmount().
-        double defaultAmountFor() const
+        // Whether a connection from this source swings both ways.
+        //
+        //  A connection that already exists answers for itself, because it may
+        //  have been changed since it was made - the control's own menu offers
+        //  exactly that - and a second drop on the same pair has to land on
+        //  the shape the connection is already wearing.
+        //
+        //  A fresh one is predicted: the engine hands a new connection the flag
+        //  that belongs to its source's shape, decided by the prefix in front of
+        //  the first underscore - ModulationConnection::
+        //  isModulationSourceDefaultBipolar (synth_types.cpp:24-42): lfo,
+        //  stereo, random, pitch. The rule is copied here because the
+        //  alternative is worse. Reading the flag back is only possible once
+        //  the connection exists, and the preview that runs while the source is
+        //  still in the air would have nothing to read - so it would draw one
+        //  shape and the drop would make another. Four words are a cheap price
+        //  for the two agreeing.
+        bool sourceIsBipolar (const std::string& source)
         {
-            return defaultAmount (anchor_ ? anchor_() : -1.0);
+            for (const auto& link : proc_.modulationLinks())
+                if (link.source == source && link.destination == paramName_)
+                    return link.bipolar;
+
+            const std::string prefix = source.substr (0, source.find ('_'));
+            return prefix == "lfo" || prefix == "stereo" || prefix == "random"
+                   || prefix == "pitch";
+        }
+
+        // How much a fresh connection from this source should take. See
+        // defaultAmount().
+        double defaultAmountFor (const std::string& source)
+        {
+            return defaultAmount (anchor_ ? anchor_() : -1.0, sourceIsBipolar (source));
         }
 
         // ---- writing a connection's depth -----------------------------------
@@ -568,7 +616,7 @@ namespace moddrag
                     for (const auto& name : proc_.modulationSources())
                         if (juce::String (familyOf (name)) == family)
                             add (group, sourceLabel (name), true, false,
-                                 [this, name] { connect (name, defaultAmountFor());
+                                 [this, name] { connect (name, defaultAmountFor (name));
                                                 if (changed_) changed_(); });
 
                     if (group.getNumItems() > 0)
@@ -613,6 +661,11 @@ namespace moddrag
         const std::string& incomingSource() const { return incomingSource_; }
         double incomingAmount() const { return incomingAmount_; }
 
+        // Does the landing swing both ways. The cell asks, because the ring it
+        // draws for a source still in the air has to be the shape the drop
+        // would make - a preview is a promise and this is the other half of it.
+        bool incomingBipolar() const { return incomingBipolar_; }
+
         // The cell needs the engine back to read the connections that point at
         // it; holding a second reference in the cell would be a second thing to
         // keep in step.
@@ -645,7 +698,12 @@ namespace moddrag
 
             incoming_ = true;
             incomingSource_ = source.toStdString();
-            incomingBase_ = defaultAmountFor();
+
+            // Asked once and kept: the depth below is the answer for this
+            // shape, and the preview has to draw the same shape the drop would
+            // make. See sourceIsBipolar().
+            incomingBipolar_ = sourceIsBipolar (incomingSource_);
+            incomingBase_ = defaultAmountFor (incomingSource_);
             incomingMidline_ = (float) host_.getHeight() * 0.5f;
             incomingTravel_ = 0.0f;
             incomingAmount_ = incomingBase_;
@@ -744,7 +802,8 @@ namespace moddrag
         // travel since it arrived has asked for. See kAmountArmPixels.
         bool incoming_ = false;
         std::string incomingSource_;
-        double incomingBase_ = 0.0;     // the engine's default for this anchor
+        bool incomingBipolar_ = false;  // does the landing swing both ways
+        double incomingBase_ = 0.0;     // the default depth here, for this source
         float incomingMidline_ = 0.0f;  // the cell's half height
         float incomingTravel_ = 0.0f;   // signed: + is above the midline, deeper
         double incomingAmount_ = 0.0;
