@@ -2516,7 +2516,19 @@ public:
 private:
     using Json = nlohmann::json;
 
-    static constexpr int kMaxRounds = 12;   // tool rounds per user message
+    // Tool rounds per user message. A round is one exchange with the model and
+    // it can carry several tool calls at once, so this caps how long one
+    // request may keep going - not how many tools it may use.
+    //
+    // The loop has exactly one natural exit: the model answers without asking
+    // for a tool. A model that keeps calling them has nothing else to stop it,
+    // which is the whole reason the cap exists. 12 was the number it was born
+    // with and it had stopped fitting: the persona now sends the model through
+    // a route (pick a wavetable, read the preset, wire modulation, check the
+    // result) and a patch built that way reaches the old cap before it has
+    // anything to say. What makes raising it safe is the closing round below -
+    // the cap now costs a shorter answer, not silence.
+    static constexpr int kMaxRounds = 20;
     static constexpr int kMaxToolChars = 16000;
     static constexpr size_t kKeepMessages = 48;
 
@@ -2894,8 +2906,8 @@ private:
         // rather than as calls at each exit.
         //
         // This is not tidiness. There are four ways out of the loop below and
-        // two of them are `return`s, and the button reset used to sit after the
-        // loop - so a turn that ended in a plain answer never reached it. The
+        // three of them are `return`s, and the button reset used to sit after
+        // the loop - so a turn that ended in a plain answer never reached it. The
         // page then went on showing STOP with no thread behind it, and the next
         // press took the stop path, which disables the send button and leaves it
         // that way: unusable until the plugin window is rebuilt. The exits that
@@ -2925,11 +2937,22 @@ private:
         {
             for (int round = 0; round < kMaxRounds && ! threadShouldExit(); ++round)
             {
+                // The closing round goes out without tools, so the model has to
+                // answer with what the earlier rounds gave it. That is what
+                // makes the cap cost a shorter answer instead of silence: it
+                // was going to be cut off at this round either way, and one
+                // round spent asking it to summarise beats the same round spent
+                // setting a tenth parameter nobody will hear about.
+                const bool wrapUp = (round == kMaxRounds - 1);
+
+                if (wrapUp)
+                    push (AiLog::Kind::note, "last round - answering with what it has");
+
                 // Cleared per round, because each round's answer is its own row:
                 // a round that streams and then calls a tool must not have the
                 // next round's prose appended to the text it already showed.
                 sawDelta_ = false;
-                Json response = postChat();
+                Json response = postChat (! wrapUp);
 
                 if (threadShouldExit())
                     break;
@@ -2942,6 +2965,20 @@ private:
                 if (message.count ("tool_calls") != 0 && message["tool_calls"].is_array()
                     && ! message["tool_calls"].empty())
                 {
+                    // A server that answers a request carrying no tools with a
+                    // tool call anyway leaves nothing to show. Say what it asked
+                    // for rather than print an empty row - and do not run it,
+                    // because there is no round left to report its result in.
+                    if (wrapUp)
+                    {
+                        appendConvo (Json { { "role", "assistant" },
+                                            { "content", "(stopped at the tool round limit)" } });
+                        push (AiLog::Kind::note,
+                              "the model asked for a tool on the closing round; it was not run");
+                        setStatus ("idle");
+                        return;
+                    }
+
                     Json stored = message;
                     // DeepSeek can send "content": null when the turn is tool
                     // calls only; a null trips later value() reads and some
@@ -2969,10 +3006,11 @@ private:
                 return;
             }
 
-            appendConvo (Json { { "role", "assistant" },
-                                { "content", "(stopped after the tool round limit)" } });
-            push (AiLog::Kind::note,
-                  "stopped after " + juce::String (kMaxRounds) + " tool rounds");
+            // Only the break above reaches this - the closing round returns
+            // from inside the loop - so the one way to arrive here is the user
+            // pressing STOP. Saying "stopped after 20 tool rounds" would blame
+            // the cap for something the user did.
+            push (AiLog::Kind::note, "stopped");
             setStatus ("idle");
         }
         catch (const std::exception& e)
@@ -3722,7 +3760,13 @@ private:
     // The default endpoint is a local OpenAI-compatible server, and for it the
     // request and the error messages are byte-for-byte what they were before the
     // layer existed - a silent change there would read as the server's fault.
-    Json postChat()
+    // withTools is false on the closing round of the loop. No tools are sent
+    // at all, rather than tools with tool_choice "none": a server that ignores
+    // "none" would leave the turn with nothing to show, while a request with no
+    // tools in it is one the model cannot answer with a call. The history
+    // travels unchanged, so the tool results from the earlier rounds are still
+    // there to summarise.
+    Json postChat (bool withTools = true)
     {
         trimConvo();
 
@@ -3734,9 +3778,13 @@ private:
         const std::string model = model_.isEmpty() ? std::string ("local") : model_.toStdString();
         Json body = { { "model", model },
                       { "messages", messages },
-                      { "tools", tools_ },
-                      { "tool_choice", "auto" },
                       { "temperature", 0.4 } };
+
+        if (withTools)
+        {
+            body["tools"] = tools_;
+            body["tool_choice"] = "auto";
+        }
 
         // The member, not a local: stopWork() needs a handle on whatever
         // socket this is about to block on, and a stack copy would be
