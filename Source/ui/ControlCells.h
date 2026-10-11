@@ -194,7 +194,43 @@ namespace osui
         {
             auto r = getLocalBounds();
             caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
+
+            // The one place a dial is told not to fill its cell - see
+            // setDialInset. Applied below the caption so it is the dial that
+            // moves, not the caption: a caption that floats up into the dial is
+            // a different bug from a dial that is too big.
+            if (dialInset_ > 0 && r.getHeight() > 2 * dialInset_ + osui::metrics::kCompactCellH)
+                r.reduce (0, dialInset_);
+
             knob_.setBounds (r);
+        }
+
+        // How much height the dial *leaves* the cell, per side. Zero everywhere
+        // except the FX detail band, and it is there for a reason that only
+        // applies there.
+        //
+        //  A row of that band is 60px: 11 for the caption and 49 for the knob,
+        //  because the readout box under the dial moved into the floating bubble
+        //  (see setFloatingReadout) and the dial took the 12px the box held. A
+        //  dial that fills its box entirely puts the value arc on the box's own
+        //  edge - and the box's edge, on that band, is the panel's top border.
+        //  Measured on the installed build: the top row's arcs sat on the
+        //  border, 49px across a 60px row. Four pixels back per side is the
+        //  difference between "the knob grew" and "the knob is bursting out of
+        //  the frame", and it still leaves the band's dials larger than the 37
+        //  they were before the readout moved.
+        //
+        //  Refused on a cell that cannot pay for it: the train's cells are 34px,
+        //  where the same bite would take the dial under
+        //  moddrag::kCollarMinDialSize and cost the modulation collar - which is
+        //  the whole reason the guard is a size test rather than a flag.
+        void setDialInset (int px)
+        {
+            if (px == dialInset_)
+                return;
+
+            dialInset_ = juce::jmax (0, px);
+            resized();
         }
 
         // The dock's dim tier: the caption stays, because it is how you know
@@ -775,6 +811,7 @@ namespace osui
         // number", which is what keeps syncFromEngine's per-tick refresh to one
         // cell in the editor instead of two hundred.
         bool floatingReadout_ = false;
+        int  dialInset_ = 0;
         bool pressed_ = false;
         bool readoutUp_ = false;
 

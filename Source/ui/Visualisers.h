@@ -5822,12 +5822,54 @@ namespace osui
     //  not running, so there the knob is the truth. Empty for a section.
     namespace fxview
     {
-        // The frequency and level window every picture on this page draws in.
-        // One scale for the whole band: a filter curve and a delay's pass band
-        // sitting next to each other should not make the eye re-learn what
-        // "high" means.
+        // The frequency window every picture on this page draws in. One scale
+        // for the whole band: a filter curve and a delay's pass band sitting
+        // next to each other should not make the eye re-learn what "high" means.
         static constexpr double kFMin = 20.0, kFMax = 20000.0;
-        static constexpr double kDbTop = 24.0, kDbBottom = -48.0;
+
+        // The *level* window is per picture, because the two kinds of picture on
+        // this page are not the same quantity and their parameters are three
+        // orders of magnitude apart.
+        //
+        //  A filter's magnitude is read from its pass band downwards, so it wants
+        //  room under unity: -48..+24 puts 0dB a third of the way down and
+        //  leaves two thirds for the stop band. That window was the only one
+        //  there was, and every picture inherited it.
+        //
+        //  A *gain* curve - an EQ band, a reverb shelf - is read either side of
+        //  unity, and its parameters are small next to that: vital's EQ gains
+        //  are +/-15dB (digital_svf.h:29-30) and a reverb shelf is -6..0
+        //  (synth_parameters.cpp:148-155). Drawn in the filter window, a shelf
+        //  at full travel moved the curve by 6/72 = 8% of the picture, and 0dB
+        //  sat at 0.343 of the height instead of the middle - measured on the
+        //  installed build, 2026-10-11, and what "the values look wrong" was.
+        //
+        //  So the window travels with the picture. A gain picture asks for its
+        //  own parameter's range and gets it centred on unity, which is the one
+        //  property an EQ/reverb picture has to have: boosting and cutting the
+        //  same amount have to look like the same amount.
+        struct DbWindow
+        {
+            double top = 24.0;
+            double bottom = -48.0;
+
+            // A filter's magnitude: the window this page has always used.
+            static DbWindow filterMagnitude() { return { 24.0, -48.0 }; }
+
+            // A gain control's own range, made symmetric about unity so 0dB lands
+            // on the middle line whatever the parameter happens to be. The floor
+            // keeps a +/-0dB control from drawing a window with no height at all;
+            // the ceiling is where a filter window starts again, and the
+            // parameters that reach it (a compressor's +/-30dB) have a picture of
+            // their own that does not come through here.
+            static DbWindow gain (double minGain, double maxGain, double floorDb = 6.0)
+            {
+                const double span = juce::jlimit (floorDb, 24.0,
+                                                  juce::jmax (std::abs (minGain),
+                                                              std::abs (maxGain)));
+                return { span, -span };
+            }
+        };
 
         inline float xForHz (juce::Rectangle<float> r, double hz)
         {
@@ -5836,9 +5878,10 @@ namespace osui
             return r.getX() + r.getWidth() * (float) t;
         }
 
-        inline float yForDb (juce::Rectangle<float> r, double db)
+        inline float yForDb (juce::Rectangle<float> r, double db, DbWindow window)
         {
-            const double t = (kDbTop - juce::jlimit (kDbBottom, kDbTop, db)) / (kDbTop - kDbBottom);
+            const double t = (window.top - juce::jlimit (window.bottom, window.top, db))
+                           / (window.top - window.bottom);
             return r.getY() + r.getHeight() * (float) t;
         }
 
@@ -5924,8 +5967,9 @@ namespace osui
         }
 
         // The vertical window the comb and the phaser are drawn in: the
-        // shader's own -30..+20 dB (shaders.cpp:51-52), deliberately not
-        // kDbTop/kDbBottom above. Those two curves are the shader's formula
+        // shader's own -30..+20 dB (shaders.cpp:51-52), deliberately not the
+        // filter window above (fxview::DbWindow::filterMagnitude). Those two
+        // curves are the shader's formula
         // transcribed, and that formula's axis is these numbers - drawing them
         // on the page's window instead would silently rescale the thing being
         // transcribed.
@@ -6507,9 +6551,12 @@ namespace osui
                                 + localAreaToGlobal (r.toNearestInt()).toString());
 
             // One frequency and level window for the whole band - fxview's, so
-            // this curve and a delay's pass band read on the same scale.
+            // this curve and a delay's pass band read on the same scale. The
+            // level window here is the *filter* one, which is the family it is
+            // right for: a magnitude is read downwards from its pass band.
+            const auto window = fxview::DbWindow::filterMagnitude();
             auto xFor = [&] (double hz) { return fxview::xForHz (r, hz); };
-            auto yFor = [&] (double db) { return fxview::yForDb (r, db); };
+            auto yFor = [&] (double db) { return fxview::yForDb (r, db, window); };
 
             // Decade grid, and the 0dB line it is read against.
             g.setColour (osui::kBody.withAlpha (0.18f));
@@ -6650,8 +6697,8 @@ namespace osui
             }
 
             auto filled = juce::Path (p);
-            filled.lineTo (r.getRight(), fxview::yForDb (r, fxview::kDbBottom));
-            filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.lineTo (r.getRight(), yFor (window.bottom));
+            filled.lineTo (r.getX(), yFor (window.bottom));
             filled.closeSubPath();
 
             g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
@@ -6834,13 +6881,14 @@ namespace osui
 
             // The same decade grid and 0dB line the filter curves are read
             // against, so both families of picture sit on one scale.
+            const auto window = fxview::DbWindow::filterMagnitude();
             g.setColour (osui::kBody.withAlpha (0.18f));
             for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
                 g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), r.getBottom());
             g.setColour (osui::kBody.withAlpha (0.35f));
-            g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0), r.getX(), r.getRight());
+            g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0, window), r.getX(), r.getRight());
 
-            const juce::Path p = buildBand (r, shown_);
+            const juce::Path p = buildBand (r, shown_, window);
 
             // Off, drawn the way a switched-out filter curve is: a thin line,
             // the word, no fill. The pedal's LED is the switch; this says which
@@ -6855,8 +6903,8 @@ namespace osui
             }
 
             juce::Path filled (p);
-            filled.lineTo (r.getRight(), fxview::yForDb (r, fxview::kDbBottom));
-            filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.lineTo (r.getRight(), fxview::yForDb (r, window.bottom, window));
+            filled.lineTo (r.getX(), fxview::yForDb (r, window.bottom, window));
             filled.closeSubPath();
 
             g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
@@ -6904,7 +6952,8 @@ namespace osui
         }
 
         // Vital's band, sampled on this page's axes.
-        static juce::Path buildBand (juce::Rectangle<float> r, const Settings& s)
+        static juce::Path buildBand (juce::Rectangle<float> r, const Settings& s,
+                                     fxview::DbWindow window)
         {
             const double radius = juce::jmax (0.0, (double) s.spread) * 8.0 * 12.0;
             const double high = (double) s.note - radius;    // the low corner
@@ -6928,7 +6977,7 @@ namespace osui
                 const double db = 20.0 * std::log10 (juce::jmax (1.0e-6, response));
 
                 const float x = fxview::xForHz (r, hz);
-                const float y = fxview::yForDb (r, db);
+                const float y = fxview::yForDb (r, db, window);
                 if (i == 0)
                     p.startNewSubPath (x, y);
                 else
@@ -7071,15 +7120,18 @@ namespace osui
             if (r.getWidth() < 8.0f || r.getHeight() < 8.0f)
                 return;
 
-            // The same decade grid and 0dB line every other frequency picture on
-            // this page is read against, so the band means one thing here.
+            // The same decade grid every other frequency picture on this page is
+            // read against, so the band means one thing here. The 0dB line is
+            // deliberately *not* the same one: this picture is a gain curve, so
+            // it is read in its own window and unity is the middle line - see
+            // fxview::DbWindow::gain, and window_ for where the range comes from.
             g.setColour (osui::kBody.withAlpha (0.18f));
             for (double hz = 100.0; hz < fxview::kFMax; hz *= 10.0)
                 g.drawVerticalLine ((int) fxview::xForHz (r, hz), r.getY(), r.getBottom());
             g.setColour (osui::kBody.withAlpha (0.35f));
-            g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0), r.getX(), r.getRight());
+            g.drawHorizontalLine ((int) fxview::yForDb (r, 0.0, window_), r.getX(), r.getRight());
 
-            const juce::Path p = buildCurve (r, shown_);
+            const juce::Path p = buildCurve (r, shown_, window_);
 
             if (! shown_.on)
             {
@@ -7091,8 +7143,8 @@ namespace osui
             }
 
             juce::Path filled (p);
-            filled.lineTo (r.getRight(), fxview::yForDb (r, fxview::kDbBottom));
-            filled.lineTo (r.getX(), fxview::yForDb (r, fxview::kDbBottom));
+            filled.lineTo (r.getRight(), fxview::yForDb (r, window_.bottom, window_));
+            filled.lineTo (r.getX(), fxview::yForDb (r, window_.bottom, window_));
             filled.closeSubPath();
 
             g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.14f)));
@@ -7112,7 +7164,7 @@ namespace osui
             {
                 const BandSettings& bs = shown_.bands[i];
                 const float hx = fxview::xForHz (r, (double) bs.hz());
-                const float hy = fxview::yForDb (r, (double) bs.gain);
+                const float hy = fxview::yForDb (r, (double) bs.gain, window_);
                 const bool held = (int) i == grabbed_;
                 const float radius = held ? 4.6f : 3.4f;
 
@@ -7193,6 +7245,22 @@ namespace osui
                 b.middle  = middle;
                 b.hasReso = detailsFor (b.prefix + "resonance") != nullptr;
                 b.hasMode = detailsFor (b.prefix + "mode") != nullptr;
+
+                // The picture's level window comes from the parameters it draws
+                // rather than from the page. An EQ band's gain is +/-15dB and a
+                // reverb shelf's is -6..0 (synth_parameters.cpp:148-155); the
+                // window wide enough to hold a filter's stop band would have to
+                // spend 72dB on either, which drew both as flat lines. Asked here
+                // because this is where the names are, and asked of *every* band
+                // so the three bands of one pedal share one scale - a picture
+                // whose bands were each drawn in their own window would make the
+                // same +6dB look like two different amounts.
+                if (const auto* d = detailsFor (b.prefix + "gain"))
+                {
+                    gainMin_ = juce::jmin (gainMin_, (double) d->min);
+                    gainMax_ = juce::jmax (gainMax_, (double) d->max);
+                }
+
                 bands_.push_back (b);
             };
 
@@ -7207,6 +7275,8 @@ namespace osui
                 add ("eq_band_", true,  true);
                 add ("eq_high_", false, false);
             }
+
+            window_ = fxview::DbWindow::gain (gainMin_, gainMax_);
         }
 
         Settings read() const
@@ -7263,7 +7333,8 @@ namespace osui
             return 2.0 * filterdraw::shelfDb (bs.lowSide, w, (double) bs.gain * 0.5);
         }
 
-        static juce::Path buildCurve (juce::Rectangle<float> r, const Settings& s)
+        static juce::Path buildCurve (juce::Rectangle<float> r, const Settings& s,
+                                      fxview::DbWindow window)
         {
             juce::Path p;
             const int steps = juce::jmax (32, (int) r.getWidth());
@@ -7277,7 +7348,7 @@ namespace osui
                     db += bandDb (bs, hz);
 
                 const float x = fxview::xForHz (r, hz);
-                const float y = fxview::yForDb (r, db);
+                const float y = fxview::yForDb (r, db, window);
                 if (i == 0)
                     p.startNewSubPath (x, y);
                 else
@@ -7298,7 +7369,7 @@ namespace osui
             for (size_t i = 0; i < shown_.bands.size(); ++i)
             {
                 const float hx = fxview::xForHz (plot_, (double) shown_.bands[i].hz());
-                const float hy = fxview::yForDb (plot_, (double) shown_.bands[i].gain);
+                const float hy = fxview::yForDb (plot_, (double) shown_.bands[i].gain, window_);
                 const float d = std::hypot (at.x - hx, at.y - hy);
                 if (d <= grab && (best < 0 || d < bestDistance))
                 {
@@ -7314,6 +7385,13 @@ namespace osui
         std::vector<Band> bands_;
         Settings shown_;
         fxdrag::Pull pull_;
+
+        // The level window this picture is drawn in, from the bands' own gain
+        // parameters (buildBands) - see fxview::DbWindow::gain for why a gain
+        // picture cannot use the page's filter window.
+        double gainMin_ = 0.0;
+        double gainMax_ = 0.0;
+        fxview::DbWindow window_;
         int grabbed_ = -1;
     };
 

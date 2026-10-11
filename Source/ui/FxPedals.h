@@ -1063,7 +1063,17 @@ namespace fxpedals
                 // the whole cell to the dial - NoTextBox and "the dial gets the
                 // height" are one act, see ControlKnob::setCompact - so the dial
                 // goes from 37 to 49, which is exactly the 12 the box held.
+                //
+                // ⚠ And it has to stop there. 49px *is* the whole knob area of a
+                // 60px row, and the band has no vertical inset to fall back on
+                // (FxDetail::resized: `reduced (2, 0)`), so a dial that takes all
+                // of it puts its value arc on the panel's top border. That is
+                // what the band looked like between this call and the one below
+                // - the top row's arcs sat on the frame. Four pixels a side is
+                // what is left between the arc and the border, and the dial is
+                // still 4px larger than the 37 it was before the number moved.
                 c->setFloatingReadout (true);
+                c->setDialInset (4);
 
                 cell.comp = c;
                 cell.sync = c;

@@ -1365,3 +1365,45 @@ flat 逐像素仍**零差异**（3199 全在 SKIN 按钮 90×36 框内，框外 
 - PORTAMENTO 的 SCALE/FORCE/LEGATO 灰圆盘是**开关**（`isSwitch()` 判定 → `ParamPanel.h:82` 交 `SwitchCell`），不是没接线的旋钮。
 - SETUP 的 OUTPUT 示波器是零幅值直线：`oscilloscope_memory_` 只在新音符按下或触发周期到点才 copy（`/d/vital/src/common/synth_base.cpp:645/671`），**上游行为**。
 - `PedalStrip` 选中"无消费者"是错的：`FxPedals.h:675-676` → `:733-735` 点亮 FILTER-FX 提示条 + 跳转按钮。
+
+---
+
+## ★★ 2026-10-11 FX 详情带：旋钮出框（本次改出来的）+ 增益类曲线的 dB 窗口（老问题）
+
+erra 报：「详情带的旋钮太大、都超出边框了」「各个曲线的设置值很多也不合理」。审计全文 = `docs/FX_AUDIT_REPORT_20261011.md`。
+**两条都改了**（纯显示层，不碰引擎/预设），判据全部是像素实测（探针 `_ws/_fx_fix_verify.py`，三个二进制同一条量法）。
+
+| # | 症状 | 根因 | 修法 |
+|---|---|---|---|
+| ① | 详情带旋钮出框 | **本次改出来的**：`2f3023b` 让读数框的 12px 归了 dial（37→49），而带子**纵向零内缩**（`FxPedals.h:1325` 的 `reduced (2, 0)`，注释还写着 "vertically there is not"）⇒ 上排圆环压在带子边框上 | `KnobCell::setDialInset(4)`（`ControlCells.h`，只由 `FxPedals::buildCell` 申请；cell 高不够时**拒绝**执行，所以 train 的 34px 行不受影响）⇒ dial 41 |
+| ② | 增益类曲线被压扁 / 0dB 不在中线 | **老问题**：`fxview` 的 dB 窗口整页共用一个 `+24/-48`（旧 `Visualisers.h:5830`），而 EQ 增益是 **±15**（`digital_svf.h:29-30`）、REV shelf 只有 **−6..0**（`synth_parameters.cpp:148-155`）⇒ 0dB 落在 1/3 高处、满量程只动画面 8% | `fxview::DbWindow`（`filterMagnitude()` / `gain(min,max)`）；`FxSectionStackView` 在 `buildBands` 里从**它自己那几段的 gain 参数**推窗口，三段共用一把尺 |
+
+**判据（前后 / 装机 vs 本次）**：
+
+| 量 | installed（旧） | fixed（本次） | 理论 |
+|---|---|---|---|
+| EQ 0dB 线在视图高度里的位置 | **0.341** | **0.499** | 0.500 |
+| `eq_band_gain +15` 该段中心频率那一列上的曲线 | 0.141..0.155 | **0.021..0.048** | 0.00（顶边） |
+| `eq_band_gain −15` | 0.531..0.541 | **0.952..0.976** | 1.00（底边） |
+| DIST 上排 dial 直径（逻辑 px） | 48.7 | **40.7** | 41（旧版 37） |
+
+`ACCEPTANCE: PASS (3/3) controls=850 engineParams=872 version=0.4.0`。
+
+### 本轮踩到的三个坑（都值得复用）
+
+- ⚠ **判据陷阱：量「曲线在哪一行」必须按该段中心频率那一列量，不能扫行取极值。** EQ 中间段是 `peakDb`
+  （钟形），顶是**尖的**、底是**宽的** —— 扫行时"一行里绿色像素超过阈值"在峰顶那一行只有一两个像素，
+  于是只测到那条**没动过**的 0 dB 平台，得出「改了没生效」的假结论（白跑一轮）。按列量则与形状无关。
+- ⚠ **探针陷阱：`window screen` 属于编辑器的「一次性布局 dump」，比 FX 页自己的 `detail` / `pedal slot`
+  发布得晚** ⇒ 只等 `detail` 就可能在 window 行落盘前读走。实测三个二进制里第三个就因此读到空列表直接崩。
+  判据里必须一起等（`_fx_fix_verify.py` 已改）。
+- ⚠ **裸 `python` = 托管 3.13，没有 PIL**（症状是 `cap.capture()` 里 `ModuleNotFoundError: PIL`）。
+  今天又踩一次，白跑两轮 —— 探针一律用 `…/Python314/python.exe` 全路径。
+
+### 顺手量到、**本轮未动**（等 erra 定）
+
+- 详情带里 `ChoiceCell` 的**框贴顶、标签贴底**（与 `KnobCell` 的「dial 在下、caption 贴身」不是一套），
+  EQ 的 `LOW/BAND/HIGH MODE` 三格最明显 —— 即 `ControlCells.h:848/869` 的 `removeFromTop + centredLeft`
+  vs `removeFromBottom + centred`。
+- 「mod（下方调制）的值和旋钮的值打架」：代码里一台控件上确实有三个量（base / live / amount，
+  `ControlWidgets.h:350-367`、`ControlCells.h:314-318`），但**没能独立复现** erra 说的那一种，等指认。
