@@ -161,8 +161,14 @@ public:
     //  Message thread only - it swaps a buffer the audio thread reads, and it
     //  spins on the engine's own hand-off exactly like a preset load does. See
     //  the note above importFxp about why no extra lock belongs around this.
+    //  zoneIndex names the zone the clip goes into; -1 keeps the older meaning
+    //  of "wherever a plain load goes", which has always been zone 0. Naming a
+    //  zone is how the sample page's drop lands on the zone the user selected
+    //  rather than always on the first one - the engine's zone table is what
+    //  owns the rows, so this can only pick one of them, never add one.
     //  Returns "" on success or the reason it failed.
-    juce::String loadSampleFile (const juce::File& wav, const juce::String& name);
+    juce::String loadSampleFile (const juce::File& wav, const juce::String& name,
+                                 int zoneIndex = -1);
 
     // Where generated clips are written: Documents/ErraSynth/Generated. Inside
     // the content tree so it is covered by whatever backs that up, and its own

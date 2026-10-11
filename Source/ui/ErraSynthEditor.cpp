@@ -4724,10 +4724,18 @@ void ErraSynthEditor::filesDropped (const juce::StringArray& files, int, int)
         // Deliberately not an import: the patch the user is working on stays
         // exactly as it is and only the noise layer's sample changes - the same
         // thing a drop on vital's own sample viewer does.
+        //
+        // And it goes into the zone the sample page is showing, the same as a
+        // drop on that page's own waveform does. Two doors onto one slot that
+        // disagreed about which zone they wrote would make "where did my file
+        // go" depend on which pixel it landed on, which is not a rule anyone can
+        // hold in their head.
         if (erraIsAudioFile (f))
         {
             const juce::File file (f);
-            proc_.loadSampleFile (file, file.getFileNameWithoutExtension());
+            auto* sample = proc_.engine().getSample();
+            proc_.loadSampleFile (file, file.getFileNameWithoutExtension(),
+                                  sample != nullptr ? sample->selectedZone() : -1);
             continue;
         }
 

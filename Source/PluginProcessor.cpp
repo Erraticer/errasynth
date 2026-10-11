@@ -2254,47 +2254,103 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
 }
 
 juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
-                                                      const juce::String& name)
+                                                      const juce::String& name,
+                                                      int zoneIndex)
 {
+    //  Every refusal leaves through here, and that is the point of it. The
+    //  returned string reaches the callers that check it - the AI chain, the
+    //  control server - but the two file-drop doors ignore it, so a refused drop
+    //  used to be a drop that did nothing at all, with the reason sitting in a
+    //  value nobody read. lastImportMessage is the one place every kind of
+    //  caller already shares, and the status bar follows it, so a refusal that
+    //  is not silent costs nothing here and is the difference between "it did
+    //  not work" and "it did not work because the file is 54 seconds long".
+    auto refuse = [this] (juce::String reason)
+    {
+        lastImportOk = false;
+        lastImportMessage = reason;
+        return reason;
+    };
+
     if (vital == nullptr)
-        return "the engine is not ready";
+        return refuse ("the engine is not ready");
 
     vital::Sample* sample = vital->getSample();
     if (sample == nullptr)
-        return "this build has no sample oscillator";
+        return refuse ("this build has no sample oscillator");
+
+    //  Refused rather than folded onto the last row. Which rows exist is the
+    //  engine's, and the zone map is the only door that adds one - a caller
+    //  naming a zone it does not have is a caller working from a stale count,
+    //  and silently writing the wrong zone is the one outcome it cannot debug.
+    if (zoneIndex >= sample->zoneCount())
+        return refuse ("no zone " + juce::String (zoneIndex + 1) + " in this sample");
 
     if (! wav.existsAsFile())
-        return "the generated file is gone: " + wav.getFileName();
+        return refuse ("the generated file is gone: " + wav.getFileName());
 
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (wav));
     if (reader == nullptr)
-        return "could not read the generated audio";
+        return refuse ("could not read the generated audio");
 
-    // The cap the sample editor uses, for the same reason: a very long file
-    // would be resampled and copied on the message thread while the UI is
-    // frozen. A generated clip is seconds, so hitting this means something
-    // upstream misbehaved rather than that a user asked for a long file.
-    static constexpr int kMaxGeneratedSamples = 17640000;
-    const int length = (int) juce::jmin ((juce::int64) reader->lengthInSamples,
-                                         (juce::int64) kMaxGeneratedSamples);
+    //  The engine's own ceiling, in samples - and the reason this is a refusal
+    //  where it used to be a silent cut. Sample::setZoneSample clamps to 1764000
+    //  samples (40 s at 44.1k) and reports nothing; the fork's own note says the
+    //  interface "still cannot say it happened". What sat here instead was a
+    //  400 s entry ceiling, ten times the engine's, so anything longer arrived
+    //  as its own first 40 seconds with nothing said about the rest. A clip
+    //  whose tail is missing is a clip the user reports as "the end is gone",
+    //  and a clamp explains that at no point after it happens.
+    //
+    //  The clamp is on the sample *count*, not the seconds, so this compares
+    //  counts: a 96 kHz file reaches the ceiling three times sooner than the
+    //  44.1 kHz one this figure was picked for.
+    static constexpr juce::int64 kMaxZoneSamples = 1764000;
+
+    if (reader->lengthInSamples > kMaxZoneSamples)
+        return refuse ("longer than the sampler holds: " + juce::String (reader->lengthInSamples)
+                       + " samples / "
+                       + juce::String ((double) reader->lengthInSamples / reader->sampleRate, 1)
+                       + " s, the limit is " + juce::String (kMaxZoneSamples) + " samples");
+
+    const int length = (int) reader->lengthInSamples;
     if (length <= 0)
-        return "the generated audio is empty";
+        return refuse ("the generated audio is empty");
 
     juce::AudioBuffer<float> buffer ((int) juce::jmax (1u, reader->numChannels), length);
     reader->read (&buffer, 0, length, 0, true, true);
 
-    // The buffer swap spins until the audio thread has let go of the old one,
-    // which is the same hand-off a preset load relies on - and the same reason
-    // no extra lock is taken here.
-    if (buffer.getNumChannels() > 1)
-        sample->loadSample (buffer.getReadPointer (0), buffer.getReadPointer (1),
-                            length, (int) reader->sampleRate);
-    else
-        sample->loadSample (buffer.getReadPointer (0), length, (int) reader->sampleRate);
+    //  Where the clip goes. -1 is a plain load, and a plain load has always
+    //  meant zone 0: setZoneSample(0, ...) is exactly what loadSample forwarded
+    //  to, so that path is unchanged to the byte.
+    //
+    //  The hand-off is the same one too. setZoneSample publishes through the
+    //  same publishBank loadSample used, with the same "this is a new clip"
+    //  flag, so Sample::getVersion still moves and the editor's new-file branch
+    //  still fires. It also carries the selection to the zone it wrote, which is
+    //  what makes the reset below land on the clip that just arrived instead of
+    //  on whichever zone happened to be selected before it.
+    const int target = zoneIndex >= 0 ? zoneIndex : 0;
 
-    sample->setName (name.toStdString());
+    if (buffer.getNumChannels() > 1)
+        sample->setZoneSample (target, buffer.getReadPointer (0), buffer.getReadPointer (1),
+                               length, (int) reader->sampleRate);
+    else
+        sample->setZoneSample (target, buffer.getReadPointer (0),
+                               length, (int) reader->sampleRate);
+
+    //  The name goes on the zone, and on the sample only while the two are the
+    //  same thing. A one-zone sample *is* its clip, so the name strip has to
+    //  follow the drop or it keeps announcing the file that was there before. A
+    //  multisample's name is the kit: dropping a snare onto zone 2 must not
+    //  rename the kit "snare_take3". The rows of the zone map are where a zone
+    //  is named, and this is the same name arriving through its other door.
+    if (sample->zoneCount() <= 1)
+        sample->setName (name.toStdString());
+
+    sample->setZoneName (target, name.toStdString());
     // A different file is a different file, and the edit describes the one it
     // was made on. The edit now travels inside the sample (vital::Sample) so a
     // preset can carry a trim, which means a plain load has to clear it here:
@@ -2342,7 +2398,14 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
     setControlValue ("filter_1_on", 1.0f);
 
     lastImportOk = true;
-    lastImportMessage = "generated  " + wav.getFileNameWithoutExtension();
+    //  Which zone took the clip, but only when there is more than one to be
+    //  wrong about: a single-zone sample saying "zone 1" is noise on a line that
+    //  otherwise reads as the file's name, and it is the string the AI chain and
+    //  the control server have always reported.
+    lastImportMessage = sample->zoneCount() > 1
+                          ? "zone " + juce::String (target + 1) + "  "
+                              + wav.getFileNameWithoutExtension()
+                          : "generated  " + wav.getFileNameWithoutExtension();
     refreshGui();
     return {};
 }

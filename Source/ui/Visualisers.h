@@ -290,6 +290,12 @@ namespace osui
         // (SampleView::setZonesButtonVisible, below).
         std::function<void()> onZones;
 
+        // The zone list's way in: the [n/m] pill beside the name. Kept apart
+        // from onZones rather than folded into it, because "show me the key
+        // ranges" and "move me to another zone" are different questions and the
+        // map answers only the first.
+        std::function<void()> onZoneSlot;
+
         explicit WavetableBar (ostheme::ThemeColour accent) : accent_ (accent)
         {
             auto* prev = new Zone (*this, "<", false);
@@ -312,6 +318,18 @@ namespace osui
             zoneBtn->onClick = [this] { if (onZones) onZones(); };
             zones_.add (zoneBtn);
 
+            // Index 4, and last for the reason index 3 was last before it: every
+            // index below this one keeps meaning what it meant. The [n/m]
+            // counter used to be part of the name's own text, which made a click
+            // on it a click on "the sample list" - and the two things a sample
+            // page has to reach are "which clip" and "which zone of that clip",
+            // which one pill cannot be at the same time.
+            auto* slotBtn = new Zone (*this, juce::String(), true);
+            slotBtn->setTooltip ("Zone");
+            slotBtn->onClick = [this] { if (onZoneSlot) onZoneSlot(); };
+            zoneSlot_ = slotBtn;
+            zones_.add (slotBtn);
+
             for (auto* z : zones_)
             {
                 // The waveform underneath drags with the resize cursor; the
@@ -321,6 +339,7 @@ namespace osui
             }
 
             zones_[3]->setVisible (false);
+            zones_[4]->setVisible (false);
         }
 
         void setWavetableName (juce::String text)
@@ -357,6 +376,40 @@ namespace osui
             resized();
         }
 
+        //  The [n/m] pill, shown only while there is more than one zone to be
+        //  one of. Text and visibility arrive together because they are one
+        //  answer: the count is what makes the pill mean anything, and a pill
+        //  reading "[1/1]" is a control offering a choice of one.
+        void setZoneSlot (juce::String text, bool shouldShow)
+        {
+            if (zoneSlot_ == nullptr)
+                return;
+
+            if (text == zoneSlot_->text && shouldShow == zoneSlotVisible_)
+                return;
+
+            zoneSlot_->text = std::move (text);
+            zoneSlotVisible_ = shouldShow;
+            zoneSlot_->setVisible (shouldShow);
+            zoneSlot_->repaint();
+
+            //  The name pill was drawing into this width a moment ago, so the
+            //  layout has to be told the loan is over - without this the name
+            //  keeps the shorter bounds it was given while the slot was on and
+            //  the two part company the first time the count changes.
+            resized();
+        }
+
+        //  Where the slot sits inside this bar. Empty when it is not on screen,
+        //  which is also the honest answer to "where do I put the picker" - a
+        //  picker anchored to a rectangle that is not there has no anchor.
+        juce::Rectangle<int> zoneSlotBounds() const
+        {
+            return zoneSlot_ != nullptr && zoneSlot_->isVisible()
+                     ? zoneSlot_->getBounds()
+                     : juce::Rectangle<int>();
+        }
+
         void resized() override
         {
             auto r = getLocalBounds();
@@ -365,6 +418,8 @@ namespace osui
             if (zonesVisible_ && zones_.size() > 3)
                 zones_[3]->setBounds (r.removeFromRight (arrow));
             zones_[2]->setBounds (r.removeFromRight (arrow));
+            if (zoneSlotVisible_ && zoneSlot_ != nullptr)
+                zoneSlot_->setBounds (r.removeFromRight (kZoneSlotW));
             name_->setBounds (r.reduced (1, 0));
         }
 
@@ -375,9 +430,21 @@ namespace osui
         {
             if (moddrag::traceEnabled() && isShowing() && name_->isShowing())
                 moddrag::trace ("wtname  screen " + name_->getScreenBounds().toString());
+
+            //  The slot travels with the name for the same reason and by the
+            //  same door: the picker is anchored to it, so a test that cannot
+            //  find the slot cannot open the picker at all.
+            if (moddrag::traceEnabled() && isShowing()
+                && zoneSlot_ != nullptr && zoneSlot_->isShowing())
+                moddrag::trace ("wtzslot screen " + zoneSlot_->getScreenBounds().toString());
         }
 
     private:
+        //  Wide enough for the longest the counter gets - "[128/128]" is 9
+        //  characters at labelFont(10) - and no wider, because every pixel here
+        //  is a pixel the sample's name is not drawing into.
+        static constexpr int kZoneSlotW = 44;
+
         // One hit zone. The name draws as a pill so it reads as clickable; the
         // arrows are bare glyphs.
         struct Zone : public juce::Component, public juce::SettableTooltipClient
@@ -425,7 +492,9 @@ namespace osui
         ostheme::ThemeColour accent_;
         juce::OwnedArray<Zone> zones_;
         Zone* name_ = nullptr;
+        Zone* zoneSlot_ = nullptr;
         bool zonesVisible_ = false;
+        bool zoneSlotVisible_ = false;
     };
 
     // ---- O-3: the sentence field the table menu opens ----------------------
@@ -3549,6 +3618,198 @@ namespace osui
     }
 
     // ========================================================================
+    //  The zone list, opened from the bar's [n/m] pill.
+    //
+    //  Self-drawn, and for the reason spelled out at TtwtPrompt above: a menu
+    //  added to the desktop does not inherit the editor's LookAndFeel, so either
+    //  a juce::PopupMenu or a CallOutBox would come up in the stock V4 light skin
+    //  over a near-black panel. Being a child of the view also means it dies with
+    //  the view rather than outliving it.
+    //
+    //  It takes the mouse over the whole picture while it is open, which is the
+    //  point rather than a side effect: a click outside the list is how a popup
+    //  is dismissed, and a component that took only the list would let that same
+    //  click fall through to the waveform - where it would drop a file onto the
+    //  very sample the list was describing. Contrast ZoneRangeBar, which does the
+    //  opposite for the opposite reason: that one is permanent, so it has to give
+    //  every pixel it does not draw back to the keyboard underneath it.
+    // ========================================================================
+    class ZonePicker : public juce::Component
+    {
+    public:
+        struct Entry
+        {
+            juce::String name;
+            bool hasAudio = false;
+        };
+
+        explicit ZonePicker (ostheme::ThemeColour accent) : accent_ (accent)
+        {
+            setInterceptsMouseClicks (true, false);
+            setVisible (false);
+        }
+
+        //  The row that was picked. Never fired for the row that was already
+        //  current - selecting the zone you are already on is a write with
+        //  nothing to write, and it would close the list for no reason.
+        std::function<void (int)> onPick;
+
+        //  `anchor` is in this component's coordinates, which are the view's:
+        //  this covers the view, so the two agree by construction.
+        void open (juce::Rectangle<int> anchor, juce::Array<Entry> entries, int selected)
+        {
+            anchor_   = anchor;
+            entries_  = std::move (entries);
+            selected_ = juce::jlimit (0, juce::jmax (0, entries_.size() - 1), selected);
+            hover_    = -1;
+
+            setVisible (true);
+            toFront (false);
+            publishRows();
+            repaint();
+        }
+
+        void close() { setVisible (false); }
+        bool isOpen() const { return isVisible(); }
+
+    private:
+        static constexpr int kRowH  = 21;
+        static constexpr int kPad   = 5;
+        static constexpr int kWidth = 168;
+
+        juce::Rectangle<int> panelBounds() const
+        {
+            const int h = kPad * 2 + entries_.size() * kRowH;
+
+            //  Under the pill unless under the pill does not fit. A list whose
+            //  last rows are past the bottom of the picture is a list whose last
+            //  rows cannot be clicked, and flipping it above the pill is the
+            //  whole fix.
+            int y = anchor_.getBottom() + 3;
+            if (y + h > getHeight())
+                y = juce::jmax (0, anchor_.getY() - 3 - h);
+
+            int x = anchor_.getX();
+            if (x + kWidth > getWidth())
+                x = juce::jmax (0, getWidth() - kWidth);
+
+            return { x, y, kWidth, h };
+        }
+
+        juce::Rectangle<int> rowBounds (int i) const
+        {
+            const auto panel = panelBounds();
+            return { panel.getX() + kPad, panel.getY() + kPad + i * kRowH,
+                     kWidth - kPad * 2, kRowH };
+        }
+
+        int rowAt (juce::Point<int> p) const
+        {
+            for (int i = 0; i < entries_.size(); ++i)
+                if (rowBounds (i).contains (p))
+                    return i;
+
+            return -1;
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+
+            const auto panel = panelBounds().toFloat();
+            g.setColour (osui::kPageBg.withAlpha (0.97f));
+            g.fillRoundedRectangle (panel, 4.0f);
+            g.setColour (accent_.withAlpha (0.65f));
+            g.drawRoundedRectangle (panel.reduced (0.5f), 4.0f, 1.0f);
+
+            for (int i = 0; i < entries_.size(); ++i)
+            {
+                const bool current = (i == selected_);
+
+                if (current || i == hover_)
+                {
+                    g.setColour (accent_.withAlpha (current ? 0.22f : 0.12f));
+                    g.fillRoundedRectangle (rowBounds (i).toFloat(), 3.0f);
+                }
+
+                auto r = rowBounds (i).reduced (6, 0);
+
+                //  Numbered the way the pill counts, because the number is what
+                //  the user read - "[2/3]" and a list of three names with no
+                //  numbers would leave them counting rows themselves.
+                g.setColour (current ? osui::kHeadingText : osui::kBodyText);
+                g.setFont (osui::labelFont (10.5f));
+                g.drawText (juce::String (i + 1) + "   "
+                              + (entries_[i].name.isEmpty() ? juce::String ("(unnamed)")
+                                                            : entries_[i].name),
+                            r, juce::Justification::centredLeft, true);
+
+                //  Filled for a zone that holds audio, hollow for one that does
+                //  not - the same pair the zone map's rows use, so "this row is
+                //  empty" reads the same in both places. The answer comes from
+                //  the zone's sample length rather than a flag; see the note in
+                //  zonesFromEngine for why length is the fact and a flag is not.
+                const float cx = (float) r.getRight() - 7.0f;
+                const float cy = (float) r.getCentreY();
+                if (entries_[i].hasAudio)
+                {
+                    g.setColour (accent_);
+                    g.fillEllipse (cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+                }
+                else
+                {
+                    g.setColour (osui::kBodyText.withAlpha (0.35f));
+                    g.drawEllipse (cx - 3.0f, cy - 3.0f, 6.0f, 6.0f, 1.0f);
+                }
+            }
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const int row = rowAt (e.getPosition());
+            if (row == hover_)
+                return;
+
+            hover_ = row;
+            repaint();
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            const int row = rowAt (e.getPosition());
+
+            //  Hidden before the callback, not after: the callback reloads the
+            //  picture underneath, and a list still on screen while that happens
+            //  is a list describing a zone table that has already changed.
+            close();
+
+            if (row >= 0 && row != selected_ && onPick != nullptr)
+                onPick (row);
+        }
+
+        //  Rows in screen coordinates, because this is the thing a test has to
+        //  click and there is no other way to say where a row is.
+        void publishRows() const
+        {
+            if (! moddrag::traceEnabled() || ! isShowing())
+                return;
+
+            const auto origin = getScreenPosition();
+            moddrag::trace ("zonepicker panel " + (panelBounds() + origin).toString());
+
+            for (int i = 0; i < entries_.size(); ++i)
+                moddrag::trace ("zonepicker row " + juce::String (i) + " "
+                                + (rowBounds (i) + origin).toString());
+        }
+
+        ostheme::ThemeColour accent_;
+        juce::Array<Entry> entries_;
+        juce::Rectangle<int> anchor_;
+        int selected_ = 0;
+        int hover_ = -1;
+    };
+
+    // ========================================================================
     //  Loaded noise sample.
     //  The noise layer is a sample, not a wavetable, and a preset only names the
     //  file - so the useful facts are which file actually loaded, how long it is
@@ -3574,7 +3835,16 @@ namespace osui
             bar_.onNext = [this] { stepSample (1); };
             bar_.onBrowse = [this] { browseSamples(); };
             bar_.onZones = [this] { if (onZones) onZones(); };
+            bar_.onZoneSlot = [this] { openZonePicker(); };
             bar_.setZoneTooltips ("Previous sample", "Sample list", "Next sample");
+
+            //  A child rather than a desktop window, and invisible until the
+            //  pill is pressed - see the note above the class. Added last so it
+            //  is over the bar as well as over the picture: the pill that opened
+            //  it is inside the bar, and a list drawn under the thing that asked
+            //  for it reads as a rendering fault.
+            addChildComponent (picker_);
+            picker_.onPick = [this] (int index) { selectZone (index); };
 
             syncFromEngine();
         }
@@ -3691,6 +3961,30 @@ namespace osui
             return true;
         }
 
+        //  The list the [n/m] pill opens. Built from the same snapshot the bar's
+        //  counter and the zone map read (zones_), so the three cannot disagree
+        //  about how many rows there are or which one is current - a list built
+        //  by asking the engine again would be a fourth opinion on the same fact.
+        void openZonePicker()
+        {
+            const auto slot = bar_.zoneSlotBounds();
+            if (slot.isEmpty() || zones_.count() <= 1)
+                return;
+
+            juce::Array<ZonePicker::Entry> entries;
+            for (int i = 0; i < zones_.count(); ++i)
+            {
+                ZonePicker::Entry e;
+                e.name     = zones_.rows[(size_t) i].name;
+                e.hasAudio = zones_.rows[(size_t) i].hasSample;
+                entries.add (e);
+            }
+
+            //  The pill's rectangle is the bar's, and the picker covers the view,
+            //  so the bar's own offset is the whole conversion.
+            picker_.open (slot.translated (bar_.getX(), bar_.getY()), entries, zones_.selected);
+        }
+
         // What the picture is showing, which is also what the bake writes.
         const sampleedit::Edit& edit() const { return edit_; }
 
@@ -3743,6 +4037,12 @@ namespace osui
                 else
                     publishEditRects (true);
             }
+
+            //  The picker is the whole picture, because that is the area a click
+            //  outside the list has to be caught in - see the note on the class.
+            //  Sized here rather than when it opens so a resize while it is up
+            //  cannot leave part of the view outside it and clickable.
+            picker_.setBounds (getLocalBounds());
         }
 
         // The picture the waveform is drawn into: the plot minus the editor's own
@@ -4166,7 +4466,24 @@ namespace osui
 
         void loadSample (const juce::File& file)
         {
-            proc_.loadSampleFile (file, file.getFileNameWithoutExtension());
+            //  Into the zone the page is showing, not always into the first one.
+            //  Which zone that is has been a real choice since the strip could
+            //  be dragged: with two zones on screen and the second one selected,
+            //  a drop that landed on zone 0 put the file somewhere the page was
+            //  not looking - so the waveform did not change and the drop read as
+            //  having done nothing at all.
+            proc_.loadSampleFile (file, file.getFileNameWithoutExtension(), zoneSelected());
+        }
+
+        //  The engine's selection, asked for rather than mirrored. The view keeps
+        //  zones_ as a snapshot and refreshes it on the same tick syncFromEngine
+        //  runs, so reading the engine here is reading the same fact one refresh
+        //  earlier - and a mirrored copy is the thing that goes stale between a
+        //  click and the tick that follows it.
+        int zoneSelected() const
+        {
+            auto* sample = proc_.engine().getSample();
+            return sample != nullptr ? sample->selectedZone() : 0;
         }
 
         void stepSample (int direction)
@@ -4497,20 +4814,39 @@ namespace osui
             if (takeMode_)
             {
                 bar_.setName (takeName_.isEmpty() ? juce::String ("TAKE") : takeName_);
+                bar_.setZoneSlot (juce::String(), false);   // a take has no zone table
                 return;
             }
 
             if (shownName_.isEmpty() && shownLength_ <= 0)
             {
                 bar_.setName ("-");
+                bar_.setZoneSlot (juce::String(), false);
                 return;
             }
 
-            juce::String label = shownName_.isEmpty() ? juce::String ("SAMPLE") : shownName_;
-            if (zones_.count() > 1)
-                label << "  [" << juce::String (zones_.selected + 1)
-                      << "/" << juce::String (zones_.count()) << "]";
-            bar_.setName (label);
+            //  The counter is the pill's now, not the name's. It used to be
+            //  appended to the name here, which made the whole strip one button -
+            //  pressing "[2/3]" opened the sample list, because with one strip
+            //  there was nothing else it could be. They are two questions with
+            //  two answers: the name picks the clip, the pill beside it picks
+            //  which zone of that clip.
+            bar_.setName (shownName_.isEmpty() ? juce::String ("SAMPLE") : shownName_);
+
+            const int n = zones_.count();
+            const bool many = n > 1;
+
+            bar_.setZoneSlot (many ? "[" + juce::String (zones_.selected + 1) + "/"
+                                         + juce::String (n) + "]"
+                                   : juce::String(),
+                              many);
+
+            //  A picker left open across a zone removal would be a list offering
+            //  a row that no longer exists. Closing it is cheaper than renumbering
+            //  it under the pointer - and the count collapsing to one is exactly
+            //  the case where the pill it was anchored to has just been hidden.
+            if (picker_.isOpen() && (! many || bar_.zoneSlotBounds().isEmpty()))
+                picker_.close();
         }
 
         // Which zone is selected decides which edit Sample::getEdit returns, so
@@ -5153,6 +5489,12 @@ namespace osui
         float phase_ = 0.0f;         // the last tick's position: the trail's delta
         bool wasPlaying_ = false;
         WavetableBar bar_ { kAccentOsc.base };
+
+        // The list the bar's [n/m] pill opens. A child of this view, invisible
+        // until it is asked for - see the note above ZonePicker for why it is
+        // not a juce::PopupMenu, and why taking the whole picture while it is up
+        // is the behaviour rather than an accident.
+        ZonePicker picker_ { kAccentOsc.base };
 
         // ---- the editor's state ----------------------------------------------
         sampleedit::Edit edit_;
