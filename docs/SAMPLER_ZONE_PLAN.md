@@ -668,10 +668,48 @@ zoneoverlay resized zones=5 sel=0 bank=18  lo=0 hi=24 root=12 gain=0.00 audio=1 
 - **参数/控制口链路**：`×` 是绘制出来的矩形（不是 `Component`），不抢键盘焦点、不进参数表、不进 `ControlServer`（那 16 条命令本来就 zone 零命中）。
 - **计时器链路**：12Hz `resync` 拖动中站开，与关闭无关；`closeRect()` 不进 `publish()` 探针 ⇒ 探针输出格式不变。
 - **`zone_test`**：**不引用**标题几何（`plusRect`/`minusRect`/`kTitleH` 零命中）⇒ 引擎侧 57 项不受影响（本轮也不碰引擎）。
-- **构建链路**：`build-line.ps1:53` 会 `Get-Process ErraSynth | Stop-Process -Force` ⇒ 构建会杀掉当时开着的实例，构建前先自己收摊。
+- **构建链路**：`build-line.ps1:52` 原为 `Get-Process ErraSynth | Stop-Process -Force` ⇒ 构建会杀掉当时开着的**任何**同名实例，构建前先自己收摊。（**已在 §3.17 改成按路径清场**）
 - **git 链路**：工作树里有**别条线的未提交 WIP**（`site/*`、`Source/ui/FxPedals.h`、`Source/ui/ModuleTrain.h`、`docs/SKIN_TEXTURE_*`、`_ui_pid.txt` 等）⇒ 提交**只能 `git add Source/ui/SampleZoneOverlay.h`**，绝不能 `-A`。
 
-**仍未做**：① REC 页那个空回调的 `Z` 死按钮（→ §13 第 8 条，等 erra 选 A/B/C）；② "点空白处关闭"（× 已让退出有两条路，这条是可选的一行改动）。
+**仍未做**：① ~~REC 页那个空回调的 `Z` 死按钮~~（**已于 §3.17 按方案 A 修复**）；② "点空白处关闭"（× 已让退出有两条路，这条是可选的一行改动）。
+
+---
+
+### 3.17 ★ 按路径清场 + REC 的 `Z` 收口（2026-10-11 erra 拍板："三处 taskkill 改按路径" + "REC 选 A"）
+
+两条彼此独立的改动，同一次提交（`scripts/` + `tools/` + `Source/ui/`，**引擎零改动 ⇒ 补丁不重生成**）。
+
+#### (a) 三处「按名杀进程」→ 按路径
+
+**问题**：`taskkill /IM ErraSynth.exe /F` 按**镜像名**匹配，而本机同时存在两个同名不同来源的 exe：
+
+```
+D:/errasynth/ErraSynth.exe                                             <- 装机点（日常在用）
+<buildtree>/ErraSynth_artefacts/Release/Standalone/ErraSynth.exe       <- 构建产物
+```
+
+于是 ① 跑一次构建就把装机点上正在用的实例杀掉；② `_acceptance.py` / `_fxp_save_test.py` 一跑同样顺手干掉它。2026-10-11 实测：构建撞 `LNK1104`（同一构建树并发链接），且 `D:/errasynth` 的 exe 在 15:01:44 被换过、`INSTALLED.json` 台账却停在 14:46。
+
+| # | 文件 | 改动 |
+|---|---|---|
+| ① | `tools/erra_procs.py`（**新增**） | `erra_processes()` 借 PowerShell `Get-Process ErraSynth` 取 `(pid, Path)`；`kill_instances_of(exe)` **只杀路径等于 `exe` 的**，`Path` 读不到的一律放过。自带 CLI 自检（`python tools/erra_procs.py [exe]`） |
+| ② | `scripts/build-line.ps1:52` | `Get-Process ErraSynth \| Stop-Process -Force` → 只杀 `Path` 落在 `$BuildTree\ErraSynth_artefacts` 下的；**杀了谁/放过谁写进 `_build.txt`**（`stoplk:` 行，可留证） |
+| ③ | `scripts/_acceptance.py` | `kill_all()` → `kill_all(exe)`，内部走 `kill_instances_of`；两处调用点都在 `check_engine(exe, …)` 内，传 `exe`。**刻意不打印**（`--json` 模式 stdout 必须是纯 JSON）。文件头 ★ 段同步改写 |
+| ④ | `scripts/_fxp_save_test.py` | `launch()` 里的 `taskkill /IM` → `kill_instances_of(EXE)`；文件头补一段说明 |
+
+**为什么必须自己枚举路径**（两条现成的路都堵死）：`taskkill` **没有**按路径过滤的开关（只有 IMAGENAME / PID / SESSION / STATUS / WINDOWTITLE / MEMUSAGE）；实例发现卡片 `%APPDATA%/ErraSynth/instances/<pid>.json` 只记 `app`/`pid`/`port`，**不含 exe 路径**（而且从不清理陈旧卡片，实测堆了几百个）。
+
+**仍未做**：`tools/` 下另有 **10 处**同样的 `taskkill /F /IM ErraSynth.exe`（`explain_import.py`、`shoot_tabs.py`、`verify_bode_import.py`、`verify_import_report.py` ×2、`verify_preset_library.py`、`verify_rack.py`、`verify_samples_dir.py`、`verify_width.py`）——**本轮未动**（erra 只点了三处）。它们和 `erra_procs.py` 同目录，一行 `from erra_procs import kill_instances_of` 即可收口。→ §13 第 10 条
+
+#### (b) REC 页的 `Z` 死按钮：方案 A
+
+| # | 位置 | 改动 |
+|---|---|---|
+| ① | `Source/ui/Visualisers.h`（`SampleView` ctor） | **删掉** `bar_.setZonesVisible (true);` |
+| ② | `Source/ui/Visualisers.h`（`SampleView` public） | 新增转发 `void setZonesButtonVisible (bool)` → `bar_.setZonesVisible` |
+| ③ | `Source/ui/ErraSynthEditor.cpp`（SAMPLE 页） | `sampleView->setZonesButtonVisible (true);`（紧随 `onZones` 接线） |
+
+⇒ **默认哪都没有 Z，谁要谁打开**：SAMPLE 页显式开；REC 页什么都不用写就自然没有；`ModuleTrain.h:2431` 那条已失效的 SAMPLE 列同样安全。将来若有新宿主复用 `SampleView`，默认也不会再长出死按钮。
 
 ---
 
@@ -894,8 +932,9 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 | 5 | **M1 已知限制**：`round(bent_midi)` 查表 | 未做 | M2:给 `SampleSource` 加 `kNote` 输入接 `SynthVoiceHandler::note()`（要动 `kNumInputs` 枚举 + `SampleModule` + `ProducersModule` 接线，见 §3.6）。加了之后 `zone_test` 应同时加一条"滑音穿过边界不换 zone" |
 | 6 | `scripts/_zone_refs_check.py`（§4.5） | 待拍板（§10 之④） | 本文件行号会随上游同步漂移 |
 | 7 | **zone 表进预设**（整表序列化） | **明确划给 M3**（§7） | `stateToJson` / `jsonToState` 现在只写读**选中 zone 一个**。⇒ **M2 做完后，多 zone 在内存里能编辑、能发声、能测，但存不进预设**：保存再载入退回单 zone。这不是缺陷，是 §7 的分期（容器决策未定，落盘形态可后置）；但它决定"什么时候算真能用"。见 §3.14 末 |
-| 8 | **REC 页的 `Z` 死按钮**（M2b 回归） | 未修（等 erra 选 A/B/C） | `RecordingPage.h:115` 也造 `SampleView`，但该文件**全篇不给 `onZones` 赋值** ⇒ bar 右端的 `Z` 点了无事。根因：`bar_.setZonesVisible(true)` 写在 `SampleView` 的**构造函数**里，而 `SampleView` 被多处复用。**方案 A（推荐）**：把 opt-in 从 ctor 移到宿主（`SampleView` 加 `setZonesButtonVisible(bool)`，SAMPLE 页显式打开，默认关）⇒ REC 自然无 Z；**方案 B**：REC 也接 `onZones`（不推荐，语义不对）；**方案 C**：只记账。另见 §3.16 末 |
+| 8 | ~~**REC 页的 `Z` 死按钮**（M2b 回归）~~ | ✅ **已修（2026-10-11，erra 选 A）** | 根因：`bar_.setZonesVisible(true)` 写在 `SampleView` 的**构造函数**里，而 `SampleView` 被多处复用（`RecordingPage.h:115` 也造一个，但全篇不给 `onZones` 赋值 ⇒ `Z` 画出却点了无事）。**方案 A 已落地**：opt-in 从 ctor 移到宿主 —— `SampleView` 加 `setZonesButtonVisible(bool)`（默认关），SAMPLE 页显式打开 ⇒ REC 与 `ModuleTrain` 那条失效列自然无 Z。见 §3.17(b) |
 | 9 | **overlay「点空白处关闭」** | 未做（可选） | M2b 的 overlay 是准模态（铺满 `body_`、点带外 `mouseDown` 直接 `return`）。§3.16 加了 `×` 后退出已有两条路（ESC / ×），这条属可选的一行改动 |
+| 10 | **`tools/` 下 10 处按名杀进程** | 未做（本轮只做 erra 点的三处） | `explain_import.py` / `shoot_tabs.py` / `verify_bode_import.py` / `verify_import_report.py`×2 / `verify_preset_library.py` / `verify_rack.py` / `verify_samples_dir.py` / `verify_width.py` 都还是 `taskkill /F /IM ErraSynth.exe` ⇒ 同样会误杀 `D:/errasynth` 的实例。收口方式：`from erra_procs import kill_instances_of`（同目录）。见 §3.17(a) |
 
 **M1 状态：已完成（2026-10-11）；行为验证、零回归、`out` 语义均已完成（同日）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim / level / `out` 后淡出进音频，§3.13）+ G6 钳位修复；构建、三件套、补丁校验全绿；A2/A3/A4/A5/A7/A9/A10/A11/A12 由 `tools/zone_test` 实测通过（**32 项全绿**，§3.11 / §3.13）；**A1 由 `tools/zone_dump` 双构建逐字节差分通过 —— 34 case / 1,114,112 样本全等（§3.12；B+ 与 M2a 落地后各重跑一次仍全等）**。
 
@@ -903,8 +942,10 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 
 **M2b（zone 地图 overlay）状态：已完成（2026-10-11）。** `Source/ui/SampleZoneOverlay.h`（header-only、**无 GL**、**不进补丁**）+ bar 第四个按钮 `Z` + `ERRA_SYNTH_ZONE_EDIT=<n>` 可脚本化入口；三段式（表 / 键区图 / 根音键）；拖动只改本地快照、`mouseUp` 才写引擎，timer 在拖动中站开；`tools/zone_test` 复跑 **57 项全绿**（**本轮未动任何引擎文件**，补丁不重生成），截图与 probe 数字见 §3.15。**仍未做**（→ M2c）：数值输入框、auto-map、右键 `Split/Delete` 菜单、>16 zone 列表视图、拖文件到行。
 
-**M2b 补丁（关闭按钮）状态：已完成（2026-10-11）。** 标题带补上 `×`（最右一槽，`+`/`−` 各左移一槽）+ 居中提示改 `ESC / x closes`；`mouseDown` 里先判 `closeRect() → onClose()`。**只改 `Source/ui/SampleZoneOverlay.h` 一个文件（+21 −5）**，引擎零改动 ⇒ 补丁不重生成；`onClose` 本就是 `callAsync` 异步，从 `mouseDown` 调用安全。冲突面逐条见 §3.16。**REC 页的 `Z` 死按钮仍未修**（→ §13 第 8 条）。
+**M2b 补丁（关闭按钮）状态：已完成（2026-10-11）。** 标题带补上 `×`（最右一槽，`+`/`−` 各左移一槽）+ 居中提示改 `ESC / x closes`；`mouseDown` 里先判 `closeRect() → onClose()`。**只改 `Source/ui/SampleZoneOverlay.h` 一个文件（+21 −5）**，引擎零改动 ⇒ 补丁不重生成；`onClose` 本就是 `callAsync` 异步，从 `mouseDown` 调用安全。冲突面逐条见 §3.16。~~REC 页的 `Z` 死按钮仍未修~~ → **已于 §3.17(b) 按方案 A 修掉**。
+
+**清场链路（按路径）+ REC 的 `Z` 状态：已完成（2026-10-11）。** 见 §3.17。(a) `build-line.ps1` / `_acceptance.py` / `_fxp_save_test.py` 三处「按名杀」改成按**路径**杀，新增共享助手 `tools/erra_procs.py`；(b) `SampleView` 的 `Z` opt-in 从构造函数移到宿主，REC 页不再有死按钮。引擎零改动。
 
 ---
 
-*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14；M2b 的 zone 地图见 §3.15，其关闭按钮补丁见 §3.16**。*
+*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14；M2b 的 zone 地图见 §3.15，其关闭按钮补丁见 §3.16；按路径清场与 REC 的 `Z` 收口见 §3.17**。*

@@ -287,7 +287,7 @@ namespace osui
         // The zone map's way in. A fourth button, and hidden by default: the
         // bar is shared with the filter and wavetable pages, where a key-range
         // editor means nothing, so only the page that has zones turns it on
-        // (SampleView::setZonesVisible, below).
+        // (SampleView::setZonesButtonVisible, below).
         std::function<void()> onZones;
 
         explicit WavetableBar (ostheme::ThemeColour accent) : accent_ (accent)
@@ -3556,7 +3556,6 @@ namespace osui
             bar_.onNext = [this] { stepSample (1); };
             bar_.onBrowse = [this] { browseSamples(); };
             bar_.onZones = [this] { if (onZones) onZones(); };
-            bar_.setZonesVisible (true);
             bar_.setZoneTooltips ("Previous sample", "Sample list", "Next sample");
 
             syncFromEngine();
@@ -3566,6 +3565,17 @@ namespace osui
         // openZoneOverlay() - the view cannot own that overlay, because the
         // overlay fills the whole window and the editor is what fills it.
         std::function<void()> onZones;
+
+        // Whether the bar carries the Z button is the *host page's* call, not
+        // this view's. It used to be turned on unconditionally in the
+        // constructor, which is wrong the moment the view is reused: the REC
+        // page shows a recorded take and has no zone table behind it, so it
+        // inherited a button whose callback nobody had set - it drew, and
+        // clicking it did nothing. Default stays off; the SAMPLE page opts in.
+        void setZonesButtonVisible (bool shouldShow)
+        {
+            bar_.setZonesVisible (shouldShow);
+        }
 
         // ---- a recorded take instead of the engine's sample -----------------
         //  The REC page records the synth's own output and then wants the same

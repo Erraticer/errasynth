@@ -3824,6 +3824,10 @@ void ErraSynthEditor::buildPages()
         // because the overlay fills the window and only the editor owns that.
         auto sampleView = std::make_unique<osui::SampleView> (proc_);
         sampleView->onZones = [this] { openZoneOverlay(); };
+        // Opted in here rather than inside SampleView: the same view is also the
+        // REC page's take editor, which has no zone table behind it and must not
+        // grow a button with no callback. See SampleView::setZonesButtonVisible.
+        sampleView->setZonesButtonVisible (true);
         samplePanel.setHeaderView (std::move (sampleView),
                                    osui::metrics::kSamplePictureW,
                                    osui::ParamPanel::HeaderSide::Left);
