@@ -4183,7 +4183,7 @@
 +} // namespace vital
 --- a/src/synthesis/producers/sample_source.cpp
 +++ b/src/synthesis/producers/sample_source.cpp
-@@ -261,71 +261,296 @@
+@@ -261,71 +261,303 @@
          current_size = next_size;
        }
      }
@@ -4257,6 +4257,13 @@
 +    zone.play_start = std::max(0, std::min(start, length - kMinSize));
 +    zone.play_end = std::max(zone.play_start + kMinSize, std::min(end, length));
 +    zone.play_gain = zone.gain * utils::dbToMagnitude(zone.edit.level_db);
++
++    // docs/SAMPLER_ZONE_PLAN.md 3.13. Whether the edit cut anything, worked out
++    // from the clamped window rather than from the edit's own numbers, because
++    // the clamp is what the audio thread actually plays: `out = 0.9999` on a
++    // four-sample file rounds to the whole file, and a zone that plays the whole
++    // file is an uncut zone however it was typed.
++    zone.play_trimmed = zone.play_start > 0 || zone.play_end < length;
 +  }
 +
 +  void Sample::publishBank(std::unique_ptr<Bank> next, int select_zone, bool bump_version) {
@@ -4511,7 +4518,7 @@
      int length = data["length"];
      int sample_rate = data["sample_rate"];
  
-@@ -337,6 +562,13 @@
+@@ -337,6 +569,13 @@
      std::unique_ptr<mono_float[]> buffer = std::make_unique<mono_float[]>(length);
      utils::pcmToFloatData(buffer.get(), pcm_data.get(), length);
  
@@ -4525,7 +4532,14 @@
      if (data.count("samples_stereo")) {
        MemoryOutputStream decoded_stereo(length * sizeof(int16_t));
        std::string wave_data_stereo = data["samples_stereo"];
-@@ -364,25 +596,76 @@
+@@ -358,42 +597,110 @@
+     last_quantized_transpose_ = 0.0f;
+     sample_index_ = 0;
+     sample_fraction_ = 0.0f;
++    end_fade_ = 1.0f;
+ 
+     sample_ = std::make_shared<Sample>();
+     phase_output_ = std::make_shared<cr::Output>();
    }
  
    void SampleSource::process(int num_samples) {
@@ -4554,6 +4568,11 @@
 +    poly_float window_start = 0.0f;
 +    poly_float window_end = 0.0f;
 +    poly_float play_gain = 1.0f;
++    // OpenSynth fork patch. 1.0 where the key's zone was cut by its edit, 0.0
++    // where it was not: the lanes that fade at `out` are exactly these. A lane
++    // whose key no zone covers stays 0.0 - the silent buffer is one flat value
++    // and holding it is not a fault to repair (docs/SAMPLER_ZONE_PLAN.md 3.13).
++    poly_float zone_trimmed = 0.0f;
 +    poly_int zone_length;
 +    const Sample::SampleData* lane_data[poly_float::kSize];
 +
@@ -4574,6 +4593,7 @@
 +        window_start.set(i, (mono_float)(zone.play_start * (1 << Sample::kUpsampleTimes)));
 +        window_end.set(i, (mono_float)(zone.play_end * (1 << Sample::kUpsampleTimes)));
 +        play_gain.set(i, zone.play_gain);
++        zone_trimmed.set(i, zone.play_trimmed ? 1.0f : 0.0f);
 +      }
 +      else {
 +        // No zone covers this key. The window is the whole - all-zero - silent
@@ -4581,6 +4601,8 @@
 +        window_end.set(i, (mono_float)upsampled_length);
 +      }
 +    }
++
++    poly_mask trimmed_mask = poly_float::greaterThan(zone_trimmed, 0.0f);
 +
      poly_float input_midi = 0.0f;
      if (input(kKeytrack)->at(0)[0])
@@ -4606,8 +4628,11 @@
      poly_mask reset_mask = getResetMask(kReset);
      poly_float reset_offset = utils::toFloat(input(kReset)->source->trigger_offset);
      current_pan_amplitude = utils::maskLoad(current_pan_amplitude, pan_amplitude_, reset_mask);
-@@ -390,10 +673,15 @@
+     current_phase_inc = utils::maskLoad(current_phase_inc, phase_inc_, reset_mask);
      bounce_mask_ = bounce_mask_ & ~reset_mask;
++    // OpenSynth fork patch. A retrigger starts the fade over: the playhead is
++    // back at the head of the window, so `out` is a whole window away again.
++    end_fade_ = utils::maskLoad(end_fade_, poly_float(1.0f), reset_mask);
      reset_offset *= current_phase_inc;
      
 -    poly_float reset_value = -reset_offset;
@@ -4625,7 +4650,24 @@
        reset_value -= reset_offset;
      }
      
-@@ -415,20 +703,9 @@
+@@ -412,23 +719,26 @@
+     else
+       bounce_mask_ = 0;
+ 
++    // OpenSynth fork patch. A playhead parks at the window's right edge only
++    // when nothing turns it around: with loop on it wraps, with bounce on it
++    // mirrors, and in both cases it keeps moving and never comes to rest on one
++    // value. The fade answers "this window has ended", so it must not fire on a
++    // lane that merely wrapped - which is also why the mask is built here, once
++    // per block, rather than out of `done_mask` inside the loop.
++    poly_mask parking_mask = ~(loop_enabled_mask | bounce_enabled_mask);
++
++    // docs/SAMPLER_ZONE_PLAN.md 3.13. A length of time in output samples, not a
++    // number of sample points: the same zone transposed up an octave reads twice
++    // the points in the same time, and 5 ms should stay 5 ms.
++    int fade_samples = std::max(1, (int)std::lround(kEndFadeSeconds * getSampleRate()));
++    poly_float fade_step = 1.0f / (mono_float)fade_samples;
++
      const mono_float* audio_buffers[poly_float::kSize];
      poly_float phase_mult = 1.0f;
      for (int i = 0; i < poly_float::kSize; ++i) {
@@ -4649,7 +4691,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +715,19 @@
+@@ -438,14 +748,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -4672,7 +4714,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +737,13 @@
+@@ -455,8 +770,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -4687,7 +4729,20 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -469,13 +756,13 @@
+@@ -464,19 +784,38 @@
+       raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
+       VITAL_ASSERT(utils::isContained(raw_output[i]));
+ 
++      // OpenSynth fork patch. The window's own gain, applied to the raw read so
++      // that both places the sample is heard get it - the sample module's own
++      // output and the oscillator's sample input are the same read - and so that
++      // `play_gain` stays what it is, the edit's *level*. For a lane that is not
++      // fading this is a multiply by exactly 1.0f, which is why the no-regression
++      // dump (tools/zone_dump) is still byte-identical on the default edit.
++      raw_output[i] = raw_output[i] * end_fade_;
++
+       current_fraction += current_phase_inc;
+       poly_float increment = utils::floor(current_fraction);
        current_fraction -= increment;
  
        current_index += increment;
@@ -4702,9 +4757,21 @@
 +      current_index = utils::maskLoad(current_index, current_index - window_length, bounced_mask | loop_over_mask);
 +      current_index = utils::min(window_end, current_index);
        current_fraction = current_fraction & ~done_mask;
++
++      // OpenSynth fork patch. docs/SAMPLER_ZONE_PLAN.md 3.13. `done_mask` here
++      // means the playhead has reached the right edge; with neither loop nor
++      // bounce to turn it around it will sit there for the rest of the note.
++      // An uncut zone holds - the legacy behaviour - and a cut one steps its
++      // gain down, reaching exactly zero after kEndFadeSeconds. max() is what
++      // makes "reached zero" a floor rather than a sign flip: without it the
++      // gain would run past zero and the sample would come back inverted.
++      poly_mask parked = done_mask & trimmed_mask & parking_mask;
++      end_fade_ = utils::maskLoad(poly_float(1.0f),
++                                  utils::max(poly_float(0.0f), end_fade_ - fade_step), parked);
      }
  
-@@ -490,13 +777,22 @@
+     bounce_mask_ = current_bounce;
+@@ -490,13 +829,22 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);
@@ -4797,7 +4864,7 @@
        struct SampleData {
          SampleData(int l, int sr, bool s) : length(l), sample_rate(sr), stereo(s) { }
          
-@@ -44,7 +95,63 @@
+@@ -44,7 +95,73 @@
  
          JUCE_LEAK_DETECTOR(SampleData)
        };
@@ -4824,6 +4891,16 @@
 +        int play_start = 0;
 +        int play_end = 0;
 +        float play_gain = 1.0f;           // zone gain x dbToMagnitude(edit.level_db)
++
++        // OpenSynth fork patch. True when `in`/`out` actually cut something off,
++        // false for the default edit - and the difference is audible, which is
++        // why it is a precomputed field rather than a comparison in the sample
++        // loop. Uncut, a parked playhead holds its last value, and that is what
++        // the engine has done at the end of a file since before zones existed
++        // (the old `min(audio_length, index)`); cut, it fades out and stays
++        // silent, because a trimmed one-shot holding its last value is a
++        // sustained DC offset rather than a note (docs/SAMPLER_ZONE_PLAN.md 3.13).
++        bool play_trimmed = false;
 +      };
 +
 +      // OpenSynth fork patch. The zone table, the PCM it points at, and the key
@@ -4862,7 +4939,7 @@
        Sample();
  
        void loadSample(const mono_float* buffer, int size, int sample_rate);
-@@ -54,61 +161,105 @@
+@@ -54,61 +171,105 @@
        void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
        std::string getLastBrowsedFile() const { return last_browsed_file_; }
  
@@ -4922,9 +4999,8 @@
 +      static force_inline int mipIndex(const SampleData& data, mono_float delta) {
          int octaves = utils::ilog2(std::max<int>(delta, 1));
 -        return std::min(octaves, (int)active_audio_data_.load()->left_buffers.size() - 1);
-+        return std::min(octaves, (int)data.left_buffers.size() - 1);
-       }
- 
+-      }
+-
 -      force_inline const mono_float* getActiveLeftBuffer(int index) {
 -        VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->left_buffers.size());
 -
@@ -4935,8 +5011,9 @@
 -        VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->left_loop_buffers.size());
 -
 -        return active_audio_data_.load()->left_loop_buffers[index].get();
--      }
--
++        return std::min(octaves, (int)data.left_buffers.size() - 1);
+       }
+ 
 -      force_inline const mono_float* getActiveRightBuffer(int index) {
 -        if (active_audio_data_.load()->stereo) {
 -          VITAL_ASSERT(index >= 0 && index < active_audio_data_.load()->right_buffers.size());
@@ -5002,7 +5079,37 @@
  
        JUCE_LEAK_DETECTOR(Sample)
    };
-@@ -169,4 +320,3 @@
+@@ -122,6 +283,14 @@
+       static constexpr int kNumDownsampleTaps = 55;
+       static constexpr int kNumUpsampleTaps = 52;
+ 
++      // OpenSynth fork patch. How long a trimmed zone takes to fall silent once
++      // its playhead parks at `out` (docs/SAMPLER_ZONE_PLAN.md 3.13). Long
++      // enough that the stop is not a step and the filter after it is not
++      // excited, short enough to read as "the sample stopped". It is a length of
++      // time, not a number of sample points, so a zone transposed up an octave
++      // - which reads twice the points per millisecond - still fades in 5 ms.
++      static constexpr mono_float kEndFadeSeconds = 0.005f;
++
+       enum {
+         kReset,
+         kMidi,
+@@ -161,6 +330,14 @@
+       poly_float sample_fraction_;
+       poly_float phase_inc_;
+       poly_mask bounce_mask_;
++
++      // OpenSynth fork patch. Per lane, the gain a parked playhead is output at:
++      // 1.0 while the playhead is still moving (or the zone is uncut, which is
++      // every lane on the default edit), stepping to 0.0 over kEndFadeSeconds
++      // once a cut zone's playhead reaches `out`. State rather than arithmetic
++      // because the playhead is clamped at `out` - the index alone cannot say
++      // how long it has been sitting there.
++      poly_float end_fade_;
+       std::shared_ptr<cr::Output> phase_output_;
+       utils::RandomGenerator random_generator_;
+ 
+@@ -169,4 +346,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital

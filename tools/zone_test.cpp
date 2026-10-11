@@ -3,10 +3,15 @@
 //     powershell -NoProfile -ExecutionPolicy Bypass -File tools\zone_test.ps1
 //
 // This is the behavioural half of docs/SAMPLER_ZONE_PLAN.md section 3 - the
-// judgements A2/A3/A4/A5/A7/A9/A10/A11, which are questions about what comes out
+// judgements A2/A3/A4/A5/A7/A9/A10/A11/A12, which are questions about what comes out
 // of the engine rather than about whether it compiles. Section 13 recorded them
 // as owed, because M1 shipped with "it does not crash and nothing regressed" and
 // nothing that had actually listened to a zone.
+//
+// A12 is the last of them, and it is the question A9 left open: what a *cut*
+// zone does once its playhead reaches `out`. Section 3.13 answers it and A12
+// measures the answer - a short fade at a cut window, no fade at an uncut one,
+// and no fade at all while the playhead is still being turned around.
 //
 // ---------------------------------------------------------------------------
 // Why this drives SampleSource directly instead of a control-port script
@@ -357,40 +362,47 @@ void testTrimWindow() {
 
   // long enough to run past `out` and see what happens there
   const auto y = rig.note(60, 40, true, false);
-  const double lo = *std::min_element(y.begin(), y.end());
   const double hi = *std::max_element(y.begin(), y.end());
 
   // The zone's window is [round(0.25*8192), round(0.5*8192)] in sample points,
   // so the ramp - whose value *is* its position - must come out spanning them.
-  // The start has 128 samples of slack because the render begins at the head of
-  // the window and the first assertion is taken after the first block.
-  report(lo >= 0.25 - 0.01 && lo <= 0.25 + 0.03, "playback begins at `in`",
-         f1("first value seen = %.5f, `in` = 0.25", lo));
+  //
+  // The head is read off the first sample rather than off the smallest one in
+  // the render. The minimum was a shortcut that only worked while the output
+  // never went below the window's own value, and 3.13 ended that: the smallest
+  // sample of a cut zone is now the exact zero the fade lands on. The tolerance
+  // is the window's head plus the pyramid's few-sample offset.
+  report((double) y[0] >= 0.25 - 0.01 && (double) y[0] <= 0.25 + 0.03,
+         "playback begins at `in`",
+         f1("first sample = %.5f, `in` = 0.25", (double) y[0]));
   near(hi, 0.5, 0.02, "playback reaches `out` and stops");
   report(hi < 0.75, "it does not run past `out` into the rest of the file",
          f1("peak = %.5f, the file runs to 1.0", hi));
 
-  // Monotone, then flat: rising while the playhead moves, held once it parks.
-  // The hold is worth knowing about - with loop off the playhead is clamped to
-  // `out` and keeps reading that sample, so the zone holds its last value rather
-  // than falling silent. That is the same thing the engine did at the end of a
-  // file before zones existed (the old `min(audio_length, index)`), carried over
-  // to the window; whether "end" should mean silence is a question for M2.
+  // Monotone while the playhead moves, then a ramp down: for a cut zone `out` is
+  // an end rather than a hold. Past it the gain walks to zero over
+  // kEndFadeSeconds and the zone is silent from then on (docs/SAMPLER_ZONE_PLAN.md
+  // 3.13; A12 measures the ramp itself). Before 3.13 this held the last value -
+  // the same thing the engine has done at the end of a file since before zones
+  // existed, carried over to the window - and an *uncut* zone still does exactly
+  // that, which is what keeps the no-regression dump byte-identical.
   const size_t tail = y.size() - 256;
-  double flat = 0.0;
+  double tailPeak = 0.0;
   for (size_t i = tail; i < y.size(); ++i)
-    flat = std::max(flat, std::fabs((double) y[i] - hi));
-  report(flat < 1e-4, "it parks at `out` and holds",
-         f1("last 256 samples within %.2g of the peak", flat));
+    tailPeak = std::max(tailPeak, std::fabs((double) y[i]));
+  report(tailPeak == 0.0, "past `out` it is exactly silent",
+         f1("peak of the last 256 samples = %.10g", tailPeak));
 
   size_t firstPeak = 0;
   for (size_t i = 0; i < y.size(); ++i)
     if (std::fabs((double) y[i] - hi) < 1e-4) { firstPeak = i; break; }
-  double lowestAfter = hi;
-  for (size_t i = firstPeak; i < y.size(); ++i)
-    lowestAfter = std::min(lowestAfter, (double) y[i]);
-  report(lowestAfter > hi - 1e-3, "it never falls back to `in` (no wrap, loop is off)",
-         f1("lowest value after the peak = %.5f", lowestAfter));
+  // Nothing rises after the peak. The old failure this guarded against was a
+  // wrap back to `in` - a step up of about 0.25 - and the fade only descends.
+  double maxRise = 0.0;
+  for (size_t i = firstPeak + 1; i < y.size(); ++i)
+    maxRise = std::max(maxRise, (double) y[i] - (double) y[i - 1]);
+  report(maxRise < 1e-3, "it never jumps back up (no wrap, loop is off)",
+         f1("largest rise after the peak = %.6f", maxRise));
 
   // Whole file still reachable with the default edit - otherwise "the trim is
   // the window" would also be satisfied by a window that is always short.
@@ -401,6 +413,111 @@ void testTrimWindow() {
   fs->setZoneRoot(0, 60);
   const auto yAll = full.note(60, 80, true, false);
   near(peak(yAll), 1.0, 0.02, "the default edit still plays the whole file");
+}
+
+// ---------------------------------------------------------------------------
+// A12 - what a cut zone does once the playhead reaches `out` (3.13).
+// ---------------------------------------------------------------------------
+
+void testTrimFade() {
+  std::printf("\nA12 after `out`: a cut zone fades out, an uncut one still holds\n");
+
+  // A flat 0.5 rather than a ramp: with one value in the signal, "the playhead
+  // is holding it" and "the playhead has ended" are the whole of the
+  // measurement, and there is nothing else in the material to confuse them with.
+  std::vector<mono_float> flat(4096, 0.5f);
+
+  Sample::Edit cut;
+  cut.out = 0.25f;                     // window = [0, 1024) of a 4096-point file
+
+  // ---- uncut: the legacy hold, which 3.13 deliberately leaves alone ----
+  {
+    Rig rig;
+    Sample* s = rig.sample();
+    s->setZoneSample(0, flat.data(), (int) flat.size(), kRate);
+    s->setZoneRange(0, 0, 127);
+    s->setZoneRoot(0, 60);
+    // no setEdit: the default edit is the point of this half
+
+    const auto y = rig.note(60, 40, true, false);       // 5120 samples: past the file
+    double lo = 1e9, hi = -1e9;
+    for (size_t i = y.size() - 256; i < y.size(); ++i) {
+      lo = std::min(lo, (double) y[i]);
+      hi = std::max(hi, (double) y[i]);
+    }
+    report(hi - lo < 1e-6, "uncut: the parked playhead holds a flat value",
+           f1("spread over the last 256 samples = %.3g", hi - lo));
+    near(hi, 0.5, 1e-3, "uncut: and it holds the sample, not silence");
+  }
+
+  // ---- cut: the same playhead fades to nothing ----
+  {
+    Rig rig;
+    Sample* s = rig.sample();
+    s->setZoneSample(0, flat.data(), (int) flat.size(), kRate);
+    s->setZoneRange(0, 0, 127);
+    s->setZoneRoot(0, 60);
+    s->setEdit(cut);
+
+    const auto y = rig.note(60, 40, true, false);       // room for window, fade, tail
+    // Read the plateau out of the signal rather than assuming 0.5: everything
+    // below is measured against it, and a hard-coded 0.5 would make a panic
+    // ramp's own error look like a fade.
+    const double plateau = (double) y[800];             // inside the window, past the pan ramp
+    near(plateau, 0.5, 1e-3, "cut: the window itself is untouched");
+
+    // Where the value first leaves the plateau (the park at `out`) and the last
+    // sample that is not exactly zero. Both are found from the numbers, not from
+    // the arithmetic, because the read carries the pyramid's own small offset.
+    size_t park = y.size();
+    for (size_t i = 200; i < y.size(); ++i)
+      if ((double) y[i] < plateau - 1e-3) { park = i; break; }
+    size_t last_non_zero = 0;
+    for (size_t i = y.size(); i-- > 0;)
+      if (y[i] != 0.0f) { last_non_zero = i; break; }
+
+    near((double) park, 1024.0, 8.0, "cut: the playhead parks at `out`");
+
+    // A ramp, not a step. This is the part that matters: a cut zone that jumped
+    // straight to zero would satisfy "silent" and be the click this was for.
+    const size_t mid = park + (last_non_zero - park) / 2;
+    near((double) y[mid], 0.25, 0.05, "cut: past `out` it ramps down, not steps");
+
+    double max_rise = 0.0;
+    for (size_t i = park + 1; i <= last_non_zero; ++i)
+      max_rise = std::max(max_rise, (double) y[i] - (double) y[i - 1]);
+    report(max_rise < 1e-3, "cut: it only ever descends",
+           f1("largest rise inside the fade = %.6f", max_rise));
+
+    const double fade_ms = 1000.0 * (double) (last_non_zero - park + 1) / kRate;
+    report(fade_ms > 4.0 && fade_ms < 6.0, "cut: and it takes the 5 ms it claims",
+           f1("plateau to silence = %.2f ms (kEndFadeSeconds = 5)", fade_ms));
+
+    // Exactly zero, not "small": end_fade_ floors at 0.0 rather than being
+    // allowed to run negative, which would bring the sample back inverted.
+    double tail_peak = 0.0;
+    for (size_t i = y.size() - 256; i < y.size(); ++i)
+      tail_peak = std::max(tail_peak, (double) std::fabs(y[i]));
+    report(tail_peak == 0.0, "cut: and then it is exactly silent",
+           f1("peak of the last 256 samples = %.10g", tail_peak));
+  }
+
+  // ---- loop on: the playhead is turned around, so there is no end to fade at ----
+  {
+    Rig rig;
+    Sample* s = rig.sample();
+    s->setZoneSample(0, flat.data(), (int) flat.size(), kRate);
+    s->setZoneRange(0, 0, 127);
+    s->setZoneRoot(0, 60);
+    s->setEdit(cut);
+
+    const auto y = rig.note(60, 40, true, true);        // loop on
+    double tail_peak = 0.0;
+    for (size_t i = y.size() - 256; i < y.size(); ++i)
+      tail_peak = std::max(tail_peak, (double) std::fabs(y[i]));
+    report(tail_peak > 0.4, "looped: the cut window repeats instead of fading away",
+           f1("peak of the last 256 samples = %.4f", tail_peak));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -496,6 +613,7 @@ int main() {
   testInZoneTranspose();
   testSilentGap();
   testTrimWindow();
+  testTrimFade();
   testLevel();
   testZoneIsolation();
 
