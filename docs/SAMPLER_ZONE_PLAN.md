@@ -18,6 +18,7 @@
 | 分几期 | **M1 引擎管道 → M2 zone 编辑 overlay → M3 容器/格式** |
 | Edit 怎么办 | **每 zone 一份**（必须），且 **`trim` + `level` 进音频**（方案 C，运行期播放窗，不烘焙）—— 两者都并入 M1，见 §2.5 / §3.7 |
 | 第一版不做什么 | 力度层、循环点(G2)、zone 级 FX、**重叠区**、round robin、预设格式改动 |
+| 现在的验证状态 | **零回归（A1）已过位对位差分** —— 34 case / 1,114,112 样本 / 4,456,448 字节全等（§3.12）；**A2–A11 行为已过实测** —— 23 项全绿（§3.11）。M1 的判据现在**全部**有实测数字，不再有"只验了不崩"的项 |
 
 ---
 
@@ -366,7 +367,7 @@ Source/ControlServer_Analyze.cpp:52-54
 
 ⇒ 要真做 A1，得先有一个渲染出口（把那个 render 挪到 worker 线程，或加一个 offline 渲染的 test target）。**这是 M1 之后欠着的一笔账**，记在 §13。
 
-> **2026-10-11 更正**：上面这段写的时候假定 "渲染出口 ⇒ 就能对拍"。**不成立** —— 引擎本身不是位精的（同一份二进制重复渲染就有 6 dB / 42.6 Hz 的散布），所以"各渲一次、差值 < −120 dBFS"这条判据**对同一个构建也会失败**。A1 的正确形式是**双构建逐字节差分**，而 `tools/zone_test` 已经把那条路铺好了。详见 §3.11 之二与 §13 第 1 条。
+> **2026-10-11 更正**：上面这段写的时候假定 "渲染出口 ⇒ 就能对拍"。**不成立** —— 引擎本身不是位精的（同一份二进制重复渲染就有 6 dB / 42.6 Hz 的散布），所以"各渲一次、差值 < −120 dBFS"这条判据**对同一个构建也会失败**。A1 的正确形式是**双构建逐字节差分**，而 `tools/zone_test` 已经把那条路铺好了。详见 §3.11 之二与 §13 第 1 条。**已完成（2026-10-11）—— 结果与做法见 §3.12。**
 
 **已经验过的（自动，全绿）**
 
@@ -428,7 +429,84 @@ A3/A5 是**逐位精确**的（`220.5 / 441 / 110.25 / 208.124 / 247.503` 与 `2
 **两条要上报的（不是失败，是行为事实）**
 
 1. ★ **`out` 处是"停住并保持"，不是静音。** loop 关时 `current_index` 被 `min(window_end, …)` 钳住、`loop_over_mask = 0` ⇒ 播放头**停在 `out` 并持续读那一点**（直流保持）。这与改动前"文件末尾 `min(audio_length, index)`"的行为**同构**，是继承来的、不是 zone 引入的。但对"裁剪"这个语义来说，`out` 之后该是静音还是保持，**需要 erra 定**。测试里这条是显式断言（`parks at out and holds`），所以将来改它会有回声。
-2. ★ **A1 的原判据按字面不可能达成。** 原文写"同一 wav + 同一 MIDI，改动前后各渲一次，差值 < −120 dBFS"。但引擎**本身不是位精的**（同一份二进制重复渲染就有 6 dB 散布）⇒ 这个比较**对同一个构建也会失败**。A1 的正确形式是**双构建位对位差分**：把 pre-M1 的 `sample_source.{h,cpp}` 编成第二个可执行文件，同一个 driver 各渲一遍，逐字节比。这个 infra 现在**已经有了**（同一个 driver + 另一组 `-I`/库），所以 A1 从"得先造一条渲染出口"变成"再写一个 exe"。见 §13 第 1 条。
+2. ★ **A1 的原判据按字面不可能达成。** 原文写"同一 wav + 同一 MIDI，改动前后各渲一次，差值 < −120 dBFS"。但引擎**本身不是位精的**（同一份二进制重复渲染就有 6 dB 散布）⇒ 这个比较**对同一个构建也会失败**。A1 的正确形式是**双构建位对位差分**：把 pre-M1 的 `sample_source.{h,cpp}` 编成第二个可执行文件，同一个 driver 各渲一遍，逐字节比。这个 infra 现在**已经有了**（同一个 driver + 另一组 `-I`/库），所以 A1 从"得先造一条渲染出口"变成"再写一个 exe"。见 §13 第 1 条。**→ 已于 2026-10-11 做完并通过，见 §3.12。**
+
+---
+
+### 3.12 ★★ A1 零回归：双构建逐字节差分（2026-10-11 完成）
+
+§13 第 1 条欠的最后一笔账。**结论：通过 —— 34 个 case / 1,114,112 个样本 / 4,456,448 字节，两侧 SHA-256 完全相同。**
+
+**做法：把"唯一变量"隔离到一个 TU**
+
+zone 这件事只碰 `sample_source.{h,cpp}` 一个编译单元，树里其余文件一字未改。所以要问"音频变了吗"，正确做法不是把整个引擎编两遍（几分钟，还会挤掉 `C:\osb` 那份别的线正在用的构建），而是：
+
+| | 新版侧 | 旧版侧 |
+|---|---|---|
+| `sample_source.cpp` 来自 | `D:\vital`（现行） | `_zt_scratch\old-engine`（改动前） |
+| 其余引擎代码 | `C:\osb` 里**同一批** `.lib` | 同一批（同一个文件，逐字节） |
+| driver | `tools/zone_dump.cpp` | 同一个 |
+| 宏 / 包含路径 | 同一组 | 同一组，只有**引擎头根**不同 |
+
+旧版侧不是"手抄一份来猜"，是 `scripts/setup-vital.sh` 自己的办法跑一遍旧补丁：
+
+```
+git show 8fb8457^:patches/vital-errasynth.patch > old.patch
+mkdir _zt_scratch\old-engine && cp -r ..\vital-src\src _zt_scratch\old-engine\src
+(cd _zt_scratch\old-engine && patch -p1 < old.patch)
+```
+
+`8fb8457` 就是引入 zone 的那次提交，它的父提交就是 zone 之前的引擎。脚本在旧树缺失时**拒绝运行**，不会把新树和自己比。
+
+**这一步为什么成立（不是"应该没事"，是查过的）**
+
+"新头 + 旧对象"会读出错误偏移，所以必须证明树里没有别的 TU 能看出两个 `Sample` 的区别：
+
+| 问题 | 答案 | 证据 |
+|---|---|---|
+| `SampleSource` 自己的布局变了吗 | **没变** | 两个 `sample_source.h` 做 diff，`class SampleSource` 段**一行增删都没有**（变的只有它内部的 `Sample`） |
+| `Sample` 布局变了，谁看得见 | 只有 `sample_source.cpp` 自己 | `Sample` 是堆分配（`std::shared_ptr<Sample> sample_`），跨 TU 只传指针；全树调用 `Sample` 非内联方法的只有 `synth_base.cpp:312` 的 `init()`，签名未变 |
+| 库里的 TU 有没有"用新头内联访问 `Sample` 成员"的 | **没有 —— 它们根本没被链接进来** | 两侧 `/MAP` 里引擎侧 obj 只有 6 个：`sample_source.obj`（我们编的）、`processor.cpp.obj`、`processor_router.cpp.obj`、`utils.cpp.obj`、`value.cpp.obj`、`feedback.cpp.obj`。会 include `sample_source.h` 的 `load_save.obj` / `synth_base.obj` / `sample_module.obj` / `sample_viewer.obj` **一个都不在** |
+| 库里的 `sample_source.obj` 会不会被拉进来撞车 | 不会 | 拉进来必然 `LNK2005` 重复定义。链接 `exit=0` |
+
+一条正面旁证：两个 `sample_source.obj` 是 **1,651,260 vs 1,426,151 字节**，两个 exe 是 **765,440 vs 753,664** —— 确实是两份不同的代码被链了进去，不是同一个文件编了两遍。
+
+**覆盖了什么**
+
+固定输入、无宿主、无声卡、不加载预设；每个 case 独立 load + 一次 note-on（reset 只在第一块触发，所以音不会带上一个 case 的尾巴）。34 个 case 把旧引擎**能做的路径**都走了一遍：
+
+mono 220.5 / 630 Hz × 键 60/40/72/0/127；keytrack 开与关；loop 开与关；bounce；斜坡采样；transpose ±12 / ±7 / −0.5；tune ±50 / 1200 cents；transpose quantize 1 / 2；短缓冲 300 / 64 / 8 点（loop 开与关各一，专门压**文件末尾**那条边）；立体声 × pan 0 / −1 / +1 / −0.5。
+
+`random_phase` **刻意留在 0**：它取自 `utils::RandomGenerator`，种子不是这条契约的一部分，一个会因无关原因失败的 case 比没有更糟。
+
+**结果**
+
+| | |
+|---|---|
+| 新版 | 4,456,448 B，SHA-256 `9E0D1197…79F24B` |
+| 旧版 | 4,456,448 B，SHA-256 `9E0D1197…79F24B` |
+| 逐字节比较 | **无差异** |
+
+⇒ §3.10 里那张"逐行代数等价"的表，现在有了**位级**的实测背书：默认单 zone 的引擎与改动前输出**同一串 float**。
+
+**这个"通过"自己也做了阴性对照**（否则"恒真"的嫌疑洗不掉）
+
+| 对照 | 做法 | 期望 | 实测 |
+|---|---|---|---|
+| 比较器有分辨力吗 | 人为篡改新版 bin 的**一个 bit**（offset 500000） | FAIL 且定位 | FAIL：报 `sample 125000` → case `mono/tone220.5 key=0`，两侧 `−0.5439709 / −0.5439708`（差 1 ULP） |
+| 端到端能抓到引擎差异吗 | 在旧引擎里把输出乘 `1.0000001f`（一行），重编 | FAIL 且定位 | FAIL：**33/34** 个 case 指纹变化，首个差异在 offset 12（第 1 个 case 的第 3 个样本） |
+
+第二条里唯一**没有**变化的 case 是 `stereo pan=+1.0` —— 左声道恒为 0，乘任何因子还是 0。这不是漏网，是**物理上必然不变**，也从侧面说明指纹是按 case 独立算的。对照做完后污染已还原（`diff` 与 patch 还原结果逐字节一致），复验回到 PASS。
+
+**怎么跑**
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\zone_dump.ps1 -Side new
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\zone_dump.ps1 -Side old
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\zone_compare.ps1
+```
+
+产物落 `tools\_zt_out\`（gitignore）；阴性对照的原始输出存 `_zt_out\zone_compare_negative_control.txt`。
 
 ---
 
@@ -514,7 +592,7 @@ void selectZone(int)                      // 决定 current_data_ / UI 显示
 
 | # | 判据 | 怎么验 |
 |---|---|---|
-| **A1** | **零回归**：默认单 zone 下，输出与改动前**逐样本一致** | **双构建位对位差分**：pre-M1 与 M1 各编一个 exe，同一 driver 各渲一遍，**逐字节**比。原写的"各渲一次、差值 < −120 dBFS"**不可达**——引擎非位精（§3.11 之二） |
+| **A1** | **零回归**：默认单 zone 下，输出与改动前**逐样本一致** | **双构建位对位差分**：pre-M1 与 M1 各编一个 exe，同一 driver 各渲一遍，**逐字节**比（✅ **已过 2026-10-11：34 case / 1,114,112 样本 / 4,456,448 字节全等，两侧 SHA-256 一致 —— 见 §3.12**）。原写的"各渲一次、差值 < −120 dBFS"**不可达**——引擎非位精（§3.11 之二） |
 | **A2** | **管子通**：2 个 zone（低音区 / 高音区），弹 **C2 与 C6 命中不同采样** | 两段明显不同的采样；输出可辨（频谱质心 或 时长） |
 | **A3** | **根音正确**：zone `root = 48`，弹 48 时输出音高 = 采样**原音高**（不升不降） | 对拍：直接播该采样 vs 经 sampler 弹 48 |
 | **A4** | **空档静音**：键区留空档，弹空档键 → 输出 **-inf** | 不是回落到 zone 0 |
@@ -633,15 +711,15 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 
 | # | 欠什么 | 状态 | 怎么还 |
 |---|---|---|---|
-| 1 | **A1 的位对位差分** | **未做**（infra 已就绪） | 判据已改写（§3）：不是"渲一次对拍"，是**双构建逐字节比**。pre-M1 的 `sample_source.{h,cpp}` 有备份（`_zt_scratch/vital-sample-20261011-1110/`），也可以从 `git show 7fbfa8b:patches/vital-errasynth.patch` 反推。driver 就是 `tools/zone_test.cpp` 的那套 `Rig`，只保留新旧共有的 API（`loadSample` / `getEdit` / `setEdit`） |
+| 1 | ~~A1 的位对位差分~~ | ✅ **已完成（2026-10-11）** | `tools/zone_dump.{cpp,ps1}` + `tools/zone_compare.ps1`。旧版侧由 `git show 8fb8457^:patches/vital-errasynth.patch` 打进 `..\vital-src` 快照得到（落 `_zt_scratch\old-engine`）；两侧各自内嵌自己的 `sample_source.cpp`，链接 `C:\osb` **同一批**库。**34 case / 1,114,112 样本 / 4,456,448 字节逐字节相同**，SHA-256 两侧一致，另做两道阴性对照。数字、ABI 论证与跑法见 §3.12 |
 | 2 | ~~A2/A3/A4/A5/A7/A9/A10/A11 的行为验证~~ | ✅ **已完成（2026-10-11）** | `tools/zone_test.{cpp,ps1}`，**23 项全绿**，数字见 §3.11。不需要 M2 的 overlay：zone API 已在引擎里，直接驱动 `SampleSource` 即可 |
 | 3 | ★ **`out` 之后是保持还是静音** | **待 erra 定** | 现在 loop 关时播放头钳在 `out` 并**直流保持**（继承自改动前"文件末尾"的行为）。若"裁剪"应意味着静音，改法是 loop 关且越过 `window_end` 时把 `raw_output` 写零。测试已把现状写成断言，改了会有回声（§3.11） |
 | 4 | **钳位的界面提示**（G6 后半） | 未做 | M2：采样页 caption 显示"已截断到 40s" |
 | 5 | **M1 已知限制**：`round(bent_midi)` 查表 | 未做 | M2:给 `SampleSource` 加 `kNote` 输入接 `SynthVoiceHandler::note()`（要动 `kNumInputs` 枚举 + `SampleModule` + `ProducersModule` 接线，见 §3.6）。加了之后 `zone_test` 应同时加一条"滑音穿过边界不换 zone" |
 | 6 | `scripts/_zone_refs_check.py`（§4.5） | 待拍板（§10 之④） | 本文件行号会随上游同步漂移 |
 
-**M1 状态：已完成（2026-10-11）；行为验证亦已完成（同日）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim/level 进音频）+ G6 钳位修复；构建、三件套、补丁校验全绿；A2/A3/A4/A5/A7/A9/A10/A11 由 `tools/zone_test` 实测通过。分项见 §3.10 与 §3.11。
+**M1 状态：已完成（2026-10-11）；行为验证与零回归亦均已完成（同日）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim/level 进音频）+ G6 钳位修复；构建、三件套、补丁校验全绿；A2/A3/A4/A5/A7/A9/A10/A11 由 `tools/zone_test` 实测通过（§3.11）；**A1 由 `tools/zone_dump` 双构建逐字节差分通过 —— 34 case / 1,114,112 样本全等（§3.12）**。分项见 §3.10 / §3.11 / §3.12。
 
 ---
 
-*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10。*
+*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12。*

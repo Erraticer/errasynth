@@ -45,9 +45,11 @@
 // ---------------------------------------------------------------------------
 //
 // A1 (the numeric no-regression: identical output before and after the zone
-// change) is not in this file. See section 13 - it needs the pre-M1 engine built
-// beside this one and the two output streams diffed, which is a second
-// executable rather than another case in this one.
+// change) is not in this file. It became tools/zone_dump.cpp +
+// tools/zone_compare.ps1 once it was done (2026-10-11): the pre-zone engine is
+// compiled from the same driver into a second executable and the two PCM streams
+// are diffed byte for byte. It passed - 34 cases, 1,114,112 samples, no
+// differing byte. See docs/SAMPLER_ZONE_PLAN.md 3.12 for what it found.
 
 #include "sample_source.h"
 #include "common.h"
