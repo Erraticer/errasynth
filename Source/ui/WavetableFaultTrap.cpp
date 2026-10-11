@@ -1,9 +1,18 @@
 // PROBE - see WavetableFaultTrap.h. No JUCE here on purpose; that is the point
 // of the file. Delete it with the rest of the probe.
-
-#include <windows.h>
+//
+// Windows only, and unavoidably so: the facility this wraps is structured
+// exception handling (`__try` / `__except`), an MSVC extension with no clang
+// equivalent.  On macOS the guard is simply absent - erraWtRunGuarded calls
+// straight through and always reports success - which is the honest answer,
+// because a fault that would have been caught here is a crash there.  The
+// header needs no branch: it names no Windows type.
 
 #include "WavetableFaultTrap.h"
+
+#if defined(_WIN32)
+
+#include <windows.h>
 
 namespace
 {
@@ -56,3 +65,15 @@ bool erraWtRunGuarded (void (*fn) (void*), void* context, ErraWtFault* out)
 
     return true;
 }
+
+#else   // macOS / Linux - no SEH, so there is nothing to catch with
+
+bool erraWtRunGuarded (void (*fn) (void*), void* context, ErraWtFault* out)
+{
+    (void) out;
+    if (fn != nullptr)
+        fn (context);
+    return true;
+}
+
+#endif

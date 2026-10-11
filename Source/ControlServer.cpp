@@ -28,16 +28,23 @@ using Json = nlohmann::json;
 // Win32 entry point we need instead.
 #if JUCE_WINDOWS
 extern "C" __declspec (dllimport) unsigned long __stdcall GetCurrentProcessId();
+#else
+ #include <unistd.h>
 #endif
 
 namespace errasynth_control
 {
+    // The pid is what makes the discovery file per-instance, so a constant here
+    // is not cosmetic: every instance on the machine would publish and read the
+    // same file, and a standalone beside a DAW - or two plugins in one host -
+    // would answer each other's lookups.  Returning 0 was that bug waiting for a
+    // macOS build to happen.
     int currentProcessId()
     {
     #if JUCE_WINDOWS
         return (int) GetCurrentProcessId();
     #else
-        return 0;
+        return (int) ::getpid();
     #endif
     }
 

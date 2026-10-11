@@ -7,6 +7,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+#if ! JUCE_WINDOWS
+ #include <unistd.h>        // getpid(); see currentProcessId() further down
+#endif
 #include "PluginProcessor.h"
 #include "ErraSynthTheme.h"
 
@@ -76,12 +79,15 @@ namespace moddrag
     extern "C" __declspec (dllimport) unsigned long __stdcall GetCurrentProcessId();
     #endif
 
+    // Never 0. The pid is in the file name precisely so two instances cannot
+    // interleave into one log (see the note above); a constant would collapse
+    // that separation and blend both windows' rectangles into the same file.
     inline int currentProcessId()
     {
     #if JUCE_WINDOWS
         return (int) GetCurrentProcessId();
     #else
-        return 0;
+        return (int) ::getpid();
     #endif
     }
 

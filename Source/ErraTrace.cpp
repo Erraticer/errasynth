@@ -1,5 +1,5 @@
 // ============================================================================
-//  ErraTrace.cpp - the Win32 half of the teardown trace.
+//  ErraTrace.cpp - the platform half of the teardown trace.
 //
 //  Its own translation unit for one reason, and the tree already pays for it
 //  twice (see PluginProcessor.cpp:40 and SapiSpeech.cpp): <windows.h> defines
@@ -9,10 +9,20 @@
 //  build with C2513/C2059/C2872 - so <windows.h> lives here, behind an opaque
 //  pair of declarations, and never in ErraTrace.h.
 //
+//  Windows and macOS do not get the same probe, and that is deliberate.  Both
+//  get the narration - one flushed line per teardown step, which is what names
+//  the step that never returned, and that answer is the same question on either
+//  platform.  Only Windows gets the thread table: answering "is the blocked
+//  thread spinning, or waiting on a lock?" needs CreateToolhelp32Snapshot and
+//  GetThreadTimes, and there is no cheap equivalent worth writing for a platform
+//  that has never shown the freeze the table was built to explain.
+//
 //  See the header for what the two files this writes are for.
 // ============================================================================
 
 #include "ErraTrace.h"
+
+#if defined(_WIN32)
 
 #ifndef WIN32_LEAN_AND_MEAN
  #define WIN32_LEAN_AND_MEAN
@@ -358,3 +368,133 @@ namespace erratrace
         // stall, and the watchdog names it.
     }
 }
+
+#else   // macOS / Linux - the narration, without the thread table
+
+// What survives off Windows is the half that carries the answer: one flushed
+// line per teardown step, so the freeze leaves the last completed step on disk
+// and the step after it is the one that blocked.  The thread table above does
+// not, for the reason given in this file's header comment.
+//
+// The log directory moves because %APPDATA% does not exist here:
+//   macOS  ~/Library/Logs/ErraSynth/
+//   other  ~/.local/state/ErraSynth/
+// It is created on demand; if that fails the trace is silently off, which is the
+// same failure mode openLog() already had on Windows when %APPDATA% was unset.
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <string>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <thread>
+#include <unistd.h>
+
+namespace erratrace
+{
+    namespace
+    {
+        unsigned long long nowMs()
+        {
+            using namespace std::chrono;
+            return (unsigned long long) duration_cast<milliseconds>(
+                       steady_clock::now().time_since_epoch()).count();
+        }
+
+        // Only ever used to tell threads apart in the log, so the standard
+        // library's own id is enough and no platform thread call is needed.
+        unsigned long currentThreadId()
+        {
+            return (unsigned long) std::hash<std::thread::id> {} (std::this_thread::get_id());
+        }
+
+        unsigned long currentProcessId()
+        {
+            return (unsigned long) ::getpid();
+        }
+
+        bool enabled()
+        {
+            static const bool on = []
+            {
+                const char* v = std::getenv ("ERRA_SHUTDOWN_TRACE");
+                return v == nullptr || *v != '0';
+            }();
+            return on;
+        }
+
+        unsigned long long& epoch()
+        {
+            static unsigned long long t0 = 0;
+            return t0;
+        }
+
+        unsigned long long& previous()
+        {
+            static unsigned long long prev = 0;
+            return prev;
+        }
+
+        std::FILE* openLog (const char* name)
+        {
+            const char* home = std::getenv ("HOME");
+            if (home == nullptr || *home == '\0')
+                return nullptr;
+
+#if defined(__APPLE__)
+            const char* sub = "/Library/Logs/ErraSynth";
+#else
+            const char* sub = "/.local/state/ErraSynth";
+#endif
+            const std::string dir = std::string (home) + sub;
+            ::mkdir (dir.c_str(), 0755);   // EEXIST is the common case and fine
+
+            char path[1024];
+            std::snprintf (path, sizeof path, "%s/%s%lu.log",
+                           dir.c_str(), name, currentProcessId());
+            return std::fopen (path, "a");
+        }
+
+        void stampHeader (std::FILE* f, const char* what, bool started)
+        {
+            const unsigned long long t = nowMs();
+            if (epoch() == 0)
+                epoch() = t;
+
+            const unsigned long long prev = previous();
+            previous() = t;
+
+            std::fprintf (f, "t=+%6llums  dt=+%5llums  tid %-6lu  %s%s\n",
+                          t - epoch(),
+                          prev == 0 ? 0ULL : t - prev,
+                          currentThreadId(),
+                          what,
+                          started ? " ..." : "");
+            std::fclose (f);        // flushed by fclose: a freeze keeps it
+        }
+    }
+
+    void line (const char* what)
+    {
+        if (! enabled() || what == nullptr)
+            return;
+
+        if (std::FILE* f = openLog ("shutdown_trace_"))
+            stampHeader (f, what, false);
+    }
+
+    void begin (const char* what)
+    {
+        if (! enabled() || what == nullptr)
+            return;
+
+        if (std::FILE* f = openLog ("shutdown_trace_"))
+            stampHeader (f, what, true);
+        // No watchdog here, so an unmatched begin() is only visible as a last
+        // line ending in "...".  Still worth writing: it dates the step.
+    }
+}
+
+#endif

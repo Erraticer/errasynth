@@ -43,6 +43,10 @@
  #include <windows.h>
 #endif
 
+#if JUCE_MAC
+ #include <dlfcn.h>     // dladdr - which file is this code in (erraSynthFactoryModulesDir)
+#endif
+
 // ================= VitalEngine =================
 VitalEngine::VitalEngine (ErraSynthAudioProcessor& owner) : owner_ (owner) {}
 
@@ -1306,6 +1310,21 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
                            .getParentDirectory()
                            .getChildFile ("Modules");
         }
+#elif JUCE_MAC
+        // dladdr is the macOS answer to GetModuleHandleEx: hand it an address
+        // inside a module and it reports the file that address came from.  Same
+        // address used as on Windows - this function's own.
+        //
+        // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so the
+        // Modules folder resolves to Contents/MacOS/Modules: the binary's
+        // neighbour, which is exactly what the Windows branch above finds and
+        // what pack-release.sh has to copy the factory modules into.
+        Dl_info info {};
+        if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryModulesDir), &info) != 0
+            && info.dli_fname != nullptr)
+            return juce::File (juce::String (info.dli_fname))
+                       .getParentDirectory()
+                       .getChildFile ("Modules");
 #endif
         return juce::File();
     }();
