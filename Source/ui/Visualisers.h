@@ -3397,13 +3397,13 @@ namespace osui
     //  conversion somewhere else is how the picture and the file start
     //  disagreeing, which is the one thing SampleEdit.h was written to prevent.
     // ========================================================================
-    inline osui::sampleedit::Edit editFromEngine (const vital::Sample* sample)
+    //  The seven numbers, engine-side, in one place. Two callers below differ
+    //  only in which zone they aim at, and a copy of this mapping next to each
+    //  is exactly the "two copies of the same mapping" this file exists to
+    //  prevent.
+    inline osui::sampleedit::Edit fromEngineEdit (const vital::Sample::Edit& edit)
     {
         osui::sampleedit::Edit out;
-        if (sample == nullptr)
-            return out;
-
-        const auto& edit = sample->getEdit();
         out.in       = edit.in;
         out.out      = edit.out;
         out.fadeIn   = edit.fade_in;
@@ -3414,11 +3414,8 @@ namespace osui
         return out;
     }
 
-    inline void editToEngine (vital::Sample* sample, const osui::sampleedit::Edit& e)
+    inline vital::Sample::Edit toEngineEdit (const osui::sampleedit::Edit& e)
     {
-        if (sample == nullptr)
-            return;
-
         vital::Sample::Edit edit;
         edit.in       = e.in;
         edit.out      = e.out;
@@ -3427,7 +3424,81 @@ namespace osui
         edit.level_db = e.levelDb;
         edit.curve_in  = e.curveIn;
         edit.curve_out = e.curveOut;
-        sample->setEdit (edit);
+        return edit;
+    }
+
+    //  The *selected* zone's edit - the one the editor is showing a picture of.
+    inline osui::sampleedit::Edit editFromEngine (const vital::Sample* sample)
+    {
+        if (sample == nullptr)
+            return {};
+        return fromEngineEdit (sample->getEdit());
+    }
+
+    inline void editToEngine (vital::Sample* sample, const osui::sampleedit::Edit& e)
+    {
+        if (sample == nullptr)
+            return;
+        sample->setEdit (toEngineEdit (e));
+    }
+
+    //  The same write aimed at one named row. The editor's list can change the
+    //  trim of a zone it has not selected, and routing that through setEdit
+    //  would mean moving the selection first - which scrolls the table under the
+    //  mouse. See Sample::setZoneEdit.
+    inline void zoneEditToEngine (vital::Sample* sample, int index,
+                                  const osui::sampleedit::Edit& e)
+    {
+        if (sample == nullptr)
+            return;
+        sample->setZoneEdit (index, toEngineEdit (e));
+    }
+
+    // ========================================================================
+    //  The zone table, in and out of the engine.
+    //
+    //  Read-only, and a snapshot rather than a view: the engine replaces the
+    //  whole table on every change, so a handle into it describes a table that
+    //  has already been swapped away. Writes go through the engine's own
+    //  setters (Sample::addZone / setZoneRange / setZoneRoot / setZoneGain /
+    //  setZoneName / setZoneEdit), one call each, rather than through an edit of
+    //  this struct - the engine is the one that has to keep the key map and the
+    //  play windows consistent with the table, and a table edited here would be
+    //  a second opinion about that.
+    // ========================================================================
+    inline osui::sampleedit::ZoneTable zonesFromEngine (const vital::Sample* sample)
+    {
+        osui::sampleedit::ZoneTable table;
+        if (sample == nullptr)
+            return table;
+
+        table.selected = sample->selectedZone();
+        const int n = sample->zoneCount();
+        table.rows.reserve ((size_t) juce::jmax (0, n));
+
+        for (int i = 0; i < n; ++i)
+        {
+            const vital::Sample::Zone& z = sample->zone (i);
+            osui::sampleedit::ZoneRow r;
+            r.name     = juce::String (z.name);
+            r.lowKey   = z.low_key;
+            r.highKey  = z.high_key;
+            r.root     = z.root;
+            r.gain     = z.gain > 0.0f
+                       ? juce::Decibels::gainToDecibels (z.gain)
+                       : osui::sampleedit::kMinDb;
+            r.edit     = fromEngineEdit (z.edit);
+
+            // "Has audio" is asked of the sample's length rather than of a flag:
+            // addZone gives a new row the shared silent buffer, which is a valid
+            // pointer at a length of nothing, so length is the difference
+            // between "silent because empty" and "silent because quiet".
+            r.pcmLength = sample->zoneSampleLength (i);
+            r.pcmRate   = sample->zoneSampleRate (i);
+            r.hasSample = r.pcmLength > 0;
+            table.rows.push_back (std::move (r));
+        }
+        return table;
     }
 
     // ========================================================================
@@ -3489,7 +3560,7 @@ namespace osui
             buildPeaks (pcm_.buffer, 0);
             boost_.clear();
             resized();                     // the bar's visibility depends on the mode
-            bar_.setName (name);
+            refreshBarName();
             refreshCaption();
             publishEditRects (true);
             repaint();
@@ -3524,6 +3595,36 @@ namespace osui
         }
 
         bool hasTake() const { return takeMode_ && pcm_.ok(); }
+
+        // ---- the zone list, for the page that shows one ----------------------
+        //  A snapshot, not a view into the engine: every zone edit replaces the
+        //  whole table (vital::Sample::Bank; docs/SAMPLER_ZONE_PLAN.md 3.9), so
+        //  a live handle would describe a table that has already been swapped
+        //  away. Rebuilt on the periodic sync - see the members at the bottom of
+        //  this class for when.
+        const sampleedit::ZoneTable& zoneTable() const { return zones_; }
+
+        //  Move the engine's selection. False when there is no such zone, so a
+        //  caller learns "no zone 3" from the return value rather than by reading
+        //  zoneTable() first and reasoning about a race that does not exist here
+        //  - both are message-thread facts, like the selection itself.
+        bool selectZone (int index)
+        {
+            auto* sample = proc_.engine().getSample();
+            if (sample == nullptr || index < 0 || index >= sample->zoneCount())
+                return false;
+
+            sample->selectZone (index);
+            // Which zone is selected is what decides which edit the engine hands
+            // back (Sample::getEdit reads the selected zone), so the picture has
+            // to follow in this same call: getVersion() does not move for a
+            // selection change, and syncFromEngine's "a new sample" branch is
+            // otherwise the only thing that pulls the edit again.
+            pullEditFromEngine();
+            syncFromEngine();
+            repaint();
+            return true;
+        }
 
         // What the picture is showing, which is also what the bake writes.
         const sampleedit::Edit& edit() const { return edit_; }
@@ -3660,12 +3761,23 @@ namespace osui
                     sampleVersion_ = version;
                     pcmPath_ = path;
                     pcm_ = sampleedit::Pcm();
+                    pullEditFromEngine();
+                }
 
-                    const auto fromEngine = editFromEngine (sample);
-                    if (sampleedit::describe (fromEngine) != sampleedit::describe (edit_))
+                // The zone table, on the same tick and for a different reason: a
+                // table change - a row added, removed, a boundary dragged - moves
+                // neither the version nor the path, so it needs its own cheap
+                // test to be noticed at all. See Sample::getBankVersion.
+                if (sample != nullptr)
+                {
+                    const int bankVersion = sample->getBankVersion();
+                    const int selected = sample->selectedZone();
+                    if (bankVersion != zonesBankVersion_ || selected != zonesSelected_)
                     {
-                        edit_ = fromEngine;
-                        refreshCaption();
+                        zones_ = zonesFromEngine (sample);
+                        zonesBankVersion_ = bankVersion;
+                        zonesSelected_ = selected;
+                        refreshBarName();   // the strip counts the zones it is one of
                     }
                 }
                 // The bar's zones too. WaveView has published its own since the
@@ -3707,11 +3819,11 @@ namespace osui
             if (name.isEmpty() && length <= 0)
             {
                 setCaption ("NO SAMPLE");
-                bar_.setName ("-");
+                refreshBarName();       // "-", the same strip an empty slot showed before
             }
             else
             {
-                bar_.setName (name.isEmpty() ? juce::String ("SAMPLE") : name);
+                refreshBarName();
                 refreshCaption();
             }
 
@@ -4312,6 +4424,48 @@ namespace osui
             setCaption (text);
         }
 
+        // The strip's label. The zone suffix appears only when there is more
+        // than one zone, which is what keeps a one-zone picture - the default,
+        // and every preset saved before zones - labelled exactly as it was.
+        void refreshBarName()
+        {
+            if (takeMode_)
+            {
+                bar_.setName (takeName_.isEmpty() ? juce::String ("TAKE") : takeName_);
+                return;
+            }
+
+            if (shownName_.isEmpty() && shownLength_ <= 0)
+            {
+                bar_.setName ("-");
+                return;
+            }
+
+            juce::String label = shownName_.isEmpty() ? juce::String ("SAMPLE") : shownName_;
+            if (zones_.count() > 1)
+                label << "  [" << juce::String (zones_.selected + 1)
+                      << "/" << juce::String (zones_.count()) << "]";
+            bar_.setName (label);
+        }
+
+        // Which zone is selected decides which edit Sample::getEdit returns, so
+        // the two have to move together. Reached from the "a new sample" branch
+        // of syncFromEngine and from selectZone - the latter changes neither the
+        // version nor the path, because moving the selection is not loading a
+        // sample and the branch above would never fire for it.
+        void pullEditFromEngine()
+        {
+            const auto fromEngine = editFromEngine (proc_.engine().getSample());
+            if (sampleedit::describe (fromEngine) == sampleedit::describe (edit_))
+                return;
+
+            edit_ = fromEngine;
+            // A different zone is a different file, so the decoded pcm_ - which
+            // describes the file this edit is about - is about the wrong audio.
+            pcm_ = sampleedit::Pcm();
+            refreshCaption();
+        }
+
         void editChanged()
         {
             // The edit is part of the preset, so every gesture writes it back
@@ -4858,6 +5012,14 @@ namespace osui
         sampleedit::Edit edit_;
         sampleedit::Pcm  pcm_;          // decoded on the first gesture, not before
         juce::String pcmPath_;          // which file the edit and pcm_ describe
+        // The zone table as of the last sync. A snapshot - see zonesFromEngine -
+        // rebuilt only when one of the two things that can change it has: the
+        // engine republished the table, or the selection moved. Both are cheap
+        // integers, which is the point: the rebuild is a handful of strings and
+        // would be wasted on the many ticks where nothing about the table moved.
+        sampleedit::ZoneTable zones_;
+        int zonesBankVersion_ = -1;
+        int zonesSelected_ = -1;
         // The sample's own load counter at the last sync: a preset load replaces
         // the audio without naming a file, which is the case a path cannot see.
         int sampleVersion_ = -1;

@@ -4183,7 +4183,7 @@
 +} // namespace vital
 --- a/src/synthesis/producers/sample_source.cpp
 +++ b/src/synthesis/producers/sample_source.cpp
-@@ -261,71 +261,303 @@
+@@ -261,71 +261,337 @@
          current_size = next_size;
        }
      }
@@ -4295,6 +4295,7 @@
 +    current_data_ = bank_->data[selected_zone_].get();
 +    if (bump_version)
 +      ++version_;                     // OpenSynth fork patch: see getVersion()
++    ++bank_version_;                  // OpenSynth fork patch: see getBankVersion()
 +    while (active_bank_.load())
 +      std::this_thread::yield();      // Wait for audio thread to finish using old_data.
 +  }
@@ -4313,6 +4314,18 @@
 +    std::unique_ptr<Bank> next = cloneBank();
 +    next->zones[selected_zone_].edit = edit;
 +    // Deliberately no version bump - see getVersion() in the header.
++    publishBank(std::move(next), selected_zone_, false);
++  }
++
++  void Sample::setZoneEdit(int index, const Edit& edit) {
++    if (index < 0 || index >= zoneCount())
++      return;
++
++    std::unique_ptr<Bank> next = cloneBank();
++    next->zones[index].edit = edit;
++    // selected_zone_, not index: changing a row's trim is not the same gesture as
++    // moving to that row, and an editor that had to select a zone before typing
++    // into its cell would scroll the table under the user on every keystroke.
 +    publishBank(std::move(next), selected_zone_, false);
 +  }
 +
@@ -4361,6 +4374,27 @@
 +  void Sample::rebuildKeyMap() {
 +    std::unique_ptr<Bank> next = cloneBank();
 +    publishBank(std::move(next), selected_zone_, false);
++  }
++
++  // The shared silent buffer is what publishBank gives a zone that has no file,
++  // so being that pointer is the same fact as having no audio - and it is the
++  // fact, not a flag, that stays true through a preset load or a setZoneSample.
++  int Sample::zoneSampleLength(int index) const {
++    if (index < 0 || index >= (int)bank_->data.size())
++      return 0;
++    const SampleData* data = bank_->data[index].get();
++    if (data == nullptr || data == bank_->silent.get())
++      return 0;
++    return data->length;
++  }
++
++  int Sample::zoneSampleRate(int index) const {
++    if (index < 0 || index >= (int)bank_->data.size())
++      return 0;
++    const SampleData* data = bank_->data[index].get();
++    if (data == nullptr || data == bank_->silent.get())
++      return 0;
++    return data->sample_rate;
 +  }
 +
    void Sample::loadSample(const mono_float* buffer, int size, int sample_rate) {
@@ -4518,7 +4552,7 @@
      int length = data["length"];
      int sample_rate = data["sample_rate"];
  
-@@ -337,6 +569,13 @@
+@@ -337,6 +603,13 @@
      std::unique_ptr<mono_float[]> buffer = std::make_unique<mono_float[]>(length);
      utils::pcmToFloatData(buffer.get(), pcm_data.get(), length);
  
@@ -4532,7 +4566,7 @@
      if (data.count("samples_stereo")) {
        MemoryOutputStream decoded_stereo(length * sizeof(int16_t));
        std::string wave_data_stereo = data["samples_stereo"];
-@@ -358,42 +597,110 @@
+@@ -358,42 +631,110 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -4650,7 +4684,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +719,26 @@
+@@ -412,23 +753,26 @@
      else
        bounce_mask_ = 0;
  
@@ -4691,7 +4725,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +748,19 @@
+@@ -438,14 +782,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -4714,7 +4748,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +770,13 @@
+@@ -455,8 +804,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -4729,7 +4763,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +784,38 @@
+@@ -464,19 +818,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -4771,7 +4805,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,13 +829,22 @@
+@@ -490,13 +863,22 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);
@@ -4939,7 +4973,7 @@
        Sample();
  
        void loadSample(const mono_float* buffer, int size, int sample_rate);
-@@ -54,61 +171,105 @@
+@@ -54,61 +171,134 @@
        void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
        std::string getLastBrowsedFile() const { return last_browsed_file_; }
  
@@ -4952,12 +4986,30 @@
 +      const Edit& getEdit() const { return bank_->zones[selected_zone_].edit; }
 +      void setEdit(const Edit& edit);
 +
++      // OpenSynth fork patch. The same write, aimed at one named zone rather
++      // than at whatever is selected. The zone table is editable zone by zone,
++      // so an editor that changes the trim of a row the user is not "in" must
++      // not have to move the selection to do it - that would make "which zone am
++      // I editing" and "which zone did I just change" the same question, and the
++      // table would jump under the mouse. Message thread only, same COW path as
++      // setEdit, and it leaves selected_zone_ alone
++      // (docs/SAMPLER_ZONE_PLAN.md 3.14).
++      void setZoneEdit(int index, const Edit& edit);
++
 +      // OpenSynth fork patch. The zone table, message thread only. Every setter
 +      // republishes the bank; see Bank above for why it cannot be an in-place
 +      // write.
 +      int zoneCount() const { return (int)bank_->zones.size(); }
 +      const Zone& zone(int index) const { return bank_->zones[index]; }
 +      int selectedZone() const { return selected_zone_; }
++
++      // OpenSynth fork patch. The PCM a zone points at, for an editor that has
++      // to draw "this row has no audio yet". Both return 0 for a zone added but
++      // not yet given a file: publishBank hands such a zone the shared silent
++      // buffer, which is a valid pointer at a length of nothing, so the length
++      // is what separates "silent because empty" from "silent because quiet".
++      int zoneSampleLength(int index) const;
++      int zoneSampleRate(int index) const;
 +      void selectZone(int index);
 +      int addZone(const Zone& zone);                 // silent until setZoneSample
 +      void removeZone(int index);
@@ -4979,6 +5031,16 @@
 +      // decide whether to drop the waveform it already decoded, and a dragged
 +      // handle is not a new sample.
 +      int getVersion() const { return version_; }
++
++      // OpenSynth fork patch. Bumped by every republish of the zone table -
++      // including the ones getVersion() deliberately ignores. The two answer
++      // different questions and conflating them costs either way: getVersion()
++      // is "is this the same *sample*" (a new file, a preset load), this is "is
++      // this the same *table*" (any edit at all). An editor that used getVersion
++      // for both would leave the zone list showing a gain that was changed a
++      // second ago, because setZoneGain does not bump it; one that used this for
++      // both would rebuild the decoded waveform on every dragged handle.
++      int getBankVersion() const { return bank_version_; }
 +
        force_inline int originalLength() const { return current_data_->length; }
        force_inline int upsampleLength() { return originalLength() * (1 << kUpsampleTimes); }
@@ -5071,6 +5133,7 @@
 -      std::atomic<SampleData*> active_audio_data_;
 -      std::unique_ptr<SampleData> data_;
 +      int version_ = 0;                    // OpenSynth fork patch
++      int bank_version_ = 0;               // OpenSynth fork patch: see getBankVersion()
 +      SampleData* current_data_;           // the selected zone's PCM; message thread only
 +      Bank* current_bank_;                 // published to active_bank_ by markUsed()
 +      std::atomic<Bank*> active_bank_;
@@ -5079,7 +5142,7 @@
  
        JUCE_LEAK_DETECTOR(Sample)
    };
-@@ -122,6 +283,14 @@
+@@ -122,6 +312,14 @@
        static constexpr int kNumDownsampleTaps = 55;
        static constexpr int kNumUpsampleTaps = 52;
  
@@ -5094,7 +5157,7 @@
        enum {
          kReset,
          kMidi,
-@@ -161,6 +330,14 @@
+@@ -161,6 +359,14 @@
        poly_float sample_fraction_;
        poly_float phase_inc_;
        poly_mask bounce_mask_;
@@ -5109,7 +5172,7 @@
        std::shared_ptr<cr::Output> phase_output_;
        utils::RandomGenerator random_generator_;
  
-@@ -169,4 +346,3 @@
+@@ -169,4 +375,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital

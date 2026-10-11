@@ -566,6 +566,38 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\zone_compare.ps1
 
 ---
 
+### 3.14 ★ M2a「通路」实做记录（2026-10-11 完成）：zone 表的读写口
+
+**动机**：M1 之后 zone 在引擎里是活的，但**没有出口**。`SampleSource` 的 public 面只有 `getSample()`（返回 `Sample*`），而 UI 侧的桥 `editFromEngine` / `editToEngine`（`Visualisers.h`）是**单 zone** 的——读的写的都是"选中 zone 的 edit"。结果：**软件里造不出第二个 zone**，M1 的行为全靠 `tools/zone_test` 直接驱动 C++ 对象测出来。
+
+**先纠正我在开工前的一次误判**：§4.6 列的那组 API（`addZone` / `removeZone` / `setZoneRange` / `setZoneRoot` / `setZoneGain` / `setZoneName` / `setZoneSample`）**M1 就已经全部写在 `vital::Sample` 上了**（`sample_source.h` 的 zone 表段）。我最初那次 `grep` 把它们排除在 `producers/sample_source` 之外，于是误以为"引擎侧整个要做"。**实际缺口只有四处**：
+
+| # | 缺口 | 落在哪 |
+|---|---|---|
+| 1 | `setEdit` 只作用于 `selected_zone_`，改非选中行没有入口 | 引擎 |
+| 2 | UI 没有 zone 表的读取类型，也没有翻译函数 | UI |
+| 3 | UI 没有"表变没变"的廉价判据（`getVersion()` 特意不覆盖 zone 属性改动） | 引擎 + UI |
+| 4 | 那组 setter **从未被调用过**（M1 的测试只驱动 `process()`） | 测试 |
+
+**逐条怎么补的**：
+
+1. **`Sample::setZoneEdit(int index, const Edit&)`** —— 走同一条 `cloneBank` → `publishBank` COW 路径，且**不改 `selected_zone_`**。理由：在列表里改一行的 trim，不该等于"移动到那一行"；否则输入一个数字就会让表格在鼠标底下滚动。
+2. **`osui::sampleedit::ZoneRow` / `ZoneTable`**（`Source/ui/SampleEdit.h`）—— **快照，不是视图**。引擎每次改动都整体替换 Bank（§3.9），所以活指针描述的是"已经不存在的那张表"。刻意**不含 `play_start` / `play_end`**：那是引擎从同一份 `Edit` 派生、给音频线程读的数，UI 侧再存一份就是本文件开头警告的"同一个映射的两个副本"。UI 要画一个 zone 的窗口，用自己那份 `Edit` 跑一遍 `kept()` 即可。另配 `describe(const ZoneTable&)`，与 `describe(const Edit&)` 同址——trace 里能直接看出"我建的表和我拿回的表不是同一张"。
+3. **`Sample::getBankVersion()`**（新计数器，`publishBank` 无条件递增）—— `getVersion()` 回答"**样本**变没变"（新文件、载入预设），并特意不被 `setZoneGain` 这类 setter 递增；UI 的 zone 表要的却是"**表**变没变"。两者混用，要么每次拖动手柄都重解码波形，要么表格里的增益永远停在"一秒前"那个值。另配 `zoneSampleLength(i)` / `zoneSampleRate(i)`：表格要标"这一行还没有采样"，判据用**长度**而不是指针——`publishBank` 给没采样的 zone 挂的是**共享静音缓冲**，那是个有效指针，长度才是"空"和"轻"的分界。
+4. **`zonesFromEngine(const vital::Sample*)`**（`Visualisers.h`，与 `editFrom/ToEngine` 同址）—— 只读、返回快照。**写回不走这里**，而是直接调引擎自己的 setter，一个动作一个调用：键映射和播放窗是引擎必须与表保持一致的东西，在 UI 侧拼一张表再提交就是"第二份意见"。顺手把七个字段的搬运抽成 `fromEngineEdit` / `toEngineEdit`，两个调用方（选中 zone / 指定 zone）共用。
+
+**UI 侧的可见面（到 M2a 为止）**：`SampleView` 的 `bar_` 名字条，在**多 zone** 时显示 `名字 [i/n]`；单 zone（默认，以及 zone 之前的所有预设）**一个字符都不变**。另加 `SampleView::zoneTable()` / `selectZone(int)`。真正的表在 M2b。
+
+**A13：那组 setter 第一次被调用**。`tools/zone_test.cpp` 新增 25 项（总 **57**），覆盖：add / remove（只剩一个时拒绝）/ range 与 root 的钳位 / gain 地板 / name 往返 / `selectZone` 两端钳位 / **`setZoneEdit` 只动目标 zone 且不动选中**（对照 `setEdit` 只动选中）/ key map 的**重叠后者赢**与**切分后各走各的**（用增益当读出标记）/ `zoneSampleLength|Rate` / **`getBankVersion` 变而 `getVersion` 不变**。
+
+**一处刻意不做**：`addZone` / `setZoneRange` 的"自动从邻居切边界、拒绝重叠"（§4.6 原注释写的）**没有做**。现有实现是**显式**的——你给什么键区就是什么键区，越界只钳位。理由：切邻居的自由度大（从哪个键区切、切多少），而它的可见效果是"**拖动边界时邻居被削**"，那是 M2b 的交互手感；做错了返工成本高。显式 API 是便利层永远的地基，M2b 再叠。
+
+**M2 不落盘 —— 这一条要记住**：`stateToJson` / `jsonToState`（`sample_source.cpp`）现在只写读**选中 zone 一个**，整表进预设明确划给 M3（§7：容器决策未定，"M2 只编辑内存表，落盘形态可后置"）。⇒ **M2a / M2b 做完，多 zone 在内存里能编辑、能发声、能测，但存不进预设**：保存再载入会退回单 zone。这不是缺陷，是 §7 拍过的分期；但它决定"什么时候算能用"——**要真拿多 zone 存作品，得等 M3**。
+
+**A1 已重跑**（§3.12）：加完这一整层后 34 case / 1,114,112 样本 / 4,456,448 字节**仍然逐字节全等**——默认（单 zone）路径一个字节没动。
+
+---
+
 ## 4. M2：zone 编辑 UI（overlay 三段式）
 
 ### 4.1 复用的现成模板
@@ -619,16 +651,25 @@ wtEditor_->onClose = [safe]{ juce::MessageManager::callAsync([safe]{ if (safe) s
 
 ### 4.6 M2 需要补的引擎 API
 
+**状态（2026-10-11 实做后回填）**：下面这些**在 M1 就已经落进 `vital::Sample` 了**，M2a 只补了 `setZoneEdit` / `getBankVersion` / `zoneSampleLength` / `zoneSampleRate` 四个。逐条见 §3.14。
+
 ```
-int  addZone(const Zone&)                 // 返回新 index，自动从邻居切边界
+int  addZone(const Zone&)                 // 返回新 index；*显式*键区，不自动切邻居（§3.14 末）
 void removeZone(int)
-void setZoneRange(int, int low, int high) // 自动切邻居；拒绝重叠
+void setZoneRange(int, int low, int high) // *只钳位*，不切邻居、不拒绝重叠（同上）
 void setZoneRoot(int, int)
 void setZoneGain(int, float)
 void setZoneName(int, const std::string&)
-bool loadZoneSample(int, const juce::File&)   // 读文件 → PCM → setZoneSample
+void setZoneEdit(int, const Edit&)        // ★ M2a 新增：改非选中 zone 的 trim/level
+void setZoneSample(int, const float*, int, int)     // 引擎不 include juce::File：
+void setZoneSample(int, const float*, const float*, int, int)  // 读文件在 UI 侧，见下
+int  zoneSampleLength(int)                // ★ M2a 新增：表格的"这一行有没有音频"
+int  zoneSampleRate(int)                  // ★ M2a 新增
 void selectZone(int)                      // 决定 current_data_ / UI 显示
+int  getBankVersion()                     // ★ M2a 新增：表变没变（与 getVersion 分工）
 ```
+
+⇒ 原来写的 `bool loadZoneSample(int, const juce::File&)` **不存在也不该存在**：引擎不能 include 一个 juce 侧的头。读文件 → 解码 → 交给 `setZoneSample` 这一串在 UI 侧（`osui::sampleedit::load()` 已经有了），M2b 直接接上。
 
 ---
 
@@ -775,9 +816,12 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 | 4 | **钳位的界面提示**（G6 后半） | 未做 | M2：采样页 caption 显示"已截断到 40s" |
 | 5 | **M1 已知限制**：`round(bent_midi)` 查表 | 未做 | M2:给 `SampleSource` 加 `kNote` 输入接 `SynthVoiceHandler::note()`（要动 `kNumInputs` 枚举 + `SampleModule` + `ProducersModule` 接线，见 §3.6）。加了之后 `zone_test` 应同时加一条"滑音穿过边界不换 zone" |
 | 6 | `scripts/_zone_refs_check.py`（§4.5） | 待拍板（§10 之④） | 本文件行号会随上游同步漂移 |
+| 7 | **zone 表进预设**（整表序列化） | **明确划给 M3**（§7） | `stateToJson` / `jsonToState` 现在只写读**选中 zone 一个**。⇒ **M2 做完后，多 zone 在内存里能编辑、能发声、能测，但存不进预设**：保存再载入退回单 zone。这不是缺陷，是 §7 的分期（容器决策未定，落盘形态可后置）；但它决定"什么时候算真能用"。见 §3.14 末 |
 
-**M1 状态：已完成（2026-10-11）；行为验证与零回归亦均已完成（同日）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim / level / `out` 后淡出进音频，§3.13）+ G6 钳位修复；构建、三件套、补丁校验全绿；A2/A3/A4/A5/A7/A9/A10/A11/A12 由 `tools/zone_test` 实测通过（**32 项全绿**，§3.11 / §3.13）；**A1 由 `tools/zone_dump` 双构建逐字节差分通过 —— 34 case / 1,114,112 样本全等（§3.12；**B+ 落地后重跑仍逐字节全等**）**。本轮三件套亦全绿：controls=850 / engineParams=872、预设往返 22/22 DIFF=0、构建 exit=0。分项见 §3.10 / §3.11 / §3.12 / §3.13。
+**M1 状态：已完成（2026-10-11）；行为验证、零回归、`out` 语义均已完成（同日）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim / level / `out` 后淡出进音频，§3.13）+ G6 钳位修复；构建、三件套、补丁校验全绿；A2/A3/A4/A5/A7/A9/A10/A11/A12 由 `tools/zone_test` 实测通过（**32 项全绿**，§3.11 / §3.13）；**A1 由 `tools/zone_dump` 双构建逐字节差分通过 —— 34 case / 1,114,112 样本全等（§3.12；B+ 与 M2a 落地后各重跑一次仍全等）**。
+
+**M2a（zone 表读写口）状态：已完成（2026-10-11）。** 补齐 `setZoneEdit` / `getBankVersion` / `zoneSampleLength` / `zoneSampleRate` 四个引擎口 + UI 侧 `ZoneTable` 快照与 `zonesFromEngine` 翻译层 + `SampleView` 的 `zoneTable()` / `selectZone()` / `[i/n]` 名条；`tools/zone_test` 加 A13（25 项）后 **57 项全绿**；本轮三件套与 A1 亦全绿。分项见 §3.14。**⚠ 记住 §13 第 7 条：M2 只编辑内存表，落盘在 M3。**
 
 ---
 
-*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13。*
+*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14**。*

@@ -3,10 +3,16 @@
 //     powershell -NoProfile -ExecutionPolicy Bypass -File tools\zone_test.ps1
 //
 // This is the behavioural half of docs/SAMPLER_ZONE_PLAN.md section 3 - the
-// judgements A2/A3/A4/A5/A7/A9/A10/A11/A12, which are questions about what comes out
-// of the engine rather than about whether it compiles. Section 13 recorded them
-// as owed, because M1 shipped with "it does not crash and nothing regressed" and
-// nothing that had actually listened to a zone.
+// judgements A2/A3/A4/A5/A7/A9/A10/A11/A12, which are questions about what comes
+// out of the engine rather than about whether it compiles. Section 13 recorded
+// them as owed, because M1 shipped with "it does not crash and nothing regressed"
+// and nothing that had actually listened to a zone.
+//
+// A13 is a different kind of question - not what the engine does, but what an
+// editor can ask it to do. M1 grew the zone table (add, remove, range, root,
+// gain, name, edit) and every one of those setters went uncalled until M2's
+// editor needed them, which is the same "it compiles" section 13 named for the
+// pipeline itself. A13 is that vocabulary, read back.
 //
 // A12 is the last of them, and it is the question A9 left open: what a *cut*
 // zone does once its playhead reaches `out`. Section 3.13 answers it and A12
@@ -87,6 +93,12 @@ std::string f1(const char* f, double a) {
 std::string f3(const char* f, double a, double b) {
   char s[220];
   std::snprintf(s, sizeof s, f, a, b);
+  return s;
+}
+
+std::string f4(const char* f, double a, double b, double c) {
+  char s[240];
+  std::snprintf(s, sizeof s, f, a, b, c);
   return s;
 }
 
@@ -602,6 +614,178 @@ void testZoneIsolation() {
        "selecting the quiet zone does not change what a key plays");
 }
 
+// ---------------------------------------------------------------------------
+// A13 - the zone table's own API, as an editor drives it.
+//
+// M1 grew this table - add, remove, range, root, gain, name - and the suite
+// that arrived with it drove process() and nothing else, so every setter below
+// was written and never called. That is the same "it compiles" section 13 called
+// out for the zone pipeline itself: a setter that clamps wrongly, or one that
+// moves the selection when it should not, changes what an editor can build
+// without changing a single sample of the engine's output. The engine's own
+// behaviour is A2-A12; this is the vocabulary the ui is written in.
+//
+// Only selected_zone_ and the two counters are readable without going through
+// process(): the table itself is message-thread state, so these assertions are
+// read-backs rather than measurements.
+// ---------------------------------------------------------------------------
+
+void testZoneApi() {
+  std::printf("\nA13  the zone table's API\n");
+
+  Rig rig;
+  Sample* s = rig.sample();
+  auto t = tone(220.5);
+  s->setZoneSample(0, t.data(), (int) t.size(), kRate);
+  s->setZoneRange(0, 0, 59);
+
+  report(s->zoneCount() == 1, "a fresh sample has one zone",
+         f1("zoneCount = %.0f", (double) s->zoneCount()));
+  report(s->selectedZone() == 0, "and it is the selected one",
+         f1("selectedZone = %.0f", (double) s->selectedZone()));
+
+  // ---- add ---------------------------------------------------------------
+  const int z1 = s->addZone(Sample::Zone());
+  report(z1 == 1 && s->zoneCount() == 2,
+         "addZone appends and returns the new index",
+         f3("index = %.0f, zoneCount = %.0f", (double) z1, (double) s->zoneCount()));
+  report(s->selectedZone() == 1, "adding a zone moves the selection to it",
+         f1("selectedZone = %.0f", (double) s->selectedZone()));
+  report(s->zoneSampleLength(z1) == 0 && s->zoneSampleRate(z1) == 0,
+         "a new zone reports no audio until it is given one",
+         f1("length = %.0f", (double) s->zoneSampleLength(z1)));
+
+  // A default Zone is the whole keyboard at middle C - the same shape as the
+  // one-zone engine, which is what makes "add a row" start from somewhere the
+  // user can hear rather than from silent-and-unmapped.
+  {
+    Sample::Zone fresh;
+    report(fresh.low_key == 0 && fresh.high_key == kMidiSize - 1
+             && fresh.root == kMidiTrackCenter,
+           "a default Zone covers every key, rooted at middle C",
+           f4("low = %.0f, high = %.0f, root = %.0f",
+              (double) fresh.low_key, (double) fresh.high_key, (double) fresh.root));
+  }
+
+  // ---- range, root, gain, name -------------------------------------------
+  s->setZoneRange(z1, -20, 400);
+  report(s->zone(z1).low_key == 0 && s->zone(z1).high_key == kMidiSize - 1,
+         "setZoneRange clamps to the keyboard",
+         f3("low = %.0f, high = %.0f",
+            (double) s->zone(z1).low_key, (double) s->zone(z1).high_key));
+
+  s->setZoneRoot(z1, 400);
+  report(s->zone(z1).root == kMidiSize - 1, "setZoneRoot clamps to the keyboard",
+         f1("root = %.0f", (double) s->zone(z1).root));
+
+  s->setZoneGain(z1, -3.0f);
+  report(s->zone(z1).gain == 0.0f, "setZoneGain floors at zero",
+         f1("gain = %.4f", (double) s->zone(z1).gain));
+
+  s->setZoneName(z1, "upper");
+  report(s->zone(z1).name == "upper", "setZoneName round-trips",
+         "name = " + s->zone(z1).name);
+
+  // ---- selection ---------------------------------------------------------
+  s->selectZone(-5);
+  report(s->selectedZone() == 0, "selectZone clamps below zero",
+         f1("selectedZone = %.0f", (double) s->selectedZone()));
+  s->selectZone(99);
+  report(s->selectedZone() == 1, "selectZone clamps above the table",
+         f1("selectedZone = %.0f", (double) s->selectedZone()));
+
+  // ---- setZoneEdit is not setEdit ---------------------------------------
+  // The distinction an editor's zone list is built on: changing a row's trim
+  // must not be the same gesture as moving to that row, or typing into a cell
+  // scrolls the table under the mouse.
+  Sample::Edit loud;
+  loud.level_db = -6.0f;
+  s->selectZone(1);
+  s->setZoneEdit(0, loud);
+  report(s->zone(0).edit.level_db == -6.0f && s->selectedZone() == 1,
+         "setZoneEdit writes the named zone, leaves the selection alone",
+         f3("zone 0 db = %.2f, selectedZone = %.0f",
+            (double) s->zone(0).edit.level_db, (double) s->selectedZone()));
+
+  s->selectZone(0);
+  s->setEdit(Sample::Edit());
+  report(s->zone(0).edit.isDefault() && s->zone(1).edit.level_db == 0.0f,
+         "setEdit writes only the selected zone",
+         f1("zone 1 db = %.2f", (double) s->zone(1).edit.level_db));
+
+  // ---- remove ------------------------------------------------------------
+  const int z2 = s->addZone(Sample::Zone());
+  report(s->zoneCount() == 3, "a third zone can be added",
+         f1("zoneCount = %.0f", (double) s->zoneCount()));
+  s->removeZone(z2);
+  report(s->zoneCount() == 2, "removeZone drops the row it is asked for",
+         f1("zoneCount = %.0f", (double) s->zoneCount()));
+  s->removeZone(0);
+  report(s->zoneCount() == 1, "and can take the table down to one",
+         f1("zoneCount = %.0f", (double) s->zoneCount()));
+  s->removeZone(0);
+  report(s->zoneCount() == 1, "removeZone refuses to leave the table empty",
+         f1("zoneCount = %.0f", (double) s->zoneCount()));
+
+  // ---- the key map -------------------------------------------------------
+  // Rebuilt by every publish, so it is the one part of the table a caller
+  // cannot read back. Gain is the marker: a key's peak says which zone the map
+  // chose for it.
+  {
+    Rig map;
+    Sample* m = map.sample();
+    auto a = tone(220.5);
+    auto b = tone(630.0);
+    m->setZoneSample(0, a.data(), (int) a.size(), kRate);
+    m->setZoneRange(0, 0, 63);
+    m->setZoneGain(0, 1.0f);
+    const int zb = m->addZone(Sample::Zone());
+    m->setZoneSample(zb, b.data(), (int) b.size(), kRate);
+    m->setZoneGain(zb, 0.25f);
+
+    m->setZoneRange(zb, 0, 127);      // deliberately over zone 0
+    near(peak(map.note(30, 4, false, true)), 0.25, 0.02,
+         "an overlapped key plays the later zone");
+
+    m->setZoneRange(zb, 64, 127);     // and now not overlapping
+    near(peak(map.note(30, 4, false, true)), 1.0, 0.02,
+         "a key below the split plays zone 0");
+    near(peak(map.note(90, 4, false, true)), 0.25, 0.02,
+         "a key above the split plays zone 1");
+  }
+
+  // ---- the read-backs an editor's "has audio" column uses ----------------
+  {
+    Rig len;
+    Sample* l = len.sample();
+    auto short_tone = tone(220.5, 1024);
+    l->setZoneSample(0, short_tone.data(), (int) short_tone.size(), 22050);
+    report(l->zoneSampleLength(0) == 1024 && l->zoneSampleRate(0) == 22050,
+           "zoneSampleLength/Rate report the zone's own PCM",
+           f3("length = %.0f, rate = %.0f",
+              (double) l->zoneSampleLength(0), (double) l->zoneSampleRate(0)));
+    report(l->zoneSampleLength(9) == 0 && l->zoneSampleRate(9) == 0,
+           "an index past the table reads as no audio",
+           f1("length = %.0f", (double) l->zoneSampleLength(9)));
+  }
+
+  // ---- the table version -------------------------------------------------
+  // getVersion() answers "is this the same sample" and deliberately ignores the
+  // setters that do not replace the audio; an editor's zone list needs the other
+  // question, or a dragged gain would never be repainted.
+  {
+    Rig ver;
+    Sample* v = ver.sample();
+    const int bank0 = v->getBankVersion();
+    const int sample0 = v->getVersion();
+    v->setZoneGain(0, 0.5f);
+    report(v->getBankVersion() != bank0, "a zone edit bumps the bank version",
+           f3("bank %.0f -> %.0f", (double) bank0, (double) v->getBankVersion()));
+    report(v->getVersion() == sample0, "and leaves the sample version alone",
+           f1("sample version = %.0f", (double) v->getVersion()));
+  }
+}
+
 } // namespace
 
 int main() {
@@ -616,6 +800,7 @@ int main() {
   testTrimFade();
   testLevel();
   testZoneIsolation();
+  testZoneApi();
 
   std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
   std::printf("RESULT: %s\n", g_fail == 0 ? "PASS" : "FAIL");

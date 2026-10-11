@@ -2,6 +2,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 // ============================================================================
 //  The sample editor's model.
@@ -58,6 +59,63 @@ namespace osui::sampleedit
         // bake both read it, so the number on screen is the number written.
         float kept() const { return juce::jlimit (0.0f, 1.0f, out - in); }
     };
+
+    // ---- the zone table -----------------------------------------------------
+    //  What an editor that lists zones needs and nothing more: one row of
+    //  numbers per zone, plus which one the engine has selected.
+    //
+    //  It is a *snapshot*, taken from the engine, drawn and thrown away. A live
+    //  pointer into the engine's table would not survive the next edit - the
+    //  engine never changes a published bank in place, it replaces the whole
+    //  thing (vital::Sample::Bank; docs/SAMPLER_ZONE_PLAN.md 3.9), so every
+    //  handle here describes a table that has already ceased to exist.
+    //
+    //  Deliberately no play window. `play_start`/`play_end` are what the *audio
+    //  thread* reads, derived by the engine from this same Edit; a second copy
+    //  on this side of a mapping that already exists is the disagreement this
+    //  file was written to prevent. A zone's window is drawn by running its own
+    //  `in`/`out` through the same kept() the bake uses.
+    struct ZoneRow
+    {
+        juce::String name;
+        int lowKey  = 0;
+        int highKey = 127;
+        int root    = 60;
+        float gain  = 0.0f;      // dB - 20*log10 of the engine's linear gain
+        bool hasSample = false;  // false until setZoneSample gave this row audio
+        int pcmLength = 0;
+        int pcmRate   = 0;
+        Edit edit;               // this zone's own trim/level, never a neighbour's
+    };
+
+    struct ZoneTable
+    {
+        std::vector<ZoneRow> rows;
+        int selected = 0;
+
+        int count() const { return (int) rows.size(); }
+        bool empty() const { return rows.empty(); }
+        const ZoneRow& row (int i) const { return rows[(size_t) i]; }
+    };
+
+    // The table's own one-liner, for the same reason describe(Edit) exists: a
+    // trace saying how many zones there were and which one was selected is what
+    // makes "the table I built is not the table I got back" visible from the
+    // trace alone, without a screenshot to compare against.
+    inline juce::String describe (const ZoneTable& t)
+    {
+        juce::String s = juce::String (t.count()) + " zones sel=" + juce::String (t.selected);
+        for (int i = 0; i < t.count(); ++i)
+        {
+            const auto& r = t.row (i);
+            s << " | " << (r.name.isEmpty() ? juce::String ("?") : r.name)
+              << " " << r.lowKey << "-" << r.highKey
+              << " root=" << r.root
+              << " " << juce::String (r.gain, 1) << "dB"
+              << (r.hasSample ? "" : " (silent)");
+        }
+        return s;
+    }
 
     // ---- the three fade shapes ---------------------------------------------
     //  All three are "multiply this sample by a number", so the engine never has
