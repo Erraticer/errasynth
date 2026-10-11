@@ -1619,3 +1619,85 @@ erra（截图）：「这俩能不能再宽一点，最好两个加起来占满�
 **可复用判据**：⚠ **`h = jmin(getHeight(), <常量>)` 再垂直居中 = 死区** —— 只要布局矩形比组件
 高度小而又居中，就一定有两条谁也点不到的带子。凡遇到「点了没反应」，先把该控件自己的
 `xxxRects()` 和 `getBounds()` 叠在一起看一眼，别先从事件分发查起。
+
+## ★ 2026-10-11 波表编辑器：画布实时跟手 + 两条频谱可编辑（`2c1ca6f`）
+
+erra（截图）：「osc 绘制这块我们的功能做的很缺失」——① 上面画的曲线不能实时显示；
+② 下方的条不能交互，应该可以交互；③ 最底下那堆波形是不是应该可以点亮和绘制。
+评估后开工 **①+②**（③ 的"点亮"其实已实现，细节见文末）。
+
+### ① 曲线不跟手 —— 真 bug
+
+`paintTo()`（`WavetableEditorPage.h:1412`）写引擎是对的（`time_domain` → `toFrequencyDomain()`
+→ `creator->render(当前帧)`，末尾也有 `repaint()`）。问题在**画面读的是另一份缓存**：
+`paintWaveform()` 画的是成员 `wave_`，而它只在 `syncFromEngine()` 里、且**只有帧号变了**才重读
+（`:148` `if (frame != shownFrame_)`）。拖动不改帧号 ⇒ 画布一直重绘手势之前那份，
+只有 `mouseUp()` 把 `shownFrame_` 置 −1 才交给下一次 poll。
+
+**改法**：新增 `refreshFramePreview(bool rebuildBars)` —— 每次写入后重读引擎已渲染的那一帧，
+`paintTo` / `paintSpectrumTo` / `mouseUp` 都走它。
+
+### ② 两条频谱只读 —— 功能缺失，vital 自己有可编辑的先例
+
+`mouseDown` 里 `ampR_` / `phaseR_` **没有任何分支**；`rebuildSpectra()` 从时域 FFT 出 64 柱只作显示。
+
+vital **同一个程序里两套做法**，这决定了该跟谁走：
+
+| vital 的位置 | 控件 | 可编辑？ |
+|---|---|---|
+| 整页波表编辑器 `wavetable_edit_section.cpp:141,145` | `BarRenderer` | 只读 |
+| osc 上的波源浮层 `wave_source_overlay.h:74,75` | **`BarEditor`** | **可编辑** |
+
+本页跟浮层走（`wave_source_overlay.cpp:194-220` 是那条往返的原文）：
+
+- `applyBarsToFrame()`：柱 → `polar(amp, phase)` → `toTimeDomain()` → `normalize()` →
+  `toFrequencyDomain()`，逆变换用 `WaveFrame` 自己的（`wave_frame.h:47,48`）。
+- `barAt()` / `barValueAt()`：命中与取值都是**绘制算术的逆**，⚠ 含 **power scale**：画面花掉了
+  那个根号，取值时要还原，否则越响的柱拖起来越往上飘。
+- 拖动按斜率填两端之间（同 `paintTo`，也同 `BarEditor::changeValues`）。
+- 右键菜单照抄 `BarEditor`：Clear / Clear Left / Right / Odd / Even / Randomize
+  （⚠ vital 的 `randomize()` **排除 DC bin**）。
+- ⚠ **编辑后不从引擎回读柱**：写回是「相对形状 × normalize 的全局缩放」，回读会把刚画的形状
+  换成同一个形状的缩放版，看起来是「所有柱子都跳了」。vital 的 bars 同样不回读。
+- hover 高亮那一列 + PointingHand 光标（可编辑要说出来）。
+- ⚠ `normalize()` 只在峰值 > 1 时缩（`max(1, max)`），所以"拖小"不会把波形放大回来。
+
+### 顺带修的第二个 bug：`publishGeometry()` 的去重 stamp 漏采样
+
+它印 32 个采样，stamp 里却只有 `version_/frames_/frame_/rows/sel` ⇒ 拖动中每个采样都在变、
+那一行却不重发（旧版全程只发 2 行）。这与技能 **6.156** 记录的是同一类问题：
+**去重键必须是行内容的函数**。stamp 现由 `curveDigest()` 派生。
+
+### 判据（`_ws/_wt_spectrum_probe.py`，真鼠标 posted 消息 + trace）
+
+| 量 | 旧版 `c62ef11` | 新版 |
+|---|---|---|
+| 按住不动时曲线变化 | **0/32** | **17/32** |
+| 松手后 vs 按住时 | 17/32（**松手才变**） | **0**（拖动中已到位） |
+| `wtcurve` 全程重发次数 | **2** | **49** |
+| amp 拖动（`wtbars` 行 / 面板像素） | 0 / 0 | 31 / 20790 |
+| phase 拖动 | 0 / 0 | 31 / 88379 |
+
+图 `_ws/shots_wt/{before2,after}_window.png`、`{before2,after}_amp_*.png`。
+
+### 两个探针坑（都可复用）
+
+- ⚠ **`wteditbox` 是页面局部坐标，而 `cap.rect_in_client()` 吃的是逻辑屏幕坐标** ——
+  必须加**页面自己的屏幕原点**（`wtedit` 行的 `screen x y`）。把它当成 client 偏移加进去，
+  等于把窗口原点减了两次，消息全落到窗口外且**静默全 0**（本轮白跑两轮）。判据：
+  一次 `wtpaint` 都没有 = 消息没到控件，先怀疑坐标而不是"页面坏了"。
+- ⚠ **拖动中抓图不可用**：旧版与新版都报 **1451** 个像素变化（数字完全相同），
+  `PrintWindow` 在拖动中拍到的是重绘中的帧 ⇒ 这条判据分辨不了两个实现。
+  判 live 只能用 `wtcurve`（且它必须先修好 stamp 才可读）。
+
+### ③ 帧网格的真相（未改）
+
+「点亮」**已经实现**：`mouseDown` → `cellAt` → `applyCell` → `writeFrame` 写 `osc_N_wave_frame`，
+当前帧有专门标记（`:1827` accent 描边 1.6px + 0.10 填充）。点不动是因为
+**`frames_ = data->num_frames`，而 `wavetable_creator.cpp:102` 是
+`setNumFrames(last_waveframe + 1)`** —— Init 波表只有 1 个关键帧 ⇒ `frames_ = 1` ⇒
+`frameForCell()` 里 `frames <= 1` 返回 0 ⇒ 80 格全指向第 0 帧。
+（网格是 **16 列 × 5 行**，`kGridCols = 16`。）
+
+缺的是 **新建关键帧**（vital 在 `wavetable_organizer.cpp:523` 双击/右键建，属 `O-1e` 的 ④，**L**）
+与**格内绘制**（**S**，但 vital 与 Serum 都不做，建议延后）。
