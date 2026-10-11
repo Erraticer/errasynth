@@ -2374,12 +2374,31 @@ namespace osui
         // rows are the same height for that reason: they were 46 and 38 once,
         // and the 8px between them was the difference between a row that had the
         // collar gesture and one that did not.
-        static constexpr int kTrainPrimaryH = 34;
-        static constexpr int kTrainSecondaryH = 34;
+        //
+        // 34 -> 49 (2026-10-12). The column is a fixed 309 and the stack under
+        // the picture is the only part of it that can move, so every pixel the
+        // group strip gave back landed here: kTrainGroupH fell 34 -> 22 and
+        // these two rows took all twelve of it, plus the 18 the column had been
+        // leaving unused at its bottom. 49 - 11 = 38 is what the dial gets, and
+        // it is the first time the dial has been off the collar's floor
+        // (moddrag::kCollarMinDialSize asks for 22): the modulation ring had
+        // about 2px of band at 23 and has 17 at 38, which is the measurement
+        // that says this change bought a gesture and not just a bigger circle.
+        static constexpr int kTrainPrimaryH = 49;
+        static constexpr int kTrainSecondaryH = 49;
         // What kTrainSecondaryH measured when kPictureMaxH was set. The picture
         // gives back the difference, on the columns that carry the row - see
         // resized() for why it is the picture that pays.
-        static constexpr int kTrainSecondaryBaseH = 38;
+        //
+        // Re-baselined with the row, and it has to be: left at 38 it would have
+        // charged the picture 11 of the 12 the strip gave up, so the dials would
+        // have grown by a smaller wave box - the trade the page has been making
+        // since the row grew the first time. This time the room came from the
+        // strip and the spare and the picture was not asked for anything, and
+        // the baseline is how that is stated: paid comes out 0, and
+        // 30 + 131 + 3 + 16 + 3 + 22 + 3 + 49 + 3 + 49 is 309 exactly - the
+        // column is full with nothing left over for the first time.
+        static constexpr int kTrainSecondaryBaseH = 49;
         // The strip band: the filter's routing chips on the column that has
         // them, empty on the ones that do not.
         //
@@ -2417,9 +2436,30 @@ namespace osui
         // this one line, under the picture, in the place where the picture's own
         // furniture used to be. The columns that have no second axis still
         // reserve the row and draw nothing, so the knobs below stay level across
-        // the whole train. It matches PairTabs' strip height so the row and the
-        // widget agree by construction.
-        static constexpr int kTrainGroupH = 34;
+        // the whole train.
+        //
+        // 34 -> 22 (2026-10-12). The row was paying for two lines it no longer
+        // draws. 34 comes from the days when a strip carried a group line under
+        // its label row - label 16 + gap 4 + line 14 - but that is the
+        // hasGroups() path, and every group strip in the train now sets
+        // groupsExternal(true) instead, which makes hasGroups() false and lets
+        // PairTabs::preferredHeight() state what it really wants: kGroupLineH,
+        // 14. The widget was never asking for the other 20.
+        //
+        // What actually fills the row is one paintGroups() track, and that is
+        // drawn from the rectangle it is handed (corner radius half its height,
+        // segments as tall as the row, one 10pt string centred in each), so the
+        // row's height IS the track's height and there is nothing inside it that
+        // needs 34. 22 is the 14 a 10pt string wants plus 4 of air above and
+        // below, and the guard in paintGroups is only `height < 6`.
+        //
+        // The height is zero-sum, which is what makes this worth doing: the
+        // column is a fixed 309. The rows under this one grew by 15 each, so 30
+        // in all, and the books balance as 12 (this row) + 18 (the strip the
+        // column had been leaving empty at its bottom) = 30. What that costs is
+        // the bottom margin - there is none left - and the picture is not
+        // touched: it keeps its 131.
+        static constexpr int kTrainGroupH = 22;
         // No kTrainTabH here: a strip's height belongs to whoever lays it out -
         // the page for the name row's tabs, this class for the group row. This
         // class used to carry a second, unused copy at 22, which read as "the
