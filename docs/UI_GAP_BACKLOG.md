@@ -1935,9 +1935,12 @@ trace（`modsweep <source> lit <n> phase <f>`；随机那行还有 `hist / value
 
 ### 仍未做
 
-- **ENV 的阴影只在有"会走的阶段"时可见**：默认 patch 的 attack 是瞬时的，播放头跳进 sustain
+- ~~**ENV 的阴影只在有"会走的阶段"时可见**：默认 patch 的 attack 是瞬时的，播放头跳进 sustain
   就停了 ⇒ 阴影按设计迅速熄灭（这正是"尾迹会冷"的意思）。要长 attack/release 才看得到扫过。
-  三个视图共用同一个 `SweepTrail`，所以这是数据的事、不是画法的事。
+  三个视图共用同一个 `SweepTrail`，所以这是数据的事、不是画法的事。~~
+  ❌ **这条解释是错的，2026-10-12 查清并已修（`33896c0`，见文末《ENV 游标错位》）**：
+  ENV 的阴影之所以"几乎看不见"，根因是 `stageTime` 把游标整体画超前一个阶段、
+  且 release 段从来不画 —— 跟数据无关。当时把 bug 读成了设计。
 - **ghost 的 α 是 0.16**，空闲时风格图例比改前的粗线淡 —— 若嫌淡，改这一个数即可
   （`RandomShapeView::drawPlot` 里那个 `withAlpha (0.16f)`）。
 - ~~`LfoShapeView` / `MacroBarView` 两个死代码未删（台账 `C-1`）。~~ → ✅ **2026-10-12 `a7c9b0d` 已删**（`C-1` 收口）。
@@ -2019,3 +2022,63 @@ ENV/LFO/RND 三次运行均 `blocks=['ENV','LFO','RND']`，块裁图非空白（
 
 
 
+
+---
+
+## ★★ ENV 曲线的时间游标错位一个阶段、release 段完全不画（2026-10-12，`33896c0`）
+
+erra 贴了一张 ENV 1 的截图问"扫描这块有没有问题"。静帧里没有任何游标与阴影，所以先量清楚
+**那一帧到底是什么**：左半逐像素等于背景（232,236,244）；右半那条带 Δ=(−16,−6,−10)、
+**三通道都低于背景** ⇒ 是 base accent 的 alpha≈0.09 混合（= 曲线下填充）；
+x265 那根竖线是 (59,169,143) = 曲线的描边色。**没有白芯** ⇒ 那一帧是空闲态，
+按设计不画游标、阴影已冷。**问题不在截图里，一测才出来。**
+
+### 根因：阶段编号错了一档，且两端都错
+
+引擎 `envelope.cpp:117` 发 `output(kPhase)->buffer[0] = poly_state_ + position_`，而
+`poly_state_` 取 `framework/common.h:72` 的
+`enum VoiceEvent { kInvalid, kVoiceIdle, kVoiceOn, kVoiceHold, kVoiceDecay, kVoiceOff, kVoiceKill }`
+⇒ **真实数值 1=Idle(delay) 2=On(attack) 3=Hold 4=Decay 5=Off(release) 6=Kill**
+（`envelope.cpp:49` 的 `delay_mask = equal(poly_state_, kVoiceIdle)` 证明 delay 段就是 1.x）。
+（vital 侧对照物：`EnvelopeEditor::getPosition()` 用 `phase < vital::kVoiceOn || phase >= vital::kVoiceKill`，
+并按 `kVoiceOn/Hold/Decay/Off` 分别算时间。）
+
+| 位置 | 改前 | 改后 |
+|---|---|---|
+| `PluginProcessor.cpp:810` `envPhase` 窗口 | `phase < 1.0f \|\| phase >= 5.0f` ⇒ **接受 1.x(delay)、拒绝 5.x(release)** | `phase < 1.0f \|\| phase >= 6.0f` = **[1,6)** |
+| `Visualisers.h:2863` `stageTime` | case1..4 → `delay+·attack` / `+·hold` / `+·decay` / `+·release`（整体超前一档，release 无 case） | 1→`f·delay`、2→`delay+f·attack`、3→`+f·hold`、4→`+f·decay`、default→`+f·release` |
+| `Visualisers.h:147` `SweepTrail::advance` | `decay = jlimit(kDecay, 1, 1 - delta*kSpeedDecayMult)`；相位停住（`delta == 0`）时 `decay = 1.0` ⇒ **尾迹定格在最亮** | `delta <= 0` 时回落到基础 `kDecay`，且不点亮任何列 |
+
+### 行为前后对照（`_ws/_env_playhead_probe.py`，读 App 自己发的 `modsweep env_1 lit N phase T`）
+
+"改前"一列用旧装机版 `D:/errasynth/ErraSynth.exe` 跑同一脚本。
+
+| 场景 | 应该 | 改前 | 改后 |
+|---|---|---|---|
+| 默认 patch（attack 0.5ms / decay 1.0s / sus 1.0 / rel 0.09s）按住 3.5s | decay 扫 **0.000→0.918** | 只扫 **0.9332→0.9843**（最右 8% = release 段），1s 后 phase **−1** | 扫 **0.193→0.9175**；`lit` 0→9→18→26→36→44 **平滑爬升** |
+| 同上再加 `delay=1.0s` | delay 0→0.478、decay 0.479→0.957 | 前 1s 游标**钉死 0.4784**；decay 只扫 0.9586→0.9934；`lit` **1→25 一跳** | **0.0909→0.3827**（delay）→ **0.4796→0.9570**（decay），然后停在 0.9570 |
+| `release=1.0s` 后松手 | release 扫 0.5→1.0 | **整段 −1**（20 个采样全 −1），游标不画 | **0.6051→0.7251→0.8250→0.9290** ✓ |
+| sustain 期间 | 阴影冷掉 | 歪打正着（`4+1.0 = 5.0` 撞上 `>= 5.0` 判 −1 才冷）| `lit` **44→41→32→23→14→5→0** ✓ |
+
+图 `_ws/shots_envsweep/{before,after}_decay_b.png`（同一时刻 0.55s、同一块）：改前阴影只有
+最右一小条（8% ≈ 42px），改后阴影铺满已扫过的半张图、**右缘正好落在游标上**（t=0.53）。
+
+### 有意偏离 vital（一处）
+
+**delay 段现在也扫**，vital 的 `getPosition` 用 `phase < kVoiceOn` 把它丢掉。理由是
+delay 常常是一张图里最宽的一段（erra 那台 patch 的 delay 占 44% 宽），游标在那里不动会被
+读成"显示卡死"。理由写在 `envPhase` 的注释里。
+
+### 仍与 vital 不同（未做，属另一件事）
+
+**提前松手**时 vital 用 `EnvelopeEditor::getBackupPhase` 把相位沿时间轴倒推回释放真正
+开始的位置；我们直接跳进 release 段 ⇒ 游标会跳一下（0.9175 → 1.0 那一段）。
+
+### 可复用判据
+
+⚠ **别照抄注释里的枚举编号** —— 这次的注释（`PluginProcessor.h:414`）和实现（`envPhase` 的
+窗口）**一起**把 `VoiceEvent` 记成了"1 attack, 2 hold, 3 decay, 4 release, 0 idle, 5 kill"，
+于是两处"互相印证"，谁都不像 bug。**唯一真源是枚举定义本身**（`common.h:72`），
+而且要看**声明顺序**（`kInvalid` 是 0，`kVoiceIdle` 才是 1）。
+⚠ 引擎型"相位"读数的窗口边界要对着**引擎自己**的那条判据（vital 用 `kVoiceOn..kVoiceKill`），
+不要凭"哪几个阶段该显示"反推数字。
