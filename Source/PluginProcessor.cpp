@@ -831,13 +831,12 @@ float ErraSynthAudioProcessor::envPhase (int index)
     // "1 attack, 2 hold, 3 decay, 4 release" is what puts every cursor one
     // segment ahead of the shape it is drawn on.
     //
-    // The window is 1..5 inclusive. That is one wider at the top and one wider
-    // at the bottom than vital's own (EnvelopeEditor::getPosition drops the
-    // delay with `phase < kVoiceOn` and the kill with `phase >= kVoiceKill`).
-    // Keeping the delay is deliberate: it is the segment a long-delay patch
-    // spends most of its picture on, and a playhead that refuses to move there
-    // reads as a frozen display rather than as a stage with nothing in it.
-    if (phase < 1.0f || phase >= 6.0f)
+    // The window is vital's own, exactly: attack through release and nothing
+    // else (its EnvelopeEditor::getPosition drops the delay with
+    // `phase < vital::kVoiceOn` and the kill with `phase >= vital::kVoiceKill`).
+    // The delay is therefore the one stage that carries no cursor - the shape
+    // has not begun to evolve there, and vital draws it the same way.
+    if (phase < 2.0f || phase >= 6.0f)
         return -1.0f;
     return phase;
 }

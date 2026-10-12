@@ -2708,7 +2708,7 @@ namespace osui
             const float stage = proc_.envPhase (envNumber_);
             float t = -1.0f;
             const float span = s.delay + s.attack + s.hold + s.decay + s.release;
-            if (stage >= 1.0f && span > 1.0e-5f)
+            if (stage >= 2.0f && span > 1.0e-5f)
                 t = stageTime (s, (int) stage, stage - std::floor (stage)) / span;
             if (t != cursorT_)
             {
@@ -2870,11 +2870,12 @@ namespace osui
         //  how the cursor ends up one segment ahead of the shape underneath it -
         //  and how the release, being a value this switch never named, goes
         //  unanimated entirely.
+        //  Stage 1 has no case on purpose: envPhase() drops the delay exactly
+        //  as vital's EnvelopeEditor does, so it never reaches this switch.
         static float stageTime (const Shape& s, int stage, float f)
         {
             switch (stage)
             {
-                case 1: return f * s.delay;
                 case 2: return s.delay + f * s.attack;
                 case 3: return s.delay + s.attack + f * s.hold;
                 case 4: return s.delay + s.attack + s.hold + f * s.decay;

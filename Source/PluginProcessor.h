@@ -415,8 +415,9 @@ public:
     //  part is a vital::VoiceState (1 delay, 2 attack, 3 hold, 4 decay,
     //  5 release; 0 idle and 6 the kill ramp are outside what a shape can
     //  show) and the fraction is the position inside that stage. The view maps
-    //  it onto the timeline it draws, the way vital's EnvelopeEditor maps its
-    //  own - except that this window keeps the delay stage and vital's drops it.
+    //  it onto the timeline it draws, exactly the way vital's EnvelopeEditor
+    //  maps its own - the same window (attack through release) and the same
+    //  stage numbers.
     //
     //  samplePhase decodes "sample_phase" the same way lfoPhase does - it is
     //  written by the sample source with the same packed encoding, and is the
