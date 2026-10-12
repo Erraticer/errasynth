@@ -1845,4 +1845,99 @@ tab 行上移 12、常驻行下移 3（两行净 +30 − 本行 12）—— 两�
 是一个**必须随行高一起搬的基线**，不是可以放着不管的历史值 —— 任何改 `kTrainSecondaryH`
 的改动都要连它一起想。
 
+---
+
+## ★★ 2026-10-12 调制器三块：扫过阴影 + RANDOMS 实时轨迹（`5666cba`）
+
+erra：「random 能不能有实时图线显示，就是**随着时间的变化**」+「这三块目前走的是有时间轴，
+能不能改成**扫过阴影**，就像 vital 以及目前我们 sample 那里一样」。
+
+### 改前的三种画法（三块压根不是一套）
+
+| 块 | 类 | 画什么 | 播放头 |
+|---|---|---|---|
+| ENVELOPES | `EnvCurveView` | 曲线 + 曲线下填充 + sustain 横线 | `drawTimeCursor` 白细线（源 `envPhase`）|
+| LFOs | `LfoCurveEditor` | 曲线 + 4 竖网格 + 中线 + 5 手柄 | 同上（源 `lfoPhase`）|
+| RANDOMS | `RandomShapeView` | **静态风格图例**（固定序列的 Perlin/S&H/Sin/Lorenz 示意）| **没有** |
+
+⚠ 顺带记：**`LfoShapeView` 是死代码** —— 全树只有它自己的定义与一句注释提到它，从未被实例化
+（dock 走 `LfoCurveEditor`）。台账 `C-1` 早就点过名，行号已过时（现在 `Visualisers.h:2702`）。
+
+### 现在是一套：`SweepTrail`（`Visualisers.h`，三块共用）
+
+图宽切 48 列；每 tick 全部乘 `jlimit(kDecay, 1, 1 - delta*kSpeedDecayMult)`，播放头这一 tick
+跨过的列设回 1.0。**机制与两个常量逐字取自 `SampleView::advanceTrail`**（那套数字来自 vital 的
+`SampleViewer`：`kDecay 0.9` / `kSpeedDecayMult 5.0` / `kFloor 0.02`）⇒ 两页不可能各调各的。
+相位回绕时尾迹分给图的**两端**，不给中间从未播放过的那一段。
+`drawTimeCursor` 由 1px 线改成**三层嵌套光带 + 亮芯**（1px 线在阴影最亮的那一刻看不见，而那正是
+播放头最要紧的时刻）；顺带改用 `fillRect`——x 是小数，`drawVerticalLine` 取整会把慢速播放头量化
+成可见台阶。
+
+### ★★ 必须让引擎真的跑这个调制器 —— 否则整个特性是假的
+
+引擎关掉所有**没被路由**的调制源（`SynthVoiceHandler::disableUnnecessaryModSources`），
+它们的 status output 之后一直报**停机前写的最后一个值**：
+
+| 量（默认 patch，按住音符 3 s）| 只改显示、不 enable | 加上 enable |
+|---|---|---|
+| `lfo_1 lit`（48 列里的点亮数）| 恒 **1**（相位冻住，只有它落在的那一列亮）| **48** |
+| `lfo_1` distinct phase | **1** | **82** |
+| `random_1` distinct value | **1** | **80** |
+
+vital 自己的调制按钮就是这么办的（`modulation_button.cpp:325` → `SynthBase::forceShowModulation`），
+所以 `Block::buildDetail()` 在显示 ENV/LFO/RND 时发同一个请求（`ErraSynthAudioProcessor::showModulator`）。
+⚠ **只对这三族按名字调用**：`SoundEngine::enableModSource` 查表后**直接解引用、没有守卫**
+（`sound_engine.cpp:299`）⇒ 未知名字是崩，不是 no-op。MACRO/PERF 不走这条路。
+
+### RANDOMS：静态图例 → 引擎实时轨迹
+
+读数走 **`random_N` 这个 status output**（引擎早就发布，`synth_voice_handler.cpp:108-113`；
+值域 **0..1**，`random_lfo.cpp:160` 的 `result*0.5+0.5`），与 `lfoPhase()`/`envPhase()` 同一条路
+（新增 `ErraSynthAudioProcessor::randomValue`）。30Hz 采样进 **180 点环**（=6 s），最新在右端，
+**亮度就是年龄**。风格图例留成背后一条淡影（α 0.16）：读数只在有音符时才有，空闲时不留 ghost
+这块就是空槽；而且风格本身是下面那个菜单，菜单能说"Perlin"却画不出 Perlin。
+空闲时**冻结 + 变淡**（0.6 s 内降到 0.40 并保持），**不清空** —— 那串历史正是停手之后回头看它的理由。
+
+⚠ 诚实代价：30Hz 采样 ⇒ **高于 ~15Hz 的 random 会混叠**（画出来的比听起来的慢）。默认 1/4 同步没问题。
+
+### 判据（`_ws/_mod_sweep_probe.py`：控制口发音符 + 读 App 自己发的 `modsweep` 行）
+
+演奏中的截图**不能**当判据 —— 上一轮实测两版给出**同一个 1451** 个像素变化。所以给三个视图各加一条
+trace（`modsweep <source> lit <n> phase <f>`；随机那行还有 `hist / value / live / idle`），
+它们是"阴影点亮了几列"这个唯一可问的东西。
+
+| 量 | 旧 `5001d3f` | 新 `5666cba` |
+|---|---|---|
+| `modsweep` 行 | **一行都没有** | 三族各一行 |
+| 静默 | — | lit 全 0、hist 0、live 0 |
+| 按住 `lfo_1 lit` | — | **48**（整幅扫满）|
+| 按住 random distinct value | — | **80** |
+| 松开 `lfo_1 lit` | — | **衰减到 0**（是熄灭，不是冻住）|
+| 冷却后 random | — | hist 仍 **180**、value **0.4419**、live **0**、idle 18 |
+| 合计 | **0/6** | **6/6 ALL PASS** |
+
+图：`_ws/shots_modsweep/{before,after}_{idle,held,cooled}.png`（`_ws/_mod_sweep_shot.py`）。
+剖面（LFO 图内同一条横线，11 个采样点）：旧版 **237 恒定**，新版 235 → 226 → 220 → **214** 的渐变。
+
+### 本轮三个坑（都可复用）
+
+1. ⚠ **`kMaxAlpha` 0.20 时"太淡看不见"与"根本没画"在源码上长得一样**。实测全亮一列只比底色
+   暗 **10 级**（237→227）⇒ 提到 **0.45**（215）。**阴影的强度必须按像素量，不能按 alpha 值信**。
+2. ⚠ **探针把 caption 当 family key**：布局 dump 发的是 `block **ENV** screen …`，
+   不是画在画面上的 `ENVELOPES` ⇒ 对着截图念名字去查 trace，会得到空读然后怪 App。
+3. ⚠ **`silent_zero` 的谓词给 random 要了一个它从不发布的字段**（`lit`）：缺 key 读回 **-1**，
+   不是 0 ⇒ 判定**把探针的 bug 算到代码头上**。**每个视图只报它真有的东西**，判据也得按此分派。
+4. ⚠ **`live_` 一旦置真就再没置回**：初版只在"有读数"分支里写 `live_ = true`，"没读数"分支只推
+   一个冷却计数 ⇒ 松手后 trace 还在报 `live 1`。**状态标志的翻转要在两个分支里都写**，
+   光靠一个派生计数器掩盖不了。
+
+### 仍未做
+
+- **ENV 的阴影只在有"会走的阶段"时可见**：默认 patch 的 attack 是瞬时的，播放头跳进 sustain
+  就停了 ⇒ 阴影按设计迅速熄灭（这正是"尾迹会冷"的意思）。要长 attack/release 才看得到扫过。
+  三个视图共用同一个 `SweepTrail`，所以这是数据的事、不是画法的事。
+- **ghost 的 α 是 0.16**，空闲时风格图例比改前的粗线淡 —— 若嫌淡，改这一个数即可
+  （`RandomShapeView::drawPlot` 里那个 `withAlpha (0.16f)`）。
+- `LfoShapeView` / `MacroBarView` 两个死代码未删（台账 `C-1`）。
+
 
