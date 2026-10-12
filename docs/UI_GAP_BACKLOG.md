@@ -2045,8 +2045,8 @@ x265 那根竖线是 (59,169,143) = 曲线的描边色。**没有白芯** ⇒ �
 
 | 位置 | 改前 | 改后 |
 |---|---|---|
-| `PluginProcessor.cpp:810` `envPhase` 窗口 | `phase < 1.0f \|\| phase >= 5.0f` ⇒ **接受 1.x(delay)、拒绝 5.x(release)** | `phase < 1.0f \|\| phase >= 6.0f` = **[1,6)** |
-| `Visualisers.h:2863` `stageTime` | case1..4 → `delay+·attack` / `+·hold` / `+·decay` / `+·release`（整体超前一档，release 无 case） | 1→`f·delay`、2→`delay+f·attack`、3→`+f·hold`、4→`+f·decay`、default→`+f·release` |
+| `PluginProcessor.cpp:810` `envPhase` 窗口 | `phase < 1.0f \|\| phase >= 5.0f` ⇒ **接受 1.x(delay)、拒绝 5.x(release)** | `phase < 2.0f \|\| phase >= 6.0f` = **[2,6)**（= vital 那条；`33896c0` 先落成 `[1,6)`，见下节）|
+| `Visualisers.h:2863` `stageTime` | case1..4 → `delay+·attack` / `+·hold` / `+·decay` / `+·release`（整体超前一档，release 无 case） | 2→`delay+f·attack`、3→`+f·hold`、4→`+f·decay`、default→`+f·release`（**stage 1 没有 case 是故意的**：上游已丢）|
 | `Visualisers.h:147` `SweepTrail::advance` | `decay = jlimit(kDecay, 1, 1 - delta*kSpeedDecayMult)`；相位停住（`delta == 0`）时 `decay = 1.0` ⇒ **尾迹定格在最亮** | `delta <= 0` 时回落到基础 `kDecay`，且不点亮任何列 |
 
 ### 行为前后对照（`_ws/_env_playhead_probe.py`，读 App 自己发的 `modsweep env_1 lit N phase T`）
@@ -2063,11 +2063,40 @@ x265 那根竖线是 (59,169,143) = 曲线的描边色。**没有白芯** ⇒ �
 图 `_ws/shots_envsweep/{before,after}_decay_b.png`（同一时刻 0.55s、同一块）：改前阴影只有
 最右一小条（8% ≈ 42px），改后阴影铺满已扫过的半张图、**右缘正好落在游标上**（t=0.53）。
 
-### 有意偏离 vital（一处）
+### ★ 后续：那处"有意偏离"已撤掉，窗口现在与 vital 逐字一致（`58e6d6b`）
 
-**delay 段现在也扫**，vital 的 `getPosition` 用 `phase < kVoiceOn` 把它丢掉。理由是
-delay 常常是一张图里最宽的一段（erra 那台 patch 的 delay 占 44% 宽），游标在那里不动会被
-读成"显示卡死"。理由写在 `envPhase` 的注释里。
+`33896c0` 当时留了一处**明知**的偏离 —— 窗口取 `[1,6)`，让 **delay 段也画游标**（vital 的
+`EnvelopeEditor::getPosition` 用 `phase < kVoiceOn` 把它丢掉）。erra 定**对齐 vital**，于是：
+
+| 位置 | `33896c0` | `58e6d6b` |
+|---|---|---|
+| `envPhase` 窗口 | `[1,6)` | **`[2,6)`** = vital 那条，一模一样 |
+| `stageTime` | 有 `case 1: f*delay` | **去掉 case 1**（上游已丢 ⇒ 不可达）|
+| `EnvCurveView::syncFromEngine` | `stage >= 1.0f` | `stage >= 2.0f`（与窗口对齐）|
+
+**行为前后对照**（同脚本，"改前"= `33896c0` = 装机版 `D:/errasynth/ErraSynth.exe`；
+patch: delay 1.0s / attack 0.5ms / decay 1.0s / release 0.09s ⇒ decay 段应扫 0.479→0.957）：
+
+| 时刻 | `33896c0` | `58e6d6b` |
+|---|---|---|
+| **delay 段（0.00–0.87s）** | phase **0.0026→0.4914 在扫**，`lit` 0→24 | **phase 全 = −1，`lit` 全 = 0**（不画）|
+| 进 decay 后 | 0.5897→0.9570，`lit` 24→43 | 0.5010→0.9570，`lit` 2→23 |
+| sustain | 0.9570 停住，`lit` 43→0 | 0.9570 停住，`lit` 23→0 |
+| 默认 patch（无 delay） | 0.1742→0.9175 | **0.1742→0.9175（逐值相同 ⇒ 没被波及）** |
+| `release=1.0s` 松手 | 0.5→1.0 在扫 | **0.5001→0.5978→0.7001→0.8000→0.9050 在扫**（没被波及）|
+
+**像素判据**（`_ws/_env_sweep_shots.py` + `ESS_DELAY=1.0`）：只取**绘图区的行**
+（y∈[120,340]）、**delay 段**（x∈[15,500]），逐列与**同一份二进制**的 idle 帧比：
+
+- `33896c0`：485 列里 **369 列与 idle 不同**（阴影 + 游标把 delay 铺满了）；
+- `58e6d6b`：**0/485 列不同** ⇒ 按住音符、时间落在 delay 段时那块画面与空闲帧**逐列完全相同**。
+
+图 `_ws/shots_envsweep/{before,after}_delay_delay_b.png`。
+
+⚠ **这里的判据我第一版写错了**（又是一次"假绿"）：按整块裁图逐列统计，**文字标签与旋钮绿弧
+都在裁图里** ⇒ 每张图都得 1030 列、且七张全一样 —— **空判据**。两条修正：① 判据必须**限定在
+绘图区的行范围**；② 量的必须是 **accent 专属量（g−r）**，不能用"近白"（白色是文字的颜色）。
+
 
 ### 仍与 vital 不同（未做，属另一件事）
 
