@@ -822,10 +822,22 @@ float ErraSynthAudioProcessor::envPhase (int index)
     if (status->isClearValue (phase))
         return -1.0f;
 
-    // The integer part is a vital::VoiceState: 1 attack, 2 hold, 3 decay,
-    // 4 release, with 0 idle and 5 kill on either side of what a shape can
-    // show. Same window vital's EnvelopeEditor draws in.
-    if (phase < 1.0f || phase >= 5.0f)
+    // The integer part is a vital::VoiceState, and the numbers are the ones in
+    // framework/common.h's VoiceEvent enum - kInvalid 0, kVoiceIdle 1,
+    // kVoiceOn 2, kVoiceHold 3, kVoiceDecay 4, kVoiceOff 5, kVoiceKill 6. So
+    // 1 is the *delay* segment, where the engine already has the note and
+    // ramps its own position through it (envelope.cpp:49-58), 2 attack, 3 hold,
+    // 4 decay, 5 release, and 6 is the 50ms kill ramp. Reading the enum as
+    // "1 attack, 2 hold, 3 decay, 4 release" is what puts every cursor one
+    // segment ahead of the shape it is drawn on.
+    //
+    // The window is 1..5 inclusive. That is one wider at the top and one wider
+    // at the bottom than vital's own (EnvelopeEditor::getPosition drops the
+    // delay with `phase < kVoiceOn` and the kill with `phase >= kVoiceKill`).
+    // Keeping the delay is deliberate: it is the segment a long-delay patch
+    // spends most of its picture on, and a playhead that refuses to move there
+    // reads as a frozen display rather than as a stage with nothing in it.
+    if (phase < 1.0f || phase >= 6.0f)
         return -1.0f;
     return phase;
 }

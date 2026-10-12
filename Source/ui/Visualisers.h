@@ -134,28 +134,42 @@ namespace osui
             if (playing)
             {
                 const float delta = std::abs (phase - from_);
-                const float decay = juce::jlimit (kDecay, 1.0f,
-                                                  1.0f - delta * kSpeedDecayMult);
+
+                // A phase that has stopped is not a phase that has finished, and
+                // 1.0 - 0 * anything is 1.0: without this an envelope parked on
+                // its sustain holds the whole shadow at full brightness for as
+                // long as the note is held, which is the thing a trail is not
+                // allowed to do. A stationary playhead cools at the base rate,
+                // and lights nothing - there is no swept stretch to show, and the
+                // playhead itself is drawTimeCursor's job, not this one's. Every
+                // moving phase takes exactly the path it always did.
+                const bool moved = delta > 0.0f;
+                const float decay = moved
+                        ? juce::jlimit (kDecay, 1.0f, 1.0f - delta * kSpeedDecayMult)
+                        : kDecay;
                 for (auto& b : boost_)
                     b *= decay;
 
-                const int a = columnFor (from_);
-                const int b = columnFor (phase);
-                if (b >= a)
+                if (moved)
                 {
-                    for (int i = a; i <= b; ++i)
-                        boost_[(size_t) i] = 1.0f;
-                }
-                else
-                {
-                    // The shape wrapped under the playhead - an LFO's cycle does
-                    // this once per period, and an envelope's release does it
-                    // once. The tail belongs to both ends of the picture, not to
-                    // the whole stretch between them, which was never played.
-                    for (int i = a; i < kColumns; ++i)
-                        boost_[(size_t) i] = 1.0f;
-                    for (int i = 0; i <= b; ++i)
-                        boost_[(size_t) i] = 1.0f;
+                    const int a = columnFor (from_);
+                    const int b = columnFor (phase);
+                    if (b >= a)
+                    {
+                        for (int i = a; i <= b; ++i)
+                            boost_[(size_t) i] = 1.0f;
+                    }
+                    else
+                    {
+                        // The shape wrapped under the playhead - an LFO's cycle does
+                        // this once per period, and an envelope's release does it
+                        // once. The tail belongs to both ends of the picture, not to
+                        // the whole stretch between them, which was never played.
+                        for (int i = a; i < kColumns; ++i)
+                            boost_[(size_t) i] = 1.0f;
+                        for (int i = 0; i <= b; ++i)
+                            boost_[(size_t) i] = 1.0f;
+                    }
                 }
 
                 from_ = phase;
@@ -2847,15 +2861,23 @@ namespace osui
             }
         };
 
-        // Where stage `stage` (vital::VoiceState: 1 attack .. 4 release) sits at
-        // fraction `f` of its own duration, in seconds along the drawn timeline.
+        // Where stage `stage` sits at fraction `f` of its own duration, in
+        // seconds along the drawn timeline.
+        //  The stage ids are vital's VoiceEvent values, not an ordinal count of
+        //  the segments: 1 is the delay (the engine already has the note and
+        //  ramps its own position through it, envelope.cpp:49-58), then 2
+        //  attack, 3 hold, 4 decay, 5 release. Reading them as "1 attack" is
+        //  how the cursor ends up one segment ahead of the shape underneath it -
+        //  and how the release, being a value this switch never named, goes
+        //  unanimated entirely.
         static float stageTime (const Shape& s, int stage, float f)
         {
             switch (stage)
             {
-                case 1: return s.delay + f * s.attack;
-                case 2: return s.delay + s.attack + f * s.hold;
-                case 3: return s.delay + s.attack + s.hold + f * s.decay;
+                case 1: return f * s.delay;
+                case 2: return s.delay + f * s.attack;
+                case 3: return s.delay + s.attack + f * s.hold;
+                case 4: return s.delay + s.attack + s.hold + f * s.decay;
                 default: return s.delay + s.attack + s.hold + s.decay + f * s.release;
             }
         }
