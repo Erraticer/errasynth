@@ -63,24 +63,197 @@ namespace osui
         return thread != nullptr ? thread->getThreadName() : juce::String ("non-juce thread");
     }
 
-    // The time cursor: the thin vertical line that sweeps a curve or a
-    // waveform while the engine plays. Vital's real-time displays live or die
-    // by this line - without it a picture of a modulator is a poster, with it
-    // the picture is the modulator. `x` is already in local coordinates;
-    // negative means "nothing playing", which draws nothing.
+    // The time cursor: the band that sweeps a curve or a waveform while the
+    // engine plays. Vital's real-time displays live or die by this marker -
+    // without it a picture of a modulator is a poster, with it the picture is
+    // the modulator. `x` is already in local coordinates; a value outside the
+    // plot means "nothing playing", which draws nothing.
+    //
+    // It is a band rather than the hairline it used to be, because of what now
+    // sits underneath it: a 1px line over a shadow is invisible at the moment
+    // the shadow is brightest, which is exactly the moment the playhead matters.
+    // Three nested strips and a bright core is the same structure the shadow
+    // itself is built from, so the two read as one object.
     inline void drawTimeCursor (juce::Graphics& g, juce::Rectangle<float> r, float x,
                                 ostheme::ThemeColour accent)
     {
         if (x < r.getX() || x > r.getRight() || r.getWidth() < 4.0f)
             return;
 
-        // A soft accent halo reads on any accent colour, and the bright core
-        // on top is what the eye tracks.
-        g.setColour (accent.withAlpha (0.30f));
-        g.drawVerticalLine ((int) x, r.getY(), r.getBottom());
+        // Outermost first, so the halo is a halo and not a cover.
+        g.setColour (accent.withAlpha (0.10f));
+        g.fillRect (x - 5.5f, r.getY(), 11.0f, r.getHeight());
+        g.setColour (accent.withAlpha (0.22f));
+        g.fillRect (x - 2.5f, r.getY(), 5.0f, r.getHeight());
+
+        // The bright core on top is what the eye tracks. Painted as a rectangle
+        // rather than a line: `x` is fractional, and drawVerticalLine takes an
+        // int, which would quantise a slow playhead into visible steps.
         g.setColour (juce::Colours::white.withAlpha (0.80f));
-        g.drawVerticalLine ((int) x, r.getY() + 0.5f, r.getBottom() - 0.5f);
+        g.fillRect (x - 0.5f, r.getY() + 0.5f, 1.0f, r.getHeight() - 1.0f);
     }
+
+    // ---- the sweep shadow --------------------------------------------------
+    //
+    //  What the time cursor leaves behind it. Every column loses a little of
+    //  itself each tick, and the columns the playhead crossed since the last
+    //  tick are set back to full - the same mechanism, and the same two numbers,
+    //  as the sample page's own trail (SampleView::advanceTrail, which took them
+    //  from vital's SampleViewer). Two displays that animate the last second of
+    //  playback should not be able to disagree about how fast a trail goes cold.
+    //
+    //  The columns are the plot's width divided evenly and are deliberately not
+    //  a property of the shape drawn over them: a shadow is about time, so it
+    //  must not care whether what sits underneath is an envelope, a triangle or
+    //  a random walk. That is also why this is a class of its own rather than a
+    //  term in each view's drawPlot.
+    class SweepTrail
+    {
+    public:
+        // `phase` is a fraction of the plot's width, or negative for "nothing
+        // playing" - the same convention drawTimeCursor uses, so a view can hand
+        // both the same number. Returns true when the picture changed, which is
+        // the caller's cue to repaint: the trail keeps moving on ticks where the
+        // shape has not.
+        bool advance (float phase)
+        {
+            if ((int) boost_.size() != kColumns)
+                boost_.assign ((size_t) kColumns, 0.0f);
+
+            const bool playing = phase >= 0.0f;
+
+            // A fresh note: the playhead reappears wherever the modulator starts,
+            // and the stretch between the old position and the new one was never
+            // played. Snap to it rather than light it up.
+            if (playing && ! wasPlaying_)
+                from_ = phase;
+            wasPlaying_ = playing;
+
+            bool changed = false;
+
+            if (playing)
+            {
+                const float delta = std::abs (phase - from_);
+                const float decay = juce::jlimit (kDecay, 1.0f,
+                                                  1.0f - delta * kSpeedDecayMult);
+                for (auto& b : boost_)
+                    b *= decay;
+
+                const int a = columnFor (from_);
+                const int b = columnFor (phase);
+                if (b >= a)
+                {
+                    for (int i = a; i <= b; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                }
+                else
+                {
+                    // The shape wrapped under the playhead - an LFO's cycle does
+                    // this once per period, and an envelope's release does it
+                    // once. The tail belongs to both ends of the picture, not to
+                    // the whole stretch between them, which was never played.
+                    for (int i = a; i < kColumns; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                    for (int i = 0; i <= b; ++i)
+                        boost_[(size_t) i] = 1.0f;
+                }
+
+                from_ = phase;
+                changed = true;
+            }
+            else
+            {
+                // Nothing sounding. Let the tail die rather than freeze it: a
+                // frozen highlight claims the modulator is still running.
+                for (auto& b : boost_)
+                {
+                    if (b <= 0.0f)
+                        continue;
+                    b = (b * kDecay < kFloor) ? 0.0f : b * kDecay;
+                    changed = true;
+                }
+            }
+
+            return changed;
+        }
+
+        // ---- what a test can read ------------------------------------------
+        //  A shadow is not a value, so the only honest readouts are "how much of
+        //  the plot is lit" and "is anything driving it". Both are published on
+        //  the trace by the views, because a picture that changed says nothing
+        //  about why - and "the trail is lit" is the whole claim this class makes.
+        int litColumns() const
+        {
+            int n = 0;
+            for (float b : boost_)
+                if (b > kLitFloor)
+                    ++n;
+            return n;
+        }
+
+        bool live() const { return wasPlaying_; }
+        float lastPhase() const { return from_; }
+
+        // Painted under the curve, never over it: the shadow is a fact about the
+        // last fraction of a second, and the shape it lies on is the thing being
+        // edited.
+        void paint (juce::Graphics& g, juce::Rectangle<float> r,
+                    ostheme::ThemeColour accent) const
+        {
+            if ((int) boost_.size() != kColumns || r.getWidth() < 8.0f)
+                return;
+
+            const float cell = r.getWidth() / (float) kColumns;
+            for (int i = 0; i < kColumns; ++i)
+            {
+                const float amount = boost_[(size_t) i];
+                if (amount <= 0.01f)
+                    continue;
+
+                // Brighter, not merely tinted, which is the statement the sample
+                // page's trail makes too: the lit part of the picture is the part
+                // that has been played. ThemeColour carries brighter() itself,
+                // for the same reason it carries withAlpha() - a resolved copy
+                // would be a copy of the table as it was when it was made.
+                g.setColour (accent.brighter (0.55f).withAlpha (kMaxAlpha * amount));
+
+                // The half-pixel of overlap is for the seams: adjacent columns
+                // rounded to the same edge leave a hairline where the shadow is
+                // brightest, and that hairline reads as a grid line nobody drew.
+                g.fillRect (r.getX() + cell * (float) i, r.getY(),
+                            cell + 0.5f, r.getHeight());
+            }
+        }
+
+    private:
+        static int columnFor (float phase)
+        {
+            return juce::jlimit (0, kColumns - 1,
+                                 (int) (phase * (float) kColumns));
+        }
+
+        // Vital's SampleViewer numbers, by way of SampleView::advanceTrail.
+        static constexpr int kColumns = 48;
+        static constexpr float kDecay = 0.9f;
+        static constexpr float kSpeedDecayMult = 5.0f;
+        static constexpr float kFloor = 0.02f;
+
+        // A wash, not a fill: this sits under a curve that is being read, and a
+        // shadow strong enough to be the subject would be a second curve.
+        //
+        // Measured rather than guessed, because "too subtle to see" and "not
+        // drawn at all" look the same from the source: at 0.20 a fully lit column
+        // came out 10 luma steps from the plot's own background (237 -> 227 on
+        // this skin), which is below what reads as a shadow at 3px wide. 0.45 is
+        // where the ramp is legible end to end without the darkest part of it
+        // competing with the curve drawn over it.
+        static constexpr float kMaxAlpha = 0.45f;
+        static constexpr float kLitFloor = 0.01f;   // below paint()'s own cutoff
+
+        std::vector<float> boost_;
+        float from_ = 0.0f;
+        bool wasPlaying_ = false;
+    };
 
     // SettableTooltipClient is what provides setTooltip() - a bare Component
     // has no tooltip support of its own.
@@ -2529,6 +2702,21 @@ namespace osui
                 repaint();
             }
 
+            // The shadow advances on every tick, including the ones after the
+            // release has stopped the playhead: a highlight that only moved when
+            // the cursor did would sit at full brightness for as long as the note
+            // is held, which is the one thing a trail is not allowed to do.
+            if (trail_.advance (t))
+                repaint();
+
+            // A shadow is not a value, so "how much of the plot is alight" is the
+            // only thing about it a test can ask - and it cannot ask the picture.
+            // Same gate as the shape's own line below.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("modsweep  env_" + juce::String (envNumber_)
+                                + "  lit " + juce::String (trail_.litColumns())
+                                + "  phase " + juce::String (t, 4));
+
             // Before the shape early return: the numbers the drawing is built
             // from, readable on every tick whether or not a modulator is moving
             // them. This is what proves an envelope follows its modulation.
@@ -2626,6 +2814,12 @@ namespace osui
 
             g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.16f)));
             g.fillPath (filled);
+
+            // The part of the timeline that has already been played, over the
+            // fill and under the line - so the line stays the thing being read
+            // and the shadow stays the thing being watched. See SweepTrail.
+            trail_.paint (g, r, accent_.base);
+
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                          juce::PathStrokeType::rounded));
@@ -2692,6 +2886,7 @@ namespace osui
         int envNumber_ = 0;
         Shape shape_;
         float cursorT_ = -1.0f;      // playhead position as a fraction of the timeline
+        SweepTrail trail_;           // what the playhead has already swept
     };
 
     // ========================================================================
@@ -2891,6 +3086,17 @@ namespace osui
                 repaint();
             }
 
+            // The shadow advances on every tick, whether the shape moved or not.
+            // An LFO is the one modulator here whose cycle wraps, so this is also
+            // where the trail is told the tail belongs to both ends of the plot.
+            if (trail_.advance (phase))
+                repaint();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("modsweep  lfo_" + juce::String (lfo_)
+                                + "  lit " + juce::String (trail_.litColumns())
+                                + "  phase " + juce::String (phase, 4));
+
             // The render count is the engine's own edit counter, so this redraws
             // when a preset load or another window changes the shape, and not
             // otherwise - the buffer is 2048 floats and copying it per frame
@@ -3000,6 +3206,11 @@ namespace osui
                                     r.getY(), r.getBottom());
             g.setColour (osui::kBody.withAlpha (0.3f));
             g.drawHorizontalLine ((int) r.getCentreY(), r.getX(), r.getRight());
+
+            // Where the playhead has been: under the curve, over the grid. The
+            // grid is an axis, and an axis that vanishes for part of its length
+            // once per cycle is worse than no grid at all.
+            trail_.paint (g, r, accent_.base);
 
             const int n = (int) curve_.size();
             auto xAt = [&] (int i) { return r.getX() + r.getWidth() * (float) i / (float) (n - 1); };
@@ -3485,6 +3696,7 @@ namespace osui
         std::vector<float> curve_;
         int shownRender_ = -1;
         float phase_ = -1.0f;        // the engine's cycle position, -1 when idle
+        SweepTrail trail_;           // what the playhead has already swept
         // Where the gesture said it was, in screen coordinates. An edit that
         // lands at the wrong place and an edit that never arrived look identical
         // from the shape alone; the position is the part a test that posts mouse
@@ -5528,57 +5740,195 @@ namespace osui
 
     // ========================================================================
     //  Random source.
-    //  A random source is the one modulator with nothing to read: the engine
-    //  keeps no buffer for it, so there is no curve to draw - only the shape
-    //  the chosen style produces. What is drawn here is that shape, from a
-    //  fixed sequence, so it is a legend for the dropdown and not a picture of
-    //  the current output. It is captioned with the style name for that reason.
+    //
+    //  A random source has no buffer in the engine, so there is no shape to
+    //  read back the way there is for an LFO - but it does publish its own
+    //  output, one status output per modulator, under the modulator's name
+    //  (synth_voice_handler.cpp:108-113). That readout is a single number per
+    //  block rather than a cycle, so what a picture of it has to be is a
+    //  *history*: the last few seconds of the value, sampled once a tick, with
+    //  the newest sample at the right-hand edge.
+    //
+    //  The style's own shape stays behind that trace, as a ghost. Not
+    //  decoration: the readout only exists while a voice is sounding, so on an
+    //  idle synth - which is the state this tile is usually looked at in - the
+    //  live layer has nothing to say and the tile would be an empty groove.
+    //  It is also the only picture of what a *style* does, since the style
+    //  itself is a menu below and a menu can say "Perlin" but not show it.
     // ========================================================================
     class RandomShapeView : public EngineView
     {
     public:
         RandomShapeView (ErraSynthAudioProcessor& p, int randomNumber)
             : EngineView (p, kAccentRandom),
+              randomNumber_ (randomNumber),
               param_ ("random_" + std::to_string (randomNumber) + "_style")
         {
-            setTooltip ("The shape this random style produces - not its output");
+            setTooltip ("This random's own output over the last few seconds, drawn over "
+                        "a ghost of the shape its style produces. The trace only moves "
+                        "while a note is sounding - the engine publishes no readout "
+                        "otherwise.");
             syncFromEngine();
         }
 
         void syncFromEngine() override
         {
+            // The style is read first and the legend rebuilt only when it moves.
+            // It is no longer an early return for the whole function: the history
+            // advances on every tick, and a gate that only opened when the style
+            // changed would freeze the trace behind it.
             const int style = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, param_)));
-            if (style == style_ && ! values_.empty())
-                return;
+            if (style != style_ || legend_.empty())
+            {
+                style_ = style;
+                legend_ = build (style);
 
-            style_ = style;
-            values_ = build (style);
+                if (const auto* d = detailsFor (param_))
+                    if (d->string_lookup != nullptr && style <= juce::roundToInt (d->max - d->min))
+                        setCaption (juce::String (d->string_lookup[style]));
+                repaint();
+            }
 
-            if (const auto* d = detailsFor (param_))
-                if (d->string_lookup != nullptr && style <= juce::roundToInt (d->max - d->min))
-                    setCaption (juce::String (d->string_lookup[style]));
-            repaint();
+            // ---- the live trace ---------------------------------------------
+            //
+            // Nothing to draw and nothing to claim when the engine has no
+            // readout: every status output in the voice handler is cleared at
+            // zero voices (synth_voice_handler.cpp:317-319), so an idle synth is
+            // not a random that has settled at zero. What is held on screen is
+            // the last trace, dimmed - a flat line at zero would be a statement
+            // the engine never made.
+            const float value = proc_.randomValue (randomNumber_);
+
+            if (value >= 0.0f)
+            {
+                if ((int) history_.size() != kHistory)
+                {
+                    // The first live sample seeds the whole window, so the trace
+                    // starts as a line at the current value rather than as a
+                    // ramp up from wherever index zero happened to be.
+                    history_.assign ((size_t) kHistory, value);
+                    head_ = 0;
+                }
+
+                history_[(size_t) head_] = juce::jlimit (0.0f, 1.0f, value);
+                head_ = (head_ + 1) % kHistory;
+                live_ = true;
+                idleTicks_ = 0;
+                repaint();
+            }
+            else if (live_ || idleTicks_ < kIdleTicks)
+            {
+                // Nothing sounding - or a modulator the engine has stopped.
+                // `live_` has to fall here and not merely stay behind a dimming
+                // counter: the flag is what the trace line reports, and a flag
+                // that never cleared would say the readout was still arriving
+                // long after the engine had stopped sending one.
+                //
+                // The trace keeps its last shape and cools: over half a second,
+                // so a stopped note reads as a stop, then it holds rather than
+                // fading to nothing. Erasing it would throw away the only record
+                // of what the random was doing, which is what someone looks at
+                // the tile for once they have stopped playing.
+                live_ = false;
+                if (idleTicks_ < kIdleTicks)
+                    ++idleTicks_;
+                repaint();
+            }
+
+            // What the trace is made of, for the same reason the two above
+            // publish theirs: "the tile is live" is a claim about a picture, and
+            // the four numbers are what it can actually be checked against.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("modsweep  random_" + juce::String (randomNumber_)
+                                + "  hist " + juce::String ((int) history_.size())
+                                + "  value " + juce::String ((int) history_.size() == kHistory
+                                                                 ? sampleAt (kHistory - 1)
+                                                                 : -1.0f, 4)
+                                + "  live " + juce::String (live_ ? 1 : 0)
+                                + "  idle " + juce::String (idleTicks_));
         }
 
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
-            if (values_.size() < 2 || r.getWidth() < 4.0f || r.getHeight() < 6.0f)
+            if (r.getWidth() < 4.0f || r.getHeight() < 6.0f)
                 return;
 
-            const int n = (int) values_.size();
-            auto xAt = [&] (int i) { return r.getX() + r.getWidth() * (float) i / (float) (n - 1); };
-            auto yAt = [&] (float v) { return r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, v); };
+            // 0 at the bottom edge, 1 at the top: the engine's own range for this
+            // modulator (random_lfo.cpp:160 maps its output the same way), and the
+            // range the legend was always drawn in.
+            auto yAt = [&] (float v)
+            {
+                return r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, v);
+            };
 
-            juce::Path p;
-            p.startNewSubPath (xAt (0), yAt (values_[0]));
-            for (int i = 1; i < n; ++i)
-                p.lineTo (xAt (i), yAt (values_[(size_t) i]));
+            // ---- the style's own shape, as a ghost --------------------------
+            if (legend_.size() > 1)
+            {
+                const int n = (int) legend_.size();
+                juce::Path ghost;
+                for (int i = 0; i < n; ++i)
+                {
+                    const juce::Point<float> at (r.getX() + r.getWidth() * (float) i / (float) (n - 1),
+                                                 yAt (legend_[(size_t) i]));
+                    if (i == 0) ghost.startNewSubPath (at);
+                    else        ghost.lineTo (at);
+                }
 
-            g.setColour (accent_.base.withAlpha (0.22f));
-            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved));
-            g.setColour (accent_.base);
-            g.strokePath (p, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
+                // One thin pass, not the two-stroke headline it used to be: the
+                // ghost's job is now to be recognised *underneath* the trace, and
+                // anything heavier competes with the thing being measured.
+                g.setColour (accent_.base.withAlpha (0.16f));
+                g.strokePath (ghost, juce::PathStrokeType (1.0f));
+            }
+
+            if ((int) history_.size() != kHistory)
+                return;
+
+            // ---- the trace, oldest first ------------------------------------
+            //
+            // Brightness is age: the newest sample is the playhead and the history
+            // fades behind it. That is the statement the sample page's trail makes
+            // about the last second of playback, said about the last few seconds of
+            // a value instead - which is what a sweep shadow *is* on a display whose
+            // x axis is already time. Drawn in runs rather than as one stroked path
+            // because the alpha has to change along it, and a single stroke has a
+            // single colour.
+            const float dim = live_ ? 1.0f
+                                    : 1.0f + (kIdleDim - 1.0f) * (float) idleTicks_
+                                                 / (float) kIdleTicks;
+            const float step = r.getWidth() / (float) (kHistory - 1);
+            constexpr int kPerRun = kHistory / kRuns;
+
+            for (int run = 0; run < kRuns; ++run)
+            {
+                const int j0 = run * kPerRun;
+                const int j1 = (run + 1 == kRuns) ? kHistory - 1 : j0 + kPerRun;
+
+                juce::Path seg;
+                for (int j = j0; j <= j1; ++j)
+                {
+                    const juce::Point<float> at (r.getX() + step * (float) j, yAt (sampleAt (j)));
+                    if (j == j0) seg.startNewSubPath (at);
+                    else         seg.lineTo (at);
+                }
+
+                const float age = (float) j1 / (float) (kHistory - 1);
+                g.setColour (accent_.base.withAlpha ((kOldestAlpha
+                                                      + (1.0f - kOldestAlpha) * age) * dim));
+                g.strokePath (seg, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+            }
+
+            // Where the trace is being written, so "now" is something you can see
+            // rather than something you infer from which end is brighter. Held a
+            // dot's radius inside the right edge: the newest sample *is* the right
+            // edge, and a marker drawn half outside it reads as a clipping bug
+            // rather than as a marker.
+            const juce::Point<float> now (r.getRight() - 4.0f, yAt (sampleAt (kHistory - 1)));
+            g.setColour (osui::kTextBg);
+            g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre (now));
+            g.setColour (accent_.base.withAlpha (dim));
+            g.fillEllipse (juce::Rectangle<float> (4.5f, 4.5f).withCentre (now));
         }
 
     private:
@@ -5636,9 +5986,30 @@ namespace osui
             return out;
         }
 
+        // Index `j` counts from the oldest sample, so the drawing never has to
+        // know where the ring's write head is - the offset is unwrapped here.
+        float sampleAt (int j) const
+        {
+            return history_[(size_t) ((head_ + j) % kHistory)];
+        }
+
+        // Six seconds at the editor's 30Hz tick - long enough to see a slow
+        // Perlin wander turn over, short enough that a step change is still
+        // visible as a step rather than as a slope.
+        static constexpr int kHistory = 180;
+        static constexpr int kRuns = 36;            // kHistory / kRuns = 5 samples a run
+        static constexpr int kIdleTicks = 18;       // ~0.6s of cooling before it holds
+        static constexpr float kIdleDim = 0.40f;    // how far it cools
+        static constexpr float kOldestAlpha = 0.16f;
+
+        int randomNumber_ = 1;
         std::string param_;
         int style_ = -1;
-        std::vector<float> values_;
+        std::vector<float> legend_;
+        std::vector<float> history_;   // ring: head_ is the oldest, head_ - 1 the newest
+        int head_ = 0;
+        bool live_ = false;
+        int idleTicks_ = kIdleTicks;
     };
 
     // ========================================================================

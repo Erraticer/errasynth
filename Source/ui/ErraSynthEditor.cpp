@@ -2669,6 +2669,21 @@ namespace osui
         const juce::String kind (moddrag::familyOf (source));
         const int index = sourceIndex (source);
 
+        // Make the engine run this modulator for as long as the block is showing
+        // it. Without this the curves of everything but the amp envelope are
+        // stills: the engine switches off every modulator nothing is routed to,
+        // and their status readouts then report the last value they wrote before
+        // they stopped - which reads as a playhead parked at the top of the
+        // shape, or as a random that never moves. vital makes the same request
+        // from its own modulation buttons (modulation_button.cpp:325).
+        //
+        // Only the three families with a curve, and only by name the engine
+        // knows: SoundEngine::enableModSource looks the source up and
+        // dereferences it without a guard, and the chip families below
+        // (MACRO / PERF) do not go through this path.
+        if (kind == "ENV" || kind == "LFO" || kind == "RND")
+            proc_.showModulator (source);
+
         // The curve. Only the LFO's is editable, and an envelope is not a
         // special case that was skipped: its shape is its six times and three
         // powers, all of which are knobs underneath it, which is why vital draws

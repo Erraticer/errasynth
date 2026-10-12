@@ -423,6 +423,37 @@ public:
     //  milliseconds rather than treating it as a cycle.
     float lfoPhase (int index);
     float envPhase (int index);
+
+    //  randomValue is the random modulator's own output, not a phase: the voice
+    //  handler publishes one status output per random LFO under the modulator's
+    //  own name (synth_voice_handler.cpp:108-113, "random_1" .. "random_4"),
+    //  which is the same registry lfoPhase reads out of. Unipolar 0..1, because
+    //  the engine maps it that way at the end of its own process()
+    //  (random_lfo.cpp:160 `result * 0.5f + 0.5f`).
+    //
+    //  -1 means "nothing to show", the same sentinel as the three above. For
+    //  this family that is one condition: no voice sounding. Every status output
+    //  in the voice handler is cleared at zero voices
+    //  (synth_voice_handler.cpp:317-319), so an idle synth has no random
+    //  readout at all - which is a fact about the display, not a failure to
+    //  read one, and the view has to say so rather than draw a zero.
+    float randomValue (int index);
+
+    //  Ask the engine to run a modulator because the editor is displaying it.
+    //  The engine stops every modulator nothing is routed to
+    //  (SynthVoiceHandler::disableUnnecessaryModSources), which on a fresh patch
+    //  is all of them but the amp envelope - and a curve of a stopped modulator
+    //  is a still picture with a stale playhead, because its status readout is
+    //  the last thing it wrote before it was switched off.
+    //
+    //  vital asks for exactly this from its own modulation buttons
+    //  (modulation_button.cpp:325 -> SynthBase::forceShowModulation), and the
+    //  request is harmless: an unrouted modulator has nowhere to write, so
+    //  nothing sounds different. Callers pass a source the engine knows
+    //  (env_N / lfo_N / random_N) - SoundEngine::enableModSource dereferences the
+    //  lookup without a guard, so an unknown name is a crash and not a no-op.
+    void showModulator (const std::string& name);
+
     float samplePhase();
     bool voicesActive();       // at least one voice is sounding
 

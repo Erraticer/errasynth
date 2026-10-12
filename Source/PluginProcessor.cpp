@@ -830,6 +830,30 @@ float ErraSynthAudioProcessor::envPhase (int index)
     return phase;
 }
 
+float ErraSynthAudioProcessor::randomValue (int index)
+{
+    if (vital == nullptr)
+        return -1.0f;
+    auto* engine = vital->getEngine();
+    if (engine == nullptr)
+        return -1.0f;
+    const auto* status = engine->getStatusOutput ("random_" + std::to_string (index));
+    if (status == nullptr)
+        return -1.0f;
+
+    const float value = status->value()[0];
+    if (status->isClearValue (value))
+        return -1.0f;
+
+    return value;
+}
+
+void ErraSynthAudioProcessor::showModulator (const std::string& name)
+{
+    if (vital != nullptr)
+        vital->forceShowModulation (name, true);
+}
+
 float ErraSynthAudioProcessor::samplePhase()
 {
     if (vital == nullptr)
