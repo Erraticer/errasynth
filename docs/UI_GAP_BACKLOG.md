@@ -827,7 +827,7 @@ vital 的三条独立证据同向：`LineEditor::padY()`（`:745`）是**恒等�
 
 改 **5 处**、全在 `Source/ui/Visualisers.h`、**纯显示层**：`yAt` / `pointCentre` / `segmentCentre` 三处 `r.getBottom() - r.getHeight() * v` → `r.getY() + r.getHeight() * v`；`mouseDoubleClick` / `mouseDrag` 两处 `(plot_.getBottom() - pos.y)/h` → `(pos.y - plot_.getY())/h`。**前 3 处是「画在哪」、后 2 处是「点在哪」，必须成对翻** —— 只改一边会让手柄和它的倒影分家。`hitPoint()` / `hitPower()` 走的就是那两个 centre 函数，自动跟着对。
 
-**没动**：`LfoShapeView::drawPlot`（用**没翻**的 buffer，配 `bottom - h*v` 本来就画 ∧；且它在 `Source/` 里**没有任何实例化点** = 死代码，改完两条路反而一致）、`RandomShapeView`（自建值序列，值空间，对）、`readCurve()` 的 `1.0f - buffer[i]`（**保留** —— 它是上面 5 处能一起翻的前提，只把注释里说反的理由改对）、smooth 开关图标。右键 `Flip vertical`（`line_->flipVertical()`）是**引擎级**翻转（改 `points_`、进预设、音频听得见），与显示轴是两件事，未碰。
+**没动**：`LfoShapeView::drawPlot`（用**没翻**的 buffer，配 `bottom - h*v` 本来就画 ∧；且它在 `Source/` 里**没有任何实例化点** = 死代码 —— ✅ 2026-10-12 `a7c9b0d` 已整体删掉）、`RandomShapeView`（自建值序列，值空间，对）、`readCurve()` 的 `1.0f - buffer[i]`（**保留** —— 它是上面 5 处能一起翻的前提，只把注释里说反的理由改对）、smooth 开关图标。右键 `Flip vertical`（`line_->flipVertical()`）是**引擎级**翻转（改 `points_`、进预设、音频听得见），与显示轴是两件事，未碰。
 
 **验收 = 行为前后对照**（`python _ws/_lfo_axis_pair.py`）：同一动作跑 `D:\errasynth\ErraSynth.exe`（12:12:56 = `6620147`）与 `C:\osb\...\Standalone\ErraSynth.exe`（12:50:16），只启动 / 等 dock 发布 `curve screen` 矩形 / 抓图 / 关掉，**不点击、不改参数**。按列取「最靠下的曲线像素」（整列都是曲线像素的列按 playhead 丢弃），比左端列与中间列：
 
@@ -1352,11 +1352,12 @@ flat 逐像素仍**零差异**（3199 全在 SKIN 按钮 90×36 框内，框外 
 
 | ID | 事项 | 位置 |
 |---|---|---|
-| C-1 | 零引用死代码：`LfoShapeView`、`MacroBarView` | `Source/ui/Visualisers.h:1629`、`:2864` |
+| C-1 | ~~零引用死代码：`LfoShapeView`、`MacroBarView`~~ | ✅ **已修 `a7c9b0d`**（2026-10-12）—— 两个类连同各自的 banner 一并删掉，`−136/+4` 行；同时改写 `LfoCurveEditor` 头部那句指向 `LfoShapeView` 的**悬空注释**。⚠ 行号 `1629`/`:2864` 已腐烂两轮，真删时在 `2897`/`:6022`；细节见文末《死代码清理》 |
 | C-2 | 密集格里的下拉标签截断（`OVERSAMP` / `SPECTROG` / dock 里的 `Te ▾` = "Tempo"） | `Source/ui/ControlWidgets.h:533` 有既有注释，属可读性。⚠ `Te ▾` 那格的**邻居 `tempo` 连格都没有**（P-5）—— 别把这块当纯可读性问题 |
 | C-3 | `UI_LAYOUT_MAP.md` 已过时且方向错误（待办全是 vital 线的） | 建议改名或标注废弃 |
 | C-4 | `Source/ui/ErraSynthEditor.cpp:1900-1903` 注释断言 "scope needs nothing" 与事实不符（组件不会自发重绘） | 要么补 `scope_.repaint()`，要么改注释 |
 | C-5 | ~~旋钮读数丢单位~~：`ControlKnob` 的字符预算来自 `getWidth()`（`charsFitting`），而构造函数里那次 `updateText()` 跑在宽度 **0** ⇒ `jlimit` 把预算压到下限 3 ⇒ `fitToCell` 走「保数字、丢单位」那条分支。表现是**同一个格式化器两个答案**：未选中、没被动过的 EQ `BAND CUTOFF` 显示 `80.00`，而每 tick 被轮询的 DIST `DRIVE` 显示 `8.00 st` | ✅ **已修**（`4da3934`，2026-10-07）—— `ControlKnob` 加 `resized()` override 重跑 `updateText()`。判据：同一格 `80.00` → **`80.00 st`**。⚠ **凡依赖 `getWidth()`/`getHeight()` 的派生量都不能只算一次在构造函数里**（技能 6.112）。⚠ C-2 那种**下拉标签**截断是另一条路（`ComboCell` 自己的字号/预算），本轮没碰 |
+| C-6 | **运行期不可达**（≠零引用）：`ErraSynthEditor.cpp:2702` 的 `else → PerfGlyphView`。dock 的 Block 只有 ENV/LFO/RND（`kBlockOrder`，`:2481`），chips 只有 MACRO/PERF（`kChipOrder`，`:2482`），而 `Block::buildDetail()` 里的 `kind` 只可能是 ENV/LFO/RND ⇒ 那个 `else` 永不执行。`PerfGlyphView` **是**被构造过的所以会编进去（`C-1` 那套"零引用"判据抓不到它）。要清就得改分派链结构（去掉兜底）⇒ 属改防御姿态、不是纯删除，**等定调** | `Source/ui/Visualisers.h:5998`（类）/ `Source/ui/ErraSynthEditor.cpp:2693-2704`（分派） |
 
 ## 已确认的非问题（别再当 bug 修）
 
@@ -1861,7 +1862,8 @@ erra：「random 能不能有实时图线显示，就是**随着时间的变化*
 | RANDOMS | `RandomShapeView` | **静态风格图例**（固定序列的 Perlin/S&H/Sin/Lorenz 示意）| **没有** |
 
 ⚠ 顺带记：**`LfoShapeView` 是死代码** —— 全树只有它自己的定义与一句注释提到它，从未被实例化
-（dock 走 `LfoCurveEditor`）。台账 `C-1` 早就点过名，行号已过时（现在 `Visualisers.h:2702`）。
+（dock 走 `LfoCurveEditor`）。台账 `C-1` 早就点过名，行号已过时（当时在 `Visualisers.h:2702`）。
+✅ **2026-10-12 `a7c9b0d` 已连同 `MacroBarView` 一起删掉**（`C-1` 收口）。
 
 ### 现在是一套：`SweepTrail`（`Visualisers.h`，三块共用）
 
@@ -1938,6 +1940,68 @@ trace（`modsweep <source> lit <n> phase <f>`；随机那行还有 `hist / value
   三个视图共用同一个 `SweepTrail`，所以这是数据的事、不是画法的事。
 - **ghost 的 α 是 0.16**，空闲时风格图例比改前的粗线淡 —— 若嫌淡，改这一个数即可
   （`RandomShapeView::drawPlot` 里那个 `withAlpha (0.16f)`）。
-- `LfoShapeView` / `MacroBarView` 两个死代码未删（台账 `C-1`）。
+- ~~`LfoShapeView` / `MacroBarView` 两个死代码未删（台账 `C-1`）。~~ → ✅ **2026-10-12 `a7c9b0d` 已删**（`C-1` 收口）。
+
+---
+
+## 死代码清理：两个零引用类（2026-10-12，`a7c9b0d`，`C-1` 收口）
+
+删掉 `Source/ui/Visualisers.h` 里的 `LfoShapeView`（原 `2897` 起）与 `MacroBarView`（原 `6022` 起），
+连同各自的 7 行 banner，并改写 `LfoCurveEditor` 头部那句指向 `LfoShapeView` 的**悬空注释**。
+`−136/+4` 行，只动这一个文件。
+
+### 它们是死的，以及为什么
+
+| 类 | 全树引用 | 为什么剩下来 |
+|---|---|---|
+| `LfoShapeView` | 只有自己的定义 + `LfoCurveEditor` 头部一句散注释 | LFO 那格换成了**可编辑**的 `LfoCurveEditor`（它头部的原话：*"a 110px tile is a preview, this is the editor"*）⇒ 预览块丢了调用点 |
+| `MacroBarView` | 只有自己的定义 | MACRO/PERF 在 dock 里是 **chip** 不是 **Block**（`kBlockOrder = {ENV,LFO,RND}` / `kChipOrder = {MACRO,PERF}`，`ErraSynthEditor.cpp:2481-2482`）⇒ 宏值从来没有过图 |
+
+**零独有依赖**（这是它值得删的前提）：两者用到的 `EngineView` / `kAccentLfo` / `kAccentVoice` /
+`proc_.lfoPhase()` / `drawTimeCursor()` 全部另有使用者（`LfoCurveEditor:3000,3082,3240`、
+`EnvCurveView:2829`、`ModDrag.h:173`）⇒ 删完没有别的符号变孤儿，别的文件一行都不用改。
+
+### ★ 这个改动实测改变了二进制的哪些字节：**零个**
+
+而且这**不是**"没重编"：三产物 mtime（`20:32:19` / `:28` / `:41`）全部晚于 `Visualisers.h`（`20:31:20`），
+`_ws/_orch.log` 里三目标 `exit=0 errorC=0 errorLNK=0 Linking=2/1/1`。
+
+真相是 **从未被实例化的类，其内联成员函数根本不会被发射**：`C:/osb` 下 **407 个 obj 里含
+`MacroBarView` 独有字面量 `Turn it below; drag the tile to connect it` 的有 0 个**，上一版装机
+二进制里也是 **0 次** —— 它本来就没进过任何一个 obj。
+⇒ **技能 6.4「删死代码要加反向哨兵、数二进制字符串」对「死**类**」不适用**（已补 6.4b）。
+⚠ 这条也能反向用：**如果删掉一段死代码后二进制"该少的串没少"，先别急着说没重编** ——
+它可能一开始就没进过 obj。
+
+### 验收（`_ws/_deadcode_family_probe.py`，5/5 PASS）
+
+`ModSourceDock::Block` 在**构造时**就 `buildDetail()`（`ErraSynthEditor.cpp:2629`），dock 一建就把
+三条**可达**分支的曲线视图全造出来 ⇒ 「三个 `block X screen` 都发布 + 进程没崩」
+≡「`LfoCurveEditor` / `EnvCurveView` / `RandomShapeView` 三个都构造成功」。
+ENV/LFO/RND 三次运行均 `blocks=['ENV','LFO','RND']`，块裁图非空白（distinct **1892 / 1864 / 573**）；
+`curve       screen … renders N` 与 `handle pt …` 只出自 `LfoCurveEditor::dumpHandles`（类专属），
+但它**不是族专属**的 —— LFO 块一直都在，五次运行里都有（ENV 那次也有，第一版探针把这条当成
+「LFO 专属证据」是**错的**，已就地改对）。MACRO/PERF 两族 `families=5`、`chips=9`。
+`acceptance: PASS (3/3) controls=850 engineParams=872 version=0.4.0`。
+
+### 顺手发现的分类问题 → `C-6`
+
+`ErraSynthEditor.cpp:2702` 那个 `else → PerfGlyphView` 是**运行期不可达**（Block 只可能是 ENV/LFO/RND），
+但它**不是零引用**（`else` 那行构造了它，所以它会编进去）⇒ `C-1` 那套 grep 判据抓不到它。
+**没删** —— 清它要动分派链结构，属改防御姿态，等定调。
+
+### 可复用判据
+
+判"某个类是不是死的"要分**两层**，两层会给出不同答案：
+
+| 层 | 问什么 | 例子 |
+|---|---|---|
+| ① **零引用** | grep 有没有 `new` / `make_unique` / 测试 / 工具引用它 | `LfoShapeView`、`MacroBarView`（C-1）|
+| ② **可达性** | 引用它的那行**自己跑不跑得到** | `PerfGlyphView`（C-6）|
+
+⚠ 只做 ① 会漏掉 ②；只做 ② 会漏掉"被引用但其实没人调用"。两个都要过。
+⚠ 删**死类**时那两条"防手抖"的观测点：**三目标 `errorLNK=0`**（真被引用就会 LNK2019）
++ **模型挂上不崩**（构造即建视图的类，构造失败会当场崩，不会静默）。
+
 
 
