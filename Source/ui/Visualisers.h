@@ -2890,86 +2890,6 @@ namespace osui
     };
 
     // ========================================================================
-    //  LFO shape.
-    //  The shape is not a parameter - it is a curve held by the engine's
-    //  LineGenerator - so this one reads the engine rather than the table.
-    // ========================================================================
-    class LfoShapeView : public EngineView
-    {
-    public:
-        LfoShapeView (ErraSynthAudioProcessor& p, int lfoNumber)
-            : EngineView (p, kAccentLfo), lfo_ (lfoNumber)
-        {
-            syncFromEngine();
-        }
-
-        void syncFromEngine() override
-        {
-            auto* generator = proc_.engine().getLfoSource (lfo_ - 1);
-            if (generator == nullptr)
-                return;
-
-            const int resolution = generator->resolution();
-            const vital::mono_float* buffer = generator->getBuffer();
-            if (resolution <= 1 || buffer == nullptr)
-                return;
-
-            // The engine's own cycle position, decoded from the same packed
-            // phase word vital's LFO editor animates from. Checked before the
-            // shape early return: the cursor sweeps on ticks where the shape
-            // has not changed.
-            const float phase = proc_.lfoPhase (lfo_);
-            if (phase != phase_)
-            {
-                phase_ = phase;
-                repaint();
-            }
-
-            if ((int) shape_.size() == resolution
-                && std::equal (shape_.begin(), shape_.end(), buffer))
-                return;
-
-            shape_.assign (buffer, buffer + (size_t) resolution);
-            repaint();
-        }
-
-    protected:
-        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
-        {
-            if (shape_.size() < 2 || r.getWidth() < 4.0f || r.getHeight() < 6.0f)
-                return;
-
-            g.setColour (osui::kBody.withAlpha (0.35f));
-            g.drawHorizontalLine ((int) r.getCentreY(), r.getX(), r.getRight());
-
-            const int n = (int) shape_.size();
-            juce::Path p;
-            for (int i = 0; i < n; ++i)
-            {
-                const float v = juce::jlimit (0.0f, 1.0f, shape_[(size_t) i]);
-                const float x = r.getX() + r.getWidth() * (float) i / (float) (n - 1);
-                const float y = r.getBottom() - r.getHeight() * v;
-                if (i == 0)
-                    p.startNewSubPath (x, y);
-                else
-                    p.lineTo (x, y);
-            }
-
-            g.setColour (accent_.base.withAlpha (0.25f));
-            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved));
-            g.setColour (accent_.base);
-            g.strokePath (p, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
-
-            drawTimeCursor (g, r, r.getX() + r.getWidth() * phase_, accent_.base);
-        }
-
-    private:
-        int lfo_;
-        std::vector<float> shape_;
-        float phase_ = -1.0f;        // the engine's cycle position, -1 when idle
-    };
-
-    // ========================================================================
     //  LFO shape, editable - the one picture in this editor that writes.
     //
     //  An LFO's shape is not a parameter. It is a LineGenerator the engine owns,
@@ -2978,8 +2898,10 @@ namespace osui
     //  only way in. That same pointer is why this is a live display rather than a
     //  legend - the array drawn here is the array the next block reads, so a drag
     //  is audible while it happens and a preset saved afterwards keeps it.
-    //  LfoShapeView next door draws the same data and cannot change it, which is
-    //  the right split: a 110px tile is a preview, this is the editor.
+    //  A read-only twin of this picture used to sit next door, drawing the same
+    //  data and unable to change it. It lost its call site and was removed
+    //  (backlog C-1), and keeping only the editor is the right split anyway:
+    //  a 110px tile would only ever be a preview, this is the editor.
     //
     //  Vital's LFO panel is the model, minus its freehand paint mode and its
     //  import/export, both of which need a toolbar and this is a strip:
@@ -6010,60 +5932,6 @@ namespace osui
         int head_ = 0;
         bool live_ = false;
         int idleTicks_ = kIdleTicks;
-    };
-
-    // ========================================================================
-    //  Macro.
-    //  A macro has no shape and no curve: its whole content is one value. So
-    //  the picture is that value, which is also the one piece of live feedback
-    //  worth having on a macro - a macro that is at 100% and driving six things
-    //  is a fact you want to see without selecting it.
-    // ========================================================================
-    class MacroBarView : public EngineView
-    {
-    public:
-        MacroBarView (ErraSynthAudioProcessor& p, int macroNumber)
-            : EngineView (p, kAccentVoice),
-              param_ ("macro_control_" + std::to_string (macroNumber)),
-              number_ (macroNumber)
-        {
-            setTooltip ("Turn it below; drag the tile to connect it");
-            syncFromEngine();
-        }
-
-        void syncFromEngine() override
-        {
-            const float value = juce::jlimit (0.0f, 1.0f, engineRawValue (proc_, param_));
-            if (std::abs (value - value_) < 0.002f)
-                return;
-            value_ = value;
-            setCaption ("MACRO " + juce::String (number_) + "   "
-                        + juce::String (juce::roundToInt (value * 100.0f)) + "%");
-            repaint();
-        }
-
-    protected:
-        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
-        {
-            if (r.getHeight() < 6.0f)
-                return;
-
-            auto bar = r.reduced (r.getWidth() * 0.28f, 2.0f);
-            g.setColour (osui::kBody.withAlpha (0.35f));
-            g.fillRoundedRectangle (bar, 3.0f);
-
-            auto filled = bar.withHeight (bar.getHeight() * value_).withY (bar.getBottom()
-                                                                    - bar.getHeight() * value_);
-            g.setColour (accent_.base.withAlpha (0.85f));
-            g.fillRoundedRectangle (filled, 3.0f);
-            g.setColour (accent_.base.withAlpha (0.6f));
-            g.drawRoundedRectangle (bar, 3.0f, 1.0f);
-        }
-
-    private:
-        std::string param_;
-        int number_;
-        float value_ = -1.0f;
     };
 
     // ========================================================================
