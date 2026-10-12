@@ -416,9 +416,11 @@ namespace osui
 
                 // The table's own geometry, so a probe can aim at a cell
                 // instead of deriving one from a screenshot - the same reason
-                // the map publishes its plot. Rows are headH down plus rowH
-                // each; columns are one entry per editable column, as screen
-                // x : width.
+                // the map publishes its plot. Rows are headH down plus pitch
+                // each, and a pitch is a row of numbers (rowH) with its range
+                // strip (stripH) under it: a probe that only knew rowH would
+                // aim one strip further down on every row. Columns are one
+                // entry per editable column, as screen x : width.
                 const auto tb = tableBand();
                 const auto cols = tableColumns (tb);
                 const int bandX = frame.getX() + tb.getX();
@@ -426,7 +428,8 @@ namespace osui
 
                 line += "  table=" + juce::String (bandX) + "," + juce::String (bandY)
                       + "," + juce::String (tb.getWidth())
-                      + "," + juce::String (kHeadH) + "," + juce::String (kRowH);
+                      + "," + juce::String (kHeadH) + "," + juce::String (kRowH)
+                      + "," + juce::String (kPitch) + "," + juce::String (kSpinW);
 
                 for (int i = kColRoot; i <= kColGain; ++i)
                     line += "  c" + juce::String (i) + "="
@@ -664,15 +667,31 @@ namespace osui
             {
                 const int row = rowAt (p);
                 if (row < 0)
+                {
+                    closeCellEditor (true);     // the pad is still "somewhere else"
                     return;
+                }
 
                 selectRow (row);
+
+                const int col = columnAt (p);
+
+                //  A press on one of a cell's spin arrows is a one-step edit and
+                //  opens nothing: the point of the arrows is that a step does not
+                //  need a field. It is asked before the field logic because the
+                //  arrows sit inside the cell's rectangle, i.e. inside what would
+                //  otherwise open the field.
+                const int dir = spinDirAt (p, row, col);
+                if (dir != 0)
+                {
+                    stepRowCell (row, col, dir);
+                    return;
+                }
 
                 // The row is selected either way - that is what a press in the
                 // table has always meant - and a number cell also opens its
                 // field. Aiming at NAME, or at the pad outside the band, leaves
                 // the field closed: that is the "just select" gesture.
-                const int col = columnAt (p);
                 if (isEditableColumn (col))
                     openCellEditor (row, col);
                 else
@@ -765,6 +784,10 @@ namespace osui
             const auto p = e.getPosition();
             CursorKind want = CursorKind::normal;
 
+            // The spin arrow under the pointer, if any: -1/-1/0 is "none", and
+            // the three move together or not at all.
+            int hRow = -1, hCol = -1, hDir = 0;
+
             // Only the map's three gestures need a cursor. The keyboard band is
             // a child component and sets its own - and it is the one band whose
             // cursor is already right, because a keyboard has been a keyboard
@@ -777,11 +800,39 @@ namespace osui
             }
             else if (tableBand().contains (p))
             {
-                // The table's one gesture, advertised the same way: an I-beam
-                // over the cells that take a number, and the plain cursor over
-                // NAME and AUDIO, which take nothing.
-                if (rowAt (p) >= 0 && isEditableColumn (columnAt (p)))
-                    want = CursorKind::caret;
+                // The table's gestures, advertised the same way: a hand over a
+                // spin arrow, an I-beam over the cells that take a number, and
+                // the plain cursor over NAME and AUDIO, which take nothing.
+                const int row = rowAt (p);
+                const int col = columnAt (p);
+
+                if (row >= 0 && isEditableColumn (col))
+                {
+                    const int dir = spinDirAt (p, row, col);
+
+                    if (dir != 0)
+                    {
+                        want = CursorKind::spin;
+                        hRow = row;
+                        hCol = col;
+                        hDir = dir;
+                    }
+                    else
+                    {
+                        want = CursorKind::caret;
+                    }
+                }
+            }
+
+            //  The arrows light up where the mouse is, and only when the answer
+            //  changes: the same "who is under the pointer" the cursor needs, and
+            //  what makes a press on one predictable before it happens.
+            if (hRow != hoverRow_ || hCol != hoverCol_ || hDir != hoverDir_)
+            {
+                hoverRow_ = hRow;
+                hoverCol_ = hCol;
+                hoverDir_ = hDir;
+                repaint();
             }
 
             if (want != cursor_)
@@ -793,8 +844,25 @@ namespace osui
                                           ? juce::MouseCursor::CrosshairCursor
                                           : want == CursorKind::caret
                                                 ? juce::MouseCursor::IBeamCursor
-                                                : juce::MouseCursor::NormalCursor);
+                                                : want == CursorKind::spin
+                                                      ? juce::MouseCursor::PointingHandCursor
+                                                      : juce::MouseCursor::NormalCursor);
             }
+        }
+
+        // The arrows light only while the pointer is on them, so they have to go
+        // out. Without this, moving off a cell sideways leaves it lit - the mouse
+        // never reports another position inside this component, so nothing else
+        // would ever clear it.
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hoverRow_ < 0 && hoverCol_ < 0 && hoverDir_ == 0)
+                return;
+
+            hoverRow_ = -1;
+            hoverCol_ = -1;
+            hoverDir_ = 0;
+            repaint();
         }
 
     private:
@@ -804,10 +872,16 @@ namespace osui
         static constexpr int kTitleH    = 26;
         static constexpr int kBandLabelH = 15;
         static constexpr int kPad       = 6;
-        static constexpr int kRowH      = 17;
+        static constexpr int kRowH      = 17;   // a row's numbers
+        static constexpr int kStripH    = 14;   // its range strip, under the numbers
+        static constexpr int kPitch     = kRowH + kStripH;
         static constexpr int kHeadH     = 16;
         static constexpr int kMidiMax   = 127;
         static constexpr float kEdgePx  = 7.0f;   // how close to an edge counts as it
+        // The up/down arrows in a number cell, and the width they own. A cell
+        // narrower than this plus a couple of digits has no room for both, and
+        // spinRect() answers empty there rather than drawing over the number.
+        static constexpr int kSpinW     = 16;
 
         // tableColumns()' index of each column, named rather than written as a
         // literal in the several places that care which column a point fell in.
@@ -833,10 +907,10 @@ namespace osui
         // cannot be dragged any more, so the only root drag is the map's.
         enum class Grab { none, lowEdge, highEdge, rootInMap };
 
-        // The map's two gestures need two cursors, and the table's one needs a
-        // third: same reason as the map's - a cursor is documentation that costs
-        // no text.
-        enum class CursorKind { normal, resize, cross, caret };
+        // The map's two gestures need two cursors, the table's field a third,
+        // and a spin arrow a fourth: same reason as the map's - a cursor is
+        // documentation that costs no text.
+        enum class CursorKind { normal, resize, cross, caret, spin };
 
         static bool isEditableColumn (int col)
         {
@@ -1178,61 +1252,62 @@ namespace osui
             publish ("cell-open");
         }
 
-        // Writes one cell, once. The clamps are the map's own (a key stays on the
-        // keyboard, low never crosses high) plus the gain range in the constants,
-        // so a typed value and a dragged one cannot end up written differently.
-        // A value already equal to what the engine holds writes nothing at all,
-        // rather than a republish the table would have to read back to learn
-        // "unchanged".
-        bool writeCell (int row, int col, const juce::String& text)
+        //  The clamp-and-set half of a cell write: one body, so a typed value, a
+        //  stepped one and a spin arrow all land as the same write - same
+        //  setters, same "never inverted" rule for a range, same dB-to-linear
+        //  conversion for a gain. Returns true only when the engine was
+        //  actually told; a value already equal writes nothing, rather than a
+        //  republish the table would have to read back to learn "unchanged".
+        //
+        //  No bank guard here, because the guard belongs to the field: a row
+        //  index means a zone only in the table it was opened against. A caller
+        //  that reads its row out of the snapshot on this tick has nothing to
+        //  guard against.
+        bool applyCell (int row, int col, const juce::String& text)
         {
             auto* s = proc_.engine().getSample();
             if (s == nullptr || row < 0 || row >= table_.count())
                 return false;
 
-            // The field's row index names a zone only in the table it was opened
-            // on. Anything else that replaced the table in the meantime - the `-`
-            // button, a preset load, the sample page - leaves the index pointing
-            // at a row it was never about (removeZone shifts every row below the
-            // one it drops), so the write is dropped rather than aimed at a guess.
-            if (s->getBankVersion() != editBank_)
-            {
-                closeCellEditor (false);
-                return false;
-            }
-
             const sampleedit::ZoneRow& r = table_.rows[(size_t) row];
-            const double typed = text.getDoubleValue();
-            const int    key   = juce::jlimit (0, kMidiMax, (int) std::round (typed));
-
             bool wrote = false;
 
             switch (col)
             {
                 case kColRoot:
-                    wrote = (key != r.root);
-                    if (wrote)
-                        s->setZoneRoot (row, key);
-                    break;
-
                 case kColLow:
                 case kColHigh:
                 {
-                    // One engine call for both columns, because a range is a pair
-                    // there and setZoneRange is where "never inverted" already
-                    // lives for the map's two edge drags.
-                    const int lo = col == kColLow  ? juce::jmin (key, r.highKey) : r.lowKey;
-                    const int hi = col == kColHigh ? juce::jmax (key, r.lowKey)  : r.highKey;
-                    wrote = (lo != r.lowKey || hi != r.highKey);
-                    if (wrote)
-                        s->setZoneRange (row, lo, hi);
+                    int key = 0;
+                    if (! noteFromText (text, key))
+                        return false;           // a typo is not C-2
+
+                    key = juce::jlimit (0, kMidiMax, key);
+
+                    if (col == kColRoot)
+                    {
+                        wrote = (key != r.root);
+                        if (wrote)
+                            s->setZoneRoot (row, key);
+                    }
+                    else
+                    {
+                        // One engine call for both columns, because a range is a
+                        // pair there and setZoneRange is where "never inverted"
+                        // already lives for the map's two edge drags.
+                        const int lo = col == kColLow  ? juce::jmin (key, r.highKey) : r.lowKey;
+                        const int hi = col == kColHigh ? juce::jmax (key, r.lowKey)  : r.highKey;
+                        wrote = (lo != r.lowKey || hi != r.highKey);
+                        if (wrote)
+                            s->setZoneRange (row, lo, hi);
+                    }
                     break;
                 }
 
                 case kColGain:
                 {
                     const float db = juce::jlimit ((float) sampleedit::kMinDb, kGainCeilDb,
-                                                   (float) typed);
+                                                   (float) text.getDoubleValue());
                     //  Compared in dB. The two gains in play are not the same
                     //  unit - ZoneRow::gain is what the column draws (dB) and
                     //  Zone::gain is linear - and comparing one against the
@@ -1253,7 +1328,28 @@ namespace osui
                     break;
             }
 
-            if (! wrote)
+            return wrote;
+        }
+
+        // The field's write: the guard, then the body every writer shares.
+        bool writeCell (int row, int col, const juce::String& text)
+        {
+            auto* s = proc_.engine().getSample();
+            if (s == nullptr || row < 0 || row >= table_.count())
+                return false;
+
+            // The field's row index names a zone only in the table it was opened
+            // on. Anything else that replaced the table in the meantime - the `-`
+            // button, a preset load, the sample page - leaves the index pointing
+            // at a row it was never about (removeZone shifts every row below the
+            // one it drops), so the write is dropped rather than aimed at a guess.
+            if (s->getBankVersion() != editBank_)
+            {
+                closeCellEditor (false);
+                return false;
+            }
+
+            if (! applyCell (row, col, text))
                 return false;
 
             // Re-armed before the resync, and that order matters: a step writes
@@ -1266,25 +1362,83 @@ namespace osui
             return true;
         }
 
-        // Up/down in an open field step the number, instead of moving a caret
-        // that has one line to move across.
+        //  Up/down in an open field step the number, instead of moving a caret
+        //  that has one line to move across.
         //
-        // A step writes immediately, the way a key on the band does
-        // (setRootFromKey) and unlike the map's drags: it is not a gesture with a
-        // beginning and an end to wait for. Hearing the gain move as it steps is
-        // most of the reason the column is editable at all.
+        //  A step writes immediately, the way a key on the band does
+        //  (setRootFromKey) and unlike the map's drags: it is not a gesture with
+        //  a beginning and an end to wait for. Hearing the gain move as it steps
+        //  is most of the reason the column is editable at all.
         void stepCell (int dir)
         {
             if (editRow_ < 0 || editCol_ < 0)
                 return;
 
-            const bool dB = (editCol_ == kColGain);
-            const double v = edit_.getText().getDoubleValue() + dir * (dB ? 0.5 : 1.0);
-            const juce::String text (v, dB ? 1 : 0);
+            const juce::String text = steppedText (editRow_, editCol_, edit_.getText(), dir);
 
             edit_.setText (text, juce::dontSendNotification);
             edit_.selectAll();
             writeCell (editRow_, editCol_, text);
+        }
+
+        //  The one way a step is spelled, shared by the field's arrow keys and by
+        //  the spin arrows drawn on the cells. `from` is what to step from, so
+        //  the two callers can read it where it actually is - the field's own
+        //  contents, or the table's value when an arrow is pressed with no field
+        //  open. A key cell steps by a key, a gain cell by half a dB, and a step
+        //  of a note name leaves another note name - not a number, which the
+        //  next parse would read as C-2.
+        juce::String steppedText (int row, int col, const juce::String& from, int dir) const
+        {
+            if (row < 0 || row >= table_.count())
+                return from;
+
+            if (col == kColGain)
+                return juce::String (juce::jlimit ((float) sampleedit::kMinDb, kGainCeilDb,
+                                                   (float) from.getDoubleValue() + dir * 0.5f), 1);
+
+            int key = 0;
+            if (! noteFromText (from, key))
+                key = cellKeyOf (table_.rows[(size_t) row], col);   // unreadable: step from what is there
+
+            return noteLabel (juce::jlimit (0, kMidiMax, key + dir));
+        }
+
+        //  A spin arrow on a cell: the same step, reached without a field.
+        //
+        //  The arrows are drawn on every editable cell, so they cannot depend on
+        //  a field being open on that one - and a field for a one-step edit is a
+        //  keyboard you have to summon. One press is one write, the same one the
+        //  field's own up/down makes.
+        bool stepRowCell (int row, int col, int dir)
+        {
+            if (row < 0 || row >= table_.count() || ! isEditableColumn (col))
+                return false;
+
+            //  A field already on this cell steps itself: same body, same clamps,
+            //  and it stays open because that is where the user is looking.
+            if (editRow_ == row && editCol_ == col)
+            {
+                stepCell (dir);
+                return true;
+            }
+
+            //  Anything else must be written first. This next write bumps the
+            //  bank version, and a field armed against the old one would be
+            //  closed unwritten by writeCell's guard - i.e. a typed value lost
+            //  by pressing an arrow on another row.
+            closeCellEditor (true);
+
+            const auto& r = table_.rows[(size_t) row];
+            const juce::String from = (col == kColGain) ? juce::String (r.gain, 1)
+                                                        : cellText (r, col);
+
+            if (! applyCell (row, col, steppedText (row, col, from, dir)))
+                return false;
+
+            resync (true);
+            publish ("cell-step");
+            return true;
         }
 
         // Enter, focus loss, or anything that takes the field's place.
@@ -1479,14 +1633,24 @@ namespace osui
             return lo;
         }
 
+        //  Which row a point is in, or -1. The step is kPitch - the numbers plus
+        //  the strip - not kRowH: a press on the strip under a row still means
+        //  that row, which is what makes its root mark read as "this row's"
+        //  rather than as nobody's. The last row, when the band cannot fit it
+        //  whole, is not a row you can press - the same test paintTable's loop
+        //  makes, so a click cannot land on a row that was never drawn.
         int rowAt (juce::Point<int> p) const
         {
             const auto band = tableBand();
             const int y = p.y - band.getY() - kHeadH;
             if (y < 0)
                 return -1;
-            const int row = y / kRowH;
-            return row < table_.count() ? row : -1;
+
+            const int row = y / kPitch;
+            if (row < 0 || row >= table_.count())
+                return -1;
+
+            return (band.getY() + kHeadH + (row + 1) * kPitch) <= band.getBottom() ? row : -1;
         }
 
         // Which column a point is in, by the same rectangles paintTable draws the
@@ -1513,26 +1677,137 @@ namespace osui
             const auto band = tableBand();
             const auto cols = tableColumns (band);
             return { cols[(size_t) col].getX(),
-                     band.getY() + kHeadH + row * kRowH,
+                     band.getY() + kHeadH + row * kPitch,
                      cols[(size_t) col].getWidth(),
                      kRowH };
         }
 
-        // What the field is filled with when a cell opens: the number, not the
-        // label. The table draws ROOT as "D#3" because that is what a key is
-        // called, but a field you type into has to contain what you type - so it
-        // holds 63, and the note name comes back when the field closes. Spelling
-        // it the other way would mean parsing note names here, i.e. a second
-        // speller that can disagree with noteLabel().
-        static juce::String cellText (const sampleedit::ZoneRow& r, int col)
+        //  What the field is filled with when a cell opens, which is now the
+        //  same string the cell was drawn with.
+        //
+        //  It used to be the raw number, and the number is not what the column
+        //  says: the table draws ROOT as "D#-1" and the field held 15, so
+        //  opening a cell to nudge it read as the overlay having changed the
+        //  value. The old comment here argued that a field "has to contain what
+        //  you type" - which is true, and is exactly why the field has to be
+        //  able to read back what it wrote. noteFromText() below is that
+        //  reader. One speller used in both directions cannot disagree with
+        //  itself the way two spellers can.
+        juce::String cellText (const sampleedit::ZoneRow& r, int col) const
         {
             switch (col)
             {
-                case kColRoot: return juce::String (r.root);
-                case kColLow:  return juce::String (r.lowKey);
-                case kColHigh: return juce::String (r.highKey);
+                case kColRoot: return noteLabel (r.root);
+                case kColLow:  return noteLabel (r.lowKey);
+                case kColHigh: return noteLabel (r.highKey);
                 case kColGain: return juce::String (r.gain, 1);
                 default:       return {};
+            }
+        }
+
+        //  The inverse of noteLabel(): what a typed "D#-1" means as a MIDI key.
+        //  This is the only place a note name is read, and it is deliberately
+        //  the mirror of the one place a note name is written.
+        //
+        //  Three shapes, because three things arrive in this box. A bare number
+        //  is the MIDI key - what this column held before it learned to spell,
+        //  and what a value pasted out of a trace looks like. A name is a
+        //  letter, an optional accidental, and an octave ("C3", "C#3", "Db3") -
+        //  and the octave is what makes it a name rather than a guess: there are
+        //  eleven C's on this keyboard, and picking one for the user is picking
+        //  a value they did not ask for. Anything else returns false, which is
+        //  not the same as key 0: getDoubleValue() on "D#-1" is 0, and 0 is
+        //  C-2, so without this a typo would be written as a key nobody typed.
+        bool noteFromText (const juce::String& raw, int& key) const
+        {
+            const auto t = raw.trim();
+            if (t.isEmpty())
+                return false;
+
+            const auto first = t[0];
+
+            //  A number. '+', '-' and '.' are allowed anywhere in it, so a
+            //  pasted "-1" or "60.0" is still a key rather than a name that
+            //  starts with a letter it does not have - and a stray letter
+            //  anywhere in the run ("6x0") is neither.
+            if (first == '-' || first == '+' || first == '.'
+                || juce::CharacterFunctions::isDigit (first))
+            {
+                for (int i = 0; i < t.length(); ++i)
+                {
+                    const auto c = t[i];
+                    if (! (juce::CharacterFunctions::isDigit (c)
+                           || c == '-' || c == '+' || c == '.'))
+                        return false;
+                }
+
+                key = juce::roundToInt (t.getDoubleValue());
+                return true;
+            }
+
+            //  A name. Uppercased first, so "db3" and "Db3" are one thing - the
+            //  column spells with sharps (noteLabel asks for them), and reading
+            //  both spellings is the whole point of typing a name at all.
+            const auto up = t.toUpperCase();
+            const int semi = semitoneOf (up[0]);
+            if (semi < 0)
+                return false;
+
+            int acc = 0, i = 1;
+            while (i < up.length())
+            {
+                const auto c = up[i];
+                if (c == '#')      { ++acc; ++i; }
+                else if (c == 'B') { --acc; ++i; }   // "Bb3": B is the letter at 0, a flat at 1
+                else               break;
+            }
+
+            const auto oct = up.substring (i).trim();
+            if (oct.isEmpty())
+                return false;
+
+            for (int j = 0; j < oct.length(); ++j)
+            {
+                const auto c = oct[j];
+                if (! (juce::CharacterFunctions::isDigit (c) || (j == 0 && c == '-')))
+                    return false;
+            }
+
+            //  The keyboard's own spelling, read rather than copied: JUCE puts
+            //  the octave at note / 12 + (octaveForMiddleC - 5), and this is
+            //  that sentence solved for note. Reading it means a re-tuned
+            //  keyboard moves the parser with the label instead of one of them
+            //  drifting - the same reason noteLabel() reads it too.
+            const int base = (oct.getIntValue() - (keyboard_.getOctaveForMiddleC() - 5)) * 12;
+
+            key = base + semi + acc;
+            return key >= 0 && key <= kMidiMax;
+        }
+
+        static int semitoneOf (juce::juce_wchar letter)
+        {
+            switch (letter)
+            {
+                case 'C': return 0;
+                case 'D': return 2;
+                case 'E': return 4;
+                case 'F': return 5;
+                case 'G': return 7;
+                case 'A': return 9;
+                case 'B': return 11;
+                default:  return -1;
+            }
+        }
+
+        // A cell's own value as a key, for the arrows: ROOT / L-KEY / H-KEY are
+        // all keys and all step by one, they just live in three columns.
+        static int cellKeyOf (const sampleedit::ZoneRow& r, int col)
+        {
+            switch (col)
+            {
+                case kColLow:  return r.lowKey;
+                case kColHigh: return r.highKey;
+                default:       return r.root;
             }
         }
 
@@ -1726,38 +2001,52 @@ namespace osui
 
             const auto cols = tableColumns (band);
 
-            // Header
+            // Header. The four number columns are centred in the same sub-
+            // rectangle the numbers are centred in - i.e. with the arrows' width
+            // taken off the right - so the heading sits over its own column of
+            // values rather than over the stepper beside them.
             auto head = band.removeFromTop (kHeadH);
             g.setColour (kHeadingBg.withAlpha (0.45f));
             g.fillRect (head);
             g.setColour (kBodyText.withAlpha (0.55f));
             g.setFont (labelFont (9.5f));
             drawCell (g, head, cols[0], "NAME");
-            drawCell (g, head, cols[1], "ROOT");
-            drawCell (g, head, cols[2], "L-KEY");
-            drawCell (g, head, cols[3], "H-KEY");
-            drawCell (g, head, cols[4], "GAIN");
+            drawCell (g, head, cols[1], "ROOT",  juce::Justification::centred, kSpinW);
+            drawCell (g, head, cols[2], "L-KEY", juce::Justification::centred, kSpinW);
+            drawCell (g, head, cols[3], "H-KEY", juce::Justification::centred, kSpinW);
+            drawCell (g, head, cols[4], "GAIN",  juce::Justification::centred, kSpinW);
             drawCell (g, head, cols[5], "AUDIO");
 
             g.setColour (kBorder.withAlpha (0.45f));
             g.fillRect (band.getX(), head.getBottom(), band.getWidth(), 1);
 
+            //  A row is two halves now: the numbers, and the range strip under
+            //  them that draws the same low/high pair the map above and the
+            //  handle below draw - a third view of one range, on the keys' own
+            //  axis, so "this row is these keys" survives the trip from the table
+            //  to the keyboard. The step from row to row is therefore kPitch, not
+            //  kRowH, and that is the one number rowAt() and cellBounds() have to
+            //  agree with or a click lands on the row above the one it aimed at.
             for (int i = 0; i < table_.count(); ++i)
             {
-                auto row = juce::Rectangle<int> (band.getX(), band.getY() + i * kRowH,
-                                                 band.getWidth(), kRowH);
-                if (row.getBottom() > band.getBottom())
-                    break;
+                const int top = band.getY() + i * kPitch;
+                if (top + kPitch > band.getBottom())
+                    break;                      // a half-row is not a row
+
+                auto line = juce::Rectangle<int> (band.getX(), top, band.getWidth(), kPitch);
 
                 const bool sel = (i == table_.selected);
                 const auto& r = table_.rows[(size_t) i];
 
+                // The wash covers the whole pitch, because the two halves are one
+                // row: a highlight that stopped at the numbers would read as the
+                // strip below belonging to whoever comes next.
                 if (sel)
                 {
                     // A wash and a rail, not a bar of colour. An accent at 0.22
                     // across a whole row was the loudest thing on the sheet, and
                     // the row still has to read as one of sixteen.
-                    const auto hl = row.toFloat().reduced (2.0f, 1.0f);
+                    const auto hl = line.toFloat().reduced (2.0f, 1.0f);
                     g.setColour (kAccentOsc.base.withAlpha (0.16f));
                     g.fillRoundedRectangle (hl, 4.0f);
                     g.setColour (kAccentOsc.base);
@@ -1766,8 +2055,12 @@ namespace osui
                 else if (i % 2 == 1)
                 {
                     g.setColour (kWidgetBg.withAlpha (0.25f));
-                    g.fillRect (row);
+                    g.fillRect (line);
                 }
+
+                // Split after the wash: `row` is the numbers and `line` is left
+                // holding the strip under them.
+                auto row = line.removeFromTop (kRowH);
 
                 const auto textCol = sel ? kHeadingText : kBodyText.withAlpha (0.9f);
 
@@ -1781,16 +2074,165 @@ namespace osui
                 g.setFont (labelFont (10.5f));
 
                 drawCell (g, row, cols[0], r.name.isEmpty() ? "-" : r.name);
-                drawCell (g, row, cols[1], noteLabel (r.root));
-                drawCell (g, row, cols[2], noteLabel (r.lowKey));
-                drawCell (g, row, cols[3], noteLabel (r.highKey));
-                drawCell (g, row, cols[4], juce::String (r.gain, 1) + " dB");
+
+                //  Centred in what is left of the cell after the arrows, so the
+                //  column reads as a value with a stepper rather than as a value
+                //  shoved to one side by one.
+                drawCell (g, row, cols[1], noteLabel (r.root),    juce::Justification::centred, kSpinW);
+                drawCell (g, row, cols[2], noteLabel (r.lowKey),  juce::Justification::centred, kSpinW);
+                drawCell (g, row, cols[3], noteLabel (r.highKey), juce::Justification::centred, kSpinW);
+                drawCell (g, row, cols[4], juce::String (r.gain, 1) + " dB",
+                          juce::Justification::centred, kSpinW);
 
                 g.setColour (r.hasSample ? textCol : kBodyText.withAlpha (0.35f));
                 drawCell (g, row, cols[5], r.hasSample
                                             ? juce::String (r.pcmLength) + " @ "
                                                   + juce::String (r.pcmRate / 1000.0, 1) + "k"
                                             : juce::String ("no audio"));
+
+                //  The steppers, then the strip. Both are the row's, and both go
+                //  after the text so neither is painted over by it.
+                for (int c = kColRoot; c <= kColGain; ++c)
+                    paintSpin (g, cellRect (row, cols[(size_t) c]), sel,
+                               (hoverRow_ == i && hoverCol_ == c) ? hoverDir_ : 0);
+
+                paintStrip (g, line, r, i, sel);
+            }
+        }
+
+        //  Where a cell's two arrows are, or nothing when the cell is too narrow
+        //  to hold a number and them as well - the number wins, because a cell
+        //  that cannot show its value is not a cell.
+        static juce::Rectangle<int> spinRect (juce::Rectangle<int> cell)
+        {
+            if (cell.getWidth() < kSpinW + 30)
+                return {};
+
+            return cell.removeFromRight (kSpinW).reduced (2, 1);
+        }
+
+        //  The arrows themselves. Drawn always rather than on hover, because the
+        //  point of them is that a one-step edit is visible without knowing that
+        //  a cell opens into a field; the hover state only says *which half* the
+        //  mouse is on, so a press is predictable before it happens.
+        void paintSpin (juce::Graphics& g, juce::Rectangle<int> cell, bool sel, int hoverDir)
+        {
+            auto sp = spinRect (cell);      // not const: removeFromTop mutates it
+            if (sp.isEmpty())
+                return;
+
+            const auto up = sp.removeFromTop (sp.getHeight() / 2);
+            const auto down = sp;
+
+            const juce::Colour idle = sel ? kHeadingText.withAlpha (0.45f)
+                                          : kBodyText.withAlpha (0.30f);
+            const juce::Colour lit  = sel ? kHeadingText : kBodyText.withAlpha (0.95f);
+
+            paintArrow (g, up,   true,  hoverDir > 0 ? lit : idle);
+            paintArrow (g, down, false, hoverDir < 0 ? lit : idle);
+        }
+
+        static void paintArrow (juce::Graphics& g, juce::Rectangle<int> r, bool up,
+                                juce::Colour c)
+        {
+            const float cx = (float) r.getCentreX();
+            const float cy = (float) r.getCentreY();
+            const float w = 3.4f, h = 2.6f;
+
+            juce::Path t;
+            if (up)
+                t.addTriangle (cx, cy - h, cx - w, cy + h * 0.72f, cx + w, cy + h * 0.72f);
+            else
+                t.addTriangle (cx, cy + h, cx - w, cy - h * 0.72f, cx + w, cy - h * 0.72f);
+
+            g.setColour (c);
+            g.fillPath (t);
+        }
+
+        //  Which way a press at p would step a cell: +1 on the upper arrow, -1 on
+        //  the lower, 0 anywhere else - including the cell's number, which is
+        //  what opens the field. Reading it is the whole of "the arrows are
+        //  buttons and the number is not".
+        int spinDirAt (juce::Point<int> p, int row, int col) const
+        {
+            if (row < 0 || row >= table_.count() || ! isEditableColumn (col))
+                return 0;
+
+            const auto sp = spinRect (cellBounds (row, col));
+            if (sp.isEmpty() || ! sp.contains (p))
+                return 0;
+
+            return p.y < sp.getCentreY() ? 1 : -1;
+        }
+
+        //  The strip under a row: that row's key range, drawn where the keys are.
+        //
+        //  It is read-only, deliberately. The two gestures that write a range are
+        //  the map's edges and the handle on the keys, and a third place to drag
+        //  one would be a third place to get it wrong - while the question this
+        //  answers ("where does this row sit on the keyboard") is one the numbers
+        //  beside it cannot answer at all.
+        void paintStrip (juce::Graphics& g, juce::Rectangle<int> line,
+                         const sampleedit::ZoneRow& r, int i, bool sel)
+        {
+            if (line.getHeight() < 6)
+                return;
+
+            const auto track = line.reduced (3, 3);
+            if (track.getWidth() < 8)
+                return;
+
+            const auto tf = track.toFloat();
+
+            //  The groove is the whole window the strip can show, so a range that
+            //  covers less than all of it reads as a position and not only as a
+            //  bar of colour.
+            g.setColour (kWidgetBg.darker (0.22f));
+            g.fillRoundedRectangle (tf, 3.0f);
+            g.setColour (kBorder.withAlpha (0.30f));
+            g.drawRoundedRectangle (tf.reduced (0.5f), 3.0f, 1.0f);
+
+            //  The range, on the keys' own axis: mapKeyX is the function the map
+            //  above draws its blocks with and the handle below is positioned by,
+            //  so a strip here and a block there are two drawings of one range
+            //  rather than two ranges that happen to look alike.
+            const float x0 = mapKeyX (r.lowKey,  zonebar::KeyEdge::left);
+            const float x1 = mapKeyX (r.highKey, zonebar::KeyEdge::right);
+
+            //  Clipped to the track, because a range is not: a zone running past
+            //  the window's edge ends at the edge here exactly as it does up
+            //  there.
+            juce::Graphics::ScopedSaveState clipped (g);
+            g.reduceClipRegion (track);
+
+            const juce::Colour col = zoneColour (i);
+            const auto bar = juce::Rectangle<float> (x0, tf.getY(),
+                                                     juce::jmax (2.0f, x1 - x0), tf.getHeight());
+            g.setColour (col.withAlpha (sel ? 0.55f : 0.32f));
+            g.fillRoundedRectangle (bar, 2.5f);
+            g.setColour (col.withAlpha (sel ? 1.0f : 0.6f));
+            g.drawRoundedRectangle (bar.reduced (0.5f), 2.5f, 1.0f);
+
+            //  The root, as the notch the map uses for the same fact - so the two
+            //  views say "this key" the same way.
+            const float rx = mapKeyX (r.root, zonebar::KeyEdge::centre);
+            g.setColour (sel ? kHeadingText : col);
+            g.fillRect (juce::Rectangle<float> (rx - 0.75f, tf.getY() + 1.0f, 1.5f,
+                                                tf.getHeight() - 2.0f));
+
+            //  The spelling, where it fits: "D#-1 - C1" is the whole row at a
+            //  glance. Plain ASCII for the dash on purpose - a raw U+2013 in a
+            //  juce::String literal arrives on screen as three characters
+            //  (tools/scan_utf8_literals.py), and the same goes for the middle
+            //  dot the panel hint had to encode.
+            if (x1 - x0 > 76.0f)
+            {
+                g.setColour (sel ? kHeadingText : kBodyText.withAlpha (0.85f));
+                g.setFont (labelFont (9.0f));
+                g.drawText (noteLabel (r.lowKey) + " - " + noteLabel (r.highKey),
+                            juce::Rectangle<float> (x0, tf.getY(), x1 - x0, tf.getHeight())
+                                .reduced (4.0f, 0.0f).toNearestInt(),
+                            juce::Justification::centred, false);
             }
         }
 
@@ -1907,16 +2349,24 @@ namespace osui
         // peeled first ends up furthest right, so the last one peeled (AUDIO)
         // would land on the left. Peeling in the reverse of the order they are
         // read is what keeps NAME / ROOT / L-KEY / H-KEY / GAIN / AUDIO.
+        //
+        // The four number columns are 100 wide rather than 46, which is the
+        // width a cell had back when it was only a number. It is not a number
+        // any more: it is a number and a pair of spin arrows, and 46 would leave
+        // the number 30px once kSpinW has taken its 16. The width comes out of
+        // NAME, the one column whose content is free text and was the only one
+        // with slack - at 1060px of overlay it goes 594 -> 386, which still
+        // holds "Zone 16" and then some.
         static std::array<juce::Rectangle<int>, 6> tableColumns (juce::Rectangle<int> band)
         {
             auto r = band.reduced (kPad, 0);
             std::array<juce::Rectangle<int>, 6> c {};
 
             c[5] = r.removeFromRight (juce::jmax (78, r.getWidth() / 4));   // AUDIO
-            c[4] = r.removeFromRight (54);                                   // GAIN
-            c[3] = r.removeFromRight (46);                                   // H-KEY
-            c[2] = r.removeFromRight (46);                                   // L-KEY
-            c[1] = r.removeFromRight (46);                                   // ROOT
+            c[4] = r.removeFromRight (100);                                  // GAIN
+            c[3] = r.removeFromRight (100);                                  // H-KEY
+            c[2] = r.removeFromRight (100);                                  // L-KEY
+            c[1] = r.removeFromRight (100);                                  // ROOT
             c[0] = r;                                                        // NAME, the remainder
 
             // The swatch takes 10px off NAME in paint; kept out of the column
@@ -1924,14 +2374,25 @@ namespace osui
             return c;
         }
 
+        // A cell as painted: the column's x and width, the row's y and height.
+        // One construction, used by drawCell and by everything that has to aim
+        // at a cell without drawing it (the spin arrows' hit test).
+        static juce::Rectangle<int> cellRect (juce::Rectangle<int> row,
+                                              juce::Rectangle<int> col)
+        {
+            return { col.getX(), row.getY(), col.getWidth(), row.getHeight() };
+        }
+
         static void drawCell (juce::Graphics& g, juce::Rectangle<int>& row,
-                              juce::Rectangle<int> col, const juce::String& text)
+                              juce::Rectangle<int> col, const juce::String& text,
+                              juce::Justification just = juce::Justification::centredLeft,
+                              int rightTrim = 0)
         {
             // Columns were measured against the band, and `row` shares the band's
             // x, so a column is a rectangle with the row's y and the column's x
             // and width.
-            const juce::Rectangle<int> cell (col.getX(), row.getY(), col.getWidth(), row.getHeight());
-            g.drawText (text, cell.reduced (3, 0), juce::Justification::centredLeft, false);
+            g.drawText (text, cellRect (row, col).withTrimmedRight (rightTrim).reduced (3, 0),
+                        just, false);
         }
 
         juce::Colour zoneColour (int i) const
@@ -1967,6 +2428,14 @@ namespace osui
         int grabZone_ = -1;
         bool dragging_ = false;
         CursorKind cursor_ = CursorKind::normal;
+
+        // Which spin arrow the mouse is over, for the lit state. -1 / -1 / 0 is
+        // "none", and the three are one fact: a row and a column with no
+        // direction names no arrow, and a direction with no cell is nothing to
+        // draw it on.
+        int hoverRow_ = -1;
+        int hoverCol_ = -1;
+        int hoverDir_ = 0;
 
         // The cell field: one instance, moved onto whichever cell is open and
         // hidden the rest of the time. One rather than one per cell because the
