@@ -432,7 +432,14 @@ namespace osui
                 auto block = juce::Rectangle<int> (content.getX(), y, content.getWidth(),
                                                    blocksFor (i));
                 if (row.label != nullptr)
+                {
                     row.label->setBounds (block.removeFromTop (captionH).reduced (6, 0));
+                    // Group headings are the one run of text the caption trace
+                    // (ControlCells' traceFit) never saw: they are Labels the
+                    // panel owns, not a cell's caption. Reported under a "row:"
+                    // key so the same probe reads both in one pass.
+                    moddrag::traceFit (*row.label, "row:" + row.title);
+                }
 
                 const int cellW = block.getWidth() / juce::jmax (1, cols[i]);
                 const int cellH = juce::jmax (1, block.getHeight() / gridRows_[i]);
