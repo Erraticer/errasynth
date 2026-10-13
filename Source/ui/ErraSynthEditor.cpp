@@ -3289,7 +3289,7 @@ namespace osui
         // full - the tab strip is numbers, and a number is only unambiguous once
         // something says what it is a number of.
         g.setColour (family_.colour);
-        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (osui::metrics::kFontCaption, juce::Font::bold));
         g.drawText (familyCaption (family_.title),
                     neuOn ? titleArea_.withTrimmedLeft (14) : titleArea_.withTrimmedLeft (3),
                     juce::Justification::centredLeft, false);
