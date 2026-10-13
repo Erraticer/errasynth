@@ -334,7 +334,7 @@ namespace osui
             if (captionVisible_ && caption_.isNotEmpty())
             {
                 g.setColour (accent_.base.withAlpha (0.9f));
-                g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+                g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
                 g.drawText (caption_, full.removeFromTop (kCaptionH).reduced (5.0f, 0.0f),
                             juce::Justification::centredLeft, false);
             }
@@ -2981,7 +2981,7 @@ namespace osui
             // right - the second half of the sentence is the part the base class had
             // no room for.
             g.setColour (accent_.base.withAlpha (0.9f));
-            g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+            g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
             g.drawText (captionText(), captionArea_.reduced (5.0f, 0.0f).withTrimmedRight (kSwitchW),
                         juce::Justification::centredLeft, false);
 
@@ -8409,7 +8409,7 @@ namespace osui
             // The band's name, top left, the way the shaper names its type - three
             // identical panels have to say which is which.
             g.setColour ((live ? accent_.tip : osui::kOffText).withAlpha (0.90f));
-            g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
+            g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
             g.drawText (name, r.reduced (3.0f, 0.0f), juce::Justification::topLeft, false);
         }
 

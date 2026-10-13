@@ -364,15 +364,49 @@ namespace osui
         constexpr int kWidth         = 1060;
         constexpr int kHeight        = kBarHeight + kTabHeight + kPageHeight
                                      + kDockHeight + kKeyboardHeight;
+
+        // ---- one type scale ---------------------------------------------------
+        //  Fifteen sizes were in use (8.0 through 16.0, most of them half a pixel
+        //  apart) which is not a scale, it is fifteen separate decisions - and it
+        //  is why two controls of the same rank could read as different ranks.
+        //  These five are the layers those fifteen actually fell into, judged by
+        //  what each size is *used for* rather than by rounding:
+        //      9.0   tiny / small print - card names, bracket captions, view captions
+        //     10.0   labels - every cell caption, chip names, group headings
+        //     11.5   titles and readouts - panel titles, strip titles, value bubbles
+        //     13.0   emphasis - AI cards, preset readout, designer titles
+        //     16.0   display - the AI input, FX module names
+        //  snapFontSize() below folds every old size onto these, so the ~150 call
+        //  sites keep working unchanged while the scale is what the eye sees.
+        //  10.0 is deliberately one of the five: it is the cell caption's own size
+        //  and moving it re-fits every caption (see docs/UI_GAP_BACKLOG.md).
+        constexpr float kFontTiny      = 9.0f;
+        constexpr float kFontCaption   = 10.0f;
+        constexpr float kFontTitle     = 11.5f;
+        constexpr float kFontEmphasis  = 13.0f;
+        constexpr float kFontDisplay   = 16.0f;
     }
 
-    inline juce::Font labelFont (float size = 10.5f)
+    // ---- folding the old sizes onto the five --------------------------------
+    //  The bands are drawn around the *semantic* layer, not by distance: 12.0 is
+    //  nearer 11.5 than 13.0 but belongs with the emphasis layer, so it goes up.
+    //  Every size the interface actually uses lands in exactly one band.
+    inline float snapFontSize (float size)
     {
-        return juce::FontOptions (size);                    // plain, for captions
+        if (size <  9.75f) return metrics::kFontTiny;       // 8.0 8.5 9.0 9.5
+        if (size < 10.75f) return metrics::kFontCaption;    // 10.0 10.5
+        if (size < 11.75f) return metrics::kFontTitle;      // 11.0 11.5
+        if (size < 14.25f) return metrics::kFontEmphasis;   // 12.0 12.5 13.0 13.5
+        return metrics::kFontDisplay;                       // 15.0 15.5 16.0
     }
 
-    inline juce::Font valueFont (float size = 11.0f)
+    inline juce::Font labelFont (float size = metrics::kFontCaption)
     {
-        return juce::FontOptions (size, juce::Font::bold);  // for numbers
+        return juce::FontOptions (snapFontSize (size));     // plain, for captions
+    }
+
+    inline juce::Font valueFont (float size = metrics::kFontTitle)
+    {
+        return juce::FontOptions (snapFontSize (size), juce::Font::bold);  // for numbers
     }
 }

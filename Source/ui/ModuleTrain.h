@@ -1557,7 +1557,7 @@ namespace osui
             g.drawHorizontalLine ((int) line.getY(), line.getX(), line.getX() + 3.0f);
             g.drawHorizontalLine ((int) line.getY(), line.getRight() - 3.0f, line.getRight());
 
-            g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
+            g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
             g.drawText (kBracketCaption, line, juce::Justification::centred, false);
         }
 

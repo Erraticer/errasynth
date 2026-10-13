@@ -480,7 +480,7 @@ namespace osui
                     g.fillEllipse (lamp);
 
                     g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
-                    g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+                    g.setFont (juce::FontOptions (osui::metrics::kFontTitle, juce::Font::bold));
                     g.drawText (title_, header.withTrimmedLeft (23).withTrimmedRight (22).toNearestInt(),
                                 juce::Justification::centredLeft, false);
                 }
@@ -516,7 +516,7 @@ namespace osui
                 g.fillRoundedRectangle (header.withWidth (3.0f), 1.5f);
 
                 g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
-                g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+                g.setFont (juce::FontOptions (osui::metrics::kFontTitle, juce::Font::bold));
                 g.drawText (title_, header.withTrimmedLeft (8).withTrimmedRight (22),
                             juce::Justification::centredLeft, false);
             }

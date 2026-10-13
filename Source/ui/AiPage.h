@@ -576,12 +576,12 @@ private:
             switch (kind)
             {
                 case Kind::you:   s.append (juce::String::fromUTF8 ("\xE2\x80\xBA ") + text, // chevron
-                                            juce::FontOptions (15.0f, juce::Font::bold));
+                                            juce::FontOptions (osui::metrics::kFontDisplay, juce::Font::bold));
                                   break;
-                case Kind::ai:    s.append (text, juce::FontOptions (15.0f));       break;
+                case Kind::ai:    s.append (text, juce::FontOptions (osui::metrics::kFontDisplay));       break;
                 case Kind::step:  appendStep (s);                                   break;
-                case Kind::note:  s.append (text, juce::FontOptions (12.5f));       break;
-                case Kind::error: s.append (text, juce::FontOptions (13.5f));       break;
+                case Kind::note:  s.append (text, juce::FontOptions (osui::metrics::kFontEmphasis));       break;
+                case Kind::error: s.append (text, juce::FontOptions (osui::metrics::kFontEmphasis));       break;
             }
             s.setColour (colourOf (kind, failed));
             s.setLineSpacing (kind == Kind::ai ? 4.0f : 2.0f);
@@ -613,9 +613,9 @@ private:
                                 const juce::String& body, float width, bool failed)
         {
             juce::AttributedString a;
-            a.append (juce::String (label) + "   ", juce::FontOptions (10.5f),
+            a.append (juce::String (label) + "   ", juce::FontOptions (osui::metrics::kFontCaption),
                       kBodyText.withAlpha (0.30f));
-            a.append (body.isEmpty() ? juce::String ("-") : body, juce::FontOptions (11.0f),
+            a.append (body.isEmpty() ? juce::String ("-") : body, juce::FontOptions (osui::metrics::kFontTitle),
                       failed ? kDanger.withAlpha (0.85f) : kBodyText.withAlpha (0.50f));
             a.setLineSpacing (2.0f);
             tl.createLayout (a, juce::jmax (40.0f, width - (float) kCardIndent - 8.0f));
@@ -631,16 +631,16 @@ private:
             if (! isCard())
             {
                 s.append (juce::String::fromUTF8 ("\xC2\xB7 ") + text, // middle dot
-                          juce::FontOptions (11.5f));
+                          juce::FontOptions (osui::metrics::kFontTitle));
                 return;
             }
 
-            s.append (toolName, juce::FontOptions (11.5f),
+            s.append (toolName, juce::FontOptions (osui::metrics::kFontTitle),
                       failed ? kDanger.withAlpha (0.92f) : kBodyText.withAlpha (0.80f));
 
             if (millis >= 0)
                 s.append ("   " + juce::String (millis) + " ms",
-                          juce::FontOptions (10.5f), kBodyText.withAlpha (0.34f));
+                          juce::FontOptions (osui::metrics::kFontCaption), kBodyText.withAlpha (0.34f));
 
             // Nothing to say and nothing happening: no arrow either. An arrow
             // with an empty brief on the other side of it is worse than the
@@ -649,7 +649,7 @@ private:
             if (running || toolBrief.isNotEmpty())
                 s.append (juce::String::fromUTF8 ("   \xE2\x86\x92   ")   // arrow
                               + (running ? juce::String ("running") : toolBrief),
-                          juce::FontOptions (11.5f),
+                          juce::FontOptions (osui::metrics::kFontTitle),
                           failed ? kDanger
                                  : (running ? kAccentVoice.base.withAlpha (0.85f)
                                             : kBodyText.withAlpha (0.48f)));
