@@ -1,6 +1,6 @@
 # macOS 端构建与打包 —— 操作指导
 
-> **适用坐标**：`75aeb54`（2026-10-12）。行号会漂，改动源码或脚本后请重跑文末的引用校验。
+> **适用坐标**：`debd150`（2026-10-14）。行号会漂，改动源码或脚本后请重跑文末的引用校验。
 >
 > **一句话状态**：本机（Windows）**产不出 Mac 二进制**。这条链路交付的不是一个 Mac 二进制，
 > 而是「让别人的 Mac 替你产出」的两件东西 —— 一个**构建环境包** + 一个**一键构建脚本**。
@@ -12,7 +12,8 @@
 
 | 你要做的事 | 在哪做 | 关键文件 | 怎么证明没坏 |
 |---|---|---|---|
-| 打「构建环境包」发给有 Mac 的人 | 本机（Git Bash） | `pack-macos-source.sh:1-309` | 脚本自带的**两项回读自检**（必需 9 条 / 禁止 8 条） |
+| 打「构建环境包」发给有 Mac 的人 | 本机（Git Bash） | `pack-macos-source.sh:1-440` | 脚本自带的**两项回读自检**（必需 9 条 / 禁止 8 条） |
+| 第 2–4 轮：只把改过的源码发过去 | 本机（Git Bash） | `pack-macos-source.sh:229-307` | 自检 + 454 条可读条目，**2.7 MB** 而不是 68 MB（见 2.4） |
 | 在 Mac 上一键构建 | 对方的 Mac | `build-macos.sh:1-441` | 第 7 段产出 `out/ErraSynth-macOS-<arch>.zip` |
 | 让 Mac 认出插件 | 装插件的 Mac | 包内 `README.txt`（由 `build-macos.sh:302-396` 生成） | 三条 `xattr` 命令 |
 | 环境变量：wasmtime 走镜像 | 对方的 Mac | `build-macos.sh:38` | GitHub 被墙时的唯一开关 |
@@ -67,9 +68,10 @@ pack-macos-source.sh                      解压
 ## 2 本机侧：打环境包
 
 ```bash
-./pack-macos-source.sh                      # 落到 ${HOME}/Desktop
-./pack-macos-source.sh --out=/d/somewhere   # 换目标目录
-./pack-macos-source.sh --from-worktree      # 打包工作树（不推荐，见 2.2）
+./pack-macos-source.sh                       # 落到 ${HOME}/Desktop
+./pack-macos-source.sh --opensynth-only      # 只打源码增量包（第 2 轮起，见 2.4）
+./pack-macos-source.sh --out=/d/somewhere    # 换目标目录
+./pack-macos-source.sh --from-worktree       # 打包工作树（不推荐，见 2.1）
 ```
 
 **期望值**（`ac8d393` 实测）：约 **67 MB** 的 tar.gz、**8000+** 条可读条目，
@@ -77,7 +79,7 @@ pack-macos-source.sh                      解压
 
 ### 2.1 关键设计：从**提交**导出，不是从磁盘
 
-`pack-macos-source.sh:140-141` 用 `git archive HEAD`，这是刻意的，不是细节：
+`pack-macos-source.sh:169-170` 用 `git archive HEAD`，这是刻意的，不是细节：
 
 - 这棵树是**多会话共享**的。走磁盘会把别的会话的半成品一起发给对方 ——
   本次实践中真的撞到过（一个 +398 行的未提交头文件差点被带进包），
@@ -85,31 +87,68 @@ pack-macos-source.sh                      解压
 - 从提交导出顺带把 `.git` 和所有 gitignore 路径（`build/`、`releases/`、`_ws/`、
   `third_party/wasmtime/lib/`）免费排除掉。
 
-`--from-worktree`（`pack-macos-source.sh:104-128`）是逃生口，会在 `.revision.txt` 里
-注明 `working tree (NOT a clean commit)`，包名也多带 `-worktree` 后缀（`pack-macos-source.sh:75-79`）。
+`--from-worktree`（`pack-macos-source.sh:133-157`）是逃生口，会在 `.revision.txt` 里
+注明 `working tree (NOT a clean commit)`，包名也多带 `-worktree` 后缀（`pack-macos-source.sh:93-101`）。
 
 ### 2.2 排除项
 
 | 排除 | 原因 | 依据 |
 |---|---|---|
 | `vst3sdk/` 498 MB | 零引用；JUCE 8 自带 VST3 SDK | `build-macos.sh:17-19` |
-| `site/` | 网站，已跟踪但不是插件的一部分 | `pack-macos-source.sh:130-141`（pathspec） |
-| `third_party/vst2sdk/` | 已跟踪的两个文件；Mac 永不问 VST2 | `pack-macos-source.sh:134-138` |
-| `build*` / `_ws` / `releases` / `_zt_scratch` | 6.6 GB 本地残渣（`build-ninja` 单独 633 MB） | `pack-macos-source.sh:110-127` |
-| wasmtime 的 `.lib` / `.dll` | Mac 端自取 `.a` | `pack-macos-source.sh:126-127` |
+| `site/` | 网站，已跟踪但不是插件的一部分 | `pack-macos-source.sh:159-170`（pathspec） |
+| `third_party/vst2sdk/` | 已跟踪的两个文件；Mac 永不问 VST2 | `pack-macos-source.sh:163-167` |
+| `build*` / `_ws` / `releases` / `_zt_scratch` | 6.6 GB 本地残渣（`build-ninja` 单独 633 MB） | `pack-macos-source.sh:139-156` |
+| wasmtime 的 `.lib` / `.dll` | Mac 端自取 `.a` | `pack-macos-source.sh:155-156` |
 
 ### 2.3 ⚠️ 两处已知限制
 
-1. **包内仍带作者路径。** 头部注释已改成如实描述（`pack-macos-source.sh:35-41`）：
+1. **包内仍带作者路径。** 头部注释已改成如实描述（`pack-macos-source.sh:48-54`）：
    `CMakeLists.txt`、`docs/`、`guides/`、`patches/README.md` 里有本机路径与用户名，
    而 `patches/` 是 `setup-vital.sh` 的必需输入、删不得。
    **对内测无妨，但不等于把树清干净了** —— 公开分发前这条债要还。
 
-2. **自校验失败会直接退出。** `pack-macos-source.sh:268-295` 两项检查任一不过就 `die`。
+2. **自校验失败会直接退出。** `pack-macos-source.sh:411-438` 两项检查任一不过就 `die`。
    这是有意为之：上一版脚本的 `--exclude` 模式**全是空操作** —— 写的是
    `--exclude='./opensynth/build'`，而 tar 存的成员名是 `opensynth/build`（无 `./` 前缀），
    匹配不上 ⇒ `releases/`（5.9 GB）和 `build-ninja/`（633 MB）全进了包，
    产出 1.09 GB 的 tar。**列排除项要真的量，别照抄。**
+
+### 2.4 增量包：第 2 轮之后走这条路
+
+```bash
+./pack-macos-source.sh --opensynth-only      # 约 2.7 MB
+```
+
+同一棵树，但只装 `opensynth/` + `build-macos.sh` + `.revision.txt`：实测 **2.7 MB / 454 条条目**。
+全量包仍是 68 MB —— 这个模式解决的是**次数**，不是体积。
+
+**为什么必须要有它。** 本文开头那句「预期要 2–4 轮才过」是这条链路的正常成本，而
+`JUCE/`（包内 85 MB）和 `vital-src/`（包内 185 MB）在这几轮里**一个字节都不会变**。
+每轮重发那 68 MB，是在反复寄同一份不变的 287 MB —— 聊天软件里 2.7 MB 是秒传，68 MB 不是。
+
+**对方怎么用**（包内 `UPDATE-ON-MAC.txt` 已写全）：
+
+```bash
+cd errasynth-macbuild
+rm -rf opensynth          # 不能省
+tar -xzf ~/Downloads/errasynth-src-<hash>-<date>.tar.gz
+./build-macos.sh
+```
+
+`rm -rf opensynth` 不省的理由：新提交若删过文件，解压覆盖会把旧文件留在原地，
+编出来的是**两个版本的混合体**，而且没有任何迹象。删了它**不会**丢 `build-macos/`
+（编译树在上一层 `errasynth-macbuild/build-macos`），所以重编仍是**增量**，
+不是再来一次 20–40 分钟。
+
+**代价是包不完整**，只能覆盖进一棵已解压的全量树。所以它的命名是
+`errasynth-src-…` 而不是 `errasynth-macbuild-…`，包里没有 `BUILD-ON-MAC.txt`，
+自检会**明令禁止**出现 `JUCE/`、`vital-src/`、`BUILD-ON-MAC.txt`
+（`pack-macos-source.sh:288-302`）—— 发错包时当场炸，而不是让对方在 Mac 上
+编译到一半才发现源码树是拼的。
+
+**两个模式共用同一份排除规则**（`stage_opensynth()`，`pack-macos-source.sh:131-172`）。
+这是有意抽出来的：排除项是这条链路里**唯一悄悄出过错**的地方（`--exclude` 带 `./` 前缀
+匹配不到任何东西，6.5 GB 就这么混进包），两份拷贝就是两次出错机会。
 
 ---
 
@@ -159,7 +198,7 @@ out/ErraSynth-macOS-<arch>/
 
 工厂模块被塞进**每个 bundle 的 `Contents/MacOS/Modules/`**（`build-macos.sh:241-255`），
 不是包根目录。原因：插件靠 `dladdr` 问「我是从哪个文件加载的」再找旁边的 `Modules/`
-（`Source/PluginProcessor.cpp:1337`）。
+（`Source/PluginProcessor.cpp:1348-1362`）。
 
 ---
 
@@ -187,7 +226,7 @@ out/ErraSynth-macOS-<arch>/
 |---|---|---|
 | `Source/ErraTrace.cpp` | `Source/ErraTrace.cpp:372`（macOS 分支起点，注释原文 *"the narration, without the thread table"*）/ `Source/ErraTrace.cpp:446`（日志目录）/ `Source/ErraTrace.cpp:408-410`（`currentThreadId`） | 保留 Windows 全部（含线程表、看门狗）；新增 macOS 分支：**保留逐行叙事**（「卡在哪一步」的关键），**去掉线程表**（`CreateToolhelp32Snapshot`/`GetThreadTimes` 无对等物，理由见 `Source/ErraTrace.cpp:16-17`）。日志目录改 `~/Library/Logs/ErraSynth/`，其他平台 `~/.local/state/ErraSynth/`；`currentThreadId()` 改用 `std::hash<std::thread::id>`（不需要 pthread） |
 | `Source/ControlServer.cpp` | `Source/ControlServer.cpp:29`（含 include 分支）/ `Source/ControlServer.cpp:44-47`（函数分支） | 非 Windows 的 `currentProcessId()` 从 `return 0` 改成 `::getpid()`。**返回 0 会让多实例共用 discovery 文件** —— 独立版与 DAW 里的插件会互答对方的查询 |
-| `Source/PluginProcessor.cpp` | `Source/PluginProcessor.cpp:46`（include）/ `Source/PluginProcessor.cpp:1337`（`dladdr` 分支） | 工厂模块目录：Windows 用 `GetModuleHandleEx`，macOS 用 `dladdr`。两者都拿「本函数自己的地址」去问「这个地址在哪个文件里」，落到 `Contents/MacOS/Modules` |
+| `Source/PluginProcessor.cpp` | `Source/PluginProcessor.cpp:46`（include）/ `Source/PluginProcessor.cpp:1348-1362`（`dladdr` 分支） | 工厂模块目录：Windows 用 `GetModuleHandleEx`，macOS 用 `dladdr`。两者都拿「本函数自己的地址」去问「这个地址在哪个文件里」，落到 `Contents/MacOS/Modules` |
 | `Source/ui/ModDrag.h` | `Source/ui/ModDrag.h:10-12`（include）/ `Source/ui/ModDrag.h:87-91`（函数分支） | 非 Windows 分支 `#include <unistd.h>`（**必须在命名空间外**，因为 `currentProcessId()` 在 `namespace osui::moddrag` 内部）+ `::getpid()`。pid 进了文件名，常量会让两个实例把各自的矩形混进同一个文件 |
 | `Source/ui/WavetableFaultTrap.cpp` | `Source/ui/WavetableFaultTrap.cpp:13` | SEH 是 MSVC 专有 ⇒ 整体包进 `#if defined(_WIN32)`，`#else` 降级为「直接调用、无从捕获」。`#include "WavetableFaultTrap.h"` 移到 `#if` **之前**（头本身平台无关） |
 
@@ -246,15 +285,15 @@ $99/年买的不是「能不能用」，而是「用户要不要动手」。
 | 宿主里没有插件，但文件确实拷进去了 | `quarantine` 没清 | 见 5.2，**每种格式各跑一次** |
 | 插件起来了但模块列表是空的 | `Modules/` 没跟着 bundle 走 | 工厂模块必须在 `Contents/MacOS/Modules/`，见 3.2 |
 | `VERSION.txt` 里 `git commit: unknown` | 包里没有 `.git` | `build-macos.sh:277-281` 会回退读 `.revision.txt`；确认包里有它 |
-| 环境包体积异常大（>500 MB） | 排除项没生效 | 对照 2.2 逐条量；`git archive` 无 `--exclude`，要用 pathspec，见 `pack-macos-source.sh:130-141` |
+| 环境包体积异常大（>500 MB） | 排除项没生效 | 对照 2.2 逐条量；`git archive` 无 `--exclude`，要用 pathspec，见 `pack-macos-source.sh:159-170` |
 
 ### 脚本里已修掉的四类坑（改脚本时别改回去）
 
 | 坑 | 症状 | 修法 |
 |---|---|---|
-| 命令替换里做失败判定：`$( [ x ] && echo y )` | 在 `set -e` 下**脚本直接被杀**，且没有报错 | 改成 `if`，见 `pack-macos-source.sh:71-78` |
+| 命令替换里做失败判定：`$( [ x ] && echo y )` | 在 `set -e` 下**脚本直接被杀**，且没有报错 | 改成 `if`，见 `pack-macos-source.sh:89-96` |
 | 赋值里带管道：`$(sed … \| head -1)` | `pipefail` 下 `head` 提前关管道会带走整个脚本 | 改用 `awk`，见 `build-macos.sh:283-288` |
-| `tar --exclude` 模式带着 `./` 前缀 | **全是空操作**（成员名没有 `./`），悄悄把 `releases/` 打进包 | 量实际成员名，见 `pack-macos-source.sh:106-109` |
+| `tar --exclude` 模式带着 `./` 前缀 | **全是空操作**（成员名没有 `./`），悄悄把 `releases/` 打进包 | 量实际成员名，见 `pack-macos-source.sh:135-138` |
 | 数组用 `-f` 判定：`[ ! -f "$ARR" ]` | 对数组无意义，恒真/恒假 | 用 `${#ARR[@]}`，见 `build-macos.sh:156` |
 
 ---
@@ -265,20 +304,26 @@ $99/年买的不是「能不能用」，而是「用户要不要动手」。
 |---|---|---|
 | 1 | **9 处适配从未在真 Mac 编译过** | 全部为**推断**，未经编译器验证 |
 | 2 | `AU_MAIN_TYPE kAudioUnitType_MusicDevice` | 推断；若 Logic 仍不列，查这里 |
-| 3 | `dladdr` 分支（`Source/PluginProcessor.cpp:1337`） | 推断；未验证 bundle 内路径解析 |
+| 3 | `dladdr` 分支（`Source/PluginProcessor.cpp:1348-1362`） | 推断；未验证 bundle 内路径解析 |
 | 4 | wasmtime macOS 库名 `libwasmtime.a` | 推断（按上游 release 命名），首次下载即可证伪 |
 | 5 | `ErraTrace.cpp` 的 macOS 分支 | 去掉了线程表 ⇒ **Mac 上拿不到线程级停顿信息**，只有逐行叙事 |
 | 6 | 环境包带作者路径 | 见 2.3 第 1 条，公开分发前必须闭合 |
 | 7 | `SOURCE.md` 的公开下载地址 | 内部测试指向「问给你的人要」；公开发布须补 URL |
 | 8 | `AU` 与 `VST3` 的 `Modules/` 落点 | 由 `dladdr` 决定，未实机验证；若模块列表空，先查这里 |
+| 9 | **未设 `CMAKE_OSX_DEPLOYMENT_TARGET`** | 建议显式给 `11.0`。arm64 的绝对下限就是 11.0；不设时最低系统版本由 SDK 默认值决定，而那个值随 Xcode 版本漂，你无法预知产物能装在哪些 Mac 上。零成本保险，不是已证的 bug |
+| 10 | `JUCE/` 走的是**工作树 tar**，不是 `git archive` | 本仓 `.gitattributes` 的 `* text=auto eol=lf` 因此对它不生效 ⇒ **约 3900 个文件带 CRLF 进包**（实测 2587 个 `i/crlf` + 1326 个 `i/lf w/crlf`）。**已验证不影响构建**：JUCE 里只有 2 个 `.py`（`docs/doxygen/process_source_files.py`、LV2 SDK 的生成脚本），都不在 VST3/AU/Standalone 的构建路径上；`vital-src` 抽查 300 个文件 0 个 CR。属"不干净但不致命"——要清得先 renormalize JUCE fork |
+| 11 | 这棵树是**多会话共享**的，2026-10-14 时另一个会话正在改 `CMakeLists.txt` 与 `Source/ErraTrace.cpp`（均未提交） | 两者都在 mac 适配集里。打包走 `git archive HEAD` ⇒ 半成品**不会**进包（已验证：坐标从 953fdd4 前进到 debd150 的 5 个提交只动了 `PluginProcessor` / `Visualisers` / 台账）。但**它们提交时要重新核对 mac 分支**：ErraTrace 新增了 `logDirectory()` / `rotateLogs()`（macOS 分支是另一份 `openLog`），CMakeLists 新增了 git revision 戳 —— 后者在无 `.git` 的包里只会得到 `unknown`，需要决定 mac 端怎么把 `.revision.txt` 喂给它 |
 
 ---
 
 ## 8 速查
 
 ```bash
-# —— 本机：打环境包（约 67 MB，落 ~/Desktop）——
+# —— 本机：打环境包（约 68 MB，落 ~/Desktop）。只做一次 ——
 ./pack-macos-source.sh
+
+# —— 本机：第 2 轮起只发源码增量（约 2.7 MB）——
+./pack-macos-source.sh --opensynth-only
 
 # —— 本机：只有这些文件被 mac 改动，改了要重打 ——
 git diff --stat 1824dd9^ 1824dd9
