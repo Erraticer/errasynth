@@ -2215,3 +2215,83 @@ erra 贴了两张图问"这个 RAND ALL 还有底下这个图标是干什么的�
 旧音符那一段留在左边 —— 对"每音符一个值"的源，读起来是**最近几个音符的台阶**。
 这是与 `random_1..4` 一致的语义（同一个 6 秒窗口）。若想要"整条线每次触键一起跳"，
 那是另一种画法（等于对这个源关掉历史窗）。**先按一致的做法落，等 erra 看过再定。**
+
+---
+
+## ★★ 哪些 caption 放不下、会被压扁 —— 实测清单（2026-10-14）
+
+一位用户的 UI 反馈里写着"有些字体存在拉伸情况，可以简写其内容，同时取消拉伸"。把机制和
+**具体清单**都核出来了，全部是实测。
+
+### 机制
+
+`Label` 比自己的文字窄时，JUCE 把文字**横向压扁**，一直压到 `setMinimumHorizontalScale`
+（本界面用 0.5f）。实测最坏只压到 **0.60** ⇒ 那个 0.5 **从来没被用满**。
+
+⚠ 与它相邻的另一个机制**不是**压缩：`Graphics::drawText (…, useEllipsesIfTooBig=false)`
+走的是 `GlyphArrangement::addCurtailedLineOfText`（JUCE `juce_GraphicsContext.cpp:427`），
+**只截断、不压缩**。所以 pedal 上那些用 `g.drawText` 画的字（如 `BYPASSED`，
+`Visualisers.h:6671`）**不在"拉伸"范围内** —— 它们会溢出/截断。
+
+### 怎么量的（可复现）
+
+`moddrag::traceFit`（`ModDrag.h`）在三个 cell（Knob / Choice / Switch）的 `resized()`
+与 FX 模块名的 `setBounds` 之后各写一行，开关沿用 `ERRA_SYNTH_TRACE_DRAG`：
+
+```
+caption  key <param>  text <CAPTION>  w <labelWidth>  tw <textWidth>  need <tw/w>  shown <…>  min <…>  fs <size>
+```
+
+`need > 1` 就是要压缩；`shown` 是实际画出来的横向比例。两个数都是**逻辑单位**，所以结论
+**与 SIZE 档位无关**（等比缩放把两者乘同一个系数，约掉）。探针 `_ws/_caption_fit_probe.py`
+（每个 TAB 起一次进程，读**增量** trace）。
+
+### 结果
+
+| 项 | 值 |
+|---|---|
+| 唯一 caption | **109** 处 |
+| 需要横向压缩 | **16 处（15%）** |
+| 压到 0.5 下限的 | **0 处** |
+| 最坏 | `OVERSAMPLING` need **1.667** ⇒ 只画到 **60%** |
+| 字号 | 10.0 px × 99 处（压缩全在这里）、16.0 px × 10 处（**0 处压缩**）|
+
+★ `buildPages()` 一次把全部页面都建了：6 次 TAB 运行的数字**完全一致**（119 行 / 109 key /
+16 处），所以一份数据就是全界面。
+
+16 处，按压缩后的实际比例升序：
+
+| shown | text | key | 在哪 |
+|---|---|---|---|
+| 0.600 | OVERSAMPLING | `oversampling` | SETUP |
+| 0.620 | RANDOM PHASE | `osc_{1,2,3}_random_phase` | OSC |
+| 0.630 | SPECTROGRAM | `view_spectrogram` | SETUP |
+| 0.650 | FRAME SPREAD | `osc_{1,2,3}_frame_spread` | OSC |
+| 0.672 | CHAIN ORDER | `effect_chain_order` | SETUP |
+| 0.760 | WAVE FRAME | `osc_{1,2,3}_wave_frame` | OSC |
+| 0.775 | PER MINUTE | `beats_per_minute` | SETUP |
+| 0.865 | KEYTRK TRANS | `lfo_1_keytrack_transpose` | **LFO（用户红框那格）** |
+| 0.915 | SMOOTH TIME | `lfo_1_smooth_time` | **LFO（用户红框那格）** |
+| 0.952 | KEYTRK TUNE | `lfo_1_keytrack_tune` | **LFO（用户红框那格）** |
+
+★ 用户红框圈的就是 LFO 1 那格 —— 它**恰好命中 3 处**，与反馈完全对上。
+
+### 覆盖边界（说清楚，别当成"全 UI 都测了"）
+
+| 对象 | 状态 |
+|---|---|
+| 三类 cell 的 caption（99 个参数）+ FX 卡片模块名（10 个）| ✅ 实测 |
+| FX 详情带的其他 pedal | ✅ **不需要实测**：band 固定 **11 列**（按最宽的 compressor 定，`FxPedals.h:1272-1276`），988 宽 ⇒ 每格 ≥ 90；实测 `distortion_drive` w = **96**。而全 UI 最长的 caption 文本只有 **67.7**（`RANDOM PHASE`）⇒ **结构上不可能压缩** |
+| `g.drawText` 直接绘制的文字 | ⛔ 不属于"拉伸"（见上，只截断）；**未测** |
+
+### 可复用判据
+
+- **把"感觉挤"变成清单**：在 `resized()` 里报 `textWidth / labelWidth`，不要靠截图目测。
+- ⚠ **读 trace 必须取增量**：文件是 append 的、Windows 复用 pid、被占用时删不掉 ⇒ 第一版探针
+  把 OSC 的 caption 读成了"AI 页也有"。改成"运行前后比对文件长度"即可
+  （`_caption_fit_probe.py` 的 `snapshot()` / `appended()`）。
+- ⚠ **"要压缩"与"压到下限"是两件事**：本例 16 处要压缩、**0 处**压到 0.5
+  ⇒ **调高 `minimumHorizontalScale` 解决不了问题**，只会把那 16 处从"变窄"变成"截断/省略号"。
+  **正解是缩短文案** —— 用户自己说的就是这句。
+- 顺带：想重测（例如 P1 改完文案之后），跑 `_ws/_caption_fit_probe.py` 即可；期望是
+  "需要压缩 0 处"。
