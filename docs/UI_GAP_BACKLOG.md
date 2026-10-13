@@ -2295,3 +2295,49 @@ caption  key <param>  text <CAPTION>  w <labelWidth>  tw <textWidth>  need <tw/w
   **正解是缩短文案** —— 用户自己说的就是这句。
 - 顺带：想重测（例如 P1 改完文案之后），跑 `_ws/_caption_fit_probe.py` 即可；期望是
   "需要压缩 0 处"。
+
+### ✅ 已修（2026-10-14，`7126414`）—— 10 条文案缩短，需要压缩归零
+
+做法：**不动共享词表**（`abbreviateWord`）。这 10 条的词根（random / phase / frame /
+spread / order / minute / smooth）还散在十多个**本来放得下**的 caption 里，改词表会波及它们。
+所以改在 `shortParamName`（`Source/ui/ControlCells.h`）最前面加一张**逐参数 `endsWith` 覆盖表**，
+10 条各钉一行（`endsWith` 自动带上 `osc_{1,2,3}_` / `lfo_{1..8}_` / `sample_` 的副本）。
+
+| 参数（后缀） | 旧 caption | 新 caption |
+|---|---|---|
+| `oversampling` | OVERSAMPLING | **OVSMPL** |
+| `spectrogram`（`view_`）| SPECTROGRAM | **SPECTR** |
+| `chain_order`（`effect_`）| CHAIN ORDER | **CHAIN** |
+| `beats_per_minute` | PER MINUTE | **PER MIN** |
+| `random_phase`（`osc_{1,2,3}_` / `sample_`）| RANDOM PHASE | **RND PHS** |
+| `frame_spread`（`osc_{1,2,3}_`）| FRAME SPREAD | **SPREAD** |
+| `wave_frame`（`osc_{1,2,3}_`）| WAVE FRAME | **FRAME** |
+| `keytrack_transpose`（`lfo_{1..8}_`）| KEYTRK TRANS | **KTRK TRANS** |
+| `keytrack_tune`（`lfo_{1..8}_`）| KEYTRK TUNE | **KTRK TUNE** |
+| `smooth_time`（`lfo_{1..8}_`）| SMOOTH TIME | **SMTH TIME** |
+
+**验收**（判据全落在二进制 / 实数上，不是"看着变短了"）：
+
+| 判据 | 结果 |
+|---|---|
+| 三二进制搜新字面量（`_ws/_capfit_strcheck.py`）| `OVSMPL` / `KTRK TRANS` / `KTRK TUNE` / `SMTH TIME` / `RND PHS` / `PER MIN` —— **各 1 次 × 3 个二进制** |
+| 三二进制搜旧字面量 | `OVERSAMPLING` / `SPECTROGRAM` / `CHAIN ORDER` / `KEYTRK TRANS` / `KEYTRK TUNE` / `SMOOTH TIME` / `RANDOM PHASE` —— **全 0** |
+| 重跑 `_ws/_caption_fit_probe.py` | **7/7 TAB 全是"需要压缩 0 处"**（旧：109 中 16 处）；最坏 need **0.969**（`KTRK TRANS`，旧 1.155）|
+| `scripts/_acceptance.py` | `ACCEPTANCE: PASS (3/3) controls=850 engineParams=872 version=0.4.0` |
+
+实测新 `need`：`CHAIN` 0.679 · `FRAME` 0.672 · `SPREAD` 0.797 · `SPECTR` 0.808 · `OVSMPL` 0.855 ·
+`SMTH TIME` 0.861 · `KTRK TUNE` 0.864 · `PER MIN` 0.883 · `RND PHS` 0.902 · `KTRK TRANS` 0.969。
+
+**★ 新判据（可复用）：改文案前先离线外推宽度，别靠多轮构建试错** ——
+`_ws/_capfit_forecast.py`：拿 `caption_fit.json` 的实测 `(text, tw)` 对，用 PIL 载同族字体
+（segoeui）量宽，取**中位数比值** `k = tw_measured / tw_offline` 做校准（本次 k = 0.942），
+再预测 `need' = k · w_offline(新文本) / w`。预测 vs 实测：10 条误差 ≤ 0.03
+（最紧 `KTRK TRANS` 预测 0.942 / 实测 0.969）。
+⚠ 校准**必须取中位数**：同族字体不是等比的，`tw/tw_offline` 的 p10–p90 展宽有 **13.8%**，
+拿单点或均值拟合会偏出判据。
+
+**⚠ 前提检查（本次真做了，不做会白改一轮）：caption 未必都来自 `shortParamName`** ——
+`KnobCell::setCaptionFollowsEnum`（`ControlCells.h:279`）会把 caption 换成**枚举值文本**，
+那种 caption 改 `shortParamName` **无效**。本次这 10 条走的是 `shortParamName`，是**查过**才动的
+（全仓库只有 `ModuleTrain.h:2240` 一处用 followsEnum）。任何"按参数名缩 caption"的改动，
+动手前先 `grep setCaptionFollowsEnum` + `grep "<参数 id>"` 确认 caption 的来源。
