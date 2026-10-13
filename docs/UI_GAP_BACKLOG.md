@@ -1357,7 +1357,7 @@ flat 逐像素仍**零差异**（3199 全在 SKIN 按钮 90×36 框内，框外 
 | C-3 | `UI_LAYOUT_MAP.md` 已过时且方向错误（待办全是 vital 线的） | 建议改名或标注废弃 |
 | C-4 | `Source/ui/ErraSynthEditor.cpp:1900-1903` 注释断言 "scope needs nothing" 与事实不符（组件不会自发重绘） | 要么补 `scope_.repaint()`，要么改注释 |
 | C-5 | ~~旋钮读数丢单位~~：`ControlKnob` 的字符预算来自 `getWidth()`（`charsFitting`），而构造函数里那次 `updateText()` 跑在宽度 **0** ⇒ `jlimit` 把预算压到下限 3 ⇒ `fitToCell` 走「保数字、丢单位」那条分支。表现是**同一个格式化器两个答案**：未选中、没被动过的 EQ `BAND CUTOFF` 显示 `80.00`，而每 tick 被轮询的 DIST `DRIVE` 显示 `8.00 st` | ✅ **已修**（`4da3934`，2026-10-07）—— `ControlKnob` 加 `resized()` override 重跑 `updateText()`。判据：同一格 `80.00` → **`80.00 st`**。⚠ **凡依赖 `getWidth()`/`getHeight()` 的派生量都不能只算一次在构造函数里**（技能 6.112）。⚠ C-2 那种**下拉标签**截断是另一条路（`ComboCell` 自己的字号/预算），本轮没碰 |
-| C-6 | **运行期不可达**（≠零引用）：`ErraSynthEditor.cpp:2702` 的 `else → PerfGlyphView`。dock 的 Block 只有 ENV/LFO/RND（`kBlockOrder`，`:2481`），chips 只有 MACRO/PERF（`kChipOrder`，`:2482`），而 `Block::buildDetail()` 里的 `kind` 只可能是 ENV/LFO/RND ⇒ 那个 `else` 永不执行。`PerfGlyphView` **是**被构造过的所以会编进去（`C-1` 那套"零引用"判据抓不到它）。要清就得改分派链结构（去掉兜底）⇒ 属改防御姿态、不是纯删除，**等定调** | `Source/ui/Visualisers.h:5998`（类）/ `Source/ui/ErraSynthEditor.cpp:2693-2704`（分派） |
+| C-6 | ~~**运行期不可达**（≠零引用）：`ErraSynthEditor.cpp:2702` 的 `else → PerfGlyphView` ⇒ 那个 `else` 永不执行~~ **⚠ 判反了，2026-10-13 `28204bd` 更正**：裸名 `random` 的 `index` 就是 0，那条 `else` **可达**（就是 RANDOMS 的 ALL 那格），现在已被改造成走 `RandomShapeView`；`PerfGlyphView` 只剩兜底意义、其 live 分支从未跑过。详见文末《更正：`C-6` 判错了》| `Source/ui/Visualisers.h:5998`（类）/ `Source/ui/ErraSynthEditor.cpp:2693-2704`（分派） |
 
 ## 已确认的非问题（别再当 bug 修）
 
@@ -2001,11 +2001,32 @@ ENV/LFO/RND 三次运行均 `blocks=['ENV','LFO','RND']`，块裁图非空白（
 「LFO 专属证据」是**错的**，已就地改对）。MACRO/PERF 两族 `families=5`、`chips=9`。
 `acceptance: PASS (3/3) controls=850 engineParams=872 version=0.4.0`。
 
-### 顺手发现的分类问题 → `C-6`
+### 顺手发现的分类问题 → `C-6`（⚠ **下一条是错的，见 2026-10-13 更正**）
 
 `ErraSynthEditor.cpp:2702` 那个 `else → PerfGlyphView` 是**运行期不可达**（Block 只可能是 ENV/LFO/RND），
 但它**不是零引用**（`else` 那行构造了它，所以它会编进去）⇒ `C-1` 那套 grep 判据抓不到它。
 **没删** —— 清它要动分派链结构，属改防御姿态，等定调。
+
+### ★★ 更正（2026-10-13，`28204bd`）：`C-6` 判错了 —— 那条 `else` 是**可达**的
+
+上面那句"运行期不可达"的理由是"这三族的成员 index 都 > 0"。**错在裸名 `random`**：
+引擎在 `random_1..random_4` 之外还有**第五个** random 源，名字就叫 `random`
+（`synth_voice_handler.cpp:115`），而 `sourceIndex()` 靠"最后一个下划线后的数字"取号
+（`ModDock.h:59`）⇒ 裸名取到 **0**。于是选中 RANDOMS 的 `ALL` chip 时
+`kind == "RND"` 且 `index == 0` ⇒ **正是落到那条 `else` → `PerfGlyphView`**。
+连带两条结论：
+
+- `PerfGlyphView` 的 **live 分支（画竖条，`live_ = detailsFor(source) != nullptr`）从未跑过** ——
+  能进 `else` 的只有 `random`，它没有参数；
+- 那句注释 *"a source that only exists while a key is held"* 对 `random` 也不贴（它是 per-voice，
+  有实时值，只是没有参数）。
+
+**可复用判据**：判"可达性"时，**"该族成员编号都 ≥ 1"这类假设必须先用引擎的源清单证一遍** ——
+"家族前缀 + 数字"不是全集的假设，`random` 就是反例。这条与 `C-6` 一起记：**判死代码的两层
+（① 零引用 ② 可达性）里，第 ② 层最容易因为"我以为的取值域"而判反。**
+
+### 后续：ALL 那格改画实时轨迹（`28204bd`）
+见文末《RANDOMS 的 ALL 那格》一节。
 
 ### 可复用判据
 
@@ -2014,7 +2035,7 @@ ENV/LFO/RND 三次运行均 `blocks=['ENV','LFO','RND']`，块裁图非空白（
 | 层 | 问什么 | 例子 |
 |---|---|---|
 | ① **零引用** | grep 有没有 `new` / `make_unique` / 测试 / 工具引用它 | `LfoShapeView`、`MacroBarView`（C-1）|
-| ② **可达性** | 引用它的那行**自己跑不跑得到** | `PerfGlyphView`（C-6）|
+| ② **可达性** | 引用它的那行**自己跑不跑得到** | `PerfGlyphView`（C-6，**当轮就判反了**）|
 
 ⚠ 只做 ① 会漏掉 ②；只做 ② 会漏掉"被引用但其实没人调用"。两个都要过。
 ⚠ 删**死类**时那两条"防手抖"的观测点：**三目标 `errorLNK=0`**（真被引用就会 LNK2019）
@@ -2111,3 +2132,86 @@ patch: delay 1.0s / attack 0.5ms / decay 1.0s / release 0.09s ⇒ decay 段应�
 而且要看**声明顺序**（`kInvalid` 是 0，`kVoiceIdle` 才是 1）。
 ⚠ 引擎型"相位"读数的窗口边界要对着**引擎自己**的那条判据（vital 用 `kVoiceOn..kVoiceKill`），
 不要凭"哪几个阶段该显示"反推数字。
+
+---
+
+## ★ RANDOMS 的 `ALL` 那格：从"占位字形"改成"读自己的数"（2026-10-13，`28204bd`）
+
+erra 贴了两张图问"这个 RAND ALL 还有底下这个图标是干什么的、什么意思"，然后问"那是不是可以
+删掉，有什么建议"。**结论：chip 不能删（它是真功能），该改的是那格"没有图形"。**
+
+### 先弄清那格的两个元素是什么
+
+| 元素 | 是什么 | 依据 |
+|---|---|---|
+| 块头右上灰字 `RND ALL` | **当前选中源的显示名**，不是控件。左边是族 caption（`RANDOMS`），右边是 `moddrag::sourceLabel(选中源)` | `familyCaption()` `ErraSynthEditor.cpp:2486`；画字 `:2896`；`{"random","RND ALL"}` `ModDrag.h:198` |
+| `ALL` chip | 引擎里**裸名 `random`** 的源 = **`TriggerRandom`**：**每次触键抽一个 0…1 值、整段音符保持**，**零参数** | 注册 `synth_voice_handler.cpp:115`、`new` `:185`、行为 `trigger_random.cpp:27-36` |
+| 中间那个字形 | **`PerfGlyphView` 的占位字形**（"箭头插进一条线"），**不是 random 的形状、也不是曲线** | 见下（像素级证明） |
+
+`1..4` = `random_1..random_4` = `RandomLfoModule`（参数 `style`/`stereo`/`sync_type`/`frequency`），
+是"随时间连续乱走"的那种。⇒ **`ALL` 不是"四个一起调"，是第五个 random 源**
+（`tabLabel()` 注释原话："one of the five random sources without being one of the four"）。
+
+### 字形归属：像素级证明（不是"看着像"）
+
+截图（`Clipboard_Screenshot.png`）里那个图形：
+
+| 量 | 实测 | `PerfGlyphView::drawPlot` 的 arrow 路径预期 |
+|---|---|---|
+| bbox | 97 × 96 ⇒ 宽/高 **1.010** | 五个点构成 1.1h × 1.1h ⇒ **1.000** |
+| 填充 | **(191, 207, 225)** | `accent 30%` 混底色 (232,236,244) = **(191, 206, 225)** |
+| 描边 | **(95, 136, 180)** | `accent` 原色 = `kAccentEngine` = **(95, 136, 180)** |
+
+三处独立吻合。（同时这也**推翻**了上一轮 `C-6` 的"不可达"判断 —— 见上。）
+
+### 改了什么（4 文件，+88/−26）
+
+| 文件 | 改动 |
+|---|---|
+| `PluginProcessor.cpp/.h` | `randomValue` 的参数从 **index 改成源名** —— 裸名 `random` 与 `random_1..4` 都能取；命名规则只留在调用方一处 |
+| `ErraSynthEditor.cpp:2699` | 曲线分派 `kind == "RND" && (index > 0 \|\| source == "random")` → `RandomShapeView` |
+| `Visualisers.h` `RandomShapeView` | 加"无 style"这条路：`source_`/`param_` 由 index 生成、`hasStyle()`；style 那一整块（读 style、建 ghost 图例、`setCaption`）在无 style 时**跳过**；无 style 时画一条**中性中线**（`kBody`，不是 accent —— 是网格不是读数）；tooltip 两种说法；trace 行改印**源名** |
+
+⚠ **为什么必须给无 style 的情形补一条中线**：没有 style 就没有 ghost 图例，而改之前那格还有
+占位字形；只把字形换成"什么都没有"会让 tile 在空闲时**全空** —— 而"空白图"是最容易被读成
+"视图坏了"的那种假绿（也是本项目反复踩过的坑）。补的中线用的是 ENV/LFO 那格同款惯例
+（`osui::kBody.withAlpha(0.35f)` 的 `drawHorizontalLine (centreY)`），并且**不是 accent 色**，
+所以它在像素上不会被误读成一条读数。
+
+### 验证（"改前" = 装机版 `D:/errasynth/ErraSynth.exe` = `58e6d6b`；探针 `_ws/_rnd_all_probe.py`）
+
+探针用 `ERRA_SYNTH_DOCK="RND 1"` 选中该成员（RND 族第 1 个成员就是裸名 `random`）。
+
+| 项 | 改前 | 改后 |
+|---|---|---|
+| `modsweep random` 行数 | **0**（`PerfGlyphView` 不发布任何东西）| **156** |
+| 按住期间 `value` | —（无行）| **0.0975 恒定**（6 个采样一模一样），`live=1` |
+| **按住期间帧间像素差** | — | **0（逐像素完全相同）** |
+| 换一个音符 | — | 0.0975 → **0.4305**，差异只落在 x 959..1021 |
+| 松手 | — | `live` 1→0，`idle` 3→18，轨迹变暗 |
+| 同一时刻改前/改后 | — | 差异 17924 px（idle）/ 25409 px（按住）|
+
+★★ **值→行映射逐像素对过账**（这条才是"它画的是真值"的硬证据）：
+
+| 值 | 预期行（由代码几何算）| 实测行 |
+|---|---|---|
+| 0.0975 | 583.9 | 583.5 |
+| 0.4305 | 416.0 | 415.5 |
+| idle 中线 | 381 | 381–382 |
+| **反推绘图区高度** | 168 逻辑 × 3.0 缩放 = **504** | **504.5** |
+
+代码几何口径：block 218 高，`pad 4 + title 15 + tab 18 + gap 3` ⇒ curve 174，plot 再
+`reduced(3.0f)` = **168 逻辑**；`EngineView` 的 `plot_ = getLocalBounds().reduced(3.0f)`
+（`Visualisers.h:292`）。另：idle 那格绘图区**绿像素 = 0** ⇒ 中线确实是中性的。
+
+⚠ 又踩了一次"判据范围"：第一版按**整块裁图**逐列统计，七张图全部 1030 列、完全一样 ——
+因为**文字标签与旋钮绿弧都在裁图里**（今天上午同一类错误的第二次）。
+这次的修正是三层：① 限定**绘图区**行范围；② 用 **accent 专属量（g−r）**，不用"近白"
+（白是文字色）；③ 更狠的一条 —— **拿代码几何去对账**，把"线在那儿"变成"线在它该在的那一行"。
+
+### 仍待定（等 erra 定）
+
+那格画的是**6 秒滚动历史**，所以换音符时只有**最右端 5%** 变（新样本从右端进入），
+旧音符那一段留在左边 —— 对"每音符一个值"的源，读起来是**最近几个音符的台阶**。
+这是与 `random_1..4` 一致的语义（同一个 6 秒窗口）。若想要"整条线每次触键一起跳"，
+那是另一种画法（等于对这个源关掉历史窗）。**先按一致的做法落，等 erra 看过再定。**
