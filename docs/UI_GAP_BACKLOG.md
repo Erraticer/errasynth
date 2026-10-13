@@ -2409,3 +2409,46 @@ caption fit（109+14 处，最坏 need **0.969**）**必须整个重跑**。这�
 
 ⚠ 另：**字号收敛本身也会动观感**（字宽变了 ⇒ 换行/居中位置都在动），与 P1-③ 一样需要
 「冻结新参考帧 + 逐改动 A/B」，不能一次改完再看。
+
+### ✅ 已落（2026-10-14，`50e2a98` + `800613e`）—— 定了 B-5：`{9 · 10 · 11.5 · 13 · 16}`
+
+**机制（一处可回退）**：`ErraSynthTheme.h` 里定义 5 档常量 + `snapFontSize()`，`labelFont` / `valueFont`
+的返回**先吸附再建 Font** ⇒ 约 150 个调用点**一行不改**，视觉已经是 5 档。
+
+```cpp
+constexpr float kFontTiny = 9.0f;  kFontCaption = 10.0f;  kFontTitle = 11.5f;
+constexpr float kFontEmphasis = 13.0f;  kFontDisplay = 16.0f;
+
+inline float snapFontSize (float size)
+{
+    if (size <  9.75f) return metrics::kFontTiny;       // 8.0 8.5 9.0 9.5
+    if (size < 10.75f) return metrics::kFontCaption;    // 10.0 10.5
+    if (size < 11.75f) return metrics::kFontTitle;      // 11.0 11.5
+    if (size < 14.25f) return metrics::kFontEmphasis;   // 12.0 12.5 13.0 13.5
+    return metrics::kFontDisplay;                       // 15.0 15.5 16.0
+}
+```
+
+★ **区间边界是照"用途"划的，不是照距离**：`12.0` 离 `11.5` 更近，但它和 `13.0` 同属"强调"层，
+所以往上走。纯就近取值会把 12.0 归到标题层。
+
+**另外收编 24 处绕过接口的硬编码**（`juce::FontOptions (<数字>)`）⇒ 现在 `Source/ui/` 下**一个
+裸数字字号都不剩**（`grep "FontOptions *([0-9]"` 为空）。值变化的：8.0/8.5/9.5→9、10.5→10、
+11.0→11.5、12.0/12.5/13.5→13、15.0/15.5→16；11.5 与 13.0 只是换成常量名。
+
+**验收**：
+
+| 判据 | 结果 |
+|---|---|
+| **caption fit 回归**（最强） | 123 处仍 **0 处需要压缩**；字号分布仍是 **16.0×10 + 10.0×113** ⇒ **与改前逐字一致**（`10.0` 保住了，caption 完全没被波及）|
+| A/B 逐像素（`_ws/_font_ab_diff.py`，1593×1093）| OSC **0.30%** · AI **0.36%** · MODULES **0.92%**；差异**只落在 7–11 个行带**上（噪声会散布）⇒ 是真实变化而非渲染抖动 |
+| 变化最集中的地方 | AI 卡片正文带（`15.0→16.0`）单带 **3297 px**；MODULES 主区四带合计 **10849 px**（`9.0/9.5/12.0` 三个档一起动）|
+
+⚠ **两条申报**：
+1. **A/B 不纯**：`before_*` 抓的是 `8b5a7d8` 的构建，`after_*` 是 `800613e` —— 中间夹了另一条线的
+   `cb38025`（control port diagnostics / SETUP 页导出）。所以差分行带里 **y 54–81 那 576px（三页相同）
+   很可能不是字号造成的**，是常驻区。要纯 A/B 得在 `cb38025` 上重抓一次基线。
+2. **包是并发生成的**：`pack-release.sh` 报 `REFUSING to overwrite existing release folder`
+   —— 另一条线在 01:54 已用**同一个 HEAD** 打了包（`releases/ErraSynth_v0.4.0_800613e_2026-10-14`，
+   另有 `ErraSynth_Setup_v0.4.0_800613e.exe`）。**已核对包内 VST3 的 md5 与我的构建树完全一致**
+   （`6f8b21d38c9a9d…`）⇒ 那个包**就是**含本次改动的构建，不需要重打。保护机制按设计生效。
