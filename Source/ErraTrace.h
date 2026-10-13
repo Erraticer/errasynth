@@ -33,6 +33,9 @@
 //                                CPU twice, a second apart, so the answer is a
 //                                number rather than an opinion.
 //
+//  "Under %APPDATA%\ErraSynth\" is the Windows answer; the folder is whichever
+//  logDirectory() below returns, and that is the only place it is decided.
+//
 //  Why this header must stay free of <windows.h>
 //  ---------------------------------------------
 //  Learned by breaking the build, 2026-10-07.  This header is included from
@@ -65,6 +68,7 @@
 #pragma once
 
 #include <atomic>
+#include <string>
 
 namespace erratrace
 {
@@ -98,6 +102,40 @@ namespace erratrace
     //            completion line would name the wrong step if it never came.
     void line (const char* what);
     void begin (const char* what);
+
+    // ---- where the logs are, and keeping the pile finite --------------------
+    //  Both are what the SETUP page's diagnostics export is built on: it has to
+    //  name the folder to the user, read from it, and leave behind something
+    //  smaller than what it found.
+
+    //  The folder every trace file in this header is written to:
+    //      Windows   %APPDATA%\ErraSynth
+    //      macOS     ~/Library/Logs/ErraSynth
+    //      other     ~/.local/state/ErraSynth
+    //  Empty when the environment does not say, which is the same condition
+    //  that turns the trace itself off.  One definition, so the interface, the
+    //  export and the writers cannot disagree about where "the logs" are.
+    std::string logDirectory();
+
+    //  Deletes the oldest per-process trace files.
+    //
+    //  There is one shutdown_trace_<pid>.log per plugin instantiation and
+    //  nothing ever removed them: a working machine had collected 495 of them,
+    //  and %APPDATA%\ErraSynth had grown to 149 MB.  A diagnostic that
+    //  eventually costs the user 100 MB a year is a diagnostic that gets
+    //  switched off, so the pile has to be bounded.
+    //
+    //  The rule is deliberately conservative, because the file it is most
+    //  important not to delete is the one describing the freeze that just
+    //  happened: a file is removed only when it is BOTH older than the newest
+    //  keepNewest of its family AND last written more than maxAgeDays ago.
+    //  A negative count or age disables that half of the rule.  The append-only
+    //  import_trace.log is not counted but is rotated aside once it passes a
+    //  size limit, so its history survives as import_trace.1.log.
+    //
+    //  Safe to call from any thread and cheap enough for a background one; every
+    //  failure is silent, and a file another host still has open simply stays.
+    void rotateLogs (int keepNewest = 30, int maxAgeDays = 14);
 }
 
 // Short enough to sit inline in a destructor without hiding the real code.

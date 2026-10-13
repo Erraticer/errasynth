@@ -2,6 +2,7 @@
 #include "../ErraTrace.h"           // which teardown step froze the host
 #include <cmath>
 #include "AiPage.h"
+#include "Diagnostics.h"            // the SETUP page's log/trace export
 #include "FxPedals.h"
 #include "ImportReport.h"
 #include "ModDrag.h"                // osui::moddrag::trace - the drag trail, and the mascot's
@@ -1287,7 +1288,8 @@ namespace osui
     //  SettingsOverlay
     // ========================================================================
     SettingsOverlay::SettingsOverlay (ErraSynthAudioProcessor& proc)
-        : page_ (proc),
+        : proc_ (proc),
+          page_ (proc),
           scope_ (proc, osui::kAccentVoice),
           spectrum_ (proc, osui::kAccentVoice)
     {
@@ -1375,6 +1377,66 @@ namespace osui
         // openSettings() is the only thing that makes the overlay visible, and
         // that is where the answer belongs.
 
+        // ---- DIAGNOSTICS -------------------------------------------------
+        // Everything the plugin writes for a bug report lands in one folder
+        // (ErraTrace decides which, per platform); this row names it, opens it,
+        // and hands the pile over as a zip.  "Send me your logs" is an
+        // instruction that only works on the machines where nothing is wrong,
+        // so it becomes a button - and the commit stamp under it is the other
+        // half of the same problem, because a report that cannot say which build
+        // it came from cannot be acted on.
+        diagTitle_.setFont (osui::labelFont (10.5f));
+        ostheme::skinColour (diagTitle_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        diagTitle_.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (diagTitle_);
+
+        const auto logDir = osui::diagnostics::logDirectory();
+        logDir_.setMultiLine (false, false);
+        logDir_.setReadOnly (true);
+        logDir_.setFont (osui::labelFont (12.0f));
+        logDir_.setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
+        logDir_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
+        logDir_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
+        logDir_.setText (logDir == juce::File() ? juce::String ("(no log folder on this machine)")
+                                                : logDir.getFullPathName(),
+                         juce::dontSendNotification);
+        // Read-only rather than a Label so the path can be selected and copied;
+        // it is what a user needs when the button below somehow does not do it
+        // for them.
+        logDir_.setTooltip ("where the traces and the settings live - selectable, so it can be copied");
+        addAndMakeVisible (logDir_);
+
+        diagState_.setFont (osui::labelFont (10.0f));
+        diagState_.setJustificationType (juce::Justification::centredLeft);
+        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        diagState_.setText (osui::diagnostics::buildLine(), juce::dontSendNotification);
+        addAndMakeVisible (diagState_);
+
+        for (auto* b : { &openLogs_, &saveDiag_ })
+        {
+            ostheme::skinColour (*b, juce::TextButton::textColourOffId, osui::kHeadingText);
+            addAndMakeVisible (*b);
+        }
+        openLogs_.setTooltip ("open the log folder in Explorer / Finder");
+        saveDiag_.setTooltip ("write a zip with this build's version and the most recent logs");
+
+        openLogs_.onClick = [this]
+        {
+            const auto dir = osui::diagnostics::logDirectory();
+
+            // The folder is created by the first trace line, so on a machine
+            // that has never written one it may not exist yet - and neither may
+            // nothing above it, which is why both are tried before giving up.
+            if (dir.isDirectory())
+                dir.revealToUser();
+            else if (dir.getParentDirectory().isDirectory())
+                dir.getParentDirectory().revealToUser();
+            else
+                diagState_.setText ("no log folder yet - it is created by the first trace",
+                                    juce::dontSendNotification);
+        };
+        saveDiag_.onClick = [this] { saveDiagnostics(); };
+
         ostheme::skinColour (close_, juce::TextButton::textColourOffId, osui::kHeadingText);
         // CLOSE wears the same computed face as the bar's buttons; the method is
         // the single place that says so, and this is its other caller.
@@ -1383,11 +1445,12 @@ namespace osui
         addAndMakeVisible (close_);
     }
 
-    // SkinAware. Only CLOSE is computed here; everything else in the overlay is
-    // a named slot and comes back from the table on its own.
+    // SkinAware. Only the three buttons are computed here; everything else in
+    // the overlay is a named slot and comes back from the table on its own.
     void SettingsOverlay::refreshSkinColours()
     {
-        close_.setColour (juce::TextButton::buttonColourId, barButtonFace());
+        for (auto* b : { &close_, &openLogs_, &saveDiag_ })
+            b->setColour (juce::TextButton::buttonColourId, barButtonFace());
     }
 
     // A path can be wrong in a way nothing else reports.  An empty box is fine -
@@ -1473,13 +1536,16 @@ namespace osui
                     juce::Justification::centredLeft, false);
         g.setFont (osui::labelFont (10.5f));
         g.setColour (osui::kBodyText.withAlpha (0.6f));
-        g.drawText ("voice, glide, wheels, output, routing, analysis, libraries", header_,
-                    juce::Justification::centredRight, false);
+        g.drawText ("voice, glide, wheels, output, routing, analysis, libraries, diagnostics",
+                    header_, juce::Justification::centredRight, false);
 
-        // the rule above the library row
+        // The rules above the two bottom rows. Their y comes from resized(),
+        // because it is a function of the layout rather than of the paint.
         g.setColour (osui::kBorder.withAlpha (0.45f));
-        g.drawHorizontalLine (card_.getBottom() - 39,
-                              (float) (card_.getX() + 14), (float) (card_.getRight() - 14));
+        for (const int y : { diagRuleY_, libRuleY_ })
+            if (y > 0)
+                g.drawHorizontalLine (y, (float) (card_.getX() + 14),
+                                      (float) (card_.getRight() - 14));
     }
 
     void SettingsOverlay::resized()
@@ -1496,6 +1562,15 @@ namespace osui
 
         auto lib = body.removeFromBottom (26);
         body.removeFromBottom (7);
+        libRuleY_ = lib.getY() - 5;
+
+        // The DIAGNOSTICS block goes above the library row rather than beside
+        // it: the library row is what a session starts from and this is what a
+        // bug report starts from, and the two do not deserve equal billing.
+        // Forty-two pixels is a 24px control row plus the status line under it.
+        auto diag = body.removeFromBottom (42);
+        body.removeFromBottom (7);
+        diagRuleY_ = diag.getY() - 5;
 
         // The ANALYSIS pair takes the last grid cell - the MORE catch-all
         // claims what is left of the parameter table, so this is subtracted
@@ -1508,6 +1583,20 @@ namespace osui
         spectrum_.setBounds (analysis.reduced (0, 2));
 
         page_.setBounds (body);
+
+        // ---- the diagnostics row ----
+        // The path takes whatever the two buttons do not, and the buttons are
+        // measured from the right so their labels can never push the row wider
+        // than the card.
+        auto diagRow = diag.removeFromTop (24);
+        diagTitle_.setBounds (diagRow.removeFromLeft (62));
+        diagRow.removeFromLeft (8);
+        saveDiag_.setBounds (diagRow.removeFromRight (124));
+        diagRow.removeFromRight (6);
+        openLogs_.setBounds (diagRow.removeFromRight (110));
+        diagRow.removeFromRight (6);
+        logDir_.setBounds (diagRow);
+        diagState_.setBounds (diag.removeFromTop (14).withTrimmedTop (2));
 
         libTitle_.setBounds (lib.removeFromLeft (62));
         lib.removeFromLeft (8);
@@ -1529,6 +1618,58 @@ namespace osui
         place (vitalTag_, vitalDir_, vitalState_, cellW);
         place (serumTag_, serumDir_, serumState_, cellW);
         place (serum2Tag_, serum2Dir_, serum2State_, juce::jmax (100, lib.getWidth() - 150));
+    }
+
+    // The export, in two steps because the file chooser is asynchronous: this
+    // one picks a name, writeDiagnostics() does the work once there is one.
+    //
+    // The default lands on the Desktop with the commit already in the file name,
+    // so two bundles taken from two builds cannot be confused in a Downloads
+    // folder - which is exactly where a report that says "still broken" and
+    // attaches the previous build's logs comes from.
+    void SettingsOverlay::saveDiagnostics()
+    {
+        const auto start = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                               .getChildFile (osui::diagnostics::bundleFileName());
+
+        diagChooser_ = std::make_unique<juce::FileChooser> (
+            "Save diagnostics bundle", start, "*.zip");
+
+        const auto flags = juce::FileBrowserComponent::saveMode
+                         | juce::FileBrowserComponent::canSelectFiles
+                         | juce::FileBrowserComponent::warnAboutOverwriting;
+
+        diagChooser_->launchAsync (flags, [safe = juce::Component::SafePointer (this)]
+                                         (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr)
+                return;
+
+            const auto file = fc.getResult();
+            if (file == juce::File())
+                return;     // cancelled - leave the row saying what it said
+
+            safe->writeDiagnostics (file);
+        });
+    }
+
+    void SettingsOverlay::writeDiagnostics (const juce::File& target)
+    {
+        juce::String error;
+
+        if (! osui::diagnostics::writeBundle (proc_, target, error))
+        {
+            // Said out loud rather than swallowed: a tester who thinks they sent
+            // a bundle and did not is worse off than one who never tried.
+            diagState_.setText ("could not write: " + error, juce::dontSendNotification);
+            ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kDanger);
+            return;
+        }
+
+        diagState_.setText ("saved " + juce::String (target.getSize() / 1024) + " KB - "
+                                + target.getFileName(),
+                            juce::dontSendNotification);
+        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kBodyText, 0.5f);
     }
 
     // ========================================================================

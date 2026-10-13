@@ -275,6 +275,61 @@ target_include_directories(ErraSynth PRIVATE
 # no .S units are staged, so force the portable C path
 target_compile_definitions(ErraSynth PRIVATE ZSTD_DISABLE_ASM=1)
 
+# ---- the revision this binary was built from -------------------------------
+#
+# The plugin used to be unable to say which commit it was. VERSION.txt is written
+# by pack-release.sh into the *package*, not into the binary, so an installed
+# plugin, a standalone run, or a pile of %APPDATA%\ErraSynth traces could not be
+# mapped back to a source revision at all - which is the one thing
+# 先读我-README.txt asks a tester to send along with a bug report.
+#
+# Stamped here and read by the SETUP page's diagnostics export
+# (Source/ui/Diagnostics.h includes the generated header).
+#
+# Configure-time, so it is only as fresh as the last `cmake` run - which is why
+# pack-release.sh compares this stamp against the revision it is about to label
+# the package with and refuses to pack when the two disagree. The failure is
+# meant to be loud: re-run the configure step after a commit rather than ship a
+# binary whose self-report is a lie.
+#
+# site/ is excluded from the dirty marker for the same reason pack-release.sh
+# excludes it: nothing under it is compiled in, so work in progress there cannot
+# make the binary disagree with its own hash.
+execute_process (COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --short HEAD
+                 OUTPUT_VARIABLE ERRA_GIT_COMMIT
+                 OUTPUT_STRIP_TRAILING_WHITESPACE
+                 ERROR_QUIET)
+execute_process (COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" status --porcelain
+                         -- ":(exclude)site"
+                 OUTPUT_VARIABLE ERRA_GIT_STATUS
+                 OUTPUT_STRIP_TRAILING_WHITESPACE
+                 ERROR_QUIET)
+if (NOT ERRA_GIT_COMMIT)
+    set (ERRA_GIT_COMMIT "unknown")
+endif ()
+if (ERRA_GIT_STATUS)
+    set (ERRA_GIT_DIRTY 1)
+    set (ERRA_GIT_DIRTY_NAME "-dirty")
+else ()
+    set (ERRA_GIT_DIRTY 0)
+    set (ERRA_GIT_DIRTY_NAME "")
+endif ()
+string (TIMESTAMP ERRA_BUILD_STAMP "%Y-%m-%d %H:%M")
+
+# The version the plugin reports is the one in project(... VERSION ...) above,
+# which is also the one pack-release.sh reads for the release folder name - the
+# same number, taken from the same line, so a diagnostics bundle and a package
+# can never disagree about which version they are.
+set (ERRA_VERSION "${PROJECT_VERSION}")
+
+set (ERRA_BUILD_STAMP_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/erra_build_stamp.h")
+file (MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+configure_file ("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ErraBuildStamp.h.in"
+                "${ERRA_BUILD_STAMP_HEADER}"
+                @ONLY)
+message (STATUS "ErraSynth build stamp: ${ERRA_GIT_COMMIT}${ERRA_GIT_DIRTY_NAME} at ${ERRA_BUILD_STAMP}")
+target_include_directories(ErraSynth PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
 # ---- binary resources the interface needs (fonts, icons, presets, tunings, skin) ----
 # Vital's GUI loads these through BinaryData::* symbols. The symbol name is derived
 # from the filename by *deleting* characters outside [A-Za-z0-9_] after mapping

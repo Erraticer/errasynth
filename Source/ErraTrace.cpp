@@ -36,6 +36,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <thread>
 
 namespace erratrace
@@ -101,13 +102,13 @@ namespace erratrace
 
         std::FILE* openLog (const char* name)
         {
-            const char* appdata = std::getenv ("APPDATA");
-            if (appdata == nullptr || *appdata == '\0')
+            const std::string dir = logDirectory();
+            if (dir.empty())
                 return nullptr;
 
             char path[1024];
-            std::snprintf (path, sizeof path, "%s\\ErraSynth\\%s%lu.log",
-                           appdata, name, currentProcessId());
+            std::snprintf (path, sizeof path, "%s\\%s%lu.log",
+                           dir.c_str(), name, currentProcessId());
             return std::fopen (path, "a");
         }
 
@@ -295,6 +296,13 @@ namespace erratrace
         {
             std::thread ([]
             {
+                // Tidy the pile on the way in: once per process, and on this
+                // thread rather than the one being measured - this is the only
+                // place in the trace system that deletes anything, and a few
+                // hundred file removals have no business running on the
+                // teardown path the trace exists to time.  See rotateLogs().
+                rotateLogs();
+
                 std::this_thread::sleep_for (std::chrono::milliseconds (300));
                 for (;;)
                 {
@@ -337,6 +345,19 @@ namespace erratrace
             currentStep().store (what, std::memory_order_release);
             ensureWatchdog();
         }
+    }
+
+    // The folder openLog() writes into, named once so the writer, the interface
+    // and the diagnostics export cannot disagree about where "the logs" are.
+    // %APPDATA% is unset in some service contexts, and an empty answer is the
+    // same condition that turns the trace off.
+    std::string logDirectory()
+    {
+        const char* appdata = std::getenv ("APPDATA");
+        if (appdata == nullptr || *appdata == '\0')
+            return {};
+
+        return std::string (appdata) + "\\ErraSynth";
     }
 
     void line (const char* what)
@@ -439,16 +460,10 @@ namespace erratrace
 
         std::FILE* openLog (const char* name)
         {
-            const char* home = std::getenv ("HOME");
-            if (home == nullptr || *home == '\0')
+            const std::string dir = logDirectory();
+            if (dir.empty())
                 return nullptr;
 
-#if defined(__APPLE__)
-            const char* sub = "/Library/Logs/ErraSynth";
-#else
-            const char* sub = "/.local/state/ErraSynth";
-#endif
-            const std::string dir = std::string (home) + sub;
             ::mkdir (dir.c_str(), 0755);   // EEXIST is the common case and fine
 
             char path[1024];
@@ -474,12 +489,50 @@ namespace erratrace
                           started ? " ..." : "");
             std::fclose (f);        // flushed by fclose: a freeze keeps it
         }
+
+        // Windows gets its rotation for free from the watchdog thread it starts
+        // anyway; there is no watchdog here, so it gets one of its own.  Once per
+        // process, detached - see the Windows side for why it must not be the
+        // caller's thread.
+        void ensureRotation()
+        {
+            static const bool started = []
+            {
+                std::thread ([] { rotateLogs(); }).detach();
+                return true;
+            }();
+            (void) started;
+        }
+    }
+
+    // The folder openLog() writes into, named once so the writer, the interface
+    // and the diagnostics export cannot disagree about where "the logs" are.
+    // $HOME is unset in some service contexts, and an empty answer is the same
+    // condition that turns the trace off.
+    //
+    // Not %APPDATA%: it does not exist here.  The trace's own directory is used
+    // rather than the application support one because a log is a log - macOS
+    // collects them under ~/Library/Logs, and that is where anyone looking for
+    // one will look.
+    std::string logDirectory()
+    {
+        const char* home = std::getenv ("HOME");
+        if (home == nullptr || *home == '\0')
+            return {};
+
+#if defined(__APPLE__)
+        return std::string (home) + "/Library/Logs/ErraSynth";
+#else
+        return std::string (home) + "/.local/state/ErraSynth";
+#endif
     }
 
     void line (const char* what)
     {
         if (! enabled() || what == nullptr)
             return;
+
+        ensureRotation();
 
         if (std::FILE* f = openLog ("shutdown_trace_"))
             stampHeader (f, what, false);
@@ -490,6 +543,8 @@ namespace erratrace
         if (! enabled() || what == nullptr)
             return;
 
+        ensureRotation();
+
         if (std::FILE* f = openLog ("shutdown_trace_"))
             stampHeader (f, what, true);
         // No watchdog here, so an unmatched begin() is only visible as a last
@@ -498,3 +553,134 @@ namespace erratrace
 }
 
 #endif
+
+// ============================================================================
+//  Rotation - the one part of this file that is written once rather than twice.
+//
+//  Nothing in it is platform-specific, because the folder comes from
+//  logDirectory(), so it sits outside the split above rather than being copied
+//  into both halves.  The rule and the reasoning are in the header; the two
+//  things worth repeating here are that every failure is silent - a trace file
+//  that cannot be removed because a host still has it open is left alone, which
+//  is exactly what a live instance's log should be - and that the files it does
+//  remove are the ones that are BOTH past the newest keepNewest of their family
+//  AND older than maxAgeDays, so the trace of the freeze that just happened can
+//  never be the one it deletes.
+// ============================================================================
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <mutex>
+#include <vector>
+
+namespace erratrace
+{
+    namespace
+    {
+        // import_trace.log is append-only and shared by every instance, so it
+        // cannot be counted per process; it gets a size cap instead.
+        constexpr std::uintmax_t kImportTraceRotateBytes = 4u * 1024u * 1024u;
+    }
+
+    void rotateLogs (int keepNewest, int maxAgeDays)
+    {
+        namespace fs = std::filesystem;
+
+        const std::string dir = logDirectory();
+        if (dir.empty())
+            return;
+
+        // One at a time. The export button calls this from the message thread
+        // and the watchdog from its own, and two enumerations deleting the same
+        // file is a race with no upside.
+        static std::mutex lock;
+        const std::scoped_lock guard (lock);
+
+        std::error_code ec;
+
+        // A family each, not one pattern: every one of these is "one file per
+        // plugin instantiation", so counting them together would let a machine
+        // that used the drag trace twice evict every shutdown trace it had.
+        static const char* const families[] =
+        {
+            "shutdown_trace_",
+            "shutdown_stall_",
+            "drag_trace_",
+            "hang_trace_"
+        };
+
+        const auto now = fs::file_time_type::clock::now();
+
+        for (const char* family : families)
+        {
+            const size_t flen = std::strlen (family);
+
+            std::vector<fs::directory_entry> found;
+            for (fs::directory_iterator it (dir, ec), end; ! ec && it != end; it.increment (ec))
+            {
+                std::error_code e;
+                if (! it->is_regular_file (e))
+                    continue;
+
+                const std::string name = it->path().filename().string();
+                if (name.size() <= flen || name.size() < 4
+                    || name.compare (0, flen, family) != 0
+                    || name.compare (name.size() - 4, 4, ".log") != 0)
+                    continue;
+
+                found.push_back (*it);
+            }
+
+            if (ec || found.empty())
+                continue;
+
+            // Newest first, so "position < keepNewest" reads as "recent enough".
+            std::sort (found.begin(), found.end(),
+                       [] (const fs::directory_entry& a, const fs::directory_entry& b) noexcept
+            {
+                std::error_code e1, e2;
+                return a.last_write_time (e1) > b.last_write_time (e2);
+            });
+
+            for (size_t i = 0; i < found.size(); ++i)
+            {
+                if (keepNewest < 0 || (int) i < keepNewest)
+                    continue;
+
+                if (maxAgeDays >= 0)
+                {
+                    std::error_code e;
+                    const auto written = found[i].last_write_time (e);
+                    if (e)
+                        continue;   // unreadable, so not ours to remove
+
+                    const auto hours = std::chrono::duration_cast<std::chrono::hours>
+                                           (now - written).count();
+                    if (hours <= (long long) maxAgeDays * 24)
+                        continue;
+                }
+
+                std::error_code e;
+                fs::remove (found[i].path(), e);
+            }
+        }
+
+        // Rotated aside rather than truncated, so the history survives and a host
+        // writing to it right now is only disturbed if it happens to be mid-line.
+        // Two generations deep, which is enough for "what did the last session
+        // do" and bounded.
+        std::error_code e;
+        const fs::path breadcrumb = fs::path (dir) / "import_trace.log";
+        const auto size = fs::file_size (breadcrumb, e);
+        if (! e && size > kImportTraceRotateBytes)
+        {
+            std::error_code e2;
+            const fs::path previous = fs::path (dir) / "import_trace.1.log";
+            fs::remove (previous, e2);
+            fs::rename (breadcrumb, previous, e2);
+        }
+    }
+}

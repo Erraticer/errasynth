@@ -422,9 +422,19 @@ namespace osui
         void resized() override;
 
     private:
+        // Held because the diagnostics row needs three things only the processor
+        // can answer: which wrapper loaded us, how many parameters this build
+        // exposes, and how many controls the engine has. Everything else the row
+        // shows comes from the build stamp and the log folder.
+        ErraSynthAudioProcessor& proc_;
         ParamPage page_;
         juce::TextButton close_ { "CLOSE" };
         juce::Rectangle<int> card_, header_;
+
+        // The rules above the two bottom rows, remembered rather than recomputed
+        // in paint(): they are a function of the layout, and the layout is
+        // resized()'s business.
+        int diagRuleY_ = 0, libRuleY_ = 0;
 
         // Vital's ADVANCED page ends in an ANALYSIS box - an oscilloscope over
         // a spectrogram, both fed from the engine's own output history. The
@@ -451,6 +461,27 @@ namespace osui
         juce::Label serum2Tag_ { "serum2tag", "SERUM2" };
         juce::TextEditor vitalDir_, serumDir_, serum2Dir_;
         juce::Label vitalState_, serumState_, serum2State_;
+
+        // ---- the diagnostics row ------------------------------------------
+        //  Where this build came from and where its logs are, plus the two
+        //  buttons that make "send me your logs" an instruction a tester can
+        //  follow. The folder is a read-only TextEditor rather than a Label
+        //  precisely so the path can be selected and copied - it is the thing a
+        //  user has to paste into Explorer when the button somehow does not do
+        //  it for them.
+        //
+        //  Everything the export writes lives in Source/ui/Diagnostics.h; this
+        //  row is only its face. See that file for what a bundle contains and,
+        //  more importantly, what it deliberately does not.
+        juce::Label diagTitle_ { "diagtitle", "DIAGNOSTICS" };
+        juce::TextEditor logDir_;
+        juce::Label diagState_;
+        juce::TextButton openLogs_ { "OPEN FOLDER" };
+        juce::TextButton saveDiag_ { "SAVE BUNDLE..." };
+        std::unique_ptr<juce::FileChooser> diagChooser_;
+
+        void saveDiagnostics();
+        void writeDiagnostics (const juce::File& target);
     };
 
     // ---- a page that keeps its pictures and switches its knobs --------------
