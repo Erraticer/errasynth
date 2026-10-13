@@ -975,6 +975,10 @@ namespace fxpedals
             plate_ = r.removeFromBottom (kNameH).reduced (3, 2);
             name_.setBounds (plate_);
 
+            // The largest type on the page, so it is also the one whose fit is
+            // worth measuring rather than eyeballing. See moddrag::traceFit.
+            moddrag::traceFit (name_, juce::String (spec_.title));
+
             // The inset face both children sit in - the picture and the mix bar.
             // It is the same rectangle paint() draws the well from, not a second
             // guess at it, so the face and the frame around it cannot drift

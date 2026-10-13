@@ -203,6 +203,12 @@ namespace osui
                 r.reduce (0, dialInset_);
 
             knob_.setBounds (r);
+
+            // How narrow this cell's caption turned out to be, on the trace -
+            // the caption is the one thing here whose *fit* depends on the width
+            // the layout handed over, which no reading of the source can settle.
+            // See moddrag::traceFit.
+            moddrag::traceFit (caption_, juce::String (destination()));
         }
 
         // How much height the dial *leaves* the cell, per side. Zero everywhere
@@ -913,6 +919,8 @@ namespace osui
             choice_.setBounds (r.reduced (2, 0)
                                 .withHeight (juce::jmin (22, r.getHeight()))
                                 .withWidth (juce::jmin (kChoiceMaxW, r.getWidth() - 4)));
+
+            moddrag::traceFit (caption_, juce::String (destination()));
         }
 
         // The dock's dim tier. Nothing comes out of the cell here - a dropdown has
@@ -1266,6 +1274,8 @@ namespace osui
             auto r = getLocalBounds();
             caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
             layoutQuantizeKeys (keys_, r.toFloat().reduced (1.0f, 0.0f));
+
+            moddrag::traceFit (caption_, juce::String (destination()));
         }
 
         void syncFromEngine() override

@@ -127,6 +127,48 @@ namespace moddrag
         traceFile().appendText (line + juce::newLine);
     }
 
+    // ---- does a caption fit in the width its cell gave it -------------------
+    //  A Label narrower than its own text squeezes the text horizontally, and
+    //  keeps squeezing it down to setMinimumHorizontalScale (0.5f in this
+    //  interface). That squeeze is invisible twice over: the string is the same
+    //  either way, so reading the source finds nothing wrong with it; and
+    //  whether it happens at all depends on the width a cell happened to get,
+    //  which is layout arithmetic spread over several files.
+    //
+    //  So the arithmetic is written down rather than estimated. `need` is
+    //  textWidth / width, so over 1 means the label has to squeeze; `shown` is
+    //  the horizontal scale that was actually drawn.
+    //
+    //  Read the *last* line per key. A layout settles over several resized()
+    //  passes and the window's own scale is one of the things that settles
+    //  late, so an early line can describe a size the page never had.
+    inline void traceFit (const juce::Label& label, const juce::String& key)
+    {
+        if (! traceEnabled())
+            return;
+
+        const juce::String text = label.getText();
+        const float width = (float) label.getWidth();
+        if (text.isEmpty() || width <= 1.0f)
+            return;
+
+        const juce::Font font = label.getFont();
+        const float textWidth = font.getStringWidthFloat (text);
+        if (textWidth <= 1.0f)
+            return;
+
+        const float minScale = label.getMinimumHorizontalScale();
+
+        trace ("caption  key " + key
+               + "  text " + text
+               + "  w " + juce::String (width, 1)
+               + "  tw " + juce::String (textWidth, 1)
+               + "  need " + juce::String (textWidth / width, 3)
+               + "  shown " + juce::String (juce::jlimit (minScale, 1.0f, width / textWidth), 3)
+               + "  min " + juce::String (minScale, 2)
+               + "  fs " + juce::String (font.getHeight(), 1));
+    }
+
     // ---- how deep a connection goes when it is made by dragging -------------
     //  A knob is rarely sitting at zero when a source lands on it, so "how much"
     //  has an obvious answer available for free: spend the travel that is left.
