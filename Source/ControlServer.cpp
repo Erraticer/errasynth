@@ -544,6 +544,7 @@ juce::String ControlServer::reply (Json b, const Json& envelope) const
 //   handleLibrary     the four on-disk sample libraries
 //   handleGenerate    generate, settings
 //   handleNote        note, watch
+//   handleDiagnostics diagnostics (plan / collect / open)
 //
 // A handler returns an empty string when the request is not one of its own, so
 // the order of the calls below decides who sees what. Two of the positions are
@@ -585,6 +586,9 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     if (auto r = handleAnalyze    (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleLibrary    (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleGenerate   (request, envelope); r.isNotEmpty()) return r;
+    // Last of the positional families, and the only one that takes no client
+    // state: it neither pushes watch events nor depends on who is asking.
+    if (auto r = handleDiagnostics (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleNote       (request, client, envelope); r.isNotEmpty()) return r;
 
     return fail ("unknown cmd: " + juce::String (cmd));

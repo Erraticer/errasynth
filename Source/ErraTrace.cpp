@@ -585,13 +585,15 @@ namespace erratrace
         constexpr std::uintmax_t kImportTraceRotateBytes = 4u * 1024u * 1024u;
     }
 
-    void rotateLogs (int keepNewest, int maxAgeDays)
+    int rotateLogs (int keepNewest, int maxAgeDays, bool dryRun)
     {
         namespace fs = std::filesystem;
 
+        int removed = 0;
+
         const std::string dir = logDirectory();
         if (dir.empty())
-            return;
+            return 0;
 
         // One at a time. The export button calls this from the message thread
         // and the watchdog from its own, and two enumerations deleting the same
@@ -664,7 +666,19 @@ namespace erratrace
                 }
 
                 std::error_code e;
-                fs::remove (found[i].path(), e);
+
+                if (! dryRun)
+                {
+                    fs::remove (found[i].path(), e);
+
+                    // A file another host still has open simply stays. Not a
+                    // failure - but not a removal either, so it is not counted
+                    // as one: the preview and the report have to add up.
+                    if (e)
+                        continue;
+                }
+
+                ++removed;
             }
         }
 
@@ -675,12 +689,14 @@ namespace erratrace
         std::error_code e;
         const fs::path breadcrumb = fs::path (dir) / "import_trace.log";
         const auto size = fs::file_size (breadcrumb, e);
-        if (! e && size > kImportTraceRotateBytes)
+        if (! dryRun && ! e && size > kImportTraceRotateBytes)
         {
             std::error_code e2;
             const fs::path previous = fs::path (dir) / "import_trace.1.log";
             fs::remove (previous, e2);
             fs::rename (breadcrumb, previous, e2);
         }
+
+        return removed;
     }
 }

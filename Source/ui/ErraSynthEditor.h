@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "PluginProcessor.h"
+#include "Diagnostics.h"            // the SETUP page's bundle preview needs Options
 #include "ErraSynthLookAndFeel.h"
 #include "ErraSynthTheme.h"
 #include "ImportReportPanel.h"
@@ -482,6 +483,34 @@ namespace osui
 
         void saveDiagnostics();
         void writeDiagnostics (const juce::File& target);
+
+        // ---- the bundle preview --------------------------------------------
+        //  SAVE BUNDLE used to go straight to a file chooser, which meant the
+        //  first time anyone saw what was in the archive was after it existed.
+        //  A bundle carries the user's paths and - unless they say otherwise -
+        //  their settings, so "here is exactly what will go in, and these are
+        //  the switches" belongs before the naming, not after.
+        //
+        //  The second view lives inside this overlay rather than in a window of
+        //  its own: CallOutBox and DialogWindow are desktop windows and do not
+        //  follow the editor's scale, which is a trap this project has already
+        //  paid for once (see SkinDesigner.h). Swapping the card's contents
+        //  keeps everything on the same transform.
+        bool bundleMode_ = false;
+        juce::Label bundleTitle_ { "bundletitle", "DIAGNOSTIC BUNDLE" };
+        juce::TextEditor planView_;
+        juce::Label bundleSummary_;
+        juce::Label logCountTag_ { "logcounttag", "LOGS PER FAMILY" };
+        juce::ComboBox logCount_;
+        juce::ToggleButton redact_ { "REDACT SECRETS" };
+        juce::ToggleButton importTrace_ { "IMPORT TRACE" };
+        juce::ToggleButton instanceCards_ { "INSTANCE CARDS" };
+        juce::TextButton bundleGo_ { "SAVE..." };
+        juce::TextButton bundleBack_ { "BACK" };
+
+        void setBundleMode (bool on);
+        void refreshBundlePlan();
+        osui::diagnostics::Options bundleOptions() const;
     };
 
     // ---- a page that keeps its pictures and switches its knobs --------------

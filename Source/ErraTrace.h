@@ -135,7 +135,14 @@ namespace erratrace
     //
     //  Safe to call from any thread and cheap enough for a background one; every
     //  failure is silent, and a file another host still has open simply stays.
-    void rotateLogs (int keepNewest = 30, int maxAgeDays = 14);
+    //
+    //  Returns how many files it removed - or, with `dryRun` set, how many it
+    //  *would* remove. The export preview has to say "and this will tidy away N
+    //  old ones" before the user agrees to anything, and that number has to come
+    //  from here rather than from a second copy of the rule: the whole point of
+    //  the paragraph above is that "what gets deleted" and "what is left" cannot
+    //  be allowed to disagree about what a family is.
+    int rotateLogs (int keepNewest = 30, int maxAgeDays = 14, bool dryRun = false);
 }
 
 // Short enough to sit inline in a destructor without hiding the real code.

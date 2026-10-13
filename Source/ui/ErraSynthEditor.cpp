@@ -1435,7 +1435,84 @@ namespace osui
                 diagState_.setText ("no log folder yet - it is created by the first trace",
                                     juce::dontSendNotification);
         };
-        saveDiag_.onClick = [this] { saveDiagnostics(); };
+        // SAVE BUNDLE opens the preview rather than a file chooser: what would go
+        // into the archive is the thing that has to be agreed to before the file
+        // naming, not after it.
+        saveDiag_.onClick = [this] { setBundleMode (true); };
+
+        // ---- the bundle preview ----
+        bundleTitle_.setFont (osui::valueFont (12.5f));
+        ostheme::skinColour (bundleTitle_, juce::Label::textColourId, osui::kHeadingText);
+        bundleTitle_.setJustificationType (juce::Justification::centredLeft);
+        addChildComponent (bundleTitle_);
+
+        // Read-only and multi-line: this is a list to read before agreeing to it
+        // and to copy out of, not a field to type in.
+        planView_.setMultiLine (true, false);
+        planView_.setReadOnly (true);
+        planView_.setFont (osui::labelFont (11.0f));
+        planView_.setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
+        planView_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
+        planView_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
+        planView_.setTooltip ("every file the zip will carry, with its size - selectable, so it can be pasted into a report");
+        addChildComponent (planView_);
+
+        bundleSummary_.setFont (osui::labelFont (10.0f));
+        bundleSummary_.setJustificationType (juce::Justification::centredLeft);
+        ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        addChildComponent (bundleSummary_);
+
+        logCountTag_.setFont (osui::labelFont (10.5f));
+        ostheme::skinColour (logCountTag_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        logCountTag_.setJustificationType (juce::Justification::centredLeft);
+        addChildComponent (logCountTag_);
+
+        // The ids are positions in this list and nothing else - "all" is not a
+        // count, it is a very large number bounded by the collector. The switch
+        // in bundleOptions() is the one place that turns them back into a number.
+        logCount_.addItem ("5", 1);
+        logCount_.addItem ("10", 2);
+        logCount_.addItem ("25", 3);
+        logCount_.addItem ("all", 4);
+        logCount_.setSelectedId (2, juce::dontSendNotification);
+        logCount_.setColour (juce::ComboBox::backgroundColourId, osui::kFieldBg);
+        logCount_.setColour (juce::ComboBox::outlineColourId, osui::kBorder);
+        logCount_.setColour (juce::ComboBox::textColourId, osui::kBodyText);
+        logCount_.setColour (juce::ComboBox::arrowColourId, osui::kAccentVoice.base);
+        logCount_.onChange = [this] { refreshBundlePlan(); };
+        addChildComponent (logCount_);
+
+        // Redaction is on by default and the other two are off for the same
+        // reason: the bundle should not be the thing that decides to send
+        // credentials, and it should not quietly grow a copy of the machine's
+        // configuration either. Both are one click away, and both say so in the
+        // archive when they are taken.
+        redact_.setToggleState (true, juce::dontSendNotification);
+        redact_.setTooltip ("off = ship settings.json with its API keys in the clear");
+        importTrace_.setToggleState (true, juce::dontSendNotification);
+        importTrace_.setTooltip ("the preset/wavetable import breadcrumb, last 512 KB");
+        instanceCards_.setToggleState (false, juce::dontSendNotification);
+        instanceCards_.setTooltip ("one small json per running instance: port, preset, control count");
+
+        for (auto* t : { &redact_, &importTrace_, &instanceCards_ })
+        {
+            // No setFont: ToggleButton takes its face from the LookAndFeel, and
+            // the rest of this editor's checkboxes are set the same way.
+            ostheme::skinColour (*t, juce::ToggleButton::textColourId, osui::kBodyText, 0.85f);
+            ostheme::skinColour (*t, juce::ToggleButton::tickColourId, osui::kAccentVoice.base);
+            ostheme::skinColour (*t, juce::ToggleButton::tickDisabledColourId, osui::kBodyText, 0.35f);
+            t->onClick = [this] { refreshBundlePlan(); };
+            addChildComponent (*t);
+        }
+
+        for (auto* b : { &bundleGo_, &bundleBack_ })
+        {
+            ostheme::skinColour (*b, juce::TextButton::textColourOffId, osui::kHeadingText);
+            addChildComponent (*b);
+        }
+        bundleGo_.setTooltip ("write the zip, with exactly the contents listed above");
+        bundleGo_.onClick = [this] { saveDiagnostics(); };
+        bundleBack_.onClick = [this] { setBundleMode (false); };
 
         ostheme::skinColour (close_, juce::TextButton::textColourOffId, osui::kHeadingText);
         // CLOSE wears the same computed face as the bar's buttons; the method is
@@ -1445,11 +1522,11 @@ namespace osui
         addAndMakeVisible (close_);
     }
 
-    // SkinAware. Only the three buttons are computed here; everything else in
-    // the overlay is a named slot and comes back from the table on its own.
+    // SkinAware. Only the buttons are computed here; everything else in the
+    // overlay is a named slot and comes back from the table on its own.
     void SettingsOverlay::refreshSkinColours()
     {
-        for (auto* b : { &close_, &openLogs_, &saveDiag_ })
+        for (auto* b : { &close_, &openLogs_, &saveDiag_, &bundleGo_, &bundleBack_ })
             b->setColour (juce::TextButton::buttonColourId, barButtonFace());
     }
 
@@ -1532,20 +1609,26 @@ namespace osui
 
         g.setFont (osui::valueFont (12.5f));
         g.setColour (osui::kHeadingText);
-        g.drawText ("SETUP", header_.removeFromLeft (80),
+        g.drawText (bundleMode_ ? "EXPORT" : "SETUP", header_.removeFromLeft (80),
                     juce::Justification::centredLeft, false);
         g.setFont (osui::labelFont (10.5f));
         g.setColour (osui::kBodyText.withAlpha (0.6f));
-        g.drawText ("voice, glide, wheels, output, routing, analysis, libraries, diagnostics",
+        g.drawText (bundleMode_ ? "nothing is written until SAVE - read the list first"
+                                : "voice, glide, wheels, output, routing, analysis, libraries, diagnostics",
                     header_, juce::Justification::centredRight, false);
 
         // The rules above the two bottom rows. Their y comes from resized(),
-        // because it is a function of the layout rather than of the paint.
-        g.setColour (osui::kBorder.withAlpha (0.45f));
-        for (const int y : { diagRuleY_, libRuleY_ })
-            if (y > 0)
-                g.drawHorizontalLine (y, (float) (card_.getX() + 14),
-                                      (float) (card_.getRight() - 14));
+        // because it is a function of the layout rather than of the paint - and
+        // while the preview is up neither of those rows is on screen.
+        if (! bundleMode_)
+        {
+            g.setColour (osui::kBorder.withAlpha (0.45f));
+
+            for (const int y : { diagRuleY_, libRuleY_ })
+                if (y > 0)
+                    g.drawHorizontalLine (y, (float) (card_.getX() + 14),
+                                          (float) (card_.getRight() - 14));
+        }
     }
 
     void SettingsOverlay::resized()
@@ -1559,6 +1642,41 @@ namespace osui
         header_ = body.removeFromTop (22);
         body.removeFromTop (6);
         close_.setBounds (header_.removeFromRight (70).removeFromBottom (20));
+
+        // The preview owns what is left of the card while it is up. One layout
+        // with an early return, rather than two sets of bounds that would have
+        // to be kept in step with each other: what is on screen is decided by
+        // setBundleMode(), and this is only its arithmetic.
+        if (bundleMode_)
+        {
+            auto pane = body;
+
+            bundleTitle_.setBounds (pane.removeFromTop (20));
+            pane.removeFromTop (6);
+
+            auto buttons = pane.removeFromBottom (26);
+            pane.removeFromBottom (6);
+
+            auto switches = pane.removeFromBottom (24);
+            pane.removeFromBottom (6);
+
+            bundleSummary_.setBounds (pane.removeFromBottom (16));
+            pane.removeFromBottom (4);
+
+            planView_.setBounds (pane);
+
+            bundleGo_.setBounds (buttons.removeFromRight (110));
+            buttons.removeFromRight (6);
+            bundleBack_.setBounds (buttons.removeFromRight (96));
+
+            logCountTag_.setBounds (switches.removeFromLeft (104));
+            logCount_.setBounds (switches.removeFromLeft (78));
+            switches.removeFromLeft (14);
+            redact_.setBounds (switches.removeFromLeft (132));
+            importTrace_.setBounds (switches.removeFromLeft (116));
+            instanceCards_.setBounds (switches.removeFromLeft (132));
+            return;
+        }
 
         auto lib = body.removeFromBottom (26);
         body.removeFromBottom (7);
@@ -1653,23 +1771,156 @@ namespace osui
         });
     }
 
+    //  The switches, turned into the collector's options. One place, so the list
+    //  in the preview and the archive that gets written can never be built from
+    //  two different readings of the same panel.
+    osui::diagnostics::Options SettingsOverlay::bundleOptions() const
+    {
+        osui::diagnostics::Options o;
+
+        o.redactSecrets        = redact_.getToggleState();
+        o.includeImportTrace   = importTrace_.getToggleState();
+        o.includeInstanceCards = instanceCards_.getToggleState();
+
+        switch (logCount_.getSelectedId())
+        {
+            case 1:  o.logsPerFamily = 5;    break;
+            case 3:  o.logsPerFamily = 25;   break;
+            // "all" is not unbounded: the collector caps it at a thousand, and
+            // what it means in practice is "every trace the rotation rule has
+            // kept", which is what actually bounds the folder.
+            case 4:  o.logsPerFamily = 1000; break;
+            case 2:
+            default: o.logsPerFamily = 10;   break;
+        }
+
+        return o;
+    }
+
+    //  Swaps the card between the settings rows and the list of what a bundle
+    //  would carry. Components are hidden rather than destroyed: the settings
+    //  side owns the parameter table's page and the two analysis views, and
+    //  rebuilding those on the way back would be a great deal of work to avoid a
+    //  setVisible.
+    void SettingsOverlay::setBundleMode (bool on)
+    {
+        bundleMode_ = on;
+
+        for (auto* c : { (juce::Component*) &page_,        (juce::Component*) &scope_,
+                         (juce::Component*) &spectrum_,    (juce::Component*) &libTitle_,
+                         (juce::Component*) &vitalTag_,    (juce::Component*) &serumTag_,
+                         (juce::Component*) &serum2Tag_,   (juce::Component*) &vitalDir_,
+                         (juce::Component*) &serumDir_,    (juce::Component*) &serum2Dir_,
+                         (juce::Component*) &vitalState_,  (juce::Component*) &serumState_,
+                         (juce::Component*) &serum2State_, (juce::Component*) &diagTitle_,
+                         (juce::Component*) &logDir_,      (juce::Component*) &diagState_,
+                         (juce::Component*) &openLogs_,    (juce::Component*) &saveDiag_ })
+            c->setVisible (! on);
+
+        for (auto* c : { (juce::Component*) &bundleTitle_, (juce::Component*) &planView_,
+                         (juce::Component*) &bundleSummary_, (juce::Component*) &logCountTag_,
+                         (juce::Component*) &logCount_,    (juce::Component*) &redact_,
+                         (juce::Component*) &importTrace_, (juce::Component*) &instanceCards_,
+                         (juce::Component*) &bundleGo_,    (juce::Component*) &bundleBack_ })
+            c->setVisible (on);
+
+        if (on)
+            refreshBundlePlan();
+
+        resized();
+        repaint();
+    }
+
+    //  The list the user is agreeing to. Asked of the same buildPlan() the
+    //  control port answers `diagnostics action=plan` with, so the two cannot
+    //  describe different archives - and nothing here writes anything, which is
+    //  what makes it safe to call on every checkbox click.
+    void SettingsOverlay::refreshBundlePlan()
+    {
+        const auto opt = bundleOptions();
+        const auto plan = osui::diagnostics::buildPlan (proc_, opt);
+
+        //  The view is capped well below what the collector will pack: at "all"
+        //  this machine has several hundred traces, and a list that long stops
+        //  being read. The count underneath is of everything, not of the part
+        //  that fit, so the difference is named rather than hidden.
+        constexpr int kMaxRows = 80;
+
+        juce::String text;
+        int shown = 0;
+
+        for (const auto& e : plan.entries)
+        {
+            if (shown >= kMaxRows)
+            {
+                text << "  ... and " << juce::String ((int) plan.entries.size() - kMaxRows)
+                     << " more entries" << juce::newLine;
+                break;
+            }
+
+            text << "  " << e.storedName.paddedRight (' ', 32) << e.note << juce::newLine;
+            ++shown;
+        }
+
+        if (plan.entries.empty())
+            text << "  (nothing to collect)" << juce::newLine;
+
+        planView_.setText (text, juce::dontSendNotification);
+        planView_.setCaretPosition (0);     // long lists start at the top
+
+        juce::String summary;
+        summary << juce::String ((int) plan.entries.size()) << " entries, "
+                << osui::diagnostics::humanBytes (plan.totalBytes);
+
+        if (plan.rotateWouldRemove > 0)
+            summary << "   -   also tidies " << juce::String (plan.rotateWouldRemove)
+                    << " old log file(s)";
+
+        // The one state on this panel worth interrupting the eye for: with
+        // redaction off the zip carries working credentials, and the warning has
+        // to be next to the SAVE button rather than inside a file nobody has
+        // opened yet.
+        if (! opt.redactSecrets)
+        {
+            summary << "   -   NOT REDACTED: settings.json will carry your API keys";
+            ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kWarning);
+        }
+        else
+        {
+            ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        }
+
+        bundleSummary_.setText (summary, juce::dontSendNotification);
+    }
+
+    //  Where the export actually happens. The plan and the archive come from the
+    //  same call inside writeBundle(), so the list on screen a moment ago is the
+    //  list in the zip - not "the list as of when the panel was laid out".
     void SettingsOverlay::writeDiagnostics (const juce::File& target)
     {
         juce::String error;
 
-        if (! osui::diagnostics::writeBundle (proc_, target, error))
+        if (! osui::diagnostics::writeBundle (proc_, target, bundleOptions(), error))
         {
-            // Said out loud rather than swallowed: a tester who thinks they sent
-            // a bundle and did not is worse off than one who never tried.
-            diagState_.setText ("could not write: " + error, juce::dontSendNotification);
-            ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kDanger);
+            // Said out loud rather than swallowed, and without leaving the
+            // preview: a tester who thinks they sent a bundle and did not is
+            // worse off than one who never tried, and the list they were reading
+            // is the right place to try again from.
+            bundleSummary_.setText ("could not write: " + error, juce::dontSendNotification);
+            ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kDanger);
             return;
         }
 
-        diagState_.setText ("saved " + juce::String (target.getSize() / 1024) + " KB - "
-                                + target.getFileName(),
+        setBundleMode (false);
+
+        // Back on the settings rows, where the status line is. The folder is
+        // shown rather than described, because a bundle the user cannot find is
+        // the failure this whole row exists to prevent.
+        diagState_.setText ("saved " + osui::diagnostics::humanBytes (target.getSize())
+                                + " - " + target.getFileName(),
                             juce::dontSendNotification);
         ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        target.revealToUser();
     }
 
     // ========================================================================

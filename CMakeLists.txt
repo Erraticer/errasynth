@@ -96,6 +96,9 @@ target_sources(ErraSynth PRIVATE
     Source/ControlServer_Library.cpp
     Source/ControlServer_Generate.cpp
     Source/ControlServer_Note.cpp
+    # plan / collect / open a diagnostics bundle over the port, through the same
+    # osui::diagnostics collector the SETUP page's button uses
+    Source/ControlServer_Diagnostics.cpp
     # the ErraSynth editor: every control on it is generated from the engine's
     # parameter table, so no parameter can be left without one
     Source/ui/ErraSynthEditor.cpp
