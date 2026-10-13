@@ -2690,15 +2690,29 @@ namespace osui
         // no envelope curve in its own envelope panel either. What is left is
         // still worth the space - it is the only place those six numbers are
         // added up into a shape you can look at.
+        //
+        //  The bare "random" is the one source in these three families whose
+        //  index is 0, and it used to fall through to PerfGlyphView: a tile drawn
+        //  for a source with no control behind it. It has no control - no rate, no
+        //  style - but it does have a value the engine publishes, and a value is
+        //  what this space is for, so it reads its own trace like its four
+        //  numbered siblings.
         if (! osui::viewsDisabled())
         {
             if (kind == "LFO" && index > 0)
                 curve_ = std::make_unique<LfoCurveEditor> (proc_, index);
             else if (kind == "ENV" && index > 0)
                 curve_ = std::make_unique<EnvCurveView> (proc_, index);
-            else if (kind == "RND" && index > 0)
+            else if (kind == "RND" && (index > 0 || source == "random"))
                 curve_ = std::make_unique<RandomShapeView> (proc_, index);
             else
+                // Nothing in today's engine lands here: these three families are
+                // the only ones a Block is built for, and every member of all
+                // three now has either an index or a curve. Kept as the honest
+                // answer for a source the engine might grow - a tile that says it
+                // has no picture, rather than an empty rectangle that says
+                // nothing. PerfGlyphView's live branch has never run for the same
+                // reason: it needs a source with a parameter and no index.
                 curve_ = std::make_unique<PerfGlyphView> (proc_, source,
                                                           moddrag::sourceLabel (source));
         }

@@ -841,14 +841,14 @@ float ErraSynthAudioProcessor::envPhase (int index)
     return phase;
 }
 
-float ErraSynthAudioProcessor::randomValue (int index)
+float ErraSynthAudioProcessor::randomValue (const std::string& source)
 {
     if (vital == nullptr)
         return -1.0f;
     auto* engine = vital->getEngine();
     if (engine == nullptr)
         return -1.0f;
-    const auto* status = engine->getStatusOutput ("random_" + std::to_string (index));
+    const auto* status = engine->getStatusOutput (source);
     if (status == nullptr)
         return -1.0f;
 

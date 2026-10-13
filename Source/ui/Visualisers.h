@@ -5707,12 +5707,27 @@ namespace osui
         RandomShapeView (ErraSynthAudioProcessor& p, int randomNumber)
             : EngineView (p, kAccentRandom),
               randomNumber_ (randomNumber),
-              param_ ("random_" + std::to_string (randomNumber) + "_style")
+              // Index 0 is the bare "random" source. The four random LFOs are
+              // "random_1" .. "random_4"; the fifth is the engine's TriggerRandom,
+              // whose name carries no number and which owns no parameters at all -
+              // one value drawn per note and held for the whole of it. Its name is
+              // built once here and used for everything below: the parameter it
+              // would have read, the status output it does read, and the trace
+              // line it publishes.
+              source_ (randomNumber > 0 ? "random_" + std::to_string (randomNumber)
+                                        : std::string ("random")),
+              param_ (randomNumber > 0 ? source_ + "_style" : std::string())
         {
-            setTooltip ("This random's own output over the last few seconds, drawn over "
-                        "a ghost of the shape its style produces. The trace only moves "
-                        "while a note is sounding - the engine publishes no readout "
-                        "otherwise.");
+            setTooltip (hasStyle()
+                ? juce::String ("This random's own output over the last few seconds, drawn "
+                                "over a ghost of the shape its style produces. The trace "
+                                "only moves while a note is sounding - the engine publishes "
+                                "no readout otherwise.")
+                : juce::String ("This source's own output over the last few seconds. The "
+                                "engine draws one value per note and holds it for the whole "
+                                "note, so the trace steps on each key and stays flat while "
+                                "it is held. It only moves while a note is sounding - the "
+                                "engine publishes no readout otherwise."));
             syncFromEngine();
         }
 
@@ -5722,16 +5737,25 @@ namespace osui
             // It is no longer an early return for the whole function: the history
             // advances on every tick, and a gate that only opened when the style
             // changed would freeze the trace behind it.
-            const int style = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, param_)));
-            if (style != style_ || legend_.empty())
+            //
+            //  The bare "random" has no style to read and no shape to preview, so
+            //  this whole block is skipped and the legend stays empty - which is
+            //  what tells drawPlot not to draw a ghost under the trace. The trace
+            //  below is the same either way: it is the reading, and the reading is
+            //  the part that exists for both.
+            if (hasStyle())
             {
-                style_ = style;
-                legend_ = build (style);
+                const int style = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, param_)));
+                if (style != style_ || legend_.empty())
+                {
+                    style_ = style;
+                    legend_ = build (style);
 
-                if (const auto* d = detailsFor (param_))
-                    if (d->string_lookup != nullptr && style <= juce::roundToInt (d->max - d->min))
-                        setCaption (juce::String (d->string_lookup[style]));
-                repaint();
+                    if (const auto* d = detailsFor (param_))
+                        if (d->string_lookup != nullptr && style <= juce::roundToInt (d->max - d->min))
+                            setCaption (juce::String (d->string_lookup[style]));
+                    repaint();
+                }
             }
 
             // ---- the live trace ---------------------------------------------
@@ -5742,7 +5766,7 @@ namespace osui
             // not a random that has settled at zero. What is held on screen is
             // the last trace, dimmed - a flat line at zero would be a statement
             // the engine never made.
-            const float value = proc_.randomValue (randomNumber_);
+            const float value = proc_.randomValue (source_);
 
             if (value >= 0.0f)
             {
@@ -5783,8 +5807,10 @@ namespace osui
             // What the trace is made of, for the same reason the two above
             // publish theirs: "the tile is live" is a claim about a picture, and
             // the four numbers are what it can actually be checked against.
+            //  Named by the source the reading came from, so the bare "random"
+            //  publishes `modsweep random …` and not an index it does not have.
             if (moddrag::traceEnabled() && isShowing())
-                moddrag::trace ("modsweep  random_" + juce::String (randomNumber_)
+                moddrag::trace ("modsweep  " + juce::String (source_)
                                 + "  hist " + juce::String ((int) history_.size())
                                 + "  value " + juce::String ((int) history_.size() == kHistory
                                                                  ? sampleAt (kHistory - 1)
@@ -5806,6 +5832,18 @@ namespace osui
             {
                 return r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, v);
             };
+
+            // A source with no style has no ghost to sit the trace on, and before
+            // the first note it has no trace either - so without this the tile
+            // would be an empty rectangle, which reads as a view that failed to
+            // draw rather than as a reading that has not arrived. It gets the same
+            // neutral centre line the envelope and LFO tiles keep: the body
+            // colour, not the accent, so it is a grid mark and never a value.
+            if (! hasStyle())
+            {
+                g.setColour (osui::kBody.withAlpha (0.35f));
+                g.drawHorizontalLine ((int) r.getCentreY(), r.getX(), r.getRight());
+            }
 
             // ---- the style's own shape, as a ghost --------------------------
             if (legend_.size() > 1)
@@ -5947,7 +5985,12 @@ namespace osui
         static constexpr float kIdleDim = 0.40f;    // how far it cools
         static constexpr float kOldestAlpha = 0.16f;
 
+        // Whether this source has a style parameter to read and a shape to
+        // preview. False only for the bare "random", which has neither.
+        bool hasStyle() const { return ! param_.empty(); }
+
         int randomNumber_ = 1;
+        std::string source_;
         std::string param_;
         int style_ = -1;
         std::vector<float> legend_;

@@ -428,11 +428,16 @@ public:
     float envPhase (int index);
 
     //  randomValue is the random modulator's own output, not a phase: the voice
-    //  handler publishes one status output per random LFO under the modulator's
-    //  own name (synth_voice_handler.cpp:108-113, "random_1" .. "random_4"),
-    //  which is the same registry lfoPhase reads out of. Unipolar 0..1, because
-    //  the engine maps it that way at the end of its own process()
-    //  (random_lfo.cpp:160 `result * 0.5f + 0.5f`).
+    //  handler publishes one status output per random source under the
+    //  modulator's own name, which is the same registry lfoPhase reads out of.
+    //  That is why this takes the name rather than an index: the four random
+    //  LFOs are "random_1" .. "random_4" (synth_voice_handler.cpp:108-113) and
+    //  the fifth random source is the bare "random" (TriggerRandom, :115) - one
+    //  value drawn per note and held for its whole length, with no rate and no
+    //  style to name. Unipolar 0..1 for the LFOs, because the engine maps them
+    //  that way at the end of their own process() (random_lfo.cpp:160
+    //  `result * 0.5f + 0.5f`); TriggerRandom draws straight from a 0..1
+    //  generator (trigger_random.cpp:24).
     //
     //  -1 means "nothing to show", the same sentinel as the three above. For
     //  this family that is one condition: no voice sounding. Every status output
@@ -440,7 +445,7 @@ public:
     //  (synth_voice_handler.cpp:317-319), so an idle synth has no random
     //  readout at all - which is a fact about the display, not a failure to
     //  read one, and the view has to say so rather than draw a zero.
-    float randomValue (int index);
+    float randomValue (const std::string& source);
 
     //  Ask the engine to run a modulator because the editor is displaying it.
     //  The engine stops every modulator nothing is routed to
