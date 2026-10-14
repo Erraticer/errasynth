@@ -1217,7 +1217,8 @@ namespace osui
 
         void resized() override
         {
-            auto r = getLocalBounds().reduced (2, 1);
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                               osui::metrics::kPageEdgeY);
 
             // The header the train owns: the name strip's line, then the strip
             // that tells you what this column is showing.
@@ -2628,7 +2629,7 @@ namespace osui
 
         void resized() override
         {
-            auto r = getLocalBounds().reduced (3, 0);
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX, 0);
 
             // The name row, as one rectangle at the top.
             //
@@ -2656,7 +2657,7 @@ namespace osui
             // that room, and they have to start at the same y the name chips
             // in layoutStrip() are placed against, or the two coordinate
             // systems disagree by the height of the header.
-            auto colArea = getLocalBounds().reduced (3, 0);
+            auto colArea = getLocalBounds().reduced (osui::metrics::kPageEdgeX, 0);
 
             // The sketch's widths, with any leftover pixel spread over the
             // widest columns rather than left as a ragged gap on the right.
@@ -2826,7 +2827,7 @@ namespace osui
             for (int w : widths_)
                 widthsTotal += w;
             const int gapTotal = ((int) columns_.size() - 1) * kTrainGap;
-            auto r = getLocalBounds().reduced (3, 0);
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX, 0);
             const int slack = juce::jmax (0, r.getWidth() - gapTotal - widthsTotal);
             return wideCount() > 0 ? slack / wideCount() : 0;
         }

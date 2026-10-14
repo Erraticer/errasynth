@@ -296,6 +296,29 @@ namespace osui
         constexpr int kMinCellH      = 48;   // never go below this, even if it overflows
         constexpr int kViewGap       = 3;    // between a header view and the controls
 
+        // ---- the edge of a page ---------------------------------------------
+        //  The distance between a surface's own border and the content inside
+        //  it. This is the spacing a user reads as "how much room does this
+        //  interface give me", and it was the one thing nine surfaces each
+        //  decided for themselves: the horizontal inset ran from 2 (the train's
+        //  column) to 16 (the import report's card) - a factor of eight between
+        //  two things doing the same job, and the narrow end of it is what the
+        //  user called "the padding is too tight".
+        //
+        //  Why the two directions are not one number: width is spare here and
+        //  height is not. A page is 1060 wide whatever the dock and the keyboard
+        //  take, so its horizontal inset can be set by eye. Its height is
+        //  kPageHeight, and the densest page already asks for more than it gets
+        //  (see the train arithmetic above kPageHeight) - so a pixel of vertical
+        //  inset is a pixel off a row of knobs. 8 and 6 are two decisions.
+        //
+        //  The test for whether a `reduced()` is this constant: is it the edge
+        //  between a container and its contents? A `reduced(1)` that keeps a
+        //  stroke from being painted over, or the `reduced(14, 12)` inside a
+        //  card that indents a card's own body, is not - those stay as they are.
+        constexpr int kPageEdgeX     = 8;
+        constexpr int kPageEdgeY     = 6;
+
         // ---- the height a page is built for ---------------------------------
         //  A page used to be whatever the window had left over: bar, tabs, dock
         //  and keyboard came off the top and bottom and the remainder *was* the

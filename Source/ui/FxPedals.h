@@ -1935,7 +1935,8 @@ namespace fxpedals
 
         void resized() override
         {
-            strip_->setBounds (getLocalBounds().reduced (8, 6));
+            strip_->setBounds (getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                                         osui::metrics::kPageEdgeY));
         }
 
         void paint (juce::Graphics& g) override { g.fillAll (osui::kPageBg); }

@@ -1027,7 +1027,8 @@ namespace osui
 
     void PresetBar::resized()
     {
-        auto r = getLocalBounds().reduced (7, 5);
+        auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                           osui::metrics::kPageEdgeY);
         import_.setBounds (r.removeFromLeft (80));
         r.removeFromLeft (8);
         save_.setBounds (r.removeFromLeft (64));

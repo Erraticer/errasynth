@@ -418,7 +418,7 @@ namespace osui
 
         void resized() override
         {
-            card_ = getLocalBounds().reduced (10);
+            card_ = getLocalBounds().reduced (osui::metrics::kPageEdgeX);
             auto body = card_.reduced (14, 12);
 
             // header

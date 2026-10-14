@@ -277,7 +277,8 @@ namespace osui
 
         void resized() override
         {
-            auto r = getLocalBounds().reduced (kPagePadX, kPagePadY);
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                               osui::metrics::kPageEdgeY);
 
             auto bar = r.removeFromTop (kBarH);
             r.removeFromTop (kGap);
@@ -319,8 +320,6 @@ namespace osui
         // 40 + 6 + 22 + 6 = 74, leaving the editor 225 - which is above
         // SampleView's own 150px floor for switching its eight grips on, so the
         // take is editable rather than merely drawn.
-        static constexpr int kPagePadX = 8;
-        static constexpr int kPagePadY = 6;
         static constexpr int kBarH     = 40;
         static constexpr int kGap      = 6;
         static constexpr int kInfoH    = 22;
@@ -333,7 +332,9 @@ namespace osui
 
         juce::Rectangle<int> barArea() const
         {
-            return getLocalBounds().reduced (kPagePadX, kPagePadY).removeFromTop (kBarH);
+            return getLocalBounds()
+                       .reduced (osui::metrics::kPageEdgeX, osui::metrics::kPageEdgeY)
+                       .removeFromTop (kBarH);
         }
 
         void setSource (RecordSource s)

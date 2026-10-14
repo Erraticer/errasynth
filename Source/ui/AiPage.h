@@ -2383,7 +2383,7 @@ public:
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (8);
+        auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX);
 
         // The disclosure sits at the very left of the first row, and the two
         // rows to its right. When folded the first row shrinks to a strip and

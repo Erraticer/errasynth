@@ -787,7 +787,8 @@ namespace osui
 
         void resized() override
         {
-            auto r = getLocalBounds().reduced (9, 7);
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                               osui::metrics::kPageEdgeY);
             const int titleH = 12, gap = 5, hintH = 11;
 
             //  The field sits in the middle of whatever height the picture left
