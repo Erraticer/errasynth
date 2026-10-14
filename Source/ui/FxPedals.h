@@ -466,6 +466,12 @@ namespace fxpedals
             if (! dragging_)
                 shown = (double) engineDrivenValue (proc_, name_, (float) raw);
 
+            // The connections are read whether or not the value moved. An LFO
+            // holding still at the top of its sweep is exactly the case where
+            // the bands are the only thing on this bar that changes, and the
+            // early return below would swallow them.
+            syncRings();
+
             if (std::abs (shown - value_) < 1.0e-5)
                 return;
             value_ = shown;
@@ -564,6 +570,52 @@ namespace fxpedals
                 }
             }
 
+            // What is driving this bar, drawn in the strip under the track.
+            //
+            // Under it rather than across it: the groove is the value, and a
+            // range drawn over a value makes the reader choose which of the two
+            // they are looking at. A dial answers the same question with a band
+            // inside its collar - a lane the value does not use - and the strip
+            // below the track is that lane, straightened out. Nothing is drawn
+            // at all while nothing drives the bar, so an unmodulated mix reads
+            // exactly as it did.
+            if (! rings_.empty())
+            {
+                // One connection gets the whole strip, three share it. Past
+                // three a band stops being a mark and becomes a smear, and a mix
+                // with four things on it is what the matrix page is for.
+                const int lanes = juce::jlimit (1, 3, (int) rings_.size());
+                const float room = (float) r.getBottom() - track.getBottom() - 0.5f;
+                const float laneH = juce::jlimit (1.4f, 3.0f,
+                                                  (room - 0.8f * (float) (lanes - 1))
+                                                      / (float) lanes);
+
+                for (int i = 0; i < lanes; ++i)
+                {
+                    const auto& ring = rings_[(size_t) i];
+                    const float x0 = xFor01 (ring.from), x1 = xFor01 (ring.to);
+                    if (std::abs (x1 - x0) < 0.5f)
+                        continue;
+
+                    const auto band = juce::Rectangle<float> (
+                        juce::jmin (x0, x1),
+                        track.getBottom() + 0.5f + (float) i * (laneH + 0.8f),
+                        std::abs (x1 - x0), laneH);
+
+                    // The same three states a dial's collar carries, in the same
+                    // words: a bypassed connection is drained rather than hidden,
+                    // and a preview is quieter still because it is not a
+                    // connection yet.
+                    const juce::Colour ink = ring.bypassed
+                                           ? ring.colour.withMultipliedSaturation (0.35f)
+                                                        .withMultipliedBrightness (0.85f)
+                                           : ring.colour.withMultipliedBrightness (1.12f);
+                    const float alpha = ring.preview ? 0.40f : (ring.bypassed ? 0.42f : 0.95f);
+                    g.setColour (ink.withAlpha (alpha));
+                    g.fillRoundedRectangle (band, laneH * 0.5f);
+                }
+            }
+
             // A source is in the air. Same two marks the dials carry, so "a
             // drop lands here" reads identically on a bar and on a knob: the
             // accent outline on the one under the pointer, a quiet one on all
@@ -592,6 +644,87 @@ namespace fxpedals
             const double t = ((double) v - min_) / (max_ - min_);
             const float x0 = 1.0f, x1 = (float) getWidth() - 1.0f;
             return x0 + (float) juce::jlimit (0.0, 1.0, t) * (x1 - x0);
+        }
+
+        // Where a position along the travel lands, for the bands: they arrive as
+        // 0..1 because that is the form a dial's collar can draw, and a bar is a
+        // different mapping from the same number.
+        float xFor01 (float t) const
+        {
+            return xFor ((float) (min_ + (double) t * (max_ - min_)));
+        }
+
+        // Where this bar sits in its own travel, 0..1 - the anchor a ring is
+        // built around. The *base* value, not the live one: a band drawn from
+        // the moving value would chase the modulator around the track instead of
+        // saying what it reaches.
+        double anchor01() const
+        {
+            if (max_ - min_ < 1.0e-9)
+                return 0.0;
+            return juce::jlimit (0.0, 1.0, (base_ - min_) / (max_ - min_));
+        }
+
+        // The connections pointing at this bar, in the same form the dials keep
+        // them - read from the engine's own link table so a bar and a dial
+        // cannot disagree about what a connection is, and cached because this
+        // runs on the same poll as every cell in the editor.
+        void syncRings()
+        {
+            std::vector<moddrag::ModRing> rings;
+            const auto links = proc_.modulationLinks();
+            for (const auto& link : links)
+            {
+                if (link.destination != name_)
+                    continue;
+                rings.push_back (moddrag::makeModRing (moddrag::colourForSource (link.source),
+                                                       anchor01(), link.amount,
+                                                       link.bipolar, link.bypassed));
+            }
+
+            // A source still in the air over this bar, drawn where it would
+            // land. The bar is a drop target like every dial on this page, and
+            // without this the one control that carries a mix would be the one
+            // that says nothing about a connection until it had been made.
+            if (hasIncoming())
+            {
+                auto preview = moddrag::makeModRing (moddrag::colourForSource (incomingSource()),
+                                                     anchor01(), incomingAmount(), false, false);
+                preview.preview = true;
+                rings.push_back (preview);
+            }
+
+            // The first pass publishes even when the answer is "nothing drives
+            // this", so that a reader has the rectangle to aim at before there
+            // is anything to see in it.
+            if (rings == rings_ && dumpedRings_)
+                return;
+            rings_ = std::move (rings);
+            dumpedRings_ = true;
+            repaint();
+            publishRings();
+        }
+
+        // What this bar is drawing, for the traces: the rectangle a reader has
+        // to aim at, and the range of every connection on it. `ring` lines
+        // elsewhere say the same thing about a dial, and a test that can only
+        // read one of the two ends up measuring the picture instead.
+        void publishRings()
+        {
+            if (! moddrag::traceEnabled() || ! isShowing())
+                return;
+
+            juce::String line ("mixbar     " + juce::String (name_)
+                               + "  screen " + getScreenBounds().toString()
+                               + "  value " + juce::String (value_, 4)
+                               + "  base " + juce::String (base_, 4)
+                               + "  mods " + juce::String ((int) rings_.size()));
+            for (const auto& r : rings_)
+                line << "  band " << juce::String (r.from, 4) << " " << juce::String (r.to, 4)
+                     << " " << r.colour.toDisplayString (false)
+                     << (r.bypassed ? " bypassed" : "")
+                     << (r.preview ? " preview" : "");
+            moddrag::trace (line);
         }
 
         void setFromX (float px)
@@ -648,6 +781,10 @@ namespace fxpedals
         bool dragging_ = false;
         // Set by the second constructor only: the bar is drawn, not driven.
         bool fixed_ = false;
+        // What is driving it. Empty on an unmodulated bar, which is what keeps
+        // its picture identical to what it was before any of this existed.
+        std::vector<moddrag::ModRing> rings_;
+        bool dumpedRings_ = false;
     };
 
     // ---- one pedal ----------------------------------------------------------
