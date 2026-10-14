@@ -3049,3 +3049,80 @@ header that was deleted came off"）。两个会话各自算对，说明常量�
   `followSymlinks`（`PluginProcessor.cpp:1469`）⇒ 自引用 junction 会挂死；本机
   `Serum 2 Presets\Presets\S1 Presets` 是 junction ⇒ 列 7915、唯一 4362、**重复 3553**。
   **浏览页会把这些重复原样显示出来** —— 它只反映库，不掩盖库的问题。
+
+## ★★ 2026-10-15 补记：PRESETS 页已构建 + 装机 + 实机跑通（`c31a9bb`）
+
+上一节写"未做构建/装机/验收"。这一节把它做完，并记下**两条只有实机才会暴露的事**。
+
+### 一、构建（本线独立树 `D:/osb-ws_serum-import`，首次全量）
+
+`scripts/build-line.ps1` 给 `ws/*` 线的默认落点不是 `C:/osb`，所以本线是**首次从零
+configure**。踩了三个坑，全部与**新线第一次构建**绑定，不是本页引入的：
+
+| # | 卡点 | 根因 | 处置 |
+|---|---|---|---|
+| 1 | `CMake Error: unable to find a build program corresponding to "Ninja"` | `build-line.ps1:41` 拼 PATH 时只加了 MSVC/SDK 的 bin，**漏了 `$tools`**（ninja 就在那儿）。`:43` 定义了 `$ninja` 却从没进过 PATH。main 没暴露是因为 `C:/osb` 早 configure 过了 | 脚本与 main md5 一致**不能改**，改在调用前补 PATH |
+| 2 | `fatal error C1083: 无法打开包括文件 pluginterfaces/vst2.x/aeffect.h` | 本线 `third_party/vst2sdk/` 只有 `.gitignore` + `README.md`，**SDK 本体没跟过来**；`sync-workspaces.sh:108` 的 `prereqs()` **只补 `wasmtime.lib`**，不管 VST2 SDK；而 `.gitignore:5` 又有意把 SDK 挡在版本控制外 ⇒ `down` 不带、`prereqs` 不补，**每条新线都得自己放一份** | 从 main 复制 `pluginterfaces/`（同机同仓的既有前置件）。**`module-api` 线同样缺**，下次构建会踩同一个坑 |
+| 3 | 日志里**看不到错误正文**（满屏 `???`） | 中文 Windows 的 MSVC 输出中文诊断，`build-line.ps1:108` 用 `Out-File -Encoding ascii` 写日志，中文全变 `?` | `VSLANG=1033` 强制英文诊断 |
+
+**进程交错会误导读日志**：ninja 的 `FAILED:` 行指向 `juce_gui_basics.cpp.obj`，但真正的
+错误来自 `juce_audio_plugin_client_VST2.cpp` —— 并行编译时输出会交错。**别从 `FAILED:`
+那一行推根因，要 grep 错误正文。**
+
+### 二、装机（强占共享槽）
+
+- 命令：`ERRA_BUILD_TREE=D:/osb-ws_serum-import ERRA_OVERWRITE_FOREIGN=1 bash sync-build.sh`
+- 覆盖前先备份 main 那份 → `D:/errasynth-archive/installed-backups/20261015-012549/`（8 文件，可整份回滚）
+- 写完 20 个目标，**全部 md5 与构建输出逐字节一致**（含 4 个 factory modules）
+- `--who` 复核：occupant `ws/serum-import @ 794ce74`，`took_over_from: main`
+
+★ **差分证据**（证明装进去的确实是新页，不是"装了个旧文件还说成功"）：
+
+| 符号 | 新构建 | 装机前那份(main) |
+|---|---|---|
+| `PRESETS` | **1** | **0** |
+| `PresetBrowserPage` | **3** | **0** |
+| `ROLL` | 1 | 1（对照）|
+| `PianoRollPage` | 3 | 3（对照）|
+
+### 三、实机跑通 —— 抓出一个**编译期看不见的** bug（`c31a9bb`）
+
+`ERRA_SYNTH_TAB=PRESETS` 起 standalone，**页面永远停在 `opening the library...`**。
+两张相隔 6 秒的截图 **md5 完全相同**（`2c8ba6e9…`，42,823 B）⇒ 不是"库大还在扫"。
+
+根因：`rescan()` 只由 `visibilityChanged()` 在 `isShowing() && stale_` 时触发。页开在
+**窗口上屏之前**（`ERRA_SYNTH_TAB` 在构造期就切了 tab）时，那一刻 `isShowing()` 还是
+false；之后再没有第二次调用 —— 后来变的是**祖先**的可见性，不是这一页自己的。而
+`syncFromEngine()` 当时只比 `loadedName_`，`return` 得比这早，兜不住。
+
+修法：把 `visibilityChanged()` 用的**同一个判据**在 `syncFromEngine()` 里再问一次。
+一个 bool 一次 tick；`rescan()` 清掉 `stale_` 之后后续 tick 都是空转，扫描仍只付一次。
+
+> ⚠ **教训**：这个 bug 编译期 100% 干净、单 TU 检查也干净、装机也干净。**"能编过"和
+> "跑得对"之间隔着的是"这一页有没有被真的显示过"。** 症状还很会骗人 —— 屏幕上那行字
+> 是"opening the library..."，读起来像正常中间态，不像坏掉。
+
+修后：`385eac63…`，128,871 B —— `7916 of 7916` 条渲染、rail 有文件夹、中列是 preset 名、
+右列是所属库（`Serum 2`/`ErraSynth`）、**当前载入项加粗**、顶栏同步显示同一个名字、
+**键盘仍在、dock 已让位**。
+
+### 四、两条待办
+
+- **顶栏入口**（第 8 处接线，仍未做）：点预设名 → `showPage("PRESETS")`。也可以只在
+  `PresetBar::showBrowser` 的菜单里加 "BROWSE…"，不动顶栏那已经排满的一行。
+- ★ **宿主层隐患**：`Common/VST3/` 下现在并排躺着 `ErraSynth.vst3`（本线刚装）和
+  `ErraSynth-muse.vst3`（agent-preset 线 10-11 留的），两者 `moduleinfo.json` 的
+  `Name` 都是 `ErraSynth`、`CID` 都是 `ABCDEF019182FAEB457272614F70736E`，内容也近乎
+  相同（23,607,808 B vs 23,328,256 B）。**同 CID 的两个 bundle 会让宿主只认其中一个，
+  且认哪个取决于扫描顺序。** 技能里记过 FL 曾因重复目录把插件列成两个。**未处置，
+  需要决定是移除 muse 那份还是保留。**
+
+### 五、本节断言的可复现命令
+
+```bash
+# 差分证据（新构建 vs 已装机）
+grep -a -c -o PRESETS /d/osb-ws_serum-import/ErraSynth_artefacts/Release/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3
+# 实机：起页并抓图（技能 scripts/launch_our_standalone.py 必须挂后台，命令一返回进程就被回收）
+ERRA_SYNTH_TAB=PRESETS python .../launch_our_standalone.py D:/errasynth/ErraSynth.exe   # background
+python _ws/shot_presets.py <pid> _ws/presets_fixed.png
+```
