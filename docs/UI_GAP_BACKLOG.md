@@ -2698,3 +2698,80 @@ kGapField 10 / kGapSection 12 / kGapBand 14`（`ErraSynthTheme.h`，注释里写
 
 ★ **可复用的判据**：`_dirty` 标签只反映 **git 工作树**，**不反映二进制**；
 "我装的是哪一版"只能拿**目的地的 md5** 去和包/构建树比。这条进技能。
+
+---
+
+## ★★ 2026-10-14 OSC 列的 3D 堆叠：帧轴和它下面那条帧条**反向**（`3c84e86`）
+
+用户报告：**osc 列底部的拖动方向和图示（3D 视图）是反的**。这是真问题，且根因不在
+帧条上 —— **反的是图**。
+
+### 实测（`_ws/_osc3d_probe.py` + `_ws/_osc3d_measure.py`，**同一次启动、同一列**）
+
+一次启动里把 OSC 1 切 3D（`set osc_1_view_2d 0`）、导入一张 9 帧表
+（`_ws/_kf3.errasynth`）、再把帧写到 0 / 4 / 8 各抓一张，用**中间那帧做仲裁**把
+"动过的像素"切成三堆（属于 frame 0 / 属于 frame 8 / 读数文字）：
+
+| 区域 | frame 0 | frame 8 |
+|---|---|---|
+| 3D 图里的高亮线（y 256..316）| x 中心 **319**（右）| x 中心 **89**（左）|
+| 底部帧条的手柄（y 378..392）| x 中心 **33**（左）| x 中心 **375**（右）|
+
+⇒ 同一列上两个控件**指向相反**。帧条是常规的"左 = 第 0 帧"，拖它向右时图里的高亮
+向左跑 —— 正是用户说的"反的"。
+
+### 根因
+
+`WaveView::drawWave3d`（`Source/ui/Visualisers.h`）里帧轴取了负号：
+
+```cpp
+const float frameRangeX = -std::sin (horizontal) * drawWidth;   // ← 帧号增大往左
+const float frameRangeY = -frameRangeX * std::sin (vertical);
+```
+
+而同一段注释早就写着「frame 0 … **sits at the left** where the frame axis starts」——
+**代码和它自己的注释不一致**。Vital 的 `setDimensionValues()` 里
+`frame_range_x_ = -sinf(horizontal_angle_)`，在它的默认角 `-0.28` 下是**正**的
+（帧往右退），所以负号这一步是抄岔了，不是设计。
+
+### 改法：只镜像帧轴（`3c84e86`，+29/−16，一个文件）
+
+```cpp
+const float frameRangeX =  std::sin (horizontal) * drawWidth;   // + = 往右
+const float frameRangeY =  frameRangeX * std::sin (vertical);
+```
+
+y 那一项改成**与波轴同一条规则**（各自 x 乘 `sin(vertical)`），所以：
+
+- 整个外接框 **0.016..0.984**、竖向位置 `startY`、波轴倾斜、深度淡出、
+  "frame 0 = 最亮 = 画在最后" 全部**没变**，只是沿帧轴镜像；
+- 帧条、`scrubTo()` 的鼠标映射、2D/SP 两支、拖放三带**一行没动**。
+
+### 验收
+
+| 判据 | 结果 |
+|---|---|
+| 高亮 x 区间 | frame 0 `265..373 → 35..143`、frame 8 `35..143 → 265..373` —— **精确互换**（89.1 vs 89.4 / 319.5 vs 319.3）|
+| 帧条手柄 | `33 / 375` **没动** ⇒ 两者现在**同向** |
+| 堆叠竖边格点 | before/after 都在 `90,118,147,176,204,233,262,291,320`（步长 28.75）⇒ **没改版式** |
+| 阶梯剖面（9 根格点柱的顶端 y）| before `258→285` 递增、after `285→258` 递减，步长同为 3–4px ⇒ **逐列精确镜像** |
+| `scripts/_acceptance.py` | `PASS (3/3) controls=850 engineParams=872 version=0.4.0` |
+| 观感 | `_ws/shots_osc3d/_ab_3d.png`（before/after）、`_cmp_same_frame.png` |
+
+### ★ 两条判据教训（进技能）
+
+1. **仲裁分类的标签会写反**：一个像素只在**一帧**里是高亮，另两帧都是底色 ⇒
+   "中间那帧和第一帧一致"意味着**两者都是底色** ⇒ 那个像素属于**最后**那一帧。
+   我第一版把它读成"属于第一帧"，于是把方向报成了**正好相反**。
+2. **同列两个控件方向不一致时，测的必须是"同一块区域里的两个东西"**（这里是
+   图里的高亮线和帧条的手柄），而且**两者都得从像素里量出来**，不能拿一个量、
+   另一个按代码推 —— 否则"到底谁反了"就变成主观判断。
+
+### 顺带：与另一条线**共用同一个文件**时怎么只提交自己的改动
+
+`Visualisers.h` 当时同时压着别线的在途改动（SampleView，~4400 行），
+`git commit -- <path>` 会把他们的半成品一起提交。做法是
+`_ws/_stage_my_hunks.py --path … --below 2000 --apply`：按 `@@ -<n>` 的行号把
+**自己那几段 hunks** 过滤成补丁，`git apply --cached --recount` 只打进索引，
+`git commit`（不带 pathspec）只提交索引 ⇒ 对方的改动原地不动、继续未提交。
+（本轮它 3 分钟后自己提交了，所以最后没踩到，但手法留下来了。）
