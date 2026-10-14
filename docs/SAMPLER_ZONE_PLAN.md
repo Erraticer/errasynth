@@ -795,14 +795,44 @@ wtEditor_->onClose = [safe]{ juce::MessageManager::callAsync([safe]{ if (safe) s
 
 这个仓库有一条硬规矩（`AGENT_DOC_AUTHORING.md` / `agent-context-doc` 技能）：文档里任何 `文件:行` 引用必须能被机器校验。
 
-⇒ 本方案每一条 `文件:行` 都应当可被脚本核对。建议随 M1 一起落一个 `scripts/_zone_refs_check.py`（约几十行）：
-
-- 输入：本文件（`docs/SAMPLER_ZONE_PLAN.md`）；
-- 用正则抓出所有 `` `path:line` `` 与 `` `path:A-B` ``；
-- 对每条断言"该行存在、且包含预期关键字"（关键字写在行内注释或用一张 `(path, line, expect)` 表）；
-- 失败即非零退出。
-
 不为形式主义——M1 要改的 20 多处行号会**随着每次上游同步整体漂移**，靠人眼重核是本项目已经吃过亏的地方（见 `AGENT_PITFALLS.md`）。
+
+#### 已落地：`scripts/_zone_refs_check.py`
+
+```bash
+python scripts/_zone_refs_check.py            # 校验本文件
+python scripts/_zone_refs_check.py -v         # 逐条打印
+python scripts/_zone_refs_check.py --strict   # 把"可疑"也算失败
+```
+
+**关键字从哪来**：设计时提的两条路（行内注释 / 一张 `(path, line, expect)` 表）最后都没用。第三条路更省事也更难腐坏：**关键字从正文里现取**——写引用的人本来就把被引的东西的名字写在旁边（"` kNoteCount`（`sample_module.cpp:40-42`）"），所以脚本读引用左边最近一个**标识符形状**的反引号片段，拿那几个词去被引的那几行里找。零新增标记。
+
+**两档强度，因为可信度不一样**：
+
+| 档 | 查什么 | 判失败？ |
+|---|---|---|
+| 1 / 2 | 文件解析得到、`a..b` 落在行数内且 `a <= b` | **是**（退出码 1）。机器可以铁证 |
+| 3 | 被引行里还能找到旁边写的那个名字 | 默认只报「可疑」，`--strict` 才算失败 |
+
+第 3 档是启发式，会有误报（名字写在更远处），所以不敢当硬失败。**但收紧过程本身值得记**：第一版把反引号里的**任何**内容都当期望名，于是 `` `poly_int length = audio_length;` `` 和 `` ` 写在 ` ``（中文叙述被反引号框住）都成了"那几行里应该有的字"，43 条里 22 条被判漂移、抽查下来一条都没漂。**名字和"内容"不是一回事**，收紧到标识符形状（去掉空格、去掉中文、去掉关键字）之后剩下的可疑条目抽查全部为真。
+
+**落盘时的实测**（2026-10-15，`docs/SAMPLER_ZONE_PLAN.md` 993 行 / 43 条引用）：
+
+- 第 1/2 档：**43 过 / 0 不过**。
+- 第 3 档：**6 过 / 21 可疑 / 16 无从施加**（那 16 条旁边没写名字）。
+
+21 条可疑**抽查为真漂移**，不是误报。手核四例（下表左列**故意不写成 `文件:行` 的形态** —— 写成引用形态的话，这个脚本会把"文档在举例说明一条错引用"也当成一条引用去查）：
+
+| 引用原来的意思 | 那几行现在实际是什么 | 真身 |
+|---|---|---|
+| `sample_source.h` 行 120–121 = `Sample::getEdit()` / `setEdit()` | `struct Zone { std::string name; int low_key; ... }` | `setEdit` 在行 **194** |
+| `sample_source.h` 行 158 = `Sample::edit_` | `std::vector<std::shared_ptr<SampleData>> data;` | —— |
+| `Visualisers.h` 行 4836–4855 = `edit_` 三件套 | 画 `"ms"` 单位 + `// ---- the editor ----` | —— |
+| `SampleZoneOverlay.h` 行 93 = `mouseDown` / `tabs_` | 构造函数初始化列表 | `mouseDown` 在行 **662** |
+
+**这些漂移是谁造成的**：**不能逐条归因**。`D:/vital` 不是 git 仓库（由 `vital-src` 快照 + 补丁还原），所以引擎侧的行号没有 blame 可查；UI 侧的漂移则是多次提交累积的结果。能证实的是**本线自己的提交确实参与其中**：fade 曲度那次（`3358331`）让 `sample_source.h` 的 `Edit` 结构长了几行，凡是引用都落在它下面的条目就整体下移。这也正是这个脚本存在的意义 —— 靠人眼记住"我这次改动动了多少个下游行号"是不现实的。
+
+**为什么不顺手把 21 条行号改掉**：另一条线（钢琴卷 / 音符音序器）此刻在工作区里有**未提交**的 `Source/ui/ErraSynthEditor.{h,cpp}`、`Source/ControlServer*`、`Source/PluginProcessor.*` 改动，而可疑条目里有好几条正指这些文件。现在改等于对着一个**马上就会变**的坐标改名 —— 等那棵树安静下来再一次性重编，才有意义。
 
 ### 4.6 M2 需要补的引擎 API
 

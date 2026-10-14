@@ -576,12 +576,12 @@ private:
             switch (kind)
             {
                 case Kind::you:   s.append (juce::String::fromUTF8 ("\xE2\x80\xBA ") + text, // chevron
-                                            juce::FontOptions (15.0f, juce::Font::bold));
+                                            juce::FontOptions (osui::metrics::kFontDisplay, juce::Font::bold));
                                   break;
-                case Kind::ai:    s.append (text, juce::FontOptions (15.0f));       break;
+                case Kind::ai:    s.append (text, juce::FontOptions (osui::metrics::kFontDisplay));       break;
                 case Kind::step:  appendStep (s);                                   break;
-                case Kind::note:  s.append (text, juce::FontOptions (12.5f));       break;
-                case Kind::error: s.append (text, juce::FontOptions (13.5f));       break;
+                case Kind::note:  s.append (text, juce::FontOptions (osui::metrics::kFontEmphasis));       break;
+                case Kind::error: s.append (text, juce::FontOptions (osui::metrics::kFontEmphasis));       break;
             }
             s.setColour (colourOf (kind, failed));
             s.setLineSpacing (kind == Kind::ai ? 4.0f : 2.0f);
@@ -613,9 +613,9 @@ private:
                                 const juce::String& body, float width, bool failed)
         {
             juce::AttributedString a;
-            a.append (juce::String (label) + "   ", juce::FontOptions (10.5f),
+            a.append (juce::String (label) + "   ", juce::FontOptions (osui::metrics::kFontCaption),
                       kBodyText.withAlpha (0.30f));
-            a.append (body.isEmpty() ? juce::String ("-") : body, juce::FontOptions (11.0f),
+            a.append (body.isEmpty() ? juce::String ("-") : body, juce::FontOptions (osui::metrics::kFontTitle),
                       failed ? kDanger.withAlpha (0.85f) : kBodyText.withAlpha (0.50f));
             a.setLineSpacing (2.0f);
             tl.createLayout (a, juce::jmax (40.0f, width - (float) kCardIndent - 8.0f));
@@ -631,16 +631,16 @@ private:
             if (! isCard())
             {
                 s.append (juce::String::fromUTF8 ("\xC2\xB7 ") + text, // middle dot
-                          juce::FontOptions (11.5f));
+                          juce::FontOptions (osui::metrics::kFontTitle));
                 return;
             }
 
-            s.append (toolName, juce::FontOptions (11.5f),
+            s.append (toolName, juce::FontOptions (osui::metrics::kFontTitle),
                       failed ? kDanger.withAlpha (0.92f) : kBodyText.withAlpha (0.80f));
 
             if (millis >= 0)
                 s.append ("   " + juce::String (millis) + " ms",
-                          juce::FontOptions (10.5f), kBodyText.withAlpha (0.34f));
+                          juce::FontOptions (osui::metrics::kFontCaption), kBodyText.withAlpha (0.34f));
 
             // Nothing to say and nothing happening: no arrow either. An arrow
             // with an empty brief on the other side of it is worse than the
@@ -649,7 +649,7 @@ private:
             if (running || toolBrief.isNotEmpty())
                 s.append (juce::String::fromUTF8 ("   \xE2\x86\x92   ")   // arrow
                               + (running ? juce::String ("running") : toolBrief),
-                          juce::FontOptions (11.5f),
+                          juce::FontOptions (osui::metrics::kFontTitle),
                           failed ? kDanger
                                  : (running ? kAccentVoice.base.withAlpha (0.85f)
                                             : kBodyText.withAlpha (0.48f)));
@@ -852,7 +852,7 @@ private:
             auto body = getLocalBounds().withTrimmedTop (headH + 2).withHeight (detailFull())
                          .withTrimmedLeft (kCardIndent).withTrimmedRight (8);
             argsLayout.draw (g, body.removeFromTop (argsH).toFloat());
-            body.removeFromTop (3);
+            body.removeFromTop (osui::metrics::kGapChip);
             resultLayout.draw (g, body.removeFromTop (resultH).toFloat());
         }
 
@@ -1401,12 +1401,12 @@ public:
         // that is what stops a seventh connection from narrowing the six before
         // it, which is the failure the buttons had.
         box_.setBounds (r.removeFromLeft (juce::jmin (196, r.getWidth())));
-        r.removeFromLeft (6);
+        r.removeFromLeft (osui::metrics::kGapRow);
 
         test_.setBounds (r.removeFromRight (52));
-        r.removeFromRight (6);
+        r.removeFromRight (osui::metrics::kGapRow);
         save_.setBounds (r.removeFromRight (54));
-        r.removeFromRight (10);
+        r.removeFromRight (osui::metrics::kGapField);
         note_.setBounds (r);
     }
 
@@ -2383,7 +2383,7 @@ public:
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (8);
+        auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX);
 
         // The disclosure sits at the very left of the first row, and the two
         // rows to its right. When folded the first row shrinks to a strip and
@@ -2408,7 +2408,7 @@ public:
                                        keyEditor_.getText().toStdString()));
             if (hintH > 0)
             {
-                r.removeFromTop (4);
+                r.removeFromTop (osui::metrics::kGap);
                 auto hintArea = r.removeFromTop (hintH);
                 hintArea.removeFromLeft (foldW + 4);
                 hint_.setBounds (hintArea);
@@ -2432,13 +2432,13 @@ public:
             // which is the whole point of them being separate fields.
             auto settings = r.removeFromTop (rowH);
             settingsFold_.setBounds (settings.removeFromLeft (foldW));
-            settings.removeFromLeft (4);
+            settings.removeFromLeft (osui::metrics::kGap);
             keyEditor_.setBounds (settings.removeFromRight (160));
             modelEditor_.setBounds (settings.removeFromRight (180));
-            settings.removeFromRight (6);
+            settings.removeFromRight (osui::metrics::kGapRow);
             endpointEditor_.setBounds (settings);
 
-            r.removeFromTop (3);
+            r.removeFromTop (osui::metrics::kGapChip);
             auto genRow = r.removeFromTop (rowH);
             genRow.removeFromLeft (foldW + 4);      // clear of the disclosure
             // The dropdown leads the row at the same fixed width the chat row's
@@ -2448,33 +2448,33 @@ public:
             // "https://openspeech.bytedance.com" is the longest shipped one and
             // it still fits twice over.
             genBox_.setBounds (genRow.removeFromLeft (juce::jmin (196, genRow.getWidth())));
-            genRow.removeFromLeft (6);
+            genRow.removeFromLeft (osui::metrics::kGapRow);
             // The cap field is a number, so it gets a number's width and sits where
             // the key does above; the label in front of it is what stops "8" from
             // being read as a port or a version.
             genSeconds_.setBounds (genRow.removeFromRight (44));
             genSecondsLabel_.setBounds (genRow.removeFromRight (38));
-            genRow.removeFromRight (4);
+            genRow.removeFromRight (osui::metrics::kGap);
             genKeyEditor_.setBounds (genRow.removeFromRight (160));
             genModelEditor_.setBounds (genRow.removeFromRight (180));
-            genRow.removeFromRight (6);
+            genRow.removeFromRight (osui::metrics::kGapRow);
             genEndpointEditor_.setBounds (genRow);
 
             // The notes row, indented to the same left edge as the fields above
             // it. It belongs to the same block because it is configured in the
             // same breath - the file is where the model is pointed, and pointing
             // it somewhere else is the same kind of decision as the address is.
-            r.removeFromTop (3);
+            r.removeFromTop (osui::metrics::kGapChip);
             auto notesRow = r.removeFromTop (rowH);
             notesRow.removeFromLeft (foldW + 4);
             notesClear_.setBounds (notesRow.removeFromRight (64));
-            notesRow.removeFromRight (6);
+            notesRow.removeFromRight (osui::metrics::kGapRow);
             notesOpen_.setBounds (notesRow.removeFromRight (64));
-            notesRow.removeFromRight (10);
+            notesRow.removeFromRight (osui::metrics::kGapField);
             notesLabel_.setBounds (notesRow);
         }
 
-        r.removeFromTop (4);
+        r.removeFromTop (osui::metrics::kGap);
         auto statusRow = r.removeFromBottom (18);
         process_.setBounds (statusRow.removeFromRight (90));
         dots_.setBounds (statusRow.removeFromRight (24));
@@ -2484,29 +2484,29 @@ public:
         // takes no room when idle - the log gets it back.
         if (genBar_.isVisible())
         {
-            r.removeFromBottom (3);
+            r.removeFromBottom (osui::metrics::kGapChip);
             auto bar = r.removeFromBottom (30);
             genDeny_.setBounds (bar.removeFromRight (120));
-            bar.removeFromRight (6);
+            bar.removeFromRight (osui::metrics::kGapRow);
             genAllow_.setBounds (bar.removeFromRight (120));
-            bar.removeFromRight (10);
+            bar.removeFromRight (osui::metrics::kGapField);
             genBar_.setBounds (bar);
         }
         // The undo bar only exists while there is a turn to take back, so it
         // takes no room otherwise - same bargain as the consent bar above it.
         if (undoBar_.isVisible())
         {
-            r.removeFromBottom (3);
+            r.removeFromBottom (osui::metrics::kGapChip);
             undoBar_.setBounds (r.removeFromBottom (26));
         }
-        r.removeFromBottom (3);
+        r.removeFromBottom (osui::metrics::kGapChip);
 
         auto inputRow = r.removeFromBottom (32);
         send_.setBounds (inputRow.removeFromRight (64));
-        inputRow.removeFromRight (6);
+        inputRow.removeFromRight (osui::metrics::kGapRow);
         input_.setBounds (inputRow);
 
-        r.removeFromBottom (4);
+        r.removeFromBottom (osui::metrics::kGap);
         log_.setBounds (r);
 
         // Last, so the rectangle published is the one this pass just laid out.

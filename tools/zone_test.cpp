@@ -786,6 +786,204 @@ void testZoneApi() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// A14. An index that is not a row.
+// ---------------------------------------------------------------------------
+//
+// M2c gives the table's cells an editor, and that is the first writer able to
+// aim at a row index it captured *before* the table changed - a field left open
+// while someone presses `-` is enough. Four setters used to index `zones` with
+// whatever they were handed. The guard's answer to a stale index is "nothing
+// happens"; these cases pin that, and pin that it is a refusal rather than a
+// clamp, so an index outside the table cannot silently land on row 0.
+//
+// getBankVersion() is inside the signature on purpose. A refused call must not
+// republish either: a table being edited would otherwise repaint itself from a
+// write that never happened, which reads as "it worked".
+void testZoneApiBounds() {
+  std::printf("\nA14  an index that is not a row\n");
+
+  Rig rig;
+  Sample* s = rig.sample();
+  auto t = tone(220.5);
+  s->setZoneSample(0, t.data(), (int) t.size(), kRate);
+  const int z1 = s->addZone(Sample::Zone());
+  s->setZoneRange(0, 10, 40);
+  s->setZoneRoot(0, 30);
+  s->setZoneGain(0, 0.5f);
+  s->setZoneName(0, "lower");
+  s->setZoneRange(z1, 50, 90);
+  s->setZoneRoot(z1, 70);
+  s->setZoneGain(z1, 0.25f);
+  s->setZoneName(z1, "upper");
+  s->selectZone(0);
+
+  auto signature = [&] {
+    std::string out = f4("zones %.0f, selected %.0f, bank version %.0f",
+                         (double) s->zoneCount(), (double) s->selectedZone(),
+                         (double) s->getBankVersion());
+    for (int i = 0; i < s->zoneCount(); ++i) {
+      const Sample::Zone& z = s->zone(i);
+      char d[200];
+      std::snprintf(d, sizeof d, " | [%d] %d-%d root %d gain %.4f %s",
+                    i, z.low_key, z.high_key, z.root, (double) z.gain, z.name.c_str());
+      out += d;
+    }
+    return out;
+  };
+
+  const std::string before = signature();
+
+  // zoneCount() is in the list deliberately: it is the index a caller is left
+  // holding after deleting the last row, which is the case the guard is for.
+  // The extremes are there because they used to be a wild write, not a wrong row.
+  const int stale[] = { -1, s->zoneCount(), 99, 1000, -1000 };
+
+  auto refused = [&](const char* what) {
+    const std::string after = signature();
+    report(after == before, what, after == before
+             ? std::string("table and both versions unchanged")
+             : "became " + after);
+  };
+
+  for (int i : stale) s->setZoneRange(i, 11, 22);
+  refused("setZoneRange refuses an index that is not a row");
+
+  for (int i : stale) s->setZoneRoot(i, 64);
+  refused("setZoneRoot refuses an index that is not a row");
+
+  for (int i : stale) s->setZoneGain(i, 0.125f);
+  refused("setZoneGain refuses an index that is not a row");
+
+  for (int i : stale) s->setZoneName(i, "wrong");
+  refused("setZoneName refuses an index that is not a row");
+
+  // A refusal, not a clamp: the real rows are untouched too, and the valid
+  // index still writes - the guard must not have cost the normal path anything.
+  s->setZoneRoot(0, 31);
+  report(s->zone(0).root == 31 && s->zone(z1).root == 70,
+         "a valid index still writes, and only into its own row",
+         f3("root of zone 0 = %.0f, of zone 1 = %.0f",
+            (double) s->zone(0).root, (double) s->zone(z1).root));
+
+  // setZoneSample is the deliberate exception. It is given an index and *grows*
+  // the table to reach it, so it must not be tidied into the same guard as the
+  // four above - that would quietly break "load into zone 3" for a one-row table,
+  // which is the whole of what M2b's import landed.
+  const int grown = s->zoneCount() + 2;
+  s->setZoneSample(grown, t.data(), (int) t.size(), kRate);
+  report(s->zoneCount() == grown + 1 && s->zoneSampleLength(grown) > 0,
+         "setZoneSample still grows the table to reach its index",
+         //  %.0f for the index as well: these helpers take doubles only, so a
+         //  %d here would read a double as an int and print a number from
+         //  nowhere (it printed 0 for 4 before this line was corrected).
+         f4("zoneCount %.0f, length at index %.0f = %.0f",
+            (double) s->zoneCount(), (double) grown,
+            (double) s->zoneSampleLength(grown)));
+  report(s->zone(grown).gain == 1.0f && s->zone(grown).name.empty(),
+         "and the row it grew is a fresh zone, not a reused one",
+         f1("gain of the grown row = %.4f", (double) s->zone(grown).gain));
+}
+
+// ---------------------------------------------------------------------------
+// A15 - the fade's shape is a number now, not one of three.
+// ---------------------------------------------------------------------------
+//
+// The parameter was an int holding 0/1/2. The two ways widening it can go wrong
+// are both about the widening rather than about curves: a value between the old
+// three being cut back to an integer, and a preset written before the change
+// coming back as a different shape. Neither would show up in the audio -
+// refreshZoneWindow deliberately leaves the fade to the export - so both are
+// asked of the edit itself, which is where the interface reads it from.
+//
+// What is *not* here is the shape: which of t^2, t and t^0.5 a parameter picks
+// is a question about Source/ui/SampleEdit.h, and this file links the engine
+// archives without a line of juce behind them. The picture is where that is
+// measured, by the drag probe, against the same function the bake uses.
+void testEditCurve() {
+  std::printf("\nA15 the fade curve survives as a number\n");
+
+  Rig rig;
+  Sample* s = rig.sample();
+  auto t = tone(220.5);
+  s->setZoneSample(0, t.data(), (int) t.size(), kRate);
+
+  // ---- a value the old type could not hold ----
+  {
+    Sample::Edit e;
+    e.fade_in   = 0.20f;      // a fade, because a curve with no fade is not on screen
+    e.fade_out  = 0.20f;
+    e.curve_in  =  0.375f;    // an int would have kept the 0 and dropped the rest
+    e.curve_out = -0.625f;
+    s->setEdit(e);
+
+    const Sample::Edit back = s->getEdit();
+    near((double) back.curve_in,   0.375, 1e-6,
+         "a curve between the old three survives the setter");
+    near((double) back.curve_out, -0.625, 1e-6,
+         "and so does one on the new negative side");
+  }
+
+  // ---- the three values it could already hold, untouched ----
+  {
+    Sample::Edit e;
+    e.curve_in  = -1.0f;      // the exponential the old `1` selected
+    e.curve_out =  2.0f;      // the S the old `2` selected
+    s->setEdit(e);
+
+    const Sample::Edit back = s->getEdit();
+    near((double) back.curve_in,  -1.0, 1e-6, "the old exponential is still -1");
+    near((double) back.curve_out,  2.0, 1e-6, "the old S is still 2");
+  }
+
+  // ---- through a preset, which is where a widening has to hold ----
+  {
+    Sample::Edit e;
+    e.fade_in   = 0.10f;
+    e.fade_out  = 0.10f;
+    e.curve_in  = 0.375f;
+    e.curve_out = 1.0f;
+    s->setEdit(e);
+
+    const std::string saved = s->stateToJson().dump();
+    const std::size_t at = saved.find("\"curve_in\"");
+    report(at != std::string::npos && saved.find("0.375", at) != std::string::npos,
+           "the curve is written as a fraction, not as an index",
+           at == std::string::npos ? std::string("curve_in is absent from the preset")
+                                   : saved.substr(at, 20));
+
+    // Serialised *before* the wipe, not after: stateToJson writes the edit only
+    // when there is one, so wiping first would have this test round-trip an
+    // absence and call the zero that came back a lost curve. (It was written
+    // that way first, and that is exactly what it measured.)
+    const json state = s->stateToJson();
+    s->setEdit(Sample::Edit());
+    s->jsonToState(state);
+
+    const Sample::Edit back = s->getEdit();
+    near((double) back.curve_in,  0.375, 1e-6, "the curve survives a preset round trip");
+    near((double) back.curve_out, 1.0,   1e-6, "and both edges do");
+  }
+
+  // ---- out of range, which only a hand-edited preset can be ----
+  {
+    Sample::Edit e;
+    e.fade_in  = 0.10f;
+    e.curve_in =  0.5f;
+    s->setEdit(e);
+
+    json state = s->stateToJson();
+    state["edit"]["curve_in"] = 99.0;
+    s->setEdit(Sample::Edit());
+    s->jsonToState(state);
+
+    // Clamped to the S, which is the top of the range - not dropped, and not
+    // kept at 99 where the interface has no shape to draw for it.
+    near((double) s->getEdit().curve_in, 2.0, 1e-6,
+         "a curve past the top of the range loads clamped, not ignored");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -801,6 +999,8 @@ int main() {
   testLevel();
   testZoneIsolation();
   testZoneApi();
+  testZoneApiBounds();
+  testEditCurve();
 
   std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
   std::printf("RESULT: %s\n", g_fail == 0 ? "PASS" : "FAIL");

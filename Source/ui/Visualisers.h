@@ -63,24 +63,211 @@ namespace osui
         return thread != nullptr ? thread->getThreadName() : juce::String ("non-juce thread");
     }
 
-    // The time cursor: the thin vertical line that sweeps a curve or a
-    // waveform while the engine plays. Vital's real-time displays live or die
-    // by this line - without it a picture of a modulator is a poster, with it
-    // the picture is the modulator. `x` is already in local coordinates;
-    // negative means "nothing playing", which draws nothing.
+    // The time cursor: the band that sweeps a curve or a waveform while the
+    // engine plays. Vital's real-time displays live or die by this marker -
+    // without it a picture of a modulator is a poster, with it the picture is
+    // the modulator. `x` is already in local coordinates; a value outside the
+    // plot means "nothing playing", which draws nothing.
+    //
+    // It is a band rather than the hairline it used to be, because of what now
+    // sits underneath it: a 1px line over a shadow is invisible at the moment
+    // the shadow is brightest, which is exactly the moment the playhead matters.
+    // Three nested strips and a bright core is the same structure the shadow
+    // itself is built from, so the two read as one object.
     inline void drawTimeCursor (juce::Graphics& g, juce::Rectangle<float> r, float x,
                                 ostheme::ThemeColour accent)
     {
         if (x < r.getX() || x > r.getRight() || r.getWidth() < 4.0f)
             return;
 
-        // A soft accent halo reads on any accent colour, and the bright core
-        // on top is what the eye tracks.
-        g.setColour (accent.withAlpha (0.30f));
-        g.drawVerticalLine ((int) x, r.getY(), r.getBottom());
+        // Outermost first, so the halo is a halo and not a cover.
+        g.setColour (accent.withAlpha (0.10f));
+        g.fillRect (x - 5.5f, r.getY(), 11.0f, r.getHeight());
+        g.setColour (accent.withAlpha (0.22f));
+        g.fillRect (x - 2.5f, r.getY(), 5.0f, r.getHeight());
+
+        // The bright core on top is what the eye tracks. Painted as a rectangle
+        // rather than a line: `x` is fractional, and drawVerticalLine takes an
+        // int, which would quantise a slow playhead into visible steps.
         g.setColour (juce::Colours::white.withAlpha (0.80f));
-        g.drawVerticalLine ((int) x, r.getY() + 0.5f, r.getBottom() - 0.5f);
+        g.fillRect (x - 0.5f, r.getY() + 0.5f, 1.0f, r.getHeight() - 1.0f);
     }
+
+    // ---- the sweep shadow --------------------------------------------------
+    //
+    //  What the time cursor leaves behind it. Every column loses a little of
+    //  itself each tick, and the columns the playhead crossed since the last
+    //  tick are set back to full - the same mechanism, and the same two numbers,
+    //  as the sample page's own trail (SampleView::advanceTrail, which took them
+    //  from vital's SampleViewer). Two displays that animate the last second of
+    //  playback should not be able to disagree about how fast a trail goes cold.
+    //
+    //  The columns are the plot's width divided evenly and are deliberately not
+    //  a property of the shape drawn over them: a shadow is about time, so it
+    //  must not care whether what sits underneath is an envelope, a triangle or
+    //  a random walk. That is also why this is a class of its own rather than a
+    //  term in each view's drawPlot.
+    class SweepTrail
+    {
+    public:
+        // `phase` is a fraction of the plot's width, or negative for "nothing
+        // playing" - the same convention drawTimeCursor uses, so a view can hand
+        // both the same number. Returns true when the picture changed, which is
+        // the caller's cue to repaint: the trail keeps moving on ticks where the
+        // shape has not.
+        bool advance (float phase)
+        {
+            if ((int) boost_.size() != kColumns)
+                boost_.assign ((size_t) kColumns, 0.0f);
+
+            const bool playing = phase >= 0.0f;
+
+            // A fresh note: the playhead reappears wherever the modulator starts,
+            // and the stretch between the old position and the new one was never
+            // played. Snap to it rather than light it up.
+            if (playing && ! wasPlaying_)
+                from_ = phase;
+            wasPlaying_ = playing;
+
+            bool changed = false;
+
+            if (playing)
+            {
+                const float delta = std::abs (phase - from_);
+
+                // A phase that has stopped is not a phase that has finished, and
+                // 1.0 - 0 * anything is 1.0: without this an envelope parked on
+                // its sustain holds the whole shadow at full brightness for as
+                // long as the note is held, which is the thing a trail is not
+                // allowed to do. A stationary playhead cools at the base rate,
+                // and lights nothing - there is no swept stretch to show, and the
+                // playhead itself is drawTimeCursor's job, not this one's. Every
+                // moving phase takes exactly the path it always did.
+                const bool moved = delta > 0.0f;
+                const float decay = moved
+                        ? juce::jlimit (kDecay, 1.0f, 1.0f - delta * kSpeedDecayMult)
+                        : kDecay;
+                for (auto& b : boost_)
+                    b *= decay;
+
+                if (moved)
+                {
+                    const int a = columnFor (from_);
+                    const int b = columnFor (phase);
+                    if (b >= a)
+                    {
+                        for (int i = a; i <= b; ++i)
+                            boost_[(size_t) i] = 1.0f;
+                    }
+                    else
+                    {
+                        // The shape wrapped under the playhead - an LFO's cycle does
+                        // this once per period, and an envelope's release does it
+                        // once. The tail belongs to both ends of the picture, not to
+                        // the whole stretch between them, which was never played.
+                        for (int i = a; i < kColumns; ++i)
+                            boost_[(size_t) i] = 1.0f;
+                        for (int i = 0; i <= b; ++i)
+                            boost_[(size_t) i] = 1.0f;
+                    }
+                }
+
+                from_ = phase;
+                changed = true;
+            }
+            else
+            {
+                // Nothing sounding. Let the tail die rather than freeze it: a
+                // frozen highlight claims the modulator is still running.
+                for (auto& b : boost_)
+                {
+                    if (b <= 0.0f)
+                        continue;
+                    b = (b * kDecay < kFloor) ? 0.0f : b * kDecay;
+                    changed = true;
+                }
+            }
+
+            return changed;
+        }
+
+        // ---- what a test can read ------------------------------------------
+        //  A shadow is not a value, so the only honest readouts are "how much of
+        //  the plot is lit" and "is anything driving it". Both are published on
+        //  the trace by the views, because a picture that changed says nothing
+        //  about why - and "the trail is lit" is the whole claim this class makes.
+        int litColumns() const
+        {
+            int n = 0;
+            for (float b : boost_)
+                if (b > kLitFloor)
+                    ++n;
+            return n;
+        }
+
+        bool live() const { return wasPlaying_; }
+        float lastPhase() const { return from_; }
+
+        // Painted under the curve, never over it: the shadow is a fact about the
+        // last fraction of a second, and the shape it lies on is the thing being
+        // edited.
+        void paint (juce::Graphics& g, juce::Rectangle<float> r,
+                    ostheme::ThemeColour accent) const
+        {
+            if ((int) boost_.size() != kColumns || r.getWidth() < 8.0f)
+                return;
+
+            const float cell = r.getWidth() / (float) kColumns;
+            for (int i = 0; i < kColumns; ++i)
+            {
+                const float amount = boost_[(size_t) i];
+                if (amount <= 0.01f)
+                    continue;
+
+                // Brighter, not merely tinted, which is the statement the sample
+                // page's trail makes too: the lit part of the picture is the part
+                // that has been played. ThemeColour carries brighter() itself,
+                // for the same reason it carries withAlpha() - a resolved copy
+                // would be a copy of the table as it was when it was made.
+                g.setColour (accent.brighter (0.55f).withAlpha (kMaxAlpha * amount));
+
+                // The half-pixel of overlap is for the seams: adjacent columns
+                // rounded to the same edge leave a hairline where the shadow is
+                // brightest, and that hairline reads as a grid line nobody drew.
+                g.fillRect (r.getX() + cell * (float) i, r.getY(),
+                            cell + 0.5f, r.getHeight());
+            }
+        }
+
+    private:
+        static int columnFor (float phase)
+        {
+            return juce::jlimit (0, kColumns - 1,
+                                 (int) (phase * (float) kColumns));
+        }
+
+        // Vital's SampleViewer numbers, by way of SampleView::advanceTrail.
+        static constexpr int kColumns = 48;
+        static constexpr float kDecay = 0.9f;
+        static constexpr float kSpeedDecayMult = 5.0f;
+        static constexpr float kFloor = 0.02f;
+
+        // A wash, not a fill: this sits under a curve that is being read, and a
+        // shadow strong enough to be the subject would be a second curve.
+        //
+        // Measured rather than guessed, because "too subtle to see" and "not
+        // drawn at all" look the same from the source: at 0.20 a fully lit column
+        // came out 10 luma steps from the plot's own background (237 -> 227 on
+        // this skin), which is below what reads as a shadow at 3px wide. 0.45 is
+        // where the ramp is legible end to end without the darkest part of it
+        // competing with the curve drawn over it.
+        static constexpr float kMaxAlpha = 0.45f;
+        static constexpr float kLitFloor = 0.01f;   // below paint()'s own cutoff
+
+        std::vector<float> boost_;
+        float from_ = 0.0f;
+        bool wasPlaying_ = false;
+    };
 
     // SettableTooltipClient is what provides setTooltip() - a bare Component
     // has no tooltip support of its own.
@@ -147,7 +334,7 @@ namespace osui
             if (captionVisible_ && caption_.isNotEmpty())
             {
                 g.setColour (accent_.base.withAlpha (0.9f));
-                g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+                g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
                 g.drawText (caption_, full.removeFromTop (kCaptionH).reduced (5.0f, 0.0f),
                             juce::Justification::centredLeft, false);
             }
@@ -290,6 +477,12 @@ namespace osui
         // (SampleView::setZonesButtonVisible, below).
         std::function<void()> onZones;
 
+        // The zone list's way in: the [n/m] pill beside the name. Kept apart
+        // from onZones rather than folded into it, because "show me the key
+        // ranges" and "move me to another zone" are different questions and the
+        // map answers only the first.
+        std::function<void()> onZoneSlot;
+
         explicit WavetableBar (ostheme::ThemeColour accent) : accent_ (accent)
         {
             auto* prev = new Zone (*this, "<", false);
@@ -312,6 +505,18 @@ namespace osui
             zoneBtn->onClick = [this] { if (onZones) onZones(); };
             zones_.add (zoneBtn);
 
+            // Index 4, and last for the reason index 3 was last before it: every
+            // index below this one keeps meaning what it meant. The [n/m]
+            // counter used to be part of the name's own text, which made a click
+            // on it a click on "the sample list" - and the two things a sample
+            // page has to reach are "which clip" and "which zone of that clip",
+            // which one pill cannot be at the same time.
+            auto* slotBtn = new Zone (*this, juce::String(), true);
+            slotBtn->setTooltip ("Zone");
+            slotBtn->onClick = [this] { if (onZoneSlot) onZoneSlot(); };
+            zoneSlot_ = slotBtn;
+            zones_.add (slotBtn);
+
             for (auto* z : zones_)
             {
                 // The waveform underneath drags with the resize cursor; the
@@ -321,6 +526,7 @@ namespace osui
             }
 
             zones_[3]->setVisible (false);
+            zones_[4]->setVisible (false);
         }
 
         void setWavetableName (juce::String text)
@@ -357,6 +563,40 @@ namespace osui
             resized();
         }
 
+        //  The [n/m] pill, shown only while there is more than one zone to be
+        //  one of. Text and visibility arrive together because they are one
+        //  answer: the count is what makes the pill mean anything, and a pill
+        //  reading "[1/1]" is a control offering a choice of one.
+        void setZoneSlot (juce::String text, bool shouldShow)
+        {
+            if (zoneSlot_ == nullptr)
+                return;
+
+            if (text == zoneSlot_->text && shouldShow == zoneSlotVisible_)
+                return;
+
+            zoneSlot_->text = std::move (text);
+            zoneSlotVisible_ = shouldShow;
+            zoneSlot_->setVisible (shouldShow);
+            zoneSlot_->repaint();
+
+            //  The name pill was drawing into this width a moment ago, so the
+            //  layout has to be told the loan is over - without this the name
+            //  keeps the shorter bounds it was given while the slot was on and
+            //  the two part company the first time the count changes.
+            resized();
+        }
+
+        //  Where the slot sits inside this bar. Empty when it is not on screen,
+        //  which is also the honest answer to "where do I put the picker" - a
+        //  picker anchored to a rectangle that is not there has no anchor.
+        juce::Rectangle<int> zoneSlotBounds() const
+        {
+            return zoneSlot_ != nullptr && zoneSlot_->isVisible()
+                     ? zoneSlot_->getBounds()
+                     : juce::Rectangle<int>();
+        }
+
         void resized() override
         {
             auto r = getLocalBounds();
@@ -365,6 +605,8 @@ namespace osui
             if (zonesVisible_ && zones_.size() > 3)
                 zones_[3]->setBounds (r.removeFromRight (arrow));
             zones_[2]->setBounds (r.removeFromRight (arrow));
+            if (zoneSlotVisible_ && zoneSlot_ != nullptr)
+                zoneSlot_->setBounds (r.removeFromRight (kZoneSlotW));
             name_->setBounds (r.reduced (1, 0));
         }
 
@@ -375,9 +617,21 @@ namespace osui
         {
             if (moddrag::traceEnabled() && isShowing() && name_->isShowing())
                 moddrag::trace ("wtname  screen " + name_->getScreenBounds().toString());
+
+            //  The slot travels with the name for the same reason and by the
+            //  same door: the picker is anchored to it, so a test that cannot
+            //  find the slot cannot open the picker at all.
+            if (moddrag::traceEnabled() && isShowing()
+                && zoneSlot_ != nullptr && zoneSlot_->isShowing())
+                moddrag::trace ("wtzslot screen " + zoneSlot_->getScreenBounds().toString());
         }
 
     private:
+        //  Wide enough for the longest the counter gets - "[128/128]" is 9
+        //  characters at labelFont(10) - and no wider, because every pixel here
+        //  is a pixel the sample's name is not drawing into.
+        static constexpr int kZoneSlotW = 44;
+
         // One hit zone. The name draws as a pill so it reads as clickable; the
         // arrows are bare glyphs.
         struct Zone : public juce::Component, public juce::SettableTooltipClient
@@ -425,7 +679,9 @@ namespace osui
         ostheme::ThemeColour accent_;
         juce::OwnedArray<Zone> zones_;
         Zone* name_ = nullptr;
+        Zone* zoneSlot_ = nullptr;
         bool zonesVisible_ = false;
+        bool zoneSlotVisible_ = false;
     };
 
     // ---- O-3: the sentence field the table menu opens ----------------------
@@ -531,7 +787,8 @@ namespace osui
 
         void resized() override
         {
-            auto r = getLocalBounds().reduced (9, 7);
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                               osui::metrics::kPageEdgeY);
             const int titleH = 12, gap = 5, hintH = 11;
 
             //  The field sits in the middle of whatever height the picture left
@@ -1039,7 +1296,7 @@ namespace osui
             // never steals height from the picture.
             auto r = getLocalBounds().reduced (3);
             bar_.setBounds (r.removeFromTop (kBarH));
-            r.removeFromTop (2);
+            r.removeFromTop (osui::metrics::kGapHair);
 
             // Only reserve the caption line when there is a caption to draw.
             // A single-frame table leaves it empty, and those 11px go to the
@@ -1463,27 +1720,40 @@ namespace osui
             // exactly two axes and folds both into x, which is why the sheet
             // comes out as a wide parallelogram rather than a tall one:
             //   wave_range_  -> the waveform runs left to right across the box
-            //   frame_range_ -> successive frames are displaced BACK to the
+            //   frame_range_ -> successive frames are displaced back to the
             //                   right, so the stack recedes sideways
-            // The two `2 * ... * cos` terms in setDimensionValues() are NOT the
-            // wave and frame ranges for this path - upstream feeds them to
-            // loadWaveData(), which is a different projection. Using them here
-            // is what made the stack 186% of the box height and run off the
-            // bottom. The angle between wave and frame is what reads as depth,
-            // so only these two are needed.
+            //
+            //  The frame axis runs the way the rest of the column runs. Frame 0
+            //  is the front of the stack and sits at the left, later frames
+            //  recede to the right, so a drag to the right moves the highlight
+            //  to the right. It used to run the other way round - frames to the
+            //  left - which is what made the picture disagree with the frame bar
+            //  on the column's floor: the bar's handle travels left to right
+            //  with the frame number, so dragging it right moved the highlight
+            //  left, and the two controls on the same column pointed opposite
+            //  ways. A mirrored frame axis is the smallest change that puts them
+            //  back in agreement, and it is the direction Vital draws.
             const float horizontal = 1.132f, vertical = -0.28f;
             const float drawWidth = 0.728f, waveHeight = 0.083f;
             const float waveRangeX  = std::cos (horizontal) * drawWidth;
-            const float frameRangeX = -std::sin (horizontal) * drawWidth;
+            const float frameRangeX = std::sin (horizontal) * drawWidth;
             const float waveRangeY  = waveRangeX * std::sin (vertical);
-            const float frameRangeY = -frameRangeX * std::sin (vertical);
+            const float frameRangeY = frameRangeX * std::sin (vertical);
 
-            // start_ centres the whole sheared sheet. frame_range_x is negative,
-            // so the sheet runs from startX + frameRangeX (leftmost, the last
-            // frame) across to startX + waveRangeX (rightmost). Taking
-            // 0.5 * (1 - wave - frame) of the *signed* sum is what puts that
-            // union at 0.016 .. 0.984, i.e. exactly the box with a hair of
-            // margin - the numbers speak for themselves, no extra slide needed.
+            //  Each axis takes its own y as its own x times sin(vertical); the
+            //  angle between the two axes is what reads as depth, and that is
+            //  the whole of the projection. setDimensionValues()'s `2 * ... *
+            //  cos` y-terms are not usable with these two angles: the names here
+            //  are swapped relative to Vital's (this `horizontal` is its
+            //  `vertical_angle_`), and in that pairing they put the sheet at
+            //  186% of the box height and run it off the bottom.
+
+            // start_ centres the whole sheared sheet. Both ranges are positive,
+            // so the sheet runs from startX (frame 0's left edge) across to
+            // startX + frameRangeX + waveRangeX. Taking 0.5 * (1 - wave - frame)
+            // of the *signed* sum is what puts that union at 0.016 .. 0.984,
+            // i.e. exactly the box with a hair of margin - the numbers speak for
+            // themselves, no extra slide needed.
             const float startX = 0.5f * (1.0f - waveRangeX - frameRangeX);
             const float startY = 0.5f * (1.0f - waveRangeY - frameRangeY);
 
@@ -2452,13 +2722,28 @@ namespace osui
             const float stage = proc_.envPhase (envNumber_);
             float t = -1.0f;
             const float span = s.delay + s.attack + s.hold + s.decay + s.release;
-            if (stage >= 1.0f && span > 1.0e-5f)
+            if (stage >= 2.0f && span > 1.0e-5f)
                 t = stageTime (s, (int) stage, stage - std::floor (stage)) / span;
             if (t != cursorT_)
             {
                 cursorT_ = t;
                 repaint();
             }
+
+            // The shadow advances on every tick, including the ones after the
+            // release has stopped the playhead: a highlight that only moved when
+            // the cursor did would sit at full brightness for as long as the note
+            // is held, which is the one thing a trail is not allowed to do.
+            if (trail_.advance (t))
+                repaint();
+
+            // A shadow is not a value, so "how much of the plot is alight" is the
+            // only thing about it a test can ask - and it cannot ask the picture.
+            // Same gate as the shape's own line below.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("modsweep  env_" + juce::String (envNumber_)
+                                + "  lit " + juce::String (trail_.litColumns())
+                                + "  phase " + juce::String (t, 4));
 
             // Before the shape early return: the numbers the drawing is built
             // from, readable on every tick whether or not a modulator is moving
@@ -2557,6 +2842,12 @@ namespace osui
 
             g.setColour (accent_.base.withAlpha (neu::areaAlpha (0.16f)));
             g.fillPath (filled);
+
+            // The part of the timeline that has already been played, over the
+            // fill and under the line - so the line stays the thing being read
+            // and the shadow stays the thing being watched. See SweepTrail.
+            trail_.paint (g, r, accent_.base);
+
             g.setColour (accent_.base);
             g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved,
                                                          juce::PathStrokeType::rounded));
@@ -2584,15 +2875,24 @@ namespace osui
             }
         };
 
-        // Where stage `stage` (vital::VoiceState: 1 attack .. 4 release) sits at
-        // fraction `f` of its own duration, in seconds along the drawn timeline.
+        // Where stage `stage` sits at fraction `f` of its own duration, in
+        // seconds along the drawn timeline.
+        //  The stage ids are vital's VoiceEvent values, not an ordinal count of
+        //  the segments: 1 is the delay (the engine already has the note and
+        //  ramps its own position through it, envelope.cpp:49-58), then 2
+        //  attack, 3 hold, 4 decay, 5 release. Reading them as "1 attack" is
+        //  how the cursor ends up one segment ahead of the shape underneath it -
+        //  and how the release, being a value this switch never named, goes
+        //  unanimated entirely.
+        //  Stage 1 has no case on purpose: envPhase() drops the delay exactly
+        //  as vital's EnvelopeEditor does, so it never reaches this switch.
         static float stageTime (const Shape& s, int stage, float f)
         {
             switch (stage)
             {
-                case 1: return s.delay + f * s.attack;
-                case 2: return s.delay + s.attack + f * s.hold;
-                case 3: return s.delay + s.attack + s.hold + f * s.decay;
+                case 2: return s.delay + f * s.attack;
+                case 3: return s.delay + s.attack + f * s.hold;
+                case 4: return s.delay + s.attack + s.hold + f * s.decay;
                 default: return s.delay + s.attack + s.hold + s.decay + f * s.release;
             }
         }
@@ -2623,86 +2923,7 @@ namespace osui
         int envNumber_ = 0;
         Shape shape_;
         float cursorT_ = -1.0f;      // playhead position as a fraction of the timeline
-    };
-
-    // ========================================================================
-    //  LFO shape.
-    //  The shape is not a parameter - it is a curve held by the engine's
-    //  LineGenerator - so this one reads the engine rather than the table.
-    // ========================================================================
-    class LfoShapeView : public EngineView
-    {
-    public:
-        LfoShapeView (ErraSynthAudioProcessor& p, int lfoNumber)
-            : EngineView (p, kAccentLfo), lfo_ (lfoNumber)
-        {
-            syncFromEngine();
-        }
-
-        void syncFromEngine() override
-        {
-            auto* generator = proc_.engine().getLfoSource (lfo_ - 1);
-            if (generator == nullptr)
-                return;
-
-            const int resolution = generator->resolution();
-            const vital::mono_float* buffer = generator->getBuffer();
-            if (resolution <= 1 || buffer == nullptr)
-                return;
-
-            // The engine's own cycle position, decoded from the same packed
-            // phase word vital's LFO editor animates from. Checked before the
-            // shape early return: the cursor sweeps on ticks where the shape
-            // has not changed.
-            const float phase = proc_.lfoPhase (lfo_);
-            if (phase != phase_)
-            {
-                phase_ = phase;
-                repaint();
-            }
-
-            if ((int) shape_.size() == resolution
-                && std::equal (shape_.begin(), shape_.end(), buffer))
-                return;
-
-            shape_.assign (buffer, buffer + (size_t) resolution);
-            repaint();
-        }
-
-    protected:
-        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
-        {
-            if (shape_.size() < 2 || r.getWidth() < 4.0f || r.getHeight() < 6.0f)
-                return;
-
-            g.setColour (osui::kBody.withAlpha (0.35f));
-            g.drawHorizontalLine ((int) r.getCentreY(), r.getX(), r.getRight());
-
-            const int n = (int) shape_.size();
-            juce::Path p;
-            for (int i = 0; i < n; ++i)
-            {
-                const float v = juce::jlimit (0.0f, 1.0f, shape_[(size_t) i]);
-                const float x = r.getX() + r.getWidth() * (float) i / (float) (n - 1);
-                const float y = r.getBottom() - r.getHeight() * v;
-                if (i == 0)
-                    p.startNewSubPath (x, y);
-                else
-                    p.lineTo (x, y);
-            }
-
-            g.setColour (accent_.base.withAlpha (0.25f));
-            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved));
-            g.setColour (accent_.base);
-            g.strokePath (p, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
-
-            drawTimeCursor (g, r, r.getX() + r.getWidth() * phase_, accent_.base);
-        }
-
-    private:
-        int lfo_;
-        std::vector<float> shape_;
-        float phase_ = -1.0f;        // the engine's cycle position, -1 when idle
+        SweepTrail trail_;           // what the playhead has already swept
     };
 
     // ========================================================================
@@ -2714,8 +2935,10 @@ namespace osui
     //  only way in. That same pointer is why this is a live display rather than a
     //  legend - the array drawn here is the array the next block reads, so a drag
     //  is audible while it happens and a preset saved afterwards keeps it.
-    //  LfoShapeView next door draws the same data and cannot change it, which is
-    //  the right split: a 110px tile is a preview, this is the editor.
+    //  A read-only twin of this picture used to sit next door, drawing the same
+    //  data and unable to change it. It lost its call site and was removed
+    //  (backlog C-1), and keeping only the editor is the right split anyway:
+    //  a 110px tile would only ever be a preview, this is the editor.
     //
     //  Vital's LFO panel is the model, minus its freehand paint mode and its
     //  import/export, both of which need a toolbar and this is a strip:
@@ -2772,7 +2995,7 @@ namespace osui
             // right - the second half of the sentence is the part the base class had
             // no room for.
             g.setColour (accent_.base.withAlpha (0.9f));
-            g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+            g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
             g.drawText (captionText(), captionArea_.reduced (5.0f, 0.0f).withTrimmedRight (kSwitchW),
                         juce::Justification::centredLeft, false);
 
@@ -2821,6 +3044,17 @@ namespace osui
                 phase_ = phase;
                 repaint();
             }
+
+            // The shadow advances on every tick, whether the shape moved or not.
+            // An LFO is the one modulator here whose cycle wraps, so this is also
+            // where the trail is told the tail belongs to both ends of the plot.
+            if (trail_.advance (phase))
+                repaint();
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("modsweep  lfo_" + juce::String (lfo_)
+                                + "  lit " + juce::String (trail_.litColumns())
+                                + "  phase " + juce::String (phase, 4));
 
             // The render count is the engine's own edit counter, so this redraws
             // when a preset load or another window changes the shape, and not
@@ -2931,6 +3165,11 @@ namespace osui
                                     r.getY(), r.getBottom());
             g.setColour (osui::kBody.withAlpha (0.3f));
             g.drawHorizontalLine ((int) r.getCentreY(), r.getX(), r.getRight());
+
+            // Where the playhead has been: under the curve, over the grid. The
+            // grid is an axis, and an axis that vanishes for part of its length
+            // once per cycle is worse than no grid at all.
+            trail_.paint (g, r, accent_.base);
 
             const int n = (int) curve_.size();
             auto xAt = [&] (int i) { return r.getX() + r.getWidth() * (float) i / (float) (n - 1); };
@@ -3416,6 +3655,7 @@ namespace osui
         std::vector<float> curve_;
         int shownRender_ = -1;
         float phase_ = -1.0f;        // the engine's cycle position, -1 when idle
+        SweepTrail trail_;           // what the playhead has already swept
         // Where the gesture said it was, in screen coordinates. An edit that
         // lands at the wrong place and an edit that never arrived look identical
         // from the shape alone; the position is the part a test that posts mouse
@@ -3549,6 +3789,198 @@ namespace osui
     }
 
     // ========================================================================
+    //  The zone list, opened from the bar's [n/m] pill.
+    //
+    //  Self-drawn, and for the reason spelled out at TtwtPrompt above: a menu
+    //  added to the desktop does not inherit the editor's LookAndFeel, so either
+    //  a juce::PopupMenu or a CallOutBox would come up in the stock V4 light skin
+    //  over a near-black panel. Being a child of the view also means it dies with
+    //  the view rather than outliving it.
+    //
+    //  It takes the mouse over the whole picture while it is open, which is the
+    //  point rather than a side effect: a click outside the list is how a popup
+    //  is dismissed, and a component that took only the list would let that same
+    //  click fall through to the waveform - where it would drop a file onto the
+    //  very sample the list was describing. Contrast ZoneRangeBar, which does the
+    //  opposite for the opposite reason: that one is permanent, so it has to give
+    //  every pixel it does not draw back to the keyboard underneath it.
+    // ========================================================================
+    class ZonePicker : public juce::Component
+    {
+    public:
+        struct Entry
+        {
+            juce::String name;
+            bool hasAudio = false;
+        };
+
+        explicit ZonePicker (ostheme::ThemeColour accent) : accent_ (accent)
+        {
+            setInterceptsMouseClicks (true, false);
+            setVisible (false);
+        }
+
+        //  The row that was picked. Never fired for the row that was already
+        //  current - selecting the zone you are already on is a write with
+        //  nothing to write, and it would close the list for no reason.
+        std::function<void (int)> onPick;
+
+        //  `anchor` is in this component's coordinates, which are the view's:
+        //  this covers the view, so the two agree by construction.
+        void open (juce::Rectangle<int> anchor, juce::Array<Entry> entries, int selected)
+        {
+            anchor_   = anchor;
+            entries_  = std::move (entries);
+            selected_ = juce::jlimit (0, juce::jmax (0, entries_.size() - 1), selected);
+            hover_    = -1;
+
+            setVisible (true);
+            toFront (false);
+            publishRows();
+            repaint();
+        }
+
+        void close() { setVisible (false); }
+        bool isOpen() const { return isVisible(); }
+
+    private:
+        static constexpr int kRowH  = 21;
+        static constexpr int kPad   = 5;
+        static constexpr int kWidth = 168;
+
+        juce::Rectangle<int> panelBounds() const
+        {
+            const int h = kPad * 2 + entries_.size() * kRowH;
+
+            //  Under the pill unless under the pill does not fit. A list whose
+            //  last rows are past the bottom of the picture is a list whose last
+            //  rows cannot be clicked, and flipping it above the pill is the
+            //  whole fix.
+            int y = anchor_.getBottom() + 3;
+            if (y + h > getHeight())
+                y = juce::jmax (0, anchor_.getY() - 3 - h);
+
+            int x = anchor_.getX();
+            if (x + kWidth > getWidth())
+                x = juce::jmax (0, getWidth() - kWidth);
+
+            return { x, y, kWidth, h };
+        }
+
+        juce::Rectangle<int> rowBounds (int i) const
+        {
+            const auto panel = panelBounds();
+            return { panel.getX() + kPad, panel.getY() + kPad + i * kRowH,
+                     kWidth - kPad * 2, kRowH };
+        }
+
+        int rowAt (juce::Point<int> p) const
+        {
+            for (int i = 0; i < entries_.size(); ++i)
+                if (rowBounds (i).contains (p))
+                    return i;
+
+            return -1;
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+
+            const auto panel = panelBounds().toFloat();
+            g.setColour (osui::kPageBg.withAlpha (0.97f));
+            g.fillRoundedRectangle (panel, 4.0f);
+            g.setColour (accent_.withAlpha (0.65f));
+            g.drawRoundedRectangle (panel.reduced (0.5f), 4.0f, 1.0f);
+
+            for (int i = 0; i < entries_.size(); ++i)
+            {
+                const bool current = (i == selected_);
+
+                if (current || i == hover_)
+                {
+                    g.setColour (accent_.withAlpha (current ? 0.22f : 0.12f));
+                    g.fillRoundedRectangle (rowBounds (i).toFloat(), 3.0f);
+                }
+
+                auto r = rowBounds (i).reduced (6, 0);
+
+                //  Numbered the way the pill counts, because the number is what
+                //  the user read - "[2/3]" and a list of three names with no
+                //  numbers would leave them counting rows themselves.
+                g.setColour (current ? osui::kHeadingText : osui::kBodyText);
+                g.setFont (osui::labelFont (10.5f));
+                g.drawText (juce::String (i + 1) + "   "
+                              + (entries_[i].name.isEmpty() ? juce::String ("(unnamed)")
+                                                            : entries_[i].name),
+                            r, juce::Justification::centredLeft, true);
+
+                //  Filled for a zone that holds audio, hollow for one that does
+                //  not - the same pair the zone map's rows use, so "this row is
+                //  empty" reads the same in both places. The answer comes from
+                //  the zone's sample length rather than a flag; see the note in
+                //  zonesFromEngine for why length is the fact and a flag is not.
+                const float cx = (float) r.getRight() - 7.0f;
+                const float cy = (float) r.getCentreY();
+                if (entries_[i].hasAudio)
+                {
+                    g.setColour (accent_);
+                    g.fillEllipse (cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+                }
+                else
+                {
+                    g.setColour (osui::kBodyText.withAlpha (0.35f));
+                    g.drawEllipse (cx - 3.0f, cy - 3.0f, 6.0f, 6.0f, 1.0f);
+                }
+            }
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const int row = rowAt (e.getPosition());
+            if (row == hover_)
+                return;
+
+            hover_ = row;
+            repaint();
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            const int row = rowAt (e.getPosition());
+
+            //  Hidden before the callback, not after: the callback reloads the
+            //  picture underneath, and a list still on screen while that happens
+            //  is a list describing a zone table that has already changed.
+            close();
+
+            if (row >= 0 && row != selected_ && onPick != nullptr)
+                onPick (row);
+        }
+
+        //  Rows in screen coordinates, because this is the thing a test has to
+        //  click and there is no other way to say where a row is.
+        void publishRows() const
+        {
+            if (! moddrag::traceEnabled() || ! isShowing())
+                return;
+
+            const auto origin = getScreenPosition();
+            moddrag::trace ("zonepicker panel " + (panelBounds() + origin).toString());
+
+            for (int i = 0; i < entries_.size(); ++i)
+                moddrag::trace ("zonepicker row " + juce::String (i) + " "
+                                + (rowBounds (i) + origin).toString());
+        }
+
+        ostheme::ThemeColour accent_;
+        juce::Array<Entry> entries_;
+        juce::Rectangle<int> anchor_;
+        int selected_ = 0;
+        int hover_ = -1;
+    };
+
+    // ========================================================================
     //  Loaded noise sample.
     //  The noise layer is a sample, not a wavetable, and a preset only names the
     //  file - so the useful facts are which file actually loaded, how long it is
@@ -3574,7 +4006,16 @@ namespace osui
             bar_.onNext = [this] { stepSample (1); };
             bar_.onBrowse = [this] { browseSamples(); };
             bar_.onZones = [this] { if (onZones) onZones(); };
+            bar_.onZoneSlot = [this] { openZonePicker(); };
             bar_.setZoneTooltips ("Previous sample", "Sample list", "Next sample");
+
+            //  A child rather than a desktop window, and invisible until the
+            //  pill is pressed - see the note above the class. Added last so it
+            //  is over the bar as well as over the picture: the pill that opened
+            //  it is inside the bar, and a list drawn under the thing that asked
+            //  for it reads as a rendering fault.
+            addChildComponent (picker_);
+            picker_.onPick = [this] (int index) { selectZone (index); };
 
             syncFromEngine();
         }
@@ -3691,6 +4132,30 @@ namespace osui
             return true;
         }
 
+        //  The list the [n/m] pill opens. Built from the same snapshot the bar's
+        //  counter and the zone map read (zones_), so the three cannot disagree
+        //  about how many rows there are or which one is current - a list built
+        //  by asking the engine again would be a fourth opinion on the same fact.
+        void openZonePicker()
+        {
+            const auto slot = bar_.zoneSlotBounds();
+            if (slot.isEmpty() || zones_.count() <= 1)
+                return;
+
+            juce::Array<ZonePicker::Entry> entries;
+            for (int i = 0; i < zones_.count(); ++i)
+            {
+                ZonePicker::Entry e;
+                e.name     = zones_.rows[(size_t) i].name;
+                e.hasAudio = zones_.rows[(size_t) i].hasSample;
+                entries.add (e);
+            }
+
+            //  The pill's rectangle is the bar's, and the picker covers the view,
+            //  so the bar's own offset is the whole conversion.
+            picker_.open (slot.translated (bar_.getX(), bar_.getY()), entries, zones_.selected);
+        }
+
         // What the picture is showing, which is also what the bake writes.
         const sampleedit::Edit& edit() const { return edit_; }
 
@@ -3719,7 +4184,7 @@ namespace osui
             if (showBar)
             {
                 bar_.setBounds (r.removeFromTop (kBarHeight));
-                r.removeFromTop (2);
+                r.removeFromTop (osui::metrics::kGapHair);
             }
             if (captionVisible_ && caption_.isNotEmpty())
                 r.removeFromTop ((int) kCaptionH);
@@ -3743,6 +4208,12 @@ namespace osui
                 else
                     publishEditRects (true);
             }
+
+            //  The picker is the whole picture, because that is the area a click
+            //  outside the list has to be caught in - see the note on the class.
+            //  Sized here rather than when it opens so a resize while it is up
+            //  cannot leave part of the view outside it and clickable.
+            picker_.setBounds (getLocalBounds());
         }
 
         // The picture the waveform is drawn into: the plot minus the editor's own
@@ -3968,8 +4439,31 @@ namespace osui
 
             const int n = (int) peaks_.size();
             const float midY = wave.getCentreY();
-            const float halfH = wave.getHeight() * 0.46f;
-            auto ampAt = [&](int i) { return juce::jlimit (0.0f, 1.0f, peaks_[(size_t) i]); };
+            const float halfH = wave.getHeight() * kAmpBase;
+            const int last = juce::jmax (1, n - 1);
+
+            //  The picture is the edit now, not just a recording of it. Two
+            //  curves because a level and a fade are two different facts and a
+            //  single curve carrying their product would answer "something
+            //  changed" to a question nobody asked - a level moves the whole
+            //  shape, a fade takes the ends off, and they are told apart here or
+            //  not at all. The untouched one is the file's own outline, which the
+            //  edit can only ever shrink into; it is drawn first and faint so the
+            //  edited curve always reads as the one in front.
+            //
+            //  Only while the editor is on. The same view is the OSC train's 58px
+            //  SMP tab, where this is a readout and a "level" it does not show is
+            //  not a level the picture should pretend to have.
+            auto peakAt = [&](int i) { return juce::jlimit (0.0f, 1.0f, peaks_[(size_t) i]); };
+            const bool shaped = interactive_;
+            const float vis = levelVis();
+            auto ampAt = [&](int i)
+            {
+                float a = peaks_[(size_t) i];
+                if (shaped)
+                    a *= sampleedit::envelopeAt (edit_, (float) i / (float) last) * vis;
+                return juce::jlimit (0.0f, 1.0f, a);
+            };
             // The waveform and the ruler share this mapping, so a tick and the
             // sample it labels line up by construction rather than by luck.
             auto xAt = [&](int i)
@@ -3980,13 +4474,41 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.35f));
             g.drawHorizontalLine ((int) midY, wave.getX(), wave.getRight());
 
+            //  One shape, drawn twice: the file's own outline as the ceiling, and
+            //  the edit's as the thing being looked at. Both are the same
+            //  reflection about the zero line, so the two can only differ by what
+            //  the edit did - which is the whole comparison.
+            auto shapePath = [&](juce::Path& path, auto&& amp)
+            {
+                path.startNewSubPath (xAt (0), midY - amp (0) * halfH);
+                for (int i = 1; i < n; ++i)
+                    path.lineTo (xAt (i), midY - amp (i) * halfH);
+                for (int i = n - 1; i >= 0; --i)
+                    path.lineTo (xAt (i), midY + amp (i) * halfH);
+                path.closeSubPath();
+            };
+
+            //  What the file still holds, drawn at full height behind the edited
+            //  shape: the part being taken away, in grey, so the colour says
+            //  which curve is the sound now. A dashed *outline* was the first
+            //  version and it was wrong twice over. The grey line read as a
+            //  second waveform rather than as context - and because both shapes
+            //  are reflected about the same centre line, the union of an outline
+            //  and a smaller shape inside it is just the outline, so the picture
+            //  showed the ghost and hid the very change it was there to frame
+            //  (measured: a 1.5x boost came out of the pixel probe as 1.9x,
+            //  which is the ghost's own height, not the waveform's). A wash
+            //  cannot do that: the coloured fill stays the thing being measured.
+            if (shaped && ! edit_.isDefault())
+            {
+                juce::Path ghost;
+                shapePath (ghost, peakAt);
+                g.setColour (osui::kBodyText.withAlpha (0.20f));
+                g.fillPath (ghost);
+            }
+
             juce::Path p;
-            p.startNewSubPath (xAt (0), midY - ampAt (0) * halfH);
-            for (int i = 1; i < n; ++i)
-                p.lineTo (xAt (i), midY - ampAt (i) * halfH);
-            for (int i = n - 1; i >= 0; --i)
-                p.lineTo (xAt (i), midY + ampAt (i) * halfH);
-            p.closeSubPath();
+            shapePath (p, ampAt);
 
             if (neu::on())
             {
@@ -4166,7 +4688,24 @@ namespace osui
 
         void loadSample (const juce::File& file)
         {
-            proc_.loadSampleFile (file, file.getFileNameWithoutExtension());
+            //  Into the zone the page is showing, not always into the first one.
+            //  Which zone that is has been a real choice since the strip could
+            //  be dragged: with two zones on screen and the second one selected,
+            //  a drop that landed on zone 0 put the file somewhere the page was
+            //  not looking - so the waveform did not change and the drop read as
+            //  having done nothing at all.
+            proc_.loadSampleFile (file, file.getFileNameWithoutExtension(), zoneSelected());
+        }
+
+        //  The engine's selection, asked for rather than mirrored. The view keeps
+        //  zones_ as a snapshot and refreshes it on the same tick syncFromEngine
+        //  runs, so reading the engine here is reading the same fact one refresh
+        //  earlier - and a mirrored copy is the thing that goes stale between a
+        //  click and the tick that follows it.
+        int zoneSelected() const
+        {
+            auto* sample = proc_.engine().getSample();
+            return sample != nullptr ? sample->selectedZone() : 0;
         }
 
         void stepSample (int direction)
@@ -4308,7 +4847,8 @@ namespace osui
         //  waveArea(), the same rectangle drawPlot fills, so a grip cannot end up
         //  somewhere the sample is not - which is the failure that makes an
         //  editor feel broken rather than merely limited.
-        enum class Grip { none, trimIn, trimOut, fadeIn, fadeOut, level, reset, exportDrag };
+        enum class Grip { none, trimIn, trimOut, fadeIn, fadeOut, curveIn, curveOut,
+                          level, reset, exportDrag };
 
         float xAt (float u) const
         {
@@ -4323,15 +4863,79 @@ namespace osui
                  ? juce::jlimit (0.0f, 1.0f, (x - w.getX()) / w.getWidth()) : 0.0f;
         }
 
-        // How tall the envelope is drawn. A level may be a boost and the picture
-        // may not - a frame that grew past the box would be drawing amplitude
-        // there is no room to show at this zoom, and there is a caption for the
-        // number a picture cannot carry.
-        float displayLevel() const { return juce::jlimit (0.0f, 1.0f, edit_.levelGain()); }
+        // ---- the gain axis ---------------------------------------------------
+        //  The one mapping everything vertical in this editor reads.
+        //
+        //  It used to be `jlimit (0, 1, levelGain())`, and that single clamp is
+        //  why a boost moved the number and not the picture. levelGain() is
+        //  +12 dB at 3.98 and 0 dB at 1.0, so every value above unity folded down
+        //  to the same 1.0: the caption climbed to LVL +12.0 dB while the level
+        //  line stayed exactly where 0 dB had left it. Below unity it was fine,
+        //  which is exactly the half-working gesture that reads as a bug in the
+        //  other half.
+        //
+        //  Unity is the middle now. A line with room above it and below it is the
+        //  only arrangement in which "up is louder" can be seen at all, and it is
+        //  what the picture needed before the waveform could be scaled by it.
+        //  The range is -24 .. +12 dB, which is not symmetric, so the two halves
+        //  are mapped separately: each reach of the axis spends itself on its own
+        //  extreme, instead of one symmetric mapping that would leave +12 dB
+        //  using half the headroom it has.
+        float unityY (float db) const
+        {
+            const auto w = waveArea();
+            const float halfH = w.getHeight() * kAmpBase;
+            if (db >= 0.0f)
+                return w.getCentreY() - halfH * juce::jlimit (0.0f, 1.0f,
+                                                              db / sampleedit::kMaxDb);
+            return w.getCentreY() + halfH * juce::jlimit (0.0f, 1.0f,
+                                                          db / sampleedit::kMinDb);
+        }
+
+        //  The inverse, for a drag: the dB the pointer is over. Same two halves,
+        //  so the value a drag lands on is the value the line is drawn at. A grab
+        //  that left the line somewhere the pointer is not would be the same
+        //  disagreement between picture and number this file exists to prevent,
+        //  one axis over.
+        float dbAtY (float y) const
+        {
+            const auto w = waveArea();
+            const float halfH = juce::jmax (1.0f, w.getHeight() * kAmpBase);
+            const float dy = (y - w.getCentreY()) / halfH;
+            if (dy <= 0.0f)
+                return juce::jlimit (0.0f, sampleedit::kMaxDb, -dy * sampleedit::kMaxDb);
+            return juce::jlimit (sampleedit::kMinDb, 0.0f, dy * sampleedit::kMinDb);
+        }
+
+        //  How much of its own height a level leaves the waveform: dead silence
+        //  at -24 dB, two thirds at unity, full height at +12 dB.
+        //
+        //  Two thirds rather than a half, even though the axis itself is
+        //  symmetric about unity. They answer different questions - the axis is
+        //  where 0 dB *is*, and it wants equal room above and below, while this
+        //  is how tall the sound is *drawn*, and a picture whose default state
+        //  is already half empty reads as broken rather than as reserved. The
+        //  straight line through the two extremes passes through 24/36, which is
+        //  why this is one expression and not a pair of cases.
+        float levelVis() const
+        {
+            return juce::jlimit (0.0f, 1.0f,
+                                 (edit_.levelDb - sampleedit::kMinDb)
+                                     / (sampleedit::kMaxDb - sampleedit::kMinDb));
+        }
+
+        //  The envelope curve is the waveform's own ceiling, not a line beside
+        //  it: the height the picture has at peak 1, scaled by the fade at that
+        //  position. It is drawn on the waveform because it *is* the waveform's
+        //  shape, and a curve living somewhere else would be a second opinion
+        //  about where the sound ends. Note this is NOT unityY(): unityY is
+        //  where 0 dB sits on the axis (a reference line, and where the level
+        //  grip lives), while this is how tall the sound is - the two answer
+        //  different questions and were the same function only by accident.
         float envelopeY (float gain) const
         {
             const auto w = waveArea();
-            return w.getCentreY() - gain * w.getHeight() * 0.46f * displayLevel();
+            return w.getCentreY() - gain * levelVis() * w.getHeight() * kAmpBase;
         }
         float plateauY() const { return envelopeY (1.0f); }
 
@@ -4347,11 +4951,42 @@ namespace osui
                           : juce::jmin (at, line - kParkOffset), plateauY() };
         }
 
+        //  The shape's own handle: a dot on the fade's curve, halfway along it. It
+        //  is placed through the same envelopeY the curve is drawn with, so it is
+        //  on the curve by construction rather than by a second piece of
+        //  arithmetic that could drift from the first. Dragging it up is a rise
+        //  that comes up sooner - a higher curve - which puts the dot higher too:
+        //  the handle follows the pointer rather than fighting it.
+        juce::Point<float> curveGripCentre (bool isIn) const
+        {
+            const float u = isIn ? edit_.in + edit_.fadeIn * 0.5f
+                                 : edit_.out - edit_.fadeOut * 0.5f;
+            const float g = sampleedit::curveShape (isIn ? edit_.curveIn : edit_.curveOut, 0.5f);
+            return { xAt (u), envelopeY (g) };
+        }
+
+        //  A fade too short to hold two dots would have this one and the length's
+        //  own dot fighting over the same press, and the loser would look like a
+        //  gesture that did nothing. Below the gap there is no shape handle: the
+        //  curve is still settable from the menu, and the dot appears as soon as
+        //  the fade is long enough to have a middle.
+        bool curveGripShown (bool isIn) const
+        {
+            const float edge = xAt (isIn ? edit_.in : edit_.out);
+            const float tip  = xAt (isIn ? edit_.in + edit_.fadeIn : edit_.out - edit_.fadeOut);
+            return std::abs (tip - edge) >= kCurveGripGap;
+        }
+
         juce::Point<float> levelCentre() const
         {
             const auto w = waveArea();
+            //  On unity's line, which is the one it drags - not on the envelope
+            //  ceiling, which moves with the *waveform* and would take the grip
+            //  with it for a reason unrelated to the level.
             return { xAt (0.5f * (edit_.in + edit_.out)),
-                     juce::jmax (w.getY() + 10.0f, envelopeY (1.0f)) };
+                     juce::jlimit (w.getY() + kHandleR + 2.0f,
+                                   w.getBottom() - kHandleR - 2.0f,
+                                   unityY (edit_.levelDb)) };
         }
 
         juce::Rectangle<float> resetRect() const
@@ -4403,6 +5038,15 @@ namespace osui
 
             if (p.getDistanceFrom (fadeCentre (true))  <= kGripR) return Grip::fadeIn;
             if (p.getDistanceFrom (fadeCentre (false)) <= kGripR) return Grip::fadeOut;
+            //  Taken before the level's, because the two can land on one spot:
+            //  that dot rides the trim's midpoint and this one the fade's, and
+            //  those are the same x whenever the fade fills the whole trim. The
+            //  shape is the more specific of the pair - it has a window of its
+            //  own, and the menu is the other way to set it - so it answers first.
+            if (curveGripShown (true)
+                && p.getDistanceFrom (curveGripCentre (true))  <= kGripR) return Grip::curveIn;
+            if (curveGripShown (false)
+                && p.getDistanceFrom (curveGripCentre (false)) <= kGripR) return Grip::curveOut;
             if (w.contains (p) && p.getDistanceFrom (levelCentre()) <= kGripR) return Grip::level;
 
             if (std::abs (p.x - xAt (edit_.in))  <= kTrimBand) return Grip::trimIn;
@@ -4422,6 +5066,8 @@ namespace osui
                 case Grip::trimOut:    return "trimOut";
                 case Grip::fadeIn:     return "fadeIn";
                 case Grip::fadeOut:    return "fadeOut";
+                case Grip::curveIn:    return "curveIn";
+                case Grip::curveOut:   return "curveOut";
                 case Grip::level:      return "level";
                 case Grip::reset:      return "reset";
                 case Grip::exportDrag: return "exportDrag";
@@ -4437,6 +5083,11 @@ namespace osui
                 case Grip::trimOut:
                 case Grip::fadeIn:
                 case Grip::fadeOut:    return juce::MouseCursor::LeftRightResizeCursor;
+                //  The shape handle moves in y, so it advertises the same axis the
+                //  level does - one up-down cursor for the two things in the
+                //  picture that are dragged up and down.
+                case Grip::curveIn:
+                case Grip::curveOut:   return juce::MouseCursor::UpDownResizeCursor;
                 case Grip::level:      return juce::MouseCursor::UpDownResizeCursor;
                 case Grip::reset:      return juce::MouseCursor::PointingHandCursor;
                 case Grip::exportDrag: return juce::MouseCursor::DraggingHandCursor;
@@ -4452,6 +5103,8 @@ namespace osui
                 case Grip::trimOut:    return "Trim out - drag, hold Alt for a free edge";
                 case Grip::fadeIn:     return "Fade in - drag the length, right click for the curve";
                 case Grip::fadeOut:    return "Fade out - drag the length, right click for the curve";
+                case Grip::curveIn:    return "Fade in shape - drag up or down";
+                case Grip::curveOut:   return "Fade out shape - drag up or down";
                 case Grip::level:      return "Level - drag up or down, double click for 0 dB";
                 case Grip::reset:      return "Reset the edit";
                 case Grip::exportDrag: return "Drag the edited sample into a host or onto the desktop";
@@ -4485,6 +5138,16 @@ namespace osui
                 text << "   -> " << juce::String (keptMs, 0) << " ms";
                 if (std::abs (edit_.levelDb) > 0.05f)
                     text << "   LVL " << juce::String (edit_.levelDb, 1) << " dB";
+
+                //  The shape, and only while there is one: the handle draws the
+                //  shape, not the parameter, so a curve dragged somewhere flat
+                //  enough to look like the old straight line still says which way
+                //  it was dragged. Written through the menu's own namer, so the
+                //  two readouts of one number cannot end up disagreeing.
+                if (std::abs (edit_.curveIn) > 0.02f || edit_.curveIn >= sampleedit::kCurveS)
+                    text << "   FI " << sampleedit::curveName (edit_.curveIn);
+                if (std::abs (edit_.curveOut) > 0.02f || edit_.curveOut >= sampleedit::kCurveS)
+                    text << "   FO " << sampleedit::curveName (edit_.curveOut);
             }
             setCaption (text);
         }
@@ -4497,20 +5160,39 @@ namespace osui
             if (takeMode_)
             {
                 bar_.setName (takeName_.isEmpty() ? juce::String ("TAKE") : takeName_);
+                bar_.setZoneSlot (juce::String(), false);   // a take has no zone table
                 return;
             }
 
             if (shownName_.isEmpty() && shownLength_ <= 0)
             {
                 bar_.setName ("-");
+                bar_.setZoneSlot (juce::String(), false);
                 return;
             }
 
-            juce::String label = shownName_.isEmpty() ? juce::String ("SAMPLE") : shownName_;
-            if (zones_.count() > 1)
-                label << "  [" << juce::String (zones_.selected + 1)
-                      << "/" << juce::String (zones_.count()) << "]";
-            bar_.setName (label);
+            //  The counter is the pill's now, not the name's. It used to be
+            //  appended to the name here, which made the whole strip one button -
+            //  pressing "[2/3]" opened the sample list, because with one strip
+            //  there was nothing else it could be. They are two questions with
+            //  two answers: the name picks the clip, the pill beside it picks
+            //  which zone of that clip.
+            bar_.setName (shownName_.isEmpty() ? juce::String ("SAMPLE") : shownName_);
+
+            const int n = zones_.count();
+            const bool many = n > 1;
+
+            bar_.setZoneSlot (many ? "[" + juce::String (zones_.selected + 1) + "/"
+                                         + juce::String (n) + "]"
+                                   : juce::String(),
+                              many);
+
+            //  A picker left open across a zone removal would be a list offering
+            //  a row that no longer exists. Closing it is cheaper than renumbering
+            //  it under the pointer - and the count collapsing to one is exactly
+            //  the case where the pill it was anchored to has just been hidden.
+            if (picker_.isOpen() && (! many || bar_.zoneSlotBounds().isEmpty()))
+                picker_.close();
         }
 
         // Which zone is selected decides which edit Sample::getEdit returns, so
@@ -4608,17 +5290,56 @@ namespace osui
 
         void setLevel (juce::Point<float> p)
         {
+            //  Relative, so grabbing the line anywhere does not jump it to the
+            //  pointer - but measured *through the axis*, so the line keeps the
+            //  pointer where the pointer took it. The old version stepped by a
+            //  fixed dB-per-pixel while the line was drawn through a clamp, so
+            //  the two disagreed by exactly the amount the clamp threw away.
             edit_.levelDb = juce::jlimit (sampleedit::kMinDb, sampleedit::kMaxDb,
-                                          startDb_ - (p.y - pressAt_.y) * kDbPerPixel);
+                                          startDb_ + dbAtY (p.y) - dbAtY (pressAt_.y));
+            editChanged();
+        }
+
+        //  The shape, dragged. Relative like the level, and for the same reason:
+        //  the curve is redrawn under the handle as the number changes, so a
+        //  mapping from a pixel to the parameter would leave the handle chasing a
+        //  target that moves with it. The sign is what makes the gesture and the
+        //  shape agree - up is a rise that comes up sooner, a sooner rise is drawn
+        //  higher in the picture, and a higher curve is a handle that has itself
+        //  travelled up.
+        void setCurve (bool isIn, juce::Point<float> p)
+        {
+            //  A drag that starts on the reserved S comes in from the fast end:
+            //  the S is a shape rather than a place on this scale, so there is no
+            //  nearer point along the scale to slide to from it.
+            const float from = (startCurve_ >= sampleedit::kCurveS)
+                                   ? sampleedit::kCurveDragMax : startCurve_;
+
+            const float k = juce::jlimit (sampleedit::kCurveMin, sampleedit::kCurveDragMax,
+                                          from + (pressAt_.y - p.y) * kCurveSens);
+            if (isIn) edit_.curveIn = k; else edit_.curveOut = k;
             editChanged();
         }
 
         void showCurveMenu (bool isIn)
         {
             juce::PopupMenu menu;
-            const int current = isIn ? edit_.curveIn : edit_.curveOut;
-            for (int i = 0; i < 3; ++i)
-                menu.addItem (i + 1, sampleedit::curveName (i), true, i == current);
+            const float current = isIn ? edit_.curveIn : edit_.curveOut;
+
+            auto isAt = [current] (float k) { return std::abs (current - k) < 0.02f; };
+
+            //  The three shapes the menu has always offered, each entry setting the
+            //  value that reproduces it exactly. A curve dragged somewhere between
+            //  them gets a line of its own rather than a tick on the nearest one:
+            //  this menu is also the only readout of what the handle settled on.
+            if (! isAt (0.0f) && ! isAt (sampleedit::kCurveMin) && current < sampleedit::kCurveS)
+                menu.addItem (10, "Current: " + sampleedit::curveName (current), false, true);
+
+            menu.addItem (1, sampleedit::curveName (0.0f), true, isAt (0.0f));
+            menu.addItem (2, sampleedit::curveName (sampleedit::kCurveMin),
+                          true, isAt (sampleedit::kCurveMin));
+            menu.addItem (3, sampleedit::curveName (sampleedit::kCurveS),
+                          true, current >= sampleedit::kCurveS);
 
             // Anchored on the grip rather than on the mouse: the menu belongs to
             // the fade, and a click that moved a pixel should not move the menu
@@ -4632,8 +5353,11 @@ namespace osui
                                 {
                                     if (result <= 0)
                                         return;
-                                    if (isIn) edit_.curveIn = result - 1;
-                                    else      edit_.curveOut = result - 1;
+                                    const float k = (result == 2) ? sampleedit::kCurveMin
+                                                  : (result == 3) ? sampleedit::kCurveS
+                                                                  : 0.0f;
+                                    if (isIn) edit_.curveIn = k;
+                                    else      edit_.curveOut = k;
                                     editChanged();
                                 });
         }
@@ -4735,6 +5459,13 @@ namespace osui
             };
             dot ("fadein",  fadeCentre (true));
             dot ("fadeout", fadeCentre (false));
+            //  Published whether or not it is drawn: the shape dot is hidden on a
+            //  fade too short to hold it, and a probe that pressed the rectangle
+            //  anyway would be testing a press the interface never offers. The
+            //  state line below carries the curve values too, so a probe has both
+            //  the geometry and the number the gesture is supposed to move.
+            dot ("curvein",  curveGripCentre (true));
+            dot ("curveout", curveGripCentre (false));
             dot ("level",   levelCentre());
             moddrag::trace ("fxedit state " + sampleedit::describe (edit_));
             // What the picture is editing. In take mode there is no file behind
@@ -4761,12 +5492,15 @@ namespace osui
             if (right < w.getRight())
                 g.fillRect (juce::Rectangle<float> (right, w.getY(), w.getRight() - right, w.getHeight()));
 
-            // The envelope, from the same function the bake uses. The band between
-            // it and the ceiling is filled because it is literally the energy being
-            // removed - the one fact in this picture that can be read without
-            // moving anything.
+            // The envelope, from the same function the bake uses. It is drawn on
+            // the waveform rather than over a gap in it, so there is no filled
+            // band between the two any more: the waveform is scaled by this
+            // envelope itself now, and shading the space between a curve and its
+            // own shape would be drawing a distance of zero. What says "this much
+            // was taken off" is the grey outline of the untouched file sitting
+            // behind the coloured one.
             const int steps = juce::jlimit (24, 240, (int) w.getWidth());
-            juce::Path top, band;
+            juce::Path top;
             bool started = false;
             for (int i = 0; i <= steps; ++i)
             {
@@ -4776,23 +5510,16 @@ namespace osui
                 if (! started)
                 {
                     top.startNewSubPath (x, y);
-                    band.startNewSubPath (x, plateauY());
                     started = true;
                 }
                 else
                 {
                     top.lineTo (x, y);
                 }
-                band.lineTo (x, y);
             }
 
             if (started)
             {
-                band.lineTo (right, plateauY());
-                band.closeSubPath();
-                g.setColour (accent_.base.brighter (0.7f).withAlpha (0.13f));
-                g.fillPath (band);
-
                 // One stroke, deliberately. There used to be a mirrored copy of
                 // this envelope below it, and it was wrong twice over. It was
                 // made with juce::AffineTransform::verticalFlip, whose argument
@@ -4808,15 +5535,16 @@ namespace osui
                 g.strokePath (top, juce::PathStrokeType (1.2f));
             }
 
-            // The ceiling, dashed, and only while there is a fade to climb it.
-            // Without it the two fade curves look like a shape rather than like a
-            // distance from unity.
-            if (edit_.fadeIn > 0.0f || edit_.fadeOut > 0.0f)
+            // Unity's line, and always drawn: it is where 0 dB sits on the axis,
+            // and the one line the level grip rides. Without it the grip would
+            // float over the waveform with nothing to say what it is a level
+            // *of*. Grey and dashed, because it is a reference - the accent is
+            // the sound, and two things of the same colour would read as one.
             {
+                const float uy = unityY (edit_.levelDb);
                 const float dashes[] = { 3.0f, 3.0f };
-                g.setColour (osui::kBodyText.withAlpha (0.35f));
-                g.drawDashedLine (juce::Line<float> (left, plateauY(), right, plateauY()),
-                                  dashes, 2, 1.0f);
+                g.setColour (osui::kBodyText.withAlpha (edit_.isDefault() ? 0.35f : 0.60f));
+                g.drawDashedLine (juce::Line<float> (left, uy, right, uy), dashes, 2, 1.0f);
             }
 
             // The trim lines, full height. The line is the thing being moved, and
@@ -4843,6 +5571,25 @@ namespace osui
                 g.fillEllipse (juce::Rectangle<float> (kHandleR * 2.0f, kHandleR * 2.0f).withCentre (c));
                 g.setColour (accent_.base.brighter (hot ? 0.95f : 0.45f));
                 g.fillEllipse (juce::Rectangle<float> (kHandleR * 1.5f, kHandleR * 1.5f).withCentre (c));
+            }
+
+            //  The shape's handle, sitting on the curve it is shaping. A ring
+            //  rather than a filled dot, so "how long the fade is" and "how the
+            //  fade is shaped" stay two things on sight: the fade's own dot is
+            //  where the fade ends, and this one is on the line in between.
+            for (int side = 0; side < 2; ++side)
+            {
+                const bool isIn = (side == 0);
+                if (! curveGripShown (isIn))
+                    continue;
+
+                const bool hot = hover_ == (isIn ? Grip::curveIn : Grip::curveOut);
+                const auto box = juce::Rectangle<float> (kHandleR * 2.0f, kHandleR * 2.0f)
+                                     .withCentre (curveGripCentre (isIn));
+                g.setColour (osui::kTextBg.withAlpha (0.92f));
+                g.fillEllipse (box);
+                g.setColour (accent_.base.brighter (hot ? 0.95f : 0.55f));
+                g.drawEllipse (box.reduced (1.2f), hot ? 2.2f : 1.5f);
             }
 
             {
@@ -4947,6 +5694,10 @@ namespace osui
             pressGrip_ = gripAt (e.position);
             pressAt_ = e.position;
             startDb_ = edit_.levelDb;
+            //  Both curve handles share the one anchor, because neither is ever
+            //  dragged in the same gesture as the other: only the grip that was
+            //  pressed reads it, and that grip already says which edge it is.
+            startCurve_ = (pressGrip_ == Grip::curveOut) ? edit_.curveOut : edit_.curveIn;
             dragging_ = false;
 
             if (pressGrip_ == Grip::none)
@@ -5003,11 +5754,13 @@ namespace osui
             dragging_ = true;
             switch (pressGrip_)
             {
-                case Grip::trimIn:  setTrim (true,  e.position, e.mods.isAltDown()); break;
-                case Grip::trimOut: setTrim (false, e.position, e.mods.isAltDown()); break;
-                case Grip::fadeIn:  setFade (true,  e.position); break;
-                case Grip::fadeOut: setFade (false, e.position); break;
-                case Grip::level:   setLevel (e.position); break;
+                case Grip::trimIn:   setTrim (true,  e.position, e.mods.isAltDown()); break;
+                case Grip::trimOut:  setTrim (false, e.position, e.mods.isAltDown()); break;
+                case Grip::fadeIn:   setFade (true,  e.position); break;
+                case Grip::fadeOut:  setFade (false, e.position); break;
+                case Grip::curveIn:  setCurve (true,  e.position); break;
+                case Grip::curveOut: setCurve (false, e.position); break;
+                case Grip::level:    setLevel (e.position); break;
                 default: break;
             }
         }
@@ -5027,9 +5780,14 @@ namespace osui
             // needs: put the thing that was grabbed back where it started.
             switch (gripAt (e.position))
             {
-                case Grip::level:   edit_.levelDb = 0.0f; editChanged(); break;
-                case Grip::trimIn:  edit_.in = 0.0f;      editChanged(); break;
-                case Grip::trimOut: edit_.out = 1.0f;     editChanged(); break;
+                case Grip::level:    edit_.levelDb = 0.0f; editChanged(); break;
+                case Grip::trimIn:   edit_.in = 0.0f;      editChanged(); break;
+                case Grip::trimOut:  edit_.out = 1.0f;     editChanged(); break;
+                //  Back to the straight line, which is the one shape both old
+                //  menus called the default and the one a drag reads as "no
+                //  curve".
+                case Grip::curveIn:  edit_.curveIn  = 0.0f; editChanged(); break;
+                case Grip::curveOut: edit_.curveOut = 0.0f; editChanged(); break;
                 default: break;
             }
         }
@@ -5139,9 +5897,28 @@ namespace osui
         static constexpr float kTrimBand       = 7.0f;    // half-width of a trim line's band
         static constexpr float kHandleR        = 4.6f;    // what a round grip is drawn as
         static constexpr float kParkOffset     = 11.0f;   // where a zero-length fade waits
+        //  How far a shape handle moves the curve per pixel, and how wide a fade
+        //  has to be before it gets one at all. The gap is a little over the two
+        //  grab radii: below it the shape's dot and the length's dot would be one
+        //  press, and the loser of that contest looks like a dead gesture.
+        //
+        //  The rate was 0.012 first, and the probe caught what that meant: the
+        //  whole range is two units, so at 0.012 it took 167px of travel to cross
+        //  it, while the picture is 199px tall and the handle sits 84px from the
+        //  top when it is at the slow end - the two extremes were not reachable
+        //  from one another in a single gesture at all. At 0.02 the crossing is
+        //  100px, which is a comfortable half of the picture and still fine
+        //  enough to land on a shape by eye.
+        static constexpr float kCurveSens      = 0.02f;   // curve units per pixel
+        static constexpr float kCurveGripGap   = 26.0f;   // narrower fades have no shape dot
         static constexpr float kExportSize     = 22.0f;
         static constexpr float kResetSize      = 15.0f;
-        static constexpr float kDbPerPixel     = 0.25f;   // 36 dB of range over 144px
+        //  The gain axis, in one place. kAmpBase is how much of the plot's height
+        //  a full-scale waveform reaches from the middle line - the same 0.46 the
+        //  envelope has always used. Both the axis and the waveform's own scale
+        //  are read off the edit's dB range (sampleedit::kMinDb .. kMaxDb), so
+        //  there is no second pair of numbers here to fall out of step with it.
+        static constexpr float kAmpBase        = 0.46f;
         static constexpr int   kSnapWindow     = 256;     // how far a trim edge may be pulled
         static constexpr int   kMinTrimSamples = 64;      // a trim smaller than this is silent
 
@@ -5153,6 +5930,12 @@ namespace osui
         float phase_ = 0.0f;         // the last tick's position: the trail's delta
         bool wasPlaying_ = false;
         WavetableBar bar_ { kAccentOsc.base };
+
+        // The list the bar's [n/m] pill opens. A child of this view, invisible
+        // until it is asked for - see the note above ZonePicker for why it is
+        // not a juce::PopupMenu, and why taking the whole picture while it is up
+        // is the behaviour rather than an accident.
+        ZonePicker picker_ { kAccentOsc.base };
 
         // ---- the editor's state ----------------------------------------------
         sampleedit::Edit edit_;
@@ -5180,63 +5963,240 @@ namespace osui
         Grip pressGrip_ = Grip::none;
         juce::Point<float> pressAt_;
         float startDb_ = 0.0f;
+        float startCurve_ = 0.0f;   // whichever curve handle the press landed on
         bool dragging_ = false;
         mutable juce::uint32 lastPublish_ = 0;   // the trace is throttled, not the state
     };
 
     // ========================================================================
     //  Random source.
-    //  A random source is the one modulator with nothing to read: the engine
-    //  keeps no buffer for it, so there is no curve to draw - only the shape
-    //  the chosen style produces. What is drawn here is that shape, from a
-    //  fixed sequence, so it is a legend for the dropdown and not a picture of
-    //  the current output. It is captioned with the style name for that reason.
+    //
+    //  A random source has no buffer in the engine, so there is no shape to
+    //  read back the way there is for an LFO - but it does publish its own
+    //  output, one status output per modulator, under the modulator's name
+    //  (synth_voice_handler.cpp:108-113). That readout is a single number per
+    //  block rather than a cycle, so what a picture of it has to be is a
+    //  *history*: the last few seconds of the value, sampled once a tick, with
+    //  the newest sample at the right-hand edge.
+    //
+    //  The style's own shape stays behind that trace, as a ghost. Not
+    //  decoration: the readout only exists while a voice is sounding, so on an
+    //  idle synth - which is the state this tile is usually looked at in - the
+    //  live layer has nothing to say and the tile would be an empty groove.
+    //  It is also the only picture of what a *style* does, since the style
+    //  itself is a menu below and a menu can say "Perlin" but not show it.
     // ========================================================================
     class RandomShapeView : public EngineView
     {
     public:
         RandomShapeView (ErraSynthAudioProcessor& p, int randomNumber)
             : EngineView (p, kAccentRandom),
-              param_ ("random_" + std::to_string (randomNumber) + "_style")
+              randomNumber_ (randomNumber),
+              // Index 0 is the bare "random" source. The four random LFOs are
+              // "random_1" .. "random_4"; the fifth is the engine's TriggerRandom,
+              // whose name carries no number and which owns no parameters at all -
+              // one value drawn per note and held for the whole of it. Its name is
+              // built once here and used for everything below: the parameter it
+              // would have read, the status output it does read, and the trace
+              // line it publishes.
+              source_ (randomNumber > 0 ? "random_" + std::to_string (randomNumber)
+                                        : std::string ("random")),
+              param_ (randomNumber > 0 ? source_ + "_style" : std::string())
         {
-            setTooltip ("The shape this random style produces - not its output");
+            setTooltip (hasStyle()
+                ? juce::String ("This random's own output over the last few seconds, drawn "
+                                "over a ghost of the shape its style produces. The trace "
+                                "only moves while a note is sounding - the engine publishes "
+                                "no readout otherwise.")
+                : juce::String ("This source's own output over the last few seconds. The "
+                                "engine draws one value per note and holds it for the whole "
+                                "note, so the trace steps on each key and stays flat while "
+                                "it is held. It only moves while a note is sounding - the "
+                                "engine publishes no readout otherwise."));
             syncFromEngine();
         }
 
         void syncFromEngine() override
         {
-            const int style = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, param_)));
-            if (style == style_ && ! values_.empty())
-                return;
+            // The style is read first and the legend rebuilt only when it moves.
+            // It is no longer an early return for the whole function: the history
+            // advances on every tick, and a gate that only opened when the style
+            // changed would freeze the trace behind it.
+            //
+            //  The bare "random" has no style to read and no shape to preview, so
+            //  this whole block is skipped and the legend stays empty - which is
+            //  what tells drawPlot not to draw a ghost under the trace. The trace
+            //  below is the same either way: it is the reading, and the reading is
+            //  the part that exists for both.
+            if (hasStyle())
+            {
+                const int style = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, param_)));
+                if (style != style_ || legend_.empty())
+                {
+                    style_ = style;
+                    legend_ = build (style);
 
-            style_ = style;
-            values_ = build (style);
+                    if (const auto* d = detailsFor (param_))
+                        if (d->string_lookup != nullptr && style <= juce::roundToInt (d->max - d->min))
+                            setCaption (juce::String (d->string_lookup[style]));
+                    repaint();
+                }
+            }
 
-            if (const auto* d = detailsFor (param_))
-                if (d->string_lookup != nullptr && style <= juce::roundToInt (d->max - d->min))
-                    setCaption (juce::String (d->string_lookup[style]));
-            repaint();
+            // ---- the live trace ---------------------------------------------
+            //
+            // Nothing to draw and nothing to claim when the engine has no
+            // readout: every status output in the voice handler is cleared at
+            // zero voices (synth_voice_handler.cpp:317-319), so an idle synth is
+            // not a random that has settled at zero. What is held on screen is
+            // the last trace, dimmed - a flat line at zero would be a statement
+            // the engine never made.
+            const float value = proc_.randomValue (source_);
+
+            if (value >= 0.0f)
+            {
+                if ((int) history_.size() != kHistory)
+                {
+                    // The first live sample seeds the whole window, so the trace
+                    // starts as a line at the current value rather than as a
+                    // ramp up from wherever index zero happened to be.
+                    history_.assign ((size_t) kHistory, value);
+                    head_ = 0;
+                }
+
+                history_[(size_t) head_] = juce::jlimit (0.0f, 1.0f, value);
+                head_ = (head_ + 1) % kHistory;
+                live_ = true;
+                idleTicks_ = 0;
+                repaint();
+            }
+            else if (live_ || idleTicks_ < kIdleTicks)
+            {
+                // Nothing sounding - or a modulator the engine has stopped.
+                // `live_` has to fall here and not merely stay behind a dimming
+                // counter: the flag is what the trace line reports, and a flag
+                // that never cleared would say the readout was still arriving
+                // long after the engine had stopped sending one.
+                //
+                // The trace keeps its last shape and cools: over half a second,
+                // so a stopped note reads as a stop, then it holds rather than
+                // fading to nothing. Erasing it would throw away the only record
+                // of what the random was doing, which is what someone looks at
+                // the tile for once they have stopped playing.
+                live_ = false;
+                if (idleTicks_ < kIdleTicks)
+                    ++idleTicks_;
+                repaint();
+            }
+
+            // What the trace is made of, for the same reason the two above
+            // publish theirs: "the tile is live" is a claim about a picture, and
+            // the four numbers are what it can actually be checked against.
+            //  Named by the source the reading came from, so the bare "random"
+            //  publishes `modsweep random …` and not an index it does not have.
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("modsweep  " + juce::String (source_)
+                                + "  hist " + juce::String ((int) history_.size())
+                                + "  value " + juce::String ((int) history_.size() == kHistory
+                                                                 ? sampleAt (kHistory - 1)
+                                                                 : -1.0f, 4)
+                                + "  live " + juce::String (live_ ? 1 : 0)
+                                + "  idle " + juce::String (idleTicks_));
         }
 
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
-            if (values_.size() < 2 || r.getWidth() < 4.0f || r.getHeight() < 6.0f)
+            if (r.getWidth() < 4.0f || r.getHeight() < 6.0f)
                 return;
 
-            const int n = (int) values_.size();
-            auto xAt = [&] (int i) { return r.getX() + r.getWidth() * (float) i / (float) (n - 1); };
-            auto yAt = [&] (float v) { return r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, v); };
+            // 0 at the bottom edge, 1 at the top: the engine's own range for this
+            // modulator (random_lfo.cpp:160 maps its output the same way), and the
+            // range the legend was always drawn in.
+            auto yAt = [&] (float v)
+            {
+                return r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, v);
+            };
 
-            juce::Path p;
-            p.startNewSubPath (xAt (0), yAt (values_[0]));
-            for (int i = 1; i < n; ++i)
-                p.lineTo (xAt (i), yAt (values_[(size_t) i]));
+            // A source with no style has no ghost to sit the trace on, and before
+            // the first note it has no trace either - so without this the tile
+            // would be an empty rectangle, which reads as a view that failed to
+            // draw rather than as a reading that has not arrived. It gets the same
+            // neutral centre line the envelope and LFO tiles keep: the body
+            // colour, not the accent, so it is a grid mark and never a value.
+            if (! hasStyle())
+            {
+                g.setColour (osui::kBody.withAlpha (0.35f));
+                g.drawHorizontalLine ((int) r.getCentreY(), r.getX(), r.getRight());
+            }
 
-            g.setColour (accent_.base.withAlpha (0.22f));
-            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved));
-            g.setColour (accent_.base);
-            g.strokePath (p, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
+            // ---- the style's own shape, as a ghost --------------------------
+            if (legend_.size() > 1)
+            {
+                const int n = (int) legend_.size();
+                juce::Path ghost;
+                for (int i = 0; i < n; ++i)
+                {
+                    const juce::Point<float> at (r.getX() + r.getWidth() * (float) i / (float) (n - 1),
+                                                 yAt (legend_[(size_t) i]));
+                    if (i == 0) ghost.startNewSubPath (at);
+                    else        ghost.lineTo (at);
+                }
+
+                // One thin pass, not the two-stroke headline it used to be: the
+                // ghost's job is now to be recognised *underneath* the trace, and
+                // anything heavier competes with the thing being measured.
+                g.setColour (accent_.base.withAlpha (0.16f));
+                g.strokePath (ghost, juce::PathStrokeType (1.0f));
+            }
+
+            if ((int) history_.size() != kHistory)
+                return;
+
+            // ---- the trace, oldest first ------------------------------------
+            //
+            // Brightness is age: the newest sample is the playhead and the history
+            // fades behind it. That is the statement the sample page's trail makes
+            // about the last second of playback, said about the last few seconds of
+            // a value instead - which is what a sweep shadow *is* on a display whose
+            // x axis is already time. Drawn in runs rather than as one stroked path
+            // because the alpha has to change along it, and a single stroke has a
+            // single colour.
+            const float dim = live_ ? 1.0f
+                                    : 1.0f + (kIdleDim - 1.0f) * (float) idleTicks_
+                                                 / (float) kIdleTicks;
+            const float step = r.getWidth() / (float) (kHistory - 1);
+            constexpr int kPerRun = kHistory / kRuns;
+
+            for (int run = 0; run < kRuns; ++run)
+            {
+                const int j0 = run * kPerRun;
+                const int j1 = (run + 1 == kRuns) ? kHistory - 1 : j0 + kPerRun;
+
+                juce::Path seg;
+                for (int j = j0; j <= j1; ++j)
+                {
+                    const juce::Point<float> at (r.getX() + step * (float) j, yAt (sampleAt (j)));
+                    if (j == j0) seg.startNewSubPath (at);
+                    else         seg.lineTo (at);
+                }
+
+                const float age = (float) j1 / (float) (kHistory - 1);
+                g.setColour (accent_.base.withAlpha ((kOldestAlpha
+                                                      + (1.0f - kOldestAlpha) * age) * dim));
+                g.strokePath (seg, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+            }
+
+            // Where the trace is being written, so "now" is something you can see
+            // rather than something you infer from which end is brighter. Held a
+            // dot's radius inside the right edge: the newest sample *is* the right
+            // edge, and a marker drawn half outside it reads as a clipping bug
+            // rather than as a marker.
+            const juce::Point<float> now (r.getRight() - 4.0f, yAt (sampleAt (kHistory - 1)));
+            g.setColour (osui::kTextBg);
+            g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre (now));
+            g.setColour (accent_.base.withAlpha (dim));
+            g.fillEllipse (juce::Rectangle<float> (4.5f, 4.5f).withCentre (now));
         }
 
     private:
@@ -5294,63 +6254,35 @@ namespace osui
             return out;
         }
 
+        // Index `j` counts from the oldest sample, so the drawing never has to
+        // know where the ring's write head is - the offset is unwrapped here.
+        float sampleAt (int j) const
+        {
+            return history_[(size_t) ((head_ + j) % kHistory)];
+        }
+
+        // Six seconds at the editor's 30Hz tick - long enough to see a slow
+        // Perlin wander turn over, short enough that a step change is still
+        // visible as a step rather than as a slope.
+        static constexpr int kHistory = 180;
+        static constexpr int kRuns = 36;            // kHistory / kRuns = 5 samples a run
+        static constexpr int kIdleTicks = 18;       // ~0.6s of cooling before it holds
+        static constexpr float kIdleDim = 0.40f;    // how far it cools
+        static constexpr float kOldestAlpha = 0.16f;
+
+        // Whether this source has a style parameter to read and a shape to
+        // preview. False only for the bare "random", which has neither.
+        bool hasStyle() const { return ! param_.empty(); }
+
+        int randomNumber_ = 1;
+        std::string source_;
         std::string param_;
         int style_ = -1;
-        std::vector<float> values_;
-    };
-
-    // ========================================================================
-    //  Macro.
-    //  A macro has no shape and no curve: its whole content is one value. So
-    //  the picture is that value, which is also the one piece of live feedback
-    //  worth having on a macro - a macro that is at 100% and driving six things
-    //  is a fact you want to see without selecting it.
-    // ========================================================================
-    class MacroBarView : public EngineView
-    {
-    public:
-        MacroBarView (ErraSynthAudioProcessor& p, int macroNumber)
-            : EngineView (p, kAccentVoice),
-              param_ ("macro_control_" + std::to_string (macroNumber)),
-              number_ (macroNumber)
-        {
-            setTooltip ("Turn it below; drag the tile to connect it");
-            syncFromEngine();
-        }
-
-        void syncFromEngine() override
-        {
-            const float value = juce::jlimit (0.0f, 1.0f, engineRawValue (proc_, param_));
-            if (std::abs (value - value_) < 0.002f)
-                return;
-            value_ = value;
-            setCaption ("MACRO " + juce::String (number_) + "   "
-                        + juce::String (juce::roundToInt (value * 100.0f)) + "%");
-            repaint();
-        }
-
-    protected:
-        void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
-        {
-            if (r.getHeight() < 6.0f)
-                return;
-
-            auto bar = r.reduced (r.getWidth() * 0.28f, 2.0f);
-            g.setColour (osui::kBody.withAlpha (0.35f));
-            g.fillRoundedRectangle (bar, 3.0f);
-
-            auto filled = bar.withHeight (bar.getHeight() * value_).withY (bar.getBottom()
-                                                                    - bar.getHeight() * value_);
-            g.setColour (accent_.base.withAlpha (0.85f));
-            g.fillRoundedRectangle (filled, 3.0f);
-            g.setColour (accent_.base.withAlpha (0.6f));
-            g.drawRoundedRectangle (bar, 3.0f, 1.0f);
-        }
-
-    private:
-        std::string param_;
-        int number_;
-        float value_ = -1.0f;
+        std::vector<float> legend_;
+        std::vector<float> history_;   // ring: head_ is the oldest, head_ - 1 the newest
+        int head_ = 0;
+        bool live_ = false;
+        int idleTicks_ = kIdleTicks;
     };
 
     // ========================================================================
@@ -6414,7 +7346,7 @@ namespace osui
             if (topInset_ > 0)
             {
                 bar_.setBounds (r.removeFromTop (kBarH));
-                r.removeFromTop (2);
+                r.removeFromTop (osui::metrics::kGapHair);
             }
             if (captionVisible_)
                 r.removeFromTop ((int) kCaptionH);
@@ -7762,7 +8694,7 @@ namespace osui
             // The band's name, top left, the way the shaper names its type - three
             // identical panels have to say which is which.
             g.setColour ((live ? accent_.tip : osui::kOffText).withAlpha (0.90f));
-            g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
+            g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
             g.drawText (name, r.reduced (3.0f, 0.0f), juce::Justification::topLeft, false);
         }
 

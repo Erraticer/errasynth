@@ -277,7 +277,8 @@ namespace osui
 
         void resized() override
         {
-            auto r = getLocalBounds().reduced (kPagePadX, kPagePadY);
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                               osui::metrics::kPageEdgeY);
 
             auto bar = r.removeFromTop (kBarH);
             r.removeFromTop (kGap);
@@ -288,29 +289,29 @@ namespace osui
             auto b = bar.reduced (4, 4);
 
             rec_.setBounds (b.removeFromLeft (kRecW));
-            b.removeFromLeft (6);
+            b.removeFromLeft (osui::metrics::kGapRow);
 
             srcOut_.setBounds (b.removeFromLeft (kSrcW));
-            b.removeFromLeft (3);
+            b.removeFromLeft (osui::metrics::kGapChip);
             srcIn_.setBounds (b.removeFromLeft (kSrcW));
-            b.removeFromLeft (14);
+            b.removeFromLeft (osui::metrics::kGapBand);
 
             lim3_.setBounds (b.removeFromLeft (kLimW));
-            b.removeFromLeft (3);
+            b.removeFromLeft (osui::metrics::kGapChip);
             lim5_.setBounds (b.removeFromLeft (kLimW));
-            b.removeFromLeft (3);
+            b.removeFromLeft (osui::metrics::kGapChip);
             lim10_.setBounds (b.removeFromLeft (kLimW));
-            b.removeFromLeft (14);
+            b.removeFromLeft (osui::metrics::kGapBand);
 
             led_ = b.removeFromLeft (18).withSizeKeepingCentre (9, 9).toFloat();
-            b.removeFromLeft (2);
+            b.removeFromLeft (osui::metrics::kGapHair);
 
             // The right-hand exit is placed before the readout so the readout
             // absorbs whatever is left rather than the button being squeezed -
             // the button is the one thing on the row that must not come out
             // shorter than its own label.
             toSample_.setBounds (b.removeFromRight (kSendW));
-            b.removeFromRight (8);
+            b.removeFromRight (osui::metrics::kGapGroup);
             readout_.setBounds (b);
         }
 
@@ -319,8 +320,6 @@ namespace osui
         // 40 + 6 + 22 + 6 = 74, leaving the editor 225 - which is above
         // SampleView's own 150px floor for switching its eight grips on, so the
         // take is editable rather than merely drawn.
-        static constexpr int kPagePadX = 8;
-        static constexpr int kPagePadY = 6;
         static constexpr int kBarH     = 40;
         static constexpr int kGap      = 6;
         static constexpr int kInfoH    = 22;
@@ -333,7 +332,9 @@ namespace osui
 
         juce::Rectangle<int> barArea() const
         {
-            return getLocalBounds().reduced (kPagePadX, kPagePadY).removeFromTop (kBarH);
+            return getLocalBounds()
+                       .reduced (osui::metrics::kPageEdgeX, osui::metrics::kPageEdgeY)
+                       .removeFromTop (kBarH);
         }
 
         void setSource (RecordSource s)

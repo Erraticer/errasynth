@@ -223,6 +223,31 @@ namespace osui
                 repaint();
             }
 
+            // Draw each tab as a half of one strip: the lamp the name-strip
+            // switch next door draws (ControlSwitch::paintLamp, at the same
+            // size and the same offset from the left edge), then the label
+            // centred in that half.
+            //
+            // This is the merged FILTER column's header. FILTER 1 and FILTER 2
+            // are two modules of one kind, so that header is the oscillator's
+            // name row twice over - a lamp and a name - and the two names have
+            // to sit in the one row the column pays for. The pill language the
+            // strip used before put each dot on the *right* of a rounded box
+            // and read as a segmented control, which is what the column's own
+            // TYPE | FORMANT row already is; one page cannot say "either/or"
+            // with two different widgets.
+            //
+            // Off by default, so the group selector and any in-column tabs keep
+            // the language they had.
+            void setLampDots (bool on)
+            {
+                if (on == lamps_)
+                    return;
+                lamps_ = on;
+                resized();
+                repaint();
+            }
+
             void setActive (int index)
             {
                 // Groups-as-content mode: the one thing on this strip is the
@@ -452,6 +477,93 @@ namespace osui
                     return;
                 }
 
+                // Lamp-dot header (the merged FILTER column): two halves, each
+                // a block with a lamp at its left end and a label centred in
+                // what the lamp leaves. The two blocks sit edge to edge and
+                // together they ARE the row - there is no gutter between them
+                // and none around them.
+                //
+                // That is the shape the oscillators' name row has: one bar per
+                // column, spanning it. This header answers the same question
+                // ("which instance of this module am I on") about a column that
+                // holds two of them, so it is the same bar, cut in two. Which
+                // half you are editing is said by the block: the chosen one is
+                // the raised accent block every other chosen thing on the page
+                // draws, the other is the row's own surface, recessed.
+                if (lamps_ && ! hasGroups())
+                {
+                    const auto rects = tabRects();
+                    const int d = juce::jmin (15, getHeight() - 6);
+                    const juce::Font f = osui::labelFont (10.0f);
+                    for (int i = 0; i < (int) rects.size(); ++i)
+                    {
+                        const auto row = rects[(size_t) i];
+                        const bool lit = i == active_;
+
+                        // Drawn at tabRects()' own rectangle, so the block and
+                        // the press that answers it are the same area. They
+                        // were not: the block used to be only as wide as the
+                        // label - about 86 of the half's 132 - and only the
+                        // chosen half had one, so most of the header was a
+                        // press that selected with nothing drawn to say so, and
+                        // the 4px bands top and bottom answered nothing at all.
+                        const auto body = row.toFloat().reduced (0.5f, 0.5f);
+                        const float pill = body.getHeight() * 0.5f;
+
+                        if (lit)
+                        {
+                            if (neu::on())
+                                neu::raised (g, body, pill, accent_.withAlpha (0.22f), 0.6f);
+                            else
+                            {
+                                g.setColour (accent_.withAlpha (0.22f));
+                                g.fillRoundedRectangle (body, pill);
+                                g.setColour (accent_.withAlpha (0.80f));
+                                g.drawRoundedRectangle (body, pill, 1.0f);
+                            }
+                        }
+                        else
+                        {
+                            // The half that is not in use still has to look
+                            // like the other end of the same bar rather than
+                            // like a hole where a block would go - a row with
+                            // one block and one blank reads as a button, not
+                            // as a choice - so it keeps the row's surface and
+                            // is cut in rather than left out.
+                            if (neu::on())
+                                neu::inset (g, body, pill, osui::kWidgetBg, 0.35f);
+                            else
+                            {
+                                g.setColour (osui::kWidgetBg);
+                                g.fillRoundedRectangle (body, pill);
+                            }
+                        }
+
+                        // The lamp, INSIDE the block and at its left end: same
+                        // size and same offset the name strip gives its own
+                        // switch (layoutStrip): d = jmin(15, rowH - 6) at x + 2,
+                        // centred vertically. It is this half's power, so it
+                        // belongs to the half rather than floating beside it -
+                        // the block stopping short of the lamp is what made the
+                        // pair read as a button and a dot instead of as one
+                        // control.
+                        const auto lamp = juce::Rectangle<int> (d, d).withCentre (
+                            { row.getX() + 2 + d / 2, row.getCentreY() });
+                        ControlSwitch::paintLamp (g, lamp.toFloat(), on_[(size_t) i],
+                                                  accent_, i == hover_);
+
+                        // The label, centred in what the lamp has left of the
+                        // half - the same inset the name chip next door gives
+                        // its own text, so the two rows read as the same
+                        // widget.
+                        const auto textRow = row.withTrimmedLeft (2 + d + 3);
+                        g.setColour (lit ? osui::kHeadingText : osui::kBodyText);
+                        g.setFont (f);
+                        g.drawText (tabs_[i], textRow, juce::Justification::centred, true);
+                    }
+                    return;
+                }
+
                 // Laid out left to right at each tab's own width; whatever is
                 // left over stays empty. tabRects() is the single source of
                 // truth so paint and hit-testing cannot drift apart. With a
@@ -663,6 +775,29 @@ namespace osui
 
         public:
 
+            // Hover only means something where the lamps are drawn - they light
+            // up under the pointer the way the switch on the name strip does.
+            // The other modes draw nothing that changes, so the tracking is off
+            // rather than a repaint per mouse move.
+            void mouseMove (const juce::MouseEvent& e) override
+            {
+                if (! lamps_)
+                    return;
+                const int i = hit (e);
+                if (i == hover_)
+                    return;
+                hover_ = i;
+                repaint();
+            }
+
+            void mouseExit (const juce::MouseEvent&) override
+            {
+                if (hover_ < 0)
+                    return;
+                hover_ = -1;
+                repaint();
+            }
+
             void mouseUp (const juce::MouseEvent& e) override
             {
                 // Groups-as-content mode: the whole strip is the group line, so
@@ -715,6 +850,28 @@ namespace osui
                 const int i = hit (e);
                 if (i < 0)
                     return;
+
+                // The lamp-dot header wires the same two jobs the name strip
+                // does: the lamp switches that module in and out, the rest of
+                // the half picks it for editing. The lamp's square is the hit
+                // area, exactly as it is next door.
+                if (lamps_ && ! hasGroups())
+                {
+                    const auto row = tabRects()[(size_t) i];
+                    const int d = juce::jmin (15, getHeight() - 6);
+                    if (juce::Rectangle<int> (d, d).withCentre (
+                            { row.getX() + 2 + d / 2, row.getCentreY() })
+                            .contains (e.getPosition()))
+                    {
+                        if (onToggle)
+                            onToggle (i);
+                        return;
+                    }
+                    if (onSelect)
+                        onSelect (i);
+                    return;
+                }
+
                 // The dot sits in the last ~16px of the tab: that square is the
                 // switch, the rest of the tab selects. With the dots off there
                 // is no switch to reach and the whole tab selects.
@@ -747,6 +904,47 @@ namespace osui
                 std::vector<juce::Rectangle<int>> out;
                 out.reserve ((size_t) tabs_.size());
                 const int total = getWidth();
+
+                // The lamp-dot header: one strip cut in half. The halves abut
+                // - no gap and no divider - so the pair reads as one row of the
+                // column rather than as two controls standing side by side.
+                // The last half takes the remainder, so the two always cover
+                // the full width whatever it divides into.
+                if (lamps_ && ! hasGroups())
+                {
+                    const int n = juce::jmax (1, (int) tabs_.size());
+
+                    // The whole strip, not the label row.
+                    //
+                    // This arithmetic used to be `jmin(getHeight(), kTabStripH
+                    // - kGroupLineH - kTabGap)` with the band centred, which is
+                    // 16 of the strip's 24 - so the 4px above and the 4px below
+                    // belonged to no rectangle at all. `hit()` therefore found
+                    // nothing there and mouseUp returned without doing
+                    // anything: a press on the header that neither switched nor
+                    // selected, in a band you cannot see and so cannot avoid.
+                    // Measured 2026-10-11 (skills 6.x, the probe reports the
+                    // strip as 132x24 in a 24px row).
+                    //
+                    // A lamp-dot header has no group line to leave room for -
+                    // the branch is `! hasGroups()` - so the half IS the strip,
+                    // and the two halves IS the row: every pixel of the header
+                    // is one of the two targets or the other. The blocks in
+                    // paint() are drawn at this same rectangle, so what looks
+                    // pressable and what answers are now the same area.
+                    const int h = getHeight();
+                    const int y = 0;
+                    for (int i = 0; i < (int) tabs_.size(); ++i)
+                    {
+                        const int x0 = total * i / n;
+                        const int x1 = (i + 1 == (int) tabs_.size())
+                                           ? total
+                                           : total * (i + 1) / n;
+                        out.push_back ({ x0, y, juce::jmax (0, x1 - x0), h });
+                    }
+                    return out;
+                }
+
                 // The tab body is the LABEL row, not the whole strip. A strip
                 // with a group line spends its bottom kGroupLineH on the
                 // segments and the gap above them, so the pills have to stop
@@ -789,6 +987,13 @@ namespace osui
             std::vector<bool> on_;
             int active_ = 0;
             bool dotsVisible_ = true;
+
+            // Drawn as halves of one strip, each a lamp plus a centred label.
+            // See setLampDots(). Off means the pill-and-dot language.
+            bool lamps_ = false;
+            // Which half the pointer is over, or -1. Only tracked when lamps_
+            // is on; it feeds paintLamp's `hot`.
+            int hover_ = -1;
 
             // The second line. Empty means the strip is a single row, which is
             // every column with one group.
@@ -855,6 +1060,14 @@ namespace osui
                     accent_.base, tabLabels (spec_));
                 tabs_->onSelect = [this] (int i) { selectTab (i); };
                 tabs_->onToggle = [this] (int i) { toggleTab (i); };
+
+                // FILTER 1 and FILTER 2 are two modules of one kind, not two
+                // views of one, so this header is the oscillator's name row
+                // twice over: a lamp and a centred name in each half of it.
+                // The pill-with-a-dot-on-the-right language it used before made
+                // the row read as a segmented control - which is what this
+                // column's TYPE | FORMANT row below the picture already is.
+                tabs_->setLampDots (true);
                 addAndMakeVisible (*tabs_);
             }            else if (! spec_.onParam.empty() && hasEngineControl (proc_, spec_.onParam))
             {
@@ -1004,7 +1217,11 @@ namespace osui
 
         void resized() override
         {
-            auto r = getLocalBounds().reduced (2, 1);
+            // Vertical stays 1, not kPageEdgeY: this column's height is fixed by
+            // the train, so a vertical inset comes straight off the picture - and
+            // the picture is the thing this page exists for. The horizontal inset
+            // is the one that was reading as "content touching the edge".
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX, 1);
 
             // The header the train owns: the name strip's line, then the strip
             // that tells you what this column is showing.
@@ -1344,7 +1561,7 @@ namespace osui
             g.drawHorizontalLine ((int) line.getY(), line.getX(), line.getX() + 3.0f);
             g.drawHorizontalLine ((int) line.getY(), line.getRight() - 3.0f, line.getRight());
 
-            g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
+            g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
             g.drawText (kBracketCaption, line, juce::Justification::centred, false);
         }
 
@@ -1535,6 +1752,12 @@ namespace osui
             applyAlpha();
             selectedGroup_ = firstNonEmptyGroup();
             refreshChips();
+            // The rows were just rebuilt, so every rectangle publishDests()
+            // wrote for this column belongs to a component that no longer
+            // exists. Letting a reader keep those is the same stale-geometry
+            // bug selectGroup() invalidates for, only worse: here they point at
+            // freed memory rather than at the wrong parameter.
+            invalidateDests();
             syncTabState();
             if (view_ != nullptr)
                 if (auto* fr = dynamic_cast<FilterResponseView*> (view_.get()))
@@ -2155,12 +2378,31 @@ namespace osui
         // rows are the same height for that reason: they were 46 and 38 once,
         // and the 8px between them was the difference between a row that had the
         // collar gesture and one that did not.
-        static constexpr int kTrainPrimaryH = 34;
-        static constexpr int kTrainSecondaryH = 34;
+        //
+        // 34 -> 49 (2026-10-12). The column is a fixed 309 and the stack under
+        // the picture is the only part of it that can move, so every pixel the
+        // group strip gave back landed here: kTrainGroupH fell 34 -> 22 and
+        // these two rows took all twelve of it, plus the 18 the column had been
+        // leaving unused at its bottom. 49 - 11 = 38 is what the dial gets, and
+        // it is the first time the dial has been off the collar's floor
+        // (moddrag::kCollarMinDialSize asks for 22): the modulation ring had
+        // about 2px of band at 23 and has 17 at 38, which is the measurement
+        // that says this change bought a gesture and not just a bigger circle.
+        static constexpr int kTrainPrimaryH = 49;
+        static constexpr int kTrainSecondaryH = 49;
         // What kTrainSecondaryH measured when kPictureMaxH was set. The picture
         // gives back the difference, on the columns that carry the row - see
         // resized() for why it is the picture that pays.
-        static constexpr int kTrainSecondaryBaseH = 38;
+        //
+        // Re-baselined with the row, and it has to be: left at 38 it would have
+        // charged the picture 11 of the 12 the strip gave up, so the dials would
+        // have grown by a smaller wave box - the trade the page has been making
+        // since the row grew the first time. This time the room came from the
+        // strip and the spare and the picture was not asked for anything, and
+        // the baseline is how that is stated: paid comes out 0, and
+        // 30 + 131 + 3 + 16 + 3 + 22 + 3 + 49 + 3 + 49 is 309 exactly - the
+        // column is full with nothing left over for the first time.
+        static constexpr int kTrainSecondaryBaseH = 49;
         // The strip band: the filter's routing chips on the column that has
         // them, empty on the ones that do not.
         //
@@ -2198,9 +2440,30 @@ namespace osui
         // this one line, under the picture, in the place where the picture's own
         // furniture used to be. The columns that have no second axis still
         // reserve the row and draw nothing, so the knobs below stay level across
-        // the whole train. It matches PairTabs' strip height so the row and the
-        // widget agree by construction.
-        static constexpr int kTrainGroupH = 34;
+        // the whole train.
+        //
+        // 34 -> 22 (2026-10-12). The row was paying for two lines it no longer
+        // draws. 34 comes from the days when a strip carried a group line under
+        // its label row - label 16 + gap 4 + line 14 - but that is the
+        // hasGroups() path, and every group strip in the train now sets
+        // groupsExternal(true) instead, which makes hasGroups() false and lets
+        // PairTabs::preferredHeight() state what it really wants: kGroupLineH,
+        // 14. The widget was never asking for the other 20.
+        //
+        // What actually fills the row is one paintGroups() track, and that is
+        // drawn from the rectangle it is handed (corner radius half its height,
+        // segments as tall as the row, one 10pt string centred in each), so the
+        // row's height IS the track's height and there is nothing inside it that
+        // needs 34. 22 is the 14 a 10pt string wants plus 4 of air above and
+        // below, and the guard in paintGroups is only `height < 6`.
+        //
+        // The height is zero-sum, which is what makes this worth doing: the
+        // column is a fixed 309. The rows under this one grew by 15 each, so 30
+        // in all, and the books balance as 12 (this row) + 18 (the strip the
+        // column had been leaving empty at its bottom) = 30. What that costs is
+        // the bottom margin - there is none left - and the picture is not
+        // touched: it keeps its 131.
+        static constexpr int kTrainGroupH = 22;
         // No kTrainTabH here: a strip's height belongs to whoever lays it out -
         // the page for the name row's tabs, this class for the group row. This
         // class used to carry a second, unused copy at 22, which read as "the
@@ -2369,7 +2632,7 @@ namespace osui
 
         void resized() override
         {
-            auto r = getLocalBounds().reduced (3, 0);
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX, 0);
 
             // The name row, as one rectangle at the top.
             //
@@ -2397,7 +2660,7 @@ namespace osui
             // that room, and they have to start at the same y the name chips
             // in layoutStrip() are placed against, or the two coordinate
             // systems disagree by the height of the header.
-            auto colArea = getLocalBounds().reduced (3, 0);
+            auto colArea = getLocalBounds().reduced (osui::metrics::kPageEdgeX, 0);
 
             // The sketch's widths, with any leftover pixel spread over the
             // widest columns rather than left as a ragged gap on the right.
@@ -2567,7 +2830,7 @@ namespace osui
             for (int w : widths_)
                 widthsTotal += w;
             const int gapTotal = ((int) columns_.size() - 1) * kTrainGap;
-            auto r = getLocalBounds().reduced (3, 0);
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX, 0);
             const int slack = juce::jmax (0, r.getWidth() - gapTotal - widthsTotal);
             return wideCount() > 0 ? slack / wideCount() : 0;
         }

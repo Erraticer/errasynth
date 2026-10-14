@@ -331,6 +331,33 @@ class Client:
         """Write the live state to a file; the extension picks the format."""
         return self.call(cmd="save", path=path)
 
+    def diagnostics(self, action: str = "plan", save_to: str | None = None,
+                    options: dict | None = None) -> dict:
+        """The SETUP page's SAVE BUNDLE, reachable without a hand to click it.
+
+        action="plan" lists every entry a bundle would carry and writes nothing -
+        not even the log rotation, which comes back as a number instead of being
+        done.  action="collect" writes the zip to `save_to`, which may be a
+        folder or a file name (a folder gets
+        ErraSynth-diagnostics-<commit>-<stamp>.zip inside it).  action="open"
+        reveals the log folder.
+
+        `options` is the checkbox panel by another name: logsPerFamily,
+        includeImportTrace, includeSettings, redactSecrets, includeInstanceCards
+        and importTraceTailKb.  The defaults are the ones the UI ships with -
+        redaction on, ten traces per family, nothing else.
+
+        The list a plan returns and the archive a collect writes both come from
+        the same collector inside the plugin, so they cannot describe different
+        bundles.
+        """
+        request: dict = {"cmd": "diagnostics", "action": action}
+        if save_to:
+            request["saveTo"] = save_to
+        if options:
+            request["options"] = options
+        return self.call(**request)
+
     def analyze(self, path: str | None = None, seconds: float = 2.0, note: int = 60,
                 velocity: float = 0.8) -> dict:
         """Offline-render the loaded preset and return its acoustic fingerprint.

@@ -18,6 +18,7 @@
 #include "wavetable_component.h"
 #include "wavetable_component_factory.h"
 #include "wavetable_keyframe.h"
+#include "synth_constants.h"          // vital::kNumOscillatorWaveFrames - the frame axis
 #include "wave_source.h"             // WaveSource / WaveSourceKeyframe - the first editable picture
 
 // ============================================================================
@@ -206,6 +207,44 @@ namespace osui
         static constexpr int kGridCells   = kGridCols * kGridRows;
         static constexpr int kNumBars     = 64;   // bins aggregated into one bar
         static constexpr int kThumbPoints = 13;
+
+        // The frame axis is 257 positions wide - vital::kNumOscillatorWaveFrames,
+        // the same axis Vital's own organizer draws. A cell names a position by a
+        // FIXED mapping (positionForCell), not one scaled to however many frames
+        // the table happens to hold.
+        //
+        // That distinction is the whole point of the keyframe layer. A double
+        // click has to be able to say "put a keyframe HERE", and with a scaled
+        // mapping the same cell means a different position before and after the
+        // click that created one: a one-frame table maps all eighty cells onto
+        // frame 0, so a "create" there could only ever produce the frame that
+        // already exists, and the table could only grow one frame per click no
+        // matter which cell was aimed at. Fixed positions make the grid a
+        // coordinate system the user can point into; the table's length is
+        // content inside it.
+        //
+        // It is what Vital does: WavetableOrganizer::resized() sets
+        // frame_width_ = width / (max_frames_ - 1) once, and the handles, the
+        // playhead and the hit test all read that one scale.
+        static constexpr int kMaxFrames = vital::kNumOscillatorWaveFrames;
+
+        // The two spectrum panels. The measurements live here rather than in
+        // paintSpectrum() because the editor reads all of them backwards - a drag
+        // has to know what height means and where bar i starts - and two copies
+        // of "the bars start 10px in" is how a picture and its own hit-testing
+        // drift apart.
+        static constexpr int kSpectrumBins = (int) vital::WaveFrame::kWaveformSize / 2;
+        static constexpr float kSpectrumPadX = 10.0f;
+        static constexpr float kSpectrumAmpH = 40.0f;      // full-scale bar height
+        static constexpr float kSpectrumPhaseH = 26.0f;    // full-scale tick height
+        static constexpr float kSpectrumBarGap = 4.6f;     // gap between bars
+        // The amplitude axis: a peak-hold magnitude in dB, tilted 3 dB/octave so
+        // the top octaves are not a flat line of stubs. barToAmplitude() undoes
+        // exactly this, and it has to stay undone in step with these numbers.
+        static constexpr float kSpectrumMinDb = -30.0f;
+        static constexpr float kSpectrumMaxDb = 50.0f;
+        static constexpr float kSpectrumDbRange = kSpectrumMaxDb - kSpectrumMinDb;
+        static constexpr float kSpectrumDbPerOctave = 3.0f;
         static constexpr int kRowH        = 22;
         static constexpr int kCellGap     = 2;
 
@@ -263,34 +302,49 @@ namespace osui
             const int row = rowAt (p);
             const int cell = cellAt (p);
 
+            // Which bar of which spectrum the pointer is over, or -1. The panels
+            // are editors now, so the hover has to be tracked for the same reason
+            // the list row and the frame cell are: the picture has to say what a
+            // press would land on before the press happens.
+            const bool drawable = editKeyframe() != nullptr;
+            const int barPanel = ! drawable ? -1
+                               : (ampR_.contains (p) ? 0 : (phaseR_.contains (p) ? 1 : -1));
+            const int bar = barPanel < 0 ? -1 : barAt (barPanel == 0 ? ampR_ : phaseR_, p.x);
+
             if (close != hoverClose_ || seg != hoverSeg_
-                || row != hoverRow_ || cell != hoverCell_)
+                || row != hoverRow_ || cell != hoverCell_
+                || barPanel != barHoverPanel_ || bar != barHover_)
             {
                 hoverClose_ = close;
                 hoverSeg_ = seg;
                 hoverRow_ = row;
                 hoverCell_ = cell;
+                barHoverPanel_ = barPanel;
+                barHover_ = bar;
                 repaint();
             }
 
             // A canvas that can be drawn on says so with the cursor, the way a
-            // text field does - and this plot is the only region on the page
-            // whose cursor is not the generic hand.
-            setMouseCursor (plotR_.contains (p) && editKeyframe() != nullptr
+            // text field does - and the plot and the two spectra are the regions
+            // on the page whose cursor is not the generic hand.
+            setMouseCursor (plotR_.contains (p) && drawable
                             ? juce::MouseCursor::CrosshairCursor
-                            : (close || seg >= 0 || row >= 0 || cell >= 0
+                            : (close || seg >= 0 || row >= 0 || cell >= 0 || barPanel >= 0
                                    ? juce::MouseCursor::PointingHandCursor
                                    : juce::MouseCursor::NormalCursor));
         }
 
         void mouseExit (const juce::MouseEvent&) override
         {
-            if (hoverClose_ || hoverSeg_ >= 0 || hoverRow_ >= 0 || hoverCell_ >= 0)
+            if (hoverClose_ || hoverSeg_ >= 0 || hoverRow_ >= 0 || hoverCell_ >= 0
+                || barHoverPanel_ >= 0)
             {
                 hoverClose_ = false;
                 hoverSeg_ = -1;
                 hoverRow_ = -1;
                 hoverCell_ = -1;
+                barHoverPanel_ = -1;
+                barHover_ = -1;
                 repaint();
             }
         }
@@ -341,6 +395,30 @@ namespace osui
                 return;
             }
 
+            // The two spectra, which are editors as well as read-outs. A press
+            // sets the bar under the pointer straight away, so a single click is
+            // one bar rather than a gesture that needs a drag to do anything - the
+            // same rule the canvas above follows.
+            if (editKeyframe() != nullptr && (ampR_.contains (p) || phaseR_.contains (p)))
+            {
+                const bool phase = phaseR_.contains (p);
+                const auto panel = phase ? phaseR_ : ampR_;
+
+                if (e.mods.isPopupMenu())
+                {
+                    barHover_ = barAt (panel, p.x);
+                    barHoverPanel_ = phase ? 1 : 0;
+                    showSpectrumMenu (phase);
+                    return;
+                }
+
+                barDragPanel_ = phase ? 1 : 0;
+                barDragIndex_ = barAt (panel, p.x);
+                barDragValue_ = barValueAt (panel, p.y, phase);
+                paintSpectrumTo (phase, barDragIndex_, barDragIndex_, barDragValue_, barDragValue_);
+                return;
+            }
+
             if (listR_.contains (p))
             {
                 if (const int row = rowAt (p); row >= 0)
@@ -356,9 +434,33 @@ namespace osui
 
             if (gridR_.contains (p))
             {
-                if (const int cell = cellAt (p); cell >= 0)
-                    applyCell (cell);
+                const int cell = cellAt (p);
+                if (cell < 0)
+                    return;
+
+                if (e.mods.isPopupMenu())
+                {
+                    showFrameMenu (cell);
+                    return;
+                }
+
+                applyCell (cell);
             }
+        }
+
+        // A double click on a cell is the keyframe layer: create at that position,
+        // or remove the keyframe already there. It runs after mouseDown, so the
+        // single click has already moved the frame onto the cell - which is the
+        // right order, because the frame the user is looking at when they aim is
+        // the one the create should land next to.
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            const auto p = e.getPosition();
+            if (! gridR_.contains (p))
+                return;
+
+            if (const int cell = cellAt (p); cell >= 0)
+                toggleKeyframeAtCell (cell);
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
@@ -366,6 +468,27 @@ namespace osui
             if (draggingSlider_)
             {
                 applySlider (e.getPosition().y);
+                return;
+            }
+
+            // A spectrum drag, tracking the pointer exactly as the canvas does:
+            // each event fills the span between the last sampled bar and this one,
+            // so a fast sweep lands a ramp instead of a dotted row of bars.
+            if (barDragPanel_ >= 0 && editKeyframe() != nullptr)
+            {
+                const bool phase = barDragPanel_ == 1;
+                const auto panel = phase ? phaseR_ : ampR_;
+                const auto p = e.getPosition();
+                const int index = barAt (panel, p.x);
+                const float value = barValueAt (panel, p.y, phase);
+
+                if (index != barDragIndex_)
+                {
+                    paintSpectrumTo (phase, barDragIndex_, index, barDragValue_, value);
+                    barDragIndex_ = index;
+                }
+
+                barDragValue_ = value;
                 return;
             }
 
@@ -395,6 +518,26 @@ namespace osui
         void mouseUp (const juce::MouseEvent&) override
         {
             draggingSlider_ = false;
+
+            if (barDragPanel_ >= 0)
+            {
+                barDragPanel_ = -1;
+                barDragIndex_ = -1;
+
+                // The whole table now, the way the canvas's release does it: an
+                // oscillator can be reading any frame, so a release is the point
+                // at which the edit has to be true everywhere.
+                if (auto* creator = proc_.engine().getWavetableCreator (osc_); creator != nullptr)
+                    creator->render();
+
+                // Deliberately NOT shownFrame_ = -1: that hands the picture back
+                // to syncFromEngine(), which would re-derive the bars from the
+                // engine and undo the shape the hand just drew. See
+                // applyBarsToFrame.
+                refreshFramePreview (false);
+                published_.clear();    // and republish, so a probe sees the curve
+                repaint();
+            }
 
             if (paintIndex_ >= 0)
             {
@@ -453,12 +596,35 @@ namespace osui
             // the table itself is untouched. Without it here the line would sit
             // stale at the old frame's answer - and a trace that reports the
             // engine's answer has to stop reporting the previous one.
+            //
+            // The samples are part of it too, and for the same reason one step
+            // further in: a drag on the canvas does NOT move the frame, so with
+            // the frame in the stamp and the samples out of it every sample could
+            // change while the line stayed unpublished. Measured 2026-10-11 (the
+            // wt_draw work): twelve wtpaint spans landed and the wtcurve line did
+            // not move until the release cleared published_, which reads exactly
+            // like "the drag wrote nothing". The stamp has to be a function of
+            // what the line prints.
+            const juce::String digest = curveDigest();
+
+            // The keyframe marks are part of the stamp for the same reason the
+            // samples are, one step further out: adding or removing a keyframe
+            // changes no frame number, and the table's length does not move
+            // either when the edit lands between two existing keyframes - so
+            // without them here the line that describes the layer would sit stale
+            // through the one edit that is entirely about it.
+            juce::String marks;
+            for (int position : keyframeFrames_)
+                marks += " " + juce::String (position);
+
             const juce::String stamp = getScreenBounds().toString()
                                      + " v" + juce::String (version_)
                                      + " f" + juce::String (frames_)
                                      + " F" + juce::String (frame_)
                                      + " n" + juce::String ((int) rows_.size())
-                                     + " s" + juce::String (selGroup_) + ":" + juce::String (selComp_);
+                                     + " s" + juce::String (selGroup_) + ":" + juce::String (selComp_)
+                                     + " k" + juce::String (marks.hashCode())
+                                     + " c" + juce::String (digest.hashCode());
             if (stamp == published_)
                 return;
             published_ = stamp;
@@ -516,18 +682,45 @@ namespace osui
             }
 
             if (keyframe != nullptr)
-            {
-                auto* frame = keyframe->wave_frame();
-                if (frame != nullptr)
-                {
-                    const int size = vital::WaveFrame::kWaveformSize;
-                    const int stride = juce::jmax (1, size / 32);
-                    for (int i = 0; i < size; i += stride)
-                        curve += "  " + juce::String (frame->time_domain[i], 4);
-                }
-            }
+                curve += digest;
 
             moddrag::trace (curve);
+
+            // The keyframe layer's own answer, so a probe can tell "the grid did
+            // nothing" apart from "the grid did something the curve does not
+            // show" - a create at a position far from the frame being edited
+            // moves neither the curve nor the frame count in a way the two lines
+            // above would reveal.
+            auto* selComp = selectedComponent();
+            moddrag::trace ("wtkeys  osc " + juce::String (osc_ + 1)
+                            + "  frames " + juce::String (frames_)
+                            + "  frames_here " + juce::String (selComp != nullptr
+                                                                   ? selComp->numFrames() : 0)
+                            + "  marks " + juce::String ((int) keyframeFrames_.size())
+                            + "  pos" + (marks.isEmpty() ? juce::String (" -") : marks));
+        }
+
+        // The 32 samples `wtcurve` prints, as one string, so the line and the
+        // stamp that decides whether to print it are the same function of the
+        // same state. See the note in publishGeometry().
+        juce::String curveDigest()
+        {
+            juce::String out;
+
+            auto* keyframe = editKeyframe();
+            if (keyframe == nullptr)
+                return out;
+
+            auto* frame = keyframe->wave_frame();
+            if (frame == nullptr)
+                return out;
+
+            const int size = vital::WaveFrame::kWaveformSize;
+            const int stride = juce::jmax (1, size / 32);
+            for (int i = 0; i < size; i += stride)
+                out += "  " + juce::String (frame->time_domain[i], 4);
+
+            return out;
         }
 
     private:
@@ -606,24 +799,43 @@ namespace osui
             }
         }
 
-        // Which frame a grid cell shows. The grid is 80 cells wide and a table
-        // can hold 257 frames, so a cell is a *sample* of the table rather than
-        // a frame of its own; cell 0 and the last cell are pinned to the two
-        // ends, so the first and the last frame are always on screen.
-        static int frameForCell (int cell, int frames)
+        // The position a grid cell names. Fixed - see kMaxFrames - so position
+        // 256 lands on the last cell and the two ends of the axis are the two ends
+        // of the grid however long the table is.
+        static int positionForCell (int cell)
         {
-            if (frames <= 1 || kGridCells <= 1)
-                return 0;
-            return juce::jlimit (0, frames - 1,
-                                 (int) std::lround (cell * (frames - 1) / (double) (kGridCells - 1)));
+            return juce::jlimit (0, kMaxFrames - 1,
+                                 (int) std::lround (cell * (kMaxFrames - 1) / (double) (kGridCells - 1)));
         }
 
-        static int cellForFrame (int frame, int frames)
+        // The cell a position is on: the inverse of positionForCell, with the same
+        // rounding. It is the single definition of "that keyframe is on that
+        // cell", shared by the paint, the double click and the menu - so a mark
+        // that is drawn is exactly a mark that a click removes. Two definitions
+        // (a distance test for the click, an index test for the paint) would let
+        // a mark exist that cannot be deleted, or a delete happen on a cell that
+        // shows nothing.
+        static int cellForPosition (int position)
         {
-            if (frames <= 1 || kGridCells <= 1)
-                return 0;
             return juce::jlimit (0, kGridCells - 1,
-                                 (int) std::lround (frame * (kGridCells - 1) / (double) (frames - 1)));
+                                 (int) std::lround (position * (kGridCells - 1) / (double) (kMaxFrames - 1)));
+        }
+
+        // The frame a cell draws. Reading past the end of the table clamps to its
+        // last frame (Wavetable::clampFrame), so the cells to the right of the
+        // last keyframe all show that frame - which is the honest picture: those
+        // positions ARE the same frame until something puts a keyframe there.
+        static int frameForCell (int cell, int frames)
+        {
+            return juce::jlimit (0, juce::jmax (0, frames - 1), positionForCell (cell));
+        }
+
+        // True for a cell whose position the table has no frame for. Drawn empty,
+        // so the axis ends where the table ends rather than at the right-hand edge
+        // of a grid that is always eighty cells wide.
+        static bool cellBeyondTable (int cell, int frames)
+        {
+            return frames > 0 && positionForCell (cell) > frames - 1;
         }
 
         void rebuildSpectra()
@@ -647,7 +859,7 @@ namespace osui
             // bin separately; there is nothing to read here for that extra slot,
             // so the aggregation runs over the 1024 the transform produces and
             // the panel's caption says 1024 for that reason.
-            constexpr int kAnalysisBins = kFrameSize / 2;
+            constexpr int kAnalysisBins = kSpectrumBins;
 
             if ((int) fftBuffer_.size() < kFftFloats)
                 fftBuffer_.assign ((size_t) kFftFloats, 0.0f);
@@ -659,25 +871,19 @@ namespace osui
                 ->transformRealForward (fftBuffer_.data());
             const auto* bins = reinterpret_cast<const std::complex<float>*> (fftBuffer_.data());
 
-            static constexpr float kMinDb = -30.0f;
-            static constexpr float kMaxDb = 50.0f;
-            static constexpr float kDbRange = kMaxDb - kMinDb;
-            static constexpr float kDbBoostPerOctave = 3.0f;
             constexpr float kBinScale = 1.0f / (float) kAnalysisBins;
 
             // Log frequency axis, the same one our spectrum view uses: bar i
             // owns the bins between exp2(i / bars * bits) and the next bar's
             // start, and keeps the loudest of them. Peak-hold rather than
             // average, because one strong harmonic falling between two bars
-            // would otherwise disappear from the picture.
+            // would otherwise disappear from the picture. The range comes from
+            // barBinRange() so the editor's write-back cannot disagree with it.
             for (int i = 0; i < kNumBars; ++i)
             {
-                const double t0 = (double) i / kNumBars;
-                const double t1 = (double) (i + 1) / kNumBars;
-                const int from = juce::jlimit (0, kAnalysisBins - 1,
-                                    (int) std::exp2 (t0 * (vital::WaveFrame::kWaveformBits - 1)));
-                const int to = juce::jlimit (from, kAnalysisBins - 1,
-                                    (int) std::exp2 (t1 * (vital::WaveFrame::kWaveformBits - 1)));
+                const float t0 = (float) i / (float) kNumBars;
+                int from = 0, to = 0;
+                barBinRange (i, from, to);
 
                 float peakMag = 0.0f;
                 float peakPhase = 0.0f;
@@ -696,9 +902,9 @@ namespace osui
 
                 const float amp = peakMag * kBinScale;
                 const float db = vital::utils::magnitudeToDb (juce::jmax (1.0e-9f, amp))
-                                 + (float) t0 * (float) vital::WaveFrame::kWaveformBits
-                                       * kDbBoostPerOctave;
-                ampBars_[(size_t) i] = juce::jlimit (0.0f, 1.0f, (db - kMinDb) / kDbRange);
+                                 + t0 * (float) vital::WaveFrame::kWaveformBits
+                                       * kSpectrumDbPerOctave;
+                ampBars_[(size_t) i] = juce::jlimit (0.0f, 1.0f, (db - kSpectrumMinDb) / kSpectrumDbRange);
                 phaseBars_[(size_t) i] = juce::jlimit (-1.0f, 1.0f,
                                                        peakPhase / juce::MathConstants<float>::pi);
             }
@@ -710,7 +916,6 @@ namespace osui
             const int groups = creator != nullptr ? creator->numGroups() : 0;
 
             std::vector<Row> rows;
-            std::vector<int> keyframes;
 
             for (int gi = 0; gi < groups; ++gi)
             {
@@ -736,31 +941,20 @@ namespace osui
                     if (row.name.isEmpty())
                         row.name = "-";
                     rows.push_back (row);
-
-                    // Keyframes are a property of a component, so the marks on
-                    // the ruler are read from the components and not from the
-                    // table. The union across the chain is what the structure
-                    // actually is.
-                    if (component->hasKeyframes())
-                        for (int k = 0; k < component->numFrames(); ++k)
-                            if (auto* keyframe = component->getFrameAt (k))
-                                keyframes.push_back (keyframe->position());
                 }
             }
-
-            std::sort (keyframes.begin(), keyframes.end());
-            keyframes.erase (std::unique (keyframes.begin(), keyframes.end()), keyframes.end());
 
             const bool changed = rows.size() != rows_.size();
             if (changed)
                 rowsChanged_ = true;
 
             rows_ = std::move (rows);
-            keyframeFrames_ = std::move (keyframes);
 
             // The selection is kept as a (group, component) pair rather than as
             // a row index: rows are rebuilt from the creator on every sync, and
-            // a row index would drift the moment one is inserted.
+            // a row index would drift the moment one is inserted. It is resolved
+            // HERE, before the keyframe marks are read, because the marks are the
+            // selected component's.
             if (selIndex() < 0)
             {
                 if (rows_.empty())
@@ -773,6 +967,43 @@ namespace osui
                     selGroup_ = rows_.front().group;
                     selComp_ = rows_.front().component;
                 }
+            }
+
+            // The marks on the ruler and the frame grid are the SELECTED
+            // component's keyframes, not the union across the chain.
+            //
+            // A union answers a different question from the one the grid is
+            // asked. The grid's marks say what a double click on that cell would
+            // do, and that click lands on the selected component alone - so a
+            // union would draw a mark where a click deletes nothing, and a
+            // keyframe the click IS about to remove could be hidden by another
+            // component's sharing the position.
+            keyframeFrames_.clear();
+            keyframeCells_.clear();
+
+            if (auto* component = selectedComponent(); component != nullptr
+                && component->hasKeyframes())
+            {
+                const int count = component->numFrames();
+                keyframeFrames_.reserve ((size_t) count);
+                for (int k = 0; k < count; ++k)
+                    if (auto* keyframe = component->getFrameAt (k))
+                        keyframeFrames_.push_back (keyframe->position());
+
+                std::sort (keyframeFrames_.begin(), keyframeFrames_.end());
+                keyframeFrames_.erase (std::unique (keyframeFrames_.begin(), keyframeFrames_.end()),
+                                       keyframeFrames_.end());
+
+                // The cells those positions land on, deduplicated. Paint looks up
+                // a cell here rather than mapping positions itself, so the mark
+                // and the click cannot disagree about which cell a keyframe is on.
+                keyframeCells_.reserve (keyframeFrames_.size());
+                for (int position : keyframeFrames_)
+                    keyframeCells_.push_back (cellForPosition (position));
+
+                std::sort (keyframeCells_.begin(), keyframeCells_.end());
+                keyframeCells_.erase (std::unique (keyframeCells_.begin(), keyframeCells_.end()),
+                                      keyframeCells_.end());
             }
 
             selName_ = selected() != nullptr ? selected()->name : juce::String();
@@ -847,7 +1078,155 @@ namespace osui
 
         void applyCell (int cell)
         {
+            // frameForCell clamps to the table's last frame, so a cell past the
+            // end of the table moves the frame to that end rather than failing.
             writeFrame (frameForCell (cell, juce::jmax (1, frames_)));
+        }
+
+        // ---- the keyframe layer ---------------------------------------------
+        //  Double clicking a cell adds a keyframe at that position, or removes the
+        //  one already on it - Vital's rule exactly (wavetable_organizer.cpp's
+        //  mouseDoubleClick: a frame under the pointer is deleted, empty space
+        //  creates one there).
+        //
+        //  This is what the grid was missing. It could move the frame, and it
+        //  lit the cell that was current, but with a fresh table - one keyframe -
+        //  every position mapped onto frame 0, so there was no cell that could
+        //  mean a position the table did not already have. Fixed positions
+        //  (kMaxFrames) are what let a click say "here", and this is the click.
+        void toggleKeyframeAtCell (int cell)
+        {
+            auto* component = selectedComponent();
+            if (component == nullptr || ! component->hasKeyframes())
+                return;
+
+            int landOn = -1;
+
+            if (auto* hit = keyframeAtCell (component, cell); hit != nullptr)
+            {
+                // A component with no keyframes renders as nothing and the chain
+                // is built on at least one (Wavetable::loadDefaultWavetable), so
+                // the last keyframe stays. Vital allows the delete to empty the
+                // list; there is nothing this page could do with a component in
+                // that state, so it declines instead.
+                if (component->numFrames() <= 1)
+                    return;
+                component->remove (hit);
+            }
+            else
+            {
+                // What the new keyframe contains is not empty: Vital seeds it
+                // with the position's own interpolation (WaveSource::
+                // createKeyframe renders into the fresh wave_frame), so it
+                // sounds like what was already audible there.
+                const int target = positionForCell (cell);
+                component->insertNewKeyframe (target);
+                landOn = target;
+            }
+
+            commitKeyframeEdit (landOn);
+        }
+
+        // The keyframe a cell means: the one whose position lands on that cell,
+        // by the same mapping the marks are drawn with. Shared by the double
+        // click, the right-click menu and nothing else - one definition, so a
+        // mark that is drawn is exactly a mark that can be removed.
+        static WavetableKeyframe* keyframeAtCell (WavetableComponent* component, int cell)
+        {
+            if (component == nullptr)
+                return nullptr;
+
+            const int count = component->numFrames();
+            for (int i = 0; i < count; ++i)
+                if (auto* keyframe = component->getFrameAt (i); keyframe != nullptr
+                    && cellForPosition (keyframe->position()) == cell)
+                    return keyframe;
+            return nullptr;
+        }
+
+        // Everything a structural edit to the table has to do afterwards.
+        //
+        // The version is invalidated by hand rather than waited on, and that is
+        // the one non-obvious line here. `Wavetable::setNumFrames` returns early
+        // when the new count matches the old (wavetable.cpp:38-40), so a keyframe
+        // added BETWEEN two others leaves the length - and therefore the table's
+        // version - exactly where it was, even though every frame between them was
+        // just re-rendered. syncFromEngine() decides whether to re-read the
+        // thumbnails with `version != version_`; without this the grid would keep
+        // showing the table's old frames after an edit that changed them.
+        void commitKeyframeEdit (int landOn = -1)
+        {
+            auto* creator = proc_.engine().getWavetableCreator (osc_);
+            if (creator == nullptr)
+                return;
+
+            creator->render();
+
+            version_ = -1;
+            shownFrame_ = -1;
+            published_.clear();
+            syncFromEngine();   // re-read frames, rows, marks and thumbnails
+
+            // The frame a create lands on is written AFTER the sync, not before
+            // it: the position is only reachable in a table that has just grown
+            // to include it, and syncFromEngine() reads the table's length before
+            // it reads the frame. Written into the parameter as well as the page,
+            // because the parameter is what the oscillator plays and the page is
+            // what the canvas above edits - the two have to agree or the next
+            // drag draws into a keyframe nobody is looking at.
+            if (landOn >= 0 && frames_ > 0)
+            {
+                const int value = juce::jlimit (0, frames_ - 1, landOn);
+                if (value != frame_)
+                {
+                    frame_ = value;
+                    proc_.setControlValue (frameParam_, (vital::mono_float) value);
+                    shownFrame_ = -1;
+                    published_.clear();
+                }
+            }
+
+            repaint();
+        }
+
+        // Right click on the grid: the two things a press there can do, named.
+        // Vital's own organizer carries the same pair
+        // (wavetable_organizer.cpp:495-501), with Remove disabled when there is
+        // nothing under the pointer to remove.
+        void showFrameMenu (int cell)
+        {
+            auto* component = selectedComponent();
+            if (component == nullptr)
+                return;
+
+            const bool has = keyframeAtCell (component, cell) != nullptr;
+
+            juce::PopupMenu menu;
+            menu.addItem (1, "Create Keyframe");
+            menu.addItem (2, "Remove Keyframe", has && component->numFrames() > 1);
+            menu.addSeparator();
+            menu.addItem (3, "What can be done here");
+
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                                [this, cell] (int result)
+                                {
+                                    if (result == 1 || result == 2)
+                                        toggleKeyframeAtCell (cell);
+                                    else if (result == 3)
+                                        juce::AlertWindow::showMessageBoxAsync (
+                                            juce::MessageBoxIconType::InfoIcon,
+                                            "Frame grid",
+                                            "Each cell is a position on the frame axis, 0 to 256, "
+                                            "not a frame the table is required to have - a table "
+                                            "can hold up to 257 keyframes.\n\n"
+                                            "Click a cell to move the oscillator's frame there. "
+                                            "Double click to put a keyframe at that position, or "
+                                            "to remove the one already on it. Right click for the "
+                                            "same two actions by name.\n\n"
+                                            "The marks on the ruler are the keyframes of the "
+                                            "component selected in the list, because that is the "
+                                            "one a click here would edit.");
+                                });
         }
 
         void selectRow (int row)
@@ -1302,6 +1681,19 @@ namespace osui
             return group != nullptr ? group->getComponent (row.component) : nullptr;
         }
 
+        // The component a grid click acts on. `selectedWaveSource()` below asks
+        // the narrower question the canvas asks - "can a waveform be drawn into
+        // this" - and answers no for a modifier. Keyframes are not narrow like
+        // that: every component in the chain carries its own, and Vital's
+        // organizer creates and removes them on whichever row the pointer is in
+        // (wavetable_organizer.cpp's createKeyframeAtPosition). This page has one
+        // selection for both jobs, so it is the row the list says is current.
+        WavetableComponent* selectedComponent() const
+        {
+            const Row* row = selected();
+            return row != nullptr ? componentFor (*row) : nullptr;
+        }
+
         // ---- the edit target ------------------------------------------------
         //  Which component, if any, the plot can draw into. It is tied to the
         //  selection because the two things being matched are "what the picture
@@ -1451,6 +1843,238 @@ namespace osui
             if (auto* creator = proc_.engine().getWavetableCreator (osc_); creator != nullptr)
                 creator->render (juce::jmax (0, shownFrame_ >= 0 ? shownFrame_ : frame_));
 
+            refreshFramePreview (true);
+            repaint();
+        }
+
+        // ---- what every write ends with --------------------------------------
+        //  The picture has to follow the write, not the next poll.
+        //
+        //  paintWaveform() draws the member `wave_`, and syncFromEngine() only
+        //  refills that when the frame NUMBER moves. Neither a drag on the canvas
+        //  nor one on the spectra moves it, so before this the canvas kept
+        //  redrawing the curve from before the gesture - the edit only appeared on
+        //  release, where mouseUp() parks shownFrame_ at -1 and hands the read to
+        //  the next poll. That is the defect erra reported as "the curve does not
+        //  follow the drag".
+        //
+        //  `rebuildBars` is false for a spectrum edit: those two panels are the
+        //  edit rather than a read-out of it. See applyBarsToFrame.
+        void refreshFramePreview (bool rebuildBars)
+        {
+            auto* table = proc_.engine().getWavetable (osc_);
+            if (table == nullptr)
+                return;
+
+            const int shown = juce::jmax (0, shownFrame_ >= 0 ? shownFrame_ : frame_);
+            readFrame (table, shown);
+            if (rebuildBars)
+                rebuildSpectra();
+            shownFrame_ = shown;   // this pass has read it, so the poll need not
+        }
+
+        // ---- the two spectra are an editor, not a read-out --------------------
+        //
+        //  The panels were drawn from a transform of the frame and that was all: a
+        //  press on them fell through to nothing. Vital carries both readings in
+        //  the same program - its whole-page editor draws the pair with a plain
+        //  BarRenderer (wavetable_edit_section.cpp:141,145) while the wave-source
+        //  overlay puts a BarEditor behind the same two pictures
+        //  (wave_source_overlay.h:74,75) - and it is the editable one that earns
+        //  the space, so this page follows the overlay.
+        //
+        //  The round trip is Vital's too (wave_source_overlay.cpp:194-220), and it
+        //  runs through WaveFrame's own transforms: bars -> polar(amplitude,
+        //  phase) -> toTimeDomain() -> normalize() -> toFrequencyDomain(). The one
+        //  deliberate difference is that the bars are NOT re-read from the engine
+        //  afterwards. The write is a relative shape times whatever normalize()
+        //  applied, so re-deriving the picture would replace the shape the hand
+        //  drew with the same shape scaled by a constant - which reads as "every
+        //  bar jumped" rather than as the edit the user made.
+
+        // Which bins bar `i` owns. One place, shared with rebuildSpectra(), so the
+        // write-back and the picture cannot disagree about what a bar covers.
+        static void barBinRange (int i, int& from, int& to)
+        {
+            const double t0 = (double) i / (double) kNumBars;
+            const double t1 = (double) (i + 1) / (double) kNumBars;
+            from = juce::jlimit (0, kSpectrumBins - 1,
+                        (int) std::exp2 (t0 * (vital::WaveFrame::kWaveformBits - 1)));
+            to = juce::jlimit (from, kSpectrumBins - 1,
+                        (int) std::exp2 (t1 * (vital::WaveFrame::kWaveformBits - 1)));
+        }
+
+        // A bar's height back to a linear bin amplitude: exactly the inverse of
+        // the mapping rebuildSpectra() draws with (magnitudeToDb is 20*log10, so
+        // this is 10^(db/20)).
+        static float barToAmplitude (int i, float bar)
+        {
+            const float t0 = (float) i / (float) kNumBars;
+            const float db = bar * kSpectrumDbRange + kSpectrumMinDb
+                           - t0 * (float) vital::WaveFrame::kWaveformBits * kSpectrumDbPerOctave;
+            return std::pow (10.0f, db * 0.05f) * (float) kSpectrumBins;
+        }
+
+        void applyBarsToFrame (vital::WaveFrame* frame)
+        {
+            if (frame == nullptr || (int) ampBars_.size() < kNumBars
+                || (int) phaseBars_.size() < kNumBars)
+                return;
+
+            for (int i = 0; i < kNumBars; ++i)
+            {
+                int from = 0, to = 0;
+                barBinRange (i, from, to);
+
+                const float amplitude = barToAmplitude (i, ampBars_[(size_t) i]);
+                const float phase = juce::MathConstants<float>::pi * phaseBars_[(size_t) i];
+                const std::complex<float> value = std::polar (amplitude, phase);
+
+                for (int b = from; b <= to; ++b)
+                    frame->frequency_domain[b] = value;
+            }
+
+            frame->toTimeDomain();
+            // Only ever shrinks: WaveFrame::normalize divides by max(1, peak).
+            frame->normalize();
+            frame->toFrequencyDomain();
+        }
+
+        // Which bar of a spectrum panel x lands on, and what height y means. Both
+        // are the picture's own arithmetic read backwards, per panel, because the
+        // two are drawn about different baselines.
+        int barAt (juce::Rectangle<int> panel, int x) const
+        {
+            const float x0 = (float) panel.getX() + kSpectrumPadX;
+            const float slot = ((float) panel.getRight() - kSpectrumPadX - x0) / (float) kNumBars;
+            if (slot <= 0.0f)
+                return -1;
+            return juce::jlimit (0, kNumBars - 1, (int) std::floor (((float) x - x0) / slot));
+        }
+
+        float barValueAt (juce::Rectangle<int> panel, int y, bool phase) const
+        {
+            if (phase)
+                return juce::jlimit (-1.0f, 1.0f,
+                                     ((float) panel.getCentreY() + 4.0f - (float) y) / kSpectrumPhaseH);
+
+            const float t = juce::jlimit (0.0f, 1.0f,
+                                          ((float) panel.getBottom() - 8.0f - (float) y) / kSpectrumAmpH);
+            // The picture spends the power scale on the way to the screen, so the
+            // value behind a bar is the height squared. Undoing that here is what
+            // keeps a drag landing under the pointer instead of drifting towards
+            // the bottom as the bar gets louder.
+            return ampPowerScale_ ? t * t : t;
+        }
+
+        // One span of bars, filled by slope between the two ends - the same
+        // gesture paintTo() gives the waveform, and the same one Vital's
+        // BarEditor::changeValues() gives a spectrum.
+        void paintSpectrumTo (bool phase, int from, int to, float fromValue, float toValue)
+        {
+            auto* keyframe = editKeyframe();
+            if (keyframe == nullptr)
+                return;
+
+            auto& bars = phase ? phaseBars_ : ampBars_;
+            if (bars.empty())
+                return;
+
+            const int lo = juce::jlimit (0, kNumBars - 1, juce::jmin (from, to));
+            const int hi = juce::jlimit (0, kNumBars - 1, juce::jmax (from, to));
+            const float vLo = (lo == from) ? fromValue : toValue;
+            const float vHi = (hi == from) ? fromValue : toValue;
+
+            // Published for the same reason paintTo() publishes its span: "the
+            // drag never arrived" and "it arrived and wrote nothing" look
+            // identical from the picture alone.
+            moddrag::trace ("wtbars  " + juce::String (phase ? "phase" : "amp")
+                            + "  " + juce::String (lo) + " .. " + juce::String (hi)
+                            + "  v " + juce::String (vLo, 4) + " -> " + juce::String (vHi, 4));
+
+            for (int i = lo; i <= hi; ++i)
+            {
+                const float t = (hi > lo) ? (float) (i - lo) / (float) (hi - lo) : 0.0f;
+                bars[(size_t) i] = vLo + (vHi - vLo) * t;
+            }
+
+            applyBarsToFrame (keyframe->wave_frame());
+
+            if (auto* creator = proc_.engine().getWavetableCreator (osc_); creator != nullptr)
+                creator->render (juce::jmax (0, shownFrame_ >= 0 ? shownFrame_ : frame_));
+
+            refreshFramePreview (false);   // the curve follows; the bars ARE the edit
+            repaint();
+        }
+
+        // What a right-click on a spectrum offers: Vital's own BarEditor menu
+        // (bar_editor.cpp), with its names and its meanings. Clear is the
+        // spectrum's zero rather than silence - the table re-normalises on render,
+        // the same note applyWaveCommand() carries for the canvas.
+        void showSpectrumMenu (bool phase)
+        {
+            juce::PopupMenu menu;
+            menu.addItem (1, "Clear");
+            menu.addItem (2, "Clear Left");
+            menu.addItem (3, "Clear Right");
+            menu.addItem (4, "Clear Odd");
+            menu.addItem (5, "Clear Even");
+            menu.addItem (6, "Randomize");
+
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                                [this, phase] (int result)
+                                {
+                                    if (result != 0)
+                                        applySpectrumCommand (phase, result);
+                                });
+        }
+
+        void applySpectrumCommand (bool phase, int command)
+        {
+            auto* keyframe = editKeyframe();
+            if (keyframe == nullptr)
+                return;
+
+            auto& bars = phase ? phaseBars_ : ampBars_;
+            if (bars.empty())
+                return;
+
+            const int n = (int) bars.size();
+            const float zero = 0.0f;   // amplitude 0 / phase 0 - each axis's own zero
+            // Left/Right are relative to where the pointer last was: Vital reads
+            // its own last_edit_position_ the same way.
+            const int pivot = juce::jlimit (0, n - 1, barHover_ >= 0 ? barHover_ : 0);
+
+            auto fill = [&bars, n] (int from, int to, float value)
+            {
+                for (int i = juce::jmax (0, from); i <= juce::jmin (n - 1, to); ++i)
+                    bars[(size_t) i] = value;
+            };
+
+            switch (command)
+            {
+                case 1: fill (0, n - 1, zero); break;
+                case 2: fill (0, pivot - 1, zero); break;
+                case 3: fill (pivot + 1, n - 1, zero); break;
+                case 4: for (int i = 1; i < n; i += 2) bars[(size_t) i] = zero; break;
+                case 5: for (int i = 0; i < n; i += 2) bars[(size_t) i] = zero; break;
+                case 6:
+                    // Vital keeps the DC bin out of it (bar_editor.cpp
+                    // randomize(): setY(0, -1) then the rest).
+                    bars[0] = zero;
+                    for (int i = 1; i < n; ++i)
+                        bars[(size_t) i] = phase ? (random_.nextFloat() * 2.0f - 1.0f)
+                                                 : random_.nextFloat();
+                    break;
+                default: return;
+            }
+
+            applyBarsToFrame (keyframe->wave_frame());
+
+            if (auto* creator = proc_.engine().getWavetableCreator (osc_); creator != nullptr)
+                creator->render();
+
+            refreshFramePreview (false);
             repaint();
         }
 
@@ -1579,11 +2203,23 @@ namespace osui
             if (bars.empty())
                 return;
 
-            const float x0 = area.getX() + 10.0f;
-            const float x1 = area.getRight() - 10.0f;
+            const float x0 = area.getX() + kSpectrumPadX;
+            const float x1 = area.getRight() - kSpectrumPadX;
             const float slot = (x1 - x0) / (float) kNumBars;
-            constexpr float kGap = 4.6f;
-            const float barW = juce::jmax (1.5f, slot - kGap);
+            const float barW = juce::jmax (1.5f, slot - kSpectrumBarGap);
+
+            // The bar a press would land on, drawn as that slot's own column
+            // rather than as a taller bar: the picture has to say what the pointer
+            // is over without ever looking like a value. Same slot arithmetic
+            // barAt() uses, so what lights up is exactly what a press would take.
+            if (barHoverPanel_ == (phase ? 1 : 0) && barHover_ >= 0)
+            {
+                g.setColour (kAccentOsc.base.withAlpha (0.14f));
+                g.fillRoundedRectangle (x0 + barHover_ * slot + kSpectrumBarGap * 0.5f,
+                                        area.getY() + 14.0f, barW,
+                                        juce::jmax (1.0f, area.getBottom() - 6.0f
+                                                              - (area.getY() + 14.0f)), 1.0f);
+            }
 
             if (phase)
             {
@@ -1594,10 +2230,10 @@ namespace osui
                 for (int i = 0; i < kNumBars; ++i)
                 {
                     const float v = bars[(size_t) i];
-                    const float h = std::abs (v) * 26.0f;
+                    const float h = std::abs (v) * kSpectrumPhaseH;
                     if (h < 1.0f)
                         continue;
-                    const float x = x0 + i * slot + kGap * 0.5f;
+                    const float x = x0 + i * slot + kSpectrumBarGap * 0.5f;
                     // Which side of the line a bar sits on is the phase's sign,
                     // so the two directions get two colours as well as two
                     // directions: colour alone would be unreadable at 11px wide,
@@ -1619,13 +2255,15 @@ namespace osui
             {
                 // Power scale is the square root, which is what Vital's Power
                 // Scale switch does to this same picture: it lifts the quiet end
-                // so a small harmonic is not a one-pixel stub.
+                // so a small harmonic is not a one-pixel stub. barValueAt() undoes
+                // it on the way back in, which is what keeps a drag under the
+                // pointer.
                 const float v = ampPowerScale_ ? std::sqrt (bars[(size_t) i]) : bars[(size_t) i];
-                const float h = v * 40.0f;
+                const float h = v * kSpectrumAmpH;
                 if (h < 1.0f)
                     continue;
                 g.setColour (kAccentOsc.base.withAlpha (0.82f));
-                g.fillRoundedRectangle (x0 + i * slot + kGap * 0.5f, base - h, barW, h, 1.0f);
+                g.fillRoundedRectangle (x0 + i * slot + kSpectrumBarGap * 0.5f, base - h, barW, h, 1.0f);
             }
         }
 
@@ -1650,12 +2288,15 @@ namespace osui
                         rulerR_.getX() + 120, rulerR_.getY(), 130, rulerR_.getHeight(),
                         juce::Justification::centredRight, false);
 
-            if (frames_ <= 1)
-                return;
-
             // The frame axis, drawn once and shared with the grid below it: the
             // ticks are the grid's column rules, so a mark on the ruler and the
-            // cell under it are the same frame by construction.
+            // cell under it are the same position by construction.
+            //
+            // Drawn even for a one-frame table. The axis is a coordinate system,
+            // not a read-out of how long the table is, and the keyframe marks on
+            // it are the only thing on this page that says a table can be longer
+            // than what is on screen. Hiding it until the table had two frames
+            // concealed it in exactly the state where it was the only way out.
             const float y1 = (float) rulerR_.getBottom();
             for (int col = 0; col <= kGridCols; ++col)
             {
@@ -1667,10 +2308,9 @@ namespace osui
                 g.drawLine (x, y1 - (tall ? 8.0f : 5.0f), x, y1, 1.0f);
             }
 
-            for (int frame : keyframeFrames_)
+            for (int cell : keyframeCells_)
             {
-                const auto cell = cellRect (cellForFrame (frame, frames_));
-                const float x = (float) cell.getCentreX();
+                const float x = (float) cellRect (cell).getCentreX();
                 g.setColour (kAccentOsc.tip);
                 g.fillRoundedRectangle (juce::Rectangle<float> (x - 3.5f,
                                                                 (float) rulerR_.getY() + 4.0f,
@@ -1679,7 +2319,7 @@ namespace osui
                 g.drawLine (x, (float) rulerR_.getY() + 11.0f, x, y1, 1.0f);
             }
 
-            const auto here = cellRect (cellForFrame (frame_, frames_));
+            const auto here = cellRect (cellForPosition (frames_ > 0 ? frame_ : 0));
             const float x = (float) here.getCentreX();
             g.setColour (kAccentOsc.base);
             g.drawLine (x, (float) rulerR_.getY() + 2.0f, x, y1, 1.6f);
@@ -1788,18 +2428,18 @@ namespace osui
             g.setColour (kBody);
             g.drawRoundedRectangle (gridR_.toFloat().reduced (0.5f), 3.0f, 1.0f);
 
-            const int here = frames_ > 0 ? cellForFrame (frame_, frames_) : -1;
-            const int last = frames_ - 1;
+            const int here = frames_ > 0 ? cellForPosition (frame_) : -1;
 
             for (int c = 0; c < kGridCells; ++c)
             {
                 const auto cell = cellRect (c);
                 const bool isHere = (c == here);
-                const bool isKey = frames_ > 0 && isKeyframeCell (c);
+                const bool isKey = isKeyframeCell (c);
                 const bool isHot = (hoverCell_ == c);
-                const bool isEdge = frames_ > 1
-                                 && (frameForCell (c, frames_) == 0
-                                     || frameForCell (c, frames_) == last);
+                // Past the end of the table: the axis keeps going to 256, but the
+                // table does not, and those cells are drawn as empty rather than
+                // as a frame the table does not have.
+                const bool isBeyond = cellBeyondTable (c, frames_);
 
                 g.setColour (isHot ? osui::kPlotBg.brighter (0.12f) : osui::kPlotBg);
                 g.fillRoundedRectangle (cell.toFloat(), 2.0f);
@@ -1820,13 +2460,14 @@ namespace osui
                         else
                             shape.lineTo (x, y);
                     }
-                    g.setColour (kAccentOsc.base.withAlpha (isHere ? 0.85f : 0.42f));
+                    g.setColour (kAccentOsc.base.withAlpha (isHere ? 0.85f
+                                                                   : (isBeyond ? 0.22f : 0.42f)));
                     g.strokePath (shape, juce::PathStrokeType (1.0f));
                 }
 
                 g.setColour (isHere ? kAccentOsc.base
                                     : isKey ? kAccentOsc.tip
-                                            : kBody.withAlpha (isEdge ? 0.9f : 0.6f));
+                                            : kBody.withAlpha (isBeyond ? 0.35f : 0.6f));
                 g.drawRoundedRectangle (cell.toFloat().reduced (0.5f), 2.0f,
                                         isHere ? 1.6f : (isKey ? 1.0f : 0.6f));
 
@@ -1841,19 +2482,30 @@ namespace osui
                     g.setColour (kAccentOsc.tip.withAlpha (0.8f));
                     g.fillRect (cell.getX(), cell.getY(), cell.getWidth(), 2);
                 }
+
+                // The one thing this grid can do that is not a single click - a
+                // double click makes or removes a keyframe - said before the
+                // click rather than only after it. A mark only appears once the
+                // pointer is on the cell, so the grid stays quiet when it is not
+                // being aimed at.
+                if (isHot && ! isKey && ! isBeyond)
+                {
+                    const float cx = (float) cell.getCentreX();
+                    const float cy = (float) cell.getCentreY();
+                    g.setColour (kAccentOsc.tip.withAlpha (0.55f));
+                    g.drawLine (cx - 3.0f, cy, cx + 3.0f, cy, 1.4f);
+                    g.drawLine (cx, cy - 3.0f, cx, cy + 3.0f, 1.4f);
+                }
             }
         }
 
         bool isKeyframeCell (int cell) const
         {
-            if (frames_ <= 1 || keyframeFrames_.empty())
-                return false;
-
-            // A cell is a *sample* of the table, so a keyframe marks a cell when
-            // the frame that cell shows is one - the table is sorted and
-            // deduplicated in rebuildRows().
-            return std::binary_search (keyframeFrames_.begin(), keyframeFrames_.end(),
-                                       frameForCell (cell, frames_));
+            // The selected component's keyframes, mapped to cells once in
+            // rebuildRows() - paint then asks a cell, not a position, so a mark
+            // and the click that removes it cannot disagree about which cell a
+            // keyframe is on.
+            return std::binary_search (keyframeCells_.begin(), keyframeCells_.end(), cell);
         }
 
         // ---- state ----------------------------------------------------------
@@ -1869,6 +2521,7 @@ namespace osui
         std::vector<Row> rows_;
         std::vector<std::array<float, kThumbPoints>> thumbs_;
         std::vector<int> keyframeFrames_;
+        std::vector<int> keyframeCells_;   // sorted, deduplicated - see rebuildRows
         std::vector<float> wave_;
         std::vector<float> ampBars_, phaseBars_;
         std::vector<float> fftBuffer_;
@@ -1896,6 +2549,16 @@ namespace osui
         // than two, so the two handlers cannot disagree about it.
         int paintIndex_ = -1;
         float paintValue_ = 0.0f;
+
+        // The spectrum drag (0 = amplitude, 1 = phase) and the bar the pointer is
+        // over, or -1 for none. The bar VALUES live in ampBars_/phaseBars_ - those
+        // two are the edit, not a read-out of it (see applyBarsToFrame).
+        int barDragPanel_ = -1;
+        int barDragIndex_ = -1;
+        float barDragValue_ = 0.0f;
+        int barHoverPanel_ = -1;
+        int barHover_ = -1;
+        juce::Random random_;
         bool hoverClose_ = false;
         int hoverSeg_ = -1;
         int hoverRow_ = -1;

@@ -17,7 +17,6 @@ Run it with ErraSynth closed; it starts and stops its own instance.
 """
 
 import os
-import subprocess
 import sys
 import time
 
@@ -27,6 +26,7 @@ if HERE not in sys.path:
 
 import shoot_ui as S
 import errasynth_client as osx
+import erra_procs as ep
 
 PARAM = "reverb_stereo_width"
 
@@ -50,7 +50,9 @@ WIDTHS = [0.0, 1.0, 2.0]
 
 
 def kill():
-    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
+    #  By path, not by name - `taskkill /IM` would also take down the instance
+    #  running from D:\errasynth (tools/erra_procs.py explains why).
+    ep.kill_instances_of(S.EXE)
 
 
 def start(timeout=60.0):

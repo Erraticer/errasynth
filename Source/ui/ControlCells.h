@@ -65,6 +65,33 @@ namespace osui
     {
         juce::String full (name);
 
+        // Ten captions were still wider than the cell the word table above
+        // leaves them in. The fit trace (moddrag::traceFit) reports that as
+        // need > 1.0, and these are the only captions that do - OVERSAMPLING is
+        // worst at 1.67, i.e. it is drawn squeezed to 60% of its natural width.
+        // The words they are built from (random, phase, frame, spread, order,
+        // minute, smooth) each appear in a dozen other captions that fit fine
+        // today, so shortening those words in the shared table would reach
+        // captions well outside this list. Each of the ten is pinned here
+        // instead. A plain endsWith test picks up the per-oscillator and
+        // per-LFO copies as well (osc_1/2/3_frame_spread, lfo_1..8_smooth_time).
+        // Returned upper-cased because these bypass the toUpperCase() at the end.
+        static const std::pair<const char*, const char*> kFitOverrides[] = {
+            { "oversampling",       "OVSMPL"     },
+            { "spectrogram",        "SPECTR"     },
+            { "chain_order",        "CHAIN"      },
+            { "beats_per_minute",   "PER MIN"    },
+            { "random_phase",       "RND PHS"    },
+            { "frame_spread",       "SPREAD"     },
+            { "wave_frame",         "FRAME"      },
+            { "keytrack_transpose", "KTRK TRANS" },
+            { "keytrack_tune",      "KTRK TUNE"  },
+            { "smooth_time",        "SMTH TIME"  },
+        };
+        for (const auto& e : kFitOverrides)
+            if (full.endsWith (e.first))
+                return juce::String (e.second);
+
         // "transpose_quantize" is a *switch* that snaps TRANSPOSE to semitones,
         // not a pitch control of its own. Abbreviating it by the usual rule
         // gives "TRANS QUANT" -> "TRANS ...", and the oscillator's primary row
@@ -203,6 +230,12 @@ namespace osui
                 r.reduce (0, dialInset_);
 
             knob_.setBounds (r);
+
+            // How narrow this cell's caption turned out to be, on the trace -
+            // the caption is the one thing here whose *fit* depends on the width
+            // the layout handed over, which no reading of the source can settle.
+            // See moddrag::traceFit.
+            moddrag::traceFit (caption_, juce::String (destination()));
         }
 
         // How much height the dial *leaves* the cell, per side. Zero everywhere
@@ -913,6 +946,8 @@ namespace osui
             choice_.setBounds (r.reduced (2, 0)
                                 .withHeight (juce::jmin (22, r.getHeight()))
                                 .withWidth (juce::jmin (kChoiceMaxW, r.getWidth() - 4)));
+
+            moddrag::traceFit (caption_, juce::String (destination()));
         }
 
         // The dock's dim tier. Nothing comes out of the cell here - a dropdown has
@@ -1266,6 +1301,8 @@ namespace osui
             auto r = getLocalBounds();
             caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
             layoutQuantizeKeys (keys_, r.toFloat().reduced (1.0f, 0.0f));
+
+            moddrag::traceFit (caption_, juce::String (destination()));
         }
 
         void syncFromEngine() override

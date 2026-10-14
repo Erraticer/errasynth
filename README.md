@@ -36,6 +36,8 @@ Two directories hold third-party material that is **not** covered by that
 
 ## Building
 
+Windows:
+
 ```bash
 scripts/setup-vital.sh            # rebuild the patched vital tree (see patches/)
 cmake -S . -B <build> -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -43,12 +45,36 @@ ninja -C <build> ErraSynth_All    # → Standalone + VST3 + VST2 .dll
 bash sync-build.sh                # copy the three formats to their install spots
 ```
 
-Needs JUCE (`JUCE_PATH`, defaults to `../JUCE`), MSVC, and a patched vital tree —
-`setup-vital.sh` builds that from the `../vital-src` snapshot.
+macOS — one command, and it needs neither an Apple developer account nor a
+signing step (the build is unsigned on purpose):
+
+```bash
+./build-macos.sh                  # → out/ErraSynth-macOS-<arch>.zip
+./build-macos.sh --universal      # arm64 + x86_64 in one binary
+```
+
+It checks the toolchain, fetches wasmtime's macOS static library, runs
+`setup-vital.sh`, configures with `-DVITAL_SRC`, builds, and packs the three
+bundles. Windows ships VST3 + VST2 + Standalone; **macOS ships VST3 + AU +
+Standalone and no VST2** — new hosts there read VST3 and Logic and GarageBand
+read AU only, so a plain `.dll` would reach nothing, and leaving it out also
+keeps Steinberg's headers out of the macOS bundle. `ERRA_PLUGIN_FORMATS` near
+the top of `CMakeLists.txt` is where that list comes from.
+
+Both need JUCE (`JUCE_PATH`, defaults to `../JUCE`), a C++17 compiler, and a
+patched vital tree — `setup-vital.sh` builds that from the `../vital-src`
+snapshot. JUCE and `vital-src` both live *outside* this repository, so a machine
+that has neither needs `pack-macos-source.sh`, which assembles them plus this
+tree into one archive.
+
+`VITAL_SRC` is overridable (`-DVITAL_SRC=<path>`, or the environment variable of
+the same name). Windows keeps the default `D:/vital` because MAX_PATH truncates
+the obj file names ninja derives from these paths; macOS has no such limit and
+gets `../vital`.
 
 ### The VST2 build needs headers this repo cannot ship
 
-`CMakeLists.txt` asks for all three formats, but the VST2 interface headers
+`CMakeLists.txt` asks for VST2 on Windows only, but the VST2 interface headers
 Steinberg requires are **not in the repo**: `third_party/vst2sdk/pluginterfaces/`
 is listed in `.gitignore`, because Steinberg's VST2 terms forbid redistribution
 and this project is GPLv3. A fresh clone therefore has a `third_party/vst2sdk/`

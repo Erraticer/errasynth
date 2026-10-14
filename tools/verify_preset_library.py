@@ -46,6 +46,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import errasynth_client as osx  # noqa: E402
+import erra_procs as ep  # noqa: E402
 
 
 def _pick_exe():
@@ -65,7 +66,10 @@ OWN_DIR = os.path.join("Documents", "ErraSynth", "Presets")
 
 
 def kill():
-    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
+    #  By path, not by name, and by *this run's* path: --exe can point the file
+    #  at either binary, so the sweep has to follow EXE rather than the name
+    #  (tools/erra_procs.py explains why a by-name sweep is wrong here).
+    ep.kill_instances_of(EXE)
     time.sleep(1.0)
 
 

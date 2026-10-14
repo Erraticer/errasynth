@@ -24,7 +24,6 @@ ErraSynth just the same.
 
 import argparse
 import os
-import subprocess
 import sys
 import time
 
@@ -34,6 +33,7 @@ if HERE not in sys.path:
 
 import shoot_ui as S
 import errasynth_client as osx
+import erra_procs as ep
 
 DOCS = os.path.join(os.path.expanduser("~"), "Documents", "Xfer")
 LIBRARIES = [
@@ -45,7 +45,11 @@ LIBRARIES = [
 
 
 def kill():
-    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
+    #  By path, not by name. `taskkill /IM ErraSynth.exe` matches on the image
+    #  name, and two binaries on this machine carry it - the one this file
+    #  launches and the one the user is listening to at D:\errasynth. A by-name
+    #  sweep takes both down (tools/erra_procs.py has the whole story).
+    ep.kill_instances_of(S.EXE)
 
 
 def library_roots():

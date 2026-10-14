@@ -255,7 +255,7 @@ namespace osui
                         "filter_fx_keytrack", "filter_fx_formant_x",
                         "filter_fx_formant_y", "filter_fx_formant_transpose",
                         "filter_fx_formant_resonance", "filter_fx_formant_spread" }, 4 },
-            { "OUTPUT", { "filter_fx_drive", "filter_fx_mix" }, 2 },
+            { "OUTPUT", { "filter_fx_drive" }, 1 },
         };
     }
 
@@ -478,7 +478,19 @@ namespace osui
 
     // ---- effects ------------------------------------------------------------
     //  Each effect is grouped the way its own panel reads: rate first, then the
-    //  thing it modulates, then the filter and the dry/wet.
+    //  thing it modulates, then the filter.
+    //
+    //  The dry/wet is deliberately NOT named in any of them. Every pedal draws
+    //  its mix as a bar on its own face, beside the picture, so the band would
+    //  be a second control for one parameter - and the band is the narrow
+    //  thing: a group of one costs a column of the grid that eight other
+    //  controls could be sharing. The bar is a control like any other, and
+    //  `fxpedals::claimedParams()` names it, which is what keeps the catch-all
+    //  page from offering a third copy.
+    //
+    //  It is also why the layouts' group counts changed: nine of the ten lost a
+    //  group, and the band's grid is `2 rows deep`, so a pedal whose only
+    //  column was the mix now draws its remaining knobs wider.
 
     inline Layout chorusLayout()
     {
@@ -488,7 +500,6 @@ namespace osui
             { "DELAY",    withPrefix (p, { "delay_1", "delay_2" }), 2 },
             { "FEEDBACK", withPrefix (p, { "feedback", "cutoff" }), 2 },
             { "VOICES",   withPrefix (p, { "voices", "mod_depth", "spread" }), 3 },
-            { "MIX",      withPrefix (p, { "dry_wet" }), 1 },
         };
     }
 
@@ -499,7 +510,7 @@ namespace osui
             { "TIME",     withPrefix (p, { "sync", "tempo", "frequency", "feedback" }), 4 },
             { "AUX",      withPrefix (p, { "aux_sync", "aux_tempo", "aux_frequency" }), 3 },
             { "FILTER",   withPrefix (p, { "filter_cutoff", "filter_spread", "damping" }), 3 },
-            { "STYLE / MIX", withPrefix (p, { "style", "dry_wet" }), 2 },
+            { "STYLE",    withPrefix (p, { "style" }), 1 },
         };
     }
 
@@ -512,7 +523,6 @@ namespace osui
             { "PRE FILTER", withPrefix (p, { "pre_low_cutoff", "pre_high_cutoff" }), 2 },
             { "LOW SHELF",  withPrefix (p, { "low_shelf_cutoff", "low_shelf_gain" }), 2 },
             { "HIGH SHELF", withPrefix (p, { "high_shelf_cutoff", "high_shelf_gain" }), 2 },
-            { "MIX",      withPrefix (p, { "dry_wet" }), 1 },
         };
     }
 
@@ -533,7 +543,7 @@ namespace osui
             { "SHIFT",  withPrefix (p, { "shift", "range" }), 2 },
             { "STEREO", withPrefix (p, { "direction", "width", "mono_input" }), 3 },
             { "DELAY",  withPrefix (p, { "delay", "feedback", "delay_balance", "blur" }), 4 },
-            { "OUTPUT", withPrefix (p, { "dry_wet", "level" }), 2 },
+            { "OUTPUT", withPrefix (p, { "level" }), 1 },
         };
     }
 
@@ -544,7 +554,6 @@ namespace osui
             { "DRIVE",  withPrefix (p, { "type", "drive" }), 2 },
             { "FILTER", withPrefix (p, { "filter_cutoff", "filter_resonance",
                                          "filter_blend", "filter_order" }), 4 },
-            { "MIX",    withPrefix (p, { "mix" }), 1 },
         };
     }
 
@@ -555,7 +564,6 @@ namespace osui
             { "RATE",  withPrefix (p, { "sync", "tempo", "frequency" }), 3 },
             { "SHAPE", withPrefix (p, { "center", "mod_depth", "feedback",
                                         "phase_offset", "blend" }), 5 },
-            { "MIX",   withPrefix (p, { "dry_wet" }), 1 },
         };
     }
 
@@ -565,7 +573,6 @@ namespace osui
         return {
             { "RATE",  withPrefix (p, { "sync", "tempo", "frequency" }), 3 },
             { "SHAPE", withPrefix (p, { "center", "mod_depth", "feedback", "phase_offset" }), 4 },
-            { "MIX",   withPrefix (p, { "dry_wet" }), 1 },
         };
     }
 
@@ -574,7 +581,7 @@ namespace osui
         const std::string p = "compressor_";
         // A three-band compressor: every band carries the same five controls.
         return {
-            { "GLOBAL", withPrefix (p, { "enabled_bands", "attack", "release", "mix" }), 4 },
+            { "GLOBAL", withPrefix (p, { "enabled_bands", "attack", "release" }), 3 },
             { "LOW",    withPrefix (p, { "low_lower_threshold", "low_lower_ratio",
                                          "low_upper_threshold", "low_upper_ratio",
                                          "low_gain" }), 5 },

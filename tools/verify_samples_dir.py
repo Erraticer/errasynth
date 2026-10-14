@@ -33,10 +33,13 @@ SAMPLES = os.path.join(CONTENT, "Samples")
 PARKED = os.path.join(CONTENT, "Samples.probe-bak")
 
 import errasynth_client as osx  # noqa: E402
+import erra_procs as ep  # noqa: E402
 
 
 def kill():
-    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
+    #  By path, not by name - `taskkill /IM` would also take down the instance
+    #  running from D:\errasynth (tools/erra_procs.py explains why).
+    ep.kill_instances_of(EXE)
     time.sleep(1.0)
 
 

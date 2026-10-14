@@ -183,13 +183,14 @@ namespace osui
 
         void resized() override
         {
-            auto area = getLocalBounds().reduced (10, 6);
+            auto area = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                                  osui::metrics::kPageEdgeY);
 
             auto top = area.removeFromTop (26);
             loadButton_.setBounds (top.removeFromLeft (110).reduced (0, 2));
-            top.removeFromLeft (6);
+            top.removeFromLeft (osui::metrics::kGapRow);
             availableBox_.setBounds (top.removeFromLeft (240).reduced (0, 2));
-            top.removeFromLeft (6);
+            top.removeFromLeft (osui::metrics::kGapRow);
             refreshButton_.setBounds (top.removeFromLeft (78).reduced (0, 2));
             collectButton_.setBounds (top.removeFromRight (80).reduced (0, 2));
             if (top.getWidth() > 20)
@@ -199,9 +200,9 @@ namespace osui
             // thing on this page that grows, so every pixel spent above it is a
             // pixel off the bottom of a module card - and a card is exactly the
             // height the frame constants say, which is the height that fits.
-            area.removeFromTop (2);
+            area.removeFromTop (osui::metrics::kGapHair);
             hint_.setBounds (area.removeFromTop (18));
-            area.removeFromTop (2);
+            area.removeFromTop (osui::metrics::kGapHair);
 
             viewport_.setBounds (area);
             content_.setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()), contentHeight());
@@ -1175,18 +1176,19 @@ namespace osui
             //  which is why there is no ninth cell rather than no room for one.
             void resized() override
             {
-                auto area = getLocalBounds().reduced (kCardPadX, kCardPadY);
+                auto area = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                                      osui::metrics::kPageEdgeY);
 
                 auto header = area.removeFromTop (kHeaderH);
                 remove_.setBounds (header.removeFromRight (72).reduced (0, 1));
-                header.removeFromRight (4);
+                header.removeFromRight (osui::metrics::kGap);
                 down_.setBounds (header.removeFromRight (24).reduced (0, 1));
-                header.removeFromRight (2);
+                header.removeFromRight (osui::metrics::kGapHair);
                 up_.setBounds (header.removeFromRight (24).reduced (0, 1));
 
                 if (bypass_ != nullptr)
                 {
-                    header.removeFromRight (6);
+                    header.removeFromRight (osui::metrics::kGapRow);
                     bypass_->setBounds (header.removeFromRight (22).reduced (0, 1));
                     bypassLabel_.setBounds (header.removeFromRight (50));
                 }
@@ -1483,8 +1485,6 @@ namespace osui
             static constexpr int kCaptionH   = 12;   // the name under a dial
             static constexpr int kCellPad    = 5;
 
-            static constexpr int kCardPadX   = 8;
-            static constexpr int kCardPadY   = 4;
             static constexpr int kHeaderH    = 16;
             static constexpr int kHeaderGap  = 4;
             static constexpr int kWarnH      = 13;
@@ -1541,7 +1541,8 @@ namespace osui
             // dials; the frame they sit in does not.
             int getCardHeight() const
             {
-                return kCardPadY * 2 + kHeaderH + kHeaderGap + cardRows() * kCellH
+                return osui::metrics::kPageEdgeY * 2 + kHeaderH + kHeaderGap
+                     + cardRows() * kCellH
                      + (hasWarnings_ ? kWarnGap + kWarnH : 0);
             }
 
@@ -1653,15 +1654,16 @@ namespace osui
 
             void resized() override
             {
-                auto area = getLocalBounds().reduced (8, 6);
+                auto area = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                                      osui::metrics::kPageEdgeY);
 
                 auto header = area.removeFromTop (18);
                 discard_.setBounds (header.removeFromRight (72).reduced (0, 1));
-                header.removeFromRight (4);
+                header.removeFromRight (osui::metrics::kGap);
                 relocate_.setBounds (header.removeFromRight (84).reduced (0, 1));
                 title_.setBounds (header);
 
-                area.removeFromTop (4);
+                area.removeFromTop (osui::metrics::kGap);
                 detail_.setBounds (area.removeFromTop (13));
             }
 
