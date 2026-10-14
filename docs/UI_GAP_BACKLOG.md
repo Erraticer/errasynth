@@ -2932,3 +2932,120 @@ SETUP 的 MORE 兜底页**不再重复提供一个**。它原来**完全由 layo
   · `_ws/_fx_mixbar_probe.py`（bar 的调制带，含几何兜底 ⇒ 新旧两版都能裁同一块）
 - 证据图：`_ws/shots_fx/band/{before,after}_sheet.png` + `ab_band_A.png`
   · `_ws/shots_fx/mixbar/ab_mixbar_B.png`
+
+## ★★ 2026-10-15 PRESETS 页：preset 的检索与归类（`32df2d3`，ws/serum-import）
+
+erra 的原话：「开一个和 ai/osc/sample 这种的同级的 tab，单独用来检索和归类 preset」。
+
+### 为什么是"页"而不是"顶栏那个菜单做大一点"
+
+顶栏的两级 `PopupMenu`（`PresetBar::showBrowser`）**不是设计，是"放不下"的结果**，
+它自己在注释里说了：列一个根的 preset 按 20 条一列，Serum 2 库要 **209 列**，而
+`PopupMenu` 把列数截到显示器宽度（本机 ~85）—— 多出来的**不是跑到屏幕外，是根本点
+不到**。按文件夹分两级是把这个上限压到每个菜单九列的办法，不是这个功能该有的样子。
+
+页有真实面积：一个会滚的列表 + 搜索框 + 一条按文件夹归类的 rail，这才叫"检索和归类"。
+
+### 形态裁决的一轮更正（同一天，值得记）
+
+10-14 我推 tab 方案时引用了 `ErraSynthTheme.h:345` 的注释
+（`34+24+311+270+76 = 714`）算出"tab 页可用高 581"、"overlay 卡片 584"，并据此说
+"差 3px 等于没有差距"。**那两个数字都错**：`kDockHeight` 实测 **256**（`:230-231`
+`4+218+4+26+4`，`kDockBlockH` 218），`kHeight` 实测 **701**；`:345` 是**过期注释**
+（写于 dock 还带 14px 标题栏的年代，`:200-207` 自承已删）。正确值：**tab 页 567、
+overlay 卡片 1020×652**。
+
+⇒ "差 3px" 这个论据作废，但**结论没变**，而且新论据更硬：overlay 一律
+`body_.getLocalBounds()` **全窗覆盖**（`:4150` / `:4155` / `:4159` / `:4166` 四行），
+会盖掉**键盘和顶栏** —— 而浏览 preset 必须能弹音试听、必须看得见自己选了哪一个。
+**教训：不要引用 Theme 里的算术注释，要由常量现算。**（同类事故第二次。）
+
+### 落了什么（8 处接线 → 实际 7 处，因为 ROLL 已经先把同一套做了一遍）
+
+| # | 文件 | 改动 |
+|---|---|---|
+| 1 | `Source/ui/PresetBrowserPage.h` | **新增**，644 行，header-only |
+| 2 | `Theme.h:180` | `SectionId` 尾部加 `presets`（`rec, roll, presets`）|
+| 3 | `Theme.h:206` | `sectionKeys` 加 `{ "presets", SectionId::presets }` |
+| 4 | `ErraSynthEditor.h:34` | 前向声明 |
+| 5 | `ErraSynthEditor.h:996-1001` | 成员 `presetsPage_`（构造函数里 `new` 后交给 tabs 持有）|
+| 6 | `ErraSynthEditor.cpp:11` | `#include` |
+| 7 | `ErraSynthEditor.cpp:4407-4422` | ROLL 之后 `tagSection` + `addTab ("PRESETS", …)` |
+| 8 | `ErraSynthEditor.cpp:4503-4507` | 定时器 sync（只为"当前载入了哪个"）|
+| 9 | `ErraSynthEditor.cpp:4535-4548` | `dockAppliesToCurrentPage` 三条集合判据 |
+
+**★ 撤回设计稿里的一处**：我 10-15 的再评估件写"新建 `PresetBrowserPage.h/.cpp`"。
+**错**。这个代码库的页面是**一个 `.h` 文件即整页**（`AiPage.h` 198K / `RecordingPage.h`
+28K / `UserModulesPage.h` 112K / `WavetableEditorPage.h` 120K / `PianoRollPage.h`
+788 行，**全都没有配套 .cpp**）。⇒ 只新建 1 个 `.h`，`CMakeLists.txt` **不用动**
+（它只列 `.cpp`：`ErraSynthEditor.cpp` / `WavetableEditorOverlay.cpp` /
+`WavetableFaultTrap.cpp` / `SapiSpeech.cpp`）。
+
+### 六条设计决定（每条都写在页面的 banner 里）
+
+1. **数据只从 `scanPresetLibrary()` 来** —— 与 `preset list` / `preset load` / 顶栏
+   菜单 / AI 的库命令同一扇门，页面不可能对"库是什么"给出另一个答案。
+2. **载入就是 `importPreset(file)`**，与 `<`/`>` 同一条路，没有第二条（也就没有第二套
+   "sample 槽和波表会发生什么"的规则）。
+3. **扫描（~750 ms）在页面被打开时付，不挂定时器**。挂定时器要么每五秒卡一次消息
+   线程，要么每五秒拷四千条再扔掉（`scanPresetLibrary` 是静态的、5 s 缓存）。
+   判据用 `visibilityChanged()` + `isShowing()`：切 tab 会让内容组件 hide/show，所以
+   "回到这一页"正好是重扫的时刻，也是用户能看见"为什么慢了一拍"的时刻。
+4. **dock 让位 256px**，与 AI / ROLL 同一条理由（无落点手势），567 高 24 行 vs 311 高 13 行。
+5. **theme section 同步注册**，漏了皮肤改不动这一页的颜色
+   （`sectionIdFromKey` 未命中返回 `SectionId::count`，被静默丢弃）。
+6. **追加在 strip 末尾**（第 9 个 tab）：移动已有 tab 会打乱用户已知的位置，
+   是 REC / ROLL 立下的规矩。
+
+### ★ 并发：这一页与 ROLL 在同一批文件上正面撞车，靠"让 ROLL 先提交"化解
+
+开工时 main 上有另一个会话正在做**钢琴卷帘页**（未提交），而且用的**就是同一套接线**：
+
+| 我要改的 | ROLL 会话当时已改的 | 判定 |
+|---|---|---|
+| `Theme.h:180` 枚举加一项 | **同一行**加了 `roll` | 同一行，必冲突 |
+| `Theme.h:205` `sectionKeys` | 加 `{ "roll", … }` | 相邻行 |
+| `ErraSynthEditor.cpp` REC 后 `addTab` | **同一位置**加了 ROLL tab | 同一处 |
+| `dockAppliesToCurrentPage` 单判据→集合 | **已改成** `current != aiPage_ && current != rollPage_` | 同一函数同一行 |
+
+**8 处里 6 处正面相撞。** 处置：等 ROLL（`9050a2e` "钢琴窗"）提交进 main，再
+`sync-workspaces.sh down` 把 main 取到本线，然后在含 ROLL 的树上接线 —— **零冲突**。
+（`down` 在本线被连 SKIP 过一次，因为 worktree 里有未跟踪的新文件；把它挪进
+gitignored 的 `_ws/` 才放行。**这是脚本 `dirty_count` 的正确行为，不是故障。**）
+
+★ 交叉印证：ROLL 会话**独立得出了和我一样的 256/701**，并写了同一句更正
+（"`kDockBlockH` is 218 and `kDockHeight` is 4 + 218 + 4 + 26 + 4 = 256 once the 14px
+header that was deleted came off"）。两个会话各自算对，说明常量现算这条路是对的。
+
+### 验证：只做了**编译**验证，**没有**构建与运行验证
+
+构建树 `C:/osb` 是全局锁且当时归 main 线，所以按
+`single-tu-syntax-check-without-build-tree` 的路子**借它现成的编译命令行**（
+`ninja -t commands`，只读），把源指到本 worktree、`/Fo` 重定向到 `_ws/_syntax_obj/`，
+**一个字节都没写进共享构建树**。
+
+| 判据 | 结果 |
+|---|---|
+| 单 TU 编译（接线前，探针 TU 只 include 该头）| `exit=0` / `error C=0` / `object=True` |
+| **反证**：头里临时插 `#error` | `PresetBrowserPage.h(2): fatal error C1189` —— 路径是**本 worktree** ⇒ 编的确实是我的文件（撤掉后复跑回 `exit=0`）|
+| 单 TU 编译（接线后，编的是真的 `ErraSynthEditor.cpp`）| `exit=0` / `error C=0` / `object=True` / **warning 0** |
+| 脚本 `_ws/syntax_check_presetbrowser.py` | 两种模式自动切换：探针在就用探针，接线后就用真 TU |
+
+⚠ **未做**：`ninja` 全量构建、链接、`moduleinfo.json`、装机、
+`scripts/_acceptance.py`、任何抓图与交互实测。上面的"通过"只证明**能编过**，
+不证明**跑得对**。构建与验收按规矩归**拥有构建树的那一方**。
+
+### 交付与未做
+
+- `32df2d3`（`Source/ui/PresetBrowserPage.h` 新增 644 行 + `Theme.h` +2
+  + `ErraSynthEditor.h` +7 + `ErraSynthEditor.cpp` +33/−4）
+- 本线 `ws/serum-import` @ `32df2d3`；**尚未合入 main**
+- **未做**：顶栏"点预设名 → `showPage("PRESETS")`"（第 8 处接线，等页面验收后再定：
+  也可以只在 `PresetBar::showBrowser` 的菜单里加一个 "BROWSE…" 项，避免改顶栏那个
+  已经排满 9 个按钮 + 3 个 label 的行）
+- **未做**：老 PopupMenu 是否退役（它自承 unreachable，但页面的 750 ms 打开成本意味着
+  "离目标只有一两个 preset"时菜单仍是快路径 —— 我倾向**留着**）
+- 已知上游问题（不属本线）：`scanPresetLibrary()` 的 `findChildFiles` 未传
+  `followSymlinks`（`PluginProcessor.cpp:1469`）⇒ 自引用 junction 会挂死；本机
+  `Serum 2 Presets\Presets\S1 Presets` 是 junction ⇒ 列 7915、唯一 4362、**重复 3553**。
+  **浏览页会把这些重复原样显示出来** —— 它只反映库，不掩盖库的问题。
