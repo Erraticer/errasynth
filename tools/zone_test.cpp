@@ -167,8 +167,27 @@ struct Rig {
   // parked the playhead, and the first block would carry the phase and pan ramps
   // - which is the "first render after a change is a transient" the README warns
   // about, except here it can be removed instead of tolerated.
+  //
+  // The key and the pitch are the same number here, which is what every test
+  // that is not about gliding wants. glide() below is this with the two told
+  // apart; kNote is filled with the key either way, so a build whose sampler
+  // reads kNote instead of kMidi reads the same number it read before.
   std::vector<float> note(int key, int blocks, bool keytrack, bool loop) {
-    fill(SampleSource::kMidi, (float) key);
+    return glide(key, (float) key, blocks, keytrack, loop);
+  }
+
+  // The same, with the key that was pressed (`key`) and the pitch the voice has
+  // been bent or glided to (`midi`) as separate arguments.
+  //
+  // They are one number until a glide or a bend starts, so this is the only way
+  // to ask which of the two the zone lookup follows. Two inputs rather than one
+  // is the whole of the M2 change: kMidi carries bent_midi_ (what portamento
+  // produced) and kNote carries note() (what it is heading for, i.e. the key
+  // under the finger), and the sampler takes its zone from the second and its
+  // transposition from the first.
+  std::vector<float> glide(int key, float midi, int blocks, bool keytrack, bool loop) {
+    fill(SampleSource::kMidi, midi);
+    fill(SampleSource::kNote, (float) key);
     fill(SampleSource::kKeytrack, keytrack ? 1.0f : 0.0f);
     fill(SampleSource::kLevel, 1.0f);
     fill(SampleSource::kPan, 0.0f);
@@ -321,6 +340,68 @@ void testInZoneTranspose() {
        "key 55        = -1 semitone");
   near(pitchHz(rig.note(58, 32, true, true)), 220.5 * semitone * semitone,
        220.5 * semitone * semitone * kNoteTol, "key 58        = +2 semitones");
+}
+
+// ---------------------------------------------------------------------------
+// A16 - a glide across a zone boundary moves the pitch, not the sample.
+//
+// This is what the kNote input is for (docs/SAMPLER_ZONE_PLAN.md 13, item 5).
+// Before it the zone was looked up from round(bent_midi_), so a note that glided
+// from the low zone into the high one changed sample halfway through itself: the
+// note that began on one sample finished on another. The lookup follows the held
+// key now, and only the transposition follows the bend.
+//
+// The two zones hold tones an octave and a half apart, so the reading says which
+// sample sounded and cannot be mistaken for a transposition of the other one.
+// ---------------------------------------------------------------------------
+
+void testGlideKeepsZone() {
+  std::printf("\nA16  a glide across a zone boundary keeps the zone\n");
+
+  Rig rig;
+  Sample* s = rig.sample();
+
+  auto low = tone(220.5);
+  auto high = tone(630.0);
+
+  s->setZoneSample(0, low.data(), (int) low.size(), kRate);
+  s->setZoneRange(0, 0, 59);
+  s->setZoneRoot(0, 60);
+
+  const int z1 = s->addZone(Sample::Zone());
+  s->setZoneSample(z1, high.data(), (int) high.size(), kRate);
+  s->setZoneRange(z1, 60, 127);
+  s->setZoneRoot(z1, 60);
+
+  // Both roots are 60, so a lane sounding at 80 is +20 semitones and one at 40 is
+  // -20, whichever zone the lookup lands in. The pitch says "how far the glide
+  // has travelled"; the tone says "which sample is underneath it".
+  const double up20 = std::pow(2.0, 20.0 / 12.0);
+
+  // The control. With nothing bending, the key and the pitch are the same number
+  // and the two lookups agree - which is why this change is a no-op on every
+  // note that is not sliding, and why it cannot be read off these two.
+  near(pitchHz(rig.glide(40, 40.0f, 32, true, true)), 220.5 / up20,
+       220.5 / up20 * kNoteTol, "key 40, bent to 40, reads zone 0");
+  near(pitchHz(rig.glide(80, 80.0f, 32, true, true)), 630.0 * up20,
+       630.0 * up20 * kNoteTol, "key 80, bent to 80, reads zone 1");
+
+  // The change. The finger is on key 40 (zone 0); the pitch has glided up to 80.
+  // The sample must stay zone 0's, and the pitch must follow the glide - 700 Hz is
+  // zone 0's 220.5 at +20, and 69.45 Hz is what it would read if the *key* were
+  // used for the transposition too.
+  const double held = pitchHz(rig.glide(40, 80.0f, 32, true, true));
+  near(held, 220.5 * up20, 220.5 * up20 * kNoteTol,
+       "key 40 glided to 80 still reads zone 0, transposed by the glide");
+
+  // ...and the number it would have read before the change, spelled out. Without
+  // this, a regression back to reading the bend would only have to be "not
+  // obviously the other zone" instead of 2000 Hz.
+  const double ifItFollowedTheBend = 630.0 * up20;
+  report(std::fabs(held - ifItFollowedTheBend) > 0.25 * ifItFollowedTheBend,
+         "and not the zone the glide arrived in",
+         f3("%.1f Hz, against %.1f Hz if the bend picked the zone",
+            held, ifItFollowedTheBend));
 }
 
 // ---------------------------------------------------------------------------
@@ -993,6 +1074,7 @@ int main() {
   testZoneSelection();
   testRoot();
   testInZoneTranspose();
+  testGlideKeepsZone();
   testSilentGap();
   testTrimWindow();
   testTrimFade();

@@ -155,7 +155,7 @@ struct Bank {
 
 ```
 synth_voice_handler.cpp:146   producers_->plug(bent_midi_, ProducersModule::kMidi);
-synth_voice_handler.cpp:256-261  bent_midi_ = current_midi_note_ + pitch_bend + local_pitch_bend + voice_tune + voice_transpose;
+synth_voice_handler.cpp:263-268  bent_midi_ = current_midi_note_ + pitch_bend + local_pitch_bend + voice_tune + voice_transpose;
 producers_module.cpp:52       sampler_->useInput(input(kMidi), SampleModule::kMidi);
 ```
 
@@ -536,7 +536,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\zone_compare.ps1
 
 **为什么是"状态"而不是"算出来"**：播放头被钳在 `out`，索引本身再也说不出"它在那儿坐了多久"。所以需要一个跨块存在的每 lane 计数。它仍然是**整数语义 + 一次乘**：音频线程没有新增分支、没有分配。
 
-**为什么乘在 `raw_output` 上**：`kRaw` 与 `kLevelled` 是同一份读取的两个出口（`producers_module.cpp:60` 把 `kRaw` 接给振荡器的 sample 输入，`:125` 用 `kLevelled` 做采样器自己的输出）。窗口边界属于**读取模型**——`kRaw` 本来就已经被 `window_end` 钳着——所以淡出跟着它走；`play_gain` 仍是"edit 的 level"，留在 `kLevelled` 那一层。对不淡出的 lane 这是**乘 1.0f**，逐位不变，这正是 A1 重跑后仍然全等的原因。
+**为什么乘在 `raw_output` 上**：`kRaw` 与 `kLevelled` 是同一份读取的两个出口（`producers_module.cpp:64` 把 `kRaw` 接给振荡器的 sample 输入，`:129` 用 `kLevelled` 做采样器自己的输出）。窗口边界属于**读取模型**——`kRaw` 本来就已经被 `window_end` 钳着——所以淡出跟着它走；`play_gain` 仍是"edit 的 level"，留在 `kLevelled` 那一层。对不淡出的 lane 这是**乘 1.0f**，逐位不变，这正是 A1 重跑后仍然全等的原因。
 
 **两个必须同时成立的边界**
 
@@ -753,6 +753,88 @@ D:/errasynth/ErraSynth.exe                                             <- 装机
 
 ---
 
+### 3.19 ★ `kNote` 输入：滑音穿过 zone 边界不再换采样（2026-10-15 erra：「加 kNote 输入开搞」）
+
+**要修的是什么。** §13 第 5 条那条已知限制：zone 由 `round(bent_midi_)` 查表，而 `bent_midi_`
+是 portamento / 弯音**已经算完的结果**。于是**一条 note 在滑音途中跨过 zone 边界时会中途换掉采样**
+—— 同一个音，前半段一个 sample，后半段另一个。zone 选择应当跟**按下的键**，只有变调跟 bend。
+
+**为什么 `note()` 就是那个数。** `synth_voice_handler.cpp:246-247` 把一对数分别接进
+`PortamentoSlope` 的 `kSource` / `kTarget`：`last_note()` 是**起点**，`note()` 是**目标**。
+`note()` 出的是 `VoiceState::tuned_note`（`voice_handler.cpp:140` 触发，`voice_handler.h:348` 暴露），
+也就是"手指按在哪个键上"。而 `bent_midi_` 是从 `current_midi_note_`（portamento 的输出）再叠上
+弯音轮、tune、transpose 拼出来的。**两者在没滑音、没弯音时是同一个数** ⇒ 这个改动对**不滑的音
+是零影响**，这正是它敢动音频路径的前提（也是 A1 仍应逐字节全等的原因）。
+
+**为什么"跟 `note()`"和变调同域、而"跟 `key`"不同域。** `transpose = midi - zone_root` 里的 `midi`
+来自 `bent_midi_`，它是以 `tuned_note` 为基的。所以 zone 选择也必须用 `tuned_note`（而不是别的
+"原始 MIDI 键"），否则挂了调音表（tuning）时两者会落在不同的音高域里。
+
+**改动（引擎侧六处，全部插在末尾、已有索引一个都不动）**：
+
+| 处 | 落点 | 内容 |
+|---|---|---|
+| ① | `sample_source.h:360` | 输入枚举在 `kNoteCount` 之后插 `kNote` ⇒ `kReset..kNoteCount` = 0–11 原样，`kNote` = 12，`kNumInputs` 12→13 |
+| ② | `sample_module.h:33` | 同名槽位同步（`kReset, kMidi, kNoteCount, kNote, kNumInputs`） |
+| ③ | `sample_module.cpp:45` | `sampler_->useInput(input(kNote), SampleSource::kNote);` |
+| ④ | `producers_module.h:35` | 同名槽位同步（… `kNoteCount, kNote, kNumInputs`） |
+| ⑤ | `producers_module.cpp:56` | `sampler_->useInput(input(kNote), SampleModule::kNote);` |
+| ⑥ | `synth_voice_handler.cpp:153` | `producers_->plug(note(), ProducersModule::kNote);` |
+| ⑦ | `sample_source.cpp:702` | `poly_float zone_key = input(kNote)->at(0);`，`sample_source.cpp:719` 改成 `round(zone_key[i])` 查表；`input_midi = midi - zone_root` 仍用 `midi` |
+
+**★ `kNoteCount` 是真实输入槽，不是"数量"。** 插槽前先查了这一点：`sample_source.cpp:927` 用
+`input(kNoteCount)->at(0)` 喂 `encodePhaseAndVoice(phase, …)` ⇒ 12 个槽**全是真槽**，`kNumInputs`
+是"下一个"。所以"插在 `kNoteCount` 之后"恰好做到**已有索引一个都不动**，不是巧合。
+
+**★ 读一个 `cr::Output` 为什么可行。** `note()` 返回 `cr::Output`，而 `cr::Output` 在构造函数里
+把 `buffer` 直接**指到 `trigger_value`**（`processor.h:121`，`buffer_size = 1`）⇒ `input(kNote)->at(0)`
+读到的就是它。**而且这条路已经有人走通了**：`note_count()` 早就是 `plug` 下去一路到
+`input(kNoteCount)->at(0)`。不需要新机制。
+
+**靶子侧**：`zone_test.cpp` 的 `Rig::note(key,…)` 拆成一行委托 + `Rig::glide(key, midi, …)`；
+新增 **A16**（4 项）——两个 tone 差一个半八度（220.5 / 630 Hz）分辨"响的是哪个 sample"，
+两个 root 都设 60 让"滑到哪"由音高直接读出：
+
+```
+key 40, bent to 40  ->  69.4531 Hz   (zone 0, -20 半音)     [PASS]
+key 80, bent to 80  -> 1999.75  Hz   (zone 1, +20)          [PASS]
+key 40, bent to 80  ->  700.525 Hz   zone 0 的 220.5 × 2^(20/12)   [PASS]  <- 这一条就是修复本身
+                       对照：若 bend 挑 zone 则会是 2000.1 Hz        [PASS]
+```
+
+**★ 负对照（把查表临时改回 `round(midi)`）**：`74 passed, 2 failed`，红的**只有 A16 那两项**，
+读数是 **1999.75 Hz**（= 630 × 2^(20/12)）—— 正是它该报的错，其余 74 项纹丝不动。
+⇒ 这条断言**确实会咬人**，不是"以错误的理由通过"。改回后复跑 **76 passed, 0 failed**。
+
+**★ `zone_dump.cpp` 必须有条件编译（这是本轮唯一一个非改不可的连带坑）。**
+A1 的 `old` 侧建在 `_zt_scratch\old-engine`，那是**真正的前 zone 树**（实测它的输入枚举只有
+`kReset, kMidi, kNoteCount, kNumInputs`，即 `kNumInputs == 3`）—— **那里根本没有 `kNote` 这个名字**，
+直接写 `fill(SampleSource::kNote, …)` 会让 old 侧**编译不过**。做法：`zone_dump.ps1` 在
+`-Side old` 时加 `/DZONE_DUMP_PRE_KNOTE=1`，`zone_dump.cpp` 用 `#ifndef` 圈住那一行。
+**宏由脚本传、不在 .cpp 里嗅探** —— 只有脚本知道在编哪一侧，而一个永远不传的宏会让 `#ifndef`
+变成死代码（= 等于没加）。
+
+**验收（2026-10-15 实测）**：
+- 补丁：`regen-vital-patch.sh` ⇒ 60 个文件（**52 改动 + 8 新建**；`setup-vital.sh --check` 数的 52 是只数 `--- a/` 的改动文件，两数一致，未漏检）；
+  `setup-vital.sh --check` = **OK: all 52 files patch cleanly**。
+- `tools/zone_test.{cpp,ps1}`：**76 passed, 0 failed**（72 + A16 的 4）。
+- **A1 双构建逐字节差分**：34 case / **1,114,112 样本**，两侧 SHA-256 **完全相同**
+  （`9E0D11976C1E2B0C86D858C7D42C450F3BDBD5E86CF1172109C3BF6AD079F24B`）⇒ `RESULT: PASS`；
+  两侧各自 `cl exit=0`。
+- 构建：`exit=0`，`error C` = 0，`error LNK` = 0。
+- 三件套 `scripts/_acceptance.py`：**PASS (3/3)**（检1 `controls=850 engineParams=872`；检2 预设往返 22/22 `DIFF=0`；检3 `exit=0`）。
+
+**★ 顺带发现（不在本轮范围，未动手）**：`scripts/setup-vital.sh --check` 每次会 `mktemp -d` 然后
+`rm -rf "$SCRATCH"`，但在这个环境里那条删除会被拦下（`[safe-delete][SAFE_DELETE_INVALID_PATH]
+embedded drive prefix is not allowed`），于是**每跑一次 `--check` 泄漏一个 ~4 MB 的 `src` 快照副本**。
+实测 `/tmp/tmp.*` 已堆到 **17 个**。清理命令（没敢自己执行：在仓库外，且删除本身也被拦）：
+
+```
+ls -d /tmp/tmp.* | while read d; do [ -d "$d/src" ] && rm -rf "$d"; done
+```
+
+---
+
 ## 4. M2：zone 编辑 UI（overlay 三段式）
 
 ### 4.1 复用的现成模板
@@ -941,8 +1023,8 @@ int  getBankVersion()                     // ★ M2a 新增：表变没变（与
 ### 10.1 "解耦"这半为什么不需要动引擎（拍板 ② 的前提）
 
 拍板 ② 听起来是"把强耦合改成解耦"，但引擎里**本来就没有耦合**：`setZoneRange` 与 `setZoneRoot`
-各自只钳到 `[0, 127]`，互不知道对方；`root` 在引擎侧只出现一次 —— `sample_source.cpp:719`
-的 `zone_root.set(i, ...)`，喂给变调，**没有任何键区判定读它**。而 `sample_source.cpp:735-736`
+各自只钳到 `[0, 127]`，互不知道对方；`root` 在引擎侧只出现一次 —— `sample_source.cpp:731`
+的 `zone_root.set(i, ...)`，喂给变调，**没有任何键区判定读它**。而 `sample_source.cpp:747-748`
 只在 `input(kKeytrack)` 为真时才把 `root` 用进 `input_midi = midi - zone_root`。
 
 ⇒ 所以"解耦"是**已经成立的事实**，缺的只是一个按钮。真正需要改的是 `seedZones()` 里那段
@@ -1008,12 +1090,12 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 | # | 决定 | 落地 |
 |---|---|---|
 | 1 | **zone 表进预设 → 容器选 C「混合」** | 单 zone 仍内嵌 PCM（**现状零变化**），多 zone 才落文件夹。**实施归 M3**，本轮未开工；兼容性硬约束见 §13 第 7 条 |
-| 2 | **`round(bent_midi)` 查表 → 加 `kNote` 输入，开搞** | 引擎侧接线五处：`sample_source.h` 的输入枚举（**插在 `kNoteCount` 之后、`kNumInputs` 之前，已有索引一个都不动**）、`sample_module.h/.cpp` 的 `init()`、`producers_module.h/.cpp` 的 `init()`、`synth_voice_handler.cpp:146-147` 旁的 `plug`。**必须重生成 `patches/vital-errasynth.patch` 并重跑 A1 双构建逐字节差分** |
+| 2 | **`round(bent_midi)` 查表 → 加 `kNote` 输入** | ✅ **已完成**（见 §3.19） | 引擎侧接线六处 + 查表点：`sample_source.h` 输入枚举（**插在 `kNoteCount` 之后、`kNumInputs` 之前，已有索引一个都不动**）、`sample_module.h/.cpp`、`producers_module.h/.cpp`、`synth_voice_handler.cpp:153`。补丁已重生成并通过 `setup-vital.sh --check`；`zone_test` 76/76；**A1 双构建 34 case / 1,114,112 样本逐字节全等**；三件套 3/3 |
 | 3 | **`tools/` 下按名杀进程** | ✅ 已提交 `f1d8c52`（8 文件 / 9 处），见 §13 第 10 条 |
 | 4 | **overlay「点空白处关闭」** | ❌ **不做**，见 §13 第 9 条 |
 | 5 | **§10 四条** | ①不做 ②解耦+auto-map ✅已实做（提交 `ad64f78`）③接受并同批修掉 ④`_zone_refs_check.py` ✅已提交 `a863a0f` |
 
-**本轮实测数字（2026-10-15，不是历史值）**：`tools/zone_test.{cpp,ps1}` = **72 passed / 0 failed**（§13 第 2 条里的 57 是 M2a 时的数，此后别的线补了 A14 / A15 两套）。auto-map 的探针 `tools/_zt_out/_automap_probe.py` **6 项 × 3 连跑全绿且逐次一致**，按钮几何 `automap=(1012, 276, 44, 20)`；zone 条拖动探针 **7 项 × 3 连跑全绿**。
+**本轮实测数字（2026-10-15，不是历史值）**：`tools/zone_test.{cpp,ps1}` = **76 passed / 0 failed**（§13 第 2 条里的 57 是 M2a 时的数，此后别的线补了 A14 / A15 两套，本轮又加了 A16 四条）。auto-map 的探针 `tools/_zt_out/_automap_probe.py` **6 项 × 3 连跑全绿且逐次一致**，按钮几何 `automap=(1012, 276, 44, 20)`；zone 条拖动探针 **7 项 × 3 连跑全绿**。**A1 双构建差分**（§3.19）：34 case / 1,114,112 样本两侧 SHA-256 相同。
 
 **一条方法论教训（本轮踩到，记下来）**：探针里"按下被答以沉默"和"按下的确给出了某个结论"**必须区分**。`_stripdrag_probe.py` 的第 6 项断言是 `g != "high"`，而 `g is None` 也满足它 ⇒ **一个从没问到问题的 run 会冒充成"问过了且答对了"**（实测 6 跑里有 1 跑就是这样被吞掉一次按下）。现已在第 6/7 两项都加了第 1 项早就有的"沉默就再试一次，两次都沉默即失败"的护栏。又及：`overlay_lines(path, "automap")` 是**前缀匹配**，会把 `automap-refused` 一起数进去 —— 本仓库第 N 次"前缀当相等"。
 
@@ -1027,7 +1109,7 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 | 2 | ~~A2/A3/A4/A5/A7/A9/A10/A11/A12 的行为验证~~ | ✅ **已完成（2026-10-11）** | `tools/zone_test.{cpp,ps1}`，**32 项全绿**（原 23 项 + A12 的 9 项：`out` 之后的淡出），数字见 §3.11 / §3.13。不需要 M2 的 overlay：zone API 已在引擎里，直接驱动 `SampleSource` 即可 |
 | 3 | ~~`out` 之后是保持还是静音~~ | ✅ **已定并实做（2026-10-11，erra 选 B+）** | 现在 loop 关时播放头钳在 `out` 并**直流保持**（继承自改动前"文件末尾"的行为）。若"裁剪"应意味着静音，改法是 loop 关且越过 `window_end` 时把 `raw_output` 写零。测试已把现状写成断言，改了会有回声（§3.11）。**现已按 B+ 落地并实测**：裁过的 zone 越过 `out` 后约 5 ms 淡出到恰好静音，没裁过的一行不动，A1 重跑仍逐字节全等（§3.13） |
 | 4 | **钳位的界面提示**（G6 后半） | 未做 | M2：采样页 caption 显示"已截断到 40s" |
-| 5 | **M1 已知限制**：`round(bent_midi)` 查表 | **已拍板：接受 + 同批修掉**（§10 之③） | 修法就是本节说的那条：给 `SampleSource` 加 `kNote` 输入接 `SynthVoiceHandler::note()`（要动 `kNumInputs` 枚举 + `SampleModule` + `ProducersModule` 接线，见 §3.6）。**关键区分**：`bent_midi_` 是 portamento/bend 的**结果**，`note()` 是 portamento 的**目标**（`synth_voice_handler.cpp:239-240` 把两者分别 plug 成 `kSource` / `kTarget`）⇒ zone 选择该跟**按下的键**，变调该跟 bend。加了之后 `zone_test` 应同时加一条"滑音穿过边界不换 zone" |
+| 5 | ~~**M1 已知限制**：`round(bent_midi)` 查表~~ | ✅ **已实做（2026-10-15）**，见 **§3.19** | 加 `kNote` 输入：枚举插在 `kNoteCount` 之后（已有索引不动）、`SampleModule` / `ProducersModule` 两处同名槽、`SynthVoiceHandler::createProducers()` 接 `note()`、`sample_source.cpp` 查表改用 `input(kNote)`。**关键区分**：`bent_midi_` 是 portamento/bend 的**结果**，`note()` 是 portamento 的**目标**（`synth_voice_handler.cpp:246-247` 分别 plug 成 `kSource` / `kTarget`）⇒ zone 选择跟**按下的键**，变调跟 bend。`zone_test` 加了 A16「滑音穿过边界不换 zone」并做了**负对照**（改回旧查表 ⇒ 该条红、其余 74 项全绿）；补丁已重生成、**A1 双构建逐字节全等（34 case / 1,114,112 样本）** |
 | 6 | ~~`scripts/_zone_refs_check.py`（§4.5）~~ | ✅ **已落地并提交** `a863a0f`（§10 之④） | 三层检查：1/2 档（文件解析 + 行数 + `a<=b`）硬失败；3 档（"引用左边最近一个标识符形状的反引号片段"里的词，问被引那几行有没有）默认只报 SUSPECT，`--strict` 才失败。实测 1/2 档 **44 过 / 0 不过**，21 条可疑抽查**全为真漂移**。两个错误转弯的做法与代价见 §4.5 |
 | 7 | **zone 表进预设**（整表序列化） | **容器已拍板：C 混合**（2026-10-15）；实施归 M3（§7） | 单 zone 保持内嵌 PCM（**现状零变化**），多 zone 才落文件夹。`stateToJson` / `jsonToState` 现在只写读**选中 zone 一个** ⇒ 多 zone 仍**存不进预设**，直到 M3 做完。**兼容性硬约束**：`jsonToState` 读到**没有 `zones` 字段**的老预设，必须逐点读回老字段，不能当空表 |
 | 8 | ~~**REC 页的 `Z` 死按钮**（M2b 回归）~~ | ✅ **已修（2026-10-11，erra 选 A）** | 根因：`bar_.setZonesVisible(true)` 写在 `SampleView` 的**构造函数**里，而 `SampleView` 被多处复用（`RecordingPage.h:115` 也造一个，但全篇不给 `onZones` 赋值 ⇒ `Z` 画出却点了无事）。**方案 A 已落地**：opt-in 从 ctor 移到宿主 —— `SampleView` 加 `setZonesButtonVisible(bool)`（默认关），SAMPLE 页显式打开 ⇒ REC 与 `ModuleTrain` 那条失效列自然无 Z。见 §3.17(b) |
@@ -1048,6 +1130,6 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 
 ---
 
-*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14；M2b 的 zone 地图见 §3.15，其关闭按钮补丁见 §3.16；按路径清场与 REC 的 `Z` 收口见 §3.17；overlay 的视觉语言对齐见 §3.18**。**§10 的四个待拍板项、§13 的第 5/7/9/10 条已于 2026-10-15 全部拍板，回执见 §12.1；其中 §13 第 7 条（M3 容器）选 C，尚未开工。*
+*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14；M2b 的 zone 地图见 §3.15，其关闭按钮补丁见 §3.16；按路径清场与 REC 的 `Z` 收口见 §3.17；overlay 的视觉语言对齐见 §3.18；**`kNote` 输入（滑音穿界不换采样）见 §3.19**。**§10 的四个待拍板项、§13 的第 5/7/9/10 条已于 2026-10-15 全部拍板，回执见 §12.1；其中 §13 第 7 条（M3 容器）选 C，尚未开工。***
 
-*本文件里所有 `文件:行` 引用可用 `scripts/_zone_refs_check.py` 自查（§4.5）：`python scripts/_zone_refs_check.py`。2026-10-15 实测 —— 1/2 档 44 条全过，3 档 21 条可疑**经人工抽查全为真漂移**（另一条线此刻在同一工作区里改 `Source/ui/ErraSynthEditor.{h,cpp}`，所以那些行号正在变，别按文档里的号去改。`D:/vital` 不是 git 仓库，**逐条归因做不到**）。*
+*本文件里所有 `文件:行` 引用可用 `scripts/_zone_refs_check.py` 自查（§4.5）：`python scripts/_zone_refs_check.py`。2026-10-15 实测 —— 1/2 档 **62 条全过 / 0 不过**，3 档 25 条可疑（**逐条看过，全是启发式的假报警**或上游别处早就有的漂移）。**§3.19 落地时它自己抓到了 5 条被本轮改动顶漂的引用**（`sample_source.cpp:915→927`、`:735-736→747-748`、`:719→731`，`synth_voice_handler.cpp:239-240→246-247`、`:256-261→263-268`，以及 `producers_module.cpp:60→64` / `:125→129`），已逐条按内容核实后改正 —— 这就是 §4.5 那把尺子的第一次实战。另一条线此刻在同一工作区里改 `Source/ui/ErraSynthEditor.{h,cpp}`、`FxPedals.h`、`ModDrag.h`，所以那些行号仍在变，别按文档里的号去改。`D:/vital` 不是 git 仓库，**逐条归因做不到**）。*

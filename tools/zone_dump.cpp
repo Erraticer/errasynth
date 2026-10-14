@@ -142,6 +142,21 @@ struct Rig {
                           float tune, float quantize, float bounce, float pan,
                           int blocks) {
     fill(SampleSource::kMidi, (float) key);
+    // OpenSynth fork patch. The sampler picks its zone from the held key and
+    // transposes by the sounding pitch, so the dump fills both with `key`. Equal
+    // numbers is what makes the two builds comparable: a dump whose kNote
+    // differed from its kMidi would differ for a reason that is not the change
+    // under test.
+    //
+    // The guard is not decoration. A1's `old` side is built against the pre-zone
+    // tree, which has no kNote input at all - there the zone lookup still reads
+    // kMidi, so filling kNote would be filling the same number twice under two
+    // names, and without the guard this file would not compile at all. The
+    // define comes from zone_dump.ps1, which is the only thing that knows which
+    // side it is building.
+#ifndef ZONE_DUMP_PRE_KNOTE
+    fill(SampleSource::kNote, (float) key);
+#endif
     fill(SampleSource::kKeytrack, keytrack ? 1.0f : 0.0f);
     fill(SampleSource::kLoop, loop ? 1.0f : 0.0f);
     fill(SampleSource::kBounce, bounce);

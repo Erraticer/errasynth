@@ -3559,6 +3559,32 @@
 +      JUCE_LEAK_DETECTOR(FrequencyShifterModule)
 +  };
 +} // namespace vital
+--- a/src/synthesis/modules/producers_module.cpp
++++ b/src/synthesis/modules/producers_module.cpp
+@@ -50,6 +50,10 @@
+     sampler_->useInput(input(kReset), SampleModule::kReset);
+     sampler_->useInput(input(kNoteCount), SampleModule::kNoteCount);
+     sampler_->useInput(input(kMidi), SampleModule::kMidi);
++    // OpenSynth fork patch. The key the voice is holding, carried alongside the
++    // sounding pitch so the sampler picks its zone by the former and transposes
++    // by the latter (docs/SAMPLER_ZONE_PLAN.md 3.6).
++    sampler_->useInput(input(kNote), SampleModule::kNote);
+ 
+     SynthModule::init();
+     for (int i = 0; i < kNumOscillators; ++i) {
+--- a/src/synthesis/modules/producers_module.h
++++ b/src/synthesis/modules/producers_module.h
+@@ -29,6 +29,10 @@
+         kMidi,
+         kActiveVoices,
+         kNoteCount,
++        // OpenSynth fork patch. The held key, on its way to SampleModule::kNote
++        // (docs/SAMPLER_ZONE_PLAN.md 3.6). Added at the end so no existing index
++        // moves.
++        kNote,
+         kNumInputs
+       };
+ 
 --- a/src/synthesis/modules/reorderable_effect_chain.cpp
 +++ b/src/synthesis/modules/reorderable_effect_chain.cpp
 @@ -23,6 +23,7 @@
@@ -3604,6 +3630,48 @@
      reverb_->plug(reverb_wet, Reverb::kWet);
  
      SynthModule::init();
+--- a/src/synthesis/modules/sample_module.cpp
++++ b/src/synthesis/modules/sample_module.cpp
+@@ -40,6 +40,9 @@
+     sampler_->useInput(input(kReset), SampleSource::kReset);
+     sampler_->useInput(input(kMidi), SampleSource::kMidi);
+     sampler_->useInput(input(kNoteCount), SampleSource::kNoteCount);
++    // OpenSynth fork patch. Straight through to the zone lookup
++    // (docs/SAMPLER_ZONE_PLAN.md 3.6).
++    sampler_->useInput(input(kNote), SampleSource::kNote);
+     sampler_->plug(random_phase, SampleSource::kRandomPhase);
+     sampler_->plug(keytrack, SampleSource::kKeytrack);
+     sampler_->plug(loop, SampleSource::kLoop);
+--- a/src/synthesis/modules/sample_module.h
++++ b/src/synthesis/modules/sample_module.h
+@@ -26,6 +26,11 @@
+         kReset,
+         kMidi,
+         kNoteCount,
++        // OpenSynth fork patch. Mirrors SampleSource::kNote: the held key, which
++        // is what picks the zone, as opposed to kMidi, which is the sounding
++        // pitch (docs/SAMPLER_ZONE_PLAN.md 3.6). Added at the end so no existing
++        // index moves.
++        kNote,
+         kNumInputs
+       };
+ 
+--- a/src/synthesis/modules/synth_voice_handler.cpp
++++ b/src/synthesis/modules/synth_voice_handler.cpp
+@@ -144,6 +144,13 @@
+     producers_->plug(reset(), ProducersModule::kReset);
+     producers_->plug(retrigger(), ProducersModule::kRetrigger);
+     producers_->plug(bent_midi_, ProducersModule::kMidi);
++    // OpenSynth fork patch. bent_midi_ above is what portamento and the bend
++    // wheels *produced*; note() is what they are heading for, i.e. the key the
++    // finger is on (createNoteArticulation() plugs it as PortamentoSlope's
++    // target). The sampler picks its zone by the second and transposes by the
++    // first, so that a glide across a zone boundary moves the pitch and not the
++    // sample (docs/SAMPLER_ZONE_PLAN.md 3.6).
++    producers_->plug(note(), ProducersModule::kNote);
+     producers_->plug(note_count(), ProducersModule::kNoteCount);
+     producers_->plug(active_mask(), ProducersModule::kActiveVoices);
+     addSubmodule(producers_);
 --- /dev/null
 +++ b/src/synthesis/modules/user_module_rack.cpp
 @@ -0,0 +1,327 @@
@@ -4599,7 +4667,7 @@
      if (data.count("samples_stereo")) {
        MemoryOutputStream decoded_stereo(length * sizeof(int16_t));
        std::string wave_data_stereo = data["samples_stereo"];
-@@ -358,42 +664,110 @@
+@@ -358,42 +664,122 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -4621,16 +4689,25 @@
  
 +    // ---- OpenSynth fork patch: which zone each voice lane is playing ----
 +    //
++    // Two numbers, and the difference between them is what this block is about.
++    //
 +    // input(kMidi) carries bent_midi_ - glide, pitch bend, tune and transpose
-+    // already applied (synth_voice_handler.cpp:256-261) - not the key that was
-+    // pressed. Rounding it is right for everything except a glide that crosses a
-+    // zone boundary mid-note; M2 adds a kNote input so that the zone follows the
-+    // key and only the transposition follows the bend.
++    // already applied (synth_voice_handler.cpp:256-261) - so it is the pitch the
++    // lane is sounding at, and it is what the transposition is measured from.
++    // input(kNote) carries note() - the key that was pressed, before any of that
++    // (voice_handler.h:348, filled from VoiceState::tuned_note at
++    // voice_handler.cpp:140) - so it is what picks the zone.
++    //
++    // Rounding kMidi was right until a glide crossed a zone boundary mid-note:
++    // the glide then dragged the lookup into the next zone and the note changed
++    // sample halfway through itself. The two are the same number until a glide
++    // or a bend starts, so this is a no-op on every note that is not sliding.
 +    //
 +    // Once per block, not once per sample: the ratio the zone is derived from is
 +    // smoothed across the block, and hoisting the lookup is what makes a table
 +    // of 128 zones cost the inner loop nothing at all.
 +    poly_float midi = input(kMidi)->at(0);
++    poly_float zone_key = input(kNote)->at(0);
 +    poly_float zone_root = kMidiTrackCenter;
 +    poly_float window_start = 0.0f;
 +    poly_float window_end = 0.0f;
@@ -4644,7 +4721,10 @@
 +    const Sample::SampleData* lane_data[poly_float::kSize];
 +
 +    for (int i = 0; i < poly_float::kSize; ++i) {
-+      int note = (int)std::round(midi[i]);
++      // The held key, not the sounding pitch: a lane that is gliding across a
++      // boundary keeps the zone it started in, and only `input_midi` below
++      // follows the bend.
++      int note = (int)std::round(zone_key[i]);
 +      note = std::max(0, std::min(kMidiSize - 1, note));
 +      int slot = bank->key_to_zone[note];
 +      bool covered = slot < (int)bank->zones.size();
@@ -4717,7 +4797,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +786,26 @@
+@@ -412,23 +798,26 @@
      else
        bounce_mask_ = 0;
  
@@ -4758,7 +4838,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +815,19 @@
+@@ -438,14 +827,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -4781,7 +4861,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +837,13 @@
+@@ -455,8 +849,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -4796,7 +4876,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +851,38 @@
+@@ -464,19 +863,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -4838,7 +4918,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,13 +896,22 @@
+@@ -490,13 +908,22 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);
@@ -5208,7 +5288,21 @@
        enum {
          kReset,
          kMidi,
-@@ -161,6 +377,14 @@
+@@ -135,6 +351,13 @@
+         kBounce,
+         kPan,
+         kNoteCount,
++        // OpenSynth fork patch. The key that is being held, as opposed to kMidi,
++        // which is that key with glide, bend, tune and transpose already added
++        // (docs/SAMPLER_ZONE_PLAN.md 3.6). The zone is picked from this one, so a
++        // glide that crosses a zone boundary mid-note keeps playing the zone it
++        // started in and only its pitch moves. Inserted after kNoteCount and
++        // before kNumInputs, which is what leaves every existing index alone.
++        kNote,
+         kNumInputs
+       };
+ 
+@@ -161,6 +384,14 @@
        poly_float sample_fraction_;
        poly_float phase_inc_;
        poly_mask bounce_mask_;
@@ -5223,7 +5317,7 @@
        std::shared_ptr<cr::Output> phase_output_;
        utils::RandomGenerator random_generator_;
  
-@@ -169,4 +393,3 @@
+@@ -169,4 +400,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital

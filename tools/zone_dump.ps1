@@ -151,6 +151,13 @@ $libs = @(
 
 $driver = (Resolve-Path "$PSScriptRoot\zone_dump.cpp").Path
 
+# The kNote input is the enumerator this change added, so the pre-zone tree has
+# no such name and the driver cannot mention it when it is compiled for that
+# side. Said out loud here rather than sniffed in the .cpp, because this is the
+# only place that knows which side is being built - and a define that is never
+# passed silently turns the guard in the driver into dead code.
+if ($Side -eq 'old') { $defines += '/DZONE_DUMP_PRE_KNOTE=1' }
+
 "=== side=$Side ===" | Out-File -Encoding ascii $log
 "engine TU : $esrc" | Out-File -Append -Encoding ascii $log
 "headers   : $vit\src" | Out-File -Append -Encoding ascii $log
