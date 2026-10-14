@@ -1646,7 +1646,12 @@ namespace fxpedals
             if (dragFrom_ < 0)
                 return;
             if (! dragging_ && e.getDistanceFromDragStart() >= 4
-                && pedalAt ((size_t) dragFrom_).draggable())
+                // dragFrom_ is a *slot* index (it came from positionOf), and
+                // pedalAt wants an effect index. They coincide only while
+                // chain_ is the identity, which every fresh session is - so
+                // passing the slot straight through was invisible until the
+                // first reorder, after which it asked about the wrong pedal.
+                && pedalAt (chain_[(size_t) dragFrom_]).draggable())
             {
                 dragging_ = true;
             }
@@ -1670,7 +1675,11 @@ namespace fxpedals
             if (dragFrom_ < 0)
                 return;
 
-            FxPedal& ped = pedalAt ((size_t) dragFrom_);
+            // dragFrom_ is a slot index; chain_ turns it into the effect that
+            // slot actually holds. Handing the slot to pedalAt (which wants an
+            // effect index) selected the wrong pedal the moment the chain had
+            // been reordered - the reported "click a pedal, another one opens".
+            FxPedal& ped = pedalAt (chain_[(size_t) dragFrom_]);
             if (dragging_ && dragTo_ >= 0 && dragTo_ != dragFrom_)
             {
                 movePedal (dragFrom_, dragTo_);
