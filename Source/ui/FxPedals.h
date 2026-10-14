@@ -203,9 +203,9 @@ namespace fxpedals
     }
 
     // Everything this page can reach - for the editor's claim ledger, so the
-    // catch-all page does not offer a second copy of any of it. The face
-    // names are all drawn from the layouts, so listing them again here is
-    // not needed.
+    // catch-all page does not offer a second copy of any of it. The band's
+    // controls are all drawn from the layouts, so listing those again here is
+    // not needed; the face's mix bar is the one that is not in a layout.
     inline std::vector<std::string> claimedParams()
     {
         std::vector<std::string> out;
@@ -215,6 +215,16 @@ namespace fxpedals
                 for (const auto& group : spec.layout())
                     for (const auto& name : group.params)
                         out.push_back (name);
+
+            // The face's mix bar, which the layouts deliberately do not name
+            // (see the effects section in PanelLayouts.h). It is a control like
+            // any other - it takes a drag, a double-click and a modulation
+            // drop - so it has to be claimed here or it falls out of the
+            // ledger and the catch-all page grows a duplicate knob for a
+            // parameter that is already on screen.
+            if (spec.mix != nullptr)
+                out.push_back (spec.mix);
+
             out.push_back (std::string (spec.prefix) + "on");
         }
         return out;
@@ -247,6 +257,12 @@ namespace fxpedals
 
         bool isOn() const { return on_; }
 
+        // How big the lamp is *drawn*. The component it lives in is wider than
+        // this on purpose - see FxPedal::kLedHitW - because drawing size and
+        // target size are answers to different questions, and only one of them
+        // is about how a lamp looks.
+        static constexpr int kLampSize = 16;
+
         void syncFromEngine()
         {
             const bool on = engineRawValue (proc_, name_) >= 0.5f;
@@ -259,7 +275,14 @@ namespace fxpedals
         void paint (juce::Graphics& g) override
         {
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
-            auto socket = getLocalBounds().toFloat().reduced (0.5f);
+
+            // Centred rather than filling the component: the bounds are the hit
+            // shape, which is wider than the lamp (see kLampSize). Painting the
+            // whole rectangle would make the widening visible - a lamp the width
+            // of the target is a lamp that changed size.
+            auto socket = juce::Rectangle<float> ((float) kLampSize, (float) kLampSize)
+                              .withCentre (getLocalBounds().toFloat().getCentre())
+                              .reduced (0.5f);
 
             // A socket first, then the lamp inside it. The socket is what keeps
             // a bypassed pedal reading as a pedal whose light is out rather
@@ -311,12 +334,32 @@ namespace fxpedals
             g.drawEllipse (lamp, 1.0f);
         }
 
-        void mouseDown (const juce::MouseEvent&) override
+        // Elliptical, because the component is wider than the lamp it draws:
+        // the four corners the widening added stay with the card. A press aimed
+        // at a pedal's upper corner is a press meant for the pedal, not for its
+        // lamp, and the card is where "select this" lives.
+        bool hitTest (int x, int y) override
+        {
+            const float rx = getWidth() * 0.5f;
+            const float ry = getHeight() * 0.5f;
+            const float dx = ((float) x + 0.5f - rx) / rx;
+            const float dy = ((float) y + 0.5f - ry) / ry;
+            return dx * dx + dy * dy <= 1.0f;
+        }
+
+        // One act with two callers: this component, and a double-click anywhere
+        // on the card (FxPedal::togglePower, from PedalStrip). It lives here
+        // rather than in FxPedal because `on_` is this component's own copy of
+        // the switch, and a second place that wrote the parameter would be a
+        // second thing that could get out of step with it.
+        void toggle()
         {
             on_ = ! on_;
             proc_.setControlValue (name_, on_ ? 1.0f : 0.0f);
             repaint();
         }
+
+        void mouseDown (const juce::MouseEvent&) override { toggle(); }
 
     private:
         ErraSynthAudioProcessor& proc_;
@@ -423,6 +466,12 @@ namespace fxpedals
             if (! dragging_)
                 shown = (double) engineDrivenValue (proc_, name_, (float) raw);
 
+            // The connections are read whether or not the value moved. An LFO
+            // holding still at the top of its sweep is exactly the case where
+            // the bands are the only thing on this bar that changes, and the
+            // early return below would swallow them.
+            syncRings();
+
             if (std::abs (shown - value_) < 1.0e-5)
                 return;
             value_ = shown;
@@ -521,6 +570,52 @@ namespace fxpedals
                 }
             }
 
+            // What is driving this bar, drawn in the strip under the track.
+            //
+            // Under it rather than across it: the groove is the value, and a
+            // range drawn over a value makes the reader choose which of the two
+            // they are looking at. A dial answers the same question with a band
+            // inside its collar - a lane the value does not use - and the strip
+            // below the track is that lane, straightened out. Nothing is drawn
+            // at all while nothing drives the bar, so an unmodulated mix reads
+            // exactly as it did.
+            if (! rings_.empty())
+            {
+                // One connection gets the whole strip, three share it. Past
+                // three a band stops being a mark and becomes a smear, and a mix
+                // with four things on it is what the matrix page is for.
+                const int lanes = juce::jlimit (1, 3, (int) rings_.size());
+                const float room = (float) r.getBottom() - track.getBottom() - 0.5f;
+                const float laneH = juce::jlimit (1.4f, 3.0f,
+                                                  (room - 0.8f * (float) (lanes - 1))
+                                                      / (float) lanes);
+
+                for (int i = 0; i < lanes; ++i)
+                {
+                    const auto& ring = rings_[(size_t) i];
+                    const float x0 = xFor01 (ring.from), x1 = xFor01 (ring.to);
+                    if (std::abs (x1 - x0) < 0.5f)
+                        continue;
+
+                    const auto band = juce::Rectangle<float> (
+                        juce::jmin (x0, x1),
+                        track.getBottom() + 0.5f + (float) i * (laneH + 0.8f),
+                        std::abs (x1 - x0), laneH);
+
+                    // The same three states a dial's collar carries, in the same
+                    // words: a bypassed connection is drained rather than hidden,
+                    // and a preview is quieter still because it is not a
+                    // connection yet.
+                    const juce::Colour ink = ring.bypassed
+                                           ? ring.colour.withMultipliedSaturation (0.35f)
+                                                        .withMultipliedBrightness (0.85f)
+                                           : ring.colour.withMultipliedBrightness (1.12f);
+                    const float alpha = ring.preview ? 0.40f : (ring.bypassed ? 0.42f : 0.95f);
+                    g.setColour (ink.withAlpha (alpha));
+                    g.fillRoundedRectangle (band, laneH * 0.5f);
+                }
+            }
+
             // A source is in the air. Same two marks the dials carry, so "a
             // drop lands here" reads identically on a bar and on a knob: the
             // accent outline on the one under the pointer, a quiet one on all
@@ -549,6 +644,87 @@ namespace fxpedals
             const double t = ((double) v - min_) / (max_ - min_);
             const float x0 = 1.0f, x1 = (float) getWidth() - 1.0f;
             return x0 + (float) juce::jlimit (0.0, 1.0, t) * (x1 - x0);
+        }
+
+        // Where a position along the travel lands, for the bands: they arrive as
+        // 0..1 because that is the form a dial's collar can draw, and a bar is a
+        // different mapping from the same number.
+        float xFor01 (float t) const
+        {
+            return xFor ((float) (min_ + (double) t * (max_ - min_)));
+        }
+
+        // Where this bar sits in its own travel, 0..1 - the anchor a ring is
+        // built around. The *base* value, not the live one: a band drawn from
+        // the moving value would chase the modulator around the track instead of
+        // saying what it reaches.
+        double anchor01() const
+        {
+            if (max_ - min_ < 1.0e-9)
+                return 0.0;
+            return juce::jlimit (0.0, 1.0, (base_ - min_) / (max_ - min_));
+        }
+
+        // The connections pointing at this bar, in the same form the dials keep
+        // them - read from the engine's own link table so a bar and a dial
+        // cannot disagree about what a connection is, and cached because this
+        // runs on the same poll as every cell in the editor.
+        void syncRings()
+        {
+            std::vector<moddrag::ModRing> rings;
+            const auto links = proc_.modulationLinks();
+            for (const auto& link : links)
+            {
+                if (link.destination != name_)
+                    continue;
+                rings.push_back (moddrag::makeModRing (moddrag::colourForSource (link.source),
+                                                       anchor01(), link.amount,
+                                                       link.bipolar, link.bypassed));
+            }
+
+            // A source still in the air over this bar, drawn where it would
+            // land. The bar is a drop target like every dial on this page, and
+            // without this the one control that carries a mix would be the one
+            // that says nothing about a connection until it had been made.
+            if (hasIncoming())
+            {
+                auto preview = moddrag::makeModRing (moddrag::colourForSource (incomingSource()),
+                                                     anchor01(), incomingAmount(), false, false);
+                preview.preview = true;
+                rings.push_back (preview);
+            }
+
+            // The first pass publishes even when the answer is "nothing drives
+            // this", so that a reader has the rectangle to aim at before there
+            // is anything to see in it.
+            if (rings == rings_ && dumpedRings_)
+                return;
+            rings_ = std::move (rings);
+            dumpedRings_ = true;
+            repaint();
+            publishRings();
+        }
+
+        // What this bar is drawing, for the traces: the rectangle a reader has
+        // to aim at, and the range of every connection on it. `ring` lines
+        // elsewhere say the same thing about a dial, and a test that can only
+        // read one of the two ends up measuring the picture instead.
+        void publishRings()
+        {
+            if (! moddrag::traceEnabled() || ! isShowing())
+                return;
+
+            juce::String line ("mixbar     " + juce::String (name_)
+                               + "  screen " + getScreenBounds().toString()
+                               + "  value " + juce::String (value_, 4)
+                               + "  base " + juce::String (base_, 4)
+                               + "  mods " + juce::String ((int) rings_.size()));
+            for (const auto& r : rings_)
+                line << "  band " << juce::String (r.from, 4) << " " << juce::String (r.to, 4)
+                     << " " << r.colour.toDisplayString (false)
+                     << (r.bypassed ? " bypassed" : "")
+                     << (r.preview ? " preview" : "");
+            moddrag::trace (line);
         }
 
         void setFromX (float px)
@@ -605,6 +781,10 @@ namespace fxpedals
         bool dragging_ = false;
         // Set by the second constructor only: the bar is drawn, not driven.
         bool fixed_ = false;
+        // What is driving it. Empty on an unmodulated bar, which is what keeps
+        // its picture identical to what it was before any of this existed.
+        std::vector<moddrag::ModRing> rings_;
+        bool dumpedRings_ = false;
     };
 
     // ---- one pedal ----------------------------------------------------------
@@ -930,8 +1110,8 @@ namespace fxpedals
         {
             auto r = getLocalBounds();
             if (led_ != nullptr)
-                led_->setBounds (juce::Rectangle<int> (kLedSize, kLedSize)
-                                     .withX (r.getCentreX() - kLedSize / 2)
+                led_->setBounds (juce::Rectangle<int> (kLedHitW, kLedSize)
+                                     .withX (r.getCentreX() - kLedHitW / 2)
                                      .withY (kLedTop));
 
             // The name plate, 24 of the card's 168. It carries the largest type
@@ -941,6 +1121,10 @@ namespace fxpedals
             // slack; 17 is where the descenders start to clip.
             plate_ = r.removeFromBottom (kNameH).reduced (3, 2);
             name_.setBounds (plate_);
+
+            // The largest type on the page, so it is also the one whose fit is
+            // worth measuring rather than eyeballing. See moddrag::traceFit.
+            moddrag::traceFit (name_, juce::String (spec_.title));
 
             // The inset face both children sit in - the picture and the mix bar.
             // It is the same rectangle paint() draws the well from, not a second
@@ -968,6 +1152,20 @@ namespace fxpedals
                 view_->setBounds (well);
         }
 
+        // Switch this pedal out, from a double-click anywhere on the card.
+        //
+        // The card takes no presses of its own - PedalStrip listens in on it
+        // (addMouseListener, below) to do the selecting and the reordering - so
+        // this is the one gesture handed back, and it is handed back because
+        // the alternative is aiming at a 16px lamp in the top band. Forwards to
+        // the lamp rather than writing the parameter, so the double-click and
+        // the lamp cannot disagree about what is on.
+        void togglePower()
+        {
+            if (led_ != nullptr)
+                led_->toggle();
+        }
+
     private:
         struct Cell
         {
@@ -988,6 +1186,14 @@ namespace fxpedals
         //  is kWellTop 20, so 3 + 16 = 19 still fits with a pixel to spare -
         //  this is the ceiling, not a step on the way to a bigger one.
         static constexpr int kLedSize   = 16;
+
+        //  ...and the lamp's own component is wider than the lamp. The band has
+        //  no height to give (above), so the extra target area is spent
+        //  sideways, where the card is empty: 28x16 is an ellipse ~1.75x the
+        //  area of the 16px circle a hand was aiming at before, with the lamp
+        //  itself unchanged. FxLed::hitTest cuts the corners off so a press
+        //  that overshoots upwards still belongs to the card.
+        static constexpr int kLedHitW   = 28;
         static constexpr int kLedTop    = 3;    // LED centre sits in the top band
         static constexpr int kWellTop   = 20;   // top of the inset face
         static constexpr int kWellPad   = 5;    // horizontal inset of the face
@@ -1052,6 +1258,29 @@ namespace fxpedals
             else
             {
                 auto* c = new KnobCell (proc_, name, spec_.accent.base, spec_.accent.tip);
+
+                // The band is the last place the number was still resident. The
+                // train gave its box up for height a 34px row could not spare,
+                // and the dock and the pages gave theirs up so that every
+                // parameter with a control carries a reading (see
+                // ParamPanel::setFloatingReadouts). Here it is neither: the row
+                // has the room, and the box was spending it on a second copy of
+                // what the dial's own position already says. Dropping it hands
+                // the whole cell to the dial - NoTextBox and "the dial gets the
+                // height" are one act, see ControlKnob::setCompact - so the dial
+                // goes from 37 to 49, which is exactly the 12 the box held.
+                //
+                // ⚠ And it has to stop there. 49px *is* the whole knob area of a
+                // 60px row, and the band has no vertical inset to fall back on
+                // (FxDetail::resized: `reduced (2, 0)`), so a dial that takes all
+                // of it puts its value arc on the panel's top border. That is
+                // what the band looked like between this call and the one below
+                // - the top row's arcs sat on the frame. Four pixels a side is
+                // what is left between the arc and the border, and the dial is
+                // still 4px larger than the 37 it was before the number moved.
+                c->setFloatingReadout (true);
+                c->setDialInset (4);
+
                 cell.comp = c;
                 cell.sync = c;
                 cells_.add (c);
@@ -1564,7 +1793,12 @@ namespace fxpedals
             if (dragFrom_ < 0)
                 return;
             if (! dragging_ && e.getDistanceFromDragStart() >= 4
-                && pedalAt ((size_t) dragFrom_).draggable())
+                // dragFrom_ is a *slot* index (it came from positionOf), and
+                // pedalAt wants an effect index. They coincide only while
+                // chain_ is the identity, which every fresh session is - so
+                // passing the slot straight through was invisible until the
+                // first reorder, after which it asked about the wrong pedal.
+                && pedalAt (chain_[(size_t) dragFrom_]).draggable())
             {
                 dragging_ = true;
             }
@@ -1588,7 +1822,11 @@ namespace fxpedals
             if (dragFrom_ < 0)
                 return;
 
-            FxPedal& ped = pedalAt ((size_t) dragFrom_);
+            // dragFrom_ is a slot index; chain_ turns it into the effect that
+            // slot actually holds. Handing the slot to pedalAt (which wants an
+            // effect index) selected the wrong pedal the moment the chain had
+            // been reordered - the reported "click a pedal, another one opens".
+            FxPedal& ped = pedalAt (chain_[(size_t) dragFrom_]);
             if (dragging_ && dragTo_ >= 0 && dragTo_ != dragFrom_)
             {
                 movePedal (dragFrom_, dragTo_);
@@ -1606,6 +1844,33 @@ namespace fxpedals
             dragFrom_ = dragTo_ = -1;
             dragging_ = false;
             repaint();
+        }
+
+        // A double-click on a pedal switches it out - the same act as pressing
+        // its lamp, without having to find the lamp.
+        //
+        // The press that reaches here is the one that landed on the card and
+        // not on a knob or the lamp, which is exactly the press this wants:
+        // those two swallow their own events (addMouseListener is registered
+        // with wantsEventsForAllNestedChildComponents = false).
+        //
+        // The selecting still happens first, and that is worth stating rather
+        // than working around: JUCE delivers a double-click as
+        // down / up / down / doubleClick / up, so the first up has already run
+        // the "not dragging, so select it" branch. Worked around - by undoing
+        // the selection here - the gesture would be "switch a pedal you cannot
+        // see the controls of"; left alone it is "show me this one and switch
+        // it", and on the pedal already selected, which is the common case, it
+        // is a plain bypass.
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            auto* ped = dynamic_cast<FxPedal*> (e.eventComponent);
+            if (moddrag::traceEnabled())
+                moddrag::trace ("pedal dbl    at " + e.getScreenPosition().toString()
+                                + "  on " + juce::String (ped != nullptr ? ped->title()
+                                                                        : "<not a pedal>"));
+            if (ped != nullptr)
+                ped->togglePower();
         }
 
         void resized() override { layoutPedals(); }
@@ -1826,7 +2091,8 @@ namespace fxpedals
 
         void resized() override
         {
-            strip_->setBounds (getLocalBounds().reduced (8, 6));
+            strip_->setBounds (getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                                         osui::metrics::kPageEdgeY));
         }
 
         void paint (juce::Graphics& g) override { g.fillAll (osui::kPageBg); }

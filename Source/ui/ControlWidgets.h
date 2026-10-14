@@ -394,12 +394,39 @@ namespace osui
                 return;
 
             compact_ = on;
-            setTextBoxStyle (on ? juce::Slider::NoTextBox : juce::Slider::TextBoxBelow,
-                             false, on ? 0 : kReadoutBoxWidth, on ? 0 : osui::metrics::kKnobValue);
-            updateText();
+            applyReadoutStyle();
         }
 
         bool isCompact() const { return compact_; }
+
+        // The readout box, gone - without the dock's "compact" meaning, which is
+        // about the cell a dial is in rather than about the box.
+        //
+        // They are the same act on the inside - NoTextBox hands the whole cell
+        // to the dial (see setCompact) - and must not be the same flag, because
+        // the two owners are different: the dock's dim tier says "this cell is
+        // too small for a number", and the train says "the number lives in the
+        // floating readout instead" (see KnobCell::setFloatingReadout). A single
+        // flag would have one of them turn the other's mode off.
+        void setReadoutHidden (bool on)
+        {
+            if (on == readoutHidden_)
+                return;
+
+            readoutHidden_ = on;
+            applyReadoutStyle();
+        }
+
+        bool isReadoutHidden() const { return readoutHidden_; }
+
+        // The number as the box would have shown it, for the readout that
+        // floats. Same call the box makes, so the two cannot drift: whatever the
+        // text box said before it was hidden is what the bubble says now.
+        //
+        // Not const, because Slider::getTextFromValue is not, and reading
+        // `knob_.readoutText()` in a paint path would otherwise need a const_cast
+        // at every call site.
+        juce::String readoutText() { return getTextFromValue (getValue()); }
 
         // ---- the collar: retuning a connection on the control itself ---------
         //  A connection can already be *seen* on the dial - that is what the
@@ -547,6 +574,27 @@ namespace osui
         }
 
     private:
+        // The one place that decides whether this dial has a box under it.
+        //
+        // Two flags feed it - the dock's compact tier and the train's floating
+        // readout - and one body means they cannot end up asking for different
+        // box geometry. Whichever asked, the answer is the same and it is the
+        // whole reason NoTextBox is used rather than a hidden box: it is the
+        // LookAndFeel that decides where the dial goes and it reads the text box
+        // position to decide, so giving the whole cell to the dial and telling
+        // the layout there is no readout are the same act. ControlCells.h
+        // computes the modulation ring from that same call rather than from its
+        // own guess - two places deriving the dial's rectangle is what put a
+        // ring outside the dial twice already.
+        void applyReadoutStyle()
+        {
+            const bool none = compact_ || readoutHidden_;
+            setTextBoxStyle (none ? juce::Slider::NoTextBox : juce::Slider::TextBoxBelow,
+                             false, none ? 0 : kReadoutBoxWidth,
+                             none ? 0 : osui::metrics::kKnobValue);
+            updateText();
+        }
+
         juce::String displayText (double raw) const
         {
             if (details_ == nullptr)
@@ -723,6 +771,7 @@ namespace osui
         ostheme::ThemeColour accent_;
         bool syncing_ = false;
         bool compact_ = false;
+        bool readoutHidden_ = false; // the number lives in the floating readout
         float baseValue_ = 0.0f;     // the engine's own value, modulation excluded
         bool live_ = false;          // a modulator is currently moving the readout
 
@@ -884,28 +933,41 @@ namespace osui
                 return;
             }
 
-            const float radius = juce::jmin (r.getHeight(), r.getWidth()) * 0.5f;
-            juce::Rectangle<float> pill (r.getCentreX() - radius, r.getCentreY() - radius,
+            paintLamp (g, r, on, accent_, over || down);
+        }
+
+        // The lamp a dot switch is drawn as: a light in a socket, not a disc
+        // painted on the panel. The recess is what makes the light look like it
+        // comes from behind the surface - and it is also why an *off* switch
+        // still reads as a control rather than as a smudge: the socket is the
+        // control, the light is only its state.
+        //
+        // Static, and taking its colour rather than reading accent_, because
+        // the merged FILTER column draws one of these per module on its own
+        // header (ModuleTrain's PairTabs). That header is paint-only - there is
+        // no Button behind it - and the alternative was a second transcription
+        // of the two lighting primitives below, which is the kind of copy that
+        // drifts the moment either side is touched.
+        static void paintLamp (juce::Graphics& g, juce::Rectangle<float> area,
+                               bool on, juce::Colour accent, bool hot)
+        {
+            const float radius = juce::jmin (area.getHeight(), area.getWidth()) * 0.5f;
+            juce::Rectangle<float> pill (area.getCentreX() - radius, area.getCentreY() - radius,
                                          radius * 2.0f, radius * 2.0f);
 
-            juce::Colour fill = on ? accent_ : osui::kArcUnselect;
-            if (over || down)
+            juce::Colour fill = on ? accent : osui::kArcUnselect;
+            if (hot)
                 fill = fill.brighter (0.25f);
 
             if (neu::on())
             {
-                // A lamp in a socket, not a disc painted on the panel. The recess
-                // is what makes the light look like it comes from behind the
-                // surface - and it is also why an *off* switch still reads as a
-                // control rather than as a smudge: the socket is the control, the
-                // light is only its state.
                 neu::insetDisc (g, pill.expanded (1.5f),
                                 osui::kArcUnselect.darker (0.08f), 0.4f);
                 neu::raisedDisc (g, pill.reduced (0.5f), fill.withAlpha (on ? 1.0f : 0.80f), 0.45f);
 
                 if (on)
                 {
-                    g.setColour (accent_.withAlpha (0.35f));
+                    g.setColour (accent.withAlpha (0.35f));
                     g.drawEllipse (pill.expanded (2.5f), 2.0f);
                 }
                 return;
@@ -914,12 +976,12 @@ namespace osui
             g.setColour (fill.withAlpha (on ? 1.0f : 0.75f));
             g.fillEllipse (pill);
 
-            g.setColour (on ? accent_.brighter (0.6f) : osui::kBody);
+            g.setColour (on ? accent.brighter (0.6f) : osui::kBody);
             g.drawEllipse (pill, 1.2f);
 
             if (on)
             {
-                g.setColour (accent_.withAlpha (0.35f));
+                g.setColour (accent.withAlpha (0.35f));
                 g.drawEllipse (pill.expanded (2.5f), 2.0f);
             }
         }

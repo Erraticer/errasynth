@@ -161,8 +161,14 @@ public:
     //  Message thread only - it swaps a buffer the audio thread reads, and it
     //  spins on the engine's own hand-off exactly like a preset load does. See
     //  the note above importFxp about why no extra lock belongs around this.
+    //  zoneIndex names the zone the clip goes into; -1 keeps the older meaning
+    //  of "wherever a plain load goes", which has always been zone 0. Naming a
+    //  zone is how the sample page's drop lands on the zone the user selected
+    //  rather than always on the first one - the engine's zone table is what
+    //  owns the rows, so this can only pick one of them, never add one.
     //  Returns "" on success or the reason it failed.
-    juce::String loadSampleFile (const juce::File& wav, const juce::String& name);
+    juce::String loadSampleFile (const juce::File& wav, const juce::String& name,
+                                 int zoneIndex = -1);
 
     // Where generated clips are written: Documents/ErraSynth/Generated. Inside
     // the content tree so it is covered by whatever backs that up, and its own
@@ -406,9 +412,12 @@ public:
     //  vital::utils::encodePhaseAndVoice) back into a plain 0..1 phase.
     //
     //  envPhase returns the raw stage encoding ("env_N_phase"): the integer
-    //  part is a vital::VoiceState (1 attack, 2 hold, 3 decay, 4 release) and
-    //  the fraction is the position inside that stage. The view maps it onto
-    //  the timeline it draws, exactly like vital's EnvelopeEditor does.
+    //  part is a vital::VoiceState (1 delay, 2 attack, 3 hold, 4 decay,
+    //  5 release; 0 idle and 6 the kill ramp are outside what a shape can
+    //  show) and the fraction is the position inside that stage. The view maps
+    //  it onto the timeline it draws, exactly the way vital's EnvelopeEditor
+    //  maps its own - the same window (attack through release) and the same
+    //  stage numbers.
     //
     //  samplePhase decodes "sample_phase" the same way lfoPhase does - it is
     //  written by the sample source with the same packed encoding, and is the
@@ -417,6 +426,42 @@ public:
     //  milliseconds rather than treating it as a cycle.
     float lfoPhase (int index);
     float envPhase (int index);
+
+    //  randomValue is the random modulator's own output, not a phase: the voice
+    //  handler publishes one status output per random source under the
+    //  modulator's own name, which is the same registry lfoPhase reads out of.
+    //  That is why this takes the name rather than an index: the four random
+    //  LFOs are "random_1" .. "random_4" (synth_voice_handler.cpp:108-113) and
+    //  the fifth random source is the bare "random" (TriggerRandom, :115) - one
+    //  value drawn per note and held for its whole length, with no rate and no
+    //  style to name. Unipolar 0..1 for the LFOs, because the engine maps them
+    //  that way at the end of their own process() (random_lfo.cpp:160
+    //  `result * 0.5f + 0.5f`); TriggerRandom draws straight from a 0..1
+    //  generator (trigger_random.cpp:24).
+    //
+    //  -1 means "nothing to show", the same sentinel as the three above. For
+    //  this family that is one condition: no voice sounding. Every status output
+    //  in the voice handler is cleared at zero voices
+    //  (synth_voice_handler.cpp:317-319), so an idle synth has no random
+    //  readout at all - which is a fact about the display, not a failure to
+    //  read one, and the view has to say so rather than draw a zero.
+    float randomValue (const std::string& source);
+
+    //  Ask the engine to run a modulator because the editor is displaying it.
+    //  The engine stops every modulator nothing is routed to
+    //  (SynthVoiceHandler::disableUnnecessaryModSources), which on a fresh patch
+    //  is all of them but the amp envelope - and a curve of a stopped modulator
+    //  is a still picture with a stale playhead, because its status readout is
+    //  the last thing it wrote before it was switched off.
+    //
+    //  vital asks for exactly this from its own modulation buttons
+    //  (modulation_button.cpp:325 -> SynthBase::forceShowModulation), and the
+    //  request is harmless: an unrouted modulator has nowhere to write, so
+    //  nothing sounds different. Callers pass a source the engine knows
+    //  (env_N / lfo_N / random_N) - SoundEngine::enableModSource dereferences the
+    //  lookup without a guard, so an unknown name is a crash and not a no-op.
+    void showModulator (const std::string& name);
+
     float samplePhase();
     bool voicesActive();       // at least one voice is sounding
 

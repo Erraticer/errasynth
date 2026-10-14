@@ -7,19 +7,44 @@ if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
 endif()
 
-# vital sources live at a short path: Windows MAX_PATH breaks obj file names otherwise.
-# D:\vital = copy of ../vital-src (with OpenSynth fork patches applied)
-set(VITAL_SRC "D:/vital")
+# vital sources: a copy of ../vital-src with the OpenSynth fork patches applied.
+# It lives *outside* the repo, which is why scripts/setup-vital.sh exists - that is
+# the one command that regenerates it.  Override with -DVITAL_SRC=<path> or the
+# VITAL_SRC environment variable.
+#
+# Windows keeps it at a short path (D:/vital) on purpose: MAX_PATH truncates the
+# obj file names ninja derives from these deep source paths.  macOS has no such
+# limit and gets the sibling directory the setup script defaults to.
+if(NOT DEFINED VITAL_SRC)
+    if(DEFINED ENV{VITAL_SRC})
+        set(VITAL_SRC "$ENV{VITAL_SRC}")
+    elseif(WIN32)
+        set(VITAL_SRC "D:/vital")
+    else()
+        set(VITAL_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../vital")
+    endif()
+endif()
 
 add_subdirectory("$ENV{JUCE_PATH}" JUCE)
 
-# ---- VST2 SDK (for the plain-.dll build) ----
-# JUCE stopped bundling the VST2 interface headers in 5.4.0 and Steinberg no longer
-# licenses VST2, so they are vendored under third_party/vst2sdk/ instead.  This call
-# creates the `juce_vst2_sdk` target, which is the only thing that makes FORMATS
-# accept VST below.  MUST come before juce_add_plugin.
-# See third_party/vst2sdk/README.md - do NOT publish those headers.
-juce_set_vst2_sdk_path("${CMAKE_CURRENT_SOURCE_DIR}/third_party/vst2sdk")
+# ---- plugin formats ----
+#   Windows: VST3 + a plain .dll VST2 + standalone.
+#   macOS:   VST3 + AU + standalone, and deliberately no VST2 - new hosts there
+#            read VST3 and Logic/GarageBand read AU only, so a plain .dll would
+#            reach nothing, and leaving it out also keeps Steinberg's
+#            non-redistributable headers out of the macOS bundle.
+set(ERRA_PLUGIN_FORMATS VST3 AU Standalone)
+
+if(NOT APPLE)
+    # ---- VST2 SDK (for the plain-.dll build) ----
+    # JUCE stopped bundling the VST2 interface headers in 5.4.0 and Steinberg no longer
+    # licenses VST2, so they are vendored under third_party/vst2sdk/ instead.  This call
+    # creates the `juce_vst2_sdk` target, which is the only thing that makes FORMATS
+    # accept VST below.  MUST come before juce_add_plugin.
+    # See third_party/vst2sdk/README.md - do NOT publish those headers.
+    juce_set_vst2_sdk_path("${CMAKE_CURRENT_SOURCE_DIR}/third_party/vst2sdk")
+    set(ERRA_PLUGIN_FORMATS VST3 VST Standalone)
+endif()
 
 juce_add_plugin(ErraSynth
     PRODUCT_NAME                "ErraSynth"
@@ -33,9 +58,12 @@ juce_add_plugin(ErraSynth
     COPY_PLUGIN_AFTER_BUILD     FALSE
     PLUGIN_MANUFACTURER_CODE    Erra
     PLUGIN_CODE                 Opsn
-    # VST = plain .dll (exports VSTPluginMain) for hosts that cannot read VST3
-    FORMATS                     VST3 VST Standalone
+    # VST = plain .dll (exports VSTPluginMain) for hosts that cannot read VST3.
+    # AU = what Logic and GarageBand read; macOS only.  See ERRA_PLUGIN_FORMATS.
+    FORMATS                     ${ERRA_PLUGIN_FORMATS}
     VST2_CATEGORY               kPlugCategSynth
+    # Without this JUCE registers the AU as an effect and Logic never lists it.
+    AU_MAIN_TYPE                kAudioUnitType_MusicDevice
     # The Windows shell icon - Explorer, the taskbar, the Add/Remove entry and
     # the installer's own wizard all read it out of this. A PNG, not the .ico
     # beside it: JUCE 8 ships loaders for GIF/JPEG/PNG only (there is no ICO
@@ -68,6 +96,9 @@ target_sources(ErraSynth PRIVATE
     Source/ControlServer_Library.cpp
     Source/ControlServer_Generate.cpp
     Source/ControlServer_Note.cpp
+    # plan / collect / open a diagnostics bundle over the port, through the same
+    # osui::diagnostics collector the SETUP page's button uses
+    Source/ControlServer_Diagnostics.cpp
     # the ErraSynth editor: every control on it is generated from the engine's
     # parameter table, so no parameter can be left without one
     Source/ui/ErraSynthEditor.cpp
@@ -247,6 +278,61 @@ target_include_directories(ErraSynth PRIVATE
 # no .S units are staged, so force the portable C path
 target_compile_definitions(ErraSynth PRIVATE ZSTD_DISABLE_ASM=1)
 
+# ---- the revision this binary was built from -------------------------------
+#
+# The plugin used to be unable to say which commit it was. VERSION.txt is written
+# by pack-release.sh into the *package*, not into the binary, so an installed
+# plugin, a standalone run, or a pile of %APPDATA%\ErraSynth traces could not be
+# mapped back to a source revision at all - which is the one thing
+# 先读我-README.txt asks a tester to send along with a bug report.
+#
+# Stamped here and read by the SETUP page's diagnostics export
+# (Source/ui/Diagnostics.h includes the generated header).
+#
+# Configure-time, so it is only as fresh as the last `cmake` run - which is why
+# pack-release.sh compares this stamp against the revision it is about to label
+# the package with and refuses to pack when the two disagree. The failure is
+# meant to be loud: re-run the configure step after a commit rather than ship a
+# binary whose self-report is a lie.
+#
+# site/ is excluded from the dirty marker for the same reason pack-release.sh
+# excludes it: nothing under it is compiled in, so work in progress there cannot
+# make the binary disagree with its own hash.
+execute_process (COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --short HEAD
+                 OUTPUT_VARIABLE ERRA_GIT_COMMIT
+                 OUTPUT_STRIP_TRAILING_WHITESPACE
+                 ERROR_QUIET)
+execute_process (COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" status --porcelain
+                         -- ":(exclude)site"
+                 OUTPUT_VARIABLE ERRA_GIT_STATUS
+                 OUTPUT_STRIP_TRAILING_WHITESPACE
+                 ERROR_QUIET)
+if (NOT ERRA_GIT_COMMIT)
+    set (ERRA_GIT_COMMIT "unknown")
+endif ()
+if (ERRA_GIT_STATUS)
+    set (ERRA_GIT_DIRTY 1)
+    set (ERRA_GIT_DIRTY_NAME "-dirty")
+else ()
+    set (ERRA_GIT_DIRTY 0)
+    set (ERRA_GIT_DIRTY_NAME "")
+endif ()
+string (TIMESTAMP ERRA_BUILD_STAMP "%Y-%m-%d %H:%M")
+
+# The version the plugin reports is the one in project(... VERSION ...) above,
+# which is also the one pack-release.sh reads for the release folder name - the
+# same number, taken from the same line, so a diagnostics bundle and a package
+# can never disagree about which version they are.
+set (ERRA_VERSION "${PROJECT_VERSION}")
+
+set (ERRA_BUILD_STAMP_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/erra_build_stamp.h")
+file (MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+configure_file ("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ErraBuildStamp.h.in"
+                "${ERRA_BUILD_STAMP_HEADER}"
+                @ONLY)
+message (STATUS "ErraSynth build stamp: ${ERRA_GIT_COMMIT}${ERRA_GIT_DIRTY_NAME} at ${ERRA_BUILD_STAMP}")
+target_include_directories(ErraSynth PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
 # ---- binary resources the interface needs (fonts, icons, presets, tunings, skin) ----
 # Vital's GUI loads these through BinaryData::* symbols. The symbol name is derived
 # from the filename by *deleting* characters outside [A-Za-z0-9_] after mapping
@@ -358,17 +444,23 @@ add_custom_target(ErraSynthAgentDocs
 # .ps1 hard-codes the MSVC toolchain it uses (see its $msvc line); update it
 # there when the compiler moves. docs/AI_AGENT_KNOWLEDGE.md section 13 has the
 # reasoning.
-add_custom_target(ErraSynthAgentTests
-    COMMAND powershell -NoProfile -ExecutionPolicy Bypass
-            -File "${ERRA_AGENT_TOOLS_DIR}/ai_provider_test.ps1"
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    DEPENDS "${ERRA_AGENT_TOOLS_DIR}/ai_provider_test.cpp"
-            "${ERRA_AGENT_TOOLS_DIR}/ai_provider_test.ps1"
-            ${ERRA_AGENT_DOCS}
-            "${CMAKE_CURRENT_SOURCE_DIR}/Source/ai/AgentKnowledge.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Source/ai/AiProviderProtocol.h"
-    COMMENT "Running the AI provider layer's offline round-trip test"
-    VERBATIM)
+# Windows-only: the harness is a PowerShell script that drives cl.exe directly
+# (tools/ai_provider_test.ps1).  Nothing depends on this target and it is not in
+# ALL, so on macOS the honest move is to define nothing rather than leave a
+# target that cannot run.
+if(WIN32)
+    add_custom_target(ErraSynthAgentTests
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+                -File "${ERRA_AGENT_TOOLS_DIR}/ai_provider_test.ps1"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        DEPENDS "${ERRA_AGENT_TOOLS_DIR}/ai_provider_test.cpp"
+                "${ERRA_AGENT_TOOLS_DIR}/ai_provider_test.ps1"
+                ${ERRA_AGENT_DOCS}
+                "${CMAKE_CURRENT_SOURCE_DIR}/Source/ai/AgentKnowledge.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/Source/ai/AiProviderProtocol.h"
+        COMMENT "Running the AI provider layer's offline round-trip test"
+        VERBATIM)
+endif()
 
 # add every subdir of common/synthesis to the include path (vital uses flat includes)
 file(GLOB VITAL_COMMON_DIRS LIST_DIRECTORIES true "${VITAL_SRC}/src/common/*")
@@ -419,7 +511,16 @@ endforeach()
 #   __SSE2__=1  vital's poly_values.h checks it in #elif (MSVC doesn't define it)
 #   NO_AUTH=1   authentication.h is `#if NDEBUG && !NO_AUTH`; this selects the
 #               no-op stub so the interface compiles without firebase
-set(ERRA_SYNTH_LAYER_DEFS __SSE2__=1 NO_AUTH=1)
+#
+# __SSE2__ is MSVC-only on purpose: Apple clang defines it itself for x86_64, and
+# on arm64 defining it would send vital down an SSE path that CPU does not have.
+# The variable is empty elsewhere and contributes nothing to the list below.
+if(MSVC)
+    set(ERRA_SYNTH_SSE2 __SSE2__=1)
+else()
+    set(ERRA_SYNTH_SSE2)
+endif()
+set(ERRA_SYNTH_LAYER_DEFS ${ERRA_SYNTH_SSE2} NO_AUTH=1)
 
 # ---- shared compile options ----
 # /utf-8 is not a style choice here, it is a correctness fix, and it fixes a whole
@@ -647,8 +748,12 @@ target_include_directories(ErraSynth PRIVATE ${ERRA_SYNTH_LAYER_INCLUDES})
 # note next to ERRA_SYNTH_LAYER_OPTIONS.
 target_compile_options(ErraSynth PRIVATE ${ERRA_SYNTH_LAYER_OPTIONS})
 
-# MSVC x64: vital's poly_values.h checks __SSE2__ in #elif (MSVC doesn't define it)
-target_compile_definitions(ErraSynth PRIVATE __SSE2__=1)
+# MSVC x64: vital's poly_values.h checks __SSE2__ in #elif (MSVC doesn't define it).
+# MSVC-only for the same reason as ERRA_SYNTH_LAYER_DEFS above - Apple clang
+# defines it for x86_64 itself, and arm64 must not have it at all.
+if(MSVC)
+    target_compile_definitions(ErraSynth PRIVATE __SSE2__=1)
+endif()
 
 # NO_AUTH: authentication.h is wrapped in `#if NDEBUG && !NO_AUTH` and pulls in
 # firebase (vital.audio account login) in release builds. Defining this selects the
@@ -703,13 +808,24 @@ target_link_libraries(ErraSynth
 # compiled out entirely (module.h gates it on WASMTIME_FEATURE_COMPILER) and no
 # module can ever be loaded.  Measured, not assumed.
 set(ERRA_WASMTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wasmtime")
+
+# The file name differs by platform, and naming it in the error below saves a
+# round of guessing: Windows takes wasmtime.lib (the x86_64-windows C API
+# archive), macOS takes libwasmtime.a from the matching *-macos-c-api release.
+if(WIN32)
+    set(ERRA_WASMTIME_FILE "wasmtime.lib")
+else()
+    set(ERRA_WASMTIME_FILE "libwasmtime.a")
+endif()
+
 find_library(ERRA_WASMTIME_LIB NAMES wasmtime
              PATHS "${ERRA_WASMTIME_DIR}/lib" NO_DEFAULT_PATH)
 
 if(NOT ERRA_WASMTIME_LIB)
     message(FATAL_ERROR
-        "wasmtime.lib not found in ${ERRA_WASMTIME_DIR}/lib.\n"
-        "It is gitignored - see third_party/wasmtime/README.md for how to obtain it.")
+        "wasmtime static library not found in ${ERRA_WASMTIME_DIR}/lib.\n"
+        "Expected ${ERRA_WASMTIME_FILE}. It is gitignored - see\n"
+        "third_party/wasmtime/README.md for how to obtain it.")
 endif()
 
 target_include_directories(ErraSynth PRIVATE
@@ -721,14 +837,22 @@ target_include_directories(ErraSynth PRIVATE
 # what the C API's own build instructions do for a static link.
 target_compile_definitions(ErraSynth PRIVATE WASM_API_EXTERN= WASI_API_EXTERN=)
 
-target_link_libraries(ErraSynth PRIVATE
-    ${ERRA_WASMTIME_LIB}
-    # Windows system libraries wasmtime's static library needs.
-    ws2_32 advapi32 userenv ntdll shell32 ole32 bcrypt
-    # sapi: ISpVoice/ISpStream for O-3's Text to Wavetable (SapiSpeech.cpp). It
-    # is also what defines CLSID_SpVoice, CLSID_SpStream and SPDFID_WaveFormatEx,
-    # so the bridge gets to name them instead of spelling the GUIDs out.
-    sapi)
+target_link_libraries(ErraSynth PRIVATE ${ERRA_WASMTIME_LIB})
+
+# Windows system libraries wasmtime's static library needs, plus sapi:
+# ISpVoice/ISpStream for O-3's Text to Wavetable (SapiSpeech.cpp).  sapi also
+# defines CLSID_SpVoice, CLSID_SpStream and SPDFID_WaveFormatEx, so the bridge
+# gets to name them instead of spelling the GUIDs out.
+#
+# macOS needs none of these: wasmtime's archive there links against nothing
+# extra, and sapi has no counterpart - SapiSpeech.cpp compiles to its no-op stub
+# (see the `#ifdef _WIN32` at the top of that file), so text-to-wavetable is
+# simply unavailable on that platform.
+if(WIN32)
+    target_link_libraries(ErraSynth PRIVATE
+        ws2_32 advapi32 userenv ntdll shell32 ole32 bcrypt
+        sapi)
+endif()
 
 # A link map, so a fault address captured by the SEH handler in
 # WavetableEditorOverlay.cpp can be turned back into a function name. One
@@ -740,11 +864,15 @@ target_link_libraries(ErraSynth PRIVATE
 # executable for each format as its own target (ErraSynth_Standalone, _VST3,
 # _VST) and `ErraSynth` itself only aggregates them - the option set on it is
 # silently dropped, which is why the first attempt produced no map at all.
-foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
-    if (TARGET ${erra_format_target})
-        target_link_options(${erra_format_target} PRIVATE "/MAP")
-    endif ()
-endforeach ()
+# /MAP is MSVC's linker, so the whole loop is Windows-only.  macOS gets no map
+# file - the same reason WavetableFaultTrap.cpp degrades to a plain call there.
+if(MSVC)
+    foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
+        if (TARGET ${erra_format_target})
+            target_link_options(${erra_format_target} PRIVATE "/MAP")
+        endif ()
+    endforeach ()
+endif()
 
 # The agent's documents are validated and their symbol table generated before
 # anything compiles. Only the main target needs the ordering edge: it is the only

@@ -29,6 +29,9 @@ Tools
   editor_settings            read (or set) the editor preferences
   play_note                  audition: hold a note for N seconds
   all_notes_off              panic
+  collect_diagnostics        plan (writes nothing) or write the plugin's own
+                             diagnostics bundle: the build commit, the host, and
+                             the recent traces
 
 Client configuration (Claude Desktop style):
 
@@ -237,6 +240,49 @@ def tool_play_note(args: dict) -> str:
 
 def tool_all_notes_off(_args: dict) -> str:
     return _as_text(get_client().all_notes_off())
+
+
+def tool_collect_diagnostics(args: dict) -> str:
+    # The SETUP page's SAVE BUNDLE, for an agent that has no hand to click it.
+    # dry_run defaults to True and is the call to make first: it answers "what is
+    # in there, and does it contain anything of the user's?" while writing
+    # nothing at all - not even the log rotation, which comes back as a number.
+    client = get_client()
+
+    # The tool's arguments are snake_case like every other tool here; the port
+    # speaks camelCase because it is also spoken by C++. The mapping is in one
+    # place so a renamed option cannot work in one direction only.
+    pairs = {
+        "logs_per_family": "logsPerFamily",
+        "include_import_trace": "includeImportTrace",
+        "include_settings": "includeSettings",
+        "redact_secrets": "redactSecrets",
+        "include_instance_cards": "includeInstanceCards",
+        "import_trace_tail_kb": "importTraceTailKb",
+    }
+    options = {port: args[tool] for tool, port in pairs.items() if args.get(tool) is not None}
+
+    if args.get("open_folder"):
+        return _as_text(client.diagnostics(action="open"))
+
+    if args.get("dry_run", True):
+        reply = client.diagnostics(action="plan", options=options or None)
+        reply["dryRun"] = True
+        reply["hint"] = ("nothing was written; call again with dry_run=false and "
+                         "save_to=<folder or file> to write the zip")
+        return _as_text(reply)
+
+    save_to = args.get("save_to")
+    if not save_to:
+        home = os.path.expanduser("~")
+        desktop = os.path.join(home, "Desktop")
+        save_to = desktop if os.path.isdir(desktop) else home
+
+    reply = client.diagnostics(action="collect", save_to=save_to, options=options or None)
+    if not reply.get("ok"):
+        raise osx.ErraSynthError(reply.get("error") or reply.get("message")
+                                 or "collecting diagnostics failed")
+    return _as_text(reply)
 
 
 def _require(args: dict, key: str):
@@ -500,6 +546,43 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "handler": tool_all_notes_off,
     },
+    {
+        "name": "collect_diagnostics",
+        "description": "Plan or write a diagnostics bundle - what the SETUP page's SAVE BUNDLE "
+                       "does, for a caller with no hand to click it. dry_run defaults to true and "
+                       "writes NOTHING (it does not even rotate the log folder); it returns every "
+                       "entry a bundle would carry, which is how to find out whether a report can "
+                       "be assembled without shipping the user's machine. Set dry_run=false with "
+                       "save_to to write the zip - the entries are then exactly the ones the plan "
+                       "listed, from the same collector inside the plugin. Among the options, "
+                       "redact_secrets is the one to be careful with: false ships settings.json "
+                       "with API keys in the clear.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dry_run": {"type": "boolean",
+                            "description": "true (default) = list what would go in and write nothing; false = write the zip"},
+                "save_to": {"type": "string",
+                            "description": "a folder or a .zip path, for dry_run=false; defaults to the desktop"},
+                "open_folder": {"type": "boolean",
+                                "description": "reveal the log folder instead of collecting anything"},
+                "logs_per_family": {"type": "integer",
+                                    "description": "how many of each trace family to take (default 10; 0 = none)"},
+                "redact_secrets": {"type": "boolean",
+                                   "description": "default true; false ships settings.json with its API keys in the clear"},
+                "include_settings": {"type": "boolean",
+                                     "description": "include settings.json at all (default true)"},
+                "include_import_trace": {"type": "boolean",
+                                         "description": "include the preset/wavetable import breadcrumb (default true)"},
+                "include_instance_cards": {"type": "boolean",
+                                           "description": "one small json per running instance (default false)"},
+                "import_trace_tail_kb": {"type": "integer",
+                                         "description": "how much of import_trace.log to take (default 512 KB)"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_collect_diagnostics,
+    },
 ]
 
 TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
@@ -553,7 +636,11 @@ def handle(message: dict):
                     "step transient), then render a few more and compare medians: identical "
                     "renders of one patch do not agree, so a single number proves nothing. It "
                     "reports direction, not taste: leave the verdict on whether the sound is "
-                    "good to the user."
+                    "good to the user. When something looks wrong with the plugin itself rather "
+                    "than with the patch - it froze the host on removal, an import misbehaved, a "
+                    "control did not do anything - collect_diagnostics (dry_run first) gathers "
+                    "the build commit, the host and the plugin's own traces into one zip; its "
+                    "SUMMARY.txt and README-diagnostics.txt explain what each file is."
                 ),
             })
             return

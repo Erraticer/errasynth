@@ -183,13 +183,14 @@ namespace osui
 
         void resized() override
         {
-            auto area = getLocalBounds().reduced (10, 6);
+            auto area = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                                  osui::metrics::kPageEdgeY);
 
             auto top = area.removeFromTop (26);
             loadButton_.setBounds (top.removeFromLeft (110).reduced (0, 2));
-            top.removeFromLeft (6);
+            top.removeFromLeft (osui::metrics::kGapRow);
             availableBox_.setBounds (top.removeFromLeft (240).reduced (0, 2));
-            top.removeFromLeft (6);
+            top.removeFromLeft (osui::metrics::kGapRow);
             refreshButton_.setBounds (top.removeFromLeft (78).reduced (0, 2));
             collectButton_.setBounds (top.removeFromRight (80).reduced (0, 2));
             if (top.getWidth() > 20)
@@ -199,9 +200,9 @@ namespace osui
             // thing on this page that grows, so every pixel spent above it is a
             // pixel off the bottom of a module card - and a card is exactly the
             // height the frame constants say, which is the height that fits.
-            area.removeFromTop (2);
+            area.removeFromTop (osui::metrics::kGapHair);
             hint_.setBounds (area.removeFromTop (18));
-            area.removeFromTop (2);
+            area.removeFromTop (osui::metrics::kGapHair);
 
             viewport_.setBounds (area);
             content_.setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()), contentHeight());
@@ -214,12 +215,12 @@ namespace osui
             }
             else
             {
-                // A card is a fixed width (ModuleCard::kCardW), not the window's.
-                // The viewport is as wide as the window, so without this the
-                // artwork slot was whatever grew - and a frame that changes with
-                // the window is not a fixed frame.  Clamped only for the tab's
-                // one 0x0 layout pass.
-                const int cardW = juce::jmin (ModuleCard::kCardW, inner.getWidth());
+                // A card is as wide as the page, not a number of its own.  What
+                // is held fixed is the dial grid (see ModuleCard::resized), and
+                // the width the window has past that grid goes to the picture
+                // slot - so a wide window buys a wider picture instead of
+                // leaving the right-hand half of the page empty.
+                const int cardW = juce::jmax (0, inner.getWidth());
 
                 empty_.setBounds ({});
                 for (auto& card : cards_)
@@ -825,7 +826,7 @@ namespace osui
                     g.reduceClipRegion (r.toNearestInt());
 
                     if (picture_.isValid())
-                        drawCover (g, r);
+                        drawCover (g, picture_, r);
                     else
                         drawDotField (g, r);
                 }
@@ -845,15 +846,21 @@ namespace osui
                 }
             }
 
-        private:
-            //  Cover rather than contain: the slot is the frame, so the picture
+            //  Cover rather than contain: the frame is the frame, so the picture
             //  fills it and the overhang is cropped.  Containing would letterbox
-            //  a picture whose proportions differ from the slot's, which is the
+            //  a picture whose proportions differ from the frame's, which is the
             //  case that always happens - the slot's width follows the window
-            //  while its 136px height is fixed by the grid.
-            void drawCover (juce::Graphics& g, juce::Rectangle<float> r) const
+            //  while its 136px height is fixed by the grid, and the card's own
+            //  backdrop is a frame that gets wider every time the window does.
+            //
+            //  Static and shared because the backdrop fills the whole card by
+            //  exactly this rule: one implementation, two frames.  A second copy
+            //  of these eight lines is how the two would come to disagree about
+            //  what "fills the frame" means.
+            static void drawCover (juce::Graphics& g, const juce::Image& im,
+                                   juce::Rectangle<float> r)
             {
-                const auto src = picture_.getBounds().toFloat();
+                const auto src = im.getBounds().toFloat();
                 if (src.isEmpty())
                     return;
 
@@ -865,9 +872,10 @@ namespace osui
                     src.getWidth()  * s,
                     src.getHeight() * s);
 
-                g.drawImage (picture_, dst, juce::RectanglePlacement::stretchToFit);
+                g.drawImage (im, dst, juce::RectanglePlacement::stretchToFit);
             }
 
+        private:
             // Built once and shared by every card: the pattern is not per
             // module, so neither is the image. Same 0x45525241 ("ERRA") seed
             // AiPage uses for its own grain, for the same reason - a texture
@@ -934,6 +942,30 @@ namespace osui
                 // special case, it is a slot that draws its dot field.
                 art_.setArtFile (juce::File (juce::String (host_.sourcePath()))
                                      .withFileExtension ("png"));
+
+                // ★ The card's own backdrop - a second, optional picture, and a
+                //   different thing from the artwork above: <name>.back.png
+                //   beside the .wasm, the same naming rule the sidecar .json
+                //   already follows.
+                //
+                //   The slot is a picture *on* the card; the backdrop *is* the
+                //   card.  A module that ships one does not get both - the slot
+                //   stops drawing entirely, because two pictures stacked in the
+                //   same rectangle is the one arrangement neither of them can be
+                //   read in, and the frame the slot draws would be a border
+                //   drawn around the backdrop it is already sitting inside of.
+                //   Nothing else about the card changes: same cells, same dials,
+                //   same height (see kCellW / cardRows), so a backdrop is a
+                //   skin rather than a layout.
+                const juce::File backdropFile = juce::File (juce::String (host_.sourcePath()))
+                                                    .withFileExtension ("back.png");
+                if (backdropFile.existsAsFile())
+                {
+                    backdrop_ = juce::ImageFileFormat::loadFrom (backdropFile);
+                    backdropName_ = backdropFile.getFileName();
+                }
+
+                art_.setVisible (! backdrop_.isValid());
 
                 const auto& info = host_.info();
                 title_.setText (juce::String (info.name.empty() ? "user module" : info.name)
@@ -1129,33 +1161,34 @@ namespace osui
             //
             //  Where a dial sits is a property of the module, not of how many
             //  dials it happens to have: cell 0 is the top-left corner of every
-            //  card, cell 4 is the first cell of the second row, and a module
-            //  with five parameters leaves the last three cells of its second
-            //  row empty rather than stretching its five dials across the whole
-            //  width.  That is what makes two modules readable against each
-            //  other, and what makes "the third dial" a place a modulator can be
-            //  aimed at without counting.
+            //  card, cell 4 is the fifth column, and a module with five
+            //  parameters leaves the cells past its own count empty rather than
+            //  stretching its five dials across the whole width.  That is what
+            //  makes two modules readable against each other, and what makes
+            //  "the third dial" a place a modulator can be aimed at without
+            //  counting.
             //
-            //  Four to a row is not a taste: the engine gives a chain position
-            //  eight modulation slots (user_mod_<k>_param_1..8, from
-            //  D:/vital/src/common/synth_parameters.cpp), so eight cells is the
-            //  shape of the contract.  A ninth parameter would be a dial that
-            //  turns and can never be modulated, which is why there is no ninth
-            //  cell rather than no room for one.
+            //  Eight to a row is not a taste either: the engine gives a chain
+            //  position eight modulation slots (user_mod_<k>_param_1..8, from
+            //  D:/vital/src/common/synth_parameters.cpp), so eight cells in one
+            //  row is the shape of the contract, drawn as it is held.  A ninth
+            //  parameter would be a dial that turns and can never be modulated,
+            //  which is why there is no ninth cell rather than no room for one.
             void resized() override
             {
-                auto area = getLocalBounds().reduced (kCardPadX, kCardPadY);
+                auto area = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                                      osui::metrics::kPageEdgeY);
 
                 auto header = area.removeFromTop (kHeaderH);
                 remove_.setBounds (header.removeFromRight (72).reduced (0, 1));
-                header.removeFromRight (4);
+                header.removeFromRight (osui::metrics::kGap);
                 down_.setBounds (header.removeFromRight (24).reduced (0, 1));
-                header.removeFromRight (2);
+                header.removeFromRight (osui::metrics::kGapHair);
                 up_.setBounds (header.removeFromRight (24).reduced (0, 1));
 
                 if (bypass_ != nullptr)
                 {
-                    header.removeFromRight (6);
+                    header.removeFromRight (osui::metrics::kGapRow);
                     bypass_->setBounds (header.removeFromRight (22).reduced (0, 1));
                     bypassLabel_.setBounds (header.removeFromRight (50));
                 }
@@ -1202,15 +1235,17 @@ namespace osui
                 // The artwork slot starts where the full grid ends, never where
                 // the last dial happened to end - so the picture lines up down
                 // the page even when the modules above it have different
-                // parameter counts.  Its width is kArtW, not the remainder: the
-                // card is kCardW wide, the grid and the gap are fixed, so the
-                // remainder is the same number every time.  The clamp is only
-                // for the degenerate first layout (the page is a tab and is
-                // resized at 0x0 once), where the card has no width to divide.
+                // parameter counts.  Its width is the remainder: the card is
+                // as wide as the page, and the grid and the gap are fixed, so
+                // whatever width the window has past the dials is what the
+                // picture gets (338 of 1036 at the default window - it used to
+                // be capped at 260 and the rest of the page went unused).
+                // The 0 is for the degenerate first layout (the page is a tab
+                // and is resized at 0x0 once), where there is no width to
+                // divide.
                 const int artX = area.getX() + gridW + kArtGap;
                 art_.setBounds (juce::Rectangle<int> (artX, area.getY(),
-                                                      juce::jmax (0, juce::jmin (kArtW,
-                                                                                 area.getRight() - artX)),
+                                                      juce::jmax (0, area.getRight() - artX),
                                                       area.getHeight()));
             }
 
@@ -1238,6 +1273,37 @@ namespace osui
 
                 g.setColour (osui::kWidgetBg);
                 g.fillRoundedRectangle (r, 5.0f);
+
+                // ★ The backdrop, under everything the card owns and over the
+                //   plain fill above - the fill is the backdrop's own backing, so
+                //   the rounded corners and the 1px frame always have something
+                //   opaque to sit on and a card is never a picture bleeding into
+                //   the page.  Clipped to the same rounded rectangle the frame
+                //   draws, or the picture puts four square corners back on a
+                //   card that has none.
+                //
+                //   The scrim is not decoration.  Eight dials, eight captions,
+                //   the module's name and its REMOVE button are drawn on top of
+                //   this, in a palette chosen against kWidgetBg - put a
+                //   photograph behind them unchanged and the contrast is whatever
+                //   the picture happens to be, which on a light one is nothing.
+                //   kScrim is the page colour laid over the picture at the
+                //   strength where a photograph still reads as a photograph and
+                //   a 9.5px caption still reads as text.  Both halves of that are
+                //   requirements, so the number is a compromise rather than a
+                //   taste.
+                if (backdrop_.isValid())
+                {
+                    juce::Path clip;
+                    clip.addRoundedRectangle (r, 5.0f);
+
+                    juce::Graphics::ScopedSaveState save (g);
+                    g.reduceClipRegion (clip);
+                    ArtSlot::drawCover (g, backdrop_, r);
+
+                    g.setColour (osui::kPageBg.withAlpha (kScrim));
+                    g.fillRect (r);
+                }
 
                 // A removed module is still draining its fade, so say so rather
                 // than leaving a card that looks live but is silent.
@@ -1365,6 +1431,21 @@ namespace osui
                                 + (bypass_ != nullptr
                                        ? "  bypass " + bypass_->getBounds().toString()
                                        : juce::String()));
+
+                // The backdrop line answers three separate questions that a
+                // screenshot cannot: whether a <name>.back.png was found at all,
+                // whether it decoded, and whether the slot stood down for it.
+                // "slot off" with a valid backdrop is the design; "slot on" with
+                // one is the two-pictures bug, and "none" means the file was not
+                // where the naming rule says it should be.
+                moddrag::trace ("cardback    " + tag + "  "
+                                + (backdrop_.isValid()
+                                       ? backdropName_ + " "
+                                             + juce::String (backdrop_.getWidth()) + "x"
+                                             + juce::String (backdrop_.getHeight())
+                                       : juce::String ("none"))
+                                + "  scrim " + juce::String (kScrim, 2)
+                                + "  slot " + (art_.isVisible() ? "on" : "off"));
             }
 
             int moduleId() const { return id_; }
@@ -1397,38 +1478,49 @@ namespace osui
             //  card's own edge and the artwork slot loses the same 12px.  The
             //  arithmetic below is the height; nothing downstream may re-derive
             //  it from a live rectangle.
-            static constexpr int kGridCols   = 4;    // dials across - the engine's
-                                                     // eight slots, four to a row
+            static constexpr int kGridCols   = 8;    // dials across - the engine's
+                                                     // eight slots, one to a column
             static constexpr int kCellW      = 84;   // one cell, the same size on
             static constexpr int kCellH      = 68;   // every card, always
             static constexpr int kCaptionH   = 12;   // the name under a dial
             static constexpr int kCellPad    = 5;
 
-            static constexpr int kCardPadX   = 8;
-            static constexpr int kCardPadY   = 4;
             static constexpr int kHeaderH    = 16;
             static constexpr int kHeaderGap  = 4;
             static constexpr int kWarnH      = 13;
             static constexpr int kWarnGap    = 2;
             static constexpr int kArtGap     = 10;   // grid | artwork slot
 
-            // The frame's two outer numbers.  The picture slot is a fixed
-            // width, and the card is the sum of its parts rather than whatever
-            // the window happens to be: at 1060 the slot used to take all the
-            // width the dials left, which was 674 - two thirds of the card -
-            // and that is why the card read as a picture with some dials
-            // attached rather than the other way round.  Nothing here grows,
-            // so a module's face is the same size in a 1060-wide window and in
-            // a 4000-wide one.
-            static constexpr int kArtW       = 260;
-            static constexpr int kCardW      = kCardPadX * 2 + kGridCols * kCellW
-                                             + kArtGap + kArtW;   // = 622
+            //  How much of the page colour lies between a card's backdrop and
+            //  everything drawn on it.  See paint(): a readable dial and a
+            //  visible picture are both requirements, and this is where they
+            //  meet.  Measured against the worst case rather than a nice one -
+            //  a light backdrop, where an unchanged photograph leaves a 9.5px
+            //  caption at about 115/255 behind the text and takes the BYPASS
+            //  label with it.  At 0.65 that is 105 and the caption stays legible;
+            //  past 0.70 the picture stops reading as a picture and might as
+            //  well not be there, which is the other half of the requirement.
+            static constexpr float kScrim    = 0.65f;
+
+            // ★ There is no kCardW and no kArtW: the card is as wide as the
+            // page hands it and the picture slot takes the remainder, because
+            // the dial grid and the gap are fixed and the slot is the only
+            // elastic part.  A fixed-width card was tried first and it left
+            // 414 pixels of a 1036-wide page doing nothing, every one of them
+            // down the right-hand side - a card that only reads as a card if
+            // you crop the screenshot down to it.
+            //
+            // What must not vary is kCellW/kCellH: where a dial sits is a
+            // property of the module (cell 0 top-left, cell 8 the ninth
+            // column), so two cards read column-for-column against each other
+            // whatever the window is.  The card's own width is not part of
+            // that promise and never was.
 
             int cellCount() const { return (int) cellParams_.size(); }
 
             // How many rows this module's dials actually need: one for up to
-            // four parameters, two for eight, three for twelve.  This is the
-            // count that gets drawn - there are no empty cells, so a
+            // eight parameters, two for sixteen, three for twenty-four.  This
+            // is the count that gets drawn - there are no empty cells, so a
             // three-dial module is three dials rather than three dials and
             // five holes.
             int gridRows() const
@@ -1449,7 +1541,8 @@ namespace osui
             // dials; the frame they sit in does not.
             int getCardHeight() const
             {
-                return kCardPadY * 2 + kHeaderH + kHeaderGap + cardRows() * kCellH
+                return osui::metrics::kPageEdgeY * 2 + kHeaderH + kHeaderGap
+                     + cardRows() * kCellH
                      + (hasWarnings_ ? kWarnGap + kWarnH : 0);
             }
 
@@ -1502,6 +1595,8 @@ namespace osui
             juce::Label      title_;
             juce::Label      warning_;
             ArtSlot          art_;            // the right-hand picture slot
+            juce::Image      backdrop_;       // <name>.back.png, or invalid
+            juce::String     backdropName_;   //   ...and its file name, for the trace
             std::vector<std::unique_ptr<juce::Slider>> knobs_;
             std::vector<std::unique_ptr<juce::Label>>  captions_;
             std::vector<int> cellParams_;     // grid cell -> parameter index
@@ -1559,15 +1654,16 @@ namespace osui
 
             void resized() override
             {
-                auto area = getLocalBounds().reduced (8, 6);
+                auto area = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                                      osui::metrics::kPageEdgeY);
 
                 auto header = area.removeFromTop (18);
                 discard_.setBounds (header.removeFromRight (72).reduced (0, 1));
-                header.removeFromRight (4);
+                header.removeFromRight (osui::metrics::kGap);
                 relocate_.setBounds (header.removeFromRight (84).reduced (0, 1));
                 title_.setBounds (header);
 
-                area.removeFromTop (4);
+                area.removeFromTop (osui::metrics::kGap);
                 detail_.setBounds (area.removeFromTop (13));
             }
 

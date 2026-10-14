@@ -74,6 +74,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "preset"}, {"does", "current preset name"}},
             Json{{"cmd", "settings"}, {"args", "flagImportGaps? | serumDir? | serum2Dir? | vitalDir? | genEndpoint? | genModel? | genKey? | genMaxSeconds? | aiSettingsOpen?"}, {"does", "read (and optionally set) the editor preferences in settings.json"}},
             Json{{"cmd", "note"}, {"args", "action=on|off|allOff, note, velocity, channel?"}, {"does", "play the built-in keyboard so you can audition"}},
+            Json{{"cmd", "diagnostics"}, {"args", "action=plan|collect|open, saveTo?, options{logsPerFamily, includeImportTrace, includeSettings, redactSecrets, includeInstanceCards, importTraceTailKb}"}, {"does", "what the SETUP page's SAVE BUNDLE does: plan lists every entry a bundle would carry (and writes nothing), collect writes it as a .zip, open reveals the log folder"}},
             Json{{"cmd", "watch"}, {"args", "on, hz?, prefix?"}, {"does", "push {\"event\":\"changed\"} lines as values move"}},
             Json{{"cmd", "ping"}, {"does", "liveness"}}
         });

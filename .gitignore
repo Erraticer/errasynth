@@ -30,6 +30,21 @@ tools/ai_provider_test.exe
 tools/ai_provider_test.txt
 tools/ai_provider_test_obj/
 
+# same bargain for tools/zone_test.ps1: the sampler zone behaviour test. It is
+# tracked because it is the only thing that listens to a zone; the exe, the log
+# and the object directory it produces are not.
+tools/zone_test.exe
+tools/zone_test.exe.manifest
+tools/zone_test.txt
+tools/zone_test_obj/
+
+# the A1 double-build (tools/zone_dump.ps1 + zone_compare.ps1). Same bargain
+# again: the scripts are tracked because they are the numeric half of "nothing
+# regressed", the artefacts are not - two 4 MB float blobs are exactly what a
+# repo should not carry, and the pre-zone engine they are compared against lives
+# in the _zt_scratch/ that is already ignored below.
+tools/_zt_out/
+
 # ---- editor / OS cruft ----
 .DS_Store
 Thumbs.db

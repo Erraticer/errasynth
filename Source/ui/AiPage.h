@@ -576,12 +576,12 @@ private:
             switch (kind)
             {
                 case Kind::you:   s.append (juce::String::fromUTF8 ("\xE2\x80\xBA ") + text, // chevron
-                                            juce::FontOptions (15.0f, juce::Font::bold));
+                                            juce::FontOptions (osui::metrics::kFontDisplay, juce::Font::bold));
                                   break;
-                case Kind::ai:    s.append (text, juce::FontOptions (15.0f));       break;
+                case Kind::ai:    s.append (text, juce::FontOptions (osui::metrics::kFontDisplay));       break;
                 case Kind::step:  appendStep (s);                                   break;
-                case Kind::note:  s.append (text, juce::FontOptions (12.5f));       break;
-                case Kind::error: s.append (text, juce::FontOptions (13.5f));       break;
+                case Kind::note:  s.append (text, juce::FontOptions (osui::metrics::kFontEmphasis));       break;
+                case Kind::error: s.append (text, juce::FontOptions (osui::metrics::kFontEmphasis));       break;
             }
             s.setColour (colourOf (kind, failed));
             s.setLineSpacing (kind == Kind::ai ? 4.0f : 2.0f);
@@ -613,9 +613,9 @@ private:
                                 const juce::String& body, float width, bool failed)
         {
             juce::AttributedString a;
-            a.append (juce::String (label) + "   ", juce::FontOptions (10.5f),
+            a.append (juce::String (label) + "   ", juce::FontOptions (osui::metrics::kFontCaption),
                       kBodyText.withAlpha (0.30f));
-            a.append (body.isEmpty() ? juce::String ("-") : body, juce::FontOptions (11.0f),
+            a.append (body.isEmpty() ? juce::String ("-") : body, juce::FontOptions (osui::metrics::kFontTitle),
                       failed ? kDanger.withAlpha (0.85f) : kBodyText.withAlpha (0.50f));
             a.setLineSpacing (2.0f);
             tl.createLayout (a, juce::jmax (40.0f, width - (float) kCardIndent - 8.0f));
@@ -631,16 +631,16 @@ private:
             if (! isCard())
             {
                 s.append (juce::String::fromUTF8 ("\xC2\xB7 ") + text, // middle dot
-                          juce::FontOptions (11.5f));
+                          juce::FontOptions (osui::metrics::kFontTitle));
                 return;
             }
 
-            s.append (toolName, juce::FontOptions (11.5f),
+            s.append (toolName, juce::FontOptions (osui::metrics::kFontTitle),
                       failed ? kDanger.withAlpha (0.92f) : kBodyText.withAlpha (0.80f));
 
             if (millis >= 0)
                 s.append ("   " + juce::String (millis) + " ms",
-                          juce::FontOptions (10.5f), kBodyText.withAlpha (0.34f));
+                          juce::FontOptions (osui::metrics::kFontCaption), kBodyText.withAlpha (0.34f));
 
             // Nothing to say and nothing happening: no arrow either. An arrow
             // with an empty brief on the other side of it is worse than the
@@ -649,7 +649,7 @@ private:
             if (running || toolBrief.isNotEmpty())
                 s.append (juce::String::fromUTF8 ("   \xE2\x86\x92   ")   // arrow
                               + (running ? juce::String ("running") : toolBrief),
-                          juce::FontOptions (11.5f),
+                          juce::FontOptions (osui::metrics::kFontTitle),
                           failed ? kDanger
                                  : (running ? kAccentVoice.base.withAlpha (0.85f)
                                             : kBodyText.withAlpha (0.48f)));
@@ -852,7 +852,7 @@ private:
             auto body = getLocalBounds().withTrimmedTop (headH + 2).withHeight (detailFull())
                          .withTrimmedLeft (kCardIndent).withTrimmedRight (8);
             argsLayout.draw (g, body.removeFromTop (argsH).toFloat());
-            body.removeFromTop (3);
+            body.removeFromTop (osui::metrics::kGapChip);
             resultLayout.draw (g, body.removeFromTop (resultH).toFloat());
         }
 
@@ -1401,12 +1401,12 @@ public:
         // that is what stops a seventh connection from narrowing the six before
         // it, which is the failure the buttons had.
         box_.setBounds (r.removeFromLeft (juce::jmin (196, r.getWidth())));
-        r.removeFromLeft (6);
+        r.removeFromLeft (osui::metrics::kGapRow);
 
         test_.setBounds (r.removeFromRight (52));
-        r.removeFromRight (6);
+        r.removeFromRight (osui::metrics::kGapRow);
         save_.setBounds (r.removeFromRight (54));
-        r.removeFromRight (10);
+        r.removeFromRight (osui::metrics::kGapField);
         note_.setBounds (r);
     }
 
@@ -2383,7 +2383,7 @@ public:
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (8);
+        auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX);
 
         // The disclosure sits at the very left of the first row, and the two
         // rows to its right. When folded the first row shrinks to a strip and
@@ -2408,7 +2408,7 @@ public:
                                        keyEditor_.getText().toStdString()));
             if (hintH > 0)
             {
-                r.removeFromTop (4);
+                r.removeFromTop (osui::metrics::kGap);
                 auto hintArea = r.removeFromTop (hintH);
                 hintArea.removeFromLeft (foldW + 4);
                 hint_.setBounds (hintArea);
@@ -2432,13 +2432,13 @@ public:
             // which is the whole point of them being separate fields.
             auto settings = r.removeFromTop (rowH);
             settingsFold_.setBounds (settings.removeFromLeft (foldW));
-            settings.removeFromLeft (4);
+            settings.removeFromLeft (osui::metrics::kGap);
             keyEditor_.setBounds (settings.removeFromRight (160));
             modelEditor_.setBounds (settings.removeFromRight (180));
-            settings.removeFromRight (6);
+            settings.removeFromRight (osui::metrics::kGapRow);
             endpointEditor_.setBounds (settings);
 
-            r.removeFromTop (3);
+            r.removeFromTop (osui::metrics::kGapChip);
             auto genRow = r.removeFromTop (rowH);
             genRow.removeFromLeft (foldW + 4);      // clear of the disclosure
             // The dropdown leads the row at the same fixed width the chat row's
@@ -2448,33 +2448,33 @@ public:
             // "https://openspeech.bytedance.com" is the longest shipped one and
             // it still fits twice over.
             genBox_.setBounds (genRow.removeFromLeft (juce::jmin (196, genRow.getWidth())));
-            genRow.removeFromLeft (6);
+            genRow.removeFromLeft (osui::metrics::kGapRow);
             // The cap field is a number, so it gets a number's width and sits where
             // the key does above; the label in front of it is what stops "8" from
             // being read as a port or a version.
             genSeconds_.setBounds (genRow.removeFromRight (44));
             genSecondsLabel_.setBounds (genRow.removeFromRight (38));
-            genRow.removeFromRight (4);
+            genRow.removeFromRight (osui::metrics::kGap);
             genKeyEditor_.setBounds (genRow.removeFromRight (160));
             genModelEditor_.setBounds (genRow.removeFromRight (180));
-            genRow.removeFromRight (6);
+            genRow.removeFromRight (osui::metrics::kGapRow);
             genEndpointEditor_.setBounds (genRow);
 
             // The notes row, indented to the same left edge as the fields above
             // it. It belongs to the same block because it is configured in the
             // same breath - the file is where the model is pointed, and pointing
             // it somewhere else is the same kind of decision as the address is.
-            r.removeFromTop (3);
+            r.removeFromTop (osui::metrics::kGapChip);
             auto notesRow = r.removeFromTop (rowH);
             notesRow.removeFromLeft (foldW + 4);
             notesClear_.setBounds (notesRow.removeFromRight (64));
-            notesRow.removeFromRight (6);
+            notesRow.removeFromRight (osui::metrics::kGapRow);
             notesOpen_.setBounds (notesRow.removeFromRight (64));
-            notesRow.removeFromRight (10);
+            notesRow.removeFromRight (osui::metrics::kGapField);
             notesLabel_.setBounds (notesRow);
         }
 
-        r.removeFromTop (4);
+        r.removeFromTop (osui::metrics::kGap);
         auto statusRow = r.removeFromBottom (18);
         process_.setBounds (statusRow.removeFromRight (90));
         dots_.setBounds (statusRow.removeFromRight (24));
@@ -2484,29 +2484,29 @@ public:
         // takes no room when idle - the log gets it back.
         if (genBar_.isVisible())
         {
-            r.removeFromBottom (3);
+            r.removeFromBottom (osui::metrics::kGapChip);
             auto bar = r.removeFromBottom (30);
             genDeny_.setBounds (bar.removeFromRight (120));
-            bar.removeFromRight (6);
+            bar.removeFromRight (osui::metrics::kGapRow);
             genAllow_.setBounds (bar.removeFromRight (120));
-            bar.removeFromRight (10);
+            bar.removeFromRight (osui::metrics::kGapField);
             genBar_.setBounds (bar);
         }
         // The undo bar only exists while there is a turn to take back, so it
         // takes no room otherwise - same bargain as the consent bar above it.
         if (undoBar_.isVisible())
         {
-            r.removeFromBottom (3);
+            r.removeFromBottom (osui::metrics::kGapChip);
             undoBar_.setBounds (r.removeFromBottom (26));
         }
-        r.removeFromBottom (3);
+        r.removeFromBottom (osui::metrics::kGapChip);
 
         auto inputRow = r.removeFromBottom (32);
         send_.setBounds (inputRow.removeFromRight (64));
-        inputRow.removeFromRight (6);
+        inputRow.removeFromRight (osui::metrics::kGapRow);
         input_.setBounds (inputRow);
 
-        r.removeFromBottom (4);
+        r.removeFromBottom (osui::metrics::kGap);
         log_.setBounds (r);
 
         // Last, so the rectangle published is the one this pass just laid out.
@@ -2516,7 +2516,19 @@ public:
 private:
     using Json = nlohmann::json;
 
-    static constexpr int kMaxRounds = 12;   // tool rounds per user message
+    // Tool rounds per user message. A round is one exchange with the model and
+    // it can carry several tool calls at once, so this caps how long one
+    // request may keep going - not how many tools it may use.
+    //
+    // The loop has exactly one natural exit: the model answers without asking
+    // for a tool. A model that keeps calling them has nothing else to stop it,
+    // which is the whole reason the cap exists. 12 was the number it was born
+    // with and it had stopped fitting: the persona now sends the model through
+    // a route (pick a wavetable, read the preset, wire modulation, check the
+    // result) and a patch built that way reaches the old cap before it has
+    // anything to say. What makes raising it safe is the closing round below -
+    // the cap now costs a shorter answer, not silence.
+    static constexpr int kMaxRounds = 20;
     static constexpr int kMaxToolChars = 16000;
     static constexpr size_t kKeepMessages = 48;
 
@@ -2894,8 +2906,8 @@ private:
         // rather than as calls at each exit.
         //
         // This is not tidiness. There are four ways out of the loop below and
-        // two of them are `return`s, and the button reset used to sit after the
-        // loop - so a turn that ended in a plain answer never reached it. The
+        // three of them are `return`s, and the button reset used to sit after
+        // the loop - so a turn that ended in a plain answer never reached it. The
         // page then went on showing STOP with no thread behind it, and the next
         // press took the stop path, which disables the send button and leaves it
         // that way: unusable until the plugin window is rebuilt. The exits that
@@ -2925,11 +2937,22 @@ private:
         {
             for (int round = 0; round < kMaxRounds && ! threadShouldExit(); ++round)
             {
+                // The closing round goes out without tools, so the model has to
+                // answer with what the earlier rounds gave it. That is what
+                // makes the cap cost a shorter answer instead of silence: it
+                // was going to be cut off at this round either way, and one
+                // round spent asking it to summarise beats the same round spent
+                // setting a tenth parameter nobody will hear about.
+                const bool wrapUp = (round == kMaxRounds - 1);
+
+                if (wrapUp)
+                    push (AiLog::Kind::note, "last round - answering with what it has");
+
                 // Cleared per round, because each round's answer is its own row:
                 // a round that streams and then calls a tool must not have the
                 // next round's prose appended to the text it already showed.
                 sawDelta_ = false;
-                Json response = postChat();
+                Json response = postChat (! wrapUp);
 
                 if (threadShouldExit())
                     break;
@@ -2942,6 +2965,20 @@ private:
                 if (message.count ("tool_calls") != 0 && message["tool_calls"].is_array()
                     && ! message["tool_calls"].empty())
                 {
+                    // A server that answers a request carrying no tools with a
+                    // tool call anyway leaves nothing to show. Say what it asked
+                    // for rather than print an empty row - and do not run it,
+                    // because there is no round left to report its result in.
+                    if (wrapUp)
+                    {
+                        appendConvo (Json { { "role", "assistant" },
+                                            { "content", "(stopped at the tool round limit)" } });
+                        push (AiLog::Kind::note,
+                              "the model asked for a tool on the closing round; it was not run");
+                        setStatus ("idle");
+                        return;
+                    }
+
                     Json stored = message;
                     // DeepSeek can send "content": null when the turn is tool
                     // calls only; a null trips later value() reads and some
@@ -2969,10 +3006,11 @@ private:
                 return;
             }
 
-            appendConvo (Json { { "role", "assistant" },
-                                { "content", "(stopped after the tool round limit)" } });
-            push (AiLog::Kind::note,
-                  "stopped after " + juce::String (kMaxRounds) + " tool rounds");
+            // Only the break above reaches this - the closing round returns
+            // from inside the loop - so the one way to arrive here is the user
+            // pressing STOP. Saying "stopped after 20 tool rounds" would blame
+            // the cap for something the user did.
+            push (AiLog::Kind::note, "stopped");
             setStatus ("idle");
         }
         catch (const std::exception& e)
@@ -3032,20 +3070,38 @@ private:
             pushToolStart (juce::String (name), juce::String (args.dump()));
 
             Json result;
-            juce::String brief;
-            bool failed = false;
             const double startedAt = juce::Time::getMillisecondCounterHiRes();
             try
             {
                 result = Json::parse (executeTool (name, args).toStdString());
-                brief = describeResult (result);
-                failed = hasKey (result, "error");
             }
             catch (const std::exception& e)
             {
                 result = Json { { "error", e.what() } };
-                brief = juce::String ("error: ") + e.what();
-                failed = true;
+            }
+
+            // The result is settled before anything looks at it, and the one
+            // line the card shows is drawn afterwards, behind its own guard.
+            //
+            // This is not tidiness. The description used to be the last thing
+            // inside the try above, so a describer that threw landed in the catch
+            // and - because the tool had already run by then - replaced what it
+            // did with an error. note_on played its note and then threw while
+            // being described, and the model was handed the throw as the tool's
+            // result, so it told the user the note had failed. A reader of a
+            // result must never be able to change it.
+            const bool failed = hasKey (result, "error");
+            juce::String brief;
+            try
+            {
+                brief = describeResult (name, result);
+            }
+            catch (const std::exception&)
+            {
+                // describeResult is total for every reply the server sends, so
+                // this is not a path a user should ever reach. It exists so that
+                // reaching it costs a vaguer card rather than the whole turn.
+                brief = failed ? juce::String ("error") : juce::String ("ok");
             }
 
             // Timed around the call and nothing else: the number on the card is
@@ -3063,7 +3119,7 @@ private:
         }
     }
 
-    juce::String describeResult (const Json& result) const
+    juce::String describeResult (const std::string& tool, const Json& result) const
     {
         if (hasKey (result, "error"))
         {
@@ -3119,9 +3175,16 @@ private:
         if (hasKey (result, "skill"))
             return juce::String (osai::describeSkillLoad (
                 result["skill"].get<std::string>(), (std::size_t) result.value ("chars", 0)));
-        if (hasKey (result, "note"))
-            return juce::String (osai::describeNoteResult (
-                result["note"].get<std::string>(), (std::size_t) result.value ("chars", 0)));
+        // Which reply this is comes from the tool and not from the keys in it:
+        // "note" is a kind word to read_note, the midi note to note_on, and a
+        // sentence to generate. Guessing from the key is what made a note that
+        // had already played report failure, so the protocol layer owns the rule
+        // and the test pins it.
+        {
+            const std::string line = osai::describeNoteToolReply (tool, result);
+            if (! line.empty())
+                return juce::String (line);
+        }
         return "ok";
     }
 
@@ -3215,17 +3278,20 @@ private:
         }
         else if (name == "note_on")
         {
+            // Read through the protocol layer rather than with a raw get<double>,
+            // so the model spelling the note "48" costs nothing and a note that
+            // is missing or unusable is refused in words instead of with C++.
             req = { { "cmd", "note" },
                     { "action", "on" },
-                    { "note", args["note"].get<double>() } };
+                    { "note", osai::requireNumberArg (args, "note", "note_on") } };
             if (opt ("velocity"))
-                req["velocity"] = args["velocity"].get<double>();
+                req["velocity"] = osai::requireNumberArg (args, "velocity", "note_on");
         }
         else if (name == "note_off")
         {
             req = { { "cmd", "note" },
                     { "action", "off" },
-                    { "note", args["note"].get<double>() } };
+                    { "note", osai::requireNumberArg (args, "note", "note_off") } };
         }
         else if (name == "sound_off")
         {
@@ -3597,16 +3663,29 @@ private:
         // vocabulary of this page, the same as every other control in the
         // editor. The sentence around them is the part that has to be read
         // without effort, so that is the part that follows the user.
+        //
+        // Every Chinese literal below goes through String::fromUTF8, and that is
+        // load-bearing rather than tidy. juce::String's `const char*` constructor
+        // decodes one byte to one codepoint - latin-1, so UTF-8 arrives as the
+        // pile of garbage one user reported - while operator+= and fromUTF8
+        // decode the same bytes as UTF-8. Which of the two a literal reaches
+        // depends on where it sits in the expression: as the left operand of a
+        // `+` it took the constructor, and that is why the head of this line was
+        // mangled while the sentence after it, on the right of a `+`, came out as
+        // Chinese. Handing every literal to fromUTF8 takes the position out of
+        // the question, and tools/scan_utf8_literals.py is what keeps it that way.
         const bool zh = lookupLanguage (prompt);
 
         if (zh)
-            genBar_.setText ("\xe7\x94\x9f\xe6\x88\x90 \xe2\x80\x9c" + prompt + "\xe2\x80\x9d"
-                             "  \xef\xbc\x88" + juce::String (seconds, 1) + " s"
-                             + (clamped ? "\xef\xbc\x8c\xe5\xb7\xb2\xe9\x99\x90\xe9\x95\xbf" : "")
-                             + "\xef\xbc\x89  \xe2\x80\x94  \xe8\xbf\x99\xe4\xbc\x9a\xe8\xb0\x83"
-                               "\xe7\x94\xa8\xe4\xbd\xa0\xe7\x9a\x84\xe5\xa3\xb0\xe9\x9f\xb3"
-                               "\xe7\x94\x9f\xe6\x88\x90\xe6\x9c\x8d\xe5\x8a\xa1\xef\xbc\x8c"
-                               "\xe9\x9c\x80\xe8\xa6\x81\xe5\x87\xa0\xe7\xa7\x92\xe3\x80\x82",
+            genBar_.setText (juce::String::fromUTF8 ("\xe7\x94\x9f\xe6\x88\x90 \xe2\x80\x9c") + prompt
+                             + juce::String::fromUTF8 ("\xe2\x80\x9d  \xef\xbc\x88")
+                             + juce::String (seconds, 1) + " s"
+                             + juce::String::fromUTF8 (clamped
+                                     ? "\xef\xbc\x8c\xe5\xb7\xb2\xe9\x99\x90\xe9\x95\xbf" : "")
+                             + juce::String::fromUTF8 ("\xef\xbc\x89  \xe2\x80\x94  \xe8\xbf\x99\xe4\xbc\x9a\xe8\xb0\x83"
+                                                       "\xe7\x94\xa8\xe4\xbd\xa0\xe7\x9a\x84\xe5\xa3\xb0\xe9\x9f\xb3"
+                                                       "\xe7\x94\x9f\xe6\x88\x90\xe6\x9c\x8d\xe5\x8a\xa1\xef\xbc\x8c"
+                                                       "\xe9\x9c\x80\xe8\xa6\x81\xe5\x87\xa0\xe7\xa7\x92\xe3\x80\x82"),
                              juce::dontSendNotification);
         else
             genBar_.setText ("generate \"" + prompt + "\"  ("
@@ -3621,16 +3700,19 @@ private:
         resized();
 
         // The question goes in the log too, so a user who scrolled away - or
-        // who has the tool steps hidden - still has it on the record.
+        // who has the tool steps hidden - still has it on the record. The whole
+        // ternary is decoded, not its branches: a ?: over two `const char*` is
+        // still a `const char*`, and handing that to juce::String picks the
+        // one-byte-one-codepoint constructor that made this line mojibake.
         push (AiLog::Kind::note,
-              zh ? "\xe7\xad\x89\xe4\xbd\xa0\xe5\x9c\xa8\xe4\xb8\x8a\xe6\x96\xb9\xe9\x80\x89"
-                   "\xe6\x8b\xa9\xef\xbc\x9a\xe7\x94\x9f\xe6\x88\x90\xe8\xbf\x99\xe4\xb8\xaa"
-                   "\xe5\xa3\xb0\xe9\x9f\xb3\xef\xbc\x8c\xe8\xbf\x98\xe6\x98\xaf\xe7\x94\xa8"
-                   "\xe5\x90\x88\xe6\x88\x90\xe5\x99\xa8\xe5\x81\x9a\xef\xbc\x9f"
-                 : "waiting for your answer above: generate this sound, "
-                   "or build it with the synth?");
-        setStatus (zh ? "\xe7\xad\x89\xe5\xbe\x85\xe4\xbd\xa0\xe7\x9a\x84\xe7\xa1\xae\xe8\xae\xa4..."
-                      : "waiting for your go-ahead...");
+              juce::String::fromUTF8 (zh ? "\xe7\xad\x89\xe4\xbd\xa0\xe5\x9c\xa8\xe4\xb8\x8a\xe6\x96\xb9\xe9\x80\x89"
+                                            "\xe6\x8b\xa9\xef\xbc\x9a\xe7\x94\x9f\xe6\x88\x90\xe8\xbf\x99\xe4\xb8\xaa"
+                                            "\xe5\xa3\xb0\xe9\x9f\xb3\xef\xbc\x8c\xe8\xbf\x98\xe6\x98\xaf\xe7\x94\xa8"
+                                            "\xe5\x90\x88\xe6\x88\x90\xe5\x99\xa8\xe5\x81\x9a\xef\xbc\x9f"
+                                          : "waiting for your answer above: generate this sound, "
+                                            "or build it with the synth?"));
+        setStatus (juce::String::fromUTF8 (zh ? "\xe7\xad\x89\xe5\xbe\x85\xe4\xbd\xa0\xe7\x9a\x84\xe7\xa1\xae\xe8\xae\xa4..."
+                                               : "waiting for your go-ahead..."));
 
         // Published the way every other clickable rectangle in this editor is:
         // a test has no other way to be sure where a button ended up, and
@@ -3678,7 +3760,13 @@ private:
     // The default endpoint is a local OpenAI-compatible server, and for it the
     // request and the error messages are byte-for-byte what they were before the
     // layer existed - a silent change there would read as the server's fault.
-    Json postChat()
+    // withTools is false on the closing round of the loop. No tools are sent
+    // at all, rather than tools with tool_choice "none": a server that ignores
+    // "none" would leave the turn with nothing to show, while a request with no
+    // tools in it is one the model cannot answer with a call. The history
+    // travels unchanged, so the tool results from the earlier rounds are still
+    // there to summarise.
+    Json postChat (bool withTools = true)
     {
         trimConvo();
 
@@ -3690,9 +3778,13 @@ private:
         const std::string model = model_.isEmpty() ? std::string ("local") : model_.toStdString();
         Json body = { { "model", model },
                       { "messages", messages },
-                      { "tools", tools_ },
-                      { "tool_choice", "auto" },
                       { "temperature", 0.4 } };
+
+        if (withTools)
+        {
+            body["tools"] = tools_;
+            body["tool_choice"] = "auto";
+        }
 
         // The member, not a local: stopWork() needs a handle on whatever
         // socket this is about to block on, and a stack copy would be

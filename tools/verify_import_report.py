@@ -40,6 +40,7 @@ sys.path.insert(0, HERE)
 
 import shoot_ui as S
 import errasynth_client as osx
+import erra_procs as ep
 
 # The one preset in the factory set that exercises all four kinds of note at
 # once - approximation, conflict, character and unsupported - so a group that
@@ -136,7 +137,9 @@ def phase_panel(outdir):
         print("no preset at %s" % path)
         return 1
 
-    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
+    #  By path, not by name - `taskkill /IM` would also take down the instance
+    #  running from D:\errasynth (tools/erra_procs.py explains why).
+    ep.kill_instances_of(S.EXE)
     time.sleep(2)
 
     out = os.path.join(outdir, "report_panel.png")
@@ -200,7 +203,8 @@ def phase_badge(outdir):
         return 1
 
     os.environ.pop("ERRA_SYNTH_REPORT", None)
-    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
+    #  By path, not by name - see the comment in phase_panel above.
+    ep.kill_instances_of(S.EXE)
     time.sleep(2)
 
     proc = S.launch()

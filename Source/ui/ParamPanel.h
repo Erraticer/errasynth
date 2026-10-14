@@ -111,6 +111,11 @@ namespace osui
                     {
                         auto* c = new KnobCell (proc, name, accent.base, accent.tip);
                         c->setCompact (compact_);
+                        // The number stops sitting under the dial here: it comes
+                        // back as the editor's floating readout while the control
+                        // is hovered or held. See setFloatingReadouts for why
+                        // this is the panel's default and not a caller's choice.
+                        c->setFloatingReadout (floatingReadouts_);
                         comp = c;
                         sync = c;
                         ideal = compact_ ? osui::metrics::kCompactCellH
@@ -235,6 +240,37 @@ namespace osui
 
             dimmed_ = on;
             applyAlpha();
+        }
+
+        // ---- where a knob's number lives -------------------------------------
+        //  Not under the dial. Every knob this panel builds reads its value out
+        //  through the editor's floating readout instead - up while the control
+        //  is hovered or held, gone when the pointer leaves (see
+        //  KnobCell::setFloatingReadout and ValueBubble).
+        //
+        //  Default on, and applied as each cell is built rather than by the
+        //  caller that wanted it, because "every parameter has a control" is a
+        //  promise about the whole editor or it is nothing: one panel that
+        //  forgot would be the one panel whose knobs still carry a standing
+        //  number, and the rule would read as an inconsistency rather than as a
+        //  style. A caller that wants the old behaviour back has this setter.
+        //
+        //  It is not only a text change. Hiding the readout is NoTextBox, and
+        //  NoTextBox hands the whole cell to the dial - the LookAndFeel sizes
+        //  the dial from the rectangle the slider was given (see
+        //  ErraSynthLookAndFeel::drawRotarySlider), so the 12px the readout held
+        //  go into the dial and it is drawn that much bigger. That is the point
+        //  rather than a side effect: what the readout was spending was dial.
+        void setFloatingReadouts (bool on)
+        {
+            if (on == floatingReadouts_)
+                return;
+
+            floatingReadouts_ = on;
+
+            for (auto* c : cells_)
+                if (auto* knob = dynamic_cast<KnobCell*> (c))
+                    knob->setFloatingReadout (on);
         }
 
         // Where a cell's "Show in matrix" goes. Applied to the cells that exist
@@ -396,7 +432,14 @@ namespace osui
                 auto block = juce::Rectangle<int> (content.getX(), y, content.getWidth(),
                                                    blocksFor (i));
                 if (row.label != nullptr)
+                {
                     row.label->setBounds (block.removeFromTop (captionH).reduced (6, 0));
+                    // Group headings are the one run of text the caption trace
+                    // (ControlCells' traceFit) never saw: they are Labels the
+                    // panel owns, not a cell's caption. Reported under a "row:"
+                    // key so the same probe reads both in one pass.
+                    moddrag::traceFit (*row.label, "row:" + row.title);
+                }
 
                 const int cellW = block.getWidth() / juce::jmax (1, cols[i]);
                 const int cellH = juce::jmax (1, block.getHeight() / gridRows_[i]);
@@ -437,7 +480,7 @@ namespace osui
                     g.fillEllipse (lamp);
 
                     g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
-                    g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+                    g.setFont (juce::FontOptions (osui::metrics::kFontTitle, juce::Font::bold));
                     g.drawText (title_, header.withTrimmedLeft (23).withTrimmedRight (22).toNearestInt(),
                                 juce::Justification::centredLeft, false);
                 }
@@ -473,7 +516,7 @@ namespace osui
                 g.fillRoundedRectangle (header.withWidth (3.0f), 1.5f);
 
                 g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
-                g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+                g.setFont (juce::FontOptions (osui::metrics::kFontTitle, juce::Font::bold));
                 g.drawText (title_, header.withTrimmedLeft (8).withTrimmedRight (22),
                             juce::Justification::centredLeft, false);
             }
@@ -681,5 +724,8 @@ namespace osui
         bool fitColumns_ = false;
         bool compact_ = false;
         bool dimmed_ = false;
+        // A knob's number goes in the floating readout instead of under the
+        // dial. On by default - see setFloatingReadouts.
+        bool floatingReadouts_ = true;
     };
 }

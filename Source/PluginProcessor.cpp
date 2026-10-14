@@ -43,6 +43,10 @@
  #include <windows.h>
 #endif
 
+#if JUCE_MAC
+ #include <dlfcn.h>     // dladdr - which file is this code in (erraSynthFactoryModulesDir)
+#endif
+
 // ================= VitalEngine =================
 VitalEngine::VitalEngine (ErraSynthAudioProcessor& owner) : owner_ (owner) {}
 
@@ -751,8 +755,27 @@ float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, floa
             if (auto* status = engine->getStatusOutput ("num_voices"))
                 voices = status->value()[0];
 
+    // Nothing is playing, so the readout has to hand back the value the user
+    // dialled rather than whatever the readout happens to hold.
+    //
+    // For a per-voice parameter those are the same number: the modulator is
+    // summed into the polyphonic half, which is not being computed here, and
+    // `mono` is already the base - an oscillator's transpose reads back as
+    // itself. For a global one they are not, and that difference is the whole
+    // bug: an effect's parameters live in the *mono* chain, so an LFO driving
+    // one is summed into `mono` itself. When the last voice releases, the mono
+    // chain stops recomputing that slot and the buffer keeps the LFO's final
+    // value forever - measured on the shipped build, `distortion_drive` set to
+    // 12 with lfo_1 attached and amount 0.6 read back 32.77 eight seconds after
+    // note off, while `osc_1_transpose` under the same LFO returned to 7. The
+    // dial then sat at 32.77 with the collar's base tick still at 12, which is
+    // the "the modulation value and the knob value are fighting" report: two
+    // readings of one control, disagreeing, with nothing left to resolve them.
+    //
+    // `fallback` is that dialled value (see the gate above), so returning it
+    // here is the same answer the no-modulator case gives.
     if (voices <= 0.0f)
-        return mono;
+        return fallback;
 
     auto poly = polyModulationReadouts.find (name);
     if (poly == polyModulationReadouts.end() || poly->second == nullptr
@@ -799,12 +822,47 @@ float ErraSynthAudioProcessor::envPhase (int index)
     if (status->isClearValue (phase))
         return -1.0f;
 
-    // The integer part is a vital::VoiceState: 1 attack, 2 hold, 3 decay,
-    // 4 release, with 0 idle and 5 kill on either side of what a shape can
-    // show. Same window vital's EnvelopeEditor draws in.
-    if (phase < 1.0f || phase >= 5.0f)
+    // The integer part is a vital::VoiceState, and the numbers are the ones in
+    // framework/common.h's VoiceEvent enum - kInvalid 0, kVoiceIdle 1,
+    // kVoiceOn 2, kVoiceHold 3, kVoiceDecay 4, kVoiceOff 5, kVoiceKill 6. So
+    // 1 is the *delay* segment, where the engine already has the note and
+    // ramps its own position through it (envelope.cpp:49-58), 2 attack, 3 hold,
+    // 4 decay, 5 release, and 6 is the 50ms kill ramp. Reading the enum as
+    // "1 attack, 2 hold, 3 decay, 4 release" is what puts every cursor one
+    // segment ahead of the shape it is drawn on.
+    //
+    // The window is vital's own, exactly: attack through release and nothing
+    // else (its EnvelopeEditor::getPosition drops the delay with
+    // `phase < vital::kVoiceOn` and the kill with `phase >= vital::kVoiceKill`).
+    // The delay is therefore the one stage that carries no cursor - the shape
+    // has not begun to evolve there, and vital draws it the same way.
+    if (phase < 2.0f || phase >= 6.0f)
         return -1.0f;
     return phase;
+}
+
+float ErraSynthAudioProcessor::randomValue (const std::string& source)
+{
+    if (vital == nullptr)
+        return -1.0f;
+    auto* engine = vital->getEngine();
+    if (engine == nullptr)
+        return -1.0f;
+    const auto* status = engine->getStatusOutput (source);
+    if (status == nullptr)
+        return -1.0f;
+
+    const float value = status->value()[0];
+    if (status->isClearValue (value))
+        return -1.0f;
+
+    return value;
+}
+
+void ErraSynthAudioProcessor::showModulator (const std::string& name)
+{
+    if (vital != nullptr)
+        vital->forceShowModulation (name, true);
 }
 
 float ErraSynthAudioProcessor::samplePhase()
@@ -1287,6 +1345,21 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
                            .getParentDirectory()
                            .getChildFile ("Modules");
         }
+#elif JUCE_MAC
+        // dladdr is the macOS answer to GetModuleHandleEx: hand it an address
+        // inside a module and it reports the file that address came from.  Same
+        // address used as on Windows - this function's own.
+        //
+        // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so the
+        // Modules folder resolves to Contents/MacOS/Modules: the binary's
+        // neighbour, which is exactly what the Windows branch above finds and
+        // what pack-release.sh has to copy the factory modules into.
+        Dl_info info {};
+        if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryModulesDir), &info) != 0
+            && info.dli_fname != nullptr)
+            return juce::File (juce::String (info.dli_fname))
+                       .getParentDirectory()
+                       .getChildFile ("Modules");
 #endif
         return juce::File();
     }();
@@ -2235,47 +2308,103 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
 }
 
 juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
-                                                      const juce::String& name)
+                                                      const juce::String& name,
+                                                      int zoneIndex)
 {
+    //  Every refusal leaves through here, and that is the point of it. The
+    //  returned string reaches the callers that check it - the AI chain, the
+    //  control server - but the two file-drop doors ignore it, so a refused drop
+    //  used to be a drop that did nothing at all, with the reason sitting in a
+    //  value nobody read. lastImportMessage is the one place every kind of
+    //  caller already shares, and the status bar follows it, so a refusal that
+    //  is not silent costs nothing here and is the difference between "it did
+    //  not work" and "it did not work because the file is 54 seconds long".
+    auto refuse = [this] (juce::String reason)
+    {
+        lastImportOk = false;
+        lastImportMessage = reason;
+        return reason;
+    };
+
     if (vital == nullptr)
-        return "the engine is not ready";
+        return refuse ("the engine is not ready");
 
     vital::Sample* sample = vital->getSample();
     if (sample == nullptr)
-        return "this build has no sample oscillator";
+        return refuse ("this build has no sample oscillator");
+
+    //  Refused rather than folded onto the last row. Which rows exist is the
+    //  engine's, and the zone map is the only door that adds one - a caller
+    //  naming a zone it does not have is a caller working from a stale count,
+    //  and silently writing the wrong zone is the one outcome it cannot debug.
+    if (zoneIndex >= sample->zoneCount())
+        return refuse ("no zone " + juce::String (zoneIndex + 1) + " in this sample");
 
     if (! wav.existsAsFile())
-        return "the generated file is gone: " + wav.getFileName();
+        return refuse ("the generated file is gone: " + wav.getFileName());
 
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (wav));
     if (reader == nullptr)
-        return "could not read the generated audio";
+        return refuse ("could not read the generated audio");
 
-    // The cap the sample editor uses, for the same reason: a very long file
-    // would be resampled and copied on the message thread while the UI is
-    // frozen. A generated clip is seconds, so hitting this means something
-    // upstream misbehaved rather than that a user asked for a long file.
-    static constexpr int kMaxGeneratedSamples = 17640000;
-    const int length = (int) juce::jmin ((juce::int64) reader->lengthInSamples,
-                                         (juce::int64) kMaxGeneratedSamples);
+    //  The engine's own ceiling, in samples - and the reason this is a refusal
+    //  where it used to be a silent cut. Sample::setZoneSample clamps to 1764000
+    //  samples (40 s at 44.1k) and reports nothing; the fork's own note says the
+    //  interface "still cannot say it happened". What sat here instead was a
+    //  400 s entry ceiling, ten times the engine's, so anything longer arrived
+    //  as its own first 40 seconds with nothing said about the rest. A clip
+    //  whose tail is missing is a clip the user reports as "the end is gone",
+    //  and a clamp explains that at no point after it happens.
+    //
+    //  The clamp is on the sample *count*, not the seconds, so this compares
+    //  counts: a 96 kHz file reaches the ceiling three times sooner than the
+    //  44.1 kHz one this figure was picked for.
+    static constexpr juce::int64 kMaxZoneSamples = 1764000;
+
+    if (reader->lengthInSamples > kMaxZoneSamples)
+        return refuse ("longer than the sampler holds: " + juce::String (reader->lengthInSamples)
+                       + " samples / "
+                       + juce::String ((double) reader->lengthInSamples / reader->sampleRate, 1)
+                       + " s, the limit is " + juce::String (kMaxZoneSamples) + " samples");
+
+    const int length = (int) reader->lengthInSamples;
     if (length <= 0)
-        return "the generated audio is empty";
+        return refuse ("the generated audio is empty");
 
     juce::AudioBuffer<float> buffer ((int) juce::jmax (1u, reader->numChannels), length);
     reader->read (&buffer, 0, length, 0, true, true);
 
-    // The buffer swap spins until the audio thread has let go of the old one,
-    // which is the same hand-off a preset load relies on - and the same reason
-    // no extra lock is taken here.
-    if (buffer.getNumChannels() > 1)
-        sample->loadSample (buffer.getReadPointer (0), buffer.getReadPointer (1),
-                            length, (int) reader->sampleRate);
-    else
-        sample->loadSample (buffer.getReadPointer (0), length, (int) reader->sampleRate);
+    //  Where the clip goes. -1 is a plain load, and a plain load has always
+    //  meant zone 0: setZoneSample(0, ...) is exactly what loadSample forwarded
+    //  to, so that path is unchanged to the byte.
+    //
+    //  The hand-off is the same one too. setZoneSample publishes through the
+    //  same publishBank loadSample used, with the same "this is a new clip"
+    //  flag, so Sample::getVersion still moves and the editor's new-file branch
+    //  still fires. It also carries the selection to the zone it wrote, which is
+    //  what makes the reset below land on the clip that just arrived instead of
+    //  on whichever zone happened to be selected before it.
+    const int target = zoneIndex >= 0 ? zoneIndex : 0;
 
-    sample->setName (name.toStdString());
+    if (buffer.getNumChannels() > 1)
+        sample->setZoneSample (target, buffer.getReadPointer (0), buffer.getReadPointer (1),
+                               length, (int) reader->sampleRate);
+    else
+        sample->setZoneSample (target, buffer.getReadPointer (0),
+                               length, (int) reader->sampleRate);
+
+    //  The name goes on the zone, and on the sample only while the two are the
+    //  same thing. A one-zone sample *is* its clip, so the name strip has to
+    //  follow the drop or it keeps announcing the file that was there before. A
+    //  multisample's name is the kit: dropping a snare onto zone 2 must not
+    //  rename the kit "snare_take3". The rows of the zone map are where a zone
+    //  is named, and this is the same name arriving through its other door.
+    if (sample->zoneCount() <= 1)
+        sample->setName (name.toStdString());
+
+    sample->setZoneName (target, name.toStdString());
     // A different file is a different file, and the edit describes the one it
     // was made on. The edit now travels inside the sample (vital::Sample) so a
     // preset can carry a trim, which means a plain load has to clear it here:
@@ -2323,7 +2452,14 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
     setControlValue ("filter_1_on", 1.0f);
 
     lastImportOk = true;
-    lastImportMessage = "generated  " + wav.getFileNameWithoutExtension();
+    //  Which zone took the clip, but only when there is more than one to be
+    //  wrong about: a single-zone sample saying "zone 1" is noise on a line that
+    //  otherwise reads as the file's name, and it is the string the AI chain and
+    //  the control server have always reported.
+    lastImportMessage = sample->zoneCount() > 1
+                          ? "zone " + juce::String (target + 1) + "  "
+                              + wav.getFileNameWithoutExtension()
+                          : "generated  " + wav.getFileNameWithoutExtension();
     refreshGui();
     return {};
 }

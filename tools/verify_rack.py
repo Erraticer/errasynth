@@ -20,6 +20,7 @@ sys.path.insert(0, HERE)
 
 import shoot_ui as S
 import errasynth_client as osx
+import erra_procs as ep
 
 # (effect, on-param, mix-param, value to write, and whether to switch it on).
 # The set covers on and off, a 0, a 100, and three mid values, so a widget that
@@ -40,7 +41,9 @@ PLAN = [
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "tab_rack_driven.png"
 
-    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
+    #  By path, not by name - `taskkill /IM` would also take down the instance
+    #  running from D:\errasynth (tools/erra_procs.py explains why).
+    ep.kill_instances_of(S.EXE)
     time.sleep(2)
 
     os.environ["ERRA_SYNTH_TAB"] = "FX"

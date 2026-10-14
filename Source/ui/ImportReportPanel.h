@@ -67,13 +67,12 @@ namespace osui
         constexpr int kGroupRow  = 22;
         constexpr int kItemGap   = 7;
         constexpr int kPad       = 6;
-        constexpr int kCardPadX  = 16;
-        constexpr int kCardPadY  = 12;
 
         // Everything in the card that is not the list: both pads, the two
         // header lines (the rows are painted, see ImportReportPanel::paint),
         // the gap above the footer, and the footer itself.
-        constexpr int kCardChrome = 2 * kCardPadY + kHeadRow + 12 + kPad + kFootRow;
+        constexpr int kCardChrome = 2 * osui::metrics::kPageEdgeY
+                                  + kHeadRow + 12 + kPad + kFootRow;
     }
 
     // ---- the scrolling list of groups and their lines ----------------------
@@ -271,7 +270,7 @@ namespace osui
             // free above the viewport: 12..32 and 34..50 out of the 46 it
             // reserves. Keeping them from overlapping is the whole reason the
             // offsets are written down instead of centred on the same row.
-            auto head = card_.reduced (reportui::kCardPadX, 0)
+            auto head = card_.reduced (osui::metrics::kPageEdgeX, 0)
                             .withHeight (20).translated (0, 14);
 
             g.setFont (osui::valueFont (12.5f));
@@ -303,7 +302,7 @@ namespace osui
                 g.setColour (osui::kBodyText.withAlpha (0.7f));
             g.drawText (verdict, head, juce::Justification::centredRight, false);
 
-            auto sub = card_.reduced (reportui::kCardPadX, 0)
+            auto sub = card_.reduced (osui::metrics::kPageEdgeX, 0)
                            .withHeight (16).translated (0, 34);
             g.setFont (osui::labelFont (10.5f));
             g.setColour (osui::kBodyText.withAlpha (0.6f));
@@ -319,7 +318,7 @@ namespace osui
             // and a long one still stops at the window rather than pushing the
             // CLOSE button off the bottom. The list has to be given its width
             // first, because the row count depends on where the lines wrap.
-            const int innerW = cardW - 2 * reportui::kCardPadX;
+            const int innerW = cardW - 2 * osui::metrics::kPageEdgeX;
             const int listW = juce::jmax (40, innerW - viewport_.getScrollBarThickness());
             list_.setSize (listW, list_.getHeight());
 
@@ -328,7 +327,8 @@ namespace osui
             card_ = juce::Rectangle<int> (cardW, cardH)
                         .withCentre (getLocalBounds().getCentre());
 
-            auto r = card_.reduced (reportui::kCardPadX, reportui::kCardPadY);
+            auto r = card_.reduced (osui::metrics::kPageEdgeX,
+                                    osui::metrics::kPageEdgeY);
             r.removeFromTop (reportui::kHeadRow + 12);      // header is painted
             auto foot = r.removeFromBottom (reportui::kFootRow);
             r.removeFromBottom (reportui::kPad);
@@ -343,7 +343,7 @@ namespace osui
                            list_.contentHeight());
 
             close_.setBounds (foot.removeFromRight (78).reduced (0, 4));
-            foot.removeFromRight (10);
+            foot.removeFromRight (osui::metrics::kGapField);
             flag_.setBounds (foot.reduced (0, 4));
         }
 

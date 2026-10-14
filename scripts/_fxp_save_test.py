@@ -21,6 +21,10 @@ worktree it lives in: tools/ comes from that worktree, never from a hard-coded
 master checkout.  Environment overrides:
     ERRA_TOOLS   directory holding errasynth_client.py   (default <repo>/tools)
     ERRA_EXE     binary under test                       (default installed build)
+
+Clean-up before launch is scoped by PATH (tools/erra_procs.py), not by image
+name: `ErraSynth.exe` is also the name of the copy installed under D:/errasynth,
+and `taskkill /IM ErraSynth.exe` would take that instance down with the test.
 """
 import os
 import subprocess
@@ -34,6 +38,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, TOOLS)
 
 import errasynth_client as osx                                   # noqa: E402
+from erra_procs import kill_instances_of                          # noqa: E402
 
 # 装机位置已收敛到 D:/errasynth，旧的 D:/Plugins/Erraticer/ErraSynth 被删了 ——
 # 默认值留在旧路径上的后果与 _acceptance.py 那处一模一样（无端报「起不来」）。
@@ -76,8 +81,11 @@ CHECKS = {
 
 
 def launch():
-    subprocess.run(["taskkill", "/IM", "ErraSynth.exe", "/F"],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Path-scoped on purpose, not `taskkill /IM ErraSynth.exe`: the copy
+    # installed under D:/errasynth answers to the same image name but is a
+    # different binary, and this test only needs the one it is about to start.
+    # See tools/erra_procs.py.
+    kill_instances_of(EXE)
     time.sleep(1.0)
     return subprocess.Popen([EXE],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

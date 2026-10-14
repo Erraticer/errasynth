@@ -133,7 +133,7 @@ ErraSynth          common/ + modules/ + effects_engine/ + synth_engine/ + Source
 
 - 结构体：`Source/ui/FxPedals.h:80-89`
 - 注册表：`Source/ui/FxPedals.h:91-116`（10 个 pedal）
-- 自动认领：`Source/ui/FxPedals.h:122-134` `claimedParams()` —— 遍历 `pedalSpecs()`，交出每个 layout 的参数名 + `<prefix>on`
+- 自动认领：`Source/ui/FxPedals.h` `claimedParams()` —— 遍历 `pedalSpecs()`，交出每个 layout 的参数名 + **每个 pedal 的 `spec.mix`**（face 那条 mix 条；layout 里**故意不列**它，见 `PanelLayouts.h` effects 段头）+ `<prefix>on`
 - 编辑器消费：`Source/ui/ErraSynthEditor.cpp:1819-1820`
 - 链序编码**镜像**：`Source/ui/FxPedals.h:49-60` `encodeChainOrder` / `Source/ui/FxPedals.h:62-78` `decodeChainOrder`
   ★ `Source/ui/FxPedals.h:33-35` 原话：必须与 `vital::utils::encodeOrderToFloat` **"agree to the bit"**。

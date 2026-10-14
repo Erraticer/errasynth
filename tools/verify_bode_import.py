@@ -22,7 +22,6 @@ Exit status is 0 only when every control on every preset is inside tolerance.
 import argparse
 import math
 import os
-import subprocess
 import sys
 import time
 
@@ -34,6 +33,7 @@ import explain_import as EI          # launch/teardown + preset resolution
 import missing_modules as mm         # the .SerumPreset decoder
 import errasynth_client as osx
 import shoot_ui as S
+import erra_procs as ep
 
 # The defaults bode() uses.  Kept as a separate copy on purpose - see the docstring.
 DEFAULTS = {
@@ -265,7 +265,9 @@ def main():
                 checks += c
                 print()
     finally:
-        subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
+        #  By path, not by name - `taskkill /IM` would also take down the
+        #  instance running from D:\errasynth (tools/erra_procs.py explains why).
+        ep.kill_instances_of(S.EXE)
 
     print("%d control(s) checked, %d outside tolerance" % (checks, failures))
     print("RESULT: %s" % ("PASS" if failures == 0 else "FAIL"))

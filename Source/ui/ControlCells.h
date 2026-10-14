@@ -9,6 +9,7 @@
 #include "ModDrag.h"
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
+#include "ValueBubble.h"
 
 // ============================================================================
 //  Control cells.
@@ -63,6 +64,33 @@ namespace osui
     inline juce::String shortParamName (const std::string& name)
     {
         juce::String full (name);
+
+        // Ten captions were still wider than the cell the word table above
+        // leaves them in. The fit trace (moddrag::traceFit) reports that as
+        // need > 1.0, and these are the only captions that do - OVERSAMPLING is
+        // worst at 1.67, i.e. it is drawn squeezed to 60% of its natural width.
+        // The words they are built from (random, phase, frame, spread, order,
+        // minute, smooth) each appear in a dozen other captions that fit fine
+        // today, so shortening those words in the shared table would reach
+        // captions well outside this list. Each of the ten is pinned here
+        // instead. A plain endsWith test picks up the per-oscillator and
+        // per-LFO copies as well (osc_1/2/3_frame_spread, lfo_1..8_smooth_time).
+        // Returned upper-cased because these bypass the toUpperCase() at the end.
+        static const std::pair<const char*, const char*> kFitOverrides[] = {
+            { "oversampling",       "OVSMPL"     },
+            { "spectrogram",        "SPECTR"     },
+            { "chain_order",        "CHAIN"      },
+            { "beats_per_minute",   "PER MIN"    },
+            { "random_phase",       "RND PHS"    },
+            { "frame_spread",       "SPREAD"     },
+            { "wave_frame",         "FRAME"      },
+            { "keytrack_transpose", "KTRK TRANS" },
+            { "keytrack_tune",      "KTRK TUNE"  },
+            { "smooth_time",        "SMTH TIME"  },
+        };
+        for (const auto& e : kFitOverrides)
+            if (full.endsWith (e.first))
+                return juce::String (e.second);
 
         // "transpose_quantize" is a *switch* that snaps TRANSPOSE to semitones,
         // not a pitch control of its own. Abbreviating it by the usual rule
@@ -193,7 +221,49 @@ namespace osui
         {
             auto r = getLocalBounds();
             caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
+
+            // The one place a dial is told not to fill its cell - see
+            // setDialInset. Applied below the caption so it is the dial that
+            // moves, not the caption: a caption that floats up into the dial is
+            // a different bug from a dial that is too big.
+            if (dialInset_ > 0 && r.getHeight() > 2 * dialInset_ + osui::metrics::kCompactCellH)
+                r.reduce (0, dialInset_);
+
             knob_.setBounds (r);
+
+            // How narrow this cell's caption turned out to be, on the trace -
+            // the caption is the one thing here whose *fit* depends on the width
+            // the layout handed over, which no reading of the source can settle.
+            // See moddrag::traceFit.
+            moddrag::traceFit (caption_, juce::String (destination()));
+        }
+
+        // How much height the dial *leaves* the cell, per side. Zero everywhere
+        // except the FX detail band, and it is there for a reason that only
+        // applies there.
+        //
+        //  A row of that band is 60px: 11 for the caption and 49 for the knob,
+        //  because the readout box under the dial moved into the floating bubble
+        //  (see setFloatingReadout) and the dial took the 12px the box held. A
+        //  dial that fills its box entirely puts the value arc on the box's own
+        //  edge - and the box's edge, on that band, is the panel's top border.
+        //  Measured on the installed build: the top row's arcs sat on the
+        //  border, 49px across a 60px row. Four pixels back per side is the
+        //  difference between "the knob grew" and "the knob is bursting out of
+        //  the frame", and it still leaves the band's dials larger than the 37
+        //  they were before the readout moved.
+        //
+        //  Refused on a cell that cannot pay for it: the train's cells are 34px,
+        //  where the same bite would take the dial under
+        //  moddrag::kCollarMinDialSize and cost the modulation collar - which is
+        //  the whole reason the guard is a size test rather than a flag.
+        void setDialInset (int px)
+        {
+            if (px == dialInset_)
+                return;
+
+            dialInset_ = juce::jmax (0, px);
+            resized();
         }
 
         // The dock's dim tier: the caption stays, because it is how you know
@@ -211,6 +281,20 @@ namespace osui
         void setCaptionHidden (bool on)
         {
             caption_.setVisible (! on);
+            if (! on)
+                bracketCaption_ = juce::String();
+        }
+
+        // Hides the caption and gives the readout the wider name that replaced
+        // it, in one call, because they are one fact: the column brackets this
+        // cell under a caption of its own, and from then on that caption is the
+        // cell's name. Leaving them to two calls is how a cell ends up hidden
+        // with no name, which reads as "TRANS" - a word that is now nowhere on
+        // the panel.
+        void setBracketedCaption (const juce::String& name)
+        {
+            setCaptionHidden (name.isNotEmpty());
+            bracketCaption_ = name;
         }
 
         // The vital trick for the oscillator's distortion dial: the caption
@@ -224,6 +308,32 @@ namespace osui
             enumParam_ = enumParam;
             oscIndex_ = oscIndex;
             syncEnumCaption();
+        }
+
+        // ---- the floating readout ----------------------------------------------
+        //  A train cell is 34px: a 23px dial with its caption under it, and
+        //  nothing between them. The number that used to sit there has not gone
+        //  away - it comes back as a bubble under the caption while the control
+        //  is hovered or held.
+        //
+        //  Hover as well as drag. A readout that only appears mid-drag cannot
+        //  answer "what is this set to" on a control you are not changing, and
+        //  with the standing box gone that question is the whole point.
+        //
+        //  The bubble is not a child of this cell. It is a child of the editor's
+        //  body_, found by walking up (see findValueBubble): a cell is 34px tall
+        //  and the bubble is 30, so a child could only draw it by covering the
+        //  dial it describes. Hung off body_ it also inherits the UI-scale
+        //  transform and the skin-tree walk for free, which is what makes it
+        //  scale with the dials and follow a .erratheme.
+        void setFloatingReadout (bool on)
+        {
+            if (on == floatingReadout_)
+                return;
+
+            floatingReadout_ = on;
+            knob_.setReadoutHidden (on);
+            updateReadoutBubble();
         }
 
         void syncFromEngine()
@@ -258,6 +368,14 @@ namespace osui
                 // times a second" is still a log nobody can read.
                 publishCollar();
             }
+
+            // The one cell whose number is on screen re-reads it, so a modulated
+            // control's bubble follows the modulator the way its readout used
+            // to. Guarded by the flag rather than by asking the bubble: this runs
+            // twenty times a second on every cell in the editor, and the answer
+            // is "no" for all but one of them.
+            if (readoutUp_)
+                updateReadoutBubble();
         }
 
         void paintOverChildren (juce::Graphics& g) override
@@ -319,13 +437,139 @@ namespace osui
         // mouse before any drag could reach the slider.
         void mouseDown (const juce::MouseEvent& e) override
         {
+            // Left only, and set before the menu check: a right press is the
+            // modulation menu and never drags the dial, so holding one down must
+            // not put the reading up.
+            if (e.mods.isLeftButtonDown())
+            {
+                pressed_ = true;
+
+                // The hold is claimed here, before the first move, so a drag that
+                // wanders onto the cell below cannot be answered by that cell -
+                // see ValueBubble::beginHold.
+                if (floatingReadout_)
+                    if (auto* bubble = findValueBubble (*this))
+                        bubble->beginHold (caption_);
+
+                updateReadoutBubble();
+            }
+
             if (e.mods.isPopupMenu())
                 showMenu (this);
+        }
+
+        // The bubble's whole trigger, from five places, because none of them is
+        // enough on its own:
+        //
+        //   the cell gets enter/exit/move itself while the pointer is over its
+        //   caption, and the dial's own events arrive through the listener
+        //   registered in the constructor - so one set of handlers already
+        //   covers both halves of a cell;
+        //   a drag sends its moves to the dial wherever the pointer goes, and it
+        //   can leave the cell entirely, so `pressed_` is carried here rather
+        //   than asked of isMouseOver - which is false exactly when the number
+        //   matters most.
+        void mouseEnter (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseEnter (e); }
+        void mouseMove  (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseMove (e); }
+        void mouseDrag  (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseDrag (e); }
+
+        void mouseExit (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseExit (e); }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (pressed_)
+            {
+                pressed_ = false;
+
+                // Released before the update, so the cell can decide from what
+                // is under the pointer again rather than from the hold.
+                if (floatingReadout_)
+                    if (auto* bubble = findValueBubble (*this))
+                        bubble->endHold();
+            }
+
+            updateReadoutBubble();
+            juce::Component::mouseUp (e);
         }
 
         ControlKnob& knob() { return knob_; }
 
     private:
+        // Puts the reading up, or takes it down, from the state the hand is in
+        // rather than from which event arrived. Asked as a question rather than
+        // tracked as a flag because the events overlap: moving from a dial to
+        // its own caption is an exit from the dial and an enter on the cell,
+        // both inside one dispatch, and a handler per event would hide and show
+        // the same bubble twice on the way past.
+        void updateReadoutBubble()
+        {
+            if (! floatingReadout_)
+                return;
+
+            auto* bubble = findValueBubble (*this);
+            if (bubble == nullptr)
+                return;
+
+            // Held down, or under the pointer - including under the caption, and
+            // including the dial, which is a child of this cell.
+            const bool want = pressed_ || isMouseOver (true);
+
+            if (want)
+            {
+                // Called on every event while it is up and not only on the way
+                // in, because the number is the thing that changes: a drag says
+                // a new value every few pixels, and a modulated control says one
+                // every tick (see syncFromEngine).
+                const bool taken = bubble->showFor (caption_, readoutName(),
+                                                    knob_.readoutText(), knob_.accent());
+
+                // `taken`, not `want`: during a drag on another dial this cell
+                // can be under the pointer and still not get the bubble, and a
+                // cell that believed otherwise would spend its tick refreshing
+                // someone else's reading.
+                if (taken && ! readoutUp_)
+                    traceReadout ("readout     ", *bubble);
+
+                readoutUp_ = taken;
+                return;
+            }
+
+            if (readoutUp_)
+                traceReadout ("readout off ", *bubble);
+
+            bubble->hideFor (caption_);
+            readoutUp_ = false;
+        }
+
+        // The name the readout goes out under - which is not always the
+        // caption's. A cell whose caption is hidden still has a name on screen:
+        // the column draws a wider one across it and its neighbour (the
+        // oscillator's TRANSPOSE + TUNE pair under a single "PITCH"), and that
+        // word is the only one the user can see. The hidden Label still holds
+        // "TRANS", so reading the Label straight put a bubble saying TRANS under
+        // a strip saying PITCH - the readout contradicting the panel it sits on.
+        // The hover probe found it on its first run, by landing on that cell.
+        juce::String readoutName() const
+        {
+            return bracketCaption_.isNotEmpty() ? bracketCaption_ : caption_.getText();
+        }
+
+        // One line per hover, not per event: what was up, what it said, and
+        // where it landed. Text rather than pixels because the two questions
+        // worth asking of this feature - "does a hover put a number up" and
+        // "does the number track the dial while it turns" - are both answered by
+        // comparing the first line with the last, and a screenshot answers
+        // neither without being read by eye.
+        void traceReadout (const char* what, osui::ValueBubble& bubble)
+        {
+            if (! moddrag::traceEnabled())
+                return;
+
+            moddrag::trace (juce::String (what) + readoutName()
+                            + "  value " + knob_.readoutText()
+                            + "  screen " + bubble.getScreenBounds().toString());
+        }
+
         // One connection on this knob, minus the part that only the paint can
         // know.
         //
@@ -583,11 +827,26 @@ namespace osui
         std::vector<Pending> pending_;
         int collarHover_ = -1;       // the band a press would take hold of
 
+        // The wider caption the column draws over this cell, when it draws one;
+        // empty otherwise, and then the caption above is the name. See
+        // readoutName().
+        juce::String bracketCaption_;
+
         // The enum parameter the caption echoes, and its last shown value so
         // the 20 Hz poll only touches the label on a real change.
         std::string enumParam_;
         int oscIndex_ = -1;
         int enumValue_ = -1;
+
+        // The readout that floats. `pressed_` is the drag, carried rather than
+        // asked of isMouseOver because a drag outlives the cell's own bounds;
+        // `readoutUp_` is this cell's copy of "the bubble is showing my
+        // number", which is what keeps syncFromEngine's per-tick refresh to one
+        // cell in the editor instead of two hundred.
+        bool floatingReadout_ = false;
+        int  dialInset_ = 0;
+        bool pressed_ = false;
+        bool readoutUp_ = false;
 
         void syncEnumCaption()
         {
@@ -687,6 +946,8 @@ namespace osui
             choice_.setBounds (r.reduced (2, 0)
                                 .withHeight (juce::jmin (22, r.getHeight()))
                                 .withWidth (juce::jmin (kChoiceMaxW, r.getWidth() - 4)));
+
+            moddrag::traceFit (caption_, juce::String (destination()));
         }
 
         // The dock's dim tier. Nothing comes out of the cell here - a dropdown has
@@ -1040,6 +1301,8 @@ namespace osui
             auto r = getLocalBounds();
             caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
             layoutQuantizeKeys (keys_, r.toFloat().reduced (1.0f, 0.0f));
+
+            moddrag::traceFit (caption_, juce::String (destination()));
         }
 
         void syncFromEngine() override

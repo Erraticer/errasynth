@@ -296,6 +296,64 @@ namespace osui
         constexpr int kMinCellH      = 48;   // never go below this, even if it overflows
         constexpr int kViewGap       = 3;    // between a header view and the controls
 
+        // ---- the edge of a page ---------------------------------------------
+        //  The distance between a surface's own border and the content inside
+        //  it. This is the spacing a user reads as "how much room does this
+        //  interface give me", and it was the one thing nine surfaces each
+        //  decided for themselves: the horizontal inset ran from 2 (the train's
+        //  column) to 16 (the import report's card) - a factor of eight between
+        //  two things doing the same job, and the narrow end of it is what the
+        //  user called "the padding is too tight".
+        //
+        //  Why the two directions are not one number: width is spare here and
+        //  height is not. A page is 1060 wide whatever the dock and the keyboard
+        //  take, so its horizontal inset can be set by eye. Its height is
+        //  kPageHeight, and the densest page already asks for more than it gets
+        //  (see the train arithmetic above kPageHeight) - so a pixel of vertical
+        //  inset is a pixel off a row of knobs. 8 and 6 are two decisions.
+        //
+        //  The test for whether a `reduced()` is this constant: is it the edge
+        //  between a container and its contents? A `reduced(1)` that keeps a
+        //  stroke from being painted over, or the `reduced(14, 12)` inside a
+        //  card that indents a card's own body, is not - those stay as they are.
+        constexpr int kPageEdgeX     = 8;
+        constexpr int kPageEdgeY     = 6;
+
+        // ---- the space between things ----------------------------------------
+        //  What is left of the spacing vocabulary once the page edges are out of
+        //  it: the gap between two elements that sit in the same container. It
+        //  was 82 naked numbers spread over nine different values, decided one
+        //  site at a time - which is how two controls of the same rank ended up
+        //  6px apart in one file and 7px apart in another.
+        //
+        //  ★ These nine are a *scale*, not nine roles. The names say how far
+        //  apart, because that is the only thing that is actually true of them:
+        //  the same value does different jobs in different files (6 is "between
+        //  two buttons" in AiPage and "between two fields" in SkinDesigner).
+        //  Inventing a role name per value would read as more meaning than there
+        //  is.
+        //
+        //  ⚠ **The values are the ones the literals already had - not one has
+        //  moved.** This step buys exactly two things: nothing in Source/ decides
+        //  a gap inline any more, and "make the scale coarser" becomes "change a
+        //  few of these nine" instead of "change 130 sites". It buys no visual
+        //  change at all, so its acceptance is a pixel-for-pixel zero diff.
+        //
+        //  ⚠ **The test for whether a `removeFromXxx` is one of these**: is the
+        //  return value thrown away? `X.removeFromLeft (6);` on its own line is a
+        //  gap. `setBounds (X.removeFromLeft (80))` is that element's **width**,
+        //  and calling it a gap would make the next person change a constant and
+        //  silently re-flow a column. 98 of those exist and none is touched here.
+        constexpr int kGapHair       = 2;    // a glyph and the text it labels
+        constexpr int kGapChip       = 3;    // side-by-side chips / tabs
+        constexpr int kGap           = 4;    // two adjacent small controls
+        constexpr int kGapRow        = 6;    // the commonest: two controls, one row
+        constexpr int kGapRowWide    = 7;
+        constexpr int kGapGroup      = 8;    // between two groups
+        constexpr int kGapField      = 10;   // across a field boundary
+        constexpr int kGapSection    = 12;   // section to section
+        constexpr int kGapBand       = 14;   // two groups that far apart
+
         // ---- the height a page is built for ---------------------------------
         //  A page used to be whatever the window had left over: bar, tabs, dock
         //  and keyboard came off the top and bottom and the remainder *was* the
@@ -364,15 +422,49 @@ namespace osui
         constexpr int kWidth         = 1060;
         constexpr int kHeight        = kBarHeight + kTabHeight + kPageHeight
                                      + kDockHeight + kKeyboardHeight;
+
+        // ---- one type scale ---------------------------------------------------
+        //  Fifteen sizes were in use (8.0 through 16.0, most of them half a pixel
+        //  apart) which is not a scale, it is fifteen separate decisions - and it
+        //  is why two controls of the same rank could read as different ranks.
+        //  These five are the layers those fifteen actually fell into, judged by
+        //  what each size is *used for* rather than by rounding:
+        //      9.0   tiny / small print - card names, bracket captions, view captions
+        //     10.0   labels - every cell caption, chip names, group headings
+        //     11.5   titles and readouts - panel titles, strip titles, value bubbles
+        //     13.0   emphasis - AI cards, preset readout, designer titles
+        //     16.0   display - the AI input, FX module names
+        //  snapFontSize() below folds every old size onto these, so the ~150 call
+        //  sites keep working unchanged while the scale is what the eye sees.
+        //  10.0 is deliberately one of the five: it is the cell caption's own size
+        //  and moving it re-fits every caption (see docs/UI_GAP_BACKLOG.md).
+        constexpr float kFontTiny      = 9.0f;
+        constexpr float kFontCaption   = 10.0f;
+        constexpr float kFontTitle     = 11.5f;
+        constexpr float kFontEmphasis  = 13.0f;
+        constexpr float kFontDisplay   = 16.0f;
     }
 
-    inline juce::Font labelFont (float size = 10.5f)
+    // ---- folding the old sizes onto the five --------------------------------
+    //  The bands are drawn around the *semantic* layer, not by distance: 12.0 is
+    //  nearer 11.5 than 13.0 but belongs with the emphasis layer, so it goes up.
+    //  Every size the interface actually uses lands in exactly one band.
+    inline float snapFontSize (float size)
     {
-        return juce::FontOptions (size);                    // plain, for captions
+        if (size <  9.75f) return metrics::kFontTiny;       // 8.0 8.5 9.0 9.5
+        if (size < 10.75f) return metrics::kFontCaption;    // 10.0 10.5
+        if (size < 11.75f) return metrics::kFontTitle;      // 11.0 11.5
+        if (size < 14.25f) return metrics::kFontEmphasis;   // 12.0 12.5 13.0 13.5
+        return metrics::kFontDisplay;                       // 15.0 15.5 16.0
     }
 
-    inline juce::Font valueFont (float size = 11.0f)
+    inline juce::Font labelFont (float size = metrics::kFontCaption)
     {
-        return juce::FontOptions (size, juce::Font::bold);  // for numbers
+        return juce::FontOptions (snapFontSize (size));     // plain, for captions
+    }
+
+    inline juce::Font valueFont (float size = metrics::kFontTitle)
+    {
+        return juce::FontOptions (snapFontSize (size), juce::Font::bold);  // for numbers
     }
 }

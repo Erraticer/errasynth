@@ -95,6 +95,11 @@ private:
     juce::String handleGenerate (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleNote (const nlohmann::json& request, Client& client, const nlohmann::json& envelope);
 
+    // plan / collect / open the diagnostics bundle. Same osui::diagnostics the
+    // SETUP page's button calls, so an agent that cannot click still gets the
+    // list the user would have seen.
+    juce::String handleDiagnostics (const nlohmann::json& request, const nlohmann::json& envelope);
+
     void send (Client& client, const juce::String& line);
     void closeClient (Client& client);
 

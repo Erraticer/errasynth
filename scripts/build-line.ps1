@@ -50,7 +50,33 @@ $cmake = Join-Path $tools "cmake.exe"
 ""                      | Out-File -Append -Encoding ascii $Log
 
 # --- stop running plugin instances (artefact files get locked) ---
-Get-Process ErraSynth -ErrorAction SilentlyContinue | Stop-Process -Force
+# By PATH, not by image name. `ErraSynth.exe` is also the name of the copy
+# installed under D:\errasynth; `Stop-Process` on the bare name takes that
+# instance down with the build, while the build only needs the artefact it is
+# about to relink. 2026-10-11: that killed a live installed instance twice.
+# Anything whose Path cannot be read is left alone -- not killing is the safe
+# direction here. Same rule on the Python side: tools/erra_procs.py.
+$artefactRoot = (Join-Path $BuildTree "ErraSynth_artefacts").ToLower()
+$stale = @()
+foreach ($p in @(Get-Process ErraSynth -ErrorAction SilentlyContinue)) {
+  $exePath = $null
+  try { $exePath = $p.Path } catch { }
+  if (-not $exePath) {
+    "stoplk: pid=$($p.Id) kept (path unreadable)" | Out-File -Append -Encoding ascii $Log
+    continue
+  }
+  if ($exePath.ToLower().StartsWith($artefactRoot)) {
+    $stale += $p
+  } else {
+    "stoplk: pid=$($p.Id) kept (not in $artefactRoot): $exePath" | Out-File -Append -Encoding ascii $Log
+  }
+}
+if ($stale.Count -eq 0) {
+  "stoplk: no instance running out of $artefactRoot" | Out-File -Append -Encoding ascii $Log
+} else {
+  foreach ($p in $stale) { "stoplk: pid=$($p.Id) killed: $($p.Path)" | Out-File -Append -Encoding ascii $Log }
+}
+$stale | Stop-Process -Force
 Start-Sleep -Seconds 2
 
 # --- configure if requested or if build tree does not exist yet ---

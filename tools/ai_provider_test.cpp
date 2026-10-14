@@ -1623,6 +1623,52 @@ static void testNoteTools()
     const osai::Json failed = osai::noteErrorReply ("the disk is full");
     eq (failed["error"].get<std::string>(), "the disk is full",
         "noteErrorReply: the reason survives, under the key the model already handles");
+
+    // A "note" key does not identify a reply, and reading it by key alone used to
+    // throw *after* the note had already played - see describeNoteToolReply for
+    // why that made a played note report failure to the model.
+    eq (osai::describeNoteToolReply ("read_note", osai::noteReadReply ("abc", true)),
+        "notes (3 chars)", "describeNoteToolReply: read_note words the file it read");
+    eq (osai::describeNoteToolReply ("write_note", osai::noteWrittenReply ("xy")),
+        "note appended (2 chars)", "describeNoteToolReply: write_note says how much it added");
+    eq (osai::describeNoteToolReply ("note_on", osai::Json { { "note", 48 }, { "velocity", 0.9 } }),
+        "note 48", "describeNoteToolReply: note_on's number is the note that played");
+    eq (osai::describeNoteToolReply ("note_off", osai::Json { { "note", 48 } }),
+        "note 48", "describeNoteToolReply: and note_off reports the same key the same way");
+    eq (osai::describeNoteToolReply ("generate", osai::Json { { "note", "loaded into sample" } }),
+        "", "describeNoteToolReply: generate's sentence is not a notes round");
+    eq (osai::describeNoteToolReply ("mod_disconnect", osai::Json { { "note", "no such connection" } }),
+        "", "describeNoteToolReply: nor is mod_disconnect's");
+    eq (osai::describeNoteToolReply ("sound_off", osai::Json::object()), "",
+        "describeNoteToolReply: a tool with no note of its own claims no line");
+
+    // And the argument the schema calls a number, which a model may still spell
+    // "48". Refusing that in C++ is what left a user reading a type_error.
+    double n = -1.0;
+    ok (osai::readNumberArg (osai::Json { { "note", 48 } }, "note", n) && n == 48.0,
+        "readNumberArg: a number reads as itself");
+    n = -1.0;
+    ok (osai::readNumberArg (osai::Json { { "note", "48" } }, "note", n) && n == 48.0,
+        "readNumberArg: and so does the string a model sends instead");
+    n = -1.0;
+    ok (! osai::readNumberArg (osai::Json { { "note", "48abc" } }, "note", n) && n == -1.0,
+        "readNumberArg: trailing junk is refused, not half-parsed");
+    n = -1.0;
+    ok (! osai::readNumberArg (osai::Json::object(), "note", n) && n == -1.0,
+        "readNumberArg: an absent argument is not a zero");
+    ok (osai::requireNumberArg (osai::Json { { "note", "48" } }, "note", "note_on") == 48.0,
+        "requireNumberArg: the required form goes through the same reader");
+
+    bool told = false;
+    try
+    {
+        (void) osai::requireNumberArg (osai::Json::object(), "note", "note_on");
+    }
+    catch (const std::exception& e)
+    {
+        told = std::string (e.what()) == "note_on needs a numeric 'note'";
+    }
+    ok (told, "requireNumberArg: and refuses in words the model can act on");
 }
 
 // The reader and the writer, over a real file under TEMP. The clipping rules are

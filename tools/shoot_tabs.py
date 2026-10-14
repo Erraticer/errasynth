@@ -11,18 +11,20 @@ failed capture is retried once after bringing the window up - a window that is
 still minimised when the shot is taken yields an empty image otherwise.
 """
 import os
-import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shoot_ui as S
+import erra_procs as ep
 
 TABS = sys.argv[1:] or ["OSC", "FILTER", "ENV", "MOD", "MATRIX", "FX", "VOICE"]
 
 
 def kill():
-    subprocess.run(["taskkill", "/F", "/IM", "ErraSynth.exe"], capture_output=True)
+    #  By path, not by name - `taskkill /IM` would also take down the instance
+    #  running from D:\errasynth (tools/erra_procs.py explains why).
+    ep.kill_instances_of(S.EXE)
     time.sleep(2.0)
 
 

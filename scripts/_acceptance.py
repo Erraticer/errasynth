@@ -43,9 +43,15 @@ worktree**：tools/ 与本线 `_build.txt` 都取自本线，不会误用主 che
   需同步设 `ERRA_EXE` 环境变量（该脚本读它）。
 
 ★ 端口 / 进程
-  单进程运行：脚本自己 taskkill 清场 -> Popen 启动 -> sleep(4) 等控制口就绪 ->
-  连上做 hello -> terminate -> 再 taskkill。会占用 127.0.0.1:9765 与 ErraSynth.exe
-  进程，**与正在进行的构建 / 其他测试冲突，勿并发跑**。检2 会再拉起一个独立实例。
+  单进程运行：脚本自己清场 -> Popen 启动 -> sleep(4) 等控制口就绪 ->
+  连上做 hello -> terminate -> 再清场。会占用 127.0.0.1:9765 与被测二进制进程，
+  **与正在进行的构建 / 其他测试冲突，勿并发跑**。检2 会再拉起一个独立实例。
+
+  ★ 清场是**按路径**的（`tools/erra_procs.py`），不是 `taskkill /IM ErraSynth.exe`。
+    本机同时存在同名但不同来源的两个 exe（装机点 `D:/errasynth` 与构建树
+    `<buildtree>/ErraSynth_artefacts/...`），按名杀会连带干掉装机点上正在用的
+    那个实例。现在只杀「跑的正是本次被测 exe」的进程，其余一律放过。
+    **代价**：若另有实例也跑同一个 exe，它仍会被杀（那本来就是要清掉的目标）。
 """
 import json
 import os
@@ -57,6 +63,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))          # <repo>/scripts
 REPO = os.path.dirname(HERE)                               # the worktree itself
 REPO_TOOLS = os.environ.get("ERRA_TOOLS") or os.path.join(REPO, "tools")
+if REPO_TOOLS not in sys.path:
+    sys.path.insert(0, REPO_TOOLS)
+from erra_procs import kill_instances_of                                  # noqa: E402
 
 # 被测二进制的默认值。原值指向 D:/Plugins/Erraticer/ErraSynth/ErraSynth.exe ——
 # 装机位置 2026-10-01 已收敛到 D:/errasynth（sync-build.sh 的 FLAT_DIRS），那个旧
@@ -97,10 +106,15 @@ DEVNULL = subprocess.DEVNULL
 # --------------------------------------------------------------------------- #
 # 通用
 # --------------------------------------------------------------------------- #
-def kill_all():
-    """起手清场：按项目既有做法杀干净 ErraSynth.exe（返回早于退出，故轮询确认）。"""
-    subprocess.run(["taskkill", "/IM", "ErraSynth.exe", "/F"],
-                   stdout=DEVNULL, stderr=DEVNULL)
+def kill_all(exe=None):
+    """起手清场：杀掉「跑的正是 `exe`」的实例（返回早于退出，故轮询确认）。
+
+    **不是** `taskkill /IM ErraSynth.exe` —— 按名会连带干掉装机点 `D:/errasynth`
+    上正在用的实例（见文件头 ★）。`exe` 省略时退回 `DEFAULT_EXE`。
+    路径读不到的进程一律放过（`tools/erra_procs.py`）。
+    刻意**不打印**：`--json` 模式下 stdout 必须是纯 JSON。
+    """
+    kill_instances_of(exe or DEFAULT_EXE)
     time.sleep(1.0)
 
 
@@ -116,7 +130,7 @@ def _load_client():
 # --------------------------------------------------------------------------- #
 def check_engine(exe, osx):
     """拉起被测二进制，读 hello 的 controls / engineParams。"""
-    kill_all()
+    kill_all(exe)
     try:
         proc = subprocess.Popen([exe], stdout=DEVNULL, stderr=DEVNULL)
     except OSError as exc:
@@ -164,7 +178,7 @@ def check_engine(exe, osx):
             proc.terminate()
         except Exception:
             pass
-        kill_all()
+        kill_all(exe)
 
 
 # --------------------------------------------------------------------------- #

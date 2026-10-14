@@ -68,6 +68,14 @@ spelling out of that function's body and the two counts out of the constants
 that hold them, so a rename moves the census with it instead of going stale.
 With it, `--live` is 0 again on a rack with nothing loaded - which is what the
 panel being gone looks like from this side of the screen.
+
+A FOURTH BLIND SPOT, fixed 2026-10-14. Nine of the ten effect layouts stopped
+naming their dry/wet: every pedal draws its mix as a bar on its own face beside
+the picture, so the detail band was drawing a second control for a parameter the
+card already had. The claim moved into `fxpedals::claimedParams()`, which builds
+it from the same table that holds the bar's parameter name - and `layout_claim()`
+cannot see a name that is in a table rather than in a `withPrefix` call, so nine
+controls went back to being reported as MORE. See `pedal_face_claim()`.
 """
 
 import argparse
@@ -90,6 +98,10 @@ USER_MODS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "..", "Source", "ui", "UserModulesPage.h")
 USER_RACK = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "..", "Source", "usermod", "wasm_module_chain.h")
+# The pedal faces: whose mix bar is a control the layouts do not name. See
+# pedal_face_claim().
+PEDALS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                      "..", "Source", "ui", "FxPedals.h")
 
 # The indexed groups' sizes, from synth_constants.h. Named here rather than
 # parsed because they are also the numbers the panels are built from, and a
@@ -358,6 +370,39 @@ def user_mod_claim(claimed, unknown):
             claimed.setdefault(name, set()).add("editor")
 
 
+# A PedalSpec row: the accent is the marker, because it appears once per pedal
+# and nowhere else in the file. After it come the Layout function and then the
+# face's mix - a name, or `nullptr` for the equalizer, which has no such
+# parameter and gets a fixed bar instead.
+PEDAL_ROW = re.compile(r'kAccent\w+\s*,\s*(\w+Layout)\s*,\s*(nullptr|"[a-z0-9_]+")')
+PEDALS_EXPECTED = 10
+
+
+def pedal_face_claim(claimed, unknown):
+    """The face mix bars, which the effect layouts deliberately stopped naming.
+
+    Read out of the table rather than listed here, so the claim and the bar
+    cannot come apart: `fxpedals::claimedParams()` walks the same rows, and a
+    pedal renamed or added moves both at once.
+
+    The count is checked rather than assumed. A row shape this regex stops
+    matching would be silent otherwise - the report would simply go back to
+    calling those controls MORE, which is the exact failure the paragraph about
+    this blind spot describes.
+    """
+    rows = PEDAL_ROW.findall(uncommented(read(PEDALS)))
+    if len(rows) != PEDALS_EXPECTED:
+        unknown.add("fxpedals::pedalSpecs: read %d rows, expected %d - the "
+                    "table moved out of the shape this tool reads, so the face "
+                    "mix bars will be over-counted as MORE"
+                    % (len(rows), PEDALS_EXPECTED))
+        return
+
+    for _layout, mix in rows:
+        if mix != "nullptr":
+            claimed.setdefault(mix.strip('"'), set()).add("fxpedals faces")
+
+
 # What the local `p` (or the `prefix` argument) expands to. The effect layouts
 # all hold a literal; the indexed ones build it from their index argument.
 def prefixes_for(func, arg, local_p):
@@ -425,6 +470,7 @@ def layout_claim():
     train_claim(text, claimed)
     editor_claim(uncommented(read(EDITOR)), claimed)
     user_mod_claim(claimed, unknown)
+    pedal_face_claim(claimed, unknown)
 
     return claimed, unknown
 

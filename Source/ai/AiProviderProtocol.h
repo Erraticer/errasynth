@@ -17,6 +17,8 @@
 #include "json/json.h"
 
 #include <cctype>
+#include <cstddef>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1989,6 +1991,104 @@ inline std::string describeNoteResult (const std::string& kind, std::size_t size
     if (kind == "empty")
         return "no notes yet";
     return "notes (" + std::to_string (size) + " chars)";
+}
+
+// ---- reading a tool argument the schema calls a number --------------------
+
+// A model is not obliged to respect the schema: it says what to send, not what
+// will arrive, and spelling a number "48" is a common slip. Reading either shape
+// keeps that slip from costing a round. Anything else is refused rather than
+// silently becoming zero - the same call ControlServer_Write.cpp makes when it
+// decides a non-numeric `value` is an error and not a 0.
+inline bool readNumberArg (const Json& args, const char* key, double& out)
+{
+    if (args.count (key) == 0)
+        return false;
+
+    const Json& v = args[key];
+
+    if (v.is_number())
+    {
+        out = v.get<double>();
+        return true;
+    }
+
+    if (v.is_string())
+    {
+        const std::string s = v.get<std::string>();
+        try
+        {
+            std::size_t used = 0;
+            const double parsed = std::stod (s, &used);
+            // Trailing junk means a number was not what was meant, so this is a
+            // refusal, not a parse with a shrug.
+            if (used == s.size())
+            {
+                out = parsed;
+                return true;
+            }
+        }
+        catch (const std::exception&)
+        {
+        }
+    }
+
+    return false;
+}
+
+// The required form. It throws the reason in words the model can act on, so the
+// page's tool loop hands back "note_on needs a numeric 'note'" instead of C++
+// about a type_error - the failure has to be actionable or the round is wasted.
+inline double requireNumberArg (const Json& args, const char* key, const char* tool)
+{
+    double out = 0.0;
+
+    if (readNumberArg (args, key, out))
+        return out;
+
+    throw std::runtime_error (std::string (tool) + " needs a numeric '" + key + "'");
+}
+
+// ---- a "note" key does not identify a reply ------------------------------
+
+// Several replies carry a "note" key and it means something different in each.
+// read_note and write_note put the *kind* of round in it - "read", "empty",
+// "written" - which is what noteReadReply's comment means by "`note` is what
+// tells them apart", and describeNoteResult words the line from it. note_on and
+// note_off put the *midi note number* that was just played there, because that
+// is the honest name for it on the control server's wire. generate and
+// mod_disconnect put a *sentence* there for the model to read. Only the tool
+// says which one answered, so the tool is what this reads.
+//
+// The page used to read that key as the kind unconditionally, so describing
+// every played note threw a nlohmann type_error - and because the description
+// ran after the note had already sounded, the throw replaced a result that had
+// happened with {"error": ...}. A note that played was reported as a note that
+// failed, and the model, reading its own tool result, told the user so.
+//
+// Returns the line for the two note families, or an empty string for a tool with
+// no note line of its own - the caller has its own wording to fall through to.
+inline std::string describeNoteToolReply (const std::string& tool, const Json& result)
+{
+    if (tool == "read_note" || tool == "write_note")
+    {
+        if (result.count ("note") == 0 || ! result["note"].is_string())
+            return {};
+
+        double chars = 0.0;
+        readNumberArg (result, "chars", chars);
+        return describeNoteResult (result["note"].get<std::string>(), (std::size_t) chars);
+    }
+
+    if (tool == "note_on" || tool == "note_off")
+    {
+        double note = 0.0;
+
+        if (readNumberArg (result, "note", note))
+            return "note " + std::to_string ((int) note);
+    }
+
+    return {};
 }
 
 }  // namespace osai

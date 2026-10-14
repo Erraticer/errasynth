@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 
@@ -148,6 +149,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("allnotesoff", parents=[common], help="panic")
 
+    p = sub.add_parser("diagnostics", parents=[common],
+                       help="plan, write or open the plugin's diagnostics bundle")
+    p.add_argument("action", nargs="?", default="plan", choices=["plan", "collect", "open"],
+                   help="plan lists what a bundle would carry and writes nothing (default); "
+                        "collect writes the zip; open reveals the log folder")
+    p.add_argument("--save-to", help="a folder or a .zip path, for collect (default: the desktop)")
+    p.add_argument("--logs-per-family", type=int,
+                   help="how many of each trace family to take (default 10; 0 = none)")
+    p.add_argument("--no-redact", dest="redact_secrets", action="store_false", default=None,
+                   help="ship settings.json with its API keys in the clear")
+    p.add_argument("--no-settings", dest="include_settings", action="store_false", default=None,
+                   help="leave settings.json out entirely")
+    p.add_argument("--no-import-trace", dest="include_import_trace", action="store_false", default=None,
+                   help="leave the import breadcrumb out")
+    p.add_argument("--instance-cards", dest="include_instance_cards", action="store_true", default=None,
+                   help="also take one small json per running instance")
+    p.add_argument("--tail-kb", type=int, dest="import_trace_tail_kb", default=None,
+                   help="how much of import_trace.log to take (default 512 KB)")
+
     p = sub.add_parser("watch", parents=[common], help="stream control changes as they happen")
     p.add_argument("--hz", type=float, default=30.0)
     p.add_argument("--seconds", type=float, default=None)
@@ -219,6 +239,47 @@ def main(argv=None) -> int:
             r = client.settings(**values)
             emit(r, args.human, "\n".join("%-18s %s" % (k, v)
                                           for k, v in sorted(r.items()) if k != "ok"))
+
+        elif args.command == "diagnostics":
+            # The CLI's flag names are snake_case; the port's are camelCase. The
+            # mapping is written out rather than derived, so a renamed option
+            # cannot silently stop being set.
+            options = {}
+            for flag, port_key in (("logs_per_family", "logsPerFamily"),
+                                   ("include_import_trace", "includeImportTrace"),
+                                   ("include_settings", "includeSettings"),
+                                   ("redact_secrets", "redactSecrets"),
+                                   ("include_instance_cards", "includeInstanceCards"),
+                                   ("import_trace_tail_kb", "importTraceTailKb")):
+                value = getattr(args, flag, None)
+                if value is not None:
+                    options[port_key] = value
+
+            save_to = args.save_to
+            if args.action == "collect" and not save_to:
+                home = os.path.expanduser("~")
+                desktop = os.path.join(home, "Desktop")
+                save_to = desktop if os.path.isdir(desktop) else home
+
+            r = client.diagnostics(action=args.action, save_to=save_to, options=options or None)
+
+            if args.human and args.action == "plan":
+                lines = ["  %-34s %s" % (e["storedName"], e["note"]) for e in r.get("entries", [])]
+                lines.append("")
+                lines.append("  %d entries, %s%s"
+                             % (r.get("entriesTotal", 0), r.get("total", {}).get("human", "?"),
+                                "" if not r.get("entriesOmitted")
+                                else "   (+%d not listed)" % r["entriesOmitted"]))
+                would = r.get("rotation", {}).get("wouldRemove", 0)
+                if would:
+                    lines.append("  writing it would also tidy %d old log file(s)" % would)
+                emit(r, True, "\n".join(lines))
+            elif args.human:
+                emit(r, True, "%s   (%s entries, %s on disk)"
+                     % (r.get("path") or r.get("directory") or "?",
+                        r.get("entriesTotal", "?"), r.get("onDiskHuman", "?")))
+            else:
+                emit(r, False)
 
         elif args.command == "list":
             params = client.schema(args.prefix)

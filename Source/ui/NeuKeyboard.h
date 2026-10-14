@@ -1,6 +1,10 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "NeuStyle.h"
+// For the six colours and the section tag below. ErraSynthTheme.h is the
+// palette table and pulls in ErraSynthLookAndFeel.h with it; it knows nothing
+// about this file, so there is no cycle.
+#include "ErraSynthTheme.h"
 
 // ============================================================================
 //  The keyboard, in this skin.
@@ -27,6 +31,37 @@
 // ============================================================================
 namespace osui
 {
+    // ========================================================================
+    //  Everything a keyboard has to be told before it looks like this editor's.
+    //
+    //  Six colours, a section tag and a key width - and one list rather than
+    //  two. The piano under the pages and the sampler's zone overlay are both
+    //  MidiKeyboardComponents standing in the same window; two keyboards that
+    //  disagree about what a black key is, or how wide a white one is, are two
+    //  keyboards, and that is exactly what the overlay's band used to look like
+    //  when it drew its own.
+    //
+    //  The tag matters as much as the colours: NeuKeyboard's own drawWhiteNote
+    //  opens a SectionScope on `*this`, so a keyboard with no section reads the
+    //  page's palette rather than the keyboard's, and one shade of grey is
+    //  enough to notice.
+    // ========================================================================
+    inline void dressKeyboard (juce::MidiKeyboardComponent& k)
+    {
+        ostheme::tagSection (k, ostheme::SectionId::keyboard);
+
+        ostheme::skinColour (k, juce::MidiKeyboardComponent::whiteNoteColourId, kKeyWhite);
+        ostheme::skinColour (k, juce::MidiKeyboardComponent::blackNoteColourId, kKeyBlack);
+        // The separator is not a keyboard colour: it is the same furniture grey
+        // the value readouts sit on, so it is the palette's, not the keyboard's.
+        ostheme::skinColour (k, juce::MidiKeyboardComponent::keySeparatorLineColourId, oslaf::kTextBg);
+        ostheme::skinColour (k, juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, kAccentOsc.base, 0.30f);
+        ostheme::skinColour (k, juce::MidiKeyboardComponent::keyDownOverlayColourId, kAccentOsc.base, 0.75f);
+        ostheme::skinColour (k, juce::MidiKeyboardComponent::textLabelColourId, kKeyLabel);
+
+        k.setKeyWidth (23.0f);
+    }
+
     class NeuKeyboard : public juce::MidiKeyboardComponent
     {
     public:
@@ -35,7 +70,38 @@ namespace osui
         {
         }
 
+        // The note the mouse just pressed *on this keyboard*, before the base
+        // class plays it. Empty in every other user of this class: the
+        // sampler's zone overlay is the one customer, and it needs the note
+        // because a MidiKeyboardState listener cannot tell a click on this
+        // keyboard from one on the piano under the pages - both go through the
+        // same state, which is exactly what makes them one instrument.
+        //
+        // Returning normally afterwards is deliberate: the press both selects
+        // and sounds. A callback that swallowed the note would make the band a
+        // mute picture of a keyboard.
+        std::function<void (int midiNoteNumber)> onKeyTap;
+
     protected:
+        bool mouseDownOnKey (int midiNoteNumber, const juce::MouseEvent& e) override
+        {
+            if (onKeyTap != nullptr)
+                onKeyTap (midiNoteNumber);
+
+            return juce::MidiKeyboardComponent::mouseDownOnKey (midiNoteNumber, e);
+        }
+
+        // Sliding across the keys reports each one, for the same reason: the
+        // band is how the root is picked, and a picker you have to lift the
+        // mouse to use is a picker you stop using.
+        bool mouseDraggedToKey (int midiNoteNumber, const juce::MouseEvent& e) override
+        {
+            if (onKeyTap != nullptr)
+                onKeyTap (midiNoteNumber);
+
+            return juce::MidiKeyboardComponent::mouseDraggedToKey (midiNoteNumber, e);
+        }
+
         void drawWhiteNote (int midiNoteNumber, juce::Graphics& g, juce::Rectangle<float> area,
                             bool isDown, bool isOver, juce::Colour lineColour,
                             juce::Colour textColour) override

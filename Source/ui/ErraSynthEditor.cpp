@@ -2,6 +2,7 @@
 #include "../ErraTrace.h"           // which teardown step froze the host
 #include <cmath>
 #include "AiPage.h"
+#include "Diagnostics.h"            // the SETUP page's log/trace export
 #include "FxPedals.h"
 #include "ImportReport.h"
 #include "ModDrag.h"                // osui::moddrag::trace - the drag trail, and the mascot's
@@ -9,6 +10,7 @@
 #include "UserModulesPage.h"
 #include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
 #include "WavetableEditorPage.h"      // O-1d: the page a double click opens
+#include "SampleZoneOverlay.h"        // M2b: the sampler's zone map, our own component
 #include "synth_constants.h"          // vital::kMaxModulationConnections
 
 // ============================================================================
@@ -1025,33 +1027,34 @@ namespace osui
 
     void PresetBar::resized()
     {
-        auto r = getLocalBounds().reduced (7, 5);
+        auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                           osui::metrics::kPageEdgeY);
         import_.setBounds (r.removeFromLeft (80));
-        r.removeFromLeft (8);
+        r.removeFromLeft (osui::metrics::kGapGroup);
         save_.setBounds (r.removeFromLeft (64));
-        r.removeFromLeft (8);
+        r.removeFromLeft (osui::metrics::kGapGroup);
         setup_.setBounds (r.removeFromLeft (64));
-        r.removeFromLeft (12);
+        r.removeFromLeft (osui::metrics::kGapSection);
         // From the right end: the control port, then the report. Neither has
         // moved - the preset arrows used to come out of this end too and now
         // belong with the name, which is the only layout change here.
         port_.setBounds (r.removeFromRight (112));
-        r.removeFromRight (10);
+        r.removeFromRight (osui::metrics::kGapField);
         report_.setBounds (r.removeFromRight (74));
-        r.removeFromRight (10);
+        r.removeFromRight (osui::metrics::kGapField);
         // The mascot switch takes the right end of what is left, and the status
         // text keeps a floor of its own. This strip is the widest slack in the
         // bar, so it is the only place a new button fits without taking width
         // off the preset name.
         mascot_.setBounds (r.removeFromRight (juce::jmin (64, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromRight (6);
+        r.removeFromRight (osui::metrics::kGapRow);
         // SIZE sits to the left of MASCOT, in the same slack: this strip is the
         // only place in the bar with width to give that is not the preset name,
         // and the status text it comes out of is empty on a normal launch. 76
         // is the widest step's own text ("SIZE 200%") plus the button's padding,
         // so the label never shrinks to a scale the button does not know.
         size_.setBounds (r.removeFromRight (juce::jmin (76, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromRight (6);
+        r.removeFromRight (osui::metrics::kGapRow);
         // SKIN takes its width from the same slack SIZE does, and for the same
         // reason: this strip is the only place in the bar with width to give
         // that is not the preset name.
@@ -1065,7 +1068,7 @@ namespace osui
         // button reads "SKIN" and the name of the skin in force lives in its
         // tooltip - the appearance is the readout for a skin anyway.
         skin_.setBounds (r.removeFromRight (juce::jmin (60, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromRight (6);
+        r.removeFromRight (osui::metrics::kGapRow);
 
         // The preset group, left to right: step back, the name, step forward.
         // The two arrows used to come out of the right end of the bar, past the
@@ -1089,7 +1092,7 @@ namespace osui
         preset_.setBounds (presetField_);
         r.removeFromLeft (gap);
         next_.setBounds (r.removeFromLeft (arrowW));
-        r.removeFromLeft (12);
+        r.removeFromLeft (osui::metrics::kGapSection);
         status_.setBounds (r);
     }
 
@@ -1286,7 +1289,8 @@ namespace osui
     //  SettingsOverlay
     // ========================================================================
     SettingsOverlay::SettingsOverlay (ErraSynthAudioProcessor& proc)
-        : page_ (proc),
+        : proc_ (proc),
+          page_ (proc),
           scope_ (proc, osui::kAccentVoice),
           spectrum_ (proc, osui::kAccentVoice)
     {
@@ -1374,6 +1378,143 @@ namespace osui
         // openSettings() is the only thing that makes the overlay visible, and
         // that is where the answer belongs.
 
+        // ---- DIAGNOSTICS -------------------------------------------------
+        // Everything the plugin writes for a bug report lands in one folder
+        // (ErraTrace decides which, per platform); this row names it, opens it,
+        // and hands the pile over as a zip.  "Send me your logs" is an
+        // instruction that only works on the machines where nothing is wrong,
+        // so it becomes a button - and the commit stamp under it is the other
+        // half of the same problem, because a report that cannot say which build
+        // it came from cannot be acted on.
+        diagTitle_.setFont (osui::labelFont (10.5f));
+        ostheme::skinColour (diagTitle_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        diagTitle_.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (diagTitle_);
+
+        const auto logDir = osui::diagnostics::logDirectory();
+        logDir_.setMultiLine (false, false);
+        logDir_.setReadOnly (true);
+        logDir_.setFont (osui::labelFont (12.0f));
+        logDir_.setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
+        logDir_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
+        logDir_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
+        logDir_.setText (logDir == juce::File() ? juce::String ("(no log folder on this machine)")
+                                                : logDir.getFullPathName(),
+                         juce::dontSendNotification);
+        // Read-only rather than a Label so the path can be selected and copied;
+        // it is what a user needs when the button below somehow does not do it
+        // for them.
+        logDir_.setTooltip ("where the traces and the settings live - selectable, so it can be copied");
+        addAndMakeVisible (logDir_);
+
+        diagState_.setFont (osui::labelFont (10.0f));
+        diagState_.setJustificationType (juce::Justification::centredLeft);
+        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        diagState_.setText (osui::diagnostics::buildLine(), juce::dontSendNotification);
+        addAndMakeVisible (diagState_);
+
+        for (auto* b : { &openLogs_, &saveDiag_ })
+        {
+            ostheme::skinColour (*b, juce::TextButton::textColourOffId, osui::kHeadingText);
+            addAndMakeVisible (*b);
+        }
+        openLogs_.setTooltip ("open the log folder in Explorer / Finder");
+        saveDiag_.setTooltip ("write a zip with this build's version and the most recent logs");
+
+        openLogs_.onClick = [this]
+        {
+            const auto dir = osui::diagnostics::logDirectory();
+
+            // The folder is created by the first trace line, so on a machine
+            // that has never written one it may not exist yet - and neither may
+            // nothing above it, which is why both are tried before giving up.
+            if (dir.isDirectory())
+                dir.revealToUser();
+            else if (dir.getParentDirectory().isDirectory())
+                dir.getParentDirectory().revealToUser();
+            else
+                diagState_.setText ("no log folder yet - it is created by the first trace",
+                                    juce::dontSendNotification);
+        };
+        // SAVE BUNDLE opens the preview rather than a file chooser: what would go
+        // into the archive is the thing that has to be agreed to before the file
+        // naming, not after it.
+        saveDiag_.onClick = [this] { setBundleMode (true); };
+
+        // ---- the bundle preview ----
+        bundleTitle_.setFont (osui::valueFont (12.5f));
+        ostheme::skinColour (bundleTitle_, juce::Label::textColourId, osui::kHeadingText);
+        bundleTitle_.setJustificationType (juce::Justification::centredLeft);
+        addChildComponent (bundleTitle_);
+
+        // Read-only and multi-line: this is a list to read before agreeing to it
+        // and to copy out of, not a field to type in.
+        planView_.setMultiLine (true, false);
+        planView_.setReadOnly (true);
+        planView_.setFont (osui::labelFont (11.0f));
+        planView_.setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
+        planView_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
+        planView_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
+        planView_.setTooltip ("every file the zip will carry, with its size - selectable, so it can be pasted into a report");
+        addChildComponent (planView_);
+
+        bundleSummary_.setFont (osui::labelFont (10.0f));
+        bundleSummary_.setJustificationType (juce::Justification::centredLeft);
+        ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        addChildComponent (bundleSummary_);
+
+        logCountTag_.setFont (osui::labelFont (10.5f));
+        ostheme::skinColour (logCountTag_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        logCountTag_.setJustificationType (juce::Justification::centredLeft);
+        addChildComponent (logCountTag_);
+
+        // The ids are positions in this list and nothing else - "all" is not a
+        // count, it is a very large number bounded by the collector. The switch
+        // in bundleOptions() is the one place that turns them back into a number.
+        logCount_.addItem ("5", 1);
+        logCount_.addItem ("10", 2);
+        logCount_.addItem ("25", 3);
+        logCount_.addItem ("all", 4);
+        logCount_.setSelectedId (2, juce::dontSendNotification);
+        logCount_.setColour (juce::ComboBox::backgroundColourId, osui::kFieldBg);
+        logCount_.setColour (juce::ComboBox::outlineColourId, osui::kBorder);
+        logCount_.setColour (juce::ComboBox::textColourId, osui::kBodyText);
+        logCount_.setColour (juce::ComboBox::arrowColourId, osui::kAccentVoice.base);
+        logCount_.onChange = [this] { refreshBundlePlan(); };
+        addChildComponent (logCount_);
+
+        // Redaction is on by default and the other two are off for the same
+        // reason: the bundle should not be the thing that decides to send
+        // credentials, and it should not quietly grow a copy of the machine's
+        // configuration either. Both are one click away, and both say so in the
+        // archive when they are taken.
+        redact_.setToggleState (true, juce::dontSendNotification);
+        redact_.setTooltip ("off = ship settings.json with its API keys in the clear");
+        importTrace_.setToggleState (true, juce::dontSendNotification);
+        importTrace_.setTooltip ("the preset/wavetable import breadcrumb, last 512 KB");
+        instanceCards_.setToggleState (false, juce::dontSendNotification);
+        instanceCards_.setTooltip ("one small json per running instance: port, preset, control count");
+
+        for (auto* t : { &redact_, &importTrace_, &instanceCards_ })
+        {
+            // No setFont: ToggleButton takes its face from the LookAndFeel, and
+            // the rest of this editor's checkboxes are set the same way.
+            ostheme::skinColour (*t, juce::ToggleButton::textColourId, osui::kBodyText, 0.85f);
+            ostheme::skinColour (*t, juce::ToggleButton::tickColourId, osui::kAccentVoice.base);
+            ostheme::skinColour (*t, juce::ToggleButton::tickDisabledColourId, osui::kBodyText, 0.35f);
+            t->onClick = [this] { refreshBundlePlan(); };
+            addChildComponent (*t);
+        }
+
+        for (auto* b : { &bundleGo_, &bundleBack_ })
+        {
+            ostheme::skinColour (*b, juce::TextButton::textColourOffId, osui::kHeadingText);
+            addChildComponent (*b);
+        }
+        bundleGo_.setTooltip ("write the zip, with exactly the contents listed above");
+        bundleGo_.onClick = [this] { saveDiagnostics(); };
+        bundleBack_.onClick = [this] { setBundleMode (false); };
+
         ostheme::skinColour (close_, juce::TextButton::textColourOffId, osui::kHeadingText);
         // CLOSE wears the same computed face as the bar's buttons; the method is
         // the single place that says so, and this is its other caller.
@@ -1382,11 +1523,12 @@ namespace osui
         addAndMakeVisible (close_);
     }
 
-    // SkinAware. Only CLOSE is computed here; everything else in the overlay is
-    // a named slot and comes back from the table on its own.
+    // SkinAware. Only the buttons are computed here; everything else in the
+    // overlay is a named slot and comes back from the table on its own.
     void SettingsOverlay::refreshSkinColours()
     {
-        close_.setColour (juce::TextButton::buttonColourId, barButtonFace());
+        for (auto* b : { &close_, &openLogs_, &saveDiag_, &bundleGo_, &bundleBack_ })
+            b->setColour (juce::TextButton::buttonColourId, barButtonFace());
     }
 
     // A path can be wrong in a way nothing else reports.  An empty box is fine -
@@ -1468,17 +1610,26 @@ namespace osui
 
         g.setFont (osui::valueFont (12.5f));
         g.setColour (osui::kHeadingText);
-        g.drawText ("SETUP", header_.removeFromLeft (80),
+        g.drawText (bundleMode_ ? "EXPORT" : "SETUP", header_.removeFromLeft (80),
                     juce::Justification::centredLeft, false);
         g.setFont (osui::labelFont (10.5f));
         g.setColour (osui::kBodyText.withAlpha (0.6f));
-        g.drawText ("voice, glide, wheels, output, routing, analysis, libraries", header_,
-                    juce::Justification::centredRight, false);
+        g.drawText (bundleMode_ ? "nothing is written until SAVE - read the list first"
+                                : "voice, glide, wheels, output, routing, analysis, libraries, diagnostics",
+                    header_, juce::Justification::centredRight, false);
 
-        // the rule above the library row
-        g.setColour (osui::kBorder.withAlpha (0.45f));
-        g.drawHorizontalLine (card_.getBottom() - 39,
-                              (float) (card_.getX() + 14), (float) (card_.getRight() - 14));
+        // The rules above the two bottom rows. Their y comes from resized(),
+        // because it is a function of the layout rather than of the paint - and
+        // while the preview is up neither of those rows is on screen.
+        if (! bundleMode_)
+        {
+            g.setColour (osui::kBorder.withAlpha (0.45f));
+
+            for (const int y : { diagRuleY_, libRuleY_ })
+                if (y > 0)
+                    g.drawHorizontalLine (y, (float) (card_.getX() + 14),
+                                          (float) (card_.getRight() - 14));
+        }
     }
 
     void SettingsOverlay::resized()
@@ -1490,26 +1641,84 @@ namespace osui
 
         auto body = card_.reduced (14, 10);
         header_ = body.removeFromTop (22);
-        body.removeFromTop (6);
+        body.removeFromTop (osui::metrics::kGapRow);
         close_.setBounds (header_.removeFromRight (70).removeFromBottom (20));
 
+        // The preview owns what is left of the card while it is up. One layout
+        // with an early return, rather than two sets of bounds that would have
+        // to be kept in step with each other: what is on screen is decided by
+        // setBundleMode(), and this is only its arithmetic.
+        if (bundleMode_)
+        {
+            auto pane = body;
+
+            bundleTitle_.setBounds (pane.removeFromTop (20));
+            pane.removeFromTop (osui::metrics::kGapRow);
+
+            auto buttons = pane.removeFromBottom (26);
+            pane.removeFromBottom (osui::metrics::kGapRow);
+
+            auto switches = pane.removeFromBottom (24);
+            pane.removeFromBottom (osui::metrics::kGapRow);
+
+            bundleSummary_.setBounds (pane.removeFromBottom (16));
+            pane.removeFromBottom (osui::metrics::kGap);
+
+            planView_.setBounds (pane);
+
+            bundleGo_.setBounds (buttons.removeFromRight (110));
+            buttons.removeFromRight (osui::metrics::kGapRow);
+            bundleBack_.setBounds (buttons.removeFromRight (96));
+
+            logCountTag_.setBounds (switches.removeFromLeft (104));
+            logCount_.setBounds (switches.removeFromLeft (78));
+            switches.removeFromLeft (osui::metrics::kGapBand);
+            redact_.setBounds (switches.removeFromLeft (132));
+            importTrace_.setBounds (switches.removeFromLeft (116));
+            instanceCards_.setBounds (switches.removeFromLeft (132));
+            return;
+        }
+
         auto lib = body.removeFromBottom (26);
-        body.removeFromBottom (7);
+        body.removeFromBottom (osui::metrics::kGapRowWide);
+        libRuleY_ = lib.getY() - 5;
+
+        // The DIAGNOSTICS block goes above the library row rather than beside
+        // it: the library row is what a session starts from and this is what a
+        // bug report starts from, and the two do not deserve equal billing.
+        // Forty-two pixels is a 24px control row plus the status line under it.
+        auto diag = body.removeFromBottom (42);
+        body.removeFromBottom (osui::metrics::kGapRowWide);
+        diagRuleY_ = diag.getY() - 5;
 
         // The ANALYSIS pair takes the last grid cell - the MORE catch-all
         // claims what is left of the parameter table, so this is subtracted
         // *before* the page measures itself, or a patch with many unplaced
         // parameters would grow a panel underneath these two.
         auto analysis = body.removeFromRight (juce::jmin (330, body.getWidth() / 3));
-        body.removeFromRight (8);
+        body.removeFromRight (osui::metrics::kGapGroup);
         auto scopeRow = analysis.removeFromTop (analysis.getHeight() / 2);
         scope_.setBounds (scopeRow.reduced (0, 2));
         spectrum_.setBounds (analysis.reduced (0, 2));
 
         page_.setBounds (body);
 
+        // ---- the diagnostics row ----
+        // The path takes whatever the two buttons do not, and the buttons are
+        // measured from the right so their labels can never push the row wider
+        // than the card.
+        auto diagRow = diag.removeFromTop (24);
+        diagTitle_.setBounds (diagRow.removeFromLeft (62));
+        diagRow.removeFromLeft (osui::metrics::kGapGroup);
+        saveDiag_.setBounds (diagRow.removeFromRight (124));
+        diagRow.removeFromRight (osui::metrics::kGapRow);
+        openLogs_.setBounds (diagRow.removeFromRight (110));
+        diagRow.removeFromRight (osui::metrics::kGapRow);
+        logDir_.setBounds (diagRow);
+        diagState_.setBounds (diag.removeFromTop (14).withTrimmedTop (2));
+
         libTitle_.setBounds (lib.removeFromLeft (62));
-        lib.removeFromLeft (8);
+        lib.removeFromLeft (osui::metrics::kGapGroup);
         // Tag 54 + gap 4 + gap 6 + verdict 74 + trailing gap 12 = 150 fixed per
         // group, and two 12px gaps between the three groups.  The verdict fits
         // "not found" and a five-digit "12345 presets"; the last editor takes
@@ -1519,15 +1728,200 @@ namespace osui
                           juce::Label& state, int w)
         {
             tag.setBounds (lib.removeFromLeft (54));
-            lib.removeFromLeft (4);
+            lib.removeFromLeft (osui::metrics::kGap);
             ed.setBounds (lib.removeFromLeft (w));
-            lib.removeFromLeft (6);
+            lib.removeFromLeft (osui::metrics::kGapRow);
             state.setBounds (lib.removeFromLeft (74));
-            lib.removeFromLeft (12);
+            lib.removeFromLeft (osui::metrics::kGapSection);
         };
         place (vitalTag_, vitalDir_, vitalState_, cellW);
         place (serumTag_, serumDir_, serumState_, cellW);
         place (serum2Tag_, serum2Dir_, serum2State_, juce::jmax (100, lib.getWidth() - 150));
+    }
+
+    // The export, in two steps because the file chooser is asynchronous: this
+    // one picks a name, writeDiagnostics() does the work once there is one.
+    //
+    // The default lands on the Desktop with the commit already in the file name,
+    // so two bundles taken from two builds cannot be confused in a Downloads
+    // folder - which is exactly where a report that says "still broken" and
+    // attaches the previous build's logs comes from.
+    void SettingsOverlay::saveDiagnostics()
+    {
+        const auto start = juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                               .getChildFile (osui::diagnostics::bundleFileName());
+
+        diagChooser_ = std::make_unique<juce::FileChooser> (
+            "Save diagnostics bundle", start, "*.zip");
+
+        const auto flags = juce::FileBrowserComponent::saveMode
+                         | juce::FileBrowserComponent::canSelectFiles
+                         | juce::FileBrowserComponent::warnAboutOverwriting;
+
+        diagChooser_->launchAsync (flags, [safe = juce::Component::SafePointer (this)]
+                                         (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr)
+                return;
+
+            const auto file = fc.getResult();
+            if (file == juce::File())
+                return;     // cancelled - leave the row saying what it said
+
+            safe->writeDiagnostics (file);
+        });
+    }
+
+    //  The switches, turned into the collector's options. One place, so the list
+    //  in the preview and the archive that gets written can never be built from
+    //  two different readings of the same panel.
+    osui::diagnostics::Options SettingsOverlay::bundleOptions() const
+    {
+        osui::diagnostics::Options o;
+
+        o.redactSecrets        = redact_.getToggleState();
+        o.includeImportTrace   = importTrace_.getToggleState();
+        o.includeInstanceCards = instanceCards_.getToggleState();
+
+        switch (logCount_.getSelectedId())
+        {
+            case 1:  o.logsPerFamily = 5;    break;
+            case 3:  o.logsPerFamily = 25;   break;
+            // "all" is not unbounded: the collector caps it at a thousand, and
+            // what it means in practice is "every trace the rotation rule has
+            // kept", which is what actually bounds the folder.
+            case 4:  o.logsPerFamily = 1000; break;
+            case 2:
+            default: o.logsPerFamily = 10;   break;
+        }
+
+        return o;
+    }
+
+    //  Swaps the card between the settings rows and the list of what a bundle
+    //  would carry. Components are hidden rather than destroyed: the settings
+    //  side owns the parameter table's page and the two analysis views, and
+    //  rebuilding those on the way back would be a great deal of work to avoid a
+    //  setVisible.
+    void SettingsOverlay::setBundleMode (bool on)
+    {
+        bundleMode_ = on;
+
+        for (auto* c : { (juce::Component*) &page_,        (juce::Component*) &scope_,
+                         (juce::Component*) &spectrum_,    (juce::Component*) &libTitle_,
+                         (juce::Component*) &vitalTag_,    (juce::Component*) &serumTag_,
+                         (juce::Component*) &serum2Tag_,   (juce::Component*) &vitalDir_,
+                         (juce::Component*) &serumDir_,    (juce::Component*) &serum2Dir_,
+                         (juce::Component*) &vitalState_,  (juce::Component*) &serumState_,
+                         (juce::Component*) &serum2State_, (juce::Component*) &diagTitle_,
+                         (juce::Component*) &logDir_,      (juce::Component*) &diagState_,
+                         (juce::Component*) &openLogs_,    (juce::Component*) &saveDiag_ })
+            c->setVisible (! on);
+
+        for (auto* c : { (juce::Component*) &bundleTitle_, (juce::Component*) &planView_,
+                         (juce::Component*) &bundleSummary_, (juce::Component*) &logCountTag_,
+                         (juce::Component*) &logCount_,    (juce::Component*) &redact_,
+                         (juce::Component*) &importTrace_, (juce::Component*) &instanceCards_,
+                         (juce::Component*) &bundleGo_,    (juce::Component*) &bundleBack_ })
+            c->setVisible (on);
+
+        if (on)
+            refreshBundlePlan();
+
+        resized();
+        repaint();
+    }
+
+    //  The list the user is agreeing to. Asked of the same buildPlan() the
+    //  control port answers `diagnostics action=plan` with, so the two cannot
+    //  describe different archives - and nothing here writes anything, which is
+    //  what makes it safe to call on every checkbox click.
+    void SettingsOverlay::refreshBundlePlan()
+    {
+        const auto opt = bundleOptions();
+        const auto plan = osui::diagnostics::buildPlan (proc_, opt);
+
+        //  The view is capped well below what the collector will pack: at "all"
+        //  this machine has several hundred traces, and a list that long stops
+        //  being read. The count underneath is of everything, not of the part
+        //  that fit, so the difference is named rather than hidden.
+        constexpr int kMaxRows = 80;
+
+        juce::String text;
+        int shown = 0;
+
+        for (const auto& e : plan.entries)
+        {
+            if (shown >= kMaxRows)
+            {
+                text << "  ... and " << juce::String ((int) plan.entries.size() - kMaxRows)
+                     << " more entries" << juce::newLine;
+                break;
+            }
+
+            text << "  " << e.storedName.paddedRight (' ', 32) << e.note << juce::newLine;
+            ++shown;
+        }
+
+        if (plan.entries.empty())
+            text << "  (nothing to collect)" << juce::newLine;
+
+        planView_.setText (text, juce::dontSendNotification);
+        planView_.setCaretPosition (0);     // long lists start at the top
+
+        juce::String summary;
+        summary << juce::String ((int) plan.entries.size()) << " entries, "
+                << osui::diagnostics::humanBytes (plan.totalBytes);
+
+        if (plan.rotateWouldRemove > 0)
+            summary << "   -   also tidies " << juce::String (plan.rotateWouldRemove)
+                    << " old log file(s)";
+
+        // The one state on this panel worth interrupting the eye for: with
+        // redaction off the zip carries working credentials, and the warning has
+        // to be next to the SAVE button rather than inside a file nobody has
+        // opened yet.
+        if (! opt.redactSecrets)
+        {
+            summary << "   -   NOT REDACTED: settings.json will carry your API keys";
+            ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kWarning);
+        }
+        else
+        {
+            ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kBodyText, 0.6f);
+        }
+
+        bundleSummary_.setText (summary, juce::dontSendNotification);
+    }
+
+    //  Where the export actually happens. The plan and the archive come from the
+    //  same call inside writeBundle(), so the list on screen a moment ago is the
+    //  list in the zip - not "the list as of when the panel was laid out".
+    void SettingsOverlay::writeDiagnostics (const juce::File& target)
+    {
+        juce::String error;
+
+        if (! osui::diagnostics::writeBundle (proc_, target, bundleOptions(), error))
+        {
+            // Said out loud rather than swallowed, and without leaving the
+            // preview: a tester who thinks they sent a bundle and did not is
+            // worse off than one who never tried, and the list they were reading
+            // is the right place to try again from.
+            bundleSummary_.setText ("could not write: " + error, juce::dontSendNotification);
+            ostheme::skinColour (bundleSummary_, juce::Label::textColourId, osui::kDanger);
+            return;
+        }
+
+        setBundleMode (false);
+
+        // Back on the settings rows, where the status line is. The folder is
+        // shown rather than described, because a bundle the user cannot find is
+        // the failure this whole row exists to prevent.
+        diagState_.setText ("saved " + osui::diagnostics::humanBytes (target.getSize())
+                                + " - " + target.getFileName(),
+                            juce::dontSendNotification);
+        ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kBodyText, 0.5f);
+        target.revealToUser();
     }
 
     // ========================================================================
@@ -2668,21 +3062,50 @@ namespace osui
         const juce::String kind (moddrag::familyOf (source));
         const int index = sourceIndex (source);
 
+        // Make the engine run this modulator for as long as the block is showing
+        // it. Without this the curves of everything but the amp envelope are
+        // stills: the engine switches off every modulator nothing is routed to,
+        // and their status readouts then report the last value they wrote before
+        // they stopped - which reads as a playhead parked at the top of the
+        // shape, or as a random that never moves. vital makes the same request
+        // from its own modulation buttons (modulation_button.cpp:325).
+        //
+        // Only the three families with a curve, and only by name the engine
+        // knows: SoundEngine::enableModSource looks the source up and
+        // dereferences it without a guard, and the chip families below
+        // (MACRO / PERF) do not go through this path.
+        if (kind == "ENV" || kind == "LFO" || kind == "RND")
+            proc_.showModulator (source);
+
         // The curve. Only the LFO's is editable, and an envelope is not a
         // special case that was skipped: its shape is its six times and three
         // powers, all of which are knobs underneath it, which is why vital draws
         // no envelope curve in its own envelope panel either. What is left is
         // still worth the space - it is the only place those six numbers are
         // added up into a shape you can look at.
+        //
+        //  The bare "random" is the one source in these three families whose
+        //  index is 0, and it used to fall through to PerfGlyphView: a tile drawn
+        //  for a source with no control behind it. It has no control - no rate, no
+        //  style - but it does have a value the engine publishes, and a value is
+        //  what this space is for, so it reads its own trace like its four
+        //  numbered siblings.
         if (! osui::viewsDisabled())
         {
             if (kind == "LFO" && index > 0)
                 curve_ = std::make_unique<LfoCurveEditor> (proc_, index);
             else if (kind == "ENV" && index > 0)
                 curve_ = std::make_unique<EnvCurveView> (proc_, index);
-            else if (kind == "RND" && index > 0)
+            else if (kind == "RND" && (index > 0 || source == "random"))
                 curve_ = std::make_unique<RandomShapeView> (proc_, index);
             else
+                // Nothing in today's engine lands here: these three families are
+                // the only ones a Block is built for, and every member of all
+                // three now has either an index or a curve. Kept as the honest
+                // answer for a source the engine might grow - a tile that says it
+                // has no picture, rather than an empty rectangle that says
+                // nothing. PerfGlyphView's live branch has never run for the same
+                // reason: it needs a source with a parameter and no index.
                 curve_ = std::make_unique<PerfGlyphView> (proc_, source,
                                                           moddrag::sourceLabel (source));
         }
@@ -2867,7 +3290,7 @@ namespace osui
         // full - the tab strip is numbers, and a number is only unambiguous once
         // something says what it is a number of.
         g.setColour (family_.colour);
-        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (osui::metrics::kFontCaption, juce::Font::bold));
         g.drawText (familyCaption (family_.title),
                     neuOn ? titleArea_.withTrimmedLeft (14) : titleArea_.withTrimmedLeft (3),
                     juce::Justification::centredLeft, false);
@@ -3455,6 +3878,20 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     reportPanel_->onSettingsChanged = [this] { bar_.refresh(); };
     body_.addChildComponent (*reportPanel_);
 
+    // The floating value readout, one for the whole editor.
+    //
+    // Added to body_ and not to the cell it reports on: a train cell is 34px and
+    // the bubble is 30, so a child of a cell could only draw it by covering the
+    // dial it describes. body_ is also where the UI-scale transform lives, so a
+    // bubble hung here scales with the dials, and it is the tree
+    // refreshSkinTree() walks, so a .erratheme reaches it. See ValueBubble.
+    //
+    // Created here rather than lazily by the first cell that wants it, for the
+    // reason every other member of this editor is: one construction path is one
+    // place to look, and no cell has to know whether it got there first.
+    valueBubble_ = std::make_unique<osui::ValueBubble>();
+    body_.addChildComponent (*valueBubble_);
+
     // The dock sits along the bottom of the window, outside the tabs, not above
     // the pages. Dragging a source onto a control is the gesture the whole
     // editor is arranged around, so the things you drag have to stay reachable
@@ -3491,15 +3928,12 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 
     // The engine owns the keyboard state and processKeyboardEvents() turns it
     // into notes, so this component makes sound without going through the host.
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::whiteNoteColourId, osui::kKeyWhite);
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::blackNoteColourId, osui::kKeyBlack);
-    // The separator is not a keyboard colour: it is the same furniture grey the
-    // value readouts sit on, so it is the palette's, not the keyboard's.
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::keySeparatorLineColourId, oslaf::kTextBg);
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, osui::kAccentOsc.base, 0.30f);
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::keyDownOverlayColourId, osui::kAccentOsc.base, 0.75f);
-    ostheme::skinColour (keyboard_, juce::MidiKeyboardComponent::textLabelColourId, osui::kKeyLabel);
-    keyboard_.setKeyWidth (23.0f);
+    //
+    // The six colours, the section tag and the key width all come from
+    // osui::dressKeyboard: the sampler's zone overlay hosts a second keyboard in
+    // the same window, and one list is what keeps the two from disagreeing about
+    // what a black key is.
+    osui::dressKeyboard (keyboard_);
     keyboard_.setLowestVisibleKey (36);            // C2, where most patches sit
     body_.addAndMakeVisible (keyboard_);
 
@@ -3545,6 +3979,18 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // ERRA_SYNTH_WT_EDIT has always done.
     if (const char* wtPage = std::getenv ("ERRA_SYNTH_WT_PAGE"))
         openWavetablePage (juce::jlimit (0, 3, std::atoi (wtPage) - 1));
+
+    // ERRA_SYNTH_ZONE_EDIT=1 lands with the zone map open. Same reason as the
+    // two above: the overlay has no tab to select and a screenshot test cannot
+    // click the bar button that opens it (SampleView::onZones). A value above 1
+    // additionally seeds that many rows, so a multi-zone table is reachable
+    // without a click either - a non-numeric value reads as 1 and just opens.
+    if (const char* zoneEdit = std::getenv ("ERRA_SYNTH_ZONE_EDIT"))
+    {
+        openZoneOverlay();
+        if (zoneOverlay_ != nullptr)
+            zoneOverlay_->seedZones (juce::jlimit (1, 8, std::atoi (zoneEdit)));
+    }
 
     // The editor is its layout's size times the scale the user last chose. The
     // layout itself is arithmetic over the parts above it (see ErraSynthTheme.h)
@@ -3791,7 +4237,17 @@ void ErraSynthEditor::buildPages()
         samplePage_->setFillHeight (true);
         auto& samplePanel = samplePage_->addPanel ("SAMPLE", osui::samplePageLayout(),
                                                    osui::kAccentOsc, "sample_on");
-        samplePanel.setHeaderView (std::make_unique<osui::SampleView> (proc_),
+        // The bar's Z button opens the zone map. Wired before the ownership
+        // moves into the panel - ParamPanel keeps its header view private and
+        // publishes no accessor, and the view does not open the overlay itself
+        // because the overlay fills the window and only the editor owns that.
+        auto sampleView = std::make_unique<osui::SampleView> (proc_);
+        sampleView->onZones = [this] { openZoneOverlay(); };
+        // Opted in here rather than inside SampleView: the same view is also the
+        // REC page's take editor, which has no zone table behind it and must not
+        // grow a button with no callback. See SampleView::setZonesButtonVisible.
+        sampleView->setZonesButtonVisible (true);
+        samplePanel.setHeaderView (std::move (sampleView),
                                    osui::metrics::kSamplePictureW,
                                    osui::ParamPanel::HeaderSide::Left);
 
@@ -4170,6 +4626,14 @@ void ErraSynthEditor::resized()
     // so it is given the editor's bounds and nothing else.
     if (wtPage_ != nullptr)
         wtPage_->setBounds (body_.getLocalBounds());
+
+    // And the zone map, same overlay shape for the same reason: the
+    // ERRA_SYNTH_ZONE_EDIT path builds it during construction, before setSize,
+    // so the bounds it is handed at open time are empty and this is what fills
+    // them in. Without it the overlay exists, publishes a zero-width map, and
+    // is invisible - which is exactly what the first screenshot showed.
+    if (zoneOverlay_ != nullptr)
+        zoneOverlay_->setBounds (body_.getLocalBounds());
 }
 
 // ---- modulation drag, seen from the container ------------------------------
@@ -4453,6 +4917,7 @@ void ErraSynthEditor::openWavetableEditor (int oscIndex, int mode)
     // page behind an overlay would be invisible but still receiving this
     // editor's timer, which is a state with no visible symptom and no upside.
     closeWavetablePage();
+    closeZoneOverlay();
 
     wtEditor_ = std::make_unique<osui::WavetableEditorOverlay> (
         oscIndex, proc_.engine().getWavetableCreator (oscIndex), &proc_.engine(), mode);
@@ -4529,6 +4994,7 @@ void ErraSynthEditor::openWavetablePage (int oscIndex)
         return;
 
     closeWavetableEditor();
+    closeZoneOverlay();
 
     wtPage_ = std::make_unique<osui::WavetableEditorPage> (proc_, oscIndex);
 
@@ -4563,6 +5029,61 @@ void ErraSynthEditor::closeWavetablePage()
 
     wtPage_->setVisible (false);
     wtPage_.reset();
+    repaint();
+}
+
+// ---------------------------------------------------------------------------
+//  M2b: the sampler's zone map.
+//
+//  Same shape as the wavetable editors above - fill the window, hold the focus
+//  so Escape arrives, and report the leave gesture back out through a callback
+//  that hops onto the message queue - and for the same two reasons: JUCE keeps
+//  using a component after one of its own handlers returns, so the overlay can
+//  never close itself; and only one thing can fill the window at a time.
+// ---------------------------------------------------------------------------
+void ErraSynthEditor::openZoneOverlay()
+{
+    if (zoneOverlay_ != nullptr)
+        return;
+
+    // Both wavetable editors fill the window too. A page left behind an overlay
+    // would be invisible but still receive this editor's timer, which is a state
+    // with no visible symptom and no upside - the same note openWavetableEditor
+    // makes about the pair it has to take down.
+    closeWavetableEditor();
+    closeWavetablePage();
+
+    zoneOverlay_ = std::make_unique<osui::SampleZoneOverlay> (proc_);
+
+    juce::Component::SafePointer<ErraSynthEditor> safe (this);
+    zoneOverlay_->onClose = [safe]
+    {
+        juce::MessageManager::callAsync ([safe]
+        {
+            if (safe != nullptr)
+                safe->closeZoneOverlay();
+        });
+    };
+
+    body_.addAndMakeVisible (*zoneOverlay_);
+    zoneOverlay_->setBounds (body_.getLocalBounds());
+    zoneOverlay_->toFront (true);
+    zoneOverlay_->grabKeyboardFocus();
+
+    // The constructor's probe ran at zero size; this one carries the geometry
+    // the screenshot will actually show, which is what makes a published
+    // rectangle worth reading.
+    zoneOverlay_->publish ("open");
+    repaint();
+}
+
+void ErraSynthEditor::closeZoneOverlay()
+{
+    if (zoneOverlay_ == nullptr)
+        return;
+
+    zoneOverlay_->setVisible (false);
+    zoneOverlay_.reset();
     repaint();
 }
 
@@ -4625,10 +5146,18 @@ void ErraSynthEditor::filesDropped (const juce::StringArray& files, int, int)
         // Deliberately not an import: the patch the user is working on stays
         // exactly as it is and only the noise layer's sample changes - the same
         // thing a drop on vital's own sample viewer does.
+        //
+        // And it goes into the zone the sample page is showing, the same as a
+        // drop on that page's own waveform does. Two doors onto one slot that
+        // disagreed about which zone they wrote would make "where did my file
+        // go" depend on which pixel it landed on, which is not a rule anyone can
+        // hold in their head.
         if (erraIsAudioFile (f))
         {
             const juce::File file (f);
-            proc_.loadSampleFile (file, file.getFileNameWithoutExtension());
+            auto* sample = proc_.engine().getSample();
+            proc_.loadSampleFile (file, file.getFileNameWithoutExtension(),
+                                  sample != nullptr ? sample->selectedZone() : -1);
             continue;
         }
 
