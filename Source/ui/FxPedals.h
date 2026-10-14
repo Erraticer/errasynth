@@ -203,9 +203,9 @@ namespace fxpedals
     }
 
     // Everything this page can reach - for the editor's claim ledger, so the
-    // catch-all page does not offer a second copy of any of it. The face
-    // names are all drawn from the layouts, so listing them again here is
-    // not needed.
+    // catch-all page does not offer a second copy of any of it. The band's
+    // controls are all drawn from the layouts, so listing those again here is
+    // not needed; the face's mix bar is the one that is not in a layout.
     inline std::vector<std::string> claimedParams()
     {
         std::vector<std::string> out;
@@ -215,6 +215,16 @@ namespace fxpedals
                 for (const auto& group : spec.layout())
                     for (const auto& name : group.params)
                         out.push_back (name);
+
+            // The face's mix bar, which the layouts deliberately do not name
+            // (see the effects section in PanelLayouts.h). It is a control like
+            // any other - it takes a drag, a double-click and a modulation
+            // drop - so it has to be claimed here or it falls out of the
+            // ledger and the catch-all page grows a duplicate knob for a
+            // parameter that is already on screen.
+            if (spec.mix != nullptr)
+                out.push_back (spec.mix);
+
             out.push_back (std::string (spec.prefix) + "on");
         }
         return out;
