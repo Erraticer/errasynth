@@ -885,6 +885,105 @@ void testZoneApiBounds() {
          f1("gain of the grown row = %.4f", (double) s->zone(grown).gain));
 }
 
+// ---------------------------------------------------------------------------
+// A15 - the fade's shape is a number now, not one of three.
+// ---------------------------------------------------------------------------
+//
+// The parameter was an int holding 0/1/2. The two ways widening it can go wrong
+// are both about the widening rather than about curves: a value between the old
+// three being cut back to an integer, and a preset written before the change
+// coming back as a different shape. Neither would show up in the audio -
+// refreshZoneWindow deliberately leaves the fade to the export - so both are
+// asked of the edit itself, which is where the interface reads it from.
+//
+// What is *not* here is the shape: which of t^2, t and t^0.5 a parameter picks
+// is a question about Source/ui/SampleEdit.h, and this file links the engine
+// archives without a line of juce behind them. The picture is where that is
+// measured, by the drag probe, against the same function the bake uses.
+void testEditCurve() {
+  std::printf("\nA15 the fade curve survives as a number\n");
+
+  Rig rig;
+  Sample* s = rig.sample();
+  auto t = tone(220.5);
+  s->setZoneSample(0, t.data(), (int) t.size(), kRate);
+
+  // ---- a value the old type could not hold ----
+  {
+    Sample::Edit e;
+    e.fade_in   = 0.20f;      // a fade, because a curve with no fade is not on screen
+    e.fade_out  = 0.20f;
+    e.curve_in  =  0.375f;    // an int would have kept the 0 and dropped the rest
+    e.curve_out = -0.625f;
+    s->setEdit(e);
+
+    const Sample::Edit back = s->getEdit();
+    near((double) back.curve_in,   0.375, 1e-6,
+         "a curve between the old three survives the setter");
+    near((double) back.curve_out, -0.625, 1e-6,
+         "and so does one on the new negative side");
+  }
+
+  // ---- the three values it could already hold, untouched ----
+  {
+    Sample::Edit e;
+    e.curve_in  = -1.0f;      // the exponential the old `1` selected
+    e.curve_out =  2.0f;      // the S the old `2` selected
+    s->setEdit(e);
+
+    const Sample::Edit back = s->getEdit();
+    near((double) back.curve_in,  -1.0, 1e-6, "the old exponential is still -1");
+    near((double) back.curve_out,  2.0, 1e-6, "the old S is still 2");
+  }
+
+  // ---- through a preset, which is where a widening has to hold ----
+  {
+    Sample::Edit e;
+    e.fade_in   = 0.10f;
+    e.fade_out  = 0.10f;
+    e.curve_in  = 0.375f;
+    e.curve_out = 1.0f;
+    s->setEdit(e);
+
+    const std::string saved = s->stateToJson().dump();
+    const std::size_t at = saved.find("\"curve_in\"");
+    report(at != std::string::npos && saved.find("0.375", at) != std::string::npos,
+           "the curve is written as a fraction, not as an index",
+           at == std::string::npos ? std::string("curve_in is absent from the preset")
+                                   : saved.substr(at, 20));
+
+    // Serialised *before* the wipe, not after: stateToJson writes the edit only
+    // when there is one, so wiping first would have this test round-trip an
+    // absence and call the zero that came back a lost curve. (It was written
+    // that way first, and that is exactly what it measured.)
+    const json state = s->stateToJson();
+    s->setEdit(Sample::Edit());
+    s->jsonToState(state);
+
+    const Sample::Edit back = s->getEdit();
+    near((double) back.curve_in,  0.375, 1e-6, "the curve survives a preset round trip");
+    near((double) back.curve_out, 1.0,   1e-6, "and both edges do");
+  }
+
+  // ---- out of range, which only a hand-edited preset can be ----
+  {
+    Sample::Edit e;
+    e.fade_in  = 0.10f;
+    e.curve_in =  0.5f;
+    s->setEdit(e);
+
+    json state = s->stateToJson();
+    state["edit"]["curve_in"] = 99.0;
+    s->setEdit(Sample::Edit());
+    s->jsonToState(state);
+
+    // Clamped to the S, which is the top of the range - not dropped, and not
+    // kept at 99 where the interface has no shape to draw for it.
+    near((double) s->getEdit().curve_in, 2.0, 1e-6,
+         "a curve past the top of the range loads clamped, not ignored");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -901,6 +1000,7 @@ int main() {
   testZoneIsolation();
   testZoneApi();
   testZoneApiBounds();
+  testEditCurve();
 
   std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
   std::printf("RESULT: %s\n", g_fail == 0 ? "PASS" : "FAIL");

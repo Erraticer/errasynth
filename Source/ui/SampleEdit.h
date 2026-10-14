@@ -31,6 +31,28 @@ namespace osui::sampleedit
     inline constexpr float kMinDb = -24.0f;
     inline constexpr float kMaxDb = 12.0f;
 
+    // ---- the fade curve's one parameter -------------------------------------
+    //  It used to be 0/1/2: three shapes and a menu. It is a number now, because
+    //  a curve is something to drag rather than something to pick - but the
+    //  three values it could already hold are still exact, which is what makes
+    //  the widening free for every preset written before it:
+    //
+    //      -1   t^2              the "exponential" that 1 used to select
+    //       0   t                a straight line
+    //       2   t^2(3 - 2t)      the "S", kept as the one reserved value
+    //
+    //  The S has to be reserved rather than placed on the scale, and that is a
+    //  fact about the shapes rather than a shortcut: it crosses the straight
+    //  line at t = 0.5, sits below it at t = 0.25 and above it at t = 0.75. Two
+    //  curves that swap places cannot share one "how curved is it" axis, so an
+    //  S dragged along that axis would make the handle fight the pointer. It
+    //  stays reachable from the menu, and a drag away from it enters the
+    //  continuous part - which is the part that did not exist before, and is why
+    //  the range now runs past 1 to the right as well as to the left.
+    inline constexpr float kCurveMin     = -1.0f;   // t^2, the slowest rise
+    inline constexpr float kCurveDragMax = 1.0f;    // t^0.5, the fastest
+    inline constexpr float kCurveS       = 2.0f;    // the reserved S, engine-side bound too
+
     // ---- the edit -----------------------------------------------------------
     //  Positions are normalised to the whole file, fades included, so that every
     //  number means the same thing no matter which gesture wrote it and the
@@ -41,14 +63,15 @@ namespace osui::sampleedit
         float out      = 1.0f;
         float fadeIn   = 0.0f;   // length, measured inward from `in`
         float fadeOut  = 0.0f;   // length, measured inward from `out`
-        int   curveIn  = 0;      // 0 linear, 1 exponential, 2 S
-        int   curveOut = 0;
+        float curveIn  = 0.0f;   // kCurveMin .. kCurveS; 0 is a straight line
+        float curveOut = 0.0f;
         float levelDb  = 0.0f;   // kMinDb .. kMaxDb
 
         bool isDefault() const
         {
             return in <= 0.0f && out >= 1.0f && fadeIn <= 0.0f && fadeOut <= 0.0f
-                   && curveIn == 0 && curveOut == 0 && std::abs (levelDb) < 1.0e-4f;
+                   && std::abs (curveIn) < 1.0e-4f && std::abs (curveOut) < 1.0e-4f
+                   && std::abs (levelDb) < 1.0e-4f;
         }
 
         void reset() { *this = Edit(); }
@@ -117,29 +140,43 @@ namespace osui::sampleedit
         return s;
     }
 
-    // ---- the three fade shapes ---------------------------------------------
-    //  All three are "multiply this sample by a number", so the engine never has
-    //  to know which one was chosen - and a shape that sounded different from the
-    //  way it looked would be impossible rather than merely unlikely.
-    inline float curveShape (int curve, float t)
+    // ---- the fade shapes ----------------------------------------------------
+    //  Every one of them is "multiply this sample by a number", so the engine
+    //  never has to know which was chosen - and a shape that sounded different
+    //  from the way it looked would be impossible rather than merely unlikely.
+    //
+    //  The parameter is a number rather than an index, and the family it indexes
+    //  is t^(2^-k): the exponent is 1 at k = 0 (a straight line), 2 at k = -1
+    //  (t^2, the shape the old "1" selected), and a half at k = +1 (t^0.5, a rise
+    //  none of the three old shapes could make). Landing exactly on the old
+    //  values is what lets a preset saved as 0/1/2 come back unchanged, and it is
+    //  also why the S is handled beside the family rather than inside it: it
+    //  crosses the straight line, so it has no place on this scale.
+    inline float curveShape (float curve, float t)
     {
         t = juce::jlimit (0.0f, 1.0f, t);
-        switch (curve)
-        {
-            case 1:  return t * t;                      // exponential: slow, then fast
-            case 2:  return t * t * (3.0f - 2.0f * t);  // S: eased at both ends
-            default: return t;                          // a straight line
-        }
+
+        if (curve >= kCurveS)                       // the S, exactly as it always was
+            return t * t * (3.0f - 2.0f * t);
+
+        // Clamped rather than trusted: this number arrives from a preset as
+        // readily as from a handle, and an exponent of zero would flatten a fade
+        // into a step.
+        const float p = std::pow (2.0f, -juce::jlimit (kCurveMin, kCurveDragMax, curve));
+        return std::pow (t, p);
     }
 
-    inline juce::String curveName (int curve)
+    // The menu's names, plus a number for everywhere the old menu could not go.
+    // "Slow" and "Fast" both describe the rise: the exponent above 1 leaves the
+    // fade quiet for longer, the one below it comes up at once. Both are written
+    // with the sign, because the sign is the whole of what telling them apart
+    // means once the three fixed names have been passed.
+    inline juce::String curveName (float curve)
     {
-        switch (curve)
-        {
-            case 1:  return "Exponential";
-            case 2:  return "S-curve";
-            default: return "Linear";
-        }
+        if (curve >= kCurveS)                 return "S-curve";
+        if (std::abs (curve) < 0.02f)         return "Linear";
+        if (std::abs (curve + 1.0f) < 0.02f)  return "Exponential";
+        return juce::String (curve < 0.0f ? "Slow " : "Fast ") + juce::String (curve, 2);
     }
 
     // The envelope at a position in the *whole* file, 0..1, before the level.
@@ -379,8 +416,8 @@ namespace osui::sampleedit
              + " out=" + juce::String (e.out, 5)
              + " fi=" + juce::String (e.fadeIn, 5)
              + " fo=" + juce::String (e.fadeOut, 5)
-             + " ci=" + juce::String (e.curveIn)
-             + " co=" + juce::String (e.curveOut)
+             + " ci=" + juce::String (e.curveIn, 3)
+             + " co=" + juce::String (e.curveOut, 3)
              + " db=" + juce::String (e.levelDb, 2);
     }
 }

@@ -4847,7 +4847,8 @@ namespace osui
         //  waveArea(), the same rectangle drawPlot fills, so a grip cannot end up
         //  somewhere the sample is not - which is the failure that makes an
         //  editor feel broken rather than merely limited.
-        enum class Grip { none, trimIn, trimOut, fadeIn, fadeOut, level, reset, exportDrag };
+        enum class Grip { none, trimIn, trimOut, fadeIn, fadeOut, curveIn, curveOut,
+                          level, reset, exportDrag };
 
         float xAt (float u) const
         {
@@ -4950,6 +4951,32 @@ namespace osui
                           : juce::jmin (at, line - kParkOffset), plateauY() };
         }
 
+        //  The shape's own handle: a dot on the fade's curve, halfway along it. It
+        //  is placed through the same envelopeY the curve is drawn with, so it is
+        //  on the curve by construction rather than by a second piece of
+        //  arithmetic that could drift from the first. Dragging it up is a rise
+        //  that comes up sooner - a higher curve - which puts the dot higher too:
+        //  the handle follows the pointer rather than fighting it.
+        juce::Point<float> curveGripCentre (bool isIn) const
+        {
+            const float u = isIn ? edit_.in + edit_.fadeIn * 0.5f
+                                 : edit_.out - edit_.fadeOut * 0.5f;
+            const float g = sampleedit::curveShape (isIn ? edit_.curveIn : edit_.curveOut, 0.5f);
+            return { xAt (u), envelopeY (g) };
+        }
+
+        //  A fade too short to hold two dots would have this one and the length's
+        //  own dot fighting over the same press, and the loser would look like a
+        //  gesture that did nothing. Below the gap there is no shape handle: the
+        //  curve is still settable from the menu, and the dot appears as soon as
+        //  the fade is long enough to have a middle.
+        bool curveGripShown (bool isIn) const
+        {
+            const float edge = xAt (isIn ? edit_.in : edit_.out);
+            const float tip  = xAt (isIn ? edit_.in + edit_.fadeIn : edit_.out - edit_.fadeOut);
+            return std::abs (tip - edge) >= kCurveGripGap;
+        }
+
         juce::Point<float> levelCentre() const
         {
             const auto w = waveArea();
@@ -5011,6 +5038,15 @@ namespace osui
 
             if (p.getDistanceFrom (fadeCentre (true))  <= kGripR) return Grip::fadeIn;
             if (p.getDistanceFrom (fadeCentre (false)) <= kGripR) return Grip::fadeOut;
+            //  Taken before the level's, because the two can land on one spot:
+            //  that dot rides the trim's midpoint and this one the fade's, and
+            //  those are the same x whenever the fade fills the whole trim. The
+            //  shape is the more specific of the pair - it has a window of its
+            //  own, and the menu is the other way to set it - so it answers first.
+            if (curveGripShown (true)
+                && p.getDistanceFrom (curveGripCentre (true))  <= kGripR) return Grip::curveIn;
+            if (curveGripShown (false)
+                && p.getDistanceFrom (curveGripCentre (false)) <= kGripR) return Grip::curveOut;
             if (w.contains (p) && p.getDistanceFrom (levelCentre()) <= kGripR) return Grip::level;
 
             if (std::abs (p.x - xAt (edit_.in))  <= kTrimBand) return Grip::trimIn;
@@ -5030,6 +5066,8 @@ namespace osui
                 case Grip::trimOut:    return "trimOut";
                 case Grip::fadeIn:     return "fadeIn";
                 case Grip::fadeOut:    return "fadeOut";
+                case Grip::curveIn:    return "curveIn";
+                case Grip::curveOut:   return "curveOut";
                 case Grip::level:      return "level";
                 case Grip::reset:      return "reset";
                 case Grip::exportDrag: return "exportDrag";
@@ -5045,6 +5083,11 @@ namespace osui
                 case Grip::trimOut:
                 case Grip::fadeIn:
                 case Grip::fadeOut:    return juce::MouseCursor::LeftRightResizeCursor;
+                //  The shape handle moves in y, so it advertises the same axis the
+                //  level does - one up-down cursor for the two things in the
+                //  picture that are dragged up and down.
+                case Grip::curveIn:
+                case Grip::curveOut:   return juce::MouseCursor::UpDownResizeCursor;
                 case Grip::level:      return juce::MouseCursor::UpDownResizeCursor;
                 case Grip::reset:      return juce::MouseCursor::PointingHandCursor;
                 case Grip::exportDrag: return juce::MouseCursor::DraggingHandCursor;
@@ -5060,6 +5103,8 @@ namespace osui
                 case Grip::trimOut:    return "Trim out - drag, hold Alt for a free edge";
                 case Grip::fadeIn:     return "Fade in - drag the length, right click for the curve";
                 case Grip::fadeOut:    return "Fade out - drag the length, right click for the curve";
+                case Grip::curveIn:    return "Fade in shape - drag up or down";
+                case Grip::curveOut:   return "Fade out shape - drag up or down";
                 case Grip::level:      return "Level - drag up or down, double click for 0 dB";
                 case Grip::reset:      return "Reset the edit";
                 case Grip::exportDrag: return "Drag the edited sample into a host or onto the desktop";
@@ -5093,6 +5138,16 @@ namespace osui
                 text << "   -> " << juce::String (keptMs, 0) << " ms";
                 if (std::abs (edit_.levelDb) > 0.05f)
                     text << "   LVL " << juce::String (edit_.levelDb, 1) << " dB";
+
+                //  The shape, and only while there is one: the handle draws the
+                //  shape, not the parameter, so a curve dragged somewhere flat
+                //  enough to look like the old straight line still says which way
+                //  it was dragged. Written through the menu's own namer, so the
+                //  two readouts of one number cannot end up disagreeing.
+                if (std::abs (edit_.curveIn) > 0.02f || edit_.curveIn >= sampleedit::kCurveS)
+                    text << "   FI " << sampleedit::curveName (edit_.curveIn);
+                if (std::abs (edit_.curveOut) > 0.02f || edit_.curveOut >= sampleedit::kCurveS)
+                    text << "   FO " << sampleedit::curveName (edit_.curveOut);
             }
             setCaption (text);
         }
@@ -5245,12 +5300,46 @@ namespace osui
             editChanged();
         }
 
+        //  The shape, dragged. Relative like the level, and for the same reason:
+        //  the curve is redrawn under the handle as the number changes, so a
+        //  mapping from a pixel to the parameter would leave the handle chasing a
+        //  target that moves with it. The sign is what makes the gesture and the
+        //  shape agree - up is a rise that comes up sooner, a sooner rise is drawn
+        //  higher in the picture, and a higher curve is a handle that has itself
+        //  travelled up.
+        void setCurve (bool isIn, juce::Point<float> p)
+        {
+            //  A drag that starts on the reserved S comes in from the fast end:
+            //  the S is a shape rather than a place on this scale, so there is no
+            //  nearer point along the scale to slide to from it.
+            const float from = (startCurve_ >= sampleedit::kCurveS)
+                                   ? sampleedit::kCurveDragMax : startCurve_;
+
+            const float k = juce::jlimit (sampleedit::kCurveMin, sampleedit::kCurveDragMax,
+                                          from + (pressAt_.y - p.y) * kCurveSens);
+            if (isIn) edit_.curveIn = k; else edit_.curveOut = k;
+            editChanged();
+        }
+
         void showCurveMenu (bool isIn)
         {
             juce::PopupMenu menu;
-            const int current = isIn ? edit_.curveIn : edit_.curveOut;
-            for (int i = 0; i < 3; ++i)
-                menu.addItem (i + 1, sampleedit::curveName (i), true, i == current);
+            const float current = isIn ? edit_.curveIn : edit_.curveOut;
+
+            auto isAt = [current] (float k) { return std::abs (current - k) < 0.02f; };
+
+            //  The three shapes the menu has always offered, each entry setting the
+            //  value that reproduces it exactly. A curve dragged somewhere between
+            //  them gets a line of its own rather than a tick on the nearest one:
+            //  this menu is also the only readout of what the handle settled on.
+            if (! isAt (0.0f) && ! isAt (sampleedit::kCurveMin) && current < sampleedit::kCurveS)
+                menu.addItem (10, "Current: " + sampleedit::curveName (current), false, true);
+
+            menu.addItem (1, sampleedit::curveName (0.0f), true, isAt (0.0f));
+            menu.addItem (2, sampleedit::curveName (sampleedit::kCurveMin),
+                          true, isAt (sampleedit::kCurveMin));
+            menu.addItem (3, sampleedit::curveName (sampleedit::kCurveS),
+                          true, current >= sampleedit::kCurveS);
 
             // Anchored on the grip rather than on the mouse: the menu belongs to
             // the fade, and a click that moved a pixel should not move the menu
@@ -5264,8 +5353,11 @@ namespace osui
                                 {
                                     if (result <= 0)
                                         return;
-                                    if (isIn) edit_.curveIn = result - 1;
-                                    else      edit_.curveOut = result - 1;
+                                    const float k = (result == 2) ? sampleedit::kCurveMin
+                                                  : (result == 3) ? sampleedit::kCurveS
+                                                                  : 0.0f;
+                                    if (isIn) edit_.curveIn = k;
+                                    else      edit_.curveOut = k;
                                     editChanged();
                                 });
         }
@@ -5367,6 +5459,13 @@ namespace osui
             };
             dot ("fadein",  fadeCentre (true));
             dot ("fadeout", fadeCentre (false));
+            //  Published whether or not it is drawn: the shape dot is hidden on a
+            //  fade too short to hold it, and a probe that pressed the rectangle
+            //  anyway would be testing a press the interface never offers. The
+            //  state line below carries the curve values too, so a probe has both
+            //  the geometry and the number the gesture is supposed to move.
+            dot ("curvein",  curveGripCentre (true));
+            dot ("curveout", curveGripCentre (false));
             dot ("level",   levelCentre());
             moddrag::trace ("fxedit state " + sampleedit::describe (edit_));
             // What the picture is editing. In take mode there is no file behind
@@ -5474,6 +5573,25 @@ namespace osui
                 g.fillEllipse (juce::Rectangle<float> (kHandleR * 1.5f, kHandleR * 1.5f).withCentre (c));
             }
 
+            //  The shape's handle, sitting on the curve it is shaping. A ring
+            //  rather than a filled dot, so "how long the fade is" and "how the
+            //  fade is shaped" stay two things on sight: the fade's own dot is
+            //  where the fade ends, and this one is on the line in between.
+            for (int side = 0; side < 2; ++side)
+            {
+                const bool isIn = (side == 0);
+                if (! curveGripShown (isIn))
+                    continue;
+
+                const bool hot = hover_ == (isIn ? Grip::curveIn : Grip::curveOut);
+                const auto box = juce::Rectangle<float> (kHandleR * 2.0f, kHandleR * 2.0f)
+                                     .withCentre (curveGripCentre (isIn));
+                g.setColour (osui::kTextBg.withAlpha (0.92f));
+                g.fillEllipse (box);
+                g.setColour (accent_.base.brighter (hot ? 0.95f : 0.55f));
+                g.drawEllipse (box.reduced (1.2f), hot ? 2.2f : 1.5f);
+            }
+
             {
                 const auto c = levelCentre();
                 const bool hot = hover_ == Grip::level;
@@ -5576,6 +5694,10 @@ namespace osui
             pressGrip_ = gripAt (e.position);
             pressAt_ = e.position;
             startDb_ = edit_.levelDb;
+            //  Both curve handles share the one anchor, because neither is ever
+            //  dragged in the same gesture as the other: only the grip that was
+            //  pressed reads it, and that grip already says which edge it is.
+            startCurve_ = (pressGrip_ == Grip::curveOut) ? edit_.curveOut : edit_.curveIn;
             dragging_ = false;
 
             if (pressGrip_ == Grip::none)
@@ -5632,11 +5754,13 @@ namespace osui
             dragging_ = true;
             switch (pressGrip_)
             {
-                case Grip::trimIn:  setTrim (true,  e.position, e.mods.isAltDown()); break;
-                case Grip::trimOut: setTrim (false, e.position, e.mods.isAltDown()); break;
-                case Grip::fadeIn:  setFade (true,  e.position); break;
-                case Grip::fadeOut: setFade (false, e.position); break;
-                case Grip::level:   setLevel (e.position); break;
+                case Grip::trimIn:   setTrim (true,  e.position, e.mods.isAltDown()); break;
+                case Grip::trimOut:  setTrim (false, e.position, e.mods.isAltDown()); break;
+                case Grip::fadeIn:   setFade (true,  e.position); break;
+                case Grip::fadeOut:  setFade (false, e.position); break;
+                case Grip::curveIn:  setCurve (true,  e.position); break;
+                case Grip::curveOut: setCurve (false, e.position); break;
+                case Grip::level:    setLevel (e.position); break;
                 default: break;
             }
         }
@@ -5656,9 +5780,14 @@ namespace osui
             // needs: put the thing that was grabbed back where it started.
             switch (gripAt (e.position))
             {
-                case Grip::level:   edit_.levelDb = 0.0f; editChanged(); break;
-                case Grip::trimIn:  edit_.in = 0.0f;      editChanged(); break;
-                case Grip::trimOut: edit_.out = 1.0f;     editChanged(); break;
+                case Grip::level:    edit_.levelDb = 0.0f; editChanged(); break;
+                case Grip::trimIn:   edit_.in = 0.0f;      editChanged(); break;
+                case Grip::trimOut:  edit_.out = 1.0f;     editChanged(); break;
+                //  Back to the straight line, which is the one shape both old
+                //  menus called the default and the one a drag reads as "no
+                //  curve".
+                case Grip::curveIn:  edit_.curveIn  = 0.0f; editChanged(); break;
+                case Grip::curveOut: edit_.curveOut = 0.0f; editChanged(); break;
                 default: break;
             }
         }
@@ -5768,6 +5897,20 @@ namespace osui
         static constexpr float kTrimBand       = 7.0f;    // half-width of a trim line's band
         static constexpr float kHandleR        = 4.6f;    // what a round grip is drawn as
         static constexpr float kParkOffset     = 11.0f;   // where a zero-length fade waits
+        //  How far a shape handle moves the curve per pixel, and how wide a fade
+        //  has to be before it gets one at all. The gap is a little over the two
+        //  grab radii: below it the shape's dot and the length's dot would be one
+        //  press, and the loser of that contest looks like a dead gesture.
+        //
+        //  The rate was 0.012 first, and the probe caught what that meant: the
+        //  whole range is two units, so at 0.012 it took 167px of travel to cross
+        //  it, while the picture is 199px tall and the handle sits 84px from the
+        //  top when it is at the slow end - the two extremes were not reachable
+        //  from one another in a single gesture at all. At 0.02 the crossing is
+        //  100px, which is a comfortable half of the picture and still fine
+        //  enough to land on a shape by eye.
+        static constexpr float kCurveSens      = 0.02f;   // curve units per pixel
+        static constexpr float kCurveGripGap   = 26.0f;   // narrower fades have no shape dot
         static constexpr float kExportSize     = 22.0f;
         static constexpr float kResetSize      = 15.0f;
         //  The gain axis, in one place. kAmpBase is how much of the plot's height
@@ -5820,6 +5963,7 @@ namespace osui
         Grip pressGrip_ = Grip::none;
         juce::Point<float> pressAt_;
         float startDb_ = 0.0f;
+        float startCurve_ = 0.0f;   // whichever curve handle the press landed on
         bool dragging_ = false;
         mutable juce::uint32 lastPublish_ = 0;   // the trace is throttled, not the state
     };

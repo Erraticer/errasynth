@@ -4183,7 +4183,7 @@
 +} // namespace vital
 --- a/src/synthesis/producers/sample_source.cpp
 +++ b/src/synthesis/producers/sample_source.cpp
-@@ -261,71 +261,361 @@
+@@ -261,71 +261,370 @@
          current_size = next_size;
        }
      }
@@ -4569,14 +4569,23 @@
 +      if (json_edit.count("fade_in"))  edit.fade_in = json_edit["fade_in"];
 +      if (json_edit.count("fade_out")) edit.fade_out = json_edit["fade_out"];
 +      if (json_edit.count("level_db")) edit.level_db = json_edit["level_db"];
-+      if (json_edit.count("curve_in")) edit.curve_in = json_edit["curve_in"];
-+      if (json_edit.count("curve_out")) edit.curve_out = json_edit["curve_out"];
++      // The clamp lives on load because this field's type widened from an int to
++      // a float: a hand-edited preset, or one written by a build that allowed a
++      // wider range, would otherwise reach the interface as a curve it has no
++      // shape for. The three values the old int could hold are all inside the
++      // range, so nothing a preset can already contain is moved by this.
++      if (json_edit.count("curve_in"))
++        edit.curve_in = std::max(Edit::kMinCurve,
++                                 std::min(Edit::kMaxCurve, (float) json_edit["curve_in"]));
++      if (json_edit.count("curve_out"))
++        edit.curve_out = std::max(Edit::kMinCurve,
++                                  std::min(Edit::kMaxCurve, (float) json_edit["curve_out"]));
 +    }
 +
      int length = data["length"];
      int sample_rate = data["sample_rate"];
  
-@@ -337,6 +627,13 @@
+@@ -337,6 +636,13 @@
      std::unique_ptr<mono_float[]> buffer = std::make_unique<mono_float[]>(length);
      utils::pcmToFloatData(buffer.get(), pcm_data.get(), length);
  
@@ -4590,7 +4599,7 @@
      if (data.count("samples_stereo")) {
        MemoryOutputStream decoded_stereo(length * sizeof(int16_t));
        std::string wave_data_stereo = data["samples_stereo"];
-@@ -358,42 +655,110 @@
+@@ -358,42 +664,110 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -4708,7 +4717,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +777,26 @@
+@@ -412,23 +786,26 @@
      else
        bounce_mask_ = 0;
  
@@ -4749,7 +4758,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +806,19 @@
+@@ -438,14 +815,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -4772,7 +4781,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +828,13 @@
+@@ -455,8 +837,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -4787,7 +4796,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +842,38 @@
+@@ -464,19 +851,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -4829,7 +4838,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,13 +887,22 @@
+@@ -490,13 +896,22 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);
@@ -4869,7 +4878,7 @@
  using json = nlohmann::json;
  
  namespace vital {
-@@ -31,6 +36,52 @@
+@@ -31,6 +36,65 @@
        static constexpr int kBufferSamples = 4;
        static constexpr int kMinSize = 4;
  
@@ -4904,17 +4913,30 @@
 +      // the only place the two are translated is one pair of functions above
 +      // SampleView in Visualisers.h.
 +      struct Edit {
++        // OpenSynth fork patch. The fade-curve parameter's range, in one place so
++        // the clamp on load and the interface's own handles cannot disagree.
++        static constexpr float kMinCurve = -1.0f;
++        static constexpr float kMaxCurve = 2.0f;
++
 +        float in = 0.0f;        // trim, 0..1 of the file
 +        float out = 1.0f;
 +        float fade_in = 0.0f;   // length, measured inward from `in`
 +        float fade_out = 0.0f;
 +        float level_db = 0.0f;  // -24 .. +12
-+        int curve_in = 0;       // 0 linear, 1 exponential, 2 S
-+        int curve_out = 0;
++        // The fade's shape, one number per edge, continuous rather than the
++        // 0/1/2 it was. The three old values are still exact - -1 is the
++        // exponential that 1 used to select, 0 the straight line, 2 the S - so a
++        // preset written before this reads back with the shape it was saved
++        // with. Widening an int to a float here costs the audio path nothing,
++        // because the engine never reads these: refreshZoneWindow converts only
++        // `in`/`out` and `level_db`, and the fade is the export's job.
++        float curve_in = 0.0f;
++        float curve_out = 0.0f;
 +
 +        bool isDefault() const {
 +          return in <= 0.0f && out >= 1.0f && fade_in <= 0.0f && fade_out <= 0.0f
-+                 && curve_in == 0 && curve_out == 0
++                 && curve_in > -1.0e-4f && curve_in < 1.0e-4f
++                 && curve_out > -1.0e-4f && curve_out < 1.0e-4f
 +                 && level_db > -1.0e-4f && level_db < 1.0e-4f;
 +        }
 +      };
@@ -4922,7 +4944,7 @@
        struct SampleData {
          SampleData(int l, int sr, bool s) : length(l), sample_rate(sr), stereo(s) { }
          
-@@ -44,7 +95,73 @@
+@@ -44,7 +108,73 @@
  
          JUCE_LEAK_DETECTOR(SampleData)
        };
@@ -4997,7 +5019,7 @@
        Sample();
  
        void loadSample(const mono_float* buffer, int size, int sample_rate);
-@@ -54,61 +171,139 @@
+@@ -54,61 +184,139 @@
        void setLastBrowsedFile(const std::string& path) { last_browsed_file_ = path; }
        std::string getLastBrowsedFile() const { return last_browsed_file_; }
  
@@ -5171,7 +5193,7 @@
  
        JUCE_LEAK_DETECTOR(Sample)
    };
-@@ -122,6 +317,14 @@
+@@ -122,6 +330,14 @@
        static constexpr int kNumDownsampleTaps = 55;
        static constexpr int kNumUpsampleTaps = 52;
  
@@ -5186,7 +5208,7 @@
        enum {
          kReset,
          kMidi,
-@@ -161,6 +364,14 @@
+@@ -161,6 +377,14 @@
        poly_float sample_fraction_;
        poly_float phase_inc_;
        poly_mask bounce_mask_;
@@ -5201,7 +5223,7 @@
        std::shared_ptr<cr::Output> phase_output_;
        utils::RandomGenerator random_generator_;
  
-@@ -169,4 +380,3 @@
+@@ -169,4 +393,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital
