@@ -7,6 +7,7 @@
 #include "ImportReport.h"
 #include "ModDrag.h"                // osui::moddrag::trace - the drag trail, and the mascot's
 #include "RecordingPage.h"          // the REC tab: the synth's own output, captured and edited
+#include "PianoRollPage.h"          // the ROLL tab: the step grid that plays the pattern
 #include "UserModulesPage.h"
 #include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
 #include "WavetableEditorPage.h"      // O-1d: the page a double click opens
@@ -4393,6 +4394,16 @@ void ErraSynthEditor::buildPages()
     ostheme::tagSection ((*recPage_),  ostheme::SectionId::rec);
     tabs_.addTab ("REC", osui::kPageBg, recPage_, true);
 
+    // ---- ROLL ---------------------------------------------------------------
+    //  The step grid and its sequencer. Last of all, for the same reason REC is
+    //  next to last: a page can only be appended without moving the ones a user
+    //  already knows the position of, and this one is about writing the notes
+    //  rather than about editing the sound, so the end of the strip is where it
+    //  belongs.
+    rollPage_ = new osui::PianoRollPage (proc_);
+    ostheme::tagSection ((*rollPage_), ostheme::SectionId::roll);
+    tabs_.addTab ("ROLL", osui::kPageBg, rollPage_, true);
+
     // ---- one LookAndFeel pass over the finished tree ------------------------
     //  Not a skin change. A construction step, and it belongs to every launch.
     //
@@ -4479,6 +4490,12 @@ void ErraSynthEditor::timerCallback()
     if (recPage_ != nullptr)
         recPage_->syncFromEngine();
 
+    // The ROLL page is polled for the same reason and one more: its playhead is
+    // moved by the host's transport, which the audio thread advances, so there
+    // is no click anywhere in the editor that could be the trigger for it.
+    if (rollPage_ != nullptr)
+        rollPage_->syncFromEngine();
+
     bar_.refresh();
 
     // The import that wrote the report may have come from anywhere - the
@@ -4501,9 +4518,22 @@ bool ErraSynthEditor::dockAppliesToCurrentPage() const
     // sitting on the one page whose entire content is a list that wants the
     // height. 256px of instrument nobody can act on is not worth a scrollbar.
     //
+    // (256 is the dock's real height, not the number the old comment carried:
+    // kDockBlockH is 218 and kDockHeight is 4 + 218 + 4 + 26 + 4 = 256 once the
+    // 14px header that was deleted came off. The arithmetic is in
+    // ErraSynthTheme.h; the "270" in the kHeight comment there still counts the
+    // deleted header and is stale.)
+    //
+    // The ROLL page asks for the same treatment for a different reason: its
+    // content is a grid of rows, the page already scrolls, and the height the
+    // dock gives back is 256px of pitches. It is not a control to drop a curve
+    // onto either - a step is toggled, not modulated.
+    //
     // The keyboard is not part of this decision. You go to the AI page to hear
-    // what it did, and that means keys under your fingers while you read.
-    return aiPage_ == nullptr || tabs_.getCurrentContentComponent() != aiPage_;
+    // what it did, and you go to the ROLL page to hear what you wrote, and both
+    // mean keys under your fingers while you work.
+    const auto* current = tabs_.getCurrentContentComponent();
+    return current != aiPage_ && current != rollPage_;
 }
 
 void ErraSynthEditor::changeListenerCallback (juce::ChangeBroadcaster* source)

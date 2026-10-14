@@ -37,11 +37,16 @@
 //
 //  Deliberately absent, and where it went
 //  --------------------------------------
-//  Numeric entry boxes for every column, an auto-map button, a right-click
-//  Split/Delete menu, and the list view that takes over past ~16 zones
-//  (docs/SAMPLER_ZONE_PLAN.md 4.3 / 4.4) are M2c. The engine calls they would
-//  need all exist; what is missing is the gesture design, and guessing it costs
-//  more than leaving it out of the first pass.
+//  A right-click Split/Delete menu, and the list view that takes over past ~16
+//  zones (docs/SAMPLER_ZONE_PLAN.md 4.3 / 4.4), are M2c. The engine calls they
+//  would need all exist; what is missing is the gesture design, and guessing it
+//  costs more than leaving it out of the first pass.
+//
+//  Two things used to be on that list and are in now: the numeric entry boxes
+//  (every column takes a typed number, with the up/down arrows beside it) and
+//  the AUTO button, which arrives with section 10's second decision - a zone's
+//  root and its key range are independent, and AUTO only supplies a starting
+//  point over the top of them.
 //
 //  Why no GL, unlike WavetableEditorOverlay
 //  ----------------------------------------
@@ -322,6 +327,18 @@ namespace osui
             return t.removeFromRight (kTitleH).reduced (3);
         }
 
+        // The AUTO button, carved out of the band only *after* the three discs,
+        // which is what keeps them where they were: a rectangle taken from the
+        // right does not know what comes off next, so - / + / x keep the exact
+        // pixels they had and a probe already aiming at the plus button still
+        // lands on the plus button.
+        juce::Rectangle<int> autoMapRect() const
+        {
+            auto t = titleBand();
+            t.removeFromRight (kTitleH * 3);
+            return t.removeFromRight (kAutoMapW).reduced (3);
+        }
+
         // A zone's block on the map: low_key..high_key inclusive, as pixel
         // columns. Shared by paint and the map's hit test, so a block drawn at
         // one place is the block a click lands in.
@@ -473,6 +490,20 @@ namespace osui
                     line += "  blk=" + juce::String (frame.getX() + juce::roundToInt (b.getX()))
                           + ":" + juce::String (juce::roundToInt (b.getWidth()));
                 }
+
+                //  The title band's AUTO button, so a probe can press it the way it
+                //  presses a cell or a strip handle - by the rectangle the painter
+                //  used, rather than by measuring it out of a screenshot. `autoon`
+                //  travels with it because the enabled state is a decision this file
+                //  makes (zonesAreEven) and nothing about a picture reveals it: a
+                //  dimmed word and a lit one are the same pixels to a reader that
+                //  does not already know the difference.
+                const auto am = autoMapRect();
+                line += "  automap=" + juce::String (frame.getX() + am.getX())
+                      + "," + juce::String (frame.getY() + am.getY())
+                      + "," + juce::String (am.getWidth())
+                      + "," + juce::String (am.getHeight())
+                      + "  autoon=" + juce::String (zonesAreEven() ? 0 : 1);
             }
             else
             {
@@ -517,18 +548,127 @@ namespace osui
                     break;          // the engine refused
             }
 
-            const int have = s->zoneCount();
-            for (int i = 0; i < have; ++i)
-            {
-                const int lo = (128 * i) / have;
-                const int hi = (128 * (i + 1)) / have - 1;
-                s->setZoneRange (i, lo, hi);
-                s->setZoneRoot (i, juce::jlimit (0, kMidiMax, (lo + hi) / 2));
-            }
+            //  The layout itself is layOutZonesEvenly(), which the AUTO button
+            //  also uses: a seed and a press of AUTO are the same intention
+            //  ("cover the keyboard evenly"), and a second loop computing it
+            //  would be a second place to change the day the rule moves.
+            layOutZonesEvenly();
 
             s->selectZone (0);
             resync (true);
             publish ("seed");
+        }
+
+        // ------------------------------------------------------------------
+        //  AUTO: the even layout, defined once
+        // ------------------------------------------------------------------
+        //  Ranges are contiguous and equal to within a key, and each root is the
+        //  key its own range is centred on. Nothing is *locked* there: the ranges
+        //  stay free to drag anywhere afterwards, and root is not constrained to
+        //  its range at all - the engine never looks at the two together
+        //  (`zone_root` at sample_source.cpp:719 feeds the transpose and nothing
+        //  else), so a root outside its zone's range simply transposes by that
+        //  root. That decoupling is the point (docs/SAMPLER_ZONE_PLAN.md 6, 10);
+        //  AUTO only supplies the starting point.
+        //
+        //  Three callers need this arithmetic - the seed, the button, and the
+        //  button's own enabled state - which is exactly why it is one function
+        //  and not three copies of the same division.
+        static void evenSpan (int i, int have, int& lo, int& hi, int& root)
+        {
+            lo   = ((kMidiMax + 1) * i) / have;
+            hi   = ((kMidiMax + 1) * (i + 1)) / have - 1;
+
+            //  The one case where "the centre of the range" is the wrong answer
+            //  is the case where there is one range: (0 + 127) / 2 is 63, so
+            //  auto-mapping a one-zone table would transpose the sample three
+            //  semitones - and a button whose only visible effect on a fresh
+            //  table is to detune it is not one anybody presses twice. 60 is
+            //  middle C, the engine's own default root, and what section 1 of
+            //  docs/SAMPLER_ZONE_PLAN.md says the default zone carries, so this
+            //  is the same table rather than a second opinion about it.
+            root = (have == 1) ? kMidiCentre : (lo + hi) / 2;
+        }
+
+        //  True when every row already sits where evenSpan() would put it. This
+        //  is the AUTO button's enabled state, and it is why pressing AUTO on a
+        //  freshly seeded table writes nothing rather than rewriting a couple of
+        //  hundred identical numbers.
+        bool zonesAreEven() const
+        {
+            if (table_.empty())
+                return true;             // no table, nothing to lay out
+
+            for (int i = 0; i < table_.count(); ++i)
+            {
+                int lo = 0, hi = 0, root = 0;
+                evenSpan (i, table_.count(), lo, hi, root);
+
+                const auto& r = table_.rows[(size_t) i];
+                if (r.lowKey != lo || r.highKey != hi || r.root != root)
+                    return false;
+            }
+            return true;
+        }
+
+        //  Writes the layout, and answers whether it had to. It does not resync:
+        //  its callers publish different things ("seed", "automap") over the same
+        //  sync, and a resync in here would give the seed a second one for
+        //  nothing.
+        bool layOutZonesEvenly()
+        {
+            auto* s = proc_.engine().getSample();
+            if (s == nullptr)
+                return false;
+
+            const int have = s->zoneCount();
+            if (have <= 0)
+                return false;
+
+            //  Compared against the snapshot rather than written blindly: each of
+            //  these setters clones the bank and bumps the bank version, so a
+            //  second press on an even table would bump it 2n times and wake the
+            //  zone bar, the sample page and whatever watches the bank, for a
+            //  table that did not change. resync() refreshes the snapshot after
+            //  every edit, so it holds the engine's own numbers - and a table
+            //  that has not been synced yet reads as "changed", which is the
+            //  safe direction to be wrong in.
+            const bool known = (table_.count() == have);
+
+            bool wrote = false;
+            for (int i = 0; i < have; ++i)
+            {
+                int lo = 0, hi = 0, root = 0;
+                evenSpan (i, have, lo, hi, root);
+
+                if (known)
+                {
+                    const auto& r = table_.rows[(size_t) i];
+                    if (r.lowKey == lo && r.highKey == hi && r.root == root)
+                        continue;
+                }
+
+                s->setZoneRange (i, lo, hi);
+                s->setZoneRoot (i, root);
+                wrote = true;
+            }
+            return wrote;
+        }
+
+        void autoMap()
+        {
+            if (! layOutZonesEvenly())
+            {
+                //  A refusal is published for the same reason removeSelectedZone
+                //  publishes "remove-refused": "I pressed it and nothing moved"
+                //  is otherwise indistinguishable from a dead button - in the log
+                //  and on screen alike.
+                publish ("automap-refused");
+                return;
+            }
+
+            resync (true);
+            publish ("automap");
         }
 
         // ------------------------------------------------------------------
@@ -678,6 +818,7 @@ namespace osui
                 if (closeRect().contains (p))      { if (onClose) onClose(); return; }
                 if (plusRect().contains (p))       { addZone(); return; }
                 if (minusRect().contains (p))      { removeSelectedZone(); return; }
+                if (autoMapRect().contains (p))    { autoMap(); return; }
                 return;
             }
 
@@ -989,6 +1130,16 @@ namespace osui
         static constexpr int kPitch     = kRowH + kStripH;
         static constexpr int kHeadH     = 16;
         static constexpr int kMidiMax   = 127;
+        // Middle C, and the engine's own default root (kMidiTrackCenter). Named
+        // here because the even layout needs it: a single zone's range centre is
+        // 63, and auto-mapping a one-zone table onto 63 would drop the sample
+        // three semitones - see evenSpan().
+        static constexpr int kMidiCentre = 60;
+
+        // The AUTO button is the one title-bar button that is not a square: it
+        // carries a word, because the action has no glyph. Wide enough for five
+        // characters at the 10pt the band uses.
+        static constexpr int kAutoMapW  = 50;
         static constexpr float kEdgePx  = 7.0f;   // how close to an edge counts as it
         // The up/down arrows in a number cell, and the width they own. A cell
         // narrower than this plus a couple of digits has no room for both, and
@@ -2186,11 +2337,22 @@ namespace osui
             g.setFont (labelFont (10.0f));
             g.drawText (juce::String (table_.count()) + (table_.count() == 1 ? " zone" : " zones")
                             + "   ESC / x closes",
-                        band.withTrimmedRight (kTitleH * 3), juce::Justification::centred, false);
+                        band.withTrimmedRight (kTitleH * 3 + kAutoMapW),
+                        juce::Justification::centred, false);
 
             paintRoundButton (g, closeRect(), "x", true);
             paintRoundButton (g, plusRect(), "+", table_.count() < vital::Sample::kMaxZones);
             paintRoundButton (g, minusRect(), "-", table_.count() > 1);
+
+            //  AUTO is the one button in this band that carries a word, because
+            //  "lay every zone's range and root out evenly over the keyboard" has
+            //  no glyph. - / + are a size and x is a close; everybody already
+            //  knows those.
+            //
+            //  Disabled exactly when it would change nothing, which is the state
+            //  it is in on a freshly seeded table. A button that looks pressable
+            //  and then does nothing is the failure this project keeps re-learning.
+            paintRoundButton (g, autoMapRect(), "AUTO", ! zonesAreEven());
 
             g.setColour (kBorder.withAlpha (0.55f));
             g.fillRect (band.getX(), band.getBottom() - 1, band.getWidth(), 1);
@@ -2201,13 +2363,29 @@ namespace osui
         {
             const auto rf = r.toFloat();
 
-            // A disc, because that is what a button is everywhere else in this
-            // UI - the panel switchers, the dock lamps, the sample page's own
-            // round controls. The flat branch keeps the old rounded square, so a
-            // skin that does not ask for neu draws exactly what it drew before.
-            if (neu::on())
+            //  A disc, because that is what a button is everywhere else in this
+            //  UI - the panel switchers, the dock lamps, the sample page's own
+            //  round controls. The flat branch keeps the old rounded square, so a
+            //  skin that does not ask for neu draws exactly what it drew before.
+            //
+            //  A stadium instead when the rectangle is wider than it is tall,
+            //  which is what a *word* needs: "AUTO" in a 20px disc would be four
+            //  letters in a two-pixel font. One step out from a disc is a capsule,
+            //  so the band's buttons stay one family rather than two shapes with
+            //  no rule between them.
+            const bool wide = rf.getWidth() > rf.getHeight() * 1.25f;
+            const float capsule = rf.getHeight() * 0.5f;
+
+            if (neu::on() && ! wide)
             {
                 neu::raisedDisc (g, rf, kWidgetBg);
+            }
+            else if (wide)
+            {
+                g.setColour (kWidgetBg);
+                g.fillRoundedRectangle (rf, capsule);
+                g.setColour (kBorder.withAlpha (0.6f));
+                g.drawRoundedRectangle (rf.reduced (0.5f), capsule, 1.0f);
             }
             else
             {
@@ -2218,10 +2396,13 @@ namespace osui
             }
 
             g.setColour (kAccentOsc.base.withAlpha (enabled ? 0.55f : 0.18f));
-            g.drawEllipse (rf.reduced (0.5f), 1.0f);
+            if (wide)
+                g.drawRoundedRectangle (rf.reduced (0.5f), capsule, 1.0f);
+            else
+                g.drawEllipse (rf.reduced (0.5f), 1.0f);
 
             g.setColour (enabled ? kHeadingText : kOffText);
-            g.setFont (labelFont (13.0f));
+            g.setFont (labelFont (wide ? 10.0f : 13.0f));
             g.drawText (glyph, r, juce::Justification::centred, false);
         }
 

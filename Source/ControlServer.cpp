@@ -544,6 +544,7 @@ juce::String ControlServer::reply (Json b, const Json& envelope) const
 //   handleLibrary     the four on-disk sample libraries
 //   handleGenerate    generate, settings
 //   handleNote        note, watch
+//   handlePattern     pattern (the piano roll's notes: get / set / clear / load / export)
 //   handleDiagnostics diagnostics (plan / collect / open)
 //
 // A handler returns an empty string when the request is not one of its own, so
@@ -590,6 +591,10 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     // state: it neither pushes watch events nor depends on who is asking.
     if (auto r = handleDiagnostics (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleNote       (request, client, envelope); r.isNotEmpty()) return r;
+    // `pattern` is claimed by no other family (its cmd is not one of theirs), so
+    // its position is free; it sits here because that is where the piano roll
+    // sits in the router's own list above.
+    if (auto r = handlePattern    (request, envelope); r.isNotEmpty()) return r;
 
     return fail ("unknown cmd: " + juce::String (cmd));
 }

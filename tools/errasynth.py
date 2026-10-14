@@ -149,6 +149,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("allnotesoff", parents=[common], help="panic")
 
+    p = sub.add_parser("pattern", parents=[common],
+                       help="the piano roll's note pattern: get / set / clear / load / export")
+    p.add_argument("action", nargs="?", default="get",
+                   choices=["get", "set", "clear", "load", "export"],
+                   help="get reads it (default); set replaces it; clear empties it; "
+                        "load puts back a string get returned; export writes a .mid")
+    p.add_argument("--length", type=int, help="for set: pattern length in steps, 1-32 (default 16)")
+    p.add_argument("--swing", type=float, help="for set: 0 = straight, up to 1 = off-beats a half step late")
+    p.add_argument("--notes", metavar="JSON",
+                   help='for set: a JSON array - [[step,pitch,velocity,length], ...] or '
+                        '[{"step":0,"pitch":36,"velocity":1.0,"length":4}, ...]')
+    p.add_argument("--data", help="for load: the serialised pattern `get` returned")
+
     p = sub.add_parser("diagnostics", parents=[common],
                        help="plan, write or open the plugin's diagnostics bundle")
     p.add_argument("action", nargs="?", default="plan", choices=["plan", "collect", "open"],
@@ -388,6 +401,42 @@ def main(argv=None) -> int:
         elif args.command == "allnotesoff":
             r = client.all_notes_off()
             emit(r, args.human, "all notes off")
+
+        elif args.command == "pattern":
+            if args.action == "get":
+                r = client.pattern_get()
+                emit(r, args.human, "pattern: %d note(s), %d steps, swing %.0f%%"
+                     % (r["count"], r["length"], r["swing"] * 100.0))
+
+            elif args.action == "clear":
+                r = client.pattern_clear()
+                emit(r, args.human, "pattern cleared")
+
+            elif args.action == "export":
+                r = client.pattern_export()
+                emit(r, args.human, "wrote %s (%s bytes)" % (r["file"], r["bytes"]))
+
+            elif args.action == "load":
+                if not args.data:
+                    print(json.dumps({"ok": False, "error": "load needs --data"}))
+                    return 2
+                r = client.pattern_load(args.data)
+                emit(r, args.human, "pattern loaded: %d note(s)" % r["count"])
+
+            else:                                   # set
+                notes = None
+                if args.notes:
+                    try:
+                        notes = json.loads(args.notes)
+                    except json.JSONDecodeError as e:
+                        print(json.dumps({"ok": False, "error": "bad --notes JSON: %s" % e}))
+                        return 2
+                    if not isinstance(notes, list):
+                        print(json.dumps({"ok": False, "error": "--notes must be a JSON array"}))
+                        return 2
+                r = client.pattern_set(notes=notes, length=args.length, swing=args.swing)
+                emit(r, args.human, "pattern set: %d note(s), %d steps, swing %.0f%%"
+                     % (r["count"], r["length"], r["swing"] * 100.0))
 
         elif args.command == "watch":
             for event in client.watch(args.seconds, args.hz, args.prefix):
