@@ -401,6 +401,20 @@ namespace osui
 
     inline void PresetBrowserPage::syncFromEngine()
     {
+        //  The scan is owed until it is paid, and visibilityChanged() is not
+        //  enough on its own to notice that it is owed. It fires when *this*
+        //  component's visibility changes - which covers a tab switch - but a
+        //  page opened before the window is on screen (ERRA_SYNTH_TAB selects
+        //  the tab during construction) sees isShowing() false at that moment
+        //  and is never called again, because what changed afterwards was an
+        //  ancestor's visibility, not this page's. Without the poll below the
+        //  page sits on "opening the library..." for ever.
+        //
+        //  A bool per tick, and the same guard visibilityChanged() uses, so the
+        //  two can never disagree about whether a scan is owed.
+        if (stale_ && isShowing())
+            rescan();
+
         const auto now = proc_.engine().getPresetName();
         if (now == loadedName_)
             return;
