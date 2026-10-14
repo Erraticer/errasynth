@@ -2837,3 +2837,98 @@ y 那一项改成**与波轴同一条规则**（各自 x 乘 `sin(vertical)`）�
   ⇒ **7.2G → 6.0G**。85 个干净历史包**没动**（正式发布，等 erra 定要不要清）。
 - ⚠ 批量删除 >50 个对象会被安全阀拦（`SAFE_DELETE_BULK_CONFIRM_REQUIRED`，
   `scope: turn` = 按**本轮累计**），需显式确认。
+
+## ★★ 2026-10-15 FX 的 mix：详情带那个旋钮去掉，卡面那条 bar 学会显示调制范围
+
+erra 的原话：「我们现在 fx 不是有 mix 旋钮吗，感觉这个旋钮没必要，因为已经有可以
+直接调制的地方了，就是上方小模块那里的 mix 条，是不是可以把旋钮去掉，然后可以在
+那个横条拖拽自动化，以及调制量可以是一个横条显示的」。分两步走：**A 去旋钮**
+（`d5a528e`）、**B 让 bar 显示调制范围**（`4e56e4b`）。
+
+### 先纠正诉求里的一个前提
+
+「可以在那个横条拖拽」**不是要新增的能力**：bar 早就能拖（改值）、双击（回默认）、
+右键（调制的重定向 / 断开），而且它**已经是调制拖放目标**（`FxMixBar` 继承
+`ModDropTarget`）。真正缺的是第三点 —— 它**不显示调制**：只有一条单向填充（左=干、
+满=湿）说明当前值，有没有东西在驱动它、能摆到哪，条上没有任何表示。
+
+### A：9 个 pedal 的 layout 去掉 mix（`d5a528e`）
+
+同一个参数本来有两个 UI：卡面那条 bar + 详情带里的一个旋钮。详情带是窄的那个 ——
+一组一个参数就占掉**一整列**网格，而相邻八个控件只能挤在剩下的列里。
+
+| pedal | 改前 cells/cols | 改后 | 动了哪一组 |
+|---|---|---|---|
+| CHOR | 11 / 7 | **10 / 6** | 少一整组 `MIX` |
+| REV | 13 / 7 | **12 / 6** | 少一整组 `MIX` |
+| DIST | 7 / 4 | **6 / 3** | 少一整组 `MIX` |
+| FLAN | 8 / 5 | **7 / 4** | 少一整组 `MIX` |
+| PHAS | 9 / 6 | **8 / 5** | 少一整组 `MIX` |
+| DELAY | 12 / 7 | **11 / 7** | `STYLE / MIX` → `STYLE`（2→1 个参数仍是 1 列）|
+| SHIFT | 11 / 6 | **10 / 6** | `OUTPUT` 只剩 `level`（同上）|
+| F.FX | 14 / 7 | **13 / 7** | `OUTPUT` 只剩 `drive`（同上）|
+| COMP | 19 / 11 | **18 / 11** | `GLOBAL` 4→3（`ceil(3/2)` 与 `ceil(4/2)` 同为 2 列）|
+| EQ | 12 / 6 | 12 / 6 | **没有 mix 参数**，不动（固定 100% 那条）|
+| **合计** | **116 / 66** | **107 / 61** | |
+
+★ 判据是**先写死的预测值**，再拿探针实测对账：**10/10 逐格命中**（含"哪几个 pedal
+的列数不该动"）。`cols` 只掉了 5 个 —— 因为 `columnsFor(n) = ceil(n/2)`，**1 个和 2 个
+参数同样占 1 列**，所以 DELAY / SHIFT / F.FX / COMP 少了控件但列数不变，拨盘宽度不动。
+掉列的那 5 个则拨盘变宽、图也拿到更多宽度（DIST 的图 586→686、FLAN 486→586）。
+
+### ⚠★ 认领账本是从 layout 生成的 —— 删 layout 必须自己补
+
+`ErraSynthEditor.cpp` 用 `fxpedals::claimedParams()` 收「本页声称了哪些参数」，好让
+SETUP 的 MORE 兜底页**不再重复提供一个**。它原来**完全由 layout 生成** ⇒ layout 不再
+列 mix 之后，那个参数就掉出账本，MORE 页会**多出 9 个重复旋钮**（参数可达性没变，只是
+账本漏了）。⇒ 在 `claimedParams()` 里补 `if (spec.mix != nullptr) out.push_back (spec.mix);`。
+
+**★ 连带：离线工具出现了第四种盲区。** `tools/param_coverage.py` 只读
+`PanelLayouts.h` 与 `ErraSynthEditor.cpp`，**看不见一张表里的名字**（`pedalSpecs()` 的
+`spec.mix`）⇒ 不加处理它会把这 9 个报成 MORE。按该工具自己既有的行文体例加了
+`pedal_face_claim()` + 一段 "A FOURTH BLIND SPOT" 说明。
+
+| 判据 | 结果 |
+|---|---|
+| 离线 `python tools/param_coverage.py` | `named by layouts 515` · `DRAWN IN 'MORE' 22` · 22 条全是 compressor(1)/filter(13)/sub(8) —— **与台账 :132 记的基线逐字一致** |
+| **这条判据能失败吗**（把读取的行数期望改成 11 复验）| `named 515 → 506`（正好是那 9 个）且打出 `fxpedals::pedalSpecs: read 10 rows, expected 11 …` 警告 ⇒ **不是空判据** |
+| 详情带实测（`_ws/_fx_band_probe.py`，读 app 自己发布的 `detail … cells/cols/view`）| 见上表，10/10 命中 |
+
+### B：bar 把调制范围画出来（`4e56e4b`，+137 行）
+
+- 连接**来源与拨盘完全同一个**：`proc_.modulationLinks()` 按 `destination` 过滤，再过
+  `moddrag::makeModRing(颜色, 锚点, 量, 双极, 旁通)`。锚点用 `anchor01()`（**base 位置**）
+  —— 跟着当前值画的带会追着调制器跑。
+- **画在轨道下方那条空白里**，不压在填充上（槽是值、带是范围，两者不互相遮）。这跟
+  拨盘的取法一致：拨盘把连接画在旋钮的 **collar** 里，也就是值不占用的那条环带。
+- 三种状态沿用拨盘的措辞：**旁通**降饱和不隐藏、**拖动中的预览**更淡（`hasIncoming()`
+  ⇒ 把调制源拖到 bar 上能看见它会落在哪）。最多 **3 条 lane**，与 collar 上限同一个数。
+- 读连接放在 value 变化的**早退之前**：LFO 停在扫程顶端时值不动，那正是带是这条 bar 上
+  唯一在变的东西的时候。
+- 新增 `mixbar` 轨迹行（矩形 + value/base + 每条带的 from/to/颜色）—— 判据要能**瞄到**
+  bar，也要能**读到**范围，而不是只看图。
+
+| 判据（`_ws/_fx_mixbar_probe.py`，`mod connect` 直接建连接，不靠拖拽落地）| 结果 |
+|---|---|
+| **没有调制时**：A 版 vs B 版同一块 bar 裁图 | **逐像素相同**（CHOR/REV/DIST/F.FX 四个全 `identical`）⇒ 十个 card 一个都没被牵连 |
+| **有调制时**：LFO 1 → mix 量 0.50 | 带像素 **0 → 252 / 253 / 122 / 122**；带宽度与范围成正比（50% 范围 ≈252px、25% 范围 ≈122px）|
+| 轨迹行 | `mixbar  chorus_dry_wet  … mods 1  band 0.2500 0.7500 2F9CB8`（`2F9CB8` = LFO 那一族的水色）|
+| `scripts/_acceptance.py` | `PASS (3/3) controls=850 engineParams=872 version=0.4.0` |
+
+★ **做法上的可取之处**：一个"只在有东西驱动时才画"的可视增量，正确判据是**两面的** ——
+**关掉它时逐像素不变**（证明没牵连别的），**打开它时出现**（证明真的画了）。只测后者会
+漏掉"顺手改了十个 card"这类副作用。
+
+### 交付
+
+- `d5a528e`（`PanelLayouts.h` + `FxPedals.h` + `tools/param_coverage.py` + `guides/CONTEXT.md`，+77/−14）
+  · `4e56e4b`（`FxPedals.h`，+137）
+- 构建戳 = HEAD；三目标 `exit=0` / `errorC=0` / `errorLNK=0`
+- A：`sync-build.sh` → `all destinations match`（main @ `d5a528e`），包
+  `releases/ErraSynth_v0.4.0_d5a528e_2026-10-15`（无 `_dirty`），三目的地 md5 全 = `61d605e10514`
+- B：同样同步 + 打包 `releases/ErraSynth_v0.4.0_4e56e4b_2026-10-15`（无 `_dirty`），
+  三目的地 md5 全 = `abc0ffd8cacf`
+- 探针：`_ws/_fx_band_probe.py`（详情带 cells/cols）
+  · `_ws/_fx_mixbar_probe.py`（bar 的调制带，含几何兜底 ⇒ 新旧两版都能裁同一块）
+- 证据图：`_ws/shots_fx/band/{before,after}_sheet.png` + `ab_band_A.png`
+  · `_ws/shots_fx/mixbar/ab_mixbar_B.png`
