@@ -1720,27 +1720,40 @@ namespace osui
             // exactly two axes and folds both into x, which is why the sheet
             // comes out as a wide parallelogram rather than a tall one:
             //   wave_range_  -> the waveform runs left to right across the box
-            //   frame_range_ -> successive frames are displaced BACK to the
+            //   frame_range_ -> successive frames are displaced back to the
             //                   right, so the stack recedes sideways
-            // The two `2 * ... * cos` terms in setDimensionValues() are NOT the
-            // wave and frame ranges for this path - upstream feeds them to
-            // loadWaveData(), which is a different projection. Using them here
-            // is what made the stack 186% of the box height and run off the
-            // bottom. The angle between wave and frame is what reads as depth,
-            // so only these two are needed.
+            //
+            //  The frame axis runs the way the rest of the column runs. Frame 0
+            //  is the front of the stack and sits at the left, later frames
+            //  recede to the right, so a drag to the right moves the highlight
+            //  to the right. It used to run the other way round - frames to the
+            //  left - which is what made the picture disagree with the frame bar
+            //  on the column's floor: the bar's handle travels left to right
+            //  with the frame number, so dragging it right moved the highlight
+            //  left, and the two controls on the same column pointed opposite
+            //  ways. A mirrored frame axis is the smallest change that puts them
+            //  back in agreement, and it is the direction Vital draws.
             const float horizontal = 1.132f, vertical = -0.28f;
             const float drawWidth = 0.728f, waveHeight = 0.083f;
             const float waveRangeX  = std::cos (horizontal) * drawWidth;
-            const float frameRangeX = -std::sin (horizontal) * drawWidth;
+            const float frameRangeX = std::sin (horizontal) * drawWidth;
             const float waveRangeY  = waveRangeX * std::sin (vertical);
-            const float frameRangeY = -frameRangeX * std::sin (vertical);
+            const float frameRangeY = frameRangeX * std::sin (vertical);
 
-            // start_ centres the whole sheared sheet. frame_range_x is negative,
-            // so the sheet runs from startX + frameRangeX (leftmost, the last
-            // frame) across to startX + waveRangeX (rightmost). Taking
-            // 0.5 * (1 - wave - frame) of the *signed* sum is what puts that
-            // union at 0.016 .. 0.984, i.e. exactly the box with a hair of
-            // margin - the numbers speak for themselves, no extra slide needed.
+            //  Each axis takes its own y as its own x times sin(vertical); the
+            //  angle between the two axes is what reads as depth, and that is
+            //  the whole of the projection. setDimensionValues()'s `2 * ... *
+            //  cos` y-terms are not usable with these two angles: the names here
+            //  are swapped relative to Vital's (this `horizontal` is its
+            //  `vertical_angle_`), and in that pairing they put the sheet at
+            //  186% of the box height and run it off the bottom.
+
+            // start_ centres the whole sheared sheet. Both ranges are positive,
+            // so the sheet runs from startX (frame 0's left edge) across to
+            // startX + frameRangeX + waveRangeX. Taking 0.5 * (1 - wave - frame)
+            // of the *signed* sum is what puts that union at 0.016 .. 0.984,
+            // i.e. exactly the box with a hair of margin - the numbers speak for
+            // themselves, no extra slide needed.
             const float startX = 0.5f * (1.0f - waveRangeX - frameRangeX);
             const float startY = 0.5f * (1.0f - waveRangeY - frameRangeY);
 
