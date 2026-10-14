@@ -249,6 +249,18 @@ namespace frosted
 //  what it cost on one line, and, when opened, the arguments the model sent and
 //  what came back, on a frosted panel. The model's sentences are the answer; the
 //  card is the receipt.
+// One switch for every animation on this page.
+//
+// A test that wants the settled state and a machine that cannot spare the frame
+// want the same thing, so there is one answer rather than a flag per effect.
+// Read once: the environment does not change under a running process, and a
+// std::getenv reached from a paint would be a lock taken in a paint.
+inline bool animationsOff()
+{
+    static const bool off = std::getenv ("ERRA_SYNTH_NO_ANIM") != nullptr;
+    return off;
+}
+
 class AiLog : public juce::Component,
               private juce::Timer
 {
@@ -491,6 +503,13 @@ private:
     // here that is worth any of it.
     static constexpr double kExpandMs = 150.0;
 
+    // How long a message takes to arrive, and how far it travels on the way.
+    // Shorter than the drawer on purpose: a card opening is the user asking for
+    // something and waiting for it, while a reply has usually been read before
+    // an animation of the same length would have finished.
+    static constexpr double kAppearMs = 120.0;
+    static constexpr float  kAppearRise = 8.0f;
+
     // The running mark's breath. Driven off the clock rather than by an
     // animator - one timer for the log while a tool is in flight, the same shape
     // ThinkingDots already uses below, instead of one vblank callback per card.
@@ -519,6 +538,17 @@ private:
             if (const char* s = std::getenv ("ERRA_SYNTH_AI_EXPAND_MS"))
                 return juce::jmax (1.0, juce::String (s).getDoubleValue());
             return kExpandMs;
+        }();
+        return ms;
+    }
+
+    static double appearMs()
+    {
+        static const double ms = []
+        {
+            if (const char* s = std::getenv ("ERRA_SYNTH_AI_APPEAR_MS"))
+                return juce::jmax (1.0, juce::String (s).getDoubleValue());
+            return kAppearMs;
         }();
         return ms;
     }
@@ -585,6 +615,13 @@ private:
         // together is what makes it read as a single gesture.
         float expandT = 0.0f;
         std::optional<juce::Animator> expand_;
+
+        // How far this message has faded in: 0 the moment it is added, 1 once
+        // it has settled. Only the rows that are a message get one - a step line
+        // is a receipt, and arriving is not something a receipt does.
+        float appearT = 1.0f;
+        std::optional<juce::Animator> appear_;
+
         AiLog* owner = nullptr;
 
         // The frosted panel, and the geometry it was built for. Built on demand
@@ -597,9 +634,13 @@ private:
             // The updater's completion callback holds a shared reference to the
             // animation, so an animator outlives its row unless it is taken back
             // here - and it would then keep calling a value-changed lambda whose
-            // `this` is gone. Unregistering drops that reference first.
+            // `this` is gone. Unregistering drops that reference first. Both
+            // slots, because a row can die mid-arrival as easily as mid-open.
             if (owner != nullptr)
+            {
                 owner->forgetAnimations (expand_);
+                owner->forgetAnimations (appear_);
+            }
         }
 
         bool isCard() const { return kind == Kind::step && toolName.isNotEmpty(); }
@@ -862,6 +903,21 @@ private:
 
         void paint (juce::Graphics& g) override
         {
+            // The arrival, drawn rather than laid out.
+            //
+            // Moving the row's own bounds would change the log's height and make
+            // everything under it jump, so the eight pixels live in the paint and
+            // the geometry never hears about them. One value drives both the
+            // offset and the alpha, which is why they read as one arrival rather
+            // than as two effects that happen to run together.
+            juce::Graphics::ScopedSaveState savedState (g);
+            if (appearT < 0.999f)
+            {
+                g.setOpacity (appearT);
+                g.addTransform (juce::AffineTransform::translation (
+                    0.0f, (1.0f - appearT) * kAppearRise));
+            }
+
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             const auto r = getLocalBounds();
             const auto head = r.withHeight (headH);
@@ -1101,6 +1157,37 @@ private:
                                      }));
         }
 
+        // A message arrives rather than appearing. Started by addRow, which is
+        // also where it is decided which rows get one.
+        void animateAppear()
+        {
+            // One line per arrival rather than one per frame: the value walk is
+            // what a test would have to screenshot to see, and a trace that
+            // writes a line every vblank turns a debug log into a wall.
+            moddrag::trace ("appear      start  ms " + juce::String (appearMs(), 1)
+                            + "   owner " + juce::String (owner != nullptr ? 1 : 0)
+                            + "   off " + juce::String (animationsOff() ? 1 : 0));
+
+            if (owner == nullptr || animationsOff())
+            {
+                appearT = 1.0f;
+                return;
+            }
+
+            appearT = 0.0f;
+            repaint();
+
+            owner->runAnimation (appear_,
+                                 juce::ValueAnimatorBuilder{}
+                                     .withDurationMs (appearMs())
+                                     .withEasing (juce::Easings::createEaseOut())
+                                     .withValueChangedCallback ([this] (float v)
+                                     {
+                                         appearT = v;
+                                         repaint();
+                                     }));
+        }
+
         juce::Colour stateColour() const
         {
             if (failed)  return kDanger;
@@ -1190,6 +1277,13 @@ private:
         raw->onGeometryChanged = [this] { layout(); stickToBottom(); };
         canvas_.addAndMakeVisible (*raw);
         rows_.push_back (std::move (row));
+
+        // A message arrives; a step line just appears. A tool call can be three
+        // of them a second, and an arrival each time would leave the transcript
+        // permanently moving at the edge of the eye.
+        if (raw->isBubble())
+            raw->animateAppear();
+
         layout();
         stickToBottom();
         syncBreath();
@@ -1742,6 +1836,17 @@ public:
         test_.setButtonText (on ? "..." : "TEST");
     }
 
+    // What the picked entry calls itself, for the folded line to print. Id 1 is
+    // the "custom" label rather than a connection, so it answers "custom" -
+    // which is what a hand-typed address is, and what the box says too.
+    juce::String selectedLabel() const
+    {
+        const int i = box_.getSelectedId() - 2;
+        if (i < 0 || i >= (int) entries_.size())
+            return "custom";
+        return entries_[(size_t) i].label;
+    }
+
     void resized() override
     {
         auto r = getLocalBounds();
@@ -1797,9 +1902,140 @@ private:
     bool syncing_ = false;
 };
 
+// The line a folded connection block shows, as a surface rather than a sentence.
+//
+// It used to be a Label reading "chat: https://api.deepseek.com     audio: off"
+// - the summary of a form, printed in the form's own voice. What a folded block
+// owes the eye is a *state*: which service this page talks to, where it lives,
+// and where to click to change it. So this is drawn rather than typed - a state
+// dot, the name of the picked service, its address in a quieter voice, the
+// audio service after the chat one, and an EDIT affordance on the right.
+//
+// The whole row is the click target. EDIT is forty pixels of text and the row
+// is what the click is about - the same reading as a card that opens from
+// anywhere on its header.
+class ConnSummary : public juce::Component
+{
+public:
+    std::function<void()> onClick;
+
+    void set (const juce::String& chatName, const juce::String& chatUrl,
+              const juce::String& soundName, const juce::String& soundUrl)
+    {
+        if (chatName == chatName_ && chatUrl == chatUrl_
+            && soundName == soundName_ && soundUrl == soundUrl_)
+            return;
+
+        chatName_ = chatName;
+        chatUrl_ = chatUrl;
+        soundName_ = soundName;
+        soundUrl_ = soundUrl;
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+
+        const auto bounds = getLocalBounds();
+        if (bounds.isEmpty())
+            return;
+
+        // A shallow raise, not the full-depth one a floating hint gets: this is
+        // a strip in the page's own column, and the depth is what says "on the
+        // page" rather than "over it". Hover deepens it, which is the only
+        // thing on this row that moves.
+        const auto surface = bounds.toFloat().reduced (0.0f, 1.5f);
+        const juce::Colour fill = kCardBg.withAlpha (hover ? 0.9f : 0.5f);
+
+        if (neu::on())
+            neu::raised (g, surface, 4.0f, fill, hover ? 0.8f : 0.5f);
+        else
+        {
+            g.setColour (fill);
+            g.fillRoundedRectangle (surface, 4.0f);
+            g.setColour (kBorder.withAlpha (hover ? 0.5f : 0.3f));
+            g.drawRoundedRectangle (surface.reduced (0.5f), 4.0f, 1.0f);
+        }
+
+        auto row = bounds.reduced (8, 0);
+
+        // The dot is the only coloured thing here, and it is coloured by whether
+        // there is a chat address at all. An address that is filled in is the
+        // normal case and has nothing to announce; "nothing configured" is the
+        // one thing the folded line exists to report.
+        const bool configured = chatUrl_.isNotEmpty();
+        auto dot = row.removeFromLeft (17).withSizeKeepingCentre (8, 8);
+        g.setColour (configured ? kAccentVoice.base : kOffText.withAlpha (0.4f));
+        g.fillEllipse (dot.toFloat());
+
+        // EDIT first, then the audio half, then the chat half. Reserving from
+        // the right in that order is what makes a long address shorten instead
+        // of pushing the affordance off the row - and the chat service, which
+        // is what this page is for, is the last of the three to give way.
+        g.setFont (labelFont (11.0f));
+        g.setColour (kBodyText.withAlpha (hover ? 0.95f : 0.5f));
+        g.drawText ("EDIT", row.removeFromRight (42), juce::Justification::centredRight, false);
+        row.removeFromRight (12);
+
+        if (soundUrl_.isNotEmpty())
+        {
+            g.setFont (labelFont (11.5f));
+            // U+00B7, spelled as bytes for the reason every non-ASCII literal in
+            // Source/ui/ is: a const char* is read one byte per code point here.
+            const juce::String text = "sound "
+                                      + juce::String::fromUTF8 ("\xC2\xB7 ") + soundName_;
+            const int w = juce::jmin (row.getWidth() / 2,
+                                      (int) std::ceil (g.getCurrentFont().getStringWidthFloat (text)) + 2);
+            if (w > 24)
+            {
+                g.setColour (kOffText);
+                g.drawText (text, row.removeFromRight (w), juce::Justification::centredRight, true);
+                row.removeFromRight (14);
+            }
+        }
+
+        // The name at full size and bold: it is the answer to "what am I talking
+        // to", which is the question a folded line exists to answer.
+        g.setFont (valueFont (12.5f));
+        const juce::String name = chatName_.isEmpty() ? juce::String ("not set") : chatName_;
+        const int nameW = juce::jmin (row.getWidth(),
+                                      (int) std::ceil (g.getCurrentFont().getStringWidthFloat (name)) + 4);
+        g.setColour (configured ? kHeadingText : kOffText);
+        g.drawText (name, row.removeFromLeft (nameW), juce::Justification::centredLeft, false);
+        row.removeFromLeft (10);
+
+        g.setFont (labelFont (11.5f));
+        g.setColour (kOffText.withAlpha (0.92f));
+        g.drawText (chatUrl_.isEmpty() ? juce::String ("no address yet") : chatUrl_,
+                    row, juce::Justification::centredLeft, true);
+    }
+
+    void mouseEnter (const juce::MouseEvent&) override
+    {
+        if (! hover) { hover = true; repaint(); }
+    }
+
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        if (hover) { hover = false; repaint(); }
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (onClick != nullptr && getLocalBounds().contains (e.getPosition()))
+            onClick();
+    }
+
+private:
+    juce::String chatName_, chatUrl_, soundName_, soundUrl_;
+    bool hover = false;
+};
+
 class AiPage : public juce::Component,
                private juce::Thread,
-               private juce::Timer
+               private juce::Timer,
+               private juce::ComponentListener
 {
 public:
     AiPage (ErraSynthAudioProcessor& processorIn, ControlServer& serverIn)
@@ -1865,21 +2101,48 @@ public:
         settingsFold_.setClickingTogglesState (true);
         settingsFold_.setToggleState (UiSettings::get().aiSettingsOpen(),
                                       juce::dontSendNotification);
-        settingsFold_.onClick = [this]
-        {
-            const bool open = settingsFold_.getToggleState();
-            UiSettings::get().setAiSettingsOpen (open);
-            applySettingsFold (open);
-        };
+        settingsFold_.onClick = [this] { setSettingsOpen (settingsFold_.getToggleState()); };
         // The stored preference is applied once, at the end of this constructor
         // - not here, because the rows it hides have not been added yet. See
         // the note down there.
 
+        // The folded line is a click target of its own as well as the caret's,
+        // so the same gesture opens the block from either state. A 20px triangle
+        // is a thing to aim at and the row is what the click is about.
         addChildComponent (summary_);
-        summary_.setFont (labelFont (12.0f));
-        ostheme::skinColour (summary_, juce::Label::textColourId, kOffText);
-        summary_.setJustificationType (juce::Justification::centredLeft);
-        summary_.setInterceptsMouseClicks (false, false);
+        summary_.onClick = [this] { setSettingsOpen (! settingsOpen_); };
+
+        // Group headers and field labels. Labels rather than text painted out of
+        // resized()'s own arithmetic: a second copy of the geometry kept in the
+        // painter is a copy that drifts away from the layout.
+        chatGroup_.setText ("CHAT", juce::dontSendNotification);
+        soundGroup_.setText ("SOUND", juce::dontSendNotification);
+        for (auto* group : { &chatGroup_, &soundGroup_ })
+        {
+            addAndMakeVisible (*group);
+            group->setFont (labelFont (11.0f));
+            ostheme::skinColour (*group, juce::Label::textColourId, kAccentVoice.base, 0.9f);
+            group->setJustificationType (juce::Justification::centredLeft);
+            group->setInterceptsMouseClicks (false, false);
+        }
+
+        // Lower case on purpose: these name the field they sit next to, and a
+        // label that shouts competes with the group header above it.
+        urlLbl_.setText ("url", juce::dontSendNotification);
+        modelLbl_.setText ("model", juce::dontSendNotification);
+        keyLbl_.setText ("key", juce::dontSendNotification);
+        genUrlLbl_.setText ("url", juce::dontSendNotification);
+        genModelLbl_.setText ("model", juce::dontSendNotification);
+        genKeyLbl_.setText ("key", juce::dontSendNotification);
+        for (auto* field : { &urlLbl_, &modelLbl_, &keyLbl_,
+                             &genUrlLbl_, &genModelLbl_, &genKeyLbl_ })
+        {
+            addAndMakeVisible (*field);
+            field->setFont (labelFont (11.5f));
+            ostheme::skinColour (*field, juce::Label::textColourId, kOffText);
+            field->setJustificationType (juce::Justification::centredRight);
+            field->setInterceptsMouseClicks (false, false);
+        }
 
         // ---- the connections, above the fields they fill in ----
         //
@@ -2045,7 +2308,10 @@ public:
         refreshGenConnections();
 
         addAndMakeVisible (genSecondsLabel_);
-        genSecondsLabel_.setText ("cap s", juce::dontSendNotification);
+        // "cap", not "cap s": the label now sits in a row of labels, and the
+        // unit belongs in the field's tooltip. What it is for has not changed -
+        // it is what stops "8" being read as a port or a version.
+        genSecondsLabel_.setText ("cap", juce::dontSendNotification);
         genSecondsLabel_.setFont (labelFont (11.5f));
         ostheme::skinColour (genSecondsLabel_, juce::Label::textColourId, kOffText);
         genSecondsLabel_.setJustificationType (juce::Justification::centredRight);
@@ -2155,7 +2421,23 @@ public:
         // showing and its note printed over the summary. Applying the stored
         // state here - after the last add, before the timer - is what makes
         // "folded" survive a restart.
-        applySettingsFold (UiSettings::get().aiSettingsOpen());
+        //
+        // A page that has never been pointed anywhere opens regardless of the
+        // stored state, because a folded line can report a configured service
+        // and cannot fill one in. That is the one case the fold is not an
+        // improvement on, and it is a case this is the only place that can see.
+        const bool neverConfigured = endpointEditor_.getText().trim().isEmpty()
+                                     && genEndpointEditor_.getText().trim().isEmpty();
+        const int forced = forcedFold();
+        const bool wantOpen = forced >= 0 ? forced == 1
+                                         : (neverConfigured || UiSettings::get().aiSettingsOpen());
+
+        // A page that comes up folded does not animate into it - the same rule
+        // the cards keep, that a thing born in a state has no earlier state to
+        // come from. Setting foldT_ here is what makes the call below a jump
+        // rather than a slide the user watches on every launch.
+        foldT_ = wantOpen ? 1.0f : 0.0f;
+        applySettingsFold (wantOpen);
 
         startTimerHz (15);
     }
@@ -2179,6 +2461,14 @@ public:
         //      on a question nobody can answer any more.
         //   3. only then wait.
         ERRA_TRACE ("  ~AiPage enter");
+
+        // Detach from the window before anything else. A listener left on a
+        // component that outlives this one is a dangling pointer the moment
+        // this returns, and the destructor is the last chance to ask for
+        // removal - the window is what outlives a page.
+        if (auto* top = tracedTop_.getComponent())
+            top->removeComponentListener (this);
+
         genBridge_->cancel();
         ERRA_TRACE ("  ~AiPage generation bridge cancelled");
         chatProvider_.abort();      // in case a stop never came
@@ -2270,24 +2560,119 @@ public:
     // The summary line replaces them because a folded strip that says nothing
     // would leave the user unable to tell a configured page from an empty one
     // without unfolding it.
+    // The fold has one entry point because it has two targets: the caret and the
+    // folded line both toggle it, and each has to leave the other agreeing. The
+    // caret owns the toggle state - it is what the caret is painted from - so it
+    // is set here rather than in two click handlers that could drift apart.
+    void setSettingsOpen (bool open)
+    {
+        settingsFold_.setToggleState (open, juce::dontSendNotification);
+        UiSettings::get().setAiSettingsOpen (open);
+        applySettingsFold (open);
+    }
+
+    // Which state the block comes up in, for a test that cannot reach it by
+    // hand: settings.json can hold either value, and the never-configured rule
+    // overrides both. -1 means "decide it the normal way". Display only, the
+    // contract ERRA_SYNTH_TAB and ERRA_SYNTH_AI_SEND already keep - a state you
+    // cannot reliably reach by hand is a state you should be able to ask for.
+    static int forcedFold()
+    {
+        static const int want = []
+        {
+            const char* s = std::getenv ("ERRA_SYNTH_AI_FOLD");
+            if (s == nullptr)
+                return -1;
+            return juce::String (s).equalsIgnoreCase ("open") ? 1 : 0;
+        }();
+        return want;
+    }
+
+    // How long the fold takes. The same 150ms the card drawer uses, because the
+    // two are the same gesture - a block under something else getting out of its
+    // way - and two different durations for one gesture is what makes an
+    // interface feel assembled rather than designed.
+    static double foldMs()
+    {
+        static const double ms = []
+        {
+            if (const char* s = std::getenv ("ERRA_SYNTH_AI_FOLD_MS"))
+                return juce::jmax (1.0, juce::String (s).getDoubleValue());
+            return 150.0;                 // AiLog::kExpandMs, which is private to it
+        }();
+        return ms;
+    }
+
+    // The two helpers AiLog has, for the same two reasons: one updater, and
+    // every animator taken back out of it when it finishes. An updater keeps a
+    // finished animator registered and calls update() on it every vblank for as
+    // long as it is there - which is once per fold the user has ever opened.
+    void runAnimation (std::optional<juce::Animator>& slot, juce::ValueAnimatorBuilder builder)
+    {
+        forgetAnimations (slot);
+
+        slot = builder.build();
+        slot->start();
+
+        // The completion callback takes a strong reference on purpose: the
+        // updater stores only a weak one, so without it the animator could be
+        // collected while the updater is still iterating.
+        animUpdater_.addAnimator (*slot, [this, anim = *slot] { animUpdater_.removeAnimator (anim); });
+    }
+
+    void forgetAnimations (std::optional<juce::Animator>& slot)
+    {
+        if (slot.has_value())
+        {
+            animUpdater_.removeAnimator (*slot);
+            slot.reset();
+        }
+    }
+
+    // Opening and closing from wherever the fold currently is, so a click during
+    // the other direction reverses from the halfway point instead of snapping to
+    // the end and then starting - which is what a fixed-duration animation
+    // restarted from a stale value does.
+    //
+    // Without an animation this is a jump, and that is the whole difference:
+    // ERRA_SYNTH_NO_ANIM and a fold with nowhere to go (already there) both land
+    // in the same branch.
+    void animateFoldTo (float target)
+    {
+        if (animationsOff() || juce::approximatelyEqual (foldT_, target))
+        {
+            foldT_ = target;
+            resized();
+            repaint();
+            return;
+        }
+
+        const float from = foldT_;
+
+        runAnimation (foldAnim_,
+                      juce::ValueAnimatorBuilder{}
+                          .withDurationMs (foldMs())
+                          .withEasing (juce::Easings::createEaseOut())
+                          .withValueChangedCallback ([this, from, target] (float v)
+                          {
+                              foldT_ = from + (target - from) * v;
+                              resized();
+                          }));
+    }
+
     void applySettingsFold (bool open)
     {
         settingsOpen_ = open;
-        // Everything the two connection rows are made of, not just the fields:
-        // the dropdown, its SAVE/TEST pair and its note line are that same
-        // block, and a fold that left them behind printed the note on top of
-        // the summary sent to replace it - two sentences in one line, one of
-        // them also 196px of a dropdown with nothing under it. Spelled as one
-        // array of Component pointers rather than a braced list: these are
-        // several different subclasses, and MSVC cannot deduce a common element
-        // type from a list that mixes TextEditors with Labels and a ComboBox.
-        juce::Component* rows[] = { &presets_, &endpointEditor_, &modelEditor_, &keyEditor_,
-                                    &genBox_, &genEndpointEditor_, &genModelEditor_,
-                                    &genKeyEditor_, &genSeconds_, &genSecondsLabel_,
-                                    &notesLabel_, &notesOpen_, &notesClear_ };
-        for (auto* c : rows)
-            c->setVisible (open);
 
+        // Nothing is hidden here any more.
+        //
+        // The rows the fold covers are sized to nothing by resized() instead,
+        // and that is on purpose: it is the same code path the animation runs
+        // on. A setVisible would be correct at the two ends of the slide and
+        // wrong on every frame in between - a block half way open would be
+        // drawn in full while its rows were still collapsing. A row with no
+        // height cannot be painted or clicked, which is the whole of what the
+        // hiding was for.
         refreshSummary();
         refreshHint();
 
@@ -2299,8 +2684,7 @@ public:
         if (! open)
             hint_.setVisible (false);
 
-        resized();
-        repaint();
+        animateFoldTo (open ? 1.0f : 0.0f);
     }
 
     // The fold's published rectangle, written from resized() rather than from
@@ -2310,31 +2694,89 @@ public:
     // resized() runs once the layout is real and again on every fold, so this
     // is both the first correct reading and the one that follows a click.
     //
-    // Composed through the page's own screen position instead of calling
-    // getScreenBounds() on the caret: a page that is not the selected tab has
-    // no peer of its own, and the accessor then falls back to local bounds -
-    // which is a rectangle in the top-left of the window, the one place the
-    // caret certainly is not. Every other trace in this file publishes absolute
-    // screen coordinates, so this one has to as well.
+    // Two rectangles, because the screen one goes stale the moment the window
+    // moves: a move does not run resized(), so the line keeps saying where the
+    // caret *was*. `local` is the one a test should aim with - it is relative to
+    // the page, and the page's own screen position is something the test can
+    // measure after the window has stopped moving. Measured: aiming with
+    // `screen` clicked the title bar and the fold never opened.
+    //
+    // Where the disclosure caret is, published so a test can aim at the thing
+    // the user aims at.
+    //
+    // The rectangle is asked of the component - the caret's own screen bounds -
+    // rather than composed here from the page's position plus the caret's
+    // offset. Composing it was a second copy of the layout, and it is what made
+    // two probe runs miss: the line read "screen 85 339   window 9 93" for a
+    // caret that was at client 22 140 by the time anything was clicked. Both
+    // numbers were correct when written and both were useless a moment later.
+    //
+    // Two things were wrong, and the second is the one that matters:
+    //
+    //   - the two rectangles were in different coordinate systems, which is one
+    //     more thing to get right than the job needs. Screen bounds is the one a
+    //     click wants, because SetCursorPos takes screen pixels.
+    //
+    //   - geometry was only published from resized(), and neither the launch
+    //     nor a window move runs it again - so the page went on describing the
+    //     layout it had *before* the window got its real size, and then before
+    //     the window was moved by keep_on_screen. Nudging the size to force a
+    //     layout pass did not help either, because a window with size
+    //     constraints ignores the request. followWindow() is what closes this.
+    //
+    // What is published is therefore the caret, the page it belongs to, and the
+    // fold's state - and the staleness is answered by publishing again rather
+    // than by publishing more.
+    //
+    // The page's own rectangle is on the line because a run builds more than one
+    // of these: the trace showed a page that had attached to a 128x128 component
+    // named ErraSynth while the window being photographed was 1593x1093, and a
+    // bare "the caret is here" reads exactly the same from either. With the page
+    // on the line, a test picks the caret inside the window it is looking at.
     void traceFold()
     {
-        if (! isShowing())
+        // Asked before the rectangle is composed, not inside the call: this now
+        // runs on every move the window makes, and building a string per frame
+        // of a drag is work the trace being off should not cost.
+        if (! moddrag::traceEnabled() || ! isShowing())
             return;
 
-        const auto here = getScreenBounds();
-        const auto box = settingsFold_.getBounds();
-        const juce::Rectangle<int> screen (here.getX() + box.getX(),
-                                           here.getY() + box.getY(),
-                                           box.getWidth(), box.getHeight());
-        moddrag::trace ("aifold      screen " + screen.toString()
+        moddrag::trace ("aifold      page " + getScreenBounds().toString()
+                        + "   screen " + settingsFold_.getScreenBounds().toString()
                         + "   open " + juce::String (settingsOpen_ ? 1 : 0));
     }
 
-    // Pull the summary line from the fields. Called on every edit as well as on
-    // a fold, so unfolding after a change never shows the previous state.
+    // The picked audio service's own short name.
+    //
+    // The dropdown's text carries a "  (saved)" suffix, which belongs in a list
+    // being chosen from rather than on a status line being read at a glance - so
+    // the name is looked up in the same records the box was built from, not
+    // copied out of the box.
+    juce::String genSelectedLabel() const
+    {
+        const auto url = genEndpointEditor_.getText().trim();
+        if (url.isEmpty())
+            return {};
+
+        for (const auto& c : UiSettings::get().genConnections())
+            if (c.baseUrl == url)
+                return c.label;
+
+        return "custom";
+    }
+
+    // Pull the folded line's content from the live fields, so a fold after an
+    // edit never shows the state before it.
+    //
+    // The [dialect] tag used to be printed on this line, and it is still not
+    // here: which dialect an address is read as is only ever a finding when the
+    // address is not OpenAI-compatible, and an unrecognised one is exactly the
+    // OpenAI-compatible fallback rather than a surprise. The picked entry's own
+    // name is what the line answers with, which is what the dropdown says too.
     void refreshSummary()
     {
-        summary_.setText (settingsSummary(), juce::dontSendNotification);
+        summary_.set (presets_.selectedLabel(), endpointEditor_.getText().trim(),
+                      genSelectedLabel(), genEndpointEditor_.getText().trim());
     }
 
     // Show the first-run explanation when, and only when, it still applies.
@@ -2742,26 +3184,6 @@ public:
         ostheme::skinColour (send_, juce::TextButton::textColourOnId,  kHeadingText);
     }
 
-    // One line that survives the fold: which chat model and which audio model
-    // are pointed at. Built from the live fields, so it cannot disagree with
-    // them, and built to a fixed shape so its length does not shift the layout.
-    juce::String settingsSummary() const
-    {
-        const juce::String chat = endpointEditor_.getText().trim();
-        const juce::String gen = genEndpointEditor_.getText().trim();
-
-        // The [dialect] tag used to follow the address here. It went with the
-        // badge: which dialect an address is read as is only ever a finding
-        // when the address is not OpenAI-compatible, and an unrecognised one
-        // is exactly the OpenAI-compatible fallback rather than a surprise. The
-        // dropdown names what was picked, which is what the line is for.
-        juce::String s = "chat: ";
-        s << (chat.isEmpty() ? juce::String ("not set") : chat);
-        s << "     audio: ";
-        s << (gen.isEmpty() ? juce::String ("off") : gen);
-        return s;
-    }
-
     // Late enough that the page has a peer and a real screen position, and
     // early enough that a test launching with ERRA_SYNTH_TAB=AI sees the caret
     // without having to poke the window first. resized() alone is not enough:
@@ -2770,69 +3192,191 @@ public:
     void parentHierarchyChanged() override
     {
         juce::Component::parentHierarchyChanged();
+        followWindow();
         traceFold();
+    }
+
+    // Keep the published caret rectangle true across a window move.
+    //
+    // A move runs moved() on the window and nothing at all on its descendants -
+    // measured in juce_Component.cpp's sendMovedResizedMessages, which notifies
+    // children only when the *size* changed. So a page that published geometry
+    // from resized() alone went on claiming the caret was where it had been,
+    // and a probe that aimed with the stale rectangle clicked the tab strip:
+    // the run published "screen 85 339" for a caret whose client position was
+    // 22 140 in a window that had since moved to (115,370).
+    //
+    // A listener is the smallest thing that closes this: no timer, no polling,
+    // and it fires on exactly the event resized() does not see. The alternative
+    // - having the probe nudge the window to force a layout pass - does not
+    // work when the window has size constraints, which is how this was found.
+    void componentMovedOrResized (juce::Component& moved, bool wasMoved, bool wasResized) override
+    {
+        // Compared against the page's own top-level rather than asking the
+        // component whether it is one: this JUCE has no isTopLevelComponent(),
+        // and the question worth asking is narrower anyway - did the frame this
+        // page sits in move, not is that component a frame.
+        if (&moved != tracedTop_.getComponent())
+            return;
+
+        // Two lines of diagnosis rather than one line of hope. Whether the page
+        // ever attached to the window, and whether the callback arrives, are
+        // exactly the two things that cannot be told apart from "the geometry
+        // is still stale" - and the cost of finding out was three build-and-run
+        // cycles. Cheap, and only when the trace is on.
+        moddrag::trace ("aimoved     moved " + juce::String (wasMoved ? 1 : 0)
+                        + " resized " + juce::String (wasResized ? 1 : 0));
+
+        traceFold();
+    }
+
+    // Point the listener at whichever component is currently on top, and at no
+    // other. addComponentListener asserts on a duplicate, and parentHierarchyChanged
+    // can run more than once as the page is moved between windows, so the
+    // previous target has to be let go of explicitly.
+    void followWindow()
+    {
+        auto* top = getTopLevelComponent();
+
+        if (top == tracedTop_.getComponent())
+            return;
+
+        if (auto* previous = tracedTop_.getComponent())
+            previous->removeComponentListener (this);
+
+        tracedTop_ = top;
+
+        if (top != nullptr)
+            top->addComponentListener (this);
+
+        // What it attached to, in the two numbers that tell a window from an
+        // intermediate container. A page that registered on something that is
+        // not the window never hears about the window moving, and the symptom
+        // is identical to a callback that never fires.
+        moddrag::trace ("aifollow    top " + juce::String (top != nullptr ? 1 : 0)
+                        + " size " + juce::String (top != nullptr ? top->getWidth() : 0)
+                        + "x" + juce::String (top != nullptr ? top->getHeight() : 0)
+                        + " name " + (top != nullptr ? top->getName() : juce::String ("-")));
     }
 
     void resized() override
     {
         auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX);
 
-        // The disclosure sits at the very left of the first row, and the two
-        // rows to its right. When folded the first row shrinks to a strip and
-        // the second row is not reserved at all, so the log gets the room back.
-        const int foldW = 20;
-        const int rowH = 24;
+        // The block is six rows tall open and one folded, and foldT_ decides
+        // which: 0 folded, 1 open. Every row the fold covers is sized by it, so
+        // opening is the content sliding out from under the caret rather than
+        // one layout replacing another - and the same arithmetic serves the
+        // settled state and every frame of the animation between.
+        //
+        // It used to be four rows: a dropdown above two rows of six unlabelled
+        // boxes, which read as one form printed twice rather than as two
+        // services. The two extra rows buy a header per service and a label per
+        // field; what pays for them is the fold, which is where the page now
+        // starts.
+        const float t = foldT_;
 
-        // The connection list and the explanation belong to the connection
-        // block, so they appear and disappear with it - a list on its own, with
-        // no fields under it, would be a control that visibly does nothing.
-        if (settingsOpen_)
+        const int foldW = 20;      // the disclosure's own column
+        const int rowH = 24;
+        const int headH = 18;      // a group header, when the block is open
+
+        // Where the fields start: under the caret, so a group header and the
+        // rows it names share one left edge.
+        const int indent = foldW + osui::metrics::kGap;
+
+        // The first-run hint belongs to the fields it explains, so it is
+        // measured before anything is placed - it decides how much the log gets
+        // back, and that has to be known before the log is handed its rectangle.
+        const int hintH = ConnectionHint::heightFor (
+            osai::firstRunHintFor (endpointEditor_.getText().trim().toStdString(),
+                                   modelEditor_.getText().trim().toStdString(),
+                                   keyEditor_.getText().toStdString()));
+
+        // A row, or a gap, that the fold covers: its full size when open and
+        // nothing at all when closed. Rounded per row rather than accumulated,
+        // so a row can never be a pixel taller than the animation says it is.
+        auto openRow = [&r, t] (int baseH)
         {
-            auto presetRow = r.removeFromTop (rowH);
-            presetRow.removeFromLeft (foldW + 4);
+            return r.removeFromTop (juce::jmax (0, (int) std::lround ((float) baseH * t)));
+        };
+        auto openGap = [&r, t] (int baseH)
+        {
+            r.removeFromTop (juce::jmax (0, (int) std::lround ((float) baseH * t)));
+        };
+
+        // Row one carries the caret either way, so the fold itself never moves:
+        // what changes is whether the state line or the block's first header
+        // sits beside it. They cross-fade rather than swap, and each is legible
+        // only while the other is not - a half-open block with the state line
+        // written across it would be two readings of the same row.
+        auto head = r.removeFromTop (rowH);
+        settingsFold_.setBounds (head.removeFromLeft (foldW));
+
+        auto beside = head;
+        beside.removeFromLeft (osui::metrics::kGap);
+        summary_.setBounds (beside);
+        chatGroup_.setBounds (beside);
+
+        // The state line waits until the block is more than half gone before it
+        // starts to appear, for the reason above.
+        const float summaryAlpha = juce::jlimit (0.0f, 1.0f, (1.0f - t) * 2.0f - 1.0f);
+        summary_.setAlpha (summaryAlpha);
+        summary_.setVisible (summaryAlpha > 0.01f);
+
+        chatGroup_.setAlpha (t);
+        soundGroup_.setAlpha (t);
+
+        {
+            // CHAT: the service picker, then the three fields under it. The
+            // dropdown, its note and the SAVE/TEST pair are one component
+            // because they are the group's own actions rather than the page's.
+            auto presetRow = openRow (rowH);
+            presetRow.removeFromLeft (indent);
             presets_.setBounds (presetRow);
 
-            // The hint is exactly as tall as its own text and is absent once
-            // there is an endpoint, so the log reclaims its height afterwards.
-            const int hintH = ConnectionHint::heightFor (
-                osai::firstRunHintFor (endpointEditor_.getText().trim().toStdString(),
-                                       modelEditor_.getText().trim().toStdString(),
-                                       keyEditor_.getText().toStdString()));
-            if (hintH > 0)
-            {
-                r.removeFromTop (osui::metrics::kGap);
-                auto hintArea = r.removeFromTop (hintH);
-                hintArea.removeFromLeft (foldW + 4);
-                hint_.setBounds (hintArea);
-            }
+            auto urlRow = openRow (rowH);
+            urlRow.removeFromLeft (indent);
+
+            // Right to left, then left to right for what is left over - which is
+            // what puts each label *before* the box it names. Taking a label out
+            // of the right hand edge after its box would print "url" to the right
+            // of the address, where it reads as the name of the next field.
+            //
+            // Each label comes off the row before its box does, so a field pays
+            // for its own label instead of all three paying for one shared slice
+            // - which is how a shared slice ends up too narrow for the label and
+            // too wide for the box.
+            keyEditor_.setBounds (urlRow.removeFromRight (160));
+            urlRow.removeFromRight (4);
+            keyLbl_.setBounds (urlRow.removeFromRight (26));
+            urlRow.removeFromRight (osui::metrics::kGapRow);
+            modelEditor_.setBounds (urlRow.removeFromRight (180));
+            urlRow.removeFromRight (4);
+            modelLbl_.setBounds (urlRow.removeFromRight (38));
+            urlRow.removeFromRight (osui::metrics::kGapRow);
+            urlLbl_.setBounds (urlRow.removeFromLeft (20));
+            urlRow.removeFromLeft (4);
+            endpointEditor_.setBounds (urlRow);
         }
 
-        if (! settingsOpen_)
+        if (hintH > 0)
         {
-            auto strip = r.removeFromTop (rowH);
-            settingsFold_.setBounds (strip.removeFromLeft (foldW));
-            summary_.setBounds (strip);
-            summary_.setVisible (true);
+            openGap (osui::metrics::kGap);
+            auto hintArea = openRow (hintH);
+            hintArea.removeFromLeft (indent);
+            hint_.setBounds (hintArea);
         }
-        else
+
+        openGap (osui::metrics::kGapChip);
         {
-            summary_.setVisible (false);
+            auto soundHead = openRow (headH);
+            soundHead.removeFromLeft (indent);
+            soundGroup_.setBounds (soundHead);
+        }
 
-            // Two connection rows: the chat model on top, the sound-generation
-            // model under it. Keeping them on separate rows rather than one long
-            // row of six boxes makes it obvious they are two different services -
-            // which is the whole point of them being separate fields.
-            auto settings = r.removeFromTop (rowH);
-            settingsFold_.setBounds (settings.removeFromLeft (foldW));
-            settings.removeFromLeft (osui::metrics::kGap);
-            keyEditor_.setBounds (settings.removeFromRight (160));
-            modelEditor_.setBounds (settings.removeFromRight (180));
-            settings.removeFromRight (osui::metrics::kGapRow);
-            endpointEditor_.setBounds (settings);
-
-            r.removeFromTop (osui::metrics::kGapChip);
-            auto genRow = r.removeFromTop (rowH);
-            genRow.removeFromLeft (foldW + 4);      // clear of the disclosure
+        {
+            auto genRow = openRow (rowH);
+            genRow.removeFromLeft (indent);
             // The dropdown leads the row at the same fixed width the chat row's
             // has, so the two are flush on the left and neither widens with the
             // number of entries. What it costs the address field is about a
@@ -2841,24 +3385,32 @@ public:
             // it still fits twice over.
             genBox_.setBounds (genRow.removeFromLeft (juce::jmin (196, genRow.getWidth())));
             genRow.removeFromLeft (osui::metrics::kGapRow);
-            // The cap field is a number, so it gets a number's width and sits where
-            // the key does above; the label in front of it is what stops "8" from
-            // being read as a port or a version.
+            // The cap field is a number, so it gets a number's width and sits
+            // where the key does above; the label in front of it is what stops
+            // "8" from being read as a port or a version.
             genSeconds_.setBounds (genRow.removeFromRight (44));
-            genSecondsLabel_.setBounds (genRow.removeFromRight (38));
+            genSecondsLabel_.setBounds (genRow.removeFromRight (34));
             genRow.removeFromRight (osui::metrics::kGap);
             genKeyEditor_.setBounds (genRow.removeFromRight (160));
-            genModelEditor_.setBounds (genRow.removeFromRight (180));
+            genRow.removeFromRight (4);
+            genKeyLbl_.setBounds (genRow.removeFromRight (26));
             genRow.removeFromRight (osui::metrics::kGapRow);
+            genModelEditor_.setBounds (genRow.removeFromRight (180));
+            genRow.removeFromRight (4);
+            genModelLbl_.setBounds (genRow.removeFromRight (38));
+            genRow.removeFromRight (osui::metrics::kGapRow);
+            genUrlLbl_.setBounds (genRow.removeFromLeft (20));
+            genRow.removeFromLeft (4);
             genEndpointEditor_.setBounds (genRow);
+        }
 
-            // The notes row, indented to the same left edge as the fields above
-            // it. It belongs to the same block because it is configured in the
-            // same breath - the file is where the model is pointed, and pointing
-            // it somewhere else is the same kind of decision as the address is.
-            r.removeFromTop (osui::metrics::kGapChip);
-            auto notesRow = r.removeFromTop (rowH);
-            notesRow.removeFromLeft (foldW + 4);
+        openGap (osui::metrics::kGapChip);
+        {
+            // The notes row is configured in the same breath as the address:
+            // the file is where the model is pointed, and pointing it somewhere
+            // else is the same kind of decision as the address is.
+            auto notesRow = openRow (rowH);
+            notesRow.removeFromLeft (indent);
             notesClear_.setBounds (notesRow.removeFromRight (64));
             notesRow.removeFromRight (osui::metrics::kGapRow);
             notesOpen_.setBounds (notesRow.removeFromRight (64));
@@ -4660,8 +5212,36 @@ private:
     // The disclosure for the connection rows and the line shown in their place
     // when they are folded away.
     FoldCaret settingsFold_;
-    juce::Label summary_;
+    ConnSummary summary_;
+
+    // One label per box, plus one per group. A box with no label is a box you
+    // have to remember, and six of them in two identical rows was exactly that:
+    // the fields were told apart by their width and nothing else.
+    juce::Label chatGroup_, soundGroup_;
+    juce::Label urlLbl_, modelLbl_, keyLbl_;
+    juce::Label genUrlLbl_, genModelLbl_, genKeyLbl_;
+
     bool settingsOpen_ = true;
+
+    // How far open the block is: 0 folded, 1 open. A float rather than the bool
+    // beside it because the fold is animated, and every row it hides is sized by
+    // this one number - which is what makes the open the content sliding out
+    // from under the caret, instead of one layout replacing another.
+    // settingsOpen_ stays the target, and the thing the caret is painted from.
+    float foldT_ = 1.0f;
+
+    // The fold's animator, through an updater of its own. A second updater is
+    // not a second timer: VBlankAnimatorUpdater shares one vblank monitor
+    // between all of them, so the cost is one more pass over an empty list on
+    // the frames where nothing is moving.
+    juce::VBlankAnimatorUpdater animUpdater_ { this };
+    std::optional<juce::Animator> foldAnim_;
+
+    // The component this page publishes geometry against, which is the window
+    // it is currently inside. SafePointer rather than a raw pointer: the window
+    // is not this page's to keep alive, and a listener that outlived its
+    // target would be a dangling this.
+    juce::Component::SafePointer<juce::Component> tracedTop_;
 
     juce::TextEditor endpointEditor_, modelEditor_, keyEditor_;
 

@@ -244,10 +244,12 @@ namespace osui
             aiShowProcess_ = on; save();
         }
 
-        // Whether the AI page's two connection rows are unfolded. Open by
-        // default, because a first run has fields to fill in - and remembered
-        // afterwards, because once they are filled there is nothing left to
-        // read there and the log is worth the room.
+        // Whether the AI page's connection block is unfolded. Folded by default
+        // now that the folded state is a line worth reading - it names the
+        // service, its address and its state, which is all the block is for
+        // until the day it needs changing. A page with no address at all still
+        // opens with the fields showing; AiPage decides that, not this, because
+        // only it can see the fields.
         bool aiSettingsOpen() const { return aiSettingsOpen_; }
         void setAiSettingsOpen (bool on)
         {
@@ -536,7 +538,7 @@ namespace osui
         std::vector<AiConnection> aiConnections_;
         std::vector<AiConnection> genConnections_;
         bool aiShowProcess_ = true;
-        bool aiSettingsOpen_ = true;
+        bool aiSettingsOpen_ = false;
 
         juce::String genEndpoint_;
         juce::String genModel_;
