@@ -426,53 +426,53 @@ namespace osui
             title_.setBounds (header.removeFromLeft (140));
             subtitle_.setBounds (header.removeFromLeft (juce::jmax (0, header.getWidth() - 180)));
             rangeBox_.setBounds (header.removeFromRight (180).withSizeKeepingCentre (180, 24));
-            body.removeFromTop (10);
+            body.removeFromTop (osui::metrics::kGapField);
 
             // footer
             auto footer = body.removeFromBottom (30);
             {
                 auto f = footer;
                 close_.setBounds (f.removeFromRight (74));
-                f.removeFromRight (6);
+                f.removeFromRight (osui::metrics::kGapRow);
                 folder_.setBounds (f.removeFromRight (106));
-                f.removeFromRight (6);
+                f.removeFromRight (osui::metrics::kGapRow);
                 revert_.setBounds (f.removeFromRight (74));
-                f.removeFromRight (6);
+                f.removeFromRight (osui::metrics::kGapRow);
                 saveAs_.setBounds (f.removeFromRight (86));
-                f.removeFromRight (6);
+                f.removeFromRight (osui::metrics::kGapRow);
                 save_.setBounds (f.removeFromRight (62));
-                f.removeFromRight (10);
+                f.removeFromRight (osui::metrics::kGapField);
                 name_.setBounds (f.removeFromRight (juce::jmin (180, f.getWidth())));
             }
             // The status line sits directly above the buttons rather than beside
             // them: "could not write ..." is a sentence, and a sentence in the
             // 60px a button row can spare is a sentence nobody reads.
             status_.setBounds (body.removeFromBottom (18));
-            body.removeFromBottom (8);
+            body.removeFromBottom (osui::metrics::kGapGroup);
 
             // side
             auto side = body.removeFromRight (364);
             selSwatch_ = side.removeFromTop (44).reduced (0, 2);
             swatchName_.setBounds (side.removeFromTop (18));
             swatchHex_.setBounds (side.removeFromTop (16));
-            side.removeFromTop (8);
+            side.removeFromTop (osui::metrics::kGapGroup);
             picker_.setBounds (side.removeFromTop (296));
-            side.removeFromTop (10);
+            side.removeFromTop (osui::metrics::kGapField);
 
             {
                 auto shapeRow = side.removeFromTop (24);
                 shape_.setBounds (shapeRow.removeFromLeft (110));
-                shapeRow.removeFromLeft (8);
+                shapeRow.removeFromLeft (osui::metrics::kGapGroup);
                 lightSwatch_.setBounds (shapeRow.removeFromLeft (28).withSizeKeepingCentre (24, 20));
-                shapeRow.removeFromLeft (6);
+                shapeRow.removeFromLeft (osui::metrics::kGapRow);
                 darkSwatch_.setBounds (shapeRow.removeFromLeft (28).withSizeKeepingCentre (24, 20));
-                shapeRow.removeFromLeft (8);
+                shapeRow.removeFromLeft (osui::metrics::kGapGroup);
                 clear_.setBounds (shapeRow);
             }
             for (auto* s : { &radius_, &shadow_, &depth_, &bias_ })
                 s->setBounds (side.removeFromTop (24).reduced (0, 1));
 
-            body.removeFromRight (12);
+            body.removeFromRight (osui::metrics::kGapSection);
 
             // the grid: three groups, each opening with a header row of its own
             cells_.clear();

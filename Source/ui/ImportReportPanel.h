@@ -343,7 +343,7 @@ namespace osui
                            list_.contentHeight());
 
             close_.setBounds (foot.removeFromRight (78).reduced (0, 4));
-            foot.removeFromRight (10);
+            foot.removeFromRight (osui::metrics::kGapField);
             flag_.setBounds (foot.reduced (0, 4));
         }
 

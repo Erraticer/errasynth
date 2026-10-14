@@ -1030,31 +1030,31 @@ namespace osui
         auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
                                            osui::metrics::kPageEdgeY);
         import_.setBounds (r.removeFromLeft (80));
-        r.removeFromLeft (8);
+        r.removeFromLeft (osui::metrics::kGapGroup);
         save_.setBounds (r.removeFromLeft (64));
-        r.removeFromLeft (8);
+        r.removeFromLeft (osui::metrics::kGapGroup);
         setup_.setBounds (r.removeFromLeft (64));
-        r.removeFromLeft (12);
+        r.removeFromLeft (osui::metrics::kGapSection);
         // From the right end: the control port, then the report. Neither has
         // moved - the preset arrows used to come out of this end too and now
         // belong with the name, which is the only layout change here.
         port_.setBounds (r.removeFromRight (112));
-        r.removeFromRight (10);
+        r.removeFromRight (osui::metrics::kGapField);
         report_.setBounds (r.removeFromRight (74));
-        r.removeFromRight (10);
+        r.removeFromRight (osui::metrics::kGapField);
         // The mascot switch takes the right end of what is left, and the status
         // text keeps a floor of its own. This strip is the widest slack in the
         // bar, so it is the only place a new button fits without taking width
         // off the preset name.
         mascot_.setBounds (r.removeFromRight (juce::jmin (64, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromRight (6);
+        r.removeFromRight (osui::metrics::kGapRow);
         // SIZE sits to the left of MASCOT, in the same slack: this strip is the
         // only place in the bar with width to give that is not the preset name,
         // and the status text it comes out of is empty on a normal launch. 76
         // is the widest step's own text ("SIZE 200%") plus the button's padding,
         // so the label never shrinks to a scale the button does not know.
         size_.setBounds (r.removeFromRight (juce::jmin (76, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromRight (6);
+        r.removeFromRight (osui::metrics::kGapRow);
         // SKIN takes its width from the same slack SIZE does, and for the same
         // reason: this strip is the only place in the bar with width to give
         // that is not the preset name.
@@ -1068,7 +1068,7 @@ namespace osui
         // button reads "SKIN" and the name of the skin in force lives in its
         // tooltip - the appearance is the readout for a skin anyway.
         skin_.setBounds (r.removeFromRight (juce::jmin (60, juce::jmax (0, r.getWidth() - 80))));
-        r.removeFromRight (6);
+        r.removeFromRight (osui::metrics::kGapRow);
 
         // The preset group, left to right: step back, the name, step forward.
         // The two arrows used to come out of the right end of the bar, past the
@@ -1092,7 +1092,7 @@ namespace osui
         preset_.setBounds (presetField_);
         r.removeFromLeft (gap);
         next_.setBounds (r.removeFromLeft (arrowW));
-        r.removeFromLeft (12);
+        r.removeFromLeft (osui::metrics::kGapSection);
         status_.setBounds (r);
     }
 
@@ -1641,7 +1641,7 @@ namespace osui
 
         auto body = card_.reduced (14, 10);
         header_ = body.removeFromTop (22);
-        body.removeFromTop (6);
+        body.removeFromTop (osui::metrics::kGapRow);
         close_.setBounds (header_.removeFromRight (70).removeFromBottom (20));
 
         // The preview owns what is left of the card while it is up. One layout
@@ -1653,26 +1653,26 @@ namespace osui
             auto pane = body;
 
             bundleTitle_.setBounds (pane.removeFromTop (20));
-            pane.removeFromTop (6);
+            pane.removeFromTop (osui::metrics::kGapRow);
 
             auto buttons = pane.removeFromBottom (26);
-            pane.removeFromBottom (6);
+            pane.removeFromBottom (osui::metrics::kGapRow);
 
             auto switches = pane.removeFromBottom (24);
-            pane.removeFromBottom (6);
+            pane.removeFromBottom (osui::metrics::kGapRow);
 
             bundleSummary_.setBounds (pane.removeFromBottom (16));
-            pane.removeFromBottom (4);
+            pane.removeFromBottom (osui::metrics::kGap);
 
             planView_.setBounds (pane);
 
             bundleGo_.setBounds (buttons.removeFromRight (110));
-            buttons.removeFromRight (6);
+            buttons.removeFromRight (osui::metrics::kGapRow);
             bundleBack_.setBounds (buttons.removeFromRight (96));
 
             logCountTag_.setBounds (switches.removeFromLeft (104));
             logCount_.setBounds (switches.removeFromLeft (78));
-            switches.removeFromLeft (14);
+            switches.removeFromLeft (osui::metrics::kGapBand);
             redact_.setBounds (switches.removeFromLeft (132));
             importTrace_.setBounds (switches.removeFromLeft (116));
             instanceCards_.setBounds (switches.removeFromLeft (132));
@@ -1680,7 +1680,7 @@ namespace osui
         }
 
         auto lib = body.removeFromBottom (26);
-        body.removeFromBottom (7);
+        body.removeFromBottom (osui::metrics::kGapRowWide);
         libRuleY_ = lib.getY() - 5;
 
         // The DIAGNOSTICS block goes above the library row rather than beside
@@ -1688,7 +1688,7 @@ namespace osui
         // bug report starts from, and the two do not deserve equal billing.
         // Forty-two pixels is a 24px control row plus the status line under it.
         auto diag = body.removeFromBottom (42);
-        body.removeFromBottom (7);
+        body.removeFromBottom (osui::metrics::kGapRowWide);
         diagRuleY_ = diag.getY() - 5;
 
         // The ANALYSIS pair takes the last grid cell - the MORE catch-all
@@ -1696,7 +1696,7 @@ namespace osui
         // *before* the page measures itself, or a patch with many unplaced
         // parameters would grow a panel underneath these two.
         auto analysis = body.removeFromRight (juce::jmin (330, body.getWidth() / 3));
-        body.removeFromRight (8);
+        body.removeFromRight (osui::metrics::kGapGroup);
         auto scopeRow = analysis.removeFromTop (analysis.getHeight() / 2);
         scope_.setBounds (scopeRow.reduced (0, 2));
         spectrum_.setBounds (analysis.reduced (0, 2));
@@ -1709,16 +1709,16 @@ namespace osui
         // than the card.
         auto diagRow = diag.removeFromTop (24);
         diagTitle_.setBounds (diagRow.removeFromLeft (62));
-        diagRow.removeFromLeft (8);
+        diagRow.removeFromLeft (osui::metrics::kGapGroup);
         saveDiag_.setBounds (diagRow.removeFromRight (124));
-        diagRow.removeFromRight (6);
+        diagRow.removeFromRight (osui::metrics::kGapRow);
         openLogs_.setBounds (diagRow.removeFromRight (110));
-        diagRow.removeFromRight (6);
+        diagRow.removeFromRight (osui::metrics::kGapRow);
         logDir_.setBounds (diagRow);
         diagState_.setBounds (diag.removeFromTop (14).withTrimmedTop (2));
 
         libTitle_.setBounds (lib.removeFromLeft (62));
-        lib.removeFromLeft (8);
+        lib.removeFromLeft (osui::metrics::kGapGroup);
         // Tag 54 + gap 4 + gap 6 + verdict 74 + trailing gap 12 = 150 fixed per
         // group, and two 12px gaps between the three groups.  The verdict fits
         // "not found" and a five-digit "12345 presets"; the last editor takes
@@ -1728,11 +1728,11 @@ namespace osui
                           juce::Label& state, int w)
         {
             tag.setBounds (lib.removeFromLeft (54));
-            lib.removeFromLeft (4);
+            lib.removeFromLeft (osui::metrics::kGap);
             ed.setBounds (lib.removeFromLeft (w));
-            lib.removeFromLeft (6);
+            lib.removeFromLeft (osui::metrics::kGapRow);
             state.setBounds (lib.removeFromLeft (74));
-            lib.removeFromLeft (12);
+            lib.removeFromLeft (osui::metrics::kGapSection);
         };
         place (vitalTag_, vitalDir_, vitalState_, cellW);
         place (serumTag_, serumDir_, serumState_, cellW);

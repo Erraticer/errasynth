@@ -319,6 +319,41 @@ namespace osui
         constexpr int kPageEdgeX     = 8;
         constexpr int kPageEdgeY     = 6;
 
+        // ---- the space between things ----------------------------------------
+        //  What is left of the spacing vocabulary once the page edges are out of
+        //  it: the gap between two elements that sit in the same container. It
+        //  was 82 naked numbers spread over nine different values, decided one
+        //  site at a time - which is how two controls of the same rank ended up
+        //  6px apart in one file and 7px apart in another.
+        //
+        //  ★ These nine are a *scale*, not nine roles. The names say how far
+        //  apart, because that is the only thing that is actually true of them:
+        //  the same value does different jobs in different files (6 is "between
+        //  two buttons" in AiPage and "between two fields" in SkinDesigner).
+        //  Inventing a role name per value would read as more meaning than there
+        //  is.
+        //
+        //  ⚠ **The values are the ones the literals already had - not one has
+        //  moved.** This step buys exactly two things: nothing in Source/ decides
+        //  a gap inline any more, and "make the scale coarser" becomes "change a
+        //  few of these nine" instead of "change 130 sites". It buys no visual
+        //  change at all, so its acceptance is a pixel-for-pixel zero diff.
+        //
+        //  ⚠ **The test for whether a `removeFromXxx` is one of these**: is the
+        //  return value thrown away? `X.removeFromLeft (6);` on its own line is a
+        //  gap. `setBounds (X.removeFromLeft (80))` is that element's **width**,
+        //  and calling it a gap would make the next person change a constant and
+        //  silently re-flow a column. 98 of those exist and none is touched here.
+        constexpr int kGapHair       = 2;    // a glyph and the text it labels
+        constexpr int kGapChip       = 3;    // side-by-side chips / tabs
+        constexpr int kGap           = 4;    // two adjacent small controls
+        constexpr int kGapRow        = 6;    // the commonest: two controls, one row
+        constexpr int kGapRowWide    = 7;
+        constexpr int kGapGroup      = 8;    // between two groups
+        constexpr int kGapField      = 10;   // across a field boundary
+        constexpr int kGapSection    = 12;   // section to section
+        constexpr int kGapBand       = 14;   // two groups that far apart
+
         // ---- the height a page is built for ---------------------------------
         //  A page used to be whatever the window had left over: bar, tabs, dock
         //  and keyboard came off the top and bottom and the remainder *was* the

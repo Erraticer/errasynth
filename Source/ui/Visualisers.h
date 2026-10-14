@@ -1296,7 +1296,7 @@ namespace osui
             // never steals height from the picture.
             auto r = getLocalBounds().reduced (3);
             bar_.setBounds (r.removeFromTop (kBarH));
-            r.removeFromTop (2);
+            r.removeFromTop (osui::metrics::kGapHair);
 
             // Only reserve the caption line when there is a caption to draw.
             // A single-frame table leaves it empty, and those 11px go to the
@@ -4171,7 +4171,7 @@ namespace osui
             if (showBar)
             {
                 bar_.setBounds (r.removeFromTop (kBarHeight));
-                r.removeFromTop (2);
+                r.removeFromTop (osui::metrics::kGapHair);
             }
             if (captionVisible_ && caption_.isNotEmpty())
                 r.removeFromTop ((int) kCaptionH);
@@ -7062,7 +7062,7 @@ namespace osui
             if (topInset_ > 0)
             {
                 bar_.setBounds (r.removeFromTop (kBarH));
-                r.removeFromTop (2);
+                r.removeFromTop (osui::metrics::kGapHair);
             }
             if (captionVisible_)
                 r.removeFromTop ((int) kCaptionH);

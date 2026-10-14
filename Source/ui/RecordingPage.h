@@ -289,29 +289,29 @@ namespace osui
             auto b = bar.reduced (4, 4);
 
             rec_.setBounds (b.removeFromLeft (kRecW));
-            b.removeFromLeft (6);
+            b.removeFromLeft (osui::metrics::kGapRow);
 
             srcOut_.setBounds (b.removeFromLeft (kSrcW));
-            b.removeFromLeft (3);
+            b.removeFromLeft (osui::metrics::kGapChip);
             srcIn_.setBounds (b.removeFromLeft (kSrcW));
-            b.removeFromLeft (14);
+            b.removeFromLeft (osui::metrics::kGapBand);
 
             lim3_.setBounds (b.removeFromLeft (kLimW));
-            b.removeFromLeft (3);
+            b.removeFromLeft (osui::metrics::kGapChip);
             lim5_.setBounds (b.removeFromLeft (kLimW));
-            b.removeFromLeft (3);
+            b.removeFromLeft (osui::metrics::kGapChip);
             lim10_.setBounds (b.removeFromLeft (kLimW));
-            b.removeFromLeft (14);
+            b.removeFromLeft (osui::metrics::kGapBand);
 
             led_ = b.removeFromLeft (18).withSizeKeepingCentre (9, 9).toFloat();
-            b.removeFromLeft (2);
+            b.removeFromLeft (osui::metrics::kGapHair);
 
             // The right-hand exit is placed before the readout so the readout
             // absorbs whatever is left rather than the button being squeezed -
             // the button is the one thing on the row that must not come out
             // shorter than its own label.
             toSample_.setBounds (b.removeFromRight (kSendW));
-            b.removeFromRight (8);
+            b.removeFromRight (osui::metrics::kGapGroup);
             readout_.setBounds (b);
         }
 

@@ -1217,8 +1217,11 @@ namespace osui
 
         void resized() override
         {
-            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
-                                               osui::metrics::kPageEdgeY);
+            // Vertical stays 1, not kPageEdgeY: this column's height is fixed by
+            // the train, so a vertical inset comes straight off the picture - and
+            // the picture is the thing this page exists for. The horizontal inset
+            // is the one that was reading as "content touching the edge".
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX, 1);
 
             // The header the train owns: the name strip's line, then the strip
             // that tells you what this column is showing.
