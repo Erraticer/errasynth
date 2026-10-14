@@ -448,6 +448,24 @@ namespace osui
                 //  says so by answering -1.
                 line += "  mwin=" + juce::String (keyboard_.getLowestVisibleKey());
 
+                //  The strip's own geometry, for the same reason the map publishes
+                //  its plot: a probe that means to take hold of a row's range has to
+                //  aim at the pixel its handle is drawn on, and deriving that from
+                //  the map's block is the same arithmetic done a second time - which
+                //  is how it goes wrong the day one of the two insets moves.
+                //  `striptrack` is the x the groove spans, and `sx<i>` is row i's
+                //  two ends unclipped, so comparing an end against the track is what
+                //  says whether it has a handle at all (stripGripShown).
+                const auto stx = stripTrackX();
+                line += "  striptrack=" + juce::String (frame.getX() + stx.getStart())
+                      + ":" + juce::String (frame.getX() + stx.getEnd());
+
+                for (int i = 0; i < table_.count(); ++i)
+                    line += "  sx" + juce::String (i) + "="
+                          + juce::String (frame.getX() + juce::roundToInt (stripEdgeX (i, true)))
+                          + ":" + juce::String (frame.getX()
+                                                + juce::roundToInt (stripEdgeX (i, false)));
+
                 if (keyboard_.getWidth() > 1
                     && table_.selected >= 0 && table_.selected < table_.count())
                 {
@@ -674,6 +692,47 @@ namespace osui
 
                 selectRow (row);
 
+                //  The strip under the row is the range, as something you can take
+                //  hold of - the third view of what the map's block and the
+                //  keyboard's handle already draw, and the third place to drag it.
+                //  Asked before the cells because it is a different question about
+                //  the same row (where the range is, rather than which number is in
+                //  a cell), and the two cannot overlap: a cell is kRowH tall from
+                //  the row's top and the strip is the kStripH beneath it.
+                const auto sh = stripAt (p);
+                if (sh.part != Grab::none)
+                {
+                    // The promise the rest of the table makes: a field that is open
+                    // is written rather than dropped.
+                    closeCellEditor (true);
+
+                    grab_ = sh.part;
+                    grabZone_ = sh.zone;
+                    dragging_ = true;
+
+                    //  The ends as they were when the press landed, not as they are
+                    //  now: sliding the range is a move, and a move needs the place
+                    //  it started from. Taken here rather than read off the row
+                    //  later for the same reason ZoneRangeBar takes them here.
+                    const auto& r = table_.rows[(size_t) sh.zone];
+                    stripStartNote_ = keyAt (p.x);
+                    stripStartLow_  = r.lowKey;
+                    stripStartHigh_ = r.highKey;
+
+                    //  Which of the three the press meant, published rather than
+                    //  left to be inferred from the range afterwards: a slide and
+                    //  a resize can both leave a plausible-looking pair, and "was
+                    //  that end grabbable" is precisely the fact a check on the
+                    //  clipping rule has to read. Same reason the map publishes
+                    //  blk= instead of letting a reader measure the picture.
+                    publish (sh.part == Grab::stripWhole ? "strip-slide"
+                             : sh.part == Grab::lowEdge  ? "strip-low"
+                                                         : "strip-high");
+
+                    repaint();
+                    return;
+                }
+
                 const int col = columnAt (p);
 
                 //  A press on one of a cell's spin arrows is a one-step edit and
@@ -746,6 +805,25 @@ namespace osui
                 case Grab::rootInMap:
                     applyRootAt (p);
                     break;
+                case Grab::stripWhole:
+                {
+                    auto& r = rowRef (grabZone_);
+
+                    //  Slide, do not resize: the span is what it was when the press
+                    //  landed, so the pair stops against the keyboard's ends rather
+                    //  than one end overtaking the other. The same rule as the
+                    //  handle on the keys (ZoneRangeBar's Edge::whole), written the
+                    //  same way and for the same reason - the two are one gesture on
+                    //  two views of one range, and a gesture you have to learn twice
+                    //  is two gestures.
+                    const int span = stripStartHigh_ - stripStartLow_;
+                    const int lo = juce::jlimit (0, kMidiMax - span,
+                                                 stripStartLow_ + (keyAt (p.x) - stripStartNote_));
+                    r.lowKey = lo;
+                    r.highKey = lo + span;
+                    repaint();
+                    break;
+                }
                 default:
                     break;
             }
@@ -788,6 +866,12 @@ namespace osui
             // the three move together or not at all.
             int hRow = -1, hCol = -1, hDir = 0;
 
+            // And the strip under it, which is a second hover state for the same
+            // band: a body that slides has nothing drawn on it to say so, so the
+            // highlight and the cursor are all the promise it has.
+            Grab hStrip = Grab::none;
+            int hStripRow = -1;
+
             // Only the map's three gestures need a cursor. The keyboard band is
             // a child component and sets its own - and it is the one band whose
             // cursor is already right, because a keyboard has been a keyboard
@@ -803,23 +887,45 @@ namespace osui
                 // The table's gestures, advertised the same way: a hand over a
                 // spin arrow, an I-beam over the cells that take a number, and
                 // the plain cursor over NAME and AUDIO, which take nothing.
-                const int row = rowAt (p);
-                const int col = columnAt (p);
+                //
+                //  The strip is asked first, and it has to be: columnAt() reads
+                //  only x, so a point on the strip is inside a column's rectangle
+                //  horizontally and would otherwise be advertised as an I-beam over
+                //  a field - the cursor promising an edit the press no longer
+                //  makes. Nothing is lost by the ordering, because the two cannot
+                //  both be true: the strip is below the cell, never over it.
+                const auto sh = stripAt (p);
 
-                if (row >= 0 && isEditableColumn (col))
+                if (sh.part != Grab::none)
                 {
-                    const int dir = spinDirAt (p, row, col);
+                    //  The map's own two cursors for the map's own two facts, so
+                    //  the same gesture reads the same in both places: a resize
+                    //  cursor on an end, a crosshair on the body you can drag whole.
+                    want = (sh.part == Grab::stripWhole) ? CursorKind::cross
+                                                         : CursorKind::resize;
+                    hStrip = sh.part;
+                    hStripRow = sh.zone;
+                }
+                else
+                {
+                    const int row = rowAt (p);
+                    const int col = columnAt (p);
 
-                    if (dir != 0)
+                    if (row >= 0 && isEditableColumn (col))
                     {
-                        want = CursorKind::spin;
-                        hRow = row;
-                        hCol = col;
-                        hDir = dir;
-                    }
-                    else
-                    {
-                        want = CursorKind::caret;
+                        const int dir = spinDirAt (p, row, col);
+
+                        if (dir != 0)
+                        {
+                            want = CursorKind::spin;
+                            hRow = row;
+                            hCol = col;
+                            hDir = dir;
+                        }
+                        else
+                        {
+                            want = CursorKind::caret;
+                        }
                     }
                 }
             }
@@ -827,11 +933,14 @@ namespace osui
             //  The arrows light up where the mouse is, and only when the answer
             //  changes: the same "who is under the pointer" the cursor needs, and
             //  what makes a press on one predictable before it happens.
-            if (hRow != hoverRow_ || hCol != hoverCol_ || hDir != hoverDir_)
+            if (hRow != hoverRow_ || hCol != hoverCol_ || hDir != hoverDir_
+                || hStripRow != hoverStripRow_ || hStrip != hoverStrip_)
             {
                 hoverRow_ = hRow;
                 hoverCol_ = hCol;
                 hoverDir_ = hDir;
+                hoverStripRow_ = hStripRow;
+                hoverStrip_ = hStrip;
                 repaint();
             }
 
@@ -856,12 +965,15 @@ namespace osui
         // would ever clear it.
         void mouseExit (const juce::MouseEvent&) override
         {
-            if (hoverRow_ < 0 && hoverCol_ < 0 && hoverDir_ == 0)
+            if (hoverRow_ < 0 && hoverCol_ < 0 && hoverDir_ == 0
+                && hoverStripRow_ < 0 && hoverStrip_ == Grab::none)
                 return;
 
             hoverRow_ = -1;
             hoverCol_ = -1;
             hoverDir_ = 0;
+            hoverStripRow_ = -1;
+            hoverStrip_ = Grab::none;
             repaint();
         }
 
@@ -883,6 +995,13 @@ namespace osui
         // spinRect() answers empty there rather than drawing over the number.
         static constexpr int kSpinW     = 16;
 
+        // The strip's groove, and the handle at each end of the bar inside it.
+        // The inset is what paintStrip has always drawn with; the handle is wide
+        // enough to hit without aiming and narrow enough that a range of a few
+        // keys still has a body between its two handles to slide.
+        static constexpr int kStripInset = 3;
+        static constexpr int kStripGripW = 9;
+
         // tableColumns()' index of each column, named rather than written as a
         // literal in the several places that care which column a point fell in.
         static constexpr int kColName  = 0;
@@ -903,9 +1022,26 @@ namespace osui
             bool edge = false;  // true: an edge (range), false: the middle (root)
         };
 
-        // Two grabs, not three: the keyboard band is a hosted component and
-        // cannot be dragged any more, so the only root drag is the map's.
-        enum class Grab { none, lowEdge, highEdge, rootInMap };
+        //  Where a range can be taken hold of, and how. The map has two - an edge
+        //  and its middle, where the root goes. The table's strip adds the third
+        //  the keyboard's handle already has: both ends and the body between
+        //  them, which slides the range instead of resizing it.
+        //
+        //  The two ends are not new kinds, and that is the point: a range's low
+        //  end is one thing, whether it is dragged on the map, on the keys, or
+        //  under a row of numbers - so all three write it through the same
+        //  commitRow branch, and cannot come to mean different things. Only the
+        //  slide is new, because it is the one gesture the map does not have.
+        enum class Grab { none, lowEdge, highEdge, rootInMap, stripWhole };
+
+        //  What a press on a strip would begin: which row, and which of the three
+        //  gestures - or Grab::none, which is a press on the groove rather than on
+        //  the bar inside it.
+        struct StripHit
+        {
+            int zone = -1;
+            Grab part = Grab::none;
+        };
 
         // The map's two gestures need two cursors, the table's field a third,
         // and a spin arrow a fourth: same reason as the map's - a cursor is
@@ -1141,7 +1277,7 @@ namespace osui
 
             const auto& r = table_.rows[(size_t) z];
 
-            if (kind == Grab::lowEdge || kind == Grab::highEdge)
+            if (kind == Grab::lowEdge || kind == Grab::highEdge || kind == Grab::stripWhole)
                 s->setZoneRange (z, r.lowKey, r.highKey);
             else if (kind == Grab::rootInMap)
                 s->setZoneRoot (z, r.root);
@@ -1633,6 +1769,114 @@ namespace osui
             return lo;
         }
 
+        // ------------------------------------------------------------------
+        //  The strip under a row, as geometry
+        // ------------------------------------------------------------------
+        //  A row's strip is the range drawn a third time - the map's block above
+        //  and the handle on the keys below are the other two, and all three go
+        //  through mapKeyX(). This is the arithmetic that lets a press take hold
+        //  of it, and paintStrip draws from it, so the bar a press can grab is
+        //  the bar that was drawn. A strip drawn from one set of numbers and hit
+        //  tested from another is the failure this file keeps naming.
+        //
+        //  Overlay-local x, like mapKeyX and zoneBlock.
+
+        // The groove's horizontal span, which no row can change: every row is the
+        // band wide, and the inset is paintStrip's own margin.
+        juce::Range<int> stripTrackX() const
+        {
+            const auto band = tableBand();
+            return { band.getX() + kStripInset, band.getRight() - kStripInset };
+        }
+
+        juce::Rectangle<int> stripRect (int row) const
+        {
+            if (row < 0 || row >= table_.count())
+                return {};
+
+            const auto band = tableBand();
+            return { band.getX(), band.getY() + kHeadH + row * kPitch + kRowH,
+                     band.getWidth(), kStripH };
+        }
+
+        juce::Rectangle<int> stripTrack (int row) const
+        {
+            const auto strip = stripRect (row);
+            return strip.isEmpty() ? strip : strip.reduced (kStripInset, kStripInset);
+        }
+
+        //  Where a row's range ends are drawn: the low key's left edge and the
+        //  high key's right, which is zoneBlock()'s pair and ZoneRangeBar's. One
+        //  range, three drawings, one pair of edges. -1 when the keyboard has not
+        //  been laid out yet - zonebar::keyX says so, because nothing is anywhere
+        //  yet.
+        float stripEdgeX (int row, bool isLow) const
+        {
+            if (row < 0 || row >= table_.count())
+                return -1.0f;
+
+            const auto& r = table_.rows[(size_t) row];
+            return mapKeyX (isLow ? r.lowKey : r.highKey,
+                            isLow ? zonebar::KeyEdge::left : zonebar::KeyEdge::right);
+        }
+
+        //  The x a strip can actually show: its track, cut down to the keys'
+        //  window. Not a second opinion about where the keys are - it is the
+        //  keyboard's own rectangle, which is the space mapKeyX() is expressed in.
+        juce::Range<float> stripVisibleX() const
+        {
+            if (keyboard_.getWidth() <= 1)
+                return {};
+
+            const auto track = stripTrackX();
+            const float kx = (float) keyboard_.getX();
+            const float l = juce::jmax ((float) track.getStart(), kx);
+            const float r = juce::jmin ((float) track.getEnd(), kx + (float) keyboard_.getWidth());
+            return { l, juce::jmax (l, r) };
+        }
+
+        //  Whether an end of the range is on the strip, and so whether it has a
+        //  handle. A range that runs past the window is clipped at the track's
+        //  edge (paintStrip's reduceClipRegion), and that edge is the window's end
+        //  rather than the range's - a handle drawn there would be a handle that
+        //  moves the range by something other than what the pointer says.
+        //
+        //  The map answers this question the same way and does not have to say so
+        //  out loud: zoneBlock() returns an unclipped block, and hitZoneAt() calls
+        //  a press "an edge" only within kEdgePx of one, so a block clipped at the
+        //  plot's edge reads there as its middle.
+        bool stripGripShown (int row, bool isLow) const
+        {
+            const float x = stripEdgeX (row, isLow);
+            if (x < 0.0f)
+                return false;
+
+            const auto vis = stripVisibleX();
+            return x >= vis.getStart() && x <= vis.getEnd();
+        }
+
+        //  A handle as drawn: kStripGripW wide and centred on the end it moves,
+        //  and taller than the groove so it reads as sitting on the bar rather
+        //  than as part of it - which is what makes "this end" a thing to aim at.
+        juce::Rectangle<int> gripBounds (int row, bool isLow) const
+        {
+            const auto track = stripTrack (row);
+            return { juce::roundToInt (stripEdgeX (row, isLow)) - kStripGripW / 2,
+                     track.getY() - 2, kStripGripW, track.getHeight() + 4 };
+        }
+
+        //  The part of a bar that is on the strip: the range, cut to the track the
+        //  way it is cut when it is drawn. A range wider than the window still has
+        //  a body to slide, which is what the handle on the keys does with the same
+        //  clamp (ZoneRangeBar::stripArea).
+        juce::Range<float> stripBarX (int row) const
+        {
+            const auto track = stripTrackX();
+            const float a = juce::jmax ((float) track.getStart(), stripEdgeX (row, true));
+            const float b = juce::jmin ((float) track.getEnd(),   stripEdgeX (row, false));
+            return { a, juce::jmax (a, b) };
+        }
+
         //  Which row a point is in, or -1. The step is kPitch - the numbers plus
         //  the strip - not kRowH: a press on the strip under a row still means
         //  that row, which is what makes its root mark read as "this row's"
@@ -1651,6 +1895,59 @@ namespace osui
                 return -1;
 
             return (band.getY() + kHeadH + (row + 1) * kPitch) <= band.getBottom() ? row : -1;
+        }
+
+        //  What a press on a strip would begin, or nothing. The three parts are
+        //  the keyboard handle's three parts, asked in its order
+        //  (ZoneRangeBar::mouseDown): the ends first, because they are the parts
+        //  that are drawn as handles, then the body between them.
+        //
+        //  A part that is not on screen is not asked about at all. That is not
+        //  tidiness - it is the difference between a drag that follows the pointer
+        //  and one that does not, because a clipped end is not where the range
+        //  ends.
+        //
+        //  A press on the groove outside the bar is none of the three, and answers
+        //  Grab::none: the strip is a window onto 128 keys, so most of a groove is
+        //  empty, and "press the empty part" is not a gesture anybody meant.
+        StripHit stripAt (juce::Point<int> p) const
+        {
+            StripHit out;
+
+            const int row = rowAt (p);
+            if (row < 0)
+                return out;
+
+            if (! stripTrack (row).contains (p))
+                return out;
+
+            const float half = (float) kStripGripW * 0.5f;
+
+            if (stripGripShown (row, true)
+                && std::abs ((float) p.x - stripEdgeX (row, true)) <= half)
+            {
+                out.zone = row;
+                out.part = Grab::lowEdge;
+                return out;
+            }
+
+            if (stripGripShown (row, false)
+                && std::abs ((float) p.x - stripEdgeX (row, false)) <= half)
+            {
+                out.zone = row;
+                out.part = Grab::highEdge;
+                return out;
+            }
+
+            const auto bar = stripBarX (row);
+            if (bar.getLength() > 0.0f
+                && (float) p.x >= bar.getStart() && (float) p.x <= bar.getEnd())
+            {
+                out.zone = row;
+                out.part = Grab::stripWhole;
+            }
+
+            return out;
         }
 
         // Which column a point is in, by the same rectangles paintTable draws the
@@ -2058,8 +2355,11 @@ namespace osui
                     g.fillRect (line);
                 }
 
-                // Split after the wash: `row` is the numbers and `line` is left
-                // holding the strip under them.
+                // Split after the wash: `row` is the numbers. The strip under them
+                // is not kept here any more - it is asked for by row index now,
+                // through the same stripRect() the hit test asks, so that the strip
+                // a press can take hold of and the strip that was drawn are one
+                // rectangle rather than two that agree today.
                 auto row = line.removeFromTop (kRowH);
 
                 const auto textCol = sel ? kHeadingText : kBodyText.withAlpha (0.9f);
@@ -2096,7 +2396,7 @@ namespace osui
                     paintSpin (g, cellRect (row, cols[(size_t) c]), sel,
                                (hoverRow_ == i && hoverCol_ == c) ? hoverDir_ : 0);
 
-                paintStrip (g, line, r, i, sel);
+                paintStrip (g, i, r, sel);
             }
         }
 
@@ -2167,18 +2467,25 @@ namespace osui
 
         //  The strip under a row: that row's key range, drawn where the keys are.
         //
-        //  It is read-only, deliberately. The two gestures that write a range are
-        //  the map's edges and the handle on the keys, and a third place to drag
-        //  one would be a third place to get it wrong - while the question this
-        //  answers ("where does this row sit on the keyboard") is one the numbers
-        //  beside it cannot answer at all.
-        void paintStrip (juce::Graphics& g, juce::Rectangle<int> line,
-                         const sampleedit::ZoneRow& r, int i, bool sel)
+        //  It is a control now, not a picture. It used to be read-only, on the
+        //  argument that a third place to drag a range is a third place to get it
+        //  wrong. That was true and is not the whole account: the strip is 14px of
+        //  every row (kStripH - which is why the table shows 12 rows and not 24),
+        //  so a strip that only draws is a price already paid for a picture.
+        //  Making it draggable spends that price on the gesture it already looks
+        //  like it has.
+        //
+        //  All three of its parts write through commitRow, exactly as the map's
+        //  edges and the keyboard's handle do, so a range dragged here and a range
+        //  dragged there cannot come to mean two things. The two ends are drawn,
+        //  and grabbable, only where they are on screen (stripGripShown).
+        void paintStrip (juce::Graphics& g, int row, const sampleedit::ZoneRow& r, bool sel)
         {
-            if (line.getHeight() < 6)
+            const auto strip = stripRect (row);
+            if (strip.getHeight() < 6)
                 return;
 
-            const auto track = line.reduced (3, 3);
+            const auto track = stripTrack (row);
             if (track.getWidth() < 8)
                 return;
 
@@ -2195,44 +2502,69 @@ namespace osui
             //  The range, on the keys' own axis: mapKeyX is the function the map
             //  above draws its blocks with and the handle below is positioned by,
             //  so a strip here and a block there are two drawings of one range
-            //  rather than two ranges that happen to look alike.
-            const float x0 = mapKeyX (r.lowKey,  zonebar::KeyEdge::left);
-            const float x1 = mapKeyX (r.highKey, zonebar::KeyEdge::right);
+            //  rather than two ranges that happen to look alike. Asked through
+            //  stripEdgeX(), which is also what stripAt() hit tests against - so the
+            //  bar a press can take hold of is this bar, not a second opinion about
+            //  where it is.
+            const float x0 = stripEdgeX (row, true);
+            const float x1 = stripEdgeX (row, false);
 
-            //  Clipped to the track, because a range is not: a zone running past
-            //  the window's edge ends at the edge here exactly as it does up
-            //  there.
-            juce::Graphics::ScopedSaveState clipped (g);
-            g.reduceClipRegion (track);
+            const bool bodyHot = (hoverStripRow_ == row && hoverStrip_ == Grab::stripWhole);
+            const juce::Colour col = zoneColour (row);
 
-            const juce::Colour col = zoneColour (i);
-            const auto bar = juce::Rectangle<float> (x0, tf.getY(),
-                                                     juce::jmax (2.0f, x1 - x0), tf.getHeight());
-            g.setColour (col.withAlpha (sel ? 0.55f : 0.32f));
-            g.fillRoundedRectangle (bar, 2.5f);
-            g.setColour (col.withAlpha (sel ? 1.0f : 0.6f));
-            g.drawRoundedRectangle (bar.reduced (0.5f), 2.5f, 1.0f);
-
-            //  The root, as the notch the map uses for the same fact - so the two
-            //  views say "this key" the same way.
-            const float rx = mapKeyX (r.root, zonebar::KeyEdge::centre);
-            g.setColour (sel ? kHeadingText : col);
-            g.fillRect (juce::Rectangle<float> (rx - 0.75f, tf.getY() + 1.0f, 1.5f,
-                                                tf.getHeight() - 2.0f));
-
-            //  The spelling, where it fits: "D#-1 - C1" is the whole row at a
-            //  glance. Plain ASCII for the dash on purpose - a raw U+2013 in a
-            //  juce::String literal arrives on screen as three characters
-            //  (tools/scan_utf8_literals.py), and the same goes for the middle
-            //  dot the panel hint had to encode.
-            if (x1 - x0 > 76.0f)
             {
-                g.setColour (sel ? kHeadingText : kBodyText.withAlpha (0.85f));
-                g.setFont (labelFont (9.0f));
-                g.drawText (noteLabel (r.lowKey) + " - " + noteLabel (r.highKey),
-                            juce::Rectangle<float> (x0, tf.getY(), x1 - x0, tf.getHeight())
-                                .reduced (4.0f, 0.0f).toNearestInt(),
-                            juce::Justification::centred, false);
+                //  Clipped to the track, because a range is not: a zone running
+                //  past the window's edge ends at the edge here exactly as it does
+                //  up there.
+                juce::Graphics::ScopedSaveState clipped (g);
+                g.reduceClipRegion (track);
+
+                const auto bar = juce::Rectangle<float> (x0, tf.getY(),
+                                                         juce::jmax (2.0f, x1 - x0),
+                                                         tf.getHeight());
+                g.setColour (col.withAlpha (bodyHot ? 0.80f : (sel ? 0.55f : 0.32f)));
+                g.fillRoundedRectangle (bar, 2.5f);
+                g.setColour (col.withAlpha (bodyHot || sel ? 1.0f : 0.6f));
+                g.drawRoundedRectangle (bar.reduced (0.5f), 2.5f, 1.0f);
+
+                //  The root, as the notch the map uses for the same fact - so the
+                //  two views say "this key" the same way.
+                const float rx = mapKeyX (r.root, zonebar::KeyEdge::centre);
+                g.setColour (sel ? kHeadingText : col);
+                g.fillRect (juce::Rectangle<float> (rx - 0.75f, tf.getY() + 1.0f, 1.5f,
+                                                    tf.getHeight() - 2.0f));
+
+                //  The spelling, where it fits: "D#-1 - C1" is the whole row at a
+                //  glance. Plain ASCII for the dash on purpose - a raw U+2013 in a
+                //  juce::String literal arrives on screen as three characters
+                //  (tools/scan_utf8_literals.py), and the same goes for the middle
+                //  dot the panel hint had to encode.
+                if (x1 - x0 > 76.0f)
+                {
+                    g.setColour (sel ? kHeadingText : kBodyText.withAlpha (0.85f));
+                    g.setFont (labelFont (9.0f));
+                    g.drawText (noteLabel (r.lowKey) + " - " + noteLabel (r.highKey),
+                                juce::Rectangle<float> (x0, tf.getY(), x1 - x0, tf.getHeight())
+                                    .reduced (4.0f, 0.0f).toNearestInt(),
+                                juce::Justification::centred, false);
+                }
+            }
+
+            //  The two ends, drawn last and outside the clip, because a handle has
+            //  to sit proud of the groove to read as a handle - the same reason the
+            //  handle on the keys is a triangle 22px tall over a 4px strip.
+            for (int side = 0; side < 2; ++side)
+            {
+                const bool isLow = (side == 0);
+                if (! stripGripShown (row, isLow))
+                    continue;
+
+                const bool hot = (hoverStripRow_ == row
+                                  && hoverStrip_ == (isLow ? Grab::lowEdge : Grab::highEdge));
+                const auto base = sel ? kHeadingText : kBodyText;
+
+                g.setColour (base.withAlpha (hot ? 1.0f : (sel ? 0.85f : 0.45f)));
+                g.fillRoundedRectangle (gripBounds (row, isLow).toFloat(), 2.0f);
             }
         }
 
@@ -2429,6 +2761,14 @@ namespace osui
         bool dragging_ = false;
         CursorKind cursor_ = CursorKind::normal;
 
+        //  A strip slide's origin: the key the pointer went down on, and the pair
+        //  the row held then. The origin is kept and not re-read, which is the
+        //  whole difference between a move and a resize - and the same three values
+        //  ZoneRangeBar keeps for its Edge::whole drag.
+        int stripStartNote_ = 0;
+        int stripStartLow_ = 0;
+        int stripStartHigh_ = 0;
+
         // Which spin arrow the mouse is over, for the lit state. -1 / -1 / 0 is
         // "none", and the three are one fact: a row and a column with no
         // direction names no arrow, and a direction with no cell is nothing to
@@ -2436,6 +2776,12 @@ namespace osui
         int hoverRow_ = -1;
         int hoverCol_ = -1;
         int hoverDir_ = 0;
+
+        //  And which part of which strip, for the same reason: an end is a handle
+        //  and lights up under the pointer, and a body that slides has no other way
+        //  to say that it slides.
+        int  hoverStripRow_ = -1;
+        Grab hoverStrip_ = Grab::none;
 
         // The cell field: one instance, moved onto whichever cell is open and
         // hidden the rest of the time. One rather than one per cell because the
