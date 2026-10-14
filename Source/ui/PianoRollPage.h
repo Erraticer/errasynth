@@ -12,6 +12,7 @@
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"                // osui::moddrag::trace - the drag trail the REC page also writes
 #include "NeuStyle.h"               // neu::inset - the toolbar channel
+#include "UiSettings.h"             // the page's own display switches (the settings sheet reads them)
 
 // ============================================================================
 //  The piano roll / step sequencer page: the eighth top-level tab.
@@ -57,6 +58,11 @@ namespace osui
         // playhead while the transport rolls.
         void syncFromEngine();
 
+        // Open or close the settings sheet - the toolbar's SET button opens it,
+        // the dismiss layer and any row that closes it take it away again.
+        void showSettings (bool on);
+        bool settingsOpen() const { return sheet_.isVisible(); }
+
         void refreshSkinColours() override;
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -99,6 +105,8 @@ namespace osui
             void mouseDrag (const juce::MouseEvent&) override;
             void mouseUp (const juce::MouseEvent&) override;
             void mouseMove (const juce::MouseEvent&) override;
+            void mouseWheelMove (const juce::MouseEvent&,
+                                 const juce::MouseWheelDetails&) override;
 
             int  playheadX() const;
 
@@ -132,10 +140,21 @@ namespace osui
             PianoRollPage& owner_;
             ErraSynthAudioProcessor& proc_;
 
-            enum class Drag { none, paint, erase, resize, audition };
+            enum class Drag { none, paint, erase, resize, audition, pan, clone, draw };
             Drag drag_ = Drag::none;
             int  dragIndex_ = -1;
             int  auditionPitch_ = -1;   // the gutter key being held, or -1
+            // Shift+clone and Shift+draw both track their subject by *cell*, not
+            // by index: every edit re-sorts the note list, so an index taken at
+            // mouse-down is stale by the first drag.
+            int  cloneStep_ = -1, clonePitch_ = -1;
+            float cloneVel_ = 0.8f;
+            int  cloneLen_ = 1;
+            int  drawStep_ = -1, drawPitch_ = -1;
+            // Middle-drag (or Shift+right-drag) pans. The press point in this
+            // component and the view position it was taken at are both kept, so
+            // the pan is absolute rather than a sum of deltas that drift.
+            juce::Point<int> panFrom_, panView_;
             int  cellW_ = 24;
 
             // Play a pitch the way the port's `note` command does - through the
@@ -176,9 +195,57 @@ namespace osui
             JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MidiChip)
         };
 
+        // ---- the settings sheet ---------------------------------------------
+        //  FL keeps the piano roll's display switches in the roll's own menu,
+        //  and that shape is the reason: a dozen of them would either triple the
+        //  width of the toolbar or become a permanent row of buttons for things
+        //  nobody touches twice. One trigger, one sheet, grouped the way FL
+        //  groups them (note display / grid / keyboard / view).
+        class SettingsSheet : public juce::Component
+        {
+        public:
+            explicit SettingsSheet (PianoRollPage& owner) : owner_ (owner) {}
+
+            void paint (juce::Graphics&) override;
+            void mouseDown (const juce::MouseEvent&) override;
+            void mouseMove (const juce::MouseEvent&) override;
+            void mouseExit (const juce::MouseEvent&) override { hover_ = -1; repaint(); }
+
+            static int totalHeight();
+
+            static constexpr int kRowH  = 24;
+            static constexpr int kHeadH = 26;
+            static constexpr int kPad   = 6;
+            static constexpr int kW     = 236;
+
+        private:
+            int rowAt (juce::Point<int> p) const;
+
+            PianoRollPage& owner_;
+            int hover_ = -1;
+
+            JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SettingsSheet)
+        };
+
+        // A full-page transparent layer under the sheet: a click anywhere that
+        // is not a row dismisses it. The page's own children never have to learn
+        // the sheet exists, which is what keeps this out of every mouse handler
+        // in the file.
+        class Dismisser : public juce::Component
+        {
+        public:
+            explicit Dismisser (PianoRollPage& owner) : owner_ (owner) {}
+            void mouseDown (const juce::MouseEvent&) override { owner_.showSettings (false); }
+
+        private:
+            PianoRollPage& owner_;
+            JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Dismisser)
+        };
+
         // ---- page internals --------------------------------------------------
         void pushEdit();                       // store + publish + repaint
         void applyCellWidth();                 // derive the step width and re-lay the grid
+        void followPlayhead (int x);            // page the view along while playing
         void setPatternLength (int steps);
         void setSwing (float amount);
         void clearPattern();
@@ -196,11 +263,22 @@ namespace osui
         // numbers, and four choices each is the whole of what they need.
         static void dress (juce::TextButton& b, bool on);
 
+        // The sheet reads these on every paint rather than caching them: they
+        // are three reads behind an inline, and a cached copy would be one more
+        // thing able to disagree with the file the sheet just wrote.
+        static bool flag (UiSettings::RollFlag f);
+        static float contrastGain();
+        static juce::String contrastName (int v);
+        static juce::String keyLabelName (int v);
+        static juce::String noteName (int pitch);   // one author for the spelling of a pitch
+
         ErraSynthAudioProcessor& proc_;
 
         juce::Viewport viewport_;
         std::unique_ptr<Grid> grid_;
         MidiChip chip_;
+        SettingsSheet sheet_;
+        Dismisser     dismisser_;
 
         juce::TextButton len8_  { "8" };
         juce::TextButton len16_ { "16" };
@@ -211,6 +289,7 @@ namespace osui
         juce::TextButton sw75_  { "75%" };
         juce::TextButton clear_ { "CLEAR" };
         juce::TextButton play_  { "PLAY" };
+        juce::TextButton set_   { "SET" };
         juce::Label      readout_;
         juce::Label      hint_;
 
@@ -224,7 +303,7 @@ namespace osui
     //  implementation
     // ========================================================================
     inline PianoRollPage::PianoRollPage (ErraSynthAudioProcessor& p)
-        : proc_ (p), chip_ (*this)
+        : proc_ (p), chip_ (*this), sheet_ (*this), dismisser_ (*this)
     {
         // The grid scrolls both ways: pitches down (always more than fit), steps
         // across (not at 32 steps in this width, but the Viewport is what keeps
@@ -235,7 +314,8 @@ namespace osui
         viewport_.setViewedComponent (grid_.get(), false);
         addAndMakeVisible (viewport_);
 
-        for (auto* b : { &len8_, &len16_, &len32_, &sw0_, &sw25_, &sw50_, &sw75_, &clear_, &play_ })
+        for (auto* b : { &len8_, &len16_, &len32_, &sw0_, &sw25_, &sw50_, &sw75_,
+                         &clear_, &play_, &set_ })
         {
             dress (*b, false);
             addAndMakeVisible (*b);
@@ -264,7 +344,16 @@ namespace osui
                           "drives the pattern instead whenever one is connected.");
         play_.onClick = [this] { proc_.setInternalRunning (! proc_.internalRunning()); updateButtons(); };
 
+        set_.setTooltip ("Display options for the grid");
+        set_.onClick = [this] { showSettings (! settingsOpen()); };
+
         addAndMakeVisible (chip_);
+
+        // Both start hidden: the sheet joins the layout only when SET opens it.
+        // The dismiss layer sits under the sheet so the sheet stays clickable,
+        // and over everything else so a click anywhere else closes it.
+        addChildComponent (sheet_);
+        addChildComponent (dismisser_);
 
         readout_.setFont (osui::valueFont (12.5f));
         readout_.setJustificationType (juce::Justification::centredLeft);
@@ -290,9 +379,11 @@ namespace osui
     {
         ostheme::skinColour (readout_, juce::Label::textColourId, kHeadingText);
         ostheme::skinColour (hint_,    juce::Label::textColourId, kOffText);
-        for (auto* b : { &len8_, &len16_, &len32_, &sw0_, &sw25_, &sw50_, &sw75_, &clear_, &play_ })
+        for (auto* b : { &len8_, &len16_, &len32_, &sw0_, &sw25_, &sw50_, &sw75_,
+                         &clear_, &play_, &set_ })
             dress (*b, false);
         updateButtons();
+        sheet_.repaint();          // the sheet is drawn from the same skin colours
         repaint();
     }
 
@@ -339,6 +430,8 @@ namespace osui
         clear_.setBounds (b.removeFromLeft (kBtnW + 20));
         b.removeFromLeft (osui::metrics::kGapHair);
         play_.setBounds  (b.removeFromLeft (kBtnW + 20));
+        b.removeFromLeft (osui::metrics::kGapHair);
+        set_.setBounds   (b.removeFromLeft (kBtnW + 4));
 
         // The export chip is pinned right, and the readout takes what is left -
         // the chip is the one thing that must not be squeezed below its label.
@@ -346,6 +439,16 @@ namespace osui
         b.removeFromRight (osui::metrics::kGapGroup);
         readout_.setBounds (b.removeFromTop (b.getHeight() / 2));
         hint_.setBounds (b);
+
+        // The sheet hangs under the SET button, clamped so it is never half off
+        // the page; the dismiss layer is the whole page.
+        dismisser_.setBounds (getLocalBounds());
+        const int sh = SettingsSheet::totalHeight();
+        const int sx = juce::jlimit (0, juce::jmax (0, getWidth() - SettingsSheet::kW),
+                                     set_.getX() - SettingsSheet::kW + set_.getWidth());
+        const int sy = juce::jlimit (0, juce::jmax (0, getHeight() - sh),
+                                     set_.getBottom() + 2);
+        sheet_.setBounds (sx, sy, SettingsSheet::kW, sh);
     }
 
     inline void PianoRollPage::pushEdit()
@@ -371,6 +474,28 @@ namespace osui
         const int avail = juce::jmax (kMinCellW * steps,
                                       viewport_.getMaximumVisibleWidth() - kKeysW);
         grid_->setCellWidth (avail / steps);
+    }
+
+    inline void PianoRollPage::followPlayhead (int x)
+    {
+        // Keep the head inside the middle of the view rather than paging at the
+        // rim: a view that only moves when the head touches the edge reads as a
+        // stutter, and the point of following is to stop having to look for it.
+        if (! flag (UiSettings::rollFollowBit))
+            return;
+
+        const int viewW = viewport_.getMaximumVisibleWidth();
+        if (viewW <= 0)
+            return;
+
+        // Viewport has no setViewPositionX - only the pair - so the vertical
+        // position is carried through rather than reset.
+        const int left = viewport_.getViewPositionX();
+        const int y    = viewport_.getViewPositionY();
+        if (x >= left + (viewW * 3) / 4)
+            viewport_.setViewPosition (juce::jmax (0, x - viewW / 4), y);
+        else if (x < left)
+            viewport_.setViewPosition (juce::jmax (0, x - viewW / 2), y);
     }
 
     inline void PianoRollPage::setPatternLength (int steps)
@@ -420,6 +545,7 @@ namespace osui
         dress (play_, ! hostClock && proc_.internalRunning());
 
         clear_.setEnabled (pat.count > 0);
+        dress (set_, settingsOpen());
     }
 
     inline void PianoRollPage::updateReadout()
@@ -456,22 +582,79 @@ namespace osui
 
         if (proc_.transportPlaying())
         {
-            // Repaint only the playhead's column - this timer runs at 30 Hz and
-            // the grid is 1792px tall.
             const int x = grid_->playheadX();
             if (x != lastPlayX_)
             {
-                if (lastPlayX_ >= 0)
-                    grid_->repaint (lastPlayX_ - 1, 0, 3, grid_->getHeight());
-                grid_->repaint (x - 1, 0, 3, grid_->getHeight());
                 lastPlayX_ = x;
+
+                // A whole-grid repaint rather than the playhead's own column: the
+                // note the head is inside is outlined while it sounds, so what
+                // changes is that note and not the three pixels under the head.
+                // The Viewport clips the damage to what is on screen, so the cost
+                // is the page rather than the grid's 1792px of pitch.
+                grid_->repaint();
+                followPlayhead (x);
             }
         }
         else if (lastPlayX_ >= 0)
         {
-            grid_->repaint (lastPlayX_ - 1, 0, 3, grid_->getHeight());
             lastPlayX_ = -1;
+            grid_->repaint();          // the last outline comes off with it
         }
+    }
+
+    inline bool PianoRollPage::flag (UiSettings::RollFlag f)
+    {
+        return UiSettings::get().rollFlag (f);
+    }
+
+    inline float PianoRollPage::contrastGain()
+    {
+        // Three steps, applied as one multiplier on every grid alpha. The low
+        // step is for a screen where the grid reads as noise and the high one
+        // for a dim panel; 1.0 leaves the constants below exactly as they were.
+        switch (UiSettings::get().rollContrast())
+        {
+            case 0:  return 0.55f;
+            case 2:  return 1.6f;
+            default: return 1.0f;
+        }
+    }
+
+    inline juce::String PianoRollPage::contrastName (int v)
+    {
+        return v == 0 ? "low" : (v == 2 ? "high" : "medium");
+    }
+
+    inline juce::String PianoRollPage::keyLabelName (int v)
+    {
+        switch (v)
+        {
+            case 0:  return "none";
+            case 2:  return "all";
+            case 3:  return "white";
+            default: return "roots";
+        }
+    }
+
+    inline juce::String PianoRollPage::noteName (int pitch)
+    {
+        static const char* names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        juce::String s (names[pitch % 12 < 0 ? 0 : pitch % 12]);
+        s << (pitch / 12 - 1);                 // MIDI 60 = C4
+        return s;
+    }
+
+    inline void PianoRollPage::showSettings (bool on)
+    {
+        dismisser_.setVisible (on);
+        sheet_.setVisible (on);
+        if (on)
+        {
+            sheet_.toFront (false);      // above the dismiss layer it is added over
+            sheet_.repaint();
+        }
+        updateButtons();
     }
 
     inline void PianoRollPage::dress (juce::TextButton& b, bool on)
@@ -527,24 +710,34 @@ namespace osui
     {
         const auto& pat = proc_.notePattern();
         const int steps = pat.clampedLength();
+        const float gain = PianoRollPage::contrastGain();
 
         g.fillAll (kPlotBg);
 
         // Black-key rows are shaded, which is the whole of what makes a grid of
         // squares read as a keyboard. Derived from the pitch, not from a table
         // of row indices, so it stays right at every octave.
-        static const bool black[12] = { false, true, false, true, false, false, true, false, true, false, true, false };
-        for (int pitch = kLowestPitch; pitch <= kHighestPitch; ++pitch)
+        //
+        // "Invert" moves the shading to the white rows - the same picture read
+        // the other way round. FL's Invert grid swaps two bar-line weights; a
+        // grid whose only two-tone feature is which rows are dark inverts the
+        // thing it has.
+        if (PianoRollPage::flag (UiSettings::rollBlackRowsBit))
         {
-            if (! black[pitch % 12])
-                continue;
-            const int y = (kHighestPitch - pitch) * kRowH;
-            g.setColour (juce::Colours::black.withAlpha (0.10f));
-            g.fillRect (kKeysW, y, steps * cellW_, kRowH);
+            static const bool black[12] = { false, true, false, true, false, false, true, false, true, false, true, false };
+            const bool inverted = PianoRollPage::flag (UiSettings::rollInvertGridBit);
+            for (int pitch = kLowestPitch; pitch <= kHighestPitch; ++pitch)
+            {
+                if (black[pitch % 12] == inverted)
+                    continue;
+                const int y = (kHighestPitch - pitch) * kRowH;
+                g.setColour (juce::Colours::black.withAlpha (juce::jmin (0.4f, 0.10f * gain)));
+                g.fillRect (kKeysW, y, steps * cellW_, kRowH);
+            }
         }
 
         // Row lines.
-        g.setColour (kBody.withAlpha (0.18f));
+        g.setColour (kBody.withAlpha (juce::jmin (0.5f, 0.18f * gain)));
         for (int pitch = kLowestPitch; pitch <= kHighestPitch + 1; ++pitch)
         {
             const int y = (kHighestPitch - pitch) * kRowH;
@@ -552,12 +745,16 @@ namespace osui
         }
 
         // Column lines: every step faint, every beat (four steps) solid, so the
-        // bar structure is visible without counting.
+        // bar structure is visible without counting. Turning the two weights off
+        // leaves one weight for everything, which is the "I just want a grid"
+        // case rather than a mistake.
+        const bool twoWeights = PianoRollPage::flag (UiSettings::rollBeatShadingBit);
         for (int s = 0; s <= steps; ++s)
         {
             const int x = kKeysW + s * cellW_;
             const bool beat = (s % errasynth::NotePattern::kStepsPerBeat) == 0;
-            g.setColour (kBody.withAlpha (beat ? 0.42f : 0.16f));
+            const float a = (twoWeights && beat) ? 0.42f : 0.16f;
+            g.setColour (kBody.withAlpha (juce::jmin (0.6f, a * gain)));
             g.fillRect (x, 0, 1, getHeight());
         }
     }
@@ -568,7 +765,7 @@ namespace osui
         g.fillRect (0, 0, kKeysW, getHeight());
 
         static const bool black[12] = { false, true, false, true, false, false, true, false, true, false, true, false };
-        static const char* names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        const int labelMode = UiSettings::get().rollKeyLabels();
 
         for (int pitch = kLowestPitch; pitch <= kHighestPitch; ++pitch)
         {
@@ -578,15 +775,19 @@ namespace osui
             g.setColour (isBlack ? kKeyBlack : kKeyWhite);
             g.fillRect (2, y + 1, kKeysW - 4, kRowH - 2);
 
-            // Only C is labelled: one letter per octave is enough to find your
-            // place, and every row labelled is a wall of text at 14px.
-            if (pitch % 12 == 0)
+            // FL's four modes: none, the root of each octave, every key, or the
+            // white ones. Roots is the default because one letter per octave is
+            // enough to find your place, where every row labelled is a wall of
+            // text at 14px - the other three exist for people who want them.
+            const bool wantLabel = labelMode == 2
+                                    || (labelMode == 1 && pitch % 12 == 0)
+                                    || (labelMode == 3 && ! isBlack);
+            if (wantLabel)
             {
                 g.setColour (isBlack ? kKeyLabel : juce::Colours::black.withAlpha (0.7f));
                 g.setFont (osui::valueFont (9.0f));
-                juce::String label (names[pitch % 12]);
-                label << (pitch / 12 - 1);            // MIDI 60 = C4
-                g.drawText (label, juce::Rectangle<int> (4, y, kKeysW - 8, kRowH),
+                g.drawText (PianoRollPage::noteName (pitch),
+                            juce::Rectangle<int> (4, y, kKeysW - 8, kRowH),
                             juce::Justification::centredRight, false);
             }
         }
@@ -595,24 +796,73 @@ namespace osui
     inline void PianoRollPage::Grid::paintNotes (juce::Graphics& g)
     {
         const auto& pat = proc_.notePattern();
+        const bool shadow   = PianoRollPage::flag (UiSettings::rollShadowBit);
+        const bool rounded  = PianoRollPage::flag (UiSettings::rollRoundedBit);
+        const bool names    = PianoRollPage::flag (UiSettings::rollNoteNamesBit);
+        const bool velocity = PianoRollPage::flag (UiSettings::rollVelocityBit);
+        const float corner  = rounded ? 2.0f : 0.5f;
+
+        // Which note the playhead is inside, while the transport rolls: the same
+        // test the ear makes, and one outline is the whole of the feedback.
+        const int ph = proc_.transportPlaying() ? playheadX() : -1;
+
         for (int i = 0; i < pat.count; ++i)
         {
             const auto& n = pat.notes[i];
             auto r = noteRect (n).reduced (1, 1).toFloat();
 
+            if (shadow)
+            {
+                g.setColour (juce::Colours::black.withAlpha (0.18f));
+                g.fillRoundedRectangle (r.translated (0.0f, 1.0f), corner);
+            }
+
             g.setColour (kAccentOsc.base);
-            g.fillRoundedRectangle (r, 2.0f);
+            g.fillRoundedRectangle (r, corner);
 
             // Velocity as brightness: a full-velocity note is the accent, a
             // quiet one reads dimmer. It is the only way the number is visible
             // without a second lane, and it costs one alpha.
-            g.setColour (juce::Colours::white.withAlpha (0.15f + 0.35f * n.velocity));
-            g.fillRoundedRectangle (r.withHeight (r.getHeight() * 0.42f), 2.0f);
+            if (velocity)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.15f + 0.35f * n.velocity));
+                g.fillRoundedRectangle (r.withHeight (r.getHeight() * 0.42f), corner);
+            }
+
+            // The pitch, where the note is wide enough to hold it. FL keeps note
+            // names on the note, and it is what makes a long one readable at a
+            // glance instead of by counting rows on the left.
+            if (names && r.getWidth() > 36.0f)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.72f));
+                g.setFont (osui::valueFont (9.0f));
+                g.drawText (PianoRollPage::noteName (n.pitch),
+                            r.withTrimmedLeft (5.0f).toNearestInt(),
+                            juce::Justification::centredLeft, false);
+            }
+
+            if (ph >= 0 && (float) ph >= r.getX() && (float) ph < r.getRight())
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.85f));
+                g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.0f);
+            }
         }
     }
 
     inline void PianoRollPage::Grid::mouseDown (const juce::MouseEvent& e)
     {
+        // Pan first, before anything reads a cell: FL pans on the middle button
+        // and on Shift+right-drag, and neither should be able to place a note by
+        // accident.
+        if (e.mods.isMiddleButtonDown()
+            || (e.mods.isRightButtonDown() && e.mods.isShiftDown()))
+        {
+            drag_ = Drag::pan;
+            panFrom_ = e.getPosition();
+            panView_ = owner_.viewport_.getViewPosition();
+            return;
+        }
+
         // The gutter down the left is a keyboard, not a lane: a press plays the
         // row's pitch. Playing it is how a pitch is found by ear before the note
         // is drawn, and it is the page's way to sound one note at a time.
@@ -637,10 +887,27 @@ namespace osui
 
         if (at >= 0)
         {
+            const auto r = noteRect (pat.notes[at]);
+            const int grip = juce::jmax (5, cellW_ / 4);
+
+            // Shift+drag on the body of a note copies it: the copy follows the
+            // pointer and the original stays put, which is how a phrase gets
+            // built without redrawing every note. The length grip still wins
+            // when the press lands on it, so a long note can always be
+            // lengthened - which is the one thing the clone would shadow.
+            if (e.mods.isShiftDown() && e.x < r.getRight() - grip)
+            {
+                cloneStep_ = -1;             // nothing is placed yet; the drag is
+                clonePitch_ = -1;
+                cloneVel_ = pat.notes[at].velocity;
+                cloneLen_ = pat.notes[at].length;
+                drag_ = Drag::clone;
+                return;
+            }
+
             // The right-hand fifth of a note is its length grip; anywhere else
             // is the body, and a click on the body removes the note.
-            const auto r = noteRect (pat.notes[at]);
-            if (e.x >= r.getRight() - juce::jmax (5, cellW_ / 4))
+            if (e.x >= r.getRight() - grip)
             {
                 drag_ = Drag::resize;
                 dragIndex_ = at;
@@ -652,8 +919,7 @@ namespace osui
             return;
         }
 
-        // Right-click on empty space does nothing; left places a note and
-        // starts a paint stroke.
+        // Right-click on empty space does nothing; left places a note.
         if (e.mods.isPopupMenu())
         {
             drag_ = Drag::none;
@@ -666,7 +932,11 @@ namespace osui
         n.velocity = 0.8f;
         n.length = 1;
         pat.place (n);
-        drag_ = Drag::paint;
+        // Shift draws the length in the same gesture (FL's Shift+draw); a plain
+        // left press starts a paint stroke instead.
+        drag_ = e.mods.isShiftDown() ? Drag::draw : Drag::paint;
+        drawStep_ = step;
+        drawPitch_ = pitch;
         owner_.pushEdit();
     }
 
@@ -686,6 +956,57 @@ namespace osui
                 auditionPitch_ = p;
                 audition (p, true);
             }
+            return;
+        }
+
+        if (drag_ == Drag::pan)
+        {
+            // Absolute, not incremental: the view is placed where the press
+            // point says it should be, so a long drag cannot accumulate drift.
+            owner_.viewport_.setViewPosition (panView_ - (e.getPosition() - panFrom_));
+            return;
+        }
+
+        // Shift+draw: the note placed at mouse-down grows to the cell under the
+        // pointer. Tracked by cell, so it survives the list re-sorting.
+        if (drag_ == Drag::draw)
+        {
+            int step = 0, pitch = 0;
+            if (! cellAt (e.getPosition(), step, pitch))
+                return;
+            const int at = pat.indexOf (drawStep_, drawPitch_);
+            if (at >= 0)
+            {
+                pat.notes[at].length = juce::jlimit (1, errasynth::NotePattern::kMaxSteps,
+                                                     step - drawStep_ + 1);
+                owner_.pushEdit();
+            }
+            return;
+        }
+
+        // Shift+clone: one copy follows the pointer. It moves by being deleted
+        // where it was and placed again, which is also what keeps it monophonic -
+        // dragging it over a note replaces that note, exactly as painting does.
+        if (drag_ == Drag::clone)
+        {
+            int step = 0, pitch = 0;
+            if (! cellAt (e.getPosition(), step, pitch))
+                return;
+            if (step == cloneStep_ && pitch == clonePitch_)
+                return;
+            if (cloneStep_ >= 0)
+                pat.removeAt (cloneStep_, clonePitch_);
+            errasynth::Note n;
+            n.step = step;
+            n.pitch = pitch;
+            n.velocity = cloneVel_;
+            n.length = cloneLen_;
+            if (pat.place (n))
+            {
+                cloneStep_ = step;
+                clonePitch_ = pitch;
+            }
+            owner_.pushEdit();
             return;
         }
 
@@ -737,6 +1058,38 @@ namespace osui
         }
         drag_ = Drag::none;
         dragIndex_ = -1;
+        cloneStep_ = clonePitch_ = -1;
+        drawStep_  = drawPitch_  = -1;
+    }
+
+    inline void PianoRollPage::Grid::mouseWheelMove (const juce::MouseEvent& e,
+                                                     const juce::MouseWheelDetails& wheel)
+    {
+        // Alt+wheel over a note is FL's velocity gesture: the pointer is already
+        // on the note being changed, and the wheel is the one control that can
+        // set a per-note number without a second lane in the layout.
+        if (e.mods.isAltDown())
+        {
+            int step = 0, pitch = 0;
+            auto& pat = proc_.notePattern();
+            if (cellAt (e.getPosition(), step, pitch))
+            {
+                const int at = pat.indexOf (step, pitch);
+                if (at >= 0)
+                {
+                    const float d = wheel.deltaY > 0.0f ? 0.05f : -0.05f;
+                    pat.notes[at].velocity = juce::jlimit (0.0f, 1.0f, pat.notes[at].velocity + d);
+                    owner_.pushEdit();
+                    return;
+                }
+            }
+        }
+
+        // Everything else is the viewport's scroll. The base class hands an
+        // unhandled wheel up to the nearest enabled ancestor, and the Viewport
+        // is exactly that - so this is the documented route rather than a way of
+        // swallowing the event.
+        juce::Component::mouseWheelMove (e, wheel);
     }
 
     inline void PianoRollPage::Grid::mouseMove (const juce::MouseEvent& e)
@@ -806,6 +1159,148 @@ namespace osui
         if (! dragged_)
             owner_.exportMidiAndReport();
         dragged_ = false;
+    }
+
+    // ---- the settings sheet ---------------------------------------------------
+
+    // The rows, in order. `kind` picks how a row is drawn and changed: a group
+    // heading, a switch, or one of the two cycling values. Kept out here rather
+    // than inside the component because the page is what knows how to change
+    // each one, and one table is what makes the two agree.
+    namespace
+    {
+        enum SheetRowKind { sheetHeading = 0, sheetSwitch = 1, sheetContrast = 2, sheetKeyLabels = 3 };
+
+        struct RollSheetRow { int kind; int arg; const char* label; };
+
+        const RollSheetRow kRollSheetRows[] =
+        {
+            { sheetHeading,   0,                              "note display" },
+            { sheetSwitch,    UiSettings::rollShadowBit,      "shadow" },
+            { sheetSwitch,    UiSettings::rollRoundedBit,     "rounded corners" },
+            { sheetSwitch,    UiSettings::rollNoteNamesBit,   "note names" },
+            { sheetSwitch,    UiSettings::rollVelocityBit,    "velocity shading" },
+            { sheetHeading,   0,                              "grid" },
+            { sheetSwitch,    UiSettings::rollBlackRowsBit,   "shade black rows" },
+            { sheetSwitch,    UiSettings::rollBeatShadingBit, "bar and beat lines" },
+            { sheetSwitch,    UiSettings::rollInvertGridBit,  "invert the shading" },
+            { sheetContrast,  0,                              "grid contrast" },
+            { sheetHeading,   0,                              "keyboard" },
+            { sheetKeyLabels, 0,                              "key labels" },
+            { sheetHeading,   0,                              "view" },
+            { sheetSwitch,    UiSettings::rollFollowBit,      "follow the playhead" },
+        };
+
+        constexpr int kRollSheetRowCount = (int) (sizeof (kRollSheetRows) / sizeof (kRollSheetRows[0]));
+    }
+
+    inline int PianoRollPage::SettingsSheet::totalHeight()
+    {
+        return kPad * 2 + kRollSheetRowCount * kRowH;
+    }
+
+    inline int PianoRollPage::SettingsSheet::rowAt (juce::Point<int> p) const
+    {
+        const int y = p.y - kPad;
+        if (y < 0)
+            return -1;
+        const int i = y / kRowH;
+        return (i >= 0 && i < kRollSheetRowCount) ? i : -1;
+    }
+
+    inline void PianoRollPage::SettingsSheet::paint (juce::Graphics& g)
+    {
+        // A panel rather than a system menu: the inset the toolbar uses, so it
+        // reads as part of this page instead of a popup that landed on it.
+        neu::inset (g, getLocalBounds().toFloat().reduced (0.5f), 5.0f, kWidgetBg, 0.9f);
+        g.setColour (kBody.withAlpha (0.35f));
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 5.0f, 0.5f);
+
+        const auto& s = UiSettings::get();
+
+        for (int i = 0; i < kRollSheetRowCount; ++i)
+        {
+            const auto& row = kRollSheetRows[i];
+            auto r = juce::Rectangle<int> (kPad, kPad + i * kRowH, getWidth() - kPad * 2, kRowH);
+
+            if (row.kind == sheetHeading)
+            {
+                // A rule and a small caption, the way the dock labels its bands:
+                // enough to group, not enough to look like a control.
+                g.setColour (kOffText);
+                g.setFont (osui::valueFont (10.0f));
+                g.drawText (juce::String (row.label).toUpperCase(), r.withTrimmedLeft (6),
+                            juce::Justification::centredLeft, false);
+                g.setColour (kBody.withAlpha (0.22f));
+                g.fillRect (r.withY (r.getBottom() - 1).withHeight (1));
+                continue;
+            }
+
+            if (i == hover_)
+            {
+                g.setColour (kHeadingBg.withAlpha (0.55f));
+                g.fillRoundedRectangle (r.toFloat().reduced (1.0f, 1.0f), 3.0f);
+            }
+
+            g.setColour (kHeadingText);
+            g.setFont (osui::valueFont (11.5f));
+            g.drawText (juce::String (row.label), r.withTrimmedLeft (6).withTrimmedRight (74),
+                        juce::Justification::centredLeft, false);
+
+            bool on = false;
+            juce::String value;
+            if (row.kind == sheetSwitch)
+            {
+                on = s.rollFlag ((UiSettings::RollFlag) row.arg);
+                value = on ? "on" : "off";
+            }
+            else if (row.kind == sheetContrast)
+            {
+                value = PianoRollPage::contrastName (s.rollContrast());
+            }
+            else
+            {
+                value = PianoRollPage::keyLabelName (s.rollKeyLabels());
+            }
+
+            g.setColour (on ? kHeadingText : kOffText);
+            g.drawText (value, r.withTrimmedRight (6), juce::Justification::centredRight, false);
+        }
+    }
+
+    inline void PianoRollPage::SettingsSheet::mouseDown (const juce::MouseEvent& e)
+    {
+        const int i = rowAt (e.getPosition());
+        if (i < 0)
+            return;
+
+        const auto& row = kRollSheetRows[i];
+        auto& s = UiSettings::get();
+
+        switch (row.kind)
+        {
+            case sheetSwitch:
+                s.setRollFlag ((UiSettings::RollFlag) row.arg,
+                               ! s.rollFlag ((UiSettings::RollFlag) row.arg));
+                break;
+            case sheetContrast:   s.setRollContrast  ((s.rollContrast()  + 1) % 3); break;
+            case sheetKeyLabels:  s.setRollKeyLabels ((s.rollKeyLabels() + 1) % 4); break;
+            default:              return;      // a heading is a label, not a control
+        }
+
+        repaint();
+        owner_.repaint();          // every switch here is a branch in the page's paint
+    }
+
+    inline void PianoRollPage::SettingsSheet::mouseMove (const juce::MouseEvent& e)
+    {
+        const int i = rowAt (e.getPosition());
+        const int h = (i >= 0 && kRollSheetRows[i].kind != sheetHeading) ? i : -1;
+        if (h != hover_)
+        {
+            hover_ = h;
+            repaint();
+        }
     }
 
     inline juce::File PianoRollPage::writeMidiFile (juce::String& whyNot) const

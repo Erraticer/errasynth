@@ -354,6 +354,58 @@ namespace osui
             mascotName_ = s; save();
         }
 
+        // ---- the ROLL page's display switches --------------------------------
+        //  Eight small choices about how the step grid is drawn. They are
+        //  preferences rather than preset state for the reason this file exists:
+        //  a preset says how the synth sounds, and none of these changes a note.
+        //
+        //  One bit each in a single integer, because they are all switched from
+        //  one table (the page's settings sheet) - the caller has an index, and
+        //  eight switches deserve one key in the file rather than eight.
+        enum RollFlag
+        {
+            rollShadowBit = 0,      // a note casts a soft shadow
+            rollRoundedBit,         // ... and has rounded corners
+            rollNoteNamesBit,       // long notes are labelled with their pitch
+            rollVelocityBit,        // velocity shows as brightness
+            rollBlackRowsBit,       // black-key rows are shaded
+            rollBeatShadingBit,     // bar and beat lines are drawn at two weights
+            rollInvertGridBit,      // ... and that shading goes on the white rows
+            rollFollowBit           // the view follows the playhead while playing
+        };
+
+        bool rollFlag (RollFlag f) const { return (rollFlags_ & (1 << (int) f)) != 0; }
+
+        void setRollFlag (RollFlag f, bool on)
+        {
+            const int next = on ? (rollFlags_ | (1 << (int) f))
+                                : (rollFlags_ & ~(1 << (int) f));
+            if (next == rollFlags_) return;
+            rollFlags_ = next; save();
+        }
+
+        // 0 low, 1 medium, 2 high - the three steps FL offers, because a slider
+        // here would be a control for something nobody ever tunes twice.
+        int rollContrast() const { return rollContrast_; }
+
+        void setRollContrast (int v)
+        {
+            v = juce::jlimit (0, 2, v);
+            if (v == rollContrast_) return;
+            rollContrast_ = v; save();
+        }
+
+        // 0 none, 1 the root of each octave (the page's default), 2 every key,
+        // 3 white keys only. FL's menu carries all four.
+        int rollKeyLabels() const { return rollKeyLabels_; }
+
+        void setRollKeyLabels (int v)
+        {
+            v = juce::jlimit (0, 3, v);
+            if (v == rollKeyLabels_) return;
+            rollKeyLabels_ = v; save();
+        }
+
     private:
         UiSettings() { load(); }
 
@@ -475,6 +527,17 @@ namespace osui
                 mascotY_ = (int) obj->getProperty ("mascotY");
             if (obj->hasProperty ("mascotName"))
                 mascotName_ = obj->getProperty ("mascotName").toString();
+
+            // hasProperty for all three, and it matters most for rollFlags: its
+            // default has six bits set, so reading an absent key blind would
+            // switch six of the page's looks off on the first launch after these
+            // were added.
+            if (obj->hasProperty ("rollFlags"))
+                rollFlags_ = juce::jlimit (0, 0xff, (int) obj->getProperty ("rollFlags"));
+            if (obj->hasProperty ("rollContrast"))
+                rollContrast_ = juce::jlimit (0, 2, (int) obj->getProperty ("rollContrast"));
+            if (obj->hasProperty ("rollKeyLabels"))
+                rollKeyLabels_ = juce::jlimit (0, 3, (int) obj->getProperty ("rollKeyLabels"));
         }
 
         void save() const
@@ -522,6 +585,9 @@ namespace osui
             obj->setProperty ("mascotX", mascotX_);
             obj->setProperty ("mascotY", mascotY_);
             obj->setProperty ("mascotName", mascotName_);
+            obj->setProperty ("rollFlags", rollFlags_);
+            obj->setProperty ("rollContrast", rollContrast_);
+            obj->setProperty ("rollKeyLabels", rollKeyLabels_);
 
             const juce::File f = file();
             f.getParentDirectory().createDirectory();
@@ -558,5 +624,11 @@ namespace osui
         int mascotX_ = -1;      // negative = never placed; the window decides
         int mascotY_ = -1;
         juce::String mascotName_ { "Default" };   // the shipped character's folder
+
+        // The six that default on: shadow, rounded, note names, velocity, black
+        // rows, beat shading - 0x3f. Invert-grid and follow-playhead start off.
+        int rollFlags_ = 0x3f;
+        int rollContrast_ = 1;
+        int rollKeyLabels_ = 1;
     };
 }
