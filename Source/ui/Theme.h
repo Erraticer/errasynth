@@ -43,8 +43,8 @@ namespace ostheme
     //  Append at the end and bump nothing; the file format is keyed by *name*,
     //  not by index, so a reorder would only break code, never a user's skin.
     //
-    //  Counted: 12 palette + 12 editor + 17 accent pairs. The 17 pairs are 34
-    //  slots, so 12 + 12 + 34 = 58.
+    //  Counted: 12 palette + 13 editor + 17 accent pairs. The 17 pairs are 34
+    //  slots, so 12 + 13 + 34 = 59.
     // ------------------------------------------------------------------------
     enum class ColorId : std::uint32_t
     {
@@ -54,6 +54,14 @@ namespace ostheme
 
         // editor - things only the editor paints (osui in the old code)
         pageBg, offText, danger, fieldBg, fieldBgDeep, plotBg,
+        //  cardBg is the one surface in here that is *above* the page, and it
+        //  exists because the page had no such surface. Every other editor slot
+        //  is either the page (pageBg) or something cut into it (fieldBg,
+        //  fieldBgDeep, plotBg) - so a message that is meant to read as a thing
+        //  lying *on* the transcript had nowhere to get a colour from, and the
+        //  first attempt at one reached for keyWhite, which is a picture of a
+        //  piano. A card needs a card's colour.
+        cardBg,
         minor, warning, remove, keyWhite, keyBlack, keyLabel,
 
         // accents - one pair per module or engine view. `base` paints the
@@ -114,6 +122,7 @@ namespace ostheme
             { "editor",  "fieldBg",      ColorId::fieldBg,      false },
             { "editor",  "fieldBgDeep",  ColorId::fieldBgDeep,  false },
             { "editor",  "plotBg",       ColorId::plotBg,       false },
+            { "editor",  "cardBg",       ColorId::cardBg,       false },
             { "editor",  "minor",        ColorId::minor,        false },
             { "editor",  "warning",      ColorId::warning,      false },
             { "editor",  "remove",       ColorId::remove,       false },
@@ -444,6 +453,11 @@ namespace ostheme
             put (ColorId::fieldBg,      0xff1b1e21);
             put (ColorId::fieldBgDeep,  0xff14171a);
             put (ColorId::plotBg,       0xff181b1e);
+            // The raised surface a message sits on. Not a palette colour: on the
+            // dark skin it is the page lifted by about eleven levels per channel,
+            // which is the least that reads as "on top of" without a border, and
+            // a skin that wants a white card states white.
+            put (ColorId::cardBg,       0xff2b3036);
             put (ColorId::minor,        0xffffb74d);
             put (ColorId::warning,      0xffe8a33d);
             put (ColorId::remove,       0xffe64a19);
@@ -773,6 +787,37 @@ namespace ostheme
         if (st.hasProperty ("dark")  && colourFromVar (st.getProperty ("dark"),  c)) out.neuDark  = c;
     }
 
+    // ------------------------------------------------------------------------
+    //  The one derived slot.
+    //
+    //  cardBg is a slot a skin written before it cannot name, and unlike every
+    //  other slot that is fine here, because its value is a fact about a colour
+    //  the skin certainly does name. A card is a step *up* from the page, and
+    //  which way up is, is decided by the page: a light page wants a white card,
+    //  a dark one wants its own colour lifted.
+    //
+    //  Derived rather than left to the stock default, and the stock default here
+    //  is the dark palette's lift - so every existing skin with a light page
+    //  would have been handed a near-black card. That is not a subtle
+    //  wrongness: measured on NeuLight, the welcome chips came out as black
+    //  pills on a pale page, which is the loudest thing on the screen.
+    //
+    //  A skin that names the key is never touched, so this is a floor and not a
+    //  policy. Both numbers are the smallest that read as a step: white is the
+    //  end of the ladder a light page has room for, and 6% toward white is what
+    //  the stock dark table's own cardBg already is.
+    // ------------------------------------------------------------------------
+    inline void applyCardFallback (bool named)
+    {
+        if (named)
+            return;
+
+        const auto page = table()[(std::size_t) ColorId::pageBg];
+        table()[(std::size_t) ColorId::cardBg] =
+            page.getPerceivedBrightness() > 0.5f ? juce::Colours::white
+                                                 : page.brighter (0.06f);
+    }
+
     inline LoadResult loadFromFile (const juce::File& file)
     {
         LoadResult r;
@@ -814,8 +859,16 @@ namespace ostheme
 
         int applied = 0, refused = 0;
 
-        applyColours (*obj, [&] (ColorId id, juce::Colour c) { table()[(std::size_t) id] = c; },
+        bool cardNamed = false;
+        applyColours (*obj, [&] (ColorId id, juce::Colour c)
+                      {
+                          table()[(std::size_t) id] = c;
+                          if (id == ColorId::cardBg)
+                              cardNamed = true;
+                      },
                       applied, refused);
+
+        applyCardFallback (cardNamed);
 
         // ---- style: the shape half ----
         if (auto* st = obj->getProperty ("style").getDynamicObject())

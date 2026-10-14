@@ -74,6 +74,25 @@ namespace osui
 //    what the forum threads warn about.
 namespace frosted
 {
+    //  ★ 2026-10-15: the transcript stopped being graph paper.
+    //
+    //  The grid and the grain are still computed exactly as the note below
+    //  describes; the switch is what is off. What changed is what the log is
+    //  made of - once every message got a surface of its own (kCardBg), the
+    //  row of cards became the thing the eye reads the transcript by, and a
+    //  13px graticule under them stopped carrying information: it only made a
+    //  chat look like an oscilloscope screen, which is the one thing a chat
+    //  must not look like.
+    //
+    //  The panel's "crisp outside, soft inside" cue went with it and is not
+    //  missed: a card's detail block now reads against the card's own flat
+    //  white, which is a cleaner edge than a blurred line ever was.
+    //
+    //  Left as a switch rather than deleted because the arithmetic below is
+    //  still the reason the numbers are the numbers, and a skin that wants the
+    //  texture back should not have to rediscover it.
+    constexpr bool  kTexture    = false;
+
     constexpr int   kPitch      = 13;      // the grid, in canvas pixels
     constexpr float kGridAlpha  = 0.050f;
     constexpr int   kTile       = 64;      // the grain tile
@@ -129,6 +148,9 @@ namespace frosted
     inline void paint (juce::Graphics& g, int w, int h, int originX, int originY)
     {
         g.fillAll (base());
+
+        if (! kTexture)
+            return;
 
         g.setColour (juce::Colours::white.withAlpha (kGridAlpha));
         for (int x = -(((originX % kPitch) + kPitch) % kPitch); x < w; x += kPitch)
@@ -239,7 +261,20 @@ public:
         viewport_.setScrollBarsShown (true, false);
         viewport_.setScrollBarThickness (10);
         addAndMakeVisible (viewport_);
+
+        // The welcome block is the canvas's, so its chips reach the page through
+        // here rather than through a pointer back up to it.
+        canvas_.onSuggest = [this] (const juce::String& s)
+        {
+            if (onSuggest != nullptr)
+                onSuggest (s);
+        };
     }
+
+    // A click on one of the welcome chips. It fills the message in rather than
+    // sending it: half the value of a suggestion is being able to change it
+    // before it costs a request.
+    std::function<void (const juce::String&)> onSuggest;
 
     void clear()
     {
@@ -405,6 +440,35 @@ private:
     static constexpr int kCaretW = 11;
     static constexpr int kDotD = 5;
 
+    // ---- a message's own surface -------------------------------------------
+    //
+    // Until now a row was text: the four kinds differed by colour and size, and
+    // the whole transcript read as one column of paragraphs on a graticule. What
+    // a chat needs and this did not have is *containers* - the thing that says
+    // "this is one utterance" before you have read a word of it.
+    //
+    // So a message now has a fill and a shape of its own, and the padding is
+    // what makes that shape read: text that runs to the edge of its card is text
+    // with a rectangle drawn behind it.
+    //
+    // The two numbers are not the same because the box is not: text needs more
+    // room at the sides than above and below before it looks over-padded, and a
+    // 11px side inset is about 1.2 characters at the display size.
+    static constexpr int   kBubblePadX   = 11;
+    static constexpr int   kBubblePadY   = 7;
+    static constexpr float kBubbleCorner = 10.0f;
+
+    // A message's width is its own text's, not the column's - see bubbleWidth().
+    // The cap is what stops a long answer from becoming a full-bleed band that
+    // is indistinguishable from the page, and it is measured against the column
+    // rather than being a pixel count so it holds at any window width.
+    static constexpr float kBubbleMaxFrac = 0.86f;
+
+    // How far apart two messages sit. It was 4 for everything, which is right
+    // for a console listing and wrong for a conversation: at 4 a card's own
+    // padding and the gap between cards are the same size, so nothing groups.
+    static constexpr int kBubbleGap = 9;
+
     // The frosted panel. kGlassBleed is the ring the blur is allowed to read
     // past the panel's edge, so it has to be at least the radius or the border
     // sees clamped pixels - which is the artefact the margin exists to avoid.
@@ -498,6 +562,13 @@ private:
         juce::TextLayout layout;
         float builtAtWidth = -1.0f;
 
+        // The width the text actually came out at, as opposed to the width it
+        // was allowed. A TextLayout is built against a maximum, so its own
+        // getWidth() answers the maximum and says nothing about where the glyphs
+        // stopped - the per-line bounds are the only thing that knows. Measured
+        // in build(), which is the one place the layout is made.
+        float usedW = 0.0f;
+
         // A tool card, when the name is set. An empty name means an ordinary
         // step line, which is what append (Kind::step, ...) still produces.
         juce::String toolName, toolArgs, toolBrief, toolResult;
@@ -533,6 +604,46 @@ private:
 
         bool isCard() const { return kind == Kind::step && toolName.isNotEmpty(); }
 
+        // A message that gets a surface of its own.
+        //
+        // `note` deliberately does not. A note is the page talking to itself -
+        // a fold, a save, a consent prompt - and putting it on a card would give
+        // an aside the same weight as an answer, which is the one thing the
+        // transcript's hierarchy exists to prevent.
+        bool isBubble() const
+        {
+            return kind == Kind::you || kind == Kind::ai || kind == Kind::error;
+        }
+
+        // The surface a card is made of. Opaque and mixed from the well the log
+        // is filled with, not a translucent accent laid over it: a translucent
+        // fill would let the neu shading underneath show through the card, and
+        // the card is supposed to be the thing on top.
+        juce::Colour bubbleFill() const
+        {
+            if (kind == Kind::you)   return frosted::base().interpolatedWith (kAccentVoice.base, 0.16f);
+            if (kind == Kind::error) return frosted::base().interpolatedWith (kDanger, 0.12f);
+            return kCardBg;
+        }
+
+        juce::Colour bubbleEdge() const
+        {
+            if (kind == Kind::you)   return kAccentVoice.base.withAlpha (0.22f);
+            if (kind == Kind::error) return kDanger.withAlpha (0.28f);
+            return kBorder.withAlpha (0.45f);
+        }
+
+        // How wide that surface is: the widest line the text actually used, plus
+        // the padding either side - not the column. A card as wide as the column
+        // would erase the very distinction it exists to draw, and a two-word
+        // answer would sit in a band of white.
+        int bubbleWidth (int column) const
+        {
+            const int cap = juce::jmax (40, (int) (column * kBubbleMaxFrac));
+            const int used = (int) std::ceil (usedW) + 2 * kBubblePadX;
+            return juce::jlimit (2 * kBubblePadX + 8, cap, used);
+        }
+
         // A card's height, right now. Everything the detail block contains is
         // laid out at its final position and simply clipped by the row's bounds
         // while it is smaller - which is what makes the open a drawer rather than
@@ -562,9 +673,13 @@ private:
 
         int heightNow() const
         {
-            if (! isCard())
-                return headH + 6;
-            return headH + 6 + revealed();
+            // A card is its header plus as much of the drawer as is open. A
+            // message is its header plus the padding its own surface adds - the
+            // box has to be paid for in the layout, or the surface would be the
+            // only thing in here that knows how tall it is.
+            if (isCard())
+                return headH + 6 + revealed();
+            return headH + (isBubble() ? 2 * kBubblePadY : 6);
         }
 
         // The header, and - for a card that is open - the two blocks under it.
@@ -575,8 +690,17 @@ private:
             juce::AttributedString s;
             switch (kind)
             {
-                case Kind::you:   s.append (juce::String::fromUTF8 ("\xE2\x80\xBA ") + text, // chevron
-                                            juce::FontOptions (osui::metrics::kFontDisplay, juce::Font::bold));
+                case Kind::you:
+                                  //  Appended without a colour on purpose - the two the line
+                                  //  wants are applied by range after the default below.
+                                  //  See the note there for why the order cannot be the
+                                  //  other way round.
+                                  s.append (youChevron(),
+                                            juce::FontOptions (osui::metrics::kFontDisplay,
+                                                               juce::Font::bold));
+                                  s.append (text,
+                                            juce::FontOptions (osui::metrics::kFontDisplay,
+                                                               juce::Font::bold));
                                   break;
                 case Kind::ai:    s.append (text, juce::FontOptions (osui::metrics::kFontDisplay));       break;
                 case Kind::step:  appendStep (s);                                   break;
@@ -584,14 +708,51 @@ private:
                 case Kind::error: s.append (text, juce::FontOptions (osui::metrics::kFontEmphasis));       break;
             }
             s.setColour (colourOf (kind, failed));
+
+            //  The chevron carries the accent and the sentence carries the ink.
+            //
+            //  The sentence used to be the accent as well, which is a violet drawn
+            //  in violet: 2.9:1 against the log's own fill, legible only because
+            //  it is bold. On a plate of that same hue it is worse rather than
+            //  better - measured on the new one, 2.5:1. Splitting the two keeps
+            //  the accent saying *whose* line this is without being the thing the
+            //  words are made of, and the ink doing it is the theme's own
+            //  high-contrast text: 6.6:1 here.
+            //
+            //  By range and *after* the line above, and that order is the whole
+            //  subtlety: `AttributedString::setColour (Colour)` is
+            //  `setColour ({0, length}, colour)` underneath
+            //  (juce_AttributedString.cpp:264), so it writes over every run -
+            //  including, it turned out, colours that were set at append time.
+            //  Measured: with the ink passed to append() the sentence came back
+            //  accent-violet and the ink was silently erased.
+            if (kind == Kind::you)
+            {
+                const int chevron = youChevron().length();
+                s.setColour (juce::Range<int> (0, chevron), kAccentVoice.base);
+                s.setColour (juce::Range<int> (chevron, s.getText().length()), kHeadingText);
+            }
             s.setLineSpacing (kind == Kind::ai ? 4.0f : 2.0f);
 
             // A card's header starts after the caret and the dot, so it wraps
-            // 30px earlier than a plain row of the same width.
-            layout.createLayout (s, isCard() ? juce::jmax (40.0f, width - (float) kCardIndent)
-                                             : width);
+            // 30px earlier than a plain row of the same width. A message wraps
+            // against its own cap instead of the column, so the surface measured
+            // from its text can never come out wider than the column it has to
+            // fit in - the two numbers are derived from kBubbleMaxFrac and cannot
+            // drift apart.
+            const float textW = isCard()
+                                    ? juce::jmax (40.0f, width - (float) kCardIndent)
+                                    : (isBubble() ? juce::jmax (40.0f, width * kBubbleMaxFrac
+                                                                          - 2.0f * (float) kBubblePadX)
+                                                  : width);
+            layout.createLayout (s, textW);
             headH = (int) std::ceil (layout.getHeight());
             argsH = resultH = 0;
+
+            // How wide it came out. See usedW for why this is not getWidth().
+            usedW = 0.0f;
+            for (int i = 0; i < layout.getNumLines(); ++i)
+                usedW = juce::jmax (usedW, layout.getLine (i).getLineBounds().getWidth());
 
             // Measured while closing as well as while open, or the block would
             // be torn out of the measured height the instant the fold starts and
@@ -655,6 +816,50 @@ private:
                                             : kBodyText.withAlpha (0.48f)));
         }
 
+        // ---- a message's surface --------------------------------------------
+        //
+        // One rounded surface, drawn the way the current skin draws surfaces.
+        //
+        // On a neu skin the card *is* the fill plus its own shading, and the
+        // outline is dropped: two soft shadows either side of a white box already
+        // say where it ends, and a hairline on top of them is the one thing the
+        // reference art never has. On a flat skin there is no shading to say it,
+        // so the hairline is the whole of the edge.
+        static void paintSurface (juce::Graphics& g, juce::Rectangle<float> r,
+                                  juce::Colour fill, juce::Colour edge, float corner)
+        {
+            if (neu::on())
+            {
+                neu::raised (g, r, corner, fill, 0.55f);
+                return;
+            }
+
+            g.setColour (fill);
+            g.fillRoundedRectangle (r, corner);
+            g.setColour (edge);
+            g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.0f);
+        }
+
+        // The box, and the text inside it.
+        //
+        // The box hugs the text (bubbleWidth) and sits against the side its
+        // speaker belongs to: what you said on the right, what came back on the
+        // left - the same two-column reading every chat has. That is the whole
+        // reason neither side needs a name printed over it.
+        void paintBubble (juce::Graphics& g, juce::Rectangle<int> r) const
+        {
+            const int w = bubbleWidth (r.getWidth());
+            const bool mine = (kind == Kind::you);
+
+            const juce::Rectangle<int> box (mine ? r.getRight() - w : r.getX(),
+                                            r.getY(), w, r.getHeight());
+
+            paintSurface (g, box.toFloat().reduced (0.0f, 1.0f),
+                          bubbleFill(), bubbleEdge(), kBubbleCorner);
+
+            layout.draw (g, box.reduced (kBubblePadX, kBubblePadY).toFloat());
+        }
+
         void paint (juce::Graphics& g) override
         {
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
@@ -663,7 +868,13 @@ private:
 
             if (! isCard())
             {
-                layout.draw (g, r.toFloat());
+                if (! isBubble())
+                {
+                    layout.draw (g, r.toFloat());
+                    return;
+                }
+
+                paintBubble (g, r);
                 return;
             }
 
@@ -671,10 +882,14 @@ private:
                                  ? layout.getLine (0).getLineBounds().getCentreY() : 8.0f;
 
             // The whole row is the hit area, not the 11px triangle, so the
-            // hover has to say so: it brightens the card rather than the caret.
+            // hover has to say so: it raises the card rather than the caret.
+            // kCardBg and not a wash of the text colour, because what the hover
+            // is previewing is the surface the row will have when it is opened -
+            // a darker wash on a light skin reads as a hole, which is the
+            // opposite of what the click does.
             if (hover && ! running)
             {
-                g.setColour (kBodyText.withAlpha (0.05f));
+                g.setColour (kCardBg.withAlpha (0.55f));
                 g.fillRoundedRectangle (r.toFloat().reduced (0.0f, 1.0f), 3.0f);
             }
 
@@ -927,6 +1142,22 @@ private:
         }
     };
 
+    // The chevron that marks a line as the user's, in one place.
+    //
+    // One place because two things need it and they must not disagree: the
+    // string that is drawn, and the length the colour range for the accent ends
+    // at. A literal written twice is a range that silently swallows a character
+    // the day someone edits one of them.
+    //
+    // fromUTF8 for the same reason every non-ASCII literal in Source/ui/ is: a
+    // `const char*` is read one byte per code point by this build's String
+    // constructor, which mangles anything above ASCII.
+    static const juce::String& youChevron()
+    {
+        static const juce::String s = juce::String::fromUTF8 ("\xE2\x80\xBA ");  // "> "
+        return s;
+    }
+
     static juce::Colour colourOf (Kind kind, bool failed)
     {
         // A step that failed is the one case where a card's colour is decided
@@ -1004,6 +1235,16 @@ private:
                 r->repaint();
     }
 
+    // Whether anything has actually been said. The welcome block asks this, so
+    // it is here rather than beside the rows it walks.
+    bool hasExchange() const
+    {
+        for (const auto& r : rows_)
+            if (r->kind != Kind::note)
+                return true;
+        return false;
+    }
+
     void layout()
     {
         const int w = juce::jmax (80, viewport_.getMaximumVisibleWidth() - 14);
@@ -1048,7 +1289,22 @@ private:
             // which is what the wrapping already did once.
             const int h = row->heightNow();
             row->setBounds (10, y, w, h);
-            y += h + 4;
+            y += h + kBubbleGap;
+        }
+
+        // The welcome block belongs to the empty transcript, and "empty" means
+        // nobody has said anything yet: a note is the page talking to itself, so
+        // a log holding only notes is still a log nobody has used.
+        //
+        // Guarded rather than assigned, and repainted here rather than left to
+        // setBounds: the canvas's own bounds do not change when the last row
+        // leaves, and a component whose only change is in what it draws is
+        // exactly the case setBounds returns early on.
+        const bool welcome = ! hasExchange();
+        if (canvas_.welcome != welcome)
+        {
+            canvas_.welcome = welcome;
+            canvas_.repaint();
         }
 
         // The backdrop covers the whole viewport, not just the rows. A canvas
@@ -1068,13 +1324,106 @@ private:
     // backdrop. It is a component rather than a plain fill because the panel's
     // blur has to have something to erase, and because both have to scroll with
     // the text they belong to.
+    //
+    // It also carries the welcome block, which is the one thing on this page
+    // that belongs *behind* the text rather than in it. It is not a row, and
+    // making it one would have been the wrong shape: a row is a thing someone
+    // said, and this is the page speaking before anyone has.
     struct Backdrop : public juce::Component
     {
+        static constexpr int kChipCount = 3;
+
+        static const char* chipText (int i)
+        {
+            switch (i)
+            {
+                case 0:  return "make an airy pad";
+                case 1:  return "what does polyphony do?";
+                default: return "read this preset and tweak it";
+            }
+        }
+
+        // Where the chips are, derived from the bounds rather than cached from a
+        // paint pass: a hit test that only starts working after the first
+        // repaint is a hit test that misses the first click.
+        std::array<juce::Rectangle<int>, kChipCount> chipRects() const
+        {
+            std::array<juce::Rectangle<int>, kChipCount> out {};
+            const auto font = osui::labelFont (osui::metrics::kFontTitle);
+            constexpr int kPadX = 11, kH = 23, kGap = 7;
+
+            int widths[kChipCount] {};
+            int total = -kGap;
+            for (int i = 0; i < kChipCount; ++i)
+            {
+                widths[i] = (int) std::ceil (font.getStringWidthFloat (chipText (i))) + 2 * kPadX;
+                total += widths[i] + kGap;
+            }
+
+            int x = (getWidth() - total) / 2;
+            const int y = getHeight() / 2 + 26;
+            for (int i = 0; i < kChipCount; ++i)
+            {
+                out[(size_t) i] = { x, y, widths[i], kH };
+                x += widths[i] + kGap;
+            }
+            return out;
+        }
+
         void paint (juce::Graphics& g) override
         {
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             frosted::paint (g, getWidth(), getHeight(), 0, 0);
+
+            if (! welcome)
+                return;
+
+            // The block is centred on the *visible* well, which is what its own
+            // bounds are while there is nothing in the transcript to scroll.
+            const int w = juce::jmin (getWidth() - 40, 640);
+            const int cy = getHeight() / 2;
+
+            juce::AttributedString s;
+            s.append ("ErraSynth Agent",
+                      juce::FontOptions (osui::metrics::kFontDisplay, juce::Font::bold),
+                      kHeadingText);
+            s.append ("\nI can read and change any parameter, and wire the modulation matrix.",
+                      juce::FontOptions (osui::metrics::kFontTitle),
+                      kBodyText.withAlpha (0.62f));
+            s.setJustification (juce::Justification::centred);
+
+            juce::TextLayout tl;
+            tl.createLayout (s, (float) w);
+            tl.draw (g, { (float) ((getWidth() - w) / 2), (float) (cy - 62), (float) w, 56.0f });
+
+            const auto chips = chipRects();
+            for (const auto& c : chips)
+                Row::paintSurface (g, c.toFloat(), kCardBg, kBorder.withAlpha (0.45f), 8.0f);
+
+            g.setFont (osui::labelFont (osui::metrics::kFontTitle));
+            g.setColour (kBodyText.withAlpha (0.78f));
+            for (int i = 0; i < kChipCount; ++i)
+                g.drawText (chipText (i), chips[(size_t) i], juce::Justification::centred, false);
         }
+
+        // Clicks land here only where no row covers them - the rows are children
+        // of this component, so they get theirs first.
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (! welcome || onSuggest == nullptr)
+                return;
+
+            const auto chips = chipRects();
+            for (int i = 0; i < kChipCount; ++i)
+                if (chips[(size_t) i].contains (e.getPosition()))
+                {
+                    onSuggest (chipText (i));
+                    return;
+                }
+        }
+
+        bool welcome = false;
+        std::function<void (const juce::String&)> onSuggest;
     };
 
     // Declared before the rows on purpose: a row unregisters its animations from
@@ -1492,6 +1841,7 @@ public:
 
         addAndMakeVisible (send_);
         send_.setButtonText ("SEND");
+        applySendSkin (false);
         send_.onClick = [this]
         {
             // One button, two jobs, and which job is decided by the same fact
@@ -1762,8 +2112,23 @@ public:
         undoBar_.setTooltip ("Put every control and modulation link back the way that turn found them");
         undoBar_.onClick = [this] { doUndo(); };
 
-        push (AiLog::Kind::note,
-              "I can read and change any parameter and wire the modulation matrix.");
+        // ★ 2026-10-15: the greeting is not a row any more.
+        //
+        // It was a Kind::note at the top of the transcript. A note dies with the
+        // first exchange, so what it actually did was leave the page's opening
+        // state as one grey sentence floating in a large empty well - and it was
+        // also the reason the log could never be empty enough to say anything
+        // else. The welcome block behind the rows says the same thing in the
+        // space that is empty until someone talks, and it can offer the three
+        // routes the persona actually sends the model down.
+        //
+        // A row is someone speaking. Nobody has spoken yet.
+        log_.onSuggest = [this] (const juce::String& s)
+        {
+            input_.setText (s, juce::dontSendNotification);
+            input_.moveCaretToEnd();
+            input_.grabKeyboardFocus();
+        };
 
         refreshHint();
 
@@ -2346,8 +2711,35 @@ public:
             return;
         stopping_ = on;
         send_.setButtonText (on ? "STOP" : "SEND");
+        applySendSkin (on);
         send_.setEnabled (true);
         undoBar_.setEnabled (! on);
+    }
+
+    // SEND is this page's primary action, and it was drawn exactly like SAVE,
+    // TEST, CLEAR and USE SYNTH - four buttons of three different ranks, all in
+    // the same widget grey. That is a loss of information rather than a missed
+    // decoration: the one control the row exists for was the least visible thing
+    // in it.
+    //
+    // A tonal plate rather than a saturated fill, and that is a decision about
+    // skins rather than about taste. The accent is #8f6fd8 on the light skin and
+    // #aa88ff on the dark one, so a white label on a filled accent is 3.9:1 on
+    // the first and 2.3:1 on the second - one of those is unreadable, and a
+    // literal white would have to know which skin it was drawn on. A 30% plate
+    // carries the accent as hue instead of as ink, and kHeadingText is the
+    // theme's own high-contrast text: 5.7:1 on the light plate, 7.4:1 on the
+    // dark one.
+    //
+    // Both colours go through skinColour, so both are recorded as slots and a
+    // skin switch re-applies them. A computed colour here would be the one thing
+    // on the page that a new skin failed to move.
+    void applySendSkin (bool running)
+    {
+        ostheme::skinColour (send_, juce::TextButton::buttonColourId,
+                             running ? kDanger : kAccentVoice.base, 0.30f);
+        ostheme::skinColour (send_, juce::TextButton::textColourOffId, kHeadingText);
+        ostheme::skinColour (send_, juce::TextButton::textColourOnId,  kHeadingText);
     }
 
     // One line that survives the fold: which chat model and which audio model

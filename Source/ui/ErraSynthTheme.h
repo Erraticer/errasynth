@@ -40,6 +40,13 @@ namespace osui
     inline const ostheme::ThemeColour kFieldBgDeep { ostheme::ColorId::fieldBgDeep };  // the same, under filled text
     inline const ostheme::ThemeColour kPlotBg      { ostheme::ColorId::plotBg      };  // under a plot, behind a panel edge
 
+    //  A surface that lies *on* the page rather than being cut into it - a
+    //  message in the chat log, and anything else that has to read as a sheet
+    //  laid on top of what is behind it. The distinction from kWidgetBg is the
+    //  whole point: kWidgetBg is furniture (bar, tabs, panels) and sits at the
+    //  page's own level, while this one is one step up the elevation ladder.
+    inline const ostheme::ThemeColour kCardBg      { ostheme::ColorId::cardBg      };
+
     //  Verdicts. kMinor happens to equal the filter's amber (kAccentFilter.base)
     //  and is still a separate key on purpose: "mapped, but not the same" is not
     //  a failure, and a skin that recolours the filter must not recolour a
