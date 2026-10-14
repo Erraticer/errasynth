@@ -2775,3 +2775,65 @@ y 那一项改成**与波轴同一条规则**（各自 x 乘 `sin(vertical)`）�
 **自己那几段 hunks** 过滤成补丁，`git apply --cached --recount` 只打进索引，
 `git commit`（不带 pathspec）只提交索引 ⇒ 对方的改动原地不动、继续未提交。
 （本轮它 3 分钟后自己提交了，所以最后没踩到，但手法留下来了。）
+
+
+## ★★ 2026-10-14 FX 条带：拖动换序后点击打开的是**别的**模块（`9d68d9e`）
+
+**症状**（用户报）：把 FX 模块拖到新位置后，点击某个模块，详情带显示的不是它。
+
+### 根因：一个"槽位"被当成了"引擎索引"
+
+条带同时持两个顺序，而它们**只在恒等排列下恰好相等**：
+
+| 名字 | 含义 |
+|---|---|
+| `chain_[i]` | 槽位 i 上显示的是**哪个** effect（位置 → 效果） |
+| `pedals_` | 按 effect index 排列的固定数组；`pedalAt(effectIndex)` 在里面找 |
+
+`mouseDown` 里 `dragFrom_ = positionOf (ped->effectIndex())` ⇒ **槽位**。
+而 `mouseUp` 把它直接交给 `pedalAt()`，后者要的是 **effect index**：
+
+    FxPedal& ped = pedalAt ((size_t) dragFrom_);   // ← 槽位当成索引（错）
+    FxPedal& ped = pedalAt (chain_[(size_t) dragFrom_]);  // ← 正解
+
+`chain_` 是恒等排列时（每个新会话都是）两者相等，所以**没换过序就永远看不出来**；
+换过一次之后 slot i 装的就不再是 effect i，于是点击选中"编号相同"的那个模块。
+`mouseDrag` 里那句 `pedalAt (dragFrom_).draggable()` 是同一个错（可拖判定）。
+
+### 复现不需要手工拖拽 —— 直接用引擎参数
+
+`_ws/_fx_reorder_select.py`：用控制端口写 `effect_chain_order`（Lehmer code 1 =
+最后两格换位），再点 slot 8：
+
+    改前  chain [0..7,9,8]；点 slot 8（装 effect 9 SHIFT）
+          trace「pedal down ... on class osui::FxPedal  SHIFT」  ← 事件确实落在 SHIFT
+          trace「pedal up -> selected 8」                        ← 选中 effect 8
+          VERDICT: MISMATCH
+    改后  同样点 slot 8  ->  「selected 9」                      VERDICT: MATCH
+
+### 验收
+
+| 判据 | 结果 |
+|---|---|
+| `_ws/_fx_reorder_select.py` 改前/改后 | **MISMATCH → MATCH** |
+| `scripts/_acceptance.py` | `PASS (3/3) controls=850 engineParams=872 version=0.4.0` |
+
+`9d68d9e`（`FxPedals.h` +11/−2）；戳 = HEAD；三目的地 md5 全 `8088dd9058d7`；
+包 `releases/ErraSynth_v0.4.0_9d68d9e_2026-10-14`（无 `_dirty`）。
+
+### ★ 判据教训（进技能 6.183）
+
+**"位置"与"索引"在 UI 里是两种东西，而恒等排列会把它们伪装成一种。**
+任何"槽位 → 数据"的转换都必须经那张映射数组；测这类代码**必须先把它弄成非恒等**
+（换一次序），否则测的是一个"两边恰好相等"的巧合。
+
+### 顺带：`_ws/` 与 `releases/` 的清理（同一天）
+
+- `_ws/`：删中间产物目录（`_relstage 68M` / `_zt_verify 66M` / `_syntax_obj 36M` /
+  `_mascot_obj 23M` / `_ai_provider_obj 5.5M`）+ `_exe_ref_*.exe 23M` + 全部 `.log` +
+  提交草稿（74）+ 构建/检查输出（93）+ `_zz*` ⇒ **399M → 179M**。
+  ⚠ **探针 `.py` / 审计 `.md` / `shots_*` 证据 / `*.json` 数据一律保留**。
+- `releases/`：删 17 个 `*_dirty` 包目录 + `ErraSynth_Setup_v0.4.0_dirty.exe`
+  ⇒ **7.2G → 6.0G**。85 个干净历史包**没动**（正式发布，等 erra 定要不要清）。
+- ⚠ 批量删除 >50 个对象会被安全阀拦（`SAFE_DELETE_BULK_CONFIRM_REQUIRED`，
+  `scope: turn` = 按**本轮累计**），需显式确认。
