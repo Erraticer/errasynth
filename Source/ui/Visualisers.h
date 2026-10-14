@@ -4426,8 +4426,31 @@ namespace osui
 
             const int n = (int) peaks_.size();
             const float midY = wave.getCentreY();
-            const float halfH = wave.getHeight() * 0.46f;
-            auto ampAt = [&](int i) { return juce::jlimit (0.0f, 1.0f, peaks_[(size_t) i]); };
+            const float halfH = wave.getHeight() * kAmpBase;
+            const int last = juce::jmax (1, n - 1);
+
+            //  The picture is the edit now, not just a recording of it. Two
+            //  curves because a level and a fade are two different facts and a
+            //  single curve carrying their product would answer "something
+            //  changed" to a question nobody asked - a level moves the whole
+            //  shape, a fade takes the ends off, and they are told apart here or
+            //  not at all. The untouched one is the file's own outline, which the
+            //  edit can only ever shrink into; it is drawn first and faint so the
+            //  edited curve always reads as the one in front.
+            //
+            //  Only while the editor is on. The same view is the OSC train's 58px
+            //  SMP tab, where this is a readout and a "level" it does not show is
+            //  not a level the picture should pretend to have.
+            auto peakAt = [&](int i) { return juce::jlimit (0.0f, 1.0f, peaks_[(size_t) i]); };
+            const bool shaped = interactive_;
+            const float vis = levelVis();
+            auto ampAt = [&](int i)
+            {
+                float a = peaks_[(size_t) i];
+                if (shaped)
+                    a *= sampleedit::envelopeAt (edit_, (float) i / (float) last) * vis;
+                return juce::jlimit (0.0f, 1.0f, a);
+            };
             // The waveform and the ruler share this mapping, so a tick and the
             // sample it labels line up by construction rather than by luck.
             auto xAt = [&](int i)
@@ -4438,13 +4461,41 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.35f));
             g.drawHorizontalLine ((int) midY, wave.getX(), wave.getRight());
 
+            //  One shape, drawn twice: the file's own outline as the ceiling, and
+            //  the edit's as the thing being looked at. Both are the same
+            //  reflection about the zero line, so the two can only differ by what
+            //  the edit did - which is the whole comparison.
+            auto shapePath = [&](juce::Path& path, auto&& amp)
+            {
+                path.startNewSubPath (xAt (0), midY - amp (0) * halfH);
+                for (int i = 1; i < n; ++i)
+                    path.lineTo (xAt (i), midY - amp (i) * halfH);
+                for (int i = n - 1; i >= 0; --i)
+                    path.lineTo (xAt (i), midY + amp (i) * halfH);
+                path.closeSubPath();
+            };
+
+            //  What the file still holds, drawn at full height behind the edited
+            //  shape: the part being taken away, in grey, so the colour says
+            //  which curve is the sound now. A dashed *outline* was the first
+            //  version and it was wrong twice over. The grey line read as a
+            //  second waveform rather than as context - and because both shapes
+            //  are reflected about the same centre line, the union of an outline
+            //  and a smaller shape inside it is just the outline, so the picture
+            //  showed the ghost and hid the very change it was there to frame
+            //  (measured: a 1.5x boost came out of the pixel probe as 1.9x,
+            //  which is the ghost's own height, not the waveform's). A wash
+            //  cannot do that: the coloured fill stays the thing being measured.
+            if (shaped && ! edit_.isDefault())
+            {
+                juce::Path ghost;
+                shapePath (ghost, peakAt);
+                g.setColour (osui::kBodyText.withAlpha (0.20f));
+                g.fillPath (ghost);
+            }
+
             juce::Path p;
-            p.startNewSubPath (xAt (0), midY - ampAt (0) * halfH);
-            for (int i = 1; i < n; ++i)
-                p.lineTo (xAt (i), midY - ampAt (i) * halfH);
-            for (int i = n - 1; i >= 0; --i)
-                p.lineTo (xAt (i), midY + ampAt (i) * halfH);
-            p.closeSubPath();
+            shapePath (p, ampAt);
 
             if (neu::on())
             {
@@ -4798,15 +4849,79 @@ namespace osui
                  ? juce::jlimit (0.0f, 1.0f, (x - w.getX()) / w.getWidth()) : 0.0f;
         }
 
-        // How tall the envelope is drawn. A level may be a boost and the picture
-        // may not - a frame that grew past the box would be drawing amplitude
-        // there is no room to show at this zoom, and there is a caption for the
-        // number a picture cannot carry.
-        float displayLevel() const { return juce::jlimit (0.0f, 1.0f, edit_.levelGain()); }
+        // ---- the gain axis ---------------------------------------------------
+        //  The one mapping everything vertical in this editor reads.
+        //
+        //  It used to be `jlimit (0, 1, levelGain())`, and that single clamp is
+        //  why a boost moved the number and not the picture. levelGain() is
+        //  +12 dB at 3.98 and 0 dB at 1.0, so every value above unity folded down
+        //  to the same 1.0: the caption climbed to LVL +12.0 dB while the level
+        //  line stayed exactly where 0 dB had left it. Below unity it was fine,
+        //  which is exactly the half-working gesture that reads as a bug in the
+        //  other half.
+        //
+        //  Unity is the middle now. A line with room above it and below it is the
+        //  only arrangement in which "up is louder" can be seen at all, and it is
+        //  what the picture needed before the waveform could be scaled by it.
+        //  The range is -24 .. +12 dB, which is not symmetric, so the two halves
+        //  are mapped separately: each reach of the axis spends itself on its own
+        //  extreme, instead of one symmetric mapping that would leave +12 dB
+        //  using half the headroom it has.
+        float unityY (float db) const
+        {
+            const auto w = waveArea();
+            const float halfH = w.getHeight() * kAmpBase;
+            if (db >= 0.0f)
+                return w.getCentreY() - halfH * juce::jlimit (0.0f, 1.0f,
+                                                              db / sampleedit::kMaxDb);
+            return w.getCentreY() + halfH * juce::jlimit (0.0f, 1.0f,
+                                                          db / sampleedit::kMinDb);
+        }
+
+        //  The inverse, for a drag: the dB the pointer is over. Same two halves,
+        //  so the value a drag lands on is the value the line is drawn at. A grab
+        //  that left the line somewhere the pointer is not would be the same
+        //  disagreement between picture and number this file exists to prevent,
+        //  one axis over.
+        float dbAtY (float y) const
+        {
+            const auto w = waveArea();
+            const float halfH = juce::jmax (1.0f, w.getHeight() * kAmpBase);
+            const float dy = (y - w.getCentreY()) / halfH;
+            if (dy <= 0.0f)
+                return juce::jlimit (0.0f, sampleedit::kMaxDb, -dy * sampleedit::kMaxDb);
+            return juce::jlimit (sampleedit::kMinDb, 0.0f, dy * sampleedit::kMinDb);
+        }
+
+        //  How much of its own height a level leaves the waveform: dead silence
+        //  at -24 dB, two thirds at unity, full height at +12 dB.
+        //
+        //  Two thirds rather than a half, even though the axis itself is
+        //  symmetric about unity. They answer different questions - the axis is
+        //  where 0 dB *is*, and it wants equal room above and below, while this
+        //  is how tall the sound is *drawn*, and a picture whose default state
+        //  is already half empty reads as broken rather than as reserved. The
+        //  straight line through the two extremes passes through 24/36, which is
+        //  why this is one expression and not a pair of cases.
+        float levelVis() const
+        {
+            return juce::jlimit (0.0f, 1.0f,
+                                 (edit_.levelDb - sampleedit::kMinDb)
+                                     / (sampleedit::kMaxDb - sampleedit::kMinDb));
+        }
+
+        //  The envelope curve is the waveform's own ceiling, not a line beside
+        //  it: the height the picture has at peak 1, scaled by the fade at that
+        //  position. It is drawn on the waveform because it *is* the waveform's
+        //  shape, and a curve living somewhere else would be a second opinion
+        //  about where the sound ends. Note this is NOT unityY(): unityY is
+        //  where 0 dB sits on the axis (a reference line, and where the level
+        //  grip lives), while this is how tall the sound is - the two answer
+        //  different questions and were the same function only by accident.
         float envelopeY (float gain) const
         {
             const auto w = waveArea();
-            return w.getCentreY() - gain * w.getHeight() * 0.46f * displayLevel();
+            return w.getCentreY() - gain * levelVis() * w.getHeight() * kAmpBase;
         }
         float plateauY() const { return envelopeY (1.0f); }
 
@@ -4825,8 +4940,13 @@ namespace osui
         juce::Point<float> levelCentre() const
         {
             const auto w = waveArea();
+            //  On unity's line, which is the one it drags - not on the envelope
+            //  ceiling, which moves with the *waveform* and would take the grip
+            //  with it for a reason unrelated to the level.
             return { xAt (0.5f * (edit_.in + edit_.out)),
-                     juce::jmax (w.getY() + 10.0f, envelopeY (1.0f)) };
+                     juce::jlimit (w.getY() + kHandleR + 2.0f,
+                                   w.getBottom() - kHandleR - 2.0f,
+                                   unityY (edit_.levelDb)) };
         }
 
         juce::Rectangle<float> resetRect() const
@@ -5102,8 +5222,13 @@ namespace osui
 
         void setLevel (juce::Point<float> p)
         {
+            //  Relative, so grabbing the line anywhere does not jump it to the
+            //  pointer - but measured *through the axis*, so the line keeps the
+            //  pointer where the pointer took it. The old version stepped by a
+            //  fixed dB-per-pixel while the line was drawn through a clamp, so
+            //  the two disagreed by exactly the amount the clamp threw away.
             edit_.levelDb = juce::jlimit (sampleedit::kMinDb, sampleedit::kMaxDb,
-                                          startDb_ - (p.y - pressAt_.y) * kDbPerPixel);
+                                          startDb_ + dbAtY (p.y) - dbAtY (pressAt_.y));
             editChanged();
         }
 
@@ -5255,12 +5380,15 @@ namespace osui
             if (right < w.getRight())
                 g.fillRect (juce::Rectangle<float> (right, w.getY(), w.getRight() - right, w.getHeight()));
 
-            // The envelope, from the same function the bake uses. The band between
-            // it and the ceiling is filled because it is literally the energy being
-            // removed - the one fact in this picture that can be read without
-            // moving anything.
+            // The envelope, from the same function the bake uses. It is drawn on
+            // the waveform rather than over a gap in it, so there is no filled
+            // band between the two any more: the waveform is scaled by this
+            // envelope itself now, and shading the space between a curve and its
+            // own shape would be drawing a distance of zero. What says "this much
+            // was taken off" is the grey outline of the untouched file sitting
+            // behind the coloured one.
             const int steps = juce::jlimit (24, 240, (int) w.getWidth());
-            juce::Path top, band;
+            juce::Path top;
             bool started = false;
             for (int i = 0; i <= steps; ++i)
             {
@@ -5270,23 +5398,16 @@ namespace osui
                 if (! started)
                 {
                     top.startNewSubPath (x, y);
-                    band.startNewSubPath (x, plateauY());
                     started = true;
                 }
                 else
                 {
                     top.lineTo (x, y);
                 }
-                band.lineTo (x, y);
             }
 
             if (started)
             {
-                band.lineTo (right, plateauY());
-                band.closeSubPath();
-                g.setColour (accent_.base.brighter (0.7f).withAlpha (0.13f));
-                g.fillPath (band);
-
                 // One stroke, deliberately. There used to be a mirrored copy of
                 // this envelope below it, and it was wrong twice over. It was
                 // made with juce::AffineTransform::verticalFlip, whose argument
@@ -5302,15 +5423,16 @@ namespace osui
                 g.strokePath (top, juce::PathStrokeType (1.2f));
             }
 
-            // The ceiling, dashed, and only while there is a fade to climb it.
-            // Without it the two fade curves look like a shape rather than like a
-            // distance from unity.
-            if (edit_.fadeIn > 0.0f || edit_.fadeOut > 0.0f)
+            // Unity's line, and always drawn: it is where 0 dB sits on the axis,
+            // and the one line the level grip rides. Without it the grip would
+            // float over the waveform with nothing to say what it is a level
+            // *of*. Grey and dashed, because it is a reference - the accent is
+            // the sound, and two things of the same colour would read as one.
             {
+                const float uy = unityY (edit_.levelDb);
                 const float dashes[] = { 3.0f, 3.0f };
-                g.setColour (osui::kBodyText.withAlpha (0.35f));
-                g.drawDashedLine (juce::Line<float> (left, plateauY(), right, plateauY()),
-                                  dashes, 2, 1.0f);
+                g.setColour (osui::kBodyText.withAlpha (edit_.isDefault() ? 0.35f : 0.60f));
+                g.drawDashedLine (juce::Line<float> (left, uy, right, uy), dashes, 2, 1.0f);
             }
 
             // The trim lines, full height. The line is the thing being moved, and
@@ -5635,7 +5757,12 @@ namespace osui
         static constexpr float kParkOffset     = 11.0f;   // where a zero-length fade waits
         static constexpr float kExportSize     = 22.0f;
         static constexpr float kResetSize      = 15.0f;
-        static constexpr float kDbPerPixel     = 0.25f;   // 36 dB of range over 144px
+        //  The gain axis, in one place. kAmpBase is how much of the plot's height
+        //  a full-scale waveform reaches from the middle line - the same 0.46 the
+        //  envelope has always used. Both the axis and the waveform's own scale
+        //  are read off the edit's dB range (sampleedit::kMinDb .. kMaxDb), so
+        //  there is no second pair of numbers here to fall out of step with it.
+        static constexpr float kAmpBase        = 0.46f;
         static constexpr int   kSnapWindow     = 256;     // how far a trim edge may be pulled
         static constexpr int   kMinTrimSamples = 64;      // a trim smaller than this is silent
 
