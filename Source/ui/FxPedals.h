@@ -470,7 +470,7 @@ namespace fxpedals
             // holding still at the top of its sweep is exactly the case where
             // the bands are the only thing on this bar that changes, and the
             // early return below would swallow them.
-            syncRings();
+            syncConnections();
 
             if (std::abs (shown - value_) < 1.0e-5)
                 return;
@@ -491,18 +491,77 @@ namespace fxpedals
                 showMenu (this);
                 return;
             }
+
+            // A press on a band takes hold of that connection: the collar's
+            // gesture, on a control that has no ring to draw it in. Which band
+            // is decided by where the press falls along the travel rather than
+            // by which lane it is - see bandAt.
+            const int band = bandAt (e.position);
+            if (band >= 0)
+            {
+                grabbing_   = true;
+                grabIndex_  = band;
+                grabStart_  = connections_[(size_t) band].amount;
+                grabAmount_ = grabStart_;
+
+                moddrag::trace ("  grab       " + juce::String (name_)
+                                + "  band " + juce::String (band)
+                                + "  slot " + juce::String (connections_[(size_t) band].slot)
+                                + "  amount " + juce::String (grabStart_, 3));
+                return;
+            }
+
             dragging_ = true;
             setFromX (e.position.x);
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
+            if (grabbing_)
+            {
+                // Up is deeper, and 100px is one whole unit of amount: the
+                // collar's own sensitivity (ControlKnob::kCollarPixelsPerUnit),
+                // because one gesture on two controls must not ask the hand to
+                // learn two numbers. Not the 40 of a drop - that one spends its
+                // travel inside half a cell and has to go faster.
+                const double amount = juce::jlimit (-1.0, 1.0, grabStart_
+                        + (double) (-e.getDistanceFromDragStartY()) / kAmountDragPixelsPerUnit);
+
+                if (std::abs (amount - grabAmount_) > 1.0e-4)
+                {
+                    grabAmount_ = amount;
+                    connections_[(size_t) grabIndex_].amount = amount;
+
+                    // Silent, so the band follows the hand. A notify would run
+                    // the change handler, which rebuilds this list from the
+                    // engine's last poll and pulls the band back out from under
+                    // the finger; the release settles the two.
+                    setAmount (connections_[(size_t) grabIndex_].slot, amount, false);
+                    repaint();
+                }
+                return;
+            }
+
             if (dragging_)
                 setFromX (e.position.x);
         }
 
         void mouseUp (const juce::MouseEvent&) override
         {
+            if (grabbing_)
+            {
+                grabbing_ = false;
+
+                // The commit: the one call that tells the host the state moved.
+                // It writes the amount this list already holds, so the band does
+                // not move - by which time the engine holds it too.
+                setAmount (connections_[(size_t) grabIndex_].slot, grabAmount_, true);
+                grabIndex_ = -1;
+                syncFromEngine();
+                repaint();
+                return;
+            }
+
             if (! dragging_)
                 return;
             dragging_ = false;
@@ -510,10 +569,47 @@ namespace fxpedals
             repaint();
         }
 
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const int band = bandAt (e.position);
+            if (band != hover_)
+            {
+                hover_ = band;
+                repaint();
+
+                // Published, because "which band would this press take hold of"
+                // is not a question a screenshot can be asked: hovered and not
+                // differ by a few pixels of brightness on a one-pixel lane.
+                publishRings();
+            }
+            juce::Component::mouseMove (e);
+        }
+
+        void mouseExit (const juce::MouseEvent& e) override
+        {
+            if (hover_ >= 0)
+            {
+                hover_ = -1;
+                repaint();
+                publishRings();
+            }
+            juce::Component::mouseExit (e);
+        }
+
         // The dial gesture for "put it back": a double-click on a knob returns
         // it to the engine's default, and a bar that ignored the same gesture
         // would be the one control on the page that could not be undone.
-        void mouseDoubleClick (const juce::MouseEvent&) override { apply (default_); }
+        //
+        // Except on a band, where it would reset the mix - a value nobody was
+        // aiming at, because they were aiming at the modulation. The collar
+        // swallows the same gesture for the same reason.
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            if (bandAt (e.position) >= 0)
+                return;
+
+            apply (default_);
+        }
 
         void paint (juce::Graphics& g) override
         {
@@ -535,10 +631,8 @@ namespace fxpedals
             g.setFont (osui::valueFont (10.5f));
             g.drawText (readout(), head, juce::Justification::centredRight, false);
 
-            const float h = juce::jmin (11.0f, (float) r.getHeight());
-            const auto track = juce::Rectangle<float> ((float) r.getX(),
-                                                       (float) r.getCentreY() - h * 0.5f,
-                                                       (float) r.getWidth(), h);
+            const auto track = trackFor (r);
+            const float h = track.getHeight();
 
             // The fill starts at the left edge and only ever grows to the
             // right: 0 is dry, the whole track is wet. No centre line, because
@@ -579,41 +673,62 @@ namespace fxpedals
             // below the track is that lane, straightened out. Nothing is drawn
             // at all while nothing drives the bar, so an unmodulated mix reads
             // exactly as it did.
-            if (! rings_.empty())
+            // The pictures are made here rather than kept as state: what a
+            // control holds is the connections themselves, because a band can be
+            // taken hold of and a picture cannot be written back.
+            std::vector<moddrag::ModRing> rings;
+            rings.reserve (connections_.size() + 1);
+            for (int i = 0; i < (int) connections_.size(); ++i)
+                rings.push_back (ringFor (i));
+
+            if (hasIncoming())
             {
-                // One connection gets the whole strip, three share it. Past
-                // three a band stops being a mark and becomes a smear, and a mix
-                // with four things on it is what the matrix page is for.
-                const int lanes = juce::jlimit (1, 3, (int) rings_.size());
-                const float room = (float) r.getBottom() - track.getBottom() - 0.5f;
-                const float laneH = juce::jlimit (1.4f, 3.0f,
-                                                  (room - 0.8f * (float) (lanes - 1))
-                                                      / (float) lanes);
+                auto preview = moddrag::makeModRing (moddrag::colourForSource (incomingSource()),
+                                                     anchor01(), incomingAmount(), false, false);
+                preview.preview = true;
+                rings.push_back (preview);
+            }
 
-                for (int i = 0; i < lanes; ++i)
+            // The lane geometry is asked for once and read by the paint and the
+            // hit test both - see bandsFor, and the three-lane case it was fixed
+            // for.
+            const auto layout = bandsFor (r, (int) rings.size());
+
+            for (int i = 0; i < (int) rings.size() && i < layout.lanes; ++i)
+            {
+                const auto& ring = rings[(size_t) i];
+                const float x0 = xFor01 (ring.from), x1 = xFor01 (ring.to);
+                if (std::abs (x1 - x0) < 0.5f)
+                    continue;
+
+                const auto band = juce::Rectangle<float> (
+                    juce::jmin (x0, x1),
+                    layout.top + (float) i * (layout.laneH + layout.gap),
+                    std::abs (x1 - x0), layout.laneH);
+
+                // The same three states a dial's collar carries, in the same
+                // words: a bypassed connection is drained rather than hidden,
+                // and a preview is quieter still because it is not a connection
+                // yet.
+                const juce::Colour ink = ring.bypassed
+                                       ? ring.colour.withMultipliedSaturation (0.35f)
+                                                    .withMultipliedBrightness (0.85f)
+                                       : ring.colour.withMultipliedBrightness (1.12f);
+                float alpha = ring.preview ? 0.40f : (ring.bypassed ? 0.42f : 0.95f);
+
+                // The band under the pointer: brighter, and outlined - a
+                // one-pixel lane has no other way of saying "this is the one a
+                // press would take hold of".
+                if (ring.hot)
                 {
-                    const auto& ring = rings_[(size_t) i];
-                    const float x0 = xFor01 (ring.from), x1 = xFor01 (ring.to);
-                    if (std::abs (x1 - x0) < 0.5f)
-                        continue;
-
-                    const auto band = juce::Rectangle<float> (
-                        juce::jmin (x0, x1),
-                        track.getBottom() + 0.5f + (float) i * (laneH + 0.8f),
-                        std::abs (x1 - x0), laneH);
-
-                    // The same three states a dial's collar carries, in the same
-                    // words: a bypassed connection is drained rather than hidden,
-                    // and a preview is quieter still because it is not a
-                    // connection yet.
-                    const juce::Colour ink = ring.bypassed
-                                           ? ring.colour.withMultipliedSaturation (0.35f)
-                                                        .withMultipliedBrightness (0.85f)
-                                           : ring.colour.withMultipliedBrightness (1.12f);
-                    const float alpha = ring.preview ? 0.40f : (ring.bypassed ? 0.42f : 0.95f);
-                    g.setColour (ink.withAlpha (alpha));
-                    g.fillRoundedRectangle (band, laneH * 0.5f);
+                    alpha = juce::jmin (1.0f, alpha + 0.35f);
+                    g.setColour (ink.withAlpha (0.85f));
+                    g.drawRoundedRectangle (band.expanded (0.5f, 0.4f),
+                                            layout.laneH * 0.5f, 0.7f);
                 }
+
+                g.setColour (ink.withAlpha (alpha));
+                g.fillRoundedRectangle (band, layout.laneH * 0.5f);
             }
 
             // A source is in the air. Same two marks the dials carry, so "a
@@ -634,6 +749,145 @@ namespace fxpedals
 
     private:
         static constexpr int kHeadH = 13;
+
+        // One whole unit of amount per this many pixels of vertical drag: the
+        // collar's own sensitivity (ControlKnob::kCollarPixelsPerUnit), because
+        // one gesture on two controls must not ask the hand to learn two
+        // numbers. Deliberately not the 40 of a drop - that gesture spends its
+        // travel inside half a cell and has to go faster.
+        static constexpr float kAmountDragPixelsPerUnit = 100.0f;
+
+        // How far past a band's own span a press still counts as being on it.
+        // A connection at amount zero has no span at all and has to stay
+        // reachable: its band is the only way back up from zero without a trip
+        // to the matrix page. The collar carries the same note.
+        static constexpr float kBandGrabSlop = 2.0f;
+
+        // The strip under the track, divided between the connections that drive
+        // this bar. One place resolves it, because the paint and the hit test
+        // both need it - and they disagreed once already: a lane of 1.4px with a
+        // 0.8px gap between them comes to 5.8px of band in a 3.5px strip, so
+        // with three connections the last band was drawn outside the bar and
+        // clipped away, a connection that could be neither seen nor taken hold
+        // of.
+        struct BandLayout
+        {
+            float top = 0.0f;           // top of the strip (the track's bottom + 0.5)
+            float laneH = 0.0f;
+            float gap = 0.0f;
+            int lanes = 0;              // 0 = nothing is drawn
+        };
+
+        // What the track and the strip are both measured in: the bar less its
+        // 1px inset and the readout line on top. Empty when the bar is too short
+        // to draw any of it.
+        juce::Rectangle<int> belowHead() const
+        {
+            auto r = getLocalBounds().reduced (1);
+            if (r.getHeight() < 8)
+                return {};
+
+            r.removeFromTop (kHeadH);
+            return r;
+        }
+
+        // The groove: centred in what is left, at most 11 thick.
+        static juce::Rectangle<float> trackFor (juce::Rectangle<int> below)
+        {
+            const float h = juce::jmin (11.0f, (float) below.getHeight());
+            return juce::Rectangle<float> ((float) below.getX(),
+                                           (float) below.getCentreY() - h * 0.5f,
+                                           (float) below.getWidth(), h);
+        }
+
+        BandLayout bandsFor (juce::Rectangle<int> below, int ringCount) const
+        {
+            BandLayout layout;
+            if (below.isEmpty() || ringCount <= 0)
+                return layout;
+
+            const auto track = trackFor (below);
+            const float room = (float) below.getBottom() - track.getBottom() - 0.5f;
+            if (room < 1.0f)
+                return layout;
+
+            const int lanes = juce::jlimit (1, 3, ringCount);
+
+            // The bands are made to fit the room rather than the room made to
+            // fit them: a lane never goes below 1px, and the gaps give up their
+            // 0.8 when three of them will not otherwise fit. Three connections
+            // get 1.0 + 0.25 and fill the strip exactly.
+            const float gap = lanes > 1
+                            ? juce::jlimit (0.0f, 0.8f,
+                                            (room - (float) lanes) / (float) (lanes - 1))
+                            : 0.0f;
+
+            layout.top   = track.getBottom() + 0.5f;
+            layout.laneH = juce::jlimit (1.0f, 3.0f,
+                                         (room - gap * (float) (lanes - 1)) / (float) lanes);
+            layout.gap   = gap;
+            layout.lanes = lanes;
+            return layout;
+        }
+
+        // The picture of one connection on this bar. The same call the dials
+        // make, so a band on a bar and a band on a knob cannot come to mean
+        // different things. The anchor is the *base* value, not the live one: a
+        // band drawn from the moving value would chase the modulator along the
+        // travel.
+        moddrag::ModRing ringFor (int index) const
+        {
+            const auto& c = connections_[(size_t) index];
+            auto ring = moddrag::makeModRing (c.colour, anchor01(), c.amount, c.bipolar, c.bypassed);
+            ring.hot = (index == hover_);
+            return ring;
+        }
+
+        // Which connection a press at this point takes hold of, or -1 for none.
+        //
+        // By where it falls along the travel, not by which lane it is: the strip
+        // is 3.5px tall, so with three connections a lane is one pixel and
+        // aiming at one is not something a hand can do - while a band's
+        // [from,to] *is* its position on this bar, which is the axis a press can
+        // be aimed along. A collar asks the same question by angle, for the same
+        // reason.
+        int bandAt (juce::Point<float> p) const
+        {
+            if (connections_.empty())
+                return -1;
+
+            const auto layout = bandsFor (belowHead(), (int) connections_.size());
+            if (layout.lanes == 0)
+                return -1;
+
+            // The track and everything above it is the value's own ground: a
+            // press there is a press on the mix, exactly as it was before any of
+            // this existed.
+            if (p.y < layout.top)
+                return -1;
+
+            int best = -1;
+            float bestSpan = 0.0f;
+            for (int i = 0; i < (int) connections_.size(); ++i)
+            {
+                const auto ring = ringFor (i);
+                const float x0 = xFor01 (ring.from), x1 = xFor01 (ring.to);
+                const float lo = juce::jmin (x0, x1) - kBandGrabSlop;
+                const float hi = juce::jmax (x0, x1) + kBandGrabSlop;
+                if (p.x < lo || p.x > hi)
+                    continue;
+
+                // Overlapping bands: the narrowest wins, because it is the one
+                // this press is exactly on - the wide one is only passing
+                // through.
+                if (best < 0 || hi - lo < bestSpan)
+                {
+                    best = i;
+                    bestSpan = hi - lo;
+                }
+            }
+            return best;
+        }
 
         // Insets the travel 1px at each end so a value sitting on either stop
         // does not paint over the track's rounded edge and read as an overshoot.
@@ -665,65 +919,89 @@ namespace fxpedals
             return juce::jlimit (0.0, 1.0, (base_ - min_) / (max_ - min_));
         }
 
-        // The connections pointing at this bar, in the same form the dials keep
-        // them - read from the engine's own link table so a bar and a dial
-        // cannot disagree about what a connection is, and cached because this
-        // runs on the same poll as every cell in the editor.
-        void syncRings()
+        // The connections pointing at this bar, as the connections themselves
+        // rather than as their pictures - read from the engine's own link table
+        // so a bar and a dial cannot disagree about what a connection is, and
+        // cached because this runs on the same poll as every cell in the editor.
+        //
+        // The connections and not the pictures because a band can now be taken
+        // hold of: retuning one writes to its slot, and a ModRing does not know
+        // which slot it came from.
+        void syncConnections()
         {
-            std::vector<moddrag::ModRing> rings;
-            const auto links = proc_.modulationLinks();
-            for (const auto& link : links)
+            std::vector<moddrag::ModConnection> now;
+            for (const auto& link : proc_.modulationLinks())
             {
                 if (link.destination != name_)
                     continue;
-                rings.push_back (moddrag::makeModRing (moddrag::colourForSource (link.source),
-                                                       anchor01(), link.amount,
-                                                       link.bipolar, link.bypassed));
-            }
-
-            // A source still in the air over this bar, drawn where it would
-            // land. The bar is a drop target like every dial on this page, and
-            // without this the one control that carries a mix would be the one
-            // that says nothing about a connection until it had been made.
-            if (hasIncoming())
-            {
-                auto preview = moddrag::makeModRing (moddrag::colourForSource (incomingSource()),
-                                                     anchor01(), incomingAmount(), false, false);
-                preview.preview = true;
-                rings.push_back (preview);
+                now.push_back ({ link.slot, link.source,
+                                 moddrag::colourForSource (link.source), link.amount,
+                                 link.bipolar, link.bypassed });
             }
 
             // The first pass publishes even when the answer is "nothing drives
             // this", so that a reader has the rectangle to aim at before there
             // is anything to see in it.
-            if (rings == rings_ && dumpedRings_)
+            if (now == connections_ && dumpedRings_)
                 return;
-            rings_ = std::move (rings);
+
+            connections_ = std::move (now);
+
+            // A connection taken off while the pointer was resting on its band
+            // leaves the hover pointing at an index that is no longer there.
+            if (hover_ >= (int) connections_.size())
+                hover_ = -1;
+
             dumpedRings_ = true;
             repaint();
             publishRings();
         }
 
         // What this bar is drawing, for the traces: the rectangle a reader has
-        // to aim at, and the range of every connection on it. `ring` lines
-        // elsewhere say the same thing about a dial, and a test that can only
-        // read one of the two ends up measuring the picture instead.
+        // to aim at, and the range and lane of every connection on it. `ring`
+        // lines elsewhere say the same thing about a dial, and a test that can
+        // only read one of the two ends up measuring the picture instead.
+        //
+        // The band fields start with the two ends, in the order they have always
+        // been published, because a reader parses this line positionally. What a
+        // press needs is appended: the slot it would write, and the bar-local
+        // and screen coordinates of the band to press.
         void publishRings()
         {
             if (! moddrag::traceEnabled() || ! isShowing())
                 return;
 
+            const auto layout = bandsFor (belowHead(), (int) connections_.size());
+
             juce::String line ("mixbar     " + juce::String (name_)
                                + "  screen " + getScreenBounds().toString()
                                + "  value " + juce::String (value_, 4)
                                + "  base " + juce::String (base_, 4)
-                               + "  mods " + juce::String ((int) rings_.size()));
-            for (const auto& r : rings_)
-                line << "  band " << juce::String (r.from, 4) << " " << juce::String (r.to, 4)
-                     << " " << r.colour.toDisplayString (false)
-                     << (r.bypassed ? " bypassed" : "")
-                     << (r.preview ? " preview" : "");
+                               + "  mods " + juce::String ((int) connections_.size())
+                               + "  lanes " + juce::String (layout.lanes)
+                               + "  laneH " + juce::String (layout.laneH, 3)
+                               + "  laneStep " + juce::String (layout.laneH + layout.gap, 3)
+                               + "  laneTop " + juce::String ((float) getScreenY() + layout.top, 2)
+                               + "  trackTop " + juce::String ((float) getScreenY()
+                                                               + trackFor (belowHead()).getY(), 2)
+                               + "  hover " + juce::String (hover_)
+                               + "  grab " + juce::String (grabbing_ ? grabIndex_ : -1));
+
+            for (int i = 0; i < (int) connections_.size(); ++i)
+            {
+                const auto ring = ringFor (i);
+                const auto& c = connections_[(size_t) i];
+                line << "  band " << juce::String (ring.from, 4) << " " << juce::String (ring.to, 4)
+                     << " " << c.colour.toDisplayString (false)
+                     << (c.bypassed ? " bypassed" : "")
+                     << " slot " << c.slot
+                     << " amount " << juce::String (c.amount, 4)
+                     << " x0 " << juce::String ((float) getScreenX() + xFor01 (ring.from), 1)
+                     << " x1 " << juce::String ((float) getScreenX() + xFor01 (ring.to), 1)
+                     << " laneY " << juce::String ((float) getScreenY() + layout.top
+                                                   + (float) i * (layout.laneH + layout.gap)
+                                                   + layout.laneH * 0.5f, 1);
+            }
             moddrag::trace (line);
         }
 
@@ -781,10 +1059,22 @@ namespace fxpedals
         bool dragging_ = false;
         // Set by the second constructor only: the bar is drawn, not driven.
         bool fixed_ = false;
-        // What is driving it. Empty on an unmodulated bar, which is what keeps
-        // its picture identical to what it was before any of this existed.
-        std::vector<moddrag::ModRing> rings_;
+        // What is driving it, as the connections themselves. Empty on an
+        // unmodulated bar, which is what keeps its picture identical to what it
+        // was before any of this existed.
+        std::vector<moddrag::ModConnection> connections_;
         bool dumpedRings_ = false;
+
+        // The band a press would take hold of, and the drag that takes it. The
+        // amount is held here for the duration, because the band has to follow
+        // the hand: a write through the change handler would rebuild this list
+        // from the engine's last poll and pull it back out from under the
+        // finger. The same arrangement as the collar.
+        int hover_ = -1;
+        bool grabbing_ = false;
+        int grabIndex_ = -1;
+        double grabStart_ = 0.0;        // the amount when the band was taken hold of
+        double grabAmount_ = 0.0;       // ...and where the hand has taken it since
     };
 
     // ---- one pedal ----------------------------------------------------------

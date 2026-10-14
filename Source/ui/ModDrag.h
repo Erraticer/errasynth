@@ -799,6 +799,35 @@ namespace moddrag
         bool incomingArmed_ = false;
     };
 
+    // ---- one connection, as a control keeps its own copy of it --------------
+    //  Both places that let a connection be retuned without leaving the control
+    //  - a dial's collar and the FX strip's mix bar - need the same five things
+    //  about it: where it is addressed, what it is called, what colour it wears,
+    //  how deep it goes, and which of the two shapes it has. None of them can be
+    //  recovered from a ModRing, which is a *picture*: it holds the two ends of
+    //  a journey and nothing that can be written back.
+    //
+    //  So a control holds one of these per connection and derives the picture
+    //  from it. Here rather than in either control, for the same reason
+    //  makeModRing() is here: the two must not be able to disagree about what a
+    //  connection *is*.
+    struct ModConnection
+    {
+        int slot = 0;                   // the engine's slot - how the amount is addressed
+        std::string source;             // the modulator's name, for the label and the menu
+        juce::Colour colour;
+        double amount = 0.0;            // -1..1
+        bool bipolar = false;
+        bool bypassed = false;
+
+        bool operator== (const ModConnection& o) const
+        {
+            return slot == o.slot && source == o.source && colour == o.colour
+                && amount == o.amount && bipolar == o.bipolar && bypassed == o.bypassed;
+        }
+        bool operator!= (const ModConnection& o) const { return ! (*this == o); }
+    };
+
     // ---- the band a connection draws on its control --------------------------
     //  Here rather than in the cell so that what a connection looks like is
     //  decided in one place; the cell supplies the control's position and
