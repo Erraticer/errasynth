@@ -4055,6 +4055,15 @@ namespace osui
             takeMode_ = true;
             takeName_ = name;
             pcmPath_ = {};                 // not a file: nothing to stale-check
+
+            // Out of live mode, if it was ever in it. The buffer the picture was
+            // reading belongs to the recorder and the take arriving here is the
+            // copy this view owns from now on - and the pointers are dropped
+            // rather than kept so that a later clearLiveTake() cannot put the
+            // picture back to a recording that has already been handed over.
+            liveLeft_ = nullptr;
+            liveRight_ = nullptr;
+            liveSamples_ = 0;
             pcm_.buffer = std::move (audio);
             pcm_.sampleRate = sampleRate;
             edit_.reset();                 // a new take is a new file
@@ -4101,6 +4110,123 @@ namespace osui
         }
 
         bool hasTake() const { return takeMode_ && pcm_.ok(); }
+
+        // ---- a take that is still being recorded ---------------------------
+        //  The other half of the REC page. Until now the page had nothing to
+        //  show for the whole of a take: setTake() only runs once the recording
+        //  is over, so a ten-second recording was ten seconds of the *engine's*
+        //  sample sitting there pretending to be this one. The recorder now
+        //  hands over its own buffer and the count that says how much of it is
+        //  real, and the picture draws what has happened so far.
+        //
+        //  Three deliberate choices, each of which is a thing that would
+        //  otherwise have to be discovered by looking at it:
+        //
+        //    - The axis is `limitSamples` - the recorder's own target - and not
+        //      the length so far. A waveform that stretched to fill would slide
+        //      under its own ruler as it grew, and the ruler would be renumbered
+        //      thirty times a second. Fixed, the picture fills left to right and
+        //      the seconds mean what they say. It is also the same number the
+        //      top bar's hairline counts to, so the two cannot disagree.
+        //
+        //    - The pointers are the recorder's, not a copy - see
+        //      TakeRecorder::liveWritten for why that is safe and not merely
+        //      cheap.
+        //
+        //    - Nothing here is interactive. The ends of a growing take are where
+        //      the recording has got to, and a grip parked on a moving edge is a
+        //      grip that cannot be aimed at. That falls out of the size gate in
+        //      resized() being switched off in this mode, so the grips stop being
+        //      drawn, stop being hit-tested and stop being published together
+        //      rather than in three places that could drift apart.
+        //
+        //  `pcm_` is left alone, which is what keeps hasTake() false: a live take
+        //  is not a clip, so a TO SAMPLE pressed mid-roll still gets "record
+        //  something first" rather than half a take with no name.
+        void setLiveTake (const float* left, const float* right, int channels,
+                          int samples, int limitSamples, double sampleRate,
+                          const juce::String& name)
+        {
+            const bool entering = ! live();
+
+            takeMode_ = true;              // the periodic sync stops reading the engine
+            takeName_ = name;
+            pcmPath_ = {};                 // not a file, and it will be a different one
+            liveLeft_  = left;
+            liveRight_ = (channels > 1) ? right : left;
+            liveSamples_ = juce::jmax (0, samples);
+
+            shownLength_ = juce::jmax (1, limitSamples);
+            shownRate_ = (int) sampleRate;
+            shownName_ = name;
+
+            buildLivePeaks (channels);
+
+            // The trail is a fact about the last second of *playback*; there is
+            // no playback of a take that is still arriving, and a stale boost
+            // array of the wrong length would also be indexed below.
+            boost_.clear();
+
+            if (entering)
+            {
+                edit_.reset();
+                resized();                 // the grips go away with the size gate
+            }
+
+            refreshBarName();
+            refreshCaption();
+            repaint();
+        }
+
+        //  Leaves live mode. Called when a take ends *without* producing one
+        //  (the synth was silent, so there is nothing to hand over) - the path
+        //  that produces a take goes through setTake, which clears this itself.
+        //
+        //  What it leaves behind depends on what was on screen before the
+        //  recorder took the picture over, and pcm_ is the whole of that answer:
+        //  an earlier take is still in it, so the picture is put back to the
+        //  take rather than left as a blank rectangle or as the engine's sample.
+        void clearLiveTake()
+        {
+            if (! live())
+                return;
+
+            liveLeft_ = nullptr;
+            liveRight_ = nullptr;
+            liveSamples_ = 0;
+            peaks_.clear();
+            boost_.clear();
+
+            if (pcm_.ok())
+            {
+                shownLength_ = pcm_.length();
+                shownRate_ = (int) pcm_.sampleRate;
+                shownName_ = takeName_;
+                buildPeaks (pcm_.buffer, 0);
+            }
+            else
+            {
+                takeMode_ = false;
+                takeName_ = {};
+                shownLength_ = -1;
+                shownRate_ = -1;
+                shownName_ = {};
+            }
+
+            resized();
+            refreshBarName();
+            refreshCaption();
+
+            if (! takeMode_)
+                syncFromEngine();          // and the engine's sample is back
+
+            repaint();
+
+            if (moddrag::traceEnabled())
+                moddrag::trace ("rectake live-cleared restored=" + juce::String (takeMode_ ? 1 : 0));
+        }
+
+        bool live() const { return liveLeft_ != nullptr || liveRight_ != nullptr; }
 
         // ---- the zone list, for the page that shows one ----------------------
         //  A snapshot, not a view into the engine: every zone edit replaces the
@@ -4197,8 +4323,16 @@ namespace osui
             // switch rather than a flag set by the caller because neither home
             // knows the other exists, and a dock tile that hosts a picture
             // tomorrow should not have to learn about this one either.
+            //
+            // The one caller-set exception is a take still being recorded, and it
+            // is not really one: the ends of a growing take are wherever the
+            // recorder has got to, so there is nothing to draw a grip on. Putting
+            // it through this gate rather than through a second flag is what keeps
+            // "the grips are not drawn", "the grips are not hit-tested" and "the
+            // grips are not published to the trace" the same decision.
             const bool canEdit = plot_.getHeight() >= kEditMinHeight
-                              && plot_.getWidth()  >= kEditMinWidth;
+                              && plot_.getWidth()  >= kEditMinWidth
+                              && ! live();
             if (canEdit != interactive_)
             {
                 interactive_ = canEdit;
@@ -4394,6 +4528,42 @@ namespace osui
             }
         }
 
+        //  The same envelope, for a buffer that is still being written: `length`
+        //  columns' worth of axis of which only the first `real` samples exist.
+        //  The tail is silence rather than absent, which is the whole point - the
+        //  axis is the recorder's limit, so a take a third of the way in has to
+        //  leave two thirds of the picture empty instead of drawing its own third
+        //  stretched across the whole width.
+        //
+        //  The loop still costs `real` and not `length`: a column that starts
+        //  past the recording is already zero and is not walked to. So a live
+        //  envelope costs what has been recorded rather than what has been
+        //  allowed, and the first tick of a ten-second take is nearly free.
+        static void peaksOfPrefix (const float* src, int real, int length, std::vector<float>& out)
+        {
+            constexpr int kPoints = 320;
+            out.clear();
+            if (src == nullptr || length <= 0)
+                return;
+
+            out.assign ((size_t) kPoints, 0.0f);
+            const int have = juce::jmin (real, length);
+
+            for (int i = 0; i < kPoints; ++i)
+            {
+                const int from = (int) ((juce::int64) i * length / kPoints);
+                if (from >= have)
+                    break;
+
+                const int to = juce::jmin (have, juce::jmax (from + 1,
+                                           (int) ((juce::int64) (i + 1) * length / kPoints)));
+                float peak = 0.0f;
+                for (int j = from; j < to; ++j)
+                    peak = juce::jmax (peak, std::abs (src[j]));
+                out[(size_t) i] = peak;
+            }
+        }
+
         // A recorded take's envelope. The loudest channel rather than the first
         // one, because a take is a stereo recording of whatever was on the
         // output and a clip panned right is not a clip that drew silence.
@@ -4414,6 +4584,28 @@ namespace osui
             peaksOf (buffer.getReadPointer (1), buffer.getNumSamples(), other);
             for (size_t i = 0; i < peaks_.size() && i < other.size(); ++i)
                 peaks_[i] = juce::jmax (peaks_[i], other[i]);
+        }
+
+        //  The same rule for a take that is still being written, and the same
+        //  reason for the loudest channel rather than the first: a clip panned
+        //  right is not a clip that drew silence. The scratch vector is a member
+        //  for once, because this runs on every tick of a recording and a
+        //  per-tick allocation is the kind of thing that shows up later as "the
+        //  editor feels heavy while it records".
+        void buildLivePeaks (int channels)
+        {
+            peaks_.clear();
+            if (! live())
+                return;
+
+            peaksOfPrefix (liveLeft_, liveSamples_, shownLength_, peaks_);
+
+            if (channels > 1 && liveRight_ != nullptr && liveRight_ != liveLeft_)
+            {
+                peaksOfPrefix (liveRight_, liveSamples_, shownLength_, liveScratch_);
+                for (size_t i = 0; i < peaks_.size() && i < liveScratch_.size(); ++i)
+                    peaks_[i] = juce::jmax (peaks_[i], liveScratch_[i]);
+            }
         }
 
     protected:
@@ -5120,6 +5312,20 @@ namespace osui
         //  they always have - a test that greps them is not run over by this.
         void refreshCaption()
         {
+            //  A recording in progress is the one caption about the *recorder*
+            //  rather than about a clip: the first number is where it has got to
+            //  and the second is the limit the axis is drawn to. The clip form
+            //  below would report that limit as the take's length from the first
+            //  frame of it - "10000 ms" for a take a tenth of a second old.
+            if (live())
+            {
+                const double rate = juce::jmax (1.0, (double) shownRate_);
+                setCaption (takeName_ + "   RECORDING   "
+                            + juce::String ((double) liveSamples_ / rate, 2)
+                            + " / " + juce::String ((double) shownLength_ / rate, 1) + " s");
+                return;
+            }
+
             if (shownLength_ <= 0 && shownName_.isEmpty())
             {
                 setCaption ("NO SAMPLE");
@@ -5957,6 +6163,16 @@ namespace osui
         // pcm_ above holds the take, and the name is the page's.
         bool takeMode_ = false;
         juce::String takeName_;
+
+        //  A take that has not finished yet. The pointers are the *recorder's*,
+        //  not this view's - see TakeRecorder::liveWritten - and they are only
+        //  read up to liveSamples_, which is the count that came with them. Both
+        //  go null the moment the take is handed over, so live() is also the
+        //  answer to "is this view reading someone else's buffer".
+        const float* liveLeft_  = nullptr;
+        const float* liveRight_ = nullptr;
+        int liveSamples_ = 0;
+        std::vector<float> liveScratch_;   // the live envelope's second channel
         bool interactive_ = false;      // set from the box's size in resized()
         bool dropHot_ = false;          // a file is over the picture (see fileDragEnter)
         Grip hover_ = Grip::none;

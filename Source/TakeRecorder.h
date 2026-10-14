@@ -166,7 +166,15 @@ namespace errasynth
                 }
 
                 peak_.store (p, std::memory_order_relaxed);
-                written_.store (at + n, std::memory_order_relaxed);
+
+                // Release rather than relaxed, since the pages started drawing a
+                // take while it is still being written: the count is what a
+                // reader takes first, and a reader that has seen this value has
+                // to see the samples behind it. Relaxed would let a live
+                // waveform draw the *previous* block's samples under the new
+                // count - a picture that lags by one block rather than a crash,
+                // which is exactly the kind of bug that only a measurement finds.
+                written_.store (at + n, std::memory_order_release);
             }
 
             if (written_.load (std::memory_order_relaxed) >= target_)
@@ -214,6 +222,32 @@ namespace errasynth
             for (int c = 0; c < channels_; ++c)
                 out.copyFrom (c, 0, buffer_.getReadPointer (c), n);
             return out;
+        }
+
+        // ---- message thread, while it is still rolling -----------------------
+        //  The live picture's half of the deal. The REC page hands these to the
+        //  take editor so it can draw a take that does not exist yet - and
+        //  deliberately not takeBuffer(), because that copies, and a copy of a
+        //  10s stereo take thirty times a second is a cost the picture would be
+        //  charging to the recorder.
+        //
+        //  What makes reading with no lock safe is the pair of counters rather
+        //  than luck: write() only ever writes at or above its own written(), so
+        //  the samples below the count this returns are ones nothing is filling.
+        //  The acquire pairs with the release in write(), so the samples behind
+        //  the count are the ones it is claiming and not the block before them.
+        //
+        //  Meaningful only while isRecording(). Once stop() has settled, the
+        //  caller who wants the audio wants takeBuffer() (or, on the page,
+        //  setTake) - these pointers stay valid but the take has become a thing
+        //  to hand over rather than a thing to watch.
+        int liveWritten() const noexcept { return written_.load (std::memory_order_acquire); }
+
+        const float* liveChannel (int channel) const noexcept
+        {
+            if (channel < 0 || channel >= buffer_.getNumChannels())
+                return nullptr;
+            return buffer_.getReadPointer (channel);
         }
 
     private:

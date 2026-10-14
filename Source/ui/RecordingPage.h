@@ -131,14 +131,22 @@ namespace osui
         //  that may call into a component.
         void syncFromEngine()
         {
+            const bool rolling = recorder_.isRecording();
+
+            // The picture goes out before the view is asked to sync, because
+            // while it is rolling the view reads the recorder's buffer and not
+            // the engine's sample at all - and entering that mode here is what
+            // stops the call below from replacing the live envelope with a read
+            // of whatever the synth currently has loaded.
+            if (rolling)
+                publishLiveTake();
+
             // The take editor is a SampleView and nothing else pumps it. The
             // editor's timer ticks this page rather than the page's children, and
             // in take mode the view reads nothing from the engine at all - it
             // still has to be asked, because being asked is what publishes its
             // grips, and a grip nobody can locate is a grip no test can press.
             view_->syncFromEngine();
-
-            const bool rolling = recorder_.isRecording();
 
             if (rolling)
             {
@@ -163,6 +171,29 @@ namespace osui
                 repaint();
 
             publishControls();
+        }
+
+        // ---- the picture while the take is still being made ------------------
+        //  The view is handed the recorder's own pointers and the count that says
+        //  how much of them is real. Nothing is copied - see liveWritten() in
+        //  TakeRecorder.h for why reading under that count needs no lock, and
+        //  why the alternative (a copy per tick) was not an option.
+        //
+        //  The axis is the recorder's own target and not the samples so far, so
+        //  the ruler is drawn once and the waveform grows into it. That number is
+        //  the limit in samples, which is also what the hairline under the bar
+        //  counts to - "how much longer" and "how much wider" are the same fact
+        //  and they cannot be allowed to disagree.
+        void publishLiveTake()
+        {
+            const int axis = recorder_.target();
+            if (axis <= 0)
+                return;                    // not started yet; nothing to draw against
+
+            view_->setLiveTake (recorder_.liveChannel (0), recorder_.liveChannel (1),
+                                recorder_.channels(), recorder_.liveWritten(), axis,
+                                recorder_.sampleRate(),
+                                "Take " + juce::String (takeNumber_ + 1));
         }
 
         // ---- publishing the row ---------------------------------------------
@@ -212,6 +243,18 @@ namespace osui
                             + " take=" + juce::String (takeNumber_)
                             + " live=" + juce::String (takeLive_ ? 1 : 0)
                             + " send=" + juce::String (toSample_.isEnabled() ? 1 : 0));
+
+            // What the picture is drawing against, on the same beat as the
+            // rectangles. A waveform that is not moving and a waveform that is
+            // drawing but has heard nothing look the same from a screenshot, and
+            // `samples` climbing while `axis` stands still is the difference.
+            moddrag::trace (rolling_
+                            ? "reclive rolling samples=" + juce::String (recorder_.liveWritten())
+                                  + " axis=" + juce::String (recorder_.target())
+                                  + " rate=" + juce::String ((int) recorder_.sampleRate())
+                                  + " ch=" + juce::String (recorder_.channels())
+                            : "reclive idle samples=" + juce::String (recorder_.written())
+                                  + " axis=0");
         }
 
         void paint (juce::Graphics& g) override
@@ -430,6 +473,13 @@ namespace osui
             const int samples = recorder_.written();
             if (samples <= 0)
             {
+                // Out of live mode first. The view has been drawing the recorder's
+                // buffer for the whole of this take, and there is no take to hand
+                // over - so it goes back to whatever it was showing before, which
+                // for the usual case is the previous take. Leaving it live would
+                // be a finished recording's picture still claiming to be running.
+                view_->clearLiveTake();
+
                 info_.setText ("nothing recorded - the synth was silent, or the engine was bypassed",
                                juce::dontSendNotification);
                 if (moddrag::traceEnabled())
