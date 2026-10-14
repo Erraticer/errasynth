@@ -98,6 +98,7 @@ namespace osui
             void mouseDown (const juce::MouseEvent&) override;
             void mouseDrag (const juce::MouseEvent&) override;
             void mouseUp (const juce::MouseEvent&) override;
+            void mouseMove (const juce::MouseEvent&) override;
 
             int  playheadX() const;
 
@@ -131,10 +132,24 @@ namespace osui
             PianoRollPage& owner_;
             ErraSynthAudioProcessor& proc_;
 
-            enum class Drag { none, paint, erase, resize };
+            enum class Drag { none, paint, erase, resize, audition };
             Drag drag_ = Drag::none;
             int  dragIndex_ = -1;
+            int  auditionPitch_ = -1;   // the gutter key being held, or -1
             int  cellW_ = 24;
+
+            // Play a pitch the way the port's `note` command does - through the
+            // engine's own keyboard state, which is what the audio thread reads.
+            // MidiKeyboardState locks internally, so a message-thread call from a
+            // mouse handler is safe.
+            void audition (int pitch, bool on)
+            {
+                auto* keys = proc_.engine().getKeyboardState();
+                if (keys == nullptr)
+                    return;
+                if (on) keys->noteOn  (1, pitch, 0.8f);
+                else    keys->noteOff (1, pitch, 0.8f);
+            }
 
             JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Grid)
         };
@@ -598,6 +613,18 @@ namespace osui
 
     inline void PianoRollPage::Grid::mouseDown (const juce::MouseEvent& e)
     {
+        // The gutter down the left is a keyboard, not a lane: a press plays the
+        // row's pitch. Playing it is how a pitch is found by ear before the note
+        // is drawn, and it is the page's way to sound one note at a time.
+        if (e.x < kKeysW)
+        {
+            auditionPitch_ = juce::jlimit (kLowestPitch, kHighestPitch,
+                                           kHighestPitch - (e.y / kRowH));
+            drag_ = Drag::audition;
+            audition (auditionPitch_, true);
+            return;
+        }
+
         int step = 0, pitch = 0;
         if (! cellAt (e.getPosition(), step, pitch))
         {
@@ -647,6 +674,21 @@ namespace osui
     {
         auto& pat = proc_.notePattern();
 
+        // Sliding up and down the gutter plays it the way a keyboard does: the
+        // note left behind stops as the new one starts, so only one is held.
+        if (drag_ == Drag::audition)
+        {
+            const int p = juce::jlimit (kLowestPitch, kHighestPitch,
+                                        kHighestPitch - (e.y / kRowH));
+            if (p != auditionPitch_)
+            {
+                audition (auditionPitch_, false);
+                auditionPitch_ = p;
+                audition (p, true);
+            }
+            return;
+        }
+
         if (drag_ == Drag::resize && dragIndex_ >= 0 && dragIndex_ < pat.count)
         {
             int step = 0, pitch = 0;
@@ -685,8 +727,43 @@ namespace osui
 
     inline void PianoRollPage::Grid::mouseUp (const juce::MouseEvent&)
     {
+        // Whatever the gutter was holding is released here - including the case
+        // where the drag ended outside the component, which JUCE still routes
+        // back to the component the press started on.
+        if (auditionPitch_ >= 0)
+        {
+            audition (auditionPitch_, false);
+            auditionPitch_ = -1;
+        }
         drag_ = Drag::none;
         dragIndex_ = -1;
+    }
+
+    inline void PianoRollPage::Grid::mouseMove (const juce::MouseEvent& e)
+    {
+        // Nothing on screen says a note's right edge is a grip, so the cursor
+        // says it. The gutter gets one too, since it plays.
+        auto cursor = juce::MouseCursor::NormalCursor;
+
+        if (e.x < kKeysW)
+        {
+            cursor = juce::MouseCursor::PointingHandCursor;
+        }
+        else
+        {
+            int step = 0, pitch = 0;
+            const auto& pat = proc_.notePattern();
+            if (cellAt (e.getPosition(), step, pitch))
+            {
+                const int at = pat.indexOf (step, pitch);
+                if (at >= 0
+                    && e.x >= noteRect (pat.notes[at]).getRight()
+                                   - juce::jmax (5, cellW_ / 4))
+                    cursor = juce::MouseCursor::LeftRightResizeCursor;
+            }
+        }
+
+        setMouseCursor (cursor);
     }
 
     // ---- the export chip ----------------------------------------------------
@@ -700,7 +777,11 @@ namespace osui
 
         g.setColour (kHeadingText);
         g.setFont (osui::valueFont (11.5f));
-        g.drawText ("MIDI \xe2\x86\x93", getLocalBounds(), juce::Justification::centred, false);
+        // Plain ASCII on purpose. This target is compiled with /utf-8, which
+        // sets the execution charset too - so a "\xe2\x86\x93" escape is not the
+        // byte sequence it looks like, it is three separate code points, and the
+        // chip comes out as "MIDI a[]" (seen in FL Studio on 2026-10-15).
+        g.drawText ("MIDI", getLocalBounds(), juce::Justification::centred, false);
     }
 
     inline void PianoRollPage::MidiChip::mouseDown (const juce::MouseEvent&)

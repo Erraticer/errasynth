@@ -4529,11 +4529,24 @@ bool ErraSynthEditor::dockAppliesToCurrentPage() const
     // dock gives back is 256px of pitches. It is not a control to drop a curve
     // onto either - a step is toggled, not modulated.
     //
-    // The keyboard is not part of this decision. You go to the AI page to hear
-    // what it did, and you go to the ROLL page to hear what you wrote, and both
-    // mean keys under your fingers while you work.
+    // The keyboard is a separate decision - see keyboardAppliesToCurrentPage().
     const auto* current = tabs_.getCurrentContentComponent();
     return current != aiPage_ && current != rollPage_;
+}
+
+bool ErraSynthEditor::keyboardAppliesToCurrentPage() const
+{
+    // The ROLL page carries a keyboard of its own: the vertical gutter down the
+    // left of the grid plays when a key is held, so the strip along the bottom
+    // is a second copy of the same instrument. It is also the one page whose
+    // content is counted in rows, and rows are what the height buys - the page
+    // scrolls, so the 76px goes to pitches instead of to nothing.
+    //
+    // Everywhere else the strip stays. It is the input rather than the
+    // instrument, and the AI page in particular is one you read while you play:
+    // the model's changes arrive as parameter moves, and the way to hear one is
+    // a key under your finger.
+    return tabs_.getCurrentContentComponent() != rollPage_;
 }
 
 void ErraSynthEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
@@ -4607,7 +4620,14 @@ void ErraSynthEditor::resized()
     // it, and every page is a Viewport that scrolls.
     auto r = body_.getLocalBounds();
     bar_.setBounds (r.removeFromTop (osui::metrics::kBarHeight));
-    keyboard_.setBounds (r.removeFromBottom (osui::metrics::kKeyboardHeight));
+
+    // The keyboard comes off the bottom only on the pages that want it - see
+    // keyboardAppliesToCurrentPage() - and on the pages that do not the band is
+    // not taken at all, so the page gets the height instead of a hole.
+    const bool keysHere = keyboardAppliesToCurrentPage();
+    keyboard_.setVisible (keysHere);
+    if (keysHere)
+        keyboard_.setBounds (r.removeFromBottom (osui::metrics::kKeyboardHeight));
 
     // The dock sits between the pages and the keyboard. Above the keyboard
     // rather than below it because it is part of the instrument, not part of
@@ -4617,9 +4637,8 @@ void ErraSynthEditor::resized()
     // Not every page wants it - see dockAppliesToCurrentPage() - and the band
     // is only taken on the pages that do, so the page that does not want it
     // gets the height rather than a hole the height of the dock. The keyboard
-    // is deliberately not part of this: it is the input rather than the
-    // instrument, and hearing what the model just did is the point of the page
-    // that hides the dock.
+    // under it follows the same rule now; it used to be unconditional, and the
+    // ROLL page - which grows a playable keyboard of its own - is the reason.
     const bool dockHere = dockAppliesToCurrentPage();
     dock_.setVisible (dockHere);
 

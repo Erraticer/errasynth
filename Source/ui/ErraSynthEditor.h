@@ -868,6 +868,7 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     // False only for the AI page: nothing there can take a modulation drag.
     bool dockAppliesToCurrentPage() const;
+    bool keyboardAppliesToCurrentPage() const;
     void chooseAndImport();
     void showStatus();
     void openReport();
