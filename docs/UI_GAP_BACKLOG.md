@@ -2932,3 +2932,61 @@ SETUP 的 MORE 兜底页**不再重复提供一个**。它原来**完全由 layo
   · `_ws/_fx_mixbar_probe.py`（bar 的调制带，含几何兜底 ⇒ 新旧两版都能裁同一块）
 - 证据图：`_ws/shots_fx/band/{before,after}_sheet.png` + `ab_band_A.png`
   · `_ws/shots_fx/mixbar/ab_mixbar_B.png`
+
+## ★★ 2026-10-15 FX 的 mix：调制带可以直接抓（`d15e05d`）—— 等价 collar 的手势
+
+接上一段（`d5a528e` / `4e56e4b` 之后）。erra 追问「fx 的 mix 的调制量怎么改变啊」——
+查清后 bar 上改深度只有两条路：**拖源落下时的位移**、**右键菜单里的 Amount 档位**；
+拨盘上那条最顺手的「按住调制环带拖」它没有。补上，另有三处一并定案。
+
+### 三处定案（我给了 A/B/C 三选一，erra 选 A）
+
+1. **抓取按 x，不按 lane 序号**。strip 实测只有 **3.5px** 高（`head 13 + 4 + track 11 + 4 = 32`），
+   三条连接时一条 lane ≈ 1px ⇒ 按序号抓等于让人瞄 1px。而带的 `[from,to]` 就是它在值轴上的
+   位置，那才是能瞄的轴（collar 对应的是"按角度"）。`±2px` 容差让 **amount=0 的连接也抓得住**
+   —— 它是从零回升的唯一入口，collar 有同样的注解。
+2. **手势逐条对齐 collar**（`ControlWidgets.h:464-497`）：垂直拖、**100px 一个单位**
+   （= `ControlKnob::kCollarPixelsPerUnit`，**不是 drop 的 40** —— 那个只有半格可用、必须花得快）、
+   向上加深、拖动中 `notify=false` 写本地副本让带子跟手、松手 `commit=true`、
+   **双击落在带上吞掉**（不去重置 mix）。另加 hover 高亮。
+3. **顺手修一个真缺陷**：原 `laneH` 下限 1.4 + 固定 0.8 间隔 ⇒ 三条连接要 **5.8px**，而 strip
+   只有 3.5px ⇒ 第三条落在 **481.1**、超出 bar 底 481 被裁掉（既看不见也摸不到）。改成自适应
+   铺满（laneH 下限 1.0、间隔吃剩余）⇒ 三条 `laneH 1.0 / laneStep 1.5`，实测 laneY
+   **476.5 / 478.0 / 479.5** 全在框内。⚠ **视觉变化只在 ≥3 条时**（1 条完全不变、2 条亚像素）。
+
+### 结构改动：bar 从"存图"改成"存连接"
+
+`syncRings()` 原来只存 `ModRing`（颜色 + from/to + 标志），**丢了 slot** —— 而改 amount 要写
+`modulation_<slot>_amount`，根本拿不到。⇒ 新增 `moddrag::ModConnection`（在 `ModDrag.h`，与
+`ModRing` 相邻），bar 存连接本身、rings 在 `paint` 里派生，**与拨盘的 `paintOverChildren` 同构**。
+这同时消掉了上一轮申报的那个隐患（「显示顺序数组 + 数据数组并存」）。
+
+几何抽成 `belowHead / trackFor / bandsFor / ringFor / bandAt`，**绘制与命中共用 `bandsFor`**。
+
+| 判据（`_ws/_fx_mixgrab_probe.py`，真实光标注入；数字全部取自 app 自发布的 `mixbar` 行）| 结果 |
+|---|---|
+| A 抓取 | `grab chorus_dry_wet band 0 slot 1 amount 0.400` —— **改前根本不存在这一行** |
+| A 深度 | `0.4000 → 0.7000`，期望 `0.7000` ⇒ 正好 **30px ÷ 100** |
+| **A 值冻结** | `mix value 0.500000 → 0.500000` ⇒ **一字不动**（改前必然改值：mouseDown 无条件 `setFromX`）|
+| C 悬停 | `hover = 0` |
+| B 反向（不倒退） | 轨道上拖 ⇒ `value 0.5 → 0.2414` 且 `amount 0.7 → 0.7` |
+| D 三条 lane | `lanes 3 laneH 1.000 laneStep 1.500`，laneY 476.5 / 478.0 / **479.5** < 481 |
+| D 按 x 定位 | 在只有最宽那条覆盖的 x=145.4 按下 ⇒ `took slot 1`（**正确那条**，不是序号最小的）|
+| 语法检查（借 `C:/osb` 的命令行，只写 `_ws` scratch，不碰构建树）| `exit=0 errorC=0 object=True`；反证插 `#error` ⇒ `FxPedals.h(1) fatal error C1189` + `object=False` |
+| `scripts/_acceptance.py` | `PASS (3/3) controls=850 engineParams=872 version=0.4.0` |
+
+### 交付与未竟
+
+- `d15e05d`（`FxPedals.h` + `ModDrag.h`，+394/−75）。构建戳 = HEAD；三目标
+  `exit=0` / `errorC=0` / `errorLNK=0` / `warningC=0`，日志里确有
+  `Building …ui\ErraSynthEditor.cpp.obj` + `Linking …Standalone\ErraSynth.exe`。
+- ⚠ **sync / pack 未做**：`sync-build.sh` 报 shared slot 被 **`ws/serum-import`** 占
+  （它 01:31-01:32 还在活跃构建、`D:/vital` 也是它构建树依赖的），同时 HEAD 已前进到
+  `374a944`（含 `patches/vital-errasynth.patch` ⇒ **引擎侧**）⇒ 戳 `d15e05d` ≠ HEAD ⇒
+  `pack-release.sh` 会 REFUSING。erra 选「等那条线收工再一次性补齐」。
+  ⇒ **恢复清单**：`sync-build.sh` + 重新 configure（戳刷新）/+ 增量构建 + `pack-release.sh`。
+- ⚠ **记一条**：构建戳只记 git commit，**不记 `D:/vital` 的实际状态** ⇒「戳 == HEAD」并不保证
+  引擎是最新的；且 `setup-vital.sh --check` 现在是 **52** 个文件（不是记忆里的 47 —— 补丁又长了）。
+- ⚠ **trace 行插字段会静默打破 `$` 锚定的解析器**：我在 `mods` 之后插了新字段，
+  `_ws/_fx_mixbar_probe.py` 的 `MIXBAR_RE` 当场失配，而它会**回落到"用卡片矩形算 bar"**，
+  裁图看着仍然合理 —— 最贵的那种假绿。已把尾部改成一坨捕获 + 加 `BANDX_RE`。
