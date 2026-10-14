@@ -388,6 +388,49 @@ class Client:
     def all_notes_off(self) -> dict:
         return self.call(cmd="note", action="allOff")
 
+    # ---- the piano roll's pattern ----
+    #  The notes the internal sequencer plays. `get` also returns `data`, the
+    #  serialised form the host's state blob carries, so a caller can keep it and
+    #  hand it back to pattern_load() - which is the round trip, not a copy of it.
+    def pattern_get(self) -> dict:
+        """{length, swing, count, notes:[{step,pitch,velocity,length}], data}"""
+        return self.call(cmd="pattern", action="get")
+
+    def pattern_set(self, notes=None, length: int | None = None,
+                    swing: float | None = None) -> dict:
+        """Replace the whole pattern.
+
+        A note may be {"step","pitch","velocity","length"} or
+        [step, pitch, velocity, length]. Fields out of range are clamped, and a
+        note past the (clamped) pattern length is dropped - the plugin is the
+        one that decides, not the caller.
+        """
+        request: dict = {"cmd": "pattern", "action": "set"}
+        if notes is not None:
+            request["notes"] = notes
+        if length is not None:
+            request["length"] = length
+        if swing is not None:
+            request["swing"] = swing
+        return self.call(**request)
+
+    def pattern_clear(self) -> dict:
+        """Remove every note (and silence anything still ringing)."""
+        return self.call(cmd="pattern", action="clear")
+
+    def pattern_load(self, data: str) -> dict:
+        """Replace the pattern from the serialised form pattern_get() returns."""
+        return self.call(cmd="pattern", action="load", data=data)
+
+    def pattern_export(self) -> dict:
+        """Write one pass of the pattern as a .mid under Generated\\.
+
+        Returns {"file", "bytes"}. This is the only way a plugin can get notes
+        onto a host's timeline: no plugin format lets us write into a host's own
+        piano roll, so the file is something the user drags in.
+        """
+        return self.call(cmd="pattern", action="export")
+
     def mod_sources(self) -> list[str]:
         return self.call(cmd="mod", action="sources")["sources"]
 

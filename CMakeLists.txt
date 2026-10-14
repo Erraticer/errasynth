@@ -96,6 +96,11 @@ target_sources(ErraSynth PRIVATE
     Source/ControlServer_Library.cpp
     Source/ControlServer_Generate.cpp
     Source/ControlServer_Note.cpp
+    # the piano roll's note pattern over the port: get / set / clear / load /
+    # export. Its own translation unit like the rest, and the only family that
+    # marshals every write to the message thread - the pattern is the editor's
+    # document (see the banner in ControlServer_Pattern.cpp).
+    Source/ControlServer_Pattern.cpp
     # plan / collect / open a diagnostics bundle over the port, through the same
     # osui::diagnostics collector the SETUP page's button uses
     Source/ControlServer_Diagnostics.cpp

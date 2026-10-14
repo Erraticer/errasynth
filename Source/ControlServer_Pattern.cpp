@@ -1,0 +1,244 @@
+// The piano roll's control-port command family: read, replace, clear, load and
+// export the note pattern.
+//
+// One of the control server's command families. The router in ControlServer.cpp
+// decides when it is asked; the helpers it calls (reply / fail, stringArrayJson)
+// are shared through ControlServerInternal.h. This one is shaped like
+// ControlServer_Note.cpp except for one thing, and that thing is the whole
+// reason it is not a two-line file:
+//
+//   The pattern is the *message* thread's document. The editor edits it and
+//   reads it on the message thread, and so it must be written from the message
+//   thread - a write from this socket thread would race the editor's 30 Hz poll
+//   over the same notes. Every mutation below is therefore marshalled through
+//   MessageManager::callAsync and waited on, which is exactly what
+//   ControlServer_Preset.cpp does for a preset load and for the same reason.
+//
+// Reads go straight through, as they do for every other family: the editor only
+// ever reads the pattern on its own timer, so a concurrent read is not a race.
+
+#include "ControlServer.h"
+#include "ControlServerInternal.h"
+#include "PluginProcessor.h"
+#include "NotePattern.h"
+#include "NoteSequencer.h"
+
+#include <string>
+
+using namespace errasynth_control;
+
+namespace
+{
+    // A pattern as a client sees it. One author for the shape, so `get`, `set`,
+    // `clear` and `load` cannot answer with four slightly different objects.
+    //
+    // `data` is the serialised form itself - the same string the host's state
+    // blob carries - and it is here on purpose: it is what makes the pattern
+    // round-trippable from outside the plugin, so `pattern load data=<that>`
+    // puts back exactly what `pattern get` handed out. A test that wants to
+    // prove the serialiser and the parser agree needs nothing else.
+    Json patternView (const errasynth::NotePattern& p)
+    {
+        Json b;
+        b["length"] = p.clampedLength();
+        b["swing"]  = p.clampedSwing();
+        b["count"]  = p.count;
+
+        Json notes = Json::array();
+        for (int i = 0; i < p.count; ++i)
+        {
+            const auto& n = p.notes[i];
+            notes.push_back (Json { { "step",     n.step     },
+                                    { "pitch",    n.pitch    },
+                                    { "velocity", n.velocity },
+                                    { "length",   n.length   } });
+        }
+        b["notes"] = notes;
+        b["data"]  = p.toString();
+        return b;
+    }
+
+    // Run `fn` on the message thread and wait for it. Copied, not referenced,
+    // so a timeout leaves nothing dangling: the queued callable owns its own
+    // copy of the work.
+    template <typename Fn>
+    bool onMessageThread (Fn fn, int timeoutMs = 15000)
+    {
+        juce::WaitableEvent done;
+        juce::MessageManager::callAsync ([fn, &done]() mutable { fn(); done.signal(); });
+        return done.wait (timeoutMs);
+    }
+
+    // Build a pattern from the request without touching the processor - it is a
+    // pure value until the marshalled assign below, which is what lets all the
+    // clamping happen here rather than inside a message-thread lambda.
+    //
+    // A note may be an object ({"step":0,"pitch":60,...}) or an array
+    // ([step, pitch, velocity, length]), because both are natural to write and
+    // refusing one of them would be a rule about JSON rather than about music.
+    // Anything unreadable is skipped, not guessed at.
+    void fillFromRequest (const Json& request, errasynth::NotePattern& p)
+    {
+        p.clear();
+        p.length = juce::jlimit (1, errasynth::NotePattern::kMaxSteps,
+                                 (int) request.value ("length", 16));
+        p.swing  = (float) juce::jlimit (0.0, 1.0, (double) request.value ("swing", 0.0));
+
+        if (! request.count ("notes") || ! request["notes"].is_array())
+            return;
+
+        for (const auto& n : request["notes"])
+        {
+            errasynth::Note note;
+            if (n.is_array() && n.size() >= 2)
+            {
+                note.step     = n[0].get<int>();
+                note.pitch    = n[1].get<int>();
+                note.velocity = n.size() >= 3 ? n[2].get<float>() : 0.8f;
+                note.length   = n.size() >= 4 ? n[3].get<int>()   : 1;
+            }
+            else if (n.is_object())
+            {
+                note.step     = n.value ("step", 0);
+                note.pitch    = n.value ("pitch", 60);
+                note.velocity = n.value ("velocity", 0.8f);
+                note.length   = n.value ("length", 1);
+            }
+            else
+            {
+                continue;
+            }
+
+            p.place (note);        // place() sanitises; normalise() below drops dups
+        }
+        p.normalise();
+    }
+}
+
+juce::String ControlServer::handlePattern (const Json& request, const Json& envelope)
+{
+    const std::string cmd = request.value ("cmd", std::string());
+    if (cmd != "pattern")
+        return {};
+
+    // Everything below reads numbers out of a JSON document a client wrote, so
+    // a wrong type is a client mistake rather than a bug here - and the reply
+    // should say so instead of taking the socket thread down with it.
+    try
+    {
+        const std::string action = request.value ("action", std::string ("get"));
+
+        // ---- get ------------------------------------------------------------
+        if (action == "get")
+        {
+            Json b;
+            {
+                // Read on the message thread as well: it costs nothing and makes
+                // "the pattern a client sees" the same object the editor paints,
+                // never a torn one.
+                if (! onMessageThread ([this, &b] { b = patternView (processor.notePattern()); }))
+                    return fail ("pattern read timed out");
+            }
+            return reply (b, envelope);
+        }
+
+        // ---- clear ----------------------------------------------------------
+        if (action == "clear")
+        {
+            Json b;
+            if (! onMessageThread ([this, &b]
+                {
+                    // Silence first: a note already sounding would otherwise ring
+                    // out after the pattern had been emptied.
+                    processor.noteSequencer().requestAllNotesOff();
+                    processor.notePattern().clear();
+                    processor.notePatternChanged();
+                    b = patternView (processor.notePattern());
+                }))
+                return fail ("pattern clear timed out");
+            return reply (b, envelope);
+        }
+
+        // ---- set (replace) --------------------------------------------------
+        if (action == "set")
+        {
+            // The request's own fields win over the live pattern: `set` is a
+            // replace, not a merge, so `length` and `swing` omitted mean their
+            // defaults rather than "whatever was there".
+            errasynth::NotePattern p;
+            fillFromRequest (request, p);
+
+            Json b;
+            if (! onMessageThread ([this, &p, &b]
+                {
+                    processor.setNotePattern (p);
+                    b = patternView (processor.notePattern());
+                }))
+                return fail ("pattern set timed out");
+            return reply (b, envelope);
+        }
+
+        // ---- load (the serialised form) -------------------------------------
+        //  The inverse of the `data` field `get` returns. Kept separate from
+        //  `set` because it is the one path that exercises the parser, and a
+        //  test that wants to prove a save/load round trip should not have to
+        //  reconstruct the string by hand.
+        if (action == "load")
+        {
+            const std::string data = request.value ("data", std::string());
+            if (data.empty())
+                return fail ("load needs 'data'");
+
+            errasynth::NotePattern p = errasynth::NotePattern::fromString (data);
+
+            Json b;
+            if (! onMessageThread ([this, &p, &b]
+                {
+                    processor.setNotePattern (p);
+                    b = patternView (processor.notePattern());
+                }))
+                return fail ("pattern load timed out");
+            return reply (b, envelope);
+        }
+
+        // ---- export ---------------------------------------------------------
+        //  Writes one pass of the pattern as a .mid under Generated\. The file
+        //  the *user* drags out and the file an agent asks for come from the same
+        //  writer and the same naming rule (NoteSequencer.h), so they cannot
+        //  differ - which is the whole of what "sync to the DAW" means here
+        //  (ADR-1: no plugin can write notes into a host's own arrangement).
+        if (action == "export")
+        {
+            juce::File   out;
+            juce::String whyNot;
+
+            if (! onMessageThread ([this, &out, &whyNot]
+                {
+                    auto dir = ErraSynthAudioProcessor::generatedAudioDir();
+                    if (! dir.isDirectory() && dir.createDirectory().failed())
+                    {
+                        whyNot = "could not create " + dir.getFullPathName();
+                        return;
+                    }
+                    const juce::File f = errasynth::patternMidiFile (dir);
+                    if (errasynth::writePatternMidi (processor.notePattern(), f, whyNot))
+                        out = f;
+                }))
+                return fail ("pattern export timed out");
+
+            if (! out.existsAsFile())
+                return fail ("could not export the pattern: " + whyNot);
+
+            Json b;
+            b["file"]  = out.getFullPathName().toStdString();
+            b["bytes"] = (int) out.getSize();
+            return reply (b, envelope);
+        }
+
+        return fail ("unknown pattern action: " + juce::String (action));
+    }
+    catch (const std::exception& e)
+    {
+        return fail (juce::String ("bad pattern request: ") + e.what());
+    }
+}

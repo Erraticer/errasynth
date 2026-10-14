@@ -242,6 +242,57 @@ def tool_all_notes_off(_args: dict) -> str:
     return _as_text(get_client().all_notes_off())
 
 
+def tool_pattern(args: dict) -> str:
+    """The piano roll's note pattern, one tool with an action.
+
+    One tool rather than five because the pattern is one object and the actions
+    are read / replace / clear / round-trip / export - a model that has found the
+    pattern should not also have to find four more names for it.
+    """
+    client = get_client()
+    action = str(args.get("action") or "get").lower()
+
+    if action == "get":
+        return _as_text(client.pattern_get())
+
+    if action == "clear":
+        return _as_text(client.pattern_clear())
+
+    if action == "load":
+        return _as_text(client.pattern_load(_require(args, "data")))
+
+    if action == "export":
+        # The only route onto a host's own timeline: no plugin format can write
+        # into a host's piano roll, so the .mid is something the user drags in.
+        return _as_text(client.pattern_export())
+
+    if action == "set":
+        raw = args.get("notes")
+        notes = None
+        if raw is not None:
+            notes = []
+            for n in raw:
+                if isinstance(n, dict):
+                    # Forgiving on key names on purpose: a model writes `vel` or
+                    # `len` as readily as `velocity` or `length`, and refusing
+                    # them would be a rule about spelling rather than about music.
+                    notes.append({
+                        "step": int(n.get("step", 0)),
+                        "pitch": int(n.get("pitch", n.get("note", 60))),
+                        "velocity": float(n.get("velocity", n.get("vel", 0.8))),
+                        "length": int(n.get("length", n.get("len", n.get("steps", 1)))),
+                    })
+                elif isinstance(n, (list, tuple)):
+                    notes.append(list(n))
+                else:
+                    raise osx.ErraSynthError("a note must be an object or an array")
+        return _as_text(client.pattern_set(notes=notes,
+                                           length=args.get("length"),
+                                           swing=args.get("swing")))
+
+    raise osx.ErraSynthError("unknown pattern action '%s' (get|set|clear|load|export)" % action)
+
+
 def tool_collect_diagnostics(args: dict) -> str:
     # The SETUP page's SAVE BUNDLE, for an agent that has no hand to click it.
     # dry_run defaults to True and is the call to make first: it answers "what is
@@ -545,6 +596,41 @@ TOOLS = [
         "description": "Stop everything that is sounding.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "handler": tool_all_notes_off,
+    },
+    {
+        "name": "pattern",
+        "description": "The piano roll's note pattern - the internal sequencer plays it in time "
+                       "with the host's transport, on the ROLL tab. action=get reads it (with the "
+                       "serialised `data` string the host's project file stores), action=set "
+                       "replaces the whole pattern, action=clear empties it, action=load puts back "
+                       "a string action=get returned, and action=export writes one pass as a .mid "
+                       "under Documents\\ErraSynth\\Generated for the user to drag into their DAW "
+                       "(moving the pattern into the host's own timeline is a drag, not a plugin "
+                       "feature - no format lets us write it there). Steps are sixteenth notes, "
+                       "four to the beat; a note is {step, pitch, velocity, length} and its "
+                       "length is in steps.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string",
+                           "enum": ["get", "set", "clear", "load", "export"],
+                           "description": "default get"},
+                "notes": {"type": "array",
+                          "description": "for action=set: the whole pattern. Each note is "
+                                         "{step, pitch, velocity, length} or [step, pitch, "
+                                         "velocity, length]. Notes past the pattern length are "
+                                         "dropped and out-of-range values are clamped.",
+                          "items": {"type": ["object", "array"]}},
+                "length": {"type": "integer",
+                           "description": "for action=set: pattern length in steps, 1-32 (default 16)"},
+                "swing": {"type": "number",
+                          "description": "for action=set: 0 = straight, up to 1 = the off-beats a half step late"},
+                "data": {"type": "string",
+                         "description": "for action=load: the serialised pattern action=get returned"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_pattern,
     },
     {
         "name": "collect_diagnostics",
