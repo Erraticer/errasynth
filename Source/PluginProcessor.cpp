@@ -2802,6 +2802,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     const int numChannels = getTotalNumOutputChannels();
 
     // host transport -> engine bpm / song position (tempo-synced LFOs and delays)
+    bool hostPlaying = false;
     if (auto* head = getPlayHead())
     {
         if (auto position = head->getPosition())
@@ -2812,8 +2813,11 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
                 vital->getEngine()->setBpm ((vital::mono_float) *bpm);
                 uiBpm_.store (*bpm, std::memory_order_relaxed);
                 if (position->getIsPlaying())
+                {
+                    hostPlaying = true;
                     if (auto ppq = position->getPpqPosition())
                         lastSecondsTime = *ppq * 60.0 / *bpm;
+                }
             }
 
             // The song position is read whether or not the transport is rolling.
@@ -2832,6 +2836,44 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     // the on-screen keyboard lives in the interface, not in MIDI
     if (totalSamples > 0)
         vital->processKeyboardEvents (midi, totalSamples);
+
+    // ---- the piano roll's notes ----
+    //  The third writer of this buffer, right after the on-screen keyboard and
+    //  before the engine reads it below - the same place, the same shape, so the
+    //  engine needs no change at all (docs/PIANO_ROLL_PLAN.md §1.1, ADR-4).
+    //
+    //  The clock is the one already computed above. lastSecondsTime at the top
+    //  of the block is the block's start position, so ppq0 is that times
+    //  bpm/60, and ppq1 follows from the block's length - a block is a straight
+    //  line in ppq, which is why bpm changes landing only on block boundaries
+    //  is an assumption worth writing down rather than one worth testing.
+    //
+    //  With no host clock (standalone, where uiBpm() stays 0) the internal
+    //  tempo is used instead; nothing resets lastSecondsTime from ppq in that
+    //  case, so it is already a wall clock and the same arithmetic gives a
+    //  free-running position at the internal tempo. See §7 of the plan.
+    //
+    //  This is deliberately NOT a second call to processMidi: the events go
+    //  into the buffer the chunk loop below already hands the engine, so a note
+    //  is fed once and not twice (§2.9 约束 2).
+    {
+        hostPlaying_.store (hostPlaying, std::memory_order_relaxed);
+
+        const double hostBpm = uiBpm_.load (std::memory_order_relaxed);
+        const double bpm     = hostBpm > 0.0 ? hostBpm : internalBpm_;
+        const double rate    = juce::jmax (1.0, AudioProcessor::getSampleRate());
+        const double ppq0    = lastSecondsTime * bpm / 60.0;
+        const double ppq1    = ppq0 + (double) totalSamples * bpm / 60.0 / rate;
+        const bool   playing = hostBpm > 0.0
+                                   ? hostPlaying
+                                   : internalRunning_.load (std::memory_order_relaxed);
+
+        // Published for the grid's playhead. ppq1 rather than ppq0 so a page
+        // that polls at 30 Hz draws where the block ended, never behind it.
+        seqPpq_.store (ppq1, std::memory_order_relaxed);
+
+        noteSequencer_.process (midi, totalSamples, ppq0, ppq1, playing);
+    }
 
     const double sampleTime = 1.0 / juce::jmax (1.0, AudioProcessor::getSampleRate());
     for (int offset = 0; offset < totalSamples; )
@@ -2864,11 +2906,11 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
 // ================= host state =================
 //
-//  The blob is two length-prefixed strings: the engine state first, exactly what
-//  this used to write, then the user module rack.  JUCE's writeString carries a
-//  length, so a project saved before the rack existed reads back as (state,
-//  empty) and behaves exactly as it did - the empty second string is the signal,
-//  no version probe needed.
+//  The blob is three length-prefixed strings: the engine state first, exactly
+//  what this used to write, then the user module rack, then the piano roll's
+//  pattern.  JUCE's writeString carries a length, so a project saved before a
+//  segment existed reads back with an empty string there and behaves exactly as
+//  it did - the empty string is the signal, no version probe needed.
 namespace
 {
     // Fixed shape, exactly one field that can hold a quote or a backslash (a
@@ -3157,6 +3199,11 @@ void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         juce::MemoryOutputStream stream (destData, false);
         stream.writeString (vital->stateToString());
         stream.writeString (userModulesToJson());
+        // Third segment: the piano roll's pattern. Not a host parameter (it
+        // would move 850/872, see §3.1) and not in the .fxp (ADR-3) - so this
+        // is the only place it survives, and a Serum .fxp handed to someone
+        // else loses it, deliberately.
+        stream.writeString (juce::String (notePattern_.toString()));
     }
     catch (...)
     {
@@ -3170,11 +3217,15 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
 
     juce::MemoryInputStream stream (data, (size_t) sizeInBytes, false);
 
-    // readString() twice, not readEntireStreamAsString(): the blob now carries a
-    // second length-prefixed string, and handing the engine the state with JSON
-    // stuck to the end would fail its own parse.
+    // readString() three times, not readEntireStreamAsString(): the blob now
+    // carries three length-prefixed strings, and handing the engine the state
+    // with JSON stuck to the end would fail its own parse. The shape has to
+    // stay exactly this - a project saved before the pattern existed simply has
+    // no third string, and readString() on an exhausted stream returns empty,
+    // which is the signal for "leave the pattern alone".
     const juce::String text    = stream.readString();
     const juce::String modules = stream.readString();
+    const juce::String pattern = stream.readString();
 
     inPresetLoad = true;
     vital->pauseProcessing (true);
@@ -3193,6 +3244,10 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
     {
         attachUserModuleChain();   // idempotent; covers a load before the first prepare
         userModulesFromJson (modules);
+        // Empty means the project predates the piano roll: keep whatever the
+        // page is showing rather than silently blanking it.
+        if (pattern.isNotEmpty())
+            setNotePattern (errasynth::NotePattern::fromString (pattern.toStdString()));
         refreshGui();
     }
 }

@@ -929,12 +929,26 @@ int  getBankVersion()                     // ★ M2a 新增：表变没变（与
 
 ## 10. 待 erra 拍板
 
-| # | 问题 | 状态 | 我的倾向 |
+**四条已于 2026-10-15 全部拍板**，落点如下。
+
+| # | 问题 | 拍板 | 落地 |
 |---|---|---|---|
-| ① | 重叠：第一版不做 | 设计已按"禁止"落定，待你点头 | **不做**（代价见 §1.2） |
-| ② | Root 与键区：强制 `[Root-1, Root+2]` / 完全解耦 | 待拍板（你提过"默认全覆盖 + 要更灵活"） | **解耦 + auto-map 按钮** |
-| ③ | 是否接受「M1 用 `round(bent_midi)` 查表」这个已知限制 | 待拍板 | **接受**（M2 补 `kNote` 输入） |
-| ④ | 是否要 §4.5 的 `_zone_refs_check.py` | 待拍板 | **要**（行号会随上游漂移） |
+| ① | 重叠：第一版不做 | **不做**（代价见 §1.2） | 设计已按"禁止"落定；**零代码**，本表即为回执 |
+| ② | Root 与键区：强制 `[Root-1, Root+2]` / 完全解耦 | **解耦 + auto-map 按钮** | ✅ **已实做**：`Source/ui/SampleZoneOverlay.h:335`（`autoMapRect`）/ `:577`（`evenSpan`）/ `:658`（`autoMap`）。引擎侧本来就没耦合（§10.1），所以只加了按钮 |
+| ③ | 是否接受「M1 用 `round(bent_midi)` 查表」这个已知限制 | **接受，同时修掉** | 已知限制归档进 §13 第 5 条；**修法（加 `kNote` 输入）同批开工**，见 §13 第 5 条 |
+| ④ | 是否要 §4.5 的 `_zone_refs_check.py` | **要** | ✅ **已落地并提交** `a863a0f`：`scripts/_zone_refs_check.py` + §4.5 改写为"已落地" |
+
+### 10.1 "解耦"这半为什么不需要动引擎（拍板 ② 的前提）
+
+拍板 ② 听起来是"把强耦合改成解耦"，但引擎里**本来就没有耦合**：`setZoneRange` 与 `setZoneRoot`
+各自只钳到 `[0, 127]`，互不知道对方；`root` 在引擎侧只出现一次 —— `sample_source.cpp:719`
+的 `zone_root.set(i, ...)`，喂给变调，**没有任何键区判定读它**。而 `sample_source.cpp:735-736`
+只在 `input(kKeytrack)` 为真时才把 `root` 用进 `input_midi = midi - zone_root`。
+
+⇒ 所以"解耦"是**已经成立的事实**，缺的只是一个按钮。真正需要改的是 `seedZones()` 里那段
+内联除法，它在单 zone 时给出 `(0+127)/2 = 63` —— 一个**把采样降三个半音**的根音。该特例
+现在走 `60`（`kMidiCentre`，也是引擎默认 `kMidiTrackCenter`），并且只写一次（`evenSpan`），
+seed / 按钮 / 按钮可用态三处共用。
 
 ---
 
@@ -989,6 +1003,20 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 | ③ | **落点走 A** | 引擎改动落 `D:/vital` + 同步 `patches/vital-errasynth.patch`（带 `// OpenSynth fork patch` 标记）；UI 改动全部落 `opensynth/Source/ui/`，**不进补丁** |
 | ④ | **`out` 之后选 B+**：**裁过**的 zone 越过 `out` 后约 5 ms 淡出到恰好静音；**没裁过**的一行不动 | 新增 §3.13；`Zone::play_trimmed` + `SampleSource::end_fade_` + 内循环一次乘。**A1 重跑仍逐字节全等** |
 
+### 12.1 补记（2026-10-15）：五件事一次拍完
+
+| # | 决定 | 落地 |
+|---|---|---|
+| 1 | **zone 表进预设 → 容器选 C「混合」** | 单 zone 仍内嵌 PCM（**现状零变化**），多 zone 才落文件夹。**实施归 M3**，本轮未开工；兼容性硬约束见 §13 第 7 条 |
+| 2 | **`round(bent_midi)` 查表 → 加 `kNote` 输入，开搞** | 引擎侧接线五处：`sample_source.h` 的输入枚举（**插在 `kNoteCount` 之后、`kNumInputs` 之前，已有索引一个都不动**）、`sample_module.h/.cpp` 的 `init()`、`producers_module.h/.cpp` 的 `init()`、`synth_voice_handler.cpp:146-147` 旁的 `plug`。**必须重生成 `patches/vital-errasynth.patch` 并重跑 A1 双构建逐字节差分** |
+| 3 | **`tools/` 下按名杀进程** | ✅ 已提交 `f1d8c52`（8 文件 / 9 处），见 §13 第 10 条 |
+| 4 | **overlay「点空白处关闭」** | ❌ **不做**，见 §13 第 9 条 |
+| 5 | **§10 四条** | ①不做 ②解耦+auto-map ✅已实做（提交 `ad64f78`）③接受并同批修掉 ④`_zone_refs_check.py` ✅已提交 `a863a0f` |
+
+**本轮实测数字（2026-10-15，不是历史值）**：`tools/zone_test.{cpp,ps1}` = **72 passed / 0 failed**（§13 第 2 条里的 57 是 M2a 时的数，此后别的线补了 A14 / A15 两套）。auto-map 的探针 `tools/_zt_out/_automap_probe.py` **6 项 × 3 连跑全绿且逐次一致**，按钮几何 `automap=(1012, 276, 44, 20)`；zone 条拖动探针 **7 项 × 3 连跑全绿**。
+
+**一条方法论教训（本轮踩到，记下来）**：探针里"按下被答以沉默"和"按下的确给出了某个结论"**必须区分**。`_stripdrag_probe.py` 的第 6 项断言是 `g != "high"`，而 `g is None` 也满足它 ⇒ **一个从没问到问题的 run 会冒充成"问过了且答对了"**（实测 6 跑里有 1 跑就是这样被吞掉一次按下）。现已在第 6/7 两项都加了第 1 项早就有的"沉默就再试一次，两次都沉默即失败"的护栏。又及：`overlay_lines(path, "automap")` 是**前缀匹配**，会把 `automap-refused` 一起数进去 —— 本仓库第 N 次"前缀当相等"。
+
 ---
 
 ## 13. 欠账
@@ -999,12 +1027,12 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 | 2 | ~~A2/A3/A4/A5/A7/A9/A10/A11/A12 的行为验证~~ | ✅ **已完成（2026-10-11）** | `tools/zone_test.{cpp,ps1}`，**32 项全绿**（原 23 项 + A12 的 9 项：`out` 之后的淡出），数字见 §3.11 / §3.13。不需要 M2 的 overlay：zone API 已在引擎里，直接驱动 `SampleSource` 即可 |
 | 3 | ~~`out` 之后是保持还是静音~~ | ✅ **已定并实做（2026-10-11，erra 选 B+）** | 现在 loop 关时播放头钳在 `out` 并**直流保持**（继承自改动前"文件末尾"的行为）。若"裁剪"应意味着静音，改法是 loop 关且越过 `window_end` 时把 `raw_output` 写零。测试已把现状写成断言，改了会有回声（§3.11）。**现已按 B+ 落地并实测**：裁过的 zone 越过 `out` 后约 5 ms 淡出到恰好静音，没裁过的一行不动，A1 重跑仍逐字节全等（§3.13） |
 | 4 | **钳位的界面提示**（G6 后半） | 未做 | M2：采样页 caption 显示"已截断到 40s" |
-| 5 | **M1 已知限制**：`round(bent_midi)` 查表 | 未做 | M2:给 `SampleSource` 加 `kNote` 输入接 `SynthVoiceHandler::note()`（要动 `kNumInputs` 枚举 + `SampleModule` + `ProducersModule` 接线，见 §3.6）。加了之后 `zone_test` 应同时加一条"滑音穿过边界不换 zone" |
-| 6 | `scripts/_zone_refs_check.py`（§4.5） | 待拍板（§10 之④） | 本文件行号会随上游同步漂移 |
-| 7 | **zone 表进预设**（整表序列化） | **明确划给 M3**（§7） | `stateToJson` / `jsonToState` 现在只写读**选中 zone 一个**。⇒ **M2 做完后，多 zone 在内存里能编辑、能发声、能测，但存不进预设**：保存再载入退回单 zone。这不是缺陷，是 §7 的分期（容器决策未定，落盘形态可后置）；但它决定"什么时候算真能用"。见 §3.14 末 |
+| 5 | **M1 已知限制**：`round(bent_midi)` 查表 | **已拍板：接受 + 同批修掉**（§10 之③） | 修法就是本节说的那条：给 `SampleSource` 加 `kNote` 输入接 `SynthVoiceHandler::note()`（要动 `kNumInputs` 枚举 + `SampleModule` + `ProducersModule` 接线，见 §3.6）。**关键区分**：`bent_midi_` 是 portamento/bend 的**结果**，`note()` 是 portamento 的**目标**（`synth_voice_handler.cpp:239-240` 把两者分别 plug 成 `kSource` / `kTarget`）⇒ zone 选择该跟**按下的键**，变调该跟 bend。加了之后 `zone_test` 应同时加一条"滑音穿过边界不换 zone" |
+| 6 | ~~`scripts/_zone_refs_check.py`（§4.5）~~ | ✅ **已落地并提交** `a863a0f`（§10 之④） | 三层检查：1/2 档（文件解析 + 行数 + `a<=b`）硬失败；3 档（"引用左边最近一个标识符形状的反引号片段"里的词，问被引那几行有没有）默认只报 SUSPECT，`--strict` 才失败。实测 1/2 档 **44 过 / 0 不过**，21 条可疑抽查**全为真漂移**。两个错误转弯的做法与代价见 §4.5 |
+| 7 | **zone 表进预设**（整表序列化） | **容器已拍板：C 混合**（2026-10-15）；实施归 M3（§7） | 单 zone 保持内嵌 PCM（**现状零变化**），多 zone 才落文件夹。`stateToJson` / `jsonToState` 现在只写读**选中 zone 一个** ⇒ 多 zone 仍**存不进预设**，直到 M3 做完。**兼容性硬约束**：`jsonToState` 读到**没有 `zones` 字段**的老预设，必须逐点读回老字段，不能当空表 |
 | 8 | ~~**REC 页的 `Z` 死按钮**（M2b 回归）~~ | ✅ **已修（2026-10-11，erra 选 A）** | 根因：`bar_.setZonesVisible(true)` 写在 `SampleView` 的**构造函数**里，而 `SampleView` 被多处复用（`RecordingPage.h:115` 也造一个，但全篇不给 `onZones` 赋值 ⇒ `Z` 画出却点了无事）。**方案 A 已落地**：opt-in 从 ctor 移到宿主 —— `SampleView` 加 `setZonesButtonVisible(bool)`（默认关），SAMPLE 页显式打开 ⇒ REC 与 `ModuleTrain` 那条失效列自然无 Z。见 §3.17(b) |
-| 9 | **overlay「点空白处关闭」** | 未做（可选） | M2b 的 overlay 是准模态（铺满 `body_`、点带外 `mouseDown` 直接 `return`）。§3.16 加了 `×` 后退出已有两条路（ESC / ×），这条属可选的一行改动 |
-| 10 | **`tools/` 下 10 处按名杀进程** | 未做（本轮只做 erra 点的三处） | `explain_import.py` / `shoot_tabs.py` / `verify_bode_import.py` / `verify_import_report.py`×2 / `verify_preset_library.py` / `verify_rack.py` / `verify_samples_dir.py` / `verify_width.py` 都还是 `taskkill /F /IM ErraSynth.exe` ⇒ 同样会误杀 `D:/errasynth` 的实例。收口方式：`from erra_procs import kill_instances_of`（同目录）。见 §3.17(a) |
+| 9 | **overlay「点空白处关闭」** | ❌ **不做**（2026-10-15 erra 拍板选 C） | M2b 的 overlay 是准模态（铺满 `body_`、点带外 `mouseDown` 直接 `return`）。§3.16 加了 `×` 后退出已有两条路（ESC / ×），第三条不值一行改动 |
+| 10 | ~~**`tools/` 下按名杀进程**~~ | ✅ **已修并提交** `f1d8c52` | 8 个文件 / **9 处**（`verify_import_report.py` 是唯一有两处的），全部改成 `erra_procs.kill_instances_of(EXE)`（按路径，读不到 Path 的一律放过 = 宁可少杀不可错杀）。四个文件随之不再需要 `import subprocess`。**反向对照**已做：同一时刻用 `taskkill /IM` 扫一次，装机点金丝雀**确实死** ⇒ 那五条 PASS 不是哑的。见 §3.17(a) |
 
 **M1 状态：已完成（2026-10-11）；行为验证、零回归、`out` 语义均已完成（同日）。** 落地内容 = 引擎 zone 管道 + 每 zone 一份 Edit + 方案 C 运行期播放窗（trim / level / `out` 后淡出进音频，§3.13）+ G6 钳位修复；构建、三件套、补丁校验全绿；A2/A3/A4/A5/A7/A9/A10/A11/A12 由 `tools/zone_test` 实测通过（**32 项全绿**，§3.11 / §3.13）；**A1 由 `tools/zone_dump` 双构建逐字节差分通过 —— 34 case / 1,114,112 样本全等（§3.12；B+ 与 M2a 落地后各重跑一次仍全等）**。
 
@@ -1020,4 +1048,6 @@ UI 上 `SampleView` 升级为"当前选中 zone 的编辑器"；name bar（`kBar
 
 ---
 
-*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14；M2b 的 zone 地图见 §3.15，其关闭按钮补丁见 §3.16；按路径清场与 REC 的 `Z` 收口见 §3.17；overlay 的视觉语言对齐见 §3.18**。*
+*本文件由 opensynth fork 侧提案，未改动 `SAMPLER_PLAN.md`。行号核对日期 2026-10-11；**M1 已于当日实做完成**，记录见 §3.10；行为与零回归验证见 §3.11 / §3.12；`out` 之后的语义（B+ 淡出）见 §3.13；**M2a 的 zone 表读写口见 §3.14；M2b 的 zone 地图见 §3.15，其关闭按钮补丁见 §3.16；按路径清场与 REC 的 `Z` 收口见 §3.17；overlay 的视觉语言对齐见 §3.18**。**§10 的四个待拍板项、§13 的第 5/7/9/10 条已于 2026-10-15 全部拍板，回执见 §12.1；其中 §13 第 7 条（M3 容器）选 C，尚未开工。*
+
+*本文件里所有 `文件:行` 引用可用 `scripts/_zone_refs_check.py` 自查（§4.5）：`python scripts/_zone_refs_check.py`。2026-10-15 实测 —— 1/2 档 44 条全过，3 档 21 条可疑**经人工抽查全为真漂移**（另一条线此刻在同一工作区里改 `Source/ui/ErraSynthEditor.{h,cpp}`，所以那些行号正在变，别按文档里的号去改。`D:/vital` 不是 git 仓库，**逐条归因做不到**）。*

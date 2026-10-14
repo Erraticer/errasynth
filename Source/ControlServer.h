@@ -95,6 +95,12 @@ private:
     juce::String handleGenerate (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleNote (const nlohmann::json& request, Client& client, const nlohmann::json& envelope);
 
+    // The piano roll's note pattern: get / set / clear / load / export (a .mid).
+    // No client state, so unlike handleNote it takes no Client - but every one
+    // of its writes is marshalled to the message thread, because the pattern is
+    // the editor's document. See ControlServer_Pattern.cpp.
+    juce::String handlePattern (const nlohmann::json& request, const nlohmann::json& envelope);
+
     // plan / collect / open the diagnostics bundle. Same osui::diagnostics the
     // SETUP page's button calls, so an agent that cannot click still gets the
     // list the user would have seen.

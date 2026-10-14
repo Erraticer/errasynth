@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <string>
 #include <utility>
@@ -23,6 +24,7 @@ class ControlServer;
 // ErraSynth stays free to layer preset import on top.
 #include "wasm_module_chain.h"   // errasynth::WasmModuleChain — the user module DSP
 #include "TakeRecorder.h"        // errasynth::TakeRecorder — the REC page's buffer
+#include "NoteSequencer.h"       // errasynth::NoteSequencer — the piano roll's scheduler
 
 // ================= engine wrapper =================
 class VitalEngine : public HeadlessSynth
@@ -210,6 +212,70 @@ public:
     //  the page is a component that may not exist at all (a host can run the
     //  plugin with no editor open). See TakeRecorder.h for the threading rules.
     errasynth::TakeRecorder& recorder() { return recorder_; }
+
+    // ---- the piano roll ----
+    //  The pattern the audio thread schedules. It lives on the processor rather
+    //  than on the page for the same reason the recorder does: a host can run
+    //  the plugin with no editor open, and the notes have to keep playing. The
+    //  page edits notePattern() and then calls publishNotePattern() - that call
+    //  is the hand-off, and forgetting it means the edit is visible and silent,
+    //  which is exactly the failure that looks like "the grid does nothing".
+    //
+    //  Message thread only. The audio thread never sees this object; it sees the
+    //  snapshot noteSequencer_ made of it (see NoteSequencer.h for the rules).
+    errasynth::NotePattern& notePattern() { return notePattern_; }
+    void publishNotePattern() { noteSequencer_.publish (notePattern_); }
+
+    // The page's hand-off, and the port's: bump a revision so a poller can tell
+    // "someone else edited this" from "nothing moved", then publish. One writer
+    // of both, or the grid and the scheduler can disagree about what is playing.
+    void notePatternChanged()
+    {
+        notePatternRev_.fetch_add (1, std::memory_order_relaxed);
+        publishNotePattern();
+    }
+    std::uint32_t notePatternRevision() const
+    {
+        return notePatternRev_.load (std::memory_order_relaxed);
+    }
+
+    errasynth::NoteSequencer& noteSequencer() { return noteSequencer_; }
+
+    // Replace-and-publish, sanitised. The one way in for the port and for a
+    // project load, so a value from outside cannot skip the clamp.
+    void setNotePattern (const errasynth::NotePattern& p)
+    {
+        notePattern_ = p;
+        notePattern_.normalise();
+        notePatternChanged();
+    }
+
+    // The song position the sequencer was last clocked at, in quarter notes,
+    // published by processBlock. This is what the grid's playhead draws from -
+    // uiPpq() is the *host's* number and is therefore 0 in standalone, where the
+    // internal clock is the only one running.
+    double sequencerPpq() const { return seqPpq_.load (std::memory_order_relaxed); }
+
+    // ---- transport, for the grid's playhead and the standalone fallback ----
+    //  A host gives the plugin a clock; standalone does not - uiBpm() stays at
+    //  zero, which is how the editor already tells the two apart. The sequencer
+    //  needs a running clock either way, so when there is no host it falls back
+    //  to an internal one: lastSecondsTime is already a wall clock in that case
+    //  (nothing resets it from ppq), so the same arithmetic produces a
+    //  free-running position at the internal tempo.
+    bool hostClockAvailable() const { return uiBpm() > 0.0; }
+    bool transportPlaying() const
+    {
+        return hostClockAvailable() ? hostPlaying_.load (std::memory_order_relaxed)
+                                    : internalRunning_.load (std::memory_order_relaxed);
+    }
+    bool internalRunning() const { return internalRunning_.load (std::memory_order_relaxed); }
+    void setInternalRunning (bool r) { internalRunning_.store (r, std::memory_order_relaxed); }
+    double internalBpm() const { return internalBpm_; }
+    void setInternalBpm (double bpm)
+    {
+        internalBpm_ = juce::jlimit (20.0, 300.0, bpm);
+    }
 
     ValueBridge* findBridge (const std::string& name) const;
     SynthGuiInterface* guiInterface();
@@ -650,6 +716,25 @@ private:
     // everywhere else: it is destroyed before the engine, and it holds no
     // reference to it.
     errasynth::TakeRecorder recorder_;
+    // The piano roll's two halves, the same split as above: the pattern is the
+    // message thread's document and the sequencer is the audio thread's view of
+    // it. Declared together and before the engine, so both die after the audio
+    // thread has stopped using them.
+    errasynth::NoteSequencer noteSequencer_;
+    errasynth::NotePattern notePattern_;
+    // Bumped by every change to notePattern_, whichever thread made it, so the
+    // grid can re-read a pattern the port or a project load replaced.
+    std::atomic<std::uint32_t> notePatternRev_ { 0 };
+    // The position the sequencer was clocked at last block - the grid's
+    // playhead. See sequencerPpq() for why uiPpq() cannot serve.
+    std::atomic<double> seqPpq_ { 0.0 };
+    // The standalone fallback clock. Written by the page (a tempo field) and by
+    // a project load, read by the audio thread, hence the atomics.
+    double internalBpm_ = 120.0;
+    std::atomic<bool> internalRunning_ { true };
+    // Whether the host transport was rolling the last time processBlock looked,
+    // so the grid's playhead and the sequencer agree about "playing".
+    std::atomic<bool> hostPlaying_ { false };
     std::unique_ptr<errasynth::WasmModuleChain> userChain;
     // Written by userModulesFromJson (which the host may call off the message
     // thread) and read by the rack UI's timer, so it gets a lock of its own.

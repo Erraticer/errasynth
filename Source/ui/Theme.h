@@ -177,7 +177,7 @@ namespace ostheme
         none = 0,   // no scope open: the global table is the answer
         bar,        // the preset bar
         tabs,       // the tab strip
-        osc, sample, fx, matrix, modules, ai, rec,   // the seven self-drawn pages
+        osc, sample, fx, matrix, modules, ai, rec, roll,   // the eight self-drawn pages
         dock,       // the standing modulation-source dock
         keyboard,   // the MIDI keyboard
         plots,       // the plot layer: every EngineView plate, wherever it sits
@@ -203,6 +203,7 @@ namespace ostheme
             { "modules",  SectionId::modules  },
             { "ai",       SectionId::ai       },
             { "rec",      SectionId::rec      },
+            { "roll",     SectionId::roll     },
             { "dock",     SectionId::dock     },
             { "keyboard", SectionId::keyboard },
             { "plots",    SectionId::plots    },
