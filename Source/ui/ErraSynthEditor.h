@@ -31,6 +31,7 @@ class AiPage;   // defined in AiPage.h, owned by the tabs
 class FxPedalsPage;   // defined in FxPedals.h, owned by the tabs
 class RecordingPage;   // defined in RecordingPage.h, owned by the tabs
 class PianoRollPage;   // defined in PianoRollPage.h, owned by the tabs
+class PresetBrowserPage;   // defined in PresetBrowserPage.h, owned by the tabs
 class UserModulesPage;   // defined in UserModulesPage.h, owned by the tabs
 class WavetableEditorOverlay;   // see WavetableEditorOverlay.h
 class SampleZoneOverlay;        // see SampleZoneOverlay.h
@@ -993,6 +994,12 @@ private:
     // served from pages_, because its playhead has to follow the transport -
     // which the audio thread moves - and not a click.
     osui::PianoRollPage* rollPage_ = nullptr;  // owned by the tabs
+    // The preset browser. Polled on the timer for the one thing that can change
+    // without a click in the editor - the loaded preset's name, which the top
+    // bar, the AI and a project load can all move. It is not on the timer for
+    // anything else on purpose: the scan it paints from is 750 ms, so it is paid
+    // when the page is opened instead. See the banner in PresetBrowserPage.h.
+    osui::PresetBrowserPage* presetsPage_ = nullptr;   // owned by the tabs
     // The mapping report is an overlay inside the editor's own bounds rather
     // than a window of its own - see the note in ImportReportPanel.h.
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;

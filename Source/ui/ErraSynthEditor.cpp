@@ -8,6 +8,7 @@
 #include "ModDrag.h"                // osui::moddrag::trace - the drag trail, and the mascot's
 #include "RecordingPage.h"          // the REC tab: the synth's own output, captured and edited
 #include "PianoRollPage.h"          // the ROLL tab: the step grid that plays the pattern
+#include "PresetBrowserPage.h"      // the PRESETS tab: the library every other tab loads from
 #include "UserModulesPage.h"
 #include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
 #include "WavetableEditorPage.h"      // O-1d: the page a double click opens
@@ -4404,6 +4405,22 @@ void ErraSynthEditor::buildPages()
     ostheme::tagSection ((*rollPage_), ostheme::SectionId::roll);
     tabs_.addTab ("ROLL", osui::kPageBg, rollPage_, true);
 
+    // ---- PRESETS ------------------------------------------------------------
+    //  Appended after ROLL, and the position is about the rule rather than about
+    //  importance: the strip is ordered by when a page arrived, because moving
+    //  one would move every tab after it. This one is about finding what to load
+    //  rather than about the loaded sound - the same "not the instrument" footing
+    //  REC and ROLL stand on - so the end of the strip is where it belongs
+    //  anyway.
+    //
+    //  The way in is the preset name in the top bar (PresetBar), which is already
+    //  where a user looks to see what is loaded. The two-level PopupMenu behind
+    //  it stays: the page pays a 750 ms scan to open and a menu does not, so the
+    //  menu is still the quick path for "one preset away from here".
+    presetsPage_ = new osui::PresetBrowserPage (proc_);
+    ostheme::tagSection ((*presetsPage_), ostheme::SectionId::presets);
+    tabs_.addTab ("PRESETS", osui::kPageBg, presetsPage_, true);
+
     // ---- one LookAndFeel pass over the finished tree ------------------------
     //  Not a skin change. A construction step, and it belongs to every launch.
     //
@@ -4496,6 +4513,13 @@ void ErraSynthEditor::timerCallback()
     if (rollPage_ != nullptr)
         rollPage_->syncFromEngine();
 
+    // The PRESETS page is polled for the one fact that can move without a click
+    // in the editor: which preset is loaded, which the top bar, the AI and a
+    // project load can all change. It does nothing else here - the 750 ms scan
+    // is paid when the page is opened, not on a timer (PresetBrowserPage.h).
+    if (presetsPage_ != nullptr)
+        presetsPage_->syncFromEngine();
+
     bar_.refresh();
 
     // The import that wrote the report may have come from anywhere - the
@@ -4529,11 +4553,17 @@ bool ErraSynthEditor::dockAppliesToCurrentPage() const
     // dock gives back is 256px of pitches. It is not a control to drop a curve
     // onto either - a step is toggled, not modulated.
     //
+    // PRESETS is the third, and it is the plainest case of the three: a browser
+    // is a list, and 256px of instrument inside a list is 256px of instrument
+    // nobody can drag anything onto. The page has 24 rows at 567 high against 13
+    // at 311, which is the difference between scrolling and not.
+    //
     // The keyboard is not part of this decision. You go to the AI page to hear
-    // what it did, and you go to the ROLL page to hear what you wrote, and both
-    // mean keys under your fingers while you work.
+    // what it did, you go to the ROLL page to hear what you wrote, and you go to
+    // the PRESETS page to hear what you are about to load - all three mean keys
+    // under your fingers while you work.
     const auto* current = tabs_.getCurrentContentComponent();
-    return current != aiPage_ && current != rollPage_;
+    return current != aiPage_ && current != rollPage_ && current != presetsPage_;
 }
 
 void ErraSynthEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
