@@ -3200,3 +3200,53 @@ python _ws/shot_presets.py <pid> _ws/presets_fixed.png
 **验证**：单 TU `exit=0/errorC=0`；增量构建 `exit=0/FAILED=0`；装机 md5 `2f4caecc…` 逐字节一致、槽 `took_over_from: main`（10:52:27）；实机抓图 chips 已连体、列表 7916/7916 照常。**点击行为未做鼠标注入实测**，依据是"三个 import 都不写文件"的 grep 证据。
 
 **遗留（未处置，挂账）**：列宽倒挂（名字列让 ~300px 给 folder 列）；无列头；截断无全文（最省的方案是 hover 时把状态栏换成完整路径）；REFRESH 位置；44% junction 重复的去留（上游 R2）。
+
+---
+
+## ★★ 2026-10-15 补记：collar 全环可抓 + FX mix 读数整数百分比（`3bf2d1a` / `b994c4c` / `6ad41b2` / `1d7e3c1`）
+
+**erra 两条要求**：① 旋钮的调制量判定"只有画了带子的弧段才有"，要**整个内圈**都能抓；② FX 十条 mix 读数格式不统一（`distortion_mix` / `compressor_mix` 显示 `0.8` / `0.7`，其余 `51.3%`），统一成**整数百分比**；另问"调制量不能交互"。
+
+### 一、定了什么
+
+| 项 | 定案 |
+|---|---|
+| ① 命中 | `collarProbe` 删掉 `collarAimRadians` 的角度容差拒绝段：有连接时**任何角度**按下都抓角度上最近的一条（最近选择逻辑本来就在）。`ControlCells.h` 与 `UserModulesPage.h` **两处同体副本同改**。 |
+| ① 代价 | **已确认接受**：有连接的旋钮，环带空白处不再拖值；拖值只剩中心圆盘（环=amount、盘=value 一面一个手势） |
+| ① 无连接 | 环带照旧回落给拨盘（判据 D 两面验过） |
+| ② 读数 | `FxMixBar::readout()`：`display_units` 为空（那两条 0-1 线性参数）×100 补 `%`；所有 bar 一律 `roundToInt` |
+| ③ "不能交互" | **不是缺陷**：安装版（当时 head `54372d9`）含画带 `4e56e4b` 但不含抓取手势 `d15e05d` ⇒ 手势本来就没装上。本轮 sync 后已生效 |
+
+**引擎表实查**（`synth_parameters.cpp` + `filter_parameter_list[]`）：八条 `*_dry_wet` 与 `filter_fx_mix` ×100 `%`、`flanger_dry_wet` ×200（raw 上限 0.5）、`compressor_mix` / `distortion_mix` ×1 无单位。⚠ **`filter_fx_mix` 不在主参数表**，它是 `filter_parameter_list[]` 的第一条 `"mix"` 经 `filter_fx_` 前缀注册的 —— **别用"主表 grep 不到"判断参数不存在**。
+
+### 二、顺手抓出并修掉的两个真缺陷（本轮的主要发现）
+
+1. **`6ad41b2`：mixbar 的 trace 只在事件发生时发布，且首轮名额被构造期吃掉。**
+   `syncConnections()` 无条件 `dumpedRings_ = true`，而 `publishRings()` 在 `!isShowing()` 时早退——构造期那一次正落在"页面还没起"上，名额已被记走；连接集不变 ⇒ **整轮一个会话都不发布**。
+   证据：**所有历史 trace 里 `mixbar` 都是 0 行**，只有"建过调制连接"的那一次能读到（上一轮 8/8 判据正是探针自己连了一条调制才拿到的——判据依赖探针的副作用，这是假绿）。
+   修法：`publishRings()` 返回 `bool`，只有真写了行才记账。
+2. **`1d7e3c1`：trace 停在首轮快照。**
+   发布条件只有"连接集变了"，于是控制端口 `set`（回执 `get` 已是 `0.423`）或调制器扫过 mix 时，face 上画对了而 trace 还写 `value 1.0000 / readout "100%"` —— **判据读的是过去**。
+   修法：值变化分支也发布。
+
+### 三、判据（全部可失败，数字取自 app 自己发布的行）
+
+| 面 | 实测 |
+|---|---|
+| mix 读数 R1 | 10/10 逐参数 `readout == round(value × mult) + "%"` |
+| R2 格式 | 发布的 bar 全部 `^\d+%$`，无小数、无缺单位 |
+| R3 取整 | 进位 `delay 0.797 → "80%"`、舍位 `compressor 0.423 → "42%"`（两方向都验，防"只会 floor"） |
+| collar A | 带子上按：`0.5000 → 0.7000`（20px÷100），值冻结 |
+| collar B | **带子正对面** `sweep 0.071`（带子 0.707）按下 ⇒ `hit 0` 抓住、`0.7000 → 1.0000`、值冻结 ← **旧规则这里必 `hit -1`** |
+| collar C/D | 圆盘中心：值动 amount 不动；无连接时环带回落给拨盘（`hit -1`） |
+| mixbar 回归 | 8/8（含 3 条 lane 全在框内 + 按 x 抓最宽那条） |
+| 门禁 | `_acceptance.py` **PASS (3/3)** controls=850 engineParams=872 version=0.4.0 |
+
+**装机**：`all destinations match the build output`，槽 `shared` 由 **main** 持有（`took_over_from: ws/serum-import`），三目的地 md5 `e854010d34ec`（flat/build 同一 exe）/ `dacca7429b05`（VST3）；包 `releases/ErraSynth_v0.4.0_1d7e3c1_2026-10-15` —— **无 `_dirty`**（`site/` 唯一豁免项正好是别线的在途）。
+
+### 四、手法备注（下次直接照用）
+
+- **合成 TU**：别线在途文件编不过（`PianoRollPage.h` 一度 16 个 `error C`）时，造 `Source/ui/_synth_tu_check.cpp` 只 include 自己的头 + `_ws/_synth_tu_check_driver.py` 借 `ErraSynthEditor.cpp` 的编译命令换源文件 ⇒ 自己的头照样验到 `exit=0/errorC=0/object=True`（含 `#error` 反证）。用完即删。
+- **探针的前置条件别借道别的交互**：`_mod_amount_probe.py` 的 `[B]` 拖放这一轮 `no drop line`（ModDrag 的拖拽路径，与本次改动无关），旧探针当场中止。collar 判据改用控制端口建连接（`_collar_ring_probe.py`），独立于那条路径。
+- ⚠ `_ws/_fx_readout_probe.py` 是 10-07 的旧探针（未选中卡的读数格式），**别覆盖**；本轮新的是 `_ws/_fx_mixpct_probe.py`。
+
