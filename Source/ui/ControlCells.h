@@ -615,24 +615,26 @@ namespace osui
 
         // ---- A: the collar, i.e. the band a connection is drawn in, as a
         //         control in its own right -------------------------------------
-        //  Which band a press at this point along the sweep would take hold of.
-        //  Picked by angle rather than by radius, because three lanes live inside
-        //  two pixels and a press cannot be aimed at one of them - but it can be
-        //  aimed at a place on the sweep, which is what the hand has to go on
-        //  anyway. Nearest band wins, ties going to the one drawn outermost,
-        //  which the iteration order already gives us.
+        //  Which connection a press at this point along the sweep would take
+        //  hold of. Picked by angle rather than by radius, because three lanes
+        //  live inside two pixels and a press cannot be aimed at one of them -
+        //  but it can be aimed at a place on the sweep, which is what the hand
+        //  has to go on anyway. Nearest wins, ties going to the one drawn
+        //  outermost, which the iteration order already gives us.
         //
-        //  Nearest is not the same as aimed at, though - see
-        //  collarAimRadians - so a press past the end of every band answers
-        //  "nothing here" and the dial keeps it.
+        //  The whole ring claims the grab, not just the arcs a connection
+        //  happens to draw: a press on the empty stretch takes the nearest
+        //  connection instead of falling through to the dial. That trade was
+        //  a deliberate call - with a connection on the knob the ring means
+        //  "amount" and the hub disc means "value", one gesture surface each -
+        //  and it makes the flat case trivial: a connection at amount zero
+        //  draws nothing, so under the old aim-tolerance rule it was only
+        //  reachable where its band would have been, while now any point on
+        //  the ring finds it. The collar is still the only way back up from
+        //  zero without a trip to the matrix.
         //
-        //  A band that is currently flat - amount zero, so nothing is drawn -
-        //  is still returned, provided the press is where that band sits. It has
-        //  to be: the collar is the only way back up from zero without a trip to
-        //  the matrix.
-        //  The tolerance this is measured against is a length along the ring,
-        //  so it needs the band's radius - and getSliderLayout takes the slider
-        //  by non-const reference, which is why this is not a const method.
+        //  A knob with no connection at all returns "nothing here" and the
+        //  dial keeps the press, exactly as before.
         moddrag::CollarHit collarProbe (float angle01)
         {
             moddrag::CollarHit hit;
@@ -665,24 +667,6 @@ namespace osui
                     hit.amount = p.amount;
                 }
             }
-
-            if (! have)
-                return moddrag::CollarHit {};
-
-            // Nearest is not the same as aimed at. A press on the empty stretch
-            // of the ring - past the end of every band - is a press on the dial,
-            // and must fall through to the dial's own drag rather than being
-            // claimed here for being closer to one band than to another.
-            //
-            // The tolerance is a length along the ring, so it has to be asked
-            // for at the radius this band is drawn at - see
-            // moddrag::collarAimRadians for why an angle will not do.
-            const auto geo = moddrag::collarOf (knob_.getLookAndFeel()
-                                                    .getSliderLayout (knob_).sliderBounds);
-            const float bandRadius = moddrag::collarLaneRadius (geo, hit.index,
-                                                               (int) pending_.size());
-            if (best > moddrag::collarAimRadians (bandRadius))
-                return moddrag::CollarHit {};
 
             return hit;
         }

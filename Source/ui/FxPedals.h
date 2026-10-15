@@ -1025,12 +1025,14 @@ namespace fxpedals
             repaint();
         }
 
-        // The engine's own spelling of the number, which is not one spelling:
-        // `distortion_mix` and `compressor_mix` display 0.00-1.00, the nine
-        // `*_dry_wet` display 0-100%, and the flanger's goes to 200 - all of it
-        // decided by display_multiply in the ValueDetails table. Asking
-        // toDisplayed() for the same conversion the dials use is what keeps the
-        // bar from being the one control on the page with its own arithmetic.
+        // One spelling for every bar: a whole-number percentage. The engine's
+        // own table does not agree with itself about what a mix is - the eight
+        // `*_dry_wet` and `filter_fx_mix` carry display_multiply 100 and "%",
+        // while `distortion_mix` and `compressor_mix` carry neither and used to
+        // spell themselves "0.7" - so the bar finishes the job itself: where
+        // the table spells a bare number the parameter is a 0-1 linear mix,
+        // and the bar scales and units it like the rest. Whole numbers
+        // throughout: a decimal was precision the strip could not show anyway.
         juce::String readout() const
         {
             // The fixed bar reads 100%. Spelled with the unit and not through
@@ -1043,11 +1045,12 @@ namespace fxpedals
             if (details_ == nullptr)
                 return formatNumber (value_);
 
-            const double shown = toDisplayed (value_, *details_);
-            const juce::String body = std::abs (shown - std::round (shown)) < 0.005
-                                          ? juce::String (juce::roundToInt (shown))
-                                          : juce::String (shown, 1);
-            return body + shortenUnits (juce::String (details_->display_units));
+            double shown = toDisplayed (value_, *details_);
+            const juce::String units (details_->display_units);
+            if (units.isEmpty())
+                return juce::String (juce::roundToInt (shown * 100.0)) + "%";
+
+            return juce::String (juce::roundToInt (shown)) + shortenUnits (units);
         }
 
         ErraSynthAudioProcessor& proc_;
