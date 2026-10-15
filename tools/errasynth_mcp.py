@@ -613,7 +613,7 @@ TOOLS = [
                        "serialised `data` string the host's project file stores), action=set "
                        "replaces the whole pattern, action=clear empties it, action=load puts back "
                        "a string action=get returned, and action=export writes one pass as a .mid "
-                       "under Documents\\ErraSynth\\Generated for the user to drag into their DAW "
+                       "under Documents\\ErraSynth\\MIDI for the user to drag into their DAW "
                        "(moving the pattern into the host's own timeline is a drag, not a plugin "
                        "feature - no format lets us write it there). Positions and lengths are in "
                        "TICKS by default - 96 to the quarter note, so 24 to a sixteenth-note step; "

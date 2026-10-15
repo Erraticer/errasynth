@@ -471,7 +471,7 @@ namespace osui
         void syncInspector();                  // re-read the note the box is on
         void detectScaleFromPattern();         // the sheet's "detect" row
 
-        // Writes the pattern to a .mid under Generated\. Returns a File that
+        // Writes the pattern to a .mid under MIDI\. Returns a File that
         // does not exist when it failed; `whyNot` then says why.
         juce::File writeMidiFile (juce::String& whyNot) const;
         void exportMidiAndDrag();
@@ -2264,7 +2264,7 @@ namespace osui
 
     inline juce::File PianoRollPage::writeMidiFile (juce::String& whyNot) const
     {
-        auto dir = ErraSynthAudioProcessor::generatedAudioDir();
+        auto dir = ErraSynthAudioProcessor::generatedMidiDir();
         if (! dir.isDirectory() && dir.createDirectory().failed())
         {
             whyNot = "could not create " + dir.getFullPathName();

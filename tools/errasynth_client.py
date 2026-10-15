@@ -435,7 +435,7 @@ class Client:
         return self.call(cmd="pattern", action="load", data=data)
 
     def pattern_export(self) -> dict:
-        """Write one pass of the pattern as a .mid under Generated\\.
+        """Write one pass of the pattern as a .mid under MIDI\\.
 
         Returns {"file", "bytes"}. This is the only way a plugin can get notes
         onto a host's timeline: no plugin format lets us write into a host's own

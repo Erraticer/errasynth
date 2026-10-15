@@ -232,7 +232,7 @@ juce::String ControlServer::handlePattern (const Json& request, const Json& enve
         }
 
         // ---- export ---------------------------------------------------------
-        //  Writes one pass of the pattern as a .mid under Generated\. The file
+        //  Writes one pass of the pattern as a .mid under MIDI\. The file
         //  the *user* drags out and the file an agent asks for come from the same
         //  writer and the same naming rule (NoteSequencer.h), so they cannot
         //  differ - which is the whole of what "sync to the DAW" means here
@@ -244,7 +244,7 @@ juce::String ControlServer::handlePattern (const Json& request, const Json& enve
 
             if (! onMessageThread ([this, &out, &whyNot]
                 {
-                    auto dir = ErraSynthAudioProcessor::generatedAudioDir();
+                    auto dir = ErraSynthAudioProcessor::generatedMidiDir();
                     if (! dir.isDirectory() && dir.createDirectory().failed())
                     {
                         whyNot = "could not create " + dir.getFullPathName();

@@ -178,6 +178,11 @@ public:
     // for them without hunting through wavetables.
     static const juce::File& generatedAudioDir();
 
+    // Where exported patterns go: Documents/ErraSynth/MIDI. Kept apart from
+    // Generated\ for the same reason samples are not in Wavetables: one folder
+    // per kind of content, and a score is not a generated clip.
+    static const juce::File& generatedMidiDir();
+
     // ---- offline analysis: the audio regression channel ----
     // Renders the loaded preset offline with the audio thread parked, and returns
     // a JSON fingerprint of what came out: level, peak, crest factor, zero

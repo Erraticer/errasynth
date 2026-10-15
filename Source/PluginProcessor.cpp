@@ -1597,6 +1597,23 @@ const juce::File& ErraSynthAudioProcessor::generatedAudioDir()
     return dir;
 }
 
+// MIDI goes to its own folder, not into Generated\: that directory is where
+// the AI-written clips land, and it fills fast - scores mixed into it were
+// finding a needle in a waveform haystack. One folder per kind of content is
+// also the rule the rest of the tree already follows (Samples, Wavetables,
+// Presets), so this is less a new idea than the rule finally being applied to
+// the newest kind of file the synth writes.
+const juce::File& ErraSynthAudioProcessor::generatedMidiDir()
+{
+    static juce::File dir;
+    const juce::File f = erraSynthContentDir().getChildFile ("MIDI");
+    if (dir.getFullPathName() != f.getFullPathName())
+        dir = f;
+    if (! dir.isDirectory())
+        dir.createDirectory();
+    return dir;
+}
+
 // append-only breadcrumb trail for preset loads, so a crash that takes the
 // process down still tells us which stage it reached
 static void traceImport (const juce::String& what)
