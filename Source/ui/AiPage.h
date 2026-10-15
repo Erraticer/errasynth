@@ -1975,16 +1975,21 @@ public:
         // is what this page is for, is the last of the three to give way.
         g.setFont (labelFont (11.0f));
         g.setColour (kBodyText.withAlpha (hover ? 0.95f : 0.5f));
-        g.drawText ("EDIT", row.removeFromRight (42), juce::Justification::centredRight, false);
+        g.drawText ("edit", row.removeFromRight (42), juce::Justification::centredRight, false);
         row.removeFromRight (12);
 
         if (soundUrl_.isNotEmpty())
         {
             g.setFont (labelFont (11.5f));
+            // The service's first name only: the row is a summary, and the full
+            // label is one click away in the group it stands for.
+            juce::String shortName = soundName_.upToFirstOccurrenceOf (".", false, true);
+            if (shortName.isEmpty())
+                shortName = soundName_;
             // U+00B7, spelled as bytes for the reason every non-ASCII literal in
             // Source/ui/ is: a const char* is read one byte per code point here.
             const juce::String text = "sound "
-                                      + juce::String::fromUTF8 ("\xC2\xB7 ") + soundName_;
+                                      + juce::String::fromUTF8 ("\xC2\xB7 ") + shortName;
             const int w = juce::jmin (row.getWidth() / 2,
                                       (int) std::ceil (g.getCurrentFont().getStringWidthFloat (text)) + 2);
             if (w > 24)
@@ -2007,7 +2012,13 @@ public:
 
         g.setFont (labelFont (11.5f));
         g.setColour (kOffText.withAlpha (0.92f));
-        g.drawText (chatUrl_.isEmpty() ? juce::String ("no address yet") : chatUrl_,
+        // The host without its scheme: a scheme is traffic between programs,
+        // and this line is read by a person.
+        juce::String host = chatUrl_;
+        const int schemeEnd = host.indexOf ("://");
+        if (schemeEnd > 0)
+            host = host.substring (schemeEnd + 3);
+        g.drawText (host.isEmpty() ? juce::String ("no address yet") : host,
                     row, juce::Justification::centredLeft, true);
     }
 
@@ -2115,8 +2126,10 @@ public:
         // Group headers and field labels. Labels rather than text painted out of
         // resized()'s own arithmetic: a second copy of the geometry kept in the
         // painter is a copy that drifts away from the layout.
-        chatGroup_.setText ("CHAT", juce::dontSendNotification);
-        soundGroup_.setText ("SOUND", juce::dontSendNotification);
+        // Lower case like the field labels below them: the group header names a
+        // region, and a header that shouts competes with the fields under it.
+        chatGroup_.setText ("chat", juce::dontSendNotification);
+        soundGroup_.setText ("sound", juce::dontSendNotification);
         for (auto* group : { &chatGroup_, &soundGroup_ })
         {
             addAndMakeVisible (*group);
@@ -2741,8 +2754,16 @@ public:
         if (! moddrag::traceEnabled() || ! isShowing())
             return;
 
+        // The rectangle is whatever the user would actually click: the caret
+        // while the block is open, the state line itself once folded - its slot
+        // has collapsed away, and aiming at a zero-width rectangle aims between
+        // pixels.
+        const auto& target = settingsOpen_
+                               ? static_cast<juce::Component&> (settingsFold_)
+                               : static_cast<juce::Component&> (summary_);
+
         moddrag::trace ("aifold      page " + getScreenBounds().toString()
-                        + "   screen " + settingsFold_.getScreenBounds().toString()
+                        + "   screen " + target.getScreenBounds().toString()
                         + "   open " + juce::String (settingsOpen_ ? 1 : 0));
     }
 
@@ -3304,13 +3325,14 @@ public:
             r.removeFromTop (juce::jmax (0, (int) std::lround ((float) baseH * t)));
         };
 
-        // Row one carries the caret either way, so the fold itself never moves:
-        // what changes is whether the state line or the block's first header
-        // sits beside it. They cross-fade rather than swap, and each is legible
-        // only while the other is not - a half-open block with the state line
-        // written across it would be two readings of the same row.
+        // The caret belongs to the open state, where it is the way back out:
+        // folded, the state line itself is the click target and starts at the
+        // row padding, with no triangle in front of the dot. Its slot therefore
+        // collapses with the fold, on the same rounded-per-row terms as every
+        // other height here.
         auto head = r.removeFromTop (rowH);
-        settingsFold_.setBounds (head.removeFromLeft (foldW));
+        settingsFold_.setBounds (head.removeFromLeft (
+            juce::jmax (0, (int) std::lround ((float) foldW * t))));
 
         auto beside = head;
         beside.removeFromLeft (osui::metrics::kGap);
