@@ -582,18 +582,20 @@ namespace osui
             }
 
             // ---- the collar: retuning a connection on the dial itself ----------
-            //  Which band a press at this point along the sweep would take hold of.
-            //  Picked by angle rather than by radius, because three lanes live
-            //  inside two pixels and a press cannot be aimed at one of them - but
-            //  it can be aimed at a place on the sweep, which is what the hand has
-            //  to go on anyway. Nearest band wins, ties going to the one drawn
-            //  outermost, which the iteration order already gives us.
+            //  Which connection a press at this point along the sweep would take
+            //  hold of. Picked by angle rather than by radius, because three
+            //  lanes live inside two pixels and a press cannot be aimed at one
+            //  of them - but it can be aimed at a place on the sweep, which is
+            //  what the hand has to go on anyway. Nearest wins, ties going to
+            //  the one drawn outermost, which the iteration order gives us.
             //
-            //  Nearest is not the same as aimed at: a press past the end of every
-            //  band is a press on the dial, and must fall through to the dial's own
-            //  drag. The tolerance is a length along the ring, so it has to be
-            //  asked for at the radius this band is drawn at - see
-            //  moddrag::collarAimRadians.
+            //  The whole ring claims the grab, not just the arcs a connection
+            //  draws: a press on the empty stretch takes the nearest connection
+            //  instead of falling through to the dial - the same call KnobCell
+            //  made, ring means "amount" and the hub disc means "value". This
+            //  also makes a flat connection (amount zero, nothing drawn)
+            //  reachable from anywhere on the ring, and the collar remains the
+            //  only way back up from zero without a trip to the matrix.
             //
             //  Same body as KnobCell::collarProbe, and deliberately so: the cell
             //  half of the collar is the half this knob has to be its own. It works
@@ -631,16 +633,6 @@ namespace osui
                         hit.amount = p.amount;
                     }
                 }
-
-                if (! have)
-                    return moddrag::CollarHit {};
-
-                const auto geo = moddrag::collarOf (getLookAndFeel().getSliderLayout (*this)
-                                                        .sliderBounds);
-                const float bandRadius = moddrag::collarLaneRadius (geo, hit.index,
-                                                                   (int) pending_.size());
-                if (best > moddrag::collarAimRadians (bandRadius))
-                    return moddrag::CollarHit {};
 
                 return hit;
             }
