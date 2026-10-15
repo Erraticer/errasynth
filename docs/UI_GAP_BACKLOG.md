@@ -3187,20 +3187,32 @@ python _ws/shot_presets.py <pid> _ws/presets_fixed.png
 几何实测：chevron 字形在位图 **x 715..724**，字段右缘 **733**，命中分界 **706**
 （= 733 − 18×1.5028）⇒ 字形稳稳落在区内，无回归。
 
-### 三、★ 点击坐标的**双重缩放**（本轮最大发现，另记进技能）
+### 三、★ 点击坐标：`click_client.py` 把 `rect.topleft` 也乘进了 scale（本轮最大发现，另记进技能）
 
-`click_client.py` 算 `screen = (rect.top + design) * scale` 再 `SetCursorPos`。但
-**DPI-unaware 进程的 `SetCursorPos` 会被 Windows 再乘一次 scale**，于是实际映射是
+`click_client.py` 算 `screen = (rect.top + design) * scale` 再 `SetCursorPos`。**本机实测
+`SetCursorPos`/`GetCursorPos` 与 `GetWindowRect` 同一个空间**（都是逻辑）：单显示器、
+逻辑桌面 1707×1067、`GetClientRect` = **1062×728**；把光标设到 (880,353) 再回读仍是
+(880,353)（恒等），且 `dpi=144`（scale 1.5）。于是真正的映射是
 
 ```
 image = scale^2 * design + rect * scale * (scale - 1)
 ```
 
-三个落点已知的点击拟合（design 50/73/176 → 位图 296/359/579，即第 3/5/12 行，
-行高 31px）残差 **< 8px**；按此反算点 ALL chip 第一次就命中。**症状**：照截图位图
-直接当 design 传，落点会低约 190px，**窗口顶部约 190px 根本点不到**（要到得传负的
-design y，本线实测 ALL chip 需 `dy = -11.9`）。绕法：`_ws/click_img.py`（传位图坐标，
-自己反算 design）。
+—— 也就是「`rect.topleft` 被多乘了一次 scale」。**症状**：照截图位图 ÷1.5 当 design 传，
+落点会低约 185px，**窗口顶部约 185px 根本点不到**（要传负的 design y，本线实测 ALL chip
+需 `dy = -11.9`）。
+
+三个落点已知的点击拟合（design 50/73/176 → 位图 296/359/579，即第 3/5/12 行，行高
+31px）残差 **< 8px**；按此反算点 ALL chip 第一次就命中。绕法二选一：
+
+- `_ws/click_img.py`：**直接传位图坐标**，自己反算 design（本线全程用它）；
+- 或 `click_client.py --scale 1.0` + design = 位图 ÷ 1.5（数学上等价）。
+
+★ **并且单次点击会被静默丢弃**（本轮 13 次点击里有 2 次无反应；技能陷阱 6.188 记过
+"约 1/3 会丢"）⇒ **判据必须回读 App 的状态、不能只看"我以为点到了"**。本轮就是靠
+「沿 chip 行每 40px 点一次、每次从像素里读哪个 chip 是深色」横扫出来的命中区间，
+与绘制位置逐段吻合：1080–1160→ALL / 1200–1240→ErraSynth / 1280–1360→Serum /
+1400–1440→Serum 2 / 1480–1560→Vital。
 
 > 这也解释了技能里 `ERRA_SYNTH_TAB` 为什么存在 —— 与其盲点标签行，不如按名开页。
 
