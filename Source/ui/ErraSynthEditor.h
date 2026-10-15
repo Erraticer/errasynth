@@ -96,6 +96,16 @@ namespace osui
         void mouseEnter (const juce::MouseEvent&) override;
         void mouseExit (const juce::MouseEvent&) override;
 
+        // Clicking the preset *name* - anywhere but the chevron - opens the
+        // library page instead of the two-level menu. The menu is still what the
+        // chevron opens: it is the fast path when the target is one or two
+        // clicks away, and it keeps its own keyboard handling. But "find and
+        // file them" needs a page, because a PopupMenu clamps its columns to the
+        // monitor and the Serum 2 library is 209 columns wide - most of it not
+        // off screen but unreachable (showBrowser says so itself). The field is
+        // already where a user looks to see what is loaded, so that is the way
+        // in (2026-10-15).
+        std::function<void()> onBrowseLibrary;
         std::function<void()> onImport;
         // Opens the mapping report. The button is always here; the preference
         // only decides whether it flags itself when there is something to say,
