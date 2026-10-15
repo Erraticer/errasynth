@@ -183,10 +183,18 @@ namespace errasynth
             {
                 // Nothing to play - but a note may still be ringing from before
                 // the pattern was emptied, and the transport is still rolling.
+                // One all-notes-off, not one per block: wasPlaying_ is only set
+                // by a block that actually scheduled a note (the bottom of this
+                // function), so after the first empty block it reads false and
+                // the guard stops firing. Setting it *here* - which this branch
+                // once did - kept the guard true forever, and a CC123 every
+                // block silenced the whole keyboard for as long as the
+                // transport rolled over an empty pattern. The keyboard's notes
+                // are not this scheduler's to stop.
                 if (wasPlaying_ || pendingCount_ > 0)
                     allNotesOff (midi, 0);
                 pendingCount_ = 0;
-                wasPlaying_   = true;
+                wasPlaying_   = false;
                 lastPpq_      = ppq1;
                 return;
             }
