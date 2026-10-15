@@ -3293,6 +3293,20 @@
  #include "compressor_module.h"
  #include "flanger_module.h"
  #include "phaser_module.h"
+@@ -256,8 +260,12 @@
+     modulation_handler_->allNotesOff(sample);
+   }
+ 
++  // OpenSynth fork patch: same upstream defect as the synth_engine twin - only
++  // the channel was forwarded, which binds to VoiceHandler::allNotesOff(int
++  // sample) and kills every voice. Forward the sample so the channel-filtered
++  // overload runs.
+   void SoundEngine::allNotesOff(int sample, int channel) {
+-    modulation_handler_->allNotesOff(channel);
++    modulation_handler_->allNotesOff(sample, channel);
+   }
+ 
+   void SoundEngine::allNotesOffRange(int sample, int from_channel, int to_channel) {
 --- a/src/synthesis/modulators/synth_lfo.cpp
 +++ b/src/synthesis/modulators/synth_lfo.cpp
 @@ -16,6 +16,9 @@
@@ -5424,6 +5438,23 @@
  
      FloatVectorOperations::disableDenormalisedNumberSupport();
      voice_handler_->setLegato(legato_->value());
+@@ -273,8 +323,15 @@
+     voice_handler_->allNotesOff(sample);
+   }
+ 
++  // OpenSynth fork patch: upstream passed only the channel here, which lands on
++  // VoiceHandler::allNotesOff(int sample) -- the overload that takes a *sample
++  // position* and deactivates every voice. A host's CC123 (or any per-channel
++  // all-notes-off, MidiManager.cpp:127) therefore silenced the whole synth
++  // instead of the one channel it named. Pass the sample as well so the
++  // two-argument overload (voice_handler.cpp:478, filtered by
++  // VoiceState::channel) is the one that runs.
+   void SoundEngine::allNotesOff(int sample, int channel) {
+-    voice_handler_->allNotesOff(channel);
++    voice_handler_->allNotesOff(sample, channel);
+   }
+ 
+   void SoundEngine::allNotesOffRange(int sample, int from_channel, int to_channel) {
 --- a/src/synthesis/synth_engine/sound_engine.h
 +++ b/src/synthesis/synth_engine/sound_engine.h
 @@ -31,6 +31,7 @@
