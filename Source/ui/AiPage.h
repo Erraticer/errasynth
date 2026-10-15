@@ -287,13 +287,18 @@ public:
 
         // The disc the transcript already uses for a surface, so the pill reads
         // as a thing sitting on the log rather than an OS control over it.
+        //
+        // raisedDisc, not raised. raised resolves its own corner and caps it at
+        // 30% of the short side so a skin's radius cannot turn a short control
+        // into a capsule - correct for a box, and on a 28px pill it is exactly
+        // the difference between a disc and a rounded square. Measured on the
+        // installed build: raised drew a squircle. This shape is meant to be
+        // round, and the primitive for that already exists.
         const juce::Colour fill = kCardBg.withAlpha (down ? 0.95f : (highlighted ? 0.85f : 0.7f));
-        if (neu::on())
-            neu::raised (g, r, r.getWidth() / 2.0f, fill, highlighted ? 0.7f : 0.45f);
-        else
+        neu::raisedDisc (g, r, fill, highlighted ? 0.7f : 0.45f);
+
+        if (! neu::on())
         {
-            g.setColour (fill);
-            g.fillEllipse (r);
             g.setColour (kBorder.withAlpha (highlighted ? 0.6f : 0.4f));
             g.drawEllipse (r.reduced (0.5f), 1.0f);
         }
