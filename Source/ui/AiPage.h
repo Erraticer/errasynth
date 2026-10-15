@@ -261,6 +261,76 @@ inline bool animationsOff()
     return off;
 }
 
+// The one control that lives over the transcript rather than in it: a small
+// disc in the log's bottom corner, shown while the reader has scrolled away
+// from the newest line, that jumps back. It is the same deal every mainstream
+// chat makes - new text never yanks the view, and the way back to it is one
+// click in the corner - and without it, a forced stick-to-bottom is the only
+// alternative, which during a streaming answer means the history cannot be
+// read at all.
+//
+// A Button painted like FoldCaret, for the same reason: the look-and-feel's
+// rounded rectangle is heavier than a 28px disc wants to be.
+class JumpPill : public juce::Button
+{
+public:
+    JumpPill() : juce::Button ("jump to latest")
+    {
+        setTooltip ("Jump back to the latest reply");
+    }
+
+    void paintButton (juce::Graphics& g, bool highlighted, bool down) override
+    {
+        ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+
+        auto r = getLocalBounds().toFloat().reduced (1.0f);
+
+        // The disc the transcript already uses for a surface, so the pill reads
+        // as a thing sitting on the log rather than an OS control over it.
+        //
+        // raisedDisc, not raised. raised resolves its own corner and caps it at
+        // 30% of the short side so a skin's radius cannot turn a short control
+        // into a capsule - correct for a box, and on a 28px pill it is exactly
+        // the difference between a disc and a rounded square. Measured on the
+        // installed build: raised drew a squircle. This shape is meant to be
+        // round, and the primitive for that already exists.
+        const juce::Colour fill = kCardBg.withAlpha (down ? 0.95f : (highlighted ? 0.85f : 0.7f));
+        neu::raisedDisc (g, r, fill, highlighted ? 0.7f : 0.45f);
+
+        if (! neu::on())
+        {
+            g.setColour (kBorder.withAlpha (highlighted ? 0.6f : 0.4f));
+            g.drawEllipse (r.reduced (0.5f), 1.0f);
+        }
+
+        const float cx = r.getCentreX();
+        const float cy = r.getCentreY();
+        juce::Path arrow;
+        arrow.addTriangle (cx - 4.0f, cy - 1.5f, cx + 4.0f, cy - 1.5f, cx, cy + 3.0f);
+        g.setColour (kBodyText.withAlpha (highlighted ? 0.9f : 0.6f));
+        g.fillPath (arrow);
+    }
+
+    // The disc is the whole control, so the hit area must not be smaller than
+    // what is drawn.
+    bool hitTest (int, int) override { return true; }
+};
+
+// This JUCE's Viewport takes no listeners: visibleAreaChanged is a virtual for
+// subclasses only, so the reader's scrolling reaches the log through a viewport
+// that belongs to it. One member, forwarding - anything richer would be a
+// second copy of what the override already says.
+struct LogViewport : public juce::Viewport
+{
+    std::function<void (const juce::Rectangle<int>&)> onVisibleArea;
+
+    void visibleAreaChanged (const juce::Rectangle<int>& area) override
+    {
+        if (onVisibleArea)
+            onVisibleArea (area);
+    }
+};
+
 class AiLog : public juce::Component,
               private juce::Timer
 {
@@ -273,6 +343,19 @@ public:
         viewport_.setScrollBarsShown (true, false);
         viewport_.setScrollBarThickness (10);
         addAndMakeVisible (viewport_);
+
+        // Every scroll the reader makes passes through here, which is what
+        // decides whether new text may move the view (see visibleAreaChanged).
+        viewport_.onVisibleArea = [this] (const juce::Rectangle<int>& area)
+        { visibleAreaChanged (area); };
+
+        // Added after the viewport so it draws over it. Hidden to start: the
+        // pill is an answer to a state the log is not in yet.
+        addChildComponent (jump_);
+        jump_.onClick = [this]
+        {
+            stickToBottom();
+        };
 
         // The welcome block is the canvas's, so its chips reach the page through
         // here rather than through a pointer back up to it.
@@ -324,10 +407,15 @@ public:
             return;
         }
 
+        // Read before layout(): the growth inside is exactly the event that
+        // erases the answer, and a stream that keeps re-reading it would keep
+        // yanking a reader who left the bottom mid-answer.
+        const bool stick = atBottom_;
         rows_.back()->text += more;
         rows_.back()->builtAtWidth = -1.0f;
         layout();
-        stickToBottom();
+        if (stick)
+            stickToBottom();
     }
 
     // ---- tool cards ---------------------------------------------------------
@@ -402,8 +490,10 @@ public:
         // showing everything it has and has no earlier state to come from.
         card->animateTo (keepCardsOpen() || failed || millis >= kStayOpenMs);
 
+        const bool stick = atBottom_;
         layout();
-        stickToBottom();
+        if (stick)
+            stickToBottom();
         syncBreath();
         card->repaint();              // same bounds, different text
     }
@@ -413,8 +503,9 @@ public:
         if (showSteps_ == on)
             return;
         showSteps_ = on;
+        const bool stick = atBottom_;
         layout();
-        if (on)
+        if (stick)
             stickToBottom();
     }
 
@@ -440,6 +531,10 @@ public:
         // at 0x0 for its whole life and every width the rows wrap at collapses
         // to the 80px floor, which is another way of saying nothing shows.
         viewport_.setBounds (getLocalBounds());
+
+        // Over the viewport's own corner, clear of the scrollbar it keeps
+        // hidden while the pill is the only thing down there.
+        jump_.setBounds (getWidth() - 40, getHeight() - 40, 28, 28);
         layout();
     }
 
@@ -723,6 +818,159 @@ private:
             return headH + (isBubble() ? 2 * kBubblePadY : 6);
         }
 
+        // ---- markdown-lite, for the answers ----------------------------------
+        //
+        // The model speaks markdown whether asked to or not: bold on the word
+        // that matters, backticks around parameter names, dashes for lists.
+        // Printing the markers raw turns every answer into a wall of
+        // punctuation, and telling the model to stop does not survive the first
+        // long conversation. So three inline markers are honoured here -
+        // **bold**, *italic*, `code` - plus the two line shapes a 400px column
+        // can actually cash: a bulleted line and a heading-as-bold-line. No
+        // tables, no sized headings, no nested structure: a single TextLayout
+        // in one column cannot render those, and pretending to is how a
+        // markdown renderer ends up worse than none.
+        //
+        // A code span keeps its content and loses its backticks. The theme has
+        // one font family by design - the hint panel made the same call - so
+        // there is no honest way to set code apart typographically, and
+        // keeping the backticks would be showing the markers while claiming to
+        // render them: the worst of both.
+        //
+        // Unclosed markers stay literal. A streaming answer spends whole
+        // seconds between an opening "**" and its pair, and half-finished
+        // markup turning the rest of the line bold is worse than seeing the
+        // markers at all - so every scanner below falls through to plain text
+        // when it cannot find the closing half.
+        //
+        // style bits: 1 = bold, 2 = italic. A run carries both because bold
+        // and italic nest in markdown, and a style int is cheaper than the
+        // struct it would replace.
+        static juce::FontOptions richFont (int style)
+        {
+            int flags = 0;
+            if ((style & 1) != 0)  flags |= juce::Font::bold;
+            if ((style & 2) != 0)  flags |= juce::Font::italic;
+            return juce::FontOptions (osui::metrics::kFontDisplay, flags);
+        }
+
+        // The closing half of a doubled marker ("**"), as the position of the
+        // first of the pair. indexOfChar is the only search String offers with
+        // a start offset, so a doubled character is found as a single hit
+        // whose successor matches.
+        static int findDoubled (const juce::String& s, int from, juce::juce_wchar c)
+        {
+            for (int k = s.indexOfChar (from, c); k >= 0; k = s.indexOfChar (k + 1, c))
+                if (k + 1 < s.length() && s[k + 1] == c)
+                    return k;
+            return -1;
+        }
+
+        // One line, split into runs at the inline markers. Recursion is the
+        // nesting: the content of a bold span is re-scanned for italics and
+        // code, and vice versa, which is what "**a *b* c**" and "`**not bold**`"
+        // both need - the second only incidentally, since backticks strip
+        // rather than style, but the first genuinely.
+        static void appendRuns (juce::AttributedString& s, const juce::String& line, int style)
+        {
+            const int len = line.length();
+            int i = 0;
+            while (i < len)
+            {
+                const juce::juce_wchar c = line[i];
+
+                if (c == '*' && i + 1 < len && line[i + 1] == '*')
+                {
+                    const int k = findDoubled (line, i + 2, '*');
+                    if (k >= 0)
+                    {
+                        appendRuns (s, line.substring (i + 2, k), style | 1);
+                        i = k + 2;
+                        continue;
+                    }
+                }
+                else if (c == '*' && i + 1 < len)
+                {
+                    const int k = line.indexOfChar (i + 1, '*');
+                    if (k >= 0)
+                    {
+                        appendRuns (s, line.substring (i + 1, k), style | 2);
+                        i = k + 1;
+                        continue;
+                    }
+                }
+                else if (c == '`' && i + 1 < len)
+                {
+                    const int k = line.indexOfChar (i + 1, '`');
+                    if (k >= 0)
+                    {
+                        // Backticks off, content kept - there is no code font
+                        // to restyle it with (see the block comment above).
+                        s.append (line.substring (i + 1, k), richFont (style));
+                        i = k + 1;
+                        continue;
+                    }
+                }
+
+                // Plain run: up to the next character that might open a
+                // marker. An unclosed marker reaches this branch with the
+                // marker itself as the first character and is copied as-is.
+                int j = i + 1;
+                while (j < len && line[j] != '*' && line[j] != '`')
+                    ++j;
+                s.append (line.substring (i, j), richFont (style));
+                i = j;
+            }
+        }
+
+        // Whole-message entry: line shapes first (they are decided per line,
+        // before any inline scanning, because a "* " at the start of a list
+        // item would otherwise read as an opening italic), then the runs.
+        static void appendRich (juce::AttributedString& s, const juce::String& text)
+        {
+            const juce::StringArray lines = juce::StringArray::fromLines (text);
+            for (int li = 0; li < lines.size(); ++li)
+            {
+                juce::String line = lines[li];
+                const int len = line.length();
+                int lead = 0;
+                while (lead < len && line[lead] == ' ')
+                    ++lead;
+
+                int headingStyle = 0;
+                if (lead < len && line[lead] == '#')
+                {
+                    int h = lead + 1;
+                    while (h < len && line[h] == '#')
+                        ++h;
+                    // A heading is hashes *then a space*; "##no" is not one,
+                    // and printing it without its hashes would eat a word.
+                    if (h < len && line[h] == ' ')
+                    {
+                        headingStyle = 1;
+                        line = line.substring (0, lead) + line.substring (h + 1);
+                    }
+                }
+                else if (lead + 1 < len
+                         && (line[lead] == '-' || line[lead] == '*')
+                         && line[lead + 1] == ' ')
+                {
+                    // The log's own list marker stands in for the dash - the
+                    // same middle dot a step line wears, so a list in an
+                    // answer and the receipts around it read as one language.
+                    // Leading spaces are kept, which is all the nesting one
+                    // flat column can express honestly.
+                    line = line.substring (0, lead)
+                           + juce::String::fromUTF8 ("\xC2\xB7 ")
+                           + line.substring (lead + 2);
+                }
+
+                if (li > 0)
+                    s.append ("\n", richFont (0));
+                appendRuns (s, line, headingStyle);
+            }
+        }
+
         // The header, and - for a card that is open - the two blocks under it.
         // All three are built together because the row's height depends on all
         // three, and the row is the only thing that knows them.
@@ -743,7 +991,12 @@ private:
                                             juce::FontOptions (osui::metrics::kFontDisplay,
                                                                juce::Font::bold));
                                   break;
-                case Kind::ai:    s.append (text, juce::FontOptions (osui::metrics::kFontDisplay));       break;
+                // The one kind that carries the model's own markdown (see
+                // appendRich). The user's text is what they typed, verbatim;
+                // notes and errors are the page's own words - none of them get
+                // restyled, because a renderer that touches text it was not
+                // asked to render is how unrequested emphasis appears.
+                case Kind::ai:    appendRich (s, text);                                        break;
                 case Kind::step:  appendStep (s);                                   break;
                 case Kind::note:  s.append (text, juce::FontOptions (osui::metrics::kFontEmphasis));       break;
                 case Kind::error: s.append (text, juce::FontOptions (osui::metrics::kFontEmphasis));       break;
@@ -787,7 +1040,7 @@ private:
                                                                           - 2.0f * (float) kBubblePadX)
                                                   : width);
             layout.createLayout (s, textW);
-            headH = (int) std::ceil (layout.getHeight());
+            headH = layoutHeight (layout);
             argsH = resultH = 0;
 
             // How wide it came out. See usedW for why this is not getWidth().
@@ -808,6 +1061,31 @@ private:
             builtAtWidth = width;
         }
 
+        // How tall a layout really is, which is not the same as what it reports.
+        //
+        // A layout's own height leaves out any line that has no glyphs on it:
+        // the blank line still pushes the lines under it down by a full pitch
+        // but adds nothing to getHeight(). Measured on a reply with one blank
+        // line - ten lines laid out at 20px pitch, the last baseline at 193,
+        // and getHeight() answering 176. The row was sized from that 176, so
+        // the closing paragraph was painted past the row's bounds and clipped
+        // mid-word: an answer that visibly stops early, with the rest of it
+        // under the edge.
+        //
+        // The last line knows where it ends, so it is asked - and the larger of
+        // the two wins, because a layout with no blank lines reports correctly
+        // and must not be padded by this.
+        static int layoutHeight (const juce::TextLayout& tl)
+        {
+            int h = (int) std::ceil (tl.getHeight());
+            if (tl.getNumLines() > 0)
+            {
+                const auto& last = tl.getLine (tl.getNumLines() - 1);
+                h = juce::jmax (h, (int) std::ceil (last.lineOrigin.y + last.descent));
+            }
+            return h;
+        }
+
         // One labelled block of the detail area. Returns the height it needs so
         // the row can size itself, rather than the caller keeping a second copy
         // of the line height and of how far the text wrapped.
@@ -821,7 +1099,7 @@ private:
                       failed ? kDanger.withAlpha (0.85f) : kBodyText.withAlpha (0.50f));
             a.setLineSpacing (2.0f);
             tl.createLayout (a, juce::jmax (40.0f, width - (float) kCardIndent - 8.0f));
-            return (int) std::ceil (tl.getHeight());
+            return layoutHeight (tl);
         }
 
         // What ran, what it cost, what came of it - one line, and all three
@@ -1202,10 +1480,51 @@ private:
             return kBodyText.withAlpha (hover ? 0.62f : 0.40f);
         }
 
-        // Anywhere on the row, not only on the triangle: an 11px marker is a
-        // thing to aim at, and the card is what opens.
-        void mouseDown (const juce::MouseEvent&) override
+        // The raw text is what goes to the clipboard, not the rendered runs:
+        // the markers are the source, and whatever reads the clipboard next -
+        // a note, a chat, another model - renders them again. A card's
+        // payload is its result (what a read tool printed, typically), which
+        // is the thing worth carrying away; its args are the fallback, since
+        // a card can be copied while it is still running.
+        juce::String copyPayload() const
         {
+            if (isCard())
+                return toolResult.isNotEmpty() ? toolResult : toolArgs;
+            return text;
+        }
+
+        void showCopyMenu()
+        {
+            const juce::String payload = copyPayload();
+            if (payload.isEmpty())
+                return;                     // nothing to copy, so no menu either
+
+            // The payload by value and no component at all: the menu outlives
+            // this row (see ~Row for the animators that had to be taken back
+            // for the same reason), and a captured `this` would dangle with it.
+            juce::PopupMenu menu;
+            menu.addItem (1, "Copy");
+
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                                [payload] (int choice)
+            {
+                if (choice == 1)
+                    juce::SystemClipboard::copyTextToClipboard (payload);
+            });
+        }
+
+        // Anywhere on the row, not only on the triangle: an 11px marker is a
+        // thing to aim at, and the card is what opens. The right button never
+        // toggled anything anyone wanted - a fold is not a thing you
+        // right-click by accident - so it is the copy gesture, and the left
+        // button keeps the whole row as its click target.
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isRightButtonDown())
+            {
+                showCopyMenu();
+                return;
+            }
             if (onToggle != nullptr)
                 onToggle();
         }
@@ -1268,13 +1587,26 @@ private:
     // every new row needs, so no caller can add one and forget one.
     void addRow (std::unique_ptr<Row> row)
     {
+        // Before the layout at the end, which is where the canvas grows and
+        // the reader's answer is erased - see visibleAreaChanged.
+        const bool stick = atBottom_;
         Row* raw = row.get();
         raw->owner = this;
         raw->onToggle = [this, raw] { toggle (raw); };
         // Every frame the drawer moves, the rows under it move too, so the log
         // has to be relaid out. This is setBounds, not re-wrapping: a row only
         // re-measures its text when its width changes.
-        raw->onGeometryChanged = [this] { layout(); stickToBottom(); };
+        //
+        // atBottom_ is read inside, before layout() - the drawer opening is a
+        // growth like any other, and a reader who has scrolled up must not be
+        // dragged down by an animation.
+        raw->onGeometryChanged = [this]
+        {
+            const bool stick = atBottom_;
+            layout();
+            if (stick)
+                stickToBottom();
+        };
         canvas_.addAndMakeVisible (*raw);
         rows_.push_back (std::move (row));
 
@@ -1285,7 +1617,8 @@ private:
             raw->animateAppear();
 
         layout();
-        stickToBottom();
+        if (stick)
+            stickToBottom();
         syncBreath();
     }
 
@@ -1414,6 +1747,24 @@ private:
                                                     - viewport_.getMaximumVisibleHeight()));
     }
 
+    // The reader's own position, which is the only thing that decides whether
+    // new text may move the view. Within a slack of the newest line counts as
+    // "at the bottom" - a wheel click or two is not a decision to leave.
+    //
+    // This fires for every scroll *and* every time the canvas grows, with the
+    // view left where it was - which is why the growth sites below read
+    // atBottom_ before they lay out, not after: by the time this callback has
+    // run on a grown canvas, "was the reader at the bottom" is already gone.
+    void visibleAreaChanged (const juce::Rectangle<int>& area)
+    {
+        const bool bottom = area.getBottom() + kBottomSlack >= canvas_.getHeight();
+        if (bottom == atBottom_)
+            return;
+
+        atBottom_ = bottom;
+        jump_.setVisible (! bottom);
+    }
+
     // The scrolling surface, and the only thing in here that paints the
     // backdrop. It is a component rather than a plain fill because the panel's
     // blur has to have something to erase, and because both have to scroll with
@@ -1523,11 +1874,25 @@ private:
     // Declared before the rows on purpose: a row unregisters its animations from
     // this updater on the way out, so it has to outlive them.
     juce::VBlankAnimatorUpdater updater_ { this };
-    juce::Viewport viewport_;
+    LogViewport viewport_;
     Backdrop canvas_;
     std::vector<std::unique_ptr<Row>> rows_;
     bool showSteps_ = false;
     bool breathOn_ = false;
+
+    // The pill that jumps back, shown only while the reader has left the
+    // bottom (see visibleAreaChanged for how "left" is decided).
+    JumpPill jump_;
+
+    // Whether the reader is at the newest line, give or take the slack. Every
+    // site that grows the canvas reads this before it lays out; the callback
+    // below keeps it true. Starting true: an empty log is at its bottom.
+    bool atBottom_ = true;
+
+    // How far above the newest line still counts as "at the bottom". A wheel
+    // notch is not a decision to leave - a pill that appears on the first
+    // gesture is a second scrollbar.
+    static constexpr int kBottomSlack = 24;
 };
 //
 // The endpoint is an OpenAI-compatible /chat/completions URL. A local
@@ -2112,7 +2477,10 @@ public:
         settingsFold_.setClickingTogglesState (true);
         settingsFold_.setToggleState (UiSettings::get().aiSettingsOpen(),
                                       juce::dontSendNotification);
-        settingsFold_.onClick = [this] { setSettingsOpen (settingsFold_.getToggleState()); };
+        settingsFold_.onClick = [this]
+        {
+            setSettingsOpen (settingsFold_.getToggleState());
+        };
         // The stored preference is applied once, at the end of this constructor
         // - not here, because the rows it hides have not been added yet. See
         // the note down there.
@@ -2121,7 +2489,10 @@ public:
         // so the same gesture opens the block from either state. A 20px triangle
         // is a thing to aim at and the row is what the click is about.
         addChildComponent (summary_);
-        summary_.onClick = [this] { setSettingsOpen (! settingsOpen_); };
+        summary_.onClick = [this]
+        {
+            setSettingsOpen (! settingsOpen_);
+        };
 
         // Group headers and field labels. Labels rather than text painted out of
         // resized()'s own arithmetic: a second copy of the geometry kept in the
@@ -2676,6 +3047,15 @@ public:
     void applySettingsFold (bool open)
     {
         settingsOpen_ = open;
+
+        // The caret is painted from its toggle state, and the state it is born
+        // with comes from the stored setting - which is not always the state
+        // that ends up applied, because the never-configured rule and the test
+        // hook both override it. Measured: a page that came up folded with the
+        // caret reading "open", reporting caretState 1 while settingsOpen_ was
+        // 0. Setting it here makes every entry point leave the two agreeing,
+        // including the constructor's, which is the one that did not.
+        settingsFold_.setToggleState (open, juce::dontSendNotification);
 
         // Nothing is hidden here any more.
         //
