@@ -632,6 +632,9 @@ namespace osui
         // dropdown. The padding the field needs is therefore a border on the
         // label rather than a smaller set of bounds. BorderSize is
         // (top, left, bottom, right): 16 on the right is the chevron's room.
+        //
+        // The field is one hit target with two meanings: mouseDown splits it at
+        // the chevron (2026-10-15).
         preset_.setFont (osui::valueFont (13.0f));
         ostheme::skinColour (preset_, juce::Label::textColourId, osui::kHeadingText);
         // Was 0.6, squeezed to fit the status text next to it - which no longer
@@ -639,7 +642,7 @@ namespace osui
         // squashed to make room for it.
         preset_.setMinimumHorizontalScale (0.8f);
         preset_.setBorderSize (juce::BorderSize<int> (0, 8, 0, 16));
-        preset_.setTooltip ("Preset: click to browse the library; the arrows step through it");
+        preset_.setTooltip ("Preset: click the name to browse the library in a page; the chevron opens the quick menu; the arrows step through it");
         preset_.setInterceptsMouseClicks (true, false);
         preset_.addMouseListener (this, false);
         addAndMakeVisible (preset_);
@@ -705,8 +708,19 @@ namespace osui
 
     void PresetBar::mouseDown (const juce::MouseEvent& e)
     {
-        if (e.eventComponent == &preset_)
+        if (e.eventComponent != &preset_)
+            return;
+
+        // Two zones in one field. The chevron at the right end is the mark every
+        // dropdown uses, so it keeps opening the menu; the name itself opens the
+        // PRESETS page, which is the one surface that can show a 7916 entry
+        // library whole. The chevron is drawn at presetField_.getRight() - 11
+        // with a half-width of 4 (see paint), so 18 from the right edge covers
+        // it with a little room for the pointer.
+        if (e.getPosition().x >= preset_.getWidth() - 18)
             showBrowser();
+        else if (onBrowseLibrary != nullptr)
+            onBrowseLibrary();
     }
 
     // The field's own hover. A juce::Button would do this for itself, but the
@@ -3865,6 +3879,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // size the layout was written for.
     body_.addAndMakeVisible (bar_);
     bar_.onImport = [this] { chooseAndImport(); };
+    bar_.onBrowseLibrary = [this] { showPage ("PRESETS"); };
     bar_.onReport = [this] { openReport(); };
     bar_.onSetup = [this] { openSettings(); };
     bar_.onOpenDesigner = [this] { openSkinDesigner(); };

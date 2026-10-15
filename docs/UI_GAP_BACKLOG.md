@@ -3250,3 +3250,104 @@ python _ws/shot_presets.py <pid> _ws/presets_fixed.png
 - **探针的前置条件别借道别的交互**：`_mod_amount_probe.py` 的 `[B]` 拖放这一轮 `no drop line`（ModDrag 的拖拽路径，与本次改动无关），旧探针当场中止。collar 判据改用控制端口建连接（`_collar_ring_probe.py`），独立于那条路径。
 - ⚠ `_ws/_fx_readout_probe.py` 是 10-07 的旧探针（未选中卡的读数格式），**别覆盖**；本轮新的是 `_ws/_fx_mixpct_probe.py`。
 
+## ★★ 2026-10-15 补记（第二轮）：上一节挂账的 A 档 + B1 全部做掉，并首次拿到点击级实测
+
+提交 `c2eed54`（页面 `PresetBrowserPage.h` + 接线 `ErraSynthEditor.h/.cpp`）。上一节的
+「遗留」五条里 A 档四条 + B1 一条本轮结清：
+
+| 挂账项 | 处置 | 实测依据 |
+|---|---|---|
+| 列宽倒挂 | folder 列 190 → ~470，名字列 543 → 260；几何抽成 `columnsOf()`，列头与行共用 | 截图：`Presets/S1 Presets/ICE_P…` 可读 |
+| 无列头 | 加 `NAME / FOLDER / LIBRARY` 一行 | 截图 |
+| 截断无全文 | hover 某行 → 状态行改显该条完整路径 | 实测状态行出现 `C:\Users\weixi\Documents\Xfer\Serum Presets\Noises\ICE_PRESETS\ICE_BASS_3.fxp` |
+| REFRESH 位置 | 工具行加 REFRESH 按钮（库只在首开扫一次，~750ms，这是按需重扫） | 截图 |
+| 44% junction 重复 | 加 `hide dups` 开关（默认开）+ 状态行写明折叠条数 | 见下表 |
+
+另外把 `hide dups` 的判重做在 `(realpath(目录), 叶子名)` 上、**按目录记忆化**：实测
+7916 次逐文件解析 = **4119ms**（不可接受），257 个去重目录 = **51ms**（比值 30.8），
+两种键不一致 **0/7916**。
+
+### 一、计数对账 —— 离线复刻与页面状态栏逐字吻合
+
+`_ws/verify_counts.py` 按 C++ 同规则复刻（四根 + 扩展名 + realpath 折叠 + 保留非
+"S1 Presets" 那条），与装机后实机状态栏对照：
+
+| 量 | 离线复刻 | 实机状态栏 |
+|---|---|---|
+| 总条目 | 7916 | `7916` |
+| 重复（`dupCount_`） | 3553 | `3553 dups hidden` |
+| 折叠后 ALL | 4363 | `4363 of 7916 · 3553 dups hidden` |
+| **Serum 库折叠后** | **3617** | **`3617 of 7916 · 3553 dups hidden`** |
+| 关掉开关 | 7916 | `7916 of 7916 · 3553 dups shown` |
+
+★ **四个库根的真实路径**（这次踩到）：`ErraSynth=Documents/ErraSynth/Presets`、
+`Serum=Documents/Xfer/Serum Presets`、**`Serum 2=Documents/Xfer/Serum 2 Presets`**、
+`Vital=Documents/Vital`。`Serum 2` 不在 `Documents/Serum 2 Presets`（我按旧记忆写错，
+`serum2PresetsDir()` 的候选是 `Documents/Xfer/Serum 2 Presets`，且要求其下有 `Tables/`）。
+
+### 二、B1：preset 字段拆两个命中区 —— 两侧都实测过
+
+- 名字区（位图 x < 706）→ `showPage("PRESETS")`。实测：AI 页点名字，标签行切回 PRESETS。
+- chevron 区（≥ 706）→ 仍开两级菜单。实测：点 719（字形正中）弹出 `menu` 顶层窗
+  （进程可见顶层窗 1 → 6）；点 730 也弹；点 700 不弹（落名字区）。
+
+几何实测：chevron 字形在位图 **x 715..724**，字段右缘 **733**，命中分界 **706**
+（= 733 − 18×1.5028）⇒ 字形稳稳落在区内，无回归。
+
+### 三、★ 点击坐标：`click_client.py` 把 `rect.topleft` 也乘进了 scale（本轮最大发现，另记进技能）
+
+`click_client.py` 算 `screen = (rect.top + design) * scale` 再 `SetCursorPos`。**本机实测
+`SetCursorPos`/`GetCursorPos` 与 `GetWindowRect` 同一个空间**（都是逻辑）：单显示器、
+逻辑桌面 1707×1067、`GetClientRect` = **1062×728**；把光标设到 (880,353) 再回读仍是
+(880,353)（恒等），且 `dpi=144`（scale 1.5）。于是真正的映射是
+
+```
+image = scale^2 * design + rect * scale * (scale - 1)
+```
+
+—— 也就是「`rect.topleft` 被多乘了一次 scale」。**症状**：照截图位图 ÷1.5 当 design 传，
+落点会低约 185px，**窗口顶部约 185px 根本点不到**（要传负的 design y，本线实测 ALL chip
+需 `dy = -11.9`）。
+
+三个落点已知的点击拟合（design 50/73/176 → 位图 296/359/579，即第 3/5/12 行，行高
+31px）残差 **< 8px**；按此反算点 ALL chip 第一次就命中。绕法二选一：
+
+- `_ws/click_img.py`：**直接传位图坐标**，自己反算 design（本线全程用它）；
+- 或 `click_client.py --scale 1.0` + design = 位图 ÷ 1.5（数学上等价）。
+
+★ **并且单次点击会被静默丢弃**（本轮 13 次点击里有 2 次无反应；技能陷阱 6.188 记过
+"约 1/3 会丢"）⇒ **判据必须回读 App 的状态、不能只看"我以为点到了"**。本轮就是靠
+「沿 chip 行每 40px 点一次、每次从像素里读哪个 chip 是深色」横扫出来的命中区间，
+与绘制位置逐段吻合：1080–1160→ALL / 1200–1240→ErraSynth / 1280–1360→Serum /
+1400–1440→Serum 2 / 1480–1560→Vital。
+
+> 这也解释了技能里 `ERRA_SYNTH_TAB` 为什么存在 —— 与其盲点标签行，不如按名开页。
+
+### 四、装机与三方对齐
+
+装机槽 `ws/serum-import`（`took_over_from: main`，13:10:17）。产物 md5 == 装机目录
+md5 == `aa1192706fe85e6e2eb8ab1e3975c761`，特征串 `PRESETS` 两边都 = 1。**构建
+（13:08:59）晚于最后一个源改动（13:08:13）⇒ 装机那份就是本轮源码，无需重装。**
+
+★★ **但装机不是一次性的：13:33–13:37 别线（main）又装了新版并把共享槽盖掉**（
+`D:/errasynth/*` 与 `Common/VST3/ErraSynth.vst3` 的 mtime 都成 13:36:50–13:37:54，
+md5 `dacca742…`），而 `INSTALLED.json` **仍写着我 13:10 那笔**（无声明覆盖）。13:40
+用 `ERRA_BUILD_TREE=D:/osb-ws_serum-import ERRA_OVERWRITE_FOREIGN=1 bash sync-build.sh`
+夺回，`took_over_from: main`、backup `20261015-133856`，14 项制品 md5 全 `OK`。
+
+⚠⚠ **`Common/VST3/` 下同时存在三个 bundle，三者 `moduleinfo.json` 的
+`Name`=`ErraSynth`、`Vendor`=`Erraticer`、`CID`= `ABCDEF019182FAEB457272614F70736E`
+**完全相同** ⇒ 宿主只会认其中一个、认哪个看扫描顺序：
+
+| bundle | 二进制 md5 | 时间 | 是谁 |
+|---|---|---|---|
+| `ErraSynth.vst3`（共享槽） | `aa1192706fe8…` | 13:39:02 | **本线（本轮）** |
+| `ErraSynth-main.vst3` | `dacca7429b05…` | 13:33 | main 自己的分槽 |
+| `ErraSynth-muse.vst3` | `df873898b885…`（无 PRESETS） | 10-04 | agent-preset 线遗留 |
+
+**未处置，需要 erra 拍板**（删别人装的东西不擅自做）：至少要把 10-04 那份
+`ErraSynth-muse.vst3` 清掉，否则"我装的到底被不被 DAW 认"仍是掷硬币。
+
+**仍未处置**：`Common/VST3/` 下同 CID 的 `ErraSynth-muse.vst3`（上一节已记）；
+本线 `11 ahead / 3 behind`，`down` 会 SKIP（main 把键盘让位抽成
+`keyboardAppliesToCurrentPage()`，撞我改的那行）。

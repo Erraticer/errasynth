@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -53,7 +54,8 @@
 //  the one position a page can take without moving the ones a user already
 //  knows the position of - the rule REC's own construction comment states. The
 //  way in is the preset name in the top bar, which is already where a user
-//  looks to find out what is loaded.
+//  looks to find out what is loaded: that click lands here now, in the name
+//  itself, while the chevron beside it keeps the quick menu (PresetBar::mouseDown).
 // ============================================================================
 namespace osui
 {
@@ -86,11 +88,21 @@ namespace osui
         static constexpr int kEdge     = 8;    // the page's own margin, as on every page
         static constexpr int kToolH    = 30;   // the search row
         static constexpr int kRowH     = 21;   // one preset, and one rail entry
+        static constexpr int kHeadH    = 14;   // the column titles over the list
         static constexpr int kRailW    = 208;  // the folder rail on the left
         static constexpr int kChipW    = 64;   // one library chip
         static constexpr int kChipGap  = 4;
-        static constexpr int kFolderW  = 190;  // the folder column inside a row
-        static constexpr int kLibW     = 74;   // the library column, right of it
+        static constexpr int kLibW     = 74;   // the library column, right of the folder
+        static constexpr int kStatusH  = 16;   // the one line at the foot of the page
+
+        //  The name column is a fixed 260px because that is what the longest
+        //  name in the four libraries needs: 52 characters, 257px at this font
+        //  (measured over all 7916 entries; p99 is 183px). Everything else goes
+        //  to the folder, which is where the long text actually is - a median of
+        //  40 characters and a maximum of 122, and the column used to be 190px,
+        //  so more than half of them were cut off. What is left is ~466px, which
+        //  fits 97% of them whole; hovering a row shows the rest in full.
+        static constexpr int kNameW    = 260;
 
         // ---- the left rail ---------------------------------------------------
         //  The folders the current filter can offer, as a flat list of paths
@@ -134,12 +146,22 @@ namespace osui
         friend class List;
 
         // ---- the two things that write the filter ---------------------------
-        void rescan();                 // the only writer of all_
+        void rescan();                 // the only writer of all_ and dupOf_
+        void markDuplicates();         // all_ -> dupOf_, dupCount_ (called by rescan)
         void refilter();               // all_ + the three filters -> folders_, shown_
+        void updateStatus();           // the foot line: counts, or the hovered path
+        void setHoverDetail (const juce::String& detail);
         void setLibraryFilter (const juce::String& library);
         void setFolderFilter (const juce::String& folder);
         void loadRow (int row);        // the only caller of importPreset here
         void keepLoadedRowVisible();
+
+        //  The three columns of a row, in one place so the header drawn above the
+        //  list and the rows inside it cannot drift apart.
+        static void columnsOf (juce::Rectangle<int> strip,
+                               juce::Rectangle<int>& nameCell,
+                               juce::Rectangle<int>& folderCell,
+                               juce::Rectangle<int>& libCell);
 
         // ---- text helpers ----------------------------------------------------
         //  The same two the top bar's menu uses, re-stated rather than shared:
@@ -154,7 +176,16 @@ namespace osui
         juce::TextEditor    search_;
         juce::TextButton    chips_[5];
         juce::TextButton    refresh_ { "REFRESH" };
+        //  The library is two of everything: the four roots overlap by junction,
+        //  so 3553 of the 7916 entries are the same file reached twice (measured;
+        //  Serum 2 Presets\Presets\S1 Presets is a junction onto the Serum tree).
+        //  The switch is on by default and the counts in the foot line always say
+        //  how many are folded away - the page reflects the library, it does not
+        //  hide what the library is.
+        juce::TextButton    hideDups_ { "hide dups" };
         juce::Label         status_;
+
+        juce::Rectangle<int> headerArea_;   // the column titles, over the list only
 
         juce::Viewport      railView_;
         juce::Viewport      listView_;
@@ -172,6 +203,16 @@ namespace osui
         juce::String libraryFilter_;      // empty = all four roots
         juce::String folderFilter_;       // empty = every folder
         juce::String loadedName_;         // what the engine reported last tick
+        juce::String hoverDetail_;        // a full path, while the pointer is on a row
+
+        //  Duplicates by resolved path. dupOf_[i] is the index of the entry kept
+        //  when all_[i] is the same file reached another way, or -1 when all_[i]
+        //  is itself the keeper. Filled once per scan - the resolve is a file
+        //  system call, so it is done per folder and memoised: 257 folders cost
+        //  51 ms where 7916 files cost 4119 ms (measured on this machine), and
+        //  the memoised key agreed with the per-file key on all 7916 of them.
+        std::vector<int>    dupOf_;
+        int                 dupCount_ = 0;
 
         bool stale_ = true;               // a scan is owed
         bool scanned_ = false;            // ever scanned - "empty" reads differently
@@ -239,8 +280,13 @@ namespace osui
             rescan();
         };
 
+        addAndMakeVisible (hideDups_);
+        hideDups_.setClickingTogglesState (true);
+        hideDups_.setToggleState (true, juce::dontSendNotification);
+        hideDups_.onClick = [this] { refilter(); };
+
         addAndMakeVisible (status_);
-        status_.setJustificationType (juce::Justification::centredRight);
+        status_.setJustificationType (juce::Justification::centredLeft);
         status_.setInterceptsMouseClicks (false, false);
 
         rail_ = std::make_unique<Rail> (*this);
@@ -293,9 +339,76 @@ namespace osui
         stale_ = false;
         scanned_ = true;
 
+        markDuplicates();
+
         //  A preset that is no longer there must not stay selected, or the rail
         //  would filter to nothing and the page would look broken.
         refilter();
+    }
+
+    inline void PresetBrowserPage::markDuplicates()
+    {
+        //  Two entries can be the same file because the roots overlap: Serum 2
+        //  Presets\Presets\S1 Presets is a junction onto the Serum tree, so the
+        //  walk (which follows it - findChildFiles defaults to that) reports
+        //  every Serum preset a second time under the Serum 2 root. Measured:
+        //  7916 entries, 4363 distinct files, 3553 duplicates, and every one of
+        //  the 3553 groups is the same preset under the names "Serum" and
+        //  "Serum 2" - the Serum 2 side always arriving through "S1 Presets".
+        //
+        //  The test is where the file really is, because the two paths differ
+        //  and the names are identical. File::getLinkedTarget() is the one API
+        //  for that on Windows (juce_Files_windows.cpp :954 - CreateFile with
+        //  FILE_FLAG_BACKUP_SEMANTICS, then GetFinalPathNameByHandle), and it is
+        //  called per *folder* and memoised: 257 calls, 51 ms, against 7916
+        //  calls and 4119 ms if it were done per file.
+        dupOf_.assign (all_.size(), -1);
+        dupCount_ = 0;
+
+        const auto sep = juce::String (juce::File::getSeparatorChar());
+        std::map<juce::String, juce::String> folderCanon;
+        std::map<juce::String, int> keeper;
+
+        for (int i = 0; i < (int) all_.size(); ++i)
+        {
+            const auto full = all_[(size_t) i].file.getFullPathName();
+            const int slash = full.lastIndexOfChar (juce::File::getSeparatorChar());
+            const auto dir  = slash < 0 ? juce::String() : full.substring (0, slash);
+            const auto leaf = slash < 0 ? full : full.substring (slash + 1);
+
+            auto it = folderCanon.find (dir);
+            if (it == folderCanon.end())
+                it = folderCanon.emplace (dir, juce::File (dir).getLinkedTarget().getFullPathName()).first;
+
+            const auto key = it->second + sep + leaf;
+
+            auto k = keeper.find (key);
+            if (k == keeper.end())
+            {
+                keeper.emplace (key, i);
+                continue;
+            }
+
+            //  Same file twice. Keep the one that is *not* reached through the
+            //  junction, so the survivor is the entry whose library and folder
+            //  are the file's own - measured to be possible for all 3553 groups.
+            const int held = k->second;
+            const bool heldIsLink = all_[(size_t) held].relPath.contains ("S1 Presets");
+            const bool thisIsLink = all_[(size_t) i].relPath.contains ("S1 Presets");
+
+            if (heldIsLink && ! thisIsLink)
+            {
+                dupOf_[(size_t) held] = i;
+                dupOf_[(size_t) i] = -1;
+                k->second = i;
+            }
+            else
+            {
+                dupOf_[(size_t) i] = held;
+            }
+
+            ++dupCount_;
+        }
     }
 
     inline void PresetBrowserPage::refilter()
@@ -310,6 +423,12 @@ namespace osui
             const auto& e = all_[(size_t) i];
 
             if (libraryFilter_.isNotEmpty() && e.library != libraryFilter_)
+                continue;
+            //  Folded away when the switch is on. Skipped here rather than at the
+            //  scan so that turning the switch off is instant, and so the rail is
+            //  built from what is actually on screen - otherwise it would list
+            //  the junction's folders beside their originals with nothing in them.
+            if (hideDups_.getToggleState() && (size_t) i < dupOf_.size() && dupOf_[(size_t) i] >= 0)
                 continue;
             if (needle.isNotEmpty() && ! e.name.toLowerCase().contains (needle))
                 continue;
@@ -333,10 +452,9 @@ namespace osui
         if (folderFilter_.isNotEmpty() && ! folders_.contains (folderFilter_))
             folderFilter_.clear();
 
-        status_.setText (shown_.empty()
-                           ? (scanned_ ? "no preset matches" : juce::String())
-                           : juce::String ((int) shown_.size()) + " of " + juce::String ((int) all_.size()),
-                         juce::dontSendNotification);
+        //  The foot line, not a corner of the tool row: it has to be able to
+        //  spell out a whole path, which is what hovering a row puts there.
+        updateStatus();
 
         if (rail_ != nullptr)
         {
@@ -357,6 +475,54 @@ namespace osui
     {
         libraryFilter_ = library;
         refilter();
+    }
+
+    inline void PresetBrowserPage::updateStatus()
+    {
+        //  One line with two jobs. Normally the counts; while the pointer is over
+        //  a row, that row's file in full. It is the only place a 122 character
+        //  folder or a library root can be read whole - the rail is 208px and the
+        //  folder column is 466, and both clip.
+        if (hoverDetail_.isNotEmpty())
+        {
+            status_.setText (hoverDetail_, juce::dontSendNotification);
+            return;
+        }
+
+        juce::String text = shown_.empty()
+                              ? (scanned_ ? juce::String ("no preset matches") : juce::String())
+                              : juce::String ((int) shown_.size()) + " of " + juce::String ((int) all_.size());
+
+        //  How many the switch is folding away, always in words: the page shows
+        //  the library, so the library's duplications may be hidden from the list
+        //  but not from the reader.
+        if (dupCount_ > 0 && ! all_.empty())
+            text << "  ·  " << dupCount_
+                 << (hideDups_.getToggleState() ? " dups hidden" : " dups shown");
+
+        status_.setText (text, juce::dontSendNotification);
+    }
+
+    inline void PresetBrowserPage::setHoverDetail (const juce::String& detail)
+    {
+        if (detail == hoverDetail_)
+            return;
+        hoverDetail_ = detail;
+        updateStatus();
+    }
+
+    inline void PresetBrowserPage::columnsOf (juce::Rectangle<int> strip,
+                                              juce::Rectangle<int>& nameCell,
+                                              juce::Rectangle<int>& folderCell,
+                                              juce::Rectangle<int>& libCell)
+    {
+        auto cells = strip.reduced (8, 0);
+        libCell = cells.removeFromRight (kLibW);
+        //  The name is fixed and the folder takes the rest, which is the way
+        //  round that matches the content: names are short and bounded, folders
+        //  are long and the interesting part of them is at the end.
+        nameCell = cells.removeFromLeft (juce::jmin (kNameW, juce::jmax (80, cells.getWidth() - 80)));
+        folderCell = cells;
     }
 
     inline void PresetBrowserPage::setFolderFilter (const juce::String& folder)
@@ -455,6 +621,22 @@ namespace osui
             g.fillRoundedRectangle (tool, 4.0f);
         }
 
+        //  The column titles, over the list only - the rail's own row 0 is its
+        //  header ("ALL FOLDERS"). Without them a cut-off folder reads as the
+        //  whole folder, which is exactly the wrong conclusion about a column
+        //  whose content is 40 characters at the median and 122 at the worst.
+        if (! headerArea_.isEmpty())
+        {
+            juce::Rectangle<int> nameCell, folderCell, libCell;
+            columnsOf (headerArea_, nameCell, folderCell, libCell);
+
+            g.setFont (labelFont (metrics::kFontCaption));
+            g.setColour (kOffText.withAlpha (0.65f));
+            g.drawText ("NAME",    nameCell,   juce::Justification::centredLeft,  false);
+            g.drawText ("FOLDER",  folderCell, juce::Justification::centredLeft,  false);
+            g.drawText ("LIBRARY", libCell,    juce::Justification::centredRight, false);
+        }
+
         //  The seam between the rail and the list. One line, because the rail
         //  and the list are the same surface and only the grouping differs.
         if (railView_.isVisible() && railView_.getWidth() > 0)
@@ -474,9 +656,14 @@ namespace osui
         tool.removeFromRight (6);
         search_.setBounds (tool.removeFromLeft (juce::jmax (160, tool.getWidth() / 3)));
 
-        status_.setBounds (tool.removeFromRight (116));
-        refresh_.setBounds (tool.removeFromRight (78).reduced (0, 5));
-        tool.removeFromRight (kChipGap);
+        //  Left of the gap: the controls that act on the library as a whole - a
+        //  re-walk and the duplicate switch. Right: the five chips, which are the
+        //  filter, so the two groups are not mixed.
+        tool.removeFromLeft (8);
+        refresh_.setBounds (tool.removeFromLeft (78).reduced (0, 5));
+        tool.removeFromLeft (kChipGap);
+        hideDups_.setBounds (tool.removeFromLeft (86).reduced (0, 5));
+
         for (int i = 4; i >= 0; --i)
         {
             chips_[i].setBounds (tool.removeFromRight (kChipW).reduced (0, 5));
@@ -484,8 +671,17 @@ namespace osui
         }
 
         r.removeFromTop (8);
+
+        //  The foot line spans the page: it carries a whole path while the
+        //  pointer is over a row, so it must not be as narrow as the corner it
+        //  used to sit in.
+        status_.setBounds (r.removeFromBottom (kStatusH));
+        r.removeFromBottom (4);
+
         railView_.setBounds (r.removeFromLeft (kRailW));
         r.removeFromLeft (8);
+
+        headerArea_ = r.removeFromTop (kHeadH);
         listView_.setBounds (r);
 
         //  Both children size themselves from their own content, so a change in
@@ -559,14 +755,27 @@ namespace osui
     inline void PresetBrowserPage::Rail::mouseMove (const juce::MouseEvent& e)
     {
         const int i = rowAt (e.getPosition());
-        if (i == hover_)
-            return;
-        hover_ = (i >= 0 && i < rows()) ? i : -1;
-        repaint();
+        if (i != hover_)
+        {
+            hover_ = (i >= 0 && i < rows()) ? i : -1;
+            repaint();
+        }
+
+        //  The rail is 208px and the folder it shows can be 122 characters, so
+        //  the same foot line spells it out - with the library in front of it when
+        //  a chip is narrowing the list, because then the folder alone does not
+        //  say which tree it is in.
+        const bool onAFolder = (hover_ > 0 && hover_ <= owner_.folders_.size());
+        owner_.setHoverDetail (onAFolder
+                                 ? (owner_.libraryFilter_.isNotEmpty()
+                                      ? owner_.libraryFilter_ + "  /  " + owner_.folders_[hover_ - 1]
+                                      : owner_.folders_[hover_ - 1])
+                                 : juce::String());
     }
 
     inline void PresetBrowserPage::Rail::mouseExit (const juce::MouseEvent&)
     {
+        owner_.setHoverDetail (juce::String());
         if (hover_ == -1)
             return;
         hover_ = -1;
@@ -628,11 +837,8 @@ namespace osui
             }
 
             auto cells = row.reduced (8, 0);
-
-            //  Right to left: the library, then the folder, then whatever is
-            //  left for the name.
-            auto libCell = cells.removeFromRight (kLibW);
-            auto folderCell = cells.removeFromRight (kFolderW);
+            juce::Rectangle<int> nameCell, folderCell, libCell;
+            columnsOf (row, nameCell, folderCell, libCell);
 
             g.setFont (labelFont (metrics::kFontCaption));
             g.setColour (kOffText);
@@ -642,7 +848,7 @@ namespace osui
             g.setColour (loaded ? kBodyText : kBodyText.withAlpha (0.82f));
             g.setFont (loaded ? valueFont (metrics::kFontCaption)
                               : labelFont (metrics::kFontCaption));
-            g.drawText (leafName (e.name), cells, juce::Justification::centredLeft, true);
+            g.drawText (leafName (e.name), nameCell, juce::Justification::centredLeft, true);
         }
     }
 
@@ -654,14 +860,25 @@ namespace osui
     inline void PresetBrowserPage::List::mouseMove (const juce::MouseEvent& e)
     {
         const int i = rowAt (e.getPosition());
-        if (i == hover_)
-            return;
-        hover_ = (i >= 0 && i < rows()) ? i : -1;
-        repaint();
+        if (i != hover_)
+        {
+            hover_ = (i >= 0 && i < rows()) ? i : -1;
+            repaint();
+        }
+
+        //  What is under the pointer, in full, on the foot line. The row cannot
+        //  show it: the folder column is 466px against a 122 character worst case
+        //  and the name is whatever the file is called. The absolute path is the
+        //  one spelling that cannot be guessed from the row - the row knows the
+        //  library and the path below it, not which of the four roots it is on.
+        owner_.setHoverDetail (hover_ >= 0
+                                 ? owner_.all_[(size_t) owner_.shown_[(size_t) hover_]].file.getFullPathName()
+                                 : juce::String());
     }
 
     inline void PresetBrowserPage::List::mouseExit (const juce::MouseEvent&)
     {
+        owner_.setHoverDetail (juce::String());
         if (hover_ == -1)
             return;
         hover_ = -1;
