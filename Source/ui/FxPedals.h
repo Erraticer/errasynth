@@ -952,9 +952,16 @@ namespace fxpedals
             if (hover_ >= (int) connections_.size())
                 hover_ = -1;
 
-            dumpedRings_ = true;
             repaint();
-            publishRings();
+
+            // Only a bar that actually said something may record that it has.
+            // The first pass runs from the constructor, where the page is not
+            // up yet and publishRings() returns early - and if that attempt had
+            // consumed the one dump, a bar whose connections never changed
+            // would stay silent for the whole session, leaving the trace saying
+            // nothing until a modulation was connected.
+            if (publishRings())
+                dumpedRings_ = true;
         }
 
         // What this bar is drawing, for the traces: the rectangle a reader has
@@ -966,10 +973,13 @@ namespace fxpedals
         // been published, because a reader parses this line positionally. What a
         // press needs is appended: the slot it would write, and the bar-local
         // and screen coordinates of the band to press.
-        void publishRings()
+        //
+        // Returns whether the line was written, so the caller can tell "said it"
+        // from "had nothing to say yet".
+        bool publishRings()
         {
             if (! moddrag::traceEnabled() || ! isShowing())
-                return;
+                return false;
 
             const auto layout = bandsFor (belowHead(), (int) connections_.size());
 
@@ -1004,6 +1014,7 @@ namespace fxpedals
                                                    + layout.laneH * 0.5f, 1);
             }
             moddrag::trace (line);
+            return true;
         }
 
         void setFromX (float px)
