@@ -1924,19 +1924,21 @@ void ErraSynthAudioProcessor::ensureFactorySkin()
     const juce::File dir = erraSynthSkinsDir();
     const juce::File target = dir.getChildFile ("NeuLight.erratheme");
 
-    // Any .erratheme at all means the folder is in use - a user who wrote their
-    // own, or renamed ours, owns it and does not need seeding. This is also what
-    // makes deleting the example a real deletion rather than something that
-    // comes back next launch.
-    {
-        juce::Array<juce::File> existing;
-        if (dir.isDirectory())
-            dir.findChildFiles (existing, juce::File::findFiles, false);
-
-        for (const auto& f : existing)
-            if (f.hasFileExtension ("erratheme"))
-                return;
-    }
+    // Per file, not per folder. The rule used to be "any .erratheme at all means
+    // the folder is in use, and a user who emptied it owns it" - which was right
+    // while the compiled-in table was the startup default: the shipped example
+    // was a gift. Since 2026-10-15 the startup default *is* this file
+    // (UiSettings::themeName_), and a default that can be absent is not a
+    // default: in a folder holding one skin of the author's own, the name would
+    // resolve to nothing, the loader would fall back to the stock table, and
+    // nothing on screen would say why.
+    //
+    // The cost is stated rather than hidden: deleting this example is no longer a
+    // permanent deletion - it comes back on the next load. Nothing else changes:
+    // picking another skin, or writing your own NeuLight.erratheme, is untouched,
+    // because this only ever writes when there is nothing at that path.
+    if (target.existsAsFile())
+        return;
 
     if (! dir.isDirectory() && dir.createDirectory().failed())
         return;

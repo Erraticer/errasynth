@@ -332,11 +332,20 @@ inline const ThemeColour kBodyText { ThemeId::bodyText };   // 名字、写法�
 ```
 启动 / 打开编辑器
   └─ 读 UiSettings 的 themeName（跟 uiScale 同一个模式，存 settings.json）
-       ├─ 空 / "Default"        → 用编译期默认值（= 今天画面，一个像素都不差）
+       ├─ 键缺失               → 出厂默认 = 随包发的 **NeuLight**（2026-10-15 起；
+       │                         在这之前是"编译期默认值"）
+       ├─ 空 / "Classic"（旧名 "Default"） → 用编译期默认值（= 今天画面，一个像素都不差）
        └─ "Midnight.erratheme"  → 读文件
              ├─ 文件不存在 / 解析失败 / version 过高 → 默认值 + UI 提示一行
              └─ 成功 → 逐键写进 Theme 的表；**缺的键保留默认值**
 ```
+
+- **编译期默认那套现在叫 `Classic`**（`ostheme::kStockSkinName`）：它不再是出厂默认，
+  但仍可用，且**改名前的设置文件里写的 `"Default"` 依然解析到它**
+  （`ostheme::canonicalSkinName` 做这个归一）——所以改名不会把任何已选过的用户搬走。
+- ⚠ 正因为出厂默认指向 `Skins/NeuLight.erratheme` 这个**文件**，
+  `ensureFactorySkin()` 的落种规则改成了"**这个文件缺了就补**"（旧的"目录里一个都没有才补"
+  会让"目录里有别的皮肤"的作者静默回落到 `Classic`）。代价：删掉这个示例文件后它会回来。
 
 - **回落粒度是"键"，不是"文件"**：皮肤只写它想改的 3 个颜色也是合法的，其余保持默认。
 - **默认值就是今天的常量值**（`Theme` 的静态初始化表 = 当前硬编码的那 58 个颜色）。

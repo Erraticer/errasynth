@@ -1148,9 +1148,9 @@ namespace osui
 
     void PresetBar::updateSkinButton()
     {
-        auto name = osui::UiSettings::get().themeName();
-        if (name.isEmpty())
-            name = "Default";
+        // Canonical, so a settings file that still spells the stock table the
+        // pre-rename way reads on the button as the name the menu lists.
+        auto name = ostheme::canonicalSkinName (osui::UiSettings::get().themeName());
 
         // The label is the word alone. A skin's name is the author's to choose
         // and there is 60px to print it in, so any name long enough to be worth
@@ -1178,7 +1178,7 @@ namespace osui
         // disk, every time it is opened, so a skin dropped into the folder shows
         // up without restarting the plugin.
         const auto names = ostheme::listSkins (ErraSynthAudioProcessor::erraSynthSkinsDir());
-        const auto current = osui::UiSettings::get().themeName();
+        const auto current = ostheme::canonicalSkinName (osui::UiSettings::get().themeName());
 
         juce::PopupMenu menu;
         for (int i = 0; i < names.size(); ++i)
@@ -1230,7 +1230,7 @@ namespace osui
             // bar, the LookAndFeel, every cell that cached a colour - wearing the
             // old one.
             const juce::String message =
-                chosen == "Default"
+                ostheme::canonicalSkinName (chosen) == ostheme::kStockSkinName
                     ? juce::String ("The stock look is selected. Reopen this window to see it.")
                     : juce::String ("Reopen this window to see it.");
 

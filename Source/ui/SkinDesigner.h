@@ -663,20 +663,23 @@ namespace osui
         // --------------------------------------------------------------------
         juce::String currentName() const
         {
-            auto n = osui::UiSettings::get().themeName();
-            return n.isEmpty() ? juce::String ("Default") : n;
+            // Canonical, so the designer offers to save the name the menu would
+            // have ticked - a settings file spelling the stock table the old way
+            // must not produce a "Default.erratheme" that nothing can load.
+            return ostheme::canonicalSkinName (osui::UiSettings::get().themeName());
         }
 
         void save (bool asNew)
         {
             auto name = asNew ? name_.getText().trim() : currentName();
 
-            if (name.isEmpty() || name.equalsIgnoreCase ("Default"))
+            if (ostheme::canonicalSkinName (name) == ostheme::kStockSkinName)
             {
-                // Writing over "Default" would produce a file the loader never
-                // reads - `applyByName` answers "Default" from the table and
-                // never opens one - so the name is asked for rather than
-                // invented. A skin with no name is a skin nobody can pick again.
+                // Writing over the stock table's name would produce a file the
+                // loader never reads - `applyByName` answers that name from the
+                // table and never opens one - so the name is asked for rather
+                // than invented. A skin with no name is a skin nobody can pick
+                // again.
                 status_.setText ("give it a name first (SAVE AS)", juce::dontSendNotification);
                 name_.grabKeyboardFocus();
                 return;

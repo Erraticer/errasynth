@@ -515,10 +515,37 @@ namespace ostheme
         return table()[(std::size_t) id];
     }
 
+    // The name of the compiled-in skin - the one that needs no file on disk.
+    //
+    // NOT "Default" any more. Since 2026-10-15 the startup default is the
+    // shipped NeuLight (`UiSettings::themeName_`), and a stock look still called
+    // "Default" would be naming a role it no longer holds: the SKIN menu would
+    // tick the word next to a look that a fresh install does not open on. So the
+    // stock table was renamed - it is the look the first releases had, and it is
+    // still here, under its own name.
+    //
+    // "Default" is still *read* as this name (canonicalSkinName), which is what
+    // keeps a settings file written before the rename on exactly the look it was
+    // written with - an old "Default" must not silently become NeuLight.
+    inline const char* const kStockSkinName = "Classic";
+
+    // One name for the stock table, however it was spelled. Empty means it (a
+    // value that never named a file has always meant the built-in table), and
+    // the pre-rename spelling means it too. Every comparison against a skin name
+    // - the menu's tick, the button's label, the designer's refusal to save over
+    // the table - goes through here, so that there is one answer to "is this the
+    // stock look" rather than three.
+    inline juce::String canonicalSkinName (const juce::String& name)
+    {
+        if (name.isEmpty() || name.equalsIgnoreCase ("Default"))
+            return juce::String (kStockSkinName);
+        return name;
+    }
+
     // The name of the skin currently in the table, for the UI to echo back.
     inline juce::String& loadedName_()
     {
-        static juce::String name ("Default");
+        static juce::String name (kStockSkinName);
         return name;
     }
     inline juce::String loadedName() { return loadedName_(); }
@@ -531,7 +558,7 @@ namespace ostheme
         // table, so they have to be cleared here as well - a skin whose
         // `sections` survived into the next one would be a skin that leaked.
         sections() = {};
-        loadedName_() = "Default";
+        loadedName_() = kStockSkinName;
     }
 
     // ------------------------------------------------------------------------
@@ -953,15 +980,16 @@ namespace ostheme
         return name.endsWithIgnoreCase (".erratheme") ? name : name + ".erratheme";
     }
 
-    // Empty or "Default" means the stock table. Anything else is a file; a file
-    // that is missing or bad leaves the stock table in place and says why.
+    // Empty, the stock name, or the pre-rename spelling of the stock name means
+    // the stock table. Anything else is a file; a file that is missing or bad
+    // leaves the stock table in place and says why.
     inline LoadResult applyByName (const juce::String& name, const juce::File& skinsDir)
     {
-        if (name.isEmpty() || name.equalsIgnoreCase ("Default"))
+        if (canonicalSkinName (name) == kStockSkinName)
         {
             resetToDefaults();
             LoadResult r;
-            r.name = "Default";
+            r.name = kStockSkinName;
             r.detail = "stock colours";
             return r;
         }
@@ -969,12 +997,13 @@ namespace ostheme
         return loadFromFile (skinsDir.getChildFile (skinFileName (name)));
     }
 
-    // "Default" first, then the directory, alphabetically. The default is listed
-    // even when the directory does not exist, because it always applies.
+    // The stock look first, then the directory, alphabetically. The stock look is
+    // listed even when the directory does not exist, because it always applies -
+    // it is the table, not a file.
     inline juce::StringArray listSkins (const juce::File& skinsDir)
     {
         juce::StringArray out;
-        out.add ("Default");
+        out.add (kStockSkinName);
 
         juce::StringArray found;
         if (skinsDir.isDirectory())
@@ -983,7 +1012,11 @@ namespace ostheme
 
         found.sort (true);
         for (const auto& f : found)
-            if (! f.equalsIgnoreCase ("Default"))
+            // A file that spells one of the stock table's names can never be
+            // opened: applyByName answers those from the table without looking
+            // at the folder, so listing it would offer a skin that selecting
+            // would not load.
+            if (canonicalSkinName (f) != kStockSkinName)
                 out.add (f);
 
         return out;
