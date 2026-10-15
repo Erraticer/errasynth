@@ -327,13 +327,20 @@ namespace osui
             int  dragIndex_ = -1;
             int  auditionPitch_ = -1;   // the gutter key being held, or -1
 
-            // Gesture anchors. Each is the identity of the note a gesture
-            // grabbed, kept as (start, pitch) with a negative start as "none" -
-            // never as an index, because the first drag re-packs the list.
-            int  cloneStart_ = -1, clonePitch_ = -1;
-            float cloneVel_ = 0.8f;
-            int   cloneLen_ = errasynth::NotePattern::kDefaultNoteTicks;
+            // Shift+drag clones. The whole selection is captured at the press -
+            // which for a single note is a selection of one, so the gesture is
+            // uniform: the copies are the selection, the originals stay put.
+            // The ids placed by the previous drag frame are kept so the next
+            // frame can remove exactly those before re-placing, the same
+            // rebuild-from-capture discipline the move uses.
+            std::vector<errasynth::Note>       cloneOrigin_;
+            std::vector<errasynth::NoteId>     clonePlaced_;
             int  drawStart_ = -1, drawPitch_ = -1;
+
+            // A new note inherits the length of the last one the user finished -
+            // FL behaviour, and the reason drawing a passage of long notes is
+            // not "place, then resize" for every single one of them.
+            int  lastLenTicks_ = errasynth::NotePattern::kDefaultNoteTicks;
 
             // Move: the selected notes are captured whole at the press and
             // rebuilt from that capture on every drag, so a move is always "the
@@ -365,7 +372,7 @@ namespace osui
             int  rowH_  = kRowH;
 
             // Play a pitch the way the port's `note` command does - through the
-            // engine's own keyboard state, which is what the audio thread reads.
+            // engine's own keyboard state, what the audio thread reads.
             // MidiKeyboardState locks internally, so a message-thread call from a
             // mouse handler is safe.
             void audition (int pitch, bool on)
@@ -376,6 +383,50 @@ namespace osui
                 if (on) keys->noteOn  (1, pitch, 0.8f);
                 else    keys->noteOff (1, pitch, 0.8f);
             }
+
+            // ---- Alt escapes the snap ------------------------------------------
+            //  FL: "hold Alt to temporarily set snap to none". The one modifier
+            //  the tick model exists to honour - with it, a note lands exactly
+            //  where the pointer was, which no step grid could express.
+            int snapFor (const juce::MouseEvent& e) const
+            {
+                const double t = tickAtX (e.x);
+                if (e.mods.isAltDown())
+                    return juce::jlimit (0, errasynth::NotePattern::kMaxTicks - 1,
+                                         juce::roundToInt (t));
+                return snapTick (t);
+            }
+
+            // ---- the placement blip ---------------------------------------------
+            //  FL sounds a note as it is placed and as its pitch changes under
+            //  the drag, and without that the whole edit is silent - you draw
+            //  blind and audition afterwards. A blip is a short noteOn with a
+            //  timed noteOff; the pitch argument to the stop keeps a slow timer
+            //  from strangling a blip that has since moved.
+            void blip (int pitch)
+            {
+                if (pitch == blipPitch_)
+                    return;
+                stopBlip();
+                audition (pitch, true);
+                blipPitch_ = pitch;
+                juce::Timer::callAfterDelay (110, [safe = juce::Component::SafePointer (this),
+                                                    pitch]
+                {
+                    if (safe != nullptr)
+                        safe->stopBlip (pitch);
+                });
+            }
+
+            void stopBlip (int pitch = -1)
+            {
+                if (blipPitch_ < 0 || (pitch >= 0 && pitch != blipPitch_))
+                    return;
+                audition (blipPitch_, false);
+                blipPitch_ = -1;
+            }
+
+            int blipPitch_ = -1;
 
             JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Grid)
         };
@@ -442,15 +493,67 @@ namespace osui
         {
         public:
             explicit Dismisser (PianoRollPage& owner) : owner_ (owner) {}
-            void mouseDown (const juce::MouseEvent&) override { owner_.showSettings (false); }
+            void mouseDown (const juce::MouseEvent&) override
+            {
+                owner_.showSettings (false);
+                owner_.closeDropMenu();
+            }
 
         private:
             PianoRollPage& owner_;
             JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Dismisser)
         };
 
+        // ---- the toolbar dropdown --------------------------------------------
+        //  FL's snap, chord stamp and scale are toolbar dropdowns, and this is
+        //  that shape: one trigger button, one floating list, a mark on the
+        //  entry that is current. Drawn like the settings sheet rather than a
+        //  system menu, because it is part of this page - and unlike a
+        //  cycle-in-place row, a list shows what the other choices are.
+        class DropMenu : public juce::Component
+        {
+        public:
+            struct Item
+            {
+                int          id      = 0;       // the meaning is the caller's
+                juce::String label;
+                bool         checked = false;
+                bool         heading = false;
+            };
+
+            explicit DropMenu (PianoRollPage& owner) : owner_ (owner) {}
+
+            // Sizes to the list (in `columns` row-major columns) and shows.
+            void openList (std::vector<Item> items, int columns);
+
+            void paint (juce::Graphics&) override;
+            void mouseDown (const juce::MouseEvent&) override;
+            void mouseMove (const juce::MouseEvent&) override;
+            void mouseExit (const juce::MouseEvent&) override { hover_ = -1; repaint(); }
+
+            std::function<void (int)> onPick;
+
+        private:
+            int               itemAt (juce::Point<int> p) const;
+            juce::Rectangle<int> itemRect (int i) const;
+
+            PianoRollPage&    owner_;
+            std::vector<Item> items_;
+            int columns_ = 1;
+            int rows_    = 1;
+            int hover_   = -1;
+
+            static constexpr int kRowH = 22;
+            static constexpr int kColW = 152;
+            static constexpr int kPad  = 6;
+
+            JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DropMenu)
+        };
+
         // ---- page internals --------------------------------------------------
-        void pushEdit();                       // store + publish + repaint
+        void pushEdit (bool recordUndo = true);  // store + publish + repaint
+        void undoPattern();                     // Ctrl+Z - restore the previous edit
+        void redoPattern();                      // Ctrl+Y - take a restore back
         void applyCellWidth();                 // derive the step width and re-lay the grid
         void followPlayhead (int x);            // page the view along while playing
         void setPatternLength (int steps);
@@ -458,6 +561,13 @@ namespace osui
         void clearPattern();
         void updateButtons();
         void updateReadout();
+        void dragReadout (const errasynth::Note* n);  // live info while a note is held
+        void edgeScrollIfNear (juce::Point<int> p);   // pointer at the rim: page the view
+
+        // The three FL-style toolbar dropdowns: snap, chord stamp, scale.
+        void openDropMenu (int which);         // 0 snap, 1 stamp, 2 scale
+        void closeDropMenu()                   { drop_.setVisible (false); }
+        bool dropMenuOpen() const              { return drop_.isVisible(); }
 
         // The ruler and the inspector. The ruler is re-told the grid's numbers
         // whenever any of them move; the inspector is opened by a double-click
@@ -519,6 +629,7 @@ namespace osui
         MidiChip chip_;
         SettingsSheet sheet_;
         Dismisser     dismisser_;
+        DropMenu      drop_;
         roll::NoteInspector inspector_;
 
         juce::TextButton len8_  { "8" };
@@ -531,11 +642,31 @@ namespace osui
         juce::TextButton clear_ { "CLEAR" };
         juce::TextButton play_  { "PLAY" };
         juce::TextButton set_   { "SET" };
+        // The FL-style dropdowns. Snap lives on FL's own toolbar too - it is the
+        // one setting an edit session touches a dozen times, and a setting that
+        // takes two clicks to reach does not get reached at all. The button text
+        // is the current value, refreshed by updateButtons().
+        juce::TextButton snapBtn_  { "SNAP" };
+        juce::TextButton stampBtn_ { "STAMP" };
+        juce::TextButton scaleBtn_ { "SCALE" };
         juce::Label      readout_;
         juce::Label      hint_;
 
         juce::uint32 lastRev_ = 0xffffffffu;
         int   lastPlayX_ = -1;
+        // The undo stack holds the pattern's own history, newest on top and
+        // the state the page opened with at the bottom. Redo is what an undo
+        // took off, and any new edit empties it - the FL contract. Snapshots
+        // are the whole POD, compared by serialised form, so an edit that ends
+        // where it started leaves no ghost entry behind.
+        std::vector<errasynth::NotePattern> undoStack_;
+        std::vector<errasynth::NotePattern> redoStack_;
+        // The readout's pattern summary, kept so a drag can append live info
+        // to it without rebuilding the whole line forty times a second.
+        juce::String    baseReadout_;
+        // Which dropdown is open, so a second click on the same button toggles
+        // it closed rather than stacking two panels.
+        int   dropOwner_ = -1;
         // 0 means "derive the step width from the page's width", which is the
         // behaviour a fresh install opens with. A zoom sets these and the
         // derivation stands down - session only, since a wheel gesture writes
@@ -555,7 +686,7 @@ namespace osui
     //  implementation
     // ========================================================================
     inline PianoRollPage::PianoRollPage (ErraSynthAudioProcessor& p)
-        : proc_ (p), chip_ (*this), sheet_ (*this), dismisser_ (*this)
+        : proc_ (p), chip_ (*this), sheet_ (*this), dismisser_ (*this), drop_ (*this)
     {
         // The grid scrolls both ways: pitches down (always more than fit), steps
         // across (not at 32 steps in this width, but the Viewport is what keeps
@@ -613,7 +744,7 @@ namespace osui
         inspector_.close = [this] { closeInspector(); };
 
         for (auto* b : { &len8_, &len16_, &len32_, &sw0_, &sw25_, &sw50_, &sw75_,
-                         &clear_, &play_, &set_ })
+                         &clear_, &play_, &set_, &snapBtn_, &stampBtn_, &scaleBtn_ })
         {
             dress (*b, false);
             addAndMakeVisible (*b);
@@ -645,12 +776,26 @@ namespace osui
         set_.setTooltip ("Display options for the grid");
         set_.onClick = [this] { showSettings (! settingsOpen()); };
 
+        // The dropdowns. FL keeps snap on the toolbar because it is the one
+        // setting a session keeps coming back to; stamp and scale are the two
+        // settings that change what the next click does, which is exactly the
+        // kind of thing that must be visible before you click.
+        snapBtn_.setTooltip ("Where notes land. Hold Alt while dragging to place free of the snap.");
+        snapBtn_.onClick = [this] { openDropMenu (0); };
+
+        stampBtn_.setTooltip ("What a click places: a single note, or a whole chord");
+        stampBtn_.onClick = [this] { openDropMenu (1); };
+
+        scaleBtn_.setTooltip ("Scale highlighting, snapping and detection");
+        scaleBtn_.onClick = [this] { openDropMenu (2); };
+
         addAndMakeVisible (chip_);
 
         // Both start hidden: the sheet joins the layout only when SET opens it.
         // The dismiss layer sits under the sheet so the sheet stays clickable,
         // and over everything else so a click anywhere else closes it.
         addChildComponent (sheet_);
+        addChildComponent (drop_);
         addChildComponent (dismisser_);
 
         readout_.setFont (osui::valueFont (12.5f));
@@ -663,6 +808,7 @@ namespace osui
 
         refreshSkinColours();
         lastRev_ = proc_.notePatternRevision();
+        undoStack_.push_back (proc_.notePattern());   // the bottom of the undo trail
         grid_->refresh();
         updateButtons();
         updateReadout();
@@ -735,6 +881,16 @@ namespace osui
         b.removeFromLeft (osui::metrics::kGapHair);
         set_.setBounds   (b.removeFromLeft (kBtnW + 4));
 
+        // The dropdowns sit after SET, value text and all, and the readout
+        // gives up the width: the snap a click will use is worth more screen
+        // than the clock the user is not watching.
+        b.removeFromLeft (osui::metrics::kGapGroup);
+        snapBtn_.setBounds  (b.removeFromLeft (86));
+        b.removeFromLeft (osui::metrics::kGapHair);
+        stampBtn_.setBounds (b.removeFromLeft (78));
+        b.removeFromLeft (osui::metrics::kGapHair);
+        scaleBtn_.setBounds (b.removeFromLeft (96));
+
         // The export chip is pinned right, and the readout takes what is left -
         // the chip is the one thing that must not be squeezed below its label.
         chip_.setBounds (b.removeFromRight (kChipW).reduced (0, 2));
@@ -753,14 +909,57 @@ namespace osui
         sheet_.setBounds (sx, sy, SettingsSheet::kW, sh);
     }
 
-    inline void PianoRollPage::pushEdit()
+    inline void PianoRollPage::pushEdit (bool recordUndo)
     {
+        // The undo record happens after the edit, which is what makes it the
+        // record of "where the edit ended" - the bottom of the stack is the
+        // state the page opened with, and undo walks back down that trail.
+        // Serialised comparison rather than operator==, so an edit that puts
+        // the pattern back where it was leaves no entry to undo through.
+        if (recordUndo)
+        {
+            const juce::String snap = proc_.notePattern().toString();
+            if (undoStack_.empty() || undoStack_.back().toString() != snap)
+            {
+                undoStack_.push_back (proc_.notePattern());
+                if ((int) undoStack_.size() > 64)
+                    undoStack_.erase (undoStack_.begin());
+            }
+            redoStack_.clear();
+        }
+
         proc_.notePatternChanged();   // snapshot for the audio thread, +revision for pollers
         lastRev_ = proc_.notePatternRevision();
         applyCellWidth();             // a shorter pattern means wider steps
         grid_->refresh();
         updateButtons();
         updateReadout();
+    }
+
+    inline void PianoRollPage::undoPattern()
+    {
+        if (undoStack_.size() < 2)
+        {
+            hint_.setText ("nothing to undo", juce::dontSendNotification);
+            return;
+        }
+        redoStack_.push_back (undoStack_.back());
+        undoStack_.pop_back();
+        proc_.setNotePattern (undoStack_.back());
+        pushEdit (false);
+    }
+
+    inline void PianoRollPage::redoPattern()
+    {
+        if (redoStack_.empty())
+        {
+            hint_.setText ("nothing to redo", juce::dontSendNotification);
+            return;
+        }
+        undoStack_.push_back (redoStack_.back());
+        redoStack_.pop_back();
+        proc_.setNotePattern (undoStack_.back());
+        pushEdit (false);
     }
 
     // The step width is derived, not fixed.
@@ -988,6 +1187,19 @@ namespace osui
 
         clear_.setEnabled (pat.count > 0);
         dress (set_, settingsOpen());
+
+        // The dropdowns: value on the button, lit when their panel is open -
+        // the same convention SET uses, so all four triggers read alike.
+        const auto& s = UiSettings::get();
+        snapBtn_.setButtonText (snapName (s.rollSnap()));
+        stampBtn_.setButtonText (s.rollChord() > 0 ? chordName (s.rollChord()) : juce::String ("note"));
+        scaleBtn_.setButtonText (s.rollScaleType() > 0
+                                     ? scaleRootName (s.rollScaleRoot()) + " "
+                                       + scaleTypeName (s.rollScaleType())
+                                     : juce::String ("chromatic"));
+        dress (snapBtn_,  dropMenuOpen() && dropOwner_ == 0);
+        dress (stampBtn_, dropMenuOpen() && dropOwner_ == 1);
+        dress (scaleBtn_, dropMenuOpen() && dropOwner_ == 2);
     }
 
     inline void PianoRollPage::updateReadout()
@@ -1001,25 +1213,70 @@ namespace osui
              << '.' << ((pat.clampedLength() % errasynth::NotePattern::kTicksPerBar)
                         / errasynth::NotePattern::kPpq)
              << " bar.beat"
-             << "  |  swing " << juce::String (juce::roundToInt (pat.clampedSwing() * 100.0f)) << "%"
-             << "  |  snap " << snapName (s.rollSnap());
+             << "  |  swing " << juce::String (juce::roundToInt (pat.clampedSwing() * 100.0f)) << "%";
 
-        if (s.rollScaleType() > 0)
-            text << "  |  " << scaleRootName (s.rollScaleRoot()) << " "
-                            << scaleTypeName (s.rollScaleType());
-        if (s.rollChord() > 0)
-            text << "  |  stamp " << chordName (s.rollChord());
-
+        // Snap, scale and stamp no longer ride in the readout: the toolbar
+        // dropdowns carry them, and a line that the whole edit session stares
+        // at does not need to say what a button next to it already says.
         if (proc_.hostClockAvailable())
             text << "  |  host clock";
         else
             text << "  |  internal " << juce::String (proc_.internalBpm(), 0) << " bpm";
 
+        baseReadout_ = text;
         readout_.setText (text, juce::dontSendNotification);
         hint_.setText (pat.count == 0
                            ? "click places, drag paints, right-drag selects a band, double-click opens a note"
-                           : "shift+drag clones a note, a note's right edge resizes, ctrl+wheel zooms",
+                           : "shift+drag clones, drag moves, a note's right edge resizes, ctrl+Z undoes",
                        juce::dontSendNotification);
+    }
+
+    // Live info about the note under the drag. Forty times a second is the rate
+    // the drag itself runs at, so this appends to the cached summary rather
+    // than rebuilding it - and nullptr hands the plain summary back.
+    inline void PianoRollPage::dragReadout (const errasynth::Note* n)
+    {
+        if (n == nullptr)
+        {
+            readout_.setText (baseReadout_, juce::dontSendNotification);
+            return;
+        }
+
+        const int beatsPerBar = errasynth::NotePattern::kPpq;
+        const int bar = n->start / errasynth::NotePattern::kTicksPerBar + 1;
+        const int beat = (n->start % errasynth::NotePattern::kTicksPerBar) / beatsPerBar + 1;
+        juce::String extra;
+        extra << "  |  " << noteName (n->pitch)
+              << "  " << bar << '.' << beat
+              << "  len " << juce::String ((double) n->length
+                            / (double) errasynth::NotePattern::kTicksPerStep, 2) << " st"
+              << "  vel " << juce::String (juce::roundToInt (n->velocity * 127.0f));
+        readout_.setText (baseReadout_ + extra, juce::dontSendNotification);
+    }
+
+    // The pointer has reached the rim of the view during a drag: page the view
+    // along, so a long pattern is one gesture and not gesture-scroll-gesture.
+    // Grid coordinates are the viewport child's coordinates, which is what
+    // getViewPosition speaks - no conversion needed.
+    inline void PianoRollPage::edgeScrollIfNear (juce::Point<int> p)
+    {
+        const int vx = viewport_.getViewPositionX();
+        const int vy = viewport_.getViewPositionY();
+        const int vw = viewport_.getMaximumVisibleWidth();
+        const int vh = viewport_.getMaximumVisibleHeight();
+        const int margin = 30;
+
+        int nx = vx, ny = vy;
+        const int stepX = juce::jmax (8, grid_->cellWidth() / 2);
+        const int stepY = juce::jmax (8, grid_->rowHeight() * 2);
+
+        if (p.x - vx < margin)                nx -= stepX;
+        if (vx + vw - p.x < margin)           nx += stepX;
+        if (p.y - vy < margin)                ny -= stepY;
+        if (vy + vh - p.y < margin)           ny += stepY;
+
+        if (nx != vx || ny != vy)
+            viewport_.setViewPosition (nx, ny);
     }
 
     inline void PianoRollPage::syncFromEngine()
@@ -1132,6 +1389,8 @@ namespace osui
 
     inline void PianoRollPage::showSettings (bool on)
     {
+        if (on)
+            closeDropMenu();            // one floating panel at a time
         dismisser_.setVisible (on);
         sheet_.setVisible (on);
         if (on)
@@ -1148,6 +1407,188 @@ namespace osui
         b.setWantsKeyboardFocus (false);
         b.setColour (juce::TextButton::buttonColourId,  on ? kHeadingBg : kWidgetBg.withAlpha (0.9f));
         b.setColour (juce::TextButton::textColourOffId, on ? kHeadingText : kOffText);
+    }
+
+    // ---- the toolbar dropdown ------------------------------------------------
+    //  Three lists, one component: snap levels, chord stamps, and the scale's
+    //  root/type/toggles. The ids are local to each menu - the same integer can
+    //  mean a snap level in one and a root note in another, because the `which`
+    //  that picked the list picks the meaning.
+    inline void PianoRollPage::openDropMenu (int which)
+    {
+        // The same button toggles its own menu closed; a different one swaps.
+        if (dropMenuOpen() && dropOwner_ == which)
+        {
+            closeDropMenu();
+            dismisser_.setVisible (false);
+            updateButtons();
+            return;
+        }
+
+        showSettings (false);            // one floating panel at a time
+        auto& s = UiSettings::get();
+
+        std::vector<DropMenu::Item> items;
+        if (which == 0)                                                  // snap
+        {
+            for (int i = 0; i < 6; ++i)
+                items.push_back ({ i, snapName (i), i == s.rollSnap(), false });
+        }
+        else if (which == 1)                                             // stamp
+        {
+            items.push_back ({ 0, "single note", s.rollChord() == 0, false });
+            for (int i = 1; i < roll::kChordCount; ++i)
+                items.push_back ({ i, chordName (i), i == s.rollChord(), false });
+        }
+        else                                                            // scale
+        {
+            items.push_back ({ 100, "snap to the scale",
+                               s.rollFlag (UiSettings::rollScaleSnapBit), false });
+            items.push_back ({ 101, "detect from the pattern", false, false });
+            items.push_back ({ -1, "root", false, true });
+            for (int i = 0; i < 12; ++i)
+                items.push_back ({ 200 + i, scaleRootName (i),
+                                   s.rollScaleType() > 0 && i == s.rollScaleRoot(), false });
+            items.push_back ({ -1, "type", false, true });
+            items.push_back ({ 300, "chromatic", s.rollScaleType() == 0, false });
+            for (int i = 1; i < roll::kScaleCount; ++i)
+                items.push_back ({ 300 + i, scaleTypeName (i), i == s.rollScaleType(), false });
+        }
+
+        dropOwner_ = which;
+        dismisser_.setVisible (true);
+        drop_.openList (std::move (items), which == 2 ? 2 : 1);
+
+        // Hung under its own button, clamped to the page the way the sheet is.
+        juce::TextButton& btn = which == 0 ? snapBtn_ : (which == 1 ? stampBtn_ : scaleBtn_);
+        const int sx = juce::jlimit (0, juce::jmax (0, getWidth() - drop_.getWidth()),
+                                     btn.getX() + btn.getWidth() - drop_.getWidth());
+        const int sy = juce::jlimit (0, juce::jmax (0, getHeight() - drop_.getHeight()),
+                                     btn.getBottom() + 2);
+        drop_.setTopLeftPosition (sx, sy);
+
+        drop_.onPick = [this, which] (int id)
+        {
+            auto& st = UiSettings::get();
+            if      (which == 0 && id >= 0 && id < 6)            st.setRollSnap (id);
+            else if (which == 1 && id >= 0 && id < roll::kChordCount)
+                                                                st.setRollChord (id);
+            else if (which == 2 && id == 100)
+                st.setRollFlag (UiSettings::rollScaleSnapBit,
+                               ! st.rollFlag (UiSettings::rollScaleSnapBit));
+            else if (which == 2 && id == 101)                    detectScaleFromPattern();
+            else if (which == 2 && id >= 200 && id < 212)        st.setRollScaleRoot (id - 200);
+            else if (which == 2 && id >= 300 && id < 300 + roll::kScaleCount)
+                                                                st.setRollScaleType (id - 300);
+
+            updateButtons();          // the buttons carry the values now
+            updateReadout();
+            grid_->repaint();
+
+            // A toggle keeps its menu open so the rest of the list stays
+            // reachable; a pick closes it - the difference between "turn this
+            // on and keep setting up" and "chosen, moving on".
+            if (! (which == 2 && (id == 100 || id == 101)))
+            {
+                closeDropMenu();
+                dismisser_.setVisible (false);
+            }
+            updateButtons();
+        };
+        updateButtons();
+    }
+
+    inline void PianoRollPage::DropMenu::openList (std::vector<Item> items, int columns)
+    {
+        items_ = std::move (items);
+        columns_ = juce::jmax (1, columns);
+        rows_ = (int) ((items_.size() + (size_t) columns_ - 1) / (size_t) columns_);
+        setSize (kPad * 2 + columns_ * kColW, kPad * 2 + rows_ * kRowH);
+        hover_ = -1;
+        setVisible (true);
+        toFront (false);              // above the dismiss layer it is added over
+        repaint();
+    }
+
+    inline juce::Rectangle<int> PianoRollPage::DropMenu::itemRect (int i) const
+    {
+        const int c = i / juce::jmax (1, rows_);
+        const int r = i % juce::jmax (1, rows_);
+        return { kPad + c * kColW, kPad + r * kRowH, kColW - 4, kRowH };
+    }
+
+    inline int PianoRollPage::DropMenu::itemAt (juce::Point<int> p) const
+    {
+        for (int i = 0; i < (int) items_.size(); ++i)
+            if (itemRect (i).contains (p))
+                return i;
+        return -1;
+    }
+
+    inline void PianoRollPage::DropMenu::paint (juce::Graphics& g)
+    {
+        // The sheet's panel, not a system menu: this is part of the page.
+        neu::inset (g, getLocalBounds().toFloat().reduced (0.5f), 5.0f, kWidgetBg, 0.9f);
+        g.setColour (kBody.withAlpha (0.35f));
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 5.0f, 0.5f);
+
+        for (int i = 0; i < (int) items_.size(); ++i)
+        {
+            const auto& item = items_[(size_t) i];
+            auto r = itemRect (i);
+
+            if (item.heading)
+            {
+                g.setColour (kOffText);
+                g.setFont (osui::valueFont (10.0f));
+                g.drawText (item.label.toUpperCase(), r.withTrimmedLeft (6),
+                            juce::Justification::centredLeft, false);
+                g.setColour (kBody.withAlpha (0.22f));
+                g.fillRect (r.withY (r.getBottom() - 1).withHeight (1));
+                continue;
+            }
+
+            if (i == hover_)
+            {
+                g.setColour (kHeadingBg.withAlpha (0.55f));
+                g.fillRoundedRectangle (r.toFloat().reduced (1.0f, 1.0f), 3.0f);
+            }
+
+            // The tick, only on the current entry: a menu that marks nothing
+            // makes the value a thing to remember rather than a thing to see.
+            if (item.checked)
+            {
+                g.setColour (kHeadingText);
+                const float cx = (float) (r.getX() + 14);
+                const float cy = (float) (r.getCentreY());
+                g.drawLine (cx - 3.0f, cy, cx - 1.0f, cy + 3.0f, 1.5f);
+                g.drawLine (cx - 1.0f, cy + 3.0f, cx + 4.0f, cy - 3.0f, 1.5f);
+            }
+
+            g.setColour (item.checked ? kHeadingText : kOffText);
+            g.setFont (osui::valueFont (11.5f));
+            g.drawText (item.label, r.withTrimmedLeft (26), juce::Justification::centredLeft, false);
+        }
+    }
+
+    inline void PianoRollPage::DropMenu::mouseMove (const juce::MouseEvent& e)
+    {
+        const int i = itemAt (e.getPosition());
+        const int next = (i >= 0 && ! items_[(size_t) i].heading) ? i : -1;
+        if (next != hover_)
+        {
+            hover_ = next;
+            repaint();
+        }
+    }
+
+    inline void PianoRollPage::DropMenu::mouseDown (const juce::MouseEvent& e)
+    {
+        const int i = itemAt (e.getPosition());
+        if (i < 0 || items_[(size_t) i].heading)
+            return;
+        if (onPick)
+            onPick (items_[(size_t) i].id);
     }
 
     // ---- the grid -----------------------------------------------------------
@@ -1260,6 +1701,16 @@ namespace osui
             }
         }
 
+        // The row the gutter is holding a note on glows faintly for as long as
+        // it sounds - the ear's own feedback loop, drawn. It sits above the
+        // scale and black-row shading and below the lines, so it cannot be
+        // mistaken for either.
+        if (auditionPitch_ >= kLowestPitch && auditionPitch_ <= kHighestPitch)
+        {
+            g.setColour (kAccentOsc.base.withAlpha (0.10f));
+            g.fillRect (kKeysW, yForPitch (auditionPitch_), gridW, rowH);
+        }
+
         // Row lines.
         g.setColour (kBody.withAlpha (juce::jmin (0.5f, 0.18f * gain)));
         for (int pitch = kLowestPitch; pitch <= kHighestPitch + 1; ++pitch)
@@ -1295,6 +1746,18 @@ namespace osui
 
             g.setColour (isBlack ? kKeyBlack : kKeyWhite);
             g.fillRect (2, y + 1, kKeysW - 4, juce::jmax (2, rowH_ - 2));
+
+            // A gutter key being held is drawn pressed: the accent fill and a
+            // hairline, which is what a real key does with a finger on it. The
+            // row itself glows in the grid (paintGrid), so the pitch is found
+            // by the eye in both places the ear is using.
+            if (pitch == auditionPitch_)
+            {
+                g.setColour (kAccentOsc.base.withAlpha (0.8f));
+                g.fillRect (2, y + 1, kKeysW - 4, juce::jmax (2, rowH_ - 2));
+                g.setColour (juce::Colours::white.withAlpha (0.5f));
+                g.drawRect (2, y + 1, kKeysW - 4, juce::jmax (2, rowH_ - 2), 1);
+            }
 
             // FL's four modes: none, the root of each octave, every key, or the
             // white ones. Roots is the default because one letter per octave is
@@ -1362,10 +1825,22 @@ namespace osui
                             juce::Justification::centredLeft, false);
             }
 
-            // Selected first, sounding second: both draw an outline, and the one
-            // that means "this is what the next keystroke hits" is the one that
-            // has to win.
-            if (isSelected (errasynth::idOf (n)))
+            // Three states, one stroke each. A dragged selection is the
+            // brightest thing on the page - the hand is holding it, and the
+            // eye must never have to hunt for what it is holding. A plain
+            // selection is next ("what the next keystroke hits"), and a note
+            // the playhead is inside is last - both because it is transient
+            // and because a note can be selected and sounding, and the held
+            // state is the one that must win.
+            const bool held = (drag_ == Drag::move || drag_ == Drag::clone)
+                              && isSelected (errasynth::idOf (n));
+            const bool resizing = drag_ == Drag::resize && i == dragIndex_;
+            if (held || resizing)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.95f));
+                g.drawRoundedRectangle (r.expanded (1.0f), corner, 1.5f);
+            }
+            else if (isSelected (errasynth::idOf (n)))
             {
                 g.setColour (juce::Colours::white.withAlpha (0.5f));
                 g.drawRoundedRectangle (r.expanded (0.5f), corner, 1.0f);
@@ -1458,17 +1933,26 @@ namespace osui
                 return;
             }
 
-            // Shift+drag on the body of a note copies it: the copy follows the
-            // pointer and the original stays put, which is how a phrase gets
-            // built without redrawing every note. The length grip still wins
+            // Shift+drag on the body of a note clones. The whole selection is
+            // taken - a press on an unselected note selects it first - so one
+            // gesture clones a note or a phrase. The length grip still wins
             // when the press lands on it, so a long note can always be
             // lengthened - which is the one thing the clone would shadow.
             if (e.mods.isShiftDown() && e.x < r.getRight() - grip)
             {
-                cloneStart_ = -1;            // nothing is placed yet; the drag is
-                clonePitch_ = -1;
-                cloneVel_   = pat.notes[at].velocity;
-                cloneLen_   = pat.notes[at].length;
+                const auto id = errasynth::idOf (pat.notes[at]);
+                if (! isSelected (id))
+                    selectOnly (id);
+                pruneSelection();
+
+                cloneOrigin_.clear();
+                clonePlaced_.clear();
+                for (int i = 0; i < pat.count; ++i)
+                    if (isSelected (errasynth::idOf (pat.notes[i])))
+                        cloneOrigin_.push_back (pat.notes[i]);
+
+                movePressTick_  = snapFor (e);
+                movePressPitch_ = pitchAtY (e.y);
                 drag_ = Drag::clone;
                 return;
             }
@@ -1514,9 +1998,10 @@ namespace osui
         // starts a paint stroke. A click that placed something selects it, so
         // the keystrokes that follow act on what the hand just put down.
         clearSelection();
-        const int start = snapTick (tickAtX (e.x));
+        const int start = snapFor (e);
         const int pitch = snapPitch (pitchAtY (e.y));
-        placeNoteOrChord (start, pitch, errasynth::NotePattern::kDefaultNoteTicks, 0.8f);
+        placeNoteOrChord (start, pitch, lastLenTicks_, 0.8f);
+        blip (pitch);                              // FL sounds the note it places
 
         const int placed = pat.indexOf (start, pitch);
         if (placed >= 0)
@@ -1559,6 +2044,14 @@ namespace osui
             return;
         }
 
+        // Any gesture that is carrying something pages the view when the
+        // pointer reaches the rim - the one difference between editing a
+        // four-bar loop and editing a pattern twice the screen wide.
+        if (drag_ == Drag::move || drag_ == Drag::marquee || drag_ == Drag::clone
+            || drag_ == Drag::draw || drag_ == Drag::resize
+            || drag_ == Drag::paint || drag_ == Drag::erase)
+            owner_.edgeScrollIfNear (e.getPosition());
+
         if (drag_ == Drag::marquee)
         {
             marquee_ = juce::Rectangle<int> (e.getMouseDownPosition(), e.getPosition());
@@ -1582,42 +2075,54 @@ namespace osui
             const int at = pat.indexOf (drawStart_, drawPitch_);
             if (at >= 0)
             {
-                const int len = juce::jmax (1, snapTick (tickAtX (e.x)) - drawStart_);
+                const int len = juce::jmax (1, snapFor (e) - drawStart_);
                 pat.setLength (at, len);
+                owner_.dragReadout (&pat.notes[at]);
                 owner_.pushEdit();
             }
             return;
         }
 
-        // Shift+clone: one copy follows the pointer. It moves by being deleted
-        // where it was and placed again, which is also what keeps it monophonic -
-        // dragging it over a note replaces that note, exactly as painting does.
-        if (drag_ == Drag::clone)
+        // Shift+drag clone: the copies are the selection, rebuilt from the
+        // press capture every frame - the same discipline the move uses, but
+        // the originals stay put. Nothing exists while the delta is zero, so
+        // a click that never dragged leaves no trace to clean up.
+        if (drag_ == Drag::clone && ! cloneOrigin_.empty())
         {
-            const int start = snapTick (tickAtX (e.x));
-            const int pitch = snapPitch (pitchAtY (e.y));
-            if (start == cloneStart_ && pitch == clonePitch_)
+            const int dT = snapFor (e) - movePressTick_;
+            const int dP = pitchAtY (e.y) - movePressPitch_;
+            if (dT == 0 && dP == 0)
                 return;
-            if (cloneStart_ >= 0)
-                pat.removeAt (cloneStart_, clonePitch_);
-            errasynth::Note n;
-            n.start    = start;
-            n.pitch    = pitch;
-            n.velocity = cloneVel_;
-            n.length   = cloneLen_;
-            if (pat.place (n))
+
+            for (const auto& id : clonePlaced_)
+                pat.removeId (id);
+            clonePlaced_.clear();
+            selection_.clear();
+
+            for (auto o : cloneOrigin_)
             {
-                cloneStart_ = start;
-                clonePitch_ = pitch;
+                o.start = juce::jlimit (0, errasynth::NotePattern::kMaxTicks - 1, o.start + dT);
+                o.pitch = juce::jlimit (kLowestPitch, kHighestPitch, o.pitch + dP);
+                if (pat.place (o))
+                {
+                    clonePlaced_.push_back (errasynth::idOf (o));
+                    selection_.push_back (errasynth::idOf (o));
+                }
             }
+            // A single cloned note follows the ear the way a move does; a chord
+            // does not, because five blips a frame is a chord the engine never
+            // intended.
+            if (cloneOrigin_.size() == 1 && ! clonePlaced_.empty())
+                blip (juce::jlimit (kLowestPitch, kHighestPitch, cloneOrigin_[0].pitch + dP));
             owner_.pushEdit();
             return;
         }
 
         if (drag_ == Drag::resize && dragIndex_ >= 0 && dragIndex_ < pat.count)
         {
-            const int len = juce::jmax (1, snapTick (tickAtX (e.x)) - pat.notes[dragIndex_].start);
+            const int len = juce::jmax (1, snapFor (e) - pat.notes[dragIndex_].start);
             pat.setLength (dragIndex_, len);
+            owner_.dragReadout (&pat.notes[dragIndex_]);
             owner_.pushEdit();
             owner_.syncInspector();
             return;
@@ -1630,7 +2135,7 @@ namespace osui
         if (pitch < kLowestPitch || pitch > kHighestPitch)
             return;
 
-        const int start = snapTick (tickAtX (e.x));
+        const int start = snapFor (e);
         if (start < 0 || start >= pat.clampedLength())
             return;
 
@@ -1638,8 +2143,11 @@ namespace osui
 
         if (drag_ == Drag::paint && at < 0)
         {
-            if (placeNoteOrChord (start, pitch, errasynth::NotePattern::kDefaultNoteTicks, 0.8f) > 0)
+            if (placeNoteOrChord (start, pitch, lastLenTicks_, 0.8f) > 0)
+            {
+                blip (pitch);
                 owner_.pushEdit();
+            }
         }
         else if (drag_ == Drag::erase && at >= 0)
         {
@@ -1658,6 +2166,7 @@ namespace osui
             audition (auditionPitch_, false);
             auditionPitch_ = -1;
         }
+        stopBlip();
 
         // A band that never became one is a right-click on empty space, and
         // that deselects: the undo of the gesture that selects, and the only
@@ -1667,13 +2176,31 @@ namespace osui
             && marqueeBase_.empty())
             clearSelection();
 
+        // The length a finished draw or resize settled on becomes the length
+        // the next placed note starts with - FL behaviour, and the reason a
+        // passage of eighths is eight clicks rather than eight click-drag-
+        // release-adjust cycles.
+        {
+            auto& pat = proc_.notePattern();
+            if (drag_ == Drag::draw && drawStart_ >= 0)
+            {
+                const int at = pat.indexOf (drawStart_, drawPitch_);
+                if (at >= 0)
+                    lastLenTicks_ = pat.notes[at].length;
+            }
+            else if (drag_ == Drag::resize && dragIndex_ >= 0 && dragIndex_ < pat.count)
+                lastLenTicks_ = pat.notes[dragIndex_].length;
+        }
+
         drag_ = Drag::none;
         dragIndex_ = -1;
-        cloneStart_ = clonePitch_ = -1;
         drawStart_  = drawPitch_  = -1;
         moveOrigin_.clear();
+        cloneOrigin_.clear();
+        clonePlaced_.clear();
         marqueeBase_.clear();
         marquee_ = {};
+        owner_.dragReadout (nullptr);
         repaint();
     }
 
@@ -1757,6 +2284,29 @@ namespace osui
                 return false;
             eraseSelection();
             owner_.syncInspector();
+            return true;
+        }
+
+        // Undo/redo live at the page, not the grid: the pattern is the thing
+        // they restore, and the page owns its history. Ctrl+Shift+Z is bound
+        // alongside Ctrl+Y because both hands exist.
+        if (cmd && k.isKeyCode ('z'))
+        {
+            if (mods.isShiftDown())
+                owner_.redoPattern();
+            else
+                owner_.undoPattern();
+            clearSelection();        // identities died with the pattern they named
+            owner_.closeInspector();
+            repaint();
+            return true;
+        }
+        if (cmd && k.isKeyCode ('y'))
+        {
+            owner_.redoPattern();
+            clearSelection();
+            owner_.closeInspector();
+            repaint();
             return true;
         }
 
@@ -1886,7 +2436,7 @@ namespace osui
             if (isSelected (errasynth::idOf (pat.notes[i])))
                 moveOrigin_.push_back (pat.notes[i]);
 
-        movePressTick_  = snapTick (tickAtX (e.x));
+        movePressTick_  = snapFor (e);
         movePressPitch_ = pitchAtY (e.y);
         drag_ = Drag::move;
     }
@@ -1897,7 +2447,7 @@ namespace osui
         if (moveOrigin_.empty())
             return;
 
-        const int dT = snapTick (tickAtX (e.x)) - movePressTick_;
+        const int dT = snapFor (e) - movePressTick_;
         const int dP = pitchAtY (e.y) - movePressPitch_;
 
         for (const auto& o : moveOrigin_)
@@ -1916,6 +2466,18 @@ namespace osui
                 selection_.push_back (errasynth::idOf (n));
         }
 
+        // A single note being moved follows the ear - FL sounds every pitch it
+        // passes - and the readout says where it landed. A chord does neither:
+        // five blips a frame is noise, and a chord's whole point is its shape.
+        if (moveOrigin_.size() == 1 && selection_.size() == 1)
+        {
+            const int at = pat.indexOf (selection_[0]);
+            if (at >= 0)
+            {
+                blip (pat.notes[at].pitch);
+                owner_.dragReadout (&pat.notes[at]);
+            }
+        }
         owner_.pushEdit();
     }
 
@@ -2130,14 +2692,6 @@ namespace osui
             { sheetContrast,     0,                              "grid contrast" },
             { sheetHeading,      0,                              "keyboard" },
             { sheetKeyLabels,    0,                              "key labels" },
-            { sheetHeading,      0,                              "scale" },
-            { sheetScaleRoot,    0,                              "root" },
-            { sheetScaleType,    0,                              "type" },
-            { sheetSwitch,       UiSettings::rollScaleSnapBit,   "snap to the scale" },
-            { sheetScaleDetect,  0,                              "detect from the pattern" },
-            { sheetHeading,      0,                              "edit" },
-            { sheetSnap,         0,                              "snap" },
-            { sheetChord,        0,                              "stamp a chord" },
             { sheetHeading,      0,                              "view" },
             { sheetSwitch,       UiSettings::rollFollowBit,      "follow the playhead" },
         };
