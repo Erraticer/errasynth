@@ -1249,6 +1249,44 @@ namespace osui
                                                       area.getHeight()));
             }
 
+            //  The module's own picture, over whatever fill the card drew first -
+            //  that fill is the backdrop's backing, so the rounded corners and the
+            //  1px frame always have something opaque to sit on and a card is never
+            //  a picture bleeding into the page.  Clipped to the same rounded
+            //  rectangle the frame draws, or the picture puts four square corners
+            //  back on a card that has none.
+            //
+            //  The scrim is not decoration.  Eight dials, eight captions, the
+            //  module's name and its REMOVE button are drawn on top of this, in a
+            //  palette chosen against kWidgetBg - put a photograph behind them
+            //  unchanged and the contrast is whatever the picture happens to be,
+            //  which on a light one is nothing.  kScrim is the page colour laid
+            //  over the picture at the strength where a photograph still reads as
+            //  a photograph and a 9.5px caption still reads as text.  Both halves
+            //  of that are requirements, so the number is a compromise rather than
+            //  a taste.
+            //
+            //  Two call sites, one rule, and `corner` is the whole reason this
+            //  takes a parameter: a neumorphic card resolves a larger radius than
+            //  the flat 5px, and a picture clipped to the flat one leaves four
+            //  square corners showing outside the frame the card actually draws.
+            void paintBackdrop (juce::Graphics& g, juce::Rectangle<float> r,
+                                float corner) const
+            {
+                if (! backdrop_.isValid())
+                    return;
+
+                juce::Path clip;
+                clip.addRoundedRectangle (r, corner);
+
+                juce::Graphics::ScopedSaveState save (g);
+                g.reduceClipRegion (clip);
+                ArtSlot::drawCover (g, backdrop_, r);
+
+                g.setColour (osui::kPageBg.withAlpha (kScrim));
+                g.fillRect (r);
+            }
+
             void paint (juce::Graphics& g) override
             {
                 ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
@@ -1261,12 +1299,24 @@ namespace osui
                 // is what every card has.
                 if (neu::on())
                 {
+                    // One corner for the raise, the backdrop and the frame: a
+                    // picture must not round the card differently from the shape
+                    // under it.
+                    const float corner = neu::resolveCorner (5.0f, r);
+
                     neu::raised (g, r, 5.0f, osui::kWidgetBg, 0.85f);
+
+                    // Over the raise's own fill, and it costs the raise nothing:
+                    // both halves of its shading fall *outside* this rectangle,
+                    // so a card with a picture is still the same raised shape as
+                    // a card without one, which is what keeps a row of cards
+                    // reading as a row.
+                    paintBackdrop (g, r, corner);
 
                     if (host_.isRemoveRequested())
                     {
                         g.setColour (osui::kRemove);
-                        g.drawRoundedRectangle (r, neu::resolveCorner (5.0f, r), 1.0f);
+                        g.drawRoundedRectangle (r, corner, 1.0f);
                     }
                     return;
                 }
@@ -1275,35 +1325,10 @@ namespace osui
                 g.fillRoundedRectangle (r, 5.0f);
 
                 // ★ The backdrop, under everything the card owns and over the
-                //   plain fill above - the fill is the backdrop's own backing, so
-                //   the rounded corners and the 1px frame always have something
-                //   opaque to sit on and a card is never a picture bleeding into
-                //   the page.  Clipped to the same rounded rectangle the frame
-                //   draws, or the picture puts four square corners back on a
-                //   card that has none.
-                //
-                //   The scrim is not decoration.  Eight dials, eight captions,
-                //   the module's name and its REMOVE button are drawn on top of
-                //   this, in a palette chosen against kWidgetBg - put a
-                //   photograph behind them unchanged and the contrast is whatever
-                //   the picture happens to be, which on a light one is nothing.
-                //   kScrim is the page colour laid over the picture at the
-                //   strength where a photograph still reads as a photograph and
-                //   a 9.5px caption still reads as text.  Both halves of that are
-                //   requirements, so the number is a compromise rather than a
-                //   taste.
-                if (backdrop_.isValid())
-                {
-                    juce::Path clip;
-                    clip.addRoundedRectangle (r, 5.0f);
-
-                    juce::Graphics::ScopedSaveState save (g);
-                    g.reduceClipRegion (clip);
-                    ArtSlot::drawCover (g, backdrop_, r);
-
-                    g.setColour (osui::kPageBg.withAlpha (kScrim));
-                    g.fillRect (r);
-                }
+                //   plain fill above.  The same call the neumorphic branch makes,
+                //   so the two skins cannot come to disagree about what a card's
+                //   picture is - see paintBackdrop() for the scrim's argument.
+                paintBackdrop (g, r, 5.0f);
 
                 // A removed module is still draining its fade, so say so rather
                 // than leaving a card that looks live but is silent.
