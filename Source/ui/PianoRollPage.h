@@ -36,7 +36,9 @@
 //
 //  The gestures, since there are more of them than a hint line can carry:
 //
-//    left, empty          paint (drag to draw a run); Shift draws the length
+//    left, empty          place one note (Shift drags its length out). It is
+//                         not a brush: dragging on empty space does nothing, so
+//                         a press that lands beside a note cannot scribble a run
 //    left, on a note      select it and drag to move it (the whole selection
 //                         moves together); the right fifth resizes
 //    right, on a note     delete it
@@ -321,7 +323,7 @@ namespace osui
             PianoRollPage& owner_;
             ErraSynthAudioProcessor& proc_;
 
-            enum class Drag { none, paint, erase, resize, audition, pan, clone, draw,
+            enum class Drag { none, resize, audition, pan, clone, draw,
                               move, marquee };
             Drag drag_ = Drag::none;
             int  dragIndex_ = -1;
@@ -1226,7 +1228,7 @@ namespace osui
         baseReadout_ = text;
         readout_.setText (text, juce::dontSendNotification);
         hint_.setText (pat.count == 0
-                           ? "click places, drag paints, right-drag selects a band, double-click opens a note"
+                           ? "click places, drag a note to move it, right-drag selects a band"
                            : "shift+drag clones, drag moves, a note's right edge resizes, ctrl+Z undoes",
                        juce::dontSendNotification);
     }
@@ -1994,8 +1996,10 @@ namespace osui
             return;
         }
 
-        // Left places a note, honouring the chord stamp and the scale, and
-        // starts a paint stroke. A click that placed something selects it, so
+        // Left places exactly one note, honouring the chord stamp and the scale.
+        // It does not start a brush - empty space has no drag gesture here, so a
+        // press that lands a few pixels off a note places one note rather than
+        // scribbling a run of them. A click that placed something selects it, so
         // the keystrokes that follow act on what the hand just put down.
         clearSelection();
         const int start = snapFor (e);
@@ -2010,7 +2014,7 @@ namespace osui
         // Shift draws the length in the same gesture (FL's Shift+draw), but only
         // when a single note went down: there is no length to drag out of a
         // chord stamp, whose notes already know how long they are.
-        drag_ = (e.mods.isShiftDown() && placed >= 0) ? Drag::draw : Drag::paint;
+        drag_ = (e.mods.isShiftDown() && placed >= 0) ? Drag::draw : Drag::none;
         drawStart_ = placed >= 0 ? start : -1;
         drawPitch_ = placed >= 0 ? pitch : -1;
         owner_.pushEdit();
@@ -2048,8 +2052,7 @@ namespace osui
         // pointer reaches the rim - the one difference between editing a
         // four-bar loop and editing a pattern twice the screen wide.
         if (drag_ == Drag::move || drag_ == Drag::marquee || drag_ == Drag::clone
-            || drag_ == Drag::draw || drag_ == Drag::resize
-            || drag_ == Drag::paint || drag_ == Drag::erase)
+            || drag_ == Drag::draw || drag_ == Drag::resize)
             owner_.edgeScrollIfNear (e.getPosition());
 
         if (drag_ == Drag::marquee)
@@ -2126,33 +2129,6 @@ namespace osui
             owner_.pushEdit();
             owner_.syncInspector();
             return;
-        }
-
-        if (drag_ != Drag::paint && drag_ != Drag::erase)
-            return;
-
-        const int pitch = pitchAtY (e.y);
-        if (pitch < kLowestPitch || pitch > kHighestPitch)
-            return;
-
-        const int start = snapFor (e);
-        if (start < 0 || start >= pat.clampedLength())
-            return;
-
-        const int at = pat.indexOf (start, pitch);
-
-        if (drag_ == Drag::paint && at < 0)
-        {
-            if (placeNoteOrChord (start, pitch, lastLenTicks_, 0.8f) > 0)
-            {
-                blip (pitch);
-                owner_.pushEdit();
-            }
-        }
-        else if (drag_ == Drag::erase && at >= 0)
-        {
-            pat.removeAt (start, pitch);
-            owner_.pushEdit();
         }
     }
 
