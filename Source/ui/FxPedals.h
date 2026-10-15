@@ -476,6 +476,15 @@ namespace fxpedals
                 return;
             value_ = shown;
             repaint();
+
+            // The line carries the reading, so a value that moved has to say so.
+            // Publishing only when the connection set changed left the trace
+            // showing a snapshot from the first pass: a control-port write or a
+            // modulator sweeping the mix was invisible there while the face drew
+            // it perfectly well, and a judge reading the trace would have been
+            // reading the past.
+            if (publishRings())
+                dumpedRings_ = true;
         }
 
         void mouseDown (const juce::MouseEvent& e) override
