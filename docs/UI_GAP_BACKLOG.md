@@ -3142,3 +3142,74 @@ python _ws/shot_presets.py <pid> _ws/presets_fixed.png
 **验证**：单 TU `exit=0/errorC=0`；增量构建 `exit=0/FAILED=0`；装机 md5 `2f4caecc…` 逐字节一致、槽 `took_over_from: main`（10:52:27）；实机抓图 chips 已连体、列表 7916/7916 照常。**点击行为未做鼠标注入实测**，依据是"三个 import 都不写文件"的 grep 证据。
 
 **遗留（未处置，挂账）**：列宽倒挂（名字列让 ~300px 给 folder 列）；无列头；截断无全文（最省的方案是 hover 时把状态栏换成完整路径）；REFRESH 位置；44% junction 重复的去留（上游 R2）。
+
+## ★★ 2026-10-15 补记（第二轮）：上一节挂账的 A 档 + B1 全部做掉，并首次拿到点击级实测
+
+提交 `c2eed54`（页面 `PresetBrowserPage.h` + 接线 `ErraSynthEditor.h/.cpp`）。上一节的
+「遗留」五条里 A 档四条 + B1 一条本轮结清：
+
+| 挂账项 | 处置 | 实测依据 |
+|---|---|---|
+| 列宽倒挂 | folder 列 190 → ~470，名字列 543 → 260；几何抽成 `columnsOf()`，列头与行共用 | 截图：`Presets/S1 Presets/ICE_P…` 可读 |
+| 无列头 | 加 `NAME / FOLDER / LIBRARY` 一行 | 截图 |
+| 截断无全文 | hover 某行 → 状态行改显该条完整路径 | 实测状态行出现 `C:\Users\weixi\Documents\Xfer\Serum Presets\Noises\ICE_PRESETS\ICE_BASS_3.fxp` |
+| REFRESH 位置 | 工具行加 REFRESH 按钮（库只在首开扫一次，~750ms，这是按需重扫） | 截图 |
+| 44% junction 重复 | 加 `hide dups` 开关（默认开）+ 状态行写明折叠条数 | 见下表 |
+
+另外把 `hide dups` 的判重做在 `(realpath(目录), 叶子名)` 上、**按目录记忆化**：实测
+7916 次逐文件解析 = **4119ms**（不可接受），257 个去重目录 = **51ms**（比值 30.8），
+两种键不一致 **0/7916**。
+
+### 一、计数对账 —— 离线复刻与页面状态栏逐字吻合
+
+`_ws/verify_counts.py` 按 C++ 同规则复刻（四根 + 扩展名 + realpath 折叠 + 保留非
+"S1 Presets" 那条），与装机后实机状态栏对照：
+
+| 量 | 离线复刻 | 实机状态栏 |
+|---|---|---|
+| 总条目 | 7916 | `7916` |
+| 重复（`dupCount_`） | 3553 | `3553 dups hidden` |
+| 折叠后 ALL | 4363 | `4363 of 7916 · 3553 dups hidden` |
+| **Serum 库折叠后** | **3617** | **`3617 of 7916 · 3553 dups hidden`** |
+| 关掉开关 | 7916 | `7916 of 7916 · 3553 dups shown` |
+
+★ **四个库根的真实路径**（这次踩到）：`ErraSynth=Documents/ErraSynth/Presets`、
+`Serum=Documents/Xfer/Serum Presets`、**`Serum 2=Documents/Xfer/Serum 2 Presets`**、
+`Vital=Documents/Vital`。`Serum 2` 不在 `Documents/Serum 2 Presets`（我按旧记忆写错，
+`serum2PresetsDir()` 的候选是 `Documents/Xfer/Serum 2 Presets`，且要求其下有 `Tables/`）。
+
+### 二、B1：preset 字段拆两个命中区 —— 两侧都实测过
+
+- 名字区（位图 x < 706）→ `showPage("PRESETS")`。实测：AI 页点名字，标签行切回 PRESETS。
+- chevron 区（≥ 706）→ 仍开两级菜单。实测：点 719（字形正中）弹出 `menu` 顶层窗
+  （进程可见顶层窗 1 → 6）；点 730 也弹；点 700 不弹（落名字区）。
+
+几何实测：chevron 字形在位图 **x 715..724**，字段右缘 **733**，命中分界 **706**
+（= 733 − 18×1.5028）⇒ 字形稳稳落在区内，无回归。
+
+### 三、★ 点击坐标的**双重缩放**（本轮最大发现，另记进技能）
+
+`click_client.py` 算 `screen = (rect.top + design) * scale` 再 `SetCursorPos`。但
+**DPI-unaware 进程的 `SetCursorPos` 会被 Windows 再乘一次 scale**，于是实际映射是
+
+```
+image = scale^2 * design + rect * scale * (scale - 1)
+```
+
+三个落点已知的点击拟合（design 50/73/176 → 位图 296/359/579，即第 3/5/12 行，
+行高 31px）残差 **< 8px**；按此反算点 ALL chip 第一次就命中。**症状**：照截图位图
+直接当 design 传，落点会低约 190px，**窗口顶部约 190px 根本点不到**（要到得传负的
+design y，本线实测 ALL chip 需 `dy = -11.9`）。绕法：`_ws/click_img.py`（传位图坐标，
+自己反算 design）。
+
+> 这也解释了技能里 `ERRA_SYNTH_TAB` 为什么存在 —— 与其盲点标签行，不如按名开页。
+
+### 四、装机与三方对齐
+
+装机槽 `ws/serum-import`（`took_over_from: main`，13:10:17）。产物 md5 == 装机目录
+md5 == `aa1192706fe85e6e2eb8ab1e3975c761`，特征串 `PRESETS` 两边都 = 1。**构建
+（13:08:59）晚于最后一个源改动（13:08:13）⇒ 装机那份就是本轮源码，无需重装。**
+
+**仍未处置**：`Common/VST3/` 下同 CID 的 `ErraSynth-muse.vst3`（上一节已记）；
+本线 `11 ahead / 3 behind`，`down` 会 SKIP（main 把键盘让位抽成
+`keyboardAppliesToCurrentPage()`，撞我改的那行）。
