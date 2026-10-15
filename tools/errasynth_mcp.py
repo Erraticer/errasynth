@@ -269,6 +269,7 @@ def tool_pattern(args: dict) -> str:
     if action == "set":
         raw = args.get("notes")
         notes = None
+        units = str(args.get("units") or "steps").lower()
         if raw is not None:
             notes = []
             for n in raw:
@@ -276,19 +277,27 @@ def tool_pattern(args: dict) -> str:
                     # Forgiving on key names on purpose: a model writes `vel` or
                     # `len` as readily as `velocity` or `length`, and refusing
                     # them would be a rule about spelling rather than about music.
-                    notes.append({
-                        "step": int(n.get("step", 0)),
-                        "pitch": int(n.get("pitch", n.get("note", 60))),
-                        "velocity": float(n.get("velocity", n.get("vel", 0.8))),
-                        "length": int(n.get("length", n.get("len", n.get("steps", 1)))),
-                    })
+                    # The position names carry their own unit, so `step`/`steps`
+                    # stay steps whatever `units` says.
+                    note = {"pitch": int(n.get("pitch", n.get("note", 60))),
+                            "velocity": float(n.get("velocity", n.get("vel", 0.8)))}
+                    if "start" in n:
+                        note["start"] = int(n["start"])
+                    else:
+                        note["step"] = int(n.get("step", 0))
+                    if "length" in n or "len" in n:
+                        note["length"] = int(n.get("length", n.get("len", 1)))
+                    else:
+                        note["steps"] = int(n.get("steps", 1))
+                    notes.append(note)
                 elif isinstance(n, (list, tuple)):
                     notes.append(list(n))
                 else:
                     raise osx.ErraSynthError("a note must be an object or an array")
         return _as_text(client.pattern_set(notes=notes,
                                            length=args.get("length"),
-                                           swing=args.get("swing")))
+                                           swing=args.get("swing"),
+                                           units=units))
 
     raise osx.ErraSynthError("unknown pattern action '%s' (get|set|clear|load|export)" % action)
 
@@ -606,23 +615,31 @@ TOOLS = [
                        "a string action=get returned, and action=export writes one pass as a .mid "
                        "under Documents\\ErraSynth\\Generated for the user to drag into their DAW "
                        "(moving the pattern into the host's own timeline is a drag, not a plugin "
-                       "feature - no format lets us write it there). Steps are sixteenth notes, "
-                       "four to the beat; a note is {step, pitch, velocity, length} and its "
-                       "length is in steps.",
+                       "feature - no format lets us write it there). Positions and lengths are in "
+                       "TICKS by default - 96 to the quarter note, so 24 to a sixteenth-note step; "
+                       "the reply says `ppq` and `units`. Set units=\"ticks\" only for sub-step "
+                       "placement; every other client should stay on steps. A note is "
+                       "{start, pitch, velocity, length} or [start, pitch, velocity, length].",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string",
                            "enum": ["get", "set", "clear", "load", "export"],
                            "description": "default get"},
+                "units": {"type": "string",
+                          "enum": ["steps", "ticks"],
+                          "description": "for action=set: what `start`/`length` and the array form "
+                                         "mean. \"steps\" (default) = sixteenth notes; \"ticks\" = "
+                                         "96 to the quarter note, what action=get returns"},
                 "notes": {"type": "array",
                           "description": "for action=set: the whole pattern. Each note is "
-                                         "{step, pitch, velocity, length} or [step, pitch, "
-                                         "velocity, length]. Notes past the pattern length are "
-                                         "dropped and out-of-range values are clamped.",
+                                         "{start, pitch, velocity, length} or [start, pitch, "
+                                         "velocity, length], in `units`. Notes past the pattern "
+                                         "length are dropped and out-of-range values are clamped.",
                           "items": {"type": ["object", "array"]}},
                 "length": {"type": "integer",
-                           "description": "for action=set: pattern length in steps, 1-32 (default 16)"},
+                           "description": "for action=set: pattern length in `units` "
+                                          "(steps 1-32, or ticks 1-768; default one bar)"},
                 "swing": {"type": "number",
                           "description": "for action=set: 0 = straight, up to 1 = the off-beats a half step late"},
                 "data": {"type": "string",

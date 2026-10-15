@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
 #include <memory>
+#include <vector>
 
 // Named rather than reached for, for the same reason RecordingPage.h names it:
 // this page reads and writes the pattern the processor owns, so it needs the
@@ -12,6 +13,7 @@
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"                // osui::moddrag::trace - the drag trail the REC page also writes
 #include "NeuStyle.h"               // neu::inset - the toolbar channel
+#include "PianoRollParts.h"         // the scale and chord tables, the ruler, the note inspector
 #include "UiSettings.h"             // the page's own display switches (the settings sheet reads them)
 
 // ============================================================================
@@ -24,16 +26,32 @@
 //  is the one bug that looks like "the grid does nothing", so every edit path
 //  funnels through one helper, `pushEdit()`.
 //
-//  Two decisions worth naming, both from the plan's "交互形态未定" (it is a
-//  design decision, not a constraint):
+//  The grid draws a *step* grid - sixteen to the pattern by default, four to the
+//  beat - because that is what the eye counts in and what the toolbar's 8/16/32
+//  mean. The data underneath is in *ticks* (96 to the quarter note, so 24 to a
+//  step): a note can sit between the lines, a nudge can move it a hair, and a
+//  triplet is a real position rather than a rounding. The snap setting decides
+//  which of those the mouse can reach; the model does not care either way. See
+//  the header of NotePattern.h for why the number is 96.
 //
-//    - The grid is a *step* grid, sixteen steps to the pattern by default and
-//      four steps to the beat, because that is the resolution the scheduler
-//      speaks and the one a host's ppq divides without a remainder.
-//    - A cell holds one note, so a click toggles it. Dragging over empty cells
-//      paints; dragging the right-hand fifth of a note changes its length. No
-//      velocity lane yet - every note carries 0.8 until a gesture asks for
-//      something else, and the field is in the data for when it does.
+//  The gestures, since there are more of them than a hint line can carry:
+//
+//    left, empty          paint (drag to draw a run); Shift draws the length
+//    left, on a note      select it and drag to move it (the whole selection
+//                         moves together); the right fifth resizes
+//    right, on a note     delete it
+//    right or Ctrl+drag   marquee select (Ctrl adds to what is selected)
+//    middle / Shift+right pan the view
+//    double-click, note   open the inspector - the four numbers, editable
+//    double-click, empty  place a note there
+//    Alt+wheel on a note  velocity     Ctrl+wheel   zoom the step width
+//    Ctrl+Shift+wheel     row height   Shift+wheel  scroll sideways (as ever)
+//
+//  and the keyboard, which the grid only hears while it holds focus - which it
+//  takes on any click, because a plugin's window does not otherwise hand keys
+//  to a child. Del deletes, Ctrl+A selects all, Ctrl+C/X/V copy/cut/paste at
+//  the pointer, Ctrl+D duplicates, Esc deselects, and the arrows nudge the
+//  selection by one snap step / one semitone (Shift: an octave up or down).
 //
 //  The grid lives in a Viewport and sizes itself from its own content, not from
 //  the page's height (§3.2 of the plan): a page that outgrows what the editor
@@ -69,10 +87,17 @@ namespace osui
 
     private:
         // ---- geometry, shared by the grid's paint and its hit test ----------
-        static constexpr int kRowH   = 14;   // one semitone
-        static constexpr int kMinCellW = 18;   // the narrowest one step may be drawn
+        //  The row height and the step width are the two things the mouse can
+        //  zoom, so neither is a constant any more; these are the bounds they
+        //  are clamped to, and the defaults a fresh install opens at.
+        static constexpr int kRowH   = 14;   // the default row height: one semitone
+        static constexpr int kMinRowH = 8;
+        static constexpr int kMaxRowH = 40;
+        static constexpr int kMinCellW = 8;    // the narrowest one step may be drawn
+        static constexpr int kMaxCellW = 96;
         static constexpr int kKeysW  = 46;   // the piano gutter on the left
         static constexpr int kBarH   = 40;
+        static constexpr int kRulerH = 20;   // the bar/beat strip above the grid
         static constexpr int kBtnW   = 40;
         static constexpr int kChipW  = 64;
         static constexpr int kLowestPitch = 0;
@@ -85,77 +110,259 @@ namespace osui
         {
         public:
             Grid (PianoRollPage& owner, ErraSynthAudioProcessor& proc)
-                : owner_ (owner), proc_ (proc) {}
+                : owner_ (owner), proc_ (proc)
+            {
+                // The shortcuts live here, so the grid has to be able to hold
+                // focus. It takes it on any press (see mouseDown) - a plugin's
+                // window does not hand keys to a child unless the child asks.
+                setWantsKeyboardFocus (true);
+            }
 
             void refresh();                    // re-size from the pattern, repaint
 
             // How wide one step is drawn. Derived from the width the page has
             // rather than fixed, so the grid fills the editor instead of leaving
-            // its right half empty; the floor keeps 32 steps legible.
+            // its right half empty - until the user zooms, after which the page
+            // stops deriving it (zoomCellWidth) and this only clamps.
             void setCellWidth (int w)
             {
-                w = juce::jmax (kMinCellW, w);
+                w = juce::jlimit (kMinCellW, kMaxCellW, w);
                 if (w == cellW_)
                     return;
                 cellW_ = w;
                 refresh();
             }
+
+            void setRowHeight (int h)
+            {
+                h = juce::jlimit (kMinRowH, kMaxRowH, h);
+                if (h == rowH_)
+                    return;
+                rowH_ = h;
+                refresh();
+            }
+
+            int cellWidth() const noexcept { return cellW_; }
+            int rowHeight() const noexcept { return rowH_; }
+
+            // A note's box, for the page: the inspector anchors itself on it.
+            juce::Rectangle<int> rectOf (const errasynth::Note& n) const { return noteRect (n); }
+
             void paint (juce::Graphics&) override;
             void mouseDown (const juce::MouseEvent&) override;
             void mouseDrag (const juce::MouseEvent&) override;
             void mouseUp (const juce::MouseEvent&) override;
             void mouseMove (const juce::MouseEvent&) override;
+            void mouseDoubleClick (const juce::MouseEvent&) override;
             void mouseWheelMove (const juce::MouseEvent&,
                                  const juce::MouseWheelDetails&) override;
+            bool keyPressed (const juce::KeyPress&) override;
 
             int  playheadX() const;
+            int  playheadTick() const;
 
         private:
-            // Which cell is under a point, or -1 in the key gutter / outside.
-            bool cellAt (juce::Point<int> p, int& step, int& pitch) const
+            // ---- geometry: ticks across, semitones down -----------------------
+            //  The cell is gone, on purpose. A note is no longer required to sit
+            //  inside one, so nothing here may round a position to a step - the
+            //  only rounding in the file is the snap, and the user owns that.
+            double tickAtX (int x) const noexcept
             {
-                if (p.x < kKeysW)
-                    return false;
-                step  = (p.x - kKeysW) / cellW_;
-                pitch = kHighestPitch - (p.y / kRowH);
-                if (step < 0 || step >= proc_.notePattern().clampedLength())
-                    return false;
-                if (pitch < kLowestPitch || pitch > kHighestPitch)
-                    return false;
-                return true;
+                return (double) (x - kKeysW)
+                     * (double) errasynth::NotePattern::kTicksPerStep
+                     / (double) juce::jmax (1, cellW_);
             }
 
-            // Where a note's box is, in this component's coordinates.
+            int xForTick (double t) const noexcept
+            {
+                return kKeysW + juce::roundToInt (t * (double) cellW_
+                            / (double) errasynth::NotePattern::kTicksPerStep);
+            }
+
+            int pitchAtY (int y) const noexcept
+            {
+                return kHighestPitch - (y / juce::jmax (1, rowH_));
+            }
+
+            int yForPitch (int pitch) const noexcept
+            {
+                return (kHighestPitch - pitch) * rowH_;
+            }
+
+            // Where a note's box is, in this component's coordinates. Drawn at
+            // the note's own start, not its swung position: swing is a playback
+            // delay, and drawing it would put the note off the line it is
+            // snapped to, which is the one thing the grid is for.
             juce::Rectangle<int> noteRect (const errasynth::Note& n) const
             {
-                const int x = kKeysW + n.step * cellW_;
-                const int y = (kHighestPitch - n.pitch) * kRowH;
-                return { x, y, n.length * cellW_, kRowH };
+                const int x = xForTick ((double) n.start);
+                const int w = juce::jmax (3, xForTick ((double) n.start
+                                                       + (double) juce::jmax (1, n.length)) - x);
+                return { x, yForPitch (n.pitch), w, juce::jmax (4, rowH_ - 1) };
             }
+
+            // The note under a point, searching from the top of the list down:
+            // the note placed last is the one the user saw arrive, so it wins a
+            // tie. -1 when there is none, which is what makes a click on empty
+            // space a placement rather than a grab.
+            int noteAt (juce::Point<int> p) const
+            {
+                if (p.x < kKeysW)
+                    return -1;
+                const auto& pat = proc_.notePattern();
+                for (int i = pat.count - 1; i >= 0; --i)
+                    if (noteRect (pat.notes[i]).contains (p))
+                        return i;
+                return -1;
+            }
+
+            // ---- snapping -----------------------------------------------------
+            //  The snap's quantum in ticks. The table is the divisors of 24 that
+            //  every musical subdivision of a sixteenth is, and 0 in the last
+            //  slot means "off" - which is a quantum of one tick, not of no
+            //  snapping at all. That is the point of the tick model: with snap
+            //  off a note lands exactly where the pointer was.
+            int snapUnit() const
+            {
+                static const int kDivisor[6] = { 1, 2, 3, 4, 6, 0 };
+                const int div = kDivisor[juce::jlimit (0, 5, UiSettings::get().rollSnap())];
+                return div == 0 ? 1 : errasynth::NotePattern::kTicksPerStep / div;
+            }
+
+            int snapTick (double t) const
+            {
+                const int q = snapUnit();
+                return juce::jlimit (0, errasynth::NotePattern::kMaxTicks - 1,
+                                     juce::roundToInt (t / (double) q) * q);
+            }
+
+            // Pitch snapping only happens with the scale-snap switch on, and
+            // only when one note is being placed or moved: snapping a moved
+            // selection note by note would fold a triad onto whatever pitches
+            // the scale shares, which is not a transposition.
+            int snapPitch (int p) const
+            {
+                if (! PianoRollPage::flag (UiSettings::rollScaleSnapBit))
+                    return p;
+                return roll::snapPitchToScale (p, UiSettings::get().rollScaleRoot(),
+                                                  UiSettings::get().rollScaleType());
+            }
+
+            // ---- the one way a note is created --------------------------------
+            //  One click, one sound: with the chord stamp on, this is a chord,
+            //  with it off, a single note. Every creation path in the file goes
+            //  through here, which is why the stamp cannot end up half applied.
+            int placeNoteOrChord (int startTicks, int pitch, int lengthTicks, float velocity)
+            {
+                const int chord = UiSettings::get().rollChord();
+                if (chord > 0)
+                    return roll::stampChord (proc_.notePattern(), chord,
+                                             startTicks, pitch, lengthTicks, velocity);
+
+                errasynth::Note n;
+                n.start    = startTicks;
+                n.pitch    = pitch;
+                n.length   = lengthTicks;
+                n.velocity = velocity;
+                return proc_.notePattern().place (n) ? 1 : 0;
+            }
+
+            // ---- selection ----------------------------------------------------
+            //  Kept as note identities rather than as indices: every edit
+            //  re-packs notes[], so an index taken before an edit points at a
+            //  different note after it, and a selection that survives an edit is
+            //  the whole point of having one.
+            bool isSelected (const errasynth::NoteId& id) const
+            {
+                for (const auto& s : selection_)
+                    if (s == id)
+                        return true;
+                return false;
+            }
+
+            void selectOnly (const errasynth::NoteId& id)
+            {
+                selection_.clear();
+                selection_.push_back (id);
+            }
+
+            void toggleSelected (const errasynth::NoteId& id)
+            {
+                for (int i = 0; i < (int) selection_.size(); ++i)
+                    if (selection_[i] == id)
+                    {
+                        selection_.erase (selection_.begin() + i);
+                        return;
+                    }
+                selection_.push_back (id);
+            }
+
+            void clearSelection()                    { selection_.clear(); }
+            void selectAll();
+            void pruneSelection();
+            int  selectedCount()                     { pruneSelection(); return (int) selection_.size(); }
+
+            // ---- edits that span the selection --------------------------------
+            void eraseSelection();
+            void beginMove (int index, const juce::MouseEvent& e);
+            void applyMove  (const juce::MouseEvent& e);
+            void copySelection (bool alsoErase);
+            void pasteClipboard (int atTick);
+            void duplicateSelection();
+            void nudgeSelection (int dTicks, int dPitch);
+            void applyMarquee();
+            int  pasteTickUnderMouse() const;
 
             void paintKeys (juce::Graphics& g);
             void paintGrid (juce::Graphics& g);
             void paintNotes (juce::Graphics& g);
+            void paintMarquee (juce::Graphics& g);
 
             PianoRollPage& owner_;
             ErraSynthAudioProcessor& proc_;
 
-            enum class Drag { none, paint, erase, resize, audition, pan, clone, draw };
+            enum class Drag { none, paint, erase, resize, audition, pan, clone, draw,
+                              move, marquee };
             Drag drag_ = Drag::none;
             int  dragIndex_ = -1;
             int  auditionPitch_ = -1;   // the gutter key being held, or -1
-            // Shift+clone and Shift+draw both track their subject by *cell*, not
-            // by index: every edit re-sorts the note list, so an index taken at
-            // mouse-down is stale by the first drag.
-            int  cloneStep_ = -1, clonePitch_ = -1;
+
+            // Gesture anchors. Each is the identity of the note a gesture
+            // grabbed, kept as (start, pitch) with a negative start as "none" -
+            // never as an index, because the first drag re-packs the list.
+            int  cloneStart_ = -1, clonePitch_ = -1;
             float cloneVel_ = 0.8f;
-            int  cloneLen_ = 1;
-            int  drawStep_ = -1, drawPitch_ = -1;
+            int   cloneLen_ = errasynth::NotePattern::kDefaultNoteTicks;
+            int  drawStart_ = -1, drawPitch_ = -1;
+
+            // Move: the selected notes are captured whole at the press and
+            // rebuilt from that capture on every drag, so a move is always "the
+            // original positions plus a delta" and can never accumulate.
+            std::vector<errasynth::Note> moveOrigin_;
+            int movePressTick_  = 0;
+            int movePressPitch_ = 0;
+
+            // The selection itself. Identities, for the reason above - and the
+            // one member every gesture in this class reads or writes.
+            std::vector<errasynth::NoteId> selection_;
+
+            // The rubber band, in this component's coordinates, and whatever was
+            // selected before it started - Ctrl adds to that rather than
+            // replacing it, which is what makes a second band an add.
+            juce::Rectangle<int> marquee_;
+            std::vector<errasynth::NoteId> marqueeBase_;
+
+            // The copy buffer. Held relative to its own earliest note, so a
+            // paste keeps the phrase's shape and not its address.
+            std::vector<errasynth::Note> clipboard_;
+
             // Middle-drag (or Shift+right-drag) pans. The press point in this
             // component and the view position it was taken at are both kept, so
             // the pan is absolute rather than a sum of deltas that drift.
             juce::Point<int> panFrom_, panView_;
+
             int  cellW_ = 24;
+            int  rowH_  = kRowH;
 
             // Play a pitch the way the port's `note` command does - through the
             // engine's own keyboard state, which is what the audio thread reads.
@@ -252,6 +459,18 @@ namespace osui
         void updateButtons();
         void updateReadout();
 
+        // The ruler and the inspector. The ruler is re-told the grid's numbers
+        // whenever any of them move; the inspector is opened by a double-click
+        // and closed by anything else the user does.
+        void rulerScrolled();                  // the viewport moved - keep them together
+        void refreshRuler();                   // metrics changed - re-tell the ruler
+        void zoomCellWidth (int direction, int anchorX);
+        void zoomRowHeight (int direction, int anchorY);
+        void openInspectorFor (const errasynth::NoteId& id);
+        void closeInspector();
+        void syncInspector();                  // re-read the note the box is on
+        void detectScaleFromPattern();         // the sheet's "detect" row
+
         // Writes the pattern to a .mid under Generated\. Returns a File that
         // does not exist when it failed; `whyNot` then says why.
         juce::File writeMidiFile (juce::String& whyNot) const;
@@ -271,14 +490,36 @@ namespace osui
         static juce::String contrastName (int v);
         static juce::String keyLabelName (int v);
         static juce::String noteName (int pitch);   // one author for the spelling of a pitch
+        static juce::String snapName (int v);       // ... and for what each snap means
+        static juce::String scaleRootName (int v);
+        static juce::String scaleTypeName (int v);
+        static juce::String chordName (int v);
 
         ErraSynthAudioProcessor& proc_;
 
-        juce::Viewport viewport_;
+        // The grid scrolls inside a Viewport; the ruler above it has to follow
+        // horizontally or the bar numbers slide out from under the notes. One
+        // override is the whole of that coupling.
+        class RollViewport : public juce::Viewport
+        {
+        public:
+            explicit RollViewport (PianoRollPage& owner) : owner_ (owner) {}
+            void visibleAreaChanged (const juce::Rectangle<int>&) override
+            {
+                owner_.rulerScrolled();
+            }
+        private:
+            PianoRollPage& owner_;
+            JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RollViewport)
+        };
+
+        RollViewport   viewport_ { *this };
         std::unique_ptr<Grid> grid_;
+        roll::Ruler    ruler_;
         MidiChip chip_;
         SettingsSheet sheet_;
         Dismisser     dismisser_;
+        roll::NoteInspector inspector_;
 
         juce::TextButton len8_  { "8" };
         juce::TextButton len16_ { "16" };
@@ -295,6 +536,17 @@ namespace osui
 
         juce::uint32 lastRev_ = 0xffffffffu;
         int   lastPlayX_ = -1;
+        // 0 means "derive the step width from the page's width", which is the
+        // behaviour a fresh install opens with. A zoom sets these and the
+        // derivation stands down - session only, since a wheel gesture writes
+        // dozens of values a second and the settings file is not a place for
+        // that. The ruler and the grid agree on them because only one code
+        // path, applyCellWidth, ever hands either number out.
+        int   manualCellW_ = 0;
+        int   manualRowH_  = 0;
+        // Which note the inspector is on. An identity rather than an index for
+        // the same reason the selection is: editing the note may move it.
+        errasynth::NoteId inspectorId_ {};
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PianoRollPage)
     };
@@ -313,6 +565,52 @@ namespace osui
         grid_ = std::make_unique<Grid> (*this, proc_);
         viewport_.setViewedComponent (grid_.get(), false);
         addAndMakeVisible (viewport_);
+        addAndMakeVisible (ruler_);
+
+        // The inspector reads and writes through three hooks, so it never learns
+        // what a NotePattern is - which is why it can be a standalone component
+        // at all. `write` removes and re-places because the identity is the
+        // (start, pitch) pair, and both of those are editable here.
+        addChildComponent (inspector_);
+        inspector_.read = [this] () -> roll::NoteInspector::Target
+        {
+            roll::NoteInspector::Target t;
+            auto& pat = proc_.notePattern();
+            const int at = pat.indexOf (inspectorId_);
+            if (at < 0)
+                return t;                          // valid stays false: the box closes
+            t.start    = pat.notes[at].start;
+            t.pitch    = pat.notes[at].pitch;
+            t.length   = pat.notes[at].length;
+            t.velocity = pat.notes[at].velocity;
+            t.valid    = true;
+            return t;
+        };
+        inspector_.write = [this] (const roll::NoteInspector::Target& t)
+        {
+            auto& pat = proc_.notePattern();
+            const int at = pat.indexOf (inspectorId_);
+            if (at < 0)
+                return;
+            errasynth::Note n = pat.notes[at];
+            n.start    = t.start;
+            n.pitch    = t.pitch;
+            n.length   = t.length;
+            n.velocity = t.velocity;
+            pat.removeId (inspectorId_);
+            if (pat.place (n))
+                inspectorId_ = errasynth::idOf (n);
+            pushEdit();
+            syncInspector();
+        };
+        inspector_.erase = [this]
+        {
+            proc_.notePattern().removeId (inspectorId_);
+            inspectorId_ = {};
+            closeInspector();
+            pushEdit();
+        };
+        inspector_.close = [this] { closeInspector(); };
 
         for (auto* b : { &len8_, &len16_, &len32_, &sw0_, &sw25_, &sw50_, &sw75_,
                          &clear_, &play_, &set_ })
@@ -384,6 +682,8 @@ namespace osui
             dress (*b, false);
         updateButtons();
         sheet_.repaint();          // the sheet is drawn from the same skin colours
+        ruler_.repaint();
+        inspector_.repaint();
         repaint();
     }
 
@@ -406,6 +706,8 @@ namespace osui
 
         auto bar = r.removeFromTop (kBarH);
         r.removeFromTop (osui::metrics::kGapRow);
+        ruler_.setBounds (r.removeFromTop (kRulerH));
+        r.removeFromTop (2);
         viewport_.setBounds (r);
         applyCellWidth();
 
@@ -468,12 +770,151 @@ namespace osui
     //  rather than as a four-bar loop. Growing the steps to fill the width is
     //  also the one fix that does not touch a layout constant - the plan's §3.2
     //  rule, and the reason kMinCellW is a floor rather than kCellW a value.
+    //
+    //  Until the user zooms, that is. A zoom sets manualCellW_ and this stands
+    //  down: a width the user chose loses to nothing, least of all to the very
+    //  resize that happened to follow it.
     inline void PianoRollPage::applyCellWidth()
     {
-        const int steps = juce::jmax (1, proc_.notePattern().clampedLength());
-        const int avail = juce::jmax (kMinCellW * steps,
-                                      viewport_.getMaximumVisibleWidth() - kKeysW);
-        grid_->setCellWidth (avail / steps);
+        const auto& pat = proc_.notePattern();
+        const int steps = juce::jmax (1, (pat.clampedLength()
+                            + errasynth::NotePattern::kTicksPerStep - 1)
+                            / errasynth::NotePattern::kTicksPerStep);
+
+        if (manualCellW_ > 0)
+            grid_->setCellWidth (manualCellW_);
+        else
+        {
+            const int avail = juce::jmax (kMinCellW * steps,
+                                          viewport_.getMaximumVisibleWidth() - kKeysW);
+            grid_->setCellWidth (avail / steps);
+        }
+
+        if (manualRowH_ > 0)
+            grid_->setRowHeight (manualRowH_);
+        else
+            grid_->setRowHeight (kRowH);
+
+        refreshRuler();
+    }
+
+    inline void PianoRollPage::rulerScrolled()
+    {
+        refreshRuler();
+    }
+
+    // One call that keeps the ruler and the grid one number apart. Every path
+    // that changes anything the ruler draws ends here, which is why the bar
+    // numbers cannot slide out from under the notes they label.
+    inline void PianoRollPage::refreshRuler()
+    {
+        ruler_.setMetrics (kKeysW, grid_->cellWidth(),
+                           errasynth::NotePattern::kTicksPerStep,
+                           proc_.notePattern().clampedLength(),
+                           errasynth::NotePattern::kBeatsPerBar,
+                           viewport_.getViewPositionX());
+    }
+
+    // One notch of Ctrl+wheel, anchored on the pointer: the tick under the hand
+    // before the zoom is the tick under it after, which is what stops the grid
+    // from sliding away under the note being reached for.
+    inline void PianoRollPage::zoomCellWidth (int direction, int anchorX)
+    {
+        const double tick = (double) (anchorX - kKeysW)
+                          * (double) errasynth::NotePattern::kTicksPerStep
+                          / (double) juce::jmax (1, grid_->cellWidth());
+
+        manualCellW_ = juce::jlimit (kMinCellW, kMaxCellW, grid_->cellWidth() + direction * 2);
+        grid_->setCellWidth (manualCellW_);
+        refreshRuler();
+
+        const int newX = kKeysW + juce::roundToInt (tick * (double) manualCellW_
+                          / (double) errasynth::NotePattern::kTicksPerStep);
+        const juce::Point<int> view = viewport_.getViewPosition();
+        viewport_.setViewPosition (juce::jmax (0, view.x + (newX - anchorX)), view.y);
+    }
+
+    inline void PianoRollPage::zoomRowHeight (int direction, int anchorY)
+    {
+        const int pitch = kHighestPitch - anchorY / juce::jmax (1, grid_->rowHeight());
+
+        manualRowH_ = juce::jlimit (kMinRowH, kMaxRowH, grid_->rowHeight() + direction * 2);
+        grid_->setRowHeight (manualRowH_);
+        refreshRuler();
+
+        const int newY = (kHighestPitch - pitch) * manualRowH_;
+        const juce::Point<int> view = viewport_.getViewPosition();
+        viewport_.setViewPosition (view.x, juce::jmax (0, view.y + (newY - anchorY)));
+    }
+
+    // The note inspector. Anchored on the note, clamped to the page, and pushed
+    // to the note's right so it does not sit on the thing it describes.
+    inline void PianoRollPage::openInspectorFor (const errasynth::NoteId& id)
+    {
+        auto& pat = proc_.notePattern();
+        const int at = pat.indexOf (id);
+        if (at < 0)
+            return;
+        inspectorId_ = id;
+
+        inspector_.setTarget (inspector_.read());
+        inspector_.setVisible (true);
+        inspector_.toFront (false);
+
+        const juce::Rectangle<int> nr = grid_->rectOf (pat.notes[at]);
+        const juce::Point<int> view = viewport_.getViewPosition();
+        juce::Point<int> p = viewport_.getPosition() + nr.getTopLeft() - view;
+        p.x += nr.getWidth() + 6;
+
+        p.x = juce::jlimit (0, juce::jmax (0, getWidth()  - roll::NoteInspector::kW), p.x);
+        p.y = juce::jlimit (0, juce::jmax (0, getHeight() - roll::NoteInspector::kH), p.y);
+        inspector_.setBounds (p.x, p.y, roll::NoteInspector::kW, roll::NoteInspector::kH);
+        inspector_.repaint();
+    }
+
+    inline void PianoRollPage::closeInspector()
+    {
+        if (inspector_.isVisible())
+            inspector_.setVisible (false);
+    }
+
+    // Re-reads the note the box is on. A note that is gone closes the box
+    // rather than showing "no note": an editor that keeps a panel open on
+    // nothing is an editor that has lost track.
+    inline void PianoRollPage::syncInspector()
+    {
+        if (! inspector_.isVisible())
+            return;
+        const auto t = inspector_.read();
+        if (! t.valid)
+        {
+            closeInspector();
+            return;
+        }
+        inspector_.setTarget (t);
+    }
+
+    // The scale row's one action. It guesses, says what it guessed in the hint
+    // line, and turns the scale on - which is the whole of what "detect" should
+    // do: a guess the user has to go and find is a guess they will not trust.
+    inline void PianoRollPage::detectScaleFromPattern()
+    {
+        const auto g = roll::detectScale (proc_.notePattern());
+        if (! g.found)
+        {
+            hint_.setText ("too few notes to guess a key", juce::dontSendNotification);
+            return;
+        }
+
+        auto& s = UiSettings::get();
+        s.setRollScaleRoot (g.root);
+        s.setRollScaleType (g.type);
+
+        hint_.setText ("sounds like " + scaleRootName (g.root) + " "
+                                       + scaleTypeName (g.type),
+                       juce::dontSendNotification);
+        updateReadout();
+        repaint();
     }
 
     inline void PianoRollPage::followPlayhead (int x)
@@ -500,7 +941,8 @@ namespace osui
 
     inline void PianoRollPage::setPatternLength (int steps)
     {
-        proc_.notePattern().length = juce::jlimit (1, errasynth::NotePattern::kMaxSteps, steps);
+        proc_.notePattern().length = juce::jlimit (1, errasynth::NotePattern::kMaxTicks,
+                                                   steps * errasynth::NotePattern::kTicksPerStep);
         proc_.notePattern().normalise();      // notes past a shorter end are dropped
         pushEdit();
     }
@@ -551,20 +993,32 @@ namespace osui
     inline void PianoRollPage::updateReadout()
     {
         const auto& pat = proc_.notePattern();
-        juce::String s;
-        s << pat.count << (pat.count == 1 ? " note" : " notes")
-          << "  |  " << pat.clampedLength() << " steps"
-          << "  |  swing " << juce::String (juce::roundToInt (pat.clampedSwing() * 100.0f)) << "%";
+        const auto& s = UiSettings::get();
+
+        juce::String text;
+        text << pat.count << (pat.count == 1 ? " note" : " notes")
+             << "  |  " << (pat.clampedLength() / errasynth::NotePattern::kTicksPerBar)
+             << '.' << ((pat.clampedLength() % errasynth::NotePattern::kTicksPerBar)
+                        / errasynth::NotePattern::kPpq)
+             << " bar.beat"
+             << "  |  swing " << juce::String (juce::roundToInt (pat.clampedSwing() * 100.0f)) << "%"
+             << "  |  snap " << snapName (s.rollSnap());
+
+        if (s.rollScaleType() > 0)
+            text << "  |  " << scaleRootName (s.rollScaleRoot()) << " "
+                            << scaleTypeName (s.rollScaleType());
+        if (s.rollChord() > 0)
+            text << "  |  stamp " << chordName (s.rollChord());
 
         if (proc_.hostClockAvailable())
-            s << "  |  host clock";
+            text << "  |  host clock";
         else
-            s << "  |  internal " << juce::String (proc_.internalBpm(), 0) << " bpm";
+            text << "  |  internal " << juce::String (proc_.internalBpm(), 0) << " bpm";
 
-        readout_.setText (s, juce::dontSendNotification);
+        readout_.setText (text, juce::dontSendNotification);
         hint_.setText (pat.count == 0
-                           ? "click a cell to place a note, drag to paint, drag a note's right edge to lengthen it"
-                           : "drag the MIDI chip into a DAW, or click it to write the file",
+                           ? "click places, drag paints, right-drag selects a band, double-click opens a note"
+                           : "shift+drag clones a note, a note's right edge resizes, ctrl+wheel zooms",
                        juce::dontSendNotification);
     }
 
@@ -578,6 +1032,7 @@ namespace osui
             grid_->refresh();
             updateButtons();
             updateReadout();
+            syncInspector();       // the note it is on may have moved or gone
         }
 
         if (proc_.transportPlaying())
@@ -639,10 +1094,40 @@ namespace osui
 
     inline juce::String PianoRollPage::noteName (int pitch)
     {
-        static const char* names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-        juce::String s (names[pitch % 12 < 0 ? 0 : pitch % 12]);
-        s << (pitch / 12 - 1);                 // MIDI 60 = C4
-        return s;
+        return roll::noteNameOf (pitch);
+    }
+
+    // The names the settings sheet shows. Each is a straight lookup so the sheet
+    // and the code that acts on the value cannot disagree about what an index
+    // means - one table per setting, written once, read by both.
+    inline juce::String PianoRollPage::snapName (int v)
+    {
+        switch (v)
+        {
+            case 1:  return "1/2 step";
+            case 2:  return "1/3 step";
+            case 3:  return "1/4 step";
+            case 4:  return "1/6 step";
+            case 5:  return "off";
+            default: return "1 step";
+        }
+    }
+
+    inline juce::String PianoRollPage::scaleRootName (int v)
+    {
+        return roll::kPitchNames[juce::jlimit (0, 11, v)];
+    }
+
+    inline juce::String PianoRollPage::scaleTypeName (int v)
+    {
+        return v <= 0 || v >= roll::kScaleCount ? juce::String ("off")
+                                                : juce::String (roll::kScaleTypes[v].name);
+    }
+
+    inline juce::String PianoRollPage::chordName (int v)
+    {
+        return v <= 0 || v >= roll::kChordCount ? juce::String ("off")
+                                                : juce::String (roll::kChordTypes[v].name);
     }
 
     inline void PianoRollPage::showSettings (bool on)
@@ -670,25 +1155,35 @@ namespace osui
     inline void PianoRollPage::Grid::refresh()
     {
         const auto& pat = proc_.notePattern();
-        const int w = kKeysW + juce::jmax (1, pat.clampedLength()) * cellW_;
-        const int h = (kHighestPitch - kLowestPitch + 1) * kRowH;
+        const int steps = juce::jmax (1, (pat.clampedLength()
+                              + errasynth::NotePattern::kTicksPerStep - 1)
+                              / errasynth::NotePattern::kTicksPerStep);
+        const int w = kKeysW + steps * cellW_;
+        const int h = (kHighestPitch - kLowestPitch + 1) * rowH_;
         if (getWidth() != w || getHeight() != h)
             setSize (w, h);
         repaint();
     }
 
-    inline int PianoRollPage::Grid::playheadX() const
+    // The playhead, in ticks: one conversion from the host's ppq, then the grid
+    // draws it wherever a tick lands. It is a tick rather than a step for the
+    // same reason everything else is - a playhead that could only stand on the
+    // lines would be a lie at any zoom fine enough to see the difference.
+    inline int PianoRollPage::Grid::playheadTick() const
     {
         const auto& pat = proc_.notePattern();
         const double patLen = pat.patternLengthPpq();
         if (patLen <= 0.0)
-            return kKeysW;
+            return 0;
         double pos = std::fmod (proc_.sequencerPpq(), patLen);
         if (pos < 0.0)
             pos += patLen;
-        const double stepF = pos / errasynth::NotePattern::stepPpq();
-        return kKeysW + juce::jlimit (0, juce::jmax (1, pat.clampedLength()) * cellW_,
-                                      (int) std::lround (stepF * cellW_));
+        return errasynth::NotePattern::ppqToTicks (pos);
+    }
+
+    inline int PianoRollPage::Grid::playheadX() const
+    {
+        return xForTick ((double) playheadTick());
     }
 
     inline void PianoRollPage::Grid::paint (juce::Graphics& g)
@@ -696,6 +1191,7 @@ namespace osui
         paintGrid (g);
         paintKeys (g);
         paintNotes (g);
+        paintMarquee (g);
 
         // The playhead, over everything, only while something is running.
         if (proc_.transportPlaying())
@@ -709,10 +1205,39 @@ namespace osui
     inline void PianoRollPage::Grid::paintGrid (juce::Graphics& g)
     {
         const auto& pat = proc_.notePattern();
-        const int steps = pat.clampedLength();
+        const int steps = juce::jmax (1, (pat.clampedLength()
+                              + errasynth::NotePattern::kTicksPerStep - 1)
+                              / errasynth::NotePattern::kTicksPerStep);
+        const int gridW = steps * cellW_;
+        const int rowH  = juce::jmax (1, rowH_);
         const float gain = PianoRollPage::contrastGain();
 
         g.fillAll (kPlotBg);
+
+        // Scale shading goes in first, under everything else: the rows the
+        // scale does not claim go dark, so a melody that stays in key reads as
+        // a path rather than as a grid. The root's own rows get a wash of the
+        // LFO accent, which is how the octave is found without reading a label.
+        const int scaleType = UiSettings::get().rollScaleType();
+        if (scaleType > 0 && scaleType < roll::kScaleCount)
+        {
+            const int root = UiSettings::get().rollScaleRoot();
+            const bool shades = roll::kScaleTypes[scaleType].mask != 0xFFFu;
+            for (int pitch = kLowestPitch; pitch <= kHighestPitch; ++pitch)
+            {
+                const int y = yForPitch (pitch);
+                if (shades && ! roll::pitchInScale (pitch, root, scaleType))
+                {
+                    g.setColour (juce::Colours::black.withAlpha (juce::jmin (0.4f, 0.16f * gain)));
+                    g.fillRect (kKeysW, y, gridW, rowH);
+                }
+                else if (pitch % 12 == root)
+                {
+                    g.setColour (kAccentLfo.base.withAlpha (juce::jmin (0.4f, 0.09f * gain)));
+                    g.fillRect (kKeysW, y, gridW, rowH);
+                }
+            }
+        }
 
         // Black-key rows are shaded, which is the whole of what makes a grid of
         // squares read as a keyboard. Derived from the pitch, not from a table
@@ -730,19 +1255,15 @@ namespace osui
             {
                 if (black[pitch % 12] == inverted)
                     continue;
-                const int y = (kHighestPitch - pitch) * kRowH;
                 g.setColour (juce::Colours::black.withAlpha (juce::jmin (0.4f, 0.10f * gain)));
-                g.fillRect (kKeysW, y, steps * cellW_, kRowH);
+                g.fillRect (kKeysW, yForPitch (pitch), gridW, rowH);
             }
         }
 
         // Row lines.
         g.setColour (kBody.withAlpha (juce::jmin (0.5f, 0.18f * gain)));
         for (int pitch = kLowestPitch; pitch <= kHighestPitch + 1; ++pitch)
-        {
-            const int y = (kHighestPitch - pitch) * kRowH;
-            g.fillRect (kKeysW, y, steps * cellW_, 1);
-        }
+            g.fillRect (kKeysW, yForPitch (pitch), gridW, 1);
 
         // Column lines: every step faint, every beat (four steps) solid, so the
         // bar structure is visible without counting. Turning the two weights off
@@ -769,11 +1290,11 @@ namespace osui
 
         for (int pitch = kLowestPitch; pitch <= kHighestPitch; ++pitch)
         {
-            const int y = (kHighestPitch - pitch) * kRowH;
+            const int y = yForPitch (pitch);
             const bool isBlack = black[pitch % 12];
 
             g.setColour (isBlack ? kKeyBlack : kKeyWhite);
-            g.fillRect (2, y + 1, kKeysW - 4, kRowH - 2);
+            g.fillRect (2, y + 1, kKeysW - 4, juce::jmax (2, rowH_ - 2));
 
             // FL's four modes: none, the root of each octave, every key, or the
             // white ones. Roots is the default because one letter per octave is
@@ -787,7 +1308,7 @@ namespace osui
                 g.setColour (isBlack ? kKeyLabel : juce::Colours::black.withAlpha (0.7f));
                 g.setFont (osui::valueFont (9.0f));
                 g.drawText (PianoRollPage::noteName (pitch),
-                            juce::Rectangle<int> (4, y, kKeysW - 8, kRowH),
+                            juce::Rectangle<int> (4, y, kKeysW - 8, rowH_),
                             juce::Justification::centredRight, false);
             }
         }
@@ -841,7 +1362,15 @@ namespace osui
                             juce::Justification::centredLeft, false);
             }
 
-            if (ph >= 0 && (float) ph >= r.getX() && (float) ph < r.getRight())
+            // Selected first, sounding second: both draw an outline, and the one
+            // that means "this is what the next keystroke hits" is the one that
+            // has to win.
+            if (isSelected (errasynth::idOf (n)))
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.5f));
+                g.drawRoundedRectangle (r.expanded (0.5f), corner, 1.0f);
+            }
+            else if (ph >= 0 && (float) ph >= r.getX() && (float) ph < r.getRight())
             {
                 g.setColour (juce::Colours::white.withAlpha (0.85f));
                 g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.0f);
@@ -849,9 +1378,28 @@ namespace osui
         }
     }
 
+    inline void PianoRollPage::Grid::paintMarquee (juce::Graphics& g)
+    {
+        if (marquee_.isEmpty())
+            return;
+        // The band is drawn here rather than by a separate overlay component
+        // because it only exists for the length of one drag, and a component
+        // that lives for one drag is a component that has to be kept in step
+        // with a grid that repaints under it.
+        g.setColour (kAccentLfo.base.withAlpha (0.10f));
+        g.fillRect (marquee_);
+        g.setColour (kAccentLfo.base.withAlpha (0.65f));
+        g.drawRect (marquee_.toFloat(), 1.0f);
+    }
+
     inline void PianoRollPage::Grid::mouseDown (const juce::MouseEvent& e)
     {
-        // Pan first, before anything reads a cell: FL pans on the middle button
+        // The shortcuts live here, so a click arms them - and a click anywhere
+        // else in the page means the inspector's business is done.
+        grabKeyboardFocus();
+        owner_.closeInspector();
+
+        // Pan first, before anything reads a note: FL pans on the middle button
         // and on Shift+right-drag, and neither should be able to place a note by
         // accident.
         if (e.mods.isMiddleButtonDown()
@@ -869,26 +1417,46 @@ namespace osui
         if (e.x < kKeysW)
         {
             auditionPitch_ = juce::jlimit (kLowestPitch, kHighestPitch,
-                                           kHighestPitch - (e.y / kRowH));
+                                           kHighestPitch - (e.y / juce::jmax (1, rowH_)));
             drag_ = Drag::audition;
             audition (auditionPitch_, true);
             return;
         }
 
-        int step = 0, pitch = 0;
-        if (! cellAt (e.getPosition(), step, pitch))
-        {
-            drag_ = Drag::none;
-            return;
-        }
-
         auto& pat = proc_.notePattern();
-        const int at = pat.indexOf (step, pitch);
+        const int at = noteAt (e.getPosition());
 
         if (at >= 0)
         {
             const auto r = noteRect (pat.notes[at]);
             const int grip = juce::jmax (5, cellW_ / 4);
+
+            // Right-click deletes. On a selection it deletes the whole selection,
+            // which is what makes "band, right-click" a way of clearing a bar
+            // rather than a way of deleting one note out of it.
+            if (e.mods.isPopupMenu())
+            {
+                if (isSelected (errasynth::idOf (pat.notes[at])) && selectedCount() > 1)
+                    eraseSelection();
+                else
+                {
+                    pat.removeId (errasynth::idOf (pat.notes[at]));
+                    owner_.pushEdit();
+                }
+                drag_ = Drag::none;
+                repaint();
+                return;
+            }
+
+            // Ctrl adds to the selection and starts nothing: a toggle, not a
+            // gesture, so the band that follows a Ctrl press adds too.
+            if (e.mods.isCtrlDown())
+            {
+                toggleSelected (errasynth::idOf (pat.notes[at]));
+                drag_ = Drag::none;
+                repaint();
+                return;
+            }
 
             // Shift+drag on the body of a note copies it: the copy follows the
             // pointer and the original stays put, which is how a phrase gets
@@ -897,47 +1465,71 @@ namespace osui
             // lengthened - which is the one thing the clone would shadow.
             if (e.mods.isShiftDown() && e.x < r.getRight() - grip)
             {
-                cloneStep_ = -1;             // nothing is placed yet; the drag is
+                cloneStart_ = -1;            // nothing is placed yet; the drag is
                 clonePitch_ = -1;
-                cloneVel_ = pat.notes[at].velocity;
-                cloneLen_ = pat.notes[at].length;
+                cloneVel_   = pat.notes[at].velocity;
+                cloneLen_   = pat.notes[at].length;
                 drag_ = Drag::clone;
                 return;
             }
 
-            // The right-hand fifth of a note is its length grip; anywhere else
-            // is the body, and a click on the body removes the note.
+            // The right-hand fifth of a note is its length grip.
             if (e.x >= r.getRight() - grip)
             {
+                // A single note resizes; a selection of them moves, because
+                // resizing a chord by its top note's grip would stretch every
+                // voice by a different amount and the result is not a chord.
+                if (isSelected (errasynth::idOf (pat.notes[at])) && selectedCount() > 1)
+                {
+                    beginMove (at, e);
+                    repaint();
+                    return;
+                }
                 drag_ = Drag::resize;
                 dragIndex_ = at;
+                repaint();
                 return;
             }
-            pat.removeAt (step, pitch);
-            drag_ = Drag::erase;
-            owner_.pushEdit();
+
+            beginMove (at, e);
+            repaint();
             return;
         }
 
-        // Right-click on empty space does nothing; left places a note.
-        if (e.mods.isPopupMenu())
+        // ---- empty space ----------------------------------------------------
+        //  A right-drag selects a rectangle. So does Ctrl+left-drag, which adds
+        //  to what is already selected rather than replacing it - the two routes
+        //  to the same band, for the hand that is already holding a button and
+        //  the hand that is not.
+        if (e.mods.isPopupMenu() || e.mods.isCtrlDown())
         {
-            drag_ = Drag::none;
+            drag_ = Drag::marquee;
+            marquee_ = juce::Rectangle<int> (e.getPosition(), e.getPosition());
+            marqueeBase_ = e.mods.isCtrlDown() ? selection_
+                                               : std::vector<errasynth::NoteId>();
             return;
         }
 
-        errasynth::Note n;
-        n.step = step;
-        n.pitch = pitch;
-        n.velocity = 0.8f;
-        n.length = 1;
-        pat.place (n);
-        // Shift draws the length in the same gesture (FL's Shift+draw); a plain
-        // left press starts a paint stroke instead.
-        drag_ = e.mods.isShiftDown() ? Drag::draw : Drag::paint;
-        drawStep_ = step;
-        drawPitch_ = pitch;
+        // Left places a note, honouring the chord stamp and the scale, and
+        // starts a paint stroke. A click that placed something selects it, so
+        // the keystrokes that follow act on what the hand just put down.
+        clearSelection();
+        const int start = snapTick (tickAtX (e.x));
+        const int pitch = snapPitch (pitchAtY (e.y));
+        placeNoteOrChord (start, pitch, errasynth::NotePattern::kDefaultNoteTicks, 0.8f);
+
+        const int placed = pat.indexOf (start, pitch);
+        if (placed >= 0)
+            selectOnly (errasynth::idOf (pat.notes[placed]));
+
+        // Shift draws the length in the same gesture (FL's Shift+draw), but only
+        // when a single note went down: there is no length to drag out of a
+        // chord stamp, whose notes already know how long they are.
+        drag_ = (e.mods.isShiftDown() && placed >= 0) ? Drag::draw : Drag::paint;
+        drawStart_ = placed >= 0 ? start : -1;
+        drawPitch_ = placed >= 0 ? pitch : -1;
         owner_.pushEdit();
+        repaint();
     }
 
     inline void PianoRollPage::Grid::mouseDrag (const juce::MouseEvent& e)
@@ -949,7 +1541,7 @@ namespace osui
         if (drag_ == Drag::audition)
         {
             const int p = juce::jlimit (kLowestPitch, kHighestPitch,
-                                        kHighestPitch - (e.y / kRowH));
+                                        kHighestPitch - (e.y / juce::jmax (1, rowH_)));
             if (p != auditionPitch_)
             {
                 audition (auditionPitch_, false);
@@ -967,18 +1559,31 @@ namespace osui
             return;
         }
 
-        // Shift+draw: the note placed at mouse-down grows to the cell under the
-        // pointer. Tracked by cell, so it survives the list re-sorting.
-        if (drag_ == Drag::draw)
+        if (drag_ == Drag::marquee)
         {
-            int step = 0, pitch = 0;
-            if (! cellAt (e.getPosition(), step, pitch))
-                return;
-            const int at = pat.indexOf (drawStep_, drawPitch_);
+            marquee_ = juce::Rectangle<int> (e.getMouseDownPosition(), e.getPosition());
+            applyMarquee();
+            repaint();
+            return;
+        }
+
+        if (drag_ == Drag::move)
+        {
+            applyMove (e);
+            owner_.syncInspector();
+            repaint();
+            return;
+        }
+
+        // Shift+draw: the note placed at mouse-down grows to the tick under the
+        // pointer. Tracked by identity, so it survives the list re-packing.
+        if (drag_ == Drag::draw && drawStart_ >= 0)
+        {
+            const int at = pat.indexOf (drawStart_, drawPitch_);
             if (at >= 0)
             {
-                pat.notes[at].length = juce::jlimit (1, errasynth::NotePattern::kMaxSteps,
-                                                     step - drawStep_ + 1);
+                const int len = juce::jmax (1, snapTick (tickAtX (e.x)) - drawStart_);
+                pat.setLength (at, len);
                 owner_.pushEdit();
             }
             return;
@@ -989,21 +1594,20 @@ namespace osui
         // dragging it over a note replaces that note, exactly as painting does.
         if (drag_ == Drag::clone)
         {
-            int step = 0, pitch = 0;
-            if (! cellAt (e.getPosition(), step, pitch))
+            const int start = snapTick (tickAtX (e.x));
+            const int pitch = snapPitch (pitchAtY (e.y));
+            if (start == cloneStart_ && pitch == clonePitch_)
                 return;
-            if (step == cloneStep_ && pitch == clonePitch_)
-                return;
-            if (cloneStep_ >= 0)
-                pat.removeAt (cloneStep_, clonePitch_);
+            if (cloneStart_ >= 0)
+                pat.removeAt (cloneStart_, clonePitch_);
             errasynth::Note n;
-            n.step = step;
-            n.pitch = pitch;
+            n.start    = start;
+            n.pitch    = pitch;
             n.velocity = cloneVel_;
-            n.length = cloneLen_;
+            n.length   = cloneLen_;
             if (pat.place (n))
             {
-                cloneStep_ = step;
+                cloneStart_ = start;
                 clonePitch_ = pitch;
             }
             owner_.pushEdit();
@@ -1012,41 +1616,39 @@ namespace osui
 
         if (drag_ == Drag::resize && dragIndex_ >= 0 && dragIndex_ < pat.count)
         {
-            int step = 0, pitch = 0;
-            if (cellAt (e.getPosition(), step, pitch))
-                pat.notes[dragIndex_].length = juce::jlimit (1, errasynth::NotePattern::kMaxSteps,
-                                                             step - pat.notes[dragIndex_].step + 1);
+            const int len = juce::jmax (1, snapTick (tickAtX (e.x)) - pat.notes[dragIndex_].start);
+            pat.setLength (dragIndex_, len);
             owner_.pushEdit();
+            owner_.syncInspector();
             return;
         }
 
         if (drag_ != Drag::paint && drag_ != Drag::erase)
             return;
 
-        int step = 0, pitch = 0;
-        if (! cellAt (e.getPosition(), step, pitch))
+        const int pitch = pitchAtY (e.y);
+        if (pitch < kLowestPitch || pitch > kHighestPitch)
             return;
 
-        const int at = pat.indexOf (step, pitch);
+        const int start = snapTick (tickAtX (e.x));
+        if (start < 0 || start >= pat.clampedLength())
+            return;
+
+        const int at = pat.indexOf (start, pitch);
 
         if (drag_ == Drag::paint && at < 0)
         {
-            errasynth::Note n;
-            n.step = step;
-            n.pitch = pitch;
-            n.velocity = 0.8f;
-            n.length = 1;
-            if (pat.place (n))
+            if (placeNoteOrChord (start, pitch, errasynth::NotePattern::kDefaultNoteTicks, 0.8f) > 0)
                 owner_.pushEdit();
         }
         else if (drag_ == Drag::erase && at >= 0)
         {
-            pat.removeAt (step, pitch);
+            pat.removeAt (start, pitch);
             owner_.pushEdit();
         }
     }
 
-    inline void PianoRollPage::Grid::mouseUp (const juce::MouseEvent&)
+    inline void PianoRollPage::Grid::mouseUp (const juce::MouseEvent& e)
     {
         // Whatever the gutter was holding is released here - including the case
         // where the drag ended outside the component, which JUCE still routes
@@ -1056,10 +1658,23 @@ namespace osui
             audition (auditionPitch_, false);
             auditionPitch_ = -1;
         }
+
+        // A band that never became one is a right-click on empty space, and
+        // that deselects: the undo of the gesture that selects, and the only
+        // way back to nothing that does not involve the keyboard.
+        if (drag_ == Drag::marquee
+            && e.getDistanceFromDragStart() < 4
+            && marqueeBase_.empty())
+            clearSelection();
+
         drag_ = Drag::none;
         dragIndex_ = -1;
-        cloneStep_ = clonePitch_ = -1;
-        drawStep_  = drawPitch_  = -1;
+        cloneStart_ = clonePitch_ = -1;
+        drawStart_  = drawPitch_  = -1;
+        moveOrigin_.clear();
+        marqueeBase_.clear();
+        marquee_ = {};
+        repaint();
     }
 
     inline void PianoRollPage::Grid::mouseWheelMove (const juce::MouseEvent& e,
@@ -1070,19 +1685,29 @@ namespace osui
         // set a per-note number without a second lane in the layout.
         if (e.mods.isAltDown())
         {
-            int step = 0, pitch = 0;
             auto& pat = proc_.notePattern();
-            if (cellAt (e.getPosition(), step, pitch))
+            const int at = noteAt (e.getPosition());
+            if (at >= 0)
             {
-                const int at = pat.indexOf (step, pitch);
-                if (at >= 0)
-                {
-                    const float d = wheel.deltaY > 0.0f ? 0.05f : -0.05f;
-                    pat.notes[at].velocity = juce::jlimit (0.0f, 1.0f, pat.notes[at].velocity + d);
-                    owner_.pushEdit();
-                    return;
-                }
+                const float d = wheel.deltaY > 0.0f ? 0.05f : -0.05f;
+                pat.notes[at].velocity = juce::jlimit (0.0f, 1.0f, pat.notes[at].velocity + d);
+                owner_.pushEdit();
+                owner_.syncInspector();
+                return;
             }
+        }
+
+        // Ctrl zooms - the step width, or the row height when Shift is held
+        // too. The zoom is anchored on the pointer, which is the whole reason
+        // the page needs the grid's tick maths rather than doing its own.
+        if (e.mods.isCtrlDown())
+        {
+            const int d = wheel.deltaY > 0.0f ? 1 : -1;
+            if (e.mods.isShiftDown())
+                owner_.zoomRowHeight (d, e.y);
+            else
+                owner_.zoomCellWidth (d, e.x);
+            return;
         }
 
         // Everything else is the viewport's scroll. The base class hands an
@@ -1090,6 +1715,99 @@ namespace osui
         // is exactly that - so this is the documented route rather than a way of
         // swallowing the event.
         juce::Component::mouseWheelMove (e, wheel);
+    }
+
+    inline void PianoRollPage::Grid::mouseDoubleClick (const juce::MouseEvent& e)
+    {
+        if (e.x < kKeysW)
+            return;
+
+        // On a note: the inspector. That is the whole of what a double-click is
+        // for - the four numbers a note has, editable, without a permanent lane
+        // for a thing most notes never need touched.
+        const int at = noteAt (e.getPosition());
+        if (at >= 0)
+        {
+            owner_.openInspectorFor (errasynth::idOf (proc_.notePattern().notes[at]));
+            return;
+        }
+
+        // On empty space, the first press of the double-click has already
+        // placed a note (mouseDown ran before this did), so this half only
+        // opens the box on it - which reads as one gesture, not two.
+        const int start = snapTick (tickAtX (e.x));
+        const int pitch = snapPitch (pitchAtY (e.y));
+        const int placed = proc_.notePattern().indexOf (start, pitch);
+        if (placed >= 0)
+            owner_.openInspectorFor (errasynth::idOf (proc_.notePattern().notes[placed]));
+    }
+
+    // The keyboard. Everything here needs the grid to hold focus, and it grabs
+    // it on any click - which is the whole of the plumbing, and the reason a
+    // plugin can have shortcuts at all: a host only hands keys on when the
+    // plugin's window is the one under the pointer.
+    bool PianoRollPage::Grid::keyPressed (const juce::KeyPress& k)
+    {
+        const auto mods = k.getModifiers();
+        const bool cmd  = mods.isCommandDown();   // Ctrl here, Cmd where it is Cmd
+
+        if (k.isKeyCode (juce::KeyPress::deleteKey) || k.isKeyCode (juce::KeyPress::backspaceKey))
+        {
+            if (selectedCount() == 0)
+                return false;
+            eraseSelection();
+            owner_.syncInspector();
+            return true;
+        }
+
+        if (k.isKeyCode (juce::KeyPress::escapeKey))
+        {
+            clearSelection();
+            owner_.closeInspector();
+            repaint();
+            return true;
+        }
+
+        if (cmd && k.isKeyCode ('a')) { selectAll(); repaint(); return true; }
+        if (cmd && k.isKeyCode ('c')) { copySelection (false); return true; }
+        if (cmd && k.isKeyCode ('x')) { copySelection (true);  return true; }
+        if (cmd && k.isKeyCode ('v'))
+        {
+            const int before = proc_.notePattern().count;
+            pasteClipboard (pasteTickUnderMouse());
+            return proc_.notePattern().count != before;
+        }
+        // Ctrl+D duplicates; Ctrl+B is FL's key for the same thing, and both
+        // are bound because which of the two a hand reaches for is a habit.
+        if (cmd && (k.isKeyCode ('d') || k.isKeyCode ('b')))
+        {
+            const int before = proc_.notePattern().count;
+            duplicateSelection();
+            return proc_.notePattern().count != before;
+        }
+
+        // The arrows nudge: one snap unit across, one semitone up or down, an
+        // octave with Shift. This is the gesture the tick model exists for - a
+        // nudge no whole-step grid could express, and the one edit that turns
+        // "the note is nearly right" into "the note is right".
+        if (k.isKeyCode (juce::KeyPress::leftKey)  || k.isKeyCode (juce::KeyPress::rightKey)
+            || k.isKeyCode (juce::KeyPress::upKey) || k.isKeyCode (juce::KeyPress::downKey))
+        {
+            if (selectedCount() == 0)
+                return false;                      // nothing held: let the view scroll
+            const int unit = juce::jmax (1, snapUnit());
+            const int dt = k.isKeyCode (juce::KeyPress::leftKey)  ? -unit
+                         : k.isKeyCode (juce::KeyPress::rightKey) ?  unit : 0;
+            const int dp = k.isKeyCode (juce::KeyPress::upKey)
+                             ? (mods.isShiftDown() ?  12 :  1)
+                         : k.isKeyCode (juce::KeyPress::downKey)
+                             ? (mods.isShiftDown() ? -12 : -1) : 0;
+            nudgeSelection (dt, dp);
+            owner_.syncInspector();
+            return true;
+        }
+
+        return false;
     }
 
     inline void PianoRollPage::Grid::mouseMove (const juce::MouseEvent& e)
@@ -1104,19 +1822,234 @@ namespace osui
         }
         else
         {
-            int step = 0, pitch = 0;
-            const auto& pat = proc_.notePattern();
-            if (cellAt (e.getPosition(), step, pitch))
-            {
-                const int at = pat.indexOf (step, pitch);
-                if (at >= 0
-                    && e.x >= noteRect (pat.notes[at]).getRight()
-                                   - juce::jmax (5, cellW_ / 4))
-                    cursor = juce::MouseCursor::LeftRightResizeCursor;
-            }
+            const int at = noteAt (e.getPosition());
+            if (at >= 0
+                && e.x >= noteRect (proc_.notePattern().notes[at]).getRight()
+                               - juce::jmax (5, cellW_ / 4))
+                cursor = juce::MouseCursor::LeftRightResizeCursor;
         }
 
         setMouseCursor (cursor);
+    }
+
+    // ---- the selection -------------------------------------------------------
+
+    inline void PianoRollPage::Grid::selectAll()
+    {
+        selection_.clear();
+        auto& pat = proc_.notePattern();
+        for (int i = 0; i < pat.count; ++i)
+            selection_.push_back (errasynth::idOf (pat.notes[i]));
+    }
+
+    // Drops every id whose note is gone. Called at the top of anything that
+    // reads the selection, so a delete in mid-gesture can never leave a stale
+    // identity behind to be re-placed by accident.
+    inline void PianoRollPage::Grid::pruneSelection()
+    {
+        selection_.erase (std::remove_if (selection_.begin(), selection_.end(),
+                [this] (const errasynth::NoteId& id)
+                { return ! proc_.notePattern().contains (id); }),
+            selection_.end());
+    }
+
+    inline void PianoRollPage::Grid::eraseSelection()
+    {
+        pruneSelection();
+        auto& pat = proc_.notePattern();
+        for (const auto& id : selection_)
+            pat.removeId (id);
+        selection_.clear();
+        owner_.pushEdit();
+        repaint();
+    }
+
+    // The move. The notes are captured at the press; every drag rebuilds them
+    // from that capture, so the move is always "the originals plus a delta" and
+    // a wobbly hand cannot walk a note anywhere it did not mean to go.
+    inline void PianoRollPage::Grid::beginMove (int index, const juce::MouseEvent& e)
+    {
+        auto& pat = proc_.notePattern();
+        if (index < 0 || index >= pat.count)
+            return;
+
+        const errasynth::NoteId id = errasynth::idOf (pat.notes[index]);
+
+        // A press on an unselected note makes it the selection; a press on a
+        // selected one keeps the selection and takes all of it along.
+        if (! isSelected (id))
+            selectOnly (id);
+        pruneSelection();
+
+        moveOrigin_.clear();
+        for (int i = 0; i < pat.count; ++i)
+            if (isSelected (errasynth::idOf (pat.notes[i])))
+                moveOrigin_.push_back (pat.notes[i]);
+
+        movePressTick_  = snapTick (tickAtX (e.x));
+        movePressPitch_ = pitchAtY (e.y);
+        drag_ = Drag::move;
+    }
+
+    inline void PianoRollPage::Grid::applyMove (const juce::MouseEvent& e)
+    {
+        auto& pat = proc_.notePattern();
+        if (moveOrigin_.empty())
+            return;
+
+        const int dT = snapTick (tickAtX (e.x)) - movePressTick_;
+        const int dP = pitchAtY (e.y) - movePressPitch_;
+
+        for (const auto& o : moveOrigin_)
+            pat.removeAt (o.start, o.pitch);
+
+        selection_.clear();
+        for (const auto& o : moveOrigin_)
+        {
+            errasynth::Note n = o;
+            n.start = juce::jlimit (0, errasynth::NotePattern::kMaxTicks - 1, o.start + dT);
+            // Pitch snapping is a one-note concern: applied to a moved chord it
+            // would fold every voice onto whatever the scale shares.
+            n.pitch = juce::jlimit (0, 127,
+                        moveOrigin_.size() == 1 ? snapPitch (o.pitch + dP) : o.pitch + dP);
+            if (pat.place (n))
+                selection_.push_back (errasynth::idOf (n));
+        }
+
+        owner_.pushEdit();
+    }
+
+    inline void PianoRollPage::Grid::copySelection (bool alsoErase)
+    {
+        pruneSelection();
+        auto& pat = proc_.notePattern();
+        if (selection_.empty())
+            return;
+
+        clipboard_.clear();
+        int earliest = errasynth::NotePattern::kMaxTicks;
+        for (int i = 0; i < pat.count; ++i)
+            if (isSelected (errasynth::idOf (pat.notes[i])))
+            {
+                clipboard_.push_back (pat.notes[i]);
+                earliest = juce::jmin (earliest, pat.notes[i].start);
+            }
+
+        // Stored relative to the phrase's own first note. A copy that remembered
+        // absolute positions would paste a chord back at bar one forever.
+        for (auto& n : clipboard_)
+            n.start -= earliest;
+
+        if (alsoErase)
+            eraseSelection();
+    }
+
+    inline void PianoRollPage::Grid::pasteClipboard (int atTick)
+    {
+        if (clipboard_.empty())
+            return;
+        auto& pat = proc_.notePattern();
+
+        selection_.clear();
+        for (const auto& n : clipboard_)
+        {
+            errasynth::Note c = n;
+            c.start = juce::jlimit (0, errasynth::NotePattern::kMaxTicks - 1, atTick + n.start);
+            if (pat.place (c))
+                selection_.push_back (errasynth::idOf (c));
+        }
+        owner_.pushEdit();
+        repaint();
+    }
+
+    inline void PianoRollPage::Grid::duplicateSelection()
+    {
+        pruneSelection();
+        auto& pat = proc_.notePattern();
+        if (selection_.empty())
+            return;
+
+        std::vector<errasynth::Note> picked;
+        int lo = errasynth::NotePattern::kMaxTicks;
+        int hi = 0;
+        for (int i = 0; i < pat.count; ++i)
+            if (isSelected (errasynth::idOf (pat.notes[i])))
+            {
+                picked.push_back (pat.notes[i]);
+                lo = juce::jmin (lo, pat.notes[i].start);
+                hi = juce::jmax (hi, pat.notes[i].start + pat.notes[i].length);
+            }
+        if (picked.empty())
+            return;
+
+        // The copy lands immediately after the selection, which is how a bar
+        // becomes two without anyone counting steps to do it.
+        const int span = juce::jmax (1, hi - lo);
+
+        selection_.clear();
+        for (const auto& n : picked)
+        {
+            errasynth::Note c = n;
+            c.start = juce::jlimit (0, errasynth::NotePattern::kMaxTicks - 1, n.start + span);
+            if (pat.place (c))
+                selection_.push_back (errasynth::idOf (c));
+        }
+        owner_.pushEdit();
+        repaint();
+    }
+
+    inline void PianoRollPage::Grid::nudgeSelection (int dTicks, int dPitch)
+    {
+        pruneSelection();
+        auto& pat = proc_.notePattern();
+        if (selection_.empty())
+            return;
+
+        std::vector<errasynth::Note> picked;
+        for (int i = 0; i < pat.count; ++i)
+            if (isSelected (errasynth::idOf (pat.notes[i])))
+                picked.push_back (pat.notes[i]);
+
+        for (const auto& n : picked)
+            pat.removeAt (n.start, n.pitch);
+
+        selection_.clear();
+        for (const auto& n : picked)
+        {
+            errasynth::Note m = n;
+            m.start = juce::jlimit (0, errasynth::NotePattern::kMaxTicks - 1, n.start + dTicks);
+            m.pitch = juce::jlimit (0, 127, n.pitch + dPitch);
+            if (pat.place (m))
+                selection_.push_back (errasynth::idOf (m));
+        }
+        owner_.pushEdit();
+        repaint();
+    }
+
+    inline void PianoRollPage::Grid::applyMarquee()
+    {
+        selection_ = marqueeBase_;
+        auto& pat = proc_.notePattern();
+        for (int i = 0; i < pat.count; ++i)
+        {
+            if (! noteRect (pat.notes[i]).intersects (marquee_))
+                continue;
+            const errasynth::NoteId id = errasynth::idOf (pat.notes[i]);
+            if (! isSelected (id))
+                selection_.push_back (id);
+        }
+    }
+
+    // The paste anchor: where the pointer is, snapped. When the pointer is not
+    // over the grid - a paste from a hand that has moved off to reach the key -
+    // the pattern's start. A paste always answers "relative to what", and the
+    // pointer is the answer a hand is already pointing at.
+    inline int PianoRollPage::Grid::pasteTickUnderMouse() const
+    {
+        const juce::Point<int> p = getMouseXYRelative();
+        if (p.x >= kKeysW && p.y >= 0 && p.y < getHeight())
+            return snapTick (tickAtX (p.x));
+        return 0;
     }
 
     // ---- the export chip ----------------------------------------------------
@@ -1169,26 +2102,44 @@ namespace osui
     // each one, and one table is what makes the two agree.
     namespace
     {
-        enum SheetRowKind { sheetHeading = 0, sheetSwitch = 1, sheetContrast = 2, sheetKeyLabels = 3 };
+        enum SheetRowKind
+        {
+            sheetHeading = 0, sheetSwitch = 1, sheetContrast = 2, sheetKeyLabels = 3,
+            sheetScaleRoot = 4, sheetScaleType = 5, sheetScaleDetect = 6,
+            sheetSnap = 7, sheetChord = 8
+        };
 
         struct RollSheetRow { int kind; int arg; const char* label; };
 
+        // Grouped the way FL groups them, with two more groups than the first
+        // cut had: scale (a display setting that is also a snapping rule) and
+        // edit (the snap and the chord stamp, which are tools but persistent
+        // ones). The detect row is the only action in the sheet; everything else
+        // is a state.
         const RollSheetRow kRollSheetRows[] =
         {
-            { sheetHeading,   0,                              "note display" },
-            { sheetSwitch,    UiSettings::rollShadowBit,      "shadow" },
-            { sheetSwitch,    UiSettings::rollRoundedBit,     "rounded corners" },
-            { sheetSwitch,    UiSettings::rollNoteNamesBit,   "note names" },
-            { sheetSwitch,    UiSettings::rollVelocityBit,    "velocity shading" },
-            { sheetHeading,   0,                              "grid" },
-            { sheetSwitch,    UiSettings::rollBlackRowsBit,   "shade black rows" },
-            { sheetSwitch,    UiSettings::rollBeatShadingBit, "bar and beat lines" },
-            { sheetSwitch,    UiSettings::rollInvertGridBit,  "invert the shading" },
-            { sheetContrast,  0,                              "grid contrast" },
-            { sheetHeading,   0,                              "keyboard" },
-            { sheetKeyLabels, 0,                              "key labels" },
-            { sheetHeading,   0,                              "view" },
-            { sheetSwitch,    UiSettings::rollFollowBit,      "follow the playhead" },
+            { sheetHeading,      0,                              "note display" },
+            { sheetSwitch,       UiSettings::rollShadowBit,      "shadow" },
+            { sheetSwitch,       UiSettings::rollRoundedBit,     "rounded corners" },
+            { sheetSwitch,       UiSettings::rollNoteNamesBit,   "note names" },
+            { sheetSwitch,       UiSettings::rollVelocityBit,    "velocity shading" },
+            { sheetHeading,      0,                              "grid" },
+            { sheetSwitch,       UiSettings::rollBlackRowsBit,   "shade black rows" },
+            { sheetSwitch,       UiSettings::rollBeatShadingBit, "bar and beat lines" },
+            { sheetSwitch,       UiSettings::rollInvertGridBit,  "invert the shading" },
+            { sheetContrast,     0,                              "grid contrast" },
+            { sheetHeading,      0,                              "keyboard" },
+            { sheetKeyLabels,    0,                              "key labels" },
+            { sheetHeading,      0,                              "scale" },
+            { sheetScaleRoot,    0,                              "root" },
+            { sheetScaleType,    0,                              "type" },
+            { sheetSwitch,       UiSettings::rollScaleSnapBit,   "snap to the scale" },
+            { sheetScaleDetect,  0,                              "detect from the pattern" },
+            { sheetHeading,      0,                              "edit" },
+            { sheetSnap,         0,                              "snap" },
+            { sheetChord,        0,                              "stamp a chord" },
+            { sheetHeading,      0,                              "view" },
+            { sheetSwitch,       UiSettings::rollFollowBit,      "follow the playhead" },
         };
 
         constexpr int kRollSheetRowCount = (int) (sizeof (kRollSheetRows) / sizeof (kRollSheetRows[0]));
@@ -1249,18 +2200,20 @@ namespace osui
 
             bool on = false;
             juce::String value;
-            if (row.kind == sheetSwitch)
+            switch (row.kind)
             {
-                on = s.rollFlag ((UiSettings::RollFlag) row.arg);
-                value = on ? "on" : "off";
-            }
-            else if (row.kind == sheetContrast)
-            {
-                value = PianoRollPage::contrastName (s.rollContrast());
-            }
-            else
-            {
-                value = PianoRollPage::keyLabelName (s.rollKeyLabels());
+                case sheetSwitch:
+                    on = s.rollFlag ((UiSettings::RollFlag) row.arg);
+                    value = on ? "on" : "off";
+                    break;
+                case sheetContrast:     value = PianoRollPage::contrastName (s.rollContrast()); break;
+                case sheetKeyLabels:    value = PianoRollPage::keyLabelName (s.rollKeyLabels()); break;
+                case sheetScaleRoot:    value = PianoRollPage::scaleRootName (s.rollScaleRoot()); break;
+                case sheetScaleType:    value = PianoRollPage::scaleTypeName (s.rollScaleType()); break;
+                case sheetScaleDetect:  value = "go"; break;
+                case sheetSnap:         value = PianoRollPage::snapName (s.rollSnap()); break;
+                case sheetChord:        value = PianoRollPage::chordName (s.rollChord()); break;
+                default:                break;
             }
 
             g.setColour (on ? kHeadingText : kOffText);
@@ -1283,13 +2236,19 @@ namespace osui
                 s.setRollFlag ((UiSettings::RollFlag) row.arg,
                                ! s.rollFlag ((UiSettings::RollFlag) row.arg));
                 break;
-            case sheetContrast:   s.setRollContrast  ((s.rollContrast()  + 1) % 3); break;
-            case sheetKeyLabels:  s.setRollKeyLabels ((s.rollKeyLabels() + 1) % 4); break;
-            default:              return;      // a heading is a label, not a control
+            case sheetContrast:     s.setRollContrast   ((s.rollContrast()   + 1) % 3);  break;
+            case sheetKeyLabels:    s.setRollKeyLabels  ((s.rollKeyLabels()  + 1) % 4);  break;
+            case sheetScaleRoot:    s.setRollScaleRoot  ((s.rollScaleRoot() + 1) % 12);  break;
+            case sheetScaleType:    s.setRollScaleType  ((s.rollScaleType() + 1) % roll::kScaleCount); break;
+            case sheetScaleDetect:  owner_.detectScaleFromPattern(); break;
+            case sheetSnap:         s.setRollSnap       ((s.rollSnap()       + 1) % 6);  break;
+            case sheetChord:        s.setRollChord      ((s.rollChord()      + 1) % roll::kChordCount); break;
+            default:                return;      // a heading is a label, not a control
         }
 
         repaint();
         owner_.repaint();          // every switch here is a branch in the page's paint
+        owner_.updateReadout();    // ... and three of them show in the readout
     }
 
     inline void PianoRollPage::SettingsSheet::mouseMove (const juce::MouseEvent& e)

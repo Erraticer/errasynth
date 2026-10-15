@@ -355,13 +355,16 @@ namespace osui
         }
 
         // ---- the ROLL page's display switches --------------------------------
-        //  Eight small choices about how the step grid is drawn. They are
-        //  preferences rather than preset state for the reason this file exists:
-        //  a preset says how the synth sounds, and none of these changes a note.
+        //  Small choices about how the step grid is drawn and how its edits
+        //  snap. They are preferences rather than preset state for the reason
+        //  this file exists: a preset says how the synth sounds, and none of
+        //  these changes a note.
         //
         //  One bit each in a single integer, because they are all switched from
         //  one table (the page's settings sheet) - the caller has an index, and
-        //  eight switches deserve one key in the file rather than eight.
+        //  eight switches deserve one key in the file rather than eight. The
+        //  clamp below leaves room for the four more that came with the tick
+        //  model, so an old file reads back with the new bits clear.
         enum RollFlag
         {
             rollShadowBit = 0,      // a note casts a soft shadow
@@ -371,7 +374,8 @@ namespace osui
             rollBlackRowsBit,       // black-key rows are shaded
             rollBeatShadingBit,     // bar and beat lines are drawn at two weights
             rollInvertGridBit,      // ... and that shading goes on the white rows
-            rollFollowBit           // the view follows the playhead while playing
+            rollFollowBit,          // the view follows the playhead while playing
+            rollScaleSnapBit        // a drawn or nudged note is pulled onto the scale
         };
 
         bool rollFlag (RollFlag f) const { return (rollFlags_ & (1 << (int) f)) != 0; }
@@ -404,6 +408,55 @@ namespace osui
             v = juce::jlimit (0, 3, v);
             if (v == rollKeyLabels_) return;
             rollKeyLabels_ = v; save();
+        }
+
+        // ---- the tick model's settings ---------------------------------------
+        //  The snap is an index into the page's divisor table rather than the
+        //  tick value itself, for the same reason the flags are bits: the sheet
+        //  cycles an index, and the meaning of an index lives in one place.
+        //
+        //  0 one step (16th) · 1 half · 2 a third (the triplet) · 3 a quarter
+        //  · 4 a sixth (64th triplet) · 5 off, the pointer's own tick. Every
+        //  divisor lands on an exact tick, which is the entire reason the
+        //  pattern's resolution is 96 to the beat.
+        int rollSnap() const { return rollSnap_; }
+
+        void setRollSnap (int v)
+        {
+            v = juce::jlimit (0, 5, v);
+            if (v == rollSnap_) return;
+            rollSnap_ = v; save();
+        }
+
+        // The scale: a root 0..11 (C..B) and an index into the page's table.
+        // 0 is "off", which shades nothing and snaps nothing.
+        int rollScaleRoot() const { return rollScaleRoot_; }
+        int rollScaleType() const { return rollScaleType_; }
+
+        void setRollScaleRoot (int v)
+        {
+            v = juce::jlimit (0, 11, v);
+            if (v == rollScaleRoot_) return;
+            rollScaleRoot_ = v; save();
+        }
+
+        void setRollScaleType (int v)
+        {
+            v = juce::jlimit (0, 13, v);
+            if (v == rollScaleType_) return;
+            rollScaleType_ = v; save();
+        }
+
+        // What a click stamps: 0 is off, anything else is a chord in the page's
+        // table. An edit tool, but a persistent one - the thing a person leaves
+        // switched on for a whole session.
+        int rollChord() const { return rollChord_; }
+
+        void setRollChord (int v)
+        {
+            v = juce::jlimit (0, 19, v);
+            if (v == rollChord_) return;
+            rollChord_ = v; save();
         }
 
     private:
@@ -533,11 +586,20 @@ namespace osui
             // switch six of the page's looks off on the first launch after these
             // were added.
             if (obj->hasProperty ("rollFlags"))
-                rollFlags_ = juce::jlimit (0, 0xff, (int) obj->getProperty ("rollFlags"));
+                rollFlags_ = juce::jlimit (0, 0xffff, (int) obj->getProperty ("rollFlags"));
             if (obj->hasProperty ("rollContrast"))
                 rollContrast_ = juce::jlimit (0, 2, (int) obj->getProperty ("rollContrast"));
             if (obj->hasProperty ("rollKeyLabels"))
                 rollKeyLabels_ = juce::jlimit (0, 3, (int) obj->getProperty ("rollKeyLabels"));
+
+            if (obj->hasProperty ("rollSnap"))
+                rollSnap_ = juce::jlimit (0, 5, (int) obj->getProperty ("rollSnap"));
+            if (obj->hasProperty ("rollScaleRoot"))
+                rollScaleRoot_ = juce::jlimit (0, 11, (int) obj->getProperty ("rollScaleRoot"));
+            if (obj->hasProperty ("rollScaleType"))
+                rollScaleType_ = juce::jlimit (0, 13, (int) obj->getProperty ("rollScaleType"));
+            if (obj->hasProperty ("rollChord"))
+                rollChord_ = juce::jlimit (0, 19, (int) obj->getProperty ("rollChord"));
         }
 
         void save() const
@@ -588,6 +650,10 @@ namespace osui
             obj->setProperty ("rollFlags", rollFlags_);
             obj->setProperty ("rollContrast", rollContrast_);
             obj->setProperty ("rollKeyLabels", rollKeyLabels_);
+            obj->setProperty ("rollSnap", rollSnap_);
+            obj->setProperty ("rollScaleRoot", rollScaleRoot_);
+            obj->setProperty ("rollScaleType", rollScaleType_);
+            obj->setProperty ("rollChord", rollChord_);
 
             const juce::File f = file();
             f.getParentDirectory().createDirectory();
@@ -624,6 +690,15 @@ namespace osui
         int mascotX_ = -1;      // negative = never placed; the window decides
         int mascotY_ = -1;
         juce::String mascotName_ { "Default" };   // the shipped character's folder
+
+        // The piano roll's edit settings. Snap 0 = one step: the grid the page
+        // has always drawn, so the model's new precision costs nothing until
+        // the user asks for it. The scale is off and so is the chord stamp -
+        // defaults that change nothing until they are switched on.
+        int rollSnap_       = 0;
+        int rollScaleRoot_  = 0;
+        int rollScaleType_  = 0;
+        int rollChord_      = 0;
 
         // The six that default on: shadow, rounded, note names, velocity, black
         // rows, beat shading - 0x3f. Invert-grid and follow-playhead start off.

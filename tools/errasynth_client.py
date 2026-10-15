@@ -393,19 +393,31 @@ class Client:
     #  serialised form the host's state blob carries, so a caller can keep it and
     #  hand it back to pattern_load() - which is the round trip, not a copy of it.
     def pattern_get(self) -> dict:
-        """{length, swing, count, notes:[{step,pitch,velocity,length}], data}"""
+        """{ppq, lengthTicks, lengthSteps, swing, count, units:"ticks",
+            notes:[{start,pitch,velocity,length}], data}
+
+        Positions and lengths are in ticks, 96 to the quarter note - so 24 to a
+        sixteenth-note step. `data` is the serialised form the plugin stores.
+        """
         return self.call(cmd="pattern", action="get")
 
     def pattern_set(self, notes=None, length: int | None = None,
-                    swing: float | None = None) -> dict:
+                    swing: float | None = None, units: str = "steps") -> dict:
         """Replace the whole pattern.
 
-        A note may be {"step","pitch","velocity","length"} or
-        [step, pitch, velocity, length]. Fields out of range are clamped, and a
+        `units` picks what the numbers mean: "steps" (the default - a step is a
+        sixteenth, what a person means by "step 4") or "ticks" (96 to the
+        quarter note, which is what pattern_get() returns, so its output can be
+        fed straight back). Inside a note object the names carry their own unit
+        as well: `step`/`steps` are always steps, `start`/`length` follow
+        `units`, and `start` wins over `step`.
+
+        A note may be {"start","pitch","velocity","length"} or
+        [start, pitch, velocity, length]. Fields out of range are clamped, and a
         note past the (clamped) pattern length is dropped - the plugin is the
         one that decides, not the caller.
         """
-        request: dict = {"cmd": "pattern", "action": "set"}
+        request: dict = {"cmd": "pattern", "action": "set", "units": units}
         if notes is not None:
             request["notes"] = notes
         if length is not None:

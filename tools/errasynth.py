@@ -155,11 +155,17 @@ def build_parser() -> argparse.ArgumentParser:
                    choices=["get", "set", "clear", "load", "export"],
                    help="get reads it (default); set replaces it; clear empties it; "
                         "load puts back a string get returned; export writes a .mid")
-    p.add_argument("--length", type=int, help="for set: pattern length in steps, 1-32 (default 16)")
+    p.add_argument("--length", type=int,
+                   help="for set: pattern length in --unit (steps 1-32, ticks 1-768; "
+                        "default 16 steps)")
     p.add_argument("--swing", type=float, help="for set: 0 = straight, up to 1 = off-beats a half step late")
     p.add_argument("--notes", metavar="JSON",
-                   help='for set: a JSON array - [[step,pitch,velocity,length], ...] or '
-                        '[{"step":0,"pitch":36,"velocity":1.0,"length":4}, ...]')
+                   help='for set: a JSON array - [[start,pitch,velocity,length], ...] or '
+                        '[{"start":0,"pitch":36,"velocity":1.0,"length":4}, ...]')
+    p.add_argument("--unit", choices=["steps", "ticks"], default="steps",
+                   help="for set: what --notes and --length count. steps (default) = "
+                        "sixteenth notes; ticks = 96 to the quarter note, what `get` "
+                        "returns - the only way to place a note between the lines")
     p.add_argument("--data", help="for load: the serialised pattern `get` returned")
 
     p = sub.add_parser("diagnostics", parents=[common],
@@ -403,10 +409,13 @@ def main(argv=None) -> int:
             emit(r, args.human, "all notes off")
 
         elif args.command == "pattern":
+            # Both reads print steps and ticks: steps are what a person aims a
+            # click at, ticks are what the data holds and what a set needs to
+            # place something between the lines.
             if args.action == "get":
                 r = client.pattern_get()
-                emit(r, args.human, "pattern: %d note(s), %d steps, swing %.0f%%"
-                     % (r["count"], r["length"], r["swing"] * 100.0))
+                emit(r, args.human, "pattern: %d note(s), %.2f steps (%d ticks), swing %.0f%%"
+                     % (r["count"], r["lengthSteps"], r["lengthTicks"], r["swing"] * 100.0))
 
             elif args.action == "clear":
                 r = client.pattern_clear()
@@ -434,9 +443,10 @@ def main(argv=None) -> int:
                     if not isinstance(notes, list):
                         print(json.dumps({"ok": False, "error": "--notes must be a JSON array"}))
                         return 2
-                r = client.pattern_set(notes=notes, length=args.length, swing=args.swing)
-                emit(r, args.human, "pattern set: %d note(s), %d steps, swing %.0f%%"
-                     % (r["count"], r["length"], r["swing"] * 100.0))
+                r = client.pattern_set(notes=notes, length=args.length, swing=args.swing,
+                                       units=args.unit)
+                emit(r, args.human, "pattern set: %d note(s), %.2f steps (%d ticks), swing %.0f%%"
+                     % (r["count"], r["lengthSteps"], r["lengthTicks"], r["swing"] * 100.0))
 
         elif args.command == "watch":
             for event in client.watch(args.seconds, args.hz, args.prefix):

@@ -16,17 +16,42 @@
 //  TakeRecorder.h forbid outright. kMaxNotes is a ceiling on one pattern, not
 //  on how many notes a song can have; the pattern repeats.
 //
-//  Vocabulary (kept identical to the plan's glossary, §5):
-//    step    one cell of the grid; a sixteenth note, four to the beat
+//  ---------------------------------------------------------------------------
+//  TICKS, NOT STEPS  (2026-10-15, the second model)
+//
+//  A note's position and length are *ticks*, and a tick is 1/96 of a quarter
+//  note. The first cut of this file counted whole sixteenth-note steps, which
+//  is the resolution a 16-step grid draws - and it was fine until the editor
+//  grew the gestures that need finer than that: a note dragged off the grid,
+//  a nudge, a triplet, a chord voiced a hair early. None of those can be
+//  expressed in whole steps, and "round to the nearest step" is not the same
+//  feature with more precision, it is a different editor.
+//
+//  96 is the number because it divides everything the editor offers without a
+//  remainder: a step (16th) is 24, an eighth 48, a quarter 96, a bar 384, a
+//  32nd 12, a 16th triplet 8, a 64th 6, a 64th triplet 4. Every snap the UI
+//  exposes lands on a tick boundary, so nothing downstream ever has to round.
+//  It is also 10x 960, the MIDI file resolution, so an export scales by an
+//  integer (see writePatternMidi).
+//
+//  Vocabulary:
+//    step    a grid cell the editor draws and snaps to; kTicksPerStep ticks.
+//            Still the unit the toolbar and the grid lines speak.
+//    tick    the data's unit. 96 to the quarter note.
 //    pitch   MIDI note number, 0..127
-//    length  how many steps a note holds, >= 1
+//    length  a note's hold, in ticks, >= 1
 //    swing   the delay applied to odd steps, 0..1 of half a step
+//
+//  Projects saved before this change carry version 1 and are in steps; the
+//  parser scales them on the way in (see fromString). Nothing else has to know
+//  the old model existed.
 // ============================================================================
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -34,46 +59,124 @@ namespace errasynth
 {
     struct Note
     {
-        int   step     = 0;         // 0 .. kMaxSteps-1
+        int   start    = 0;         // ticks from the pattern start, 0..kMaxTicks-1
         int   pitch    = 60;        // 0..127
         float velocity = 0.8f;      // 0..1
-        int   length   = 1;         // steps, >= 1
+        int   length   = 24;        // ticks, >= 1   (24 = one sixteenth)
 
         bool operator== (const Note& o) const noexcept
         {
-            return step == o.step && pitch == o.pitch
+            return start == o.start && pitch == o.pitch
                 && length == o.length && std::abs (velocity - o.velocity) < 1e-6f;
         }
     };
 
+    // A note's identity: where it starts and what pitch it is. The editor keeps
+    // a selection as these rather than as indices into notes[], because every
+    // edit re-packs that array and an index taken before an edit points at a
+    // different note after it. Two notes may share a start (a chord) and two may
+    // share a pitch, but not both - place() enforces that much.
+    struct NoteId
+    {
+        int start = 0;
+        int pitch = 60;
+
+        bool operator== (const NoteId& o) const noexcept
+        {
+            return start == o.start && pitch == o.pitch;
+        }
+    };
+
+    inline bool matches (const Note& n, const NoteId& id) noexcept
+    {
+        return n.start == id.start && n.pitch == id.pitch;
+    }
+
+    inline NoteId idOf (const Note& n) noexcept
+    {
+        NoteId id;
+        id.start = n.start;
+        id.pitch = n.pitch;
+        return id;
+    }
+
     class NotePattern
     {
     public:
-        // A sixteenth-note grid. Four steps to the beat is what makes a
-        // quarter note one step in ppq terms - the unit the host's playhead is
-        // already in - so no conversion constant is needed anywhere else.
-        static constexpr int   kStepsPerBeat = 4;
-        static constexpr int   kMaxSteps     = 32;
-        static constexpr int   kMaxNotes     = 128;
+        static constexpr int   kPpq          = 96;                    // ticks per quarter note
+        static constexpr int   kBeatsPerBar  = 4;
+        static constexpr int   kStepsPerBeat = 4;                     // the editor's nominal 16th grid
+        static constexpr int   kTicksPerStep = kPpq / kStepsPerBeat;  // 24
+        static constexpr int   kTicksPerBeat = kPpq;                  // one beat == kPpq ticks
+        static constexpr int   kTicksPerBar  = kPpq * kBeatsPerBar;   // 384
+        static constexpr int   kMaxSteps     = 32;                    // nominal ceiling, in steps
+        static constexpr int   kMaxTicks     = kMaxSteps * kTicksPerStep;  // 768 = two bars
+        static constexpr int   kMaxNotes     = 256;                   // a chord eats several
+
+        // What a click with no drag produces: one sixteenth.
+        static constexpr int   kDefaultNoteTicks = kTicksPerStep;
 
         // ---- the data -------------------------------------------------------
         //  Public and plain. A snapshot copies the lot with a memcpy-grade
         //  assignment, and a test can read it without calling anything.
         Note  notes[kMaxNotes];
-        int   count  = 0;           // how many of notes[] are in use
-        int   length = 16;          // pattern length in steps, 1..kMaxSteps
-        float swing  = 0.0f;        // 0 = straight, 1 = half a step late
+        int   count  = 0;                          // how many of notes[] are in use
+        int   length = 16 * kTicksPerStep;          // pattern length in ticks, 1..kMaxTicks
+        float swing  = 0.0f;                        // 0 = straight, 1 = half a step late
 
         // ---- pure geometry --------------------------------------------------
-        //  One step in quarter notes. Written as a reciprocal because that is
-        //  the direction the arithmetic needs: step index * stepPpq is a
-        //  position, and a position is what gets compared against the host's
-        //  playhead.
-        static double stepPpq() noexcept { return 1.0 / (double) kStepsPerBeat; }
+        static double ticksToPpq (int t) noexcept
+        {
+            return (double) t / (double) kPpq;
+        }
+
+        static double ticksToSteps (int t) noexcept
+        {
+            return (double) t / (double) kTicksPerStep;
+        }
+
+        // The round trip back. Only ever fed a position the sequencer already
+        // held, so the rounding here is the playhead's, not the model's.
+        static int ppqToTicks (double q) noexcept
+        {
+            return (int) std::lround (q * (double) kPpq);
+        }
+
+        int clampedLength() const noexcept
+        {
+            return length < 1 ? 1 : (length > kMaxTicks ? kMaxTicks : length);
+        }
 
         double patternLengthPpq() const noexcept
         {
-            return (double) clampedLength() * stepPpq();
+            return ticksToPpq (clampedLength());
+        }
+
+        // The same length in steps, which is what the readout and the ruler
+        // count in. A double because a length that is not a whole number of
+        // steps is a legal pattern.
+        double lengthSteps() const noexcept
+        {
+            return ticksToSteps (clampedLength());
+        }
+
+        int clampedBeats() const noexcept
+        {
+            return (clampedLength() + kPpq - 1) / kPpq;
+        }
+
+        float clampedSwing() const noexcept
+        {
+            return swing < 0.0f ? 0.0f : (swing > 1.0f ? 1.0f : swing);
+        }
+
+        // Swing in *ticks*, rounded once, here. Doing it in ppq doubles instead
+        // would make the schedule a float and put a rounding decision in the
+        // audio thread and in the .mid writer, which are the two places that
+        // must not disagree. swing=1 is exactly half a step late.
+        int swingTicks() const noexcept
+        {
+            return (int) std::lround ((double) clampedSwing() * 0.5 * (double) kTicksPerStep);
         }
 
         // Where a note starts inside the pattern, swing included.
@@ -83,28 +186,20 @@ namespace errasynth
         //  deliberately a *delay* (0..half a step) rather than a signed offset,
         //  so a value out of range can only mean "more swing", never "negative
         //  time" - a note that starts before the pattern does.
-        double noteStartPpq (const Note& n) const noexcept
+        int noteStartTicks (const Note& n) const noexcept
         {
-            const double base = (double) n.step * stepPpq();
-            const bool   odd  = (n.step % 2) != 0;
-            return base + (odd ? (double) clampedSwing() * stepPpq() * 0.5 : 0.0);
+            const bool oddStep = ((n.start / kTicksPerStep) % 2) != 0;
+            return n.start + (oddStep ? swingTicks() : 0);
         }
 
-        double noteEndPpq (const Note& n) const noexcept
+        int noteEndTicks (const Note& n) const noexcept
         {
             const int len = n.length < 1 ? 1 : n.length;
-            return noteStartPpq (n) + (double) len * stepPpq();
+            return noteStartTicks (n) + len;
         }
 
-        int clampedLength() const noexcept
-        {
-            return length < 1 ? 1 : (length > kMaxSteps ? kMaxSteps : length);
-        }
-
-        float clampedSwing() const noexcept
-        {
-            return swing < 0.0f ? 0.0f : (swing > 1.0f ? 1.0f : swing);
-        }
+        double noteStartPpq (const Note& n) const noexcept { return ticksToPpq (noteStartTicks (n)); }
+        double noteEndPpq   (const Note& n) const noexcept { return ticksToPpq (noteEndTicks   (n)); }
 
         // ---- editing (message thread) ---------------------------------------
         void clear() noexcept
@@ -115,27 +210,37 @@ namespace errasynth
         void reset() noexcept
         {
             clear();
-            length = 16;
+            length = 16 * kTicksPerStep;
             swing  = 0.0f;
         }
 
-        // Where a note sits, or -1. Step and pitch together are the identity:
-        // one cell holds one note, which is what makes a click on a cell a
-        // toggle rather than an append.
-        int indexOf (int step, int pitch) const noexcept
+        // Where a note sits, or -1. Start and pitch together are the identity:
+        // one position holds one note at a given pitch, which is what makes a
+        // click on a note a selection rather than an append.
+        int indexOf (int startTicks, int pitch) const noexcept
         {
             for (int i = 0; i < count; ++i)
-                if (notes[i].step == step && notes[i].pitch == pitch)
+                if (notes[i].start == startTicks && notes[i].pitch == pitch)
                     return i;
             return -1;
         }
 
-        // Adds, or replaces the note already in that cell. Returns false only
-        // when there was no room and nothing was replaced.
+        int indexOf (const NoteId& id) const noexcept
+        {
+            return indexOf (id.start, id.pitch);
+        }
+
+        bool contains (const NoteId& id) const noexcept
+        {
+            return indexOf (id) >= 0;
+        }
+
+        // Adds, or replaces the note already at that exact spot. Returns false
+        // only when there was no room and nothing was replaced.
         bool place (const Note& n) noexcept
         {
-            Note nn = sanitised (n);
-            const int at = indexOf (nn.step, nn.pitch);
+            const Note nn = sanitised (n);
+            const int at = indexOf (nn.start, nn.pitch);
             if (at >= 0)
             {
                 notes[at] = nn;
@@ -147,9 +252,9 @@ namespace errasynth
             return true;
         }
 
-        bool removeAt (int step, int pitch) noexcept
+        bool removeAt (int startTicks, int pitch) noexcept
         {
-            const int at = indexOf (step, pitch);
+            const int at = indexOf (startTicks, pitch);
             if (at < 0)
                 return false;
             for (int i = at; i + 1 < count; ++i)
@@ -158,13 +263,20 @@ namespace errasynth
             return true;
         }
 
-        // Shortens or lengthens the last note the caller touched. The page
-        // keeps the index; this only refuses to go below one step.
-        bool setLength (int index, int steps) noexcept
+        bool removeId (const NoteId& id) noexcept
+        {
+            return removeAt (id.start, id.pitch);
+        }
+
+        // Shortens or lengthens the note at `index`. Clamps, never fails on a
+        // legal index: a length is not allowed to reach zero, because a note of
+        // no ticks is a note nobody can see or hear and every reader downstream
+        // would then have to treat it as a special case.
+        bool setLength (int index, int ticks) noexcept
         {
             if (index < 0 || index >= count)
                 return false;
-            notes[index].length = steps < 1 ? 1 : (steps > kMaxSteps ? kMaxSteps : steps);
+            notes[index].length = ticks < 1 ? 1 : (ticks > kMaxTicks ? kMaxTicks : ticks);
             return true;
         }
 
@@ -176,16 +288,17 @@ namespace errasynth
         //  the top of the keyboard, not "nothing".
         static Note sanitised (Note n) noexcept
         {
-            n.step     = n.step < 0 ? 0 : (n.step > kMaxSteps - 1 ? kMaxSteps - 1 : n.step);
+            n.start    = n.start < 0 ? 0 : (n.start > kMaxTicks - 1 ? kMaxTicks - 1 : n.start);
             n.pitch    = n.pitch < 0 ? 0 : (n.pitch > 127 ? 127 : n.pitch);
-            n.length   = n.length < 1 ? 1 : (n.length > kMaxSteps ? kMaxSteps : n.length);
+            n.length   = n.length < 1 ? 1 : (n.length > kMaxTicks ? kMaxTicks : n.length);
             n.velocity = n.velocity < 0.0f ? 0.0f : (n.velocity > 1.0f ? 1.0f : n.velocity);
             return n;
         }
 
-        // Drops notes outside the (clamped) pattern length and folds duplicate
-        // cells down to one. Called after a load or a bulk edit, not per note -
-        // it is O(n^2) on 128 entries and the audio thread never sees it.
+        // Drops notes that start at or past the (clamped) pattern end and folds
+        // duplicate positions down to one. Called after a load or a bulk edit,
+        // not per note - it is O(n^2) on 256 entries and the audio thread never
+        // sees it.
         void normalise() noexcept
         {
             length = clampedLength();
@@ -194,12 +307,12 @@ namespace errasynth
             int w = 0;
             for (int i = 0; i < count; ++i)
             {
-                Note n = sanitised (notes[i]);
-                if (n.step >= length)
+                const Note n = sanitised (notes[i]);
+                if (n.start >= length)
                     continue;                      // off the end of a shortened pattern
                 bool dup = false;
                 for (int j = 0; j < w; ++j)
-                    if (notes[j].step == n.step && notes[j].pitch == n.pitch) { dup = true; break; }
+                    if (notes[j].start == n.start && notes[j].pitch == n.pitch) { dup = true; break; }
                 if (dup)
                     continue;
                 notes[w++] = n;
@@ -227,11 +340,17 @@ namespace errasynth
         //  ran out. A project that fails to parse must never take the host
         //  down with it (same rule as getStateInformation).
         //
-        //  Shape:  1;len=16;swing=0.000;n=3;0,60,0.800,1;8,64,0.700,2;
+        //  Shape:  2;len=384;swing=0.000;n=3;0,60,0.800,24;96,64,0.700,48;
+        //
+        //  Version 1 held steps and had no `start` (its first note field was the
+        //  step index). fromString() scales a v1 file up on the way in, so the
+        //  only place the old model is still visible is that one conversion.
+        static constexpr int kFormatVersion = 2;
+
         std::string toString() const
         {
             char buf[64];
-            std::string out = "1;len=";
+            std::string out = "2;len=";
             std::snprintf (buf, sizeof buf, "%d", clampedLength());            out += buf;
             out += ";swing=";
             std::snprintf (buf, sizeof buf, "%.3f", (double) clampedSwing());  out += buf;
@@ -243,7 +362,7 @@ namespace errasynth
             {
                 const Note n = sanitised (notes[i]);
                 std::snprintf (buf, sizeof buf, "%d,%d,%.3f,%d;",
-                               n.step, n.pitch, (double) n.velocity, n.length);
+                               n.start, n.pitch, (double) n.velocity, n.length);
                 out += buf;
             }
             return out;
@@ -254,12 +373,17 @@ namespace errasynth
         {
             NotePattern p;
             p.clear();
-            p.length = 16;
+            p.length = 16 * kTicksPerStep;
             p.swing  = 0.0f;
 
             size_t pos = 0;
             bool   first = true;
             int    declared = -1;
+
+            // Version 1 counted steps. Everything it wrote - the pattern length
+            // and both of a note's positional fields - is scaled here, once, so
+            // the rest of the parser only ever speaks ticks.
+            int    unit = kTicksPerStep;
 
             while (pos <= s.size())
             {
@@ -269,12 +393,14 @@ namespace errasynth
 
                 if (first)
                 {
-                    // Version tag. Only "1" exists; anything else is a newer
-                    // build's file and is read on a best-effort basis, which is
-                    // what the field-by-field form below already gives.
+                    // Version tag. A newer build's file is read on a best-effort
+                    // basis, which is what the field-by-field form below already
+                    // gives: unknown fields are skipped, missing ones default.
                     first = false;
                     if (tok.empty())
                         break;
+                    const long v = std::strtol (tok.c_str(), nullptr, 10);
+                    unit = (v >= 2) ? 1 : kTicksPerStep;
                     continue;
                 }
 
@@ -283,7 +409,7 @@ namespace errasynth
 
                 if (tok.compare (0, 4, "len=") == 0)
                 {
-                    p.length = (int) std::strtol (tok.c_str() + 4, nullptr, 10);
+                    p.length = (int) std::strtol (tok.c_str() + 4, nullptr, 10) * unit;
                 }
                 else if (tok.compare (0, 6, "swing=") == 0)
                 {
@@ -295,17 +421,18 @@ namespace errasynth
                 }
                 else
                 {
-                    // A note: step,pitch,velocity,length. A line with the wrong
-                    // number of fields is dropped, not guessed at.
+                    // A note: start,pitch,velocity,length (all ticks). A line with
+                    // the wrong number of fields is dropped, not guessed at.
                     int   a = 0, b = 0, d = 1;
                     float c = 0.8f;
                     const int got = std::sscanf (tok.c_str(), "%d,%d,%f,%d", &a, &b, &c, &d);
                     if (got >= 2 && p.count < kMaxNotes)
                     {
                         Note n;
-                        n.step = a; n.pitch = b;
+                        n.start    = a * unit;
+                        n.pitch    = b;
                         n.velocity = (got >= 3) ? c : 0.8f;
-                        n.length   = (got >= 4) ? d : 1;
+                        n.length   = ((got >= 4) ? d : 1) * unit;
                         p.notes[p.count++] = sanitised (n);
                     }
                 }
@@ -315,9 +442,7 @@ namespace errasynth
 
             // The declared count is a checksum, not a limit: a file that says
             // n=8 but carries 3 notes is a truncated file, and three notes is
-            // the honest answer. Only a *larger* declared count with room to
-            // spare is taken at face value, so n=0 on an empty pattern round
-            // trips exactly.
+            // the honest answer.
             (void) declared;
             return p;
         }

@@ -45,8 +45,10 @@ namespace errasynth
     //
     //  One pass, not a repeat count: the pattern is a loop, and a loop written
     //  out N times is a decision the host can make (copy the clip). Written at
-    //  960 ticks to the quarter note, which divides every step this grid has
-    //  (four to the beat) exactly.
+    //  960 ticks to the quarter note. The pattern's own resolution is 96, so
+    //  the conversion is one integer multiply by 10 and every position the
+    //  editor can hold lands on an exact tick - there is no rounding here to
+    //  disagree with what the sequencer plays.
     //
     //  Writes through a TemporaryFile so a failure part-way cannot leave a
     //  half-written .mid where a whole one used to be.
@@ -60,20 +62,22 @@ namespace errasynth
         }
 
         constexpr int tpq = 960;
-        const double ticksPerStep = (double) tpq / (double) NotePattern::kStepsPerBeat;
+        static_assert (tpq % NotePattern::kPpq == 0,
+                       "the .mid resolution must be a whole multiple of the pattern's");
+        constexpr int kMidiPerTick = tpq / NotePattern::kPpq;   // 960 / 96 = 10
 
         juce::MidiMessageSequence seq;
         for (int i = 0; i < pat.count; ++i)
         {
             const Note& n = pat.notes[i];
             seq.addEvent (juce::MidiMessage::noteOn  (1, n.pitch, n.velocity),
-                          pat.noteStartPpq (n) * tpq);
+                          (double) (pat.noteStartTicks (n) * kMidiPerTick));
             seq.addEvent (juce::MidiMessage::noteOff (1, n.pitch),
-                          pat.noteEndPpq (n) * tpq);
+                          (double) (pat.noteEndTicks (n) * kMidiPerTick));
         }
         seq.updateMatchedPairs();
         seq.addEvent (juce::MidiMessage::endOfTrack(),
-                      (double) pat.clampedLength() * ticksPerStep);
+                      (double) (pat.clampedLength() * kMidiPerTick));
 
         juce::MidiFile mf;
         mf.setTicksPerQuarterNote (tpq);
@@ -312,6 +316,23 @@ namespace errasynth
 
         void pushPending (int pitch, double endPpq) noexcept
         {
+            // One pending note-off per pitch, carrying the *latest* end among the
+            // notes of that pitch sounding at once. The editor lets two notes of
+            // the same pitch overlap (a fine snap makes it easy to do by hand),
+            // and with one entry each the earlier note-off would sound while the
+            // later note was still meant to be held - the note would be cut in
+            // half, which reads as a bug in the sequencer rather than as the
+            // overlap the user drew. The union's end plays the overlap as the one
+            // note the ear hears out of a monophonic voice.
+            for (int i = 0; i < pendingCount_; ++i)
+            {
+                if (pending_[i].pitch != pitch)
+                    continue;
+                if (endPpq > pending_[i].endPpq)
+                    pending_[i].endPpq = endPpq;
+                return;
+            }
+
             if (pendingCount_ >= kPendingMax)
                 return;                            // full: the note-off is lost, not the note
             pending_[pendingCount_].pitch  = pitch;
