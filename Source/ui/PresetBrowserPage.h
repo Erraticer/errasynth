@@ -220,7 +220,11 @@ namespace osui
             chip.setButtonText (kLibraryNames[i]);
             chip.setClickingTogglesState (true);
             chip.setRadioGroupId (0x6f730001);   // private to this page
-            chip.setConnectedEdges (i > 0 && i < 4 ? 3 : 0);
+            //  Left and right meet their neighbours; the two ends meet only the
+            //  side that has one. Without this ALL keeps its right edge and
+            //  Vital its left, and the strip reads as three buttons plus two
+            //  stray seams. (JUCE: ConnectedOnLeft = 1, ConnectedOnRight = 2.)
+            chip.setConnectedEdges (i == 0 ? 2 : (i == 4 ? 1 : 3));
             chip.setToggleState (i == 0, juce::dontSendNotification);
             chip.onClick = [this, i]
             {
@@ -366,13 +370,21 @@ namespace osui
         if (row < 0 || row >= (int) shown_.size())
             return;
 
-        //  The one load path, shared with `<`/`>` and the top bar's menu. A
-        //  converted Serum file is written into the user's own tree on the way
-        //  through, so the library is stale the moment this returns.
+        //  The one load path, shared with `<`/`>` and the top bar's menu.
+        //
+        //  Loading does not mark the library stale. An import *sounds* like it
+        //  might write a converted file back into the user's tree, but none of
+        //  the three does: importSerum2, importFxp and importVital fill the
+        //  engine's state and stop there - the only writers in the processor
+        //  are the factory-preset seeder and savePreset. Marking it here cost a
+        //  full re-walk of 7916 files on the next timer tick (33 ms later, the
+        //  editor's 30 Hz poll) whenever the 5 s scan cache had lapsed: a 750 ms
+        //  hitch of the message thread, plus a refilter that could move the
+        //  list under the user's scroll, for a click that changed nothing about
+        //  the library. REFRESH is still how a new file is picked up on demand.
         proc_.importPreset (all_[(size_t) shown_[(size_t) row]].file);
         loadedName_ = proc_.engine().getPresetName();
 
-        markLibraryStale();
         if (list_ != nullptr)
             list_->repaint();
         if (rail_ != nullptr)
