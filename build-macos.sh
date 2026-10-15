@@ -29,6 +29,14 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 
+# The tree root is whichever directory holds opensynth/, JUCE/ and vital-src/.
+# pack-macos-source.sh also drops a copy of this script at the root of the
+# archive it sends, and BUILD-ON-MAC.txt points the reader at that copy - so
+# step into opensynth/ rather than fail with a message about the wrong folder.
+if [ ! -f "$HERE/CMakeLists.txt" ] && [ -f "$HERE/opensynth/CMakeLists.txt" ]; then
+    exec "$HERE/opensynth/build-macos.sh" "$@"
+fi
+
 BUILD_DIR="$ROOT/build-macos"
 OUT_DIR="$ROOT/out"
 UNIVERSAL=0

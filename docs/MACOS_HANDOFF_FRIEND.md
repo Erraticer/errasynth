@@ -4,7 +4,7 @@
 > 技术背景、平台适配清单、排查表在 `docs/MACOS_BUILD.md`；这份只讲**怎么把事办成**。
 >
 > **配套文件**：`pack-macos-source.sh` 打出的包里有 `BUILD-ON-MAC.txt`（极简版）和
-> `UPDATE-ON-MAC.txt`（增量版）。这份是完整版，多出第 3、5、6、7 节。
+> `UPDATE-ON-MAC.txt`（增量版）。这份是完整版，多出第 3、5、6、7、8 节。
 
 ---
 
@@ -29,6 +29,12 @@
 |---|---|---|---|
 | `Apple M1 / M2 / M3 / M4` | arm64 | `ErraSynth-macOS-arm64.zip` | 能覆盖 2020 年后**绝大多数** Mac |
 | `Intel Core i5 / i7 / i9` | x86_64 | `ErraSynth-macOS-x86_64.zip` | 只覆盖老 Intel Mac |
+
+> **本次这位是 MacBook Air M4 → arm64。** 这条信息简化了两件事：
+> ① arm64 的最低系统版本**天然就是 macOS 11.0**，所以「构建时没显式指定部署目标」这个隐患
+> 在他机器上**不会发作**（那条隐患只在低位目标 + arm64 同时成立时才炸，而这台机器给不出低位默认值）；
+> ② 第 1、2 轮用**默认**命令就够，不必上 `--universal` —— 编译更快、包更小。
+> 真要 Intel 覆盖时，再单独加一轮 `--universal`。
 
 **两种架构的包互不通用。** 要一个包通吃，最后一步必须让朋友跑 `--universal`
 （花的时间长一些，因为要下两份 wasmtime 再 `lipo` 合并）。
@@ -67,6 +73,9 @@ cd errasynth-macbuild
 ./build-macos.sh --build-only 2>&1 | tee ~/Desktop/errasynth-build.log
 ```
 
+> `./build-macos.sh` 在**解压出来的那一层**就能跑；想进 `opensynth/` 里跑也完全一样
+> （脚本自己找得到树根）。走第 7 节的 GitHub 路线时，就在 `opensynth/` 里跑。
+
 | 参数 | 为什么第一轮用它 |
 |---|---|
 | `--build-only` | 编译完就停，**跳过打包**。第一轮的目标只是把编译错误逼出来，不值得等打包 |
@@ -74,14 +83,30 @@ cd errasynth-macbuild
 
 **预期 20–40 分钟，不用管它**（JUCE + vital + 插件全量编译）。
 
-### 3.1 空间和内存
+### 3.1 空间、内存、温度
 
 - **磁盘**：请留 **5 GB**（解压 287 MB + `build-macos/` 编译树 + `out/`）。
-- **内存小的机器**（8 GB，比如 M1 Mac mini 基础款）：全核编译可能把内存吃满。加一句：
+  ⚠️ **MacBook Air 基础款只有 256 GB**，macOS 加用户数据之后经常只剩几十 GB。开工前先看一眼：
+
+```bash
+df -h /
+```
+
+- **内存小的机器**（8 GB 机型）：全核编译可能把内存吃满。加一句：
 
 ```bash
 CMAKE_BUILD_PARALLEL_LEVEL=4 ./build-macos.sh --build-only 2>&1 | tee ~/Desktop/errasynth-build.log
 ```
+
+- ⚠️ **MacBook Air 没有风扇，会热节流。** 这一条重要，因为它会让人误判「卡死了」：
+
+| 现象 | 真相 |
+|---|---|
+| 编译比预期慢（**40–70 分钟**也可能） | 正常。无风扇机身全核编译会被压到节流区，不是出错，也不是卡住 |
+| 机身底部烫 | 正常。放到**硬桌面**上，**别放床上/腿上**——堵住底部就等于堵住唯一的散热路径 |
+| 想确认它还在动 | 另开一个终端 `tail -f ~/Desktop/errasynth-build.log`，比盯着进度条省心 |
+
+编译期间尽量不要同时干重活（视频会议、导出、Chrome 开几十个标签），会更慢。
 
 ### 3.2 网络
 
@@ -167,6 +192,41 @@ xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/ErraSynth.com
 ⚠️ 记住两件事：**要拷整个文件夹**（`.vst3` 是 bundle 不是文件）；**每种格式各要清一次**
 quarantine。系统设置里的「仍要打开」对插件不管用。
 
+### 5.1 Apple Silicon（M 系列 / M4）专属：两个 Intel Mac 上根本不会遇到的拦路虎
+
+M 系列比 Intel 严，出问题基本就这两条。
+
+**① 代码签名 —— 清完 quarantine 还加载不了，就是它。**
+
+Apple Silicon 的内核**要求每个可执行文件至少带一个 ad-hoc 签名**才肯加载。链接器默认会自动补，
+所以多数情况不用管；但如果插件在宿主里根本不出现、或者控制台报 `code signature invalid`，
+补一条（把路径换成实际安装位置）：
+
+```bash
+codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/VST3/ErraSynth.vst3
+codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/Components/ErraSynth.component
+codesign --force --deep --sign - out/ErraSynth-macOS-arm64/ErraSynth.app
+```
+
+**顺序是「先清 quarantine，再补签名」——两条都要，缺一条都可能加载不了**：
+
+```bash
+xattr -dr com.apple.quarantine <路径>      # 第一步：清掉下载标记
+codesign --force --deep --sign - <路径>    # 第二步：补 ad-hoc 签名（只在报签名错时才需要）
+```
+
+**② 顺手验一下 x86_64 片（Rosetta 2 是个免费玩具）。**
+
+如果最终要 universal 包，这台 M4 上跑的永远是 arm64 片，x86_64 那一片「在那儿但没人跑」。
+用 Rosetta 可以主动跑它：
+
+```bash
+arch -x86_64 out/ErraSynth-macOS-*/ErraSynth.app/Contents/MacOS/ErraSynth
+```
+
+独立版能起来，就等于拿到一条 **x86_64 的真实证据**——这比在 x86 上"应该能跑"强得多。
+插件要在 DAW 里验 x86_64，得让宿主也跑 Rosetta，比较折腾，不必强求。
+
 ---
 
 ## 6 第 2 轮起：只发 2.7 MB 的增量包
@@ -195,21 +255,69 @@ tar -xzf ~/Downloads/errasynth-src-<hash>-<date>.tar.gz
 
 ---
 
-## 7 回传清单
+## 7 走 GitHub 私有仓库（推荐，之后每轮不用再传包）
+
+`erra` 会把项目源码放进一个 **GitHub 私有仓库**，只有他和你看得到。用上它之后，
+**每轮你只要 `git pull`**（几 KB），不用再收 2.7 MB 的包。
+
+⚠️ **一个前提**：仓库里只装源码（`opensynth/`）。`JUCE/` + `vital-src/` 一共 **287 MB**，
+体量不适合进 git，所以**那个 68 MB 的包仍然要收一次**，只用它带这两样。
+
+### 7.1 第一次：包 + 仓库拼起来
+
+先按第 3 节把包解压出 `errasynth-macbuild/`，然后把里面的源码目录**换成仓库的**：
+
+```bash
+cd errasynth-macbuild
+rm -rf opensynth
+git clone https://github.com/<用户名>/<仓库名>.git opensynth
+cd opensynth && ./build-macos.sh --build-only 2>&1 | tee ~/Desktop/errasynth-build.log
+```
+
+`git clone` 会让你登录。私有仓库**不接受密码**，三选一：
+
+| 方式 | 怎么做 | 适合 |
+|---|---|---|
+| **GitHub Desktop** | 装 https://desktop.github.com ，登录一次；之后终端里的 clone 由它接管认证 | 不想碰命令行的 |
+| **个人访问令牌（PAT）** | GitHub → Settings → Developer settings → Personal access tokens (classic) → 生成一个勾 `repo` 的令牌；clone 时**用户名填 GitHub 用户名，密码位置填这个令牌** | 最直接 |
+| **SSH 密钥** | 本机 `ssh-keygen` 生成，把公钥贴到 GitHub → Settings → SSH and GPG keys | 以后不想再输密码的 |
+
+⚠️ clone 完 `opensynth/` 里**没有** `.revision.txt`（那个在包根）—— **这是好事**：
+脚本会直接从 `.git` 读出真实 commit 写进 `VERSION.txt`，比读 `.revision.txt` 准。
+
+### 7.2 之后每一轮
+
+`erra` 改完代码会 `git push`，你这边两条命令：
+
+```bash
+cd errasynth-macbuild/opensynth && git pull
+cd .. && ./build-macos.sh --build-only 2>&1 | tee ~/Desktop/errasynth-build.log
+```
+
+`build-macos/` 编译树在**上一层**，`git pull` 不会碰它 ⇒ 这一轮仍是**增量编译**，几分钟的事。
+
+### 7.3 什么时候退回用增量包（第 6 节）
+
+`git pull` 报 `local changes would be overwritten` 之类的错，说明你目录里有仓库不知道的改动。
+照**第 6 节**用增量包覆盖一次，再回到 `git pull` 就行。
+
+---
+
+## 8 回传清单
 
 | # | 东西 | 为什么 |
 |---|---|---|
 | 1 | `~/Desktop/errasynth-build.log` | 报错时**唯一**需要的东西 |
 | 2 | `out/ErraSynth-macOS-<arch>.zip` | 编过之后的产物 |
-| 3 | 第 5 节那四条命令的输出 | 签名/架构/modules 的证据 |
+| 3 | 第 5 / 5.1 节那几条命令的输出 | 签名、架构、`Modules/` 的证据 |
 | 4 | 独立版截图 | 真机 UI 验收 |
 
 **回传用微信/网盘，别用 git 仓库** —— 那个 zip 通常有几十到上百 MB，
-超过 Gitee 免费版 50 MB 的单文件上限。
+超过 GitHub 单文件 100 MB 的硬上限（而且从国内推送要走代理，很慢）。
 
 ---
 
-## 8 朋友可能问的问题
+## 9 朋友可能问的问题
 
 | 问题 | 回答 |
 |---|---|
@@ -217,6 +325,9 @@ tar -xzf ~/Downloads/errasynth-src-<hash>-<date>.tar.gz
 | 要 Apple 开发者账号吗？ | 不要。这份是**故意不签名**的内测包 |
 | 为什么系统说不安全？ | 因为没签名 + 从网上下载带了 quarantine 标记。清标记的那条命令在包内 `README.txt` 里 |
 | 为什么这么慢？ | 第一次要从零编译 JUCE + vital 引擎 + 插件全量，20–40 分钟；后面都是增量的 |
+| 没风扇声但机身很烫、还变慢了？ | MacBook Air 没有风扇，全核编译会热节流。放硬桌面上、别堵住底部；**40–70 分钟都算正常**，不是卡住 |
+| 解压时刷了一堆 owner / uid 警告？ | 正常。这个包在 Windows 上打的，里面记的是 `weixi/197610`。忽略即可，文件权限是对的（三个 `.sh` 都是可执行的） |
+| 插件拷进去了但宿主里找不到？ | 先 `xattr -dr com.apple.quarantine`，还不行就 `codesign --force --deep --sign -`（见 5.1） |
 | 能不能只跑一遍？ | 大概率不能。这个移植从没在真 Mac 上编过，预期 2–4 轮 |
 | 需要我改代码吗？ | **不要**。把日志发回来就行 |
 | 卡住了能中断吗？ | 能。`Ctrl-C`，然后原命令重跑，已编好的部分会复用 |
