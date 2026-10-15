@@ -3222,6 +3222,25 @@ image = scale^2 * design + rect * scale * (scale - 1)
 md5 == `aa1192706fe85e6e2eb8ab1e3975c761`，特征串 `PRESETS` 两边都 = 1。**构建
 （13:08:59）晚于最后一个源改动（13:08:13）⇒ 装机那份就是本轮源码，无需重装。**
 
+★★ **但装机不是一次性的：13:33–13:37 别线（main）又装了新版并把共享槽盖掉**（
+`D:/errasynth/*` 与 `Common/VST3/ErraSynth.vst3` 的 mtime 都成 13:36:50–13:37:54，
+md5 `dacca742…`），而 `INSTALLED.json` **仍写着我 13:10 那笔**（无声明覆盖）。13:40
+用 `ERRA_BUILD_TREE=D:/osb-ws_serum-import ERRA_OVERWRITE_FOREIGN=1 bash sync-build.sh`
+夺回，`took_over_from: main`、backup `20261015-133856`，14 项制品 md5 全 `OK`。
+
+⚠⚠ **`Common/VST3/` 下同时存在三个 bundle，三者 `moduleinfo.json` 的
+`Name`=`ErraSynth`、`Vendor`=`Erraticer`、`CID`= `ABCDEF019182FAEB457272614F70736E`
+**完全相同** ⇒ 宿主只会认其中一个、认哪个看扫描顺序：
+
+| bundle | 二进制 md5 | 时间 | 是谁 |
+|---|---|---|---|
+| `ErraSynth.vst3`（共享槽） | `aa1192706fe8…` | 13:39:02 | **本线（本轮）** |
+| `ErraSynth-main.vst3` | `dacca7429b05…` | 13:33 | main 自己的分槽 |
+| `ErraSynth-muse.vst3` | `df873898b885…`（无 PRESETS） | 10-04 | agent-preset 线遗留 |
+
+**未处置，需要 erra 拍板**（删别人装的东西不擅自做）：至少要把 10-04 那份
+`ErraSynth-muse.vst3` 清掉，否则"我装的到底被不被 DAW 认"仍是掷硬币。
+
 **仍未处置**：`Common/VST3/` 下同 CID 的 `ErraSynth-muse.vst3`（上一节已记）；
 本线 `11 ahead / 3 behind`，`down` 会 SKIP（main 把键盘让位抽成
 `keyboardAppliesToCurrentPage()`，撞我改的那行）。
