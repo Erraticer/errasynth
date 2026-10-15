@@ -985,7 +985,8 @@ namespace fxpedals
                                + "  trackTop " + juce::String ((float) getScreenY()
                                                                + trackFor (belowHead()).getY(), 2)
                                + "  hover " + juce::String (hover_)
-                               + "  grab " + juce::String (grabbing_ ? grabIndex_ : -1));
+                               + "  grab " + juce::String (grabbing_ ? grabIndex_ : -1)
+                               + "  readout \"" + readout() + "\"");
 
             for (int i = 0; i < (int) connections_.size(); ++i)
             {
