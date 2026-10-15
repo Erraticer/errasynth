@@ -3126,3 +3126,19 @@ grep -a -c -o PRESETS /d/osb-ws_serum-import/ErraSynth_artefacts/Release/VST3/Er
 ERRA_SYNTH_TAB=PRESETS python .../launch_our_standalone.py D:/errasynth/ErraSynth.exe   # background
 python _ws/shot_presets.py <pid> _ws/presets_fixed.png
 ```
+
+## ★★ 2026-10-15 补记：PRESETS 页第一轮优化（`fd4e78f`）—— 两处"将就"的清算
+
+对 658 行的初版做了一轮自查（离线复刻扫描实测 + 读代码），修掉两处、**作废一条**：
+
+| # | 判定 | 处置 |
+|---|---|---|
+| 1 | **loadRow() 末尾的 markLibraryStale() 无依据**。它假设 import 会写回用户预设树，但 importSerum2/importFxp/importVital 都只填引擎状态（grep `createFile\|copyFileTo\|replaceWithText` 三处全空；真正的写者是 factory 播种、mascot readme、savePreset）。代价真实：5s 缓存一过，点击后 33ms（30Hz 轮询下一拍）= 7916 文件全量重扫 = 750ms 消息线程卡顿 + refilter 可能挪走滚动位置 | **已删**。库失效只剩 REFRESH 一个入口 |
+| 2 | chips `connectedEdges (i>0 && i<4 ? 3:0)`：ALL 右缘、Vital 左缘不连，五钮两条缝 | **已修** `i==0?2:(i==4?1:3)`，五 chip 成一个分段控件 |
+| 3 | ~~"搜索测不到 folder/library"~~ | **作废**：`PresetEntry::name = root.name + "/" + relPath`（PluginProcessor.cpp:1555）本身就含库与路径，搜 name 已覆盖三列。上一节第 3 条是我查错了 |
+
+**实测基线**（离线复刻 `os.walk(followlinks=True)`，与 findChildFiles 默认同行为）：合计 **7916 条，与页面状态栏逐字吻合** ⇒ 该复刻可当实测用。`folder` 第一段 `Presets` 占 **97%**（7732/7916）；`Presets/Factory` 只占 **7%** —— 从截图猜"重复前缀"是错的；`Presets/S1 Presets/…` 占 **44%**（3553 条）= junction 重复索引，同一条 preset 以 `Serum` 和 `Serum 2` 两个库名各出现一次（上游 R2 的界面形态）。`folder` 字符数 median 40 / p90 73 / max 122，而 folder 列 190px @ 9px 字体 ≈ 38 字符 ⇒ **过半被省略号吃掉**；名字列 543px 但最长名字只占 240px ⇒ 约 300px 纯浪费（列宽倒挂，未处置）。
+
+**验证**：单 TU `exit=0/errorC=0`；增量构建 `exit=0/FAILED=0`；装机 md5 `2f4caecc…` 逐字节一致、槽 `took_over_from: main`（10:52:27）；实机抓图 chips 已连体、列表 7916/7916 照常。**点击行为未做鼠标注入实测**，依据是"三个 import 都不写文件"的 grep 证据。
+
+**遗留（未处置，挂账）**：列宽倒挂（名字列让 ~300px 给 folder 列）；无列头；截断无全文（最省的方案是 hover 时把状态栏换成完整路径）；REFRESH 位置；44% junction 重复的去留（上游 R2）。
