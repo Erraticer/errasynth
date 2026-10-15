@@ -3983,9 +3983,10 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 
     // ERRA_SYNTH_ZONE_EDIT=1 lands with the zone map open. Same reason as the
     // two above: the overlay has no tab to select and a screenshot test cannot
-    // click the bar button that opens it (SampleView::onZones). A value above 1
-    // additionally seeds that many rows, so a multi-zone table is reachable
-    // without a click either - a non-numeric value reads as 1 and just opens.
+    // click the name pill's dot that opens it (SampleView::onZones). A value
+    // above 1 additionally seeds that many rows, so a multi-zone table is
+    // reachable without a click either - a non-numeric value reads as 1 and
+    // just opens.
     if (const char* zoneEdit = std::getenv ("ERRA_SYNTH_ZONE_EDIT"))
     {
         openZoneOverlay();
@@ -4238,16 +4239,17 @@ void ErraSynthEditor::buildPages()
         samplePage_->setFillHeight (true);
         auto& samplePanel = samplePage_->addPanel ("SAMPLE", osui::samplePageLayout(),
                                                    osui::kAccentOsc, "sample_on");
-        // The bar's Z button opens the zone map. Wired before the ownership
-        // moves into the panel - ParamPanel keeps its header view private and
-        // publishes no accessor, and the view does not open the overlay itself
-        // because the overlay fills the window and only the editor owns that.
+        // The bar's zone dot - inlaid in the name pill's left end - opens the
+        // zone map. Wired before the ownership moves into the panel - ParamPanel
+        // keeps its header view private and publishes no accessor, and the view
+        // does not open the overlay itself because the overlay fills the window
+        // and only the editor owns that.
         auto sampleView = std::make_unique<osui::SampleView> (proc_);
         sampleView->onZones = [this] { openZoneOverlay(); };
         // Opted in here rather than inside SampleView: the same view is also the
         // REC page's take editor, which has no zone table behind it and must not
-        // grow a button with no callback. See SampleView::setZonesButtonVisible.
-        sampleView->setZonesButtonVisible (true);
+        // grow a dot with no callback. See SampleView::setZonesDotVisible.
+        sampleView->setZonesDotVisible (true);
         samplePanel.setHeaderView (std::move (sampleView),
                                    osui::metrics::kSamplePictureW,
                                    osui::ParamPanel::HeaderSide::Left);

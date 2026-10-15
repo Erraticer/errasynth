@@ -471,10 +471,12 @@ namespace osui
     public:
         std::function<void()> onPrev, onNext, onBrowse;
 
-        // The zone map's way in. A fourth button, and hidden by default: the
-        // bar is shared with the filter and wavetable pages, where a key-range
-        // editor means nothing, so only the page that has zones turns it on
-        // (SampleView::setZonesButtonVisible, below).
+        // The zone map's way in. It used to be a fourth bar button labelled
+        // "Z", which nobody could read: a letter says nothing about key ranges,
+        // and its tooltip only helped after a hover. It is now a small lit dot
+        // inlaid at the left end of the name pill - drawn, hit-tested and
+        // published by one geometry function (Zone::dotRect), and only on the
+        // page that has zones (setZonesVisible, below).
         std::function<void()> onZones;
 
         // The zone list's way in: the [n/m] pill beside the name. Kept apart
@@ -491,23 +493,20 @@ namespace osui
             name_ = new Zone (*this, juce::String(), true);
             name_->setTooltip ("Wavetable list");
             name_->onClick = [this] { if (onBrowse) onBrowse(); };
+
+            // The dot lives in the name pill's own left end, so its callback is
+            // the same onZones the fourth button used to carry - the editor
+            // cannot tell how the way in was drawn, and should not care.
+            name_->onDot = [this] { if (onZones) onZones(); };
+            zones_.add (prev);
+            zones_.add (name_);
             auto* next = new Zone (*this, ">", false);
             next->setTooltip ("Next wavetable");
             next->onClick = [this] { if (onNext) onNext(); };
-            zones_.add (prev);
-            zones_.add (name_);
             zones_.add (next);
 
-            // Index 3, kept after the name so the tooltip setter's 0/1/2
-            // indices keep meaning what they meant before this button existed.
-            auto* zoneBtn = new Zone (*this, "Z", false);
-            zoneBtn->setTooltip ("Zone map");
-            zoneBtn->onClick = [this] { if (onZones) onZones(); };
-            zones_.add (zoneBtn);
-
-            // Index 4, and last for the reason index 3 was last before it: every
-            // index below this one keeps meaning what it meant. The [n/m]
-            // counter used to be part of the name's own text, which made a click
+            // Last, which is the position the [n/m] counter has always held:
+            // it used to be part of the name's own text, which made a click
             // on it a click on "the sample list" - and the two things a sample
             // page has to reach are "which clip" and "which zone of that clip",
             // which one pill cannot be at the same time.
@@ -526,7 +525,6 @@ namespace osui
             }
 
             zones_[3]->setVisible (false);
-            zones_[4]->setVisible (false);
         }
 
         void setWavetableName (juce::String text)
@@ -548,19 +546,24 @@ namespace osui
             zones_[0]->setTooltip (prev);
             name_->setTooltip (name);
             zones_[2]->setTooltip (next);
+            // The pill's tooltip switches to "Zone map" while the pointer is
+            // over its dot; this is what it falls back to everywhere else.
+            name_->baseTooltip = name;
         }
 
         void setName (juce::String text) { setWavetableName (std::move (text)); }
 
-        // Turns the fourth button on for the one page that has zones. Off is
-        // the default because the bar is also the filter's model strip and the
-        // wavetable's list strip, and neither has a key map behind it.
+        // Turns the name pill's zone dot on for the one page that has zones.
+        // Off is the default because the bar is also the filter's model strip
+        // and the wavetable's list strip, and neither has a key map behind it.
+        // Layout is untouched - the dot is inlaid in space the pill already
+        // owns - so this is a repaint, not a resize.
         void setZonesVisible (bool shouldShow)
         {
+            if (zonesVisible_ == shouldShow)
+                return;
             zonesVisible_ = shouldShow;
-            if (zones_.size() > 3)
-                zones_[3]->setVisible (shouldShow);
-            resized();
+            name_->repaint();
         }
 
         //  The [n/m] pill, shown only while there is more than one zone to be
@@ -602,8 +605,6 @@ namespace osui
             auto r = getLocalBounds();
             const int arrow = 15;
             zones_[0]->setBounds (r.removeFromLeft (arrow));
-            if (zonesVisible_ && zones_.size() > 3)
-                zones_[3]->setBounds (r.removeFromRight (arrow));
             zones_[2]->setBounds (r.removeFromRight (arrow));
             if (zoneSlotVisible_ && zoneSlot_ != nullptr)
                 zoneSlot_->setBounds (r.removeFromRight (kZoneSlotW));
@@ -617,6 +618,13 @@ namespace osui
         {
             if (moddrag::traceEnabled() && isShowing() && name_->isShowing())
                 moddrag::trace ("wtname  screen " + name_->getScreenBounds().toString());
+
+            //  The dot publishes with them: a probe that proves "the drawn dot
+            //  is where the click lands" wants its rectangle from the function
+            //  the painter reads, not from pixels.
+            if (moddrag::traceEnabled() && isShowing() && name_->isShowing()
+                && name_->hasDot())
+                moddrag::trace ("wtdot   screen " + name_->dotRectScreen().toString());
 
             //  The slot travels with the name for the same reason and by the
             //  same door: the picker is anchored to it, so a test that cannot
@@ -640,9 +648,38 @@ namespace osui
                 : owner (ownerIn), text (std::move (initial)), isName (isNameIn) {}
 
             std::function<void()> onClick;
+            // The name pill's inlaid zone-map dot. Empty means "no dot", which
+            // is every page but the sample's; where it is non-empty the owner's
+            // zonesVisible_ still gates whether it is drawn or hit, because the
+            // REC page hands the bar a take name and has no map behind it.
+            std::function<void()> onDot;
             juce::String text;
+            // What the tooltip reads everywhere except over the dot; the dot's
+            // own label is fixed, so only this part varies per page.
+            juce::String baseTooltip;
             bool isName = false;
             bool hover_ = false;
+
+            // The dot's geometry, in this component's coordinates. Paint, hit
+            // testing and the trace all read this one function - the version of
+            // this class that drew one rectangle and hit-tested another shipped
+            // a control that swallowed clicks a user could see land.
+            juce::Rectangle<float> dotRect() const
+            {
+                const auto r = getLocalBounds().toFloat();
+                const float d = 6.0f;
+                return { r.getX() + 5.0f, r.getCentreY() - d * 0.5f, d, d };
+            }
+
+            // The same rectangle on screen, for the trace. Local (0,0) sits at
+            // getScreenBounds().getPosition(), so the offset is exactly that.
+            juce::Rectangle<int> dotRectScreen() const
+            {
+                const auto d = dotRect();
+                const auto origin = getScreenBounds().getPosition();
+                return { juce::Point<int> ((int) d.getX(), (int) d.getY()) + origin,
+                         juce::Point<int> ((int) d.getRight(), (int) d.getBottom()) + origin };
+            }
 
             void paint (juce::Graphics& g) override
             {
@@ -654,23 +691,55 @@ namespace osui
                     g.fillRoundedRectangle (r, 3.0f);
                     g.setColour (owner.accent_.withAlpha (hover_ ? 0.85f : 0.40f));
                     g.drawRoundedRectangle (r, 3.0f, 1.0f);
+
+                    // The zone-map dot, lit whenever this page has one. It is
+                    // an indicator, not a switch: it does not track the
+                    // overlay's open state, because the overlay closes itself
+                    // with ESC and an x, and a second object claiming to be
+                    // that state would have to be told about both.
+                    auto label = r;
+                    if (hasDot())
+                    {
+                        g.setColour (owner.accent_);
+                        g.fillEllipse (dotRect());
+                        label = r.withTrimmedLeft (14.0f);
+                    }
                     g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText);
                     g.setFont (osui::labelFont (10.0f));
+                    g.drawText (text, label, juce::Justification::centred, true);
+                    return;
                 }
-                else
-                {
-                    g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.55f));
-                    g.setFont (osui::labelFont (12.0f));
-                }
+                g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.55f));
+                g.setFont (osui::labelFont (12.0f));
                 g.drawText (text, r, juce::Justification::centred, true);
             }
 
-            void mouseEnter (const juce::MouseEvent&) override { hover_ = true; repaint(); }
+            void mouseEnter (const juce::MouseEvent& e) override
+            {
+                hover_ = true;
+                // Over the dot the pill is a different control and says so;
+                // everywhere else it reads as the page's own list.
+                if (overDot (e))
+                    setTooltip ("Zone map");
+                else if (baseTooltip.isNotEmpty())
+                    setTooltip (baseTooltip);
+                repaint();
+            }
             void mouseExit (const juce::MouseEvent&) override { hover_ = false; repaint(); }
             void mouseUp (const juce::MouseEvent& e) override
             {
-                if (onClick && e.mouseWasClicked())
+                if (! e.mouseWasClicked())
+                    return;
+                if (overDot (e))
+                    onDot();
+                else if (onClick)
                     onClick();
+            }
+
+            bool hasDot() const { return onDot != nullptr && owner.zonesVisible_; }
+            bool overDot (const juce::MouseEvent& e) const
+            {
+                return hasDot() && dotRect().contains (e.position);
             }
 
             WavetableBar& owner;
@@ -4020,18 +4089,18 @@ namespace osui
             syncFromEngine();
         }
 
-        // Fired by the bar's Z button. The editor wires this to
+        // Fired by the name pill's zone dot. The editor wires this to
         // openZoneOverlay() - the view cannot own that overlay, because the
         // overlay fills the whole window and the editor is what fills it.
         std::function<void()> onZones;
 
-        // Whether the bar carries the Z button is the *host page's* call, not
+        // Whether the bar carries the zone dot is the *host page's* call, not
         // this view's. It used to be turned on unconditionally in the
         // constructor, which is wrong the moment the view is reused: the REC
         // page shows a recorded take and has no zone table behind it, so it
-        // inherited a button whose callback nobody had set - it drew, and
+        // inherited a control whose callback nobody had set - it drew, and
         // clicking it did nothing. Default stays off; the SAMPLE page opts in.
-        void setZonesButtonVisible (bool shouldShow)
+        void setZonesDotVisible (bool shouldShow)
         {
             bar_.setZonesVisible (shouldShow);
         }

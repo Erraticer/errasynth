@@ -913,7 +913,7 @@ private:
 
     // The sampler's zone map (M2b). Fills the window like the two wavetable
     // editors, and only one of the three is ever up - see openZoneOverlay.
-    // Opened by the SAMPLE page's bar button (SampleView::onZones), or forced
+    // Opened by the SAMPLE page's name-pill dot (SampleView::onZones), or forced
     // open by ERRA_SYNTH_ZONE_EDIT=1, which is what makes it screenshot-testable
     // without a click.
     void openZoneOverlay();
