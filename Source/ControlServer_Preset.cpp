@@ -85,10 +85,27 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
         if (path.isEmpty())
             return fail ("missing 'path'");
 
+        // Every other command in this server either reads or writes a control
+        // the user can see, hear and undo. This one replaces a file on disk,
+        // and the path was chosen by whoever sent the request - so an existing
+        // file is refused unless the caller said to replace it. The refusal
+        // names the file, which is the whole of what a second attempt needs.
+        bool overwrite = false;
+        if (request.count ("overwrite"))
+        {
+            const Json& v = request["overwrite"];
+            overwrite = v.is_boolean() ? v.get<bool>()
+                                       : (v.is_number() && v.get<float>() != 0.0f);
+        }
+
         juce::File file (path);
         juce::String ext = file.getFileExtension().toLowerCase();
         if (ext != ".vital" && ext != ".errasynth" && ext != ".fxp")
             file = file.withFileExtension ("vital");
+
+        if (file.existsAsFile() && ! overwrite)
+            return fail ("'" + file.getFullPathName()
+                         + "' already exists; pass overwrite:true to replace it");
 
         bool okSave = false;
         {

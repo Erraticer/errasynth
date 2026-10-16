@@ -869,12 +869,21 @@ static void testUndoSnapshots()
         ok (osai::toolMutates (t), std::string ("undo: ") + t + " changes state");
 
     // Everything a round can call without a snapshot being worth taking. The
-    // three reads in the middle are the ones most likely to be misread as
-    // mutations, because their names sit next to ones that mutate.
-    const char* reads[] = { "list", "get", "mod_list", "preset", "preset_list",
+    // reads in the middle are the ones most likely to be misread as mutations,
+    // because their names sit next to ones that mutate: mod_sources beside
+    // mod_connect, and pattern_get beside the pattern writes the server has.
+    //
+    // `save` is here for write_note's reason, one level out. It puts a file on
+    // disk, which is real - but the undo stack is a snapshot of the control
+    // table and the matrix, so a restore could not take that file back and must
+    // not pretend to. What it does not do is touch the engine, which is the
+    // only question this list answers.
+    const char* reads[] = { "list", "get", "mod_list", "mod_sources",
+                            "mod_destinations", "readout", "pattern_get",
+                            "preset", "preset_list",
                             "library_list", "library_wavetables",
                             "library_preset_read", "note_on", "note_off",
-                            "sound_off", "not_a_tool" };
+                            "sound_off", "save", "not_a_tool" };
     for (const char* t : reads)
         ok (! osai::toolMutates (t), std::string ("undo: ") + t + " changes nothing");
 
@@ -1561,10 +1570,12 @@ static void testLoadSkillWiring()
     for (const char* name : mutating)
         ok (osai::toolMutates (name), std::string ("toolMutates: ") + name + " still mutates");
 
-    const char* const reading[] = { "list", "get", "mod_list", "preset", "preset_list",
+    const char* const reading[] = { "list", "get", "mod_list", "mod_sources",
+                                    "mod_destinations", "readout", "pattern_get",
+                                    "preset", "preset_list",
                                     "library_list", "library_wavetables",
                                     "library_preset_read", "load_skill", "read_note",
-                                    "note_on", "note_off", "sound_off" };
+                                    "note_on", "note_off", "sound_off", "save" };
     for (const char* name : reading)
         ok (! osai::toolMutates (name), std::string ("toolMutates: ") + name + " only reads");
 
@@ -1576,6 +1587,107 @@ static void testLoadSkillWiring()
         "write_note: the undo stack is about the engine, and a note is not in it");
     ok (! osai::toolLeavesTrace ("write_note"),
         "write_note: nothing in the engine outlives a restore, because nothing went in");
+
+    // save is that same shape one level out, and the assertion is the same one:
+    // it writes a file, and a restore of the control table cannot undo a file.
+    ok (! osai::toolMutates ("save"),
+        "save: it puts a file on disk, and the undo stack is not about files");
+    ok (! osai::toolLeavesTrace ("save"),
+        "save: nothing went into the engine, so nothing can outlive a restore");
+}
+
+// ---- the two helpers the newest tools are built on -----------------------
+//
+// Both are policies rather than plumbing, which is why they are assertable
+// without a plugin: an argument refused in the wrong words costs the round, and
+// a destination list handed over whole gets truncated by the page into half a
+// JSON array - a reply the model can neither read nor tell from a short one.
+static void testToolArgHelpers()
+{
+    // `value` is a number and `note` is a string here on purpose: the two
+    // helpers disagree about which spelling to accept, and the pair is what
+    // says so - requireNumberArg takes "48" because a model writes it, while
+    // requireStringArg refuses a number because a path is never one.
+    const Json args = Json::parse (R"({"name":"filter_1_cutoff","value":1.5,"note":"48"})");
+
+    eq (osai::requireStringArg (args, "name", "save"), "filter_1_cutoff",
+        "args: a string comes back as itself");
+
+    // The wording is the point. "save needs a string 'value'" tells the model
+    // which call it made and which key it got wrong; a type_error tells it
+    // nothing it can act on.
+    bool threw = false;
+    try { osai::requireStringArg (args, "value", "save"); }
+    catch (const std::exception& e)
+    {
+        threw = true;
+        const std::string what = e.what();
+        ok (what.find ("save") != std::string::npos
+                && what.find ("value") != std::string::npos,
+            "args: the refusal names the tool and the key");
+    }
+    ok (threw, "args: a number where a string was wanted is refused");
+
+    threw = false;
+    try { osai::requireStringArg (args, "prefix", "mod_destinations"); }
+    catch (const std::exception&) { threw = true; }
+    ok (threw, "args: so is a missing one");
+
+    // ---- a destination list is shaped rather than truncated --------------
+    Json mono = Json::array(), poly = Json::array();
+    for (int i = 0; i < 505; ++i)
+        mono.push_back ("osc_1_level_slot_" + std::to_string (i));
+    for (int i = 0; i < 344; ++i)
+        poly.push_back ("env_1_attack_curve_" + std::to_string (i));
+
+    Json whole;
+    whole["mono"] = mono;
+    whole["poly"] = poly;
+    whole["monoTotal"] = 505;
+    whole["polyTotal"] = 344;
+
+    const Json trimmed = osai::trimDestinations (whole, 40);
+
+    eq (std::to_string (trimmed["monoTotal"].get<int>()), "505",
+        "destinations: the mono total is of the whole set, not of the sample");
+    eq (std::to_string (trimmed["polyTotal"].get<int>()), "344",
+        "destinations: and so is the poly one");
+    eq (std::to_string ((int) trimmed["mono"].size()), "40",
+        "destinations: the mono sample is bounded");
+    eq (std::to_string ((int) trimmed["poly"].size()), "40",
+        "destinations: the poly sample is bounded too");
+    ok (trimmed.count ("hint") == 1
+            && trimmed["hint"].get<std::string>().find ("prefix") != std::string::npos,
+        "destinations: the reply says how to ask for all of them");
+    ok (trimmed.count ("ok") == 1 && trimmed["ok"].get<bool>(),
+        "destinations: the shaped reply still says it succeeded");
+
+    // A failure is handed on as it came. Reshaping it would drop the message
+    // and leave two zero totals, which reads as an engine with nothing in it -
+    // a wrong answer where the right one was available.
+    Json failure;
+    failure["ok"] = false;
+    failure["error"] = "modulation sources are unavailable";
+    const Json kept = osai::trimDestinations (failure, 40);
+    eq (kept.value ("error", std::string()), "modulation sources are unavailable",
+        "destinations: an error reply is passed through, not reshaped");
+    ok (kept.count ("monoTotal") == 0,
+        "destinations: and nothing was invented for it");
+    ok (trimmed.dump().size() < 4000,
+        "destinations: the shaped reply fits in a tool result");
+    ok (whole.dump().size() > 16000,
+        "destinations: and the whole one would not - that is the reason this exists");
+
+    // An older reply with no totals is shaped rather than reported as empty:
+    // counting the arrays is the honest fallback, and the cap is the caller's.
+    Json bare;
+    bare["mono"] = mono;
+    bare["poly"] = poly;
+    const Json shaped = osai::trimDestinations (bare, 10);
+    eq (std::to_string (shaped["monoTotal"].get<int>()), "505",
+        "destinations: a reply with no totals counts its own array");
+    eq (std::to_string ((int) shaped["mono"].size()), "10",
+        "destinations: and the cap is the caller's");
 }
 
 // The two note tools. Same reason load_skill is checked here: the schemas are
@@ -1875,6 +1987,7 @@ int main()
     testReplyLanguageNote();
     testSkillReplies();
     testLoadSkillWiring();
+    testToolArgHelpers();
     testNoteTools();
     testNotesFile();
     testShippedDocuments();

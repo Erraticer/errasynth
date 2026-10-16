@@ -260,6 +260,13 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
             prefs.setAiSettingsOpen (on);
         }
 
+        // The skin. It is a preference like the rest of them rather than an
+        // engine control, which is why it is here and not on a page of its own:
+        // the whole of its effect is visible at once, and until now nothing but
+        // the skin designer could reach it.
+        if (request.count ("themeName") && request["themeName"].is_string())
+            prefs.setThemeName (juce::String (request["themeName"].get<std::string>()));
+
         Json b;
         b["flagImportGaps"] = prefs.flagImportGaps();
         b["serumDir"] = prefs.serumDir().toStdString();
@@ -271,6 +278,7 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
         b["genConfigured"] = prefs.genEndpoint().isNotEmpty();
         b["genMaxSeconds"] = prefs.genMaxSeconds();
         b["aiSettingsOpen"] = prefs.aiSettingsOpen();
+        b["themeName"] = prefs.themeName().toStdString();
         b["file"] = osui::UiSettings::file().getFullPathName().toStdString();
         return reply (b, envelope);
     }

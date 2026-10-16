@@ -2049,6 +2049,17 @@ inline double requireNumberArg (const Json& args, const char* key, const char* t
     throw std::runtime_error (std::string (tool) + " needs a numeric '" + key + "'");
 }
 
+// The same required form for a string: a path, a name, a prefix. Refused in
+// words for requireNumberArg's reason - "save needs a string 'path'" is a
+// sentence the model can act on, and a nlohmann type_error is not.
+inline std::string requireStringArg (const Json& args, const char* key, const char* tool)
+{
+    if (args.count (key) != 0 && args[key].is_string())
+        return args[key].get<std::string>();
+
+    throw std::runtime_error (std::string (tool) + " needs a string '" + key + "'");
+}
+
 // ---- a "note" key does not identify a reply ------------------------------
 
 // Several replies carry a "note" key and it means something different in each.
@@ -2089,6 +2100,73 @@ inline std::string describeNoteToolReply (const std::string& tool, const Json& r
     }
 
     return {};
+}
+
+// ---- the one reply that is too big to hand over whole ---------------------
+
+// `mod destinations` answers with 505 mono plus 344 poly names - about 21 KB of
+// JSON, and the page stops a tool result at kMaxToolChars. Truncation is the one
+// outcome that must not happen to this reply: half a JSON array is something the
+// model can neither parse nor tell from a complete short one, so it would report
+// a destination set it has not seen.
+//
+// The shape changes instead. The counts stay exact, the names come back as a
+// bounded sample per class, and the reply says which prefix would narrow the
+// question - because "is osc_1_level somewhere I may wire into" is a
+// one-prefix question and `mod_connect` needs the *legal* set, not a long one.
+//
+// This is deliberately in the protocol header rather than in the page: it is a
+// policy about what a model is shown, it is the kind of thing that silently
+// regresses, and here it can be asserted without a plugin.
+inline Json trimDestinations (const Json& reply, std::size_t shownPerClass = 40)
+{
+    // An error reply passes through untouched. It is not big, and reshaping it
+    // would drop the one field that says what went wrong - a failure reshaped
+    // into two zero totals reads as an empty engine.
+    if (reply.count ("error") != 0)
+        return reply;
+
+    const auto totalOf = [] (const Json& r, const char* totalKey, const char* listKey)
+    {
+        if (r.count (totalKey) != 0 && r[totalKey].is_number())
+            return r[totalKey].get<int>();
+
+        if (r.count (listKey) != 0 && r[listKey].is_array())
+            return (int) r[listKey].size();
+
+        return 0;
+    };
+
+    const auto sampleOf = [&reply, shownPerClass] (const char* key)
+    {
+        Json list = Json::array();
+
+        if (reply.count (key) == 0 || ! reply[key].is_array())
+            return list;
+
+        for (const auto& name : reply[key])
+        {
+            if (list.size() >= shownPerClass)
+                break;
+
+            list.push_back (name);
+        }
+
+        return list;
+    };
+
+    Json out;
+    out["ok"]          = true;
+    out["monoTotal"]   = totalOf (reply, "monoTotal", "mono");
+    out["polyTotal"]   = totalOf (reply, "polyTotal", "poly");
+    out["mono"]        = sampleOf ("mono");
+    out["poly"]        = sampleOf ("poly");
+    out["shownPerClass"] = (int) shownPerClass;
+    out["hint"] = "mono and poly are truncated samples of the legal destinations. "
+                  "Pass `prefix` (e.g. osc_1_, filter_1_, env_2_) to get every match, "
+                  "or use `list` for the parameter names themselves: a destination is "
+                  "a control name, and both filter and effect controls are legal.";
+    return out;
 }
 
 }  // namespace osai
