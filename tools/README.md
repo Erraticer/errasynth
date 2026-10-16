@@ -292,6 +292,31 @@ differences from the module defaults, so a parameter being present means it is
 `FXSplit*` shows up under its own names because the converter flattens splitters
 into the chain on purpose.
 
+Two more read the library without a plugin, and one of them closes a loop that is
+easy to leave open — the converter's *own* description of what it did:
+
+```bash
+python tools/serum2_corpus_stats.py                  # what the library uses, feature by feature
+python tools/verify_serum2_osc_engine.py             # what the file says each oscillator runs
+python tools/verify_serum2_osc_engine.py --notes reports/serum2_presets.csv   # ...and what the plugin said
+```
+
+`serum2_corpus_stats.py` is the library-side counterpart to the plugin-side walk:
+how many presets run each oscillator engine, how many use the LFO/Macro slots Vital
+has no room for, how many modulation slots and FX routes a preset typically has, and
+which FX module types appear at all. `verify_serum2_osc_engine.py` compares the
+engine a preset's file declares against the engine the import report names, so a
+note that never fires and a note naming the wrong engine both show up; with
+`--notes` it takes the per-preset CSV a scan writes and exits non-zero on any
+disagreement, which makes it usable as a regression test.
+
+★ Both are offline, and neither is worth much if it talks to the wrong binary. A
+plugin loaded in a DAW registers an instance card and answers the control port just
+like a standalone (see "Something to talk to"), so *anything that launches its own
+build must also check which exe a pid is running* — `QueryFullProcessImageNameW`,
+not discovery order. A scan that skips this measures whatever build the DAW happens
+to have loaded, and every number still looks plausible.
+
 Adding an effect crosses three layers, and each layer has a tool that answers for
 it. `design_hilbert.py` derives the Hilbert network's coefficient tables and
 prints the closed-form image rejection, which is the only way to know that part is

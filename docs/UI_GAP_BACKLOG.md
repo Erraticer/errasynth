@@ -3521,3 +3521,58 @@ erra 指定：`Serum 2` 排最后，前面依次 `ErraSynth` / `Vital` / `Serum`
    `Visualisers.h`(zone 段) / `docs/SAMPLER_ZONE_PLAN.md` 仍未提交 ⇒ 此刻出包会带
    别人的半成品，且名字会带 `_dirty`。`Source/` 一干净我就走 ③configure→④三目标→
    ⑤sync→⑥pack。
+
+---
+
+## ★★ 2026-10-16 晚 振荡器引擎判定修复 + 两个离线工具入库（`4e246eb` / `6abbc85` / `fd673ff`）
+
+> 本轮记录的东西一半不是 UI（是 Serum 2 转换器与验证工具），但按惯例仍落在这里 ——
+> 本线只维护这一个台账。
+
+### 开工前置：先同步 main（erra 2026-10-16 定的规矩）
+
+`bash scripts/sync-workspaces.sh down` → 本线到 `d155c35`。当时 main 已领先 **55 个
+提交**，而且它**早已把我的提交 merge 进去**（`f513bde Merge ws/serum-import: preset
+library chip order…`），所以这次同步是纯增益、零冲突。**以后每次开工先跑这一步。**
+
+### 缺陷与修复
+
+`Source/Serum2Importer.h` 的 `oscType()` 原按"哪个引擎子块 `plainParams` 非空"猜引擎。
+**根因不是"块为空"而是"块有残留 + 检查顺序"**：子块保留被切走的引擎的参数，而
+`WTOscN` 第一个被检查，任何一处残留都把答案钉在 wavetable。真值是振荡器自己的
+`plainParams.kParamType`（缺键 = 缺省 = wavetable，1559 个启用槽里从没出现过
+`kOsc_Wavetable` 这个值 ⇒ 回退规则可验证，块启发式**不需要**保留）。
+
+实测（1559 启用槽 / 626 预设）：判错 155 槽，影响 **106 个预设** —— 真漏报 57 槽（42 预设，
+一句 note 都不发）、假告警 19 槽（18 预设，报了不存在的损失）、错名 8 槽（7 预设）。
+note 是用户判断"这预设被改了多少"的唯一来源（`ImportReport.h` → `!N` 徽标 → 红按钮），
+**错在两个方向都会误导**。顺带把 note 措辞从 `kOsc_MultiSample` 改成 `MultiSample`
+（比较用的 token 拼写不变）。
+
+### 验收（都可复现）
+
+- 编译期指纹：`kOsc_MultiSample` 字面量在新产物 **0** 处、旧装机那份 1 处。
+- 实机点位：8 个代表性预设（三类各取代表 + 对照组）走控制端口 → **8/8 PASS**。
+- 全量回归：`tools/verify_serum2_osc_engine.py --notes`（文件真值 ↔ 插件实报）→
+  **0 分歧 / 626**，exit 0。
+- 全量重扫：**626/626 导入成功**、0 失败 0 重启、163.6s（修复前 623/626、657s）。
+
+### ★ 本轮最贵的坑：harness 必须绑定自己拉起的实例
+
+第一次带 pid 绑定的重扫仍报 5 处分歧。逐条判定后确认**这 5 条全部符合旧块规则、无一
+符合新规则** ⇒ 不是同一个进程答的。原因：harness 每条 import 都重新 `connect()`（无
+pid），会重新发现实例，而**宿主（FL）里加载的插件同样注册卡片、同样应答控制端口**，
+用的是 DAW 里那份旧构建。修法：全程绑定自己的 pid（镜像路径
+`QueryFullProcessImageNameW` 核对）+ 卡片时间戳早于 exe 就重拉。已写进 `tools/README.md`。
+
+> 副作用提醒：**erra 的 FL 里当时载着旧版 ErraSynth**（DAW 不会自动换二进制），
+> 要看到新行为需在 FL 里移除再加载插件。
+
+### 未决 / 交接
+
+- **main 需要 pull 本线这三个提交**：`4e246eb`（修复）、`6abbc85`（两个工具 + README）、
+  `fd673ff`（工具框架修正）。
+- 扫描 harness（`_ws/scan_s2_gaps.py`，含实例自愈与 pid 绑定）**仍未入库** —— 本轮的
+  B 档只入两个离线脚本；等它再稳跑一两次再提。
+- `.SerumPreset` 库的 `KParamType` 值域目前只见过 4 个非 wavetable 值；修复对未知引擎名
+  是"原样透传"，所以将来新引擎会**照出 note**而不是被静默吞掉。
