@@ -3406,3 +3406,41 @@ stereo_spread spectral_unison spectral_morph_spread distortion_spread
 
 `releases/ErraSynth_v0.4.0_a2e00c2_2026-10-16`（**无 `_dirty`**）+ `ErraSynth_Setup_v0.4.0_a2e00c2.exe`；
 桌面 `ErraSynth_v0.4.0_a2e00c2_2026-10-16_发布包/`（installer + 便携目录 + zip 27.8MB，52 项 `ALL CHECKS PASS`）。
+
+---
+
+## 2026-10-16 21:4x：页签顺序改成末尾「写出来的一个列表」
+
+**诉求**：erra 指出 tab 顺序不合理，指定 **AI · OSC · SAMPLE · FX · MODULES · MATRIX · ROLL · REC · PRESETS**。
+
+**改前的顺序 = 构造顺序**，即「谁先在代码里被写出来谁在前」——`ErraSynthEditor.cpp::buildPages()`
+里 addTab 的行号：AI(4138) ／ OSC(4153) ／ SAMPLE(4282) ／ FX(4303) ／ MATRIX(4314) ／
+MODULES(4430) ／ REC(4441) ／ ROLL(4451) ／ PRESETS(4467)。**2–5 是从 Vital 继承的**
+（`D:/vital/src/interface/editor_sections/header_section.cpp:166` = VOICE/SAMPLE/EFFECTS/MATRIX/ADVANCED，
+恰好符合信号流），**6–9 是后加的、只能往末尾贴** —— 代码注释自己写着
+"the strip is ordered by when a page arrived, because moving one would move every tab after it"。
+
+**改法**：`addTab` 从各页构造处**收拢到 `buildPages()` 末尾一处**，用 `place (name, page)`
+按写出的顺序摆。构造位置与屏幕位置从此不是同一件事（OSC / FX 的页指针原本在局部作用域里，
+现提到函数开头的 `oscPage` / `fxPage`）。`addTab (..., true)` 仍是所有权移交点，位置只是从
+「构造时」推迟到「buildPages 末尾」，仍在同一个函数内、仍早于结尾那次
+`body_.sendLookAndFeelChange()`（`:4504`），所以 LookAndFeel 那一遍覆盖的树没变。
+
+**两处语义按 erra 的话对齐**：`MODULES` 从 MATRIX 之后移到 **FX 之后、MATRIX 之前**；
+`ROLL` 从 REC 之后移到 **REC 之前**（先写后录）。
+
+**验过的不变量**（改前逐条查过，改后仍成立）：
+- 默认落点 = `TabbedComponent` 选 index 0 ⇒ 第一个 addTab 仍是 AI，**默认页不变**（无 control server 时第一个是 OSC，与改前相同）；
+- `ERRA_SYNTH_TAB` 按**名字** `equalsIgnoreCase` 匹配（`:3970`，`showPage` 在 `:4825`），与顺序无关；
+- `changeListenerCallback` 只做 `resized()`（`:4630`），集中 addTab 触发 9 次无副作用；
+- 无数字快捷键（全文只有 Escape）。
+
+**⚠ 被取代的记录**：`WS_NOTE_muse.md:641`「本文件约定：函数内的书写顺序 = 屏幕上的页签顺序，
+不用 insertIndex 魔数」以及 `:879` 已裁决表里同一句 —— 机制已换成「末尾一处写出名字」。
+**「AI 在最前」这条裁决没变**，只是理由那一句过时（muse 文件已加补记）。
+⚠ 该文件尾部还记着一条**与顺序无关但要注意**的实测：`ERRA_SYNTH_TAB` 不设时实测落点在 OSC
+而不是 AI 页；本轮没有改到这条路径，**没验**，别把它算成这轮的回归。
+
+**待办（都不是本轮）**：`site/README.md:39` 引的 `ErraSynthEditor.cpp:3400` 行号早已陈旧；
+`site/assets/shot-*.png` 是带 tab strip 的真机截图，顺序变了要重抓 —— **site 有并发会话的
+未提交改动，本轮没碰**；桌面还有一份 `b13bfb8` 旧发布包待处置（上一节记的）。

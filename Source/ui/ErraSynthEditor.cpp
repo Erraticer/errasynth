@@ -4105,6 +4105,13 @@ void ErraSynthEditor::buildPages()
 {
     std::set<std::string> claimed;
 
+    // Two of the pages are built inside a scope of their own, so their pointers
+    // are held here for the single place that puts pages on the strip: the
+    // ordered list at the end of this function. The comment there carries the
+    // reason the order is written out rather than left to construction.
+    juce::Component* oscPage = nullptr;
+    juce::Component* fxPage  = nullptr;
+
     auto claim = [&claimed] (const osui::Layout& layout)
     {
         for (const auto& group : layout)
@@ -4120,9 +4127,9 @@ void ErraSynthEditor::buildPages()
         claim (osui::dockLayoutFor (source));
 
     // ---- AI -----------------------------------------------------------------
-    //  First, because the tab order in this function is the tab order on
-    //  screen, and the page this instrument is now built around belongs at the
-    //  front of it - it is also the page the editor opens on.
+    //  First on the strip, because the page this instrument is now built around
+    //  belongs at the front of it - it is also the page the editor opens on.
+    //  The order itself is written out once, at the end of this function.
     //
     //  A chat that can drive the synth. The model's tool calls go through the
     //  same dispatcher the TCP clients use, so every guard that applies to a
@@ -4135,7 +4142,6 @@ void ErraSynthEditor::buildPages()
     {
         aiPage_ = new osui::AiPage (proc_, *server);
         ostheme::tagSection (*aiPage_,    ostheme::SectionId::ai);
-        tabs_.addTab ("AI", osui::kPageBg, aiPage_, true);
     }
 
     // ---- OSC ---------------------------------------------------------------
@@ -4150,7 +4156,7 @@ void ErraSynthEditor::buildPages()
     {
         auto* page = new osui::ModuleTrainPage (proc_);
         ostheme::tagSection (*page,      ostheme::SectionId::osc);
-        tabs_.addTab ("OSC", osui::kPageBg, page, true);
+        oscPage = page;
         trainPages_.push_back (page);
 
         // Double clicking an oscillator's picture opens the wavetable editor on
@@ -4279,7 +4285,6 @@ void ErraSynthEditor::buildPages()
                                    osui::ParamPanel::HeaderSide::Left);
 
         ostheme::tagSection ((*samplePage_), ostheme::SectionId::sample);
-        tabs_.addTab ("SAMPLE", osui::kPageBg, samplePage_, true);
 
         // Mirrors the train's old bookkeeping: the panel's switch, then every
         // row. The layout names are already fully qualified, so they go in
@@ -4300,7 +4305,7 @@ void ErraSynthEditor::buildPages()
     {
         auto* page = new osui::FxPedalsPage (proc_, nullptr);
         ostheme::tagSection (*page,      ostheme::SectionId::fx);
-        tabs_.addTab ("FX", osui::kPageBg, page, true);
+        fxPage = page;
         fxPedalPages_.push_back (page);
 
         for (const auto& name : osui::fxpedals::claimedParams())
@@ -4311,7 +4316,6 @@ void ErraSynthEditor::buildPages()
     {
         matrixPage_ = new osui::MatrixPage (proc_);
         ostheme::tagSection (*matrixPage_, ostheme::SectionId::matrix);
-        tabs_.addTab ("MATRIX", osui::kPageBg, matrixPage_, true);
         for (const auto& kv : proc_.engine().getControls())
             if (kv.first.compare (0, 11, "modulation_") == 0)
                 claimed.insert (kv.first);
@@ -4427,36 +4431,26 @@ void ErraSynthEditor::buildPages()
     //  unused.
     modulesPage_ = new osui::UserModulesPage (proc_);
     ostheme::tagSection ((*modulesPage_), ostheme::SectionId::modules);
-    tabs_.addTab ("MODULES", osui::kPageBg, modulesPage_, true);
 
     // ---- REC ----------------------------------------------------------------
-    //  Last, and on purpose. Every tab before this one is about the instrument;
-    //  this one is about what came out of it - record the synth playing, trim
-    //  the result, then either drag it into the DAW or put it back in as the
-    //  sample oscillator's source. It is next to SAMPLE in spirit rather than in
-    //  position, and the end of the strip is the only place a page can be added
-    //  without moving the ones a user already knows the position of.
+    //  About what came out of the instrument rather than about the instrument:
+    //  record the synth playing, trim the result, then either drag it into the
+    //  DAW or put it back in as the sample oscillator's source. It sits behind
+    //  ROLL on the strip because those two are the pair about the notes rather
+    //  than about the sound.
     recPage_ = new osui::RecordingPage (proc_);
     ostheme::tagSection ((*recPage_),  ostheme::SectionId::rec);
-    tabs_.addTab ("REC", osui::kPageBg, recPage_, true);
 
     // ---- ROLL ---------------------------------------------------------------
-    //  The step grid and its sequencer. Last of all, for the same reason REC is
-    //  next to last: a page can only be appended without moving the ones a user
-    //  already knows the position of, and this one is about writing the notes
-    //  rather than about editing the sound, so the end of the strip is where it
-    //  belongs.
+    //  The step grid and its sequencer. Ahead of REC, because a take is
+    //  something you record *of* the part you wrote.
     rollPage_ = new osui::PianoRollPage (proc_);
     ostheme::tagSection ((*rollPage_), ostheme::SectionId::roll);
-    tabs_.addTab ("ROLL", osui::kPageBg, rollPage_, true);
 
     // ---- PRESETS ------------------------------------------------------------
-    //  Appended after ROLL, and the position is about the rule rather than about
-    //  importance: the strip is ordered by when a page arrived, because moving
-    //  one would move every tab after it. This one is about finding what to load
-    //  rather than about the loaded sound - the same "not the instrument" footing
-    //  REC and ROLL stand on - so the end of the strip is where it belongs
-    //  anyway.
+    //  About finding what to load rather than about the loaded sound - the same
+    //  "not the instrument" footing REC and ROLL stand on - so it closes the
+    //  strip.
     //
     //  The way in is the preset name in the top bar (PresetBar), which is already
     //  where a user looks to see what is loaded. The two-level PopupMenu behind
@@ -4464,7 +4458,44 @@ void ErraSynthEditor::buildPages()
     //  menu is still the quick path for "one preset away from here".
     presetsPage_ = new osui::PresetBrowserPage (proc_);
     ostheme::tagSection ((*presetsPage_), ostheme::SectionId::presets);
-    tabs_.addTab ("PRESETS", osui::kPageBg, presetsPage_, true);
+
+    // ---- the strip -----------------------------------------------------------
+    //  The order the pages appear in, written out in one place. It used to be
+    //  whatever order the pages happened to be built in, which was fine while
+    //  the strip only ever grew at the end and stopped being fine once there
+    //  were nine of them: construction had MODULES after MATRIX and REC before
+    //  ROLL, which is not the order a hand reads a strip in.
+    //
+    //  So a page is built where it belongs in the code and placed where it
+    //  belongs on screen, and the two are no longer the same statement. The
+    //  groups: the instrument (OSC, SAMPLE - what makes the sound and what it
+    //  plays), then the two that reach into the chain (FX, and MODULES, which
+    //  hangs user DSP into that same path), then the matrix that modulates all
+    //  of it, then the two about the notes (ROLL writes them, REC captures the
+    //  result), then the library. AI leads because the instrument is built
+    //  around it - and because it can be absent, so nothing may be ordered
+    //  relative to a page that might not be there.
+    //
+    //  addTab() is what hands a page to the bar, so this is also where the bar
+    //  takes ownership of it (the `true`); nothing else may touch these
+    //  pointers after this point.
+    {
+        auto place = [this] (const char* name, juce::Component* page)
+        {
+            if (page != nullptr)
+                tabs_.addTab (name, osui::kPageBg, page, true);
+        };
+
+        place ("AI",      aiPage_);        // absent without a control server
+        place ("OSC",     oscPage);
+        place ("SAMPLE",  samplePage_);
+        place ("FX",      fxPage);
+        place ("MODULES", modulesPage_);
+        place ("MATRIX",  matrixPage_);
+        place ("ROLL",    rollPage_);
+        place ("REC",     recPage_);
+        place ("PRESETS", presetsPage_);
+    }
 
     // ---- one LookAndFeel pass over the finished tree ------------------------
     //  Not a skin change. A construction step, and it belongs to every launch.
