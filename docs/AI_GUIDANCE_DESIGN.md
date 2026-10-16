@@ -1,6 +1,6 @@
 # AI 指导层：约束、层级与可定义化封装 — 方案 v1
 
-状态：**设计稿，未落地**。基线 `b16262b`（`ws/agent-preset`）。
+状态：**设计稿，未落地**。基线 `da1a574`（`ws/agent-preset`）。
 
 姊妹文档：
 - `AI_AGENT_KNOWLEDGE.md` —— L0/L1/L2 已经怎么落地的记录（**已裁决的部分不回退**，本文只在其上加约束）。
@@ -421,3 +421,92 @@ version: 1
 - **不做"AI 自己决定要不要换路然后静默换"**：换路必须说出来（§2 换路边）。
 - **不改 L2 的机制**：用户层已经能用（按 id 覆盖、文件名即 id、热重载），本方案只是**用**它。
 - **不把路径做成 C++ 枚举**：路径是知识不是代码，加一条路不该要重编译。
+
+---
+
+## 11. 用户层：能放多少篇、怎么放、能不能分文件夹
+
+### 11.1 事实（每条核到行）
+
+| 问题 | 答案 | 依据 |
+|---|---|---|
+| 可以多个吗 | **是，无数量上限**。同 id 替换、新 id 追加 | `mergeById`，`AgentKnowledge.h:342-368` |
+| 可以分文件夹吗 | **是，递归任意深度** | `collect()` 用 `recursive_directory_iterator`，`:425` |
+| 收哪些文件 | **只有 `.md`**，别的扩展名一律跳过 | `:432` |
+| 文档的 id 是什么 | **文件名（去掉 `.md`）** | `:440` `path().stem()`；`:566` 拿文件名**覆盖**header 里的 `name:` |
+| 文件夹名进 id 吗 | **不进**。`stem()` 只取路径最后一段 | `:440` |
+| 改完要重编译吗 | **不要**，下一轮对话生效 | `userStampOf` 指纹 = 文件数 + 文件名 FNV-1a 的 XOR + 最新 mtime（`:573-579`、`:396-406`） |
+| 能改 "它是谁" 吗 | **不能**。`type: prompt` 被丢掉 | `:563-564` 跳过 + `:359` 合并时再 skip 一次，两道闸 |
+| 能覆盖某一篇内置文档吗 | **能**，用同一个 id | `mergeById:362-365`：同 id ⇒ 替换，`fromUser = true` |
+| 非 ASCII 路径行吗 | **行**，且必须先 `u8path` | `:550` 与 `:459-463` 的注释：走 `.string()` 会在非 ASCII 用户名下静默读不到任何文档 |
+
+### 11.2 一个真实陷阱：文件夹不是命名空间
+
+`id` 只是文件名 ⇒ `my/pad.md` 和 `vendor/pad.md` 是**同一个 id**，
+谁赢取决于 `recursive_directory_iterator` 的返回顺序，而**它不保证顺序**。
+
+⇒ **文件夹是组织工具，不是命名空间。文件名必须唯一。**
+
+内置层这条是硬校验的：`tools/validate_agent_docs.py:11` 明写
+"base name collide even when they sit in different folders"，因为 `juce_add_binary_data`
+会把目录丢掉。用户层没有校验器，但**运行时的 id 规则一模一样** —— 所以是同一个坑。
+
+### 11.3 建议的目录形状
+
+```
+Documents/ErraSynth/Agent/skills/
+├── my/                        自己写的
+│   ├── my_bass_vocabulary.md
+│   └── favorite_fx_chain.md
+├── vendor/                    别人给的包，整包拷进来
+│   └── some_pack.md
+└── route_build.md             覆盖内置同名（放根目录也行，id 只看文件名）
+```
+
+三条规矩：
+
+1. **文件名唯一** —— 文件夹不参与命名，撞名的赢家不确定；
+2. **想覆盖内置就用内置的 id** —— 从 `Source/ai/skills/` 拷一份出来直接改内容即可，
+   `name:` 已经等于文件名，不用动（`:537-539` 的注释就是为这个而写）；
+3. **想改人设不行** —— `type: prompt` 的文件会被跳过。
+
+### 11.4 内置层的文件夹有含义，用户层没有
+
+| type | 内置**必须**放 | 用户层 |
+|---|---|---|
+| `reference` | `skills/reference/` | 任意位置 |
+| `howto` | `skills/howto/` | 任意位置 |
+| `recipe` | `skills/recipe/` | 任意位置 |
+| `explanation` | `skills/explanation/` | 任意位置 |
+
+映射在 `validate_agent_docs.py:66-72`（`TYPE_DIRS`），**只对内置层强制** ——
+校验器扫的是 `Source/ai/`。用户层没有任何校验，文件夹纯属自用。
+
+但**沿用同一套目录名最省心**：从内置拷出来的文档位置天然就对。
+
+附一条内置层的硬规矩：`reference` 与 `recipe` **必须声明 `scope`**
+（`validate_agent_docs.py:77` `TYPES_NEEDING_SCOPE`），这是参数漂移检测的基础。
+用户写的文档不声明也不会报错，但声明了才会被漂移检测覆盖到。
+
+---
+
+## 12. 每环节的依赖（图 B 的可检索版）
+
+这一节是**补充清单**：按环节看缺什么，就在那一行补。
+
+| 环节 | 要加载的知识 | 要用到的工具 | 现状 |
+|---|---|---|---|
+| **常驻**（不属任何环节） | `prompts/system.md` + `agent-notes/mine.md` + 索引 | 自动注入，无需调用 | ✅ |
+| **0 分类** | 不需要文档 | — | ✅ |
+| **1 定路径** | `howto/route_borrow.md`、`route_sample.md`、`route_build.md` | `preset_list`、`generate_sample` | ❌ 三篇待写 |
+| **2 主体** | `reference/oscillators.md`、`globals.md`、`explanation/modulation.md`、`recipe/*.md` | `set`、`list`、`mod_connect` | ⚠️ 前三篇有，`recipe/` 目录待建 |
+| **3 塑形** | `howto/shape_with_fx.md`、`Modules/<mod>/agent.md` | `set`（效果族）、`module_set`（新） | ❌ 文档待写 + 工具待接线 |
+| **4 交付** | `howto/write_a_riff.md` | `pattern_get`、`pattern_set`、`note_chord` | ❌ 文档待写（工具已全） |
+| **5 记一笔** | 不需要文档 | `write_note` | ✅ |
+
+三条读法：
+
+- **只有"常驻"那一行不靠 `load_skill`。** 其余全部是"索引给一行 → 模型自己按名字取正文"。
+- **0、5 两行已经完整** —— 分类不需要知识，记一笔只用 `write_note`。
+- **`1` 和 `4` 缺的纯粹是文档**（工具都已到位）；**`3` 缺的是文档 + 一根线**（`module_set`）；
+  **`2` 只缺一个目录**（`recipe/`）。⇒ 真正要先动的不是代码，是"1 定路径"那三篇。
