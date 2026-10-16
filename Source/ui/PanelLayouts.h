@@ -4,6 +4,7 @@
 #include <initializer_list>
 #include <string>
 #include <vector>
+#include "synth_constants.h"          // vital::constants::kFormant - the FORMANT group's gate
 
 // ============================================================================
 //  Panel layouts.
@@ -101,6 +102,21 @@ namespace osui
         // five-per-row the width rule picks, and three rows of three is both
         // legible and honest about the group being a small chain.
         int columns = 0;
+
+        // ---- a group that only exists for some models ----------------------
+        //  `gateParam` is a name WITHOUT the active prefix (the column stamps
+        //  its own on, exactly as it does for `params`), and the group is
+        //  offered only while that control's value is one of `gateValues`.
+        //  Empty means "always offered", which is every group but one.
+        //
+        //  The case it exists for is the filter's FORMANT row. Vital hides those
+        //  five knobs for every model that is not a formant filter, and it is
+        //  right to: a chip you can select on a ladder filter offers five
+        //  controls the engine does not read, and a reader who picks it has been
+        //  told something untrue. Same reasoning as the module's own enable
+        //  switch, one level down.
+        std::string gateParam;
+        std::vector<int> gateValues;
     };
 
     struct ColumnSpec
@@ -263,10 +279,24 @@ namespace osui
             // takes, the same kind of decision as `blend_transpose` next to it.
             { "cutoff", "resonance", "mix", "blend", "drive" },
             {
-                { "TYPE",    { "blend_transpose", "filter_input" } },
-                { "FORMANT", { "keytrack", "formant_x", "formant_y",
-                               "formant_transpose", "formant_resonance",
-                               "formant_spread" } },
+                // KEYTRACK belongs here, not with the formant five. It says how
+                // much the cutoff follows the note - a property of any filter -
+                // and Vital keeps it in the same row as DRIVE and MIX
+                // (filter_section.cpp:354). It sat in the FORMANT group, which
+                // made that group six cells wide: 40px each in a 266px column,
+                // where "FORMANT TRANSPOSE" needs 92px and came out as
+                // "FORMANT TR..". Here the group is three wide, 83px a cell, and
+                // the widest of the three uses 0.41 of it.
+                { "TYPE",    { "blend_transpose", "filter_input", "keytrack" } },
+                // Five, and only offered while the filter *is* a formant filter:
+                // these controls belong to that model and no other one reads them
+                // (see SecondarySpec's gate). The captions are short because the
+                // chip above the row already says FORMANT - pinned in
+                // ControlCells' kFitOverrides rather than left to the general
+                // abbreviation rule, which produced "FORMANT TRANS".
+                { "FORMANT", { "formant_x", "formant_y", "formant_transpose",
+                               "formant_resonance", "formant_spread" },
+                  0, "model", { vital::constants::kFormant } },
             },
             // Which sources feed the active filter - vital's OSC1/OSC2/OSC3/SMP
             // chips. Each flips the filter's bit in a source's destination

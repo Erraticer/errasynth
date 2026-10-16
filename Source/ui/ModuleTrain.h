@@ -1120,6 +1120,22 @@ namespace osui
 
         void syncFromEngine()
         {
+            // A model change rebuilds the rows before anything reads them: the
+            // FORMANT group belongs to one filter model, and the strip has to
+            // stop offering it the moment the model stops being it (see
+            // SecondarySpec's gate). Same sequence as a tab change, because it
+            // is the same kind of event - the cells are about to be replaced, so
+            // every rectangle publishDests() wrote for this column is about to
+            // point at freed memory.
+            if (gatesChanged())
+            {
+                buildRows();
+                applyAlpha();
+                selectedGroup_ = firstNonEmptyGroup();
+                refreshChips();
+                invalidateDests();
+            }
+
             if (view_ != nullptr)
                 view_->syncFromEngine();
 
@@ -1592,6 +1608,16 @@ namespace osui
                 moddrag::trace ("groupchip  " + selectedGroup_
                                 + "  groups " + juce::String (secondary_.size())
                                 + "  screen " + groupChip_->getScreenBounds().toString());
+            else if (groupTabs_ != nullptr)
+                // The multi-group columns carry the same two facts on the strip
+                // that replaced the chip, and for the same reason: a test that
+                // aims at a segment has to know where the segments are, and one
+                // that asks "is this column still offering that group" has to be
+                // able to read the count rather than infer it from a missing
+                // line. `selected` is the group the row under it is showing.
+                moddrag::trace ("groupstrip  groups " + juce::String (secondary_.size())
+                                + "  selected " + selectedGroup_
+                                + "  screen " + groupTabs_->getScreenBounds().toString());
             for (int i = 0; i < (int) spec_.inputToggles.size() && i < inputChips_.size(); ++i)
                 moddrag::trace ("inputchip  " + juce::String (spec_.inputToggles[(size_t) i].first)
                                 + "  screen " + inputChips_[i]->getScreenBounds().toString());
@@ -1708,6 +1734,7 @@ namespace osui
             cells_.clear();
             primary_.cells.clear();
             secondary_.clear();
+            gateSeen_.clear();
 
             const std::string prefix = activePrefix();
             onSwitch_.reset();
@@ -1718,9 +1745,55 @@ namespace osui
 
             for (const auto& group : spec_.secondary)
             {
+                // A gated group is built only while its control says so. The
+                // value is remembered here - in spec order, one entry per gated
+                // group - so the poll can tell a model change from an ordinary
+                // frame; recording it at the same moment it is tested is what
+                // keeps the two from disagreeing about how many gates there are.
+                if (! group.gateParam.empty())
+                {
+                    const int now = readGate (group);
+                    gateSeen_.push_back (now);
+                    if (! gateOffered (group.gateValues, now))
+                        continue;
+                }
+
                 secondary_.push_back (Group { group.title, Row(), group.columns });
                 buildRow (withPrefix (prefix, group.params), secondary_.back().row);
             }
+        }
+
+        // The value a gate test is about: the named control, with whatever
+        // prefix the active tab or enable parameter gives this column right now.
+        int readGate (const SecondarySpec& group) const
+        {
+            return juce::roundToInt (engineRawValue (proc_, activePrefix() + group.gateParam));
+        }
+
+        static bool gateOffered (const std::vector<int>& allowed, int value)
+        {
+            for (int v : allowed)
+                if (v == value)
+                    return true;
+            return false;
+        }
+
+        // True when a gated group's control has moved since the rows were built,
+        // i.e. when the chip strip and the row under it are now describing a
+        // model that is no longer in force. Cheaper than it looks: one control
+        // read per gated group per poll, and the instrument has one such group.
+        bool gatesChanged() const
+        {
+            int i = 0;
+            for (const auto& group : spec_.secondary)
+            {
+                if (group.gateParam.empty())
+                    continue;
+                if (i >= (int) gateSeen_.size() || gateSeen_[(size_t) i] != readGate (group))
+                    return true;
+                ++i;
+            }
+            return false;
         }
 
         std::string activePrefix() const
@@ -2305,6 +2378,12 @@ namespace osui
 
         ErraSynthAudioProcessor& proc_;
         ColumnSpec spec_;
+        // What each gated group's control said when the rows were last built, in
+        // spec order (one entry per group with a gateParam). The poll compares
+        // against it: a filter model that changed under the chips has to rebuild
+        // the strip, and re-reading a control every frame to find that out is
+        // cheaper than rebuilding the rows every frame to avoid asking.
+        std::vector<int> gateSeen_;
         std::unique_ptr<EngineView> view_;
         // The frame bar, on the strip band with the routing chips (resized()).
         // Owned here rather than by the view because it is a column-level row,

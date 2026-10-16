@@ -87,6 +87,16 @@ namespace osui
             { "keytrack_transpose", "KTRK TRANS" },
             { "keytrack_tune",      "KTRK TUNE"  },
             { "smooth_time",        "SMTH TIME"  },
+            // The formant filter's five, in the FILTER column's FORMANT row. The
+            // chip above them already says FORMANT, so the word is spent twice:
+            // "FORMANT TRANSPOSE" needs 92px in a 50px cell and came out as
+            // "FORMANT TR..". X and Y are the two the group is named after and
+            // abbreviate to themselves.
+            { "formant_x",          "X"          },
+            { "formant_y",          "Y"          },
+            { "formant_transpose",  "TRANS"      },
+            { "formant_resonance",  "RESO"       },
+            { "formant_spread",     "SPREAD"     },
         };
         for (const auto& e : kFitOverrides)
             if (full.endsWith (e.first))
