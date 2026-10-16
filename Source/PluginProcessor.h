@@ -201,6 +201,16 @@ public:
     // the user had done anything. See the 2026-10-08 note on the top bar.
     juce::String lastImportMessage;
     bool lastImportOk = true;
+    //  Whether the preset bar says the line above out loud. A successful import
+    //  does not: the bar used to repeat what the report button beside it already
+    //  shows - "Serum 2   (15 mapping note(s))" sitting 12px from a red "! 15" -
+    //  and the source word (Serum 1 / Serum 2 / .vital) says nothing the preset
+    //  field does not. Refusals are never quiet: both drop doors ignore the
+    //  reason they are handed back, so the bar is the only place a refused drop
+    //  can speak. lastImportMessage keeps its value either way - the control
+    //  port echoes it in five places and the forked editor has a status label of
+    //  its own reading it.
+    bool lastImportMessageQuiet = false;
     int missingWavetables = 0;                 // external refs the last import could not find
     // What the last import had to approximate or skip, so it is data rather than
     // a sentence: a scan over the library can rank the gaps instead of guessing.
@@ -711,6 +721,11 @@ private:
     void userModulesFromJson (const juce::String& json);   // message thread
     bool failImport (const juce::String& why);
     bool succeedImport (const juce::String& what);
+    //  The one door that writes lastImportMessage, so the bar's copy of it cannot
+    //  drift out of step with the message itself. `spoken` is whether the preset
+    //  bar should say it; every writer but the three import paths wants the
+    //  default, which is why it is the default.
+    void setImportMessage (const juce::String& text, bool spoken = true);
 
     void handleAsyncUpdate() override;         // flush pending host notifications
 

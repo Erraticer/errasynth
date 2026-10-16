@@ -949,10 +949,28 @@ namespace osui
         if (preset_.getText() != name)
             preset_.setText (name.isEmpty() ? juce::String ("Init") : name, juce::dontSendNotification);
 
-        if (status_.getText() != proc_.lastImportMessage)
+        //  A successful import says nothing here. See setImportMessage: the report
+        //  button to the right carries the same count, and the source word carried
+        //  nothing the field does not - the two used to say one fact twice, 12px
+        //  apart. Everything else still comes through: a refusal (the two drop
+        //  doors ignore the reason, so this line is the only place it can be
+        //  seen), "saved", and "no presets in any library root".
+        const juce::String status = proc_.lastImportMessageQuiet
+                                        ? juce::String() : proc_.lastImportMessage;
+        if (status_.getText() != status)
         {
-            status_.setText (proc_.lastImportMessage, juce::dontSendNotification);
+            status_.setText (status, juce::dontSendNotification);
             applyStatusColour();
+            //  Aiming source, not debugging. What this line says is the whole of
+            //  the 2026-10-16 change - a successful import is silent and a
+            //  refusal is not - and neither the control port nor any other trace
+            //  line says what the *bar* decided to show. Reading it back is what
+            //  makes the difference between "the message is empty" and "the
+            //  label was never laid out", which is the pair that gets confused
+            //  every time a status line is measured from pixels.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("status  text '" + status + "'  screen "
+                                + status_.getScreenBounds().toString());
         }
 
         const int port = proc_.getControlPort();
@@ -4309,6 +4327,10 @@ void ErraSynthEditor::buildPages()
         // REC page's take editor, which has no zone table behind it and must not
         // grow a dot with no callback. See SampleView::setZonesDotVisible.
         sampleView->setZonesDotVisible (true);
+        //  Same opt-in, same reason, for the strip's reset glyph and export
+        //  crosshair: the REC page's take has no file behind it to pull out, and
+        //  the OSC train's 58px picture has no strip at all.
+        sampleView->setEditActionsVisible (true);
         samplePanel.setHeaderView (std::move (sampleView),
                                    osui::metrics::kSamplePictureW,
                                    osui::ParamPanel::HeaderSide::Left);

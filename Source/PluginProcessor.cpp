@@ -1061,15 +1061,28 @@ void ErraSynthAudioProcessor::detachUserModuleChain()
 bool ErraSynthAudioProcessor::failImport (const juce::String& why)
 {
     lastImportOk = false;
-    lastImportMessage = why;
+    setImportMessage (why);
     return false;
 }
 
 bool ErraSynthAudioProcessor::succeedImport (const juce::String& what)
 {
     lastImportOk = true;
-    lastImportMessage = what;
+    //  Not spoken. An import that worked has nothing the bar needs to add: the
+    //  report button right beside it carries the count, and the report panel has
+    //  the detail. The sentence it used to put there - "Serum 2   (15 mapping
+    //  note(s))" - was that same fact a second time, 12px away, and the source
+    //  word ("Serum 1" / "Serum 2" / ".vital") was nothing the preset field does
+    //  not already show. `what` is still recorded: the control port reports it,
+    //  and so does the forked editor's own status label.
+    setImportMessage (what, false);
     return true;
+}
+
+void ErraSynthAudioProcessor::setImportMessage (const juce::String& text, bool spoken)
+{
+    lastImportMessage = text;
+    lastImportMessageQuiet = ! spoken;
 }
 
 // Serum keeps wavetables and noise samples in an external library ("Tables" and
@@ -2321,7 +2334,7 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
     // savePreset has just named the preset after this file (see the
     // setPresetName above), so the name is in the field already. The one word
     // left here is the verb - it is the only thing the field cannot say.
-    lastImportMessage = "saved";
+    setImportMessage ("saved");
     refreshGui();
     return true;
 }
@@ -2341,7 +2354,7 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
     auto refuse = [this] (juce::String reason)
     {
         lastImportOk = false;
-        lastImportMessage = reason;
+        setImportMessage (reason);
         return reason;
     };
 
@@ -2474,11 +2487,13 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
     //  Which zone took the clip, but only when there is more than one to be
     //  wrong about: a single-zone sample saying "zone 1" is noise on a line that
     //  otherwise reads as the file's name, and it is the string the AI chain and
-    //  the control server have always reported.
-    lastImportMessage = sample->zoneCount() > 1
+    //  the control server have always reported. Spoken: a clip the user asked the
+    //  AI to make is not a preset import, and nothing else on the bar says the
+    //  generation landed.
+    setImportMessage (sample->zoneCount() > 1
                           ? "zone " + juce::String (target + 1) + "  "
                               + wav.getFileNameWithoutExtension()
-                          : "generated  " + wav.getFileNameWithoutExtension();
+                          : "generated  " + wav.getFileNameWithoutExtension());
     refreshGui();
     return {};
 }
