@@ -3477,3 +3477,47 @@ erra 指定：`Serum 2` 排最后，前面依次 `ErraSynth` / `Vital` / `Serum`
   调用，落点 x 是 271/491/565/593 —— 不是任何线性映射能产生的。后果是点击会落到
   没预期的地方（本轮把页面从 PRESETS 误切到 MODULES 一次，还莫名选中 rail 里一个
   文件夹）。**判据必须回读 App 状态，且要在截图里确认还在目标页。**
+
+---
+
+## ★ 2026-10-16 包络曲线可拖（`b02b833`）
+
+**这是补上一处"参考实现有、我们没有"的功能，不是新发明。** 那段曾被当作依据的注释
+（`ErraSynthEditor.cpp` 的 dock 段）写着"vital 自己的包络面板也不画可编辑曲线" ——
+核实后发现是错的：`EnvelopeSection` 的构造里建了 `EnvelopeEditor` 并把九个滑块全
+接上去（`envelope_section.cpp:116-127`）。注释已改正，理由写在原地。
+
+`EnvCurveView` 从纯显示变成可写：8 个手柄（5 个时间角 + 3 个段中点 power 手柄），
+映射照抄 vital（八个手柄的枚举、3px 可见性门控、`kPowerMouseMultiplier = 0.06`），
+形状就是那九个参数 ⇒ 写回走 `setControlValue`，与旋钮同一条路，两边自动同步
+（LFO 那条相反：形状是 `LineGenerator` 的 buffer，没有参数到得了）。
+
+### 结构上的决定
+
+- **一套几何**：`timeOf`/`valueOf` → `handleCentre`，绘制、命中、公布的普查表都走它，
+  `drawPlot` 也改成走同一个 `segmentValue` ⇒ "画一套、判一套"这条假绿不可能发生。
+- **x 轴自归一化**（绘图区宽 = 该包络自己的 span）⇒ 代价写进注释：release 末端恒在
+  右边沿，同一个式子在它身上退化成"这次拖拽的位移"。span 在**按下那一刻冻结**。
+- **sustain 的 y 用 `valueAt()`**，是 `yAt()` 的精确逆（含画那 1px 内缩）；否则按下
+  瞬间跳 0.014 且手柄永不严格贴指针。详见技能 **6.195**。
+
+### 验收（见技能 6.195 / 6.196 的数字）
+
+默认包络 4 个手柄、富包络 8 个；每个手柄的 `t`/`v` 与独立重算五位小数全等；屏幕
+矩形 ≤0.5px；四个手势按预测值精确移动（attack 0.0005→0.0849、sustain 电平
+1.0000→0.6429、release_power −2.0000→−0.4400）；反证（绘图区外）一条都不动。
+`scripts/_acceptance.py` **PASS (4/4)**，`controls=850 engineParams=872` 未变。
+
+### ⚠ 留下两件没做完的（都不是本功能的问题）
+
+1. **"OS 消息 → `mouseDown`"这一段没有实测。** 本构建里 real（`mouse_event`）与
+   post（`PostMessageW`）两条路线都送不到 press（各 0 条 `envgrab`），而同时
+   `WindowFromPoint` 证明光标就在编辑器上、前台也是它、静置 6 秒零漂移。
+   上面的手势是用**临时**启动钩子驱动的（`TEMPMEASURE`，测完已删；`envgrab` 的
+   `editable` 字段证明开关是开的）。**下次输入通道恢复时，第一件事应是把真鼠标
+   这一路补测掉**（`_ws/_env_grab_probe.py` 的 `--drive` 之外那两条路线可直接跑）。
+2. **没有打包。** 提交的只是我这两个文件（`_ws/_stage_my_hunks.py` 按行号区间暂存，
+   详见技能 **6.197**）；工作树里别线的 `ErraSynthEditor.h` / `SampleZoneOverlay.h` /
+   `Visualisers.h`(zone 段) / `docs/SAMPLER_ZONE_PLAN.md` 仍未提交 ⇒ 此刻出包会带
+   别人的半成品，且名字会带 `_dirty`。`Source/` 一干净我就走 ③configure→④三目标→
+   ⑤sync→⑥pack。
