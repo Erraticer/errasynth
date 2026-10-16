@@ -145,18 +145,66 @@ namespace osui
         // match nothing in the engine, and build an empty row - a column with a
         // picture, a chip strip and no knobs under either. Only a tab-driven
         // column's rows stay index-free for the same reason.
+        //
+        // ---- the common oscillator, and only the common one ----------------
+        //  Nine parameters used to be here that Vital itself keeps behind its
+        //  ADVANCED oscillator view (frame spread, midi track, detune range,
+        //  stack style, unison blend, stereo spread, spectral unison and the two
+        //  spectrum spreads). A column is 246px and was asking a reader to take
+        //  in eleven dials at once, three columns of them, at 27px a cell -
+        //  measured, not felt: 38 dials were on screen on this page. The split is
+        //  Vital's own, so it is not a new invention to learn: those nine now
+        //  live on the SETUP overlay's OSC N ADV panel (oscAdvancedLayout,
+        //  below), where the same UI has always sent anyone who wanted them.
+        //
+        //  `wave_frame` is not here either, and it is not gone: the frame bar
+        //  under each picture owns it (ModuleTrain builds a WaveFrameBar per
+        //  oscillator, 239x14 across the column). It used to be in both places.
         return { "OSC " + juce::String (index), p + "on",
-            { "transpose", "tune", "pan", "level", "unison_voices", "unison_detune" },
+            { "transpose", "tune", "pan", "level" },
             {
-                { "WAVETABLE", { "wave_frame", "frame_spread", "phase",
-                                 "random_phase", "transpose_quantize", "midi_track" } },
-                { "UNISON",    { "detune_power", "detune_range", "stack_style",
-                                 "unison_blend", "stereo_spread", "spectral_unison" } },
+                { "WAVETABLE", { "phase", "random_phase", "transpose_quantize" } },
+                { "UNISON",    { "unison_voices", "unison_detune", "detune_power" } },
                 { "MORPH",     { "spectral_morph_amount", "spectral_morph_type",
-                                 "spectral_morph_spread", "distortion_amount",
-                                 "distortion_type", "distortion_spread",
+                                 "distortion_amount", "distortion_type",
                                  "distortion_phase" } },
             } };
+    }
+
+    // ---- the oscillator's ADVANCED view ------------------------------------
+    //  What Vital's own oscillator_advanced_section carries, which is where
+    //  these names come from rather than from a taste of ours: the two UIs
+    //  disagreeing about which of the oscillator's parameters are common would
+    //  be a second opinion nobody asked for.
+    //
+    //  Nine of its ten, not ten. `smooth_interpolation` is in that view too, and
+    //  it is deliberately NOT here: the DISPLAY panel already carries it, one
+    //  row per oscillator (displayLayout above). Two panels naming the same
+    //  parameter is a duplicate the claim ledger cannot see - `claimed` is a
+    //  std::set, so a second claim is silently absorbed and the parameter simply
+    //  gets drawn twice. It was caught by reading a screenshot of the overlay,
+    //  which is the check this comment exists to save the next reader.
+    //
+    //  Every name is FULLY QUALIFIED. This is a ParamPanel layout, not a
+    //  ModuleColumn spec: nothing stamps a prefix on for us here, and a bare
+    //  "frame_spread" matches nothing in the engine - a row whose every name
+    //  misses is dropped silently, which is how a panel ends up with a header
+    //  and no controls (see samplePageLayout).
+    //
+    //  Grouped by family so that a reader who came for one thing finds it where
+    //  it lives: the wavetable's own two, the unison engine's five, and the two
+    //  spectrum spreads.
+    inline Layout oscAdvancedLayout (int index)
+    {
+        const std::string p = "osc_" + std::to_string (index) + "_";
+        return {
+            { "WAVETABLE", { p + "frame_spread", p + "midi_track" }, 2 },
+            { "UNISON",    { p + "detune_range", p + "stack_style",
+                             p + "unison_blend", p + "stereo_spread",
+                             p + "spectral_unison" }, 5 },
+            { "MORPH",     { p + "spectral_morph_spread",
+                             p + "distortion_spread" }, 2 },
+        };
     }
 
     // The sample engine no longer rides the OSC train. It is a page of its own

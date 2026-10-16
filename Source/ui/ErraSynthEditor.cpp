@@ -4204,12 +4204,20 @@ void ErraSynthEditor::buildPages()
             }
         }
 
-        // The view badge on each oscillator's WaveView owns osc_N_view_2d. It
-        // is not a layout entry - it is a button drawn on the picture - so the
-        // claim has to be made by hand here or the parameter falls through to
-        // the MORE catch-all and grows a second, always-visible copy there.
+        // The view badge on each oscillator's WaveView owns osc_N_view_2d, and
+        // the frame bar under it owns osc_N_wave_frame. Neither is a layout
+        // entry - one is a button drawn on the picture, the other is a component
+        // ModuleColumn builds beside its spec - so both claims have to be made
+        // by hand here or the parameters fall through to the MORE catch-all and
+        // grow a second, always-visible copy there. The frame one is newer: the
+        // column stopped carrying a FRAME dial when the bar took the parameter
+        // over, and an unclaimed name would have put that dial straight back on
+        // the SETUP overlay.
         for (int i = 1; i <= 3; ++i)
+        {
             claimed.insert ("osc_" + std::to_string (i) + "_view_2d");
+            claimed.insert ("osc_" + std::to_string (i) + "_wave_frame");
+        }
 
         // The filter pair's `< model : style >` strip owns filter_N_model and
         // filter_N_style for the same reason and by the same route: the strip is
@@ -4349,6 +4357,26 @@ void ErraSynthEditor::buildPages()
         claim (osui::globalLayout());
         claim (osui::displayLayout());
         claim (osui::mixLayout());
+
+        // ---- the oscillator's advanced parameters ---------------------------
+        //  Ten per oscillator, moved off the train's columns (see oscColumn):
+        //  exactly the set Vital's own UI keeps behind its ADVANCED oscillator
+        //  view. Three panels rather than one, because the overlay's grid is
+        //  three across and an oscillator is a column on every other page - and
+        //  because each one can carry its oscillator's own on/off switch in its
+        //  header (`osc_N_on`, which ParamPanel lifts out of the grid, so the
+        //  switch is stated once and not twice).
+        //
+        //  Claimed, so the MORE catch-all below does not grow a second copy of
+        //  all thirty: the panels are where these names live now.
+        for (int i = 1; i <= 3; ++i)
+        {
+            settingsPanel_->page().addPanel ("OSC " + juce::String (i) + " ADV",
+                                             osui::oscAdvancedLayout (i),
+                                             osui::kAccentOsc,
+                                             "osc_" + std::to_string (i) + "_on");
+            claim (osui::oscAdvancedLayout (i));
+        }
 
         // The catch-all: anything no page, the dock, the train, the pedalboard
         // or the overlay named gets a home in the overlay rather than nowhere.
