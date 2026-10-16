@@ -75,6 +75,19 @@ namespace osui::roll
     constexpr int kScaleCount = (int) (sizeof (kScaleTypes) / sizeof (kScaleTypes[0]));
     static_assert (kScaleCount == 14, "the sheet cycles these by index; keep the count honest");
 
+    // The short form, for the same reason the chords have one: "SCALE maj pent"
+    // fits a toolbar button where "SCALE major pentatonic" does not. Index-
+    // aligned with kScaleTypes, guarded by the assert below.
+    inline const char* const kScaleSymbols[] =
+    {
+        "off", "chrom", "maj", "min", "harm min", "mel min", "dor", "phr",
+        "lyd", "mix", "loc", "maj pent", "min pent", "blues",
+    };
+
+    static_assert ((int) (sizeof (kScaleSymbols) / sizeof (kScaleSymbols[0])) == kScaleCount,
+                   "kScaleSymbols must stay index-aligned with kScaleTypes");
+
+
     inline bool scaleIsOff (int type) noexcept
     {
         return type <= 0 || type >= kScaleCount ? false : (kScaleTypes[type].mask == 0xFFFu);
@@ -206,6 +219,46 @@ namespace osui::roll
     };
 
     constexpr int kChordCount = (int) (sizeof (kChordTypes) / sizeof (kChordTypes[0]));
+
+    // The short form of each name, for a toolbar button that has to say both
+    // what it is and what it is set to inside 120 pixels - "STAMP min add9",
+    // where the full name would be "STAMP minor add9" and would not fit beside
+    // the other three. Index-aligned with the table above and sitting next to
+    // it, with the static_assert below to make a drift a build error rather
+    // than a wrong label.
+    inline const char* const kChordSymbols[] =
+    {
+        "-", "maj", "min", "dim", "aug", "sus2", "sus4", "5",
+        "maj6", "min6", "7", "maj7", "min7", "m7b5", "dim7",
+        "add9", "min add9", "9", "min9", "maj9",
+    };
+
+    static_assert ((int) (sizeof (kChordSymbols) / sizeof (kChordSymbols[0])) == kChordCount,
+                   "kChordSymbols must stay index-aligned with kChordTypes");
+
+    // Nineteen chords in one list is a menu nobody reads to the end, so the
+    // stamp menu shows three families and puts the chords behind them. Which
+    // family a chord belongs to is one number per row of the table above,
+    // index-aligned the same way - so adding a chord means giving it a family
+    // here, and the assert below catches the case where that is forgotten.
+    inline const char* const kChordFamilyNames[] =
+    {
+        "triads", "sevenths", "extended",
+    };
+
+    constexpr int kChordFamilyCount = (int) (sizeof (kChordFamilyNames)
+                                             / sizeof (kChordFamilyNames[0]));
+
+    inline const int kChordFamilyOf[] =
+    {
+        0,   // off            (never listed; index 0 is "single note")
+        0, 0, 0, 0, 0, 0, 0,      // major minor diminished augmented sus2 sus4 power
+        1, 1, 1, 1, 1, 1, 1,      // the two 6ths, then the five 7ths
+        2, 2, 2, 2, 2,            // add9, minor add9, then the three 9ths
+    };
+
+    static_assert ((int) (sizeof (kChordFamilyOf) / sizeof (kChordFamilyOf[0])) == kChordCount,
+                   "kChordFamilyOf must stay index-aligned with kChordTypes");
 
     // Writes the chord rooted at `pitch` starting at `startTicks`, one note per
     // interval, into the pattern. Voices past MIDI 127 are dropped rather than
