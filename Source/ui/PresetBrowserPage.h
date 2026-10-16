@@ -253,7 +253,12 @@ namespace osui
         // One chip per root, plus ALL. A radio group rather than toggles: the
         // filter is one of five, and five checkboxes that can all be off would
         // need a sixth state to mean "everything".
-        static const char* const kLibraryNames[] = { "ALL", "ErraSynth", "Serum", "Serum 2", "Vital" };
+        //  Order is a preference, not a taxonomy: ErraSynth first because it is
+        //  the one that is ours, then the two that are a different engine, then
+        //  Serum 2 last because it is the one we are still chasing.  The chips
+        //  are a radio group over these names, so reordering the array is the
+        //  whole change - setLibraryFilter() matches on the button text.
+        static const char* const kLibraryNames[] = { "ALL", "ErraSynth", "Vital", "Serum", "Serum 2" };
         for (int i = 0; i < 5; ++i)
         {
             auto& chip = chips_[i];
