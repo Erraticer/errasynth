@@ -333,8 +333,24 @@ namespace osui
 
             if (captionVisible_ && caption_.isNotEmpty())
             {
-                g.setColour (accent_.base.withAlpha (0.9f));
-                g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
+                //  See setCaptionMuted: this view's title is already written in
+                //  the name bar above, so the caption is a note about the audio
+                //  rather than the name of the panel - plain and grey, and the
+                //  name bar stays the loudest thing on the picture.
+                //
+                //  0.62 was the first value and it read as a disabled row:
+                //  measured on the light skin, that line's darkest pixel came
+                //  out 212.0 luma on a 235.7 field - a 23.7-step delta, where
+                //  the bold form it replaces had 91. 0.85 measures 202.4, or
+                //  33.3 steps: still plainly under the name bar, and no longer
+                //  a line that has to be hunted for. The ceiling on this lift is
+                //  low - kBody is itself a light grey - which is the reason the
+                //  fix is a lift and not a different colour.
+                g.setColour (captionMuted_ ? osui::kBody.withAlpha (0.85f)
+                                           : accent_.base.withAlpha (0.9f));
+                g.setFont (juce::FontOptions (osui::metrics::kFontTiny,
+                                              captionMuted_ ? juce::Font::plain
+                                                            : juce::Font::bold));
                 g.drawText (caption_, full.removeFromTop (kCaptionH).reduced (5.0f, 0.0f),
                             juce::Justification::centredLeft, false);
             }
@@ -362,6 +378,24 @@ namespace osui
             repaint();
         }
 
+        // Whether the caption is a heading or a note. The accent-and-bold form is
+        // what makes a line read as a heading, and it is right wherever the line
+        // is the only place a name is written. In the sample editor it is not:
+        // the name bar above spells the sample out in its own plate, and the
+        // caption directly under it repeated the same word in the loudest type
+        // on the panel. Muted, the caption keeps what the name bar does not say
+        // - the length and the rate - and stops competing for the first glance.
+        //
+        // Set by the view rather than by the skin, so that every other EngineView
+        // keeps the loud form it has always had.
+        void setCaptionMuted (bool on)
+        {
+            if (on == captionMuted_)
+                return;
+            captionMuted_ = on;
+            repaint();
+        }
+
     protected:
         virtual void drawPlot (juce::Graphics&, juce::Rectangle<float> area) = 0;
 
@@ -380,6 +414,7 @@ namespace osui
         juce::Rectangle<float> plot_;
         juce::String caption_;
         bool captionVisible_ = true;
+        bool captionMuted_ = false;
         int topInset_ = 0;
     };
 
@@ -566,6 +601,25 @@ namespace osui
             name_->repaint();
         }
 
+        //  Whether the dot reads as lit. Kept separate from setZonesVisible()
+        //  because they are two questions that were one bool until now: that one
+        //  says "this page has a zone table behind it" - the REC page's take name
+        //  has none - and this one says "the table is the face the picture is
+        //  currently showing".
+        void setZoneDotOn (bool on)
+        {
+            if (zoneDotOn_ == on)
+                return;
+
+            zoneDotOn_ = on;
+
+            if (name_ != nullptr)
+            {
+                name_->dotOn = on;
+                name_->repaint();
+            }
+        }
+
         //  The [n/m] pill, shown only while there is more than one zone to be
         //  one of. Text and visibility arrive together because they are one
         //  answer: the count is what makes the pill mean anything, and a pill
@@ -660,6 +714,13 @@ namespace osui
             bool isName = false;
             bool hover_ = false;
 
+            //  Lit or dark. This is the page's state rather than this
+            //  component's: the dot flips the picture above over to the zone
+            //  table, and which way that flip went is something only the strip
+            //  can say - both faces fill the same rectangle, so nothing else on
+            //  the page distinguishes them.
+            bool dotOn = false;
+
             // The dot's geometry, in this component's coordinates. Paint, hit
             // testing and the trace all read this one function - the version of
             // this class that drew one rectangle and hit-tested another shipped
@@ -692,15 +753,21 @@ namespace osui
                     g.setColour (owner.accent_.withAlpha (hover_ ? 0.85f : 0.40f));
                     g.drawRoundedRectangle (r, 3.0f, 1.0f);
 
-                    // The zone-map dot, lit whenever this page has one. It is
-                    // an indicator, not a switch: it does not track the
-                    // overlay's open state, because the overlay closes itself
-                    // with ESC and an x, and a second object claiming to be
-                    // that state would have to be told about both.
+                    //  The zone-map dot: lit when the picture above is showing
+                    //  the zone table, dark when it is showing the waveform.
+                    //
+                    //  It used to be an indicator rather than a switch, and the
+                    //  note here said why - the map was a sheet that closed
+                    //  itself with ESC and an x, so nothing on the page could
+                    //  claim to know its state. That is no longer true: the dot
+                    //  is now the thing that flips the rectangle, so the page
+                    //  tells it which way the flip went, and a lit dot and a
+                    //  table on screen are one fact rather than two.
                     auto label = r;
                     if (hasDot())
                     {
-                        g.setColour (owner.accent_);
+                        g.setColour (dotOn ? owner.accent_
+                                           : owner.accent_.withAlpha (hover_ ? 0.45f : 0.22f));
                         g.fillEllipse (dotRect());
                         label = r.withTrimmedLeft (14.0f);
                     }
@@ -750,6 +817,10 @@ namespace osui
         Zone* name_ = nullptr;
         Zone* zoneSlot_ = nullptr;
         bool zonesVisible_ = false;
+
+        //  Whether the dot is drawn lit - i.e. whether the zone table is the
+        //  face the picture is showing. See setZoneDotOn.
+        bool zoneDotOn_ = false;
         bool zoneSlotVisible_ = false;
     };
 
@@ -4755,6 +4826,91 @@ namespace osui
             bar_.setZonesVisible (shouldShow);
         }
 
+        // ---- the zone table, in the waveform's own rectangle ---------------
+        //  The SAMPLE page's zone map used to be a sheet over the whole window:
+        //  the dot opened it, Escape closed it, and for as long as it was up,
+        //  the page it belonged to was gone. It is now the other face of this
+        //  picture instead - the dot flips the rectangle the waveform fills over
+        //  to the table and back, and everything around it (the name strip, the
+        //  caption, PLAYBACK, the dock, the piano) stays exactly where it was.
+        //  Nothing is opened and nothing is closed, which is what makes "where
+        //  did my sample page go" a question that cannot be asked.
+        //
+        //  This view does not own it and does not know its type. The overlay
+        //  needs this header - zonesFromEngine lives here - so a Visualisers.h
+        //  that named SampleZoneOverlay would be an include cycle; a
+        //  juce::Component* and a rectangle are all this end has to know.
+        //
+        //  The area is plot_ and not waveArea(): the action strip and the time
+        //  ruler are the *waveform's* furniture, and neither means anything over
+        //  a table - the table brings its own keyboard, and it is the thing that
+        //  wants the height.
+        juce::Rectangle<int> zoneViewArea() const { return plot_.toNearestInt(); }
+
+        void setZoneView (juce::Component* view)
+        {
+            if (zoneView_ == view)
+                return;
+
+            if (zoneView_ != nullptr)
+                removeChildComponent (zoneView_);
+
+            zoneView_ = view;
+
+            if (zoneView_ != nullptr)
+            {
+                //  Added after the bar and the picker, so it sits over the
+                //  grips - which are painted rather than being children, and a
+                //  grip drawn on top of the table would be a handle for an
+                //  envelope the table is not showing.
+                addAndMakeVisible (zoneView_);
+                zoneView_->setVisible (zoneViewOn_);
+                zoneView_->toFront (false);
+                layoutZoneView();
+            }
+        }
+
+        bool zoneViewOn() const { return zoneViewOn_; }
+
+        //  Not merely a repaint. The waveform's own bar and grips have to stop
+        //  being drawn *and* stop answering, and the size gate in resized() is
+        //  the one place that decides both together - see the note on canEdit.
+        void setZoneViewOn (bool on)
+        {
+            if (zoneViewOn_ == on)
+                return;
+
+            zoneViewOn_ = on;
+
+            if (zoneView_ != nullptr)
+                zoneView_->setVisible (on);
+
+            //  The dot and the face are one fact, so they are set in one place.
+            //  A lit dot over a waveform, or a dark one over a table, is exactly
+            //  the bug this line exists to make impossible.
+            bar_.setZoneDotOn (on);
+
+            resized();
+            repaint();
+        }
+
+        //  Where the table goes: the picture's own rectangle, re-stated on every
+        //  layout. Separate from setZoneView() because the two questions are
+        //  separate - "which component" is answered once, "where" is answered
+        //  again on every resize.
+        void layoutZoneView()
+        {
+            if (zoneView_ != nullptr)
+                zoneView_->setBounds (zoneViewArea());
+        }
+
+        //  Neither of these is owned here. The editor builds the table, hands it
+        //  over and keeps the unique_ptr; this view is only the rectangle it
+        //  lives in, which is what lets it be told about it with a bare pointer
+        //  and no #include.
+        juce::Component* zoneView_ = nullptr;
+        bool zoneViewOn_ = false;
+
         // ---- a recorded take instead of the engine's sample -----------------
         //  The REC page records the synth's own output and then wants the same
         //  editor the SAMPLE page has. Rather than a second copy of eight grips
@@ -5025,6 +5181,15 @@ namespace osui
             bar_.setVisible (showBar);
             topInset_ = showBar ? kBarHeight + 2 : 0;
 
+            //  The name bar above spells the sample out in its own plate, so the
+            //  caption under it is a note about the audio rather than the name of
+            //  the panel - see EngineView::setCaptionMuted. Tied to the bar
+            //  rather than set by the page that happens to hold this view,
+            //  because "the name is already written above" is exactly what
+            //  having a bar means: the OSC train's 58px picture has no bar and
+            //  so keeps the loud caption it has no other title to replace.
+            setCaptionMuted (showBar);
+
             auto r = getLocalBounds().reduced (3);
             if (showBar)
             {
@@ -5049,9 +5214,16 @@ namespace osui
             // it through this gate rather than through a second flag is what keeps
             // "the grips are not drawn", "the grips are not hit-tested" and "the
             // grips are not published to the trace" the same decision.
+            //  The zone table takes the picture, so the waveform's own editor
+            //  stands down for exactly as long as it is up. One condition, so
+            //  that "the grips are not drawn", "the grips are not hit-tested"
+            //  and "the grips are not published" stay the same decision - the
+            //  same reason the live-take case is written here rather than as a
+            //  flag set from outside.
             const bool canEdit = plot_.getHeight() >= kEditMinHeight
                               && plot_.getWidth()  >= kEditMinWidth
-                              && ! live();
+                              && ! live()
+                              && ! zoneViewOn_;
             if (canEdit != interactive_)
             {
                 interactive_ = canEdit;
@@ -5067,6 +5239,12 @@ namespace osui
             //  Sized here rather than when it opens so a resize while it is up
             //  cannot leave part of the view outside it and clickable.
             picker_.setBounds (getLocalBounds());
+
+            //  Last, because it is the one rectangle here that belongs to
+            //  another component: the zone table fills the picture, and it can
+            //  only be told where the picture is once plot_ has been worked out
+            //  above. Cheap and idempotent when there is no table.
+            layoutZoneView();
         }
 
         // The picture the waveform is drawn into: the plot minus the editor's own

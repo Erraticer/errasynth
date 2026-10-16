@@ -252,13 +252,52 @@ namespace osui
         std::function<void()> onClose;
 
         // ------------------------------------------------------------------
+        //  Compact: the same table, in a page-sized rectangle
+        // ------------------------------------------------------------------
+        //  This class used to be one thing only - a sheet laid over the whole
+        //  window, opened from the name strip's dot and closed again. It is now
+        //  also the SAMPLE page's own picture: the dot flips the waveform's
+        //  rectangle over to this table and back, so nothing gets opened and
+        //  nothing gets closed, and the page it belongs to stays on screen
+        //  around it.
+        //
+        //  Three bands are dropped rather than scaled down, and each is dropped
+        //  because something else already says it:
+        //
+        //    title    the page's own name strip carries the dot that got you
+        //             here; a title inside the picture it titles is a caption
+        //             on a caption
+        //    map      it draws key ranges on the same axis the per-row strip
+        //             already draws them on. At this height the rows cannot
+        //             spare the 64px mapH() would take, and what it would add is
+        //             a second drawing of what every row shows anyway
+        //    "KEYS"   the heading over the keyboard: 15px of a 61px band for a
+        //             word over something that is unmistakably a keyboard
+        //
+        //  So compact is not "the sheet, smaller". It is the sheet with the
+        //  three bands that repeat another band's information taken out, and
+        //  what they were using handed to the rows.
+        void setCompact (bool shouldBeCompact)
+        {
+            if (compact_ == shouldBeCompact)
+                return;
+
+            compact_ = shouldBeCompact;
+            scroll_ = 0;                  // the band just changed height
+            resized();
+            repaint();
+        }
+
+        bool compact() const { return compact_; }
+
+        // ------------------------------------------------------------------
         //  Geometry. One place decides where the three bands are, and paint,
         //  hit testing and the published probe all read it - so a click cannot
         //  land in a band other than the one it was aimed at, which is the
         //  failure mode of a layout written three times.
         // ------------------------------------------------------------------
-        juce::Rectangle<int> titleBand() const { return getLocalBounds().removeFromTop (kTitleH); }
-        juce::Rectangle<int> bodyBand() const  { return getLocalBounds().withTrimmedTop (kTitleH); }
+        juce::Rectangle<int> titleBand() const { return getLocalBounds().removeFromTop (titleH()); }
+        juce::Rectangle<int> bodyBand() const  { return getLocalBounds().withTrimmedTop (titleH()); }
 
         juce::Rectangle<int> keysBand() const
         {
@@ -277,7 +316,12 @@ namespace osui
         {
             auto b = bodyBand();
             b.removeFromBottom (keysH() + mapH());
-            return b;
+
+            //  Compact is a rectangle on a page rather than a sheet over the
+            //  window, so it gets a margin. The bands stay inset by the same
+            //  amount as each other, which is what keeps the strip's axis and
+            //  the keyboard's the same axis after the margin moves either.
+            return compact_ ? b.reduced (kPad, kPad) : b;
         }
 
         // The map scales with the window; the keyboard does not, because it is
@@ -286,8 +330,14 @@ namespace osui
         // A band that was 92px in one window and 76 in another would be "a
         // keyboard like ours" again, which is the thing this replaced. Only the
         // label strip above it belongs to the overlay.
-        int mapH() const  { return juce::jlimit (64, 170, bodyBand().getHeight() * 28 / 100); }
-        int keysH() const { return kBandLabelH + osui::metrics::kKeyboardHeight; }
+        //  The title band is the first of the three things compact gives up. The
+        //  SAMPLE page already has a name strip carrying the dot that turned
+        //  this on, and a title inside the picture it titles is a caption on a
+        //  caption - so the band collapses to nothing rather than shrinking.
+        int titleH() const { return compact_ ? 0 : kTitleH; }
+
+        int mapH() const  { return compact_ ? 0 : juce::jlimit (64, 170, bodyBand().getHeight() * 28 / 100); }
+        int keysH() const { return compact_ ? kCompactKeysH : (kBandLabelH + osui::metrics::kKeyboardHeight); }
 
         // The map's drawing area, below its own little label strip. It is a
         // window onto the keyboard band: same x for the same key, so a block
@@ -300,7 +350,15 @@ namespace osui
 
         juce::Rectangle<int> keysPlot() const
         {
-            return keysBand().withTrimmedTop (kBandLabelH).reduced (kPad, 0);
+            //  The "KEYS" heading above the keyboard is the third thing compact
+            //  gives up. It is a heading over a band that is obviously a
+            //  keyboard, and at this height it would be taking 15 of the 61
+            //  pixels the band has for a word.
+            auto b = keysBand();
+            if (! compact_)
+                b = b.withTrimmedTop (kBandLabelH);
+
+            return b.reduced (kPad, 0);
         }
 
         // The title bar's three round buttons, right aligned. Published so the
@@ -515,6 +573,17 @@ namespace osui
             // a picture, and it is readable before the window is up.
             line += "  cell=" + juce::String (editRow_) + ":" + juce::String (editCol_);
 
+            //  The scroll offset, and how far it can go. Published for the same
+            //  reason the table's own geometry is: "the row I aimed at is not
+            //  the row the press landed on" is a question about two numbers, and
+            //  a reader deriving the offset from a screenshot gets it wrong by
+            //  exactly one row. `scrolled` says whether this band scrolls at all,
+            //  which is what tells a probe that a table of three rows in a
+            //  200px band has nowhere to go rather than that the wheel is dead.
+            line += "  scroll=" + juce::String (scroll_)
+                  + " maxscroll=" + juce::String (maxScroll())
+                  + " rows=" + juce::String (tableRowsH() / juce::jmax (1, kPitch));
+
             moddrag::trace (line);
         }
 
@@ -687,9 +756,17 @@ namespace osui
             g.setColour (kWidgetBg.darker (0.35f));
             g.fillRect (bounds);
 
-            paintTitle (g);
+            //  Compact drops the title band and the map band entirely - see
+            //  setCompact() for why each of them is the band that repeats
+            //  something the table or the page already says. The table is the
+            //  one thing that is always drawn.
+            if (! compact_)
+            {
+                paintTitle (g);
+                paintMap (g);
+            }
+
             paintTable (g);
-            paintMap (g);
             // No paintKeys() and no paintOverChildren(): the keyboard band is a
             // child component now and draws itself, and the zone strip above it is
             // ZoneRangeBar - a component as well, because what is painted over a
@@ -717,6 +794,45 @@ namespace osui
             bar_.setVisible (true);
         }
 
+        //  The keyboard band, in the one place that decides how wide a key is.
+        //
+        //  In the wide band this is a playable keyboard: a fixed key width, more
+        //  keys than fit, and the two arrows for scrolling onto the rest. The
+        //  map above is what shows a zone's range there, and it is drawn on this
+        //  same axis, so a range that is scrolled off is off in both drawings
+        //  and the arrows are how you get to it.
+        //
+        //  The compact band has no map, so each row's strip is the only drawing
+        //  of its range - and a keyboard windowed onto 44 of the 128 keys left
+        //  two thirds of an evenly split table with no bar at all: three rows,
+        //  one range visible, which reads as "these rows have no range" rather
+        //  than as "scroll to find them". So the narrow band fits the whole
+        //  keyboard instead. The keys become a ruler rather than an instrument,
+        //  which is what a 46px band was going to be whatever its key width, and
+        //  every row's strip then lands somewhere on the bar.
+        void layoutKeyboard()
+        {
+            const auto plot = keysPlot();
+            keyboard_.setBounds (plot);
+            keyboard_.setScrollButtonsVisible (! compact_);
+
+            if (! compact_ || plot.getWidth() <= 1)
+                return;
+
+            //  The scale from "the whole keyboard at today's key width" to the
+            //  band, asked of the component rather than counted out as 75 white
+            //  keys here. total/keyWidth is that count and does not itself move
+            //  with keyWidth, so a later call after a resize lands on the same
+            //  width rather than shrinking by the ratio a second time.
+            const float keyW  = juce::jmax (1.0f, keyboard_.getKeyWidth());
+            const float total = keyboard_.getTotalKeyboardWidth();
+
+            if (total > 1.0f)
+                keyboard_.setKeyWidth ((float) plot.getWidth() * keyW / total);
+
+            keyboard_.setLowestVisibleKey (0);
+        }
+
         void resized() override
         {
             // The two child components are the whole of the bottom band - the
@@ -724,8 +840,14 @@ namespace osui
             // rectangles. Same rectangle for both: the handle is positioned by
             // asking the keyboard where its keys are, which only works while the
             // two agree about where "here" is.
-            keyboard_.setBounds (keysPlot());
+            layoutKeyboard();
             bar_.setBounds (keysPlot());
+
+            //  A resize can leave the rows scrolled past the end of a band that
+            //  has just got shorter, and this is the second way maxScroll()
+            //  changes - the wheel is the first - so the clamp belongs here
+            //  rather than in the one handler that happens to move it.
+            scroll_ = juce::jlimit (0, maxScroll(), scroll_);
 
             // A field on a cell is placed by the same geometry the number was
             // drawn with, so a window resize keeps it over the cell it is
@@ -995,6 +1117,44 @@ namespace osui
             commitRow (z, kind);
         }
 
+        // ------------------------------------------------------------------
+        //  The wheel: the rows, and only the rows
+        // ------------------------------------------------------------------
+        //  It does not reach the keyboard. That band scrolls itself - its own
+        //  arrows, plus MidiKeyboardComponent's own wheel handling - and a wheel
+        //  that scrolled whichever of the two the pointer happened to be over
+        //  would be two behaviours under one gesture. A press on the keyboard
+        //  goes to the child component and never arrives here at all, so what
+        //  this ever sees is the rows' wheel.
+        //
+        //  A whole row per notch rather than a smooth offset: the row is the
+        //  unit the table is read in, and a smooth offset leaves a half-row at
+        //  the top of the band, which is a row whose numbers are cut in half.
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& wheel) override
+        {
+            juce::ignoreUnused (e);
+
+            if (maxScroll() <= 0)
+                return;
+
+            // deltaY is the vertical wheel; a horizontal-only device (a trackpad
+            // swipe) arrives as deltaX, and it means the same thing here.
+            const float delta = wheel.deltaY != 0.0f ? wheel.deltaY : -wheel.deltaX;
+            if (delta == 0.0f)
+                return;
+
+            const int before = scroll_;
+            scroll_ = juce::jlimit (0, maxScroll(),
+                                    scroll_ + (delta > 0.0f ? -kPitch : kPitch));
+
+            if (scroll_ != before)
+            {
+                repaint();
+                publish ("scroll");
+            }
+        }
+
         // The cursor is the cheapest possible documentation of the map's three
         // gestures, and the only one that needs no text: resize at an edge, a
         // crosshair where a root can be dragged.
@@ -1124,6 +1284,16 @@ namespace osui
         // ------------------------------------------------------------------
         static constexpr int kTitleH    = 26;
         static constexpr int kBandLabelH = 15;
+
+        //  The keyboard's height when this table is the SAMPLE page's picture
+        //  rather than a sheet over the window. Deliberately not
+        //  osui::metrics::kKeyboardHeight (76): that one is the piano under the
+        //  pages, and this is a strip under a table in a rectangle 217px tall
+        //  where the rows have to live too. 46 is measured rather than chosen -
+        //  it is about the smallest height at which juce::MidiKeyboardComponent
+        //  still puts a note name on a key, and below it the band degrades into
+        //  a black and white pattern that no longer says which key it is.
+        static constexpr int kCompactKeysH = 46;
         static constexpr int kPad       = 6;
         static constexpr int kRowH      = 17;   // a row's numbers
         static constexpr int kStripH    = 14;   // its range strip, under the numbers
@@ -1317,6 +1487,10 @@ namespace osui
             // in the table leaves a keyboard showing row 1's root and no sign of
             // why.
             ensureZoneVisible (index);
+            //  The table scrolls too, and for the same reason: a row selected
+            //  with the arrow keys, or by a preset load, has to come into view
+            //  or the table reads as if it had lost the selection.
+            ensureRowVisible (index);
             // No resync() here: the row is already this object's, and the engine's
             // copy only says which zone the *interface* is looking at. But the
             // handle is a view of this row, so it moves with it on the same click
@@ -1807,6 +1981,15 @@ namespace osui
             if (keyboard_.getWidth() <= 1)
                 return;
 
+            //  The compact band fits the whole keyboard (layoutKeyboard), so
+            //  every range is already on it and there is nowhere to scroll to.
+            //  Scrolling here anyway would push the low keys off the left for a
+            //  zone whose high end is off the right, which cannot happen when
+            //  both ends are on screen - and it would be this function fighting
+            //  the layout for the one number they both mean to own.
+            if (compact_)
+                return;
+
             const auto& r = table_.rows[(size_t) index];
 
             // Keyboard coordinates, which is what zonebar::keyX answers in - the
@@ -1932,6 +2115,72 @@ namespace osui
         //
         //  Overlay-local x, like mapKeyX and zoneBlock.
 
+        // ------------------------------------------------------------------
+        //  Rows, and how far down them we are
+        // ------------------------------------------------------------------
+        //  The table shows as many rows as the band has room for, and scrolls
+        //  for the rest. Before this it simply stopped: paintTable's loop broke
+        //  at the first row that would not fit and rowAt() made the same test,
+        //  so every row past the bottom was neither drawn nor pressable - while
+        //  the + button goes on adding zones up to kMaxZones. Reachable at four
+        //  zones in the page-sized rectangle this now lives in, which is what
+        //  turned a latent bug into a visible one.
+
+        //  How many pixels of rows the band can show: the band, minus its header.
+        int tableRowsH() const
+        {
+            const auto b = tableBand();
+            return juce::jmax (0, b.getHeight() - kHeadH);
+        }
+
+        int maxScroll() const
+        {
+            return juce::jmax (0, table_.count() * kPitch - tableRowsH());
+        }
+
+        //  The y a row's numbers start at. Everything that needs a row's
+        //  position goes through here - paintTable, cellBounds, stripRect and
+        //  rowAt - so the offset is added in exactly one place and the painter
+        //  and the hit test cannot come to disagree about which row is where.
+        int rowTop (int row) const
+        {
+            return tableBand().getY() + kHeadH + row * kPitch - scroll_;
+        }
+
+        //  Whether a row is whole on screen. A half-row is not a row - the same
+        //  test paintTable has always made, lifted out so the hit test and the
+        //  painter make it together instead of twice.
+        bool rowShown (int row) const
+        {
+            if (row < 0 || row >= table_.count())
+                return false;
+
+            const auto band = tableBand();
+            const int top = rowTop (row);
+            return top >= band.getY() + kHeadH
+                && top + kPitch <= band.getBottom();
+        }
+
+        //  Brings a row into view, the way ensureZoneVisible() brings a zone's
+        //  keys into view - and for the same reason: a selection made with the
+        //  arrow keys, or by a preset load, has to end up somewhere the eye can
+        //  find it, or the table reads as broken rather than as scrolled.
+        void ensureRowVisible (int index)
+        {
+            if (index < 0 || index >= table_.count())
+                return;
+
+            const int top = index * kPitch;
+            const int h = tableRowsH();
+
+            if (top < scroll_)
+                scroll_ = top;
+            else if (top + kPitch > scroll_ + h)
+                scroll_ = top + kPitch - h;
+
+            scroll_ = juce::jlimit (0, maxScroll(), scroll_);
+        }
+
         // The groove's horizontal span, which no row can change: every row is the
         // band wide, and the inset is paintStrip's own margin.
         juce::Range<int> stripTrackX() const
@@ -1946,8 +2195,7 @@ namespace osui
                 return {};
 
             const auto band = tableBand();
-            return { band.getX(), band.getY() + kHeadH + row * kPitch + kRowH,
-                     band.getWidth(), kStripH };
+            return { band.getX(), rowTop (row) + kRowH, band.getWidth(), kStripH };
         }
 
         juce::Rectangle<int> stripTrack (int row) const
@@ -2037,15 +2285,12 @@ namespace osui
         int rowAt (juce::Point<int> p) const
         {
             const auto band = tableBand();
-            const int y = p.y - band.getY() - kHeadH;
+            const int y = p.y - band.getY() - kHeadH + scroll_;
             if (y < 0)
                 return -1;
 
             const int row = y / kPitch;
-            if (row < 0 || row >= table_.count())
-                return -1;
-
-            return (band.getY() + kHeadH + (row + 1) * kPitch) <= band.getBottom() ? row : -1;
+            return rowShown (row) ? row : -1;
         }
 
         //  What a press on a strip would begin, or nothing. The three parts are
@@ -2125,7 +2370,7 @@ namespace osui
             const auto band = tableBand();
             const auto cols = tableColumns (band);
             return { cols[(size_t) col].getX(),
-                     band.getY() + kHeadH + row * kPitch,
+                     rowTop (row),
                      cols[(size_t) col].getWidth(),
                      kRowH };
         }
@@ -2498,6 +2743,17 @@ namespace osui
             g.setColour (kBorder.withAlpha (0.45f));
             g.fillRect (band.getX(), head.getBottom(), band.getWidth(), 1);
 
+            //  The longest audio in the table, in seconds: the denominator every
+            //  row's bar in the AUDIO column is measured against. One number for
+            //  the whole table, so two rows can be compared by eye against each
+            //  other rather than only against an absolute. Computed per paint
+            //  rather than cached - the bank version is already what says the
+            //  table moved, and a second cache would be a second thing to keep
+            //  in step with it.
+            double longest = 0.0;
+            for (int i = 0; i < table_.count(); ++i)
+                longest = juce::jmax (longest, audioSecs (table_.rows[(size_t) i]));
+
             //  A row is two halves now: the numbers, and the range strip under
             //  them that draws the same low/high pair the map above and the
             //  handle below draw - a third view of one range, on the keys' own
@@ -2507,9 +2763,15 @@ namespace osui
             //  agree with or a click lands on the row above the one it aimed at.
             for (int i = 0; i < table_.count(); ++i)
             {
-                const int top = band.getY() + i * kPitch;
-                if (top + kPitch > band.getBottom())
-                    break;                      // a half-row is not a row
+                //  A half-row is not a row, and neither is one scrolled off the
+                //  top - the same test rowAt() makes, so a press cannot land on
+                //  a row that was never drawn. This used to read `break`, which
+                //  was the same statement while the table could not scroll, and
+                //  became the bug the day it could.
+                if (! rowShown (i))
+                    continue;
+
+                const int top = rowTop (i);
 
                 auto line = juce::Rectangle<int> (band.getX(), top, band.getWidth(), kPitch);
 
@@ -2565,11 +2827,22 @@ namespace osui
                 drawCell (g, row, cols[4], juce::String (r.gain, 1) + " dB",
                           juce::Justification::centred, kSpinW);
 
+                //  The column's number half: the row's length, in seconds - the
+                //  same quantity the bar beside it draws. It used to read
+                //  "44100 @ 44.1k" (samples and rate), which is what the caption
+                //  under the name bar already spells out for the selected zone,
+                //  and which is two readings where this column has room for one.
+                //  The length is the one of the three that no other part of the
+                //  page shows, and it is the unit the bar is drawn in, so the
+                //  number and the bar say the same thing rather than two.
                 g.setColour (r.hasSample ? textCol : kBodyText.withAlpha (0.35f));
-                drawCell (g, row, cols[5], r.hasSample
-                                            ? juce::String (r.pcmLength) + " @ "
-                                                  + juce::String (r.pcmRate / 1000.0, 1) + "k"
+                drawCell (g, row, cols[5], (r.hasSample && r.pcmRate > 0)
+                                            ? juce::String (audioSecs (r), 2) + " s"
                                             : juce::String ("no audio"));
+
+                //  The same fact as a length, at the right end of the same
+                //  column. See paintAudioBar.
+                paintAudioBar (g, cellRect (row, cols[5]), r, longest, sel);
 
                 //  The steppers, then the strip. Both are the row's, and both go
                 //  after the text so neither is painted over by it.
@@ -2749,6 +3022,67 @@ namespace osui
             }
         }
 
+        //  A row's audio as a length in seconds, or 0 when there is nothing to
+        //  measure. One definition, because the number in the AUDIO column and
+        //  the bar beside it are the same quantity seen twice, and two
+        //  divisions of pcmLength by pcmRate are two chances for the number and
+        //  the shape to disagree.
+        static double audioSecs (const sampleedit::ZoneRow& r)
+        {
+            return (r.hasSample && r.pcmRate > 0)
+                     ? (double) r.pcmLength / (double) r.pcmRate
+                     : 0.0;
+        }
+
+        //  The AUDIO column's second reading: the row's audio as a length. This
+        //  is the one question a multisample asks that a pair of numbers cannot
+        //  answer at a glance - "which of these zones is the long one" - and it
+        //  is asked constantly, because a zone with no audio is a silent key and
+        //  a zone with 40ms of audio is a click.
+        //
+        //  Drawn from ZoneRow's own pcmLength/pcmRate, which the engine already
+        //  hands over with the zone (SampleEdit.h:109) - so this is a drawing
+        //  and not a read, and nothing in the engine moves.
+        //
+        //  `longest` is the table's longest row, so a bar reads as a fraction of
+        //  the set and not of an absolute: 3s against 1.5s is 2:1 whatever the
+        //  sample rate is. A row with no audio gets the empty track and nothing
+        //  in it - the same statement the grey "no audio" makes, in the one form
+        //  that can be compared across rows.
+        static void paintAudioBar (juce::Graphics& g, juce::Rectangle<int> cell,
+                                   const sampleedit::ZoneRow& r, double longest, bool sel)
+        {
+            auto area = cell.withTrimmedRight (3);
+
+            //  The band the number owns, in px: "1.00 s" at 10.5pt is 38, plus
+            //  the gap that keeps the bar from reading as part of the number.
+            //  The bar takes what is left, up to a cap - past ~96px a longer bar
+            //  says nothing a 96px one did not, and the extra is better spent on
+            //  NAME. Below 24px the bar would be a stub, so it is not drawn and
+            //  the column reads as the number alone, which is what it was before
+            //  there were bars.
+            const int barW = juce::jlimit (0, 96, area.getWidth() - 46);
+            if (barW < 24)
+                return;
+
+            auto track = area.removeFromRight (barW).toFloat();
+            track = track.withSizeKeepingCentre ((float) barW, 5.0f);
+
+            g.setColour (kWidgetBg.darker (0.30f));
+            g.fillRoundedRectangle (track, 2.5f);
+
+            if (longest <= 0.0)
+                return;
+
+            const float frac = (float) juce::jlimit (0.0, 1.0, audioSecs (r) / longest);
+            if (frac <= 0.0f)
+                return;
+
+            g.setColour (sel ? kAccentOsc.base : kAccentOsc.base.withAlpha (0.62f));
+            g.fillRoundedRectangle (track.withWidth (juce::jmax (3.0f, track.getWidth() * frac)),
+                                    2.5f);
+        }
+
         void paintMap (juce::Graphics& g)
         {
             const auto band = mapBand();
@@ -2866,20 +3200,35 @@ namespace osui
         // The four number columns are 100 wide rather than 46, which is the
         // width a cell had back when it was only a number. It is not a number
         // any more: it is a number and a pair of spin arrows, and 46 would leave
-        // the number 30px once kSpinW has taken its 16. The width comes out of
-        // NAME, the one column whose content is free text and was the only one
-        // with slack - at 1060px of overlay it goes 594 -> 386, which still
-        // holds "Zone 16" and then some.
+        // the number 30px once kSpinW has taken its 16.
+        //
+        //  Every width here is a floor and a ceiling rather than a fraction,
+        //  because two bands have to work: the 1060px sheet this table was
+        //  drawn on, and the ~610px picture it is docked into. A fraction
+        //  serves one of them. A quarter of the compact band is 153 for a
+        //  column whose content is a six-character length and a bar, and it
+        //  came straight out of NAME: at the sheet width NAME had 386px, in
+        //  the picture it had 59, and the zone names read "White N".
+        //
+        //  So the numbers take their ceiling on a wide band and give way to
+        //  their floor on a narrow one, AUDIO does the same, and NAME - the
+        //  only free-text column, and so the only one that gets better with
+        //  width - keeps whatever is left. At the compact width that is
+        //  610 - 4*87 - 130 = 132px, enough for "White Noise" and its swatch;
+        //  at the sheet width it is 1048 - 4*100 - 170 = 478.
         static std::array<juce::Rectangle<int>, 6> tableColumns (juce::Rectangle<int> band)
         {
             auto r = band.reduced (kPad, 0);
             std::array<juce::Rectangle<int>, 6> c {};
 
-            c[5] = r.removeFromRight (juce::jmax (78, r.getWidth() / 4));   // AUDIO
-            c[4] = r.removeFromRight (100);                                  // GAIN
-            c[3] = r.removeFromRight (100);                                  // H-KEY
-            c[2] = r.removeFromRight (100);                                  // L-KEY
-            c[1] = r.removeFromRight (100);                                  // ROOT
+            const int numW   = juce::jlimit (84, 100, r.getWidth() / 7);
+            const int audioW = juce::jlimit (130, 170, r.getWidth() / 6);
+
+            c[5] = r.removeFromRight (audioW);                               // AUDIO
+            c[4] = r.removeFromRight (numW);                                 // GAIN
+            c[3] = r.removeFromRight (numW);                                 // H-KEY
+            c[2] = r.removeFromRight (numW);                                 // L-KEY
+            c[1] = r.removeFromRight (numW);                                 // ROOT
             c[0] = r;                                                        // NAME, the remainder
 
             // The swatch takes 10px off NAME in paint; kept out of the column
@@ -2928,6 +3277,20 @@ namespace osui
         ErraSynthAudioProcessor& proc_;
         sampleedit::ZoneTable table_;
         int bankVersion_ = -1;
+
+        //  Compact: the same table in a page-sized rectangle instead of a sheet
+        //  over the window. See setCompact() for what it gives up, and why each
+        //  of the three bands it drops is the one that repeats something else.
+        bool compact_ = false;
+
+        //  How far the rows have been scrolled, in pixels. Rows are kPitch tall
+        //  and the band fits however many it fits, so past that the table used
+        //  to stop: paintTable's loop broke, rowAt answered -1, and every row
+        //  below was both invisible and unpressable - while the + button goes
+        //  on up to kMaxZones. This is the one number that moves, and rowTop()
+        //  is the one place it is added, so the painter, the hit test and the
+        //  published geometry cannot come to disagree about which row is where.
+        int scroll_ = 0;
 
         // The bottom band. Declared after proc_ so it can be built from proc_'s
         // engine in the initialiser list. Two components share this rectangle:

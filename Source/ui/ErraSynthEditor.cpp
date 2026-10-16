@@ -4023,7 +4023,12 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // just opens.
     if (const char* zoneEdit = std::getenv ("ERRA_SYNTH_ZONE_EDIT"))
     {
-        openZoneOverlay();
+        //  The table is part of the SAMPLE page now, so a launch flag that
+        //  wants it has to land on that page first: there is no rectangle to
+        //  put it in until the page it lives on is the one on screen.
+        showPage ("SAMPLE");
+        openZoneView();
+
         if (zoneOverlay_ != nullptr)
             zoneOverlay_->seedZones (juce::jlimit (1, 8, std::atoi (zoneEdit)));
     }
@@ -4293,7 +4298,13 @@ void ErraSynthEditor::buildPages()
         // does not open the overlay itself because the overlay fills the window
         // and only the editor owns that.
         auto sampleView = std::make_unique<osui::SampleView> (proc_);
-        sampleView->onZones = [this] { openZoneOverlay(); };
+
+        //  The dot flips this picture over rather than opening a sheet over the
+        //  window, so what it needs from the editor is a toggle and not a
+        //  window. The view is kept because the table lives inside it - see
+        //  sampleView_.
+        sampleView_ = sampleView.get();
+        sampleView->onZones = [this] { toggleZoneView(); };
         // Opted in here rather than inside SampleView: the same view is also the
         // REC page's take editor, which has no zone table behind it and must not
         // grow a dot with no callback. See SampleView::setZonesDotVisible.
@@ -4799,13 +4810,14 @@ void ErraSynthEditor::resized()
     if (wtPage_ != nullptr)
         wtPage_->setBounds (body_.getLocalBounds());
 
-    // And the zone map, same overlay shape for the same reason: the
-    // ERRA_SYNTH_ZONE_EDIT path builds it during construction, before setSize,
-    // so the bounds it is handed at open time are empty and this is what fills
-    // them in. Without it the overlay exists, publishes a zero-width map, and
-    // is invisible - which is exactly what the first screenshot showed.
-    if (zoneOverlay_ != nullptr)
-        zoneOverlay_->setBounds (body_.getLocalBounds());
+    //  And the zone map, which used to be positioned here for the same reason
+    //  the two overlays above are: it filled the window, and the
+    //  ERRA_SYNTH_ZONE_EDIT path builds it before setSize. It does not any more.
+    //  It is a child of the SAMPLE page's picture, and SampleView::resized() is
+    //  what places it - on the same layout that decides where that picture is.
+    //  Re-asserting a rectangle from here would be a second opinion about the
+    //  same few hundred pixels, and the one that would win is the wrong one on
+    //  the first resize after a page change.
 }
 
 // ---- modulation drag, seen from the container ------------------------------
@@ -5085,11 +5097,17 @@ void ErraSynthEditor::openWavetableEditor (int oscIndex, int mode)
     if (wtEditor_ != nullptr)
         return;
 
-    // Both editors fill the window, so the other one has to be down first - a
-    // page behind an overlay would be invisible but still receiving this
-    // editor's timer, which is a state with no visible symptom and no upside.
+    // The other window-filling editor has to be down first - a page behind an
+    // overlay would be invisible but still receiving this editor's timer, which
+    // is a state with no visible symptom and no upside.
+    //
+    //  The zone table is deliberately not part of this pair any more. It does
+    //  not fill the window: it is a region of the SAMPLE page. Closing it from
+    //  here would mean opening a wavetable editor switched off part of a
+    //  *different* page - a change with no visible cause, noticed only later,
+    //  when the user went back to SAMPLE and found the waveform where the table
+    //  had been.
     closeWavetablePage();
-    closeZoneOverlay();
 
     wtEditor_ = std::make_unique<osui::WavetableEditorOverlay> (
         oscIndex, proc_.engine().getWavetableCreator (oscIndex), &proc_.engine(), mode);
@@ -5165,8 +5183,9 @@ void ErraSynthEditor::openWavetablePage (int oscIndex)
     if (wtPage_ != nullptr)
         return;
 
+    //  Only the other window-filling editor - see the note in
+    //  openWavetableEditor for why the zone table is not part of this pair.
     closeWavetableEditor();
-    closeZoneOverlay();
 
     wtPage_ = std::make_unique<osui::WavetableEditorPage> (proc_, oscIndex);
 
@@ -5213,33 +5232,66 @@ void ErraSynthEditor::closeWavetablePage()
 //  using a component after one of its own handlers returns, so the overlay can
 //  never close itself; and only one thing can fill the window at a time.
 // ---------------------------------------------------------------------------
-void ErraSynthEditor::openZoneOverlay()
+void ErraSynthEditor::toggleZoneView()
 {
-    if (zoneOverlay_ != nullptr)
+    if (sampleView_ == nullptr)
         return;
 
-    // Both wavetable editors fill the window too. A page left behind an overlay
-    // would be invisible but still receive this editor's timer, which is a state
-    // with no visible symptom and no upside - the same note openWavetableEditor
-    // makes about the pair it has to take down.
-    closeWavetableEditor();
-    closeWavetablePage();
+    if (sampleView_->zoneViewOn())
+        closeZoneView();
+    else
+        openZoneView();
+}
+
+//  The zone table is the SAMPLE page's other face, not a window over it.
+//
+//  What this does *not* do is as much of the design as what it does. It does
+//  not close the wavetable editors - those fill the window and this no longer
+//  does. It does not take the keyboard focus: the table is one region of a page
+//  the user is still looking at, and stealing focus would take Escape and the
+//  arrow keys away from the page they belong to. And it needs no close button,
+//  because the dot that flipped it over is still there, still lit, and still
+//  the way back.
+//
+//  What is left is two calls: build the table, and hand it to the view that
+//  owns the rectangle. Everything about where that rectangle is - and about
+//  what has to stand down while the table is inside it - belongs to SampleView,
+//  which is the only object that knows the page's layout.
+void ErraSynthEditor::openZoneView()
+{
+    if (zoneOverlay_ != nullptr || sampleView_ == nullptr)
+        return;
 
     zoneOverlay_ = std::make_unique<osui::SampleZoneOverlay> (proc_);
 
+    //  The three bands compact gives up - the title, the map, and the "KEYS"
+    //  heading - are the three that repeat something the page or the table
+    //  already says. See SampleZoneOverlay::setCompact.
+    zoneOverlay_->setCompact (true);
+
+    //  Escape still leaves, and it means "flip back" rather than "close" - the
+    //  same gesture the dot makes. Deferred through the message queue for the
+    //  reason the old overlay deferred it: JUCE goes on using a component after
+    //  one of its own handlers returns, so this object cannot be torn down from
+    //  inside keyPressed().
     juce::Component::SafePointer<ErraSynthEditor> safe (this);
     zoneOverlay_->onClose = [safe]
     {
         juce::MessageManager::callAsync ([safe]
         {
             if (safe != nullptr)
-                safe->closeZoneOverlay();
+                safe->closeZoneView();
         });
     };
 
-    body_.addAndMakeVisible (*zoneOverlay_);
-    zoneOverlay_->setBounds (body_.getLocalBounds());
-    zoneOverlay_->toFront (true);
+    sampleView_->setZoneView (zoneOverlay_.get());
+    sampleView_->setZoneViewOn (true);
+
+    //  Focus, so that + / - / Delete and the up and down arrows reach the
+    //  table. Those are the gestures a 17px row cannot be aimed at, and they
+    //  are worth more than the page's own key handling for as long as the table
+    //  is up. Escape comes with the same focus and means "flip back" - the
+    //  gesture the dot already makes, from the one key everybody tries.
     zoneOverlay_->grabKeyboardFocus();
 
     // The constructor's probe ran at zero size; this one carries the geometry
@@ -5249,12 +5301,17 @@ void ErraSynthEditor::openZoneOverlay()
     repaint();
 }
 
-void ErraSynthEditor::closeZoneOverlay()
+void ErraSynthEditor::closeZoneView()
 {
     if (zoneOverlay_ == nullptr)
         return;
 
-    zoneOverlay_->setVisible (false);
+    //  Detached before it is destroyed, not after: the view holds a bare
+    //  pointer to it, and that pointer has to be cleared while the thing it
+    //  points at is still a Component.
+    if (sampleView_ != nullptr)
+        sampleView_->setZoneView (nullptr);
+
     zoneOverlay_.reset();
     repaint();
 }

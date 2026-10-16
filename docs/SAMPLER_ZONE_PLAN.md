@@ -1016,7 +1016,7 @@ int  getBankVersion()                     // ★ M2a 新增：表变没变（与
 | # | 问题 | 拍板 | 落地 |
 |---|---|---|---|
 | ① | 重叠：第一版不做 | **不做**（代价见 §1.2） | 设计已按"禁止"落定；**零代码**，本表即为回执 |
-| ② | Root 与键区：强制 `[Root-1, Root+2]` / 完全解耦 | **解耦 + auto-map 按钮** | ✅ **已实做**：`Source/ui/SampleZoneOverlay.h:335`（`autoMapRect`）/ `:577`（`evenSpan`）/ `:658`（`autoMap`）。引擎侧本来就没耦合（§10.1），所以只加了按钮 |
+| ② | Root 与键区：强制 `[Root-1, Root+2]` / 完全解耦 | **解耦 + auto-map 按钮** | ✅ **已实做**：`Source/ui/SampleZoneOverlay.h:393`（`autoMapRect`）/ `:646`（`evenSpan`）/ `:727`（`autoMap`）。引擎侧本来就没耦合（§10.1），所以只加了按钮 |
 | ③ | 是否接受「M1 用 `round(bent_midi)` 查表」这个已知限制 | **接受，同时修掉** | 已知限制归档进 §13 第 5 条；**修法（加 `kNote` 输入）同批开工**，见 §13 第 5 条 |
 | ④ | 是否要 §4.5 的 `_zone_refs_check.py` | **要** | ✅ **已落地并提交** `a863a0f`：`scripts/_zone_refs_check.py` + §4.5 改写为"已落地" |
 

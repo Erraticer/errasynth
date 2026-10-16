@@ -36,6 +36,7 @@ class UserModulesPage;   // defined in UserModulesPage.h, owned by the tabs
 class WavetableEditorOverlay;   // see WavetableEditorOverlay.h
 class SampleZoneOverlay;        // see SampleZoneOverlay.h
 class WavetableEditorPage;   // see WavetableEditorPage.h
+class SampleView;            // see Visualisers.h
 }
 
 // ============================================================================
@@ -922,13 +923,19 @@ private:
     void openWavetableEditor (int oscIndex, int mode = 1);
     void closeWavetableEditor();
 
-    // The sampler's zone map (M2b). Fills the window like the two wavetable
-    // editors, and only one of the three is ever up - see openZoneOverlay.
-    // Opened by the SAMPLE page's name-pill dot (SampleView::onZones), or forced
-    // open by ERRA_SYNTH_ZONE_EDIT=1, which is what makes it screenshot-testable
+    // The sampler's zone map (M2b). It used to fill the window like the two
+    // wavetable editors, and to be one of three things only one of which could
+    // be up at a time. It is now the SAMPLE page's own picture: the name
+    // strip's dot flips the rectangle the waveform fills over to the table and
+    // back, so nothing is ever "up" and the page it belongs to stays on screen
+    // around it. See openZoneView.
+    //
+    // Flipped by that dot (SampleView::onZones), or forced on by
+    // ERRA_SYNTH_ZONE_EDIT=1, which is what makes it screenshot-testable
     // without a click.
-    void openZoneOverlay();
-    void closeZoneOverlay();
+    void toggleZoneView();
+    void openZoneView();
+    void closeZoneView();
 
     // The mascot window is created and destroyed here and nowhere else; its own
     // close controls call back into these rather than deleting themselves.
@@ -1035,7 +1042,18 @@ private:
     // against our own palette - so unlike wtEditor_ it needs no mode and no
     // fault trap. Same forward declaration trick as the two above: the type is
     // complete only in the .cpp, which is where the destructor is reached.
+    //
+    // It is no longer laid over the editor. It is a child of the SAMPLE page's
+    // SampleView, inside the rectangle the waveform fills - so this pointer is
+    // its owner and that view is its parent, which is what openZoneView sets up.
     std::unique_ptr<osui::SampleZoneOverlay> zoneOverlay_;
+
+    // The SAMPLE page's picture - the rectangle the zone table is put inside.
+    // Borrowed, not owned: the tabs own it (through the panel that hosts it) and
+    // it dies with the editor, so the borrow is the same lifetime as this one.
+    // Kept as a member so the dot's callback does not have to capture a raw
+    // pointer in a lambda, which would be the same borrow with worse visibility.
+    osui::SampleView* sampleView_ = nullptr;
     std::unique_ptr<juce::FileChooser> chooser_;
     // The one floating value readout, shared by every control that has one. One
     // and not one per cell: only one control can be under the pointer, so a
