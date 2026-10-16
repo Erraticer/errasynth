@@ -1492,11 +1492,13 @@ inline std::string feedStream (Dialect d, StreamState& st, const std::string& ra
 // `mod set` resolves a pair to wherever it currently sits, so the numbering is
 // free to differ afterwards without any of this going wrong.
 
-// Whether a tool can change engine state.
+// Whether a tool can change state a snapshot should be taken around.
 //
-// Everything else either only reads (`list`, `get`, `mod_list`, `preset`,
-// `preset_list`, `library_*`, `load_skill`, `read_note`) or is transient: the
-// `note_*` pair and `sound_off` make a sound and are over. A snapshot taken
+// Everything else either only reads (`list`, `get`, `mod_list`, `mod_sources`,
+// `mod_destinations`, `readout`, `preset`, `preset_list`, `pattern_get`,
+// `settings`, `library_*`, `load_skill`, `read_note`) or is transient: the
+// `note_*` pair, `note_chord` and `sound_off` make a sound and are over, and
+// `pattern_export` and `save` write a file rather than the engine. A snapshot
 // around one of those would be a step that undoes nothing, which is worse than
 // no step - it would put a button on screen that does nothing visible when
 // pressed.
@@ -1504,34 +1506,45 @@ inline std::string feedStream (Dialect d, StreamState& st, const std::string& ra
 // `load_skill` and `write_note` are the two that never reach the control server
 // at all: one reads a document compiled into the plugin, the other appends to a
 // file on the user's disk. Neither is in the body below, because the body
-// enumerates what *does* mutate engine state - the shorter list, and the one a
-// new tool has to be considered against.
+// enumerates what *does* mutate state - the shorter list, and the one a new
+// tool has to be considered against.
 //
 // `write_note` is the subtle one and the reason this comment is long. It does
 // change something, but not the engine: the undo stack is a snapshot of the
-// control table and the matrix, so restoring it could not bring a deleted note
-// back and must not pretend to. Leaving it out of the body is what keeps that
-// guarantee honest - the notes are the user's file, and the way to take one
-// back is to open the file and delete the line. There is an assertion in
-// _ws/_ai_provider_test.cpp holding all of this.
+// control table, the matrix and the piano roll, so restoring it could not bring
+// a deleted line back and must not pretend to. Leaving it out of the body is
+// what keeps that guarantee honest - the notes file is the user's, and the way
+// to take one back is to open the file and delete it.
+//
+// The pattern write tools are the other side of that line and *are* in the
+// body, which is why `pattern` is part of UndoSnapshot: the piano roll is
+// engine state, so a round that rewrote it can and must be taken back whole.
+// There is an assertion in tools/ai_provider_test.cpp holding all of this.
 inline bool toolMutates (const std::string& name)
 {
     return name == "set" || name == "set_many" || name == "reset"
-        || name == "mod_connect" || name == "mod_disconnect"
-        || name == "preset_load"
+        || name == "mod_connect" || name == "mod_disconnect" || name == "mod_set"
+        || name == "mod_curve"
+        || name == "preset_load" || name == "import_preset"
+        || name == "pattern_set" || name == "pattern_clear" || name == "pattern_load"
         || name == "library_wavetable_load" || name == "generate_sample";
 }
 
 // Mutating tools whose effect outlives the values they set.
 //
 // Each of these puts something into the engine that no control names, so
-// restoring the table leaves it behind: the samples loaded into a wavetable
+// restoring the state leaves it behind: the samples loaded into a wavetable
 // slot, a generated sample, and the wavetables a preset carries with it. A step
 // containing one is marked rather than quietly presenting itself as complete.
+//
+// `mod_curve` is here for the mirror-image reason: a curve does have a name -
+// the slot - but the snapshot does not carry one, so a round that reshaped a
+// curve cannot be taken back and must say so rather than read as complete.
 inline bool toolLeavesTrace (const std::string& name)
 {
-    return name == "preset_load"
-        || name == "library_wavetable_load" || name == "generate_sample";
+    return name == "preset_load" || name == "import_preset"
+        || name == "library_wavetable_load" || name == "generate_sample"
+        || name == "mod_curve";
 }
 
 // A modulation slot's own knobs, named by slot number. 1-based here, because
@@ -1563,11 +1576,20 @@ inline int modulationSlotOf (const std::string& name)
     return slot;
 }
 
-// One moment of engine state: every control's value, and every modulation link.
+// One moment of engine state: every control's value, every modulation link, and
+// the piano roll.
+//
+// The first two are what a name reaches. The third is not - a note pattern is
+// the editor's own document and no control addresses a note - and it is here
+// anyway, because it is the user's and because the page can now rewrite it. A
+// round that replaced a pattern without this would leave a button that could
+// not bring it back, which is exactly the shape of undo this file exists to
+// avoid.
 struct UndoSnapshot
 {
     Json params = Json::object();       // control name -> value
     Json connections = Json::array();   // the wiring, in slot order
+    Json pattern;                       // the serialised note pattern, or null
 };
 
 // Build a snapshot from the two replies that between them describe the state:
@@ -1649,6 +1671,29 @@ inline UndoSnapshot snapshotFromReplies (const Json& listReply, const Json& modR
     return s;
 }
 
+// Fold `pattern get`'s reply into a snapshot.
+//
+// Kept apart from snapshotFromReplies because it is a third round trip rather
+// than one of the pair that describes the same instant: the pattern is not read
+// while the matrix is, and it does not need to be, since nothing in a restore
+// plan depends on the two agreeing.
+//
+// Stored as the serialised `data` string rather than as the note list, because
+// `pattern load` takes exactly that string back. A note list would be
+// re-serialised on the way out and would have to round-trip the parser to be
+// the same pattern - a thing to prove rather than to assume. A reply with no
+// `data` (or no reply at all) leaves the field null, which the restore reads as
+// "not known" rather than as "empty".
+inline void attachPattern (UndoSnapshot& s, const Json& patternReply)
+{
+    if (! patternReply.is_object())
+        return;
+
+    const auto d = patternReply.find ("data");
+    if (d != patternReply.end() && d->is_string())
+        s.pattern = d->get<std::string>();
+}
+
 // The wiring as "source<TAB>destination" keys, so two snapshots can be compared
 // without caring about anything else their replies happened to carry.
 inline std::vector<std::string> connectionKeys (const Json& connections)
@@ -1680,6 +1725,7 @@ struct RestorePlan
     std::vector<Json> commands;
     std::size_t controls = 0;
     std::size_t links = 0;
+    std::size_t patterns = 0;           // 0 or 1: the notes go back whole or not at all
     bool empty() const noexcept { return commands.empty(); }
 };
 
@@ -1780,29 +1826,58 @@ inline RestorePlan restorePlan (const UndoSnapshot& before, const UndoSnapshot& 
     if (! values.empty())
         plan.commands.push_back (Json { { "cmd", "setMany" }, { "values", values } });
 
+    // The notes are not controls, so nothing above brings them back. The whole
+    // pattern goes back when it differs - `pattern load` takes the serialised
+    // form `pattern get` handed out, so what returns is the pattern the round
+    // started with rather than an approximation of it.
+    //
+    // Last, after the matrix and the controls: a pattern is a document of its
+    // own that depends on neither, and leaving it until they are settled means
+    // the one write that replaces everything at once happens to a quiet engine.
+    if (before.pattern.is_string() && now.pattern.is_string()
+        && before.pattern != now.pattern)
+    {
+        plan.commands.push_back (Json { { "cmd", "pattern" },
+                                        { "action", "load" },
+                                        { "data", before.pattern.get<std::string>() } });
+        ++plan.patterns;
+    }
+
     return plan;
 }
 
-// Just the counts, as a noun phrase: "12 controls, 1 mod link". Empty when there
-// is nothing to undo.
+// Just the counts, as a noun phrase: "12 controls, 1 mod link, a note pattern".
+// Empty when there is nothing to undo.
 //
 // Separate from the label below because two places say this - the button
 // ("undo: ...") and the log line the undo leaves behind ("undone: ...") - and
 // they must not be allowed to count differently.
-inline std::string undoCounts (std::size_t controls, std::size_t links)
+//
+// `patterns` is 0 or 1 rather than a number of notes: the pattern goes back
+// whole or not at all, so counting notes would describe work the undo does not
+// do. It is last and defaulted so the many callers that predate it keep the
+// meaning they had.
+inline std::string undoCounts (std::size_t controls, std::size_t links,
+                               std::size_t patterns = 0)
 {
-    if (controls == 0 && links == 0)
+    if (controls == 0 && links == 0 && patterns == 0)
         return {};
 
     std::string s;
-    if (controls > 0)
-        s += std::to_string (controls) + (controls == 1 ? " control" : " controls");
-    if (links > 0)
+    const auto add = [&s] (const std::string& part)
     {
-        if (controls > 0)
+        if (! s.empty())
             s += ", ";
-        s += std::to_string (links) + (links == 1 ? " mod link" : " mod links");
-    }
+        s += part;
+    };
+
+    if (controls > 0)
+        add (std::to_string (controls) + (controls == 1 ? " control" : " controls"));
+    if (links > 0)
+        add (std::to_string (links) + (links == 1 ? " mod link" : " mod links"));
+    if (patterns > 0)
+        add (patterns == 1 ? "a note pattern"
+                           : std::to_string (patterns) + " note patterns");
     return s;
 }
 
@@ -1814,9 +1889,10 @@ inline std::string undoCounts (std::size_t controls, std::size_t links)
 // control names. The word is short on purpose; the tooltip is where the
 // explanation goes, because a button that has to be read twice is a button that
 // does not get pressed.
-inline std::string undoLabel (std::size_t controls, std::size_t links, bool partial)
+inline std::string undoLabel (std::size_t controls, std::size_t links, bool partial,
+                              std::size_t patterns = 0)
 {
-    const std::string counts = undoCounts (controls, links);
+    const std::string counts = undoCounts (controls, links, patterns);
     if (counts.empty())
         return {};
     return "undo: " + counts + (partial ? " (partial)" : "");

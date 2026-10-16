@@ -159,6 +159,47 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
         //  LineGenerator; see ErraSynthAudioProcessor::modulationCurve().
         if (action == "curve")
         {
+            const std::string op = request.value ("op", std::string ("get"));
+
+            // op:list answers for the whole matrix rather than one link, so it
+            // is asked before any slot is named and has to be handled before
+            // the slot lookup below refuses an empty one. It exists because the
+            // curves are the one part of the matrix no name reaches, so a
+            // client that wants to put a matrix back needs all of them at once.
+            if (op == "list")
+            {
+                Json curves = Json::array();
+                auto& bank = processor.engine().getModulationBank();
+                for (size_t i = 0; i < bank.numConnections(); ++i)
+                {
+                    auto* conn = bank.atIndex ((int) i);
+                    if (conn == nullptr || conn->source_name.empty()
+                        || conn->destination_name.empty())
+                        continue;
+
+                    const auto c = processor.modulationCurve ((int) i + 1);
+                    if (c.slot == 0)
+                        continue;
+
+                    Json points = Json::array();
+                    for (const auto& p : c.points)
+                        points.push_back (Json::array ({ p.x, p.y, p.power }));
+
+                    curves.push_back (Json { { "slot", c.slot },
+                                             { "source", conn->source_name },
+                                             { "destination", conn->destination_name },
+                                             { "linear", c.linear },
+                                             { "smooth", c.smooth },
+                                             { "numPoints", (int) c.points.size() },
+                                             { "points", points } });
+                }
+
+                Json b;
+                b["curves"] = curves;
+                b["count"] = (int) curves.size();
+                return reply (b, envelope);
+            }
+
             int slot = 0;
             if (request.count ("slot"))
                 slot = request["slot"].get<int>();
@@ -195,8 +236,6 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
             // different ones.
             if (processor.modulationCurve (slot).slot == 0)
                 return fail ("no connection in slot " + juce::String (slot));
-
-            const std::string op = request.value ("op", std::string ("get"));
 
             if (op == "get")
             {

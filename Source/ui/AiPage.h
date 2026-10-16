@@ -2811,7 +2811,7 @@ public:
         // undo, and "nothing" is not a state worth a button. It also means the
         // bar's presence is itself the answer to "did it change anything?".
         addChildComponent (undoBar_);
-        undoBar_.setTooltip ("Put every control and modulation link back the way that turn found them");
+        undoBar_.setTooltip ("Put the controls, the matrix and the notes back the way that turn found them");
         undoBar_.onClick = [this] { doUndo(); };
 
         // ★ 2026-10-15: the greeting is not a row any more.
@@ -3993,6 +3993,41 @@ private:
                   Json { { "source", pStr ("source name") },
                          { "destination", pStr ("parameter name") } },
                   Json { "source", "destination" }),
+            tool ("mod_set", "Change the knobs of one modulation connection: amount, "
+                             "power, bipolar, stereo, bypass. Name the connection by its "
+                             "source and destination, the pair mod_connect takes, rather "
+                             "than by slot number - a slot means a different link the "
+                             "moment the matrix is rewired, and a pair never does.",
+                  Json { { "source", pStr ("source name from mod_sources") },
+                         { "destination", pStr ("destination name") },
+                         { "amount", pNum ("optional depth") },
+                         { "power", pNum ("optional curve power") },
+                         { "bipolar", pNum ("optional: 1 or 0") },
+                         { "stereo", pNum ("optional: 1 or 0") },
+                         { "bypass", pNum ("optional: 1 or 0") } },
+                  Json { "source", "destination" }),
+            // The shape of a modulation rather than its depth, and until now the one
+            // part of the matrix nothing could reach. A curve is what turns a source
+            // into something musical - a rise that waits and then snaps, a sag in the
+            // middle - instead of a straight line, which is the difference between a
+            // modulation that is heard as movement and one that is heard as a fade.
+            tool ("mod_curve", "Read or rewrite one modulation connection's remap curve - "
+                               "the shape between a source and its amount. Name the link "
+                               "by slot (from mod_list) or by source+destination. "
+                               "op=get (default) reads it; op=set writes `points`; "
+                               "op=preset applies a named shape (linear, triangle, square, "
+                               "sin, saw_up, saw_down); op=reset, op=flip (axis=horizontal "
+                               "or vertical), op=samples and op=probe are the rest.",
+                  Json { { "op", pStr ("get (default), set, preset, reset, flip, samples or probe") },
+                         { "slot", pNum ("the link's slot, from mod_list") },
+                         { "source", pStr ("or name the link by source") },
+                         { "destination", pStr ("...and destination") },
+                         { "points", pArr ("for op=set: [[x, y], [x, y, power], ...]. Both x "
+                                           "and y run 0..1, x must not decrease, and power "
+                                           "bends the segment between two points") },
+                         { "name", pStr ("for op=preset: the shape name") },
+                         { "axis", pStr ("for op=flip: horizontal or vertical") },
+                         { "smooth", pNum ("for op=set: 1 or 0") } }),
             // The two lists the server has always had and nothing could ask for.
             // Without them a connection was built by guessing names, and a guess
             // that missed came back as "not a modulation destination" with no way
@@ -4015,6 +4050,12 @@ private:
                   Json { "note" }),
             tool ("note_off", "Release a held note.",
                   Json { { "note", pNum ("midi note") } }, Json { "note" }),
+            tool ("note_chord", "Press several notes at once, so the user hears a chord "
+                                "rather than one note after another. They stay down until "
+                                "sound_off or a note_off for each.",
+                  Json { { "notes", pArr ("midi note numbers, e.g. [60, 64, 67]") },
+                         { "velocity", pNum ("0..1") } },
+                  Json { "notes" }),
             tool ("sound_off", "Silence everything (all notes off).", Json::object()),
             // The two reads that answer "why is this control not what I set" and
             // "what is already in the piano roll". Both existed on the control
@@ -4030,6 +4071,31 @@ private:
                                  "to the quarter), and the serialised form. Read this "
                                  "before writing notes, so what you add sits with what is "
                                  "already there rather than replacing it.",
+                  Json::object()),
+            tool ("pattern_set", "Replace the piano roll's notes with the ones you give. "
+                                 "This replaces rather than adds, so anything already there "
+                                 "is gone - read pattern_get first and pass back the notes "
+                                 "you mean to keep. Positions are in steps by default (a "
+                                 "sixteenth, 24 ticks, so 16 steps is one bar of 4/4), and "
+                                 "`length` is how many steps the loop is. Each note is "
+                                 "{start, pitch, velocity, length}, or an array "
+                                 "[start, pitch, velocity, length].",
+                  Json { { "length", pNum ("loop length in steps, default 16") },
+                         { "swing", pNum ("0..1, default 0") },
+                         { "notes", pArr ("[{start, pitch, velocity, length}, ...]") },
+                         { "units", pStr ("steps (default) or ticks, to feed pattern_get "
+                                          "back unchanged") } }),
+            tool ("pattern_clear", "Empty the piano roll, and silence anything still "
+                                   "sounding from it.", Json::object()),
+            tool ("pattern_load", "Put a pattern back from the `data` string pattern_get "
+                                  "returns. Exact where pattern_set speaks in steps and "
+                                  "would round, so this is how you restore a pattern you "
+                                  "read earlier or hand one back the way you found it.",
+                  Json { { "data", pStr ("the data string from pattern_get") } },
+                  Json { "data" }),
+            tool ("pattern_export", "Write one pass of the pattern as a .mid file in the "
+                                    "synth's MIDI folder - the same file the user drags "
+                                    "into a DAW. Answers with the path and its size.",
                   Json::object()),
             tool ("preset", "Name of the currently loaded preset.", Json::object()),
             tool ("preset_list", "List the user's presets. The library is four roots - "
@@ -4049,6 +4115,14 @@ private:
                                  "or restore by resetting what you change.",
                   Json { { "name", pStr ("the name from preset_list, unchanged") } },
                   Json { "name" }),
+            tool ("import_preset", "Load a preset from an absolute path - .fxp, "
+                                   ".SerumPreset, .vital or .errasynth - including files "
+                                   "outside the libraries preset_list indexes. The same "
+                                   "load as preset_load, addressed by path instead of by "
+                                   "name, and the way to reach a preset the user names by "
+                                   "where it sits rather than by what it is called.",
+                  Json { { "path", pStr ("absolute path to a preset file") } },
+                  Json { "path" }),
             // The other half of the preset pair. Without it the page could load a
             // sound and never keep one, which is a strange shape for a tool set a
             // user is meant to work in and walk away from.
@@ -4063,6 +4137,17 @@ private:
                                          "C:/Users/me/Documents/ErraSynth/Presets/My Patch.errasynth") },
                          { "overwrite", pNum ("optional: 1 to replace an existing file") } },
                   Json { "path" }),
+            tool ("settings", "Read the editor preferences: the library folders, the "
+                              "sound-generation connection (whose key comes back as a "
+                              "length only, never in clear) and the theme name. Pass `set` "
+                              "to change them. The generation endpoint, model and key are "
+                              "the user's connection rather than a parameter of the sound "
+                              "and are deliberately not writable from here.",
+                  Json { { "set", { { "type", "object" },
+                                    { "description", "optional map of preference to new "
+                                                     "value: themeName, flagImportGaps, "
+                                                     "aiSettingsOpen, genMaxSeconds, "
+                                                     "serumDir, serum2Dir, vitalDir" } } } }),
             tool ("library_list", "List folders and files in one of the user's preset "
                                   "libraries (serum | serum2 | vital | errasynth). "
                                   "Explore here before loading anything.",
@@ -4143,12 +4228,14 @@ private:
         osai::UndoSnapshot before;
         std::size_t controls = 0;   // counts of what this step will write back,
         std::size_t links = 0;      // as measured when the turn ended
+        std::size_t patterns = 0;   // 0 or 1: the notes go back whole or not at all
         bool partial = false;       // the turn also left something no control names
     };
 
     // Both replies describe the same instant, which is why a snapshot can be
     // assembled out of them and why the slot numbers in one agree with the
-    // controls in the other.
+    // controls in the other. The pattern is a third round trip and is folded in
+    // separately - see attachPattern.
     bool takeSnapshot (osai::UndoSnapshot& out)
     {
         try
@@ -4158,6 +4245,13 @@ private:
             const Json mod = Json::parse (
                 server_.dispatchLocal ("{\"cmd\":\"mod\",\"action\":\"list\"}").toStdString());
             out = osai::snapshotFromReplies (list, mod);
+
+            // Read for the same reason the matrix is: the pattern write tools
+            // can replace the piano roll, so a snapshot without it would leave a
+            // button that cannot bring the notes back.
+            const Json pattern = Json::parse (
+                server_.dispatchLocal ("{\"cmd\":\"pattern\",\"action\":\"get\"}").toStdString());
+            osai::attachPattern (out, pattern);
         }
         catch (const std::exception&)
         {
@@ -4197,12 +4291,14 @@ private:
         const osai::RestorePlan plan = osai::restorePlan (pending_, now);
         const std::size_t controls = plan.controls;
         const std::size_t links = plan.links;
-        if (osai::undoCounts (controls, links).empty())
+        const std::size_t patterns = plan.patterns;
+        if (osai::undoCounts (controls, links, patterns).empty())
             return;             // the turn changed nothing worth a button
 
         {
             const juce::ScopedLock sl (undoLock_);
-            undoStack_.push_back ({ std::move (pending_), controls, links, pendingPartial_ });
+            undoStack_.push_back ({ std::move (pending_), controls, links, patterns,
+                                    pendingPartial_ });
             while ((int) undoStack_.size() > kMaxUndoSteps)
                 undoStack_.erase (undoStack_.begin());
         }
@@ -4224,7 +4320,7 @@ private:
             if (! undoStack_.empty())
             {
                 const UndoStep& top = undoStack_.back();
-                label = osai::undoLabel (top.controls, top.links, top.partial);
+                label = osai::undoLabel (top.controls, top.links, top.partial, top.patterns);
             }
         }
 
@@ -4249,6 +4345,7 @@ private:
 
         const std::size_t controls = undoStack_.back().controls;
         const std::size_t links = undoStack_.back().links;
+        const std::size_t patterns = undoStack_.back().patterns;
         const bool partial = undoStack_.back().partial;
 
         osai::UndoSnapshot now;
@@ -4288,7 +4385,7 @@ private:
 
         if (refused == 0)
             push (AiLog::Kind::note,
-                  "undone: " + juce::String (osai::undoCounts (controls, links)));
+                  "undone: " + juce::String (osai::undoCounts (controls, links, patterns)));
         else
             push (AiLog::Kind::error,
                   "undo: the engine refused " + juce::String (refused) + " of "
@@ -4296,7 +4393,8 @@ private:
 
         if (partial)
             push (AiLog::Kind::note,
-                  "the wavetable or sample that turn loaded is still loaded");
+                  "a wavetable, sample or modulation curve that turn changed is still "
+                  "in place");
 
         // Safely called with the lock held above: it is recursive, and it takes
         // it again only to read one string under the same guard.
@@ -4740,6 +4838,50 @@ private:
                     { "source", args["source"] },
                     { "destination", args["destination"] } };
         }
+        else if (name == "mod_set")
+        {
+            // Addressed by pair, never by slot: the slot knobs are ordinary
+            // controls and `set` can already write them, but only a pair keeps
+            // its meaning across a rewire.
+            req = { { "cmd", "mod" },
+                    { "action", "set" },
+                    { "source", osai::requireStringArg (args, "source", "mod_set") },
+                    { "destination", osai::requireStringArg (args, "destination", "mod_set") } };
+            if (opt ("amount"))
+                req["amount"] = osai::requireNumberArg (args, "amount", "mod_set");
+            if (opt ("power"))
+                req["power"] = osai::requireNumberArg (args, "power", "mod_set");
+            if (opt ("bipolar"))
+                req["bipolar"] = osai::requireNumberArg (args, "bipolar", "mod_set") != 0.0;
+            if (opt ("stereo"))
+                req["stereo"] = osai::requireNumberArg (args, "stereo", "mod_set") != 0.0;
+            if (opt ("bypass"))
+                req["bypass"] = osai::requireNumberArg (args, "bypass", "mod_set") != 0.0;
+        }
+        else if (name == "mod_curve")
+        {
+            // One branch for the whole curve family, because every op addresses
+            // the same link and differs only in which fields it reads. The
+            // server rejects the combinations that do not make sense; nothing
+            // is decided here beyond which fields to carry over.
+            req = { { "cmd", "mod" }, { "action", "curve" } };
+            if (opt ("op"))
+                req["op"] = osai::requireStringArg (args, "op", "mod_curve");
+            if (opt ("slot"))
+                req["slot"] = osai::requireNumberArg (args, "slot", "mod_curve");
+            if (opt ("source"))
+                req["source"] = osai::requireStringArg (args, "source", "mod_curve");
+            if (opt ("destination"))
+                req["destination"] = osai::requireStringArg (args, "destination", "mod_curve");
+            if (opt ("points"))
+                req["points"] = args["points"];
+            if (opt ("name"))
+                req["name"] = osai::requireStringArg (args, "name", "mod_curve");
+            if (opt ("axis"))
+                req["axis"] = osai::requireStringArg (args, "axis", "mod_curve");
+            if (opt ("smooth"))
+                req["smooth"] = osai::requireNumberArg (args, "smooth", "mod_curve") != 0.0;
+        }
         else if (name == "mod_sources")
         {
             req = { { "cmd", "mod" }, { "action", "sources" } };
@@ -4776,6 +4918,18 @@ private:
                     { "action", "off" },
                     { "note", osai::requireNumberArg (args, "note", "note_off") } };
         }
+        else if (name == "note_chord")
+        {
+            // Checked here rather than left to the server, because "chord needs
+            // 'notes'" is the same sentence either way but this way the round
+            // does not spend a dispatch finding it out.
+            if (! opt ("notes") || ! args["notes"].is_array())
+                throw std::runtime_error ("note_chord needs an array of midi notes");
+
+            req = { { "cmd", "note" }, { "action", "chord" }, { "notes", args["notes"] } };
+            if (opt ("velocity"))
+                req["velocity"] = osai::requireNumberArg (args, "velocity", "note_chord");
+        }
         else if (name == "sound_off")
         {
             req = { { "cmd", "note" }, { "action", "allOff" } };
@@ -4788,6 +4942,32 @@ private:
         else if (name == "pattern_get")
         {
             req = { { "cmd", "pattern" }, { "action", "get" } };
+        }
+        else if (name == "pattern_set")
+        {
+            req = { { "cmd", "pattern" }, { "action", "set" } };
+            if (opt ("length"))
+                req["length"] = osai::requireNumberArg (args, "length", "pattern_set");
+            if (opt ("swing"))
+                req["swing"] = osai::requireNumberArg (args, "swing", "pattern_set");
+            if (opt ("units"))
+                req["units"] = osai::requireStringArg (args, "units", "pattern_set");
+            if (opt ("notes"))
+                req["notes"] = args["notes"];
+        }
+        else if (name == "pattern_clear")
+        {
+            req = { { "cmd", "pattern" }, { "action", "clear" } };
+        }
+        else if (name == "pattern_load")
+        {
+            req = { { "cmd", "pattern" },
+                    { "action", "load" },
+                    { "data", osai::requireStringArg (args, "data", "pattern_load") } };
+        }
+        else if (name == "pattern_export")
+        {
+            req = { { "cmd", "pattern" }, { "action", "export" } };
         }
         else if (name == "preset_list")
         {
@@ -4806,6 +4986,11 @@ private:
         {
             req = { { "cmd", "preset" }, { "action", "load" }, { "name", args["name"] } };
         }
+        else if (name == "import_preset")
+        {
+            req = { { "cmd", "import" },
+                    { "path", osai::requireStringArg (args, "path", "import_preset") } };
+        }
         else if (name == "save")
         {
             req = { { "cmd", "save" },
@@ -4815,6 +5000,26 @@ private:
             // schema that asked for a boolean would make it guess a keyword.
             if (opt ("overwrite"))
                 req["overwrite"] = osai::requireNumberArg (args, "overwrite", "save") != 0.0;
+        }
+        else if (name == "settings")
+        {
+            req = { { "cmd", "settings" } };
+
+            // A whitelist rather than a pass-through. The settings command also
+            // accepts the generation endpoint, model and key, and those are the
+            // user's connection rather than a parameter of the sound: nothing
+            // reached through here should be able to point the synth at an
+            // address of its own choosing. What it may write is what describes
+            // the user's library and their view of it.
+            if (opt ("set") && args["set"].is_object())
+            {
+                static const char* const writable[] = { "themeName", "flagImportGaps",
+                                                        "aiSettingsOpen", "genMaxSeconds",
+                                                        "serumDir", "serum2Dir", "vitalDir" };
+                for (const char* key : writable)
+                    if (args["set"].count (key) != 0)
+                        req[key] = args["set"][key];
+            }
         }
         else if (name == "library_list")
         {
