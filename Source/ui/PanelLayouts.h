@@ -201,7 +201,7 @@ namespace osui
             { "WAVETABLE", { p + "frame_spread", p + "midi_track" }, 2 },
             { "UNISON",    { p + "detune_range", p + "stack_style",
                              p + "unison_blend", p + "stereo_spread",
-                             p + "spectral_unison" }, 5 },
+                             p + "spectral_unison" }, 3 },
             { "MORPH",     { p + "spectral_morph_spread",
                              p + "distortion_spread" }, 2 },
         };
