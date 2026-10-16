@@ -1309,9 +1309,12 @@ namespace osui
                                          + "%");
 
         snapBtn_.setButtonText  ("SNAP "  + snapShort (s.rollSnap()));
+        // "single", not "note": the button's own word is STAMP, so the value is
+        // what it stamps - and "note" read as "no chord", which is the absence
+        // of a setting rather than the setting it is.
         stampBtn_.setButtonText ("STAMP " + (s.rollChord() > 0
                                                  ? chordShort (s.rollChord())
-                                                 : juce::String ("note")));
+                                                 : juce::String ("single")));
         scaleBtn_.setButtonText ("SCALE " + scaleShort (s.rollScaleType()));
 
         dress (gridBtn_,  dropMenuOpen() && dropOwner_ == 3);
