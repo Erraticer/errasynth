@@ -2525,8 +2525,46 @@ namespace osui
         if (moveOrigin_.empty())
             return;
 
-        const int dT = snapFor (e) - movePressTick_;
-        const int dP = pitchAtY (e.y) - movePressPitch_;
+        int dT = snapFor (e) - movePressTick_;
+        int dP = pitchAtY (e.y) - movePressPitch_;
+
+        // Clamp the *delta*, not each note.
+        //
+        //  Clamping per note folds a selection onto the edge: the pattern is two
+        //  bars, so a long drag reaches the end every time, and there two notes
+        //  with the same pitch but different starts both land on the last tick -
+        //  place() replaces one with the other and a note disappears without a
+        //  word. The same happens against the top or bottom of the keyboard.
+        //  Bounding the delta by the extremes of what is being moved keeps the
+        //  selection's shape whatever the pointer does and costs no note.
+        int loT = moveOrigin_[0].start, hiT = loT;
+        int loP = moveOrigin_[0].pitch, hiP = loP;
+        for (const auto& o : moveOrigin_)
+        {
+            loT = juce::jmin (loT, o.start);   hiT = juce::jmax (hiT, o.start);
+            loP = juce::jmin (loP, o.pitch);   hiP = juce::jmax (hiP, o.pitch);
+        }
+        dT = juce::jlimit (-loT, errasynth::NotePattern::kMaxTicks - 1 - hiT, dT);
+        dP = juce::jlimit (-loP, 127 - hiP, dP);
+
+        // Every frame starts again from the pattern the gesture began with.
+        //
+        //  The old code took the notes out "at the position they started from",
+        //  which is only true on the first frame: after that they have left their
+        //  origin, removeAt() matches nothing, and the frame lays another copy
+        //  down at the new spot instead of moving the last one - so a long drag
+        //  wrote a trail of notes behind it, one per frame. That is not a
+        //  near-miss, it is the model: a note's start is half of its identity
+        //  (indexOf, NotePattern.h), so "the note that was at X" is only ever
+        //  the note at X, and once the gesture has moved it there is no longer
+        //  any such note to take out.
+        //
+        //  Rebuilding from the snapshot fixes that at the root and takes the
+        //  collateral with it: a note the drag passes *over* goes back the moment
+        //  the moving note steps off it, so only a drop that lands exactly on one
+        //  replaces it, rather than every cell the pointer crossed on the way.
+        if (gestureValid_)
+            pat = gestureBase_;
 
         for (const auto& o : moveOrigin_)
             pat.removeAt (o.start, o.pitch);
