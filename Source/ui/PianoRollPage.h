@@ -1326,24 +1326,18 @@ namespace osui
 
     inline void PianoRollPage::updateReadout()
     {
-        const auto& pat = proc_.notePattern();
-
-        // No summary line any more. Every number it carried is already on
-        // screen: the length and the swing on the GRID trigger, the note count
-        // in the grid itself, the clock in what the transport does or does not
-        // do. A line that repeats what sits beside it is a line the eye has to
-        // rule out again and again in a session that is staring at the grid, not
-        // at the bar.
+        // Both lines of the status area are silent until they have something to
+        // say. The summary line went first (every number on it was already
+        // beside it); the standing hint goes now, for the same reason in a
+        // different dress - "right-drag erases, shift drag clones" is teaching
+        // how to edit at the one moment nobody reads, which is while editing.
         //
-        // What is left is the hint, and the readout itself - which now speaks
-        // only while a note is under the hand, where it is the one thing on the
-        // bar that is not repeating something else (see dragReadout).
+        // The label itself stays: this is where "nothing to undo", the file an
+        // export wrote, and the key a detect guessed come back. What is gone is
+        // the permanent sentence underneath them.
         baseReadout_ = {};
         readout_.setText ({}, juce::dontSendNotification);
-        hint_.setText (pat.count == 0
-                           ? "click places, drag a note to move it, ctrl+drag selects a band"
-                           : "right-drag erases, shift+drag clones, a note's right edge resizes",
-                       juce::dontSendNotification);
+        hint_.setText ({}, juce::dontSendNotification);
     }
 
     // Live info about the note under the drag. Forty times a second is the rate
