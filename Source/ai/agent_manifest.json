@@ -23,6 +23,21 @@
       "type": "prompt"
     },
     {
+      "id": "controls",
+      "file": "skills/reference/controls.md",
+      "type": "reference",
+      "scope": ["osc_1_*", "osc_2_*", "osc_3_*", "sample_*",
+                "filter_1_*", "filter_2_*", "filter_fx_*",
+                "distortion_*", "chorus_*", "phaser_*", "flanger_*", "eq_*",
+                "compressor_*", "delay_*", "reverb_*", "frequency_shifter_*",
+                "env_1_*", "env_2_*", "env_3_*", "env_4_*", "env_5_*", "env_6_*",
+                "lfo_1_*", "lfo_2_*", "lfo_3_*", "lfo_4_*",
+                "lfo_5_*", "lfo_6_*", "lfo_7_*", "lfo_8_*",
+                "random_1_*", "random_2_*", "random_3_*", "random_4_*",
+                "macro_control_*", "portamento_*",
+                "modulation_1_*", "modulation_64_*"]
+    },
+    {
       "id": "oscillators",
       "file": "skills/reference/oscillators.md",
       "type": "reference",
@@ -40,6 +55,24 @@
                 "distortion_*", "chorus_*", "phaser_*", "flanger_*", "eq_*",
                 "compressor_*", "delay_*", "reverb_*", "frequency_shifter_*",
                 "filter_fx_*"]
+    },
+    {
+      "id": "route_borrow",
+      "file": "skills/howto/route_borrow.md",
+      "type": "howto",
+      "scope": []
+    },
+    {
+      "id": "route_sample",
+      "file": "skills/howto/route_sample.md",
+      "type": "howto",
+      "scope": []
+    },
+    {
+      "id": "route_build",
+      "file": "skills/howto/route_build.md",
+      "type": "howto",
+      "scope": []
     },
     {
       "id": "make_a_pad",

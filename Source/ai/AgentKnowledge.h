@@ -735,12 +735,16 @@ inline std::string corePersona()
         if (! doc->body.empty())
             return doc->body;
 
-    // Nothing compiled in and no overlay. A short, honest fallback beats an
-    // empty system message: the tools are still described to the model by their
-    // own schemas, so it can still work, it just has no manners.
-    return "You are the AI assistant inside ErraSynth, a subtractive synthesizer. "
-           "You control it through the tools you have been given. Read before you "
-           "write, and keep prose short.";
+    // Nothing compiled in and no overlay - which ERRA_SYNTH_AGENT_DIR can
+    // really produce, by pointing at a directory with no system.md in it. A
+    // short, honest fallback beats an empty system message: the tools are still
+    // described to the model by their own schemas, so it can still work, it
+    // just has no manners. One line of identity and one rule, deliberately not
+    // a second copy of the persona - two copies of the same text drift, and the
+    // one nobody reads is the one that rots.
+    return "You are the sound designer inside ErraSynth, a subtractive "
+           "synthesizer: you work it through the tools you have been given. Read "
+           "before you write, and keep prose short.";
 }
 
 // The index of loadable documents.
