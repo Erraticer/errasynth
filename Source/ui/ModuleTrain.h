@@ -1133,6 +1133,7 @@ namespace osui
                 applyAlpha();
                 selectedGroup_ = firstNonEmptyGroup();
                 refreshChips();
+                buildGroupStrip();
                 invalidateDests();
             }
 
@@ -1614,9 +1615,10 @@ namespace osui
                 // aims at a segment has to know where the segments are, and one
                 // that asks "is this column still offering that group" has to be
                 // able to read the count rather than infer it from a missing
-                // line. `selected` is the group the row under it is showing.
-                moddrag::trace ("groupstrip  groups " + juce::String (secondary_.size())
-                                + "  selected " + selectedGroup_
+                // line. The fields are in `groupchip`'s order on purpose - two
+                // tags, one shape, so a reader can parse both with one pattern.
+                moddrag::trace ("groupstrip  " + selectedGroup_
+                                + "  groups " + juce::String (secondary_.size())
                                 + "  screen " + groupTabs_->getScreenBounds().toString());
             for (int i = 0; i < (int) spec_.inputToggles.size() && i < inputChips_.size(); ++i)
                 moddrag::trace ("inputchip  " + juce::String (spec_.inputToggles[(size_t) i].first)
@@ -1752,7 +1754,18 @@ namespace osui
                 // keeps the two from disagreeing about how many gates there are.
                 if (! group.gateParam.empty())
                 {
+                    // The gate keeps its own observable, told the same way the
+                    // chip and the strip are: `value` is what the control says
+                    // now, `offered` is whether that keeps the group. A count on
+                    // its own cannot separate a gate that said no from a row
+                    // that never got built, and those are two different bugs -
+                    // this line is what told them apart when the strip was first
+                    // wired (the gate was right; the strip was simply never
+                    // rebuilt, and the count alone read as "the gate is broken").
                     const int now = readGate (group);
+                    moddrag::trace ("gate  " + juce::String (prefix + group.gateParam)
+                                    + "  value " + juce::String (now)
+                                    + "  offered " + juce::String (gateOffered (group.gateValues, now) ? 1 : 0));
                     gateSeen_.push_back (now);
                     if (! gateOffered (group.gateValues, now))
                         continue;
@@ -2059,6 +2072,54 @@ namespace osui
             // every column without a second group would wear one. The row is
             // still reserved for it (resized() reserves it unconditionally), so
             // its knobs stay level with its neighbours'.
+            buildGroupStrip();
+
+            // The row *observes* whichever strip was built; the unique_ptr above
+            // owns it. This used to be chips_.add (groupChip_.get()) on an
+            // OwnedArray, which made two owners of one object: members are
+            // destroyed in reverse declaration order and groupChip_ is declared
+            // after chips_, so the unique_ptr freed the chip first and the array
+            // was then left holding a dangling pointer - and deleting it a
+            // second time is what crashed FL on every minimise: the array's
+            // destructor walked its elements, dereferenced the freed chip's
+            // vtable pointer, and read from null (ErraSynth.dll+0x1CDD4E).
+            //
+            // A plain pointer list keeps the row enumerable for layout and
+            // tracing without claiming ownership, so there is exactly one owner
+            // and the order stops mattering.
+            //
+            // A handed-off group strip is NOT a header chip: resized() lays it
+            // out on the group row, so putting it in chips_ would have
+            // layoutChips() draw it up in the header as well. Every multi-group
+            // column's strip is handed off now, so what is left for this list is
+            // the filter's name-row pills - which the page places, not this list
+            // - and the single-group columns' plain chip.
+        }
+
+        // Builds the group strip: the segmented track for a column with more
+        // than one group, the plain chip for a column with exactly one. Called
+        // from the constructor and again whenever the *gate* changes how many
+        // groups there are - a strip built for two and left standing when the
+        // filter model takes the second one away is a control offering a group
+        // that is no longer there, and the chip that replaces it only appears if
+        // somebody rebuilds it.
+        //
+        // Both pointers are cleared first: as the count crosses 1 the owning one
+        // changes, and a leftover of the other kind would keep drawing over the
+        // new one.
+        void buildGroupStrip()
+        {
+            // The pointer list is non-owning (see the note it carries about the
+            // FL minimise crash), so the old entries have to be taken out before
+            // the objects they point at go away.
+            for (auto* p : { (juce::Component*) groupTabs_.get(), (juce::Component*) groupChip_.get() })
+                for (int i = (int) chips_.size(); --i >= 0;)
+                    if (chips_.getUnchecked (i) == p)
+                        chips_.remove (i);
+
+            groupTabs_.reset();
+            groupChip_.reset();
+
             if (secondary_.size() > 1)
             {
                 juce::StringArray labels;
@@ -2081,26 +2142,6 @@ namespace osui
                 addAndMakeVisible (*groupChip_);
             }
 
-            // The row *observes* whichever strip was built; the unique_ptr above
-            // owns it. This used to be chips_.add (groupChip_.get()) on an
-            // OwnedArray, which made two owners of one object: members are
-            // destroyed in reverse declaration order and groupChip_ is declared
-            // after chips_, so the unique_ptr freed the chip first and the array
-            // was then left holding a dangling pointer - and deleting it a
-            // second time is what crashed FL on every minimise: the array's
-            // destructor walked its elements, dereferenced the freed chip's
-            // vtable pointer, and read from null (ErraSynth.dll+0x1CDD4E).
-            //
-            // A plain pointer list keeps the row enumerable for layout and
-            // tracing without claiming ownership, so there is exactly one owner
-            // and the order stops mattering.
-            //
-            // A handed-off group strip is NOT a header chip: resized() lays it
-            // out on the group row, so putting it in chips_ would have
-            // layoutChips() draw it up in the header as well. Every multi-group
-            // column's strip is handed off now, so what is left for this list is
-            // the filter's name-row pills - which the page places, not this list
-            // - and the single-group columns' plain chip.
             if (groupTabs_ != nullptr && ! groupTabs_->groupsAreExternal())
                 chips_.add (groupTabs_.get());
             else if (groupTabs_ == nullptr && groupChip_ != nullptr)
