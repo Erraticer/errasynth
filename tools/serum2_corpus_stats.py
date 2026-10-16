@@ -35,15 +35,21 @@ import missing_modules as mm                                          # noqa: E4
 ENGINE_LABELS = {"kOsc_MultiSample": "multisample", "kOsc_Sample": "sample",
                  "kOsc_Spectral": "spectral", "kOsc_Granular": "granular"}
 
+# Slots and modules Serum 2 has and Vital's engine does not.  The last column is what
+# the converter does with it, because "the library uses it" and "we lose it" are not
+# the same claim - VoiceFilter 2 lands on filter_2_*, and the sub/noise oscillators are
+# borrowed rather than ignored.
 SLOT_MODULES = {
-    "Arp0": "arpeggiator (Arp0)",
-    "LFO8": "LFO 9", "LFO9": "LFO 10",
-    "Macro4": "Macro 5", "Macro5": "Macro 6", "Macro6": "Macro 7", "Macro7": "Macro 8",
-    "VoiceFilter1": "VoiceFilter 2",
-    "SubOsc": "sub oscillator (SubOsc)",
-    "NoiseOsc": "noise oscillator",
-    "Oscillator3": "oscillator 4 (Oscillator3)",
-    "Oscillator4": "oscillator 5 (Oscillator4)",
+    "Macro4": ("Macro 5", "no home: Vital has 4 macros"),
+    "Macro5": ("Macro 6", "no home: Vital has 4 macros"),
+    "Macro6": ("Macro 7", "no home: Vital has 4 macros"),
+    "Macro7": ("Macro 8", "no home: Vital has 4 macros"),
+    "LFO8": ("LFO 9", "no home: Vital has 8 LFOs"),
+    "LFO9": ("LFO 10", "no home: Vital has 8 LFOs"),
+    "Arp0": ("arpeggiator (Arp0)", "no module at all"),
+    "VoiceFilter1": ("VoiceFilter 2", "mapped to filter_2_*"),
+    "Oscillator3": ("oscillator 4 (Oscillator3)", "noise/sample: folded into sample_on"),
+    "Oscillator4": ("oscillator 5 (Oscillator4)", "sub: dropped when osc 3 is taken"),
 }
 
 
@@ -136,7 +142,7 @@ def main():
         if nonwt:
             eng_any[",".join(sorted(set(nonwt)))] += 1
 
-        for name, label in SLOT_MODULES.items():
+        for name, (label, _) in SLOT_MODULES.items():
             if pp_nonempty(patch, name):
                 used[label] += 1
 
@@ -172,10 +178,14 @@ def main():
     for k, v in eng_any.most_common():
         print("  %-40s %d" % (k, v))
 
-    print("\n== Serum 2 features with no Vital counterpart (presets, plainParams non-empty) ==")
+    print("\n== slots and modules Vital's engine has no room for "
+          "(presets, plainParams non-empty) ==")
+    status = {label: note for _, (label, note) in SLOT_MODULES.items()}
     for label, v in used.most_common():
-        print("  %-38s %d  (%.0f%%)" % (label, v, 100.0 * v / max(n, 1)))
-    print("  %-38s %d" % ("oscillator with a Warp2 key", warp2))
+        print("  %-28s %4d  (%.0f%%)  %s"
+              % (label, v, 100.0 * v / max(n, 1), status.get(label, "")))
+    print("  %-28s %4d  %s" % ("oscillator with a Warp2 key", warp2,
+                               "Vital has one warp slot per oscillator"))
 
     print("\n== modulation slots per preset ==")
     for k in sorted(modslots)[:20]:
