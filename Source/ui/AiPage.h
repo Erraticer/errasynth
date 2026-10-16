@@ -773,9 +773,27 @@ private:
         // the padding either side - not the column. A card as wide as the column
         // would erase the very distinction it exists to draw, and a two-word
         // answer would sit in a band of white.
+        //
+        // An answer that wrapped is the exception, and it is the same argument
+        // reaching the other conclusion: what the paragraph above is protecting
+        // is a one-line message, and an answer is not one. It is a document -
+        // a heading, bullets, numbered steps - and a document's column is the
+        // column. Measured on an eight-line answer, hugging put the card at
+        // 595px inside a 1039px well, so every line but one ended ragged
+        // against ~440px of empty surface. In the column the same text wraps to
+        // the cap and the card *is* that cap - which is why filling it costs no
+        // re-measure and cannot overflow the row: both numbers come from
+        // kBubbleMaxFrac, see build() below.
+        //
+        // The question keeps hugging, and that is the point of the two-column
+        // reading: a line that asks, and a column that answers.
         int bubbleWidth (int column) const
         {
             const int cap = juce::jmax (40, (int) (column * kBubbleMaxFrac));
+
+            if (kind == Kind::ai && layout.getNumLines() > 1)
+                return cap;
+
             const int used = (int) std::ceil (usedW) + 2 * kBubblePadX;
             return juce::jlimit (2 * kBubblePadX + 8, cap, used);
         }
@@ -2339,7 +2357,12 @@ public:
         // of pushing the affordance off the row - and the chat service, which
         // is what this page is for, is the last of the three to give way.
         g.setFont (labelFont (11.0f));
-        g.setColour (kBodyText.withAlpha (hover ? 0.95f : 0.5f));
+        // Readable at rest, and not only under the pointer. At 0.5 this was the
+        // palest thing on the row while being the row's only affordance: the
+        // line announced "sound . openspeech" and left the way in to be looked
+        // for, where a control that pale reads as a divider. Hover still
+        // deepens it; it is no longer what reveals it.
+        g.setColour (kBodyText.withAlpha (hover ? 0.95f : 0.72f));
         g.drawText ("edit", row.removeFromRight (42), juce::Justification::centredRight, false);
         row.removeFromRight (12);
 
@@ -2359,9 +2382,27 @@ public:
                                       (int) std::ceil (g.getCurrentFont().getStringWidthFloat (text)) + 2);
             if (w > 24)
             {
-                g.setColour (kOffText);
+                g.setColour (kOffText.withAlpha (hover ? 1.0f : 0.85f));
                 g.drawText (text, row.removeFromRight (w), juce::Justification::centredRight, true);
                 row.removeFromRight (14);
+
+                // Four facts ride on this row and they are not four of a kind:
+                // the dot, the name and the address answer "what am I talking
+                // to", while the two on the right answer "what else is wired
+                // up" and "how do I change either". Unseparated they read as
+                // one list of equal things - which is exactly how "edit" came
+                // to look like a third service name. The rule is the whole of
+                // the grouping, and it costs nothing: the 14px it sits in was
+                // already reserved by the removeFromRight above.
+                //
+                // +6.5 and not -6.5: the two removals have already walked the
+                // rect's right edge back past the hole, so the hole is
+                // [getRight(), getRight() + 14) and its centre is ahead of it.
+                g.setColour (kBodyText.withAlpha (0.25f));
+                g.fillRect (juce::Rectangle<float> ((float) row.getRight() + 6.5f,
+                                                    (float) row.getY() + 4.0f,
+                                                    1.0f,
+                                                    (float) juce::jmax (6, row.getHeight() - 8)));
             }
         }
 
@@ -2445,7 +2486,18 @@ public:
         input_.setMultiLine (false, false);
         input_.setReturnKeyStartsNewLine (false);
         input_.setFont (labelFont (15.5f));
-        ostheme::skinColour (input_, juce::TextEditor::backgroundColourId, osui::kFieldBg);
+        //  The composer stands *on* the chat well rather than being cut into a
+        //  page, and the well is already fieldBg - so a fieldBg composer was a
+        //  rounded outline with the same colour on both sides of it, which is
+        //  to say no field at all: measured off the running build, the well and
+        //  the input both came back (217,223,234). The card surface is the one
+        //  sheet this page has, and spending it here gives the page its two
+        //  edges back - the connection strip above the well and the composer
+        //  below it are the raised things, and the transcript between them is
+        //  the one that is sunk. Which is also what makes the placeholder
+        //  readable: kOffText is a step up when the ground under it moves from
+        //  the well to the sheet.
+        ostheme::skinColour (input_, juce::TextEditor::backgroundColourId, osui::kCardBg);
         ostheme::skinColour (input_, juce::TextEditor::textColourId, kBodyText);
         ostheme::skinColour (input_, juce::TextEditor::outlineColourId, kBorder);
         input_.setTextToShowWhenEmpty ("ask the synth something...", kOffText);

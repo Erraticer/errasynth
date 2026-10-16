@@ -27,6 +27,7 @@
     "fieldBg":     "#d9dfea",
     "fieldBgDeep": "#d0d7e4",
     "plotBg":      "#e2e7f0",
+    "cardBg":      "#f0f4fa",
     "minor":       "#c98a2e",
     "warning":     "#b8811f",
     "remove":      "#d0483f",
