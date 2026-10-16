@@ -203,6 +203,22 @@ namespace osui
                 return { x, yForPitch (n.pitch), w, juce::jmax (4, rowH_ - 1) };
             }
 
+            // Where a note is *pressed*, which is deliberately not where it is
+            // drawn. A sixteenth at a narrow zoom draws three pixels wide, and a
+            // three-pixel target is one nobody can hit: the press lands on empty
+            // space and places a stray note instead of grabbing the one under
+            // the hand. So the hit box is padded out to a minimum width.
+            //
+            // Width only. Padding the height would make the rows above and below
+            // ambiguous, and getting the pitch right matters more than making a
+            // thin note easy to grab.
+            juce::Rectangle<int> hitRect (const errasynth::Note& n) const
+            {
+                const auto r = noteRect (n);
+                const int grown = juce::jmax (0, 12 - r.getWidth());
+                return r.expanded (grown / 2 + 2, 0);
+            }
+
             // The note under a point, searching from the top of the list down:
             // the note placed last is the one the user saw arrive, so it wins a
             // tie. -1 when there is none, which is what makes a click on empty
@@ -213,7 +229,7 @@ namespace osui
                     return -1;
                 const auto& pat = proc_.notePattern();
                 for (int i = pat.count - 1; i >= 0; --i)
-                    if (noteRect (pat.notes[i]).contains (p))
+                    if (hitRect (pat.notes[i]).contains (p))
                         return i;
                 return -1;
             }
@@ -1906,7 +1922,16 @@ namespace osui
         if (at >= 0)
         {
             const auto r = noteRect (pat.notes[at]);
-            const int grip = juce::jmax (5, cellW_ / 4);
+
+            // The length grip is the right quarter of a step, but it is not
+            // allowed to swallow the note. A note only as wide as the grip would
+            // be grip end to end, so a press anywhere on it could only ever
+            // resize it - the note could not be moved at all. Below twice the
+            // grip the grip gives up: a note that small is resized in the
+            // inspector, not through a two-pixel target.
+            const int gripWanted = juce::jmax (5, cellW_ / 4);
+            const bool hasGrip = r.getWidth() >= gripWanted * 2;
+            const int grip = hasGrip ? juce::jmin (gripWanted, r.getWidth() / 3) : 0;
 
             // Right-click deletes. On a selection it deletes the whole selection,
             // which is what makes "band, right-click" a way of clearing a bar
@@ -1959,8 +1984,9 @@ namespace osui
                 return;
             }
 
-            // The right-hand fifth of a note is its length grip.
-            if (e.x >= r.getRight() - grip)
+            // The right-hand quarter of a note is its length grip - when the
+            // note is wide enough to have one (see hasGrip above).
+            if (hasGrip && e.x >= r.getRight() - grip)
             {
                 // A single note resizes; a selection of them moves, because
                 // resizing a chord by its top note's grip would stretch every
@@ -2349,10 +2375,16 @@ namespace osui
         else
         {
             const int at = noteAt (e.getPosition());
-            if (at >= 0
-                && e.x >= noteRect (proc_.notePattern().notes[at]).getRight()
-                               - juce::jmax (5, cellW_ / 4))
-                cursor = juce::MouseCursor::LeftRightResizeCursor;
+            if (at >= 0)
+            {
+                // The same grip rule the press uses, so the cursor cannot
+                // promise a resize that a press would refuse to start. A narrow
+                // note has no grip, so it shows the plain cursor.
+                const auto r = noteRect (proc_.notePattern().notes[at]);
+                const int gripWanted = juce::jmax (5, cellW_ / 4);
+                if (r.getWidth() >= gripWanted * 2 && e.x >= r.getRight() - gripWanted)
+                    cursor = juce::MouseCursor::LeftRightResizeCursor;
+            }
         }
 
         setMouseCursor (cursor);
