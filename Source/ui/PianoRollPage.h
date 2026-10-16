@@ -792,8 +792,9 @@ namespace osui
         // where it started leaves no ghost entry behind.
         std::vector<errasynth::NotePattern> undoStack_;
         std::vector<errasynth::NotePattern> redoStack_;
-        // The readout's pattern summary, kept so a drag can append live info
-        // to it without rebuilding the whole line forty times a second.
+        // The readout's idle text (now empty - the toolbar states the settings),
+        // kept as a member so a drag can append live info to it without
+        // rebuilding the whole line forty times a second.
         juce::String    baseReadout_;
         // Which dropdown is open, so a second click on the same button toggles
         // it closed rather than stacking two panels.
@@ -1323,26 +1324,19 @@ namespace osui
     inline void PianoRollPage::updateReadout()
     {
         const auto& pat = proc_.notePattern();
-        const auto& s = UiSettings::get();
 
-        juce::String text;
-        text << pat.count << (pat.count == 1 ? " note" : " notes")
-             << "  |  " << (pat.clampedLength() / errasynth::NotePattern::kTicksPerBar)
-             << '.' << ((pat.clampedLength() % errasynth::NotePattern::kTicksPerBar)
-                        / errasynth::NotePattern::kPpq)
-             << " bar.beat"
-             << "  |  swing " << juce::String (juce::roundToInt (pat.clampedSwing() * 100.0f)) << "%";
-
-        // Snap, scale and stamp no longer ride in the readout: the toolbar
-        // dropdowns carry them, and a line that the whole edit session stares
-        // at does not need to say what a button next to it already says.
-        if (proc_.hostClockAvailable())
-            text << "  |  host clock";
-        else
-            text << "  |  internal " << juce::String (proc_.internalBpm(), 0) << " bpm";
-
-        baseReadout_ = text;
-        readout_.setText (text, juce::dontSendNotification);
+        // No summary line any more. Every number it carried is already on
+        // screen: the length and the swing on the GRID trigger, the note count
+        // in the grid itself, the clock in what the transport does or does not
+        // do. A line that repeats what sits beside it is a line the eye has to
+        // rule out again and again in a session that is staring at the grid, not
+        // at the bar.
+        //
+        // What is left is the hint, and the readout itself - which now speaks
+        // only while a note is under the hand, where it is the one thing on the
+        // bar that is not repeating something else (see dragReadout).
+        baseReadout_ = {};
+        readout_.setText ({}, juce::dontSendNotification);
         hint_.setText (pat.count == 0
                            ? "click places, drag a note to move it, ctrl+drag selects a band"
                            : "right-drag erases, shift+drag clones, a note's right edge resizes",
@@ -1364,7 +1358,9 @@ namespace osui
         const int bar = n->start / errasynth::NotePattern::kTicksPerBar + 1;
         const int beat = (n->start % errasynth::NotePattern::kTicksPerBar) / beatsPerBar + 1;
         juce::String extra;
-        extra << "  |  " << noteName (n->pitch)
+        if (baseReadout_.isNotEmpty())
+            extra << "  |  ";                     // only a separator if it follows something
+        extra << noteName (n->pitch)
               << "  " << bar << '.' << beat
               << "  len " << juce::String ((double) n->length
                             / (double) errasynth::NotePattern::kTicksPerStep, 2) << " st"
