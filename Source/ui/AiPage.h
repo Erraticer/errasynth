@@ -3993,12 +3993,44 @@ private:
                   Json { { "source", pStr ("source name") },
                          { "destination", pStr ("parameter name") } },
                   Json { "source", "destination" }),
+            // The two lists the server has always had and nothing could ask for.
+            // Without them a connection was built by guessing names, and a guess
+            // that missed came back as "not a modulation destination" with no way
+            // to find the real one. Sources are few enough to hand over whole.
+            tool ("mod_sources", "List every modulation source you may wire from - the "
+                                 "exact names mod_connect accepts as its source. Read "
+                                 "this before wiring rather than guessing one.",
+                  Json::object()),
+            tool ("mod_destinations", "Check which controls may be modulated, and by "
+                                      "which kind of source. There are hundreds, too many "
+                                      "to send whole, so this answers with the two totals "
+                                      "plus a sample; pass `prefix` to get every match for "
+                                      "one family (osc_1_, filter_1_, env_2_, reverb_). A "
+                                      "destination is a control name, so list is the other "
+                                      "half of this: a name in list that this refuses is "
+                                      "simply not modulatable.",
+                  Json { { "prefix", pStr ("optional: osc_1_, filter_1_, lfo_2_, reverb_ ...") } }),
             tool ("note_on", "Play the built-in keyboard so the user hears it live.",
                   Json { { "note", pNum ("midi note") }, { "velocity", pNum ("0..1") } },
                   Json { "note" }),
             tool ("note_off", "Release a held note.",
                   Json { { "note", pNum ("midi note") } }, Json { "note" }),
             tool ("sound_off", "Silence everything (all notes off).", Json::object()),
+            // The two reads that answer "why is this control not what I set" and
+            // "what is already in the piano roll". Both existed on the control
+            // server and neither was reachable from here.
+            tool ("readout", "Explain what a control is actually doing right now: its raw "
+                             "value, whether a modulation is driving it, and the value "
+                             "that drive produces. Use this when get returns something you "
+                             "did not set - the control is wired to a source, and what a "
+                             "plain get reports is the driven value, not yours.",
+                  Json { { "name", pStr ("parameter name") } }, Json { "name" }),
+            tool ("pattern_get", "Read the piano roll's note pattern: length and swing, "
+                                 "every note (start, pitch, velocity, length in ticks, 96 "
+                                 "to the quarter), and the serialised form. Read this "
+                                 "before writing notes, so what you add sits with what is "
+                                 "already there rather than replacing it.",
+                  Json::object()),
             tool ("preset", "Name of the currently loaded preset.", Json::object()),
             tool ("preset_list", "List the user's presets. The library is four roots - "
                                  "errasynth (the synth's own folder), serum, serum2 and "
@@ -4017,6 +4049,20 @@ private:
                                  "or restore by resetting what you change.",
                   Json { { "name", pStr ("the name from preset_list, unchanged") } },
                   Json { "name" }),
+            // The other half of the preset pair. Without it the page could load a
+            // sound and never keep one, which is a strange shape for a tool set a
+            // user is meant to work in and walk away from.
+            tool ("save", "Write the current sound to disk as a preset, so the user keeps "
+                          "it after this session. Give an absolute path; the extension "
+                          "picks the format (.errasynth is plain readable text, .vital is "
+                          "the engine's own, .fxp is Serum 1). A file that already exists "
+                          "is refused unless you pass overwrite, because replacing someone "
+                          "else's patch is not yours to decide - if the name is taken, "
+                          "save under a different one instead of forcing it.",
+                  Json { { "path", pStr ("absolute path, e.g. "
+                                         "C:/Users/me/Documents/ErraSynth/Presets/My Patch.errasynth") },
+                         { "overwrite", pNum ("optional: 1 to replace an existing file") } },
+                  Json { "path" }),
             tool ("library_list", "List folders and files in one of the user's preset "
                                   "libraries (serum | serum2 | vital | errasynth). "
                                   "Explore here before loading anything.",
@@ -4555,6 +4601,26 @@ private:
             return juce::String (result["applied"].get<int>()) + " applied";
         if (hasKey (result, "reset"))
             return juce::String (result["reset"].get<int>()) + " reset";
+        // The name lists have no single value to print and the list *is* what
+        // was asked for, so the card counts them rather than saying "ok".
+        if (hasKey (result, "sources") && result["sources"].is_array())
+            return juce::String ((int) result["sources"].size()) + " modulation sources";
+        if (hasKey (result, "monoTotal"))
+            return juce::String (result["monoTotal"].get<int>()) + " mono + "
+                 + juce::String (result["polyTotal"].get<int>()) + " poly destinations";
+        // Ahead of the generic count branch below: a pattern reply carries a
+        // count of its own, and "7 entries" would be a card about the wrong
+        // thing.
+        if (hasKey (result, "notes") && hasKey (result, "lengthSteps"))
+            return juce::String (result["count"].get<int>()) + " note(s), "
+                 + juce::String (result.value ("lengthSteps", 0)) + " steps";
+        if (hasKey (result, "driven"))
+            return juce::String (result.value ("name", std::string ("?"))) + " raw "
+                 + juce::String (result["raw"].get<double>(), 3);
+        if (hasKey (result, "saved"))
+            return result["saved"].get<bool>()
+                       ? "saved " + juce::String (result.value ("file", std::string()))
+                       : juce::String ("not saved");
         if (hasKey (result, "index"))
             return "slot " + juce::String (result["index"].get<int>());
         if (hasKey (result, "loaded"))
@@ -4674,6 +4740,25 @@ private:
                     { "source", args["source"] },
                     { "destination", args["destination"] } };
         }
+        else if (name == "mod_sources")
+        {
+            req = { { "cmd", "mod" }, { "action", "sources" } };
+        }
+        else if (name == "mod_destinations")
+        {
+            Json r = { { "cmd", "mod" }, { "action", "destinations" } };
+            const bool narrowed = opt ("prefix");
+
+            if (narrowed)
+                r["prefix"] = osai::requireStringArg (args, "prefix", "mod_destinations");
+
+            // A narrowed request comes back whole - that is what the prefix is
+            // for. A bare one is the reply that would not fit in a tool result,
+            // so the protocol layer reshapes it instead of letting the page
+            // truncate it into half a JSON array.
+            const Json rep = Json::parse (server_.dispatchLocal (Json (r).dump()).toStdString());
+            return juce::String ((narrowed ? rep : osai::trimDestinations (rep)).dump());
+        }
         else if (name == "note_on")
         {
             // Read through the protocol layer rather than with a raw get<double>,
@@ -4695,6 +4780,15 @@ private:
         {
             req = { { "cmd", "note" }, { "action", "allOff" } };
         }
+        else if (name == "readout")
+        {
+            req = { { "cmd", "readout" },
+                    { "name", osai::requireStringArg (args, "name", "readout") } };
+        }
+        else if (name == "pattern_get")
+        {
+            req = { { "cmd", "pattern" }, { "action", "get" } };
+        }
         else if (name == "preset_list")
         {
             // Bounded on purpose.  The library is four roots now (~7900 presets),
@@ -4711,6 +4805,16 @@ private:
         else if (name == "preset_load")
         {
             req = { { "cmd", "preset" }, { "action", "load" }, { "name", args["name"] } };
+        }
+        else if (name == "save")
+        {
+            req = { { "cmd", "save" },
+                    { "path", osai::requireStringArg (args, "path", "save") } };
+
+            // Read as a number rather than a bool: the model writes 1, and a
+            // schema that asked for a boolean would make it guess a keyword.
+            if (opt ("overwrite"))
+                req["overwrite"] = osai::requireNumberArg (args, "overwrite", "save") != 0.0;
         }
         else if (name == "library_list")
         {

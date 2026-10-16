@@ -65,26 +65,59 @@ juce::String ControlServer::handleMod (const Json& request, const Json& envelope
     {
         const std::string action = request.value ("action", std::string ("list"));
 
+        // Both lists can be narrowed by `prefix`, and the destination one is
+        // the reason it exists: 505 mono plus 344 poly targets is more than
+        // belongs in one reply to a model, while "is osc_1_level legal" is a
+        // one-prefix question. The filter lives here rather than in the client
+        // because the totals have to be of the *whole* set - a narrowed reply
+        // still says how many there were, so `osc_1_` answering with nine names
+        // cannot be read as "there are nine destinations".
+        const std::string prefix = request.value ("prefix", std::string());
+        const auto keep = [&prefix] (const std::string& name)
+        { return prefix.empty() || name.rfind (prefix, 0) == 0; };
+
         if (action == "sources")
         {
             Json list = Json::array();
+            int total = 0;
             for (auto& s : processor.engine().getEngine()->getModulationSources())
-                list.push_back (s.first);
+            {
+                ++total;
+                if (keep (s.first))
+                    list.push_back (s.first);
+            }
             Json b;
             b["sources"] = list;
+            b["count"] = (int) list.size();
+            b["total"] = total;
+            if (! prefix.empty())
+                b["prefix"] = prefix;
             return reply (b, envelope);
         }
 
         if (action == "destinations")
         {
             Json mono = Json::array(), poly = Json::array();
+            int monoTotal = 0, polyTotal = 0;
             for (auto& s : processor.engine().getEngine()->getMonoModulations())
-                mono.push_back (s.first);
+            {
+                ++monoTotal;
+                if (keep (s.first))
+                    mono.push_back (s.first);
+            }
             for (auto& s : processor.engine().getEngine()->getPolyModulations())
-                poly.push_back (s.first);
+            {
+                ++polyTotal;
+                if (keep (s.first))
+                    poly.push_back (s.first);
+            }
             Json b;
             b["mono"] = mono;
             b["poly"] = poly;
+            b["monoTotal"] = monoTotal;
+            b["polyTotal"] = polyTotal;
+            if (! prefix.empty())
+                b["prefix"] = prefix;
             return reply (b, envelope);
         }
 
