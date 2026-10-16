@@ -520,6 +520,24 @@ namespace osui
         // map answers only the first.
         std::function<void()> onZoneSlot;
 
+        //  The sample editor's own two controls, and why they are in this strip
+        //  rather than floating over the picture.
+        //
+        //  They were its top 24px - `kActionStrip`, a band reserved out of the
+        //  plot - because a zero-length fade parks its grip at the picture's top
+        //  corner, which is exactly where the reset glyph and the export
+        //  crosshair sat. Two things the mouse can press in the same pixel is
+        //  one of them being unreachable, and the strip was the arrangement
+        //  where neither could happen; it cost the waveform 24px of height and
+        //  put a single unexplained crosshair in a band of its own.
+        //
+        //  Moving both up here removes the contest at the source, and the 24px
+        //  goes back to the waveform. Opt-in, and off by default, for the same
+        //  reason the zone dot is: this strip is also the wavetable's list and
+        //  the filter's model name, and neither of those has an edit to undo or
+        //  a file to drag out.
+        std::function<void()> onReset, onExportDrag;
+
         explicit WavetableBar (ostheme::ThemeColour accent) : accent_ (accent)
         {
             auto* prev = new Zone (*this, "<", false);
@@ -551,6 +569,25 @@ namespace osui
             zoneSlot_ = slotBtn;
             zones_.add (slotBtn);
 
+            //  The editor's pair, added here so the loop below gives them the
+            //  same treatment as everything else (cursor, bounds, visibility)
+            //  - and then put away at the end of the constructor, because a
+            //  strip that is not the sample page's must lay out exactly as it
+            //  did before these two existed.
+            auto* rst = new Zone (*this, juce::String(), false);
+            rst->glyph = Zone::resetGlyph;
+            rst->setTooltip ("Reset the edit");
+            rst->onClick = [this] { if (onReset) onReset(); };
+            reset_ = rst;
+            zones_.add (rst);
+
+            auto* exp = new Zone (*this, juce::String(), false);
+            exp->glyph = Zone::exportGlyph;
+            exp->setTooltip ("Drag the edited sample into a host or onto the desktop");
+            exp->onDragOut = [this] { if (onExportDrag) onExportDrag(); };
+            export_ = exp;
+            zones_.add (exp);
+
             for (auto* z : zones_)
             {
                 // The waveform underneath drags with the resize cursor; the
@@ -559,7 +596,13 @@ namespace osui
                 addAndMakeVisible (z);
             }
 
+            //  The one control here that is pulled rather than pressed says so
+            //  with its cursor, the way it did when it lived on the picture.
+            export_->setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+
             zones_[3]->setVisible (false);
+            rst->setVisible (false);
+            exp->setVisible (false);
         }
 
         void setWavetableName (juce::String text)
@@ -654,12 +697,96 @@ namespace osui
                      : juce::Rectangle<int>();
         }
 
+        //  Whether each of the two editor controls has anything to do.
+        //
+        //  They arrive together because they go off together: an untouched
+        //  sample is one with nothing to undo, and the crosshair belongs to a
+        //  sample with a file behind it - so the pair is "this picture has an
+        //  edit" and "this picture has a file", and the strip is told both at
+        //  once rather than growing one control and then the other.
+        //
+        //  Reset is hidden outright when there is nothing to undo, the rule the
+        //  picture's own glyph used ("a glyph that is always there and usually
+        //  inert is a glyph nobody presses"); the crosshair stays and goes
+        //  quiet instead, because the answer to "why can I not drag this" has to
+        //  be visible rather than in a tooltip.
+        void setEditActions (bool canReset, bool canExport)
+        {
+            if (reset_ == nullptr || export_ == nullptr)
+                return;
+
+            if (canReset == resetArmed_ && canExport == exportArmed_)
+                return;
+
+            resetArmed_ = canReset;
+            exportArmed_ = canExport;
+            applyActions();
+        }
+
+        //  Whether this strip carries the two controls at all.
+        //
+        //  Off unless a page asks, for the reason setZonesVisible gives: the bar
+        //  is three pages' control strip - the wavetable's list, the filter's
+        //  model name, the sample's file - and only one of them has an editor
+        //  under it. The other two would get a reset glyph that resets nothing
+        //  and a crosshair with no file to pull out.
+        //
+        //  A flag rather than a third argument to setEditActions, because it is
+        //  the page's decision and is made once, while the arms are facts about
+        //  the sample and change on every trim.
+        void setActionsVisible (bool shouldShow)
+        {
+            if (actionsVisible_ == shouldShow)
+                return;
+
+            actionsVisible_ = shouldShow;
+            applyActions();
+        }
+
+        //  The two rectangles on screen, for the trace. The picture's editor
+        //  still publishes them under the names it always used - a probe that
+        //  knows where the crosshair is should not have to care which component
+        //  ends up drawing it.
+        juce::Rectangle<int> resetScreenBounds() const
+        {
+            return reset_ != nullptr && reset_->isShowing()
+                     ? reset_->getScreenBounds()
+                     : juce::Rectangle<int>();
+        }
+
+        juce::Rectangle<int> exportScreenBounds() const
+        {
+            return export_ != nullptr && export_->isShowing()
+                     ? export_->getScreenBounds()
+                     : juce::Rectangle<int>();
+        }
+
         void resized() override
         {
             auto r = getLocalBounds();
             const int arrow = 15;
             zones_[0]->setBounds (r.removeFromLeft (arrow));
+
+            //  A control that is not on screen gives its width back instead of
+            //  holding a hole open. The reset glyph is hidden whenever there is
+            //  no edit, and a reserved-but-empty slot would leave the name pill
+            //  18px short of its own strip for a reason nobody can see - an
+            //  empty rectangle is also the honest bounds for something that is
+            //  not there, which is what resetScreenBounds() is about to answer.
+            //
+            //  Both ask their own component, which is the flag applyActions()
+            //  sets and the flag the painter reads: there is one answer to "is
+            //  the reset glyph on screen" and this is a reader of it rather than
+            //  a second opinion.
+            if (reset_ != nullptr)
+                reset_->setBounds (reset_->isVisible() ? r.removeFromLeft (kActionW)
+                                                       : juce::Rectangle<int>());
+
             zones_[2]->setBounds (r.removeFromRight (arrow));
+            if (export_ != nullptr)
+                export_->setBounds (export_->isVisible() ? r.removeFromRight (kActionW)
+                                                         : juce::Rectangle<int>());
+
             if (zoneSlotVisible_ && zoneSlot_ != nullptr)
                 zoneSlot_->setBounds (r.removeFromRight (kZoneSlotW));
             name_->setBounds (r.reduced (1, 0));
@@ -694,14 +821,63 @@ namespace osui
         //  is a pixel the sample's name is not drawing into.
         static constexpr int kZoneSlotW = 44;
 
-        // One hit zone. The name draws as a pill so it reads as clickable; the
-        // arrows are bare glyphs.
+        //  The editor's two slots. A glyph with an arrowhead needs the room, and
+        //  the next size up would start borrowing it from the name: at 18 the
+        //  crosshair and the reset arc draw at the scale they were drawn on the
+        //  picture (kExportSize was 22, inside a strip that gave it 4px of
+        //  margin on each side).
+        static constexpr int kActionW = 18;
+
+        //  One place that decides whether each of the two controls is on screen,
+        //  from the page's flag and the sample's two facts. Both setters above
+        //  end here rather than each writing visibility itself, so "the strip is
+        //  not carrying these" and "there is nothing to reset" cannot disagree
+        //  about the state of one component.
+        void applyActions()
+        {
+            //  Reset goes away when there is nothing to undo - the rule the
+            //  picture's own glyph had, "a glyph that is always there and usually
+            //  inert is a glyph nobody presses".
+            reset_->setVisible (actionsVisible_ && resetArmed_);
+
+            //  The crosshair does not. It stays on screen and goes quiet instead,
+            //  because the answer to "why can I not drag this" has to be visible
+            //  rather than in a tooltip - which is what the picture it came from
+            //  did, and the reason it was drawn greyed rather than not at all.
+            export_->setVisible (actionsVisible_);
+            export_->dim = ! exportArmed_;
+            export_->repaint();
+
+            //  The name pill was drawing into these widths a moment ago - same
+            //  loan as the counter's, and the same reason it has to be called
+            //  off: without the relayout the pill keeps the shorter rectangle
+            //  it was handed and the two part company on the first trim.
+            resized();
+        }
+
+        // One hit zone. Everything here is a button and is drawn like one: the
+        // name as a pill, the arrows as rounded boxes, the two editor controls
+        // as glyphs. It used to be "the name draws as a pill so it reads as
+        // clickable; the arrows are bare glyphs" - and on the page the bare
+        // glyphs read as punctuation between two controls rather than as two
+        // more controls.
         struct Zone : public juce::Component, public juce::SettableTooltipClient
         {
             Zone (WavetableBar& ownerIn, juce::String initial, bool isNameIn)
                 : owner (ownerIn), text (std::move (initial)), isName (isNameIn) {}
 
+            //  Which of the two drawn shapes this slot is. A letter would be a
+            //  letter standing in for an arrow, and this strip already has two
+            //  literal `<` `>` whose meaning is a different one.
+            enum Glyph { noGlyph, resetGlyph, exportGlyph };
+
             std::function<void()> onClick;
+
+            //  A press that is meant to become a drag. Only the export has one:
+            //  the gesture is "take hold and pull the file out", which is not a
+            //  click and cannot be spelled as one.
+            std::function<void()> onDragOut;
+
             // The name pill's inlaid zone-map dot. Empty means "no dot", which
             // is every page but the sample's; where it is non-empty the owner's
             // zonesVisible_ still gates whether it is drawn or hit, because the
@@ -713,6 +889,18 @@ namespace osui
             juce::String baseTooltip;
             bool isName = false;
             bool hover_ = false;
+            Glyph glyph = noGlyph;
+
+            //  Drawn quiet rather than hidden. The crosshair is the one control
+            //  in this strip whose absence has a reason - there is no file
+            //  behind the sample - and a reason the user cannot read is a
+            //  control that looks broken.
+            bool dim = false;
+
+            //  Cleared on the press rather than on the release. The export hands
+            //  the file to the OS, which owns the mouse from then on, so the
+            //  release this would normally be reset by never arrives.
+            bool dragFired_ = false;
 
             //  Lit or dark. This is the page's state rather than this
             //  component's: the dot flips the picture above over to the zone
@@ -776,9 +964,107 @@ namespace osui
                     g.drawText (text, label, juce::Justification::centred, true);
                     return;
                 }
-                g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.55f));
+
+                if (glyph != noGlyph)
+                {
+                    paintGlyph (g, r);
+                    return;
+                }
+
+                //  The arrows used to be bare glyphs, on the theory that the
+                //  name pill was the one control on this strip and they were
+                //  its punctuation. On the page they read exactly like
+                //  punctuation: `> ` sitting between a pill and a counter is a
+                //  chevron somebody typed, not a thing with a hit area. Same
+                //  complaint the zone dot answered, same fix - give the click
+                //  target the vocabulary the pill already uses, a filled
+                //  rounded rectangle with an edge, so "this is a button" is
+                //  visible before the pointer arrives. The wash stays under the
+                //  glyph rather than around it: 15px is a slot, not a panel,
+                //  and a box drawn at full slot height would crowd the strip.
+                auto slot = r.reduced (1.0f, 2.5f);
+                g.setColour (osui::kWidgetBg);
+                g.fillRoundedRectangle (slot, 3.0f);
+                g.setColour (owner.accent_.withAlpha (hover_ ? 0.70f : 0.26f));
+                g.drawRoundedRectangle (slot, 3.0f, 1.0f);
+
+                g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.72f));
                 g.setFont (osui::labelFont (12.0f));
                 g.drawText (text, r, juce::Justification::centred, true);
+            }
+
+            //  The sample page's two controls, drawn at the size a 18x17 slot
+            //  can hold. Both keep the shape they had on the picture - the reset
+            //  arc with its head, the export crosshair inside its rounded box
+            //  with its four arrowheads - so what moved is the recognisable
+            //  thing itself rather than a letter that means the same.
+            void paintGlyph (juce::Graphics& g, juce::Rectangle<float> r)
+            {
+                const auto c = r.getCentre();
+
+                if (glyph == resetGlyph)
+                {
+                    g.setColour (hover_ ? osui::kHeadingText
+                                        : osui::kBodyText.withAlpha (0.75f));
+                    juce::Path arc;
+                    arc.addCentredArc (c.x, c.y, 3.6f, 3.6f, 0.0f,
+                                       -juce::MathConstants<float>::halfPi,
+                                       1.15f * juce::MathConstants<float>::pi, true);
+                    g.strokePath (arc, juce::PathStrokeType (1.4f));
+                    juce::Path head;
+                    head.addTriangle (c.x + 0.8f, c.y - 5.2f, c.x + 4.7f, c.y - 3.7f,
+                                      c.x + 1.2f, c.y - 1.4f);
+                    g.fillPath (head);
+                    return;
+                }
+
+                const auto box = r.withSizeKeepingCentre (14.0f, 14.0f);
+                g.setColour (osui::kTextBg.withAlpha (dim ? 0.45f : 0.75f));
+                g.fillRoundedRectangle (box, 4.0f);
+                g.setColour ((dim ? osui::kOffText : owner.accent_)
+                                 .withAlpha (hover_ && ! dim ? 0.95f : 0.62f));
+                g.drawRoundedRectangle (box, 4.0f, 1.0f);
+
+                constexpr float arm = 4.6f, wing = 1.8f;
+                juce::Path cross;
+                cross.startNewSubPath (c.x - arm, c.y);
+                cross.lineTo (c.x + arm, c.y);
+                cross.startNewSubPath (c.x, c.y - arm);
+                cross.lineTo (c.x, c.y + arm);
+                g.strokePath (cross, juce::PathStrokeType (1.2f));
+
+                juce::Path arrows;
+                arrows.addTriangle (c.x - arm, c.y, c.x - arm + wing, c.y - wing,
+                                    c.x - arm + wing, c.y + wing);
+                arrows.addTriangle (c.x + arm, c.y, c.x + arm - wing, c.y - wing,
+                                    c.x + arm - wing, c.y + wing);
+                arrows.addTriangle (c.x, c.y - arm, c.x - wing, c.y - arm + wing,
+                                    c.x + wing, c.y - arm + wing);
+                arrows.addTriangle (c.x, c.y + arm, c.x - wing, c.y + arm - wing,
+                                    c.x + wing, c.y + arm - wing);
+                g.fillPath (arrows);
+            }
+
+            void mouseDown (const juce::MouseEvent&) override
+            {
+                //  The press is where the drag's one-shot latch is cleared, not
+                //  the release: see dragFired_.
+                dragFired_ = false;
+            }
+
+            void mouseDrag (const juce::MouseEvent& e) override
+            {
+                if (onDragOut == nullptr || dragFired_)
+                    return;
+
+                //  A threshold, because a press that wobbles by a pixel is a
+                //  click and the export bakes a file - doing that on a click
+                //  would put a .wav on disk for a gesture that meant "select".
+                if (e.getDistanceFromDragStart() < 6)
+                    return;
+
+                dragFired_ = true;
+                onDragOut();
             }
 
             void mouseEnter (const juce::MouseEvent& e) override
@@ -816,7 +1102,19 @@ namespace osui
         juce::OwnedArray<Zone> zones_;
         Zone* name_ = nullptr;
         Zone* zoneSlot_ = nullptr;
+        Zone* reset_ = nullptr;
+        Zone* export_ = nullptr;
         bool zonesVisible_ = false;
+
+        //  Whether each of the editor's two controls has anything to do. See
+        //  setEditActions: they are kept as state as well as visibility because
+        //  resized() lays the strip out from the state, and a relayout that read
+        //  it back off the components could only ever agree with itself.
+        bool resetArmed_ = false;
+        bool exportArmed_ = false;
+
+        //  Whether this strip carries them at all. See setActionsVisible.
+        bool actionsVisible_ = false;
 
         //  Whether the dot is drawn lit - i.e. whether the zone table is the
         //  face the picture is showing. See setZoneDotOn.
@@ -4825,6 +5123,16 @@ namespace osui
             bar_.onBrowse = [this] { browseSamples(); };
             bar_.onZones = [this] { if (onZones) onZones(); };
             bar_.onZoneSlot = [this] { openZonePicker(); };
+            //  The editor's two controls, in the strip rather than over the
+            //  picture. The callbacks are unchanged - only where the rectangles
+            //  are has moved, which is why the gestures reading them did not.
+            //
+            //  The export keeps the gate the picture's hit test used to carry:
+            //  the crosshair is drawn greyed when there is no file behind the
+            //  sample, and a drag off a greyed control has to do nothing rather
+            //  than bake a file out of a sample that has none.
+            bar_.onReset = [this] { resetEdit(); };
+            bar_.onExportDrag = [this] { if (canExport()) startExportDrag(); };
             bar_.setZoneTooltips ("Previous sample", "Sample list", "Next sample");
 
             //  A child rather than a desktop window, and invisible until the
@@ -4852,6 +5160,18 @@ namespace osui
         void setZonesDotVisible (bool shouldShow)
         {
             bar_.setZonesVisible (shouldShow);
+        }
+
+        //  Whether the name strip carries the editor's own two controls - the
+        //  reset glyph and the export crosshair. Off by default and turned on by
+        //  the page that has an editor under the strip, exactly like the zone dot
+        //  above and for the same reason: this view is also the REC page's take
+        //  and the OSC train's 58px picture, and a take is not a file on disk
+        //  that can be pulled out into a host.
+        void setEditActionsVisible (bool shouldShow)
+        {
+            bar_.setActionsVisible (shouldShow);
+            refreshBarActions();
         }
 
         // ---- the zone table, in the waveform's own rectangle ---------------
@@ -5275,25 +5595,22 @@ namespace osui
             layoutZoneView();
         }
 
-        // The picture the waveform is drawn into: the plot minus the editor's own
-        // action strip at the top, and minus the time ruler at the bottom when
-        // there is one. Every grip below is derived from this rectangle and so is
-        // the drawing, which is the only reason a handle cannot end up somewhere
-        // the sample is not.
+        // The picture the waveform is drawn into: the plot, minus the time ruler
+        // at the bottom when there is one. Every grip below is derived from this
+        // rectangle and so is the drawing, which is the only reason a handle
+        // cannot end up somewhere the sample is not.
         //
-        // The action strip exists because of where a zero-length fade parks its
-        // grip: on the ceiling, kParkOffset inside its own trim edge - which is
-        // the picture's top corner, and the top corner is where the export
-        // crosshair and the reset glyph were. Two things the mouse can press in
-        // the same pixel is one of them being unreachable, and the measured
-        // version of that was a press on the fade-out grip starting a file drag
-        // instead. A strip is the one arrangement where neither can happen, and
-        // it costs the waveform the 24px it is drawn 24px shorter for.
+        //  It used to be 24px shorter than the plot, because the editor reserved
+        //  an action strip across the top for its reset glyph and its export
+        //  crosshair. The strip existed to keep those two away from the
+        //  picture's top corner, where a zero-length fade parks its grip - and
+        //  the measured cost of not having it was a press on the fade-out grip
+        //  starting a file drag instead. Both controls are in the name strip
+        //  now, above this rectangle rather than inside it, so the corner has
+        //  one occupant again and the waveform has its 24px back.
         juce::Rectangle<float> waveArea() const
         {
             auto r = plot_;
-            if (interactive_)
-                r.removeFromTop (kActionStrip);
             if (shownRate_ > 0 && shownLength_ > 0 && r.getHeight() >= kAxisMinPlotH)
                 r = r.withTrimmedBottom (kAxisStrip);
             return r;
@@ -5964,8 +6281,13 @@ namespace osui
         //  waveArea(), the same rectangle drawPlot fills, so a grip cannot end up
         //  somewhere the sample is not - which is the failure that makes an
         //  editor feel broken rather than merely limited.
+        //  The grips are the picture's, and only the picture's. `reset` and
+        //  `exportDrag` used to be numbered here as well, because the two
+        //  controls they named were drawn over this rectangle; both live in the
+        //  name strip now and are ordinary buttons there, so the two names went
+        //  with them rather than being left behind as grips nothing can grab.
         enum class Grip { none, trimIn, trimOut, fadeIn, fadeOut, curveIn, curveOut,
-                          level, reset, exportDrag };
+                          level };
 
         float xAt (float u) const
         {
@@ -6106,24 +6428,16 @@ namespace osui
                                    unityY (edit_.levelDb)) };
         }
 
-        juce::Rectangle<float> resetRect() const
-        {
-            const auto p = plot_;
-            return { p.getX() + 4.0f, p.getY() + (kActionStrip - kResetSize) * 0.5f,
-                     kResetSize, kResetSize };
-        }
-
-        juce::Rectangle<float> exportRect() const
-        {
-            const auto p = plot_;
-            return { p.getRight() - kExportSize - 4.0f,
-                     p.getY() + (kActionStrip - kExportSize) * 0.5f,
-                     kExportSize, kExportSize };
-        }
-
-        // An export needs a file behind the sample. The engine remembers the one
-        // it loaded, which is the whole of the answer - a sample that came from
-        // the AI page, from the list or from a drop all carry it.
+        //  There is no resetRect / exportRect here any more, and their absence is
+        //  the point. Both controls belong to the name strip above this picture
+        //  now (WavetableBar::setEditActions) - which is why the waveform is
+        //  24px taller than it was, and why a press on a fade grip can no longer
+        //  start a file drag. Their rectangles still reach the trace through
+        //  publishEditRects(), under the same `reset` and `crosshair` names.
+        //
+        //  An export needs a file behind the sample. The engine remembers the one
+        //  it loaded, which is the whole of the answer - a sample that came from
+        //  the AI page, from the list or from a drop all carry it.
         bool canExport() const
         {
             // A take has no file behind it, which is exactly why it has to be
@@ -6132,18 +6446,17 @@ namespace osui
                              : juce::File (currentSamplePath()).existsAsFile();
         }
 
-        // Hit testing, in the order the eye reads: the two boxes, then the round
-        // grips, then the lines. The round grips have to beat the trim bands even
-        // though they are checked later in the drawing, because a fade dragged to
-        // zero sits beside its own trim line and "the dot I can see" must win over
-        // "the line I can also see".
+        // Hit testing, in the order the eye reads: the round grips, then the
+        // lines. The round grips have to beat the trim bands even though they are
+        // checked later in the drawing, because a fade dragged to zero sits
+        // beside its own trim line and "the dot I can see" must win over "the
+        // line I can also see".
+        //
+        //  The two boxes that used to come first - the reset glyph and the
+        //  export crosshair - are not in this picture any more, so there is
+        //  nothing here to answer before the grips do.
         Grip gripAt (juce::Point<float> p) const
         {
-            if (! edit_.isDefault() && resetRect().expanded (2.0f).contains (p))
-                return Grip::reset;
-            if (canExport() && exportRect().expanded (2.0f).contains (p))
-                return Grip::exportDrag;
-
             const auto w = waveArea();
             // The trim bands reach outside the picture by their own width. A full
             // trim puts its line exactly ON the edge, and `Rectangle::contains`
@@ -6186,8 +6499,6 @@ namespace osui
                 case Grip::curveIn:    return "curveIn";
                 case Grip::curveOut:   return "curveOut";
                 case Grip::level:      return "level";
-                case Grip::reset:      return "reset";
-                case Grip::exportDrag: return "exportDrag";
                 default:               return "none";
             }
         }
@@ -6206,8 +6517,6 @@ namespace osui
                 case Grip::curveIn:
                 case Grip::curveOut:   return juce::MouseCursor::UpDownResizeCursor;
                 case Grip::level:      return juce::MouseCursor::UpDownResizeCursor;
-                case Grip::reset:      return juce::MouseCursor::PointingHandCursor;
-                case Grip::exportDrag: return juce::MouseCursor::DraggingHandCursor;
                 default:               return juce::MouseCursor::NormalCursor;
             }
         }
@@ -6223,8 +6532,6 @@ namespace osui
                 case Grip::curveIn:    return "Fade in shape - drag up or down";
                 case Grip::curveOut:   return "Fade out shape - drag up or down";
                 case Grip::level:      return "Level - drag up or down, double click for 0 dB";
-                case Grip::reset:      return "Reset the edit";
-                case Grip::exportDrag: return "Drag the edited sample into a host or onto the desktop";
                 default: return "The noise layer's sample, loaded from outside the preset";
             }
         }
@@ -6283,11 +6590,30 @@ namespace osui
             setCaption (text);
         }
 
+        //  Whether each of the strip's two editor controls has anything to do.
+        //  Read on every sync and on every edit change, because the two facts
+        //  move independently of the name: dragging a trim makes the reset glyph
+        //  appear, and loading a sample from the list makes the crosshair live,
+        //  and neither of those changes what the strip is called.
+        void refreshBarActions()
+        {
+            bar_.setEditActions (! edit_.isDefault(), canExport());
+        }
+
         // The strip's label. The zone suffix appears only when there is more
         // than one zone, which is what keeps a one-zone picture - the default,
         // and every preset saved before zones - labelled exactly as it was.
+        //
+        //  The strip's other two controls are read here as well, above the
+        //  branches below and not inside one of them: what the strip is called
+        //  and whether its crosshair has a file behind it are different
+        //  questions, and the early returns are the exact cases - a take, an
+        //  empty slot - where the answer to the second one is least like the
+        //  answer to the first.
         void refreshBarName()
         {
+            refreshBarActions();
+
             if (takeMode_)
             {
                 bar_.setName (takeName_.isEmpty() ? juce::String ("TAKE") : takeName_);
@@ -6354,6 +6680,10 @@ namespace osui
                 editToEngine (proc_.engine().getSample(), edit_);
 
             refreshCaption();
+            //  The strip's reset glyph is armed by "the edit is not the default",
+            //  so it has to be re-read at the one moment that answer changes -
+            //  here, where every gesture that touches the edit arrives.
+            refreshBarActions();
             publishEditRects (true);
             repaint();
         }
@@ -6572,8 +6902,18 @@ namespace osui
 
             const auto w = waveArea();
             moddrag::trace (line ("rect", w));
-            moddrag::trace (line ("reset", resetRect()));
-            moddrag::trace (line ("crosshair", exportRect()));
+
+            //  The editor's two controls have moved up into the name strip, so
+            //  their rectangles now come from there - and arrive in screen
+            //  coordinates already, which is what every one of these lines
+            //  carries. They keep the names they had on the picture: a probe
+            //  looking for the crosshair is asking where the export is, not
+            //  which component happens to draw it.
+            if (const auto r = bar_.resetScreenBounds(); ! r.isEmpty())
+                moddrag::trace ("fxedit reset screen " + r.toString());
+            if (const auto r = bar_.exportScreenBounds(); ! r.isEmpty())
+                moddrag::trace ("fxedit crosshair screen " + r.toString());
+
             // The trim bands are published as their lower part only. The fade
             // grips live on the ceiling, and a test that pressed the middle of the
             // band would be testing whichever of the two the hit test happens to
@@ -6678,19 +7018,35 @@ namespace osui
                 g.drawDashedLine (juce::Line<float> (left, uy, right, uy), dashes, 2, 1.0f);
             }
 
-            // The trim lines, full height. The line is the thing being moved, and
-            // a 2px target is one nobody can hit; the flag on top is what says it
-            // is a thing and not a gridline.
+            // The trim edge is its own handle, and it is the height of the
+            // picture rather than a line with a flag on top.
+            //
+            // It was a 1.5px line plus a triangle on the ceiling, and on the
+            // page that read as a gridline with a marker dropped on it: the
+            // line was too thin to look like something to take hold of, and
+            // the marker sat in the one place a zero-length fade also parks
+            // its grip. A bar the height of the picture says the edge is a
+            // thing and that it can be grabbed anywhere along it - and being
+            // vertical it cannot be confused with the other line in here, the
+            // unity reference, which is grey, dashed and horizontal.
             for (int side = 0; side < 2; ++side)
             {
                 const bool isIn = (side == 0);
                 const float x = isIn ? xin : xout;
                 const bool hot = hover_ == (isIn ? Grip::trimIn : Grip::trimOut);
-                g.setColour (hot ? juce::Colours::white : juce::Colours::white.withAlpha (0.78f));
-                g.fillRect (juce::Rectangle<float> (x - 0.75f, w.getY(), 1.5f, w.getHeight()));
-                juce::Path flag;
-                flag.addTriangle (x - 3.5f, w.getY(), x + 3.5f, w.getY(), x, w.getY() + 6.5f);
-                g.fillPath (flag);
+
+                //  Held inside the picture. A trim of 0 puts the edge exactly
+                //  on the border, and a bar centred there spends half its width
+                //  outside the frame - where it is clipped, so the handle reads
+                //  as half as thick as the one on the other side.
+                auto bar = juce::Rectangle<float> (kTrimW, w.getHeight())
+                               .withCentre ({ x, w.getCentreY() });
+                bar.setX (juce::jlimit (w.getX(), w.getRight() - kTrimW, bar.getX()));
+
+                g.setColour (osui::kTextBg.withAlpha (hot ? 0.96f : 0.80f));
+                g.fillRoundedRectangle (bar, kTrimW * 0.5f);
+                g.setColour (accent_.base.withAlpha (hot ? 0.95f : 0.55f));
+                g.drawRoundedRectangle (bar.reduced (0.5f), kTrimW * 0.5f, 1.0f);
             }
 
             for (int side = 0; side < 2; ++side)
@@ -6740,57 +7096,11 @@ namespace osui
                 g.fillPath (core);
             }
 
-            // Reset, drawn only while there is something to reset. A glyph that is
-            // always there and usually inert is a glyph nobody presses.
-            if (! edit_.isDefault())
-            {
-                const auto r = resetRect();
-                const auto c = r.getCentre();
-                g.setColour (hover_ == Grip::reset ? juce::Colours::white
-                                                   : osui::kBodyText.withAlpha (0.75f));
-                juce::Path arc;
-                arc.addCentredArc (c.x, c.y, 4.6f, 4.6f, 0.0f,
-                                   -juce::MathConstants<float>::halfPi,
-                                   1.15f * juce::MathConstants<float>::pi, true);
-                g.strokePath (arc, juce::PathStrokeType (1.4f));
-                juce::Path head;
-                head.addTriangle (c.x + 1.0f, c.y - 6.4f, c.x + 5.8f, c.y - 4.6f,
-                                  c.x + 1.4f, c.y - 1.8f);
-                g.fillPath (head);
-            }
-
-            // The export crosshair, drawn even when the sample has no file behind
-            // it - greyed, because the answer to "why can I not drag this" has to
-            // be visible rather than in a tooltip.
-            {
-                const auto r = exportRect();
-                const bool live = canExport();
-                const bool hot = hover_ == Grip::exportDrag;
-                g.setColour (osui::kTextBg.withAlpha (live ? 0.75f : 0.45f));
-                g.fillRoundedRectangle (r, 4.0f);
-                g.setColour ((live ? accent_.base : osui::kOffText).withAlpha (hot ? 0.95f : 0.62f));
-                g.drawRoundedRectangle (r, 4.0f, 1.0f);
-
-                const auto c = r.getCentre();
-                constexpr float arm = 7.0f, wing = 2.6f;
-                juce::Path cross;
-                cross.startNewSubPath (c.x - arm, c.y);
-                cross.lineTo (c.x + arm, c.y);
-                cross.startNewSubPath (c.x, c.y - arm);
-                cross.lineTo (c.x, c.y + arm);
-                g.strokePath (cross, juce::PathStrokeType (1.3f));
-
-                juce::Path arrows;
-                arrows.addTriangle (c.x - arm, c.y, c.x - arm + wing, c.y - wing,
-                                    c.x - arm + wing, c.y + wing);
-                arrows.addTriangle (c.x + arm, c.y, c.x + arm - wing, c.y - wing,
-                                    c.x + arm - wing, c.y + wing);
-                arrows.addTriangle (c.x, c.y - arm, c.x - wing, c.y - arm + wing,
-                                    c.x + wing, c.y - arm + wing);
-                arrows.addTriangle (c.x, c.y + arm, c.x - wing, c.y + arm - wing,
-                                    c.x + wing, c.y + arm - wing);
-                g.fillPath (arrows);
-            }
+            //  The reset glyph and the export crosshair used to be drawn here,
+            //  in the top 24px of this picture. They are the name strip's now
+            //  (WavetableBar::paintGlyph), which is what let waveArea() give the
+            //  waveform back the strip's height - and what stopped a press on a
+            //  zero-length fade's grip from landing on the crosshair instead.
         }
 
         // ---- gestures --------------------------------------------------------
@@ -6849,15 +7159,6 @@ namespace osui
             {
                 if (pressGrip_ == Grip::fadeIn || pressGrip_ == Grip::fadeOut)
                     showCurveMenu (pressGrip_ == Grip::fadeIn);
-                else if (pressGrip_ == Grip::reset)
-                    resetEdit();
-                pressGrip_ = Grip::none;
-                return;
-            }
-
-            if (pressGrip_ == Grip::reset)
-            {
-                resetEdit();
                 pressGrip_ = Grip::none;
                 return;
             }
@@ -6870,18 +7171,10 @@ namespace osui
             if (pressGrip_ == Grip::none)
                 return;
 
-            // The export grip is the one case with no follow-through: it hands the
-            // file to the OS, which owns the mouse from then on, so it gets exactly
-            // one movement and never sees a mouse up.
-            if (pressGrip_ == Grip::exportDrag)
-            {
-                if (dragging_)
-                    return;
-                dragging_ = true;
-                startExportDrag();
-                return;
-            }
-
+            //  The export is no longer one of these. It handed the file to the
+            //  OS and never saw a mouse up, which is why it needed a latch of
+            //  its own; that latch lives with the button now (Zone::dragFired_),
+            //  up in the strip.
             dragging_ = true;
             switch (pressGrip_)
             {
@@ -7023,9 +7316,14 @@ namespace osui
         //  the case this pair of numbers exists to exclude.
         static constexpr float kEditMinHeight  = 150.0f;
         static constexpr float kEditMinWidth   = 240.0f;
-        static constexpr float kActionStrip    = 24.0f;   // the reset / export row
         static constexpr float kGripR          = 10.0f;   // grab radius of a round grip
         static constexpr float kTrimBand       = 7.0f;    // half-width of a trim line's band
+        //  What the trim edge is drawn as. The band above is what the press
+        //  accepts and this is what the eye is offered, so the ink is inside
+        //  the target: a handle narrower than the band is a control with slack,
+        //  a handle wider than it is a control that looks easier to grab than
+        //  it is.
+        static constexpr float kTrimW          = 6.0f;
         static constexpr float kHandleR        = 4.6f;    // what a round grip is drawn as
         static constexpr float kParkOffset     = 11.0f;   // where a zero-length fade waits
         //  How far a shape handle moves the curve per pixel, and how wide a fade
@@ -7042,8 +7340,6 @@ namespace osui
         //  enough to land on a shape by eye.
         static constexpr float kCurveSens      = 0.02f;   // curve units per pixel
         static constexpr float kCurveGripGap   = 26.0f;   // narrower fades have no shape dot
-        static constexpr float kExportSize     = 22.0f;
-        static constexpr float kResetSize      = 15.0f;
         //  The gain axis, in one place. kAmpBase is how much of the plot's height
         //  a full-scale waveform reaches from the middle line - the same 0.46 the
         //  envelope has always used. Both the axis and the waveform's own scale
