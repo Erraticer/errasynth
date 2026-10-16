@@ -3093,12 +3093,23 @@ namespace osui
         if (kind == "ENV" || kind == "LFO" || kind == "RND")
             proc_.showModulator (source);
 
-        // The curve. Only the LFO's is editable, and an envelope is not a
-        // special case that was skipped: its shape is its six times and three
-        // powers, all of which are knobs underneath it, which is why vital draws
-        // no envelope curve in its own envelope panel either. What is left is
-        // still worth the space - it is the only place those six numbers are
-        // added up into a shape you can look at.
+        // The curve, and both of them are editable - by two different routes.
+        // An LFO's shape *is* a LineGenerator the engine owns and renders, so
+        // its editor writes that object through the pointer getLfoSource() hands
+        // out and no parameter is involved. An envelope's shape is its six times
+        // and three powers, all parameters, all reachable through
+        // setControlValue - so its handles are the same read-modify-write the
+        // knobs underneath perform, and the dial and the corner stay in step
+        // without being wired to each other.
+        //
+        // This comment used to say the opposite: that an envelope was not a
+        // special case that had been skipped, because "vital draws no envelope
+        // curve in its own envelope panel either". That half was simply wrong.
+        // EnvelopeSection's constructor builds an EnvelopeEditor and hands it
+        // all nine sliders (envelope_section.cpp:116-127), so vital's own
+        // envelope panel is a draggable curve - and a shape reachable only
+        // through nine dials was the one thing this panel did worse than the
+        // reference.
         //
         //  The bare "random" is the one source in these three families whose
         //  index is 0, and it used to fall through to PerfGlyphView: a tile drawn
@@ -3129,6 +3140,13 @@ namespace osui
         if (curve_ != nullptr)
         {
             curve_->setCaptionVisible (false);
+            // The capability is granted from outside, the way the Fx pedals grant
+            // it to their pictures: interception is the whole switch, so a view
+            // nobody turned on cannot be dragged and there is no second flag that
+            // could come to disagree with that. Only the envelope needs asking -
+            // the LFO editor turns its own on, because there is no state in which
+            // its curve should be read-only.
+            curve_->setEditable (kind == "ENV");
             addAndMakeVisible (*curve_);
         }
 

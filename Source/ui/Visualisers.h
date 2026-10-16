@@ -2755,13 +2755,67 @@ namespace osui
     };
 
     // ========================================================================
-    //  Envelope shape.
+    //  Envelope shape, and the shape you can pull.
+    //
     //  Six times and three curve powers are enough to draw the whole thing, so
-    //  this needs nothing from the engine beyond the parameter values.
+    //  this needs nothing from the engine beyond the parameter values. That is
+    //  also why it can *write* them: an envelope's shape is not a buffer the
+    //  engine owns and renders, it is those nine parameters, so a drag here is
+    //  the same read-modify-write a knob does and the dial underneath moves with
+    //  it for free. The LFO next door is the opposite case - its shape is a
+    //  LineGenerator, no parameter reaches it, and its editor has to hold a
+    //  pointer into the engine instead.
+    //
+    //  Eight handles, vital's set and vital's mapping (envelope_editor.cpp:130-159),
+    //  because a shape editor that leaves a corner anywhere other than where the
+    //  hand dropped it is worse than no editor:
+    //
+    //    delay / attack / hold / release corners   drag along x: that one time
+    //    the decay corner                          along x the decay time, and
+    //                                              down the *sustain level* -
+    //                                              which is why five corners
+    //                                              carry six times
+    //    three power handles, one per segment      bend that segment
+    //
+    //  A power handle is *relative*: 0.06 a pixel (vital's
+    //  kPowerMouseMultiplier), so the handle stays under the hand instead of
+    //  jumping to wherever the pointer first landed. The parameter itself runs
+    //  -20..20, which sounds enormous next to a strip this short, but
+    //  powerScale() has done nearly all of its work by +-4 - across this plot
+    //  that is 0.12 to 0.88 of the way up a segment, against 0.05 to 0.95 for
+    //  the whole range - so 0.06 is a full visual pull, not a crawl. And it sits on
+    //  the line, so the press that starts a double-click must not arm as a drag
+    //  - otherwise the one gesture a tooltip promises here (double-click a
+    //  power handle to straighten it) is the one gesture that cannot happen.
+    //
+    //  Unlike vital's, this axis is normalised: the plot is worth whatever the
+    //  envelope's own span is, so the curve always fills it and a 20ms pluck and
+    //  a 10-second pad are both readable. What that costs is the right-hand
+    //  corner - the release's end is *always* at the right edge - so its
+    //  horizontal drag is a travel rather than a position; see secondsAt().
     // ========================================================================
     class EnvCurveView : public EngineView
     {
     public:
+        // The handles, in the order they are hit-tested: the five corners first
+        // (so a corner wins a tie against the power handle sitting on top of
+        // it), then the three segment midpoints. kDelay..kRelease double as the
+        // segment index each corner *ends*: 0 delay, 1 attack, 2 hold, 3 decay,
+        // 4 release.
+        enum Handle
+        {
+            kNone = -1,
+            kDelay = 0,
+            kAttack,
+            kHold,
+            kSustain,
+            kRelease,
+            kAttackPower,
+            kDecayPower,
+            kReleasePower,
+            kHandleCount
+        };
+
         EnvCurveView (ErraSynthAudioProcessor& p, int envNumber)
             : EngineView (p, kAccentEnv),
               prefix_ ("env_" + std::to_string (envNumber) + "_"),
@@ -2826,77 +2880,60 @@ namespace osui
                                 + "  release " + juce::String (s.release, 4)
                                 + "  sustain " + juce::String (s.sustain, 4));
 
-            if (s.sameAs (shape_))
+            // The handles sit on the shape and are expressed in the window's
+            // frame, so the census has to follow both: a rectangle published for
+            // where a control used to be is worse than publishing nothing.
+            const bool moved = ! published_ || getScreenPosition() != shownAt_;
+            if (s.sameAs (shape_) && ! moved)
                 return;
 
             shape_ = s;
             setCaption (captionFor (s));
             repaint();
+
+            // Only once it actually landed - the position is remembered from a
+            // successful publication, not from the attempt. A window that has
+            // been built but not placed yet has no plot to describe, and marking
+            // that as published would keep the real census from ever arriving.
+            if (publishHandles())
+            {
+                shownAt_ = getScreenPosition();
+                published_ = true;
+            }
         }
 
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
         {
-            const float total = shape_.delay + shape_.attack + shape_.hold
-                              + shape_.decay + shape_.release;
+            const float total = totalTime();
             if (total <= 1.0e-5f || r.getWidth() < 8.0f || r.getHeight() < 6.0f)
                 return;
 
             const float yBottom = r.getBottom() - 1.0f;
-            const float yTop    = r.getY() + 1.0f;
-            const float sustain = juce::jlimit (0.0f, 1.0f, shape_.sustain);
-            const float sustainY = yBottom - (yBottom - yTop) * sustain;
-
-            auto xAt = [&] (float t) { return r.getX() + r.getWidth() * t / total; };
-            auto yAt = [&] (float value) { return yBottom - (yBottom - yTop) * value; };
+            const float sustainY = yAt (r, sustainValue());
 
             juce::Path p;
-            p.startNewSubPath (xAt (0.0f), yAt (0.0f));
+            p.startNewSubPath (xAt (r, total, 0.0f), yAt (r, 0.0f));
 
-            // delay: flat at zero
-            p.lineTo (xAt (shape_.delay), yAt (0.0f));
-
-            // attack: 0 -> 1. Vital shapes it with powerScale(1 - t) because it
-            // draws top-down; here the segment is travelled bottom-up, so the
-            // mirrored form is what matches the engine.
+            // Five segments, walked through the same value function the handles
+            // are placed with. The delay and the hold are flat and could be one
+            // lineTo each, but they are sampled like the rest on purpose: one
+            // code path is the only reason the picture and the grab points
+            // cannot come apart. The attack looks mirrored and it is - vital
+            // shapes it with powerScale(1 - t) because it draws top-down, so the
+            // bottom-up travel here is what matches the engine.
+            static constexpr int kSteps = 20;
+            for (int seg = 0; seg < 5; ++seg)
             {
-                const float x0 = xAt (shape_.delay);
-                const float x1 = xAt (shape_.delay + shape_.attack);
-                constexpr int steps = 20;
-                for (int i = 1; i <= steps; ++i)
-                {
-                    const float t = (float) i / (float) steps;
-                    const float value = 1.0f - vital::futils::powerScale (1.0f - t, shape_.attackPower);
-                    p.lineTo (x0 + (x1 - x0) * t, yAt (value));
-                }
-            }
+                const float t0 = segStart (seg);
+                const float t1 = cumTime (seg);
+                if (t1 <= t0)
+                    continue;                       // a zero-length segment draws nothing
 
-            // hold: flat at the top
-            p.lineTo (xAt (shape_.delay + shape_.attack + shape_.hold), yAt (1.0f));
-
-            // decay: 1 -> sustain
-            {
-                const float x0 = xAt (shape_.delay + shape_.attack + shape_.hold);
-                const float x1 = xAt (shape_.delay + shape_.attack + shape_.hold + shape_.decay);
-                constexpr int steps = 20;
-                for (int i = 1; i <= steps; ++i)
+                for (int i = 1; i <= kSteps; ++i)
                 {
-                    const float t = (float) i / (float) steps;
-                    const float value = 1.0f - (1.0f - sustain) * vital::futils::powerScale (t, shape_.decayPower);
-                    p.lineTo (x0 + (x1 - x0) * t, yAt (value));
-                }
-            }
-
-            // release: sustain -> 0
-            {
-                const float x0 = xAt (shape_.delay + shape_.attack + shape_.hold + shape_.decay);
-                const float x1 = xAt (total);
-                constexpr int steps = 20;
-                for (int i = 0; i <= steps; ++i)
-                {
-                    const float t = (float) i / (float) steps;
-                    const float value = sustain * (1.0f - vital::futils::powerScale (t, shape_.releasePower));
-                    p.lineTo (x0 + (x1 - x0) * t, yAt (value));
+                    const float f = (float) i / (float) kSteps;
+                    p.lineTo (xAt (r, total, t0 + (t1 - t0) * f), yAt (r, segmentValue (seg, f)));
                 }
             }
 
@@ -2924,9 +2961,594 @@ namespace osui
             // The playhead rides on top, in the same fraction of the timeline
             // this drawing lays its stages out with.
             drawTimeCursor (g, r, r.getX() + r.getWidth() * cursorT_, accent_.base);
+
+            // A handle is what the pointer aims at, so it is drawn last and it is
+            // drawn where handleCentre says it is - the same function the hit
+            // test and the census go through. And only where the gesture is on:
+            // handles on a curve that cannot be pulled would be a promise the
+            // view does not keep.
+            if (! editable_)
+                return;
+
+            for (int id = 0; id < kHandleCount; ++id)
+            {
+                if (! handleVisible (id, r))
+                    continue;
+
+                const auto c = handleCentre (id, r);
+                const bool isPower = id >= kAttackPower;
+                const float outer = isPower ? 7.0f : 11.0f;
+                const float inner = isPower ? 3.5f : 7.0f;
+                const bool lit = id == active_ || (active_ < 0 && id == hover_);
+
+                g.setColour (osui::kTextBg);
+                g.fillEllipse (juce::Rectangle<float> (outer, outer).withCentre (c));
+                g.setColour (lit ? juce::Colours::white
+                                 : accent_.base.withAlpha (isPower ? 0.7f : 1.0f));
+                g.fillEllipse (juce::Rectangle<float> (inner, inner).withCentre (c));
+            }
+        }
+
+    public:
+        // ---- the gesture ---------------------------------------------------
+        //
+        //  Interception is the whole switch, the way it is for the pullable
+        //  pictures: a view that does not take clicks cannot be dragged, and
+        //  there is no second flag that could come to disagree with what the
+        //  component actually does. The host turns it on - the dock does, for the
+        //  envelope - and the tooltip travels with it, so a curve that cannot be
+        //  dragged never says that it can.
+        void setEditable (bool on) override
+        {
+            if (on == editable_)
+                return;
+
+            editable_ = on;
+            setInterceptsMouseClicks (on, false);
+            setMouseCursor (on ? juce::MouseCursor::PointingHandCursor
+                               : juce::MouseCursor::NormalCursor);
+            setTooltip (on ? "Drag a corner to set its time, drag the decay corner up or down "
+                             "for the sustain level, drag a small handle at a segment's middle "
+                             "to bend it, double-click one of those to straighten it"
+                           : juce::String());
+            repaint();
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            // The gesture, not only its result: from the numbers alone a press
+            // that never arrived, a press that landed on nothing and a press this
+            // view refused look exactly alike, and the click count only exists at
+            // the moment of the press.
+            gestureScreen_ = e.getScreenPosition();
+            beginGesture (e.position, e.getNumberOfClicks());
+            traceGrab ("down", e.getNumberOfClicks());
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            gestureScreen_ = e.getScreenPosition();
+            applyGesture (e.position);
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            gestureScreen_ = e.getScreenPosition();
+            endGesture();
+            traceGrab ("up", e.getNumberOfClicks());
+        }
+
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            // The one double-click promise this view makes: straighten a bent
+            // segment. The press that begins a double-click must not have moved
+            // anything - beginGesture() refuses to arm on the second press - so
+            // this is the half that does the work.
+            const int id = hitHandle (e.position);
+            if (id < kAttackPower)
+                return;
+
+            if (! setRaw (handleName (id), 0.0f))
+                return;
+
+            syncFromEngine();
+            traceDrag (handleName (id));
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            if (! editable_)
+                return;
+
+            const int id = hitHandle (e.position);
+            if (id == hover_)
+                return;
+
+            hover_ = id;
+            setMouseCursor (id == kNone ? juce::MouseCursor::PointingHandCursor
+                                        : juce::MouseCursor::DraggingHandCursor);
+            repaint();
+        }
+
+        // Where the handles are, told the way the LFO editor tells its own: only
+        // when tracing was asked for, and only once there is a plot to describe.
+        // Nothing outside this view can derive them - they sit on the current
+        // shape, in the current window - so the view has to say where they are.
+        //
+        // Returns whether it actually wrote, which is what the caller remembers
+        // the window position against. An attempt that found nothing to describe
+        // must not be recorded as a publication, or the real census never comes.
+        bool publishHandles()
+        {
+            if (! moddrag::traceEnabled() || ! isShowing() || ! editable_
+                || plot_.getWidth() < 8.0f || plot_.getHeight() < 6.0f)
+                return false;
+
+            const auto origin = getScreenPosition().toFloat();
+            const auto plot = plot_.translated (origin.x, origin.y);
+
+            // The plot rectangle, not the component: the handles live in the
+            // plot, and a reader that had only the component would have to know
+            // the 3px inset to get from one to the other. `editable` is carried
+            // here rather than inferred, because interception is what makes a
+            // drag possible and "no message arrived" must not be read out of a
+            // switch that was never thrown.
+            moddrag::trace ("envplot  " + juce::String (prefix_) + "  screen "
+                            + juce::String (juce::roundToInt (plot.getX())) + " "
+                            + juce::String (juce::roundToInt (plot.getY())) + " "
+                            + juce::String (juce::roundToInt (plot.getWidth())) + " "
+                            + juce::String (juce::roundToInt (plot.getHeight()))
+                            + "  span " + juce::String (totalTime(), 5)
+                            + "  sustain " + juce::String (sustainValue(), 5)
+                            + "  editable " + (editable_ ? "1" : "0"));
+
+            // Every visible handle, with the two numbers it is placed from: how
+            // far along the timeline it sits and what the curve is worth there.
+            // A reader can check those against the envcurve line's own
+            // parameters rather than trusting the rectangle alone - which is the
+            // point, since a rectangle says where something was drawn and nothing
+            // about what it means. `t` and `v` come out of the same switch pair
+            // handleCentre is built from, so they cannot describe a handle the
+            // drawing did not place.
+            for (int id = 0; id < kHandleCount; ++id)
+            {
+                if (! handleVisible (id, plot_))
+                    continue;
+
+                const auto c = handleCentre (id, plot_).translated (origin.x, origin.y);
+                moddrag::trace ("envhandle  " + juce::String (prefix_) + handleName (id)
+                                + "  screen " + juce::String (juce::roundToInt (c.x)) + " "
+                                + juce::String (juce::roundToInt (c.y)) + " 11 11"
+                                + "  t " + juce::String (timeOf (id), 5)
+                                + "  v " + juce::String (valueOf (id), 5));
+            }
+            return true;
         }
 
     private:
+        // ---- where the handles are -----------------------------------------
+        //
+        //  One switch pair for the position, one function that turns it into a
+        //  point. Three copies of "where is the attack corner" is exactly how a
+        //  handle ends up a few pixels off the curve it belongs to - a failure
+        //  that nothing else in this file would catch - so the drawing, the hit
+        //  test and the published census all come through here.
+
+        // How far along the timeline this handle sits, in seconds. The five
+        // corners sit at the *end* of the segment they name.
+        float timeOf (int id) const
+        {
+            switch (id)
+            {
+                case kDelay:       return cumTime (0);
+                case kAttack:      return cumTime (1);
+                case kHold:        return cumTime (2);
+                case kSustain:     return cumTime (3);
+                case kRelease:     return cumTime (4);
+                case kAttackPower: return 0.5f * (cumTime (0) + cumTime (1));
+                case kDecayPower:  return 0.5f * (cumTime (2) + cumTime (3));
+                default:           return 0.5f * (cumTime (3) + cumTime (4));
+            }
+        }
+
+        // What the curve is worth there. The power handles sit on the *curve*,
+        // not on a straight line between the segment's ends - which is the whole
+        // reason to grab one, and the reason they move when nothing about them
+        // changed.
+        float valueOf (int id) const
+        {
+            switch (id)
+            {
+                case kDelay:       return 0.0f;
+                case kAttack:      return 1.0f;
+                case kHold:        return 1.0f;
+                case kSustain:     return sustainValue();
+                case kRelease:     return 0.0f;
+                case kAttackPower: return segmentValue (1, 0.5f);
+                case kDecayPower:  return segmentValue (3, 0.5f);
+                default:           return segmentValue (4, 0.5f);
+            }
+        }
+
+        juce::Point<float> handleCentre (int id, juce::Rectangle<float> r) const
+        {
+            return juce::Point<float> (xAt (r, totalTime(), timeOf (id)), yAt (r, valueOf (id)));
+        }
+
+        // vital's gates (envelope_editor.cpp:150-159), kept because they are
+        // what stops a short segment from stacking three handles on one pixel,
+        // and a handle that cannot be told from its neighbour cannot be grabbed.
+        // The threshold is vital's own 3px; the power gates measure each
+        // segment's own width, where vital measures the decay's from the
+        // attack's end - the same number only while the hold is zero.
+        bool handleVisible (int id, juce::Rectangle<float> r) const
+        {
+            constexpr float kMinSegmentPx = 3.0f;
+            auto width = [&] (float seconds)
+            {
+                return r.getWidth() * seconds / juce::jmax (1.0e-5f, totalTime());
+            };
+
+            switch (id)
+            {
+                case kDelay:
+                    return width (cumTime (0)) > kMinSegmentPx;
+                case kHold:
+                    return width (cumTime (2) - cumTime (1)) > kMinSegmentPx;
+                case kAttackPower:
+                    return width (cumTime (1) - cumTime (0)) > kMinSegmentPx;
+                case kDecayPower:
+                    // A sustain at the top or at zero flattens the segment it
+                    // would bend, so there is nothing there for it to bend.
+                    return width (cumTime (3) - cumTime (2)) > kMinSegmentPx
+                        && sustainValue() < 1.0f;
+                case kReleasePower:
+                    return width (cumTime (4) - cumTime (3)) > kMinSegmentPx
+                        && sustainValue() > 0.0f;
+                default:
+                    return true;
+            }
+        }
+
+        // Which handle the pointer is on, or kNone. Nearest wins; a corner wins a
+        // tie against the power handle sitting on top of it, because the corner
+        // is the one that cannot be reached any other way. There is no grab
+        // radius: vital's editor has no dead zone either, and a strip seventy
+        // pixels tall cannot afford one - every point in the plot is nearer to
+        // some handle than to nothing.
+        int hitHandle (juce::Point<float> pos) const
+        {
+            if (! editable_ || ! plot_.contains (pos))
+                return kNone;
+
+            // Nothing inside the plot is farther than its own diagonal, so that
+            // is the "no candidate yet" value and no <limits> include is needed.
+            float best = plot_.getWidth() * plot_.getWidth()
+                       + plot_.getHeight() * plot_.getHeight();
+            int found = kNone;
+
+            for (int id = kDelay; id <= kRelease; ++id)
+            {
+                if (! handleVisible (id, plot_))
+                    continue;
+                const float d = handleCentre (id, plot_).getDistanceSquaredFrom (pos);
+                if (d <= best)
+                {
+                    best = d;
+                    found = id;
+                }
+            }
+
+            for (int id = kAttackPower; id < kHandleCount; ++id)
+            {
+                if (! handleVisible (id, plot_))
+                    continue;
+                const float d = handleCentre (id, plot_).getDistanceSquaredFrom (pos);
+                if (d < best)
+                {
+                    best = d;
+                    found = id;
+                }
+            }
+            return found;
+        }
+
+        // ---- how a drag becomes numbers ------------------------------------
+
+        bool beginGesture (juce::Point<float> pos, int clicks)
+        {
+            const int id = hitHandle (pos);
+            hover_ = id;
+
+            active_ = kNone;
+            dragSpan_ = totalTime();
+            dragDownY_ = pos.y;
+            dragStartPower_ = 0.0f;
+
+            // The second press of a double-click arms nothing. A power handle
+            // sits on the line and the tooltip promises that double-clicking one
+            // straightens it, so without this the one place a user is told to
+            // double-click is the one place the second press is swallowed as the
+            // start of a drag.
+            if (id == kNone || clicks >= 2)
+                return false;
+
+            if (id >= kAttackPower)
+                dragStartPower_ = powerOf (id);
+
+            active_ = id;
+            repaint();
+            return true;
+        }
+
+        void applyGesture (juce::Point<float> pos)
+        {
+            if (active_ == kNone || plot_.getWidth() <= 1.0f || plot_.getHeight() <= 1.0f)
+                return;
+
+            bool moved = false;
+
+            if (active_ >= kAttackPower)
+            {
+                // Relative, and measured from where the press was rather than
+                // from the last event, so the gesture is reversible and does not
+                // accumulate rounding. 0.06 a pixel is vital's
+                // kPowerMouseMultiplier: the parameter runs -20..20, but
+                // powerScale() = (e^(power*t) - 1) / (e^power - 1) is monotone
+                // and has flattened out by about +-4, so six hundredths of a
+                // parameter per pixel is a whole visual swing across this strip
+                // rather than a crawl.
+                //
+                // Pulling *up* raises the bend for all three segments, and that
+                // is worth writing down because it is not obvious: powerScale is
+                // decreasing in the power, so a rising power lifts the drawn
+                // midpoint of every segment - including the two that run
+                // downwards. It comes out the same way for the attack as for the
+                // decay and the release only because the attack's time is
+                // mirrored in the drawing (1 - t). vital's editor measures y
+                // downwards and reaches the same feel from the other direction.
+                moved = setRaw (handleName (active_),
+                                dragStartPower_ + (dragDownY_ - pos.y) * kPowerMouseMultiplier);
+            }
+            else if (active_ == kSustain)
+            {
+                // One handle, two parameters: along is the decay time, down is
+                // the sustain level. That is the whole reason five corners carry
+                // six times.
+                setSeconds ("decay", secondsAt (pos.x) - segStart (3));
+                // valueAt, not a fresh 1 - (y - top) / height: this has to be
+                // the exact inverse of the yAt() the handle is drawn with, or
+                // the handle jumps a pixel the moment it is touched and never
+                // quite sits under the pointer.
+                moved = setRaw ("sustain", valueAt (plot_, pos.y));
+            }
+            else
+            {
+                // kDelay..kRelease are 0..4 - the segment this corner *ends* - so
+                // the corner's own time is the pointer's time less everything
+                // that comes before that segment.
+                moved = setSeconds (handleName (active_), secondsAt (pos.x) - segStart (active_));
+            }
+
+            if (! moved)
+                return;
+
+            // The shape the handles are placed with is read back here rather than
+            // assumed, so what is published after a drag is what the engine holds
+            // and not what this gesture hoped for.
+            syncFromEngine();
+            traceDrag (handleName (active_));
+        }
+
+        void endGesture()
+        {
+            if (active_ == kNone)
+                return;
+
+            active_ = kNone;
+            repaint();
+        }
+
+        // The plot's width is worth the span the drag *started* with, frozen
+        // there on purpose: vital's gesture is linear in the pointer because its
+        // window time cannot move under the hand either, and a mapping that
+        // rescaled itself as the span changed would make a long drag curve away
+        // from the pointer.
+        //
+        // It is also the only reading that works for the release corner: with a
+        // normalised axis the release's end is always at the right edge, so its
+        // `f` is always 1 and the same expression collapses to "the travel this
+        // drag has made" - which is exactly the gesture that corner should have.
+        float secondsAt (float x) const
+        {
+            const float f = juce::jlimit (0.0f, 1.0f,
+                                          (x - plot_.getX()) / juce::jmax (1.0f, plot_.getWidth()));
+            return f * dragSpan_;
+        }
+
+        // A time is stored compressed and shown in seconds, so a gesture that
+        // reasons in seconds has to come back through the same mapping the
+        // drawing goes out through - otherwise a drag lands somewhere other than
+        // where it looks, by an amount that depends on the parameter.
+        bool setSeconds (const char* what, float seconds)
+        {
+            const std::string name = prefix_ + what;
+            const auto* d = detailsFor (name);
+            if (d == nullptr)
+                return false;
+
+            const double raw = fromDisplayed (juce::jmax (0.0f, seconds), *d);
+            if (! std::isfinite (raw))
+                return false;
+
+            return proc_.setControlValue (name, (vital::mono_float) juce::jlimit ((double) d->min,
+                                                                                 (double) d->max, raw));
+        }
+
+        // Sustains and powers are shown as themselves, so a gesture in those
+        // units is already the stored one and only needs the parameter's own
+        // range - which the processor would clamp to anyway, but a value the
+        // view knows is out of range must not be handed over as if it were meant.
+        bool setRaw (const char* what, float v)
+        {
+            const std::string name = prefix_ + what;
+            const auto* d = detailsFor (name);
+            const double lo = d != nullptr ? (double) d->min : 0.0;
+            const double hi = d != nullptr ? (double) d->max : 1.0;
+            return proc_.setControlValue (name, (vital::mono_float) juce::jlimit (lo, hi, (double) v));
+        }
+
+        float powerOf (int id) const
+        {
+            switch (id)
+            {
+                case kAttackPower: return shape_.attackPower;
+                case kDecayPower:  return shape_.decayPower;
+                default:           return shape_.releasePower;
+            }
+        }
+
+        // ---- what the gesture says it did ----------------------------------
+
+        void traceGrab (const char* what, int clicks) const
+        {
+            if (! moddrag::traceEnabled() || ! isShowing())
+                return;
+
+            // `editable` is in here so that a missing envgrab line can be told
+            // apart from a switch nobody threw: if the host never turned the
+            // gesture on, a message that arrives still writes this line.
+            moddrag::trace (juce::String ("envgrab  ") + juce::String (prefix_) + "  " + what
+                            + "  hit " + (hover_ == kNone ? juce::String ("none")
+                                                          : juce::String (handleName (hover_)))
+                            + "  armed " + (active_ == kNone ? juce::String ("none")
+                                                             : juce::String (handleName (active_)))
+                            + "  clicks " + juce::String (clicks)
+                            + "  editable " + (editable_ ? "1" : "0")
+                            + "  at " + juce::String (gestureScreen_.x)
+                            + " " + juce::String (gestureScreen_.y));
+        }
+
+        // One line per edit: the whole shape as the engine now reports it, so a
+        // drag that landed somewhere unexpected is readable as numbers rather
+        // than as a picture that moved. Read out of the parameters rather than
+        // copied from what was written - a picture that changed says nothing
+        // about whether the value did.
+        void traceDrag (const char* handle) const
+        {
+            if (! moddrag::traceEnabled() || ! isShowing())
+                return;
+
+            moddrag::trace (juce::String ("envdrag  ") + juce::String (prefix_)
+                            + "  handle " + handle
+                            + "  delay " + juce::String (shape_.delay, 5)
+                            + "  attack " + juce::String (shape_.attack, 5)
+                            + "  hold " + juce::String (shape_.hold, 5)
+                            + "  decay " + juce::String (shape_.decay, 5)
+                            + "  sustain " + juce::String (shape_.sustain, 5)
+                            + "  release " + juce::String (shape_.release, 5)
+                            + "  attack_power " + juce::String (shape_.attackPower, 5)
+                            + "  decay_power " + juce::String (shape_.decayPower, 5)
+                            + "  release_power " + juce::String (shape_.releasePower, 5)
+                            + "  at " + juce::String (gestureScreen_.x)
+                            + " " + juce::String (gestureScreen_.y));
+        }
+
+        // vital's own constant (envelope_editor.h:37), kept at its value because
+        // the *feel* is what was being copied: parameter units per pixel of
+        // travel. See applyGesture for why six hundredths suits a strip this
+        // short even though the parameter runs -20..20.
+        static constexpr float kPowerMouseMultiplier = 0.06f;
+
+        static const char* handleName (int id)
+        {
+            switch (id)
+            {
+                case kDelay:       return "delay";
+                case kAttack:      return "attack";
+                case kHold:        return "hold";
+                case kSustain:     return "sustain";
+                case kRelease:     return "release";
+                case kAttackPower: return "attack_power";
+                case kDecayPower:  return "decay_power";
+                default:           return "release_power";
+            }
+        }
+
+        // ---- the shape, as numbers ----------------------------------------
+
+        float totalTime() const
+        {
+            return shape_.delay + shape_.attack + shape_.hold
+                 + shape_.decay + shape_.release;
+        }
+
+        float sustainValue() const
+        {
+            return juce::jlimit (0.0f, 1.0f, shape_.sustain);
+        }
+
+        // The cumulative time at the *end* of a segment: 0 delay, 1 attack,
+        // 2 hold, 3 decay, 4 release. A corner's x is one of these, and every one
+        // of them is also a time the drawing plots through.
+        float cumTime (int seg) const
+        {
+            const Shape& s = shape_;
+            switch (seg)
+            {
+                case 0: return s.delay;
+                case 1: return s.delay + s.attack;
+                case 2: return s.delay + s.attack + s.hold;
+                case 3: return s.delay + s.attack + s.hold + s.decay;
+                default: return totalTime();
+            }
+        }
+
+        float segStart (int seg) const
+        {
+            return seg <= 0 ? 0.0f : cumTime (seg - 1);
+        }
+
+        // Each segment's drawn value at its own fraction t - the one description
+        // of the shape, walked by the drawing and sampled by the power handles.
+        float segmentValue (int seg, float t) const
+        {
+            const Shape& s = shape_;
+            const float sus = sustainValue();
+            switch (seg)
+            {
+                case 0: return 0.0f;
+                case 1: return 1.0f - vital::futils::powerScale (1.0f - t, s.attackPower);
+                case 2: return 1.0f;
+                case 3: return 1.0f - (1.0f - sus) * vital::futils::powerScale (t, s.decayPower);
+                default: return sus * (1.0f - vital::futils::powerScale (t, s.releasePower));
+            }
+        }
+
+        static float xAt (const juce::Rectangle<float>& r, float total, float t)
+        {
+            if (total <= 1.0e-5f)
+                return r.getX();
+            return r.getX() + r.getWidth() * t / total;
+        }
+
+        static float yAt (const juce::Rectangle<float>& r, float value)
+        {
+            const float bottom = r.getBottom() - 1.0f;
+            const float top    = r.getY() + 1.0f;
+            return bottom - (bottom - top) * juce::jlimit (0.0f, 1.0f, value);
+        }
+
+        // The exact inverse of yAt(), so a drag reads the level the drawing
+        // would have put at that height. Its own 1px inset is the whole reason
+        // it is not written out at the call site.
+        static float valueAt (const juce::Rectangle<float>& r, float y)
+        {
+            const float bottom = r.getBottom() - 1.0f;
+            const float top    = r.getY() + 1.0f;
+            return juce::jlimit (0.0f, 1.0f, (bottom - y) / juce::jmax (1.0e-5f, bottom - top));
+        }
+
         struct Shape
         {
             float delay = 0.0f, attack = 0.0f, hold = 0.0f;
@@ -2993,6 +3615,34 @@ namespace osui
         Shape shape_;
         float cursorT_ = -1.0f;      // playhead position as a fraction of the timeline
         SweepTrail trail_;           // what the playhead has already swept
+
+        // The gesture's own state. `hover_` is what the pointer is on, and it is
+        // also what a press arms; `active_` is what a drag is moving. Both are
+        // kNone for a press that landed on nothing, and `active_` also stays
+        // kNone for the second press of a double-click.
+        bool editable_ = false;
+        int hover_ = kNone;
+        int active_ = kNone;
+
+        // The span the plot's width is worth, frozen when the press landed, and
+        // the two readings a power drag is measured from. See secondsAt().
+        float dragSpan_ = 0.0f;
+        float dragDownY_ = 0.0f;
+        float dragStartPower_ = 0.0f;
+
+        // Where the last gesture said it was, in screen coordinates. An edit that
+        // lands in the wrong place and one that never arrived look identical from
+        // the shape alone, and the position is the part a test that posts mouse
+        // messages can get wrong.
+        juce::Point<int> gestureScreen_ { -1, -1 };
+
+        // The window position the published census describes. A window that moves
+        // republishes; one that does not stays quiet. `published_` is separate
+        // from the position because the first publication has nothing to compare
+        // against - and a sentinel position is a value some real window could
+        // have had.
+        juce::Point<int> shownAt_;
+        bool published_ = false;
     };
 
     // ========================================================================
