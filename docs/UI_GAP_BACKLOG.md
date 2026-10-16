@@ -3444,3 +3444,36 @@ MODULES(4430) ／ REC(4441) ／ ROLL(4451) ／ PRESETS(4467)。**2–5 是从 Vi
 **待办（都不是本轮）**：`site/README.md:39` 引的 `ErraSynthEditor.cpp:3400` 行号早已陈旧；
 `site/assets/shot-*.png` 是带 tab strip 的真机截图，顺序变了要重抓 —— **site 有并发会话的
 未提交改动，本轮没碰**；桌面还有一份 `b13bfb8` 旧发布包待处置（上一节记的）。
+
+---
+
+## ★★ 2026-10-16 库 chip 顺序改由用户指定（`9592838`）
+
+erra 指定：`Serum 2` 排最后，前面依次 `ErraSynth` / `Vital` / `Serum`。
+
+改法是 `PresetBrowserPage.h:256` 的 `kLibraryNames` 数组换序 —— 五个 chip 是
+一个单选组，`setLibraryFilter()` 按**按钮文字**匹配 `PresetEntry::library`，所以
+顺序变了不影响过滤逻辑。实机（standalone + `ERRA_SYNTH_TAB=PRESETS`）位图读标签
+确认渲染顺序 = `ALL | ErraSynth | Vital | Serum | Serum 2`。
+
+★ **chip 顺序从此与 `presetRoots()` 的返回顺序不同**：roots 是扫描顺序
+（ErraSynth, Serum, Serum 2, Vital），chip 是给人看的顺序。两者不再同源，
+以后加库要同时想两处。
+
+★ 库名字符串经控制端口核对（`{"cmd":"preset","action":"list"}` 的 `roots[]`）：
+`ErraSynth` / `Serum` / `Serum 2` / `Vital`，与 chip 标签逐字一致；每库条数
+（未折叠）= 2 / 3617 / 4179 / 118，`total` = 7916。注意 `roots[].count` 是
+**折叠前**的，页面 chip 的计数是折叠**后**的（Serum 2 会从 4179 掉到 626）。
+
+### 本轮环境问题（不是代码）
+
+- 装机脚本 `sync-build.sh` 三次都被 **SIGTERM** 打断在收尾阶段（Modules 拷贝之后、
+  校验循环之前）。二进制已就位且 md5 三方对齐，但 `INSTALLED.json` 要重跑一次才
+  落盘。原因未查明（非沙箱：关沙箱同样 SIGTERM）。
+- 这一晚 standalone **不稳定**：一次扫描中途 hang（626 里 163 条超时），一次起完
+  ~10 秒后整个进程消失。`tools/` 里本就有 `watch_hang.py` / `read_hang_capture.py`
+  ⇒ 是既有问题，不是本轮引入。
+- ★ **点击坐标之外还有一层干扰：光标会被别的东西挪走**。同一 design x 连续四次
+  调用，落点 x 是 271/491/565/593 —— 不是任何线性映射能产生的。后果是点击会落到
+  没预期的地方（本轮把页面从 PRESETS 误切到 MODULES 一次，还莫名选中 rail 里一个
+  文件夹）。**判据必须回读 App 状态，且要在截图里确认还在目标页。**
