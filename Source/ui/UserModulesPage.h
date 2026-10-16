@@ -946,9 +946,13 @@ namespace osui
                 //   same rectangle is the one arrangement neither of them can be
                 //   read in, and the frame the slot draws would be a border
                 //   drawn around the backdrop it is already sitting inside of.
-                //   Nothing else about the card changes: same cells, same dials,
-                //   same height (see kCellW / cardRows), so a backdrop is a
-                //   skin rather than a layout.
+                //   The one thing that does change is *where the dials centre*:
+                //   the slot is not drawn, so its width goes back to the dials
+                //   rather than staying reserved as blank card (see resized()).
+                //   Cells, dials and height are untouched (see kCellW /
+                //   cardRows), so a backdrop is still a skin rather than a
+                //   different module - it just stops being a skin with a hole
+                //   in it.
                 const juce::File backdropFile = juce::File (juce::String (host_.sourcePath()))
                                                     .withFileExtension ("back.png");
                 if (backdropFile.existsAsFile())
@@ -1204,7 +1208,19 @@ namespace osui
                 const int cells   = (int) cellParams_.size();
                 const int gridW   = kGridCols * kCellW;
                 const int usedW   = juce::jmin (kGridCols, juce::jmax (1, cells)) * kCellW;
-                const int gridX   = area.getX() + (gridW - usedW) / 2;
+                // ★ The dials centre in the width the card actually has, and on a
+                //   card with a backdrop that is the whole card: the slot is not
+                //   drawn then (see the constructor — a backdrop is the card, not
+                //   a picture on it), so keeping its 334px reserved left a third
+                //   of a 1032px card holding picture and nothing to look at
+                //   (measured 10-16: dials ended at 638, `slot off` past 690).
+                //   A card that does draw its slot is unchanged - fixed 672 grid,
+                //   dials centred inside it, picture taking the remainder.
+                //   `jmax(usedW, …)` only guards the degenerate 0x0 first
+                //   layout, so the offset can never go negative.
+                const int cellAreaW = juce::jmax (usedW, art_.isVisible() ? gridW
+                                                                         : area.getWidth());
+                const int gridX   = area.getX() + (cellAreaW - usedW) / 2;
                 // Vertically too: a one-row module sits in the middle of the two
                 // rows' worth of height the card keeps for its picture, rather
                 // than at the top with a hole underneath it.

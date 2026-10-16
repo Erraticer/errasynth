@@ -792,8 +792,9 @@ namespace osui
         // where it started leaves no ghost entry behind.
         std::vector<errasynth::NotePattern> undoStack_;
         std::vector<errasynth::NotePattern> redoStack_;
-        // The readout's pattern summary, kept so a drag can append live info
-        // to it without rebuilding the whole line forty times a second.
+        // The readout's idle text (now empty - the toolbar states the settings),
+        // kept as a member so a drag can append live info to it without
+        // rebuilding the whole line forty times a second.
         juce::String    baseReadout_;
         // Which dropdown is open, so a second click on the same button toggles
         // it closed rather than stacking two panels.
@@ -1308,9 +1309,12 @@ namespace osui
                                          + "%");
 
         snapBtn_.setButtonText  ("SNAP "  + snapShort (s.rollSnap()));
+        // "single", not "note": the button's own word is STAMP, so the value is
+        // what it stamps - and "note" read as "no chord", which is the absence
+        // of a setting rather than the setting it is.
         stampBtn_.setButtonText ("STAMP " + (s.rollChord() > 0
                                                  ? chordShort (s.rollChord())
-                                                 : juce::String ("note")));
+                                                 : juce::String ("single")));
         scaleBtn_.setButtonText ("SCALE " + scaleShort (s.rollScaleType()));
 
         dress (gridBtn_,  dropMenuOpen() && dropOwner_ == 3);
@@ -1323,26 +1327,19 @@ namespace osui
     inline void PianoRollPage::updateReadout()
     {
         const auto& pat = proc_.notePattern();
-        const auto& s = UiSettings::get();
 
-        juce::String text;
-        text << pat.count << (pat.count == 1 ? " note" : " notes")
-             << "  |  " << (pat.clampedLength() / errasynth::NotePattern::kTicksPerBar)
-             << '.' << ((pat.clampedLength() % errasynth::NotePattern::kTicksPerBar)
-                        / errasynth::NotePattern::kPpq)
-             << " bar.beat"
-             << "  |  swing " << juce::String (juce::roundToInt (pat.clampedSwing() * 100.0f)) << "%";
-
-        // Snap, scale and stamp no longer ride in the readout: the toolbar
-        // dropdowns carry them, and a line that the whole edit session stares
-        // at does not need to say what a button next to it already says.
-        if (proc_.hostClockAvailable())
-            text << "  |  host clock";
-        else
-            text << "  |  internal " << juce::String (proc_.internalBpm(), 0) << " bpm";
-
-        baseReadout_ = text;
-        readout_.setText (text, juce::dontSendNotification);
+        // No summary line any more. Every number it carried is already on
+        // screen: the length and the swing on the GRID trigger, the note count
+        // in the grid itself, the clock in what the transport does or does not
+        // do. A line that repeats what sits beside it is a line the eye has to
+        // rule out again and again in a session that is staring at the grid, not
+        // at the bar.
+        //
+        // What is left is the hint, and the readout itself - which now speaks
+        // only while a note is under the hand, where it is the one thing on the
+        // bar that is not repeating something else (see dragReadout).
+        baseReadout_ = {};
+        readout_.setText ({}, juce::dontSendNotification);
         hint_.setText (pat.count == 0
                            ? "click places, drag a note to move it, ctrl+drag selects a band"
                            : "right-drag erases, shift+drag clones, a note's right edge resizes",
@@ -1364,7 +1361,9 @@ namespace osui
         const int bar = n->start / errasynth::NotePattern::kTicksPerBar + 1;
         const int beat = (n->start % errasynth::NotePattern::kTicksPerBar) / beatsPerBar + 1;
         juce::String extra;
-        extra << "  |  " << noteName (n->pitch)
+        if (baseReadout_.isNotEmpty())
+            extra << "  |  ";                     // only a separator if it follows something
+        extra << noteName (n->pitch)
               << "  " << bar << '.' << beat
               << "  len " << juce::String ((double) n->length
                             / (double) errasynth::NotePattern::kTicksPerStep, 2) << " st"
@@ -1979,13 +1978,32 @@ namespace osui
         // bar structure is visible without counting. Turning the two weights off
         // leaves one weight for everything, which is the "I just want a grid"
         // case rather than a mistake.
+        //
+        // ★ The weights are derived from the two colours the line is drawn
+        //   *between*, not written as alphas. `kBody` over `kPlotBg` is a step of
+        //   about 52/255 on the dark skin and about 28/255 on NeuLight, so one
+        //   constant pair (0.16 / 0.42) drew a grid of 8/255 and 22/255 on dark
+        //   and of 4/255 and 12/255 on light - the same code, a grid on one skin
+        //   and a rumour of one on the other. Measured 10-16 in NeuLight: step
+        //   lines 4-5/255, beat lines 11-14/255 over a 221/255 field.
+        //   Solving for the alpha that lands on a target delta gives both skins
+        //   the same grid, and leaves the dark one within a couple of points of
+        //   where it was (8/52 = 0.154 against the old 0.16).
+        const float bgLum   = juce::Colour (kPlotBg).getPerceivedBrightness();
+        const float bodyLum = juce::Colour (kBody).getPerceivedBrightness();
+        const float span    = juce::jmax (1.0f, std::abs (bodyLum - bgLum) * 255.0f);
+        // Targets chosen so the beat line is the one you read the bar from and
+        // the step line is the one you read the position in: 20 clears the
+        // 12/255 the light skin was measured short of, and 8 is the least that
+        // still reads as a line on a bright field.
+        const float stepAlpha = juce::jlimit (0.0f, 1.0f, 8.0f  * gain / span);
+        const float beatAlpha = juce::jlimit (0.0f, 1.0f, 20.0f * gain / span);
         const bool twoWeights = PianoRollPage::flag (UiSettings::rollBeatShadingBit);
         for (int s = 0; s <= steps; ++s)
         {
             const int x = kKeysW + s * cellW_;
             const bool beat = (s % errasynth::NotePattern::kStepsPerBeat) == 0;
-            const float a = (twoWeights && beat) ? 0.42f : 0.16f;
-            g.setColour (kBody.withAlpha (juce::jmin (0.6f, a * gain)));
+            g.setColour (kBody.withAlpha ((twoWeights && beat) ? beatAlpha : stepAlpha));
             g.fillRect (x, 0, 1, getHeight());
         }
     }
