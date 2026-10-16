@@ -523,6 +523,17 @@ namespace osui
                 //  says so by answering -1.
                 line += "  mwin=" + juce::String (keyboard_.getLowestVisibleKey());
 
+                //  The keyboard's own scale, published because "does the strip
+                //  show every zone" is a question about how many semitones the
+                //  window holds, and that is not visible in a screenshot of a
+                //  keyboard whose key labels thin out as the keys get narrow.
+                //  keytotal/keyw is the white-key count the component is
+                //  laying out, which is the number layoutKeyboard() scales
+                //  against - so a strip that still loses a zone can be told
+                //  apart from one that does not by these three numbers alone.
+                line += "  keyw=" + juce::String (keyboard_.getKeyWidth(), 2)
+                      + " keytotal=" + juce::String (keyboard_.getTotalKeyboardWidth(), 1);
+
                 //  The strip's own geometry, for the same reason the map publishes
                 //  its plot: a probe that means to take hold of a row's range has to
                 //  aim at the pixel its handle is drawn on, and deriving that from
