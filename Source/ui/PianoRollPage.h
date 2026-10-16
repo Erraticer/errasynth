@@ -367,6 +367,17 @@ namespace osui
             int movePressTick_  = 0;
             int movePressPitch_ = 0;
 
+            // The pattern as it lay when the current drag began. A drag rewrites
+            // the pattern on every frame - a move reports a new position on each
+            // mouseDrag - and an undo record per frame would bury the stack under
+            // sixty entries for one gesture, so Ctrl+Z after a drag had to be
+            // pressed sixty times to step back over it. The frames therefore
+            // record nothing and file one entry at mouseUp, from this snapshot to
+            // wherever the gesture settled. `valid` says a gesture is in flight:
+            // it is set where a drag that will edit is armed, and cleared here.
+            errasynth::NotePattern gestureBase_;
+            bool gestureValid_ = false;
+
             // The selection itself. Identities, for the reason above - and the
             // one member every gesture in this class reads or writes.
             std::vector<errasynth::NoteId> selection_;
@@ -570,6 +581,9 @@ namespace osui
 
         // ---- page internals --------------------------------------------------
         void pushEdit (bool recordUndo = true);  // store + publish + repaint
+        // One undo record for a whole drag, from the pattern it started with.
+        // See the note on Grid::gestureBase_.
+        void pushEditGesture (const errasynth::NotePattern& before);
         void undoPattern();                     // Ctrl+Z - restore the previous edit
         void redoPattern();                      // Ctrl+Y - take a restore back
         void applyCellWidth();                 // derive the step width and re-lay the grid
@@ -952,6 +966,30 @@ namespace osui
         grid_->refresh();
         updateButtons();
         updateReadout();
+    }
+
+    // The undo entry for a drag. The frames of the drag all called
+    // pushEdit(false) - every one of them is a different pattern, and recording
+    // them all is what made a single Ctrl+Z after a drag walk back one frame at a
+    // time. So the gesture files its own entry here: the pattern it started from,
+    // then the pattern it settled on (pushEdit(true) below adds the second half).
+    // A drag that ends where it began adds nothing, which is what keeps a plain
+    // click on a note - select it, no movement - from leaving an undo step that
+    // undoes nothing.
+    inline void PianoRollPage::pushEditGesture (const errasynth::NotePattern& before)
+    {
+        // toString() is a std::string, and comparing it against a juce::String
+        // picks no overload - so keep both sides the type they come in as.
+        const auto was = before.toString();
+        if (was != proc_.notePattern().toString()
+            && (undoStack_.empty() || undoStack_.back().toString() != was))
+        {
+            undoStack_.push_back (before);
+            if ((int) undoStack_.size() > 64)
+                undoStack_.erase (undoStack_.begin());
+        }
+
+        pushEdit (true);
     }
 
     inline void PianoRollPage::undoPattern()
@@ -1892,6 +1930,11 @@ namespace osui
         grabKeyboardFocus();
         owner_.closeInspector();
 
+        // No gesture is in flight until a branch below arms one. Every drag that
+        // edits the pattern arms it; the read-only ones (pan, audition, marquee)
+        // leave it false, so mouseUp files no undo entry for them.
+        gestureValid_ = false;
+
         // Pan first, before anything reads a note: FL pans on the middle button
         // and on Shift+right-drag, and neither should be able to place a note by
         // accident.
@@ -1980,6 +2023,8 @@ namespace osui
 
                 movePressTick_  = snapFor (e);
                 movePressPitch_ = pitchAtY (e.y);
+                gestureBase_ = pat;      // the undo floor: the originals, untouched
+                gestureValid_ = true;
                 drag_ = Drag::clone;
                 return;
             }
@@ -1999,6 +2044,8 @@ namespace osui
                 }
                 drag_ = Drag::resize;
                 dragIndex_ = at;
+                gestureBase_ = pat;      // the undo floor: before the length moved
+                gestureValid_ = true;
                 repaint();
                 return;
             }
@@ -2027,6 +2074,13 @@ namespace osui
         // press that lands a few pixels off a note places one note rather than
         // scribbling a run of them. A click that placed something selects it, so
         // the keystrokes that follow act on what the hand just put down.
+        // The undo floor is taken before the note goes down: a placement is one
+        // gesture, and Shift+draw grows it in the same gesture, so both halves
+        // must undo together rather than the draw leaving a half-length note
+        // behind on the way back.
+        gestureBase_ = pat;
+        gestureValid_ = true;
+
         clearSelection();
         const int start = snapFor (e);
         const int pitch = snapPitch (pitchAtY (e.y));
@@ -2043,7 +2097,7 @@ namespace osui
         drag_ = (e.mods.isShiftDown() && placed >= 0) ? Drag::draw : Drag::none;
         drawStart_ = placed >= 0 ? start : -1;
         drawPitch_ = placed >= 0 ? pitch : -1;
-        owner_.pushEdit();
+        owner_.pushEdit (false);   // the record is filed at mouseUp, one per gesture
         repaint();
     }
 
@@ -2107,7 +2161,7 @@ namespace osui
                 const int len = juce::jmax (1, snapFor (e) - drawStart_);
                 pat.setLength (at, len);
                 owner_.dragReadout (&pat.notes[at]);
-                owner_.pushEdit();
+                owner_.pushEdit (false);   // one undo entry per gesture, filed at mouseUp
             }
             return;
         }
@@ -2143,7 +2197,7 @@ namespace osui
             // intended.
             if (cloneOrigin_.size() == 1 && ! clonePlaced_.empty())
                 blip (juce::jlimit (kLowestPitch, kHighestPitch, cloneOrigin_[0].pitch + dP));
-            owner_.pushEdit();
+            owner_.pushEdit (false);   // one undo entry per gesture, filed at mouseUp
             return;
         }
 
@@ -2152,7 +2206,7 @@ namespace osui
             const int len = juce::jmax (1, snapFor (e) - pat.notes[dragIndex_].start);
             pat.setLength (dragIndex_, len);
             owner_.dragReadout (&pat.notes[dragIndex_]);
-            owner_.pushEdit();
+            owner_.pushEdit (false);   // one undo entry per gesture, filed at mouseUp
             owner_.syncInspector();
             return;
         }
@@ -2202,6 +2256,16 @@ namespace osui
         clonePlaced_.clear();
         marqueeBase_.clear();
         marquee_ = {};
+
+        // The gesture's single undo entry, filed here rather than on every frame
+        // (see pushEditGesture). Before the readout is cleared, so the summary
+        // the commit writes is the one the toolbar is left showing.
+        if (gestureValid_)
+        {
+            owner_.pushEditGesture (gestureBase_);
+            gestureValid_ = false;
+        }
+
         owner_.dragReadout (nullptr);
         repaint();
     }
@@ -2431,6 +2495,12 @@ namespace osui
         if (index < 0 || index >= pat.count)
             return;
 
+        // Armed here rather than at the call site so both routes into a move -
+        // the plain body press and the multi-selection grip press - file one
+        // undo entry for the gesture.
+        gestureBase_ = pat;
+        gestureValid_ = true;
+
         const errasynth::NoteId id = errasynth::idOf (pat.notes[index]);
 
         // A press on an unselected note makes it the selection; a press on a
@@ -2486,7 +2556,7 @@ namespace osui
                 owner_.dragReadout (&pat.notes[at]);
             }
         }
-        owner_.pushEdit();
+        owner_.pushEdit (false);   // one undo entry per gesture, filed at mouseUp
     }
 
     inline void PianoRollPage::Grid::copySelection (bool alsoErase)
