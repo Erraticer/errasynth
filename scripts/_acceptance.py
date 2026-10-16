@@ -2,8 +2,9 @@
 """_acceptance.py — ErraSynth「三件套」一站式验收。
 
 用法:
-    python scripts/_acceptance.py                # 全量（检1 + 检2 + 检3）
+    python scripts/_acceptance.py                # 全量（检1 + 检2 + 检3 + 检4）
     python scripts/_acceptance.py --skip-fxp     # 快速模式（跳过检2 预设往返，不占额外实例）
+    python scripts/_acceptance.py --skip-port    # 跳过检4 控制口时序（只测数字、不计时）
     python scripts/_acceptance.py --exe <path>   # 换被测二进制（见下方 ★ --exe 说明）
     python scripts/_acceptance.py --json         # 机器可读结果（只输出 JSON）
 
@@ -23,6 +24,7 @@ worktree**：tools/ 与本线 `_build.txt` 都取自本线，不会误用主 che
   检2 预设往返     _fxp_save_test.py 输出 RESULT: PASS（22/22）
   检3 构建洁净     _build.txt 末行含 exit=0；全文 0 个 error C / error LNK；
                    且（出现过 Linking **或** ninja 报 no work to do）—— 见 check_build() 注释
+  检4 控制口就绪   从启动计时：窗口存在 / 控制口连续 3 次 <100ms —— 见 check_port_ready()
 
 ★ 为什么 controls 数是最关键的一项（背景，勿删）
   这个插件曾出现过一次「编译链接全过、零警告，但运行期控件数悄悄掉了 102」
@@ -53,6 +55,8 @@ worktree**：tools/ 与本线 `_build.txt` 都取自本线，不会误用主 che
     那个实例。现在只杀「跑的正是本次被测 exe」的进程，其余一律放过。
     **代价**：若另有实例也跑同一个 exe，它仍会被杀（那本来就是要清掉的目标）。
 """
+import ctypes
+import ctypes.wintypes
 import json
 import os
 import re
@@ -260,10 +264,154 @@ def check_build():
 
 
 # --------------------------------------------------------------------------- #
+# 检4 · 控制口就绪时序
+# --------------------------------------------------------------------------- #
+# 为什么要有这一项：「窗口画好了」和「控制口能用了」不是同一件事。
+# 实测（2026-10-16，本线 b70e6d3，两次独立）：
+#     启动 -> 窗口存在          0.72 - 2.24 s
+#     启动 -> 控制口首答        8.66 / 8.97 s
+#     启动 -> 连续 3 次 <100ms   8.80 / 9.11 s
+# 中间那 6-7 秒里 osx.connect() 的 CONNECT_TIMEOUT=2.0 会让一次 set 直接抛
+# TimeoutError —— 而那看起来像"命令慢"，不像"还没起来"。检1 只等 connect
+# 成功，不区分这两件事；这一项把后者量出来，让"某天启动慢了 10 秒"变成一条
+# FAIL，而不是让下游脚本 flaky。
+#
+# 判据取实测值的约 2 倍余量，不卡性能、只卡量级。
+WANT_WINDOW_MAX_S = 6.0
+WANT_PORT_MAX_S = 20.0
+_PING_STREAK = 3          # 连续几次 <100ms 才认"稳定"
+_PING_FAST_MS = 100.0
+
+
+def _top_window_of(pid):
+    """这个 pid 的可见顶层窗口里**客户区宽度 >=1000** 的那个，没有则 None。
+
+    为什么不是"任意可见顶层窗口"：JUCE standalone 启动期先开一个 192x192 的
+    小窗，`IsWindowVisible` 对它为真 —— 拿它当"窗口好了"会早判 6-7 秒，然后
+    在控制口还没起来的时候去 set。判据必须是**真实布局后的尺寸**。
+    """
+    user32 = ctypes.windll.user32
+    found = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def cb(hwnd, _lparam):
+        wpid = ctypes.wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+        if wpid.value != pid or not user32.IsWindowVisible(hwnd):
+            return True
+        r = ctypes.wintypes.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(r))
+        w = int(r.right - r.left)
+        if w >= 1000:
+            found.append((w, int(hwnd)))
+        return True
+
+    user32.EnumWindows(cb, None)
+    return max(found)[1] if found else None
+
+
+def check_port_ready(exe):
+    """从启动计时：窗口存在 / 控制口稳定；并回报启动期恢复到的 preset 名。
+
+    preset 名是**状态漂移的报警器**：`%APPDATA%/ErraSynth/ErraSynth.settings`
+    是全机所有 checkout 共用的，同一天多开几个实例时每个实例恢复的状态都不同
+    （实测 10-16：9 次启动报了 9 个不同的名字）⇒ 任何 CPU / 布局测量之前先看
+    这一行，名字每次都在变就说明此刻不适合做测量。
+    """
+    kill_all(exe)
+    t0 = time.time()
+    try:
+        proc = subprocess.Popen([exe], stdout=DEVNULL, stderr=DEVNULL)
+    except OSError as exc:
+        return False, "启动失败: %s（exe 路径对吗？）" % exc, "无法启动被测二进制"
+
+    try:
+        osx = _load_client()
+
+        # 阶段一：窗口存在（真实尺寸）。
+        t_window = None
+        while time.time() - t0 < 30.0:
+            if _top_window_of(proc.pid) is not None:
+                t_window = time.time() - t0
+                break
+            time.sleep(0.05)
+
+        # 阶段二：连上之后，连续 _PING_STREAK 次都在 _PING_FAST_MS 内才算能用。
+        client = None
+        streak = 0
+        t_port = None
+        while time.time() - t0 < 60.0:
+            try:
+                if client is None:
+                    client = osx.connect(pid=proc.pid)
+                t_call = time.time()
+                client.call(cmd="ping")
+                dt_ms = (time.time() - t_call) * 1000.0
+            except Exception:
+                client = None
+                streak = 0
+                time.sleep(0.2)
+                continue
+            streak = streak + 1 if dt_ms < _PING_FAST_MS else 0
+            if streak >= _PING_STREAK:
+                t_port = time.time() - t0
+                break
+
+        # 共享 settings 的指纹：漂移报警器。两个文件都要看 ——
+        #   ErraSynth.settings  引擎状态（rack / filterState）。全机所有 checkout
+        #                       共用，多开实例时被反复重写（实测 10-16 一天里
+        #                       `filterState` 在 4.84MB <-> 124KB 之间跳，9 次启动
+        #                       恢复出 9 个不同的 preset）。**它的大小直接决定启动
+        #                       要多久**：236KB 时控制口 1.97s 就绪，4.84MB 时要 8.8s。
+        #   settings.json       UI 设置（皮肤 / rollContrast / rollFlags …）。
+        #                       这类"看起来像缺陷"的误报就是从它来的：contrast=low
+        #                       或拍线关闭会让时间轴网格淡到 4/255。
+        # ⇒ 要做 CPU / 布局测量，先看这行；两个数都在跳就说明此刻不该测。
+        # 路径由 JUCE 的 SHGetFolderPath(CSIDL_APPDATA) 决定，**外部无法改**
+        # （APPDATA 环境变量对它无效，实测过）⇒ 只能"看"不能"锁"。
+        # 读不到只提示，不当失败（本机其它会话可能正拿着它）。
+        def _fingerprint(path):
+            try:
+                st = os.stat(path)
+                return "%d B/%ds 前" % (st.st_size, int(time.time() - st.st_mtime))
+            except Exception:
+                return "(读不到)"
+
+        appdata = os.path.join(os.environ.get("APPDATA", ""), "ErraSynth")
+        settings = "%s + %s" % (_fingerprint(os.path.join(appdata, "ErraSynth.settings")),
+                                _fingerprint(os.path.join(appdata, "settings.json")))
+
+        detail = "窗口 %.2fs / 控制口稳定 %s / settings %s" % (
+            t_window if t_window is not None else -1.0,
+            ("%.2fs" % t_port) if t_port is not None else "超时",
+            settings)
+
+        why = []
+        if t_window is None:
+            why.append("30s 内没有出现客户区 >=1000 的窗口")
+        elif t_window > WANT_WINDOW_MAX_S:
+            why.append("窗口出现 %.2fs > %.1fs" % (t_window, WANT_WINDOW_MAX_S))
+        if t_port is None:
+            why.append("60s 内控制口未能连续 %d 次 <%dms" % (_PING_STREAK, int(_PING_FAST_MS)))
+        elif t_port > WANT_PORT_MAX_S:
+            why.append("控制口稳定 %.2fs > %.1fs" % (t_port, WANT_PORT_MAX_S))
+        if why:
+            return False, detail, "；".join(why)
+        return True, detail, None
+    finally:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        kill_all(exe)
+
+
+# --------------------------------------------------------------------------- #
 # main
 # --------------------------------------------------------------------------- #
 def main(argv):
     skip_fxp = "--skip-fxp" in argv
+    skip_port = "--skip-port" in argv
     use_json = "--json" in argv
     exe = DEFAULT_EXE
     if "--exe" in argv:
@@ -295,6 +443,18 @@ def main(argv):
     r3 = check_build()
     results.append({"id": 3, "name": "构建洁净", "ok": r3[0],
                     "detail": r3[1], "reason": r3[2]})
+
+    # 检4
+    if skip_port:
+        results.append({"id": 4, "name": "控制口就绪", "ok": True, "skipped": True,
+                        "detail": "已跳过(--skip-port)", "reason": None})
+    else:
+        try:
+            r4 = check_port_ready(exe)
+        except Exception as exc:
+            r4 = (False, "探针异常", str(exc))
+        results.append({"id": 4, "name": "控制口就绪", "ok": r4[0],
+                        "detail": r4[1], "reason": r4[2] if len(r4) > 2 else r4[1]})
 
     counted = [r for r in results if not r.get("skipped")]
     passed = sum(1 for r in counted if r["ok"])

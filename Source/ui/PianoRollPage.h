@@ -1979,13 +1979,32 @@ namespace osui
         // bar structure is visible without counting. Turning the two weights off
         // leaves one weight for everything, which is the "I just want a grid"
         // case rather than a mistake.
+        //
+        // ★ The weights are derived from the two colours the line is drawn
+        //   *between*, not written as alphas. `kBody` over `kPlotBg` is a step of
+        //   about 52/255 on the dark skin and about 28/255 on NeuLight, so one
+        //   constant pair (0.16 / 0.42) drew a grid of 8/255 and 22/255 on dark
+        //   and of 4/255 and 12/255 on light - the same code, a grid on one skin
+        //   and a rumour of one on the other. Measured 10-16 in NeuLight: step
+        //   lines 4-5/255, beat lines 11-14/255 over a 221/255 field.
+        //   Solving for the alpha that lands on a target delta gives both skins
+        //   the same grid, and leaves the dark one within a couple of points of
+        //   where it was (8/52 = 0.154 against the old 0.16).
+        const float bgLum   = juce::Colour (kPlotBg).getPerceivedBrightness();
+        const float bodyLum = juce::Colour (kBody).getPerceivedBrightness();
+        const float span    = juce::jmax (1.0f, std::abs (bodyLum - bgLum) * 255.0f);
+        // Targets chosen so the beat line is the one you read the bar from and
+        // the step line is the one you read the position in: 20 clears the
+        // 12/255 the light skin was measured short of, and 8 is the least that
+        // still reads as a line on a bright field.
+        const float stepAlpha = juce::jlimit (0.0f, 1.0f, 8.0f  * gain / span);
+        const float beatAlpha = juce::jlimit (0.0f, 1.0f, 20.0f * gain / span);
         const bool twoWeights = PianoRollPage::flag (UiSettings::rollBeatShadingBit);
         for (int s = 0; s <= steps; ++s)
         {
             const int x = kKeysW + s * cellW_;
             const bool beat = (s % errasynth::NotePattern::kStepsPerBeat) == 0;
-            const float a = (twoWeights && beat) ? 0.42f : 0.16f;
-            g.setColour (kBody.withAlpha (juce::jmin (0.6f, a * gain)));
+            g.setColour (kBody.withAlpha ((twoWeights && beat) ? beatAlpha : stepAlpha));
             g.fillRect (x, 0, 1, getHeight());
         }
     }
