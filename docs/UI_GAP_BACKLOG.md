@@ -3351,3 +3351,58 @@ md5 `dacca742…`），而 `INSTALLED.json` **仍写着我 13:10 那笔**（无�
 **仍未处置**：`Common/VST3/` 下同 CID 的 `ErraSynth-muse.vst3`（上一节已记）；
 本线 `11 ahead / 3 behind`，`down` 会 SKIP（main 把键盘让位抽成
 `keyboardAppliesToCurrentPage()`，撞我改的那行）。
+
+---
+
+## ★★ 2026-10-16 补记：OSC 列的旋钮删减 + SETUP 的 OSC N ADV 面板（`b13bfb8` / `a2e00c2`）
+
+**erra 的要求**：OSC 页"太挤太多"，减旋钮；顺带确认 `wave_frame` 贴到波表图上。
+
+### 一、先量，再动手（数字全来自 app 自己）
+
+| 量 | 值 |
+|---|---|
+| 单列控件 | **25**（`oscColumn`：主行 6 + WAVETABLE 6 + UNISON 6 + MORPH 7） |
+| 同屏旋钮 | **11/列**（活动组 6 + 主行 5），三列 + 滤波器 ⇒ **≈38 个旋钮同屏** |
+| 标签是否被截 | **没有**：42 个 caption 全 `shown=1.00`，最紧 `RND PHS` 用掉格宽 97% ⇒ 问题在**数量**，不在可读性 |
+
+### 二、分界是 **vital 自己的**，不是我们的口味
+
+vital 把振荡器做成两套 UI：`oscillator_section`（主视图）与 **`oscillator_advanced_section`（点开才见）**。
+逐项比对后，**9 个参数是 vital 自己藏进 advanced 的**：
+
+```
+frame_spread  midi_track  detune_range  stack_style  unison_blend
+stereo_spread spectral_unison spectral_morph_spread distortion_spread
+```
+
+⇒ 我们此前把"vital 自己藏起来的那半"平铺在 OSC 页上了。
+
+### 三、怎么改
+
+- `oscColumn`：**主行 6 → 4**（`unison_voices`/`unison_detune` 收回 UNISON 组——不收的话那个组被搬空到只剩 1 格）；**WAVETABLE 6 → 3**；**UNISON 6 → 3**；**MORPH 7 → 5**。单列 **25 → 15**，同屏 11 → 7，格宽 27px → **59/79px**。
+- **`wave_frame` 不用做——早就做好了**：`ModuleTrain` 给每个振荡器建一条 **`WaveFrameBar`（239×14，横放在图片下方那条带上）**，由 `osc_N_wave_frame` 驱动、调制器能带动它。列里那个 FRAME 旋钮是**重复**，撤掉；参数改由帧条独占（手工 `claim`，否则它在 SETUP 上原样长回来）。
+- **新面板 `OSC 1/2/3 ADV`**（`oscAdvancedLayout(i)`，SETUP 浮层，三列网格正好一行）：9 个参数按族分三组，各自拿 **`osc_N_on` 当面板头开关**（ParamPanel 会把它从格子里抽走）。浮层本来就是"一个可滚动的 `ParamPage` + 面板"，加面板 = **写 layout + addPanel + claim**，先例就是当初 SAMPLE 从 OSC 第四列搬出去。
+
+### 四、判据（`_ws/_osc_adv_probe.py`，可失败）
+
+| 面 | 实测 |
+|---|---|
+| 帧条仍在 | `framebar` 每列一条（108~192 行/run） |
+| 面板真建了 | `caption key row:WAVETABLE/UNISON/MORPH` **各 ×3** |
+| 格子是真的 | 7/7 旋钮 caption（另 2 个是开关：**开关单元格根本不发 caption**） |
+| 不重复 | 每个搬走的名字全 trace 只出现 **1** 次 |
+| ★ **反证** | 把 `claim (oscAdvancedLayout(i))` 注释掉重建 ⇒ **`row:MORE` 出现、7 个名字变成出现 2 次** ⇒ 判据确实会红 |
+| 标签余量 | ADV 的 UNISON 组 5 列（40px）时三个标签被压（`shown` 0.725/0.718/**0.574**）⇒ 改 **3 列（67px）** 后 1.000/1.000/**0.962** |
+| 门禁 | `_acceptance.py` **PASS (3/3)**；`sync` `all destinations match`，槽 main @ `a2e00c2` |
+
+### 五、两个坑（都进了技能）
+
+1. **`smooth_interpolation` 我一度重复放了**：它本来就在 **DISPLAY 面板**（`displayLayout`，每振荡器一行 "SMOOTH INTERP"）。⚠ **claim 账本（`std::set`）和 `param_coverage` 的 "named by layouts" 计数都会吞掉这种重复**，两者都报不出 —— 是**读浮层截图**看出来的。⇒ 查重复只能 grep 布局里的名字，或看屏幕。
+2. **`param_coverage.py --live` 仍报 `MORE 27`，是它自己的盲区**：它解析不了 `p + "..."` 拼名（于是把那 10 个名字报成"不在控件表里"）和带循环变量的 `claim`。运行时真值 = `row:MORE` 是否出现 + 同名 caption 计数。
+   ⚠ **流程**：`b13bfb8` 的 release/installer/桌面包打早了，改完列数又出了 `a2e00c2` 的包 ⇒ 桌面上同功能多留了一份 `b13bfb8` 发布包（待处置）。
+
+### 六、产物
+
+`releases/ErraSynth_v0.4.0_a2e00c2_2026-10-16`（**无 `_dirty`**）+ `ErraSynth_Setup_v0.4.0_a2e00c2.exe`；
+桌面 `ErraSynth_v0.4.0_a2e00c2_2026-10-16_发布包/`（installer + 便携目录 + zip 27.8MB，52 项 `ALL CHECKS PASS`）。
