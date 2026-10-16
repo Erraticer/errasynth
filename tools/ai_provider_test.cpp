@@ -1071,10 +1071,10 @@ static void testUndoSnapshots()
             "ok": true,
             "lengthSteps": 16,
             "notes": [{"start": 0, "pitch": 60, "velocity": 0.8, "length": 24}],
-            "data": "16:0.0:0,60,0.8,24"})"));
+            "data": "2;len=384;swing=0.000;n=1;0,60,0.800,48;"})"));
 
         ok (withPattern.pattern.is_string(), "undo: a pattern reply fills the pattern in");
-        ok (withPattern.pattern.get<std::string>() == "16:0.0:0,60,0.8,24",
+        ok (withPattern.pattern.get<std::string>() == "2;len=384;swing=0.000;n=1;0,60,0.800,48;",
             "undo: stored as the serialised form, which is what load takes back");
         ok (snap.pattern.is_null(), "undo: a snapshot taken from controls alone has no pattern");
 
@@ -1096,7 +1096,7 @@ static void testUndoSnapshots()
         // Rewritten notes come back whole, in one command, through load.
         {
             osai::UndoSnapshot now = withPattern;
-            now.pattern = std::string ("16:0.0:0,62,0.9,24");
+            now.pattern = std::string ("2;len=384;swing=0.000;n=1;0,62,0.900,48;");
             const osai::RestorePlan p = osai::restorePlan (withPattern, now);
 
             ok (p.patterns == 1, "undo: a rewritten pattern is one thing to put back");
@@ -1106,7 +1106,7 @@ static void testUndoSnapshots()
                 "undo: issued as a pattern command");
             ok (p.commands[0].value ("action", std::string()) == "load",
                 "undo: through load, the inverse of get");
-            ok (p.commands[0]["data"].get<std::string>() == "16:0.0:0,60,0.8,24",
+            ok (p.commands[0]["data"].get<std::string>() == "2;len=384;swing=0.000;n=1;0,60,0.800,48;",
                 "undo: carrying the pattern the turn found, note for note");
             eq (osai::undoLabel (p.controls, p.links, false, p.patterns),
                 "undo: a note pattern", "undo label: the notes alone still get a button");
@@ -1118,7 +1118,7 @@ static void testUndoSnapshots()
             now.pattern = std::string();
             const osai::RestorePlan p = osai::restorePlan (withPattern, now);
             ok (p.patterns == 1, "undo: clearing the roll is a change like any other");
-            ok (p.commands[0]["data"].get<std::string>() == "16:0.0:0,60,0.8,24",
+            ok (p.commands[0]["data"].get<std::string>() == "2;len=384;swing=0.000;n=1;0,60,0.800,48;",
                 "undo: and puts the notes that were there back");
         }
 
@@ -1126,7 +1126,7 @@ static void testUndoSnapshots()
         // in both kinds - which is what the label has to say.
         {
             osai::UndoSnapshot now = withPattern;
-            now.pattern = std::string ("16:0.0:0,62,0.9,24");
+            now.pattern = std::string ("2;len=384;swing=0.000;n=1;0,62,0.900,48;");
             now.params["filter_1_cutoff"] = 120.0;
             const osai::RestorePlan p = osai::restorePlan (withPattern, now);
             eq (osai::undoLabel (p.controls, p.links, false, p.patterns),
