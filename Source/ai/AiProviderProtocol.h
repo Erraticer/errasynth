@@ -2120,6 +2120,12 @@ inline std::string describeNoteToolReply (const std::string& tool, const Json& r
 // regresses, and here it can be asserted without a plugin.
 inline Json trimDestinations (const Json& reply, std::size_t shownPerClass = 40)
 {
+    // An error reply passes through untouched. It is not big, and reshaping it
+    // would drop the one field that says what went wrong - a failure reshaped
+    // into two zero totals reads as an empty engine.
+    if (reply.count ("error") != 0)
+        return reply;
+
     const auto totalOf = [] (const Json& r, const char* totalKey, const char* listKey)
     {
         if (r.count (totalKey) != 0 && r[totalKey].is_number())
@@ -2150,6 +2156,7 @@ inline Json trimDestinations (const Json& reply, std::size_t shownPerClass = 40)
     };
 
     Json out;
+    out["ok"]          = true;
     out["monoTotal"]   = totalOf (reply, "monoTotal", "mono");
     out["polyTotal"]   = totalOf (reply, "polyTotal", "poly");
     out["mono"]        = sampleOf ("mono");

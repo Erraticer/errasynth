@@ -1659,6 +1659,20 @@ static void testToolArgHelpers()
     ok (trimmed.count ("hint") == 1
             && trimmed["hint"].get<std::string>().find ("prefix") != std::string::npos,
         "destinations: the reply says how to ask for all of them");
+    ok (trimmed.count ("ok") == 1 && trimmed["ok"].get<bool>(),
+        "destinations: the shaped reply still says it succeeded");
+
+    // A failure is handed on as it came. Reshaping it would drop the message
+    // and leave two zero totals, which reads as an engine with nothing in it -
+    // a wrong answer where the right one was available.
+    Json failure;
+    failure["ok"] = false;
+    failure["error"] = "modulation sources are unavailable";
+    const Json kept = osai::trimDestinations (failure, 40);
+    eq (kept.value ("error", std::string()), "modulation sources are unavailable",
+        "destinations: an error reply is passed through, not reshaped");
+    ok (kept.count ("monoTotal") == 0,
+        "destinations: and nothing was invented for it");
     ok (trimmed.dump().size() < 4000,
         "destinations: the shaped reply fits in a tool result");
     ok (whole.dump().size() > 16000,
