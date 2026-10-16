@@ -1856,44 +1856,72 @@ namespace osui
 
             const int frames = (int) allFrames_.size();
 
-            // The projection, straight out of setDimensionValues(). Vital has
-            // exactly two axes and folds both into x, which is why the sheet
-            // comes out as a wide parallelogram rather than a tall one:
-            //   wave_range_  -> the waveform runs left to right across the box
-            //   frame_range_ -> successive frames are displaced back to the
-            //                   right, so the stack recedes sideways
+            // The projection, and it is Vital's own setDimensionValues() with its
+            // two angle names in the places Vital keeps them:
             //
-            //  The frame axis runs the way the rest of the column runs. Frame 0
-            //  is the front of the stack and sits at the left, later frames
-            //  recede to the right, so a drag to the right moves the highlight
-            //  to the right. It used to run the other way round - frames to the
-            //  left - which is what made the picture disagree with the frame bar
-            //  on the column's floor: the bar's handle travels left to right
-            //  with the frame number, so dragging it right moved the highlight
-            //  left, and the two controls on the same column pointed opposite
-            //  ways. A mirrored frame axis is the smallest change that puts them
-            //  back in agreement, and it is the direction Vital draws.
-            const float horizontal = 1.132f, vertical = -0.28f;
-            const float drawWidth = 0.728f, waveHeight = 0.083f;
-            const float waveRangeX  = std::cos (horizontal) * drawWidth;
-            const float frameRangeX = std::sin (horizontal) * drawWidth;
-            const float waveRangeY  = waveRangeX * std::sin (vertical);
-            const float frameRangeY = frameRangeX * std::sin (vertical);
+            //   wave_range_x  =  cos(horizontal) * draw_width
+            //   frame_range_x = -sin(horizontal) * draw_width
+            //   wave_range_y  =  2 * frame_range_x * cos(vertical)
+            //   frame_range_y = -2 * wave_range_x  * cos(vertical)
+            //
+            //  The last two lines are the whole of the depth, and the *crossing*
+            //  is the whole of them: each axis takes its y from the other axis's
+            //  x. They used to take it from their own - waveRangeY =
+            //  waveRangeX * sin(v) and frameRangeY = frameRangeX * sin(v) - which
+            //  gives the two axes the same slope, so their cross product is
+            //  exactly zero and the sheet has no area at all. That is why the
+            //  picture read as a flat band of parallel lines: 128 frame lines,
+            //  every one of them parallel to the wave it belonged to.
+            //
+            //  Those two `2 * ... * cos` terms were once judged unusable here -
+            //  they were said to put the sheet at 186% of the box height and run
+            //  it off the bottom - and that symptom is real, but at the time the
+            //  two names in this file were swapped relative to Vital's (this
+            //  file's `horizontal` was holding its vertical_angle_). With the
+            //  names where Vital has them the terms are the projection, and the
+            //  numbers come out sane.
+            //
+            //  The frame axis still runs the way the rest of the column runs.
+            //  Frame 0 is the front of the stack, at the left, and later frames
+            //  recede to the right and up, so a drag to the right moves the
+            //  highlight to the right. That agreement with the frame bar on the
+            //  column's floor is not incidental (see 3c84e86) and it survives
+            //  this change: Vital's own sign gives frame_range_x = +0.201, which
+            //  is the same direction the bar's handle travels.
+            const float verticalAngle = 1.132f, horizontalAngle = -0.28f;
+            //  The waveform's own amplitude. Vital's 0.083 across this box's 95px
+            //  is about +-8px for each frame's shape, and the stack of 128 lines
+            //  then reads over it instead of with it - the shape is the thing
+            //  being looked at, so it gets the room. See the fit below: the 0.037
+            //  this adds has to come out of something.
+            const float drawWidth = 0.728f, waveHeight = 0.120f;
+            float waveRangeX  = std::cos (horizontalAngle) * drawWidth;
+            float frameRangeX = -std::sin (horizontalAngle) * drawWidth;
+            float waveRangeY  = 2.0f * frameRangeX * std::cos (verticalAngle);
+            float frameRangeY = -2.0f * waveRangeX * std::cos (verticalAngle);
 
-            //  Each axis takes its own y as its own x times sin(vertical); the
-            //  angle between the two axes is what reads as depth, and that is
-            //  the whole of the projection. setDimensionValues()'s `2 * ... *
-            //  cos` y-terms are not usable with these two angles: the names here
-            //  are swapped relative to Vital's (this `horizontal` is its
-            //  `vertical_angle_`), and in that pairing they put the sheet at
-            //  186% of the box height and run it off the bottom.
+            //  ...and then the whole thing is scaled by one factor so that it
+            //  lands inside the box with an edge. Vital's placement is built for
+            //  0.083: it runs from 3.5% to 96.5% of the box, so there is room to
+            //  raise the amplitude by nothing at all, and raising it is exactly
+            //  what was asked for. One uniform factor changes the size and
+            //  nothing else - both angles and the ratio between the two axes pass
+            //  through it untouched - and it also stops a change to the picture's
+            //  height (kPictureMaxH) from silently clipping the stack. At 0.083
+            //  the factor is 1.013, i.e. Vital's own placement.
+            constexpr float kEdge = 0.03f;
+            const float fit = juce::jmin ((1.0f - 2.0f * kEdge)
+                                              / (waveRangeX + frameRangeX),
+                                          (1.0f - 2.0f * kEdge - 2.0f * waveHeight)
+                                              / (std::fabs (waveRangeY)
+                                                 + std::fabs (frameRangeY)));
+            waveRangeX *= fit;  frameRangeX *= fit;
+            waveRangeY *= fit;  frameRangeY *= fit;
 
-            // start_ centres the whole sheared sheet. Both ranges are positive,
-            // so the sheet runs from startX (frame 0's left edge) across to
-            // startX + frameRangeX + waveRangeX. Taking 0.5 * (1 - wave - frame)
-            // of the *signed* sum is what puts that union at 0.016 .. 0.984,
-            // i.e. exactly the box with a hair of margin - the numbers speak for
-            // themselves, no extra slide needed.
+            // start_ centres that union. Both x ranges are positive, so the sheet
+            // runs from startX to startX + frameRangeX + waveRangeX; the two y
+            // ranges have opposite signs, so half of (1 - y - y) is the same as
+            // centring the band the waveforms are drawn about.
             const float startX = 0.5f * (1.0f - waveRangeX - frameRangeX);
             const float startY = 0.5f * (1.0f - waveRangeY - frameRangeY);
 
