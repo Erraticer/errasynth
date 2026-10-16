@@ -1,6 +1,6 @@
 # AI 指导层：约束、层级与可定义化封装 — 方案 v1
 
-状态：**设计稿，未落地**。基线 `d155c35`（`ws/agent-preset`）。
+状态：**设计稿，未落地**。基线 `b16262b`（`ws/agent-preset`）。
 
 姊妹文档：
 - `AI_AGENT_KNOWLEDGE.md` —— L0/L1/L2 已经怎么落地的记录（**已裁决的部分不回退**，本文只在其上加约束）。
@@ -340,7 +340,82 @@ version: 1
 
 ---
 
-## 9. 非目标（本期不做）
+## 9. 文件地图：环节 → 文件 → 归属 → 可扩展性
+
+配图三张见对话。下面是同一份内容的可检索版本，所有路径与行为都核到了行。
+
+### 9.1 每个环节，AI 要调什么文件
+
+| 环节 | 文件 | 层 | 怎么到手 | 现状 |
+|---|---|---|---|---|
+| — **常驻**（不属于任何环节，每轮都在） | `prompts/system.md` | L0 | 自动，全文 | ✅ |
+| | `agent-notes/mine.md` | 用户 | 自动，全文 | ✅ |
+| | 索引（每篇一行 `- id: when`） | L1+L2 | 自动 | ✅ 4 行 |
+| **1 定路径** | `skills/howto/route_{borrow,sample,build}.md` | L1 | `load_skill` | ❌ 待写 |
+| | 顺序：`agent_manifest.json` 的 `routes` | — | **不直接给模型** —— persona 点名 | ❌ 待加 |
+| **2 主体** | `skills/reference/oscillators.md`、`globals.md` | L1 | `load_skill` | ✅ |
+| | `skills/explanation/modulation.md` | L1 | `load_skill` | ✅ |
+| | `skills/recipe/*.md` | L1 | `load_skill` | ❌ 目录待建 |
+| **3 塑形** | `skills/howto/shape_with_fx.md` | L1 | `load_skill` | ❌ 待写 |
+| | `Modules/<mod>/agent.md` | L3 | `module_doc`（新工具） | ❌ 待接线 |
+| **4 交付** | `skills/howto/write_a_riff.md` | L1 | `load_skill` | ❌ 待写 |
+| | `pattern_get` / `pattern_set` | 工具 | 直接调（不是文档） | ✅ 36 工具之一 |
+| **5 记一笔** | `write_note` → `agent-notes/mine.md` | 工具 | 直接调 | ✅ |
+
+### 9.2 四层归属与物理位置
+
+| 层 | 物理位置 | 源在仓库哪里 | 谁写 | 进索引 | 用户能扩展 |
+|---|---|---|---|---|---|
+| **L0** persona | 编译进 exe | `Source/ai/prompts/system.md`（5996 字节） | 开发者 | 全文常驻 | ❌ **覆盖不了** |
+| **L1** 文档 | 编译进 exe | `Source/ai/skills/**/*.md`（现有 4 篇） | 开发者 | 每篇一行 | ⚠️ 只能被同名 L2 覆盖 |
+| **清单** | 编译进 exe | `Source/ai/agent_manifest.json`（2031 字节） | 开发者 | 不进（机器读） | ❌ |
+| **L2** 用户文档 | `Documents/ErraSynth/Agent/skills/**` | — | **用户** | 每篇一行 | ✅ **零改动可用** |
+| **笔记** | `Documents/ErraSynth/agent-notes/mine.md` | — | 用户 + AI | 全文常驻 | ✅ |
+| **L3** 模块文档 | `Documents/ErraSynth/Modules/<mod>/agent.md` | — | 模块作者 | 不进 | ✅（需新工具） |
+| **authoring** | `ERRA_SYNTH_AGENT_DIR` 指向的目录 | — | 开发者 | 替换整表 | ✅（开发/实测用） |
+
+三种来源的叠加（`AgentKnowledge.h` 头部注释）：编译表 → `ERRA_SYNTH_AGENT_DIR` **整体替换** →
+`Documents/ErraSynth/Agent/skills` **按 id 合并**。
+
+### 9.3 用户能扩展什么：今天就能用的 vs 要接线的
+
+#### 今天就能用，零改动
+
+`Documents/ErraSynth/Agent/skills/` —— 目录由 `PluginProcessor.cpp:138` 建成，
+**当前是空的**（已核：0 文件）。往里放一篇 `.md`，文件名即 `id`，带同一套 frontmatter：
+
+- **新 id** ⇒ 追加进索引；
+- **与内置同名** ⇒ 覆盖内置（`mergeById`）；
+- **覆盖不了 persona** —— 这是 `mergeById` 的注释里明写的边界，persona 不在合并范围。
+
+热重载按目录 mtime 检测，改完下一轮生效，不需要重编译。
+
+#### 要接线才能用：模块文档
+
+用户问的"以后每个新 wasm 模块配一份文档"，有两条路，代价不同：
+
+| | 放哪 | 立刻可用 | 代价 |
+|---|---|---|---|
+| **A 当普通技能** | `Agent/skills/<mod>.md` | ✅ **今天** | 文档与模块分离（模块换目录/重装就丢）；索引多一行 |
+| **B 随模块走** | `Modules/<mod>/agent.md` | ❌ 要 `module_doc` | 模块自包含，拷贝即带走 |
+
+§5.4 选 B，理由是"模块自带文档、作者负责"。**A 是零成本做法，且它同时验证 L2 通道** ——
+建议 P4 就拿 A 先验一次，再决定 B 是否值得那根线。
+
+### 9.4 成本模型（为什么"加文档"不会撑爆 prompt）
+
+每轮 system = persona（全文）+ notes（全文）+ index（每篇一行）+ liveState + 语言行，
+顺序见 `AiPage.h:5528-5551`。
+
+⇒ **加一篇文档，改的是索引的一行，不是 prompt 的一大段。** 固定开销随**篇数**走，不随每篇**长度**走。
+所以 4000 字符上限是"每篇别写太长"，而"篇数"只值一行。
+
+唯一的例外是 persona：它全文常驻，且已经 5950/6000。**任何要它承担的新句子，都必须先从别处腾出等量字符**
+（§4 的预算账做的就是这个）。
+
+---
+
+## 10. 非目标（本期不做）
 
 - **不做向量检索 / RAG**：理由见 `AI_AGENT_KNOWLEDGE.md` §1，语料规模不成立。
 - **不做"AI 自己决定要不要换路然后静默换"**：换路必须说出来（§2 换路边）。
