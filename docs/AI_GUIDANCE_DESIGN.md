@@ -1,0 +1,348 @@
+# AI 指导层：约束、层级与可定义化封装 — 方案 v1
+
+状态：**设计稿，未落地**。基线 `d155c35`（`ws/agent-preset`）。
+
+姊妹文档：
+- `AI_AGENT_KNOWLEDGE.md` —— L0/L1/L2 已经怎么落地的记录（**已裁决的部分不回退**，本文只在其上加约束）。
+- `AGENT_DOC_AUTHORING.md` —— 怎么写一篇文档（四类、命名、frontmatter、校验）。
+
+本文回答一个具体抱怨：**"AI 太傻了"** —— 给的音色没个性、不像用户要的、路径选择靠感觉。以及三条新要求：
+路径要成体系；效果阶段要能混用；path 3 后面要按乐器/音乐种类、skill、wasm 模块扩张。
+
+---
+
+## 0. 结论（三句）
+
+1. **三条路径现在是"散文菜单"不是"决策器"。** persona 第 10–25 行、共 **806 字符**写了三条路，
+   但没有：考虑顺序、判据的证据来源、退出条件、完成判据。模型只能凭先验选，而它的先验是
+   "合成器助手 → 从头合成" ⇒ 输出 generic。**"先看用户库"这件事目前没有任何一句话要求它做。**
+2. **persona 预算已经用满：body 5950 / 6000，余 50 字符。** 所以"加约束"的第一步是**腾预算**，
+   不是加字：把路径细节搬进 L1 路文档（索引常驻成本随**篇数**走，不随长度），persona 只留路由器。
+3. **效果阶段与 riff 阶段现在根本不存在**，要新建；而 **path 3 的 wasm 扩展卡在一个前置**：
+   模块对 AI 完全不可见（`user_mod_*` 不在控制表、没有任何 `module_*` 工具），
+   但宿主已有完整自省 API —— 接一根线就能用，**不是从零做**。
+
+---
+
+## 1. 评估：为什么"傻"（8 条根因，每条带证据）
+
+| # | 现象 | 根因 | 证据（可核对） |
+|---|---|---|---|
+| 1 | 音色 generic、不像用户要的 | 路径是**菜单**不是**决策器**：没有顺序、没有判据、没有退出条件 | `prompts/system.md` body 行 10–25，806 字符，全是"什么情况下用它"的形容词 |
+| 2 | 不看用户已有的库 | **"先看库"不是义务**。`preset_list` / `library_preset_read` 存在，但只作为路径 ① 的说明出现，没有任何一句把它排到最前 | 同上一处；`preset_list` 在 persona 里只出现 1 次 |
+| 3 | 想加约束加不进去 | **persona 预算耗尽**：body 5950/6000，余 50 | `tools/validate_agent_docs.py:87` `MAX_PERSONA_CHARS = 6000` |
+| 4 | 音色"差一口气"、不会用效果塑形 | **没有"塑形"阶段**。10 个效果模块只在 `globals` 的参数表里出现，没有任何一篇讲"什么时候上什么效果"的文档，persona 也一字未提 | `Source/ai/skills/` 只有 4 篇：`oscillators` / `globals` / `make_a_pad` / `modulation` |
+| 5 | 生成完就结束，不会想到钢琴窗 | **没有"riff 阶段"**。`pattern_set` 上一轮刚放权（36 工具之一），persona 里零提及 | `AiPage.h` 工具表 36 项；`grep pattern system.md` = 0 命中 |
+| 6 | path 3 无处扩张 | **`recipe` 这一类目录不存在** —— manifest 设计了，落地时没建。所以"一组具体数值"（按乐器/音乐种类的配方）没有家 | `ls Source/ai/skills/` → `explanation/ howto/ reference/`，**无 `recipe/`** |
+| 7 | wasm 模块 AI 碰不到 | 模块参数**不是引擎控制**：`user_mod_<k>_param_<j>` 只在宿主内部命名，`synth_parameters` 里零命中；也没有 `module_*` 工具 | `grep -rn user_mod_ Source/` → 只有 `ErraSynthEditor.cpp` / `UserModulesPage.h` / `wasm_module_chain.h` |
+| 8 | 三条路被当成三选一 | 散文读起来互斥；实际上它们**是可串的**（borrow 的预设 + build 的调制 + sample 的纹理 + 效果的塑形） | 同 #1 |
+
+**唯一常驻的触发器是索引的 `when` 行。** `AgentKnowledge.h:296 formatIndex()` 每次只拼
+`- id: when`，并附一句义务句："Load the matching one before you start setting parameters"。
+这句话在**索引前言**里（注入的），**不在 persona 里** —— 所以它是可以改的，而且改它不影响
+persona 预算。这是本方案最便宜的一个杠杆。
+
+---
+
+## 2. 思考路线图
+
+七个阶段，每个阶段有**入口条件 / 允许的工具 / 出口判据**。顺序是硬约束：
+**先排 ① → 再问 ② → 都不是才 ③**，因为 ① 最便宜、最贴用户品味；② 是唯一"出合成器"的路。
+
+```
+用户说一句话
+  │
+  ├─ 0  分类 ── 要"新音色" / 改"现有音色" / 只是"问问题"
+  │      问问题 → 直接答，不碰控制
+  │      改现有 → 从当前值出发，**不换路**
+  │
+  ├─ 1  定路径（必须一条，且必须先 load_skill 那条路文档）
+  │      ① 借用  borrow  用户库里有贴合的
+  │             preset_list → library_preset_read（看它怎么做的）→ preset_load（听）
+  │             → 往目标改（模仿 / 直接用，由差距决定）
+  │      ② 采样  sample  声音来自**真实世界**或合成做不到
+  │             generate_sample → 掏空合成器（振子关、滤波让路）→ **干声入库**
+  │      ③ 构建  build   其余一切
+  │             先选波表（表不合 = generic 最常见的原因）→ 振子/滤波/包络
+  │
+  ├─ 2  主体 ── 照那条路的剧本走：一步一验（`list` 核对范围 → `set`）
+  │
+  ├─ 3  塑形 ── **横切三条路**，不是第三条路
+  │      判据先问："这个声音还缺哪一段（频率/时间/空间）" → 再选效果
+  │      ② 出来的干声 → 按**情绪**挂 FX；①③ 的 FX 是塑形的最后一段，不是"加点味"
+  │
+  ├─ 4  交付 ── 报"改了什么 + 现在听起来怎样"
+  │      riff：音色已成立 且 用户想要 → **先征询**，得到同意才写钢琴窗
+  │            （写前必须 pattern_get：pattern_set 是**替换整卷**）
+  │
+  └─ 5  记一笔 ── 用户纠正过的工作方式，write_note 一句
+```
+
+**换路边**（散文里现在没有，必须补）：任一路径试过 N 次仍不像 ⇒ 降级到相邻路径，**并且说出来**。
+②→③ 是最常见的一次（生成的干声不够，改用合成），必须显式承认而不是默默重做。
+
+配图见对话（五阶段主脊 + 三路分叉）。
+
+---
+
+## 3. 规则：8 条硬约束
+
+"约束"= 可机检，或至少有一条**明确的载体句子**。载体列写清它落在哪个文件 —— 这是本方案
+能审的前提。
+
+| # | 规则 | 载体 | 机检 |
+|---|---|---|---|
+| **R1** | 动手前必须定一条路径，且必须 `load_skill` 那条路文档 | persona 一句（路由器）+ 索引 `when` | ⚙️ 新增：persona 必须点名 manifest `routes` 里每一条 |
+| **R2** | **先看用户库**：borrow 的入口是 `preset_list`，不是"想一想" | persona 一句 | — |
+| **R3** | ② 采样只在"合成做不到"时。判据是**声音的来源**（真实物体/房间/人声/录音），不是"听起来复杂" | persona + `route_sample.md` | — |
+| **R4** | ② 的干声要把**合成器掏空**，但 FX 是**另行按情绪加**的，不是关掉就完 | `route_sample.md`（**修正 persona 现文**，见 §5.5） | — |
+| **R5** | 主体成立后必须过一遍"塑形"：至少判定一次是否需要 FX | persona 一句 + `shape_with_fx.md` | — |
+| **R6** | riff 只在**用户要**、或音色已完成且**征询得到同意**时写；写前必须 `pattern_get` | persona 一句 + `write_a_riff.md` | — |
+| **R7** | 参数名必须来自 `list` / 文档反引号；enum 用标签不用数字 | 已有（persona）+ 已有 | ✅ 漂移检测已有 |
+| **R8** | 新文档按四类归位；**路文档必须声明 `tools:`，且其中的工具必须真实存在** | manifest + 校验器 | ⚙️ 新增 |
+
+R1/R8 是新增的机检项；R2–R6 只能靠"载体句子存在"来审（人读），但如果把 §5.1 的
+`routes` 块做出来，R1 就能自动查。
+
+---
+
+## 4. 层级：放什么在哪
+
+**沿用现有 L0/L1/L2，只加一个 L3（模块文档）。**不新造层级。
+
+| 层 | 放什么 | 落点 | 谁写 | 常驻成本 |
+|---|---|---|---|---|
+| **L0** | **只放"决策器"**：三路径的判定顺序 + 一句话判据 + R1/R2/R5/R6 四条硬约束句。**不放任何配方、不放参数名** | `Source/ai/prompts/system.md`（≤6000） | 开发者 | 恒定 |
+| **L1 路** | 三条路的**剧本**：判据 / 工具序列 / 失败模式 / 完成判据 / 何时换路 | `skills/howto/route_{borrow,sample,build}.md` | 开发者 | 索引一行/篇 |
+| **L1 阶段** | 塑形阶段、riff 阶段（横切） | `skills/howto/shape_with_fx.md`、`skills/howto/write_a_riff.md` | 开发者 | 索引一行/篇 |
+| **L1 参考** | 参数表（已有） | `skills/reference/*.md` | 开发者 | 索引一行/篇 |
+| **L1 配方** | 一组具体值（**按乐器/音乐种类扩张的落点**） | `skills/recipe/*.md` ← **目录要新建** | 开发者 | 索引一行/篇 |
+| **L2** | 用户覆盖 / 自己写的（按 id 覆盖同名） | `Documents/ErraSynth/Agent/skills/**/*.md` | 用户 | 索引一行/篇 |
+| **L3** | **每个 wasm 模块自带一份** | `Documents/ErraSynth/Modules/<mod>/agent.md` | 模块作者 | 需要新工具才可见 |
+
+### 预算账（这是本方案能做的前提）
+
+| 动作 | 字符 |
+|---|---|
+| persona body 现状 | 5950 / 6000（余 **50**） |
+| 砍掉路径三块散文（body 行 10–25，含 LFO 那句） | **−806** |
+| 加回路由器（三条路各一句判据 + 顺序） | +150 |
+| 加 R2 "先看库" | +45 |
+| 加 R5 "塑形阶段" | +60 |
+| 加 R6 "riff 先征询" | +75 |
+| **净** | **−476** ⇒ 余 **≈ 526** |
+
+腾出来的 526 字符就是后续所有新约束的预算。**加约束之前必须先做这一笔减法**，
+否则第一篇路文档还没写就撞上限。
+
+---
+
+## 5. 可定义化的封装
+
+"可定义化" = 加一条路径 / 一个阶段 / 一个模块文档，是**加一个文件 + 一行清单**，
+不是改 C++、不是重写 persona。这正是 `agent_manifest.json` 已经在做的事，本方案把它扩到路径与阶段。
+
+### 5.1 manifest 扩一个 `routes` 块
+
+```json
+{
+  "version": 1,
+  "routes": [
+    { "id": "borrow", "order": 1, "doc": "howto/route_borrow.md",
+      "when": "用户库里有贴合的预设 —— 永远先看一眼",
+      "needs": ["preset_list", "library_preset_read", "preset_load", "set", "mod_connect"] },
+    { "id": "sample", "order": 2, "doc": "howto/route_sample.md",
+      "when": "声音来自真实世界，合成做不到",
+      "needs": ["generate_sample", "set", "mod_connect"] },
+    { "id": "build",  "order": 3, "doc": "howto/route_build.md",
+      "when": "其余一切；先选波表",
+      "needs": ["library_wavetables", "library_wavetable_load", "set", "mod_connect"] }
+  ],
+  "stages": [
+    { "id": "shape", "doc": "howto/shape_with_fx.md",  "when": "音色主体已成立，要塑形" },
+    { "id": "riff",  "doc": "howto/write_a_riff.md",   "when": "音色完成，用户想要一段能听出它的乐句" }
+  ],
+  "docs": [ ... 现有不动 ... ]
+}
+```
+
+**为什么不能只靠路文档的 `when`**（这是必须回答的一问）：
+
+- `when` 说"什么时候该加载我"，**不说**"三条路的先后"。顺序是策略，策略需要单一真源；
+  写在三篇文档里就是三处各写一半，改的时候必然漏一处。
+- `needs` 让"这条路用哪些工具"变成可校验的：**工具改名/删除时，能直接指出哪条路断了**。
+  这和 `scope` 对参数做的是同一件事。
+- 它让 R1（persona 必须点名每条路）从"人读"变成"脚本比"。
+
+**顺序放 manifest 不放 frontmatter**：frontmatter 的字段集是被校验器固定住的
+（`name`/`type`/`scope`/`when`/`tools`/`version`），加一个 `route:` 会牵动解析器与校验器两处。
+manifest 是现成的机器可读清单，且**加块不加字段**。
+
+### 5.2 路文档的 schema（frontmatter 不变，正文五段固定）
+
+```markdown
+---
+name: route_sample
+type: howto
+when: 用户描述的声音来自真实世界（物体、房间、人声、录音），合成做不到
+tools: generate_sample, list, set, mod_connect, note_on
+version: 1
+---
+
+## 判据         —— 什么算"合成做不到"（给可观察的特征，不给形容词）
+## 序列         —— 有序动作，带具体值和核对动作
+## 失败模式     —— 已知会怎么错，错了怎么办
+## 完成判据     —— 满足什么才算这条路做完了
+## 何时换路     —— 什么情况下承认这条路不行、换到哪条
+```
+
+五段是**审稿清单**：缺哪一段，写的时候就看得出来。不下场校验（正文质量不可机检，这是
+`howto` 的固有性质，见 `AI_AGENT_KNOWLEDGE.md` §3）。
+
+### 5.3 校验器新增三条检查（`tools/validate_agent_docs.py`）
+
+| 检查 | 级别 | 理由 |
+|---|---|---|
+| `routes[].doc` 指向的文件存在、且 `id` 与文件名一致 | FATAL | 同 manifest ↔ 文件双向比对的既有做法 |
+| `routes[].needs` / 文档 `tools:` 里的工具名，必须在**真实工具表**里 | WARN（`--strict` 升 FATAL） | 工具改名时直接指出哪条路断了 |
+| persona 正文必须点名 `routes` 里每个 `id` | FATAL | R1 的机检；persona 与清单不许各说各话 |
+
+第三条正是既有风格："manifest 与 header 的 `type`/`scope` 一致性"就是同一类检查。
+
+### 5.4 L3：wasm 模块文档（path 3 的扩展面）
+
+**前置（今天没有，必须先补一根线）**：模块对 AI 不可见。补法很轻——宿主已经有全部信息：
+
+- `Source/usermod/user_module_host.h:40-51` 的 `UserParamInfo` 已经带
+  `address`（`"/user_fx/drive"`，**稳定标识**）、`label`、`min`、`max`、`init`、`is_bool`、`is_int`；
+- `UserModuleHost::parameters()` 一次拿全；`Documents/ErraSynth/Modules/<mod>/<mod>.json` 的 `ui`
+  块是同一份描述（离线可读）。
+
+⇒ 加一个控制命令就够：
+
+```json
+{"cmd":"modules"}
+→ {"rack":[{"slot":1,"module":"saturator",
+            "params":[{"address":"/user_fx/drive","label":"drive",
+                       "min":1,"max":20,"init":2,"kind":"float"}, ...]}],
+   "available":["auto_wah","bad_symbol","color_motion","color_resonator",
+                "gain_delay","n1_self_lfo","saturator","user_fx"]}
+```
+
+`rack` 来自宿主自省，`available` 来自扫描 `Documents/ErraSynth/Modules/`。
+然后三个工具（`modules` 列、`module_doc` 读文档、`module_set` 按 `address` 设值）——
+读侧两个是薄壳，写侧一个。**`module_set` 要进 `toolMutates()`**（会改声音）。
+
+**模块文档的形态**：`Documents/ErraSynth/Modules/<mod>/agent.md`，沿用同一套 frontmatter，
+但 `scope` 写**模块自己的 address**（`/user_fx/*`），因为它不是引擎控制、没有槽号。
+
+**"每次出新模块都配一份文档"怎么落地**：
+
+| 步 | 谁做 | 怎么保证不漏 |
+|---|---|---|
+| 1 骨架 | 脚本 | `tools/gen_module_doc.py` 读 `<mod>.json` 的 `ui`，生成 frontmatter + 参数表（名字/范围/初值/类型）。**机器写机器能写的那半** |
+| 2 内容 | 人 | 填"什么时候该用它 / 怎么听 / 失败模式"三节（不可机检的那半） |
+| 3 校验 | 校验器 | 文档里的 address 与 `.json` 比对 ⇒ **模块改了参数、文档没跟上，直接报出来**（把 §6 漂移检测那套原样搬到模块上） |
+
+这与 `gen_agent_embedded.py` 是同一个模式：**清单 → 生成器 → 表**，人手只填真正需要人写的那部分。
+
+### 5.5 一个样本：`route_sample.md`（修正 persona 现文的那条）
+
+现文（persona 行 11–14）说：`sample it` 之后 "**strip the synth back so the clip is the sound:
+oscillators down, effects off**"。这与新要求冲突 —— 效果不该是"关掉"，而是"**另行按情绪加**"。
+样本给出修正后的写法（正文 ~700 字符，远低于 4000 上限）：
+
+```markdown
+---
+name: route_sample
+type: howto
+when: 用户描述的声音来自真实世界（物体、房间、人声、录音），合成做不到
+tools: generate_sample, list, set, mod_connect, note_on
+version: 1
+---
+
+## 判据
+用这条路的信号只有一个:**声音的来源在录音里**,不在振荡器里。物体敲击、房间、人声、
+环境底噪、具体乐器的实录 —— 合成这些要么做不到,要么要假装。反过来的信号是
+"听起来复杂/厚/脏":那通常是振荡器 + 调制的事,走 build。
+
+## 序列
+1. `generate_sample` :prompt 写**声音本身**(物体 + 动作 + 空间),不写情绪形容词
+   —— 情绪是下一步效果的事。seconds 用短的,cap 会兜住。
+2. `list` 看 `sample_` 那族,确认采样器的参数范围再动。
+3. 掏空合成器:振子输出关到 0、滤波让路(`filter_1_cutoff` 开高、reso 低)。
+   这一步是为了让 clip **成为**那个声音,而不是叠在合成音上。
+4. 干声落地。**不要**在这一步挂效果 —— 效果属于塑形阶段,按情绪单独做。
+
+## 失败模式
+- 生成的声音"不像":prompt 里的情绪词太多,改成更具体的物理描述(什么物体、怎么发声、在哪)。
+- 采进来还是"有两层":振子没关干净,`list` 核对 `osc_*_level` 是不是真的 0。
+- 生成服务没配:返回会明确说 endpoint 没填 —— 换成 build 并告诉用户。
+
+## 完成判据
+单独按一个键,**听到的就是那个录音**,没有合成层;`sample_` 族的控制值都已 `list` 核对过。
+
+## 何时换路
+两次 prompt 仍不像 ⇒ 换 build,并把"生成不出来"直说,不要默默改成合成。
+```
+
+---
+
+## 6. 落地清单（文件级）
+
+| 动作 | 文件 |
+|---|---|
+| 改 | `Source/ai/prompts/system.md` —— 路由三块删掉，换成路由器 + R1/R2/R5/R6（净 −476 字符） |
+| 新增 | `Source/ai/skills/howto/route_borrow.md`、`route_sample.md`、`route_build.md` |
+| 新增 | `Source/ai/skills/howto/shape_with_fx.md`（塑形阶段）、`write_a_riff.md`（riff 阶段） |
+| 新增 | `Source/ai/skills/explanation/routes.md` —— 为什么是这三条、为什么不问模型要不要换路（**写得慢写得少**） |
+| 新建目录 | `Source/ai/skills/recipe/`（path 3 按乐器/音乐种类扩张的落点，本期可以只有 1 篇示范） |
+| 改 | `Source/ai/agent_manifest.json` —— 加 `routes` / `stages` 两块 + 新文档进 `docs` |
+| 改 | `AgentKnowledge.h` 的 `formatIndex()` 前言句 —— 把"Load the matching one"改成"**先选一条路**"的义务句（不占 persona 预算） |
+| 改 | `tools/validate_agent_docs.py` —— §5.3 三条检查 |
+| 改 | `tools/ai_provider_test.cpp` —— 索引前言、路由清单一致性的断言 |
+| **后续阶段** | `Source/usermod/*` 的 `modules` 命令 + 三个工具 + `tools/gen_module_doc.py`（§5.4） |
+| 用户侧 | `Documents/ErraSynth/Agent/skills/`（已存在、当前为空）—— L2 覆盖/新增，**不需要任何改动就能用** |
+
+---
+
+## 7. 分阶段顺序
+
+**顺序理由：先腾预算，再写路文档，最后才接线。** 反过来的话，第一篇路文档还没写就撞上限。
+
+| 阶段 | 做什么 | 为什么这个顺序 |
+|---|---|---|
+| **P1 减重** | persona 路由块 → 路由器（净 −476）；索引前言改义务句 | 之后的每一步都要花这 476 |
+| **P2 路文档** | 3 篇 `route_*.md` + manifest `routes` + 校验器三条检查 | 文档与清单同一次提交，校验器立刻开始跑 |
+| **P3 两个阶段** | `shape_with_fx.md`、`write_a_riff.md` + persona 的 R5/R6 两句 | 效果和 riff 是横切的，放最后接不会和路径打架 |
+| **P4 用户层示范** | 往 `Documents/ErraSynth/Agent/skills/` 放一篇覆盖样本，验证 L2 真能用 | 用户可写是这套设计的卖点，早验早暴露 |
+| **P5 模块面** | `modules` 命令 + `module_doc` / `module_set` + `gen_module_doc.py` | 前置最多，且要动 `Source/usermod/`，独立成阶段 |
+
+验证沿用本线四关（增量构建 0 warning / 0 error、`tools/ai_provider_test.ps1` 的 `checks` 数、
+命令级真机、端到端），外加：
+
+- **预算关**：每次改 persona 后跑 `validate_agent_docs.py`，body 必须 ≤6000（P1 后应 ≈5474）；
+- **热加载关**：`ERRA_SYNTH_AGENT_DIR` 下改路文档 → 不重编译 → 插件里看到（专治"文档改不动"）；
+- **换路关**（只在真机暴露）：给一个"合成做不到"的请求，看它是否走 ② 且**说出来**；
+  给一个"合成能做"的请求，看它是否**没有**滥用 ②。这是这轮最该测的一条。
+
+---
+
+## 8. 未决（需要你定）
+
+| # | 问题 | 选项 |
+|---|---|---|
+| 1 | 路径的**名字**用英文还是中文 | A `borrow/sample/build`（与 persona 现文一致，改字少）；B `借用/采样/构建`（可读，但要改词表） |
+| 2 | `explanation/routes.md` 要不要现在写 | A 写（解释"为什么三选一是有序的"，写得少但稳）；B 先不写（省一篇索引行） |
+| 3 | riff 是**征询**还是**默认做** | A 先征询（R6，尊重用户）；B 音色完成后默认给一小段（更大胆，但会多做功） |
+| 4 | `recipe/` 本期是否开 | A 开、只放 1 篇示范；B 只建目录不写文档 |
+| 5 | path 3 按**乐器**还是**音乐种类**先分 | 建议先乐器（判据更客观：用户会说"像长笛"，不会说"像 city pop"） |
+
+---
+
+## 9. 非目标（本期不做）
+
+- **不做向量检索 / RAG**：理由见 `AI_AGENT_KNOWLEDGE.md` §1，语料规模不成立。
+- **不做"AI 自己决定要不要换路然后静默换"**：换路必须说出来（§2 换路边）。
+- **不改 L2 的机制**：用户层已经能用（按 id 覆盖、文件名即 id、热重载），本方案只是**用**它。
+- **不把路径做成 C++ 枚举**：路径是知识不是代码，加一条路不该要重编译。
