@@ -235,7 +235,8 @@ namespace serum2
 
             const std::string kind = patch.oscType(src);
             if (kind != "kOsc_Wavetable" && kind != "kOsc_Sample")
-                c.note("unsupported: oscillator " + std::to_string(src + 1) + " uses Serum 2's " + kind +
+                c.note("unsupported: oscillator " + std::to_string(src + 1) + " uses Serum 2's " +
+                       serum2::oscTypeLabel(kind) +
                        " engine; converted as a wavetable oscillator only");
 
             float level = 0.0f, destination = 0.0f;
