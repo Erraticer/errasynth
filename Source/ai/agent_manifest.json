@@ -75,6 +75,18 @@
       "scope": []
     },
     {
+      "id": "shape_with_fx",
+      "file": "skills/howto/shape_with_fx.md",
+      "type": "howto",
+      "scope": []
+    },
+    {
+      "id": "write_a_riff",
+      "file": "skills/howto/write_a_riff.md",
+      "type": "howto",
+      "scope": []
+    },
+    {
       "id": "make_a_pad",
       "file": "skills/howto/make_a_pad.md",
       "type": "howto",
