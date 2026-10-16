@@ -101,7 +101,6 @@ namespace osui
         static constexpr int kKeysW  = 46;   // the piano gutter on the left
         static constexpr int kBarH   = 40;
         static constexpr int kRulerH = 20;   // the bar/beat strip above the grid
-        static constexpr int kBtnW   = 40;
         static constexpr int kChipW  = 64;
         static constexpr int kLowestPitch = 0;
         static constexpr int kHighestPitch = 127;
@@ -493,6 +492,53 @@ namespace osui
             JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MidiChip)
         };
 
+        // ---- a toolbar trigger ----------------------------------------------
+        //  The skin's own button - the background is whatever
+        //  LookAndFeel::drawButtonBackground draws for every other button on the
+        //  page - with a hand-drawn glyph beside (or, when it carries no value,
+        //  instead of) the label.
+        //
+        //  A subclass rather than a composition because TextButton's own
+        //  paintButton centres its text, and these have to hold a glyph and a
+        //  left-aligned value on one line - the value being the whole reason a
+        //  trigger is on the bar instead of inside the list it opens.
+        class TriggerButton : public juce::TextButton
+        {
+        public:
+            explicit TriggerButton (const juce::String& name = {},
+                                    roll::Glyph gl = roll::Glyph::none)
+                : juce::TextButton (name), glyph_ (gl) {}
+
+            void setGlyph (roll::Glyph gl) { glyph_ = gl; repaint(); }
+
+        protected:
+            void paintButton (juce::Graphics& g, bool over, bool down) override
+            {
+                getLookAndFeel().drawButtonBackground
+                    (g, *this, findColour (juce::TextButton::buttonColourId), over, down);
+
+                auto r = getLocalBounds().reduced (1);
+                const juce::Colour ink = findColour (juce::TextButton::textColourOffId);
+                const juce::String text = getButtonText();
+
+                if (text.isEmpty())
+                {
+                    roll::paintGlyph (g, glyph_, r.toFloat(), ink);
+                    return;
+                }
+
+                roll::paintGlyph (g, glyph_, r.removeFromLeft (r.getHeight()).toFloat(), ink);
+
+                g.setColour (ink);
+                g.setFont (osui::valueFont (11.0f));
+                g.drawText (text, r.withTrimmedRight (5),
+                            juce::Justification::centredLeft, false);
+            }
+
+        private:
+            roll::Glyph glyph_ = roll::Glyph::none;
+        };
+
         // ---- the settings sheet ---------------------------------------------
         //  FL keeps the piano roll's display switches in the roll's own menu,
         //  and that shape is the reason: a dozen of them would either triple the
@@ -632,6 +678,8 @@ namespace osui
         static constexpr int   kGridSwingBase   = 1120;
         static constexpr int   kMoreClear       = 1200;
         static constexpr int   kMoreReset       = 1201;
+        // Only ever listed when no host is driving the pattern - see openDropMenu.
+        static constexpr int   kMoreClock       = 1202;
         // The two rows of choices the length and swing buttons used to be, kept
         // as data because the menu builds itself from them.
         static constexpr int   kGridLenCount    = 4;
@@ -657,9 +705,9 @@ namespace osui
         void exportMidiAndDrag();
         void exportMidiAndReport();
 
-        // Two rows of discrete buttons, so no new widget type and no slider
-        // geometry to get wrong: length and swing are the only two pattern-wide
-        // numbers, and four choices each is the whole of what they need.
+        // The one place a trigger's colours are set. The lit state is "this
+        // trigger's list is open" - the same convention the sheet uses, so every
+        // trigger reads alike whether it carries a value or a glyph alone.
         static void dress (juce::TextButton& b, bool on);
 
         // The sheet reads these on every paint rather than caching them: they
@@ -710,19 +758,24 @@ namespace osui
         DropMenu      drop_;
         roll::NoteInspector inspector_;
 
-        juce::TextButton play_  { "PLAY" };
-        juce::TextButton set_   { "SET" };
-        // The FL-style dropdowns, with the two settings that used to be seven
-        // buttons folded into the first. Snap lives on FL's own toolbar too - it
-        // is the one setting an edit session touches a dozen times, and a
-        // setting that takes two clicks to reach does not get reached at all -
-        // and every one of these carries its current value, so the setting is
-        // legible without opening anything.
-        juce::TextButton gridBtn_  { "GRID" };
-        juce::TextButton snapBtn_  { "SNAP" };
-        juce::TextButton stampBtn_ { "STAMP" };
-        juce::TextButton scaleBtn_ { "SCALE" };
-        juce::TextButton moreBtn_  { "MORE" };
+        // The trigger row: six controls, and no transport. A host drives the
+        // pattern's clock whenever one is connected, so a PLAY button in a DAW
+        // is a second, disagreeing transport that can never be clicked - and in
+        // the standalone, where it is the only transport, it lives in MORE
+        // rather than spending a button's width of the bar on something a
+        // session touches once.
+        //
+        // Four of these carry a value and two do not, which is exactly the
+        // split: the value ones hold a glyph and their current value, the others
+        // a glyph alone. Snap lives on FL's own toolbar too - it is the one
+        // setting an edit session touches a dozen times, and a setting that
+        // takes two clicks to reach does not get reached at all.
+        TriggerButton gridBtn_  { "GRID",  roll::Glyph::grid };
+        TriggerButton snapBtn_  { "SNAP",  roll::Glyph::snap };
+        TriggerButton stampBtn_ { "STAMP", roll::Glyph::stamp };
+        TriggerButton scaleBtn_ { "SCALE", roll::Glyph::scale };
+        TriggerButton set_      { "",      roll::Glyph::sliders };
+        TriggerButton moreBtn_  { "",      roll::Glyph::dots };
         // Which family the stamp menu is showing, or -1 for its top level. Nine
         // teen chords in one list is a menu nobody reads to the end, so they are
         // three short lists behind three rows - which is FL's own split of them.
@@ -821,16 +874,11 @@ namespace osui
         };
         inspector_.close = [this] { closeInspector(); };
 
-        for (auto* b : { &play_, &set_, &gridBtn_, &snapBtn_, &stampBtn_, &scaleBtn_,
-                         &moreBtn_ })
+        for (auto* b : { &gridBtn_, &snapBtn_, &stampBtn_, &scaleBtn_, &set_, &moreBtn_ })
         {
             dress (*b, false);
             addAndMakeVisible (*b);
         }
-
-        play_.setTooltip ("Start or stop the internal clock. A host's transport "
-                          "drives the pattern instead whenever one is connected.");
-        play_.onClick = [this] { proc_.setInternalRunning (! proc_.internalRunning()); updateButtons(); };
 
         set_.setTooltip ("Display options for the grid");
         set_.onClick = [this] { showSettings (! settingsOpen()); };
@@ -853,7 +901,6 @@ namespace osui
 
         moreBtn_.setTooltip ("Actions on the whole pattern");
         moreBtn_.onClick = [this] { openDropMenu (4); };
-
         addAndMakeVisible (chip_);
 
         // Both start hidden: the sheet joins the layout only when SET opens it.
@@ -888,8 +935,7 @@ namespace osui
     {
         ostheme::skinColour (readout_, juce::Label::textColourId, kHeadingText);
         ostheme::skinColour (hint_,    juce::Label::textColourId, kOffText);
-        for (auto* b : { &play_, &set_, &gridBtn_, &snapBtn_, &stampBtn_, &scaleBtn_,
-                         &moreBtn_ })
+        for (auto* b : { &gridBtn_, &snapBtn_, &stampBtn_, &scaleBtn_, &set_, &moreBtn_ })
             dress (*b, false);
         updateButtons();
         sheet_.repaint();          // the sheet is drawn from the same skin colours
@@ -924,28 +970,29 @@ namespace osui
 
         auto b = bar.reduced (6, 6);
 
-        // Seven controls, left to right: transport, the four setting menus, the
-        // sheet, and the overflow. Everything else the bar used to carry - three
-        // lengths and four swings - is inside GRID now, which is where FL keeps
-        // it too: the trigger states the current pair, so nothing is hidden.
-        play_.setBounds (b.removeFromLeft (kBtnW + 22));
-        b.removeFromLeft (osui::metrics::kGapBand);
-
+        // Six controls, left to right: the four setting menus, the sheet, and
+        // the overflow. The transport button is not among them - in a host it
+        // could never be clicked, and off-host it is in the overflow (see the
+        // note on the members).
+        //
         // Wide enough for the longest value either can carry - "SCALE maj pent"
         // is fourteen characters, and a trigger that truncates its own state is
         // worse than no trigger.
-        gridBtn_.setBounds  (b.removeFromLeft (118));
+        gridBtn_.setBounds  (b.removeFromLeft (140));
         b.removeFromLeft (osui::metrics::kGapHair);
-        snapBtn_.setBounds  (b.removeFromLeft (118));
+        snapBtn_.setBounds  (b.removeFromLeft (140));
         b.removeFromLeft (osui::metrics::kGapHair);
-        stampBtn_.setBounds (b.removeFromLeft (118));
+        stampBtn_.setBounds (b.removeFromLeft (140));
         b.removeFromLeft (osui::metrics::kGapHair);
-        scaleBtn_.setBounds (b.removeFromLeft (118));
+        scaleBtn_.setBounds (b.removeFromLeft (140));
         b.removeFromLeft (osui::metrics::kGapGroup);
 
-        set_.setBounds   (b.removeFromLeft (kBtnW + 4));
+        // The two icon-only buttons are square-ish: a glyph alone does not need
+        // a label's width, and giving it one only makes the row longer.
+        set_.setBounds   (b.removeFromLeft (44));
         b.removeFromLeft (osui::metrics::kGapHair);
-        moreBtn_.setBounds (b.removeFromLeft (kBtnW + 22));
+        moreBtn_.setBounds (b.removeFromLeft (44));
+        b.removeFromLeft (osui::metrics::kGapGroup);
 
         // The export chip is pinned right, and the readout takes what is left -
         // the chip is the one thing that must not be squeezed below its label.
@@ -1245,14 +1292,6 @@ namespace osui
     inline void PianoRollPage::updateButtons()
     {
         const auto& pat = proc_.notePattern();
-
-        // The transport button only means something without a host; with one it
-        // would be a second, disagreeing transport. It is shown greyed rather
-        // than hidden so the row does not reflow when a host is connected.
-        const bool hostClock = proc_.hostClockAvailable();
-        play_.setEnabled (! hostClock);
-        play_.setButtonText (proc_.internalRunning() ? "STOP" : "PLAY");
-        dress (play_, ! hostClock && proc_.internalRunning());
 
         dress (set_, settingsOpen());
 
@@ -1599,6 +1638,15 @@ namespace osui
         {
             items.push_back ({ kMoreClear, "clear the pattern" });
             items.push_back ({ kMoreReset, "reset length and swing" });
+
+            // The transport, off the bar but not gone. With a host connected
+            // there is nothing for it to do - the host's own transport drives the
+            // pattern - and without one it is the *only* way to stop the internal
+            // clock, so it is listed exactly when it means something.
+            if (! proc_.hostClockAvailable())
+                items.push_back ({ kMoreClock,
+                                   juce::String (proc_.internalRunning() ? "stop" : "start")
+                                       + " the internal clock" });
         }
 
         dropOwner_ = which;
@@ -1667,6 +1715,8 @@ namespace osui
                 setPatternLength (16);
                 setSwing (0.0f);
             }
+            else if (which == 4 && id == kMoreClock)
+                proc_.setInternalRunning (! proc_.internalRunning());
             else
                 return;               // a heading, or an id this menu never made
 

@@ -54,6 +54,88 @@ namespace osui::roll
         std::uint16_t mask;
     };
 
+    // ---- toolbar glyphs ------------------------------------------------------
+    //  Hand-drawn paths, because this interface has no icon font - it is Cascadia
+    //  Mono and Microsoft YaHei, and the geometric shapes a fallback font would
+    //  give are neither the same shape nor the same size on two machines. Each
+    //  glyph is authored in a 16x16 box and scaled to whatever the button hands
+    //  it, so one definition serves every DPI - and the colour comes from the
+    //  caller, so a lit button lights its icon with the colour it lights its
+    //  text with.
+    //
+    //  Every shape is rectangles and circles on purpose. A magnet drawn as a real
+    //  horseshoe needs an arc whose sweep direction depends on how a reader
+    //  pictures the angle convention, and at twenty pixels nobody can tell a
+    //  wrong sweep from a right one until they see it - so the magnet here is
+    //  three bars, which cannot come out inside out.
+    enum class Glyph { none, grid, snap, stamp, scale, sliders, dots };
+
+    inline void paintGlyph (juce::Graphics& g, Glyph which,
+                            juce::Rectangle<float> area, juce::Colour colour)
+    {
+        if (which == Glyph::none || area.getWidth() < 4.0f || area.getHeight() < 4.0f)
+            return;
+
+        // Square, centred, then scaled - so a wide icon area and a tall one put
+        // the same glyph in the same shape rather than stretching it.
+        const float side = juce::jmin (area.getWidth(), area.getHeight()) * 0.78f;
+        const auto box = juce::Rectangle<float> (side, side).withCentre (area.getCentre());
+
+        g.saveState();
+        g.addTransform (juce::AffineTransform::scale (side / 16.0f)
+                            .translated (box.getX(), box.getY()));
+        g.setColour (colour);
+
+        switch (which)
+        {
+            case Glyph::grid:
+                g.fillRect (1.5f, 1.5f, 5.5f, 5.5f);
+                g.fillRect (9.0f, 1.5f, 5.5f, 5.5f);
+                g.fillRect (1.5f, 9.0f, 5.5f, 5.5f);
+                g.fillRect (9.0f, 9.0f, 5.5f, 5.5f);
+                break;
+
+            case Glyph::snap:
+                // A horseshoe: two poles and the bridge between their feet.
+                g.fillRect (3.0f, 2.5f, 3.4f, 11.0f);
+                g.fillRect (9.6f, 2.5f, 3.4f, 11.0f);
+                g.fillRect (3.0f, 9.0f, 10.0f, 4.5f);
+                break;
+
+            case Glyph::stamp:
+                // A chord, drawn as the stack it is: root widest, then up.
+                g.fillRect (2.0f, 3.5f, 12.0f, 3.0f);
+                g.fillRect (4.2f, 7.0f,  7.6f, 3.0f);
+                g.fillRect (6.4f, 10.5f, 3.2f, 3.0f);
+                break;
+
+            case Glyph::scale:
+                g.drawRect (1.5f, 4.5f, 13.0f, 7.5f, 1.4f);
+                g.fillRect (4.3f, 4.5f, 2.5f, 4.4f);
+                g.fillRect (9.2f, 4.5f, 2.5f, 4.4f);
+                break;
+
+            case Glyph::sliders:
+                g.fillRect (2.0f, 4.7f, 12.0f, 1.7f);
+                g.fillRect (2.0f, 9.6f, 12.0f, 1.7f);
+                g.fillEllipse (8.6f, 3.3f, 4.4f, 4.4f);
+                g.fillEllipse (3.0f, 8.2f, 4.4f, 4.4f);
+                break;
+
+            case Glyph::dots:
+                g.fillEllipse (3.0f, 6.5f, 3.0f, 3.0f);
+                g.fillEllipse (6.5f, 6.5f, 3.0f, 3.0f);
+                g.fillEllipse (10.0f, 6.5f, 3.0f, 3.0f);
+                break;
+
+            case Glyph::none:
+            default:
+                break;
+        }
+
+        g.restoreState();
+    }
+
     inline const ScaleType kScaleTypes[] =
     {
         { "off",              0xFFFu },   // 0: no shading, no snapping
