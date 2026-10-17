@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Put this line's VST3 where the hosts actually load it from.
+#
+# Why this exists instead of "just run sync-build.sh":
+#
+#   sync-build.sh installs every format at once and therefore refuses to run
+#   unless the VST2 dll is also built - and VST2 cannot be built here, because
+#   third_party/vst2sdk is gitignored and absent. That is a rule about a file
+#   nobody is working on blocking the one file every UI change needs to reach
+#   the DAW. This script installs the VST3 (plus, when present, the standalone
+#   exe and the VST2 dll) and nothing else.
+#
+# What "the hosts actually load" means, measured on this machine:
+#
+#   FL Studio scans  C:/Users/weixi/AppData/Local/Programs/Common/VST3
+#                    -> ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3
+#   and also has       D:/errasynth on its VST folders, which holds a flat copy
+#                    -> if those two disagree, which one a project loads
+#                       depends on the project, not on the build.
+#   So both are written, every time. A build that only reaches one of them is
+#   the "I rebuilt but the plugin looks old" bug.
+#
+# Usage:
+#   bash scripts/install-vst3.sh            # build must already exist
+#   bash scripts/install-vst3.sh --who      # report what is installed, copy nothing
+#   ERRA_BUILD_TREE=D:/osb-ws_fx-ui bash scripts/install-vst3.sh
+#
+# Ownership: a successful run writes INSTALLED.json into D:/errasynth naming the
+# line that put it there, exactly like sync-build.sh. The shared slot is taken
+# over silently from `main` (that is the normal case - main is what everybody
+# runs), but a *different ws/* line holding it is refused unless
+# ERRA_OVERWRITE_FOREIGN=1, because that is how the Muse line lost its install
+# on 2026-10-02.
+#
+# The previous generation is always copied to
+#   D:/errasynth-archive/installed-backups/<stamp>/
+# before anything is overwritten. Rollback = copy the files back by name.
+#
+# NOTE: a host that has the plugin loaded holds the .vst3 open and the copy
+#       fails with "Permission denied". Close the project (or FL Studio) first;
+#       the script names the locked file when that happens.
+
+set -u
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BRANCH="$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '(unknown)')"
+HEAD_SHA="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '(unknown)')"
+DIRTY=false
+[ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ] && DIRTY=true
+
+# Build tree: the same convention build-line.ps1 uses (main -> C:/osb,
+# ws/x -> D:/osb-ws_x), overridable so a one-off tree can be installed.
+if [ -n "${ERRA_BUILD_TREE:-}" ]; then
+  BUILD_TREE="$ERRA_BUILD_TREE"
+elif [ "$BRANCH" = "main" ]; then
+  BUILD_TREE="C:/osb"
+else
+  BUILD_TREE="D:/osb-$(printf '%s' "$BRANCH" | sed 's#/#_#g')"
+fi
+
+REL="$BUILD_TREE/ErraSynth_artefacts/Release"
+VST3_SRC="$REL/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3"
+INFO_SRC="$REL/VST3/ErraSynth.vst3/Contents/Resources/moduleinfo.json"
+EXE_SRC="$REL/Standalone/ErraSynth.exe"
+VST2_SRC="$REL/VST/ErraSynth.dll"
+
+FLAT_DIR="D:/errasynth"
+BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/ErraSynth.vst3/Contents/x86_64-win"
+BUNDLE_RES="$(dirname "$BUNDLE_DIR")/Resources"
+MANIFEST="$FLAT_DIR/INSTALLED.json"
+MODULES_SRC="$REPO/faust/out"
+
+occupant() {
+  [ -f "$MANIFEST" ] || return 0
+  sed -n 's/.*"line"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$MANIFEST" | head -1
+}
+
+if [ "${1:-}" = "--who" ] || [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+  echo "this line : $BRANCH @ $HEAD_SHA$([ "$DIRTY" = true ] && echo ' + uncommitted')"
+  echo "build tree: $BUILD_TREE"
+  echo "installed : $(occupant || echo '(none)')"
+  [ -f "$MANIFEST" ] && sed 's/^/            /' "$MANIFEST"
+  echo "host dirs : $FLAT_DIR  +  $(dirname "$BUNDLE_DIR")"
+  exit 0
+fi
+
+[ -f "$VST3_SRC" ] || { echo "ERROR: no VST3 in $VST3_SRC" >&2
+  echo "       build it: powershell -File scripts/build-line.ps1 -Target ErraSynth_VST3" >&2; exit 1; }
+
+OCC="$(occupant)"
+case "$OCC" in
+  ""|"main"|"$BRANCH") ;;
+  *)
+    if [ "${ERRA_OVERWRITE_FOREIGN:-0}" != "1" ]; then
+      echo "REFUSING: the shared slot is held by '$OCC', this line is '$BRANCH'."
+      echo "  $MANIFEST names it. Take it on purpose with"
+      echo "    ERRA_OVERWRITE_FOREIGN=1 bash scripts/install-vst3.sh"
+      exit 3
+    fi
+    echo "taking the slot from '$OCC' (ERRA_OVERWRITE_FOREIGN=1)"
+    ;;
+esac
+
+# --- backup the generation being replaced -----------------------------------
+STAMP="$(date +%Y%m%d-%H%M%S)"
+BACKUP="D:/errasynth-archive/installed-backups/$STAMP"
+mkdir -p "$BACKUP"
+n=0
+for f in "$FLAT_DIR/ErraSynth.vst3" "$FLAT_DIR/ErraSynth.dll" "$FLAT_DIR/ErraSynth.exe" \
+         "$MANIFEST" "$BUNDLE_DIR/ErraSynth.vst3" "$BUNDLE_RES/moduleinfo.json"; do
+  [ -f "$f" ] || continue
+  cp -f "$f" "$BACKUP/$(echo "${f#*/}" | tr '/' '_')" 2>/dev/null && n=$((n+1))
+done
+echo "backup -> $BACKUP ($n files)"
+
+# --- copy -------------------------------------------------------------------
+fail=0
+put() { # src dst label
+  if cp -f "$1" "$2" 2>/dev/null; then
+    printf '  %-28s -> %s\n' "$3" "$2"
+  else
+    printf '  %-28s LOCKED (%s)\n' "$3" "$2"
+    fail=1
+  fi
+}
+
+put "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3"              "VST3 (host bundle)"
+[ -f "$INFO_SRC" ] && put "$INFO_SRC" "$BUNDLE_RES/moduleinfo.json" "moduleinfo.json"
+put "$VST3_SRC" "$FLAT_DIR/ErraSynth.vst3"               "VST3 (flat copy)"
+[ -f "$VST2_SRC" ] && put "$VST2_SRC" "$FLAT_DIR/ErraSynth.dll" "VST2"
+[ -f "$EXE_SRC" ]  && put "$EXE_SRC"  "$FLAT_DIR/ErraSynth.exe" "Standalone"
+
+# Factory modules, one folder each, only when this line has built them. The
+# previous generation is cleared by the host's own rule (a folder holding a wasm
+# of its own name), so anything else in there is left alone.
+if ls -d "$MODULES_SRC"/*/ >/dev/null 2>&1; then
+  for dest in "$FLAT_DIR/Modules" "$BUNDLE_DIR/Modules"; do
+    mkdir -p "$dest"
+    for m in "$dest"/*/; do
+      [ -d "$m" ] || continue
+      [ -f "$m$(basename "$m").wasm" ] && rm -rf "$m"
+    done
+    for m in "$MODULES_SRC"/*/; do cp -r "$m" "$dest/"; done
+    printf '  %-28s -> %s (%s modules)\n' "factory modules" "$dest" \
+           "$(ls -d "$dest"/*/ 2>/dev/null | wc -l | tr -d ' ')"
+  done
+fi
+
+[ "$fail" -ne 0 ] && { echo; echo "Incomplete: a host has the plugin loaded. Close it and re-run." >&2; exit 4; }
+
+# --- record the occupant ----------------------------------------------------
+{
+  printf '{\n'
+  printf '  "line": "%s",\n'        "$BRANCH"
+  printf '  "branch": "%s",\n'      "$BRANCH"
+  printf '  "head": "%s",\n'        "$HEAD_SHA"
+  printf '  "dirty": %s,\n'         "$DIRTY"
+  printf '  "slot": "shared",\n'
+  printf '  "source_tree": "%s",\n' "$REPO"
+  printf '  "build_tree": "%s",\n'  "$BUILD_TREE"
+  printf '  "vst3_md5": "%s",\n'    "$(md5sum "$VST3_SRC" | cut -d' ' -f1)"
+  printf '  "factory_modules": %s,\n' "$(ls -d "$MODULES_SRC"/*/ 2>/dev/null | wc -l | tr -d ' ')"
+  printf '  "took_over_from": %s,\n' "$([ -n "$OCC" ] && [ "$OCC" != "$BRANCH" ] && printf '"%s"' "$OCC" || printf 'null')"
+  printf '  "installed_at": "%s"\n' "$(date +%Y-%m-%dT%H:%M:%S%z)"
+  printf '}\n'
+} > "$MANIFEST"
+echo "  -> $MANIFEST (slot holds: $BRANCH @ $HEAD_SHA)"
+
+echo
+echo "verify (build output vs both copies):"
+md5sum "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3" "$FLAT_DIR/ErraSynth.vst3" \
+  | awk '{ printf "  %s  %s\n", substr($1,1,12), $2 }'
+echo
+echo "Done. A host that already has the plugin loaded keeps the old code until"
+echo "the plugin is re-instantiated (FL Studio: close the project or restart)."
