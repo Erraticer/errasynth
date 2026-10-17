@@ -1707,7 +1707,13 @@ namespace osui
                         const std::string prefix = c.name.substr (0, c.name.size() - kSuffix);
                         const int type = juce::roundToInt (
                             engineRawValue (proc_, prefix + "distortion_type"));
-                        strip->setActive (isCurrent && type >= 1 && type <= 6);
+                        //  Anything but None. The type is a 13-value enum
+                        //  (None + twelve shapes) and the old bound of 6 here
+                        //  and in cellShown was counting only the first seven -
+                        //  choosing FM <- Osc (7) or anything after it left the
+                        //  phase control dead, which is exactly what it looked
+                        //  like on screen.
+                        strip->setActive (isCurrent && type >= 1);
                     }
                 }
             }
@@ -2743,11 +2749,10 @@ namespace osui
         // about 2px of band at 23 and has 17 at 38, which is the measurement
         // that says this change bought a gesture and not just a bigger circle.
         static constexpr int kTrainPrimaryH = 49;
-        //  The oscillator's pitch/pan/level line, Serum's way: four readout bars
-        //  on one 24px stripe under the name row, instead of a 49px dial row at
-        //  the bottom. 24 is what a 9pt label over an 11pt value needs with the
-        //  bar's own 3px padding; the two knob rows this replaces cost 102.
-        static constexpr int kCompactH = 24;
+        //  The oscillator's readout line, Serum's way: four bars on one stripe
+        //  under the name row. 22, not 24 - the bars read as boxes at 24 and the
+        //  stripe is taller than the value it carries needs to be.
+        static constexpr int kCompactH = 22;
         static constexpr int kTrainSecondaryH = 49;
         // What kTrainSecondaryH measured when kPictureMaxH was set. The picture
         // gives back the difference, on the columns that carry the row - see
@@ -2914,7 +2919,7 @@ namespace osui
         // picture. 309 = 30 (name) + 24 + 4 (stripe) + 103 + 4 + 16 (strip band)
         // + 4 + 22 (group) + 4 + 98 (two dial rows). It was 156 when there was
         // one row; 49 of the 53 lost went to the row, 4 to the gap above it.
-        static constexpr int kPictureMaxH = 103;
+        static constexpr int kPictureMaxH = 105;
 
         // Space around and between the group pills. Without it the row read as
         // one continuous bar rather than as separate buttons.
