@@ -488,12 +488,12 @@ namespace osui
             auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
 
             g.setColour (osui::kBodyText.withAlpha (0.80f));
-            g.setFont (osui::labelFont (9.0f));
+            g.setFont (osui::labelFont (8.5f));
             g.drawText (compactLabel_.isNotEmpty() ? compactLabel_ : caption_.getText(),
                         labelPart, juce::Justification::centredLeft, false);
 
             g.setColour (osui::kHeadingText);
-            g.setFont (osui::labelFont (11.0f));
+            g.setFont (osui::labelFont (10.5f));
             g.drawText (knob_.readoutText(), inner,
                         juce::Justification::centredRight, false);
         }

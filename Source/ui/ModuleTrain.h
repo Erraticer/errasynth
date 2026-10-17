@@ -2750,9 +2750,9 @@ namespace osui
         // that says this change bought a gesture and not just a bigger circle.
         static constexpr int kTrainPrimaryH = 49;
         //  The oscillator's readout line, Serum's way: four bars on one stripe
-        //  under the name row. 22, not 24 - the bars read as boxes at 24 and the
-        //  stripe is taller than the value it carries needs to be.
-        static constexpr int kCompactH = 22;
+        //  under the name row. 18: at 22 the bars still read as boxes, and the
+        //  9pt label over a 10.5pt value fits with 2px above and below.
+        static constexpr int kCompactH = 18;
         static constexpr int kTrainSecondaryH = 49;
         // What kTrainSecondaryH measured when kPictureMaxH was set. The picture
         // gives back the difference, on the columns that carry the row - see
@@ -2919,7 +2919,7 @@ namespace osui
         // picture. 309 = 30 (name) + 24 + 4 (stripe) + 103 + 4 + 16 (strip band)
         // + 4 + 22 (group) + 4 + 98 (two dial rows). It was 156 when there was
         // one row; 49 of the 53 lost went to the row, 4 to the gap above it.
-        static constexpr int kPictureMaxH = 105;
+        static constexpr int kPictureMaxH = 109;
 
         // Space around and between the group pills. Without it the row read as
         // one continuous bar rather than as separate buttons.
