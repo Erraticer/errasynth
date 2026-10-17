@@ -50,6 +50,17 @@
 //      256px of instrument it cannot act on. 567px of list is ~24 rows against
 //      311px of ~13.
 //
+//    - **Serum 2 is hidden until it is asked for.** The 626 native Serum 2
+//      presets are the ones the converter is still chasing, and in ALL they
+//      arrive mixed into a list that is otherwise stuff that loads as intended,
+//      so one click can land on a preset that comes in wrong. A switch, off by
+//      default, keeps them out of every view that is not explicitly Serum 2 -
+//      see showsSerum2(). What is hidden is always counted on the foot line,
+//      for the same reason the duplicate switch is: the page reflects the
+//      library, it does not quietly shrink it. Picking the Serum 2 chip turns
+//      the switch on, because a user who names the library has asked for it;
+//      the arrangement is a default, not a locked door.
+//
 //  The page is appended at the *end* of the strip, after REC and ROLL. That is
 //  the one position a page can take without moving the ones a user already
 //  knows the position of - the rule REC's own construction comment states. The
@@ -107,6 +118,12 @@ namespace osui
         //  "Presets/Factory/Arp" and so never says who wrote them.
         static constexpr int kAuthorW  = 118;
         static constexpr int kStatusH  = 16;   // the one line at the foot of the page
+        static constexpr int kSerum2W  = 108;  // the "show serum 2" switch
+
+        //  The one library name the switch below is about, spelled once.  It has
+        //  to match scanPresetLibrary()'s "Serum 2" root exactly: the strings are
+        //  compared, not resolved to an enum.
+        static constexpr const char* kSerum2Library = "Serum 2";
 
         //  The name column is a fixed 230px.  It was 260 when this page ran at
         //  10px; the two columns on the right (size, date) are what that 30px
@@ -169,6 +186,13 @@ namespace osui
         void loadRow (int row);        // the only caller of importPreset here
         void keepLoadedRowVisible();
 
+        //  Whether the Serum 2 entries are allowed into the list at all.  True
+        //  when the switch is on, and true whenever the Serum 2 chip is the one
+        //  selected - a filter that names a library must not answer "no preset
+        //  matches" about it.  Every place that asks goes through here, so the
+        //  switch and the chips cannot contradict each other.
+        bool showsSerum2() const;
+
         //  The columns of a row, in one place so the header drawn above the list
         //  and the rows inside it cannot drift apart.
         static void columnsOf (juce::Rectangle<int> strip,
@@ -211,6 +235,11 @@ namespace osui
         //  how many are folded away - the page reflects the library, it does not
         //  hide what the library is.
         juce::TextButton    hideDups_ { "hide dups" };
+        //  Off by default: see the banner's "Serum 2 is hidden until it is asked
+        //  for". It sits with the two controls that decide what the library *is*
+        //  rather than with the five chips, because it is not a sixth library -
+        //  it is a switch about one of them.
+        juce::TextButton    showSerum2_ { "show serum 2" };
         juce::Label         status_;
 
         juce::Rectangle<int> headerArea_;   // the column titles, over the list only
@@ -241,6 +270,11 @@ namespace osui
         //  the memoised key agreed with the per-file key on all 7916 of them.
         std::vector<int>    dupOf_;
         int                 dupCount_ = 0;
+
+        //  How many Serum 2 entries the switch is keeping out of the list right
+        //  now - after the search, so it says "of the ones you were looking for,
+        //  this many are Serum 2" rather than a fixed 626.
+        int                 serum2Hidden_ = 0;
 
         bool stale_ = true;               // a scan is owed
         bool scanned_ = false;            // ever scanned - "empty" reads differently
@@ -340,6 +374,12 @@ namespace osui
             chip.setToggleState (i == 0, juce::dontSendNotification);
             chip.onClick = [this, i]
             {
+                //  Naming the library is asking for it: a chip that answers
+                //  "no preset matches" because a switch two controls to its left
+                //  is off would be the page arguing with itself.
+                if (juce::String (chips_[i].getButtonText()) == kSerum2Library)
+                    showSerum2_.setToggleState (true, juce::dontSendNotification);
+
                 setLibraryFilter (i == 0 ? juce::String() : juce::String (chips_[i].getButtonText()));
             };
         }
@@ -355,6 +395,17 @@ namespace osui
         hideDups_.setClickingTogglesState (true);
         hideDups_.setToggleState (true, juce::dontSendNotification);
         hideDups_.onClick = [this] { refilter(); };
+
+        //  A latching button rather than a juce::ToggleButton: this row is a strip
+        //  of TextButtons (REFRESH, hide dups, the five chips), and a tick box at
+        //  15px would be a different control language in the same line. What it
+        //  loses in "looks like a checkbox" it keeps in state: a TextButton in
+        //  the on state is drawn with buttonOnColourId, so on and off are visible
+        //  without reading the label.
+        addAndMakeVisible (showSerum2_);
+        showSerum2_.setClickingTogglesState (true);
+        showSerum2_.setToggleState (false, juce::dontSendNotification);
+        showSerum2_.onClick = [this] { refilter(); };
 
         addAndMakeVisible (status_);
         status_.setJustificationType (juce::Justification::centredLeft);
@@ -488,6 +539,7 @@ namespace osui
 
         folders_.clear();
         shown_.clear();
+        serum2Hidden_ = 0;
 
         for (int i = 0; i < (int) all_.size(); ++i)
         {
@@ -503,6 +555,17 @@ namespace osui
                 continue;
             if (needle.isNotEmpty() && ! e.name.toLowerCase().contains (needle))
                 continue;
+
+            //  Serum 2 last of the three filters, because it has to be counted
+            //  *after* the search: "12 serum 2 hidden" while a search is running
+            //  should mean twelve of the matches, not twelve of the library.
+            //  It is still ahead of the rail, so a folder that holds nothing but
+            //  Serum 2 presets does not appear as a dead end.
+            if (e.library == kSerum2Library && ! showsSerum2())
+            {
+                ++serum2Hidden_;
+                continue;
+            }
 
             const auto folder = folderOf (e.relPath);
 
@@ -561,6 +624,11 @@ namespace osui
         refilter();
     }
 
+    inline bool PresetBrowserPage::showsSerum2() const
+    {
+        return showSerum2_.getToggleState() || libraryFilter_ == kSerum2Library;
+    }
+
     inline void PresetBrowserPage::updateStatus()
     {
         //  One line with two jobs. Normally the counts; while the pointer is over
@@ -583,6 +651,22 @@ namespace osui
         if (dupCount_ > 0 && ! all_.empty())
             text << "  ·  " << dupCount_
                  << (hideDups_.getToggleState() ? " dups hidden" : " dups shown");
+
+        //  The same honesty for the switch that keeps Serum 2 out of every view
+        //  it was not asked for. It reads as zero only when the library being
+        //  shown *is* Serum 2, or when the search matched none.
+        if (serum2Hidden_ > 0)
+        {
+            //  A search that matched only Serum 2 presets would otherwise report
+            //  "no preset matches" while holding the answer behind a switch two
+            //  controls to the left - a dead end that reads as a bug.
+            if (shown_.empty() && scanned_ && ! showsSerum2())
+                text = juce::String (serum2Hidden_)
+                     + (serum2Hidden_ == 1 ? " match is serum 2" : " matches are all serum 2")
+                     + " - turn on \"show serum 2\"";
+            else
+                text << "  ·  " << serum2Hidden_ << " serum 2 hidden";
+        }
 
         status_.setText (text, juce::dontSendNotification);
     }
@@ -758,12 +842,14 @@ namespace osui
         search_.setBounds (tool.removeFromLeft (juce::jmax (160, tool.getWidth() / 3)));
 
         //  Left of the gap: the controls that act on the library as a whole - a
-        //  re-walk and the duplicate switch. Right: the five chips, which are the
+        //  re-walk and the two switches. Right: the five chips, which are the
         //  filter, so the two groups are not mixed.
         tool.removeFromLeft (8);
         refresh_.setBounds (tool.removeFromLeft (78).reduced (0, 5));
         tool.removeFromLeft (kChipGap);
         hideDups_.setBounds (tool.removeFromLeft (86).reduced (0, 5));
+        tool.removeFromLeft (kChipGap);
+        showSerum2_.setBounds (tool.removeFromLeft (kSerum2W).reduced (0, 5));
 
         for (int i = 4; i >= 0; --i)
         {
