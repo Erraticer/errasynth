@@ -382,7 +382,16 @@ namespace osui::roll
     class Ruler : public juce::Component
     {
     public:
-        Ruler() { setInterceptsMouseClicks (false, false); }
+        Ruler() { setInterceptsMouseClicks (true, false); }
+
+        // A click (or a drag) on the ruler puts the playhead at that tick. Only
+        // the standalone has a playhead to put - with a host the transport is
+        // the host's - so the page decides whether to act on this at all; the
+        // ruler just reports where it was hit.
+        std::function<void (int tick)> onLocate;
+
+        void mouseDown (const juce::MouseEvent& e) override { hit (e); }
+        void mouseDrag (const juce::MouseEvent& e) override { hit (e); }
 
         // Called by the page whenever any of these move: a resize, a zoom, a
         // scroll, an edit that changed the pattern length.
@@ -410,6 +419,12 @@ namespace osui::roll
         void paint (juce::Graphics& g) override;
 
     private:
+        void hit (const juce::MouseEvent& e)
+        {
+            if (onLocate)
+                onLocate (tickAtX (e.x));
+        }
+
         int keysW_ = 46, cellW_ = 24, ticksPerStep_ = 24, lengthTicks_ = 384;
         int beatsPerBar_ = 4, offsetX_ = 0;
 

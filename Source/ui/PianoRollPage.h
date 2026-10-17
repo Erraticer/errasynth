@@ -661,6 +661,9 @@ namespace osui
 
         // ---- page internals --------------------------------------------------
         void pushEdit (bool recordUndo = true);  // store + publish + repaint
+        // The ruler was clicked: put the pattern's playhead at that tick. Does
+        // nothing with a host, where the transport belongs to the host.
+        void locateTo (int tick);
         // One undo record for a whole drag, from the pattern it started with.
         // See the note on Grid::gestureBase_.
         void pushEditGesture (const errasynth::NotePattern& before);
@@ -845,6 +848,11 @@ namespace osui
         viewport_.setViewedComponent (grid_.get(), false);
         addAndMakeVisible (viewport_);
         addAndMakeVisible (ruler_);
+
+        // The ruler is the playhead's control: click it and the pattern starts
+        // from there. It reports a tick; whether anything comes of it is the
+        // page's answer (see locateTo).
+        ruler_.onLocate = [this] (int tick) { locateTo (tick); };
 
         // The inspector reads and writes through three hooks, so it never learns
         // what a NotePattern is - which is why it can be a standalone component
@@ -1340,6 +1348,21 @@ namespace osui
         dress (moreBtn_,  dropMenuOpen() && dropOwner_ == 4);
     }
 
+    inline void PianoRollPage::locateTo (int tick)
+    {
+        // With a host, the transport is the host's: FL's playhead is moved by
+        // FL, and a plugin that moved its own would sit one block out of step
+        // with the sound the host is asking for. So this is deliberately a
+        // no-op there rather than a line that quietly does something else.
+        if (proc_.hostClockAvailable())
+            return;
+
+        const int len = juce::jmax (1, proc_.notePattern().clampedLength());
+        const int clamped = juce::jlimit (0, len - 1, tick);
+
+        proc_.setLocatePpq ((double) clamped / (double) errasynth::NotePattern::kPpq);
+    }
+
     inline void PianoRollPage::updateReadout()
     {
         // Both lines of the status area are silent until they have something to
@@ -1435,10 +1458,18 @@ namespace osui
                 followPlayhead (x);
             }
         }
-        else if (lastPlayX_ >= 0)
+        else
         {
-            lastPlayX_ = -1;
-            grid_->repaint();          // the last outline comes off with it
+            // Stopped. The head is still on screen - dim - because a locate has
+            // to be visible when the transport is not rolling, so a move here
+            // needs the same repaint the rolling path gets. The last outline
+            // comes off with it, which is what this branch used to do alone.
+            const int x = grid_->playheadX();
+            if (x != lastPlayX_)
+            {
+                lastPlayX_ = x;
+                grid_->repaint();
+            }
         }
     }
 
@@ -1912,12 +1943,17 @@ namespace osui
             g.fillRoundedRectangle (gh.rect.reduced (2.0f * (1.0f - k)), 2.0f);
         }
 
-        // The playhead, over everything, only while something is running.
-        if (proc_.transportPlaying())
+        // The playhead, over everything. Dim while the transport is not rolling:
+        // a locate has to be visible when stopped, or clicking the ruler looks
+        // like nothing happened - and the line that stays put is also the only
+        // answer to "where did that click put it".
         {
-            const int x = playheadX();
-            g.setColour (kDanger.withAlpha (0.85f));
-            g.fillRect (x, 0, 2, getHeight());
+            const bool rolling = proc_.transportPlaying();
+            if (rolling || proc_.sequencerPpq() > 0.0)
+            {
+                g.setColour (kDanger.withAlpha (rolling ? 0.85f : 0.35f));
+                g.fillRect (playheadX(), 0, rolling ? 2 : 1, getHeight());
+            }
         }
     }
 
