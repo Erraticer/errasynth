@@ -439,11 +439,16 @@ namespace osui
                 continue;
 
             const auto folder = folderOf (e.relPath);
-            if (folderFilter_.isNotEmpty() && folder != folderFilter_)
-                continue;
 
+            //  The rail is built from the library and the search alone, never
+            //  from the folder that happens to be selected. Built after the
+            //  folder test it would collapse to that one row as soon as a folder
+            //  was picked, leaving no way back except the ALL FOLDERS row.
             if (rail_ != nullptr && folder.isNotEmpty() && ! folders_.contains (folder))
                 folders_.add (folder);
+
+            if (folderFilter_.isNotEmpty() && folder != folderFilter_)
+                continue;
 
             shown_.push_back (i);
         }
@@ -454,8 +459,16 @@ namespace osui
 
         //  The folder the selection pointed at can have been filtered away by a
         //  library change; fall back to every folder rather than showing none.
+        //  Clearing the filter is not enough on its own: every entry above was
+        //  already skipped by the folder test, so shown_ is empty and the list
+        //  would sit on "no preset matches" until the user clicked the same chip
+        //  a second time. Re-run with the filter gone and let that pass fill in.
         if (folderFilter_.isNotEmpty() && ! folders_.contains (folderFilter_))
+        {
             folderFilter_.clear();
+            refilter();
+            return;
+        }
 
         //  The foot line, not a corner of the tool row: it has to be able to
         //  spell out a whole path, which is what hovering a row puts there.
