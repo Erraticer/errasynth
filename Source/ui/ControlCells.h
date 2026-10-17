@@ -306,6 +306,20 @@ namespace osui
 
         bool isReadoutBar() const { return compact_; }
 
+        //  Whole numbers only. OCT and SEM are counted in semitones and cents;
+        //  a dial that lands on 30.17 semitones is not a finer setting, it is a
+        //  number nobody asked for and no readout can print. Setting the
+        //  interval is the whole fix: the slider quantises every value it takes,
+        //  clicks and drags alike, and keeps its range.
+        void setIntegerStep (bool on)
+        {
+            if (! on)
+                return;
+            knob_.setRange (knob_.getMinimum(), knob_.getMaximum(), 1.0);
+            knob_.setValue (std::round (knob_.getValue()), juce::dontSendNotification);
+            repaint();
+        }
+
         // How much height the dial *leaves* the cell, per side. Zero everywhere
         // except the FX detail band, and it is there for a reason that only
         // applies there.

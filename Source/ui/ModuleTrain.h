@@ -1172,10 +1172,13 @@ namespace osui
         //  fits three letters and a value, not "TRANSPOSE".
         void buildCompactRow()
         {
-            static const char* labels[] = { "OCT", "SEM", "PAN", "LVL" };
-            for (size_t i = 0; i < primary_.cells.size() && i < 4; ++i)
+            static const char* labels[] = { "OCT", "SEM" };
+            for (size_t i = 0; i < primary_.cells.size() && i < 2; ++i)
                 if (auto* knob = dynamic_cast<KnobCell*> (primary_.cells[i].comp))
+                {
                     knob->setReadoutBar (true, labels[i]);
+                    knob->setIntegerStep (true);
+                }
             compactRow_ = true;
         }
 
@@ -1359,8 +1362,17 @@ namespace osui
             //  strip and the name row already follow.
             {
                 auto compact = r.removeFromTop (kCompactH);
-                if (compactRow_ && ! primary_.cells.empty())
-                    layoutRow (primary_, compact, kCompactH, (int) primary_.cells.size());
+                if (compactRow_ && primary_.cells.size() >= 2)
+                {
+                    //  Two bars, half a column each. OCT and SEM are the two
+                    //  parameters that are counted rather than swept, and a bar
+                    //  twice as wide is what makes a two-digit number readable -
+                    //  four bars 60px wide had room for the label or the value,
+                    //  not both.
+                    auto half = compact.getWidth() / 2;
+                    primary_.cells[0].comp->setBounds (compact.removeFromLeft (half).reduced (1, 0));
+                    primary_.cells[1].comp->setBounds (compact.reduced (1, 0));
+                }
                 r.removeFromTop (kTrainGap);
             }
 
@@ -1403,7 +1415,17 @@ namespace osui
             auto& group = currentGroup();
             auto* groupSpec = currentGroupSpec();
             const int wantedColumns = groupSpec != nullptr ? groupSpec->columns : 0;
-            const int secondaryRows = rowsNeeded (group, r.getWidth(), wantedColumns);
+            //  Two rows on an oscillator column, always: the selected group's
+            //  dials plus PAN and LEVEL (which left the stripe when OCT and SEM
+            //  took it over) share them as one grid. Letting the count follow the
+            //  group is what made the picture jump 49px every time a tab was
+            //  switched - WAVETABLE has three parameters, MORPH has five.
+            //
+            //  The filter keeps the derived count: it has no stripe, so its rows
+            //  are whatever its group asks for.
+            const int secondaryRows = compactRow_
+                                        ? 2
+                                        : rowsNeeded (group, r.getWidth(), wantedColumns);
 
             if (view_ != nullptr)
             {
@@ -1427,7 +1449,11 @@ namespace osui
                 // subtraction would hand the picture +4 and quietly make every
                 // wave box in the train taller than the ceiling that was chosen
                 // for it.
-                const int paid = secondaryRows > 0
+                //  The stripe already pays for the second dial row (kPictureMaxH
+                //  was measured against it), so an oscillator column has nothing
+                //  left to hand back. The filter still pays, the way it always
+                //  did, when its own row grows.
+                const int paid = (secondaryRows > 0 && ! compactRow_)
                                    ? juce::jmax (0, kTrainSecondaryH - kTrainSecondaryBaseH) : 0;
                 const int pictureH = juce::jmin (r.getHeight(), kPictureMaxH - paid);
 
@@ -1590,7 +1616,25 @@ namespace osui
             auto secondary = r.removeFromTop (secondaryRows * kTrainSecondaryH);
 
             if (secondaryRows > 0)
-                layoutRow (group, secondary, kTrainSecondaryH, wantedColumns);
+            {
+                //  One grid for both rows: the selected group's dials, then PAN
+                //  and LEVEL. Laid out together so a five-dial group (MORPH) and
+                //  the pair share the two rows instead of fighting for the same
+                //  cells - five plus two is seven, and four columns is two rows.
+                Row second;
+                second.cells = group.cells;
+                if (compactRow_)
+                    for (size_t i = 2; i < primary_.cells.size(); ++i)
+                        second.cells.push_back (primary_.cells[i]);
+
+                //  Four columns, not the width's own count: five cells across
+                //  239px would fit as five 48px dials, which is what this used
+                //  to do - and then the reserved second row stayed empty. Four
+                //  columns is two rows of roomier dials, which is the shape that
+                //  was asked for and the reason the picture gave up 53px.
+                layoutRow (second, secondary, kTrainSecondaryH,
+                           compactRow_ ? 4 : wantedColumns);
+            }
 
             // Vital brackets an oscillator's TRANSPOSE and TUNE under one
             // "PITCH" frame, which is how its pitch control reads as a single
@@ -2788,12 +2832,11 @@ namespace osui
         // in half; that cut is pre-existing at the page's bottom edge and this
         // change does not get to make it worse for a wave that has already
         // gained 30px from the bar alone.
-        // 131 -> 156: the first of the two dial rows left this column and became
-        // a 24px readout stripe under the name (kCompactH). The budget is fixed:
-        // the column is the page's 311 minus resized()'s 2px inset = 309, and
-        // 30 (name) + 24 + 4 (stripe) + 16 (strip band) + 4 + 22 (group) + 4 +
-        // 49 (the one dial row left) = 153, so the picture can have 156.
-        static constexpr int kPictureMaxH = 156;
+        // 103: the second dial row is back, and it is paid for out of the
+        // picture. 309 = 30 (name) + 24 + 4 (stripe) + 103 + 4 + 16 (strip band)
+        // + 4 + 22 (group) + 4 + 98 (two dial rows). It was 156 when there was
+        // one row; 49 of the 53 lost went to the row, 4 to the gap above it.
+        static constexpr int kPictureMaxH = 103;
 
         // Space around and between the group pills. Without it the row read as
         // one continuous bar rather than as separate buttons.
