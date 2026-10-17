@@ -6093,26 +6093,52 @@ namespace osui
         }
 
         // ---- the sample library ---------------------------------------------
-        //  Whatever folder the current sample came from. The page has no library
-        //  of its own the way the wavetables do, and inventing one would make
-        //  the arrows walk a folder nobody has ever put anything in. A sample
-        //  that arrived from the AI page or from a drop carries its own file, so
-        //  the folder is known; a fresh patch falls back to Samples\ under the
-        //  content tree, which is where the README tells a user to put one.
-        juce::File sampleDirectory() const
+        //  The samples on offer, in menu order: the four roots of sampleRoots()
+        //  in turn, each walked whole.  The page does have a library - the same
+        //  folders the wavetable strip groups on, plus the synth's own Samples -
+        //  and it is read where it lives rather than mirrored into the content
+        //  tree, so a sample Xfer ships tomorrow is in the menu then.
+        //
+        //  Built on demand rather than cached: the walk is ~1150 files over
+        //  three small directories, and a list that is one click stale is worse
+        //  than a walk that costs a few tens of milliseconds.
+        struct SampleHit
         {
-            auto* sample = proc_.engine().getSample();
-            if (sample != nullptr)
+            juce::File   file;
+            juce::String library;   // "Root" / "Serum1" / "Serum2" / "Vital"
+            juce::String rel;       // path inside that root, forward slashes
+        };
+
+        static constexpr const char* kSampleWildcard
+            = "*.wav;*.aiff;*.aif;*.flac;*.ogg;*.mp3";
+
+        static std::vector<SampleHit> scanSamples()
+        {
+            std::vector<SampleHit> out;
+
+            for (const auto& root : ErraSynthAudioProcessor::sampleRoots())
             {
-                const juce::File file (currentSamplePath());
-                if (file.getParentDirectory().isDirectory())
-                    return file.getParentDirectory();
+                juce::Array<juce::File> found;
+                root.dir.findChildFiles (found, juce::File::findFiles, true, kSampleWildcard);
+
+                std::vector<SampleHit> here;
+                here.reserve ((size_t) found.size());
+
+                for (const auto& f : found)
+                    here.push_back ({ f, root.name,
+                                      f.getRelativePathFrom (root.dir).replaceCharacter ('\\', '/') });
+
+                // Sorted inside the root, so the arrows visit one library at a
+                // time in the order its folders read, and the roots keep the
+                // order sampleRoots() put them in.
+                std::sort (here.begin(), here.end(),
+                           [] (const SampleHit& a, const SampleHit& b)
+                           { return a.rel.compareNatural (b.rel) < 0; });
+
+                out.insert (out.end(), here.begin(), here.end());
             }
 
-            // Content, not machine state: this used to point under AppData, so a
-            // user who backed up Documents\ErraSynth - the one folder the README
-            // tells them to back up - lost every sample they had recorded.
-            return ErraSynthAudioProcessor::erraSynthSamplesDir();
+            return out;
         }
 
         juce::String currentSamplePath() const
@@ -6120,15 +6146,6 @@ namespace osui
             auto* sample = proc_.engine().getSample();
             return sample != nullptr ? juce::String (sample->getLastBrowsedFile())
                                      : juce::String();
-        }
-
-        static juce::Array<juce::File> audioFilesIn (const juce::File& dir)
-        {
-            juce::Array<juce::File> files;
-            if (dir.isDirectory())
-                dir.findChildFiles (files, juce::File::findFiles, false,
-                                    "*.wav;*.aiff;*.aif;*.flac;*.ogg;*.mp3");
-            return files;
         }
 
         void loadSample (const juce::File& file)
@@ -6155,58 +6172,89 @@ namespace osui
 
         void stepSample (int direction)
         {
-            const auto files = audioFilesIn (sampleDirectory());
-            if (files.isEmpty())
+            const auto hits = scanSamples();
+            if (hits.empty())
                 return;
 
             const juce::String current = currentSamplePath();
             int index = -1;
-            for (int i = 0; i < files.size(); ++i)
-                if (files[i].getFullPathName() == current)
+            for (int i = 0; i < (int) hits.size(); ++i)
+                if (hits[(size_t) i].file.getFullPathName() == current)
                 {
                     index = i;
                     break;
                 }
 
-            // No match means the current sample did not come from this folder -
-            // a preset's own sample, or one whose file has since moved. Falling
-            // in at the end makes the first press of either arrow land on the
-            // folder's first or last entry rather than doing nothing.
+            // No match means the current sample came from none of the four
+            // folders - a preset's own sample, or one whose file has since
+            // moved. Falling in at the end makes the first press of either
+            // arrow land on the library's first or last entry rather than
+            // doing nothing.
             if (index < 0)
-                index = (direction > 0) ? 0 : files.size() - 1;
+                index = (direction > 0) ? 0 : (int) hits.size() - 1;
             else
-                index = (index + direction + files.size()) % files.size();
+                index = (index + direction + (int) hits.size()) % (int) hits.size();
 
-            loadSample (files[index]);
+            loadSample (hits[(size_t) index].file);
         }
 
         void browseSamples()
         {
-            const auto files = audioFilesIn (sampleDirectory());
-            if (files.isEmpty())
+            const auto hits = scanSamples();
+
+            juce::PopupMenu top;
+
+            //  Nothing to show is said out loud: an empty menu reads as a click
+            //  that missed, and the useful thing to know is which four folders
+            //  were looked in.
+            if (hits.empty())
+            {
+                top.addItem (-1, "no samples found", false, false);
+                showBarMenu (bar_, std::move (top), this, [] (SampleView&, int) {});
                 return;
+            }
 
             const juce::String current = currentSamplePath();
-            juce::PopupMenu menu;
-            for (int i = 0; i < files.size(); ++i)
+
+            //  One submenu per library, the shape the wavetable strip uses: the
+            //  library's own top-level folders are what a reader navigates by,
+            //  and 1152 names in one list read as a wall.
+            juce::StringArray order;
+            std::map<juce::String, juce::PopupMenu> groups;
+            juce::String currentGroup;
+
+            for (int i = 0; i < (int) hits.size(); ++i)
             {
+                const auto& h = hits[(size_t) i];
+
+                if (! order.contains (h.library))
+                    order.add (h.library);
+
+                auto& menu = groups[h.library];
                 // Column breaks keep a folder of a hundred one-shots from
                 // running off the bottom of the screen - the same shape the
                 // wavetable list uses.
-                if (i > 0 && i % kMenuColumnBreak == 0)
+                if (menu.getNumItems() > 0 && menu.getNumItems() % kMenuColumnBreak == 0)
                     menu.addColumnBreak();
-                menu.addItem (i + 1, files[i].getFileName(), true,
-                              files[i].getFullPathName() == current);
+
+                const bool isCurrent = h.file.getFullPathName() == current;
+                if (isCurrent)
+                    currentGroup = h.library;
+
+                // Item ids are the index + 1, which is how they were added
+                // above; the grouping is this bar's own contribution.
+                menu.addItem (i + 1, h.rel, true, isCurrent);
             }
 
-            // The list is flat here - a sample folder is not the tree the
-            // wavetable library is - so all this bar brings is the file list.
-            showBarMenu (bar_, std::move (menu), this,
-                         [files] (SampleView& v, int result)
+            for (const auto& name : order)
+                top.addSubMenu (name, groups[name], true, nullptr, name == currentGroup);
+
+            showBarMenu (bar_, std::move (top), this,
+                         [hits] (SampleView& v, int result)
                          {
                              const int index = result - 1;
-                             if (index < files.size())
-                                 v.loadSample (files[(size_t) index]);
+                             if (index >= 0 && index < (int) hits.size())
+                                 v.loadSample (hits[(size_t) index].file);
                          });
         }
 

@@ -1495,6 +1495,44 @@ std::vector<ErraSynthAudioProcessor::PresetRoot> ErraSynthAudioProcessor::preset
     return roots;
 }
 
+// Same shape as presetRoots(), one level down: presets are found where each
+// library keeps them, and so are the samples the oscillator can play.  Nothing
+// is copied into Documents/ErraSynth/Samples - that folder is the user's own,
+// not a mirror - which is also why the browser groups by these names rather
+// than by whatever folder a file happens to sit in.
+//
+// Three of the four are subfolders worth naming:
+//   * Serum 1 keeps its one-shots under Noises/ - the same folder its presets'
+//     noise oscillator reads, so a name found here is a name a preset can mean.
+//   * Serum 2 has a Samples/ of its own.  Its Multisamples/ (the slices a
+//     multisample set is cut into) and Impulses/ (reverb IRs) are deliberately
+//     not here: neither is a file a player picks out of a list, and 3977 slices
+//     would bury the 848 samples that are.
+//   * Vital ships its 22 under the factory pack, not at the root of the tree.
+std::vector<ErraSynthAudioProcessor::SampleRoot> ErraSynthAudioProcessor::sampleRoots()
+{
+    std::vector<SampleRoot> roots;
+
+    auto add = [&roots] (const juce::String& name, const juce::File& dir)
+    {
+        if (! dir.isDirectory())
+            return;                    // not installed, or a stale SETUP path
+
+        for (const auto& r : roots)
+            if (r.dir == dir)
+                return;                // two libraries pointed at one folder
+
+        roots.push_back ({ name, dir });
+    };
+
+    add ("Root",   erraSynthSamplesDir());
+    add ("Serum1", serumPresetsDir().getChildFile ("Noises"));
+    add ("Serum2", serum2PresetsDir().getChildFile ("Samples"));
+    add ("Vital",  vitalPresetsDir().getChildFile ("Factory").getChildFile ("Samples"));
+
+    return roots;
+}
+
 namespace
 {
     // The scan is cached because it is expensive and answered constantly: four

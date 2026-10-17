@@ -685,6 +685,24 @@ public:
     // folded into one.
     static std::vector<PresetRoot> presetRoots();
 
+    // One folder of samples the sample oscillator can browse, with the name the
+    // menu shows it under.  The same idea as PresetRoot and for the same reason:
+    // the external libraries are read where they live rather than copied into
+    // the content tree - Serum's is 1.4 GB and a copy would be stale the next
+    // time Xfer shipped anything.
+    struct SampleRoot
+    {
+        juce::String name;
+        juce::File   dir;
+    };
+
+    // Where the sample browser looks, in menu order: the synth's own Samples
+    // folder first, then the three libraries' sample folders.  A root whose
+    // folder is absent is left out, so a Vital install without the factory pack
+    // shows no Vital submenu rather than an empty one that claims the library
+    // holds nothing.
+    static std::vector<SampleRoot> sampleRoots();
+
     // The extensions a preset can have.  One list: it used to be written twice
     // (the scanner here, and the by-name loader, which needed the same four
     // strings to retry an extension) and that is how the two drift apart.
