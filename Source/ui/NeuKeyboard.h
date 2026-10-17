@@ -146,7 +146,7 @@ namespace osui
                 // withHorizontalScale returns a reference, and chaining it off a
                 // temporary is the kind of thing that compiles until the day it
                 // does not.
-                auto font = juce::Font (juce::FontOptions (fontHeight));
+                auto font = juce::Font (osui::uifont::font (fontHeight));
                 font.setHorizontalScale (0.8f);
                 g.setFont (font);
 

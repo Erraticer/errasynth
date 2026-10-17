@@ -1,0 +1,58 @@
+MiSans Latin — licence
+=======================
+
+The two files this text travels with:
+
+    MiSansLatin-Regular.ttf
+    MiSansLatin-Bold.ttf
+
+are MiSans Latin, version 4.007:
+
+    Copyright © 2020-2024 Beijing Xiaomi Mobile Software Co.,Ltd.
+    All Rights Reserved.
+    Designed by Beijing Xiaomi Mobile Software Co.,Ltd & Hanyi Fonts.
+
+They are **not** covered by ErraSynth's GPLv3 grant. Each font stays under
+Xiaomi's own terms, which are stated on the FAQ for the MiSans family:
+
+    https://hyperos.mi.com/font/faq          (read 2026-10-17)
+
+MiSans Latin is free for personal and commercial use, on any platform, in any
+commercial project. The conditions that matter to an application embedding it:
+
+1. **Embedding is allowed, attribution is required.**
+   "是否可以用作嵌入式字体？可以。但您应在软件中特别注明使用了 MiSans 字体。"
+   ("May it be used as an embedded font? Yes. However, you should specifically
+   note in the software that MiSans was used.")
+
+   ErraSynth does that in two places: the `typeface` line of the diagnostics
+   summary the plugin writes (Source/ui/Diagnostics.h), and NOTICE.md at the
+   repository root.
+
+2. **The font files may not be redistributed on their own.**
+   They may not be rented, sublicensed, lent, given away or sold as font
+   software, nor may copies be redistributed. This restriction explicitly does
+   not apply to works made with the font — an application that embeds it may be
+   distributed and sold freely.
+
+   ErraSynth compiles both files into the plugin binary (CMakeLists.txt, the
+   resources/fonts glob feeds juce_add_binary_data) and never writes a font file
+   to disk. They are not shipped as loose files in any release package; this
+   text is, because condition 1 asks for the notice to travel with the software.
+
+3. **The letterforms may not be altered.**
+   "您不得单独将 MiSans 字体或其组件进行外观上的更改。"
+   Weight and spacing may be adjusted; the shapes may not. ErraSynth ships the
+   files byte-identical to Xiaomi's release (md5 recorded in README.md next to
+   this file) and does not subset, rename or otherwise modify them.
+
+Why this file exists at all: the archive the fonts were downloaded in contains
+no licence document, and the font files carry none either — `name` table IDs 13
+(license) and 14 (license URL) are both empty, leaving only the copyright string
+in ID 0. This text is the record, transcribed from the FAQ above rather than
+from the files.
+
+One caveat worth knowing: at least one third-party font catalogue lists MiSans
+as "no embedded use" (嵌入式 ✗), which contradicts Xiaomi's own FAQ. The FAQ is
+the publisher speaking about its own font, so it governs; the contradiction is
+noted here so that nobody has to rediscover it.

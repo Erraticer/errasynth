@@ -248,7 +248,7 @@ namespace osui
                 g.setColour (selected_ ? (neuOn ? juce::Colours::white.withAlpha (0.96f)
                                                  : juce::Colours::black.withAlpha (0.85f))
                                        : osui::kBodyText.withAlpha (used ? 1.0f : 0.62f));
-                g.setFont (juce::FontOptions (osui::metrics::kFontCaption, selected_ ? juce::Font::bold : juce::Font::plain));
+                g.setFont (osui::uifont::font (osui::metrics::kFontCaption, ((int) (selected_ ? juce::Font::bold : juce::Font::plain) != 0)));
                 g.drawText (label_, getLocalBounds(), juce::Justification::centred, false);
 
                 // A source that is driving something keeps a hairline of its
@@ -331,7 +331,7 @@ namespace osui
                 }
 
                 g.setColour (osui::kBodyText.withAlpha (used ? 1.0f : 0.7f));
-                g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
+                g.setFont (osui::uifont::font (osui::metrics::kFontTiny, true));
                 auto text = getLocalBounds().withTrimmedLeft (neuOn ? 12 : 6);
                 if (knob_ != nullptr)
                     text = text.withTrimmedRight (32);

@@ -173,7 +173,7 @@ namespace osui
                     ? juce::String (curve_.slot).paddedLeft ('0', 2)
                     : juce::String ("--");
                 g.setColour (osui::kAccentMatrix.base.withAlpha (curve_.slot > 0 ? 0.95f : 0.45f));
-                g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
+                g.setFont (osui::uifont::font (osui::metrics::kFontTiny, true));
                 g.drawText ("MOD REMAP " + number, title, juce::Justification::centredLeft, false);
 
                 // What the engine is actually doing with the curve, in the

@@ -494,7 +494,7 @@ namespace osui
                     }
 
                     g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
-                    g.setFont (juce::FontOptions (osui::metrics::kFontTitle, juce::Font::bold));
+                    g.setFont (osui::uifont::font (osui::metrics::kFontTitle, true));
                     g.drawText (title_,
                                 header.withTrimmedLeft (titleIndent (23.0f))
                                       .withTrimmedRight (22).toNearestInt(),
@@ -537,7 +537,7 @@ namespace osui
                 }
 
                 g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
-                g.setFont (juce::FontOptions (osui::metrics::kFontTitle, juce::Font::bold));
+                g.setFont (osui::uifont::font (osui::metrics::kFontTitle, true));
                 g.drawText (title_, header.withTrimmedLeft (titleIndent (8.0f))
                                          .withTrimmedRight (22),
                             juce::Justification::centredLeft, false);

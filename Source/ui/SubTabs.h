@@ -91,7 +91,7 @@ namespace osui
 
                     g.setColour (selected ? osui::kHeadingText
                                           : osui::kBodyText.withAlpha (hot ? 0.95f : 0.62f));
-                    g.setFont (juce::FontOptions (osui::metrics::kFontCaption, selected ? juce::Font::bold : juce::Font::plain));
+                    g.setFont (osui::uifont::font (osui::metrics::kFontCaption, ((int) (selected ? juce::Font::bold : juce::Font::plain) != 0)));
                     g.drawText (tab.first, r.reduced (6, 0), juce::Justification::centred, false);
 
                     x += w;
@@ -123,7 +123,7 @@ namespace osui
 
                 g.setColour (selected ? osui::kHeadingText
                                       : osui::kBodyText.withAlpha (hot ? 0.95f : 0.62f));
-                g.setFont (juce::FontOptions (osui::metrics::kFontCaption, selected ? juce::Font::bold : juce::Font::plain));
+                g.setFont (osui::uifont::font (osui::metrics::kFontCaption, ((int) (selected ? juce::Font::bold : juce::Font::plain) != 0)));
                 g.drawText (tab.first, r.reduced (6, 0), juce::Justification::centred, false);
 
                 x += w;

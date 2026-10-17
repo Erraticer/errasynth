@@ -39,6 +39,7 @@
 
 #include "PluginProcessor.h"
 #include "UiSettings.h"
+#include "UiFont.h"
 
 #include "../ErraTrace.h"
 #include "erra_build_stamp.h"
@@ -297,6 +298,14 @@ namespace diagnostics
         s << "-- editor --" << juce::newLine;
         s << field ("ui scale", juce::String (UiSettings::get().uiScale(), 2));
         s << field ("theme", UiSettings::get().themeName());
+
+        //  MiSans's licence allows embedding only if the software says that it
+        //  does, and this line is where it says so - see NOTICE.md and
+        //  resources/fonts/MiSans-LICENSE.txt. It sits next to the theme because
+        //  both are "what this window looks like", which is the first thing to
+        //  rule out when a report says the interface looks wrong.
+        s << field ("typeface", juce::String (uifont::kFamily)
+                                  + " (c) 2020-2024 Beijing Xiaomi Mobile Software Co.,Ltd.");
 
         // getActiveEditor() walks a weak_ptr, which is not something to do from
         // the control port's socket thread - and that is exactly where this runs

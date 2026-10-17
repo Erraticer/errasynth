@@ -2649,7 +2649,7 @@ namespace osui
             g.fillEllipse (lamp);
 
             g.setColour (kHeadingText);
-            g.setFont (juce::FontOptions (osui::metrics::kFontEmphasis, juce::Font::bold));
+            g.setFont (osui::uifont::font (osui::metrics::kFontEmphasis, true));
             g.drawText ("ZONE MAP", band.withTrimmedLeft (kPad + 17),
                         juce::Justification::centredLeft, false);
 
@@ -2773,7 +2773,7 @@ namespace osui
             g.fillEllipse (lamp);
 
             g.setColour (kHeadingText);
-            g.setFont (juce::FontOptions (osui::metrics::kFontTitle, juce::Font::bold));
+            g.setFont (osui::uifont::font (osui::metrics::kFontTitle, true));
             g.drawText (title, strip.withTrimmedLeft (kPad + 14),
                         juce::Justification::centredLeft, false);
 

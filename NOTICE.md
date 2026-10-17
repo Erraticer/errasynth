@@ -74,19 +74,30 @@ licence text has to accompany them.
 
 ## 4. Fonts
 
-The five interface fonts are **not** covered by ErraSynth's GPLv3 grant; each
-stays under its own licence, and both licences require the text to travel with
-the font — including when the font is embedded in a binary, which is the case
-here (they are compiled in through `juce_add_binary_data`).
+The interface fonts are **not** covered by ErraSynth's GPLv3 grant; each stays
+under its own licence, and every licence requires the text to travel with the
+font — including when the font is embedded in a binary, which is the case here
+(they are compiled in through `juce_add_binary_data`).
 
 | File | Family | Licence | Text |
 |---|---|---|---|
+| `MiSansLatin-Regular.ttf`, `MiSansLatin-Bold.ttf` | MiSans Latin v4.007, © 2020–2024 Beijing Xiaomi Mobile Software Co.,Ltd. | **Xiaomi's own terms** — free for commercial use; embedding allowed **provided the software names MiSans**. Not OFL. | `resources/fonts/MiSans-LICENSE.txt` |
 | `DroidSansMono.ttf` | Droid Sans Mono Regular | **Apache License 2.0** | `resources/fonts/Apache-2.0.txt` |
 | `Lato-Light.ttf`, `Lato-Regular.ttf` | Lato (Reserved Font Name "Lato") | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
 | `Montserrat-Light.otf`, `Montserrat-Regular.ttf` | Montserrat | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
 
-Copyright notices, per-font licence strings and md5s are recorded in
-`resources/fonts/README.md`.
+**The attribution MiSans asks for** is carried in two places: the `typeface`
+line of the diagnostics summary the plugin itself writes
+(`Source/ui/Diagnostics.h`), and this file. The fonts are embedded only — no
+release package contains a loose font file.
+
+`Lato`, `Montserrat` and `Droid Sans Mono` are compiled in but no longer
+referenced: the interface draws entirely in MiSans Latin (see
+`Source/ui/UiFont.h`). They are kept because removing them is a packaging
+decision, not a code one.
+
+Copyright notices, per-font licence strings, md5s and the measured properties
+the code relies on are recorded in `resources/fonts/README.md`.
 
 ## 5. Preset-import parameter tables
 

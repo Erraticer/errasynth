@@ -348,9 +348,8 @@ namespace osui
                 //  fix is a lift and not a different colour.
                 g.setColour (captionMuted_ ? osui::kBody.withAlpha (0.85f)
                                            : accent_.base.withAlpha (0.9f));
-                g.setFont (juce::FontOptions (osui::metrics::kFontTiny,
-                                              captionMuted_ ? juce::Font::plain
-                                                            : juce::Font::bold));
+                g.setFont (osui::uifont::font (osui::metrics::kFontTiny, ((int) (captionMuted_ ? juce::Font::plain
+                                                            : juce::Font::bold) != 0)));
                 g.drawText (caption_, full.removeFromTop (kCaptionH).reduced (5.0f, 0.0f),
                             juce::Justification::centredLeft, false);
             }
@@ -2139,7 +2138,7 @@ namespace osui
 
                 g.setColour ((hot ? accent_.base : osui::kBody).withAlpha (hot ? 0.95f : 0.40f));
                 g.drawRect (body, hot ? 2.0f : 1.0f);
-                g.setFont (juce::FontOptions (hot ? 12.0f : 11.0f, juce::Font::bold));
+                g.setFont (osui::uifont::font (hot ? 12.0f : 11.0f, true));
                 g.drawText (z.label, body.toNearestInt(), juce::Justification::centred, false);
             }
         }
@@ -4232,7 +4231,7 @@ namespace osui
             // right - the second half of the sentence is the part the base class had
             // no room for.
             g.setColour (accent_.base.withAlpha (0.9f));
-            g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
+            g.setFont (osui::uifont::font (osui::metrics::kFontTiny, true));
             g.drawText (captionText(), captionArea_.reduced (5.0f, 0.0f).withTrimmedRight (kSwitchW),
                         juce::Justification::centredLeft, false);
 
@@ -8565,7 +8564,7 @@ namespace osui
                                              juce::jmin (r.getWidth() * 0.125f,
                                                          r.getHeight() * 0.20f));
             g.setColour (osui::kOffText.withAlpha (0.60f));
-            g.setFont (juce::FontOptions (size, juce::Font::bold));
+            g.setFont (osui::uifont::font (size, true));
             g.drawText ("BYPASSED", r, juce::Justification::centred, false);
         }
 
@@ -10300,7 +10299,7 @@ namespace osui
             // The band's name, top left, the way the shaper names its type - three
             // identical panels have to say which is which.
             g.setColour ((live ? accent_.tip : osui::kOffText).withAlpha (0.90f));
-            g.setFont (juce::FontOptions (osui::metrics::kFontTiny, juce::Font::bold));
+            g.setFont (osui::uifont::font (osui::metrics::kFontTiny, true));
             g.drawText (name, r.reduced (3.0f, 0.0f), juce::Justification::topLeft, false);
         }
 

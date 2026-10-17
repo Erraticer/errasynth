@@ -3,6 +3,7 @@
 #include <string>
 #include "ErraSynthLookAndFeel.h"
 #include "Theme.h"
+#include "UiFont.h"
 
 // ============================================================================
 //  Theme constants for the ErraSynth editor.
@@ -465,13 +466,17 @@ namespace osui
         return metrics::kFontDisplay;                       // 15.0 15.5 16.0
     }
 
+    //  Both return a Font rather than FontOptions now: the family comes from
+    //  osui::uifont (UiFont.h), and that only offers faces as Typeface::Ptr.
+    //  Every call site keeps working unchanged - Font is what they hand to
+    //  setFont() and what ValueBubble asks getStringWidthFloat() of.
     inline juce::Font labelFont (float size = metrics::kFontCaption)
     {
-        return juce::FontOptions (snapFontSize (size));     // plain, for captions
+        return uifont::font (snapFontSize (size), false);   // plain, for captions
     }
 
     inline juce::Font valueFont (float size = metrics::kFontTitle)
     {
-        return juce::FontOptions (snapFontSize (size), juce::Font::bold);  // for numbers
+        return uifont::font (snapFontSize (size), true);    // numbers, in the bold face
     }
 }

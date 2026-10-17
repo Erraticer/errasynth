@@ -864,12 +864,15 @@ private:
         // style bits: 1 = bold, 2 = italic. A run carries both because bold
         // and italic nest in markdown, and a style int is cheaper than the
         // struct it would replace.
-        static juce::FontOptions richFont (int style)
+        static juce::Font richFont (int style)
         {
             int flags = 0;
             if ((style & 1) != 0)  flags |= juce::Font::bold;
             if ((style & 2) != 0)  flags |= juce::Font::italic;
-            return juce::FontOptions (osui::metrics::kFontDisplay, flags);
+            // Only Regular and Bold are embedded, so an italic run renders
+            // upright - bold is the one markdown leans on, and it survives.
+            return osui::uifont::font (osui::metrics::kFontDisplay,
+                                       (flags & juce::Font::bold) != 0);
         }
 
         // The closing half of a doubled marker ("**"), as the position of the
@@ -1003,11 +1006,9 @@ private:
                                   //  See the note there for why the order cannot be the
                                   //  other way round.
                                   s.append (youChevron(),
-                                            juce::FontOptions (osui::metrics::kFontDisplay,
-                                                               juce::Font::bold));
+                                            osui::uifont::font (osui::metrics::kFontDisplay, true));
                                   s.append (text,
-                                            juce::FontOptions (osui::metrics::kFontDisplay,
-                                                               juce::Font::bold));
+                                            osui::uifont::font (osui::metrics::kFontDisplay, true));
                                   break;
                 // The one kind that carries the model's own markdown (see
                 // appendRich). The user's text is what they typed, verbatim;
@@ -1016,8 +1017,8 @@ private:
                 // asked to render is how unrequested emphasis appears.
                 case Kind::ai:    appendRich (s, text);                                        break;
                 case Kind::step:  appendStep (s);                                   break;
-                case Kind::note:  s.append (text, juce::FontOptions (osui::metrics::kFontEmphasis));       break;
-                case Kind::error: s.append (text, juce::FontOptions (osui::metrics::kFontEmphasis));       break;
+                case Kind::note:  s.append (text, osui::uifont::font (osui::metrics::kFontEmphasis));       break;
+                case Kind::error: s.append (text, osui::uifont::font (osui::metrics::kFontEmphasis));       break;
             }
             s.setColour (colourOf (kind, failed));
 
@@ -1111,9 +1112,9 @@ private:
                                 const juce::String& body, float width, bool failed)
         {
             juce::AttributedString a;
-            a.append (juce::String (label) + "   ", juce::FontOptions (osui::metrics::kFontCaption),
+            a.append (juce::String (label) + "   ", osui::uifont::font (osui::metrics::kFontCaption),
                       kBodyText.withAlpha (0.30f));
-            a.append (body.isEmpty() ? juce::String ("-") : body, juce::FontOptions (osui::metrics::kFontTitle),
+            a.append (body.isEmpty() ? juce::String ("-") : body, osui::uifont::font (osui::metrics::kFontTitle),
                       failed ? kDanger.withAlpha (0.85f) : kBodyText.withAlpha (0.50f));
             a.setLineSpacing (2.0f);
             tl.createLayout (a, juce::jmax (40.0f, width - (float) kCardIndent - 8.0f));
@@ -1129,16 +1130,16 @@ private:
             if (! isCard())
             {
                 s.append (juce::String::fromUTF8 ("\xC2\xB7 ") + text, // middle dot
-                          juce::FontOptions (osui::metrics::kFontTitle));
+                          osui::uifont::font (osui::metrics::kFontTitle));
                 return;
             }
 
-            s.append (toolName, juce::FontOptions (osui::metrics::kFontTitle),
+            s.append (toolName, osui::uifont::font (osui::metrics::kFontTitle),
                       failed ? kDanger.withAlpha (0.92f) : kBodyText.withAlpha (0.80f));
 
             if (millis >= 0)
                 s.append ("   " + juce::String (millis) + " ms",
-                          juce::FontOptions (osui::metrics::kFontCaption), kBodyText.withAlpha (0.34f));
+                          osui::uifont::font (osui::metrics::kFontCaption), kBodyText.withAlpha (0.34f));
 
             // Nothing to say and nothing happening: no arrow either. An arrow
             // with an empty brief on the other side of it is worse than the
@@ -1147,7 +1148,7 @@ private:
             if (running || toolBrief.isNotEmpty())
                 s.append (juce::String::fromUTF8 ("   \xE2\x86\x92   ")   // arrow
                               + (running ? juce::String ("running") : toolBrief),
-                          juce::FontOptions (osui::metrics::kFontTitle),
+                          osui::uifont::font (osui::metrics::kFontTitle),
                           failed ? kDanger
                                  : (running ? kAccentVoice.base.withAlpha (0.85f)
                                             : kBodyText.withAlpha (0.48f)));
@@ -1848,10 +1849,10 @@ private:
 
             juce::AttributedString s;
             s.append ("ErraSynth Agent",
-                      juce::FontOptions (osui::metrics::kFontDisplay, juce::Font::bold),
+                      osui::uifont::font (osui::metrics::kFontDisplay, true),
                       kHeadingText);
             s.append ("\nI can read and change any parameter, and wire the modulation matrix.",
-                      juce::FontOptions (osui::metrics::kFontTitle),
+                      osui::uifont::font (osui::metrics::kFontTitle),
                       kBodyText.withAlpha (0.62f));
             s.setJustification (juce::Justification::centred);
 

@@ -3,6 +3,7 @@
 #include <cmath>
 #include "ui/Theme.h"
 #include "ui/NeuStyle.h"
+#include "ui/UiFont.h"
 
 // ============================================================================
 //  ErraSynth panel styling.
@@ -278,7 +279,7 @@ public:
     juce::Label* createSliderTextBox (juce::Slider& slider) override
     {
         auto* label = juce::LookAndFeel_V4::createSliderTextBox (slider);
-        label->setFont (juce::FontOptions (10.5f, juce::Font::bold));
+        label->setFont (osui::uifont::font (10.5f, true));
         // Squeeze the text rather than letting it turn into an ellipsis; the
         // readout is the only place the exact value is visible.
         label->setMinimumHorizontalScale (0.62f);
@@ -294,7 +295,7 @@ public:
     juce::Label* createComboBoxTextBox (juce::ComboBox& box) override
     {
         auto* label = juce::LookAndFeel_V4::createComboBoxTextBox (box);
-        label->setFont (juce::FontOptions (10.0f));
+        label->setFont (osui::uifont::font (10.0f));
         label->setMinimumHorizontalScale (0.62f);
         return label;
     }
@@ -321,12 +322,12 @@ public:
         label.setBounds (3, 1,
                          juce::jmax (14, box.getWidth() - 3 - kArrowW),
                          box.getHeight() - 2);
-        label.setFont (juce::FontOptions (10.0f));
+        label.setFont (osui::uifont::font (10.0f));
     }
 
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override
     {
-        return juce::FontOptions (juce::jmin (12.5f, (float) buttonHeight * 0.52f), juce::Font::bold);
+        return osui::uifont::font (juce::jmin (12.5f, (float) buttonHeight * 0.52f), true);
     }
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& button,
@@ -433,7 +434,7 @@ public:
 
     juce::Font getTabButtonFont (juce::TabBarButton&, float height) override
     {
-        return juce::FontOptions (juce::jmin (11.5f, height * 0.52f), juce::Font::bold);
+        return osui::uifont::font (juce::jmin (11.5f, height * 0.52f), true);
     }
 
     int getTabButtonBestWidth (juce::TabBarButton&, int tabDepth) override

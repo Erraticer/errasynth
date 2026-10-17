@@ -1,18 +1,55 @@
 # resources/fonts
 
-The five fonts the ErraSynth interface draws with. They are **not** covered by
-ErraSynth's GPLv3 grant — each stays under its own licence, and the two OFL
-families require their licence text to travel with them.
+The fonts in this directory are **not** covered by ErraSynth's GPLv3 grant —
+each stays under its own licence, and the two OFL families require their licence
+text to travel with them.
+
+**Which of them the interface actually draws with (2026-10-17).** Only the two
+MiSans Latin faces. Everything on screen goes through `osui::uifont::font()` in
+`Source/ui/UiFont.h`, and that is the one place the family is chosen. The other
+five were compiled in when this fork was made and were never referenced by any
+code — they still are, and still cost about 737 KB. Removing them is a separate
+decision, because their licence texts are part of what `pack-release.sh` copies.
 
 ## What is here
 
 | file | family / style | licence | copyright |
 |---|---|---|---|
+| `MiSansLatin-Regular.ttf` | MiSans Latin Regular, v4.007 | **Xiaomi's own terms** — free commercial use, embedding allowed with attribution; **not OFL**. See `MiSans-LICENSE.txt` | © 2020–2024 Beijing Xiaomi Mobile Software Co.,Ltd. |
+| `MiSansLatin-Bold.ttf` | MiSans Latin Bold, v4.007 | same as above | same as above |
 | `DroidSansMono.ttf` | Droid Sans Mono Regular, v1.00 build 113 | **Apache License 2.0** | Digitized data © 2007 Google Corporation; font engineered by Ascender Corporation |
 | `Lato-Light.ttf` | Lato Light, v1.104 | **SIL Open Font License 1.1** | © 2010–2011 tyPoland Łukasz Dziedzic, with Reserved Font Name "Lato" |
 | `Lato-Regular.ttf` | Lato Regular, v1.104 | **SIL Open Font License 1.1** | © 2010–2011 tyPoland Łukasz Dziedzic, with Reserved Font Name "Lato" |
 | `Montserrat-Light.otf` | Montserrat Light, v7.200 | **SIL Open Font License 1.1** | © 2011 The Montserrat Project Authors (Julieta Ulanovsky) |
 | `Montserrat-Regular.ttf` | Montserrat Regular, v7.200 | **SIL Open Font License 1.1** | © 2011 The Montserrat Project Authors (Julieta Ulanovsky) |
+
+## MiSans Latin — where it came from and what it covers
+
+Supplied by the project owner as `MiSans_Latin.zip` (Xiaomi's Latin-only subset,
+not the full MiSans). The two files here are byte-identical to the `ttf/` copies
+in that archive:
+
+```
+4bb39cf6123f77f45dc4dfd68c5d4f87  MiSansLatin-Regular.ttf
+7cff5597a95c49397e572ce0357c620c  MiSansLatin-Bold.ttf
+```
+
+Two properties of this family that the code depends on, both measured rather
+than assumed:
+
+- **It uses its own weight scale.** Regular is `usWeightClass` 330 and Bold is
+  630, where OpenType expects 400 and 700. JUCE asked for "MiSans Latin" + the
+  bold flag looks for 700 and will not find it, which is why `UiFont.h` holds
+  the two faces as `Typeface::Ptr` and hands them over directly.
+- **It is Latin-only.** Zero CJK glyphs, so Chinese text falls through to
+  `setPreferredFallbackFamilies()` and then the platform. It does carry the
+  symbols the interface needs: `µ ° ‰ × ÷ → ≈ ± Ω π ∞ √`, plus 251 of the 400
+  Latin Extended-A/B code points.
+
+At 10 px, `LOW LOWER THRESHOLD` measures 125 px against Arial's 128 px, so the
+swap does not re-flow the caption grid; its line height is 1.326 against Arial's
+1.117, which is why vertical centring was checked separately.
+
 
 ## How the licences were established
 
