@@ -2929,17 +2929,24 @@ namespace osui
 
         // Which member of a family a tab is. A number, because eight tabs across
         // 340px have no room for the family's name eight times over and the block
-        // already says it once; but "ALL" for the bare global random source, which
-        // is one of the five random sources without being one of the four.
+        // already says it once; but "TRIG" for the bare global random source,
+        // which is one of the five random sources without being one of the four.
         //
-        // The number comes from the source's own name and not from its position in
-        // the list. Counting positions instead is how the random family came to be
-        // labelled "ALL 2 3 4 5": the global source takes slot one, so random_1 is
-        // the second member and got called 2.
+        //  It used to say "ALL", and that was a lie a reader had no way to see
+        //  through: "ALL" next to "1 2 3 4" reads as "show every random", when
+        //  the source behind it is one value drawn per note and held for that
+        //  note's whole length (TriggerRandom - no rate, no style). Renamed
+        //  2026-10-17; the tab also moved to the END of the row (see
+        //  rebuildChips), because it is the one that is not an LFO.
+        //
+        //  The number comes from the source's own name and not from its position
+        //  in the list. Counting positions instead is how the random family came
+        //  to be labelled "ALL 2 3 4 5": the global source took slot one, so
+        //  random_1 was the second member and got called 2.
         juce::String tabLabel (const std::string& source, int position)
         {
             if (source == "random")
-                return "ALL";
+                return "TRIG";
 
             const int index = sourceIndex (source);
             return index > 0 ? juce::String (index) : juce::String (position + 1);
@@ -3012,6 +3019,12 @@ namespace osui
         {
             const std::string& source = family_.members[(size_t) i];
             auto* tab = new MemberTab (source, tabLabel (source, i), family_.colour);
+
+            //  The one tab in this row that is not an LFO says so, because its
+            //  label cannot: three letters beside four numbers can only hint.
+            if (source == "random")
+                tab->setTooltip ("Trigger random - one value drawn per note, "
+                                 "held for that note's whole length (no rate, no style)");
 
             tab->onPick = [this] (const std::string& picked)
             {
@@ -3587,6 +3600,16 @@ namespace osui
 
             family->members.push_back (name);
         }
+
+        //  The bare "random" is the fifth source and it is not an LFO: one value
+        //  drawn per note, held for that note's whole length, with no rate and no
+        //  style to name. Alphabetical order puts it in front of random_1, which
+        //  is how the row came to read "ALL 1 2 3 4" - one odd one out leading
+        //  four of a kind. It goes last instead: 1 2 3 4 TRIG.
+        for (auto& family : found)
+            if (family.title == "RND")
+                std::stable_partition (family.members.begin(), family.members.end(),
+                                       [] (const juce::String& n) { return n != "random"; });
 
         auto ordered = [&found] (const char* const* order, int count)
         {
