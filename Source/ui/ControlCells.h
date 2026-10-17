@@ -300,6 +300,13 @@ namespace osui
                 setMouseCursor (on ? juce::MouseCursor::UpDownResizeCursor
                                    : juce::MouseCursor::NormalCursor);
                 resized();
+
+                //  The dial hides, not only stops painting. A visible child keeps
+                //  its own hover bubble alive - that is where "PHS 272.6" came
+                //  from while the bar under it already said 273 - and it would
+                //  also keep swallowing clicks meant for the bar.
+                knob_.setVisible (! on);
+                knob_.setInterceptsMouseClicks (! on, false);
             }
 
             //  Whole numbers by default. Every parameter that gets a readout bar
@@ -760,8 +767,16 @@ namespace osui
         // the same bubble twice on the way past.
         void updateReadoutBubble()
         {
-            if (! floatingReadout_)
+            //  A readout bar already prints its number, and the bubble that
+            //  repeats it hangs directly over the modulation band - the only
+            //  thing on that stripe worth reading. No bubble in bar mode.
+            if (! floatingReadout_ || compact_)
+            {
+                if (auto* bubble = findValueBubble (*this))
+                    bubble->hideFor (caption_);
+                readoutUp_ = false;
                 return;
+            }
 
             auto* bubble = findValueBubble (*this);
             if (bubble == nullptr)
