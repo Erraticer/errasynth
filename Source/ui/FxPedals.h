@@ -1127,8 +1127,20 @@ namespace fxpedals
 
         void applyNameColour()
         {
+            //  The name is the largest type on the page and the thing a chain is
+            //  read across, so it has to be legible in *both* states - and the
+            //  default preset has all ten effects off, which makes the off state
+            //  the one the page is actually seen in.
+            //
+            //  It was 0.45 of kBodyText, which lands on #a2aab6 over the plate's
+            //  #e2e7ef: 1.89:1, measured off the shipped build. That is under
+            //  even the 3:1 a *large* text is allowed, so the ten names read as
+            //  grey smudges - and since the plate is also what says "off", the
+            //  page's headline information was the least legible thing on it.
+            //  0.75 lands on 3.2:1: still clearly quieter than an effect that is
+            //  on (kHeadingText, 7.4:1), but a name you can read.
             name_.setColour (juce::Label::textColourId,
-                             on_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.45f));
+                             on_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.75f));
         }
 
         FxPedal (ErraSynthAudioProcessor& p, const fxpedals::PedalSpec& spec)
@@ -1337,14 +1349,19 @@ namespace fxpedals
             if (neu::on())
             {
                 const auto card = getLocalBounds().toFloat().reduced (2.0f);
-                neu::raised (g, card, 6.0f, osui::kWidgetBg, selected_ ? 1.05f : 0.8f);
+                //  Ten cards at 0.8 shade with six layers while the selected
+                //  one gets seven - a difference of one layer is not a
+                //  difference you can see. At 1.0/1.15 the strip has one
+                //  consistent depth and selection is a step above it, which is
+                //  what the neu language uses instead of a border.
+                neu::raised (g, card, 6.0f, osui::kWidgetBg, selected_ ? 1.15f : 1.0f);
 
                 // The well the picture and the mix bar sit in. The recess is the
                 // whole reason ten boxes read as a board of pedals rather than as
                 // a table, so it is the one part of this card that has to stay a
                 // recess - pressed into the face rather than drawn on it.
                 if (! body_.isEmpty())
-                    neu::inset (g, body_.toFloat(), 4.0f, osui::kPageBg, 0.65f);
+                    neu::inset (g, body_.toFloat(), 4.0f, osui::kPageBg, 0.85f);
 
                 // The name plate, which is also the pedal's state readout.
                 if (! plate_.isEmpty())
@@ -1372,8 +1389,15 @@ namespace fxpedals
                 return;
             }
 
+            //  A card has to sit *above* the page. Measured off the shipped
+            //  build: kWidgetBg is #e8ecf4 and the page behind it is #e0e6ef,
+            //  which is 1.06:1 - ten cards at that step read as one field of
+            //  colour rather than as ten objects on a board. Lifting the face
+            //  toward white is the cheapest separator there is, and it is the
+            //  only one this style allows: flat draws no borders it did not
+            //  already draw, so depth has to come from value.
             auto full = getLocalBounds().toFloat().reduced (0.5f);
-            g.setColour (osui::kWidgetBg);
+            g.setColour (osui::kWidgetBg.brighter (0.80f));
             g.fillRoundedRectangle (full, 6.0f);
 
             if (selected_)
@@ -1395,6 +1419,16 @@ namespace fxpedals
                 g.fillRoundedRectangle (well, 4.0f);
                 g.setColour (osui::kBody.withAlpha (0.28f));
                 g.drawRoundedRectangle (well, 4.0f, 1.0f);
+
+                //  The pressed edge has to be *drawn*, not left to the fill.
+                //  Most of this rectangle is covered by the picture and the mix
+                //  bar, both of which paint their own backgrounds - so the
+                //  darker fill above survives only as a 6px sliver between
+                //  them, and the face reads flush with the card. A ring just
+                //  outside the boundary is the one part no child can cover,
+                //  and it is what makes the well a recess at a glance.
+                g.setColour (osui::kPageBg.darker (0.18f));
+                g.drawRoundedRectangle (well.expanded (1.0f), 5.0f, 1.5f);
             }
 
             // The name plate, which is now also the pedal's state readout -
@@ -1565,6 +1599,17 @@ namespace fxpedals
             else if (isChoice (*d))
             {
                 auto* c = new ChoiceCell (proc_, name, spec_.accent.base);
+                //  A dropdown's caption sits above its box on a page, where a
+                //  tall row reads the line as a header - but the band is a
+                //  *row* of peers, and its neighbours are knobs, whose caption
+                //  is under the dial. Two directions in one row read as a
+                //  mistake: "ENABLED BANDS" floats over its box while "ATTACK"
+                //  sits under its dial, so the one cell that is a header looks
+                //  like it belongs to a different grid. Compact puts this
+                //  caption on the same edge as everybody else's, and it costs
+                //  nothing else - a choice cell has no dial to lose, which is
+                //  the only thing compact changes on a knob.
+                c->setCompact (true);
                 cell.comp = c;
                 cell.sync = c;
                 cells_.add (c);
@@ -1943,38 +1988,41 @@ namespace fxpedals
             }
 
             // The same accent bar the pedal draws, so the band reads as that
-            // pedal's panel rather than as a page-level thing.
+            // pedal's panel rather than as a page-level thing. The wash behind
+            // it is what makes the plate an identity column rather than an
+            // empty gutter now that the name reads across instead of down: at
+            // 10% the accent cannot be mistaken for a control, but the band's
+            // owner is legible from the far end of the page.
+            g.setColour (accent_.withAlpha (0.10f));
+            g.fillRoundedRectangle (plate_.toFloat(), 3.0f);
             g.setColour (accent_.withAlpha (0.9f));
             g.fillRoundedRectangle (plate_.toFloat().withWidth (3.0f), 1.5f);
 
             g.setColour (osui::kHeadingText);
             // A step up from the 11px this used to be, to sit under the 16px
-            // plates on the cards rather than beside them - and still a step
-            // below, because this plate is the band's label, not the pedal's
-            // name. The pitch is the font plus 2, which is what the tallest
-            // name here ("SHIFT", 5 characters) needs to fit its 125px column:
-            // 5 x 15 = 75.
-            g.setFont (osui::labelFont (13.0f));
+            // plates on the cards rather than beside them.
+            g.setFont (osui::labelFont (11.0f));
 
-            // One character per line, down the plate. The plate is 44 wide and
-            // the names are four or five characters, so no horizontal label
-            // fits; letting drawText wrap gets the same picture by accident,
-            // but it breaks at spaces and after a '.', which puts F.FX on two
-            // lines of two. Stating the stack means the name cannot change the
-            // shape of the plate.
-            const juce::String heading (title_);
             constexpr int kLinePitch = 15;
-            const int top = plate_.getCentreY() - (heading.length() * kLinePitch) / 2;
-            for (int i = 0; i < heading.length(); ++i)
-                g.drawText (juce::String::charToString (heading[i]),
-                            plate_.getX(), top + i * kLinePitch,
-                            plate_.getWidth(), kLinePitch,
-                            juce::Justification::centred, false);
 
-            g.setColour (osui::kBody.withAlpha (0.28f));
+            //  The name reads across, at the top of the plate, over the pedal's
+            //  own accent - the band is that pedal's panel, and a column of
+            //  loose capitals ("C O M P") is a word the eye has to assemble.
+            //  11px is what five capitals ("SHIFT") need to fit the 40 inside
+            //  the plate, which is the longest title here.
+            g.drawText (title_, plate_.reduced (2, 0).removeFromTop (kLinePitch),
+                        juce::Justification::centred, false);
+
+            //  Two pixels, not one. A group seam at 1px and 0.28 alpha is a
+            //  suggestion; the eleven-column pedals (COMP is 2 + 3 + 3 + 3)
+            //  need the eye to see where LOW ends and MID begins without
+            //  reading "LOW" off every caption. The band has no vertical room
+            //  for a group title - 2 x 60 + 4 = 124 of its 125 - so the seam is
+            //  the only structure it can afford, and it has to carry it.
+            g.setColour (osui::kBody.withAlpha (0.34f));
             for (int x : seams_)
                 g.fillRect ((float) x, (float) plate_.getY() + 14.0f,
-                            1.0f, (float) getHeight() - 22.0f);
+                            2.0f, (float) getHeight() - 22.0f);
 
             // neu has no borders: the band is raised off the page instead.
             if (! neu::on())

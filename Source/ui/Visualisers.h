@@ -8668,12 +8668,34 @@ namespace osui
         //  regression; the copy it needs is kept in FxShiftView::drawPlot.
         inline void drawBypassed (juce::Graphics& g, juce::Rectangle<float> r)
         {
-            const float size = juce::jlimit (9.0f, 15.0f,
-                                             juce::jmin (r.getWidth() * 0.125f,
-                                                         r.getHeight() * 0.20f));
-            g.setColour (osui::kOffText.withAlpha (0.60f));
+            //  A chip in the corner, not a word across the middle.
+            //
+            //  The picture answers "what does this effect do"; the word answers
+            //  "is it on". Printed across the middle it answered the second
+            //  question by spending the pixels of the first - and the default
+            //  preset has all ten effects off, so the FX page opened on ten
+            //  watermarks and read as a wall of the word BYPASSED rather than
+            //  as a board of pedals. Corner-sized, it still says which state
+            //  the picture is in, and the shape survives.
+            //
+            //  Guarded rather than clamped: on a rect too small to hold the
+            //  chip (SHIFT's plot is 11px wide once its readout column is
+            //  taken off) the right answer is nothing - the card's lamp and
+            //  name plate already carry the state.
+            const float size = 9.0f;
+            const float w = size * 4.8f;
+            const float h = size + 5.0f;
+            const auto chip = juce::Rectangle<float> (w, h)
+                                  .withPosition (r.getRight() - w - 2.0f, r.getY() + 2.0f);
+
+            if (chip.getWidth() > r.getWidth() * 0.55f || chip.getHeight() > r.getHeight() * 0.5f)
+                return;
+
+            g.setColour (osui::kOffText.withAlpha (0.12f));
+            g.fillRoundedRectangle (chip, h * 0.5f);
+            g.setColour (osui::kOffText.withAlpha (0.80f));
             g.setFont (osui::uifont::font (size, true));
-            g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+            g.drawText ("BYPASS", chip, juce::Justification::centred, false);
         }
 
         inline float liveValue (ErraSynthAudioProcessor& proc, const std::string& gatePrefix,
