@@ -2393,7 +2393,7 @@ spread / order / minute / smooth）还散在十多个**本来放得下**的 capt
 | `SampleZoneOverlay.h:1884` | 12.0 bold | `ZONE MAP` 带标题 |
 | `SampleZoneOverlay.h:1978` | 11.5 bold | strip 标题 |
 | `RemapCurvePanel.h:176` | 9.5 bold | `MOD REMAP n` 标题 |
-| `ParamPanel.h:483` / `:519` | 11.5 bold | 面板标题（neu / flat 两条路径）|
+| `ParamPanel.h:497` / `:540` | 11.5 bold | 面板标题（neu / flat 两条路径）|
 | `ModuleTrain.h:1560` | 8.0 bold | 括号 caption（如 `PITCH`）|
 | `ModDock.h:251` | 10.0（选中加粗）| dock 源 chip 名 |
 | `ModDock.h:334` | 9.5 bold | dock 块标题 |
@@ -3678,3 +3678,54 @@ pid），会重新发现实例，而**宿主（FL）里加载的插件同样注�
 
 波形多出 24px 是**拿回**、不是新加；但键盘上方那排右上角的动作（重置 / 导出）换了位置，
 erra 要重新熟悉一次。
+
+---
+
+## 2026-10-17 SAMPLE 面板头上两个圆点合成一个
+
+### 问题：同一个问题被回答了两遍
+
+`SAMPLE` 面板的 header 上有两颗点。左边一颗是 `ParamPanel::paint()` 里**纯画的**装饰灯
+（7px，`accent_.base.withAlpha(moduleOn_ ? 1 : 0.32)`）；右边一颗是**真的** `ControlSwitch`，
+由 `resized()` 摆到 `header.getRight() - 4 - d/2`。两颗都表示 `sample_on` 一个状态，
+而且**只有右边那颗能按** —— 画在最容易看见的位置的那颗，恰恰是死的。
+
+### 改法：让活的那颗去坐死的那颗的位置
+
+- `resized()`：`onSwitch_` 从右端搬到 `header.getX() + kSwitchCentreX`（新常量 **15**，
+  即旧灯圆心：面板内缩 10 + 7px 圆的一半 + 1.5px 底板内缩）。尺寸仍
+  `jmin(header.getHeight() - 6, 15)`，不缩水，可点性不变。
+- `paint()`（neu 分支）：装饰灯只在 **`onSwitch_ == nullptr`** 时画。没有开关的面板保持原样。
+- `paint()`（flat 分支）：同一位置的 3px accent 竖条同理，有开关就不画。
+- 新 `titleIndent(float withoutSwitch)`：无开关时仍是 23（neu）/ 8（flat）；有开关时统一 **26**，
+  让开 `paintLamp` 点亮时画在圆外 2.5px 的那圈光环。
+
+**影响面**：全仓库只有 SAMPLE 面板传了 `onParam`（`ErraSynthEditor.cpp:4311` 的
+`"sample_on"`）；`ParamPage::addPanel` 的其余 6 个调用、dock 的 `addTier`、以及
+`addModule`（未被调用的预留口）都不传 ⇒ 其他页面的标题与灯**一个像素都没动**。
+
+### 验证：`tools/_zt_out/_onlamp_probe.py` 三项全 PASS
+
+| 项 | 读数 |
+|---|---|
+| 画的是开关而不是装饰灯 | 圆心 **`(206,214,226)`** = `kArcUnselect`；旧灯是 `(181,205,245)` = 0.32 alpha accent |
+| 按下去真的翻状态 | 点到 client `(33,153)`，控制口 `sample_on` **0.000 → 1.000** |
+| 灯回报新状态 | 圆心变成 **`(76,141,246)`** = accent + 外光环 |
+| 右端不再有第二颗 | `_dot1.png` 右端 header 带内非背景像素 **0** |
+
+### 这个探针踩的四个坑（都有长期价值）
+
+1. **DPI 虚拟化**。Python 进程不声明 DPI 感知时，`GetWindowRect` 返回 **1062x729**（150% 下的
+   逻辑值），而 `ClientToScreen` / `PostMessage` / 屏幕抓图讲的是物理像素 ⇒ 搜索框和截图
+   落在窗口的不同部位。**必须先 `SetProcessDpiAwareness(2)`**，之后 `GetWindowRect` 回到
+   1593x1093，和 `shoot-editor.py` 拍出来的完全一致。
+2. **`DwmGetWindowAttribute` 在本进程里返回 0x0**，于是 DIB 是空的，报出来是 Pillow 的
+   `tile cannot extend outside image` —— 那条错误指向编码器，真凶却是窗口矩形。
+   `GetWindowRect` 能答，所以捕获改走它。
+3. **`ImageGrab` 抓的是屏幕，不是窗口**。窗口在后台时抓到的是盖在它上面的编辑器。
+   要窗口自己画到内存 DC 就用 `PrintWindow(hwnd, memDC, PW_RENDERFULLCONTENT)`，
+   与前台/遮挡/最小化无关。
+4. **别用 bbox 中心当圆心**。那颗圆周围有零散的同色像素，bbox 中心落到 `(37,152)`，
+   距真圆心 `(33,153)` 边缘 8.3px —— **在 15px 靶子之外**，于是"颜色全对、点击全不生效"。
+   改用匹配点的**中位数**。这一条和"用整体统计量代理局部量"是同一类错误。
+
