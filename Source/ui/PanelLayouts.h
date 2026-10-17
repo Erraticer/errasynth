@@ -29,6 +29,24 @@ namespace osui
         juce::String title;                 // caption above the row; may be empty
         std::vector<std::string> params;
         int columns = 0;                    // 0 = let the panel pick
+
+        // ---- a group that only exists for some engine model ----------------
+        //  Same rule as SecondarySpec's gate below, one level up: that one
+        //  hides a row of knobs inside a column, this one hides a whole group
+        //  of the FX band. `gateParam` is a FULL control name - the band has
+        //  no prefix to stamp - and the group is drawn only while that
+        //  control's value is one of `gateValues`. Empty means "always", which
+        //  is every group but one.
+        //
+        //  The case it exists for is FILTER FX's FORMANT five. `filter_fx` is
+        //  one FilterModule with eight models, and the engine enables the
+        //  formant branch for exactly one of them (FilterModule::setModel:
+        //  "formant_filter_->enable (new_model == kFormant)"). Under the other
+        //  seven those five controls are read by nothing, so a band that always
+        //  draws them is offering dead knobs - and paying for them out of the
+        //  picture, one column at a time.
+        std::string gateParam;
+        std::vector<int> gateValues;
     };
 
     using Layout = std::vector<GroupSpec>;
@@ -337,20 +355,31 @@ namespace osui
     // effect belongs with the effects, and the train it left is four columns
     // that can breathe.
     //
-    // Two groups, not three. The column's third row (BLEND) was the same
-    // parameter the TYPE group's blend_transpose reads from, and the pedal card
-    // draws a wide grid rather than one fixed row, so the group split that made
-    // sense at 132px does not have to be carried over.
+    // The band's grid is ceil (n / 2) columns per group (FxPedals' columnsFor),
+    // so the group split is a width budget: every group costs a column it does
+    // not fill, and a column of the band is 96px out of the picture.
+    //
+    // DRIVE therefore sits in TONE and not in a group of its own. A one-cell
+    // OUTPUT group bought a whole column to draw a single knob, and vital keeps
+    // keytrack, drive and mix in one row anyway (filter_section.cpp:354) - the
+    // same reasoning that moved KEYTRACK out of the FORMANT row in the column.
+    //
+    // FORMANT is gated because it belongs to one of the eight filter models;
+    // see GroupSpec's gate. Under the other seven the band is TYPE + TONE, four
+    // columns of two, and the picture gets 586 of the band's 988 instead of
+    // 286 - because the four knobs that left were the ones crowding it.
     inline Layout filterFxLayout()
     {
         return {
             { "TYPE", { "filter_fx_style", "filter_fx_model",
                         "filter_fx_blend", "filter_fx_blend_transpose" }, 2 },
             { "TONE", { "filter_fx_cutoff", "filter_fx_resonance",
-                        "filter_fx_keytrack", "filter_fx_formant_x",
-                        "filter_fx_formant_y", "filter_fx_formant_transpose",
-                        "filter_fx_formant_resonance", "filter_fx_formant_spread" }, 4 },
-            { "OUTPUT", { "filter_fx_drive" }, 1 },
+                        "filter_fx_keytrack", "filter_fx_drive" }, 4 },
+            { "FORMANT", { "filter_fx_formant_x", "filter_fx_formant_y",
+                           "filter_fx_formant_transpose",
+                           "filter_fx_formant_resonance",
+                           "filter_fx_formant_spread" },
+              0, "filter_fx_model", { vital::constants::kFormant } },
         };
     }
 

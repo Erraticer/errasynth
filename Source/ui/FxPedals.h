@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <memory>
@@ -283,6 +284,13 @@ namespace fxpedals
         //  and it was saying LOW five times under one heading.
         std::string param;
         std::function<void (const juce::String&)> setCaption;
+        //  Empty on every cell that is always in the band. Set on the cells of
+        //  a gated Layout group (GroupSpec::gateParam), and then the band asks
+        //  it on every tick and takes the cell out while it answers false. A
+        //  predicate rather than a value because the answer is the *engine's*
+        //  at the moment of asking: a preset load, an import or the control
+        //  port can change the model with no click on the chip at all.
+        std::function<bool()> visible;
     };
 
     // ---- the LED ------------------------------------------------------------
@@ -1363,7 +1371,7 @@ namespace fxpedals
                 const auto layout = spec.layout();
                 for (int gi = 0; gi < (int) layout.size(); ++gi)
                     for (const auto& name : layout[(size_t) gi].params)
-                        buildCell (name, fullCells_, gi);
+                        buildCell (name, fullCells_, gi, layout[(size_t) gi]);
             }
 
             // The picture, on the pedals that have one, built twice: once for
@@ -1426,7 +1434,7 @@ namespace fxpedals
             std::vector<DetailCell> out;
             out.reserve (fullCells_.size());
             for (const auto& c : fullCells_)
-                out.push_back ({ c.comp, c.group, c.param, c.setCaption });
+                out.push_back ({ c.comp, c.group, c.param, c.setCaption, c.visible });
             return out;
         }
 
@@ -1713,6 +1721,9 @@ namespace fxpedals
             // drop a group's repeating word once the group has a header.
             std::string param;
             std::function<void (const juce::String&)> setCaption;
+            // ...and the gate of the Layout group it came from, if that group
+            // has one. See DetailCell::visible.
+            std::function<bool()> visible;
         };
 
         // ---- the pedal's own vertical budget ---------------------------------
@@ -1768,7 +1779,8 @@ namespace fxpedals
             addAndMakeVisible (c);
         }
 
-        void buildCell (const std::string& name, std::vector<Cell>& into, int group)
+        void buildCell (const std::string& name, std::vector<Cell>& into, int group,
+                        const GroupSpec& groupSpec)
         {
             if (! hasEngineControl (proc_, name))
                 return;
@@ -1779,6 +1791,25 @@ namespace fxpedals
             Cell cell;
             cell.group = group;
             cell.param = name;
+
+            //  The group's gate, if it has one, becomes this cell's gate: a
+            //  group is shown or hidden whole (GroupSpec::gateParam), and the
+            //  band cannot ask the Layout - it holds cells, not specs. Captured
+            //  by pointer to the processor rather than by reference to proc_ so
+            //  the copy the band keeps stays valid to read; the pedal outlives
+            //  every copy of this cell, and the processor outlives the pedal.
+            if (! groupSpec.gateParam.empty())
+            {
+                auto* proc = &proc_;
+                const std::string gateName = groupSpec.gateParam;
+                const std::vector<int> gateValues = groupSpec.gateValues;
+                cell.visible = [proc, gateName, gateValues]
+                {
+                    const int v = juce::roundToInt (engineRawValue (*proc, gateName));
+                    return std::find (gateValues.begin(), gateValues.end(), v)
+                           != gateValues.end();
+                };
+            }
 
             //  The one enum that gets a list instead of a dropdown: its cell is
             //  114 tall because this pedal's grid is one row, and a 22px box in
@@ -1848,6 +1879,33 @@ namespace fxpedals
                 cell.setCaption = [c] (const juce::String& t) { c->setCaptionText (t); };
                 cells_.add (c);
             }
+
+            //  FILTER FX's formant five are the only cells on this page whose
+            //  captions cannot be read off their own names. Two of them collide
+            //  with TONE's: the shared table pins RESONANCE to RESO (it is 96px
+            //  of cell, so the word fits, but the dial is not what the cell is
+            //  short of) and ControlCells pins the formant one to RESO as well -
+            //  correctly, because in the FILTER column a chip above the row
+            //  already says FORMANT. The band has no chip, and under the Formant
+            //  model it shows both, so it would draw two cells called RESO and a
+            //  TRANS beside a BLEND TRANS. F.'s what the plate under the pedal
+            //  is already called, so it costs two letters to say which family
+            //  the cell belongs to.
+            if (cell.setCaption != nullptr
+                && juce::String (name).startsWith ("filter_fx_formant_"))
+            {
+                static const std::pair<const char*, const char*> kFormantCaptions[] = {
+                    { "filter_fx_formant_x",         "F.X"     },
+                    { "filter_fx_formant_y",         "F.Y"     },
+                    { "filter_fx_formant_transpose", "F.TRANS" },
+                    { "filter_fx_formant_resonance", "F.RESO"  },
+                    { "filter_fx_formant_spread",    "F.SPREAD" },
+                };
+                for (const auto& entry : kFormantCaptions)
+                    if (name == entry.first)
+                        cell.setCaption (entry.second);
+            }
+
             addAndMakeVisible (cell.comp);
             into.push_back (cell);
         }
@@ -2082,13 +2140,16 @@ namespace fxpedals
             // built in without touching ownership: the pedal's OwnedArray still
             // owns it, which is what keeps it syncing to the engine while it is
             // off screen on some other pedal.
+            //
+            // Visibility is not set here any more: a gated group's cells have to
+            // be asked first, and applyGates is the only place that decides what
+            // the band is showing. `all_` is that whole list - the pedal's cells
+            // as handed over - and `cells_` stays the subset on screen, which is
+            // what resized and the seam walk read.
             for (const auto& c : cells)
-            {
                 addChildComponent (*c.comp);
-                c.comp->setVisible (true);
-            }
 
-            cells_ = std::move (cells);
+            all_ = std::move (cells);
             title_ = title;
             accent_ = accent;
 
@@ -2105,27 +2166,77 @@ namespace fxpedals
                 view_->setVisible (true);
             }
 
-            // Count the cells that actually arrived per group, not the params
-            // the Layout asks for: buildCell skips a parameter the engine does
-            // not have, and the seams have to move with the real counts.
+            // The group count is not known until the gates have been asked, so
+            // it is counted in applyGates - which also lays the band out.
             groups_.assign (layout.size(), 0);
             titles_.clear();
             for (const auto& g : layout)
                 titles_.push_back (g.title);
-            for (const auto& c : cells_)
-                if (c.group >= 0 && c.group < (int) groups_.size())
-                    ++groups_[(size_t) c.group];
 
             //  A band that has its group names drawn also drops the word the
             //  header now says from every caption under it - see
             //  fxpedals::bandShowsGroupHeaders for which pedals and why, and
             //  shortenCaptions for how the word is found.
             headers_ = groupHeaders;
+
+            applyGates();
+        }
+
+        //  Which cells the band is showing, and where. One walk over `all_`,
+        //  asking each cell's gate, then the count resized() and the seam walk
+        //  read. Cheap enough to run whenever a gate changes, which is why the
+        //  band does not try to keep the two lists in step any other way.
+        void applyGates()
+        {
+            cells_.clear();
+            cells_.reserve (all_.size());
+
+            for (auto& c : all_)
+            {
+                const bool on = ! c.visible || c.visible();
+                if (c.comp != nullptr)
+                    c.comp->setVisible (on);
+                if (on)
+                    cells_.push_back (c);
+            }
+
+            groups_.assign (titles_.size(), 0);
+            for (const auto& c : cells_)
+                if (c.group >= 0 && c.group < (int) groups_.size())
+                    ++groups_[(size_t) c.group];
+
+            // After the counts, because a header only exists for a group that
+            // has cells left.
             if (headers_)
                 shortenCaptions();
 
             resized();
             repaint();
+        }
+
+        //  Called from the page's tick. The engine can change the model behind
+        //  the band's back - a preset load, an import, the control port - and
+        //  the gate has to be re-asked rather than trusted, or a band left on
+        //  screen would keep drawing a FORMANT group the model no longer reads.
+        //  Returns whether anything moved, so the caller can re-trace.
+        bool syncGates()
+        {
+            bool changed = false;
+            for (const auto& c : all_)
+            {
+                if (! c.visible)
+                    continue;
+                const bool on = c.visible();
+                if (c.comp == nullptr || on != c.comp->isVisible())
+                {
+                    changed = true;
+                    break;
+                }
+            }
+
+            if (changed)
+                applyGates();
+            return changed;
         }
 
         //  Takes each group's own word off its captions, leaving the header to
@@ -2365,7 +2476,8 @@ namespace fxpedals
         juce::String title_;
         ostheme::ThemeColour accent_;
         int rows_ = kRows;                  // 1 for the pedal whose grid shrank
-        std::vector<DetailCell> cells_;
+        std::vector<DetailCell> cells_;     // the ones on screen, after the gates
+        std::vector<DetailCell> all_;       // every cell the pedal handed over
         std::vector<int> groups_;
         std::vector<juce::String> titles_;
         std::vector<juce::Rectangle<int>> groupRects_;
@@ -2430,6 +2542,14 @@ namespace fxpedals
             }
             for (auto& ped : pedals_)
                 ped->syncFromEngine();
+
+            // The band's gates read the engine, and the engine's model can move
+            // without a click on the band (preset load, import, control port).
+            // Re-asking here rather than in a listener is what makes the band
+            // follow it; syncGates costs nothing when nothing changed.
+            if (detail_ != nullptr && detail_->syncGates())
+                traceDetail();
+
             publishSlots();
         }
 
