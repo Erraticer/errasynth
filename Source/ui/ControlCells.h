@@ -464,7 +464,16 @@ namespace osui
 
         void syncFromEngine()
         {
+            //  A readout bar has no visible dial to repaint itself, so the cell
+            //  has to redraw when the number moves - otherwise a modulated
+            //  parameter's value sits at whatever it was when the bar was last
+            //  painted while the sound moves underneath it.
+            const auto before = knob_.getValue();
             knob_.syncFromEngine();
+
+            if (compact_ && std::abs (before - knob_.getValue()) > 1.0e-6)
+                repaint();
+
             syncEnumCaption();
 
             // Only the connections themselves are cached. Where each band
