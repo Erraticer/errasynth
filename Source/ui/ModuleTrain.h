@@ -1111,6 +1111,21 @@ namespace osui
                     if (onWavetableEdit != nullptr)
                         onWavetableEdit (osc);
                 };
+
+                // ---- the wavetable's name bar moves onto the name row ------
+                //  It used to sit in the picture, on a strip of its own, one
+                //  line under a name row that already said "OSC 1". Both rows
+                //  were mostly empty and the picture paid 17px for the second
+                //  one. The bar now shares the name row with the chip, and the
+                //  picture starts at the top of its box: what the bar took is
+                //  what the waveform gets back.
+                //
+                //  The bar stays WaveView's member - the column outlives it, so
+                //  the lifetime is the same either way - and its rectangle is
+                //  laid out by layoutStrip() in the TRAIN, beside the name chip,
+                //  because the strip is what owns that row's geometry.
+                wave->handOffNameBar (*this);
+                nameBar_ = &wave->nameBar();
             }
 
             selectedGroup_ = firstNonEmptyGroup();
@@ -1231,6 +1246,27 @@ namespace osui
         // is the same test: a filter curve or a sample waveform has no
         // wavetable to edit. The index is 0-based.
         std::function<void (int)> onWavetableEdit;
+
+        // The wavetable name bar, when this column has one - oscillators only.
+        // It is a child of THIS column (see the constructor) so the train can
+        // lay it on the name row beside the chip; null everywhere else.
+        WavetableBar* nameBar() const { return nameBar_; }
+
+        // The bar is a value member of the WaveView this column owns, so it is
+        // destroyed AFTER this column - and a Component's destructor takes
+        // itself off its parent. Left attached, that walk would touch a parent
+        // that no longer exists. Detaching here, while this object is still
+        // whole, is what makes the hand-off safe; the bar then dies with the
+        // view that owns it, with no parent to report to.
+        ~ModuleColumn() override
+        {
+            //  removeChildComponent, not Component::removeFromParent: this
+            //  JUCE tree has no such member (it was the first thing tried, and
+            //  the compiler was right to refuse it).
+            if (nameBar_ != nullptr)
+                if (auto* host = nameBar_->getParentComponent())
+                    host->removeChildComponent (nameBar_);
+        }
 
         void resized() override
         {
@@ -2434,6 +2470,10 @@ namespace osui
         // Non-owning: view_ owns the view. Only set when that view is a WaveView,
         // which is the same test the bar's existence is keyed off.
         WaveView* waveView_ = nullptr;
+        // Non-owning, and deliberately NOT a unique_ptr: the bar is a value
+        // member of the view. The view is destroyed before this column's own
+        // members (view_ is declared above it), so the pointer is never stale.
+        WavetableBar* nameBar_ = nullptr;
         Accent accent_;
         std::unique_ptr<ControlSwitch> onSwitch_;
 
@@ -2662,6 +2702,15 @@ namespace osui
         // with a secondary row gives anything up: 131 stays 131 without one and
         // becomes 123 with one. Raising this constant will not make those
         // pictures taller; it only lifts the ceiling they are measured against.
+        // 131 stays 131. The bar's 17px moved out of the picture and into the
+        // name row, so the picture is free to grow - but NOT by raising this
+        // ceiling: the column's budget is already spent. 279 of column height,
+        // minus the 140 the rows below the picture ask for (16 + 4 + 22 + 49 +
+        // 49), leaves 139 - and at 139 the PITCH row loses the last 8px it had.
+        // Measured: at 139 the picture is 239x139 and the PITCH captions are cut
+        // in half; that cut is pre-existing at the page's bottom edge and this
+        // change does not get to make it worse for a wave that has already
+        // gained 30px from the bar alone.
         static constexpr int kPictureMaxH = 131;
 
         // Space around and between the group pills. Without it the row read as
@@ -2832,9 +2881,18 @@ namespace osui
                 // inert - a Chip with it off sets setInterceptsMouseClicks(
                 // false, false) and never sees a press at all, so an onClick
                 // assigned afterwards could not fire.
-                auto* chip = new train::Chip (c->title(), c->title().startsWith ("FILTER")
-                                                            ? kAccentFilter.base
-                                                            : kAccentOsc.base, true);
+                // An oscillator's chip shows the number only: the wavetable's
+                // name now sits beside it on the same row, and "OSC" would eat
+                // the width that name needs (see layoutStrip). The full title
+                // stays the component's name, so the trace line and anything
+                // that looks for "OSC 1" are unaffected.
+                juce::String chipText = c->title();
+                if (c->nameBar() != nullptr)
+                    chipText = chipText.fromLastOccurrenceOf (" ", false, false).trim();
+
+                auto* chip = new train::Chip (chipText, c->title().startsWith ("FILTER")
+                                                              ? kAccentFilter.base
+                                                              : kAccentOsc.base, true);
                 stripChips_.add (chip);
                 chip->setName (c->title());
                 addAndMakeVisible (chip);
@@ -2935,8 +2993,33 @@ namespace osui
                     const int d = juce::jmin (15, area.getHeight() - 6);
                     s->setBounds (juce::Rectangle<int> (d, d).withCentre (
                         { x + 2 + d / 2, area.getCentreY() }));
+
+                    int chipW = w - 2 - d - 5;
+
+                    // An oscillator spends most of this row on the wavetable's
+                    // name bar, which used to be a strip of its own inside the
+                    // picture (WaveView::handOffNameBar). The chip keeps only
+                    // the number: "OSC" is redundant on a row that is already
+                    // inside the oscillator's own column, and the three letters
+                    // are the difference between a name that fits and one that
+                    // is cut.
+                    //
+                    // The bar is a child of the COLUMN, so its rectangle is
+                    // column-local - and a column's coordinates start at the top
+                    // of the page, which is why its y is 1 here, the same
+                    // arithmetic the filter's name-row strip uses just above.
+                    if (auto* bar = columns_[(size_t) i]->nameBar())
+                    {
+                        const int seqW = juce::jmin (26, chipW / 3);
+                        const int barX = 2 + d + 3 + seqW + 4;
+                        bar->setBounds (barX, 1,
+                                        juce::jmax (40, w - barX - 2),
+                                        kTrainNameH - 2);
+                        chipW = seqW;
+                    }
+
                     stripChips_[i]->setBounds (x + 2 + d + 3, area.getY() + 1,
-                                               w - 2 - d - 5, area.getHeight() - 2);
+                                               chipW, area.getHeight() - 2);
                 }
                 x += w + kTrainGap;
             }

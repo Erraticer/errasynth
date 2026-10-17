@@ -1544,6 +1544,41 @@ namespace osui
             syncFromEngine();
         }
 
+        // ---- the name bar can live on the column's name row ----------------
+        //  The bar used to take a strip off the top of the picture: 17px of the
+        //  box, on a line of its own, above a generator whose name was already
+        //  written 26px higher on the column's name row. Two rows saying the
+        //  same kind of thing, and the picture paid for both.
+        //
+        //  handOffNameBar() moves the bar to a host that lays it out itself -
+        //  the column, on the same line as the module's name chip. The bar stays
+        //  THIS object's member (the host is destroyed with this view, so the
+        //  lifetime is unchanged); only its parent and its rectangle move. The
+        //  picture then starts at the top of the box and every pixel the bar
+        //  used to take is the waveform's.
+        WavetableBar& nameBar() { return bar_; }
+
+        void handOffNameBar (juce::Component& host)
+        {
+            if (barHandedOff_)
+                return;
+
+            removeChildComponent (&bar_);
+            // addAndMakeVisible, not addChildComponent: the bar was visible as
+            // this view's child and a reparent must not blink it out.
+            host.addAndMakeVisible (bar_);
+            barHandedOff_ = true;
+
+            // The caption line was pushed down past the bar; with the bar gone
+            // it belongs back at the top of the box.
+            topInset_ = 0;
+
+            resized();
+            repaint();
+        }
+
+        bool nameBarHandedOff() const { return barHandedOff_; }
+
         void syncFromEngine() override
         {
             // First, before any early return: a test aiming at the name pill
@@ -1733,8 +1768,15 @@ namespace osui
             // badge sits on the plot's bottom-left corner, inside it, so it
             // never steals height from the picture.
             auto r = getLocalBounds().reduced (3);
-            bar_.setBounds (r.removeFromTop (kBarH));
-            r.removeFromTop (osui::metrics::kGapHair);
+            //  A column that took the bar over places it on its own name row
+            //  (see handOffNameBar); this view must not touch it again - its
+            //  bounds would be in the wrong parent's coordinates, and the
+            //  picture would keep paying for a strip that is no longer here.
+            if (! barHandedOff_)
+            {
+                bar_.setBounds (r.removeFromTop (kBarH));
+                r.removeFromTop (osui::metrics::kGapHair);
+            }
 
             // Only reserve the caption line when there is a caption to draw.
             // A single-frame table leaves it empty, and those 11px go to the
@@ -3052,6 +3094,13 @@ namespace osui
         // the browser is still reading this object when it does.
         std::unique_ptr<juce::FileChooser> chooser_;
         WavetableBar bar_ { kAccentOsc.base };
+
+        // True once a column has taken the bar over. The bar still belongs to
+        // this object - it is a value member, and the column that hosts it is
+        // destroyed with the view that owns it - but it is no longer a child
+        // here, so resized() must stop placing it or the two would fight over
+        // the same component on every layout pass.
+        bool barHandedOff_ = false;
 
         // O-3: the sentence field, shown over the picture only while the table
         // menu has asked for it. A TextEditor rather than a Label because it
