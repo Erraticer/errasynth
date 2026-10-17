@@ -992,22 +992,40 @@ namespace osui
             //  the page distinguishes them.
             bool dotOn = false;
 
-            // The dot's geometry, in this component's coordinates. Paint, hit
-            // testing and the trace all read this one function - the version of
-            // this class that drew one rectangle and hit-tested another shipped
-            // a control that swallowed clicks a user could see land.
-            //  Ten rather than six, and a square rather than a disc. At six a
-            //  flat dot reads as a status LED - something that reports, not
-            //  something that opens - which is exactly the complaint that got
-            //  the arrows their boxes: nobody clicks punctuation. Ten is the
-            //  largest square a 15px pill can hold with 2px of air above and
-            //  below it, and the four cells inside are the zone map's own shape
-            //  at the smallest size that still resolves.
+            // The zone entry's geometry, in this component's coordinates. Paint,
+            // hit testing and the trace all read this one function - the version
+            // of this class that drew one rectangle and hit-tested another
+            // shipped a control that swallowed clicks a user could see land.
+            //
+            //  It has been three things: a "Z" button (a letter that says
+            //  nothing about key ranges), a 6px disc at accent 0.22 (quieter
+            //  than the pill's own border), and a 10px four-cell square. Each
+            //  time the user said the way into the zone map could not be found,
+            //  and each time the answer was one more pixel of ink - which is the
+            //  wrong axis. An icon has to be *recognised* before it can be
+            //  pressed; a word does not. So the third version is a chip that
+            //  says what it opens, with the four cells kept as its left glyph
+            //  because they are still the map's own shape.
+            //  What the chip says. A word, not a glyph: the three earlier
+            //  versions all had to be recognised before they could be pressed.
+            static constexpr const char* kEntryText = "ZONES";
+
+            float entryWidth() const
+            {
+                static constexpr float kPad = 8.0f;
+                static constexpr float kGlyph = 9.0f;
+                static constexpr float kGap = 4.0f;
+                const float text = osui::labelFont (9.0f)
+                                       .getStringWidthFloat (kEntryText);
+                return kPad + kGlyph + kGap + text + kPad;
+            }
+
             juce::Rectangle<float> dotRect() const
             {
                 const auto r = getLocalBounds().toFloat();
-                const float d = 10.0f;
-                return { r.getX() + 4.0f, r.getCentreY() - d * 0.5f, d, d };
+                const float h = juce::jmin (r.getHeight() - 2.0f, 15.0f);
+                return { r.getX() + 3.0f, r.getCentreY() - h * 0.5f,
+                         entryWidth(), h };
             }
 
             // The same rectangle on screen, for the trace. Local (0,0) sits at
@@ -1050,46 +1068,53 @@ namespace osui
                     auto label = r;
                     if (hasDot())
                     {
-                        //  Off is an outline with the four cells in accent at
-                        //  0.55 rather than a dot at 0.22. The old 0.22 disc was
-                        //  below the contrast of the pill's own border, so the
-                        //  control that opens the zone map was the quietest
-                        //  thing on the strip that draws it - a user who asked
-                        //  "how do I get to the zones" had been told where it
-                        //  was and still could not see it.
-                        const auto dot = dotRect();
-                        const float a = dotOn ? 1.0f : (hover_ ? 0.80f : 0.55f);
+                        //  A chip with a word in it, not a dot with a shape in
+                        //  it. Off is an outline plus accent text; on is the
+                        //  accent fill with the word knocked out in the pill's
+                        //  own colour, so "the map is open" and "this chip is
+                        //  lit" stay one fact.
+                        const auto chip = dotRect();
+                        const float a = dotOn ? 1.0f : (hover_ ? 1.0f : 0.85f);
 
                         if (dotOn)
                         {
                             g.setColour (owner.accent_);
-                            g.fillRoundedRectangle (dot, 2.5f);
+                            g.fillRoundedRectangle (chip, 3.0f);
                         }
                         else
                         {
-                            g.setColour (owner.accent_.withAlpha (a * 0.10f));
-                            g.fillRoundedRectangle (dot, 2.5f);
-                            g.setColour (owner.accent_.withAlpha (a));
-                            g.drawRoundedRectangle (dot.reduced (0.5f), 2.2f, 1.0f);
+                            g.setColour (owner.accent_.withAlpha (hover_ ? 0.22f : 0.13f));
+                            g.fillRoundedRectangle (chip, 3.0f);
+                            g.setColour (owner.accent_.withAlpha (hover_ ? 0.95f : 0.72f));
+                            g.drawRoundedRectangle (chip.reduced (0.5f), 2.8f, 1.0f);
                         }
 
-                        //  Four cells: the map above is a table of key ranges,
-                        //  and four squares is that table at icon size. On the
-                        //  lit face they invert to the pill's own fill so the
-                        //  glyph reads as a knock-out rather than a second
-                        //  colour joining the accent.
-                        const auto cell = dotOn ? osui::kWidgetBg
-                                                : owner.accent_.withAlpha (a);
-                        const float side = 2.4f;
-                        const float pitch = 4.0f;
-                        const auto c = dot.getCentre();
-                        g.setColour (cell);
-                        for (int i = 0; i < 4; ++i)
-                            g.fillRect (juce::Rectangle<float> (side, side)
-                                          .withCentre ({ c.x + (i % 2 == 0 ? -pitch : pitch) * 0.5f,
-                                                         c.y + (i < 2 ? -pitch : pitch) * 0.5f }));
+                        const auto ink = dotOn ? osui::kWidgetBg
+                                               : owner.accent_.withAlpha (a);
 
-                        label = r.withTrimmedLeft (18.0f);
+                        //  Four cells, kept from the version that was only a
+                        //  glyph: the map above is a table of key ranges, and
+                        //  four squares is that table at icon size. Now it is
+                        //  the chip's left mark rather than the whole control.
+                        static constexpr float kGlyph = 9.0f;
+                        const auto origin = juce::Rectangle<float> (kGlyph, kGlyph)
+                                                .withCentre ({ chip.getX() + 8.0f + kGlyph * 0.5f,
+                                                               chip.getCentreY() });
+                        g.setColour (ink);
+                        for (int i = 0; i < 4; ++i)
+                            g.fillRect (juce::Rectangle<float> (2.2f, 2.2f)
+                                          .withCentre ({ origin.getCentreX()
+                                                             + (i % 2 == 0 ? -1.8f : 1.8f),
+                                                         origin.getCentreY()
+                                                             + (i < 2 ? -1.8f : 1.8f) }));
+
+                        auto word = chip.withTrimmedLeft (8.0f + kGlyph + 4.0f)
+                                        .withTrimmedRight (6.0f);
+                        g.setColour (ink);
+                        g.setFont (osui::labelFont (9.0f));
+                        g.drawText (kEntryText, word, juce::Justification::centredLeft, true);
+
+                        label = r.withTrimmedLeft (chip.getRight() - r.getX() + 8.0f);
                     }
                     g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText);
                     g.setFont (osui::labelFont (10.0f));
@@ -8683,6 +8708,18 @@ namespace osui
             //  taken off) the right answer is nothing - the card's lamp and
             //  name plate already carry the state.
             const float size = 9.0f;
+
+            //  This badge is a graphic with a fixed box, not a piece of text
+            //  that grows with the interface. Its 43 x 14 pill is measured
+            //  against the plot it sits on, and the guard below drops the badge
+            //  entirely when it would cover more than half the picture - so
+            //  undoing the family correction here is not an oversight but the
+            //  condition for the badge existing at all. Left scaled, MiSans
+            //  made the word 19% wider than the pill and every pedal lost its
+            //  badge; the state is still legible from the lamp and the name
+            //  plate, which is why this fails quietly rather than loudly.
+            const auto label = osui::uifont::font (size / osui::uifont::currentScale(), true);
+
             const float w = size * 4.8f;
             const float h = size + 5.0f;
             const auto chip = juce::Rectangle<float> (w, h)
@@ -8694,7 +8731,7 @@ namespace osui
             g.setColour (osui::kOffText.withAlpha (0.12f));
             g.fillRoundedRectangle (chip, h * 0.5f);
             g.setColour (osui::kOffText.withAlpha (0.80f));
-            g.setFont (osui::uifont::font (size, true));
+            g.setFont (label);
             g.drawText ("BYPASS", chip, juce::Justification::centred, false);
         }
 

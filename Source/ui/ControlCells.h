@@ -301,6 +301,16 @@ namespace osui
                                    : juce::MouseCursor::NormalCursor);
                 resized();
             }
+
+            //  Whole numbers by default. Every parameter that gets a readout bar
+            //  is counted in units the engine's display multiplier turns into a
+            //  decimal for no reason - transpose prints 244.30, phase prints
+            //  244.3 - and the bar has room for one number, not a comma. Set
+            //  here rather than by the caller: a caller that forgot left the
+            //  engine's own text on screen, which is exactly what happened.
+            if (on)
+                readoutDecimals_ = 0;
+
             repaint();
         }
 
@@ -464,7 +474,16 @@ namespace osui
 
         void syncFromEngine()
         {
+            //  A readout bar has no visible dial to repaint itself, so the cell
+            //  has to redraw when the number moves - otherwise a modulated
+            //  parameter's value sits at whatever it was when the bar was last
+            //  painted while the sound moves underneath it.
+            const auto before = knob_.getValue();
             knob_.syncFromEngine();
+
+            if (compact_ && std::abs (before - knob_.getValue()) > 1.0e-6)
+                repaint();
+
             syncEnumCaption();
 
             // Only the connections themselves are cached. Where each band
@@ -529,11 +548,16 @@ namespace osui
             g.setFont (osui::labelFont (10.5f));
             g.drawText (value, inner, juce::Justification::centredRight, false);
 
-            //  The modulation band: a 3px run along the bottom, centred, whose
-            //  length is how far the connections can swing this value. It says
-            //  "this is modulated, and by roughly this much" - not which way,
-            //  because the bar's axis is text rather than a value.
-            double depth = 0.0;
+            //  The modulation band is an interval on the bar's own axis: it runs
+            //  from where the value is now to where the connection pulls it, and
+            //  the tick at the value's end is the reading.
+            //
+            //  One direction only, never a symmetric band around the value. An
+            //  LFO swings on its own and has its own depth control; drawing a
+            //  two-sided band here would put a second, differently-behaved amount
+            //  on the same stripe, and the drag that changes one cannot be told
+            //  from the drag that changes the other.
+            double amount = 0.0;
             juce::Colour bandColour = knob_.accent();
             bool haveColour = false;
 
@@ -541,25 +565,38 @@ namespace osui
             {
                 if (p.bypassed)
                     continue;
-                depth += std::abs (p.amount);
+
+                amount = p.amount;          // the first live connection
                 if (! haveColour)
                 {
                     bandColour = p.colour;
                     haveColour = true;
                 }
+                break;
             }
 
-            depth = juce::jlimit (0.0, 1.0, depth);
-            if (depth > 0.01)
+            if (std::abs (amount) > 0.005)
             {
                 const auto box = getLocalBounds();
-                const float usable = (float) box.getWidth() - 12.0f;
-                const float bw = juce::jmax (5.0f, usable * (float) depth);
-                const float cx = (float) box.getCentreX();
+                const float ax = 5.0f;
+                const float usable = (float) box.getWidth() - 2.0f * ax;
                 const float by = (float) box.getBottom() - 3.0f;
 
+                const float base = (float) basePosition();
+                //  amount is a fraction of the whole range; half of it is what
+                //  this engine's modulation tops out at either way.
+                const float end = juce::jlimit (0.0f, 1.0f, base + (float) amount * 0.5f);
+                const float lo = juce::jmin (base, end);
+                const float hi = juce::jmax (base, end);
+
                 g.setColour (bandColour.withAlpha (0.85f));
-                g.fillRoundedRectangle (cx - bw * 0.5f, by, bw, 2.5f, 1.25f);
+                g.fillRect (ax + usable * lo, by,
+                            juce::jmax (2.0f, usable * (hi - lo)), 2.5f);
+
+                //  The value end of the band, drawn harder than the far end so
+                //  the direction reads at a glance.
+                g.setColour (osui::kHeadingText.withAlpha (0.70f));
+                g.fillRect (ax + usable * base - 1.0f, by - 2.0f, 2.0f, 6.5f);
             }
         }
 

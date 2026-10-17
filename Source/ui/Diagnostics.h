@@ -308,6 +308,12 @@ namespace diagnostics
         //  theme because both are "what this window looks like", which is the
         //  first thing to rule out when a report says the interface looks wrong.
         s << field ("typeface", uifont::currentLabel() + " (" + uifont::currentId() + ")");
+        //  The size correction, because "the text is too big / too small" is a
+        //  report this file is asked to settle, and the number that decides it
+        //  is not visible anywhere else. 1.19 means every height was multiplied
+        //  by 1.19 to bring this family's em up to the reference.
+        s << field ("font scale", juce::String (uifont::currentScale(), 3)
+                                  + "x (sizes are given against Arial's em)");
         s << field ("font credit", juce::String (uifont::current().notice));
 
         // getActiveEditor() walks a weak_ptr, which is not something to do from

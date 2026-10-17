@@ -369,6 +369,24 @@ namespace osui
     // OUTPUT group bought a whole column to draw a single knob, and vital keeps
     // keytrack, drive and mix in one row anyway (filter_section.cpp:354) - the
     // same reasoning that moved KEYTRACK out of the FORMANT row in the column.
+    // The cost, stated: drive is an output stage, and TONE now reads as if it
+    // were a shape control. The column keeps a truer split - its primary row is
+    // cutoff / resonance / mix / blend / drive - but a column has one row of
+    // five and this band has two of two, and a whole column of picture is worth
+    // more than the word OUTPUT on a single knob.
+    //
+    // MODEL before STYLE, not after. The two are not peers: getNumStyles() in
+    // filter_section.cpp keys the style list off the model (eight models, and
+    // Formant has two styles while Comb has four), so the style's *labels* are
+    // a consequence of the model. Reading them the other way round asks the
+    // reader to pick a style for a filter they have not chosen yet.
+    //
+    // FORMANT sits between TYPE and TONE, not at the end. Two things point at
+    // it: the five belong to the model, so they read next to MODEL; and TONE's
+    // cutoff and resonance are exactly what the picture to the right draws
+    // (FxBandResponseView, viewSuffix "resonance"), so under the Formant model
+    // a trailing FORMANT group would put three columns between the curve and
+    // the two knobs it is a curve of.
     //
     // FORMANT is gated because it belongs to one of the eight filter models;
     // see GroupSpec's gate. Under the other seven the band is TYPE + TONE, four
@@ -377,15 +395,15 @@ namespace osui
     inline Layout filterFxLayout()
     {
         return {
-            { "TYPE", { "filter_fx_style", "filter_fx_model",
+            { "TYPE", { "filter_fx_model", "filter_fx_style",
                         "filter_fx_blend", "filter_fx_blend_transpose" }, 2 },
-            { "TONE", { "filter_fx_cutoff", "filter_fx_resonance",
-                        "filter_fx_keytrack", "filter_fx_drive" }, 4 },
             { "FORMANT", { "filter_fx_formant_x", "filter_fx_formant_y",
                            "filter_fx_formant_transpose",
                            "filter_fx_formant_resonance",
                            "filter_fx_formant_spread" },
               0, "filter_fx_model", { vital::constants::kFormant } },
+            { "TONE", { "filter_fx_cutoff", "filter_fx_resonance",
+                        "filter_fx_keytrack", "filter_fx_drive" }, 4 },
         };
     }
 

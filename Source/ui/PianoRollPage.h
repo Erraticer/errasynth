@@ -584,10 +584,16 @@ namespace osui
                 juce::Rectangle<int> track, thumb;
                 geometry (track, thumb);
 
-                g.setColour (kBody.withAlpha (0.18f));
+                //  Both colours are translucent on purpose, so this component must
+                //  stay non-opaque: with setOpaque(true) JUCE composites them
+                //  against a backing it assumes is already painted, and the bar
+                //  comes out near-black. The stale-pixel problem that motivated the
+                //  flag is solved by refresh() being called on every drag frame.
+                g.setColour (kBody.withAlpha (0.12f));
+                g.fillRect (getLocalBounds());
                 g.fillRoundedRectangle (track.toFloat(), 3.0f);
 
-                g.setColour (kAccentOsc.base.withAlpha (hot() ? 0.80f : 0.45f));
+                g.setColour (kAccentOsc.base.withAlpha (hot() ? 0.90f : 0.55f));
                 g.fillRoundedRectangle (thumb.toFloat(), 3.0f);
 
                 // A short darker mark at each end, so the bar itself says "you can
@@ -799,6 +805,8 @@ namespace osui
                     owner_.viewport_.setViewPosition (startView_.x, target);
                 else
                     owner_.viewport_.setViewPosition (target, startView_.y);
+
+                refresh();
             }
 
             //  One pixel of bar is one pixel of the pattern: the end of the thumb
@@ -865,6 +873,8 @@ namespace osui
                     owner_.viewport_.setViewPosition (juce::jmax (0, juce::roundToInt (low * realW)),
                                                       owner_.viewport_.getViewPosition().y);
                 }
+
+                refresh();     // the thumb moved: repaint all of it, not just the damage
             }
 
             //  The same 1:1 rule for the body: the thumb stays under the hand.
@@ -893,6 +903,8 @@ namespace osui
                     owner_.viewport_.setViewPosition (juce::jmax (0, juce::roundToInt (low * realW)),
                                                       owner_.viewport_.getViewPosition().y);
                 }
+
+                refresh();
             }
 
             PianoRollPage& owner_;
@@ -3127,11 +3139,14 @@ namespace osui
             return;
         }
 
-        // Everything else is the viewport's scroll. The base class hands an
-        // unhandled wheel up to the nearest enabled ancestor, and the Viewport
-        // is exactly that - so this is the documented route rather than a way of
-        // swallowing the event.
-        juce::Component::mouseWheelMove (e, wheel);
+        // Everything else scrolls the view vertically.
+        //
+        // Component::mouseWheelMove does NOT bubble up to the parent - the default
+        // implementation is empty - so "let the viewport have it" has to be an
+        // explicit call. Before this, a wheel over the grid did nothing at all,
+        // which is what "the wheel should move the right-hand bar" was reporting.
+        auto& vp = owner_.viewport_;
+        vp.mouseWheelMove (e.getEventRelativeTo (&vp), wheel);
     }
 
     inline void PianoRollPage::Grid::mouseDoubleClick (const juce::MouseEvent& e)
