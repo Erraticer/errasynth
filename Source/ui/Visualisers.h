@@ -8708,6 +8708,18 @@ namespace osui
             //  taken off) the right answer is nothing - the card's lamp and
             //  name plate already carry the state.
             const float size = 9.0f;
+
+            //  This badge is a graphic with a fixed box, not a piece of text
+            //  that grows with the interface. Its 43 x 14 pill is measured
+            //  against the plot it sits on, and the guard below drops the badge
+            //  entirely when it would cover more than half the picture - so
+            //  undoing the family correction here is not an oversight but the
+            //  condition for the badge existing at all. Left scaled, MiSans
+            //  made the word 19% wider than the pill and every pedal lost its
+            //  badge; the state is still legible from the lamp and the name
+            //  plate, which is why this fails quietly rather than loudly.
+            const auto label = osui::uifont::font (size / osui::uifont::currentScale(), true);
+
             const float w = size * 4.8f;
             const float h = size + 5.0f;
             const auto chip = juce::Rectangle<float> (w, h)
@@ -8719,7 +8731,7 @@ namespace osui
             g.setColour (osui::kOffText.withAlpha (0.12f));
             g.fillRoundedRectangle (chip, h * 0.5f);
             g.setColour (osui::kOffText.withAlpha (0.80f));
-            g.setFont (osui::uifont::font (size, true));
+            g.setFont (label);
             g.drawText ("BYPASS", chip, juce::Justification::centred, false);
         }
 

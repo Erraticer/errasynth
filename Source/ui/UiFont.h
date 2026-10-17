@@ -280,13 +280,20 @@ namespace osui::uifont
     {
         /** "Points per unit of JUCE height" for one face - i.e. the em a height
             of 1 would produce. Read once per family, alongside the faces.
+
+            Asked of the typeface rather than of a Font: Font's own accessor for
+            this is private (juce_Font.h:580), while Typeface::getMetrics() is
+            public. The kind is `portable` because that is what FontOptions
+            defaults to, and therefore what a Font built from a Typeface::Ptr
+            draws with - the measurement has to come from the same table the
+            renderer will use, or it corrects the wrong thing.
         */
         inline float heightToPointsOf (const juce::Typeface::Ptr& face)
         {
             if (face == nullptr)
                 return kReferenceHeightToPoints;    // unmeasurable: no correction
 
-            const float htp = juce::Font (face).getHeightToPointsFactor();
+            const float htp = face->getMetrics (juce::TypefaceMetricsKind::portable).heightToPoints;
             return htp > 0.0f ? htp : kReferenceHeightToPoints;
         }
 
