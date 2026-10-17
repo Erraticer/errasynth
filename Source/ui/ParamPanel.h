@@ -291,9 +291,14 @@ namespace osui
                                       : juce::Rectangle<int> (r.getX(), r.getY(), r.getWidth(), 0);
             if (onSwitch_ != nullptr && showHeader_)
             {
+                //  Left end, where the painted lamp used to be. The switch sat at
+                //  the right and the lamp at the left, and both answered the same
+                //  question - "is this module on" - so a header that owned a
+                //  switch showed two dots, one of which could not be pressed.
+                //  The live control takes the spot the dead one had.
                 const int d = juce::jmin (header.getHeight() - 6, 15);
                 onSwitch_->setBounds (juce::Rectangle<int> (d, d)
-                                        .withCentre ({ header.getRight() - 4 - d / 2,
+                                        .withCentre ({ header.getX() + kSwitchCentreX,
                                                        header.getCentreY() }));
             }
 
@@ -473,15 +478,26 @@ namespace osui
                     // A lamp replaces the bar that used to sit across the top: it
                     // carries the same signal (this module is on) without putting
                     // a second colour on a surface that has to read as one.
-                    const float d = 7.0f;
-                    const juce::Rectangle<float> lamp (header.getX() + 10.0f,
-                                                       header.getCentreY() - d * 0.5f, d, d);
-                    g.setColour (accent_.base.withAlpha (moduleOn_ ? 1.0f : 0.32f));
-                    g.fillEllipse (lamp);
+                    //
+                    // Painted only when the panel has no switch of its own. A
+                    // panel with an `on`-param gets the live control in this very
+                    // spot (resized), and drawing the lamp underneath it is what
+                    // put two dots on the header - a lamp that could not be
+                    // pressed and a switch that could, both saying "off".
+                    if (onSwitch_ == nullptr)
+                    {
+                        const float d = 7.0f;
+                        const juce::Rectangle<float> lamp (header.getX() + 10.0f,
+                                                           header.getCentreY() - d * 0.5f, d, d);
+                        g.setColour (accent_.base.withAlpha (moduleOn_ ? 1.0f : 0.32f));
+                        g.fillEllipse (lamp);
+                    }
 
                     g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
                     g.setFont (juce::FontOptions (osui::metrics::kFontTitle, juce::Font::bold));
-                    g.drawText (title_, header.withTrimmedLeft (23).withTrimmedRight (22).toNearestInt(),
+                    g.drawText (title_,
+                                header.withTrimmedLeft (titleIndent (23.0f))
+                                      .withTrimmedRight (22).toNearestInt(),
                                 juce::Justification::centredLeft, false);
                 }
 
@@ -512,12 +528,18 @@ namespace osui
                 g.setColour (osui::kWidgetBg);
                 g.fillRect (header.withTop (header.getBottom() - 5.0f));
 
-                g.setColour (accent_.base.withAlpha (moduleOn_ ? 1.0f : 0.4f));
-                g.fillRoundedRectangle (header.withWidth (3.0f), 1.5f);
+                //  The 3px accent rule is the flat skin's lamp: same signal, same
+                //  position. It disappears when a real switch stands there.
+                if (onSwitch_ == nullptr)
+                {
+                    g.setColour (accent_.base.withAlpha (moduleOn_ ? 1.0f : 0.4f));
+                    g.fillRoundedRectangle (header.withWidth (3.0f), 1.5f);
+                }
 
                 g.setColour (moduleOn_ ? osui::kHeadingText : osui::kOffText);
                 g.setFont (juce::FontOptions (osui::metrics::kFontTitle, juce::Font::bold));
-                g.drawText (title_, header.withTrimmedLeft (8).withTrimmedRight (22),
+                g.drawText (title_, header.withTrimmedLeft (titleIndent (8.0f))
+                                         .withTrimmedRight (22),
                             juce::Justification::centredLeft, false);
             }
 
@@ -714,6 +736,22 @@ namespace osui
         // behind. A little over three 90px grids - enough for the sample page's
         // widest group (PLAYBACK's four switches) to stay on one line.
         static constexpr int kSideHeaderMinContentW = 300;
+
+        //  Where a panel's own switch sits on the header. It is the centre the
+        //  painted lamp used to occupy (header inset 10 + half its 7px disc +
+        //  the 1.5px plate inset), so moving the live control here replaces the
+        //  lamp instead of joining it.
+        static constexpr int kSwitchCentreX = 15;
+
+        //  The title's left margin. `withoutSwitch` is what this skin used
+        //  before - 23 for the lamp's disc, 8 for the flat rule - and a header
+        //  that has a switch pushes out to 26 so the lamp's socket ring (drawn
+        //  2.5px outside the disc while the module is on) does not touch the
+        //  first letter.
+        float titleIndent (float withoutSwitch) const
+        {
+            return onSwitch_ != nullptr ? 26.0f : withoutSwitch;
+        }
 
         std::unique_ptr<EngineView> headerView_;
         int headerHeight_ = 0;

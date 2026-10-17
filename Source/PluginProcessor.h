@@ -271,6 +271,15 @@ public:
     // internal clock is the only one running.
     double sequencerPpq() const { return seqPpq_.load (std::memory_order_relaxed); }
 
+    // Put the pattern's playhead at `ppq` (quarter notes into the pattern).
+    //
+    // Only the internal clock can be moved: with a host, processBlock follows the
+    // host's song position every block and drops the request, because the
+    // transport is the host's and a plugin that fought it would lose every
+    // block. Callers are expected to check hostClockAvailable() first - the
+    // piano roll's ruler does.
+    void setLocatePpq (double ppq) { locatePpq_.store (juce::jmax (0.0, ppq), std::memory_order_relaxed); }
+
     // ---- transport, for the grid's playhead and the standalone fallback ----
     //  A host gives the plugin a clock; standalone does not - uiBpm() stays at
     //  zero, which is how the editor already tells the two apart. The sequencer
@@ -782,6 +791,16 @@ private:
     bool inPresetLoad = false;                 // suppress host writes while loading
     double lastRate = 0.0;
     double lastSecondsTime = 0.0;
+    //  The pattern's own position, in quarter notes - deliberately *not* the
+    //  same variable as lastSecondsTime, which is the engine's clock (the one
+    //  correctToTime drives LFO phases from). Keeping them apart is what lets a
+    //  locate jump the playhead without dragging every LFO's phase with it.
+    //  Audio thread only; the request comes across in locatePpq_.
+    double patternPpq_ = 0.0;
+    //  A locate request from the message thread, -1 for "none". Written by the
+    //  editor's ruler and taken once per block, so the audio thread never
+    //  blocks and a click can never arrive half-applied.
+    std::atomic<double> locatePpq_ { -1.0 };
     // Stored on the audio thread in processBlock, read by the mascot window's
     // timer. See uiBpm() / uiPpq() above for why they are atomics.
     std::atomic<double> uiBpm_ { 0.0 };
