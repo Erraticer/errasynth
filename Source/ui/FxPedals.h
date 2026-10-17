@@ -2292,28 +2292,37 @@ namespace fxpedals
             // The same accent bar the pedal draws, so the band reads as that
             // pedal's panel rather than as a page-level thing. The wash behind
             // it is what makes the plate an identity column rather than an
-            // empty gutter now that the name reads across instead of down: at
-            // 10% the accent cannot be mistaken for a control, but the band's
-            // owner is legible from the far end of the page.
+            // empty gutter: at 10% the accent cannot be mistaken for a control,
+            // but the band's owner is legible from the far end of the page.
             g.setColour (accent_.withAlpha (0.10f));
             g.fillRoundedRectangle (plate_.toFloat(), 3.0f);
             g.setColour (accent_.withAlpha (0.9f));
             g.fillRoundedRectangle (plate_.toFloat().withWidth (3.0f), 1.5f);
 
             g.setColour (osui::kHeadingText);
-            // A step up from the 11px this used to be, to sit under the 16px
-            // plates on the cards rather than beside them.
-            g.setFont (osui::labelFont (11.0f));
 
-            constexpr int kLinePitch = 15;
+            //  The name reads *down* the plate, one capital per line.
+            //
+            //  This column is 44 wide and 125 tall, so the two forms are not
+            //  equally served by it: five capitals at 11px need 40px of width
+            //  (no margin left for the accent bar) but only 75px of height. Set
+            //  across, the word crowds the bar and leaves the lower two thirds
+            //  of the plate empty; set down, it fills the column it is named
+            //  after. The pitch is fitted rather than fixed so a four-letter
+            //  pedal (DIST, F.FX) does not float at the top of a five-letter
+            //  column's spacing.
+            const int lines = juce::jmax (1, title_.length());
+            const int pitch = juce::jlimit (9, 15, (plate_.getHeight() - 6) / lines);
+            g.setFont (osui::labelFont ((float) juce::jmin (12, pitch - 2)));
 
-            //  The name reads across, at the top of the plate, over the pedal's
-            //  own accent - the band is that pedal's panel, and a column of
-            //  loose capitals ("C O M P") is a word the eye has to assemble.
-            //  11px is what five capitals ("SHIFT") need to fit the 40 inside
-            //  the plate, which is the longest title here.
-            g.drawText (title_, plate_.reduced (2, 0).removeFromTop (kLinePitch),
-                        juce::Justification::centred, false);
+            int nameY = plate_.getCentreY() - (pitch * lines) / 2;
+            for (int i = 0; i < lines; ++i)
+            {
+                g.drawText (juce::String::charToString (title_[i]),
+                            plate_.withTrimmedLeft (3).withY (nameY).withHeight (pitch),
+                            juce::Justification::centred, false);
+                nameY += pitch;
+            }
 
             //  The group names, where the band is deep enough to have them. Ten
             //  pixels, centred over the group's own columns, in the same grey an
