@@ -102,8 +102,8 @@ namespace osui
         static constexpr int kBarH   = 40;
         static constexpr int kRulerH = 20;   // the bar/beat strip above the grid
         static constexpr int kChipW  = 64;
-        static constexpr int kGripW  = 12;   // the row-height grip at the right edge
-        static constexpr int kTopGripH = 12; // the step-width bar's hit height (an overlay)
+        static constexpr int kBarW  = 14;    // one bar per axis: scroll + scale
+        static constexpr int kTopGripH = 12; // the step-width bar's height (an overlay)
         static constexpr int kCornerW  = 36; // the both-axes block at its right end
         static constexpr int kLowestPitch = 0;
         static constexpr int kHighestPitch = 127;
@@ -558,6 +558,264 @@ namespace osui
             roll::Glyph glyph_ = roll::Glyph::none;
         };
 
+        // ---- a scroll-and-zoom bar --------------------------------------------
+        //  One bar per axis, doing both jobs: **drag the thumb to scroll, drag
+        //  either end of it to change the scale.** FL's roll works exactly this
+        //  way - the thing you drag is the thing you resize - which is why the
+        //  page has two bars and not four: the scrollbar and the zoom handle are
+        //  the same widget, and there is no second strip to hunt for.
+        //
+        //  When there is nothing to scroll the thumb fills the track and the whole
+        //  bar becomes the zoom handle. That is the fit-to-width case the roll
+        //  starts in, and it is why "drag the ends" is enough on its own.
+        class RollBar : public juce::Component,
+                        public juce::SettableTooltipClient
+        {
+        public:
+            RollBar (PianoRollPage& owner, bool vertical)
+                : owner_ (owner), vertical_ (vertical)
+            {
+                setTooltip (vertical ? "Drag to scroll, drag an end to change the row height"
+                                     : "Drag to scroll, drag an end to change the step width");
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                juce::Rectangle<int> track, thumb;
+                geometry (track, thumb);
+
+                g.setColour (kBody.withAlpha (0.18f));
+                g.fillRoundedRectangle (track.toFloat(), 3.0f);
+
+                g.setColour (kAccentOsc.base.withAlpha (hot() ? 0.80f : 0.45f));
+                g.fillRoundedRectangle (thumb.toFloat(), 3.0f);
+
+                // A short darker mark at each end, so the bar itself says "you can
+                // pull me from the ends" - no second widget, no legend.
+                g.setColour (kFieldBgDeep.withAlpha (0.55f));
+                if (vertical_)
+                {
+                    g.fillRect (thumb.getX() + 3, thumb.getY() + 2, juce::jmax (1, thumb.getWidth() - 6), 1);
+                    g.fillRect (thumb.getX() + 3, thumb.getBottom() - 3, juce::jmax (1, thumb.getWidth() - 6), 1);
+                }
+                else
+                {
+                    g.fillRect (thumb.getX() + 2, thumb.getY() + 3, 1, juce::jmax (1, thumb.getHeight() - 6));
+                    g.fillRect (thumb.getRight() - 3, thumb.getY() + 3, 1, juce::jmax (1, thumb.getHeight() - 6));
+                }
+            }
+
+            // Called by the page whenever the view moves, the content resizes or
+            // the scale changes. Cheap: it only repaints when the thumb moved.
+            void refresh()
+            {
+                juce::Rectangle<int> track, thumb;
+                geometry (track, thumb);
+                if (track == lastTrack_ && thumb == lastThumb_)
+                    return;
+                lastTrack_ = track;
+                lastThumb_ = thumb;
+                repaint();
+            }
+
+            void mouseMove (const juce::MouseEvent& e) override
+            {
+                if (! hover_) { hover_ = true; repaint(); }
+
+                // The cursor is the only thing that says which third of the bar is
+                // which, so it is set on every move rather than on entry.
+                switch (hit (e.getPosition()))
+                {
+                    case Grab::Low:
+                    case Grab::High:
+                        setMouseCursor (vertical_ ? juce::MouseCursor::UpDownResizeCursor
+                                                  : juce::MouseCursor::LeftRightResizeCursor);
+                        break;
+                    case Grab::Thumb: setMouseCursor (juce::MouseCursor::DraggingHandCursor); break;
+                    default:          setMouseCursor (juce::MouseCursor::NormalCursor);       break;
+                }
+            }
+
+            void mouseExit (const juce::MouseEvent&) override
+            {
+                if (hover_) { hover_ = false; repaint(); }
+            }
+
+            void mouseDown (const juce::MouseEvent& e) override
+            {
+                grab_  = hit (e.getPosition());
+                startW_ = owner_.grid_->cellWidth();
+                startH_ = owner_.grid_->rowHeight();
+                startView_ = owner_.viewport_.getViewPosition();
+
+                if (grab_ == Grab::Track)
+                {
+                    // A press on the track brings the thumb to the pointer, the way
+                    // a scrollbar's track does.
+                    juce::Rectangle<int> track, thumb;
+                    geometry (track, thumb);
+                    const int span = vertical_ ? track.getHeight() : track.getWidth();
+                    const int len  = vertical_ ? thumb.getHeight() : thumb.getWidth();
+                    const int p    = (vertical_ ? e.y - track.getY() : e.x - track.getX()) - len / 2;
+                    scrollToFraction ((double) p / (double) juce::jmax (1, span - len));
+                }
+                repaint();
+            }
+
+            void mouseDrag (const juce::MouseEvent& e) override
+            {
+                if (grab_ == Grab::Low || grab_ == Grab::High)
+                {
+                    // Two pixels of hand per pixel of step width (range 8..96) and
+                    // four per pixel of row height (range 8..40): the ranges differ
+                    // by a factor of three, so one sensitivity for both would leave
+                    // one of them twitchy and the other endless.
+                    if (vertical_)
+                    {
+                        owner_.dragRowHeight (startH_ + e.getDistanceFromDragStartY() / 4);
+                    }
+                    else
+                    {
+                        // Anchored on the step under the pointer, in the grid's own
+                        // coordinates: the bar hangs off the page, the grid scrolls
+                        // inside a viewport, and the two origins differ by the
+                        // scroll position.
+                        const int gridX = (getX() + e.x - owner_.viewport_.getX())
+                                        + owner_.viewport_.getViewPosition().x;
+                        owner_.setCellWidthAnchored (startW_ + e.getDistanceFromDragStartX() / 2, gridX);
+                    }
+                }
+                else if (grab_ == Grab::Thumb)
+                {
+                    juce::Rectangle<int> track, thumb;
+                    geometry (track, thumb);
+                    const int span = vertical_ ? track.getHeight() : track.getWidth();
+                    const int full = vertical_ ? owner_.grid_->getHeight() : owner_.grid_->getWidth();
+                    const int vis  = vertical_ ? owner_.viewport_.getViewHeight()
+                                               : owner_.viewport_.getViewWidth();
+                    const int ratio = juce::jmax (1, full - vis) / juce::jmax (1, span - (vertical_ ? thumb.getHeight() : thumb.getWidth()));
+
+                    if (vertical_)
+                        owner_.viewport_.setViewPosition (startView_.x,
+                                                          startView_.y + e.getDistanceFromDragStartY() * ratio);
+                    else
+                        owner_.viewport_.setViewPosition (startView_.x + e.getDistanceFromDragStartX() * ratio,
+                                                          startView_.y);
+                }
+            }
+
+            void mouseUp (const juce::MouseEvent&) override
+            {
+                if (grab_ == Grab::Low || grab_ == Grab::High)
+                {
+                    if (vertical_) owner_.commitRowHeight();
+                    else           owner_.commitCellWidth();
+                }
+                grab_ = Grab::None;
+                repaint();
+            }
+
+        private:
+            enum class Grab { None, Low, High, Thumb, Track };
+
+            bool hot() const { return hover_ || grab_ != Grab::None; }
+
+            // Nothing to scroll: the thumb fills the track and the whole bar is
+            // the zoom handle.
+            bool fits() const
+            {
+                return vertical_ ? owner_.grid_->getHeight() <= owner_.viewport_.getViewHeight()
+                                 : owner_.grid_->getWidth()  <= owner_.viewport_.getViewWidth();
+            }
+
+            void geometry (juce::Rectangle<int>& track, juce::Rectangle<int>& thumb) const
+            {
+                track = getLocalBounds().reduced (2);
+
+                const int vis  = vertical_ ? owner_.viewport_.getViewHeight()
+                                           : owner_.viewport_.getViewWidth();
+                const int full = vertical_ ? owner_.grid_->getHeight()
+                                           : owner_.grid_->getWidth();
+                const int span = vertical_ ? track.getHeight() : track.getWidth();
+
+                if (vis <= 0 || full <= 0 || span <= 0)
+                {
+                    thumb = track;
+                    return;
+                }
+
+                const int len = juce::jlimit (juce::jmin (18, span), span,
+                                              span * juce::jmin (vis, full) / juce::jmax (1, full));
+                const int pos = vertical_ ? owner_.viewport_.getViewPosition().y
+                                          : owner_.viewport_.getViewPosition().x;
+                const int maxScroll = juce::jmax (1, full - vis);
+                const int off = juce::jlimit (0, juce::jmax (0, span - len),
+                                              (span - len) * pos / maxScroll);
+
+                thumb = vertical_
+                            ? juce::Rectangle<int> (track.getX(), track.getY() + off, track.getWidth(), len)
+                            : juce::Rectangle<int> (track.getX() + off, track.getY(), len, track.getHeight());
+            }
+
+            int nubSize (juce::Rectangle<int> thumb) const
+            {
+                const int len = vertical_ ? thumb.getHeight() : thumb.getWidth();
+                return juce::jmin (10, len / 3);
+            }
+
+            Grab hit (juce::Point<int> p) const
+            {
+                juce::Rectangle<int> track, thumb;
+                geometry (track, thumb);
+
+                if (! track.contains (p))
+                    return Grab::None;
+
+                // With nothing to scroll there is no middle to grab, so the whole
+                // bar is the zoom - and that is the state the roll starts in.
+                if (fits())
+                    return Grab::Low;
+
+                if (! thumb.contains (p))
+                    return Grab::Track;
+
+                const int nub = nubSize (thumb);
+                if (nub <= 0)
+                    return Grab::Thumb;
+
+                return vertical_ ? (p.y < thumb.getY() + nub ? Grab::Low
+                                  : p.y >= thumb.getBottom() - nub ? Grab::High : Grab::Thumb)
+                                 : (p.x < thumb.getX() + nub ? Grab::Low
+                                  : p.x >= thumb.getRight() - nub ? Grab::High : Grab::Thumb);
+            }
+
+            void scrollToFraction (double f)
+            {
+                juce::Rectangle<int> track, thumb;
+                geometry (track, thumb);
+                const int full = vertical_ ? owner_.grid_->getHeight() : owner_.grid_->getWidth();
+                const int vis  = vertical_ ? owner_.viewport_.getViewHeight()
+                                           : owner_.viewport_.getViewWidth();
+                const int target = juce::roundToInt (juce::jmax (0, full - vis) * juce::jlimit (0.0, 1.0, f));
+
+                if (vertical_)
+                    owner_.viewport_.setViewPosition (startView_.x, target);
+                else
+                    owner_.viewport_.setViewPosition (target, startView_.y);
+            }
+
+            PianoRollPage& owner_;
+            const bool vertical_;
+            Grab  grab_ = Grab::None;
+            int   startW_ = kMinCellW;
+            int   startH_ = kRowH;
+            juce::Point<int> startView_;
+            juce::Rectangle<int> lastTrack_, lastThumb_;
+            bool  hover_ = false;
+
+            JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RollBar)
+        };
+
         // ---- a zoom grip ------------------------------------------------------
         //  Three of them, following FL's vocabulary: the bar along the top of the
         //  note area drags the step width, the block at its right end drags both
@@ -863,8 +1121,10 @@ namespace osui
         std::unique_ptr<Grid> grid_;
         roll::Ruler    ruler_;
         MidiChip chip_;
-        Grip     rowGrip_    { *this, Axis::Height };
-        Grip     topGrip_    { *this, Axis::Width };
+        //  Two bars, not four: each one scrolls and scales, and the corner block
+        //  at the top right still drags both axes at once.
+        RollBar  rowBar_     { *this, true };
+        RollBar  topBar_     { *this, false };
         Grip     cornerGrip_ { *this, Axis::Both };
         SettingsSheet sheet_;
         Dismisser     dismisser_;
@@ -946,13 +1206,17 @@ namespace osui
         viewport_.setViewedComponent (grid_.get(), false);
         addAndMakeVisible (viewport_);
         addAndMakeVisible (ruler_);
-        addAndMakeVisible (rowGrip_);
 
-        // The two horizontal grips are overlays and are added last so they sit
-        // above the bar and the ruler they straddle - the z-order is what makes
-        // them free, not a layout band.
-        addAndMakeVisible (topGrip_);
+        // The bars are overlays and are added last so they sit above the bar and
+        // the ruler they sit between - the z-order is what makes them free.
+        addAndMakeVisible (rowBar_);
+        addAndMakeVisible (topBar_);
         addAndMakeVisible (cornerGrip_);
+
+        // The viewport's own scrollbars are off: the two RollBars above *are* the
+        // scrollbars now, and drawing both would put two bars on each axis - which
+        // is exactly what a reader of this page should not have to tell apart.
+        viewport_.setScrollBarsShown (false, false);
 
         // The sizes the grips last left behind, or 0 for the defaults - the same
         // "0 means unset" that applyCellWidth() reads.
@@ -1101,24 +1365,26 @@ namespace osui
         ruler_.setBounds (r.removeFromTop (kRulerH));
         r.removeFromTop (2);
 
-        // The row grip takes the rightmost sliver of the grid area, so the
-        // viewport's own scrollbar sits just inside it and no gesture has to
-        // mean two things.
-        rowGrip_.setBounds (r.removeFromRight (kGripW));
+        // The row bar takes the rightmost sliver of the grid area. It is the
+        // scrollbar *and* the row-height handle, so there is nothing beside it.
+        rowBar_.setBounds (r.removeFromRight (kBarW));
         viewport_.setBounds (r);
         applyCellWidth();
 
-        // The step-width bar and the both-axes corner are overlays: they straddle
-        // the line between the toolbar and the ruler, which is where FL puts its
-        // own bar, and they cost the page no height at all. Added after the
-        // others, so they draw on top of what they cross.
+        // The step-width bar and the both-axes corner are overlays: they sit
+        // between the toolbar and the ruler, which is where FL puts its own bar,
+        // and they cost the page no height at all. Added last, so they draw on top
+        // of what they cross.
         {
             const int gy = ruler_.getY() - kTopGripH / 2;
             auto band = juce::Rectangle<int> (viewport_.getX(), gy,
-                                              viewport_.getWidth() + kGripW, kTopGripH);
+                                              viewport_.getWidth() + kBarW, kTopGripH);
             cornerGrip_.setBounds (band.removeFromRight (kCornerW));
-            topGrip_.setBounds (band);
+            topBar_.setBounds (band);
         }
+
+        rowBar_.refresh();
+        topBar_.refresh();
 
         auto b = bar.reduced (6, 6);
 
@@ -1274,6 +1540,8 @@ namespace osui
             grid_->setRowHeight (kRowH);
 
         refreshRuler();
+        rowBar_.refresh();      // the content just changed size
+        topBar_.refresh();
     }
 
     inline void PianoRollPage::Grip::paint (juce::Graphics& g)
@@ -1316,6 +1584,8 @@ namespace osui
     inline void PianoRollPage::rulerScrolled()
     {
         refreshRuler();
+        rowBar_.refresh();      // the thumb follows the view
+        topBar_.refresh();
     }
 
     // One call that keeps the ruler and the grid one number apart. Every path
