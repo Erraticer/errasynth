@@ -505,6 +505,37 @@ namespace osui
     public:
         std::function<void()> onPrev, onNext, onBrowse;
 
+        // ---- the whole strip as the module's lamp --------------------------
+        //  On the oscillator page the bar shares a row with the module's name,
+        //  and there the name chip, the enable dot and this pill were three
+        //  boxes of one row saying one thing. In this mode the strip IS the
+        //  row: it draws its own plate, the three zones draw nothing but their
+        //  glyphs, and the plate's colour is the module's on/off state.
+        //
+        //  The click that used to land on the chip's dot now lands on the plate
+        //  itself - anywhere the name zone does not cover. The name zone is
+        //  shrunk to its own text in this mode so that the rest of the plate
+        //  stays pressable; with the full-width zone it used to take, there was
+        //  no plate left to press.
+        std::function<void()> onToggleModule;
+
+        void setWholeBar (bool on)
+        {
+            if (on == wholeBar_)
+                return;
+            wholeBar_ = on;
+            resized();
+            repaint();
+        }
+
+        void setModuleOn (bool on)
+        {
+            if (on == moduleOn_)
+                return;
+            moduleOn_ = on;
+            repaint();
+        }
+
         // The zone map's way in. It used to be a fourth bar button labelled
         // "Z", which nobody could read: a letter says nothing about key ranges,
         // and its tooltip only helped after a hover. It is now a small lit dot
@@ -760,6 +791,44 @@ namespace osui
                      : juce::Rectangle<int>();
         }
 
+        void paint (juce::Graphics& g) override
+        {
+            if (! wholeBar_)
+                return;
+
+            auto r = getLocalBounds().toFloat();
+            g.setColour (osui::kWidgetBg);
+            g.fillRoundedRectangle (r, 4.0f);
+
+            if (moduleOn_)
+            {
+                //  A wash, not a fill: three oscillators are usually all on, and
+                //  three saturated plates next to the filter's white chip read as
+                //  "the oscillators are the selected ones".
+                g.setColour (accent_.withAlpha (0.10f));
+                g.fillRoundedRectangle (r, 4.0f);
+                g.setColour (accent_.withAlpha (0.42f));
+            }
+            else
+            {
+                //  Off has to be DARKER than the row, not the same colour as it:
+                //  kWidgetBg is the row's own fill, so an off plate painted in it
+                //  vanished into the row and read as "no plate at all".
+                g.setColour (osui::kBody.withAlpha (0.25f));
+                g.fillRoundedRectangle (r, 4.0f);
+                g.setColour (osui::kBody.withAlpha (0.45f));
+            }
+            g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+        }
+
+        void mouseDown (const juce::MouseEvent&) override
+        {
+            //  Only reaches here when no zone was hit - in this mode the name
+            //  zone is text-sized, so most of the plate is bare.
+            if (wholeBar_ && onToggleModule != nullptr)
+                onToggleModule();
+        }
+
         void resized() override
         {
             auto r = getLocalBounds();
@@ -788,7 +857,22 @@ namespace osui
 
             if (zoneSlotVisible_ && zoneSlot_ != nullptr)
                 zoneSlot_->setBounds (r.removeFromRight (kZoneSlotW));
-            name_->setBounds (r.reduced (1, 0));
+
+            if (wholeBar_)
+            {
+                //  Text-sized, not strip-sized: what the name zone does not
+                //  cover is the plate, and the plate is the module switch.
+                const int tw = (int) std::ceil (osui::labelFont (10.0f)
+                                                    .getStringWidthFloat (name_->text)) + 22;
+                auto inner = r.reduced (1, 0);
+                name_->setBounds (inner.withSizeKeepingCentre (
+                    juce::jmin (inner.getWidth(), juce::jmax (40, tw)),
+                    inner.getHeight()));
+            }
+            else
+            {
+                name_->setBounds (r.reduced (1, 0));
+            }
         }
 
         // Published on every sync rather than from resized(): resized() runs
@@ -942,10 +1026,16 @@ namespace osui
                 auto r = getLocalBounds().toFloat();
                 if (isName)
                 {
-                    g.setColour (osui::kWidgetBg);
-                    g.fillRoundedRectangle (r, 3.0f);
-                    g.setColour (owner.accent_.withAlpha (hover_ ? 0.85f : 0.40f));
-                    g.drawRoundedRectangle (r, 3.0f, 1.0f);
+                    //  In whole-bar mode the plate is the owner's: a second
+                    //  rounded rectangle here would put the pill back inside
+                    //  the strip and we would be where we started.
+                    if (! owner.wholeBar_)
+                    {
+                        g.setColour (osui::kWidgetBg);
+                        g.fillRoundedRectangle (r, 3.0f);
+                        g.setColour (owner.accent_.withAlpha (hover_ ? 0.85f : 0.40f));
+                        g.drawRoundedRectangle (r, 3.0f, 1.0f);
+                    }
 
                     //  The zone-map dot: lit when the picture above is showing
                     //  the zone table, dark when it is showing the waveform.
@@ -1024,6 +1114,18 @@ namespace osui
                 //  visible before the pointer arrives. The wash stays under the
                 //  glyph rather than around it: 15px is a slot, not a panel,
                 //  and a box drawn at full slot height would crowd the strip.
+                //  Whole-bar mode: the arrows are punctuation again, because
+                //  the strip is one button and two boxes inside it would put
+                //  three borders back on one row.
+                if (owner.wholeBar_)
+                {
+                    g.setColour (hover_ ? osui::kHeadingText
+                                        : osui::kBodyText.withAlpha (0.42f));
+                    g.setFont (osui::labelFont (12.0f));
+                    g.drawText (text, r, juce::Justification::centred, true);
+                    return;
+                }
+
                 auto slot = r.reduced (1.0f, 2.5f);
                 g.setColour (osui::kWidgetBg);
                 g.fillRoundedRectangle (slot, 3.0f);
@@ -1161,6 +1263,12 @@ namespace osui
         ostheme::ThemeColour accent_;
         juce::OwnedArray<Zone> zones_;
         Zone* name_ = nullptr;
+
+        //  See setWholeBar: the strip draws its own plate and the plate is the
+        //  module's state. Off by default, so the sample page's bar - which has
+        //  a counter, a zone slot and two edit glyphs - is untouched.
+        bool wholeBar_ = false;
+        bool moduleOn_ = true;
         Zone* zoneSlot_ = nullptr;
         Zone* reset_ = nullptr;
         Zone* export_ = nullptr;

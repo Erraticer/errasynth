@@ -1126,6 +1126,35 @@ namespace osui
                 //  because the strip is what owns that row's geometry.
                 wave->handOffNameBar (*this);
                 nameBar_ = &wave->nameBar();
+
+                // ---- the strip IS the module's lamp (U2) --------------------
+                //  On this row the name chip, the enable dot and the pill were
+                //  three boxes saying one thing, and the dot sat on the chip's
+                //  corner where it read as decoration. The bar now draws the
+                //  row's plate and colours it by whether the oscillator runs.
+                //
+                //  The press that used to land on the dot lands on the plate:
+                //  in this mode the name zone is text-sized (see
+                //  WavetableBar::resized), so everything around it is bare
+                //  plate, and WavetableBar::mouseDown forwards it here. The
+                //  chip and the dot stay alive - the chip still names the
+                //  module for the trace, the switch still owns the parameter -
+                //  they are just not drawn.
+                nameBar_->setWholeBar (true);
+                nameBar_->onToggleModule = [this]
+                {
+                    auto* s = onSwitch();
+                    if (s == nullptr)
+                        return;
+
+                    const bool on = engineRawValue (proc_, s->paramName()) >= 0.5f;
+                    proc_.setControlValue (s->paramName(),
+                                           (vital::mono_float) (on ? 0.0f : 1.0f));
+                    if (nameBar_ != nullptr)
+                        nameBar_->setModuleOn (! on);
+                };
+                if (auto* s = onSwitch())
+                    nameBar_->setModuleOn (engineRawValue (proc_, s->paramName()) >= 0.5f);
             }
 
             selectedGroup_ = firstNonEmptyGroup();
@@ -1168,7 +1197,17 @@ namespace osui
             }
 
             if (onSwitch_ != nullptr)
+            {
                 onSwitch_->syncFromEngine();
+
+                //  The strip's colour is this switch's state (see setWholeBar):
+                //  one read of the parameter, taken here so a preset load, a
+                //  matrix gesture and a click on the plate all land on the same
+                //  answer.
+                if (nameBar_ != nullptr)
+                    nameBar_->setModuleOn (engineRawValue (proc_, onSwitch_->paramName())
+                                               >= 0.5f);
+            }
             for (auto& c : primary_.cells)
                 c.sync->syncFromEngine();
             for (auto& group : secondary_)
@@ -2996,26 +3035,21 @@ namespace osui
 
                     int chipW = w - 2 - d - 5;
 
-                    // An oscillator spends most of this row on the wavetable's
-                    // name bar, which used to be a strip of its own inside the
-                    // picture (WaveView::handOffNameBar). The chip keeps only
-                    // the number: "OSC" is redundant on a row that is already
-                    // inside the oscillator's own column, and the three letters
-                    // are the difference between a name that fits and one that
-                    // is cut.
+                    //  An oscillator's row IS the wavetable's name bar (U2): the
+                    //  strip draws the plate and colours it by the module's
+                    //  on/off, so there is no chip to the left of it and no dot
+                    //  on top of it. Both still exist - the chip is what names
+                    //  the module in the trace, the switch is what owns the
+                    //  parameter - they are simply given no room.
                     //
-                    // The bar is a child of the COLUMN, so its rectangle is
-                    // column-local - and a column's coordinates start at the top
-                    // of the page, which is why its y is 1 here, the same
-                    // arithmetic the filter's name-row strip uses just above.
+                    //  The bar is a child of the COLUMN, so its rectangle is
+                    //  column-local, and a column's coordinates start at the top
+                    //  of the page, which is why its y is 1 here.
                     if (auto* bar = columns_[(size_t) i]->nameBar())
                     {
-                        const int seqW = juce::jmin (26, chipW / 3);
-                        const int barX = 2 + d + 3 + seqW + 4;
-                        bar->setBounds (barX, 1,
-                                        juce::jmax (40, w - barX - 2),
-                                        kTrainNameH - 2);
-                        chipW = seqW;
+                        bar->setBounds (1, 1, w - 3, kTrainNameH - 2);
+                        chipW = 0;
+                        s->setVisible (false);
                     }
 
                     stripChips_[i]->setBounds (x + 2 + d + 3, area.getY() + 1,
