@@ -356,6 +356,19 @@ namespace osui
             knob_.setCompact (on);
         }
 
+        //  The caption, said differently. Used by the FX detail band to drop a
+        //  group's own word from every caption once the group has a header of
+        //  its own: five cells reading "LOW ..." under a header that already
+        //  says LOW is the same word six times in a 234px block, and it is the
+        //  reason those captions were drawn at ~7px instead of 10.
+        void setCaptionText (const juce::String& text)
+        {
+            if (text.isEmpty() || caption_.getText() == text)
+                return;
+            caption_.setText (text, juce::dontSendNotification);
+            moddrag::traceFit (caption_, juce::String (destination()));
+        }
+
         // Hides just the caption, keeping the dial and its readout. Used when
         // two cells are bracketed under one wider caption - the words "TRANS"
         // and "TUNE" would otherwise sit on top of the "PITCH" that replaced
@@ -1098,6 +1111,15 @@ namespace osui
 
             compact_ = on;
             resized();
+        }
+
+        //  See KnobCell::setCaptionText - same reason, same caller.
+        void setCaptionText (const juce::String& text)
+        {
+            if (text.isEmpty() || caption_.getText() == text)
+                return;
+            caption_.setText (text, juce::dontSendNotification);
+            moddrag::traceFit (caption_, juce::String (destination()));
         }
 
         void syncFromEngine() { choice_.syncFromEngine(); }

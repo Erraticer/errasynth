@@ -8668,12 +8668,34 @@ namespace osui
         //  regression; the copy it needs is kept in FxShiftView::drawPlot.
         inline void drawBypassed (juce::Graphics& g, juce::Rectangle<float> r)
         {
-            const float size = juce::jlimit (9.0f, 15.0f,
-                                             juce::jmin (r.getWidth() * 0.125f,
-                                                         r.getHeight() * 0.20f));
-            g.setColour (osui::kOffText.withAlpha (0.60f));
+            //  A chip in the corner, not a word across the middle.
+            //
+            //  The picture answers "what does this effect do"; the word answers
+            //  "is it on". Printed across the middle it answered the second
+            //  question by spending the pixels of the first - and the default
+            //  preset has all ten effects off, so the FX page opened on ten
+            //  watermarks and read as a wall of the word BYPASSED rather than
+            //  as a board of pedals. Corner-sized, it still says which state
+            //  the picture is in, and the shape survives.
+            //
+            //  Guarded rather than clamped: on a rect too small to hold the
+            //  chip (SHIFT's plot is 11px wide once its readout column is
+            //  taken off) the right answer is nothing - the card's lamp and
+            //  name plate already carry the state.
+            const float size = 9.0f;
+            const float w = size * 4.8f;
+            const float h = size + 5.0f;
+            const auto chip = juce::Rectangle<float> (w, h)
+                                  .withPosition (r.getRight() - w - 2.0f, r.getY() + 2.0f);
+
+            if (chip.getWidth() > r.getWidth() * 0.55f || chip.getHeight() > r.getHeight() * 0.5f)
+                return;
+
+            g.setColour (osui::kOffText.withAlpha (0.12f));
+            g.fillRoundedRectangle (chip, h * 0.5f);
+            g.setColour (osui::kOffText.withAlpha (0.80f));
             g.setFont (osui::uifont::font (size, true));
-            g.drawText ("BYPASSED", r, juce::Justification::centred, false);
+            g.drawText ("BYPASS", chip, juce::Justification::centred, false);
         }
 
         inline float liveValue (ErraSynthAudioProcessor& proc, const std::string& gatePrefix,
@@ -10228,15 +10250,154 @@ namespace osui
                                     + "  on " + juce::String (s.bands[i].on ? 1 : 0)
                                     + "  running " + juce::String (s.running ? 1 : 0));
 
-            if (s.sameAs (shown_))
+            //  The audio-rate side: how loud each band is right now. Vital
+            //  publishes exactly these six numbers as status outputs
+            //  (synthesis/effects_engine/sound_engine.cpp:92-97) and they are
+            //  means *squared*, so a level in dB is 10 log10 of the raw value -
+            //  not 20, which would be the amplitude.
+            //
+            //  Smoothed here rather than read raw: the editor ticks at 30Hz and
+            //  a meter that snaps to every sample-poll reads as noise. The two
+            //  coefficients are an attack and a release rather than one
+            //  low-pass, so a transient still arrives in ~50ms while a fall is
+            //  unhurried - which is what every hardware meter does and why
+            //  theirs are readable.
+            bool moved = false;
+            for (size_t i = 0; i < bands_.size(); ++i)
+            {
+                const float tin  = levelDb (bands_[i].prefix + "input", s.running);
+                const float tout = levelDb (bands_[i].prefix + "output", s.running);
+
+                const float ain  = lvlInited_ ? settle (lvl_[i][0], tin)  : tin;
+                const float aout = lvlInited_ ? settle (lvl_[i][1], tout) : tout;
+
+                if (std::abs (ain - lvl_[i][0]) > 0.02f || std::abs (aout - lvl_[i][1]) > 0.02f)
+                    moved = true;
+
+                lvl_[i][0] = ain;
+                lvl_[i][1] = aout;
+            }
+            lvlInited_ = true;
+
+            // Only when it moved: this runs at 30Hz and a line per tick would
+            // bury every other reading in the trace. A probe that wants to see
+            // the meter follow a note only needs the last one it wrote.
+            if (moved && moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxcomp  lvl  in "
+                                + juce::String (lvl_[0][0], 1) + " "
+                                + juce::String (lvl_[1][0], 1) + " "
+                                + juce::String (lvl_[2][0], 1) + "  out "
+                                + juce::String (lvl_[0][1], 1) + " "
+                                + juce::String (lvl_[1][1], 1) + " "
+                                + juce::String (lvl_[2][1], 1));
+
+            if (s.sameAs (shown_) && ! moved)
                 return;
             shown_ = s;
             repaint();
         }
 
-        // Deliberately not editable: this picture is four numbers per band and
-        // three bands in 78px, and a grab radius that small would be a coin
-        // toss. The grid beside it reaches all twelve by name.
+        // ---- the band's copy is editable, the card's is not ----------------
+        //
+        //  It used to be a read-only picture on both, on the argument that a
+        //  grab radius in 78px is a coin toss. That argument was about the
+        //  width, and the width was the thing this pedal bought: the band now
+        //  draws three columns of 142 and the twelve threshold/ratio parameters
+        //  have no dial left, so the picture is not a second way to do what the
+        //  grid does - it is the only way.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Drag a threshold line for its level, above or below it for"
+                               " its ratio; Shift moves all three bands; right-click to modulate",
+                               "Three bands of compression on one -80..0 dB axis");
+        }
+
+        void resized() override
+        {
+            EngineView::resized();
+
+            //  Where this picture actually is, on every layout. The band
+            //  publishes its own rectangle once per layout too, but those
+            //  numbers are the band's - a reader has to know how this view sits
+            //  inside it, and gets it wrong the moment the window moves between
+            //  the dump and the click. A test should aim at what the component
+            //  itself says, not at what arithmetic says.
+            if (moddrag::traceEnabled())
+                moddrag::trace ("fxcomp  rect  screen " + getScreenBounds().toString()
+                                + "  local " + getLocalBounds().toString());
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const Hit h = hitTest (e.position);
+            if (h.band == hover_.band && h.handle == hover_.handle)
+                return;
+
+            hover_ = h;
+            setMouseCursor (h.valid() ? juce::MouseCursor::UpDownResizeCursor
+                                      : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (! hover_.valid())
+                return;
+            hover_ = {};
+            repaint();
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            //  Right click is the modulation menu. The twelve parameters have no
+            //  cell any more, so without this the only way to put an LFO on a
+            //  threshold would be the matrix page's list - and the menu already
+            //  has "Connect to", which is the half a drop provided.
+            if (e.mods.isRightButtonDown())
+            {
+                const Hit h = hitTest (e.position);
+                if (h.valid())
+                {
+                    moddrag::ModDropTarget target (proc_, *this,
+                                                  bands_[(size_t) h.band].prefix + suffixOf (h.handle),
+                                                  accent_.base);
+                    target.showMenu (this);
+                }
+                return;
+            }
+
+            drag_ = hitTest (e.position);
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxcomp  down  band " + juce::String (drag_.band)
+                                + "  handle " + juce::String (suffixOf (drag_.handle))
+                                + "  at " + e.getPosition().toString());
+            pull_.begin (e);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! drag_.valid() || ! pull_.travel (e, delta))
+                return;
+
+            dragBy ((float) delta.y, e.mods.isShiftDown());
+        }
+
+        void mouseUp (const juce::MouseEvent&) override { drag_ = {}; }
+
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            const Hit h = hitTest (e.position);
+            if (! h.valid())
+                return;
+
+            const std::string name = bands_[(size_t) h.band].prefix + suffixOf (h.handle);
+            if (const auto* d = detailsFor (name))
+                fxview::nudge (proc_, name,
+                               (float) d->default_value - engineRawValue (proc_, name));
+            syncFromEngine();
+        }
 
     protected:
         void drawPlot (juce::Graphics& g, juce::Rectangle<float> r) override
@@ -10244,6 +10405,21 @@ namespace osui
             if (r.getWidth() < 8.0f || r.getHeight() < 24.0f)
                 return;
 
+            //  A picture this narrow is the card's mini map (84px), where three
+            //  columns of 28px would be unreadable, so it keeps the stacked
+            //  curves. The band's copy is 426 and draws what vital draws.
+            if (r.getWidth() < 150.0f)
+            {
+                drawStacked (g, r);
+                return;
+            }
+
+            drawColumns (g, r);
+        }
+
+        // ---- the narrow copy: three stacked transfer curves -----------------
+        void drawStacked (juce::Graphics& g, juce::Rectangle<float> r) const
+        {
             static constexpr float kGap = 3.0f;
             const float panelH = (r.getHeight() - kGap * 2.0f) / 3.0f;
             if (panelH < 8.0f)
@@ -10254,7 +10430,8 @@ namespace osui
                 const juce::Rectangle<float> panel (r.getX(),
                                                     r.getY() + (float) i * (panelH + kGap),
                                                     r.getWidth(), panelH);
-                drawBand (g, panel, shown_.bands[(size_t) i], bandName (i), shown_.running);
+                drawBand (g, panel, shown_.bands[(size_t) i], bandName (i), shown_.running,
+                          lvl_[i][0]);
             }
 
             if (! shown_.running)
@@ -10334,6 +10511,30 @@ namespace osui
             return s;
         }
 
+        // One of the six levels, in dB. -80 rather than -inf when the band is
+        // not running or the engine has not published yet: the axis starts
+        // there, so that is the value that means "nothing on this line".
+        float levelDb (const std::string& name, bool running) const
+        {
+            if (! running)
+                return (float) kMinDb;
+
+            const float ms = fxview::statusValue (proc_, name);
+            if (ms <= 1.0e-9f)
+                return (float) kMinDb;
+
+            return juce::jlimit ((float) kMinDb, (float) kMaxDb,
+                                 10.0f * std::log10 (ms));
+        }
+
+        // Attack fast, release slow, both as one step of an exponential. At
+        // 30Hz, 0.55 is a 50ms attack and 0.18 a 150ms release.
+        static float settle (float current, float target)
+        {
+            const float k = target > current ? 0.55f : 0.18f;
+            return current + (target - current) * k;
+        }
+
         // vital's CompressorEditor::getCompressedDb (compressor_editor.cpp:705-712),
         // with utils::interpolate written out.
         static double compressedDb (double in, const Band& b)
@@ -10369,7 +10570,7 @@ namespace osui
         }
 
         void drawBand (juce::Graphics& g, juce::Rectangle<float> r, const Band& b,
-                       const juce::String& name, bool running) const
+                       const juce::String& name, bool running, float inDb) const
         {
             const bool live = b.on && running;
             const juce::Colour ink = live ? accent_.base : osui::kOffText.withAlpha (0.70f);
@@ -10404,6 +10605,39 @@ namespace osui
             for (double thr : { (double) b.lower, (double) b.upper })
                 g.fillEllipse (xForDb (r, thr) - 1.6f, yForDb (r, thr) - 1.6f, 3.2f, 3.2f);
 
+            //  Where the signal is, right now. A dot on the transfer curve is
+            //  what that curve is for and a bar is not: x is the level coming
+            //  in, and y is read off the curve - because on a transfer curve
+            //  the output *is* a function of the input, and putting the dot at
+            //  the engine's measured output instead would draw two numbers that
+            //  are not the same quantity in a multiband setup (the module
+            //  reports the band's level from a different point than its
+            //  threshold is compared at).
+            //
+            //  The curve itself was checked against the engine rather than
+            //  assumed: with one band, one threshold and a held note, the
+            //  measured slope over ratio 0.2..1.0 came back 0.22 / 0.40 / 0.61
+            //  / 0.82 / 1.04 - i.e. `ratio`, and not the `ratio / 2` that
+            //  compressor.cpp:84's * 0.5f suggests, because the threshold it is
+            //  compared with is squared in the same line.
+            //
+            //  Below -79 there is nothing to point at - a silent band would
+            //  park a dot on the axis floor and read as "the meter is stuck".
+            if (live && inDb > (float) kMinDb + 0.8f)
+            {
+                const float x = xForDb (r, (double) inDb);
+                const float y = yForDb (r, compressedDb ((double) inDb, b));
+
+                g.setColour (accent_.base.withAlpha (0.32f));
+                g.drawVerticalLine ((int) std::round (x), r.getY() + 1.0f, r.getBottom() - 1.0f);
+
+                g.setColour (accent_.base.withAlpha (0.38f));
+                g.drawEllipse (x - 4.4f, y - 4.4f, 8.8f, 8.8f, 1.0f);
+
+                g.setColour (accent_.tip);
+                g.fillEllipse (x - 2.4f, y - 2.4f, 4.8f, 4.8f);
+            }
+
             // The band's name, top left, the way the shaper names its type - three
             // identical panels have to say which is which.
             g.setColour ((live ? accent_.tip : osui::kOffText).withAlpha (0.90f));
@@ -10411,9 +10645,273 @@ namespace osui
             g.drawText (name, r.reduced (3.0f, 0.0f), juce::Justification::topLeft, false);
         }
 
+        // ---- the wide picture: vital's three columns ------------------------
+        //
+        //  interface/editor_components/compressor_editor.cpp, reduced to what a
+        //  125px band can hold: three equal columns on one -80..0 dB axis, each
+        //  band's two thresholds as horizontal lines, its two ratios as the fan
+        //  of fading lines above and below them, and the band's live input and
+        //  output as a hairline and a slab.
+        //
+        //  It is also the control, which is the whole reason the twelve
+        //  threshold/ratio dials left the grid. kGrabRadius 8 on a 125px axis is
+        //  five decibels of slack, and the two lines are twenty apart in the
+        //  default patch. Same table as vital's: the nearer line wins, the space
+        //  above the upper line is the upper ratio, the space below the lower
+        //  line is the lower one, and the space between the lines does nothing
+        //  because nothing happens there.
+        static constexpr float kAxisW  = 26.0f;
+        static constexpr float kNameH  = 13.0f;
+        static constexpr float kColGap = 6.0f;
+        static constexpr float kGrab   = 8.0f;   // vital's kGrabRadius
+
+        void columnRects (juce::Rectangle<float> r, juce::Rectangle<float>* out) const
+        {
+            const float left = r.getX() + kAxisW;
+            const float w = (r.getRight() - left - kColGap * 2.0f) / 3.0f;
+            const float top = r.getY() + kNameH;
+            const float h = juce::jmax (8.0f, r.getBottom() - top - 1.0f);
+            for (int i = 0; i < 3; ++i)
+                out[i] = { left + (float) i * (w + kColGap), top, w, h };
+        }
+
+        void drawColumns (juce::Graphics& g, juce::Rectangle<float> r) const
+        {
+            juce::Rectangle<float> cols[3];
+            columnRects (r, cols);
+
+            // The scale, once, at the left: three columns of the same dB have no
+            // business each labelling its own axis.
+            g.setFont (osui::labelFont (9.0f));
+            for (int db = 0; db >= -80; db -= 20)
+            {
+                const float y = yForDb (cols[0], (double) db);
+                g.setColour (osui::kBody.withAlpha (db == 0 ? 0.26f : 0.14f));
+                g.drawHorizontalLine ((int) std::round (y), r.getX() + kAxisW - 3.0f, r.getRight());
+                g.setColour (osui::kOffText.withAlpha (0.85f));
+                g.drawText (juce::String (db), (int) r.getX(), (int) (y - 6.0f),
+                            22, 12, juce::Justification::centredRight, false);
+            }
+
+            for (int i = 0; i < 3; ++i)
+                drawColumn (g, cols[i], i, r.getY());
+
+            if (! shown_.running)
+                fxview::drawBypassed (g, r);
+        }
+
+        void drawColumn (juce::Graphics& g, juce::Rectangle<float> c, int i, float nameTop) const
+        {
+            const auto& b = shown_.bands[(size_t) i];
+            const bool live = b.on && shown_.running;
+
+            g.setColour (osui::kPageBg.withAlpha (b.on ? 0.60f : 0.28f));
+            g.fillRoundedRectangle (c, 3.0f);
+
+            g.setColour ((live ? accent_.tip : osui::kOffText).withAlpha (0.90f));
+            g.setFont (osui::labelFont (9.0f));
+            g.drawText (bandName (i), c.getX() + 2.0f, nameTop,
+                        c.getWidth() - 4.0f, kNameH, juce::Justification::centredLeft, false);
+
+            if (! b.on)
+                return;
+
+            // Ratios first, under the lines: a fan is the slope a threshold's
+            // ratio buys, so the line has to read on top of it.
+            drawFan (g, c, b, true);
+            drawFan (g, c, b, false);
+
+            drawThreshold (g, c, b.upper, hover_.band == i && hover_.handle == Handle::upper, true);
+            drawThreshold (g, c, b.lower, hover_.band == i && hover_.handle == Handle::lower, false);
+
+            // The meter, vital's own two marks (compressor_editor.cpp:487-505):
+            // a hairline at the input and a slab at the output, both a fifth of
+            // the column wide and centred. The gap between them is the gain
+            // reduction, which is the one thing this picture says that a
+            // transfer curve cannot say directly.
+            if (live && lvl_[i][0] > (float) kMinDb + 0.8f)
+            {
+                const float w = juce::jmax (10.0f, c.getWidth() * 0.18f);
+                const float x = c.getCentreX() - w * 0.5f;
+
+                g.setColour (accent_.base.withAlpha (0.60f));
+                g.fillRect (x, yForDb (c, (double) lvl_[i][0]) - 1.0f, w, 2.0f);
+
+                g.setColour (accent_.tip);
+                g.fillRect (x, yForDb (c, (double) lvl_[i][1]) - 2.5f, w, 5.0f);
+            }
+        }
+
+        // The fan: for each ten-decibel step of input away from the threshold,
+        // the level it comes out at. Heavy ratios pile the lines up against the
+        // threshold, which is what "10:1" looks like; 1:1 spreads them evenly,
+        // which is what no compression looks like.
+        void drawFan (juce::Graphics& g, juce::Rectangle<float> c, const Band& b, bool upper) const
+        {
+            const float thr = upper ? b.upper : b.lower;
+            int first = upper ? (int) std::ceil (thr / 10.0f) * 10
+                              : (int) std::floor (thr / 10.0f) * 10;
+            if (first == juce::roundToInt (thr))
+                first += upper ? 10 : -10;
+
+            for (int k = 0; k < 8; ++k)
+            {
+                const int inDb = first + (upper ? k : -k) * 10;
+                if (inDb > 0 || inDb < (int) kMinDb)
+                    break;
+
+                const float y = yForDb (c, compressedDb ((double) inDb, b));
+                g.setColour (accent_.base.withAlpha (0.05f + 0.20f * (1.0f - (float) k / 8.0f)));
+                g.fillRect (c.getX() + 6.0f, y - 1.0f, c.getWidth() - 12.0f, 2.0f);
+            }
+        }
+
+        void drawThreshold (juce::Graphics& g, juce::Rectangle<float> c, float db,
+                            bool hot, bool above) const
+        {
+            const float y = yForDb (c, (double) db);
+            const float h = hot ? 5.0f : 2.0f;
+
+            //  Darker than the fan on purpose: the fan is the slope the line
+            //  buys, and it has to read as the line's shadow rather than as
+            //  another line. accent_.tip is the darker half of the pedal's pair.
+            g.setColour (accent_.tip.withAlpha (hot ? 1.0f : 0.86f));
+            g.fillRect (c.getX() + 2.0f, y - h * 0.5f, c.getWidth() - 4.0f, h);
+
+            //  The number the dial used to carry, on the far side of the line
+            //  from its partner so the pair can never collide. Without it the
+            //  only way to read a threshold would be to hover it, and a picture
+            //  whose four numbers are invisible is a picture you cannot set up.
+            g.setColour (osui::kBodyText.withAlpha (0.80f));
+            g.setFont (osui::labelFont (8.5f));
+            g.drawText (juce::String (db, 1), (int) c.getX() + 2, (int) (above ? y - 12.0f : y + 3.0f),
+                        (int) c.getWidth() - 5, 11, juce::Justification::centredRight, false);
+        }
+
+        // ---- what the picture edits -----------------------------------------
+        enum class Handle { none, upper, lower, upperRatio, lowerRatio };
+
+        struct Hit
+        {
+            int band = -1;
+            Handle handle = Handle::none;
+            bool valid() const { return band >= 0 && handle != Handle::none; }
+        };
+
+        static const char* suffixOf (Handle h)
+        {
+            switch (h)
+            {
+                case Handle::upper:      return "upper_threshold";
+                case Handle::lower:      return "lower_threshold";
+                case Handle::upperRatio: return "upper_ratio";
+                case Handle::lowerRatio: return "lower_ratio";
+                default:                 return "";
+            }
+        }
+
+        Hit hitTest (juce::Point<float> p) const
+        {
+            if (shown_.bands.size() < 3)
+                return {};
+
+            juce::Rectangle<float> cols[3];
+            columnRects (plot_, cols);
+
+            for (int i = 0; i < 3; ++i)
+            {
+                if (! cols[i].expanded (0.0f, 4.0f).contains (p))
+                    continue;
+
+                const auto& b = shown_.bands[(size_t) i];
+                if (! b.on)
+                    return {};
+
+                const float yU = yForDb (cols[i], (double) b.upper);
+                const float yL = yForDb (cols[i], (double) b.lower);
+                const float dU = std::abs (p.y - yU);
+                const float dL = std::abs (p.y - yL);
+
+                if (dU <= kGrab && dU < dL) return { i, Handle::upper };
+                if (dL <= kGrab)            return { i, Handle::lower };
+                if (p.y < yU - kGrab)       return { i, Handle::upperRatio };
+                if (p.y > yL + kGrab)       return { i, Handle::lowerRatio };
+                return {};
+            }
+            return {};
+        }
+
+        //  `dy` is the pointer's travel downwards, which is how a mouse reports
+        //  it - not "up is positive". Every sum below turns that into the
+        //  parameter's own direction: down lowers a threshold, and down deepens
+        //  a ratio (which is vital's choice of sign, kRatioEditMultiplier).
+        void dragBy (float dy, bool shift)
+        {
+            juce::Rectangle<float> cols[3];
+            columnRects (plot_, cols);
+            const float h = juce::jmax (8.0f, cols[0].getHeight());
+
+            if (moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxcomp  drag  dy " + juce::String (dy, 2)
+                                + "  h " + juce::String (h, 1));
+
+            const int first = shift ? 0 : drag_.band;
+            const int last  = shift ? 2 : drag_.band;
+
+            for (int i = first; i <= last; ++i)
+            {
+                const std::string name = bands_[(size_t) i].prefix + suffixOf (drag_.handle);
+                float amount = 0.0f;
+                switch (drag_.handle)
+                {
+                    case Handle::upper:
+                    case Handle::lower:      amount = -dy * 80.0f / h; break;
+                    case Handle::upperRatio: amount =  dy * 0.6f / h;  break;
+                    case Handle::lowerRatio: amount = -dy * 0.6f / h;  break;
+                    default: break;
+                }
+                fxview::nudge (proc_, name, amount);
+                if (moddrag::traceEnabled() && isShowing())
+                    moddrag::trace ("fxcomp  nudge " + juce::String (name)
+                                    + "  by " + juce::String (amount, 3)
+                                    + "  now " + juce::String (engineRawValue (proc_, name), 3));
+            }
+
+            //  A threshold may not cross its partner: the pair is one gate and a
+            //  picture with them swapped draws nothing. Vital pushes the other
+            //  one along (compressor_editor.cpp:560-600) rather than refusing
+            //  the drag, and refusing it would leave the line stuck under the
+            //  hand with no explanation.
+            if (drag_.handle == Handle::upper || drag_.handle == Handle::lower)
+            {
+                for (int i = first; i <= last; ++i)
+                {
+                    const auto& b = bands_[(size_t) i];
+                    const float up = engineRawValue (proc_, b.prefix + "upper_threshold");
+                    const float lo = engineRawValue (proc_, b.prefix + "lower_threshold");
+                    if (up >= lo)
+                        continue;
+
+                    const bool movedUpper = drag_.handle == Handle::upper;
+                    fxview::nudge (proc_, b.prefix + (movedUpper ? "lower_threshold" : "upper_threshold"),
+                                   movedUpper ? up - lo : lo - up);
+                }
+            }
+
+            syncFromEngine();
+        }
+
         std::string gatePrefix_;
         std::vector<Band> bands_;
         Settings shown_;
+
+        // in/out per band, already smoothed, in dB. Fixed at three because the
+        // engine's compressor is three bands and the panels above are too.
+        float lvl_[3][2] { { -80.0f, -80.0f }, { -80.0f, -80.0f }, { -80.0f, -80.0f } };
+        bool lvlInited_ = false;
+
+        Hit hover_, drag_;
+        fxdrag::Pull pull_;
     };
 
     // ---- what the distortion does to a wave ---------------------------------
