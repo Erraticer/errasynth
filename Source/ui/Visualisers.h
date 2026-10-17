@@ -913,11 +913,18 @@ namespace osui
             // testing and the trace all read this one function - the version of
             // this class that drew one rectangle and hit-tested another shipped
             // a control that swallowed clicks a user could see land.
+            //  Ten rather than six, and a square rather than a disc. At six a
+            //  flat dot reads as a status LED - something that reports, not
+            //  something that opens - which is exactly the complaint that got
+            //  the arrows their boxes: nobody clicks punctuation. Ten is the
+            //  largest square a 15px pill can hold with 2px of air above and
+            //  below it, and the four cells inside are the zone map's own shape
+            //  at the smallest size that still resolves.
             juce::Rectangle<float> dotRect() const
             {
                 const auto r = getLocalBounds().toFloat();
-                const float d = 6.0f;
-                return { r.getX() + 5.0f, r.getCentreY() - d * 0.5f, d, d };
+                const float d = 10.0f;
+                return { r.getX() + 4.0f, r.getCentreY() - d * 0.5f, d, d };
             }
 
             // The same rectangle on screen, for the trace. Local (0,0) sits at
@@ -954,10 +961,46 @@ namespace osui
                     auto label = r;
                     if (hasDot())
                     {
-                        g.setColour (dotOn ? owner.accent_
-                                           : owner.accent_.withAlpha (hover_ ? 0.45f : 0.22f));
-                        g.fillEllipse (dotRect());
-                        label = r.withTrimmedLeft (14.0f);
+                        //  Off is an outline with the four cells in accent at
+                        //  0.55 rather than a dot at 0.22. The old 0.22 disc was
+                        //  below the contrast of the pill's own border, so the
+                        //  control that opens the zone map was the quietest
+                        //  thing on the strip that draws it - a user who asked
+                        //  "how do I get to the zones" had been told where it
+                        //  was and still could not see it.
+                        const auto dot = dotRect();
+                        const float a = dotOn ? 1.0f : (hover_ ? 0.80f : 0.55f);
+
+                        if (dotOn)
+                        {
+                            g.setColour (owner.accent_);
+                            g.fillRoundedRectangle (dot, 2.5f);
+                        }
+                        else
+                        {
+                            g.setColour (owner.accent_.withAlpha (a * 0.10f));
+                            g.fillRoundedRectangle (dot, 2.5f);
+                            g.setColour (owner.accent_.withAlpha (a));
+                            g.drawRoundedRectangle (dot.reduced (0.5f), 2.2f, 1.0f);
+                        }
+
+                        //  Four cells: the map above is a table of key ranges,
+                        //  and four squares is that table at icon size. On the
+                        //  lit face they invert to the pill's own fill so the
+                        //  glyph reads as a knock-out rather than a second
+                        //  colour joining the accent.
+                        const auto cell = dotOn ? osui::kWidgetBg
+                                                : owner.accent_.withAlpha (a);
+                        const float side = 2.4f;
+                        const float pitch = 4.0f;
+                        const auto c = dot.getCentre();
+                        g.setColour (cell);
+                        for (int i = 0; i < 4; ++i)
+                            g.fillRect (juce::Rectangle<float> (side, side)
+                                          .withCentre ({ c.x + (i % 2 == 0 ? -pitch : pitch) * 0.5f,
+                                                         c.y + (i < 2 ? -pitch : pitch) * 0.5f }));
+
+                        label = r.withTrimmedLeft (18.0f);
                     }
                     g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText);
                     g.setFont (osui::labelFont (10.0f));
@@ -1084,9 +1127,27 @@ namespace osui
                 if (! e.mouseWasClicked())
                     return;
                 if (overDot (e))
+                {
+                    //  Published because "the dot did nothing" has two very
+                    //  different causes - the press never arrived, or it arrived
+                    //  and the page refused - and a screenshot cannot tell them
+                    //  apart: both leave the same picture on screen. This line
+                    //  is the half that says the click reached the control.
+                    if (moddrag::traceEnabled())
+                        moddrag::trace ("zonedot press at " + e.position.toString());
                     onDot();
+                }
                 else if (onClick)
+                {
+                    //  The other half: a press that landed on the pill but not
+                    //  on the dot opens the sample list instead, which is a
+                    //  window of its own - and that window owns the mouse until
+                    //  it is dismissed. A probe that only counted "did the map
+                    //  change" reads that as "the dot is dead".
+                    if (moddrag::traceEnabled())
+                        moddrag::trace ("zonename press at " + e.position.toString());
                     onClick();
+                }
             }
 
             bool hasDot() const { return onDot != nullptr && owner.zonesVisible_; }

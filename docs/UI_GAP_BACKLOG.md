@@ -3729,3 +3729,73 @@ erra 要重新熟悉一次。
    距真圆心 `(33,153)` 边缘 8.3px —— **在 15px 靶子之外**，于是"颜色全对、点击全不生效"。
    改用匹配点的**中位数**。这一条和"用整体统计量代理局部量"是同一类错误。
 
+
+---
+
+## 10-17 zone 入口放大 + `closeZoneView` 漏复位（P，已做）
+
+### 症状
+
+erra：「我们现在进入 zone 的那个地方太小了，也不明显」。名字条左端那个圆点
+（`Source/ui/Visualisers.h:923`）是 **6px 实心圆 + 0.22 alpha** —— 比 pill 自己的
+1px 边框还淡，所以"告诉过他在哪"和"他能看见"是两件事。
+
+### 改法：一颗图标，不是一颗灯
+
+- `dotRect()` 6 → **10px**，圆 → **圆角方**（`Visualisers.h:923`）。10 是 15px 高的
+  pill 里上下各留 2px 的最大边长；再大就贴边了。
+- 未激活：1px accent@0.55 描边 + 10% 底，内部 **2x2 四格**（accent@0.55）。
+  四格就是上面那张 zone 表的形状，在图标尺度上唯一还认得出的版本。
+- 激活：整块填 accent，四格**反白**成 `osui::kWidgetBg`，读起来是挖空而不是第二种颜色。
+- `label` 缩进 14 → 18（`Visualisers.h:1003`），文字仍居中。
+
+### 顺手发现并修掉的真 bug：zone map 只能打开一次
+
+`ErraSynthEditor::closeZoneView()`（`ErraSynthEditor.cpp:5326`）原来只做
+`setZoneView(nullptr)` + `zoneOverlay_.reset()`，**没有调 `setZoneViewOn(false)`**
+⇒ `zoneViewOn_` 永远停在 true：
+
+1. dot 一直亮着，压在已经不在的表上；
+2. `SampleView::resized()` 里 `canEdit = ... && ! zoneViewOn_` 一直为假 ⇒ 波形的
+   八个抓手永远不回来；
+3. `toggleZoneView()` 读到这个陈旧的 true，**每次都走 close 分支**（而 overlay 已经
+   是 null，直接 return）⇒ **第二次点开、之后就再也打不开**。
+
+修复：在 overlay 还活着的时候先 `setZoneViewOn(false)`（`ErraSynthEditor.cpp:5341`），
+它会 `zoneView_->setVisible(false)` 并同步 dot，然后才 `setZoneView(nullptr)`。
+
+**证据**：修复前第三次点击与波形图的差异 = **3453 px**（只有 dot 变了，表没回来）；
+修复后 = **329255 px**（表回来了）。
+
+### 验证：`tools/_zt_out/_zonedot_probe.py`
+
+| 项 | 读数 |
+|---|---|
+| 方框画出来了 | bbox **15x14 物理像素**（= 10x10 逻辑 @150%），旧点只有 9x9 |
+| 点击到达控件 | trace `zonedot press` 计数 **0 → 1** |
+| 打开的是表 | `zoneoverlay open ... zones=1 lo=0 hi=127 rows=5` |
+| ESC 回来 | 与波形差异 **2311 px**（只剩 dot） |
+| 修好之后能重开 | 329255 px |
+
+### 还没证实的一条：点 dot 关闭
+
+**"点 dot 把表关掉"在这个探针里不稳定**：同一个探针连跑 4 次，有一次 press2 生效
+（回到波形，差异 176 px），另外几次 `zoneoverlay` 行数不变、`zonedot press` 计数
+也没涨 —— 即**第二次点击根本没到控件**。`SendMessage` 同步发送同样如此，所以不是
+队列延迟。
+
+ESC（`zoneoverlay_->onClose` → `closeZoneView`）100% 可靠，说明关闭路径本身没问题。
+剩下的差别只有一个：窗口不是前台窗口，而 Windows 对非前台窗口的合成点击有自己的
+规则。**这条留给真实鼠标实测**，不拿探针的失败当产品缺陷，也不拿它当通过。
+
+### 与"加很多个 zone"的关系（调研结论，未改代码）
+
+- 引擎侧**每个 zone 有自己的 PCM**（`sample_source.h:157` 的 `Bank::data` 与
+  `zones` 平行），`loadSampleFile(file, stem, zoneIndex)` 已经支持装进指定 zone
+  （`PluginProcessor.cpp:2424` → `Sample::setZoneSample`），波形区的拖放用的是
+  `zoneSelected()`（`Visualisers.h:6252`）。
+- 所以"多个波形"是**已经能做到**的，只是路径不明显：dot → `+` 加行 → `AUTO` 均分
+  → 关表 → 拖 wav（装进当前选中行）→ 再开表选下一行。
+- 真正缺的是入口和反馈，不是能力：`+` 加出来的行默认落在"第一个 12 键空位"，
+  全被占时**叠成全宽**而不是切分邻居（`SampleZoneOverlay.h:1514` 的注释写了这是
+  M2a 的刻意选择）；zone 表里也只有 AUDIO 时长，没有文件名。

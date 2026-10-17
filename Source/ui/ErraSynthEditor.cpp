@@ -5328,11 +5328,23 @@ void ErraSynthEditor::closeZoneView()
     if (zoneOverlay_ == nullptr)
         return;
 
-    //  Detached before it is destroyed, not after: the view holds a bare
-    //  pointer to it, and that pointer has to be cleared while the thing it
-    //  points at is still a Component.
+    //  The face and the dot are one fact, and the fact is now "off". openZoneView
+    //  sets both through setZoneViewOn(true); this had only been clearing the
+    //  pointer, which left zoneViewOn_ stuck at true - so the dot stayed lit over
+    //  a picture that no longer had a table in it, the edit gate in SampleView's
+    //  resized() stayed shut, and toggleZoneView() read the stale flag and took
+    //  the close branch forever: the map could be opened exactly once and never
+    //  again. Set it while the overlay is still a live component, because that
+    //  is the call that reads zoneView_ and hides it.
     if (sampleView_ != nullptr)
+    {
+        sampleView_->setZoneViewOn (false);
+
+        //  Detached before it is destroyed, not after: the view holds a bare
+        //  pointer to it, and that pointer has to be cleared while the thing it
+        //  points at is still a Component.
         sampleView_->setZoneView (nullptr);
+    }
 
     zoneOverlay_.reset();
     repaint();
