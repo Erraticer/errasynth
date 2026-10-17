@@ -312,7 +312,12 @@ public:
     // compact rule.
     void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
     {
-        if (box.getWidth() >= 100)
+        //  124, not 100. A module column's captionless dropdown is 110px wide
+        //  (SHAPE's two type boxes) and fell on the stock side of the old
+        //  threshold: a 30px arrow and a 16pt face in 110px, which is how
+        //  "FM<-Smp" ended up pressed against the arrow. Under 124 the compact
+        //  rule applies - 10pt face, 17px arrow - and the word fits.
+        if (box.getWidth() >= 124)
         {
             juce::LookAndFeel_V4::positionComboBoxText (box, label);
             return;
