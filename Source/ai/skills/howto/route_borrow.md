@@ -32,6 +32,17 @@ say "from scratch".
 4. Move it toward what they asked for - one `set_many` per idea, not one
    parameter at a time.
 
+## Serum 1, not Serum 2
+
+When a name looks promising and its library turns out to be Serum 2, it is not a
+candidate. The Serum 2 importer is unfinished, so a patch taken from there does
+not arrive as the patch it claims to be - the name would be the only part that
+survives. Both `preset_list` and `library_preset_read` already keep Serum 2 out
+for this reason; if you ever still see one, skip it and say why rather than
+loading it. Serum 1's library is untouched by any of this and is the one this
+route is built on. Serum 2's *wavetables* are a different matter and remain fair
+game for the build route.
+
 ## What goes wrong
 
 - Nothing was changed. Loading a preset and handing it back is forwarding, not
