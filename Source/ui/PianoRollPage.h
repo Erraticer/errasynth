@@ -1249,21 +1249,31 @@ namespace osui
     {
         const auto r = getLocalBounds();
 
-        // A hairline on the boundary and a short stack of ticks: enough to read
-        // as "this edge does something", not so much that it becomes a second
-        // scrollbar sitting next to the real one.
-        g.setColour (kBody.withAlpha (hover_ ? 0.45f : 0.22f));
-        if (horizontal_) g.fillRect (0, r.getY(), r.getWidth(), 1);
-        else             g.fillRect (r.getX(), 0, 1, r.getHeight());
+        // Hovering the strip lights the whole strip, not just the pill: the
+        // target is twelve pixels wide at the far edge of the window, and the
+        // only way to learn it is there is to have your pointer trip over it.
+        if (hover_)
+            g.fillAll (kAccentOsc.base.withAlpha (0.10f));
 
-        g.setColour (kOffText.withAlpha (hover_ ? 0.85f : 0.45f));
-        const int cx = r.getCentreX();
-        const int cy = r.getCentreY();
-        for (int i = -2; i <= 2; ++i)
-        {
-            if (horizontal_) g.fillRect (cx + i * 4 - 1, cy - 3, 1, 7);
-            else             g.fillRect (cx - 3, cy + i * 4 - 1, 7, 1);
-        }
+        // A hairline on the boundary, so the edge still reads as an edge...
+        g.setColour (kBody.withAlpha (0.30f));
+        if (horizontal_) g.fillRect (0, 0, r.getWidth(), 1);
+        else             g.fillRect (0, 0, 1, r.getHeight());
+
+        // ...and a pill in the middle of it. A hairline plus five 1px ticks was
+        // the first version and it could not be found: 45% opacity, one pixel
+        // wide, at the far edge of a light strip a thousand pixels long. A pill
+        // this size is the smallest thing that reads as "grab me" without
+        // turning into a second scrollbar sitting next to the real one.
+        const int len   = 48;
+        const int thick = 6;
+        const auto pill = horizontal_
+                              ? juce::Rectangle<int> (len, thick).withCentre (r.getCentre())
+                              : juce::Rectangle<int> (thick, len).withCentre (r.getCentre());
+
+        g.setColour (hover_ ? kAccentOsc.base.withAlpha (0.90f)
+                            : kOffText.withAlpha (0.45f));
+        g.fillRoundedRectangle (pill.toFloat(), 3.0f);
     }
 
     inline void PianoRollPage::rulerScrolled()
