@@ -135,6 +135,34 @@ namespace osui::uifont
     */
     inline constexpr const char* kDefaultId = "misans";
 
+    // ---- making a size mean the same thing in every family ------------------
+    //  A JUCE font height is not the em. juce_Typeface.h:99-104 says it
+    //  outright: ascent and descent are normalised so that they sum to 1 of
+    //  the height, and "the sum of the ascent and descent will normally differ
+    //  from the em size". So the glyphs a family paints at height h are as big
+    //  as its (ascent + descent) / em allows, and a family whose vertical
+    //  metrics are generous paints *smaller* letters at the same number.
+    //
+    //  That is what happened when the default became MiSans. Its win metrics
+    //  are 1044 + 282 over 1000 units per em (1.326), Lato's 1974 + 426 over
+    //  2000 (1.200), Arial's 1854 + 434 over 2048 (1.117). At one height the
+    //  three come out as different sizes, and the difference at the top of the
+    //  scale is visible without a ruler - the FX module names shrank by a
+    //  measured 6.7% against Lato, 14% against the Arial they were designed on.
+    //
+    //  The reference is Arial, because that is what was drawing when the five
+    //  sizes in ErraSynthTheme.h were judged: 1.1172, so a height of h is an em
+    //  of h * 0.8951. Every family is scaled so its em comes out the same.
+    //
+    //  The scale is *read from the face*, not typed into the table:
+    //  Font::getHeightToPointsFactor() is exactly "em per JUCE height"
+    //  (juce_Typeface.cpp:205 multiplies a height by it to set the point size),
+    //  so dividing the reference by it is the whole compensation. That is why
+    //  a third family costs no arithmetic - drop in the two faces, add the row,
+    //  and it measures itself. A number in the table would have been a second
+    //  thing to get wrong, and the first to go stale when someone swaps a file.
+    inline constexpr float kReferenceHeightToPoints = 0.8951f;
+
     inline std::size_t indexOf (const juce::String& id)
     {
         const auto& t = families();
@@ -250,10 +278,28 @@ namespace osui::uifont
 
     namespace detail
     {
+        /** "Points per unit of JUCE height" for one face - i.e. the em a height
+            of 1 would produce. Read once per family, alongside the faces.
+        */
+        inline float heightToPointsOf (const juce::Typeface::Ptr& face)
+        {
+            if (face == nullptr)
+                return kReferenceHeightToPoints;    // unmeasurable: no correction
+
+            const float htp = juce::Font (face).getHeightToPointsFactor();
+            return htp > 0.0f ? htp : kReferenceHeightToPoints;
+        }
+
         struct Faces
         {
             juce::Typeface::Ptr regular;
             juce::Typeface::Ptr bold;
+
+            /** Multiplier applied to every height handed to font(), so that one
+                nominal size means one em across families. 1.0 for a family that
+                happens to match the reference.
+            */
+            float scale = 1.0f;
         };
 
         inline std::array<Faces, 2>& storage()
@@ -277,6 +323,11 @@ namespace osui::uifont
 
             out.regular = juce::Typeface::createSystemTypefaceFor (fam.regular, (size_t) fam.regularSize);
             out.bold    = juce::Typeface::createSystemTypefaceFor (fam.bold,    (size_t) fam.boldSize);
+
+            // Measured from the regular face: a family's two weights share a
+            // upem and a vertical metric, so asking twice would only add a way
+            // for the two halves of one font to disagree.
+            out.scale = kReferenceHeightToPoints / heightToPointsOf (out.regular);
         }
 
         // std::call_once rather than a magic static: JUCE itself works around
@@ -293,6 +344,12 @@ namespace osui::uifont
 
     /** The two faces of the family in force, at a given height.
 
+        `height` is the JUCE height the interface asks for - one of the five
+        sizes in ErraSynthTheme.h - and is scaled internally by the family's
+        measured factor, so callers keep passing the same numbers they always
+        did and the em comes out the same in every family. Nothing above this
+        line has to know which typeface is in force.
+
         A face that failed to load would assert inside JUCE, so a failed load
         falls back to the platform default rather than to nothing at all - which
         is also what a build without the BinaryData target would produce.
@@ -305,8 +362,11 @@ namespace osui::uifont
         juce::Font out = face != nullptr ? juce::Font (face)
                                          : juce::Font (juce::FontOptions());
 
-        out.setHeight (height);
+        out.setHeight (height * f.scale);
         out.setPreferredFallbackFamilies (cjkFallbacks());
         return out;
     }
+
+    /** The multiplier font() is applying, for anything that has to report it. */
+    inline float currentScale() { return detail::faces().scale; }
 }
