@@ -204,6 +204,31 @@ namespace osui
             shape_.onChange = [this] { writeStyle(); };
             addAndMakeVisible (shape_);
 
+            // ---- typeface ----------------------------------------------------
+            //  The one control here that is *not* scoped by the range box: a
+            //  window is in one family or it is not, so there is no per-section
+            //  font (Theme.h StyleParams::font). The combo is disabled under a
+            //  section for that reason - a control that silently wrote the
+            //  global value while the range said `section: dock` would be the
+            //  one control in this window that lies about its own scope.
+            //
+            //  It also does not take effect the way a colour does. A Label
+            //  caches its Font at setFont() time, so a family swapped under an
+            //  open window would reach only what paint() draws - half the
+            //  window in each face. Hence the hint beside it, and the same
+            //  instruction the SKIN menu has always given.
+            for (int i = 0; i < (int) osui::uifont::families().size(); ++i)
+                font_.addItem (osui::uifont::families()[(std::size_t) i].label, i + 1);
+            font_.setTooltip ("The family this window draws with. Reopen the window to see it.");
+            font_.onChange = [this] { writeFont(); };
+            addAndMakeVisible (font_);
+
+            fontHint_.setFont (osui::labelFont (9.0f));
+            fontHint_.setJustificationType (juce::Justification::centredLeft);
+            fontHint_.setText ("reopen to apply", juce::dontSendNotification);
+            fontHint_.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (fontHint_);
+
             auto setupSlider = [this] (juce::Slider& s, double lo, double hi,
                                        double step, const juce::String& suffix)
             {
@@ -298,6 +323,9 @@ namespace osui
             swatchName_.setColour (juce::Label::textColourId, (juce::Colour) osui::kHeadingText);
             swatchHex_.setColour  (juce::Label::textColourId, osui::kBodyText.withAlpha (0.75f));
             status_.setColour     (juce::Label::textColourId, osui::kBodyText.withAlpha (0.6f));
+            // "text that is present but not the content" - the same slot the
+            // name field's placeholder uses below, and for the same reason.
+            fontHint_.setColour   (juce::Label::textColourId, osui::kOffText);
 
             // The one field in here. It wears the same three slots Visualisers.h
             // gives its TextEditor, because it is the same kind of control; what
@@ -468,6 +496,15 @@ namespace osui
                 darkSwatch_.setBounds (shapeRow.removeFromLeft (28).withSizeKeepingCentre (24, 20));
                 shapeRow.removeFromLeft (osui::metrics::kGapGroup);
                 clear_.setBounds (shapeRow);
+            }
+            side.removeFromTop (osui::metrics::kGapRow);
+            {
+                // Same 110 as the shape combo above - the two are the only
+                // two-word drop-downs in this column and line up on purpose.
+                auto fontRow = side.removeFromTop (24);
+                font_.setBounds (fontRow.removeFromLeft (110));
+                fontRow.removeFromLeft (osui::metrics::kGapGroup);
+                fontHint_.setBounds (fontRow);
             }
             for (auto* s : { &radius_, &shadow_, &depth_, &bias_ })
                 s->setBounds (side.removeFromTop (24).reduced (0, 1));
@@ -642,6 +679,15 @@ namespace osui
             shadow_.setValue (st.shadow,    juce::dontSendNotification);
             depth_.setValue  (st.depth,     juce::dontSendNotification);
             bias_.setValue   (st.lightBias, juce::dontSendNotification);
+
+            // Read from the *global* style, not from targetStyle(): a section's
+            // copy carries a font it never chose (it was seeded from the global
+            // one), and showing that as the section's answer would suggest a
+            // per-section font exists.
+            const auto idx = osui::uifont::indexOf (ostheme::baseStyle().font);
+            font_.setSelectedItemIndex ((int) idx, juce::dontSendNotification);
+            font_.setEnabled (range_ == ostheme::SectionId::none);
+            fontHint_.setVisible (range_ == ostheme::SectionId::none);
         }
 
         void writeStyle()
@@ -656,6 +702,26 @@ namespace osui
             if (onChanged != nullptr)
                 onChanged();
             repaint();
+        }
+
+        //  The font is written to the global style and nowhere else; the combo
+        //  is disabled while a section is selected (syncShapeControls), so this
+        //  cannot be reached with a range set. Deliberately no onChanged(): the
+        //  tree walk that hook triggers repaints every component with the new
+        //  colours, but the family the *strings* use is settled when each
+        //  Label was constructed - repainting now would show a window in two
+        //  families. The status line says what to do instead.
+        void writeFont()
+        {
+            const auto idx = (std::size_t) juce::jmax (0, font_.getSelectedItemIndex());
+            const auto& fam = osui::uifont::families()
+                                  [juce::jmin (idx, osui::uifont::families().size() - 1)];
+
+            ostheme::baseStyle().font = fam.id;
+
+            status_.setText ("font: " + juce::String (fam.label)
+                                 + "  - saved with the skin, applied when you reopen this window",
+                             juce::dontSendNotification);
         }
 
         // --------------------------------------------------------------------
@@ -793,6 +859,8 @@ namespace osui
         juce::Label    swatchName_, swatchHex_;
 
         juce::ComboBox shape_;
+        juce::ComboBox font_;
+        juce::Label    fontHint_;
         juce::Slider   radius_, shadow_, depth_, bias_;
         ColourSwatch   lightSwatch_, darkSwatch_;
         juce::TextButton clear_ { "CLEAR" };

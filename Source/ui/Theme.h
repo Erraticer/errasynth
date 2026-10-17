@@ -1135,7 +1135,13 @@ namespace ostheme
         // shape back; the only cost is that the file no longer records which key
         // was the author's - and that is a note about the file's history, not
         // about what it means.
-        auto styleObject = [] (const StyleParams& s)
+        //
+        // `font` is the one key that is NOT a section's to make: a window is in
+        // one family, and applyStyle() will happily copy a section's font into
+        // its override without anything ever reading it back (UiFont.h draws
+        // from baseStyle()). Writing it there would put a decision in the file
+        // that the loader cannot honour, which is worse than omitting it.
+        auto styleObject = [] (const StyleParams& s, bool withFont)
         {
             const auto v = newJsonObject();
             auto* sv = v.getDynamicObject();
@@ -1146,11 +1152,13 @@ namespace ostheme
             sv->setProperty ("lightBias", s.lightBias);
             sv->setProperty ("light",     hexOf (s.neuLight));
             sv->setProperty ("dark",      hexOf (s.neuDark));
+            if (withFont)
+                sv->setProperty ("font",  s.font);
             return v;
         };
 
         putColours (*o, table(), nullptr);
-        o->setProperty ("style", styleObject (baseStyle()));
+        o->setProperty ("style", styleObject (baseStyle(), true));
 
         // Only the sections that say something are written; a skin that does not
         // use `sections` produces a file that does not mention it, which is what
@@ -1171,7 +1179,7 @@ namespace ostheme
             const auto one = newJsonObject();
             putColours (*one.getDynamicObject(), table(), &ov);
             if (ov.hasStyle)
-                one.getDynamicObject()->setProperty ("style", styleObject (ov.style));
+                one.getDynamicObject()->setProperty ("style", styleObject (ov.style, false));
 
             secsVar.getDynamicObject()->setProperty (sectionKeyFor ((SectionId) s), one);
             ++used;

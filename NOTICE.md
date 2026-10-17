@@ -87,13 +87,16 @@ font — including when the font is embedded in a binary, which is the case here
 | `Lato-Light.ttf` | Lato Light | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
 | `Montserrat-Light.otf`, `Montserrat-Regular.ttf` | Montserrat | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
 
-**The attribution MiSans asks for** is carried in three places: the `typeface` and
+**The attribution MiSans asks for** is carried in four places: the `typeface` and
 `font credit` lines of the diagnostics summary the plugin itself writes
-(`Source/ui/Diagnostics.h`), this file, and the `MiSans-LICENSE.txt` copied into
-every release's `licences/`. Both summary lines name whichever family is in force
-— a report that credited MiSans while drawing Lato would be the one wrong
-statement in a file whose job is to be accurate. The fonts are embedded only — no
-release package contains a loose font file.
+(`Source/ui/Diagnostics.h`), this file, the `MiSans-LICENSE.txt` copied into
+every release's `licences/`, and the installer's licence page
+(`installer/LICENCE-NOTICE.txt` and its `.zh-CN` twin), which names MiSans Latin
+by version and copyright holder before anything is installed. The two summary
+lines name whichever family is in force — a report that credited MiSans while
+drawing Lato would be the one wrong statement in a file whose job is to be
+accurate. The fonts are embedded only — no release package contains a loose font
+file.
 
 **Two of these families are selectable; four are not.** The interface draws in
 `misans` (default) or `lato`, chosen per skin by `style.font` — see

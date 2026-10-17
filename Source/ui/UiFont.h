@@ -4,6 +4,7 @@
 #include <BinaryData.h>
 
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
 
@@ -164,29 +165,74 @@ namespace osui::uifont
         return names;
     }
 
-    /** Which family this process draws with.
+    namespace detail
+    {
+        /** The row the window is drawing with, as an index into families().
+            -1 means "not resolved yet": a hint rather than a lock, because this
+            is read once per Font and an atomic load costs nothing next to the
+            Font construction that follows it.
+        */
+        inline std::atomic<int>& activeIndex()
+        {
+            static std::atomic<int> i { -1 };
+            return i;
+        }
 
-        Read once and cached, because it is asked for on the order of a thousand
-        times per repaint (every caption, every value) and getenv on every one of
-        them would be absurd. "Once" is correct here rather than merely
-        convenient: the skin is applied in the editor's base-class constructor,
-        before a single widget exists, and the answer cannot change later.
+        /** ERRA_SYNTH_FONT, resolved once. Empty when the variable is unset. */
+        inline const juce::String& forcedId()
+        {
+            static const juce::String forced = []
+            {
+                const char* v = std::getenv ("ERRA_SYNTH_FONT");
+                return v != nullptr ? juce::String (v).trim() : juce::String();
+            }();
+            return forced;
+        }
+    }
+
+    /** Take the skin's choice as the family to draw with.
+
+        Called once per window, from the editor's skin bootstrap, right after
+        applyByName() - i.e. after the skin has been parsed and before a single
+        widget exists. **Not** called when the designer writes a new name: a
+        family picked inside a window that is already on screen would reach only
+        the strings a paint() draws, because a Label caches its Font at
+        setFont() time; the window would end up in two families at once. The
+        designer therefore says "reopen to see it", which is the same rule the
+        SKIN menu already follows, and reopening runs this function again.
+
+        The distinction matters because the alternative - reading baseStyle()
+        on every call - is a half-switched window, and this one is the reason
+        the *snapshot* is a variable rather than a `static const`.
+    */
+    inline void syncActiveFromSkin()
+    {
+        detail::activeIndex().store ((int) indexOf (ostheme::baseStyle().font),
+                                     std::memory_order_relaxed);
+    }
+
+    /** Which family this window draws with.
+
+        Cheap enough to ask a thousand times per repaint: an int and a table
+        index, where reading the skin would have been a String comparison on
+        every caption.
     */
     inline const Family& current()
     {
-        static const Family& chosen = []
+        if (detail::forcedId().isNotEmpty())
+            return familyById (detail::forcedId());
+
+        int idx = detail::activeIndex().load (std::memory_order_relaxed);
+        if (idx < 0)
         {
-            if (const char* forced = std::getenv ("ERRA_SYNTH_FONT"))
-            {
-                const auto want = juce::String (forced).trim();
-                if (want.isNotEmpty())
-                    return familyById (want);
-            }
+            // Nothing has bootstrapped yet (a Font built during static
+            // initialisation, say). Resolve from the skin, but do not let it
+            // stick: syncActiveFromSkin() still owns the real answer.
+            idx = (int) indexOf (ostheme::baseStyle().font);
+            detail::activeIndex().store (idx, std::memory_order_relaxed);
+        }
 
-            return familyById (ostheme::baseStyle().font);
-        }();
-
-        return chosen;
+        return families()[(std::size_t) idx];
     }
 
     /** The label of the family in force, for anything that has to name it. */

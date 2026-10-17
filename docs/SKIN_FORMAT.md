@@ -285,6 +285,11 @@ inline const ThemeColour kBodyText { ThemeId::bodyText };   // 名字、写法�
 于是回落到 `misans`，和写错一个颜色槽的待遇一样。这是刻意的：一个能点名系统字体的字段，
 在别人的机器上就会变成"有时生效、有时不生效"，而皮肤文件是要被复制和分享的。
 
+**设计器里也有入口**（2026-10-17 加）：`SKIN` → `Open skin designer`，`flat`/`neu` 下面那一行
+就是它。它**只在 `Whole window` 范围下可用** —— 一个窗口只能有一个字族，所以 section 不参与
+（`sections` 里写 `font` 读不到；writer 也不会把它写进 section）。改完要 `SAVE` 才落进文件，
+并且**重开窗口**才看得到（理由见下面"生效时机"）。
+
 **为什么只有两档。** 界面里只有两个字体出口（`labelFont()` 和 `valueFont()`），分别对应
 regular 与 bold；没有 italic。`AiPage` 的 markdown 斜体因此显示为正体，这是接字体时就记录下的
 已知损失，不是换皮肤换出来的。
@@ -532,7 +537,8 @@ fork 里有一处全局替换的残留：上游 vital 的 `"Vital"` 被换成 `"
 - **尺寸与圆角**：`osui::metrics` 是编译期常量（`kPageHeight` 311 / `kKnobSize` 44 …），
   且它们之间有算术关系（`kHeight = bar + tabs + page + dock + keyboard`）。让它们可调是
   §6 的 P6，需要先把"算术关系"变成运行时可求值。
-- **字体**：同上（`osui::labelFont` / `valueFont` 是编译期的）。
+- **字体**：只能换**族**（§3.3.1 的 `font`），字号与行距仍不可调；`osui::labelFont` /
+  `valueFont` 这两个出口本身还是编译期常量。
 - **控件形状（大部分）**：旋钮弧、tab 底边、pedal 的图形全是绘制代码，不是颜色。`style` 段
   （§3.3）能改的**只有** `neu` 这套原语的参数 —— 圆角上限、阴影距离、阴影深度、光照方向，
   以及光源/阴影两个色 —— 不是任意形状。一个"把旋钮画成方波"的键不存在，也不打算有。

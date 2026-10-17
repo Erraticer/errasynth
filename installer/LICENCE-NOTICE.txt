@@ -8,7 +8,23 @@ It is built on other people's work:
 
     vital (the audio engine)     GNU GPL version 3
     JUCE 8                       GNU Affero GPL version 3
-    fonts, wasmtime, zstd        see licences\NOTICE.md
+    wasmtime, zstd               see licences\NOTICE.md
+
+Its interface is drawn in MiSans Latin, a typeface by Xiaomi:
+
+    MiSans Latin v4.007
+    (c) 2020-2024 Beijing Xiaomi Mobile Software Co.,Ltd.
+    Used under Xiaomi's font licence, which permits embedding but asks
+    that the software say which typeface it uses - this page and the
+    program's own diagnostics report are where it does.
+    Full text: licences\MiSans-LICENSE.txt
+
+A second family, Lato, ships as an alternative a skin can select:
+
+    Lato (c) 2010-2015 tyPoland Lukasz Dziedzic
+    SIL Open Font License 1.1 - licences\OFL-1.1.txt
+
+No font file is installed loose; both are compiled into the binaries.
 
 The complete texts of every one of these ship with the program, in the
 licences\ folder next to the app. This page is only a notice - the licences

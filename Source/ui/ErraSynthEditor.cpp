@@ -3856,6 +3856,13 @@ ErraSynthSkinBootstrap::ErraSynthSkinBootstrap()
     if (const char* want = std::getenv ("ERRA_SYNTH_SKIN"))
         loaded = ostheme::applyByName (juce::String (want), skinsDir);
 
+    // The family the window draws with is settled here, with the colours and
+    // for the same reason: this runs before a single widget exists, so there is
+    // nothing to put back later. Doing it *after* the ERRA_SYNTH_SKIN override
+    // means the flag carries its font as well as its palette - and reopening
+    // the window is what makes a family picked in the designer take effect.
+    osui::uifont::syncActiveFromSkin();
+
     // Which skin *this* process resolved, and what shape it asked for.
     //
     // Three files can answer a question close to this one and none of them is a
