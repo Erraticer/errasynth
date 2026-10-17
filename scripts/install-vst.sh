@@ -80,8 +80,34 @@ INFO_SRC="$REL/VST3/ErraSynth.vst3/Contents/Resources/moduleinfo.json"
 EXE_SRC="$REL/Standalone/ErraSynth.exe"
 VST2_SRC="$REL/VST/ErraSynth.dll"
 
-FLAT_DIR="D:/errasynth"
-BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/ErraSynth.vst3/Contents/x86_64-win"
+# --- which slot --------------------------------------------------------------
+#  The shared slot (D:/errasynth + .../Common/VST3/ErraSynth.vst3) is what every
+#  line installs into, which means main and this line overwrite each other on
+#  every build. Measured 2026-10-17: this line installed at 15:25:07 and main
+#  installed over it at 15:26:57, so a host started at 15:30 opened main's code
+#  no matter what had just been built here.
+#
+#  ERRA_INSTALL_SLOT gives the line its own pair of files - D:/errasynth-<slot>,
+#  .../VST3/ErraSynth-<slot>.vst3 and ErraSynth-<slot>.dll - so both stay
+#  installed and a host lists them as two plugins. Nothing of main's is touched.
+SLOT="${ERRA_INSTALL_SLOT:-}"
+if [ -n "$SLOT" ] && ! printf '%s' "$SLOT" | grep -Eq '^[A-Za-z0-9_-]+$'; then
+  echo "ERROR: ERRA_INSTALL_SLOT must be [A-Za-z0-9_-]+ (got '$SLOT')" >&2
+  exit 2
+fi
+
+# What the host sees. The name carries the slot, because a host that lists two
+# plugins with one name is a host where the wrong one gets loaded half the time.
+if [ -z "$SLOT" ]; then
+  SLOT_LABEL="shared"
+  PLUGIN_NAME="ErraSynth"
+  FLAT_DIR="D:/errasynth"
+else
+  SLOT_LABEL="$SLOT"
+  PLUGIN_NAME="ErraSynth-$SLOT"
+  FLAT_DIR="D:/errasynth-$SLOT"
+fi
+BUNDLE_DIR="C:/Users/weixi/AppData/Local/Programs/Common/VST3/$PLUGIN_NAME.vst3/Contents/x86_64-win"
 BUNDLE_RES="$(dirname "$BUNDLE_DIR")/Resources"
 MANIFEST="$FLAT_DIR/INSTALLED.json"
 MODULES_SRC="$REPO/faust/out"
@@ -94,6 +120,7 @@ occupant() {
 if [ "${1:-}" = "--who" ] || [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
   echo "this line : $BRANCH @ $HEAD_SHA$([ "$DIRTY" = true ] && echo ' + uncommitted')"
   echo "build tree: $BUILD_TREE"
+  echo "plugin    : $PLUGIN_NAME   (slot: $SLOT_LABEL)"
   echo "installed : $(occupant || echo '(none)')"
   [ -f "$MANIFEST" ] && sed 's/^/            /' "$MANIFEST"
   echo "host dirs : $FLAT_DIR  +  $(dirname "$BUNDLE_DIR")"
@@ -122,8 +149,9 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP="D:/errasynth-archive/installed-backups/$STAMP"
 mkdir -p "$BACKUP"
 n=0
-for f in "$FLAT_DIR/ErraSynth.vst3" "$FLAT_DIR/ErraSynth.dll" "$FLAT_DIR/ErraSynth.exe" \
-         "$MANIFEST" "$BUNDLE_DIR/ErraSynth.vst3" "$BUNDLE_RES/moduleinfo.json"; do
+for f in "$FLAT_DIR/$PLUGIN_NAME.vst3" "$FLAT_DIR/$PLUGIN_NAME.dll" \
+         "$FLAT_DIR/$PLUGIN_NAME.exe" "$MANIFEST" \
+         "$BUNDLE_DIR/$PLUGIN_NAME.vst3" "$BUNDLE_RES/moduleinfo.json"; do
   [ -f "$f" ] || continue
   cp -f "$f" "$BACKUP/$(echo "${f#*/}" | tr '/' '_')" 2>/dev/null && n=$((n+1))
 done
@@ -140,11 +168,12 @@ put() { # src dst label
   fi
 }
 
-put "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3"              "VST3 (host bundle)"
+mkdir -p "$BUNDLE_DIR" "$BUNDLE_RES" "$FLAT_DIR"
+put "$VST3_SRC" "$BUNDLE_DIR/$PLUGIN_NAME.vst3"          "VST3 (host bundle)"
 [ -f "$INFO_SRC" ] && put "$INFO_SRC" "$BUNDLE_RES/moduleinfo.json" "moduleinfo.json"
-put "$VST3_SRC" "$FLAT_DIR/ErraSynth.vst3"               "VST3 (flat copy)"
-[ -f "$VST2_SRC" ] && put "$VST2_SRC" "$FLAT_DIR/ErraSynth.dll" "VST2"
-[ -f "$EXE_SRC" ]  && put "$EXE_SRC"  "$FLAT_DIR/ErraSynth.exe" "Standalone"
+put "$VST3_SRC" "$FLAT_DIR/$PLUGIN_NAME.vst3"            "VST3 (flat copy)"
+[ -f "$VST2_SRC" ] && put "$VST2_SRC" "$FLAT_DIR/$PLUGIN_NAME.dll" "VST2"
+[ -f "$EXE_SRC" ]  && put "$EXE_SRC"  "$FLAT_DIR/$PLUGIN_NAME.exe" "Standalone"
 
 # Factory modules, one folder each, only when this line has built them. The
 # previous generation is cleared by the host's own rule (a folder holding a wasm
@@ -171,7 +200,7 @@ fi
   printf '  "branch": "%s",\n'      "$BRANCH"
   printf '  "head": "%s",\n'        "$HEAD_SHA"
   printf '  "dirty": %s,\n'         "$DIRTY"
-  printf '  "slot": "shared",\n'
+  printf '  "slot": "%s",\n'        "$SLOT_LABEL"
   printf '  "source_tree": "%s",\n' "$REPO"
   printf '  "build_tree": "%s",\n'  "$BUILD_TREE"
   printf '  "vst3_md5": "%s",\n'    "$(md5sum "$VST3_SRC" | cut -d' ' -f1)"
@@ -184,8 +213,49 @@ echo "  -> $MANIFEST (slot holds: $BRANCH @ $HEAD_SHA)"
 
 echo
 echo "verify (build output vs both copies):"
-md5sum "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3" "$FLAT_DIR/ErraSynth.vst3" \
-  | awk '{ printf "  %s  %s\n", substr($1,1,12), $2 }'
+#  Compared, not just printed. On 2026-10-17 this section printed three
+#  different md5s for what was supposed to be one file, because main's install
+#  ran between the copy and the check - a mismatch here means another process
+#  owns the destination right now, and the plugin the host loads next is not
+#  the one just built.
+mismatch=0
+check() {
+  local want got
+  want="$(md5sum "$1" | cut -d' ' -f1)"
+  got="$(md5sum "$2" 2>/dev/null | cut -d' ' -f1)"
+  if [ "$want" = "$got" ]; then
+    printf '  OK   %s  %s\n' "${want:0:12}" "$2"
+  else
+    printf '  FAIL %s != %s  %s\n' "${want:0:12}" "${got:0:12}" "$2"
+    mismatch=1
+  fi
+}
+check "$VST3_SRC" "$BUNDLE_DIR/$PLUGIN_NAME.vst3"
+check "$VST3_SRC" "$FLAT_DIR/$PLUGIN_NAME.vst3"
+[ -f "$VST2_SRC" ] && check "$VST2_SRC" "$FLAT_DIR/$PLUGIN_NAME.dll"
+if [ "$mismatch" -ne 0 ]; then
+  echo
+  echo "MISMATCH: something else is writing these files (another line installing"
+  echo "into the same slot). Use a slot of this line's own:"
+  echo "  ERRA_INSTALL_SLOT=$BRANCH bash scripts/install-vst.sh"
+  exit 5
+fi
 echo
-echo "Done. A host that already has the plugin loaded keeps the old code until"
-echo "the plugin is re-instantiated (FL Studio: close the project or restart)."
+echo "Installed as '$PLUGIN_NAME' (slot: $SLOT_LABEL)."
+
+# --- and once more into this line's own slot --------------------------------
+#  A shared-slot install is what an already-open project loads, and it is also
+#  what main overwrites on its next build - measured twice on 2026-10-17. So a
+#  line that installs into the shared slot also drops a copy under its own name,
+#  which nothing else writes. Two entries in the host, one of them always this
+#  line's newest build.
+if [ -z "$SLOT" ] && [ "$BRANCH" != "main" ]; then
+  LINE_SLOT="$(printf '%s' "$BRANCH" | sed 's#^ws/##; s#[^A-Za-z0-9_-]#-#g')"
+  echo
+  echo "also installing this build as '$PLUGIN_NAME-$LINE_SLOT' (its own slot, cannot be overwritten)..."
+  ERRA_INSTALL_SLOT="$LINE_SLOT" ERRA_BUILD_TREE="$BUILD_TREE" bash "$0" | sed 's/^/  /'
+fi
+
+echo
+echo "A host that already has the plugin loaded keeps the old code until the"
+echo "plugin is re-instantiated (FL Studio: close the project or restart)."
