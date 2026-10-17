@@ -501,16 +501,16 @@ Documents/ErraSynth/Agent/skills/
 | **0 分类** | 不需要文档 | — | ✅ |
 | **1 定路径** | `howto/route_borrow.md`、`route_sample.md`、`route_build.md` | `preset_list`、`generate_sample` | ✅ 三篇已落地（本轮） |
 | **2 主体** | `reference/oscillators.md`、`globals.md`、`controls.md`、`explanation/modulation.md`、`recipe/*.md` | `set`、`list`、`mod_connect` | ⚠️ 前四篇有（`controls` 本轮新增），`recipe/` 目录待建 |
-| **3 塑形** | `howto/shape_with_fx.md`（`Modules/<mod>/agent.md` ⏸） | `set`（效果族）、`module_set`（新，⏸） | ❌ 文档待写（persona 已有该阶段） |
-| **4 交付** | `howto/write_a_riff.md` | `pattern_get`、`pattern_set`、`note_chord` | ❌ 文档待写（persona 已有该阶段，工具已全） |
+| **3 塑形** | `howto/shape_with_fx.md`（✅ 本轮；`Modules/<mod>/agent.md` ⏸） | `set`（效果族）、`module_set`（新，⏸） | ✅ 本轮落地 |
+| **4 交付** | `howto/write_a_riff.md`（✅ 本轮） | `pattern_get`、`pattern_set`、`note_chord` | ✅ 本轮落地 |
 | **5 记一笔** | 不需要文档 | `write_note` | ✅ |
 
 三条读法：
 
 - **只有"常驻"那一行不靠 `load_skill`。** 其余全部是"索引给一行 → 模型自己按名字取正文"。
 - **0、5 两行已经完整** —— 分类不需要知识，记一笔只用 `write_note`。
-- **`1` 和 `4` 缺的纯粹是文档**（工具都已到位）；**`3` 缺的是文档**（`module_set` 那根线已 ⏸）；
-  **`2` 只缺一个目录**（`recipe/`）。⇒ "1 定路径"那三篇本轮已落地，剩下的按 §15 排。
+- **`1`、`3`、`4` 三行已完整** —— 本轮把塑形与 riff 两篇补上，persona 也已指向它们；
+  **`2` 只缺一个目录**（`recipe/`）；`3` 的模块侧那根线已 ⏸。
 
 ---
 
@@ -612,7 +612,7 @@ persona 现在的形状是**七节**，每节一个职责，节标题就是给�
 - **B1、B2 先于 B3/B4/B5**：塑形与 riff 是三条路都要走的公共阶段，其余都是单条路的补充。
 - **C2 依附 C1**：模块文档的漂移检测，没有 C1 的接口就无处挂。
 
-⇒ 结论：这**不是一份无限加东西的开放清单**。今天 AI 的"傻"已经收掉两个大头（工具 27→36；persona 重写为七节 + 4 篇路文档）。余下 17 项里 **9 项是纯写作、只有 C1 一项是结构性能力缺口（现搁置）**。做完就到位了。
+⇒ 结论：这**不是一份无限加东西的开放清单**。今天 AI 的"傻"已经收掉两个大头（工具 27→36；persona 重写为七节 + 4 篇路文档），本轮又补上塑形与 riff 两篇。17 项里 **9 项是纯写作**（B1/B2 已完成，余 7）；只有 C1 一项是结构性能力缺口（现搁置）。
 
 **⏸ 搁置（2026-10-16 用户决定，留着记得）**：**C1**（wasm 模块对 AI 可见）、**C2**（模块文档漂移检测），以及依赖 C1 的 **A4**。C3（曲线进快照）、C4（调律载入）与 D1–D4 不受影响。
 
@@ -629,8 +629,8 @@ persona 现在的形状是**七节**，每节一个职责，节标题就是给�
 
 | # | 要写的 | 说明 |
 |---|---|---|
-| B1 | `howto/shape_with_fx.md` | 塑形阶段的正文：十个模块各自"什么时候用它"、按情绪（温暖/空间/侵略/复古）怎么选、串在链上什么顺序。**当前 persona 只有两句话，模型得自己猜** |
-| B2 | `howto/write_a_riff.md` | riff 阶段的正文：`pattern_set` 的位置与力度怎么写、96 tick 的换算、什么风格配什么律动、和当前小节的关系 |
+| B1 | ✅ `howto/shape_with_fx.md`（本轮落地） | 塑形阶段的**判断**：缺哪一段（频率/时间/空间）→ 九个效果按**面板分组**归类 → `effect_chain_order` 写成禁令。参数与范围不重复，归 `globals.md` |
+| B2 | ✅ `howto/write_a_riff.md`（本轮落地） | riff 阶段：步/ticks 换算、`pattern_get` 先读（`pattern_set` 替换整卷）、律动与力度、`pattern_export` 出 .mid 的出口 |
 | B3 | **三篇路文档的深化** | `route_borrow`：库很大时怎么挑（名字排序/过滤策略）；`route_sample`：`generate_sample` 的 prompt 怎么写（现在只有一句"说它是什么"）；`route_build`：常见音色（bass / lead / pluck / FX）各自的起点 |
 | B4 | `recipe/` 目录 + 第一篇 | manifest 已声明 `recipe` 这个 type，但**目录根本没建**。recipe = "一组具体数值"（"一个 90 年代 hoover"、"一个 dub stab"），是 P3 分乐器/音乐种类扩展的地方。`recipe` 类型**必须声明 `scope`** |
 | B5 | `explanation/` 再补 | 现在只有 `modulation`。可加"滤波器模型为什么听起来不同""包络形状怎么影响感知" |
@@ -651,6 +651,6 @@ persona 现在的形状是**七节**，每节一个职责，节标题就是给�
 | # | 问题 | 我的倾向 |
 |---|---|---|
 | D1 | 这个设计师**要不要名字**（RP 的强度） | 先不要。名字会让模型在回复里自称，而 pane 很窄。但你若要更强的"人格"，这是最直接的一刀 |
-| D2 | riff 是**先征询**还是**默认做** | 保持先征询 —— 写进用户工程里的事，不该默认发生 |
+| D2 | riff 是**先征询**还是**默认做** | ✅ **已定（2026-10-16）：先征询** —— 写进用户工程里的事，不该默认发生 |
 | D3 | `recipe/` 本期开不开 | 建议开（它是 P3 的落点），但**等 B1/B2 之后**：塑形与 riff 是每条路都要走的，recipe 只是路 3 的补充 |
 | D4 | path 3 按**乐器**还是**音乐种类**分 | 先按乐器 —— 判据更客观（"低音"比"techno"好判定） |
