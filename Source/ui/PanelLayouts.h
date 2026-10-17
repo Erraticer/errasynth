@@ -189,8 +189,14 @@ namespace osui
                 //  moved in here from the old dial row - they are what this
                 //  oscillator contributes to the mix, which is the same question
                 //  as how it sounds. 6 / 3 columns = 3 + 3, nothing empty.
-                { "TONE",  { "transpose_quantize", "unison_voices", "unison_detune",
-                             "detune_power", "pan", "level" } },
+                //
+                //  Order is by kind, not by name: the unison engine's three
+                //  (voices / detune / detune power) are one thing and sit
+                //  together on the bottom row, so a hand going for "the unison
+                //  knobs" finds all three on one line. The top row is the
+                //  oscillator's own output and quantize, which is what is left.
+                { "TONE",  { "pan", "transpose_quantize", "level",
+                             "unison_voices", "unison_detune", "detune_power" } },
 
                 //  Shaping the wave: spectral morph and distortion, which Vital
                 //  draws as two separate knobs and which used to share a tab

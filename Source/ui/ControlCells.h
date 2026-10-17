@@ -1078,6 +1078,21 @@ namespace osui
         {
             auto r = getLocalBounds();
 
+            //  Captionless: the cell is the box. On SHAPE a dropdown sits
+            //  directly under the dial it modifies, so the dial's own caption
+            //  already names the pair - "SPEC MORPH TYPE" over a box that reads
+            //  "Low Pass" was the third label for one control.
+            if (captionless_)
+            {
+                caption_.setVisible (false);
+                auto box = r.reduced (3, 0);
+                choice_.setBounds (box.withSizeKeepingCentre (box.getWidth(),
+                                                              juce::jmin (30, r.getHeight() - 8)));
+                return;
+            }
+
+            caption_.setVisible (true);
+
             // A caption sits under its control, the same as a knob's and a
             // switch's. On a page a choice's caption goes above it, where a tall
             // row reads the line as a header for the box beneath; in the dock's
@@ -1113,6 +1128,18 @@ namespace osui
             resized();
         }
 
+        //  No caption at all, and the box takes the cell. For a dropdown whose
+        //  neighbour already names it (see ModuleTrain's SHAPE page).
+        void setCaptionless (bool on)
+        {
+            if (on == captionless_)
+                return;
+
+            captionless_ = on;
+            resized();
+            repaint();
+        }
+
         //  See KnobCell::setCaptionText - same reason, same caller.
         void setCaptionText (const juce::String& text)
         {
@@ -1139,6 +1166,7 @@ namespace osui
         ControlChoice choice_;
         juce::Label caption_;
         bool compact_ = false;
+        bool captionless_ = false;
     };
 
     // ---- the transpose snap keyboard ---------------------------------------
@@ -1465,14 +1493,22 @@ namespace osui
         }
 
         //  Driven by the column's poll: on when the distortion type is a real
-        //  one, off when it is None.
+        //  one, off when it is None. Off means gone - not dimmed - because a
+        //  phase control next to a distortion that is switched off has nothing
+        //  to say. Its rectangle stays where it is either way (the layout gives
+        //  it a fixed 20px slot), so nothing jumps when the type changes.
         void setActive (bool on)
         {
-            if (on == active_)
-                return;
-            active_ = on;
-            setMouseCursor (on ? juce::MouseCursor::UpDownResizeCursor
-                               : juce::MouseCursor::NormalCursor);
+            if (on != active_)
+            {
+                active_ = on;
+                setMouseCursor (on ? juce::MouseCursor::UpDownResizeCursor
+                                   : juce::MouseCursor::NormalCursor);
+            }
+
+            //  Always, not only on a change: the column's own visibility pass
+            //  runs first and would otherwise put this back on screen.
+            setVisible (on);
             repaint();
         }
 
@@ -1480,6 +1516,9 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            if (! active_)
+                return;
+
             auto r = getLocalBounds().toFloat();
             const float cx = r.getCentreX();
             const float top = r.getY() + 5.0f;
@@ -1489,31 +1528,17 @@ namespace osui
                 juce::Rectangle<float> (6.0f, bot - top)
                     .withCentre (juce::Point<float> (cx, (top + bot) * 0.5f));
 
-            g.setColour (active_ ? accent_.withAlpha (0.16f)
-                                 : osui::kBody.withAlpha (0.22f));
+            //  One colour the whole way. Phase is a cycle: 0 and 1 are the same
+            //  place, so a track that fills up from the bottom draws a line
+            //  between the two ends that does not exist and makes a half-turn
+            //  look like "half done". The grip is the reading; the rail is only
+            //  where it travels.
+            g.setColour (accent_.withAlpha (0.34f));
             g.fillRoundedRectangle (track, 3.0f);
 
             const float y = bot - value_ * (bot - top);
-
-            if (! active_)
-            {
-                //  Quiet but not invisible. The rail is the only thing on screen
-                //  that says this parameter exists, and a 22% track alone is a
-                //  hairline nobody finds - so it keeps a grip, drawn flat, at the
-                //  value it would move from.
-                auto grip = juce::Rectangle<float> (17.0f, 8.0f)
-                                .withCentre (juce::Point<float> (cx, y));
-                g.setColour (osui::kWidgetBg.withAlpha (0.50f));
-                g.fillRoundedRectangle (grip, 3.0f);
-                g.setColour (osui::kBody.withAlpha (0.42f));
-                g.drawRoundedRectangle (grip.reduced (0.5f), 3.0f, 1.0f);
-                return;
-            }
-
-            g.setColour (accent_.withAlpha (0.80f));
-            g.fillRoundedRectangle (track.getX(), y, track.getWidth(), bot - y, 3.0f);
-
-            auto grip = juce::Rectangle<float> (17.0f, 8.0f).withCentre (juce::Point<float> (cx, y));
+            auto grip = juce::Rectangle<float> (17.0f, 8.0f)
+                            .withCentre (juce::Point<float> (cx, y));
             g.setColour (osui::kWidgetBg);
             g.fillRoundedRectangle (grip, 3.0f);
             g.setColour (accent_);

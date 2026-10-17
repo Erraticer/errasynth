@@ -2141,6 +2141,16 @@ namespace osui
                 else if (isChoice (*d))
                 {
                     auto* c = new ChoiceCell (proc_, name, accent_.base);
+
+                    //  On SHAPE each dropdown sits directly under the dial it
+                    //  modifies, and that dial's caption already names the pair -
+                    //  so the box carries no caption and takes the cell instead.
+                    //  Same suffix match as everywhere else here: fully qualified
+                    //  names only, so the filter's own `_type` is untouched.
+                    if (juce::String (name).endsWith ("spectral_morph_type")
+                        || juce::String (name).endsWith ("distortion_type"))
+                        c->setCaptionless (true);
+
                     cell.comp = c;
                     cell.sync = c;
                     cells_.add (c);
@@ -2148,6 +2158,16 @@ namespace osui
                 else
                 {
                     auto* c = new KnobCell (proc_, name, accent_.base, accent_.tip);
+
+                    //  SHAPE's two dials drop the "AMT" the abbreviation table
+                    //  adds. On that page each dial sits directly above its own
+                    //  dropdown, so "SPEC MORPH AMT" over "None" was the same
+                    //  word twice; SPEC MORPH and DIST are enough to tell the
+                    //  two columns apart.
+                    if (juce::String (name).endsWith ("spectral_morph_amount"))
+                        c->setCaptionText ("SPEC MORPH");
+                    else if (juce::String (name).endsWith ("distortion_amount"))
+                        c->setCaptionText ("DIST");
 
                     // The train was the first place the value stopped being
                     // resident: a cell here is 34px (kTrainPrimaryH) and has no
