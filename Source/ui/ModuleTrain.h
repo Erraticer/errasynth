@@ -1172,12 +1172,16 @@ namespace osui
         //  fits three letters and a value, not "TRANSPOSE".
         void buildCompactRow()
         {
-            static const char* labels[] = { "OCT", "SEM" };
-            for (size_t i = 0; i < primary_.cells.size() && i < 2; ++i)
+            //  Four bars, quarter of a column each: OCT and SEM are semitones
+            //  (whole numbers), PHS and RND are where in the cycle the wavetable
+            //  is read from (continuous, so no integer step).
+            static const char* labels[] = { "OCT", "SEM", "PHS", "RND" };
+            for (size_t i = 0; i < primary_.cells.size() && i < 4; ++i)
                 if (auto* knob = dynamic_cast<KnobCell*> (primary_.cells[i].comp))
                 {
                     knob->setReadoutBar (true, labels[i]);
-                    knob->setIntegerStep (true);
+                    if (i < 2)
+                        knob->setIntegerStep (true);
                 }
             compactRow_ = true;
         }
@@ -1362,16 +1366,16 @@ namespace osui
             //  strip and the name row already follow.
             {
                 auto compact = r.removeFromTop (kCompactH);
-                if (compactRow_ && primary_.cells.size() >= 2)
+                if (compactRow_ && ! primary_.cells.empty())
                 {
-                    //  Two bars, half a column each. OCT and SEM are the two
-                    //  parameters that are counted rather than swept, and a bar
-                    //  twice as wide is what makes a two-digit number readable -
-                    //  four bars 60px wide had room for the label or the value,
-                    //  not both.
-                    auto half = compact.getWidth() / 2;
-                    primary_.cells[0].comp->setBounds (compact.removeFromLeft (half).reduced (1, 0));
-                    primary_.cells[1].comp->setBounds (compact.reduced (1, 0));
+                    //  Quarter of a column each. 60px holds a three-letter label
+                    //  and a value; the two that need it keep the wider half only
+                    //  when there are two, so this divides by what is there.
+                    const int n = (int) primary_.cells.size();
+                    const int cw = compact.getWidth() / n;
+                    for (int i = 0; i < n; ++i)
+                        primary_.cells[(size_t) i].comp->setBounds (
+                            compact.removeFromLeft (cw).reduced (1, 0));
                 }
                 r.removeFromTop (kTrainGap);
             }
@@ -1415,17 +1419,16 @@ namespace osui
             auto& group = currentGroup();
             auto* groupSpec = currentGroupSpec();
             const int wantedColumns = groupSpec != nullptr ? groupSpec->columns : 0;
-            //  Two rows on an oscillator column, always: the selected group's
-            //  dials plus PAN and LEVEL (which left the stripe when OCT and SEM
-            //  took it over) share them as one grid. Letting the count follow the
-            //  group is what made the picture jump 49px every time a tab was
-            //  switched - WAVETABLE has three parameters, MORPH has five.
+            //  Two rows on every column, and both of them are used:
             //
-            //  The filter keeps the derived count: it has no stripe, so its rows
-            //  are whatever its group asks for.
-            const int secondaryRows = compactRow_
-                                        ? 2
-                                        : rowsNeeded (group, r.getWidth(), wantedColumns);
+            //  - an oscillator: the selected group alone (TONE 6 -> 3+3,
+            //    SHAPE 5 -> 3+2), three columns;
+            //  - the filter: its own five dials plus the selected group's three,
+            //    one grid of eight across four columns = 4+4. Its first row used
+            //    to be laid out above, on the stripe; the filter has no stripe,
+            //    so that row is here instead - and eight is exactly four by two.
+            const int secondaryRows = juce::jmax (2, rowsNeeded (group, r.getWidth(),
+                                                                wantedColumns));
 
             if (view_ != nullptr)
             {
@@ -1449,12 +1452,7 @@ namespace osui
                 // subtraction would hand the picture +4 and quietly make every
                 // wave box in the train taller than the ceiling that was chosen
                 // for it.
-                //  The stripe already pays for the second dial row (kPictureMaxH
-                //  was measured against it), so an oscillator column has nothing
-                //  left to hand back. The filter still pays, the way it always
-                //  did, when its own row grows.
-                const int paid = (secondaryRows > 0 && ! compactRow_)
-                                   ? juce::jmax (0, kTrainSecondaryH - kTrainSecondaryBaseH) : 0;
+                const int paid = 0;
                 const int pictureH = juce::jmin (r.getHeight(), kPictureMaxH - paid);
 
                 // Below this the picture is a sliver; hide it and spend the room
@@ -1617,23 +1615,26 @@ namespace osui
 
             if (secondaryRows > 0)
             {
-                //  One grid for both rows: the selected group's dials, then PAN
-                //  and LEVEL. Laid out together so a five-dial group (MORPH) and
-                //  the pair share the two rows instead of fighting for the same
-                //  cells - five plus two is seven, and four columns is two rows.
-                Row second;
-                second.cells = group.cells;
                 if (compactRow_)
-                    for (size_t i = 2; i < primary_.cells.size(); ++i)
-                        second.cells.push_back (primary_.cells[i]);
-
-                //  Four columns, not the width's own count: five cells across
-                //  239px would fit as five 48px dials, which is what this used
-                //  to do - and then the reserved second row stayed empty. Four
-                //  columns is two rows of roomier dials, which is the shape that
-                //  was asked for and the reason the picture gave up 53px.
-                layoutRow (second, secondary, kTrainSecondaryH,
-                           compactRow_ ? 4 : wantedColumns);
+                {
+                    //  TONE is 6 (3+3), SHAPE is 5 (3+2). PAN and LEVEL are in
+                    //  TONE's own list now, so the group lays out as it comes -
+                    //  the mixing that used to happen here is gone.
+                    layoutRow (group, secondary, kTrainSecondaryH, 3);
+                }
+                else
+                {
+                    //  The filter's first row never moved: it has no stripe, so
+                    //  its five dials and the selected group's three share one
+                    //  grid of eight. Four columns is 4+4 - and if this row had
+                    //  been left out (which it was, for one build) five
+                    //  parameters simply stopped being placed anywhere.
+                    Row both;
+                    both.cells = primary_.cells;
+                    for (const auto& c : group.cells)
+                        both.cells.push_back (c);
+                    layoutRow (both, secondary, kTrainSecondaryH, 4);
+                }
             }
 
             // Vital brackets an oscillator's TRANSPOSE and TUNE under one

@@ -177,13 +177,30 @@ namespace osui
         //  under each picture owns it (ModuleTrain builds a WaveFrameBar per
         //  oscillator, 239x14 across the column). It used to be in both places.
         return { "OSC " + juce::String (index), p + "on",
-            { "transpose", "tune", "pan", "level" },
+            //  The four readout bars under the name (see ModuleTrain's
+            //  kCompactH): pitch in semitones, then the phase the wavetable is
+            //  read from. Vital keeps exactly these four together in its
+            //  oscillator's own panel, and they are the two things that decide
+            //  what the oscillator *is* before any shape is chosen - how high it
+            //  sounds and where in the cycle it starts.
+            { "transpose", "tune", "phase", "random_phase" },
             {
-                { "WAVETABLE", { "phase", "random_phase", "transpose_quantize" } },
-                { "UNISON",    { "unison_voices", "unison_detune", "detune_power" } },
-                { "MORPH",     { "spectral_morph_amount", "spectral_morph_type",
-                                 "distortion_amount", "distortion_type",
-                                 "distortion_phase" } },
+                //  Six, not eight: phase moved up to the bars, and PAN and LEVEL
+                //  moved in here from the old dial row - they are what this
+                //  oscillator contributes to the mix, which is the same question
+                //  as how it sounds. 6 / 3 columns = 3 + 3, nothing empty.
+                { "TONE",  { "transpose_quantize", "unison_voices", "unison_detune",
+                             "detune_power", "pan", "level" } },
+
+                //  Shaping the wave: spectral morph and distortion, which Vital
+                //  draws as two separate knobs and which used to share a tab
+                //  called MORPH - a name that means something else entirely in
+                //  Serum. Three dials then the two dropdowns: same kind next to
+                //  same kind, because a 22px box beside a 52px dial reads as a
+                //  mistake when they alternate.
+                { "SHAPE", { "spectral_morph_amount", "distortion_amount",
+                             "distortion_phase",
+                             "spectral_morph_type", "distortion_type" } },
             } };
     }
 
