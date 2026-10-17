@@ -456,6 +456,19 @@ namespace osui
             rollRowHeight_ = v; save();
         }
 
+        //  Pixels per sixteenth in the roll's grid. 0 means "fit the pattern to
+        //  the width", which is what the page does when the grip has never been
+        //  dragged - the default is not a number but a behaviour, so it cannot
+        //  live in a constant here.
+        int rollCellWidth() const { return rollCellWidth_; }
+
+        void setRollCellWidth (int v)
+        {
+            v = juce::jlimit (0, 128, v);
+            if (v == rollCellWidth_) return;
+            rollCellWidth_ = v; save();
+        }
+
         // ---- the tick model's settings ---------------------------------------
         //  The snap is an index into the page's divisor table rather than the
         //  tick value itself, for the same reason the flags are bits: the sheet
@@ -639,6 +652,8 @@ namespace osui
                 rollKeyLabels_ = juce::jlimit (0, 3, (int) obj->getProperty ("rollKeyLabels"));
             if (obj->hasProperty ("rollRowHeight"))
                 rollRowHeight_ = juce::jlimit (0, 64, (int) obj->getProperty ("rollRowHeight"));
+            if (obj->hasProperty ("rollCellWidth"))
+                rollCellWidth_ = juce::jlimit (0, 128, (int) obj->getProperty ("rollCellWidth"));
 
             if (obj->hasProperty ("rollSnap"))
                 rollSnap_ = juce::jlimit (0, 5, (int) obj->getProperty ("rollSnap"));
@@ -699,6 +714,7 @@ namespace osui
             obj->setProperty ("rollContrast", rollContrast_);
             obj->setProperty ("rollKeyLabels", rollKeyLabels_);
             obj->setProperty ("rollRowHeight", rollRowHeight_);
+            obj->setProperty ("rollCellWidth", rollCellWidth_);
             obj->setProperty ("rollSnap", rollSnap_);
             obj->setProperty ("rollScaleRoot", rollScaleRoot_);
             obj->setProperty ("rollScaleType", rollScaleType_);
@@ -758,5 +774,6 @@ namespace osui
         int rollContrast_ = 1;
         int rollKeyLabels_ = 1;
         int rollRowHeight_ = 0;        // 0 = the page's own default (see kRowH)
+        int rollCellWidth_ = 0;        // 0 = fit the pattern to the visible width
     };
 }
