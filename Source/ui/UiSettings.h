@@ -22,27 +22,54 @@
 
 namespace osui
 {
-    // The sizes the editor may be drawn at, as a fraction of its layout.
+    // The step a fresh install opens on, and the one every fallback path has to
+    // answer with. Named rather than written as a literal because the table
+    // below no longer happens to start here: "no value", "NaN" and "a file
+    // written by a build with a different table" all have to mean this size,
+    // not whichever step happens to sort first.
+    inline constexpr float kDefaultUiScale = 1.0f;
+
+    // The sizes the editor may be drawn at, as a fraction of its layout, in
+    // ascending order - the order of this array is the order of the SIZE menu.
     //
     // The layout is arithmetic - see kWidth / kHeight in ErraSynthTheme.h - so
     // it is one shape at one size, and this is the whole of what makes it
-    // bigger: one factor applied to the entire window. Five discrete steps
-    // rather than a slider, and the reason is the text. Every caption here is
-    // 11px with a 1.2px stroke; at 137% that lands on half pixels, and half
-    // pixels are exactly what makes small text go soft. 100% is the first step,
-    // so "put it back" is a menu entry rather than a number to remember.
-    inline constexpr std::array<float, 5> kUiScales { 1.0f, 1.25f, 1.5f, 1.75f, 2.0f };
+    // bigger or smaller: one factor applied to the entire window. Discrete
+    // steps rather than a slider, and the reason is the text. Every caption
+    // here is 11px with a 1.2px stroke; at 137% that lands on half pixels, and
+    // half pixels are exactly what makes small text go soft. 100% is a step of
+    // its own, so "put it back" is a menu entry rather than a number to
+    // remember.
+    //
+    // 75% at the bottom is not symmetry for its own sake. The layout is
+    // 1060 x 701 *logical* pixels and the factor multiplies what the system's
+    // own scaling has already produced, so the window's real size is this
+    // factor times the desktop's - on a 1920x1080 panel at 150% (what Windows
+    // picks for plenty of laptops) the work area is about 693 logical pixels
+    // tall, and 100% opens eight pixels taller than the screen. Upstream Vital
+    // had no floor to fall off: its window size was a continuous ratio clamped
+    // to the work area, with kMinWindowSize = 0.25f (synth_gui_interface.cpp,
+    // load_save.cpp). A table of fixed steps needs a floor, and 75% is the
+    // smallest step whose 11px captions still read.
+    inline constexpr std::array<float, 5> kUiScales { 0.75f, 1.0f, 1.25f, 1.5f, 2.0f };
+
+    static_assert (kUiScales.front() < kDefaultUiScale
+                       && kUiScales.back() > kDefaultUiScale,
+                   "the table must offer a step below the default and one above it, "
+                   "or the SIZE menu cannot bring back a window that does not fit");
 
     // The nearest step to `s`. A settings file can be hand-edited, and a later
     // build can have a different table, so a value that is not itself a step is
     // read as the closest one - the alternative is a window at a size no menu
-    // entry claims, which is a state the menu cannot get the user out of.
+    // entry claims, which is a state the menu cannot get the user out of. A
+    // value that is not a number at all has nothing to be near, and takes the
+    // default rather than the smallest step.
     inline float snapUiScale (float s)
     {
         if (! (s > 0.0f))                       // also catches NaN
-            return kUiScales[0];
+            return kDefaultUiScale;
 
-        float best = kUiScales[0];
+        float best = kDefaultUiScale;
         for (const float c : kUiScales)
             if (std::abs (c - s) < std::abs (best - s))
                 best = c;

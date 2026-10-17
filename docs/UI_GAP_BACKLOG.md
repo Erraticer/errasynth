@@ -1059,7 +1059,26 @@ vital / Serum 都能整体按百分比缩放，自研这边原来**完全没有�
 
 **做法**：加一个 `juce::Component body_` 当唯一子容器，**所有可视子组件（bar / dock / tabs / keyboard / 四个 overlay）都挂在它上面**；`body_` 恒为 1060 × 701（逻辑），缩放只是 `body_.setTransform(AffineTransform::scale(s))`，窗口本身 `setSize(round(1060·s), round(701·s))` + limits 跟着改。**389 处 `getWidth()/getHeight()`、69 处 `osui::metrics::k*` 一行都不用动** —— 它们读的是组件自己的局部坐标，`setTransform` 不改这些。
 
-档位 **5 个离散值：100 / 125 / 150 / 175 / 200 %**（`osui::kUiScales`，`UiSettings.h`）。离散不是偷懒：11px 的字在 137% 落在半像素上会发虚。
+档位 **5 个离散值：75 / 100 / 125 / 150 / 200 %**（`osui::kUiScales`，`UiSettings.h`，**升序 = 菜单顺序**）。离散不是偷懒：11px 的字在 137% 落在半像素上会发虚。
+
+> **2026-10-17 换表**（erra 拍板）：原表 `100 / 125 / 150 / 175 / 200` —— **只有放大，没有缩小**。
+> 改法是拿掉在笔记本上恒为死档的 **175%**、补上 **75%**（档数不变，每档都有用）。
+> 理由不是"更全"，是**装不下**：`kWidth / kHeight = 1060 × 701` 是**逻辑**尺寸，而这个倍数乘在
+> **系统缩放之后** —— 1920×1080 @150%（Windows 给不少笔记本的默认）逻辑可用高约 **693**，
+> 100% 开出来比屏幕高 **8px**，而菜单里最小就是 100% ⇒ 用户无解（只能去改整个系统的缩放）。
+> 75% 需 526 逻辑，装得下。1366×768 @125% 同样。
+> ★ **顺带查出来的事实：上游本来就有这两条保护，是 fork 再造成离散档位时丢的** ——
+> `SynthGuiInterface::setGuiSize()`
+> （`D:/vital/src/common/synth_gui_interface.cpp:194-215`）= 连续比例 × **自动夹到窗口所在那块屏的可用区**
+> （`std::min (…, display_area / kDefaultWindowWidth)`，取 `findDisplayForPoint` 那块屏而非主屏）× 持久化
+> （`LoadSave::saveWindowSize`），下限 **`kMinWindowSize = 0.25f`**（`load_save.cpp:1693`）。
+> **"按屏把放不下的档置灰"仍未做** —— 记为 Z-4。
+> ⚠️ 同一个改动里还改了 `snapUiScale()` 的无效值回退：原来是 `return kUiScales[0]`，
+> 表一变（首项不再是 1.0）**"没有值 / NaN / 旧表"就会落到 75%，默认值被悄悄改掉**。
+> 现在回退到显式常量 `kDefaultUiScale = 1.0f`，并加了 `static_assert`：
+> 表里必须同时有比默认小和比默认大的档，否则 SIZE 菜单救不回一个装不下的窗口。
+> 业界参照：Serum 2 官方手册（拖右下角自由缩放 + logo 档位菜单 + "Set x% as Default"，覆盖 50–200%）；
+> SynthEdit 官方实现指南建议 **50–200%**，并把"太大 → 窗口超出屏幕且回不去菜单"点名为要避免的事。
 
 入口 = 顶栏 **`SIZE` 按钮**（MASCOT 左边，宽 76 逻辑，是顶栏第二宽的按钮），按钮文字自带当前档（`SIZE 150%`），点开是五档 PopupMenu，当前档打勾。持久化 = `%APPDATA%/ErraSynth/settings.json` 的 **`uiScale`**（**不是预设** —— 预设说的是合成器听起来怎样，这个说的是窗口多大）。`setUiScale()` 会先 `snapUiScale()` 到最近的档，所以手改坏的文件也不会让窗口停在一个菜单点不到的尺寸。
 
@@ -1085,6 +1104,7 @@ vital / Serum 都能整体按百分比缩放，自研这边原来**完全没有�
 | Z-1 | 官方 vital 那半边**也不能缩放** | fork 补丁把 vital 自己的比例逻辑整段换成 `setSizeRatio(1.0f)`（`patches/vital-errasynth.patch`，`full_interface.cpp:499`），所以现在拉大窗口只多出空白。要恢复得把 ratio 传回去 + 修补丁里 6 处硬编码设计值 | 中 | P2 | ⬜ |
 | Z-2 | mascot 窗口不跟主档缩放 | erra 定"先不做"，见上 | 小 | P3 | ⬜ |
 | Z-3 | 非整数百分比会让小字发虚 | 所以只给五档。若将来要连续滑块，得先解决文字光栅化 | — | — | 有意为之 |
+| Z-4 | **放不下的档不置灰** | `PresetBar::showSizeMenu()`（`ErraSynthEditor.cpp:1133-1159`）无条件列全表，超屏的档照样能点。上游那条"夹到窗口所在屏可用区"没补回来。补法：建菜单时按该屏 `userArea` 算上限（项目已有同款先例 `MascotWindow::restoredBounds()`，`ErraSynthEditor.cpp:440-465`，同一个 `Desktop::getDisplays()` 设施） | 小 | P2 | ⬜ |
 
 ---
 
