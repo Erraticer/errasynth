@@ -108,7 +108,8 @@ namespace osui
         class Grid;
 
         // ---- the scrolling grid ---------------------------------------------
-        class Grid : public juce::Component
+        class Grid : public juce::Component,
+                     private juce::Timer
         {
         public:
             Grid (PianoRollPage& owner, ErraSynthAudioProcessor& proc)
@@ -159,6 +160,10 @@ namespace osui
             void mouseWheelMove (const juce::MouseEvent&,
                                  const juce::MouseWheelDetails&) override;
             bool keyPressed (const juce::KeyPress&) override;
+
+            // Ages the ghosts a removed note leaves behind, and stops once the
+            // last one has gone - see noteVanished.
+            void timerCallback() override;
 
             int  playheadX() const;
             int  playheadTick() const;
@@ -354,6 +359,17 @@ namespace osui
             // frame, so a stroke erases the line it drew rather than only the
             // points it happened to be sampled at (see eraseSwept).
             juce::Point<int> eraseLast_;
+
+            // Notes that have just gone. The pattern has no memory of them by
+            // the time the next frame paints, so a ghost carries the rectangle
+            // it occupied and how long it has been fading. This is the whole of
+            // the feedback a delete gets: one soft beat where the note was, so
+            // the eye can follow what went instead of finding a hole.
+            struct Ghost { juce::Rectangle<float> rect; float age = 0.0f; };
+            std::vector<Ghost> ghosts_;
+            static constexpr float  kGhostLife = 0.16f;
+            static constexpr size_t kGhostMax  = 96;   // a sweep across a chord run
+            void noteVanished (const errasynth::Note& n);
 
             // Shift+drag clones. The whole selection is captured at the press -
             // which for a single note is a selection of one, so the gesture is
@@ -1886,6 +1902,16 @@ namespace osui
         paintNotes (g);
         paintMarquee (g);
 
+        // Notes on their way out, above the band: a fade that something else
+        // can paint across reads as a rendering fault rather than as a note
+        // leaving.
+        for (const auto& gh : ghosts_)
+        {
+            const float k = juce::jlimit (0.0f, 1.0f, 1.0f - gh.age / kGhostLife);
+            g.setColour (kAccentOsc.base.withAlpha (0.5f * k));
+            g.fillRoundedRectangle (gh.rect.reduced (2.0f * (1.0f - k)), 2.0f);
+        }
+
         // The playhead, over everything, only while something is running.
         if (proc_.transportPlaying())
         {
@@ -1993,6 +2019,32 @@ namespace osui
         const float stepAlpha = juce::jlimit (0.0f, 1.0f, 8.0f  * gain / span);
         const float beatAlpha = juce::jlimit (0.0f, 1.0f, 20.0f * gain / span);
         const bool twoWeights = PianoRollPage::flag (UiSettings::rollBeatShadingBit);
+
+        // Finer than a step, when the snap is. A note can land between the step
+        // lines - that is the whole reason the model counts ticks - but until
+        // now nothing on screen said where "between" was, so a 1/4-step snap
+        // placed notes at positions the grid could not show. Half the step
+        // line's alpha, so the step grid still reads as *the* grid, and skipped
+        // once the spacing falls under four pixels, where more lines would be a
+        // grey wash rather than a grid.
+        const int unit = snapUnit();
+        if (unit > 0 && unit < errasynth::NotePattern::kTicksPerStep)
+        {
+            const double pxPerTick = (double) cellW_
+                                   / (double) errasynth::NotePattern::kTicksPerStep;
+            if ((double) unit * pxPerTick >= 4.0)
+            {
+                g.setColour (kBody.withAlpha (stepAlpha * 0.5f));
+                for (int t = unit; t < pat.clampedLength(); t += unit)
+                {
+                    if ((t % errasynth::NotePattern::kTicksPerStep) == 0)
+                        continue;                     // a step line is already there
+                    const int x = kKeysW + juce::roundToInt ((double) t * pxPerTick);
+                    g.fillRect (x, 0, 1, getHeight());
+                }
+            }
+        }
+
         for (int s = 0; s <= steps; ++s)
         {
             const int x = kKeysW + s * cellW_;
@@ -2195,7 +2247,10 @@ namespace osui
                 if (isSelected (errasynth::idOf (pat.notes[at])) && selectedCount() > 1)
                     eraseSelection (false);
                 else
+                {
+                    noteVanished (pat.notes[at]);
                     pat.removeId (errasynth::idOf (pat.notes[at]));
+                }
             }
 
             drag_ = Drag::erase;
@@ -2712,12 +2767,51 @@ namespace osui
             selection_.end());
     }
 
+    // A note has just been taken out of the pattern. Record where it was so the
+    // next frames can fade it: noteRect() needs the note, and the note is about
+    // to stop existing, which is exactly why this is called *before* the edit.
+    //
+    // Moves do not come through here on purpose - applyMove removes and re-places
+    // every frame, and a ghost per frame would turn a drag into a smear.
+    inline void PianoRollPage::Grid::noteVanished (const errasynth::Note& n)
+    {
+        if (ghosts_.size() >= kGhostMax)
+            ghosts_.erase (ghosts_.begin());
+
+        ghosts_.push_back ({ noteRect (n).reduced (1, 1).toFloat(), 0.0f });
+
+        if (! isTimerRunning())
+            startTimerHz (60);
+    }
+
+    inline void PianoRollPage::Grid::timerCallback()
+    {
+        const float step = 1.0f / 60.0f;
+        for (auto& gh : ghosts_)
+            gh.age += step;
+
+        ghosts_.erase (std::remove_if (ghosts_.begin(), ghosts_.end(),
+                                       [this] (const Ghost& gh) { return gh.age >= kGhostLife; }),
+                       ghosts_.end());
+
+        if (ghosts_.empty())
+            stopTimer();
+
+        repaint();
+    }
+
     inline void PianoRollPage::Grid::eraseSelection (bool recordUndo)
     {
         pruneSelection();
         auto& pat = proc_.notePattern();
         for (const auto& id : selection_)
+        {
+            const int at = pat.indexOf (id);
+            if (at < 0)
+                continue;
+            noteVanished (pat.notes[at]);     // before it stops existing
             pat.removeId (id);
+        }
         selection_.clear();
         owner_.pushEdit (recordUndo);
         repaint();
@@ -2747,7 +2841,10 @@ namespace osui
                 if (std::find (hit.begin(), hit.end(), id) != hit.end())
                     continue;
                 if (hitRect (pat.notes[i]).contains (p))
+                {
+                    noteVanished (pat.notes[i]);   // before it stops existing
                     hit.push_back (id);
+                }
             }
         }
 
