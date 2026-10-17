@@ -609,6 +609,13 @@ namespace osui
                         g.fillRect (thumb.getRight() - 3, thumb.getY() + 3, 1, juce::jmax (1, thumb.getHeight() - 6));
                     }
                 }
+
+                // TEMPORARY PROBE (2026-10-17): the widget's own bounds in magenta.
+                // A screenshot is reporting two stacked blue bars where this file
+                // draws one; this outlines what this component actually owns, so
+                // the next screenshot says whether the extra band is inside it.
+                g.setColour (juce::Colour (0xffff00ff));
+                g.drawRect (getLocalBounds(), 1);
             }
 
             // Called by the page whenever the view moves, the content resizes or
