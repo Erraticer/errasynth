@@ -95,6 +95,17 @@ namespace osui
         static constexpr int kLibW     = 66;   // the library column, right of the folder
         static constexpr int kSizeW    = 62;   // "1.2 MB" - the file size
         static constexpr int kDateW    = 76;   // "2026-10-17" - last modified
+
+        //  Wide enough for "Electric Himalaya", the longest author that actually
+        //  repeats (194 times in the Serum 2 factory set, 105px at this font).
+        //  Longer ones - "J. Scott G. / Libra Rising" - stop at the ellipsis and
+        //  the foot line spells them out on hover, as it does for the folder.
+        //
+        //  The column is empty for the serum 1 libraries: .fxp carries no
+        //  metadata block at all, and 7170 of the 7916 entries here are .fxp.
+        //  What it buys is the 626 Serum 2 presets, whose folder is
+        //  "Presets/Factory/Arp" and so never says who wrote them.
+        static constexpr int kAuthorW  = 118;
         static constexpr int kStatusH  = 16;   // the one line at the foot of the page
 
         //  The name column is a fixed 230px.  It was 260 when this page ran at
@@ -158,11 +169,12 @@ namespace osui
         void loadRow (int row);        // the only caller of importPreset here
         void keepLoadedRowVisible();
 
-        //  The three columns of a row, in one place so the header drawn above the
-        //  list and the rows inside it cannot drift apart.
+        //  The columns of a row, in one place so the header drawn above the list
+        //  and the rows inside it cannot drift apart.
         static void columnsOf (juce::Rectangle<int> strip,
                                juce::Rectangle<int>& nameCell,
                                juce::Rectangle<int>& folderCell,
+                               juce::Rectangle<int>& authorCell,
                                juce::Rectangle<int>& sizeCell,
                                juce::Rectangle<int>& dateCell,
                                juce::Rectangle<int>& libCell);
@@ -174,6 +186,13 @@ namespace osui
         //  the two-hop include above is meant to avoid.
         static juce::String leafName (const juce::String& displayName);
         static juce::String folderOf (const juce::String& relPath);
+
+        //  The foot line while the pointer is on a row.  The absolute path comes
+        //  first because it is the one spelling the row cannot show: the row
+        //  knows the library and the path below it, not which of the four roots
+        //  it is on.  Then the two fields only some formats carry, which the
+        //  author column can cut but never extend.
+        static juce::String hoverText (const ErraSynthAudioProcessor::PresetEntry& e);
         //  Both collapse "nothing known" to an empty string rather than "0 B" or
         //  "1970-01-01": a row for a file that vanished mid-scan should show a
         //  gap, not a wrong number.
@@ -245,6 +264,19 @@ namespace osui
     {
         const int slash = relPath.lastIndexOfChar ('/');
         return slash < 0 ? juce::String() : relPath.substring (0, slash);
+    }
+
+    inline juce::String PresetBrowserPage::hoverText (const ErraSynthAudioProcessor::PresetEntry& e)
+    {
+        juce::String s = e.file.getFullPathName();
+
+        if (e.author.isNotEmpty())
+            s << "   |   " << e.author;
+
+        if (e.description.isNotEmpty())
+            s << "   |   " << e.description;
+
+        return s;
     }
 
     //  One decimal for megabytes, none for kilobytes: these are presets, and a
@@ -566,6 +598,7 @@ namespace osui
     inline void PresetBrowserPage::columnsOf (juce::Rectangle<int> strip,
                                               juce::Rectangle<int>& nameCell,
                                               juce::Rectangle<int>& folderCell,
+                                              juce::Rectangle<int>& authorCell,
                                               juce::Rectangle<int>& sizeCell,
                                               juce::Rectangle<int>& dateCell,
                                               juce::Rectangle<int>& libCell)
@@ -579,6 +612,10 @@ namespace osui
         //  absorb whatever width is left over.
         dateCell = cells.removeFromRight (kDateW);
         sizeCell = cells.removeFromRight (kSizeW);
+        //  The author goes next to the folder rather than next to the numbers:
+        //  both are text about the preset, and a name reads as a caption to the
+        //  path it was written under.
+        authorCell = cells.removeFromRight (kAuthorW);
         //  The name is fixed and the folder takes the rest, which is the way
         //  round that matches the content: names are short and bounded, folders
         //  are long and the interesting part of them is at the end.
@@ -688,13 +725,14 @@ namespace osui
         //  whose content is 40 characters at the median and 122 at the worst.
         if (! headerArea_.isEmpty())
         {
-            juce::Rectangle<int> nameCell, folderCell, sizeCell, dateCell, libCell;
-            columnsOf (headerArea_, nameCell, folderCell, sizeCell, dateCell, libCell);
+            juce::Rectangle<int> nameCell, folderCell, authorCell, sizeCell, dateCell, libCell;
+            columnsOf (headerArea_, nameCell, folderCell, authorCell, sizeCell, dateCell, libCell);
 
             g.setFont (labelFont (metrics::kFontTitle));
             g.setColour (kOffText.withAlpha (0.65f));
             g.drawText ("NAME",    nameCell,   juce::Justification::centredLeft,  false);
             g.drawText ("FOLDER",  folderCell, juce::Justification::centredLeft,  false);
+            g.drawText ("AUTHOR",  authorCell, juce::Justification::centredLeft,  false);
             g.drawText ("SIZE",    sizeCell,   juce::Justification::centredRight, false);
             g.drawText ("DATE",    dateCell,   juce::Justification::centredRight, false);
             g.drawText ("LIBRARY", libCell,    juce::Justification::centredRight, false);
@@ -899,13 +937,18 @@ namespace osui
                 g.fillRect (juce::Rectangle<int> (0, i * kRowH, 2, kRowH));
             }
 
-            juce::Rectangle<int> nameCell, folderCell, sizeCell, dateCell, libCell;
-            columnsOf (row, nameCell, folderCell, sizeCell, dateCell, libCell);
+            juce::Rectangle<int> nameCell, folderCell, authorCell, sizeCell, dateCell, libCell;
+            columnsOf (row, nameCell, folderCell, authorCell, sizeCell, dateCell, libCell);
 
             g.setFont (labelFont (metrics::kFontTitle));
             g.setColour (kOffText);
             g.drawText (e.library, libCell, juce::Justification::centredRight, true);
             g.drawText (folderOf (e.relPath), folderCell, juce::Justification::centredLeft, true);
+            //  Empty for every .fxp, which is most of the library.  Drawn at the
+            //  same weight as the folder: it is the same kind of fact, and giving
+            //  it a brighter colour would make the seven-tenths of rows that have
+            //  no author look like a gap rather than a property of the format.
+            g.drawText (e.author, authorCell, juce::Justification::centredLeft, true);
             //  Size and date carry the "which of these two hundred do I actually
             //  want" question the folder column cannot: a 12 KB preset is a
             //  table, a 4 MB one has samples in it, and a date says whether the
@@ -940,7 +983,7 @@ namespace osui
         //  one spelling that cannot be guessed from the row - the row knows the
         //  library and the path below it, not which of the four roots it is on.
         owner_.setHoverDetail (hover_ >= 0
-                                 ? owner_.all_[(size_t) owner_.shown_[(size_t) hover_]].file.getFullPathName()
+                                 ? PresetBrowserPage::hoverText (owner_.all_[(size_t) owner_.shown_[(size_t) hover_]])
                                  : juce::String());
     }
 

@@ -1535,6 +1535,87 @@ std::vector<ErraSynthAudioProcessor::SampleRoot> ErraSynthAudioProcessor::sample
 
 namespace
 {
+    //  The author and description a preset carries, for the two formats that
+    //  carry them at all.  This is the one thing the browser cannot get from the
+    //  filesystem: unlike size and date it lives inside the file.
+    //
+    //  .SerumPreset puts a JSON header in front of its zstd body, so the first
+    //  few hundred bytes are all that is read - no decompression, no CBOR.
+    //  .vital and .errasynth are plain JSON from byte zero.  .fxp is a VST2
+    //  chunk with no metadata block whatsoever, which is 7170 of the 7916
+    //  entries on this machine, and those return before the file is opened.
+    //
+    //  Cost, measured on this machine: +540 ms for the 626 .SerumPreset headers
+    //  and +308 ms for the 117 .vital files, on top of the ~840 ms walk.  That
+    //  is once per cache window, not per frame - a paint that read the file
+    //  would make scrolling a disk-bound operation, which is why the result
+    //  goes into the entry instead.
+    void readPresetMeta (const juce::File& file, juce::String& author, juce::String& description)
+    {
+        const auto ext = file.getFileExtension().toLowerCase();
+
+        juce::var root;
+
+        if (ext == ".serumpreset")
+        {
+            juce::FileInputStream in (file);
+            if (! in.openedOk())
+                return;
+
+            char magic[9] = {};
+            if (in.read (magic, 9) != 9 || std::strncmp (magic, "XferJson", 8) != 0)
+                return;                // not one of Xfer's own containers
+
+            const auto jsonLen = in.readInt64();
+            if (jsonLen <= 0 || jsonLen > 4 * 1024 * 1024)
+                return;                // a header is a few hundred bytes
+
+            juce::MemoryBlock block ((size_t) jsonLen);
+            if (in.read (block.getData(), (int) jsonLen) != (int) jsonLen)
+                return;
+
+            root = juce::JSON::parse (block.toString());
+        }
+        else if (ext == ".vital" || ext == ".errasynth")
+        {
+            root = juce::JSON::parse (file.loadFileAsString());
+        }
+        else
+        {
+            return;                    // .fxp and anything else: no metadata
+        }
+
+        auto* obj = root.getDynamicObject();
+        if (obj == nullptr)
+            return;
+
+        //  Serum 2's header and Vital's document name the same two things
+        //  differently; ErraSynth's own files follow Vital, which is where its
+        //  schema came from.
+        for (const char* key : { "presetAuthor", "author" })
+        {
+            const auto v = obj->getProperty (juce::Identifier (key));
+            if (v.isString() && v.toString().trim().isNotEmpty())
+            {
+                author = v.toString().trim();
+                break;
+            }
+        }
+
+        for (const char* key : { "presetDescription", "comments" })
+        {
+            const auto v = obj->getProperty (juce::Identifier (key));
+            if (v.isString() && v.toString().trim().isNotEmpty())
+            {
+                //  One line: the foot line is one line.  Vital's comments are
+                //  written as notes to the user and carry newlines.
+                description = v.toString().trim().replaceCharacter ('\n', ' ')
+                                                    .replaceCharacter ('\r', ' ');
+                break;
+            }
+        }
+    }
+
     // The scan is cached because it is expensive and answered constantly: four
     // roots and ~7900 presets is a ~750 ms walk, and the preset bar asks for it
     // on every click - once for the menu, once for each press of prev/next.
@@ -1604,6 +1685,11 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
             // used as a load argument, so it should not change shape per platform.
             e.relPath = f.getRelativePathFrom (root.dir).replaceCharacter ('\\', '/');
             e.name    = root.name + "/" + stripPresetExtension (e.relPath);
+
+            //  Author and description, for the formats that have them.  .fxp
+            //  returns without opening the file, so this is free for the 7170
+            //  entries that make up the serum 1 libraries.
+            readPresetMeta (f, e.author, e.description);
 
             //  Size and date for the browser's two right-hand columns.  Both
             //  come from one GetFileAttributesEx per file, which the walk above
