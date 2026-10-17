@@ -159,6 +159,25 @@ namespace fxpedals
         const char* viewSuffix = nullptr;
     };
 
+    //  Which pedals put their group names on the detail band.
+    //
+    //  Reviewed one module at a time, so this is a list and not a rule. The
+    //  case it was built for is the compressor: four groups of 3/5/5/5 come out
+    //  as eleven columns, 78px a cell, and nineteen-character captions that all
+    //  begin with their own group's word (LOW ... LOW ... LOW). Naming the group
+    //  once lets the five captions under it lose that word and come back to
+    //  10px instead of 7.4.
+    //
+    //  It is not free: the header takes 11 of the band's 125, so the two rows go
+    //  from 60 to 55 and the dial from 41 to 36. A pedal whose captions already
+    //  fit - the chorus, whose cells are 96 wide and whose longest caption is
+    //  "MOD DEPTH" - would pay those five pixels for nothing, which is why it is
+    //  not on the list yet.
+    inline bool bandShowsGroupHeaders (const std::string& vitalName)
+    {
+        return vitalName == "compressor";
+    }
+
     inline const std::vector<PedalSpec>& pedalSpecs()
     {
         static const std::vector<PedalSpec> specs = {
@@ -237,6 +256,13 @@ namespace fxpedals
     {
         juce::Component* comp = nullptr;
         int group = 0;
+        //  The parameter's own name, and a way to say its caption differently.
+        //  The band needs both to drop a group's word from every caption once
+        //  the group carries a header: "LOW LOWER THRESHOLD" is nineteen
+        //  characters in a 78px cell, which is a 10px caption squeezed to 7.4 -
+        //  and it was saying LOW five times under one heading.
+        std::string param;
+        std::function<void (const juce::String&)> setCaption;
     };
 
     // ---- the LED ------------------------------------------------------------
@@ -1225,6 +1251,7 @@ namespace fxpedals
         }
 
         int effectIndex() const { return fxpedals::chainEffectIndex (spec_.vitalName); }
+        juce::String vitalName() const { return juce::String (spec_.vitalName); }
         ostheme::ThemeColour accent() const { return spec_.accent.base; }
 
         // The detail band is handed the Layout (for the group seams) and the
@@ -1241,7 +1268,7 @@ namespace fxpedals
             std::vector<DetailCell> out;
             out.reserve (fullCells_.size());
             for (const auto& c : fullCells_)
-                out.push_back ({ c.comp, c.group });
+                out.push_back ({ c.comp, c.group, c.param, c.setCaption });
             return out;
         }
 
@@ -1524,6 +1551,10 @@ namespace fxpedals
             // fixed mix bar. Such a cell must not be offered as a modulation
             // destination by the two walks below.
             bool modulatable = true;
+            // See DetailCell: the band needs the name and a caption setter to
+            // drop a group's repeating word once the group has a header.
+            std::string param;
+            std::function<void (const juce::String&)> setCaption;
         };
 
         // ---- the pedal's own vertical budget ---------------------------------
@@ -1589,6 +1620,7 @@ namespace fxpedals
 
             Cell cell;
             cell.group = group;
+            cell.param = name;
             if (isSwitch (*d))
             {
                 auto* c = new SwitchCell (proc_, name, spec_.accent.base);
@@ -1612,6 +1644,7 @@ namespace fxpedals
                 c->setCompact (true);
                 cell.comp = c;
                 cell.sync = c;
+                cell.setCaption = [c] (const juce::String& t) { c->setCaptionText (t); };
                 cells_.add (c);
             }
             else
@@ -1642,6 +1675,7 @@ namespace fxpedals
 
                 cell.comp = c;
                 cell.sync = c;
+                cell.setCaption = [c] (const juce::String& t) { c->setCaptionText (t); };
                 cells_.add (c);
             }
             addAndMakeVisible (cell.comp);
@@ -1782,8 +1816,14 @@ namespace fxpedals
     //  parameters and none is built; the Layout's own `columns` field stays a
     //  hint for the train.
     //
-    //  Groups are separated by a hairline instead of a caption: a caption is
-    //  12px out of the 125, which takes the dial from 37 down to 31.
+    //  Groups are separated by a seam, and - on the pedals that list themselves
+    //  in bandShowsGroupHeaders - also named across the top. Naming them was
+    //  rejected once on cost: a header is 11px out of the 125, which takes the
+    //  dial from 41 to 36. That is the right answer for most of this page, and
+    //  the wrong one for the compressor, whose captions then fit: eleven columns
+    //  of 78px holding nineteen characters of which the first one is the group's
+    //  own name repeated five times. There it buys 10px captions for 5px of
+    //  dial, and the seam alone was never enough to say where LOW ends.
     class FxDetail : public juce::Component
     {
     public:
@@ -1797,6 +1837,7 @@ namespace fxpedals
         }
 
         static constexpr int kRows   = 2;    // what 125px affords at dial 37
+        static constexpr int kHeaderH = 11;  // the group names, on a 4+ group band
         static constexpr int kPlateW = 44;   // the selected pedal's name plate
         static constexpr int kCellGap = 4;
 
@@ -1843,7 +1884,8 @@ namespace fxpedals
         void show (const juce::String& title, ostheme::ThemeColour accent,
                    const Layout& layout,
                    std::vector<DetailCell> cells,
-                   juce::Component* view)
+                   juce::Component* view,
+                   bool groupHeaders = false)
         {
             for (auto& c : cells_)
                 c.comp->setVisible (false);
@@ -1879,17 +1921,68 @@ namespace fxpedals
             // the Layout asks for: buildCell skips a parameter the engine does
             // not have, and the seams have to move with the real counts.
             groups_.assign (layout.size(), 0);
+            titles_.clear();
+            for (const auto& g : layout)
+                titles_.push_back (g.title);
             for (const auto& c : cells_)
                 if (c.group >= 0 && c.group < (int) groups_.size())
                     ++groups_[(size_t) c.group];
+
+            //  A band that has its group names drawn also drops the word the
+            //  header now says from every caption under it - see
+            //  fxpedals::bandShowsGroupHeaders for which pedals and why, and
+            //  shortenCaptions for how the word is found.
+            headers_ = groupHeaders;
+            if (headers_)
+                shortenCaptions();
 
             resized();
             repaint();
         }
 
+        //  Takes each group's own word off its captions, leaving the header to
+        //  say it once. The word is discovered rather than tabled: it is the
+        //  first word every cell in the group agrees on, so COMP's low_* group
+        //  yields LOW and its band_* group yields BAND (the compressor calls its
+        //  middle band "band", not "mid") without either being written down
+        //  here. A group whose cells agree on nothing - GLOBAL's enabled_bands /
+        //  attack / release - keeps its captions untouched.
+        void shortenCaptions()
+        {
+            for (int gi = 0; gi < (int) groups_.size(); ++gi)
+            {
+                juce::String lead;
+                bool agree = true, first = true;
+                for (const auto& c : cells_)
+                {
+                    if (c.group != gi || ! c.setCaption)
+                        continue;
+                    const auto words = juce::StringArray::fromTokens (
+                        shortParamName (c.param), " ", "");
+                    if (words.isEmpty()) { agree = false; break; }
+                    if (first) { lead = words[0]; first = false; }
+                    else if (words[0] != lead) { agree = false; break; }
+                }
+
+                if (! agree || lead.isEmpty())
+                    continue;
+
+                for (auto& c : cells_)
+                {
+                    if (c.group != gi || ! c.setCaption)
+                        continue;
+                    const juce::String caption (shortParamName (c.param));
+                    if (caption.startsWith (lead + " ") && caption.length() > lead.length() + 1)
+                        c.setCaption (caption.fromFirstOccurrenceOf (" ", false, false));
+                }
+            }
+        }
+
         void resized() override
         {
             seams_.clear();
+            groupRects_.clear();
+            header_ = juce::Rectangle<int>();
             // No vertical inset. Two rows need 2 * 60 + 4 = 124 of the 125, so
             // an inset of even 1px drops the row to 59 and the dial to 36 -
             // and the point of the band is that its knobs are the same size as
@@ -1904,6 +1997,13 @@ namespace fxpedals
                 cols += columnsFor (n);
             if (cols <= 0 || cells_.empty() || area.getWidth() <= 0)
                 return;
+
+            //  The header row is paid for out of the two rows, which is the only
+            //  place it can come from: 11 + 2 * 55 + 4 = 125 exactly, and 55 - 11
+            //  (caption) - 8 (the dial's inset) leaves a 36px dial where it was
+            //  41. That is the trade, stated: eleven pixels of group names for
+            //  five pixels off every dial on the four-group pedals.
+            header_ = headers_ ? area.removeFromTop (kHeaderH) : juce::Rectangle<int>();
 
             int cw = (area.getWidth() - kCellGap * (cols - 1)) / cols;
             const int rh = (area.getHeight() - kCellGap * (kRows - 1)) / kRows;
@@ -1949,11 +2049,18 @@ namespace fxpedals
 
             size_t idx = 0;
             int col = 0;
+            groupRects_.clear();
             for (int n : groups_)
             {
                 const int gc = columnsFor (n);
                 if (gc <= 0)
                     continue;
+
+                // Where this group's header goes: the strip above its own
+                // columns, in the same x the first cell of the group starts at.
+                groupRects_.push_back (juce::Rectangle<int> (
+                    area.getX() + col * (cw + kCellGap), header_.getY(),
+                    gc * cw + (gc - 1) * kCellGap, header_.getHeight()));
 
                 for (int i = 0; i < n && idx < cells_.size(); ++i)
                 {
@@ -2013,6 +2120,20 @@ namespace fxpedals
             g.drawText (title_, plate_.reduced (2, 0).removeFromTop (kLinePitch),
                         juce::Justification::centred, false);
 
+            //  The group names, where the band is deep enough to have them. Ten
+            //  pixels, centred over the group's own columns, in the same grey an
+            //  off caption uses - a header is a label, not a control, and the
+            //  only thing it must not do is look clickable.
+            if (headers_ && ! header_.isEmpty())
+            {
+                g.setFont (osui::labelFont (10.0f));
+                g.setColour (osui::kBodyText.withAlpha (0.80f));
+                for (size_t i = 0; i < groupRects_.size() && i < titles_.size(); ++i)
+                    if (titles_[i].isNotEmpty())
+                        g.drawText (titles_[i], groupRects_[i],
+                                    juce::Justification::centred, false);
+            }
+
             //  Two pixels, not one. A group seam at 1px and 0.28 alpha is a
             //  suggestion; the eleven-column pedals (COMP is 2 + 3 + 3 + 3)
             //  need the eye to see where LOW ends and MID begins without
@@ -2041,6 +2162,10 @@ namespace fxpedals
         ostheme::ThemeColour accent_;
         std::vector<DetailCell> cells_;
         std::vector<int> groups_;
+        std::vector<juce::String> titles_;
+        std::vector<juce::Rectangle<int>> groupRects_;
+        juce::Rectangle<int> header_;      // empty unless headers_ is on
+        bool headers_ = false;
         std::vector<int> seams_;
         juce::Component* view_ = nullptr;   // borrowed from the selected pedal
     };
@@ -2366,7 +2491,8 @@ namespace fxpedals
                 return;
             FxPedal& ped = pedalAt (selected_);
             detail_->show (ped.title(), ped.accent(), ped.layoutSpec(),
-                           ped.detailCells(), ped.viewComponent());
+                           ped.detailCells(), ped.viewComponent(),
+                           fxpedals::bandShowsGroupHeaders (ped.vitalName().toStdString()));
             traceDetail();
         }
 
