@@ -3799,3 +3799,45 @@ ESC（`zoneoverlay_->onClose` → `closeZoneView`）100% 可靠，说明关闭�
 - 真正缺的是入口和反馈，不是能力：`+` 加出来的行默认落在"第一个 12 键空位"，
   全被占时**叠成全宽**而不是切分邻居（`SampleZoneOverlay.h:1514` 的注释写了这是
   M2a 的刻意选择）；zone 表里也只有 AUDIO 时长，没有文件名。
+
+### 同轮补上：compact 模式下 `+ / - / AUTO` 回来了
+
+调研"怎么加很多波形"时发现真正的答案不是"步骤藏得深"，是**按钮根本不存在**：
+`titleH()` 在 compact 下返回 **0**，而 `+`/`-`/`AUTO`/`x` 全部从 `titleBand()` 右侧切
+（`SampleZoneOverlay.h:368-401`）⇒ SAMPLE 页这张表**没有任何入口能加第二个 zone**。
+`hitTest` 那条 `if (titleBand().contains(p))` 因此永远为假。
+
+- 新增 `kCompactTitleH = 24`（`SampleZoneOverlay.h:1320`），`titleH()` 改为
+  `compact_ ? kCompactTitleH : kTitleH`。compact 不再把带子压成 0，而是**只留按钮**：
+  没有 "ZONE MAP" 标题、没有说明文字、**没有 x**（点 dot 和 ESC 都是"回去"，一个
+  不是窗口的表不需要 x）。
+- 新增 `buttonH()`（`jmin(kTitleH, titleH())`）：在 24px 带子上 `removeFromRight(26)`
+  会连表格第一行切走 2px。
+- `closeRect()` 在 compact 下返回空矩形；`plusRect()` / `minusRect()` 在 compact 下
+  **不跳过 x 槽位**（本来就没有 x），`autoMapRect()` 跳过 2 个而不是 3 个。
+- 新增 `paintActions()`（`SampleZoneOverlay.h:2570`）：只画三个圆盘 + 底部 hairline，
+  与 `paintTitle` 共用 `paintRoundButton` 和同一批矩形函数。
+
+**代价**：表格少 24px 高 = 满表时少一行。换来的是"能不能加 zone"从"不能"变成"能"。
+
+### 验证：`tools/_zt_out/_zoneadd.py`
+
+| 项 | 读数 |
+|---|---|
+| 带子画出来了 | 截图里 AUTO / − / + 三个圆盘，`+` 在 capture `(935,234)`，26px 直径 |
+| `+` 能点 | 合成点击一次即 `zoneoverlay add`（`zones 1 → 2`） |
+| 表里多了一行 | 第二行 root `D#3`、range `C-2..G8`、AUDIO **`no audio`** |
+| 计数 pill 自己亮起 | 名字条右端出现 **`[2/2]`** |
+
+新行的 `no audio` 就是这套流程剩下的那半个答案：**`+` 加出来的行是静音的**，
+要让它有声音得把 wav 拖到波形区（装进当前选中行），而波形区在表打开时被盖住 ⇒
+必须先把表翻回去。这条链路是通的，但要走五步，中间没有任何提示。
+
+### 两个探针坑（写在这里省下一个人半小时）
+
+1. **合成点击在这个窗口上约一半会被丢**：同一个 `_zoneadd.py` 里，点 dot 第一次
+   被丢、第二次成功；点 `+` 一次成功。被丢的时候连 `zonedot press` trace 都不会有，
+   所以只能**按 trace 判据重试**，不能按"点一次看结果"。
+2. **press 返回 ≠ 窗口重绘完**。第一版 `_zoneadd.py` 在 press 后立刻 `PrintWindow`，
+   截到的是单击前的画面，于是从图上读出来的坐标全错，6 次点击全落在空白处。
+   `sleep 2.0` 再截，一次就对。

@@ -333,8 +333,22 @@ namespace osui
         //  The title band is the first of the three things compact gives up. The
         //  SAMPLE page already has a name strip carrying the dot that turned
         //  this on, and a title inside the picture it titles is a caption on a
-        //  caption - so the band collapses to nothing rather than shrinking.
-        int titleH() const { return compact_ ? 0 : kTitleH; }
+        //  caption - so the band collapses rather than shrinking: no "ZONE MAP"
+        //  heading, no close disc (the dot and Escape both already mean "back").
+        //
+        //  It does not collapse to *nothing* any more. That took + / - / AUTO
+        //  with it, and those are not captions - they are the only way to add a
+        //  zone at all, because this table is the page's face rather than a
+        //  sheet with a header. A user who asked "how do I add a second
+        //  waveform" had been answered with an entry point that did not exist.
+        //  24px buys three 18px discs and costs the table one row when it is
+        //  full, which is the trade.
+        int titleH() const { return compact_ ? kCompactTitleH : kTitleH; }
+
+        //  The discs' edge, in whichever band is actually on screen. Compact's
+        //  band is two pixels shorter than the sheet's and removeFromRight(26)
+        //  on a 24px band would take a slice of the first table row with it.
+        int buttonH() const { return juce::jmin (kTitleH, titleH()); }
 
         int mapH() const  { return compact_ ? 0 : juce::jlimit (64, 170, bodyBand().getHeight() * 28 / 100); }
         int keysH() const { return compact_ ? kCompactKeysH : (kBandLabelH + osui::metrics::kKeyboardHeight); }
@@ -367,22 +381,41 @@ namespace osui
         // + and - now sit one slot further left than they did before it existed.
         juce::Rectangle<int> closeRect() const
         {
-            return titleBand().removeFromRight (kTitleH).reduced (3);
+            //  Compact has no close disc: the dot that opened this face and
+            //  Escape both already mean "back", and a third affordance in the
+            //  corner of a table that is part of a page would be an x on
+            //  something that is not a window.
+            if (compact_)
+                return {};
+
+            return titleBand().removeFromRight (buttonH()).reduced (3);
         }
 
         juce::Rectangle<int> plusRect() const
         {
             auto t = titleBand();
-            t.removeFromRight (kTitleH);
-            return t.removeFromRight (kTitleH).reduced (3);
+            const int h = buttonH();
+
+            //  On the sheet the close disc owns the rightmost slot; in compact
+            //  there is no close disc, so + takes it and - and AUTO move one
+            //  slot right. Everything is still cut from the right, so the two
+            //  layouts cannot drift into different orderings.
+            if (! compact_)
+                t.removeFromRight (h);
+
+            return t.removeFromRight (h).reduced (3);
         }
 
         juce::Rectangle<int> minusRect() const
         {
             auto t = titleBand();
-            t.removeFromRight (kTitleH);
-            t.removeFromRight (kTitleH);
-            return t.removeFromRight (kTitleH).reduced (3);
+            const int h = buttonH();
+
+            if (! compact_)
+                t.removeFromRight (h);
+
+            t.removeFromRight (h);
+            return t.removeFromRight (h).reduced (3);
         }
 
         // The AUTO button, carved out of the band only *after* the three discs,
@@ -393,7 +426,9 @@ namespace osui
         juce::Rectangle<int> autoMapRect() const
         {
             auto t = titleBand();
-            t.removeFromRight (kTitleH * 3);
+            const int h = buttonH();
+
+            t.removeFromRight (compact_ ? h * 2 : h * 3);
             return t.removeFromRight (kAutoMapW).reduced (3);
         }
 
@@ -767,14 +802,18 @@ namespace osui
             g.setColour (kWidgetBg.darker (0.35f));
             g.fillRect (bounds);
 
-            //  Compact drops the title band and the map band entirely - see
-            //  setCompact() for why each of them is the band that repeats
-            //  something the table or the page already says. The table is the
-            //  one thing that is always drawn.
+            //  Compact drops the title band and the map band - see setCompact()
+            //  for why each of them is the band that repeats something the table
+            //  or the page already says. It does not drop the buttons: see
+            //  titleH() for why they came back and what that costs.
             if (! compact_)
             {
                 paintTitle (g);
                 paintMap (g);
+            }
+            else
+            {
+                paintActions (g);
             }
 
             paintTable (g);
@@ -1305,6 +1344,11 @@ namespace osui
         //  still puts a note name on a key, and below it the band degrades into
         //  a black and white pattern that no longer says which key it is.
         static constexpr int kCompactKeysH = 46;
+        //  The one band compact keeps, because its buttons are not captions.
+        //  24 fits the same 18px discs the sheet draws (26 wide, reduced by 3
+        //  each side) with 3px to spare, and costs the table 24px of height -
+        //  one row at kPitch - only when the table is already full.
+        static constexpr int kCompactTitleH = 24;
         static constexpr int kPad       = 6;
         static constexpr int kRowH      = 17;   // a row's numbers
         static constexpr int kStripH    = 14;   // its range strip, under the numbers
@@ -2567,6 +2611,26 @@ namespace osui
         // ------------------------------------------------------------------
         //  Band painters
         // ------------------------------------------------------------------
+        //  Compact's band: the three controls that are not captions, right
+        //  aligned, with no heading and no close disc. Same painter and same
+        //  rectangles the hit test above reads - a disc drawn somewhere other
+        //  than where the press is looked for is the failure this page has
+        //  already shipped once.
+        void paintActions (juce::Graphics& g)
+        {
+            const auto band = titleBand();
+
+            g.setColour (kHeadingBg.withAlpha (0.85f));
+            g.fillRect (band);
+
+            paintRoundButton (g, plusRect(), "+", table_.count() < vital::Sample::kMaxZones);
+            paintRoundButton (g, minusRect(), "-", table_.count() > 1);
+            paintRoundButton (g, autoMapRect(), "AUTO", ! zonesAreEven());
+
+            g.setColour (kBorder.withAlpha (0.55f));
+            g.fillRect (band.getX(), band.getBottom() - 1, band.getWidth(), 1);
+        }
+
         void paintTitle (juce::Graphics& g)
         {
             const auto band = titleBand();
