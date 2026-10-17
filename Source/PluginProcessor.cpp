@@ -2896,15 +2896,59 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         const double hostBpm = uiBpm_.load (std::memory_order_relaxed);
         const double bpm     = hostBpm > 0.0 ? hostBpm : internalBpm_;
         const double rate    = juce::jmax (1.0, AudioProcessor::getSampleRate());
-        const double ppq0    = lastSecondsTime * bpm / 60.0;
-        const double ppq1    = ppq0 + (double) totalSamples * bpm / 60.0 / rate;
+        const double blockPpq = (double) totalSamples * bpm / 60.0 / rate;
         const bool   playing = hostBpm > 0.0
                                    ? hostPlaying
                                    : internalRunning_.load (std::memory_order_relaxed);
 
-        // Published for the grid's playhead. ppq1 rather than ppq0 so a page
-        // that polls at 30 Hz draws where the block ended, never behind it.
-        seqPpq_.store (ppq1, std::memory_order_relaxed);
+        //  Where the pattern is, as opposed to what time it is.
+        //
+        //  These used to be one number: the sequencer took its position from
+        //  lastSecondsTime, which is also the engine's clock - the one
+        //  correctToTime() drives the LFO and oscillator phases from. That made
+        //  "put the playhead here" impossible without dragging every LFO's phase
+        //  with it, so the two are separated here. lastSecondsTime still belongs
+        //  to the engine and never jumps; patternPpq_ belongs to the sequencer
+        //  and jumps whenever the user asks it to.
+        double ppq0;
+        if (hostBpm > 0.0)
+        {
+            // The host owns the position: it may loop, seek or restart between
+            // any two blocks, so follow it exactly - and drop a locate queued
+            // before a host appeared, because a plugin cannot move a host's
+            // transport and pretending otherwise would fight it every block.
+            locatePpq_.store (-1.0, std::memory_order_relaxed);
+
+            // The host's own number, not lastSecondsTime * bpm / 60. The two
+            // agree while the transport rolls, but lastSecondsTime is the
+            // engine's clock and keeps free-running when the host stops - which
+            // put the pattern a whole silence further along and showed up as a
+            // playhead that swept by itself in a stopped project. A stopped host
+            // still reports where its playhead sits, so a scrub is followed too.
+            ppq0 = uiPpq_.load (std::memory_order_relaxed);
+        }
+        else
+        {
+            const double want = locatePpq_.exchange (-1.0, std::memory_order_acq_rel);
+            if (want >= 0.0)
+                patternPpq_ = want;         // a jump; NoteSequencer sees it as one
+
+            ppq0 = patternPpq_;
+
+            // Only while rolling. A stopped pattern keeps its place, which is
+            // what makes "click the ruler, then press play" start where the
+            // click landed rather than after however long the hand took.
+            if (playing)
+                patternPpq_ = ppq0 + blockPpq;
+        }
+
+        const double ppq1 = ppq0 + blockPpq;
+
+        // Published for the grid's playhead. A rolling block reports its end, so
+        // a page polling at 30 Hz draws where the sound has got to rather than
+        // behind it; a stopped one reports where it stands, so a locate made
+        // while stopped is visible as a line that stays put.
+        seqPpq_.store (playing ? ppq1 : ppq0, std::memory_order_relaxed);
 
         noteSequencer_.process (midi, totalSamples, ppq0, ppq1, playing);
     }
