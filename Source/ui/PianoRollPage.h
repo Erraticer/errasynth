@@ -577,6 +577,14 @@ namespace osui
             {
                 setTooltip (vertical_ ? "Drag to scroll"
                                       : "Drag to scroll, drag an end to change the step width");
+
+                // Opaque, and the paint fills every pixel it owns. A drag leaves the
+                // bar damaged in pieces (the page repaints around it), and a
+                // translucent component whose paint only covers the damaged strip
+                // keeps the previous frame's thumb in the rest - which is exactly
+                // how a "small bar" appeared inside the bar for as long as the drag
+                // lasted.
+                setOpaque (true);
             }
 
             void paint (juce::Graphics& g) override
@@ -584,7 +592,11 @@ namespace osui
                 juce::Rectangle<int> track, thumb;
                 geometry (track, thumb);
 
+                // The base colour as a plain rect over the whole component: this is
+                // an opaque child, so the corners of the rounded track must not be
+                // left showing whatever was behind them last frame.
                 g.setColour (kBody.withAlpha (0.18f));
+                g.fillRect (getLocalBounds());
                 g.fillRoundedRectangle (track.toFloat(), 3.0f);
 
                 g.setColour (kAccentOsc.base.withAlpha (hot() ? 0.80f : 0.45f));
@@ -799,6 +811,8 @@ namespace osui
                     owner_.viewport_.setViewPosition (startView_.x, target);
                 else
                     owner_.viewport_.setViewPosition (target, startView_.y);
+
+                refresh();
             }
 
             //  One pixel of bar is one pixel of the pattern: the end of the thumb
@@ -865,6 +879,8 @@ namespace osui
                     owner_.viewport_.setViewPosition (juce::jmax (0, juce::roundToInt (low * realW)),
                                                       owner_.viewport_.getViewPosition().y);
                 }
+
+                refresh();     // the thumb moved: repaint all of it, not just the damage
             }
 
             //  The same 1:1 rule for the body: the thumb stays under the hand.
@@ -893,6 +909,8 @@ namespace osui
                     owner_.viewport_.setViewPosition (juce::jmax (0, juce::roundToInt (low * realW)),
                                                       owner_.viewport_.getViewPosition().y);
                 }
+
+                refresh();
             }
 
             PianoRollPage& owner_;
