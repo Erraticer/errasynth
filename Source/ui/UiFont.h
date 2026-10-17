@@ -3,57 +3,155 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <BinaryData.h>
 
+#include <array>
+#include <cstdlib>
 #include <mutex>
 
+#include "Theme.h"
+
 // ============================================================================
-//  UiFont - the faces the interface draws with.
+//  UiFont - the faces the interface draws with, and the one place a family is
+//  chosen.
 //
-//  Until now every string was drawn in whatever the platform calls its default
-//  sans-serif: not one of the ~140 font constructions in Source/ named a
-//  family, so `juce::FontOptions (10.0f)` became "<Sans-Serif>" and DirectWrite
-//  answered with Arial. resources/fonts/ has carried Lato and Montserrat since
-//  the fork, but nothing ever referenced their BinaryData symbols - they were
-//  compiled into the binary and never drawn.
+//  History, because it explains the shape. Until 2026-10-17 every string was
+//  drawn in whatever the platform calls its default sans-serif: not one of the
+//  ~140 font constructions in Source/ named a family, so
+//  `juce::FontOptions (10.0f)` became "<Sans-Serif>" and DirectWrite answered
+//  with Arial. resources/fonts/ had carried Lato and Montserrat since the fork,
+//  but nothing referenced their BinaryData symbols - they were compiled in and
+//  never drawn. The first fix swept all of it through a single `font()` call;
+//  this file is the second pass, which turned that single entry point into a
+//  *table*, so a skin can say which family it wants.
 //
-//  This header is now the one place a family is chosen. labelFont() /
-//  valueFont() in ErraSynthTheme.h route through it, and so does the
-//  LookAndFeel, so "what does this interface look like" has one answer instead
-//  of one per call site.
+//  Where the choice is written
+//  ---------------------------
+//  In the skin: `style.font` in a .erratheme file. An unrecognised name falls
+//  back to the default family rather than to nothing, which is the same
+//  contract a mistyped colour already has. ERRA_SYNTH_FONT=<id> overrides it
+//  for one process, so two families can be photographed without editing a skin
+//  and without touching settings.json.
 //
-//  Why MiSans Latin and why no CJK face
-//  ------------------------------------
-//  MiSans Latin is Xiaomi's Latin-only subset: 213 KB per weight against a
-//  23 MB binary. A CJK face is 10-19 MB, so Chinese is left to the platform.
-//  JUCE replaces glyphs missing from the main typeface by walking
-//  setPreferredFallbackFamilies() and then the system fallback - and fallback
-//  is on by default (juce_Font.h:198). The names below are not load-bearing;
-//  they exist so Windows does not answer Chinese in a serif face, which it
-//  otherwise does.
+//  The choice is read once, as the window is built, exactly like the colour
+//  table it travels with - the SKIN menu already answers "reopen this window to
+//  see it", so a font that needed a different ritual would be the odd one out.
+//  It is also the safer direction: every `g.setFont()` inside a paint() would
+//  follow a late switch for free, but the Label and TextEditor objects that
+//  cache a Font at construction time would not, and a window half in one family
+//  is worse than a window that tells you to reopen it.
+//
+//  Why no CJK face
+//  ---------------
+//  MiSans Latin is Xiaomi's Latin-only subset (213 KB per weight against a
+//  23 MB binary) and Lato is Latin-only by definition. A CJK face is 10-19 MB,
+//  so Chinese is left to the platform. JUCE replaces glyphs missing from the
+//  main typeface by walking setPreferredFallbackFamilies() and then the system
+//  fallback - and fallback is on by default (juce_Font.h:198). The names below
+//  are not load-bearing; they exist so that Windows does not answer Chinese in
+//  a serif face, which it otherwise does.
 //
 //  Why each weight is its own Typeface::Ptr
 //  ----------------------------------------
 //  MiSans does not use the OpenType weight scale: its Regular is 330 and its
-//  Bold is 630, where the spec expects 400 and 700. Asking JUCE for
-//  "MiSans Latin" + bold would search for 700 and not find it. Handing over the
-//  faces as pointers skips the lookup, which is why bold text here is a second
-//  Typeface::Ptr and not a style flag.
+//  Heavy is 700, where the spec expects 400 and 700. Asking JUCE for
+//  "MiSans Latin" + bold searches by name and style and finds whatever Windows
+//  registered, not what is compiled in here. Handing over the faces as pointers
+//  skips the lookup, which is why bold is a second Typeface::Ptr and not a
+//  style flag - and why every family in the table has to name both, even when
+//  the two happen to be the same file.
 //
 //  Licence
 //  -------
 //  MiSans is free for commercial use and may be embedded, on the condition that
 //  the software names MiSans as a typeface (Xiaomi's FAQ, hyperos.mi.com/font/faq).
-//  It is NOT under the OFL, and the font files ship with no licence text of
-//  their own. resources/fonts/MiSans-LICENSE.txt is that text; pack-release.sh
-//  copies it into every release's licences/ folder, and the Diagnostics page
-//  names the typeface for the in-software half of the requirement.
+//  It is NOT under the OFL, and its download ships with no licence text of its
+//  own. resources/fonts/MiSans-LICENSE.txt is that text. Lato is under the SIL
+//  OFL 1.1 (resources/fonts/OFL.txt). pack-release.sh copies both into every
+//  release's licences/ folder, and the Diagnostics page names the family in
+//  force, which is the in-software half of the MiSans requirement.
 // ============================================================================
 namespace osui::uifont
 {
-    inline constexpr const char* kFamily = "MiSans Latin";
+    /** One selectable family.
 
-    /** Consulted before the platform fallback, in order, for any glyph MiSans
-        Latin does not carry - in practice every CJK character, since this face
-        is the Latin subset. A name that is not installed is skipped silently.
+        `id` is what a skin writes and what ERRA_SYNTH_FONT takes: lower case,
+        no spaces, because it ends up in a JSON string that somebody will
+        eventually hand-edit. `label` is what the Diagnostics page prints.
+
+        `regular` and `bold` are BinaryData blocks. They cannot be null - a
+        family that is in the table has both faces compiled in - so there is no
+        "is this family available" question at runtime. That is the point of
+        shipping them: a table entry is a promise that it renders.
+    */
+    struct Family
+    {
+        const char* id;
+        const char* label;
+        const void* regular;
+        int         regularSize;
+        const void* bold;
+        int         boldSize;
+        // The credit this family's licence asks for, printed by the Diagnostics
+        // page. It is a field rather than a constant next to the Diagnostics
+        // code because only the family in force has to be credited - printing
+        // MiSans's notice while drawing Lato would be a false statement in a
+        // file whose whole job is to be accurate.
+        const char* notice;
+    };
+
+    /** Every family the binary carries.
+
+        Adding one is three edits and no code: drop the two faces into
+        resources/fonts/, re-run configure (that glob has no CONFIGURE_DEPENDS),
+        and add a row here.
+    */
+    inline const std::array<Family, 2>& families()
+    {
+        static const std::array<Family, 2> table {{
+            // MiSans Latin ships ten weights; the two here are the ones the
+            // editor draws with. Heavy, not Bold: MiSans's Bold is 630, which
+            // reads a step lighter than the 700 every other font on the OS
+            // calls bold, and value text is 10-11.5 px where that shows.
+            { "misans", "MiSans Latin",
+              BinaryData::MiSansLatinRegular_ttf, BinaryData::MiSansLatinRegular_ttfSize,
+              BinaryData::MiSansLatinHeavy_ttf,   BinaryData::MiSansLatinHeavy_ttfSize,
+              "MiSans, (c) 2020-2024 Beijing Xiaomi Mobile Software Co.,Ltd. "
+              "See licences/MiSans-LICENSE.txt." },
+
+            // The stock alternative: a humanist sans with a taller x-height and
+            // a slightly narrower fit (124 px against MiSans's 132 for the same
+            // 17-character caption at 10 px).
+            { "lato", "Lato",
+              BinaryData::LatoRegular_ttf, BinaryData::LatoRegular_ttfSize,
+              BinaryData::LatoBold_ttf,    BinaryData::LatoBold_ttfSize,
+              "Lato, (c) 2010-2015 tyPoland Lukasz Dziedzic, "
+              "SIL Open Font License 1.1. See licences/OFL-1.1.txt." },
+        }};
+        return table;
+    }
+
+    /** The family a skin gets when it names one that is not in the table, and
+        the one the interface has worn since 2026-10-17.
+    */
+    inline constexpr const char* kDefaultId = "misans";
+
+    inline std::size_t indexOf (const juce::String& id)
+    {
+        const auto& t = families();
+        for (std::size_t i = 0; i < t.size(); ++i)
+            if (id.equalsIgnoreCase (t[i].id))
+                return i;
+        return 0;                       // families()[0] is kDefaultId
+    }
+
+    inline const Family& familyById (const juce::String& id)
+    {
+        return families()[indexOf (id)];
+    }
+
+    /** Consulted before the platform fallback, in order, for any glyph the
+        chosen face does not carry - in practice every CJK character, since
+        both families are Latin subsets. A name that is not installed is
+        skipped silently.
     */
     inline const juce::StringArray& cjkFallbacks()
     {
@@ -66,6 +164,44 @@ namespace osui::uifont
         return names;
     }
 
+    /** Which family this process draws with.
+
+        Read once and cached, because it is asked for on the order of a thousand
+        times per repaint (every caption, every value) and getenv on every one of
+        them would be absurd. "Once" is correct here rather than merely
+        convenient: the skin is applied in the editor's base-class constructor,
+        before a single widget exists, and the answer cannot change later.
+    */
+    inline const Family& current()
+    {
+        static const Family& chosen = []
+        {
+            if (const char* forced = std::getenv ("ERRA_SYNTH_FONT"))
+            {
+                const auto want = juce::String (forced).trim();
+                if (want.isNotEmpty())
+                    return familyById (want);
+            }
+
+            return familyById (ostheme::baseStyle().font);
+        }();
+
+        return chosen;
+    }
+
+    /** The label of the family in force, for anything that has to name it. */
+    inline juce::String currentLabel() { return current().label; }
+    inline juce::String currentId()    { return current().id; }
+
+    /** The ids a font menu would offer, in table order. */
+    inline juce::StringArray availableIds()
+    {
+        juce::StringArray out;
+        for (const auto& f : families())
+            out.add (f.id);
+        return out;
+    }
+
     namespace detail
     {
         struct Faces
@@ -74,39 +210,46 @@ namespace osui::uifont
             juce::Typeface::Ptr bold;
         };
 
-        inline Faces& storage()
+        inline std::array<Faces, 2>& storage()
         {
-            static Faces f;          // both members are null until load() runs
+            static std::array<Faces, 2> f;      // null until load() runs
             return f;
         }
 
-        inline void load()
+        inline std::array<std::once_flag, 2>& flags()
         {
-            auto& f = storage();
+            static std::array<std::once_flag, 2> f;
+            return f;
+        }
 
-            // createSystemTypefaceFor takes its own copy of the data, so the
-            // static BinaryData block stays valid for the life of the process.
-            f.regular = juce::Typeface::createSystemTypefaceFor (BinaryData::MiSansLatinRegular_ttf,
-                                                                (size_t) BinaryData::MiSansLatinRegular_ttfSize);
-            f.bold    = juce::Typeface::createSystemTypefaceFor (BinaryData::MiSansLatinBold_ttf,
-                                                                (size_t) BinaryData::MiSansLatinBold_ttfSize);
+        // createSystemTypefaceFor takes its own copy of the data, so the static
+        // BinaryData block stays valid for the life of the process.
+        inline void load (std::size_t index)
+        {
+            const auto& fam = families()[index];
+            auto&       out = storage()[index];
+
+            out.regular = juce::Typeface::createSystemTypefaceFor (fam.regular, (size_t) fam.regularSize);
+            out.bold    = juce::Typeface::createSystemTypefaceFor (fam.bold,    (size_t) fam.boldSize);
         }
 
         // std::call_once rather than a magic static: JUCE itself works around
         // thread-safety in MSVC's function-local statics (juce_Font.cpp:453),
-        // and this runs on the message thread and on whatever thread first
-        // asks for a font.
+        // and a font can be asked for from the message thread and from whatever
+        // thread happens to render first.
         inline const Faces& faces()
         {
-            static std::once_flag once;
-            std::call_once (once, load);
-            return storage();
+            const auto index = indexOf (current().id);
+            std::call_once (flags()[index], load, index);
+            return storage()[index];
         }
     }
 
-    /** The two faces, at a given height. Passing a face it failed to load would
-        assert inside JUCE, so a failed load falls back to the platform default
-        rather than to nothing at all.
+    /** The two faces of the family in force, at a given height.
+
+        A face that failed to load would assert inside JUCE, so a failed load
+        falls back to the platform default rather than to nothing at all - which
+        is also what a build without the BinaryData target would produce.
     */
     inline juce::Font font (float height, bool bold = false)
     {

@@ -345,6 +345,17 @@ namespace ostheme
         // the useful range is around 1 to 4, and tuning it costs a JSON edit
         // instead of a rebuild.
         float        depth      = 1.0f;
+        //  Which typeface family the interface draws with, as an id from
+        //  osui::uifont::families() - not a font name. A name would let a skin
+        //  ask for something the binary does not carry and get the platform's
+        //  silence instead of an answer; an id either matches a row in the
+        //  table or falls back to the default row, which is the same contract a
+        //  mistyped colour already has.
+        //
+        //  Resolved once, while the window is built, alongside the colour table
+        //  it travels with. See UiFont.h for why a late switch is the wrong
+        //  direction rather than merely an unfinished one.
+        juce::String font       { "misans" };
     };
 
     // The global shape, and the only mutable one: the parser writes here.
@@ -813,6 +824,16 @@ namespace ostheme
         juce::Colour c;
         if (st.hasProperty ("light") && colourFromVar (st.getProperty ("light"), c)) out.neuLight = c;
         if (st.hasProperty ("dark")  && colourFromVar (st.getProperty ("dark"),  c)) out.neuDark  = c;
+
+        // Not validated here: the table in UiFont.h owns which ids exist, and
+        // an unknown one resolves to the default family there. Checking it in
+        // two places is how the two would disagree.
+        if (st.hasProperty ("font"))
+        {
+            const auto want = st.getProperty ("font").toString().trim();
+            if (want.isNotEmpty())
+                out.font = want;
+        }
     }
 
     // ------------------------------------------------------------------------

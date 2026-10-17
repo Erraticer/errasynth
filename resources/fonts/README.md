@@ -4,51 +4,88 @@ The fonts in this directory are **not** covered by ErraSynth's GPLv3 grant —
 each stays under its own licence, and the two OFL families require their licence
 text to travel with them.
 
-**Which of them the interface actually draws with (2026-10-17).** Only the two
-MiSans Latin faces. Everything on screen goes through `osui::uifont::font()` in
-`Source/ui/UiFont.h`, and that is the one place the family is chosen. The other
-five were compiled in when this fork was made and were never referenced by any
-code — they still are, and still cost about 737 KB. Removing them is a separate
-decision, because their licence texts are part of what `pack-release.sh` copies.
+**Which of them the interface actually draws with (2026-10-17).** Two families are
+in the table, and a skin picks between them: `misans` (default) and `lato`. Every
+string on screen goes through `osui::uifont::font()` in `Source/ui/UiFont.h`, and
+that is the one place the family is chosen — see `docs/SKIN_FORMAT.md` §3.3 for the
+`style.font` key that selects it. The remaining four faces are compiled in and
+referenced by nothing; they still cost about 500 KB. Removing them is a separate
+decision, because a skin may later want one of them and because their licence
+texts are part of what `pack-release.sh` copies.
 
 ## What is here
 
 | file | family / style | licence | copyright |
 |---|---|---|---|
-| `MiSansLatin-Regular.ttf` | MiSans Latin Regular, v4.007 | **Xiaomi's own terms** — free commercial use, embedding allowed with attribution; **not OFL**. See `MiSans-LICENSE.txt` | © 2020–2024 Beijing Xiaomi Mobile Software Co.,Ltd. |
-| `MiSansLatin-Bold.ttf` | MiSans Latin Bold, v4.007 | same as above | same as above |
-| `DroidSansMono.ttf` | Droid Sans Mono Regular, v1.00 build 113 | **Apache License 2.0** | Digitized data © 2007 Google Corporation; font engineered by Ascender Corporation |
-| `Lato-Light.ttf` | Lato Light, v1.104 | **SIL Open Font License 1.1** | © 2010–2011 tyPoland Łukasz Dziedzic, with Reserved Font Name "Lato" |
-| `Lato-Regular.ttf` | Lato Regular, v1.104 | **SIL Open Font License 1.1** | © 2010–2011 tyPoland Łukasz Dziedzic, with Reserved Font Name "Lato" |
-| `Montserrat-Light.otf` | Montserrat Light, v7.200 | **SIL Open Font License 1.1** | © 2011 The Montserrat Project Authors (Julieta Ulanovsky) |
-| `Montserrat-Regular.ttf` | Montserrat Regular, v7.200 | **SIL Open Font License 1.1** | © 2011 The Montserrat Project Authors (Julieta Ulanovsky) |
+| `MiSansLatin-Regular.ttf` | MiSans Latin Regular, v4.007, `usWeightClass` 330 | **Xiaomi's own terms** — free commercial use, embedding allowed with attribution; **not OFL**. See `MiSans-LICENSE.txt` | © 2020–2024 Beijing Xiaomi Mobile Software Co.,Ltd. |
+| `MiSansLatin-Heavy.ttf` | MiSans Latin Heavy, v4.007, `usWeightClass` 700 | same as above | same as above |
+| `Lato-Regular.ttf` | Lato Regular, v1.104, `usWeightClass` 400 | **SIL Open Font License 1.1** | © 2010–2011 tyPoland Łukasz Dziedzic, with Reserved Font Name "Lato" |
+| `Lato-Bold.ttf` | Lato Bold, `usWeightClass` 700 | **SIL Open Font License 1.1** | © 2011–2015 tyPoland Łukasz Dziedzic, with Reserved Font Name "Lato" |
+| `Lato-Light.ttf` | Lato Light, v1.104 — *unreferenced* | **SIL Open Font License 1.1** | as above |
+| `DroidSansMono.ttf` | Droid Sans Mono Regular, v1.00 build 113 — *unreferenced* | **Apache License 2.0** | Digitized data © 2007 Google Corporation; font engineered by Ascender Corporation |
+| `Montserrat-Light.otf` | Montserrat Light, v7.200 — *unreferenced* | **SIL Open Font License 1.1** | © 2011 The Montserrat Project Authors (Julieta Ulanovsky) |
+| `Montserrat-Regular.ttf` | Montserrat Regular, v7.200 — *unreferenced* | **SIL Open Font License 1.1** | © 2011 The Montserrat Project Authors (Julieta Ulanovsky) |
 
 ## MiSans Latin — where it came from and what it covers
 
 Supplied by the project owner as `MiSans_Latin.zip` (Xiaomi's Latin-only subset,
-not the full MiSans). The two files here are byte-identical to the `ttf/` copies
-in that archive:
+not the full MiSans). The files here are byte-identical to the `ttf/` copies in
+that archive:
 
 ```
 4bb39cf6123f77f45dc4dfd68c5d4f87  MiSansLatin-Regular.ttf
-7cff5597a95c49397e572ce0357c620c  MiSansLatin-Bold.ttf
+e63fbb267f1b910319726e7efef8a320  MiSansLatin-Heavy.ttf
 ```
+
+**Heavy, not Bold.** The archive also carries `MiSansLatin-Bold.ttf`, and it was
+the first choice — but its `usWeightClass` is **630**, where every other font on
+the system calls 700 "bold", so value text at 10–11.5 px read a step lighter than
+the Arial Bold it replaced. Heavy is 700 and 213 KB against Bold's 214 KB. The
+cost is fit: at 10 px `LOW LOWER THRESHOLD` measures **132 px** in Heavy against
+125 in Regular and 128 in Arial, so any *bold caption* long enough to matter got
+5% wider. All nine pages were re-shot after the swap; nothing clips.
 
 Two properties of this family that the code depends on, both measured rather
 than assumed:
 
-- **It uses its own weight scale.** Regular is `usWeightClass` 330 and Bold is
-  630, where OpenType expects 400 and 700. JUCE asked for "MiSans Latin" + the
-  bold flag looks for 700 and will not find it, which is why `UiFont.h` holds
-  the two faces as `Typeface::Ptr` and hands them over directly.
+- **It uses its own weight scale.** Regular is `usWeightClass` 330, where
+  OpenType expects 400. JUCE asked for "MiSans Latin" + the bold flag looks the
+  face up by name and style, not by the file compiled in here, which is why
+  `UiFont.h` holds the faces as `Typeface::Ptr` and hands them over directly.
 - **It is Latin-only.** Zero CJK glyphs, so Chinese text falls through to
   `setPreferredFallbackFamilies()` and then the platform. It does carry the
   symbols the interface needs: `µ ° ‰ × ÷ → ≈ ± Ω π ∞ √`, plus 251 of the 400
   Latin Extended-A/B code points.
 
 At 10 px, `LOW LOWER THRESHOLD` measures 125 px against Arial's 128 px, so the
-swap does not re-flow the caption grid; its line height is 1.326 against Arial's
+swap did not re-flow the caption grid; its line height is 1.326 against Arial's
 1.117, which is why vertical centring was checked separately.
+
+## Lato — the second family in the table
+
+`Lato-Regular.ttf` came with the fork (vital's `fonts/`). `Lato-Bold.ttf` did
+**not**: the fork never carried it, which is why Lato could not be offered as an
+alternative until now — `valueFont()` is bold everywhere, and JUCE 8 has no
+synthetic emboldening for a `Typeface::Ptr`.
+
+```
+2d36b1a925432bae7f3c53a340868c6e  Lato-Regular.ttf     (from vital)
+79203a1947440ede448a384841980e3c  Lato-Bold.ttf        (fetched 2026-10-17)
+```
+
+`Lato-Bold.ttf` was fetched from Google Fonts via jsDelivr on 2026-10-17 — GitHub
+is unreachable from this network, and `cdn.jsdelivr.net/gh/google/fonts` answers.
+Its `name` table reads `Lato Bold`, `usWeightClass` 700, `fsType` 0, and it has
+the same Latin-only coverage and the same symbol set as MiSans. It is 642 KB
+against `Lato-Regular`'s 74 KB because it is the full Google Fonts release (2164
+glyphs, up to U+FEFF) rather than the subset vital carried — the difference is
+code points the interface never draws, and subsetting it would produce a file
+that no longer matches its md5 against upstream.
+
+Fit: 124 px for `LOW LOWER THRESHOLD` at 10 px (MiSans 125, Arial 128), line
+height 1.200 (MiSans 1.326). Because Lato's line height is 9% shorter, text
+inside a fixed-height cell sits slightly differently — it was checked on all nine
+pages in `lato` mode, not assumed.
 
 
 ## How the licences were established

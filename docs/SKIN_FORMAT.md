@@ -254,6 +254,7 @@ inline const ThemeColour kBodyText { ThemeId::bodyText };   // 名字、写法�
 | `lightBias` | `1.0` | 0 = 正上方，1 = 左上 45° | 决定暗侧是"正下方"还是"右下" |
 | `light` | `#ffffff` | 受光侧颜色 | 白 = 中性；偏暖/偏冷可换整体气质 |
 | `dark` | `#b9c3d1` | 背光侧颜色 | 同上。**alpha 由 `depth` 给，不读这里的 alpha** |
+| `font` | `"misans"` | 字体族 id，见 §3.3.1 | **唯一不受 `shape` 影响的键**：flat 和 neu 都读它 |
 
 **为什么 `radius` 是上限而不是定值。** JUCE 画圆角矩形时会把圆角钳到短边的一半，所以一个
 "定值 11"会把所有短于 22px 的控件变成胶囊。实测：黑键（16×30）、dock 里的家族页签
@@ -268,6 +269,41 @@ inline const ThemeColour kBodyText { ThemeId::bodyText };   // 名字、写法�
 
 `style` 是**皮肤字段而不是 `NeuStyle.h` 里的常量**，理由只有一个但足够：调这个值靠眼睛，
 写成数据就能"改 JSON → 重开窗口"迭代，写成常量每次都要重编三个目标。
+
+#### 3.3.1 `font` 段：字体族（2026-10-17 加）
+
+```json
+"style": { "font": "lato" }
+```
+
+| id | 族 | 字重（regular / bold） | 备注 |
+|---|---|---|---|
+| `"misans"` | MiSans Latin（小米，Latin 子集） | Regular 330 / **Heavy 700** | **默认**。缺省或写错都落到这里 |
+| `"lato"` | Lato | Regular 400 / Bold 700 | 仓库自带 |
+
+**是 id，不是字体名。** 写 `"Microsoft YaHei"` 不会被当成请求系统字体 —— 它不是一个已知 id，
+于是回落到 `misans`，和写错一个颜色槽的待遇一样。这是刻意的：一个能点名系统字体的字段，
+在别人的机器上就会变成"有时生效、有时不生效"，而皮肤文件是要被复制和分享的。
+
+**为什么只有两档。** 界面里只有两个字体出口（`labelFont()` 和 `valueFont()`），分别对应
+regular 与 bold；没有 italic。`AiPage` 的 markdown 斜体因此显示为正体，这是接字体时就记录下的
+已知损失，不是换皮肤换出来的。
+
+**不受 `shape` 影响。** 这一段其余键都只在 `shape: "neu"` 下被绘制代码读取，`font` 不是 ——
+它跟 `shape` 无关，flat 皮肤同样能换字体。
+
+**生效时机：重开窗口。** 和颜色表一样，在建窗时读一次。不是因为做不到热切换（`paint()` 里那
+一百多处 `g.setFont()` 会自动跟上），而是因为在构造期缓存了 `Font` 的 Label 与 TextEditor 不会，
+半扇窗一个字体比"请重开"更糟。SKIN 菜单本来就已经这么说了，字体跟着走，不额外发明规矩。
+
+**中文不在这里解决。** 两套族都是 Latin 子集，汉字由 JUCE 的 fallback 链交给系统
+（Windows 雅黑 / macOS 苹方）。要统一中英文就必须内嵌 CJK 字体，那是 +10 MB 的另一个决定。
+
+**临时覆盖**：`ERRA_SYNTH_FONT=lato` 环境变量优先于皮肤，只对一个进程有效 —— 抓对比图用，
+不改皮肤也不动 `settings.json`。
+
+**加第三套**：两个字重文件丢进 `resources/fonts/`，重跑 configure（那个 glob 不带
+`CONFIGURE_DEPENDS`），在 `Source/ui/UiFont.h` 的 `families()` 里加一行。
 
 ### 3.4 `sections` 段：同一张皮肤，按区域（2026-10-09 加）
 

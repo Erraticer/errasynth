@@ -81,20 +81,26 @@ font — including when the font is embedded in a binary, which is the case here
 
 | File | Family | Licence | Text |
 |---|---|---|---|
-| `MiSansLatin-Regular.ttf`, `MiSansLatin-Bold.ttf` | MiSans Latin v4.007, © 2020–2024 Beijing Xiaomi Mobile Software Co.,Ltd. | **Xiaomi's own terms** — free for commercial use; embedding allowed **provided the software names MiSans**. Not OFL. | `resources/fonts/MiSans-LICENSE.txt` |
+| `MiSansLatin-Regular.ttf`, `MiSansLatin-Heavy.ttf` | MiSans Latin v4.007, © 2020–2024 Beijing Xiaomi Mobile Software Co.,Ltd. | **Xiaomi's own terms** — free for commercial use; embedding allowed **provided the software names MiSans**. Not OFL. | `resources/fonts/MiSans-LICENSE.txt` |
+| `Lato-Regular.ttf`, `Lato-Bold.ttf` | Lato (Reserved Font Name "Lato"), © tyPoland Łukasz Dziedzic | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
 | `DroidSansMono.ttf` | Droid Sans Mono Regular | **Apache License 2.0** | `resources/fonts/Apache-2.0.txt` |
-| `Lato-Light.ttf`, `Lato-Regular.ttf` | Lato (Reserved Font Name "Lato") | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
+| `Lato-Light.ttf` | Lato Light | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
 | `Montserrat-Light.otf`, `Montserrat-Regular.ttf` | Montserrat | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
 
-**The attribution MiSans asks for** is carried in two places: the `typeface`
-line of the diagnostics summary the plugin itself writes
-(`Source/ui/Diagnostics.h`), and this file. The fonts are embedded only — no
+**The attribution MiSans asks for** is carried in three places: the `typeface` and
+`font credit` lines of the diagnostics summary the plugin itself writes
+(`Source/ui/Diagnostics.h`), this file, and the `MiSans-LICENSE.txt` copied into
+every release's `licences/`. Both summary lines name whichever family is in force
+— a report that credited MiSans while drawing Lato would be the one wrong
+statement in a file whose job is to be accurate. The fonts are embedded only — no
 release package contains a loose font file.
 
-`Lato`, `Montserrat` and `Droid Sans Mono` are compiled in but no longer
-referenced: the interface draws entirely in MiSans Latin (see
-`Source/ui/UiFont.h`). They are kept because removing them is a packaging
-decision, not a code one.
+**Two of these families are selectable; four are not.** The interface draws in
+`misans` (default) or `lato`, chosen per skin by `style.font` — see
+`docs/SKIN_FORMAT.md` §3.3 and `Source/ui/UiFont.h`. `Lato-Light`,
+`DroidSansMono` and both Montserrat faces are compiled in but referenced by
+nothing. They are kept because removing them is a packaging decision, not a code
+one.
 
 Copyright notices, per-font licence strings, md5s and the measured properties
 the code relies on are recorded in `resources/fonts/README.md`.
