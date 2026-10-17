@@ -2143,10 +2143,9 @@ namespace osui
             g.strokePath (p, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved));
         }
 
-        // 3D: every frame drawn back to front, each one sheared along the
-        // frame axis and dropped by the same amount, so the set reads as a
-        // stack receding into the panel. This is Vital's paint3dBackground
-        // with its own default projection angles.
+        // 3D: every frame drawn back to front, each one displaced along the
+        // frame axis, so the set reads as a stack receding into the panel. The
+        // way it recedes is two named screen angles - see the projection below.
         void drawWave3d (juce::Graphics& g, juce::Rectangle<float> r)
         {
             if (allFrames_.empty())
@@ -2154,74 +2153,86 @@ namespace osui
 
             const int frames = (int) allFrames_.size();
 
-            // The projection, and it is Vital's own setDimensionValues() with its
-            // two angle names in the places Vital keeps them:
+            // ---- the projection ---------------------------------------------
+            //  Two **screen** angles, one ratio, and a fit. None of this is
+            //  Vital's setDimensionValues() any more, and the reason is that the
+            //  angles in it are not the angles you see: this maths is in
+            //  normalised units and the caller multiplies by the box's width and
+            //  height, so every y is squashed by the aspect ratio. The box is
+            //  233x95 (2.45:1) - a constant that reads 15 deg drew a 6 deg line,
+            //  and no amount of tuning that constant could say what the picture
+            //  would look like. Keeping the two angles in degrees and dividing
+            //  the box out here is what makes them mean what they say.
             //
-            //   wave_range_x  =  cos(horizontal) * draw_width
-            //   frame_range_x = -sin(horizontal) * draw_width
-            //   wave_range_y  =  2 * frame_range_x * cos(vertical)
-            //   frame_range_y = -2 * wave_range_x  * cos(vertical)
+            //    kWaveAngle   the direction each waveform is drawn along.
+            //                 + is the right end lower.
+            //    kFrameAngle  the direction successive frames advance in - the
+            //                 sweep. - is up and to the right.
             //
-            //  The last two lines are the whole of the depth, and the *crossing*
-            //  is the whole of them: each axis takes its y from the other axis's
-            //  x. They used to take it from their own - waveRangeY =
-            //  waveRangeX * sin(v) and frameRangeY = frameRangeX * sin(v) - which
-            //  gives the two axes the same slope, so their cross product is
-            //  exactly zero and the sheet has no area at all. That is why the
-            //  picture read as a flat band of parallel lines: 128 frame lines,
-            //  every one of them parallel to the wave it belonged to.
+            //  The two must differ, or there is no surface: when they were equal
+            //  (both -6.4) their cross product was exactly zero and the "sheet"
+            //  had no area at all - 128 frame lines, every one of them parallel
+            //  to the wave it belonged to, which is why it read as a flat band.
             //
-            //  Those two `2 * ... * cos` terms were once judged unusable here -
-            //  they were said to put the sheet at 186% of the box height and run
-            //  it off the bottom - and that symptom is real, but at the time the
-            //  two names in this file were swapped relative to Vital's (this
-            //  file's `horizontal` was holding its vertical_angle_). With the
-            //  names where Vital has them the terms are the projection, and the
-            //  numbers come out sane.
-            //
-            //  The frame axis still runs the way the rest of the column runs.
-            //  Frame 0 is the front of the stack, at the left, and later frames
-            //  recede to the right and up, so a drag to the right moves the
-            //  highlight to the right. That agreement with the frame bar on the
-            //  column's floor is not incidental (see 3c84e86) and it survives
-            //  this change: Vital's own sign gives frame_range_x = +0.201, which
-            //  is the same direction the bar's handle travels.
-            const float verticalAngle = 1.132f, horizontalAngle = -0.28f;
+            //  kFrameAngle is set so that the sweep reads **left to right**, the
+            //  way the frame bar under the picture is dragged: at -26.6 deg it
+            //  goes two pixels right for every pixel up. That is not a taste -
+            //  the surface needs roughly 24 deg between the two axes to read as a
+            //  surface at all (at 12 deg the cross product is down to -0.098 and
+            //  it is a band again), and the wave axis has to stay near level or
+            //  the waveform itself stops reading (at 26 deg its own baseline
+            //  climbs 73px across the box while the amplitude is +-11px, and the
+            //  shape turns into texture). Together those put the flattest usable
+            //  sweep at about 2:1, which is what this is.
+            constexpr float kBoxEdge    = 0.03f;    // kept free on every side
+            constexpr float kWaveAngle  = 5.7f;     // degrees; + = right end lower
+            constexpr float kFrameAngle = -26.6f;   // degrees; - = recedes up-right
+            constexpr float kStackRatio = 0.45f;    // frame axis / wave axis
             //  The waveform's own amplitude. Vital's 0.083 across this box's 95px
             //  is about +-8px for each frame's shape, and the stack of 128 lines
             //  then reads over it instead of with it - the shape is the thing
-            //  being looked at, so it gets the room. See the fit below: the 0.037
-            //  this adds has to come out of something.
-            const float drawWidth = 0.728f, waveHeight = 0.120f;
-            float waveRangeX  = std::cos (horizontalAngle) * drawWidth;
-            float frameRangeX = -std::sin (horizontalAngle) * drawWidth;
-            float waveRangeY  = 2.0f * frameRangeX * std::cos (verticalAngle);
-            float frameRangeY = -2.0f * waveRangeX * std::cos (verticalAngle);
+            //  being looked at, so it gets the room. The 0.037 this adds comes out
+            //  of the fit below, not out of the box.
+            const float waveHeight = 0.120f;
 
-            //  ...and then the whole thing is scaled by one factor so that it
-            //  lands inside the box with an edge. Vital's placement is built for
-            //  0.083: it runs from 3.5% to 96.5% of the box, so there is room to
-            //  raise the amplitude by nothing at all, and raising it is exactly
-            //  what was asked for. One uniform factor changes the size and
-            //  nothing else - both angles and the ratio between the two axes pass
-            //  through it untouched - and it also stops a change to the picture's
-            //  height (kPictureMaxH) from silently clipping the stack. At 0.083
-            //  the factor is 1.013, i.e. Vital's own placement.
-            constexpr float kEdge = 0.03f;
-            const float fit = juce::jmin ((1.0f - 2.0f * kEdge)
-                                              / (waveRangeX + frameRangeX),
-                                          (1.0f - 2.0f * kEdge - 2.0f * waveHeight)
-                                              / (std::fabs (waveRangeY)
-                                                 + std::fabs (frameRangeY)));
+            const float boxW = juce::jmax (1.0f, r.getWidth());
+            const float boxH = juce::jmax (1.0f, r.getHeight());
+            const float wa = juce::degreesToRadians (kWaveAngle);
+            const float fa = juce::degreesToRadians (kFrameAngle);
+            //  One unit step along each axis, in normalised units. The box is
+            //  divided out here and multiplied back in by the caller - that is
+            //  what keeps these two angles in screen space.
+            float waveRangeX  = std::cos (wa) / boxW;
+            float waveRangeY  = std::sin (wa) / boxH;
+            float frameRangeX = kStackRatio * std::cos (fa) / boxW;
+            float frameRangeY = kStackRatio * std::sin (fa) / boxH;
+
+            //  The union of the four corners before scaling, taken from the
+            //  corners rather than from assumed signs: either angle could be
+            //  changed and the centring below still has to be right.
+            const float ux0 = std::min ({ 0.0f, frameRangeX, waveRangeX,
+                                          frameRangeX + waveRangeX });
+            const float ux1 = std::max ({ 0.0f, frameRangeX, waveRangeX,
+                                          frameRangeX + waveRangeX });
+            const float uy0 = std::min ({ 0.0f, frameRangeY, waveRangeY,
+                                          frameRangeY + waveRangeY });
+            const float uy1 = std::max ({ 0.0f, frameRangeY, waveRangeY,
+                                          frameRangeY + waveRangeY });
+
+            //  ...and one uniform factor so the sheet lands inside the box with
+            //  kBoxEdge free. Uniform, so both angles and the ratio pass through
+            //  untouched - it changes the size and nothing else, and it is what
+            //  stops a change to the picture's height (kPictureMaxH) from
+            //  silently clipping the stack.
+            const float fit = juce::jmin ((1.0f - 2.0f * kBoxEdge) / (ux1 - ux0),
+                                          (1.0f - 2.0f * kBoxEdge - 2.0f * waveHeight)
+                                              / (uy1 - uy0));
             waveRangeX *= fit;  frameRangeX *= fit;
             waveRangeY *= fit;  frameRangeY *= fit;
 
-            // start_ centres that union. Both x ranges are positive, so the sheet
-            // runs from startX to startX + frameRangeX + waveRangeX; the two y
-            // ranges have opposite signs, so half of (1 - y - y) is the same as
-            // centring the band the waveforms are drawn about.
-            const float startX = 0.5f * (1.0f - waveRangeX - frameRangeX);
-            const float startY = 0.5f * (1.0f - waveRangeY - frameRangeY);
+            //  start_ centres that union.
+            const float startX = 0.5f * (1.0f - fit * (ux0 + ux1));
+            const float startY = 0.5f * (1.0f - fit * (uy0 + uy1));
 
             // A frame per pixel of height is plenty; a 256-frame table drawn
             // every pixel would smear into a solid block.
