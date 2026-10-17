@@ -1615,20 +1615,52 @@ namespace osui
 
             if (secondaryRows > 0)
             {
-                if (compactRow_)
+                bool hasRail = false;
+                for (const auto& c : group.cells)
+                    if (dynamic_cast<PhaseStrip*> (c.comp) != nullptr)
+                        hasRail = true;
+
+                if (compactRow_ && hasRail)
                 {
-                    //  TONE is 6 (3+3), SHAPE is 5 (3+2). PAN and LEVEL are in
-                    //  TONE's own list now, so the group lays out as it comes -
-                    //  the mixing that used to happen here is gone.
+                    //  SHAPE: MORPH on the left, DIST on the right, and the
+                    //  distortion's phase as a 20px rail between them. The rail
+                    //  takes its width out of both dial columns rather than
+                    //  sitting in a column of its own, so the two dials stay the
+                    //  same size as each other and the pair still reads as a
+                    //  pair. It spans both rows, which is why it is placed here
+                    //  and not by layoutRow.
+                    constexpr int kRailW = 20;
+                    auto left  = secondary.removeFromLeft ((secondary.getWidth() - kRailW) / 2);
+                    auto rail  = secondary.removeFromLeft (kRailW);
+                    auto right = secondary;
+
+                    auto place = [&group] (const char* suffix, juce::Rectangle<int> box)
+                    {
+                        for (auto& c : group.cells)
+                            if (juce::String (c.name).endsWith (suffix))
+                            {
+                                c.comp->setBounds (box);
+                                return;
+                            }
+                    };
+
+                    place ("spectral_morph_amount", left.removeFromTop (kTrainSecondaryH));
+                    place ("spectral_morph_type",   left);
+                    place ("distortion_amount",     right.removeFromTop (kTrainSecondaryH));
+                    place ("distortion_type",       right);
+                    place ("distortion_phase",      rail);
+                }
+                else if (compactRow_)
+                {
+                    //  TONE is 6 (3+3). PAN and LEVEL are in its own list now, so
+                    //  the group lays out as it comes.
                     layoutRow (group, secondary, kTrainSecondaryH, 3);
                 }
                 else
                 {
                     //  The filter's first row never moved: it has no stripe, so
                     //  its five dials and the selected group's three share one
-                    //  grid of eight. Four columns is 4+4 - and if this row had
-                    //  been left out (which it was, for one build) five
-                    //  parameters simply stopped being placed anywhere.
+                    //  grid of eight. Four columns is 4+4.
                     Row both;
                     both.cells = primary_.cells;
                     for (const auto& c : group.cells)
@@ -1662,7 +1694,22 @@ namespace osui
             {
                 const bool isCurrent = groupSpec != nullptr && &candidate == groupSpec;
                 for (auto& c : candidate.row.cells)
+                {
                     c.comp->setVisible (isCurrent && cellShown (c));
+
+                    //  The phase rail is lit by the distortion's type, not by
+                    //  whether it has one of its own: an inert rail that is still
+                    //  in its place says "nothing to adjust here", which is what
+                    //  a None type means.
+                    if (auto* strip = dynamic_cast<PhaseStrip*> (c.comp))
+                    {
+                        constexpr size_t kSuffix = 16;   // "distortion_phase"
+                        const std::string prefix = c.name.substr (0, c.name.size() - kSuffix);
+                        const int type = juce::roundToInt (
+                            engineRawValue (proc_, prefix + "distortion_type"));
+                        strip->setActive (isCurrent && type >= 1 && type <= 6);
+                    }
+                }
             }
         }
 
@@ -2070,6 +2117,16 @@ namespace osui
                 if (juce::String (name).endsWith ("transpose_quantize"))
                 {
                     auto* c = new QuantizeCell (proc_, name, accent_.base);
+                    cell.comp = c;
+                    cell.sync = c;
+                    cells_.add (c);
+                }
+                //  The distortion's phase is a rail between two dials, not a
+                //  third dial (see PhaseStrip): it only applies once a type is
+                //  chosen, so it is drawn as a modifier of the distortion side.
+                else if (juce::String (name).endsWith ("distortion_phase"))
+                {
+                    auto* c = new PhaseStrip (proc_, name, accent_.base);
                     cell.comp = c;
                     cell.sync = c;
                     cells_.add (c);
@@ -2529,14 +2586,14 @@ namespace osui
         // the distortion type changed, which is worse than a gap.
         bool cellShown (const Cell& c) const
         {
-            constexpr size_t kSuffix = 16;   // strlen("distortion_phase")
-            if (c.name.size() <= kSuffix
-                || c.name.compare (c.name.size() - kSuffix, kSuffix, "distortion_phase") != 0)
-                return true;
-
-            const std::string prefix = c.name.substr (0, c.name.size() - kSuffix);
-            const int type = juce::roundToInt (engineRawValue (proc_, prefix + "distortion_type"));
-            return type >= 1 && type <= 6;
+            //  Everything is placed. The distortion phase used to be hidden
+            //  until a distortion type was chosen, which was right when it was a
+            //  dial in a grid - but it is now a rail between the MORPH and DIST
+            //  dials, and hiding it would shrink the MORPH column by 20px every
+            //  time the type changed. It stays in place and goes quiet instead;
+            //  see PhaseStrip::setActive.
+            juce::ignoreUnused (c);
+            return true;
         }
 
         // The poll is what catches a distortion-type change. The type is written

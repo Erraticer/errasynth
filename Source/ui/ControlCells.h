@@ -1424,6 +1424,141 @@ namespace osui
         juce::Rectangle<float> title_, globalPill_;
     };
 
+    // ---- the distortion's phase, as a strip between the two dials ----------
+    //
+    //  Why a strip and not a third dial: distortion_phase only means anything
+    //  once a distortion type is chosen (see ModuleColumn::cellShown), so its
+    //  control is not a peer of the two dials - it is a modifier that hangs off
+    //  the distortion side. It sits between MORPH and DIST so that the two dials
+    //  keep their places, and it reads as a rail rather than a separator because
+    //  it has a track, a fill and a grip on it.
+    //
+    //  It is always in the layout, never conditionally placed. Hiding it when
+    //  there is no distortion type would shrink the MORPH column by its width
+    //  every time the type changed - a whole row of dials jumping sideways
+    //  because a dropdown three cells away was touched. Instead the strip stays
+    //  and goes quiet: a faint rail with no grip, which is also the honest
+    //  picture of "there is nothing here to adjust".
+    //
+    //  Up is more, the way a fader is: the grip sits high for 1.0 and on the
+    //  floor for 0.0.
+    class PhaseStrip : public juce::Component,
+                       public SyncCell,
+                       public juce::SettableTooltipClient
+    {
+    public:
+        PhaseStrip (ErraSynthAudioProcessor& proc, const std::string& name,
+                    ostheme::ThemeColour accent)
+            : proc_ (proc), name_ (name), accent_ (accent)
+        {
+            setTooltip ("Distortion phase - up is more");
+        }
+
+        void syncFromEngine() override
+        {
+            const float v = engineRawValue (proc_, name_);
+            if (std::abs (v - value_) > 1.0e-4f)
+            {
+                value_ = v;
+                repaint();
+            }
+        }
+
+        //  Driven by the column's poll: on when the distortion type is a real
+        //  one, off when it is None.
+        void setActive (bool on)
+        {
+            if (on == active_)
+                return;
+            active_ = on;
+            setMouseCursor (on ? juce::MouseCursor::UpDownResizeCursor
+                               : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+
+        bool isActive() const { return active_; }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat();
+            const float cx = r.getCentreX();
+            const float top = r.getY() + 5.0f;
+            const float bot = r.getBottom() - 5.0f;
+
+            const juce::Rectangle<float> track =
+                juce::Rectangle<float> (6.0f, bot - top)
+                    .withCentre (juce::Point<float> (cx, (top + bot) * 0.5f));
+
+            g.setColour (active_ ? accent_.withAlpha (0.16f)
+                                 : osui::kBody.withAlpha (0.22f));
+            g.fillRoundedRectangle (track, 3.0f);
+
+            const float y = bot - value_ * (bot - top);
+
+            if (! active_)
+            {
+                //  Quiet but not invisible. The rail is the only thing on screen
+                //  that says this parameter exists, and a 22% track alone is a
+                //  hairline nobody finds - so it keeps a grip, drawn flat, at the
+                //  value it would move from.
+                auto grip = juce::Rectangle<float> (17.0f, 8.0f)
+                                .withCentre (juce::Point<float> (cx, y));
+                g.setColour (osui::kWidgetBg.withAlpha (0.50f));
+                g.fillRoundedRectangle (grip, 3.0f);
+                g.setColour (osui::kBody.withAlpha (0.42f));
+                g.drawRoundedRectangle (grip.reduced (0.5f), 3.0f, 1.0f);
+                return;
+            }
+
+            g.setColour (accent_.withAlpha (0.80f));
+            g.fillRoundedRectangle (track.getX(), y, track.getWidth(), bot - y, 3.0f);
+
+            auto grip = juce::Rectangle<float> (17.0f, 8.0f).withCentre (juce::Point<float> (cx, y));
+            g.setColour (osui::kWidgetBg);
+            g.fillRoundedRectangle (grip, 3.0f);
+            g.setColour (accent_);
+            g.drawRoundedRectangle (grip.reduced (0.5f), 3.0f, 1.2f);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! active_)
+                return;
+            dragV_ = value_;
+            dragY_ = e.getPosition().y;
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (! active_ || ! e.mods.isLeftButtonDown())
+                return;
+
+            const float span = juce::jmax (1.0f, (float) getHeight() - 10.0f);
+            value_ = juce::jlimit (0.0f, 1.0f,
+                                   dragV_ - (float) (e.getPosition().y - dragY_) / span);
+            proc_.setControlValue (name_, (vital::mono_float) value_);
+            repaint();
+        }
+
+        void mouseDoubleClick (const juce::MouseEvent&) override
+        {
+            if (! active_)
+                return;
+            value_ = 0.5f;
+            proc_.setControlValue (name_, (vital::mono_float) value_);
+            repaint();
+        }
+
+    private:
+        ErraSynthAudioProcessor& proc_;
+        std::string name_;
+        ostheme::ThemeColour accent_;
+        float value_ = 0.5f;
+        float dragV_ = 0.5f;
+        int dragY_ = 0;
+        bool active_ = false;
+    };
+
     // The cell in the row: the same twelve keys at whatever size the row gives
     // it. Small by construction - a train cell is ~43px wide - so it is a
     // readout of which notes are snapped, and the click that opens the keyboard
