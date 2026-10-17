@@ -150,12 +150,44 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 const auto entries = ErraSynthAudioProcessor::scanPresetLibrary();
                 const juce::String only (request.value ("library", std::string()));
 
+                // A caller may name roots to leave out. The AI page does, for
+                // Serum 2, whose importer is unfinished: a patch taken from there
+                // does not arrive as itself, and a name in a listing gives the
+                // model no way to know that. The filter is generic on purpose - a
+                // list of root names, not a rule about Serum 2 - so the server
+                // carries none of the reasoning and only agrees to hide what it
+                // is told to. Passing nothing leaves every root visible, exactly
+                // as before this parameter existed.
+                juce::StringArray excluded;
+                if (request.count ("exclude") && request["exclude"].is_array())
+                    for (const auto& v : request["exclude"])
+                        if (v.is_string())
+                            excluded.add (juce::String (v.get<std::string>()).trim());
+
+                auto isExcluded = [&excluded] (const juce::String& lib)
+                {
+                    for (const auto& x : excluded)
+                        if (x.equalsIgnoreCase (lib))
+                            return true;
+                    return false;
+                };
+
                 // The roots first, each with its count: they are what tells a
-                // caller that four libraries exist and how much is in each, and
-                // they are the only thing in this reply that does not grow.
+                // caller what libraries are within reach and how much is in each,
+                // and they are the only thing in this reply that does not grow.
+                // A hidden root is reported by name in `excluded` below rather
+                // than going silently absent, so it cannot be mistaken for a
+                // library that was never installed.
                 Json roots = Json::array();
+                Json leftOut = Json::array();
                 for (const auto& r : ErraSynthAudioProcessor::presetRoots())
                 {
+                    if (isExcluded (r.name))
+                    {
+                        leftOut.push_back (r.name.toStdString());
+                        continue;
+                    }
+
                     int n = 0;
                     for (const auto& e : entries)
                         if (e.library == r.name)
@@ -175,10 +207,17 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 // counts below say what was left out.
                 std::vector<const ErraSynthAudioProcessor::PresetEntry*> matched;
                 for (const auto& e : entries)
-                    if (only.isEmpty() || e.library == only)
+                    if ((only.isEmpty() || e.library == only) && ! isExcluded (e.library))
                         matched.push_back (&e);
 
-                const int all     = (int) entries.size();
+                // `total` counts what this reply can reach, so an excluded root
+                // is outside it the same way it is outside `roots` and `files`:
+                // one number for the library as the caller is allowed to see it.
+                int all = 0;
+                for (const auto& e : entries)
+                    if (! isExcluded (e.library))
+                        ++all;
+
                 const int count   = (int) matched.size();
                 const int offset  = juce::jlimit (0, count, request.value ("offset", 0));
                 const int limit   = juce::jmax (0, request.value ("limit", 0));
@@ -198,7 +237,9 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 Json b;
                 b["dir"] = dir.getFullPathName().toStdString();
                 b["roots"] = roots;
-                b["total"] = all;              // every preset, every root
+                b["total"] = all;              // every preset, in a visible root
+                if (! leftOut.empty())
+                    b["excluded"] = leftOut;   // roots that exist but are hidden
                 b["matched"] = count;          // after the `library` filter
                 b["offset"] = offset;
                 b["files"] = files;            // at most `limit` of them

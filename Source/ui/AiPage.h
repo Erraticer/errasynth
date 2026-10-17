@@ -4098,18 +4098,22 @@ private:
                                     "into a DAW. Answers with the path and its size.",
                   Json::object()),
             tool ("preset", "Name of the currently loaded preset.", Json::object()),
-            tool ("preset_list", "List the user's presets. The library is four roots - "
-                                 "errasynth (the synth's own folder), serum, serum2 and "
+            tool ("preset_list", "List the user's presets. The library is three roots - "
+                                 "errasynth (the synth's own folder), serum (Serum 1) and "
                                  "vital - indexed where they already live, so this is "
-                                 "everything the user has, thousands of presets. Answers "
-                                 "with each root and its count, then a page of names; "
-                                 "pass `library` to work through one of them. Use them "
-                                 "as a style library to learn from.",
-                  Json { { "library", pStr ("optional: errasynth, serum, serum2 or vital") },
+                                 "everything the user has that imports faithfully, "
+                                 "thousands of presets. A fourth root, Serum 2, exists on "
+                                 "disk but is never listed: its importer is unfinished, so "
+                                 "a patch from there does not arrive as the patch it is, "
+                                 "and a name in a listing would hide that. Answers with "
+                                 "each root and its count, then a page of names; pass "
+                                 "`library` to work through one of them. Use them as a "
+                                 "style library to learn from.",
+                  Json { { "library", pStr ("optional: errasynth, serum or vital") },
                          { "offset", pNum ("optional: skip this many, for paging") } }),
             tool ("preset_load", "Load a preset by the name preset_list gave you. That "
                                  "name carries its library and its path, e.g. "
-                                 "'Serum 2/Presets/Factory/Bass/BA - Deep' - pass it "
+                                 "'Serum/Factory/Bass/BA - Deep' - pass it "
                                  "back unchanged. The study loop: load one, list its "
                                  "parameter family, read the values, then build on them "
                                  "or restore by resetting what you change.",
@@ -4171,8 +4175,14 @@ private:
                   Json { "library", "path" }),
             tool ("library_preset_read", "Read a preset file from a library WITHOUT loading "
                                          "it: format, wavetable names and every parameter "
-                                         "that differs from default. Study material.",
-                  Json { { "library", pStr ("serum, serum2, vital or errasynth") },
+                                         "that differs from default. Study material. Only "
+                                         "serum (Serum 1), vital and errasynth patches can "
+                                         "be read - serum2's importer is unfinished, so a "
+                                         "patch from there would be studied wrong and is "
+                                         "refused here rather than answered misleadingly. "
+                                         "Its wavetables are unaffected.",
+                  Json { { "library", pStr ("serum, vital or errasynth "
+                                            "(serum2 is refused for presets)") },
                          { "path", pStr ("file path relative to the library root") } },
                   Json { "library", "path" }),
             tool ("generate_sample", "Ask a sound-generation model for a short clip and put "
@@ -4652,9 +4662,14 @@ private:
                           (int) std::lround (juce::Time::getMillisecondCounterHiRes() - startedAt),
                           failed, juce::String (result.dump()));
 
-            std::string content = result.dump();
-            if (content.size() > (size_t) kMaxToolChars)
-                content = content.substr (0, (size_t) kMaxToolChars) + "...(truncated)";
+            // Clipped by structure rather than by bytes. The byte cut this
+            // replaced took the first 16000 characters and appended
+            // "...(truncated)", which left the model holding invalid JSON and
+            // kept whichever keys sorted first - a preset listing lost `roots`
+            // and `total`, the two things that say what it was not being shown.
+            // osai::clipToolResult cuts the arrays instead and marks the cut.
+            const std::string content
+                = osai::clipToolResult (result, (size_t) kMaxToolChars);
             appendConvo (Json { { "role", "tool" },
                                 { "tool_call_id", id },
                                 { "content", content } });
@@ -4971,16 +4986,31 @@ private:
         }
         else if (name == "preset_list")
         {
-            // Bounded on purpose.  The library is four roots now (~7900 presets),
-            // and this result goes straight into the model's context - a bare
-            // call used to be 741 names and would be about half a megabyte.  The
-            // reply carries each root and its count either way, so the model can
-            // still see what it is not being shown and ask for a library by name.
-            req = { { "cmd", "preset" }, { "action", "list" }, { "limit", 200 } };
+            // Bounded on purpose, and bounded twice.  The library is four roots
+            // (~7900 presets), of which three are visible, and this result goes
+            // straight into the model's context - a bare call used to answer
+            // with 741 names and would now answer with thousands.  So: a page of
+            // 100, and osai::clipToolResult behind it for the case where a
+            // hundred long names still do not fit.  Either way the reply carries
+            // each root and its count, the total and the offset it was read at,
+            // so the model can always see what it is not being shown and ask for
+            // the rest - by library, or by offset.
+            req = { { "cmd", "preset" }, { "action", "list" }, { "limit", 100 } };
             if (opt ("library"))
                 req["library"] = args["library"].get<std::string>();
             if (opt ("offset"))
                 req["offset"] = args["offset"].get<int>();
+
+            // Serum 2 is left out of every listing, always - including a call
+            // that names it, which comes back empty with the reason in
+            // `excluded` rather than quietly full. Its importer is unfinished, so
+            // a patch from there does not arrive as the patch its name claims,
+            // and a model reading names out of a listing has no way to see that
+            // by itself. Filtering the answer, rather than trusting a sentence in
+            // the persona to hold across a long conversation, is what makes this
+            // a rule instead of a hope. Serum 1 is untouched and is what the
+            // borrow route exists for.
+            req["exclude"] = Json::array ({ "Serum 2" });
         }
         else if (name == "preset_load")
         {
@@ -5044,6 +5074,19 @@ private:
         }
         else if (name == "library_preset_read")
         {
+            // The same rule as preset_list, one door over: the listing hides
+            // Serum 2, so reading one of its patches directly would be the way
+            // around the hiding. Refused with the reason rather than answered
+            // empty, because the reason is something the model can pass on to
+            // the user. Serum 2's wavetables go through library_wavetable_load
+            // and are unaffected - this is about patches.
+            if (juce::String (args.value ("library", std::string()))
+                    .equalsIgnoreCase ("serum2"))
+                throw std::runtime_error ("serum2 patches are not readable: its importer is "
+                                          "unfinished, so a patch from there would not load "
+                                          "as the patch it is. Read a serum (Serum 1) patch "
+                                          "instead; serum2 wavetables are a separate matter.");
+
             req = { { "cmd", "library" },
                     { "action", "preset_read" },
                     { "library", args["library"] },

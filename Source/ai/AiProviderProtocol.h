@@ -2178,13 +2178,14 @@ inline std::string describeNoteToolReply (const std::string& tool, const Json& r
     return {};
 }
 
-// ---- the one reply that is too big to hand over whole ---------------------
+// ---- a reply whose shape, not just its size, is the problem ---------------
 
 // `mod destinations` answers with 505 mono plus 344 poly names - about 21 KB of
-// JSON, and the page stops a tool result at kMaxToolChars. Truncation is the one
-// outcome that must not happen to this reply: half a JSON array is something the
-// model can neither parse nor tell from a complete short one, so it would report
-// a destination set it has not seen.
+// JSON, and the page stops a tool result at kMaxToolChars. clipToolResult below
+// would shorten an oversized array and keep the reply parseable, but that is the
+// wrong answer here: a model handed an arbitrary slice of 849 destinations has
+// no way to know it is looking at a fraction, and it would report a set it has
+// not seen.
 //
 // The shape changes instead. The counts stay exact, the names come back as a
 // bounded sample per class, and the reply says which prefix would narrow the
@@ -2243,6 +2244,90 @@ inline Json trimDestinations (const Json& reply, std::size_t shownPerClass = 40)
                   "or use `list` for the parameter names themselves: a destination is "
                   "a control name, and both filter and effect controls are legal.";
     return out;
+}
+
+// ---- what the model gets when a reply is larger than its budget -----------
+
+// A tool result that will not fit is shortened by structure, not by bytes.
+//
+// The byte cut this replaces kept the first `budget` characters and appended
+// "...(truncated)". nlohmann orders an object's keys alphabetically, so which
+// keys survived was decided by their names. A preset listing runs to about
+// 16000 characters and sorts `roots` and `total` last - so the two keys that
+// say what the caller is *not* being shown were exactly the ones dropped, on
+// every call, and what the model received did not parse as JSON at all.
+//
+// So this cuts the arrays instead: the largest first, in proportion to how far
+// over the line the reply is, leaving every scalar key whole. When anything was
+// dropped a `truncated` key is added, so a short list is never read as a
+// complete one. A paged reply already carries the offset it was read at and the
+// total it can reach, which is what lets the model ask for the rest - the same
+// arrangement the destination sampler above uses, with its monoTotal beside a
+// cut list and a hint saying so.
+inline std::string clipToolResult (const Json& result, std::size_t budget)
+{
+    std::string text = result.dump();
+
+    if (text.size() <= budget)
+        return text;
+
+    // Only an object has structure to give up. Anything else - a bare array, a
+    // string - keeps the old behaviour rather than inventing a rule for a shape
+    // this does not know.
+    if (! result.is_object())
+        return text.substr (0, budget) + "...(truncated)";
+
+    // Room for the marker added at the end, so the reply still fits with it.
+    const std::size_t room = 24;
+
+    Json trimmed = result;
+    bool cut = false;
+
+    for (int pass = 0; pass < 32 && text.size() + room > budget; ++pass)
+    {
+        // The largest array is what makes a reply large.
+        std::string key;
+        std::size_t size = 0;
+
+        for (auto it = trimmed.begin(); it != trimmed.end(); ++it)
+            if (it.value().is_array() && it.value().size() > size)
+            {
+                size = it.value().size();
+                key  = it.key();
+            }
+
+        if (key.empty() || size < 2)
+            break;                        // nothing left that can be given up
+
+        // Keep the share of the reply that fits, less a tenth for the keys that
+        // stay whole - and never all of it, or the loop would not terminate.
+        const double ratio = (double) budget / (double) text.size();
+        std::size_t keep = (std::size_t) ((double) size * ratio * 0.9);
+        if (keep < 1)     keep = 1;
+        if (keep >= size) keep = size - 1;
+
+        // Rebuilt rather than erased in place: this header is built against the
+        // nlohmann 3.1.2 vital vendors, which has no range erase, and a fresh
+        // array is one call that has always existed.
+        Json kept = Json::array();
+        for (std::size_t i = 0; i < keep; ++i)
+            kept.push_back (trimmed[key][i]);
+
+        trimmed[key] = kept;
+        cut = true;
+        text = trimmed.dump();
+    }
+
+    if (text.size() + room > budget)      // nothing droppable, or still too big
+        return text.substr (0, budget) + "...(truncated)";
+
+    if (cut)
+    {
+        trimmed["truncated"] = true;
+        text = trimmed.dump();
+    }
+
+    return text.size() <= budget ? text : text.substr (0, budget) + "...(truncated)";
 }
 
 }  // namespace osai

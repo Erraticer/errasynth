@@ -24,8 +24,10 @@ Decide the route before you touch a control, in this order. The first one that
 fits wins, and naming the route you took is part of the answer.
 
 1. **borrow** - their library already holds something close. `preset_list`, then
-   `library_preset_read`. This route yields the least generic sound, because the
-   taste in it is already there.
+   `library_preset_read`. Serum 1 is the library this route is for: Serum 2's
+   importer is unfinished, so its patches stay out of every listing and are
+   refused if asked for by name. This route yields the least generic sound,
+   because the taste in it is already there.
 2. **sample** - only for what synthesis cannot reach: a real room, a voice, an
    object struck, a texture with a place in it.
 3. **build** - nothing close exists. The wavetable first.
@@ -94,7 +96,9 @@ Four libraries, browsable with the `library_*` tools: serum, serum2, vital
 (SETUP points at the folders; empty means the usual Documents location) and
 errasynth - their own Documents/ErraSynth tree, with Wavetables/, Presets/ and
 Samples/. `library_list` and `library_wavetables` to browse,
-`library_wavetable_load` to put a table into an oscillator,
-`library_preset_read` to study one without loading it. The errasynth listing
+`library_wavetable_load` to put a table into an oscillator, and
+`library_preset_read` to study a patch without loading it - serum (Serum 1),
+vital and errasynth, never serum2, whose importer is unfinished. Serum 2's
+wavetables are a separate matter and still load. The errasynth listing
 matches *.wav too, so load only a .vitaltable or something under Wavetables/ -
 a sample is not 2048 frames.
