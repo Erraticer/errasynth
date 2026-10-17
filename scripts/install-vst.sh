@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Put this line's VST3 where the hosts actually load it from.
+# Put this line's plugin binaries where the hosts actually load them from.
 #
 # Why this exists instead of "just run sync-build.sh":
 #
-#   sync-build.sh installs every format at once and therefore refuses to run
-#   unless the VST2 dll is also built - and VST2 cannot be built here, because
-#   third_party/vst2sdk is gitignored and absent. That is a rule about a file
-#   nobody is working on blocking the one file every UI change needs to reach
-#   the DAW. This script installs the VST3 (plus, when present, the standalone
-#   exe and the VST2 dll) and nothing else.
+#   sync-build.sh installs every format and refuses to run unless all of them
+#   exist *and* it is installing into a slot it owns. During UI work the thing
+#   that needs to land is one or two files, in two directories, right now - and
+#   a build that stops on "missing artefact: VST/ErraSynth.dll" is a build that
+#   never reaches the DAW. This script installs what exists and says what it
+#   skipped.
 #
-# What "the hosts actually load" means, measured on this machine:
+# What "the hosts actually load" means, measured on this machine (2026-10-17):
 #
 #   FL Studio scans  C:/Users/weixi/AppData/Local/Programs/Common/VST3
 #                    -> ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3
@@ -20,10 +20,22 @@
 #   So both are written, every time. A build that only reaches one of them is
 #   the "I rebuilt but the plugin looks old" bug.
 #
+#   ⚠ And a project may be running the VST2 dll, not the VST3 at all. That is
+#   exactly what happened here: the VST3 was installed and reinstalled while FL
+#   kept drawing an eighteen-dial compressor, because the open project had
+#   D:/errasynth/ErraSynth.dll loaded (Get-Process FL64 | %{ $_.Modules }).
+#   Both formats are therefore installed whenever both exist - a UI change that
+#   only reaches one of them is invisible in half the projects on the machine.
+#
+#   VST2 needs third_party/vst2sdk/pluginterfaces, which is gitignored and so
+#   is NOT copied into a new worktree. Copy it from the master worktree once:
+#     cp -r <master>/third_party/vst2sdk/pluginterfaces third_party/vst2sdk/
+#   and reconfigure (the format list is decided at configure time).
+#
 # Usage:
-#   bash scripts/install-vst3.sh            # build must already exist
-#   bash scripts/install-vst3.sh --who      # report what is installed, copy nothing
-#   ERRA_BUILD_TREE=D:/osb-ws_fx-ui bash scripts/install-vst3.sh
+#   bash scripts/install-vst.sh            # build must already exist
+#   bash scripts/install-vst.sh --who      # report what is installed, copy nothing
+#   ERRA_BUILD_TREE=D:/osb-ws_fx-ui bash scripts/install-vst.sh
 #
 # Ownership: a successful run writes INSTALLED.json into D:/errasynth naming the
 # line that put it there, exactly like sync-build.sh. The shared slot is taken
@@ -36,9 +48,13 @@
 #   D:/errasynth-archive/installed-backups/<stamp>/
 # before anything is overwritten. Rollback = copy the files back by name.
 #
-# NOTE: a host that has the plugin loaded holds the .vst3 open and the copy
-#       fails with "Permission denied". Close the project (or FL Studio) first;
-#       the script names the locked file when that happens.
+# NOTE (measured 2026-10-17): the copy succeeds even while FL Studio has the
+#       dll mapped - Windows let the .dll be replaced under a running host, and
+#       the md5 check confirmed it - but the *running instance keeps the old
+#       code in memory*. Replacing the file is therefore not the end of the
+#       job: the plugin has to be re-instantiated (close the project or restart
+#       FL). If a host ever does refuse the write, the script names the locked
+#       file.
 
 set -u
 
@@ -94,7 +110,7 @@ case "$OCC" in
     if [ "${ERRA_OVERWRITE_FOREIGN:-0}" != "1" ]; then
       echo "REFUSING: the shared slot is held by '$OCC', this line is '$BRANCH'."
       echo "  $MANIFEST names it. Take it on purpose with"
-      echo "    ERRA_OVERWRITE_FOREIGN=1 bash scripts/install-vst3.sh"
+      echo "    ERRA_OVERWRITE_FOREIGN=1 bash scripts/install-vst.sh"
       exit 3
     fi
     echo "taking the slot from '$OCC' (ERRA_OVERWRITE_FOREIGN=1)"
