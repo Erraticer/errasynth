@@ -1182,6 +1182,11 @@ namespace osui
                     knob->setReadoutBar (true, labels[i]);
                     if (i < 2)
                         knob->setIntegerStep (true);
+                    //  Whole numbers on all four: the engine prints transpose as
+                    //  36.00 and phase as 180.0, and none of OCT / SEM / PHS / RND
+                    //  has a fraction worth reading. The bubble uses the same
+                    //  formatter, so the hover text matches the bar.
+                    knob->setReadoutDecimals (0);
                 }
             compactRow_ = true;
         }

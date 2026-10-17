@@ -306,6 +306,37 @@ namespace osui
 
         bool isReadoutBar() const { return compact_; }
 
+        //  How many decimals the value prints with in bar mode; -1 keeps the
+        //  engine's own text. 0 rounds to a whole number (phase prints 180 for
+        //  0.5, not 180.0) without touching the parameter's range - which it
+        //  must not, because phase is 0..1 and an interval of 1 would leave
+        //  only 0 and 1.
+        void setReadoutDecimals (int decimals)
+        {
+            if (decimals == readoutDecimals_)
+                return;
+            readoutDecimals_ = decimals;
+            repaint();
+        }
+
+        //  The value as this cell prints it - the readout bar and the hover
+        //  bubble both go through here, so the two cannot disagree. The engine
+        //  prints transpose as 36.00 and phase as 180.0 (its display multiplier
+        //  carries two and one decimals); semitones and degrees are whole
+        //  numbers, so those decimals are noise.
+        juce::String formattedReadout()
+        {
+            auto value = knob_.readoutText();
+            if (readoutDecimals_ < 0)
+                return value;
+
+            const auto numeric = value.retainCharacters ("0123456789.-");
+            if (numeric.isEmpty())
+                return value;
+
+            return juce::String (numeric.getDoubleValue(), readoutDecimals_);
+        }
+
         //  Whole numbers only. OCT and SEM are counted in semitones and cents;
         //  a dial that lands on 30.17 semitones is not a finer setting, it is a
         //  number nobody asked for and no readout can print. Setting the
@@ -492,10 +523,44 @@ namespace osui
             g.drawText (compactLabel_.isNotEmpty() ? compactLabel_ : caption_.getText(),
                         labelPart, juce::Justification::centredLeft, false);
 
+            const auto value = formattedReadout();
+
             g.setColour (osui::kHeadingText);
             g.setFont (osui::labelFont (10.5f));
-            g.drawText (knob_.readoutText(), inner,
-                        juce::Justification::centredRight, false);
+            g.drawText (value, inner, juce::Justification::centredRight, false);
+
+            //  The modulation band: a 3px run along the bottom, centred, whose
+            //  length is how far the connections can swing this value. It says
+            //  "this is modulated, and by roughly this much" - not which way,
+            //  because the bar's axis is text rather than a value.
+            double depth = 0.0;
+            juce::Colour bandColour = knob_.accent();
+            bool haveColour = false;
+
+            for (const auto& p : pending_)
+            {
+                if (p.bypassed)
+                    continue;
+                depth += std::abs (p.amount);
+                if (! haveColour)
+                {
+                    bandColour = p.colour;
+                    haveColour = true;
+                }
+            }
+
+            depth = juce::jlimit (0.0, 1.0, depth);
+            if (depth > 0.01)
+            {
+                const auto box = getLocalBounds();
+                const float usable = (float) box.getWidth() - 12.0f;
+                const float bw = juce::jmax (5.0f, usable * (float) depth);
+                const float cx = (float) box.getCentreX();
+                const float by = (float) box.getBottom() - 3.0f;
+
+                g.setColour (bandColour.withAlpha (0.85f));
+                g.fillRoundedRectangle (cx - bw * 0.5f, by, bw, 2.5f, 1.25f);
+            }
         }
 
         void paintOverChildren (juce::Graphics& g) override
@@ -675,8 +740,13 @@ namespace osui
                 // in, because the number is the thing that changes: a drag says
                 // a new value every few pixels, and a modulated control says one
                 // every tick (see syncFromEngine).
-                const bool taken = bubble->showFor (caption_, readoutName(),
-                                                    knob_.readoutText(), knob_.accent());
+                //  The name the bar shows, not the engine's own: a readout bar
+                //  calls this parameter OCT, and a bubble saying TRANS under it
+                //  is the same contradiction the PITCH bracket used to cause.
+                const auto bubbleName = compactLabel_.isNotEmpty() ? compactLabel_
+                                                                   : readoutName();
+                const bool taken = bubble->showFor (caption_, bubbleName,
+                                                    formattedReadout(), knob_.accent());
 
                 // `taken`, not `want`: during a drag on another dial this cell
                 // can be under the pointer and still not get the bubble, and a
@@ -975,6 +1045,7 @@ namespace osui
         //  SEM where the engine says transpose and tune, and a 60px bar has room
         //  for the shorter word only.
         juce::String compactLabel_;
+        int readoutDecimals_ = -1;
         std::vector<Pending> pending_;
         int collarHover_ = -1;       // the band a press would take hold of
 
