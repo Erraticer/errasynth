@@ -301,6 +301,16 @@ namespace osui
                                    : juce::MouseCursor::NormalCursor);
                 resized();
             }
+
+            //  Whole numbers by default. Every parameter that gets a readout bar
+            //  is counted in units the engine's display multiplier turns into a
+            //  decimal for no reason - transpose prints 244.30, phase prints
+            //  244.3 - and the bar has room for one number, not a comma. Set
+            //  here rather than by the caller: a caller that forgot left the
+            //  engine's own text on screen, which is exactly what happened.
+            if (on)
+                readoutDecimals_ = 0;
+
             repaint();
         }
 
