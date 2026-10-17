@@ -687,6 +687,13 @@ public:
         juce::String library;   // "ErraSynth" / "Serum" / "Serum 2" / "Vital"
         juce::String relPath;   // "Factory/Bass/BA - Deep.SerumPreset", within its root
         juce::String name;      // "Serum 2/Factory/Bass/BA - Deep" - the display name
+
+        //  Filled during the scan, not read from the file on demand: the browser
+        //  paints 30 rows every frame and a stat() per row would make scrolling
+        //  a disk-bound operation.  One stat here is already free - the scanner
+        //  has just walked the file - and the whole result is cached for 5 s.
+        juce::int64  size       = 0;   // bytes; 0 when the file vanished mid-scan
+        juce::int64  modifiedMs = 0;   // milliseconds since the epoch, 0 if unknown
     };
 
     // The roots, in menu order, the synth's own first and always.  A root whose
