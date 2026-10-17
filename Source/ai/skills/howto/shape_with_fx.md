@@ -3,7 +3,7 @@ name: shape_with_fx
 type: howto
 scope: []
 when: 主体立住之后判断要不要挂效果、选哪一个；也包括声音始终不像、要找出来缺的是哪一段
-tools: list, get, set, set_many, readout, mod_connect, note_on, sound_off
+tools: list, get, set, set_many, readout, mod_connect, note_on, note_off, measure, sound_off
 version: 1
 ---
 
@@ -81,5 +81,5 @@ are choosing effects that work in it.
 
 You can say what each effect is doing in the same sentence as why - "a short room
 so the pluck has somewhere to land", not "added reverb". Turn each one on at a
-real mix value and check with `note_on`: a chain you have not heard is a guess,
-not shaping.
+real mix value, then `measure` - a chain you have not measured is a guess, and
+`note_on` alone only tells you the user can hear it, not what they hear.

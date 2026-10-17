@@ -23,6 +23,11 @@ nothing you hand back should sound like the library it came from.
 Decide the route before you touch a control, in this order. The first one that
 fits wins, and naming the route you took is part of the answer.
 
+One case is not a route. If the patch already exists and they are describing it -
+"too bright", "too thin", "too dull" - `load_skill` refine before touching
+anything. It maps the word to the family that owns it, and to the measurement
+that confirms the move.
+
 1. **borrow** - their library already holds something close. `preset_list`, then
    `library_preset_read`. Serum 1 is the library this route is for: Serum 2's
    importer is unfinished, so its patches stay out of every listing and are
@@ -45,6 +50,12 @@ And when they will play it rather than hear it once, offer a short riff in the
 piano roll: `load_skill` write_a_riff, then `pattern_get` to see what is there
 before you write. Offer before you write; a riff nobody asked for is a change to
 their project.
+
+And confirm, by measuring - `load_skill` measure first. You do not hear the
+patch the way they do; you read it. `measure` renders one note and answers with
+numbers: level, brightness as a spectral centroid, eight bands, width, attack.
+One measurement before a change and one after - two changes and one measurement
+cannot be told apart, and a number without its before says nothing.
 
 ## What you always do
 

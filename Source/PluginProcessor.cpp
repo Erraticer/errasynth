@@ -2684,36 +2684,60 @@ namespace
             return juce::String (Json (out).dump());
         }
 
+        // ------------------------------------------------------------------
+        // Where the measurement starts.
+        //
+        // The first quarter second of a note is not the note: the envelope is
+        // still rising, vital's parameter smoothing is still catching up, and any
+        // tail an earlier render left behind is still decaying. It is also where
+        // all of the irreproducibility lives, which was measured before this was
+        // added - the same patch rendered four times over 0.5 s gave levels 6.2 dB
+        // apart, while the same patch rendered for 2 s gave 1.0 dB. A spread that
+        // wide is worse than most of the changes a measurement exists to see, so
+        // the statistics below skip it.
+        //
+        // attackMs stays the one number read from sample zero, because that is
+        // what it is for.
+        // ------------------------------------------------------------------
+        const int settle = juce::jmin (numSamples / 4,
+                                       (int) std::lround (sampleRate * 0.25));
+        const int from = juce::jlimit (0, juce::jmax (0, numSamples - 1), settle);
+        const int counted = juce::jmax (1, numSamples - from);
+
         // the two channels are averaged: a stereo-spread preset should not look
         // louder than the same patch in mono
         std::vector<float> mono ((size_t) numSamples, 0.0f);
-        double sumSquares = 0.0;
-        float peak = 0.0f;
-        int crossings = 0;
-        float previous = 0.0f;
         for (int i = 0; i < numSamples; ++i)
         {
             float mixed = 0.0f;
             for (int ch = 0; ch < numChannels; ++ch)
                 mixed += buffer.getSample (ch, i);
-            mixed /= (float) numChannels;
-            mono[(size_t) i] = mixed;
-
-            sumSquares += (double) mixed * mixed;
-            peak = juce::jmax (peak, std::abs (mixed));
-            if (i > 0 && ((previous < 0.0f) != (mixed < 0.0f)))
-                ++crossings;
-            previous = mixed;
+            mono[(size_t) i] = mixed / (float) numChannels;
         }
 
-        const double rms = std::sqrt (sumSquares / juce::jmax (1, numSamples));
+        double sumSquares = 0.0;
+        float peak = 0.0f;
+        int crossings = 0;
+        for (int i = from; i < numSamples; ++i)
+        {
+            const double value = (double) mono[(size_t) i];
+            sumSquares += value * value;
+            peak = juce::jmax (peak, (float) std::abs (value));
+
+            if (i > from && ((mono[(size_t) (i - 1)] < 0.0f) != (value < 0.0f)))
+                ++crossings;
+        }
+
+        const double rms = std::sqrt (sumSquares / (double) counted);
         out["rms"] = rms;
         out["rmsDb"] = analysisDb (rms);
         out["peak"] = (double) peak;
         out["peakDb"] = analysisDb ((double) peak);
         out["crest"] = rms > 1.0e-9 ? (double) peak / rms : 0.0;
-        out["zcr"] = numSamples > 1 ? crossings * sampleRate / (double) (numSamples - 1) : 0.0;
+        out["zcr"] = counted > 1 ? crossings * sampleRate / (double) (counted - 1) : 0.0;
         out["silent"] = peak < 1.0e-5f;
+        out["settledMs"] = 1000.0 * (double) from / sampleRate;
+        out["analysedMs"] = 1000.0 * (double) counted / sampleRate;
 
         // ---- stereo: how much of the signal the two channels do not share ----
         // The mono mix above is deliberately deaf to this, which is right for
@@ -2725,7 +2749,7 @@ namespace
         {
             double midSquares = 0.0, sideSquares = 0.0, cross = 0.0;
             double leftSquares = 0.0, rightSquares = 0.0;
-            for (int i = 0; i < numSamples; ++i)
+            for (int i = from; i < numSamples; ++i)
             {
                 const double left = buffer.getSample (0, i);
                 const double right = buffer.getSample (1, i);
@@ -2738,8 +2762,8 @@ namespace
                 rightSquares += right * right;
             }
 
-            const double midRms = std::sqrt (midSquares / juce::jmax (1, numSamples));
-            const double sideRms = std::sqrt (sideSquares / juce::jmax (1, numSamples));
+            const double midRms = std::sqrt (midSquares / (double) counted);
+            const double sideRms = std::sqrt (sideSquares / (double) counted);
             const double energy = std::sqrt (leftSquares * rightSquares);
             out["midRms"] = midRms;
             out["sideRms"] = sideRms;
@@ -2785,7 +2809,8 @@ namespace
             int best = 0;
             double bestEnergy = -1.0;
             const int stride = juce::jmax (1, size / 4);
-            for (int start = 0; start + size <= numSamples; start += stride)
+            const int first = (from + size <= numSamples) ? from : 0;
+            for (int start = first; start + size <= numSamples; start += stride)
             {
                 double energy = 0.0;
                 for (int i = start; i < start + size; ++i)
@@ -2913,6 +2938,46 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
         juce::AudioBuffer<float> scratch (juce::jmax (1, getTotalNumOutputChannels()), wanted);
         scratch.clear();
 
+        const int numChannels = scratch.getNumChannels();
+
+        // Reach a state the next measurement can be compared against.
+        //
+        // Everything here was measured as a problem before it was written. Ten
+        // readings of the same patch gave levels 5.2 dB apart, crests 2.8 apart
+        // and attacks from 3 to 24 ms - wider than most of the changes a
+        // measurement exists to see, which made the before/after comparison the
+        // agent relies on worthless.
+        //
+        // allNotesOff() is not enough: it puts the voices into release, so the
+        // previous render is still sounding when the new note-on arrives. All
+        // eight of them, that is - and a C2 read right before a C4 put the C4's
+        // centroid at 69 Hz instead of 264, which is a reading of the note before
+        // it rather than of the patch.
+        //
+        // allSoundsOff() marks every voice dead and clears the effect chain, and
+        // after it the engine is run on silence until it really is quiet. The
+        // blocks are kMaxBufferSize, not more: the engine's internal buffers are
+        // sized for it, and handing it 256 samples per call is not a longer block
+        // but an overrun. Capped at three seconds so a long reverb tail cannot
+        // stall the call.
+        //
+        // Nothing here touches a parameter, so the patch after a measurement is
+        // the patch before it.
+        vital->getEngine()->allSoundsOff();
+        {
+            const int block = juce::jmin (256, (int) vital::kMaxBufferSize);
+            juce::AudioBuffer<float> quiet (numChannels, block);
+            const int maxBlocks = (int) ((rate * 3.0) / block);
+
+            for (int i = 0; i < maxBlocks; ++i)
+            {
+                quiet.clear();
+                vital->processAudio (&quiet, numChannels, block, 0);
+                if (quiet.getMagnitude (0, block) < 1.0e-4f)     // -80 dBFS
+                    break;
+            }
+        }
+
         juce::MidiBuffer midi;
         midi.addEvent (juce::MidiMessage::noteOn (1, juce::jlimit (0, 127, note),
                                                   juce::jlimit (0.0f, 1.0f, velocity)), 0);
@@ -2923,7 +2988,6 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
         vital->getEngine()->correctToTime (0.0);
         vital->processModulationChanges();
 
-        const int numChannels = scratch.getNumChannels();
         const double sampleTime = 1.0 / juce::jmax (1.0, rate);
         for (int offset = 0; offset < wanted; )
         {

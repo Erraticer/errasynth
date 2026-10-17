@@ -4058,6 +4058,28 @@ private:
                          { "velocity", pNum ("0..1") } },
                   Json { "notes" }),
             tool ("sound_off", "Silence everything (all notes off).", Json::object()),
+            // The one tool that answers "what does it actually sound like".
+            // You cannot hear, and until this existed every judgement about a
+            // change was an inference. It renders one note offline and reports
+            // measurements of the result - see howto/measure.md for how to read
+            // them and why one measurement per idea is the budget.
+            tool ("measure", "Render a note offline and measure what came out: level "
+                             "(rmsDb, peakDb, crest), brightness (centroidHz, "
+                             "bandwidthHz, zcr), an eight-band energy profile "
+                             "(bandsDb), stereo width (sideToMidDb, correlation), "
+                             "attack time, and a fingerprint. Nothing is played "
+                             "aloud, and you cannot hear - this is how you find out "
+                             "whether a change did what you meant. Measure at the "
+                             "note the patch is for: a bass patch read at C4 looks "
+                             "bright and thin, which is the note's fault, not the "
+                             "patch's. The render briefly pauses the audio, so "
+                             "measure once per idea rather than after every set, and "
+                             "compare fingerprints to tell 'nothing moved' from "
+                             "'moved a little'.",
+                  Json { { "note", pNum ("midi note to measure, default 60") },
+                         { "seconds", pNum ("how much to render, 0.05 to 30, default 2 - shorter is noisier") },
+                         { "velocity", pNum ("0 to 1, default 0.8") } },
+                  Json::object()),
             // The two reads that answer "why is this control not what I set" and
             // "what is already in the piano roll". Both existed on the control
             // server and neither was reachable from here.
@@ -4949,6 +4971,19 @@ private:
         else if (name == "sound_off")
         {
             req = { { "cmd", "note" }, { "action", "allOff" } };
+        }
+        else if (name == "measure")
+        {
+            // Same reasoning as note_on's: read the numbers through the
+            // protocol layer so a model writing "60" costs nothing and a
+            // missing value is refused in words.
+            req = { { "cmd", "analyze" } };
+            if (opt ("note"))
+                req["note"] = osai::requireNumberArg (args, "note", "measure");
+            if (opt ("seconds"))
+                req["seconds"] = osai::requireNumberArg (args, "seconds", "measure");
+            if (opt ("velocity"))
+                req["velocity"] = osai::requireNumberArg (args, "velocity", "measure");
         }
         else if (name == "readout")
         {

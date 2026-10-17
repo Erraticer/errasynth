@@ -540,7 +540,7 @@ juce::String ControlServer::reply (Json b, const Json& envelope) const
 //   handleWrite       set, setMany, reset
 //   handleMod         the modulation matrix
 //   handlePreset      import, save, preset
-//   handleAnalyze     the analysis refusal (and the render it disables)
+//   handleAnalyze     analyze/render - measurements of the loaded patch
 //   handleLibrary     the four on-disk sample libraries
 //   handleGenerate    generate, settings
 //   handleNote        note, watch
@@ -548,16 +548,12 @@ juce::String ControlServer::reply (Json b, const Json& envelope) const
 //   handleDiagnostics diagnostics (plan / collect / open)
 //
 // A handler returns an empty string when the request is not one of its own, so
-// the order of the calls below decides who sees what. Two of the positions are
-// load-bearing and must not be shuffled:
+// the order of the calls below decides who sees what. No family claims
+// `analyze`/`render` but handleAnalyze, so its position is free now.
 //
-//   * handlePreset comes before handleAnalyze, because `preset action=scan` is
-//     routed to the analysis refusal and not to the preset handler;
-//   * handleAnalyze comes before handleLibrary, because the refusal is what
-//     answers analyze/render at all - the implementation inside handleAnalyze
-//     is unreachable while it stands.
-//
-// Shuffling these can turn a refusal into a UI-freezing render.
+// It did have to sit after handlePreset while it was a refusal: `preset
+// action=scan` is handlePreset's, and the refusal also answered it. That is
+// gone - the refusal is gone with it - so the two no longer interact.
 juce::String ControlServer::dispatch (const juce::String& line, Client& client)
 {
     Json request;

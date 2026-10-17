@@ -87,6 +87,18 @@
       "scope": []
     },
     {
+      "id": "measure",
+      "file": "skills/howto/measure.md",
+      "type": "howto",
+      "scope": []
+    },
+    {
+      "id": "refine",
+      "file": "skills/howto/refine.md",
+      "type": "howto",
+      "scope": []
+    },
+    {
       "id": "make_a_pad",
       "file": "skills/howto/make_a_pad.md",
       "type": "howto",

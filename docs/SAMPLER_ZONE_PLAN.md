@@ -369,6 +369,16 @@ Source/ControlServer_Analyze.cpp:52-54
 
 ⇒ 要真做 A1，得先有一个渲染出口（把那个 render 挪到 worker 线程，或加一个 offline 渲染的 test target）。**这是 M1 之后欠着的一笔账**，记在 §13。
 
+> **2026-10-17 更新：这句拒绝已经不在了。** `analyze` / `render` 现在真的渲染
+> （`ControlServer_Analyze.cpp`）—— 渲染本来就不必另起线程：`dispatch` 跑在请求方自己的
+> 线程上（socket 线程，或 AI 页的 worker 线程经 `dispatchLocal`），只有当初那句
+> `MessageManager::callAsync` 把它推到了消息线程上。`preset action=scan` 不在此列，它一直
+> 由 `handlePreset` 负责且不渲染。
+>
+> **但这不改变 A1 的结论**：下面那条更正仍然成立 —— 引擎不是位精的，同一份二进制重复
+> 渲染就有散布，所以 A1 走的还是双构建逐字节差分。这条出口现在服务的是**另一个用途**：
+> 让 AI 改完能读到客观数字（`measure` 工具），不是给 A1 对拍用。
+
 > **2026-10-11 更正**：上面这段写的时候假定 "渲染出口 ⇒ 就能对拍"。**不成立** —— 引擎本身不是位精的（同一份二进制重复渲染就有 6 dB / 42.6 Hz 的散布），所以"各渲一次、差值 < −120 dBFS"这条判据**对同一个构建也会失败**。A1 的正确形式是**双构建逐字节差分**，而 `tools/zone_test` 已经把那条路铺好了。详见 §3.11 之二与 §13 第 1 条。**已完成（2026-10-11）—— 结果与做法见 §3.12。**
 
 **已经验过的（自动，全绿）**
@@ -399,6 +409,7 @@ setup-vital.sh --check   →   OK: all 47 files patch cleanly
    ```
    analyze FAILED: ErraSynthError analysis tools are disabled (they froze the UI; need a worker thread)
    ```
+   （2026-10-17 起已打开；但下面第 2 条仍然成立，所以这里的选择不变。）
 2. **就算打开，也读不出这件事。** `tools/README.md` 自己记着：同一份**未改动**的 patch 重复渲染"lands on a small set of values"，实测 **6.07 dB / 42.6 Hz** 的散布；而且"参数改动后的第一次渲染是暂态"。A9 问的是播放头去了哪里 —— 6 dB 的电平散布比被测的效应还大。
 
 ⇒ 直接驱动一个 `SampleSource`：没有宿主、没有声卡、不加载预设；reset 输入让每个音都从**窗口头部**开始；读到的就是**采样值本身**，不是它的指纹。比"插件能渲染出这个"是小得多的断言，也锋利得多。

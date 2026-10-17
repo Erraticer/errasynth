@@ -1,14 +1,27 @@
-// // The analysis refusal, and the render it disables.
+// // The analysis render.
 //
-//   analyze/render and the preset scan batch are disabled: their render loops
-//   ran on the message thread and froze the whole UI for as long as the render
-//   lasted (processing suspended, so silent too). The refusal below is what
-//   answers those commands today.
+//   analyze/render answer with measurements of the patch as it sounds right now:
+//   level, crest, zero crossings, attack, spectrum and a short fingerprint, all
+//   from one offline render of a single note.
 //
-//   The implementation they used to run is kept under #if 0 - not deleted -
-//   because it is the shape a worker-thread version needs, and the note in it
-//   says as much. While the refusal is in place nothing under it compiles, so
-//   it cannot be reached by accident either.
+//   They were refused for a while. The refusal existed because the render loop
+//   ran on the message thread, so the UI froze for as long as the render lasted,
+//   and the buffer had to come from somewhere that did not depend on the editor.
+//   The fix is not a worker thread of its own: this handler already runs off the
+//   message thread - the socket thread for an external client, the AI page's own
+//   worker thread for a tool call, because dispatchLocal() dispatches on the
+//   caller's thread. So the render simply runs here, on whatever thread asked.
+//
+//   What is left of the old hazard is the pause: analyseLoadedPreset() suspends
+//   processing and takes the callback lock for the length of the render, so the
+//   host's audio thread blocks and the user hears a gap. Rendering 1.5 s of audio
+//   offline costs tens of milliseconds rather than 1.5 s, which is why this is
+//   usable - but it is not free, and the guidance in the agent documents says to
+//   measure once per idea rather than once per set.
+//
+//   `preset action=scan` is NOT here: it is handlePreset's, and it does not
+//   render - it imports patches and diffs their parameters. Its position in the
+//   router is unrelated to this file.
 //
 // One of the control server's command families; see ControlServer.cpp for the
 // router and for why this one has to sit where it does.
@@ -49,81 +62,41 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
 {
     const std::string cmd = request.value ("cmd", std::string());
 
-    if (cmd == "analyze" || cmd == "render"
-        || (cmd == "preset" && request.value ("action", std::string()) == "scan"))
-        return fail ("analysis tools are disabled (they froze the UI; need a worker thread)");
+    if (cmd != "analyze" && cmd != "render")
+        return {};
 
-    return {};
+    // A `path` used to import a preset first, on the message thread. It is gone
+    // on purpose: `preset load` already does that, one command per idea, and the
+    // import is the only part of this that ever needed the message thread.
+    if (request.count ("path"))
+        return fail ("analyze measures the loaded patch; use preset_load first, "
+                     "then analyze without a path");
 
-#if 0
-    if (cmd == "analyze" || cmd == "render")
+    // Read as numbers, not as int/float: nlohmann's value<>() throws when the
+    // stored type differs from the default's, and a model writing "60.0" for a
+    // note should cost nothing.
+    // 2 s rather than 1: measured on this machine, four identical 1 s renders
+    // spread 5.8 dB of level, four identical 2 s renders spread 2.3 dB. The
+    // variance is a start-of-note effect that a longer window dilutes, and a
+    // measurement nobody can repeat is not a measurement.
+    const double seconds  = juce::jlimit (0.05, 30.0, request.value ("seconds", 2.0));
+    const int    note     = juce::jlimit (0, 127, (int) std::lround (request.value ("note", 60.0)));
+    const float  velocity = (float) juce::jlimit (0.0, 1.0, request.value ("velocity", 0.8));
+
+    const juce::String payload = processor.analyseLoadedPreset (seconds, note, velocity);
+
+    Json analysis;
+    try
     {
-        const juce::String path (request.value ("path", std::string()));
-        bool imported = false;
-
-        if (path.isNotEmpty())
-        {
-            const juce::File file (path);
-            if (! file.existsAsFile())
-                return fail ("no such file: " + path);
-
-            juce::WaitableEvent done;
-            juce::MessageManager::callAsync ([this, &file, &imported, &done]
-            {
-                imported = processor.importPreset (file);
-                done.signal();
-            });
-            if (! done.wait (30000))
-                return fail ("preset import timed out");
-
-            if (! imported)
-            {
-                Json b;
-                b["imported"] = false;
-                b["ok"] = false;
-                b["file"] = file.getFileName().toStdString();
-                b["error"] = processor.lastImportMessage.toStdString();
-                return juce::String (b.dump());
-            }
-        }
-
-        const double seconds = juce::jlimit (0.05, 30.0, request.value ("seconds", 2.0));
-        const int note = juce::jlimit (0, 127, request.value ("note", 60));
-        const float velocity = juce::jlimit (0.0f, 1.0f, request.value ("velocity", 0.8f));
-
-        juce::String payload;
-        {
-            juce::WaitableEvent done;
-            juce::MessageManager::callAsync ([this, seconds, note, velocity, &payload, &done]
-            {
-                payload = processor.analyseLoadedPreset (seconds, note, velocity);
-                done.signal();
-            });
-            if (! done.wait (60000))
-                return fail ("analysis timed out");
-        }
-
-        Json analysis;
-        try
-        {
-            analysis = Json::parse (payload.toStdString());
-        }
-        catch (const std::exception& e)
-        {
-            return fail (juce::String ("analysis failed: ") + e.what());
-        }
-
-        analysis["imported"] = imported;
-        if (path.isNotEmpty())
-            analysis["file"] = juce::File (path).getFileName().toStdString();
-        if (imported)
-            analysis["message"] = processor.lastImportMessage.toStdString();
-        analysis["notes"] = stringArrayJson (processor.lastImportNotes);
-        analysis["dropped"] = stringArrayJson (processor.lastImportDropped);
-        analysis["missing"] = stringArrayJson (processor.lastImportMissing);
-        return reply (analysis, envelope);
+        analysis = Json::parse (payload.toStdString());
     }
-#endif
+    catch (const std::exception& e)
+    {
+        return fail (juce::String ("analysis failed: ") + e.what());
+    }
 
-    return {};
+    if (! analysis.is_object())
+        return fail ("analysis failed: the render returned no measurements");
+
+    return reply (analysis, envelope);
 }
