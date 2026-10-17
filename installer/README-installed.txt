@@ -93,5 +93,12 @@ libraries listed in licences\. See:
   licences\GPLv3.txt      ErraSynth itself
   licences\NOTICE.md      everything else, component by component
   SOURCE.md               where the source for this exact build comes from
+
+The interface is drawn in MiSans Latin (c) 2020-2024 Beijing Xiaomi Mobile
+Software Co.,Ltd., used under Xiaomi's font licence - the full text is
+licences\MiSans-LICENSE.txt. A second family, Lato (SIL OFL 1.1), ships as a
+skin-selectable alternative. Neither is installed as a loose font file; both
+are compiled into the binaries.
+
 Distributing this folder means distributing those licences with it - leave
 the licences\ folder where it is.

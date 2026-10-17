@@ -86,4 +86,10 @@ ErraSynth 是 GNU GPL 第 3 版下的自由软件。它内嵌 JUCE 8（AGPLv3）
   licences\GPLv3.txt      ErraSynth 自身
   licences\NOTICE.md      其余全部，逐组件列出
   SOURCE.md               本构建对应的源码从哪来
+
+界面使用小米的 MiSans Latin 绘制（版权所有 (c) 2020-2024 北京小米移动软件
+有限公司），按小米的字体许可使用 —— 完整条款见 licences\MiSans-LICENSE.txt。
+另随附一款 Lato（SIL OFL 1.1），可由皮肤切换使用。两款字体都不作为独立
+文件安装，而是编进了可执行文件。
+
 分发这个目录就意味着要一并分发那些许可 —— 请把 licences\ 目录留在原处。
