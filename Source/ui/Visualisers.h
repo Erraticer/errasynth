@@ -9985,7 +9985,48 @@ namespace osui
                                     + "  on " + juce::String (s.bands[i].on ? 1 : 0)
                                     + "  running " + juce::String (s.running ? 1 : 0));
 
-            if (s.sameAs (shown_))
+            //  The audio-rate side: how loud each band is right now. Vital
+            //  publishes exactly these six numbers as status outputs
+            //  (synthesis/effects_engine/sound_engine.cpp:92-97) and they are
+            //  means *squared*, so a level in dB is 10 log10 of the raw value -
+            //  not 20, which would be the amplitude.
+            //
+            //  Smoothed here rather than read raw: the editor ticks at 30Hz and
+            //  a meter that snaps to every sample-poll reads as noise. The two
+            //  coefficients are an attack and a release rather than one
+            //  low-pass, so a transient still arrives in ~50ms while a fall is
+            //  unhurried - which is what every hardware meter does and why
+            //  theirs are readable.
+            bool moved = false;
+            for (size_t i = 0; i < bands_.size(); ++i)
+            {
+                const float tin  = levelDb (bands_[i].prefix + "input", s.running);
+                const float tout = levelDb (bands_[i].prefix + "output", s.running);
+
+                const float ain  = lvlInited_ ? settle (lvl_[i][0], tin)  : tin;
+                const float aout = lvlInited_ ? settle (lvl_[i][1], tout) : tout;
+
+                if (std::abs (ain - lvl_[i][0]) > 0.02f || std::abs (aout - lvl_[i][1]) > 0.02f)
+                    moved = true;
+
+                lvl_[i][0] = ain;
+                lvl_[i][1] = aout;
+            }
+            lvlInited_ = true;
+
+            // Only when it moved: this runs at 30Hz and a line per tick would
+            // bury every other reading in the trace. A probe that wants to see
+            // the meter follow a note only needs the last one it wrote.
+            if (moved && moddrag::traceEnabled() && isShowing())
+                moddrag::trace ("fxcomp  lvl  in "
+                                + juce::String (lvl_[0][0], 1) + " "
+                                + juce::String (lvl_[1][0], 1) + " "
+                                + juce::String (lvl_[2][0], 1) + "  out "
+                                + juce::String (lvl_[0][1], 1) + " "
+                                + juce::String (lvl_[1][1], 1) + " "
+                                + juce::String (lvl_[2][1], 1));
+
+            if (s.sameAs (shown_) && ! moved)
                 return;
             shown_ = s;
             repaint();
@@ -10011,7 +10052,8 @@ namespace osui
                 const juce::Rectangle<float> panel (r.getX(),
                                                     r.getY() + (float) i * (panelH + kGap),
                                                     r.getWidth(), panelH);
-                drawBand (g, panel, shown_.bands[(size_t) i], bandName (i), shown_.running);
+                drawBand (g, panel, shown_.bands[(size_t) i], bandName (i), shown_.running,
+                          lvl_[i][0]);
             }
 
             if (! shown_.running)
@@ -10091,6 +10133,30 @@ namespace osui
             return s;
         }
 
+        // One of the six levels, in dB. -80 rather than -inf when the band is
+        // not running or the engine has not published yet: the axis starts
+        // there, so that is the value that means "nothing on this line".
+        float levelDb (const std::string& name, bool running) const
+        {
+            if (! running)
+                return (float) kMinDb;
+
+            const float ms = fxview::statusValue (proc_, name);
+            if (ms <= 1.0e-9f)
+                return (float) kMinDb;
+
+            return juce::jlimit ((float) kMinDb, (float) kMaxDb,
+                                 10.0f * std::log10 (ms));
+        }
+
+        // Attack fast, release slow, both as one step of an exponential. At
+        // 30Hz, 0.55 is a 50ms attack and 0.18 a 150ms release.
+        static float settle (float current, float target)
+        {
+            const float k = target > current ? 0.55f : 0.18f;
+            return current + (target - current) * k;
+        }
+
         // vital's CompressorEditor::getCompressedDb (compressor_editor.cpp:705-712),
         // with utils::interpolate written out.
         static double compressedDb (double in, const Band& b)
@@ -10126,7 +10192,7 @@ namespace osui
         }
 
         void drawBand (juce::Graphics& g, juce::Rectangle<float> r, const Band& b,
-                       const juce::String& name, bool running) const
+                       const juce::String& name, bool running, float inDb) const
         {
             const bool live = b.on && running;
             const juce::Colour ink = live ? accent_.base : osui::kOffText.withAlpha (0.70f);
@@ -10161,6 +10227,39 @@ namespace osui
             for (double thr : { (double) b.lower, (double) b.upper })
                 g.fillEllipse (xForDb (r, thr) - 1.6f, yForDb (r, thr) - 1.6f, 3.2f, 3.2f);
 
+            //  Where the signal is, right now. A dot on the transfer curve is
+            //  what that curve is for and a bar is not: x is the level coming
+            //  in, and y is read off the curve - because on a transfer curve
+            //  the output *is* a function of the input, and putting the dot at
+            //  the engine's measured output instead would draw two numbers that
+            //  are not the same quantity in a multiband setup (the module
+            //  reports the band's level from a different point than its
+            //  threshold is compared at).
+            //
+            //  The curve itself was checked against the engine rather than
+            //  assumed: with one band, one threshold and a held note, the
+            //  measured slope over ratio 0.2..1.0 came back 0.22 / 0.40 / 0.61
+            //  / 0.82 / 1.04 - i.e. `ratio`, and not the `ratio / 2` that
+            //  compressor.cpp:84's * 0.5f suggests, because the threshold it is
+            //  compared with is squared in the same line.
+            //
+            //  Below -79 there is nothing to point at - a silent band would
+            //  park a dot on the axis floor and read as "the meter is stuck".
+            if (live && inDb > (float) kMinDb + 0.8f)
+            {
+                const float x = xForDb (r, (double) inDb);
+                const float y = yForDb (r, compressedDb ((double) inDb, b));
+
+                g.setColour (accent_.base.withAlpha (0.32f));
+                g.drawVerticalLine ((int) std::round (x), r.getY() + 1.0f, r.getBottom() - 1.0f);
+
+                g.setColour (accent_.base.withAlpha (0.38f));
+                g.drawEllipse (x - 4.4f, y - 4.4f, 8.8f, 8.8f, 1.0f);
+
+                g.setColour (accent_.tip);
+                g.fillEllipse (x - 2.4f, y - 2.4f, 4.8f, 4.8f);
+            }
+
             // The band's name, top left, the way the shaper names its type - three
             // identical panels have to say which is which.
             g.setColour ((live ? accent_.tip : osui::kOffText).withAlpha (0.90f));
@@ -10171,6 +10270,11 @@ namespace osui
         std::string gatePrefix_;
         std::vector<Band> bands_;
         Settings shown_;
+
+        // in/out per band, already smoothed, in dB. Fixed at three because the
+        // engine's compressor is three bands and the panels above are too.
+        float lvl_[3][2] { { -80.0f, -80.0f }, { -80.0f, -80.0f }, { -80.0f, -80.0f } };
+        bool lvlInited_ = false;
     };
 
     // ---- what the distortion does to a wave ---------------------------------
