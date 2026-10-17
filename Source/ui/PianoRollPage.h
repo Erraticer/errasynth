@@ -794,7 +794,11 @@ namespace osui
         // does not exist when it failed; `whyNot` then says why.
         juce::File writeMidiFile (juce::String& whyNot) const;
         void exportMidiAndDrag();
-        void exportMidiAndReport();
+        //  Clicking the chip asks where the file goes. It used to write a
+        //  timestamped name into the app's own folder and then print the path
+        //  across the status line: the same one click, except the answer arrived
+        //  as ninety characters of grey text about a place the user never chose.
+        void exportMidiWithDialog();
 
         // The one place a trigger's colours are set. The lit state is "this
         // trigger's list is open" - the same convention the sheet uses, so every
@@ -875,6 +879,10 @@ namespace osui
         int stampFamily_ = -1;
         juce::Label      readout_;
         juce::Label      hint_;
+
+        // The save dialog, kept alive while it is open - launchAsync does not
+        // own it, and a FileChooser destroyed mid-launch takes the dialog with it.
+        std::unique_ptr<juce::FileChooser> chooser_;
 
         juce::uint32 lastRev_ = 0xffffffffu;
         int   lastPlayX_ = -1;
@@ -3330,10 +3338,9 @@ namespace osui
 
     inline void PianoRollPage::MidiChip::mouseUp (const juce::MouseEvent&)
     {
-        // A click that never became a drag still deserves an answer: write the
-        // file and say where it is.
+        // A click that never became a drag asks where the file should go.
         if (! dragged_)
-            owner_.exportMidiAndReport();
+            owner_.exportMidiWithDialog();
         dragged_ = false;
     }
 
@@ -3534,7 +3541,9 @@ namespace osui
             moddrag::trace ("pianoroll drag " + out.getFullPathName()
                             + " bytes=" + juce::String (out.getSize()));
 
-        hint_.setText ("dragging " + out.getFileName(), juce::dontSendNotification);
+        // No status line. A drag that worked is its own answer - the file is
+        // under the pointer - and "dragging pattern_2026…" said what the hand
+        // was already doing.
 
         // The native drag, owned by the OS from here on - the same call the
         // sample editor and the REC page use (Visualisers.h:5409).
@@ -3542,17 +3551,49 @@ namespace osui
             { out.getFullPathName() }, false, &chip_);
     }
 
-    inline void PianoRollPage::exportMidiAndReport()
+    inline void PianoRollPage::exportMidiWithDialog()
     {
-        juce::String whyNot;
-        const juce::File out = writeMidiFile (whyNot);
-
-        if (! out.existsAsFile())
+        auto dir = ErraSynthAudioProcessor::generatedMidiDir();
+        if (! dir.isDirectory() && dir.createDirectory().failed())
         {
-            hint_.setText ("nothing to export: " + whyNot, juce::dontSendNotification);
+            hint_.setText ("could not create " + dir.getFullPathName(), juce::dontSendNotification);
             return;
         }
 
-        hint_.setText ("written: " + out.getFullPathName(), juce::dontSendNotification);
+        if (proc_.notePattern().count <= 0)
+        {
+            hint_.setText ("nothing to export: the pattern is empty", juce::dontSendNotification);
+            return;
+        }
+
+        chooser_ = std::make_unique<juce::FileChooser> (
+            "Export the pattern as MIDI", errasynth::patternMidiFile (dir), "*.mid");
+
+        //  The callback outlives this function and may outlive the page (a host
+        //  can close the editor with the dialog open), so the page is reached
+        //  through a SafePointer rather than a bare this.
+        juce::Component::SafePointer<PianoRollPage> safe (this);
+
+        chooser_->launchAsync (juce::FileBrowserComponent::saveMode
+                                | juce::FileBrowserComponent::canSelectFiles
+                                | juce::FileBrowserComponent::warnAboutOverwriting,
+                               [safe] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr)
+                return;
+
+            juce::File out = fc.getResult();
+            if (out == juce::File{})
+                return;                                  // cancelled
+
+            // Windows' save dialog can hand back a name with no extension when
+            // the user types one; the writer needs it to produce a .mid.
+            if (! out.hasFileExtension ("mid"))
+                out = out.withFileExtension ("mid");
+
+            juce::String whyNot;
+            if (! errasynth::writePatternMidi (safe->proc_.notePattern(), out, whyNot))
+                safe->hint_.setText ("could not write: " + whyNot, juce::dontSendNotification);
+        });
     }
 }
