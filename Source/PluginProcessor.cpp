@@ -2584,13 +2584,11 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
     sample->setLastBrowsedFile (wav.getFullPathName().toStdString());
 
     // A generated clip that cannot be heard is a clip the user reports as "it
-    // did nothing". Three things stand between the file and the speakers, and
+    // did nothing". Two things stand between the file and the speakers, and
     // each one defaults to closed:
     //
     //   sample_on       - the sample oscillator is off by default
     //   sample_level    - and its level is only 0.707 by default
-    //   filter_1_on     - and Filter 1, where a source is routed by default, is
-    //                     switched off by default too
     //
     // Routing needs no help from here. producers_module.cpp decides where a
     // source goes from sample_destination alone (filter1_sample =
@@ -2600,6 +2598,16 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
     // routing story. There is no per-source filter input to open at runtime:
     // filter_1_*_input exists in the preset loader but never became a control,
     // so a set() against one is refused rather than obeyed.
+    //
+    // Filter 1 is deliberately *not* opened here, and that is a reversal. This
+    // used to end with setControlValue("filter_1_on", 1.0f) - "opened last and
+    // unconditionally" - on the theory that the clip has to be audible. It does
+    // not need it: the fold above is what makes a clip routed at a closed
+    // filter audible, so the write bought no sound. What it did buy was one
+    // visible effect the user reported as a bug: picking a sample lit Filter 1
+    // up on the OSC page and turned its readout from OFF to ON, in a patch they
+    // had not asked to change. A load may add its own source; it may not reach
+    // over and switch on somebody else's module.
     //
     // The level written is the engine's own default rather than a number chosen
     // here, so this cannot drift from what a fresh sample oscillator sounds
@@ -2611,12 +2619,9 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
         setControlValue ("sample_level", vital::Parameters::getDetails ("sample_level").default_value);
     // 0 is Filter 1, which is where a default routing sends a source; the
     // constant lives in vital's own header so it is not spelled as a literal.
+    // Writing it is all a load does about routing - and with Filter 1 off, the
+    // engine folds the clip into the raw output, so this cannot make it silent.
     setControlValue ("sample_destination", (float) vital::constants::kFilter1);
-    // Opened last and unconditionally: with the filter on, the clip is shaped
-    // by it (and its cutoff, 60 semitones by default, passes it); with the
-    // filter off, producers_module folds the sample into the raw output, so
-    // either way the clip is heard instead of vanishing.
-    setControlValue ("filter_1_on", 1.0f);
 
     lastImportOk = true;
     //  Which zone took the clip, but only when there is more than one to be

@@ -5340,8 +5340,9 @@ private:
         b["seconds"] = seconds;
         if (r.note.isNotEmpty())
             b["detail"] = r.note.toStdString();
-        b["note"] = "the sample oscillator now holds this clip; sample_on, sample_level, "
-                    "sample_destination and filter_1_on were set so it can be heard";
+        b["note"] = "the sample oscillator now holds this clip; sample_on, sample_level "
+                    "and sample_destination were set so it can be heard (Filter 1 is "
+                    "left as the patch had it)";
         return b;
     }
 

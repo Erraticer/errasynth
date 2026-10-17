@@ -211,8 +211,10 @@ juce::String ControlServer::handleGenerate (const Json& request, const Json& env
         if (r.note.isNotEmpty())
             b["detail"] = r.note.toStdString();
         b["landed_in"] = "sample";
-        b["note"] = "loaded into the sample oscillator; sample_on, sample_level, "
-                    "sample_destination and filter_1_on were set so it is audible";
+        b["note"] = "loaded into the sample oscillator; sample_on, sample_level and "
+                    "sample_destination were set so it is audible (Filter 1 is left "
+                    "as the patch had it - a closed filter folds the sample into "
+                    "the raw output rather than muting it)";
         return reply (b, envelope);
     }
 
