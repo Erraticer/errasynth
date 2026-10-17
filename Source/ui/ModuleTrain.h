@@ -1155,11 +1155,28 @@ namespace osui
                 };
                 if (auto* s = onSwitch())
                     nameBar_->setModuleOn (engineRawValue (proc_, s->paramName()) >= 0.5f);
+
+                // pitch / pan / level become readout bars on the name row's
+                // stripe (see kCompactH and buildCompactRow).
+                buildCompactRow();
             }
 
             selectedGroup_ = firstNonEmptyGroup();
             refreshChips();
             syncTabState();
+        }
+
+        //  The four parameters of an oscillator's first row, as readout bars on
+        //  the name row's stripe. Serum's own labels for the first two - OCT and
+        //  SEM are what an oscillator's pitch is called there, and 60px of bar
+        //  fits three letters and a value, not "TRANSPOSE".
+        void buildCompactRow()
+        {
+            static const char* labels[] = { "OCT", "SEM", "PAN", "LVL" };
+            for (size_t i = 0; i < primary_.cells.size() && i < 4; ++i)
+                if (auto* knob = dynamic_cast<KnobCell*> (primary_.cells[i].comp))
+                    knob->setReadoutBar (true, labels[i]);
+            compactRow_ = true;
         }
 
         void syncFromEngine()
@@ -1327,6 +1344,25 @@ namespace osui
             // The reserve is unconditional, so a column with a single group
             // (no strip) still lines its picture up with its neighbours.
             r.removeFromTop (kTrainHeaderH);
+
+            //  The pitch line, Serum's way: right under the name, above the
+            //  picture. It used to be the 49px dial row at the very bottom -
+            //  the row that hung off the page edge on this column - so moving
+            //  it up here is what gives the picture its height back AND removes
+            //  the clipping, in one move.
+            //
+            //  Reserved on EVERY column, filled on the oscillators only. The
+            //  filter keeps no readout bars - its five dials want the travel a
+            //  bar cannot give - but if it skipped the stripe its picture would
+            //  start 28px higher and every row under it would sit 28px off the
+            //  grid the four columns are supposed to share. Same rule the group
+            //  strip and the name row already follow.
+            {
+                auto compact = r.removeFromTop (kCompactH);
+                if (compactRow_ && ! primary_.cells.empty())
+                    layoutRow (primary_, compact, kCompactH, (int) primary_.cells.size());
+                r.removeFromTop (kTrainGap);
+            }
 
             // The picture is placed first, from the top, at a capped height.
             //
@@ -1545,15 +1581,14 @@ namespace osui
             // settled at the top of this function: they are the same stack the
             // picture's cap is computed from, so they have to be asked for
             // before it is placed.
+            //  No primary row down here any more: it is the compact stripe under
+            //  the name (see the top of this function). What is left at the
+            //  bottom is the selected group's dial row and nothing else, which is
+            //  also why this column no longer hangs off the page edge.
             if (secondaryRows > 0)
                 r.removeFromTop (kTrainGap);
             auto secondary = r.removeFromTop (secondaryRows * kTrainSecondaryH);
 
-            if (! primary_.cells.empty())
-                r.removeFromTop (kTrainGap);
-            auto primary = r.removeFromTop (kTrainPrimaryH);
-
-            layoutRow (primary_, primary, kTrainPrimaryH);
             if (secondaryRows > 0)
                 layoutRow (group, secondary, kTrainSecondaryH, wantedColumns);
 
@@ -1564,20 +1599,13 @@ namespace osui
             // so the same bracket goes around them - measured here, after the
             // row has been laid out, because only then are the two rectangles
             // real. Read by paint(); nothing else depends on it.
+            //  The PITCH bracket is gone. It existed because TRANSPOSE and TUNE
+            //  sat in a dial row with no other sign of belonging together; on the
+            //  compact stripe the two bars are the first two of four and are
+            //  labelled OCT and SEM, which is Serum's own reading of the same
+            //  pair. pitchGroup_ stays as an empty rectangle because paint() asks
+            //  it whether there is anything to draw.
             pitchGroup_ = {};
-            const bool bracketed = primary_.cells.size() >= 2 && spec_.title.startsWith ("OSC");
-            for (auto& c : primary_.cells)
-                if (auto* knob = dynamic_cast<KnobCell*> (c.comp))
-                    knob->setCaptionHidden (false);
-
-            if (bracketed)
-            {
-                pitchGroup_ = primary_.cells[0].comp->getBounds()
-                                  .getUnion (primary_.cells[1].comp->getBounds());
-                for (int i = 0; i < 2; ++i)
-                    if (auto* knob = dynamic_cast<KnobCell*> (primary_.cells[(size_t) i].comp))
-                        knob->setBracketedCaption (kBracketCaption);
-            }
 
             // Only the selected group's cells are on screen. Every group was
             // built with its own cells, and laying out one group does not move
@@ -2506,6 +2534,11 @@ namespace osui
         // not picture furniture - see the constructor. Null on every column
         // without an oscillator picture.
         std::unique_ptr<WaveFrameBar> frameBar_;
+
+        //  True once this column's first row became readout bars (see
+        //  buildCompactRow). The stripe is reserved either way; this is what
+        //  decides whether anything is drawn in it.
+        bool compactRow_ = false;
         // Non-owning: view_ owns the view. Only set when that view is a WaveView,
         // which is the same test the bar's existence is keyed off.
         WaveView* waveView_ = nullptr;
@@ -2588,6 +2621,11 @@ namespace osui
         // about 2px of band at 23 and has 17 at 38, which is the measurement
         // that says this change bought a gesture and not just a bigger circle.
         static constexpr int kTrainPrimaryH = 49;
+        //  The oscillator's pitch/pan/level line, Serum's way: four readout bars
+        //  on one 24px stripe under the name row, instead of a 49px dial row at
+        //  the bottom. 24 is what a 9pt label over an 11pt value needs with the
+        //  bar's own 3px padding; the two knob rows this replaces cost 102.
+        static constexpr int kCompactH = 24;
         static constexpr int kTrainSecondaryH = 49;
         // What kTrainSecondaryH measured when kPictureMaxH was set. The picture
         // gives back the difference, on the columns that carry the row - see
@@ -2750,7 +2788,12 @@ namespace osui
         // in half; that cut is pre-existing at the page's bottom edge and this
         // change does not get to make it worse for a wave that has already
         // gained 30px from the bar alone.
-        static constexpr int kPictureMaxH = 131;
+        // 131 -> 156: the first of the two dial rows left this column and became
+        // a 24px readout stripe under the name (kCompactH). The budget is fixed:
+        // the column is the page's 311 minus resized()'s 2px inset = 309, and
+        // 30 (name) + 24 + 4 (stripe) + 16 (strip band) + 4 + 22 (group) + 4 +
+        // 49 (the one dial row left) = 153, so the picture can have 156.
+        static constexpr int kPictureMaxH = 156;
 
         // Space around and between the group pills. Without it the row read as
         // one continuous bar rather than as separate buttons.
