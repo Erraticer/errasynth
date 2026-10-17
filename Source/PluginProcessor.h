@@ -694,6 +694,16 @@ public:
         //  has just walked the file - and the whole result is cached for 5 s.
         juce::int64  size       = 0;   // bytes; 0 when the file vanished mid-scan
         juce::int64  modifiedMs = 0;   // milliseconds since the epoch, 0 if unknown
+
+        //  Author and description, for the formats that carry them.  Unlike size
+        //  and date these are inside the file, so the scan has to open it - but
+        //  only for two of the four formats: .SerumPreset keeps a JSON header in
+        //  front of its body and .vital / .errasynth are plain JSON, while .fxp
+        //  has no metadata block at all.  That is 7170 of the 7916 entries on
+        //  this machine, so the browser's author column is mostly empty by
+        //  nature of the libraries, not by a gap in the scan.
+        juce::String author;           // "Electric Himalaya"; empty when absent
+        juce::String description;      // usually the vendor's URL; empty when absent
     };
 
     // The roots, in menu order, the synth's own first and always.  A root whose
