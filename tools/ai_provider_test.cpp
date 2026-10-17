@@ -1779,6 +1779,63 @@ static void testToolArgHelpers()
         "destinations: and the cap is the caller's");
 }
 
+// A tool reply larger than the model's context is shortened by structure. The
+// byte cut this replaces kept the first N characters, so which keys survived
+// was decided by their names: a preset listing sorts `roots` and `total` last,
+// lost both, and arrived as a string that no longer parsed as JSON.
+static void testToolResultClipping()
+{
+    // Under budget: handed back untouched.
+    {
+        Json small;
+        small["roots"] = Json::array ({ "ErraSynth", "Serum", "Vital" });
+        small["total"] = 3757;
+        eq (osai::clipToolResult (small, 4096), small.dump(),
+            "clip: a reply that fits is passed through unchanged");
+    }
+
+    // Over budget: still valid JSON, every scalar key kept, the array cut.
+    {
+        Json big;
+        big["roots"] = Json::array ({ "ErraSynth", "Serum", "Vital" });
+        big["total"] = 3757;
+        big["files"] = Json::array();
+
+        for (int i = 0; i < 400; ++i)
+            big["files"].push_back (std::string ("Factory/Bass/patch-number-")
+                                    + std::to_string (i) + ".SerumPreset");
+
+        const std::string out = osai::clipToolResult (big, 4000);
+
+        ok (out.size() <= 4000, "clip: the reply fits the budget it was given");
+
+        Json back;
+        bool parsed = true;
+        try { back = Json::parse (out); }
+        catch (const std::exception&) { parsed = false; }
+
+        ok (parsed, "clip: what the model receives is still valid JSON");
+        ok (parsed && back.count ("roots") != 0 && back["roots"].size() == 3,
+            "clip: the keys that sort last survive whole");
+        ok (parsed && back.value ("total", 0) == 3757,
+            "clip: the totals survive, so the model knows what it is not shown");
+        ok (parsed && back["files"].is_array() && back["files"].size() < 400,
+            "clip: it is the array that gets shortened");
+        ok (parsed && back.value ("truncated", false) == true,
+            "clip: the cut is marked, so a short list is not read as complete");
+    }
+
+    // A reply with no structure to give up keeps the byte cut.
+    {
+        Json arr = Json::array();
+        for (int i = 0; i < 4000; ++i)
+            arr.push_back (i);
+
+        ok (osai::clipToolResult (arr, 500).size() <= 500 + 16,
+            "clip: a reply that is not an object falls back to a byte cut");
+    }
+}
+
 // The two note tools. Same reason load_skill is checked here: the schemas are
 // JSON, so asserting them needs no plugin, no socket and no key.
 static void testNoteTools()
@@ -2077,6 +2134,7 @@ int main()
     testSkillReplies();
     testLoadSkillWiring();
     testToolArgHelpers();
+    testToolResultClipping();
     testNoteTools();
     testNotesFile();
     testShippedDocuments();

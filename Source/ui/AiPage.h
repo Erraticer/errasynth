@@ -4662,9 +4662,14 @@ private:
                           (int) std::lround (juce::Time::getMillisecondCounterHiRes() - startedAt),
                           failed, juce::String (result.dump()));
 
-            std::string content = result.dump();
-            if (content.size() > (size_t) kMaxToolChars)
-                content = content.substr (0, (size_t) kMaxToolChars) + "...(truncated)";
+            // Clipped by structure rather than by bytes. The byte cut this
+            // replaced took the first 16000 characters and appended
+            // "...(truncated)", which left the model holding invalid JSON and
+            // kept whichever keys sorted first - a preset listing lost `roots`
+            // and `total`, the two things that say what it was not being shown.
+            // osai::clipToolResult cuts the arrays instead and marks the cut.
+            const std::string content
+                = osai::clipToolResult (result, (size_t) kMaxToolChars);
             appendConvo (Json { { "role", "tool" },
                                 { "tool_call_id", id },
                                 { "content", content } });
@@ -4981,12 +4986,16 @@ private:
         }
         else if (name == "preset_list")
         {
-            // Bounded on purpose.  The library is four roots now (~7900 presets),
-            // and this result goes straight into the model's context - a bare
-            // call used to be 741 names and would be about half a megabyte.  The
-            // reply carries each root and its count either way, so the model can
-            // still see what it is not being shown and ask for a library by name.
-            req = { { "cmd", "preset" }, { "action", "list" }, { "limit", 200 } };
+            // Bounded on purpose, and bounded twice.  The library is four roots
+            // (~7900 presets), of which three are visible, and this result goes
+            // straight into the model's context - a bare call used to answer
+            // with 741 names and would now answer with thousands.  So: a page of
+            // 100, and osai::clipToolResult behind it for the case where a
+            // hundred long names still do not fit.  Either way the reply carries
+            // each root and its count, the total and the offset it was read at,
+            // so the model can always see what it is not being shown and ask for
+            // the rest - by library, or by offset.
+            req = { { "cmd", "preset" }, { "action", "list" }, { "limit", 100 } };
             if (opt ("library"))
                 req["library"] = args["library"].get<std::string>();
             if (opt ("offset"))
