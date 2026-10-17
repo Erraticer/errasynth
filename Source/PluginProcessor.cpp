@@ -2918,7 +2918,14 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
             // before a host appeared, because a plugin cannot move a host's
             // transport and pretending otherwise would fight it every block.
             locatePpq_.store (-1.0, std::memory_order_relaxed);
-            ppq0 = lastSecondsTime * bpm / 60.0;
+
+            // The host's own number, not lastSecondsTime * bpm / 60. The two
+            // agree while the transport rolls, but lastSecondsTime is the
+            // engine's clock and keeps free-running when the host stops - which
+            // put the pattern a whole silence further along and showed up as a
+            // playhead that swept by itself in a stopped project. A stopped host
+            // still reports where its playhead sits, so a scrub is followed too.
+            ppq0 = uiPpq_.load (std::memory_order_relaxed);
         }
         else
         {

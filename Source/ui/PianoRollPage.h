@@ -1944,12 +1944,19 @@ namespace osui
         }
 
         // The playhead, over everything. Dim while the transport is not rolling:
-        // a locate has to be visible when stopped, or clicking the ruler looks
-        // like nothing happened - and the line that stays put is also the only
-        // answer to "where did that click put it".
+        // that is the only answer to "where did that click put it", and it is
+        // what the standalone's locate leaves behind.
+        //
+        // With a host, though, a stopped playhead is not drawn at all: its
+        // position is the host's, the host already shows it in its own timeline,
+        // and a line here that nobody moved reads as a ghost. (It really was
+        // one: the position used to come from the engine's free-running clock,
+        // so the line swept across a stopped project.)
         {
             const bool rolling = proc_.transportPlaying();
-            if (rolling || proc_.sequencerPpq() > 0.0)
+            const bool ourOwnClock = ! proc_.hostClockAvailable();
+
+            if (rolling || ourOwnClock)
             {
                 g.setColour (kDanger.withAlpha (rolling ? 0.85f : 0.35f));
                 g.fillRect (playheadX(), 0, rolling ? 2 : 1, getHeight());
