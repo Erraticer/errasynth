@@ -444,6 +444,18 @@ namespace osui
             rollKeyLabels_ = v; save();
         }
 
+        //  Pixels per semitone in the roll's grid. 0 means "never dragged", and
+        //  the page falls back to its own default - so a session that has not
+        //  touched the grip keeps following the default if that ever changes.
+        int rollRowHeight() const { return rollRowHeight_; }
+
+        void setRollRowHeight (int v)
+        {
+            v = juce::jlimit (0, 64, v);
+            if (v == rollRowHeight_) return;
+            rollRowHeight_ = v; save();
+        }
+
         // ---- the tick model's settings ---------------------------------------
         //  The snap is an index into the page's divisor table rather than the
         //  tick value itself, for the same reason the flags are bits: the sheet
@@ -625,6 +637,8 @@ namespace osui
                 rollContrast_ = juce::jlimit (0, 2, (int) obj->getProperty ("rollContrast"));
             if (obj->hasProperty ("rollKeyLabels"))
                 rollKeyLabels_ = juce::jlimit (0, 3, (int) obj->getProperty ("rollKeyLabels"));
+            if (obj->hasProperty ("rollRowHeight"))
+                rollRowHeight_ = juce::jlimit (0, 64, (int) obj->getProperty ("rollRowHeight"));
 
             if (obj->hasProperty ("rollSnap"))
                 rollSnap_ = juce::jlimit (0, 5, (int) obj->getProperty ("rollSnap"));
@@ -684,6 +698,7 @@ namespace osui
             obj->setProperty ("rollFlags", rollFlags_);
             obj->setProperty ("rollContrast", rollContrast_);
             obj->setProperty ("rollKeyLabels", rollKeyLabels_);
+            obj->setProperty ("rollRowHeight", rollRowHeight_);
             obj->setProperty ("rollSnap", rollSnap_);
             obj->setProperty ("rollScaleRoot", rollScaleRoot_);
             obj->setProperty ("rollScaleType", rollScaleType_);
@@ -742,5 +757,6 @@ namespace osui
         int rollFlags_ = 0x3f;
         int rollContrast_ = 1;
         int rollKeyLabels_ = 1;
+        int rollRowHeight_ = 0;        // 0 = the page's own default (see kRowH)
     };
 }

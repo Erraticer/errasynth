@@ -102,6 +102,7 @@ namespace osui
         static constexpr int kBarH   = 40;
         static constexpr int kRulerH = 20;   // the bar/beat strip above the grid
         static constexpr int kChipW  = 64;
+        static constexpr int kGripW  = 12;   // the row-height grip at the right edge
         static constexpr int kLowestPitch = 0;
         static constexpr int kHighestPitch = 127;
 
@@ -555,6 +556,50 @@ namespace osui
             roll::Glyph glyph_ = roll::Glyph::none;
         };
 
+        // ---- the row-height grip ---------------------------------------------
+        //  Drag it up or down and the rows get shorter or taller - the vertical
+        //  zoom, given a place where it can be seen instead of a modifier on the
+        //  wheel. It sits at the page's right edge, immediately outside the
+        //  viewport's own scrollbar, because a vertical drag *on* the scrollbar
+        //  is already "scroll" and one gesture cannot be two things.
+        class RowGrip : public juce::Component,
+                        public juce::SettableTooltipClient
+        {
+        public:
+            explicit RowGrip (PianoRollPage& owner) : owner_ (owner)
+            {
+                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+                setTooltip ("Drag up or down to change the row height");
+            }
+
+            void paint (juce::Graphics&) override;
+
+            void mouseDown (const juce::MouseEvent&) override
+            {
+                startRowH_ = owner_.grid_->rowHeight();
+            }
+
+            void mouseDrag (const juce::MouseEvent& e) override
+            {
+                // Four pixels of hand per pixel of row height: a semitone is 14
+                // by default and the range is 8..40, so a full sweep is about
+                // 130px - short enough to aim, long enough not to be twitchy.
+                owner_.dragRowHeight (startRowH_ + e.getDistanceFromDragStartY() / 4);
+            }
+
+            void mouseUp (const juce::MouseEvent&) override { owner_.commitRowHeight(); }
+
+            void mouseEnter (const juce::MouseEvent&) override { hover_ = true;  repaint(); }
+            void mouseExit  (const juce::MouseEvent&) override { hover_ = false; repaint(); }
+
+        private:
+            PianoRollPage& owner_;
+            int  startRowH_ = kRowH;
+            bool hover_ = false;
+
+            JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RowGrip)
+        };
+
         // ---- the settings sheet ---------------------------------------------
         //  FL keeps the piano roll's display switches in the roll's own menu,
         //  and that shape is the reason: a dozen of them would either triple the
@@ -712,7 +757,12 @@ namespace osui
         void rulerScrolled();                  // the viewport moved - keep them together
         void refreshRuler();                   // metrics changed - re-tell the ruler
         void zoomCellWidth (int direction, int anchorX);
-        void zoomRowHeight (int direction, int anchorY);
+        // The row height has no wheel step any more: the grip at the right edge
+        // drags it to a position, so this takes the target rather than a step.
+        // It keeps the pitch under `anchorY` (grid coordinates) where it is.
+        void setRowHeightAnchored (int h, int anchorY);
+        void dragRowHeight (int h);            // from the grip, anchored at the top
+        void commitRowHeight();                // remember it once the drag ends
         void openInspectorFor (const errasynth::NoteId& id);
         void closeInspector();
         void syncInspector();                  // re-read the note the box is on
@@ -772,6 +822,7 @@ namespace osui
         std::unique_ptr<Grid> grid_;
         roll::Ruler    ruler_;
         MidiChip chip_;
+        RowGrip  rowGrip_ { *this };
         SettingsSheet sheet_;
         Dismisser     dismisser_;
         DropMenu      drop_;
@@ -848,6 +899,11 @@ namespace osui
         viewport_.setViewedComponent (grid_.get(), false);
         addAndMakeVisible (viewport_);
         addAndMakeVisible (ruler_);
+        addAndMakeVisible (rowGrip_);
+
+        // The row height the grip last left behind, or 0 for the default - the
+        // same "0 means unset" that applyCellWidth() reads.
+        manualRowH_ = UiSettings::get().rollRowHeight();
 
         // The ruler is the playhead's control: click it and the pattern starts
         // from there. It reports a tick; whether anything comes of it is the
@@ -990,6 +1046,10 @@ namespace osui
         r.removeFromTop (osui::metrics::kGapRow);
         ruler_.setBounds (r.removeFromTop (kRulerH));
         r.removeFromTop (2);
+
+        // The grip takes the rightmost sliver, so the viewport's own scrollbar
+        // sits just inside it and the two never have to share a gesture.
+        rowGrip_.setBounds (r.removeFromRight (kGripW));
         viewport_.setBounds (r);
         applyCellWidth();
 
@@ -1149,6 +1209,23 @@ namespace osui
         refreshRuler();
     }
 
+    inline void PianoRollPage::RowGrip::paint (juce::Graphics& g)
+    {
+        const auto r = getLocalBounds();
+
+        // A hairline on the boundary and a short stack of ticks in the middle:
+        // enough to read as "this edge does something", not so much that it
+        // becomes a second scrollbar sitting next to the real one.
+        g.setColour (kBody.withAlpha (hover_ ? 0.45f : 0.22f));
+        g.fillRect (r.getX(), 0, 1, r.getHeight());
+
+        const int cx = r.getCentreX();
+        const int cy = r.getCentreY();
+        g.setColour (kOffText.withAlpha (hover_ ? 0.85f : 0.45f));
+        for (int i = -2; i <= 2; ++i)
+            g.fillRect (cx - 3, cy + i * 4 - 1, 7, 1);
+    }
+
     inline void PianoRollPage::rulerScrolled()
     {
         refreshRuler();
@@ -1185,17 +1262,33 @@ namespace osui
         viewport_.setViewPosition (juce::jmax (0, view.x + (newX - anchorX)), view.y);
     }
 
-    inline void PianoRollPage::zoomRowHeight (int direction, int anchorY)
+    inline void PianoRollPage::setRowHeightAnchored (int h, int anchorY)
     {
         const int pitch = kHighestPitch - anchorY / juce::jmax (1, grid_->rowHeight());
 
-        manualRowH_ = juce::jlimit (kMinRowH, kMaxRowH, grid_->rowHeight() + direction * 2);
+        manualRowH_ = juce::jlimit (kMinRowH, kMaxRowH, h);
         grid_->setRowHeight (manualRowH_);
         refreshRuler();
 
         const int newY = (kHighestPitch - pitch) * manualRowH_;
         const juce::Point<int> view = viewport_.getViewPosition();
         viewport_.setViewPosition (view.x, juce::jmax (0, view.y + (newY - anchorY)));
+    }
+
+    inline void PianoRollPage::dragRowHeight (int h)
+    {
+        // Anchored on the top visible row: the row the eye is reading stays put
+        // while everything under it stretches. Anchoring anywhere else makes the
+        // content slide away from the pointer mid-drag, which is the whole
+        // difference between a zoom that feels solid and one that fights back.
+        setRowHeightAnchored (h, viewport_.getViewPosition().y);
+    }
+
+    inline void PianoRollPage::commitRowHeight()
+    {
+        // Written once, on the way out of the gesture: save() touches a file, and
+        // a drag reports every frame.
+        UiSettings::get().setRollRowHeight (manualRowH_);
     }
 
     // The note inspector. Anchored on the note, clamped to the page, and pushed
@@ -2625,16 +2718,16 @@ namespace osui
             }
         }
 
-        // Ctrl zooms - the step width, or the row height when Shift is held
-        // too. The zoom is anchored on the pointer, which is the whole reason
-        // the page needs the grid's tick maths rather than doing its own.
+        // Ctrl zooms the step width, anchored on the pointer - which is the
+        // whole reason the page needs the grid's tick maths rather than doing
+        // its own.
+        //
+        // The row height used to be Ctrl+Shift here too. It is the grip at the
+        // right edge now: a modifier on a wheel is a thing somebody has to tell
+        // you about, and nobody had.
         if (e.mods.isCtrlDown())
         {
-            const int d = wheel.deltaY > 0.0f ? 1 : -1;
-            if (e.mods.isShiftDown())
-                owner_.zoomRowHeight (d, e.y);
-            else
-                owner_.zoomCellWidth (d, e.x);
+            owner_.zoomCellWidth (wheel.deltaY > 0.0f ? 1 : -1, e.x);
             return;
         }
 
