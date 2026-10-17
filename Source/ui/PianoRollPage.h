@@ -644,9 +644,20 @@ namespace osui
             void mouseDown (const juce::MouseEvent& e) override
             {
                 grab_  = hit (e.getPosition());
-                startW_ = owner_.grid_->cellWidth();
-                startH_ = owner_.grid_->rowHeight();
                 startView_ = owner_.viewport_.getViewPosition();
+
+                // The window's two ends as fractions of the whole content: the
+                // units this bar thinks in, and the two numbers a zoom has to keep
+                // one of fixed.
+                {
+                    const int full = juce::jmax (1, vertical_ ? owner_.grid_->getHeight()
+                                                              : owner_.grid_->getWidth());
+                    const int pos  = vertical_ ? startView_.y : startView_.x;
+                    const int vis  = vertical_ ? owner_.viewport_.getViewHeight()
+                                               : owner_.viewport_.getViewWidth();
+                    startLowF_  = (double) pos / (double) full;
+                    startHighF_ = juce::jmin (1.0, (double) (pos + vis) / (double) full);
+                }
 
                 if (grab_ == Grab::Track)
                 {
@@ -666,41 +677,11 @@ namespace osui
             {
                 if (grab_ == Grab::Low || grab_ == Grab::High)
                 {
-                    // Two pixels of hand per pixel of step width (range 8..96) and
-                    // four per pixel of row height (range 8..40): the ranges differ
-                    // by a factor of three, so one sensitivity for both would leave
-                    // one of them twitchy and the other endless.
-                    if (vertical_)
-                    {
-                        owner_.dragRowHeight (startH_ + e.getDistanceFromDragStartY() / 4);
-                    }
-                    else
-                    {
-                        // Anchored on the step under the pointer, in the grid's own
-                        // coordinates: the bar hangs off the page, the grid scrolls
-                        // inside a viewport, and the two origins differ by the
-                        // scroll position.
-                        const int gridX = (getX() + e.x - owner_.viewport_.getX())
-                                        + owner_.viewport_.getViewPosition().x;
-                        owner_.setCellWidthAnchored (startW_ + e.getDistanceFromDragStartX() / 2, gridX);
-                    }
+                    zoomToPointer (e);
                 }
                 else if (grab_ == Grab::Thumb)
                 {
-                    juce::Rectangle<int> track, thumb;
-                    geometry (track, thumb);
-                    const int span = vertical_ ? track.getHeight() : track.getWidth();
-                    const int full = vertical_ ? owner_.grid_->getHeight() : owner_.grid_->getWidth();
-                    const int vis  = vertical_ ? owner_.viewport_.getViewHeight()
-                                               : owner_.viewport_.getViewWidth();
-                    const int ratio = juce::jmax (1, full - vis) / juce::jmax (1, span - (vertical_ ? thumb.getHeight() : thumb.getWidth()));
-
-                    if (vertical_)
-                        owner_.viewport_.setViewPosition (startView_.x,
-                                                          startView_.y + e.getDistanceFromDragStartY() * ratio);
-                    else
-                        owner_.viewport_.setViewPosition (startView_.x + e.getDistanceFromDragStartX() * ratio,
-                                                          startView_.y);
+                    scrollByPointer (e);
                 }
             }
 
@@ -804,11 +785,104 @@ namespace osui
                     owner_.viewport_.setViewPosition (target, startView_.y);
             }
 
+            //  One pixel of bar is one pixel of the pattern: the end of the thumb
+            //  goes exactly where the pointer is put, and the scale follows from
+            //  the window that leaves behind. A rate mapping - two pixels of hand
+            //  per pixel of step - is what made the first version feel detached
+            //  from the hand.
+            void zoomToPointer (const juce::MouseEvent& e)
+            {
+                juce::Rectangle<int> track, thumb;
+                geometry (track, thumb);
+
+                const int span = juce::jmax (1, vertical_ ? track.getHeight() : track.getWidth());
+                const int p    = (vertical_ ? e.y - track.getY() : e.x - track.getX());
+                const double f = juce::jlimit (0.0, 1.0, (double) p / (double) span);
+
+                // The other end stays put: dragging the right end pulls the right
+                // end, not the whole window.
+                const double kMinVisF = 0.05;
+                double low  = startLowF_;
+                double high = startHighF_;
+
+                if (grab_ == Grab::High)
+                    high = juce::jmin (1.0, juce::jmax (low + kMinVisF, f));
+                else
+                    low  = juce::jmax (0.0, juce::jmin (high - kMinVisF, f));
+
+                const double visF = juce::jmax (kMinVisF, high - low);
+
+                if (vertical_)
+                {
+                    // The pitch axis is measured in rows, so the visible fraction
+                    // says how many of them are on screen.
+                    const int rows = kHighestPitch - kLowestPitch + 1;
+                    const int visH = juce::jmax (1, owner_.viewport_.getViewHeight());
+                    const int newH = juce::jlimit (kMinRowH, kMaxRowH,
+                                                   juce::roundToInt ((double) visH / (visF * (double) rows)));
+
+                    owner_.manualRowH_ = newH;
+                    owner_.grid_->setRowHeight (newH);
+                    owner_.refreshRuler();
+
+                    const double realH = (double) rows * (double) newH;
+                    owner_.viewport_.setViewPosition (owner_.viewport_.getViewPosition().x,
+                                                      juce::roundToInt (low * realH));
+                }
+                else
+                {
+                    const int steps = juce::jmax (1, owner_.proc_.notePattern().clampedLength()
+                                                     / errasynth::NotePattern::kTicksPerStep);
+                    const int visW  = juce::jmax (1, owner_.viewport_.getViewWidth());
+
+                    // What the whole content has to measure for this fraction to be
+                    // the visible one, then the step width that produces it.
+                    const double wantW = (double) visW / visF;
+                    const int newW = juce::jlimit (kMinCellW, kMaxCellW,
+                                                   juce::roundToInt ((wantW - (double) kKeysW) / (double) steps));
+
+                    owner_.manualCellW_ = newW;
+                    owner_.grid_->setCellWidth (newW);
+                    owner_.refreshRuler();
+
+                    const double realW = (double) kKeysW + (double) steps * (double) newW;
+                    owner_.viewport_.setViewPosition (juce::jmax (0, juce::roundToInt (low * realW)),
+                                                      owner_.viewport_.getViewPosition().y);
+                }
+            }
+
+            //  The same 1:1 rule for the body: the thumb stays under the hand.
+            void scrollByPointer (const juce::MouseEvent& e)
+            {
+                juce::Rectangle<int> track, thumb;
+                geometry (track, thumb);
+
+                const int span = juce::jmax (1, vertical_ ? track.getHeight() : track.getWidth());
+                const double dF = (double) (vertical_ ? e.getDistanceFromDragStartY()
+                                                      : e.getDistanceFromDragStartX()) / (double) span;
+
+                const double visF = juce::jmax (0.05, startHighF_ - startLowF_);
+                const double low  = juce::jlimit (0.0, juce::jmax (0.0, 1.0 - visF), startLowF_ + dF);
+
+                if (vertical_)
+                {
+                    const int rows = kHighestPitch - kLowestPitch + 1;
+                    const double realH = (double) rows * (double) juce::jmax (1, owner_.grid_->rowHeight());
+                    owner_.viewport_.setViewPosition (owner_.viewport_.getViewPosition().x,
+                                                      juce::roundToInt (low * realH));
+                }
+                else
+                {
+                    const double realW = (double) juce::jmax (1, owner_.grid_->getWidth());
+                    owner_.viewport_.setViewPosition (juce::jmax (0, juce::roundToInt (low * realW)),
+                                                      owner_.viewport_.getViewPosition().y);
+                }
+            }
+
             PianoRollPage& owner_;
             const bool vertical_;
             Grab  grab_ = Grab::None;
-            int   startW_ = kMinCellW;
-            int   startH_ = kRowH;
+            double startLowF_ = 0.0, startHighF_ = 1.0;
             juce::Point<int> startView_;
             juce::Rectangle<int> lastTrack_, lastThumb_;
             bool  hover_ = false;
@@ -816,75 +890,41 @@ namespace osui
             JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RollBar)
         };
 
-        // ---- a zoom grip ------------------------------------------------------
-        //  Three of them, following FL's vocabulary: the bar along the top of the
-        //  note area drags the step width, the block at its right end drags both
-        //  axes at once, and the strip at the right edge drags the row height.
-        //
-        //  Each is *outside* the viewport's own scrollbar rather than on top of
-        //  it: a drag along a scrollbar is already "scroll", and one gesture
-        //  cannot be two things. The top two are overlays and take no layout
-        //  space at all - they straddle the line between the toolbar and the
-        //  ruler, which is exactly where FL puts its own bar.
-        enum class Axis { Width, Height, Both };
-
+        //  The corner block at the right end of the top bar. It is a plain
+        //  vertical handle now: the bar underneath it already owns the step
+        //  width, and two widgets changing the same number is one too many.
         class Grip : public juce::Component,
                      public juce::SettableTooltipClient
         {
         public:
-            Grip (PianoRollPage& owner, Axis axis)
-                : owner_ (owner), axis_ (axis)
+            explicit Grip (PianoRollPage& owner) : owner_ (owner)
             {
-                setMouseCursor (axis == Axis::Width  ? juce::MouseCursor::LeftRightResizeCursor
-                              : axis == Axis::Height ? juce::MouseCursor::UpDownResizeCursor
-                                                     : juce::MouseCursor::UpDownLeftRightResizeCursor);
-                setTooltip (axis == Axis::Width  ? "Drag left or right to change the step width"
-                          : axis == Axis::Height ? "Drag up or down to change the row height"
-                                                 : "Drag to change both at once");
+                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+                setTooltip ("Drag up or down to change the row height");
             }
 
             void paint (juce::Graphics&) override;
 
             void mouseDown (const juce::MouseEvent&) override
             {
-                startW_ = owner_.grid_->cellWidth();
                 startH_ = owner_.grid_->rowHeight();
             }
 
             void mouseDrag (const juce::MouseEvent& e) override
             {
-                //  Two pixels of hand per pixel of step width (range 8..96) and
-                //  four per pixel of row height (range 8..40): the ranges differ
-                //  by a factor of three, so one sensitivity for both would leave
-                //  one of them twitchy and the other endless.
-                if (axis_ != Axis::Height)
-                {
-                    //  Anchored on the step under the pointer, which needs the
-                    //  point in the grid's own coordinates: the grip hangs off the
-                    //  page, the grid scrolls inside a viewport, and the two
-                    //  origins differ by the scroll position.
-                    const int gridX = (getX() + e.x - owner_.viewport_.getX())
-                                    + owner_.viewport_.getViewPosition().x;
-                    owner_.setCellWidthAnchored (startW_ + e.getDistanceFromDragStartX() / 2, gridX);
-                }
-
-                if (axis_ != Axis::Width)
-                    owner_.dragRowHeight (startH_ + e.getDistanceFromDragStartY() / 4);
+                // One pixel of hand per pixel of row height, the way a splitter
+                // behaves: a rate here reads as the handle sliding away from the
+                // pointer, which is the complaint the bars just earned.
+                owner_.dragRowHeight (startH_ + e.getDistanceFromDragStartY());
             }
 
-            void mouseUp (const juce::MouseEvent&) override
-            {
-                if (axis_ != Axis::Height) owner_.commitCellWidth();
-                if (axis_ != Axis::Width)  owner_.commitRowHeight();
-            }
+            void mouseUp (const juce::MouseEvent&) override { owner_.commitRowHeight(); }
 
             void mouseEnter (const juce::MouseEvent&) override { hover_ = true;  repaint(); }
             void mouseExit  (const juce::MouseEvent&) override { hover_ = false; repaint(); }
 
         private:
             PianoRollPage& owner_;
-            const Axis axis_;
-            int  startW_ = kMinCellW;
             int  startH_ = kRowH;
             bool hover_ = false;
 
@@ -1054,9 +1094,6 @@ namespace osui
         void setRowHeightAnchored (int h, int anchorY);
         void dragRowHeight (int h);            // from the right grip, anchored at the top
         void commitRowHeight();                // remember it once the drag ends
-        // The same two for the step width, driven by the bar along the top and
-        // by the corner that drags both axes at once.
-        void setCellWidthAnchored (int w, int anchorX);
         void commitCellWidth();
         void openInspectorFor (const errasynth::NoteId& id);
         void closeInspector();
@@ -1125,7 +1162,7 @@ namespace osui
         //  at the top right still drags both axes at once.
         RollBar  rowBar_     { *this, true };
         RollBar  topBar_     { *this, false };
-        Grip     cornerGrip_ { *this, Axis::Both };
+        Grip     cornerGrip_ { *this };
         SettingsSheet sheet_;
         Dismisser     dismisser_;
         DropMenu      drop_;
@@ -1548,37 +1585,15 @@ namespace osui
     {
         const auto r = getLocalBounds();
 
-        // Hovering lights the whole strip, not just the mark: these are twelve
-        // pixels wide and sit at the edges of the window, and the only way to
-        // learn they are there is to have the pointer trip over them.
         if (hover_)
             g.fillAll (kAccentOsc.base.withAlpha (0.10f));
 
-        // A hairline on the boundary, so the edge still reads as an edge...
-        if (axis_ == Axis::Height)  g.setColour (kBody.withAlpha (0.30f));
-        else                        g.setColour (kBody.withAlpha (0.22f));
-        if (axis_ == Axis::Height)  g.fillRect (0, 0, 1, r.getHeight());
-        else                        g.fillRect (0, 0, r.getWidth(), 1);
+        g.setColour (kBody.withAlpha (0.22f));
+        g.fillRect (0, 0, r.getWidth(), 1);
 
-        // ...and a mark in the middle. A hairline plus a few 1px ticks was the
-        // first version and it could not be found at all, so the mark is a solid
-        // shape now: a pill for one axis, a cross for two.
-        const juce::Colour ink = hover_ ? kAccentOsc.base.withAlpha (0.90f)
-                                        : kOffText.withAlpha (0.45f);
-        g.setColour (ink);
-
-        if (axis_ == Axis::Height)
-            g.fillRoundedRectangle (juce::Rectangle<int> (6, 48).withCentre (r.getCentre()).toFloat(), 3.0f);
-        else if (axis_ == Axis::Width)
-            g.fillRoundedRectangle (juce::Rectangle<int> (48, 6).withCentre (r.getCentre()).toFloat(), 3.0f);
-        else
-        {
-            // Both: the two bars of the pill crossed, which is the same mark for
-            // "this one goes both ways" that a resize corner has everywhere else.
-            const auto c = r.getCentre();
-            g.fillRoundedRectangle (juce::Rectangle<int> (26, 6).withCentre (c).toFloat(), 3.0f);
-            g.fillRoundedRectangle (juce::Rectangle<int> (6, 16).withCentre (c).toFloat(), 3.0f);
-        }
+        g.setColour (hover_ ? kAccentOsc.base.withAlpha (0.90f)
+                            : kOffText.withAlpha (0.45f));
+        g.fillRoundedRectangle (juce::Rectangle<int> (8, 20).withCentre (r.getCentre()).toFloat(), 4.0f);
     }
 
     inline void PianoRollPage::rulerScrolled()
@@ -1646,22 +1661,6 @@ namespace osui
         // Written once, on the way out of the gesture: save() touches a file, and
         // a drag reports every frame.
         UiSettings::get().setRollRowHeight (manualRowH_);
-    }
-
-    inline void PianoRollPage::setCellWidthAnchored (int w, int anchorX)
-    {
-        const double tick = (double) (anchorX - kKeysW)
-                          * (double) errasynth::NotePattern::kTicksPerStep
-                          / (double) juce::jmax (1, grid_->cellWidth());
-
-        manualCellW_ = juce::jlimit (kMinCellW, kMaxCellW, w);
-        grid_->setCellWidth (manualCellW_);
-        refreshRuler();
-
-        const int newX = kKeysW + juce::roundToInt (tick * (double) manualCellW_
-                          / (double) errasynth::NotePattern::kTicksPerStep);
-        const juce::Point<int> view = viewport_.getViewPosition();
-        viewport_.setViewPosition (juce::jmax (0, view.x + (newX - anchorX)), view.y);
     }
 
     inline void PianoRollPage::commitCellWidth()
