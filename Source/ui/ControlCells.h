@@ -230,6 +230,19 @@ namespace osui
         void resized() override
         {
             auto r = getLocalBounds();
+
+            //  Compact: a readout bar, not a dial. Same parameter, same drag,
+            //  same modulation collar - only the drawing changes, and the label
+            //  moves from under the dial into the bar's own left half. See
+            //  setCompact for why the oscillator column wants a 24px cell.
+            if (compact_)
+            {
+                caption_.setVisible (false);
+                knob_.setBounds ({});       // nothing drawn, but still the value
+                return;                     // holder and the mouse listener
+            }
+
+            caption_.setVisible (true);
             caption_.setBounds (r.removeFromBottom (osui::metrics::kKnobLabel));
 
             // The one place a dial is told not to fill its cell - see
@@ -247,6 +260,51 @@ namespace osui
             // See moddrag::traceFit.
             moddrag::traceFit (caption_, juce::String (destination()));
         }
+
+        // ---- compact: the same parameter as a readout bar -------------------
+        //  Serum puts an oscillator's pitch parameters on one line under the
+        //  wavetable's name (OCT / SEM / FIN / CRS), and a 49px dial row cannot
+        //  express that. Here the cell draws a bar - label left, value right -
+        //  and the dial is never placed.
+        //
+        //  The parameter path is untouched: the same ControlKnob holds the
+        //  value, answers the drag and the modulation collar, and the poll still
+        //  writes it. Only geometry and drawing change, so a bar and a dial of
+        //  one parameter cannot disagree.
+        //
+        //  The drag is this cell's own, because the dial that used to receive it
+        //  is off screen: vertical, 140px for the whole range - the travel a
+        //  dial's own drag uses.
+        // ---- readout bar: the same parameter, drawn as a bar ----------------
+        //  Serum puts an oscillator's pitch parameters on one line under the
+        //  wavetable's name (OCT / SEM / FIN / CRS), and a 49px dial row cannot
+        //  express that. Here the cell draws a bar - label left, value right -
+        //  and the dial is never placed.
+        //
+        //  NOT called setCompact: ControlKnob already has a setCompact (a
+        //  smaller dial for a smaller cell) which this cell forwards, and two
+        //  overloads differing only by a defaulted string made every existing
+        //  setCompact(true) call ambiguous (ParamPanel.h:113 was the first).
+        //
+        //  The parameter path is untouched: the same ControlKnob holds the value,
+        //  answers the drag and the modulation collar, and the poll still writes
+        //  it. Only geometry and drawing change.
+        void setReadoutBar (bool on, juce::String label = {})
+        {
+            if (label.isNotEmpty())
+                compactLabel_ = std::move (label);
+
+            if (on != compact_)
+            {
+                compact_ = on;
+                setMouseCursor (on ? juce::MouseCursor::UpDownResizeCursor
+                                   : juce::MouseCursor::NormalCursor);
+                resized();
+            }
+            repaint();
+        }
+
+        bool isReadoutBar() const { return compact_; }
 
         // How much height the dial *leaves* the cell, per side. Zero everywhere
         // except the FX detail band, and it is there for a reason that only
@@ -401,6 +459,31 @@ namespace osui
                 updateReadoutBubble();
         }
 
+        void paint (juce::Graphics& g) override
+        {
+            if (! compact_)
+                return;
+
+            auto r = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (osui::kWidgetBg);
+            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (knob_.accent().withAlpha (isMouseOver() ? 0.60f : 0.34f));
+            g.drawRoundedRectangle (r, 3.0f, 1.0f);
+
+            auto inner = getLocalBounds().reduced (6, 0);
+            auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
+
+            g.setColour (osui::kBodyText.withAlpha (0.80f));
+            g.setFont (osui::labelFont (9.0f));
+            g.drawText (compactLabel_.isNotEmpty() ? compactLabel_ : caption_.getText(),
+                        labelPart, juce::Justification::centredLeft, false);
+
+            g.setColour (osui::kHeadingText);
+            g.setFont (osui::labelFont (11.0f));
+            g.drawText (knob_.readoutText(), inner,
+                        juce::Justification::centredRight, false);
+        }
+
         void paintOverChildren (juce::Graphics& g) override
         {
             // The anchor is the *base* position, not where the dial is this
@@ -465,6 +548,14 @@ namespace osui
             // not put the reading up.
             if (e.mods.isLeftButtonDown())
             {
+                //  A readout bar has no dial, so the vertical drag is this
+                //  cell's own: remember where it started and what the value was.
+                if (compact_)
+                {
+                    dragY_ = e.getPosition().y;
+                    dragV_ = knob_.getValue();
+                }
+
                 pressed_ = true;
 
                 // The hold is claimed here, before the first move, so a drag that
@@ -494,7 +585,34 @@ namespace osui
         //   matters most.
         void mouseEnter (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseEnter (e); }
         void mouseMove  (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseMove (e); }
-        void mouseDrag  (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseDrag (e); }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            //  The readout bar's own drag: vertical, 140px for the whole range -
+            //  the travel a dial's own drag uses, so the two feel alike.
+            if (compact_ && e.mods.isLeftButtonDown())
+            {
+                const double span = knob_.getMaximum() - knob_.getMinimum();
+                if (span > 0.0)
+                    knob_.setValue (juce::jlimit (knob_.getMinimum(), knob_.getMaximum(),
+                                                  dragV_ + (dragY_ - e.getPosition().y)
+                                                           / 140.0 * span),
+                                    juce::sendNotificationSync);
+            }
+
+            updateReadoutBubble();
+            juce::Component::mouseDrag (e);
+        }
+
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            if (compact_)
+            {
+                knob_.setValue (knob_.getDoubleClickReturnValue(),
+                                juce::sendNotificationSync);
+                return;
+            }
+            juce::Component::mouseDoubleClick (e);
+        }
 
         void mouseExit (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseExit (e); }
 
@@ -831,6 +949,18 @@ namespace osui
 
         ControlKnob knob_;
         juce::Label caption_;
+
+        //  Compact: the cell draws a readout bar instead of a dial (see
+        //  setCompact). dragY_/dragV_ are the press point of the vertical drag
+        //  this mode has to do itself, because the dial that used to do it is
+        //  not on screen.
+        bool compact_ = false;
+        int dragY_ = 0;
+        double dragV_ = 0.0;
+        //  What the bar calls this parameter. Serum's oscillator says OCT and
+        //  SEM where the engine says transpose and tune, and a 60px bar has room
+        //  for the shorter word only.
+        juce::String compactLabel_;
         std::vector<Pending> pending_;
         int collarHover_ = -1;       // the band a press would take hold of
 
