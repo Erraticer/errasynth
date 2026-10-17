@@ -572,11 +572,11 @@ namespace osui
                         public juce::SettableTooltipClient
         {
         public:
-            RollBar (PianoRollPage& owner, bool vertical)
-                : owner_ (owner), vertical_ (vertical)
+            RollBar (PianoRollPage& owner, bool vertical, bool zoomable)
+                : owner_ (owner), vertical_ (vertical), zoomable_ (zoomable)
             {
-                setTooltip (vertical ? "Drag to scroll, drag an end to change the row height"
-                                     : "Drag to scroll, drag an end to change the step width");
+                setTooltip (vertical_ ? "Drag to scroll"
+                                      : "Drag to scroll, drag an end to change the step width");
             }
 
             void paint (juce::Graphics& g) override
@@ -591,17 +591,23 @@ namespace osui
                 g.fillRoundedRectangle (thumb.toFloat(), 3.0f);
 
                 // A short darker mark at each end, so the bar itself says "you can
-                // pull me from the ends" - no second widget, no legend.
-                g.setColour (kFieldBgDeep.withAlpha (0.55f));
-                if (vertical_)
+                // pull me from the ends" - no second widget, no legend. The
+                // vertical bar has no ends to pull (the corner block owns the row
+                // height), so it does not draw them and does not show a resize
+                // cursor there either.
+                if (zoomable_)
                 {
-                    g.fillRect (thumb.getX() + 3, thumb.getY() + 2, juce::jmax (1, thumb.getWidth() - 6), 1);
-                    g.fillRect (thumb.getX() + 3, thumb.getBottom() - 3, juce::jmax (1, thumb.getWidth() - 6), 1);
-                }
-                else
-                {
-                    g.fillRect (thumb.getX() + 2, thumb.getY() + 3, 1, juce::jmax (1, thumb.getHeight() - 6));
-                    g.fillRect (thumb.getRight() - 3, thumb.getY() + 3, 1, juce::jmax (1, thumb.getHeight() - 6));
+                    g.setColour (kFieldBgDeep.withAlpha (0.55f));
+                    if (vertical_)
+                    {
+                        g.fillRect (thumb.getX() + 3, thumb.getY() + 2, juce::jmax (1, thumb.getWidth() - 6), 1);
+                        g.fillRect (thumb.getX() + 3, thumb.getBottom() - 3, juce::jmax (1, thumb.getWidth() - 6), 1);
+                    }
+                    else
+                    {
+                        g.fillRect (thumb.getX() + 2, thumb.getY() + 3, 1, juce::jmax (1, thumb.getHeight() - 6));
+                        g.fillRect (thumb.getRight() - 3, thumb.getY() + 3, 1, juce::jmax (1, thumb.getHeight() - 6));
+                    }
                 }
             }
 
@@ -711,7 +717,12 @@ namespace osui
 
             void geometry (juce::Rectangle<int>& track, juce::Rectangle<int>& thumb) const
             {
-                track = getLocalBounds().reduced (2);
+                // No inset. The thumb fills the bar's whole thickness: with two
+                // pixels of track showing above and below it, the thumb reads as a
+                // small bar sitting inside a bigger one - which is exactly how it
+                // was reported. The empty part of the track is still drawn, so the
+                // scroll position is still visible.
+                track = getLocalBounds();
 
                 const int vis  = vertical_ ? owner_.viewport_.getViewHeight()
                                            : owner_.viewport_.getViewWidth();
@@ -751,6 +762,11 @@ namespace osui
 
                 if (! track.contains (p))
                     return Grab::None;
+
+                // The row bar scrolls and nothing else: its ends are not handles,
+                // so a press anywhere on the thumb is a drag.
+                if (! zoomable_)
+                    return thumb.contains (p) ? Grab::Thumb : Grab::Track;
 
                 // With nothing to scroll there is no middle to grab, so the whole
                 // bar is the zoom - and that is the state the roll starts in.
@@ -881,6 +897,7 @@ namespace osui
 
             PianoRollPage& owner_;
             const bool vertical_;
+            const bool zoomable_;      // the row bar scrolls only
             Grab  grab_ = Grab::None;
             double startLowF_ = 0.0, startHighF_ = 1.0;
             juce::Point<int> startView_;
@@ -912,10 +929,12 @@ namespace osui
 
             void mouseDrag (const juce::MouseEvent& e) override
             {
-                // One pixel of hand per pixel of row height, the way a splitter
-                // behaves: a rate here reads as the handle sliding away from the
-                // pointer, which is the complaint the bars just earned.
-                owner_.dragRowHeight (startH_ + e.getDistanceFromDragStartY());
+                // One pixel of hand per pixel of row height, and **up is bigger**:
+                // the block sits above the grid, so pulling it up is pulling the
+                // rows open and pushing it down is squeezing them shut. A rate
+                // here reads as the handle sliding away from the pointer, which is
+                // the complaint the bars already earned once.
+                owner_.dragRowHeight (startH_ - e.getDistanceFromDragStartY());
             }
 
             void mouseUp (const juce::MouseEvent&) override { owner_.commitRowHeight(); }
@@ -1160,9 +1179,9 @@ namespace osui
         MidiChip chip_;
         //  Two bars, not four: each one scrolls and scales, and the corner block
         //  at the top right still drags both axes at once.
-        RollBar  rowBar_     { *this, true };
-        RollBar  topBar_     { *this, false };
-        Grip     cornerGrip_ { *this };
+        RollBar  rowBar_     { *this, true,  false };   // scroll only
+        RollBar  topBar_     { *this, false, true };    // scroll + step width
+        Grip     cornerGrip_ { *this };                 // row height
         SettingsSheet sheet_;
         Dismisser     dismisser_;
         DropMenu      drop_;
