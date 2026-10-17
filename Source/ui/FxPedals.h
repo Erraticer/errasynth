@@ -178,6 +178,26 @@ namespace fxpedals
         return vitalName == "compressor";
     }
 
+    //  How many rows the band's grid uses. Two is the page's default; the
+    //  compressor asks for one because its grid is six cells where it used to
+    //  be eighteen, and a single row is the only arrangement in which six cells
+    //  still buy the picture its 426px instead of letting the grid stretch into
+    //  islands. Same table-over-rule as bandShowsGroupHeaders, for the same
+    //  reason: the trade is worth making on exactly one pedal.
+    inline int bandRows (const std::string& vitalName)
+    {
+        return vitalName == "compressor" ? 1 : 2;
+    }
+
+    //  ...and how wide its cells are allowed to be, for the same reason: a dial
+    //  is capped by the row (61px), so 96px cells are air on both sides of it -
+    //  air the compressor's picture can use. The other nine keep the page's cap,
+    //  which is what stops a four-cell pedal from reading as islands.
+    inline int bandCellMaxW (const std::string& vitalName)
+    {
+        return vitalName == "compressor" ? 80 : 96;
+    }
+
     inline const std::vector<PedalSpec>& pedalSpecs()
     {
         static const std::vector<PedalSpec> specs = {
@@ -1127,6 +1147,144 @@ namespace fxpedals
         double grabAmount_ = 0.0;       // ...and where the hand has taken it since
     };
 
+    // ---- the compressor's mode, as four rows --------------------------------
+    //
+    //  A ChoiceCell caps its box at 22px (ControlCells.h:951). That is the right
+    //  cap on a 60px row and the wrong thing in the one cell on this page that
+    //  is 114 tall: the box would sit at the top with a hundred empty pixels
+    //  under it. The whole reason the cell is tall is that this pedal's grid has
+    //  one row, so the cell should use the height.
+    //
+    //  Four rows also say something a dropdown cannot: the four modes are
+    //  exactly the two bits LOW and HIGH, so a list reads off which bands are
+    //  live at a glance - and the picture beside it is already columned by band,
+    //  which makes the list and the three columns agree.
+    class ModeCell : public juce::Component,
+                     public SyncCell,
+                     public moddrag::ModDropTarget
+    {
+    public:
+        ModeCell (ErraSynthAudioProcessor& proc, const std::string& name,
+                  ostheme::ThemeColour accent)
+            : moddrag::ModDropTarget (proc, *this, name, accent),
+              proc_ (proc), name_ (name), accent_ (accent)
+        {
+            setChangeHandler ([this] { syncFromEngine(); repaint(); });
+            syncFromEngine();
+        }
+
+        void syncFromEngine() override
+        {
+            const int v = juce::jlimit (0, 3, juce::roundToInt (engineRawValue (proc_, name_)));
+            if (v == value_)
+                return;
+            value_ = v;
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const int rh = rowH();
+            for (int i = 0; i < 4; ++i)
+            {
+                const auto row = juce::Rectangle<int> (2, rowsTop() + i * rh,
+                                                       getWidth() - 4, rh);
+                const bool on = i == value_;
+
+                if (i == hover_ && ! on)
+                {
+                    g.setColour (osui::kBody.withAlpha (0.07f));
+                    g.fillRoundedRectangle (row.toFloat(), 3.0f);
+                }
+
+                // The mark: filled for the chosen mode, an outline for the rest.
+                // Same shape language as the pedal's LED, at a quarter the size.
+                const auto dot = juce::Rectangle<float> (row.getX() + 3.0f,
+                                                         row.getCentreY() - 3.5f, 7.0f, 7.0f);
+                if (on)
+                {
+                    g.setColour (accent_);
+                    g.fillEllipse (dot);
+                }
+                else
+                {
+                    g.setColour (osui::kBody.withAlpha (0.45f));
+                    g.drawEllipse (dot, 1.0f);
+                }
+
+                g.setColour (on ? accent_ : osui::kBodyText.withAlpha (0.75f));
+                g.setFont (osui::labelFont (on ? 9.5f : 9.0f));
+                g.drawText (labels[i], row.withTrimmedLeft (14),
+                            juce::Justification::centredLeft, false);
+            }
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const int h = rowAt (e.position.y);
+            if (h == hover_)
+                return;
+            hover_ = h;
+            setMouseCursor (h >= 0 ? juce::MouseCursor::PointingHandCursor
+                                   : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (hover_ < 0)
+                return;
+            hover_ = -1;
+            repaint();
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu())
+            {
+                showMenu (this);
+                return;
+            }
+
+            const int row = rowAt (e.position.y);
+            if (row < 0)
+                return;
+
+            // The one write. A control's value is what the engine holds, and the
+            // 30Hz tick reads it back - so a click that the engine ignores (a
+            // mode the effect cannot take) shows up as the dot not moving.
+            proc_.setControlValue (name_, (vital::mono_float) row);
+            syncFromEngine();
+        }
+
+    private:
+        // Rows shrink to fit rather than overflow: the cell is 80 tall (the
+        // band's row cap) and four rows of 24 would put the last one outside it.
+        int rowH() const { return juce::jlimit (15, 24, getHeight() / 4); }
+
+        int rowsTop() const
+        {
+            const int total = rowH() * 4;
+            return juce::jmax (0, (getHeight() - total) / 2);
+        }
+
+        int rowAt (int y) const
+        {
+            const int top = rowsTop(), rh = rowH();
+            if (y < top || y >= top + rh * 4)
+                return -1;
+            return juce::jlimit (0, 3, (y - top) / rh);
+        }
+
+        static constexpr const char* labels[4] = { "MULTIBAND", "LOW", "HIGH", "SINGLE" };
+
+        ErraSynthAudioProcessor& proc_;
+        std::string name_;
+        ostheme::ThemeColour accent_;
+        int value_ = 0;
+        int hover_ = -1;
+    };
+
     // ---- one pedal ----------------------------------------------------------
     //  Every pedal shows two things at all times, both inside one recessed well:
     //  the picture of what the effect does to the sound, and its mix. Selection
@@ -1621,7 +1779,19 @@ namespace fxpedals
             Cell cell;
             cell.group = group;
             cell.param = name;
-            if (isSwitch (*d))
+
+            //  The one enum that gets a list instead of a dropdown: its cell is
+            //  114 tall because this pedal's grid is one row, and a 22px box in
+            //  a 114px cell was the tell that the height had gone unused. See
+            //  ModeCell.
+            if (name == "compressor_enabled_bands")
+            {
+                auto* c = new ModeCell (proc_, name, spec_.accent.base);
+                cell.comp = c;
+                cell.sync = c;
+                cells_.add (c);
+            }
+            else if (isSwitch (*d))
             {
                 auto* c = new SwitchCell (proc_, name, spec_.accent.base);
                 cell.comp = c;
@@ -1836,7 +2006,15 @@ namespace fxpedals
             setInterceptsMouseClicks (false, true);
         }
 
-        static constexpr int kRows   = 2;    // what 125px affords at dial 37
+        // Two rows is what 125px affords at dial 37, and it is the default. A
+        // pedal may ask for one: the compressor's grid drops to six cells when
+        // its twelve geometric parameters move onto the picture, and six cells
+        // that each keep a row to themselves buy the picture its 426px.
+        static constexpr int kRows   = 2;
+        // ...but a single row that filled the band would draw a 95px dial,
+        // which is not more readable, only louder. One row stops here and is
+        // centred in what is left.
+        static constexpr int kRowMaxH = 80;
         static constexpr int kHeaderH = 11;  // the group names, on a 4+ group band
         static constexpr int kPlateW = 44;   // the selected pedal's name plate
         static constexpr int kCellGap = 4;
@@ -1849,6 +2027,12 @@ namespace fxpedals
         // other nine keep the whole width, and so does F.FX itself if what is
         // left over would be too narrow to draw a curve in.
         static constexpr int kCellMaxW = 96;
+        // The widest a cell may be. A dial here is stopped by the row height
+        // (kRowMaxH 80 - caption - inset = 61), so a cell wider than this is
+        // nothing but air between two knobs - and on the one pedal that brought
+        // a picture, that air is the picture's. See fxpedals::bandCellMaxW.
+        int cellMaxW_ = kCellMaxW;
+
         // Where narrowing a cell stops being free. A dial is
         // min (cell width, row height - 11 - 12) and the row is 60, so a cell
         // down to 37 still draws the same dial it did at 96 - which is why the
@@ -1885,8 +2069,12 @@ namespace fxpedals
                    const Layout& layout,
                    std::vector<DetailCell> cells,
                    juce::Component* view,
-                   bool groupHeaders = false)
+                   bool groupHeaders = false,
+                   int rows = kRows,
+                   int cellMaxW = 96)
         {
+            rows_ = juce::jlimit (1, kRows, rows);
+            cellMaxW_ = juce::jmax (kCellMinW, cellMaxW);
             for (auto& c : cells_)
                 c.comp->setVisible (false);
 
@@ -2006,9 +2194,16 @@ namespace fxpedals
             header_ = headers_ ? area.removeFromTop (kHeaderH) : juce::Rectangle<int>();
 
             int cw = (area.getWidth() - kCellGap * (cols - 1)) / cols;
-            const int rh = (area.getHeight() - kCellGap * (kRows - 1)) / kRows;
+            int rh = (area.getHeight() - kCellGap * (rows_ - 1)) / rows_;
+            if (rows_ == 1)
+                rh = juce::jmin (rh, kRowMaxH);
             if (cw <= 0 || rh <= 0)
                 return;
+
+            // One row is centred in what the band has left; two rows start at
+            // the top, because two rows already fill it.
+            const int gridH = rh * rows_ + kCellGap * (rows_ - 1);
+            const int rowTop = area.getY() + (rows_ == 1 ? (area.getHeight() - gridH) / 2 : 0);
 
             // The picture takes whatever the cap leaves. Capping the cells first
             // and handing the remainder over is what keeps the two from arguing
@@ -2024,7 +2219,7 @@ namespace fxpedals
                 // the reason it had no picture - reach the 80px a curve needs.
                 // Every other pedal stops at the cap on the first test, so none
                 // of their widths move.
-                int capped = juce::jmin (cw, kCellMaxW);
+                int capped = juce::jmin (cw, cellMaxW_);
                 while (capped > kCellMinW
                        && area.getWidth() - (capped * cols + kCellGap * (cols - 1)) - kViewGap
                               < kViewMinW)
@@ -2067,7 +2262,7 @@ namespace fxpedals
                     const int row = i / gc;
                     const int c = i % gc;
                     cells_[idx].comp->setBounds (area.getX() + (col + c) * (cw + kCellGap),
-                                                 area.getY() + row * (rh + kCellGap),
+                                                 rowTop + row * (rh + kCellGap),
                                                  cw, rh);
                     ++idx;
                 }
@@ -2155,11 +2350,12 @@ namespace fxpedals
         // deliberately not GroupSpec::columns - that number is the train's
         // business (how many knobs to put side by side in a 132px column) and
         // has nothing to say about a band this wide.
-        static int columnsFor (int n) { return n <= 0 ? 0 : (n + kRows - 1) / kRows; }
+        int columnsFor (int n) const { return n <= 0 ? 0 : (n + rows_ - 1) / rows_; }
 
         juce::Rectangle<int> plate_;
         juce::String title_;
         ostheme::ThemeColour accent_;
+        int rows_ = kRows;                  // 1 for the pedal whose grid shrank
         std::vector<DetailCell> cells_;
         std::vector<int> groups_;
         std::vector<juce::String> titles_;
@@ -2492,7 +2688,9 @@ namespace fxpedals
             FxPedal& ped = pedalAt (selected_);
             detail_->show (ped.title(), ped.accent(), ped.layoutSpec(),
                            ped.detailCells(), ped.viewComponent(),
-                           fxpedals::bandShowsGroupHeaders (ped.vitalName().toStdString()));
+                           fxpedals::bandShowsGroupHeaders (ped.vitalName().toStdString()),
+                           fxpedals::bandRows (ped.vitalName().toStdString()),
+                           fxpedals::bandCellMaxW (ped.vitalName().toStdString()));
             traceDetail();
         }
 
