@@ -87,22 +87,24 @@ namespace osui
         // ---- geometry -------------------------------------------------------
         static constexpr int kEdge     = 8;    // the page's own margin, as on every page
         static constexpr int kToolH    = 30;   // the search row
-        static constexpr int kRowH     = 21;   // one preset, and one rail entry
-        static constexpr int kHeadH    = 14;   // the column titles over the list
+        static constexpr int kRowH     = 25;   // one preset, and one rail entry
+        static constexpr int kHeadH    = 16;   // the column titles over the list
         static constexpr int kRailW    = 208;  // the folder rail on the left
         static constexpr int kChipW    = 64;   // one library chip
         static constexpr int kChipGap  = 4;
-        static constexpr int kLibW     = 74;   // the library column, right of the folder
+        static constexpr int kLibW     = 66;   // the library column, right of the folder
+        static constexpr int kSizeW    = 62;   // "1.2 MB" - the file size
+        static constexpr int kDateW    = 76;   // "2026-10-17" - last modified
         static constexpr int kStatusH  = 16;   // the one line at the foot of the page
 
-        //  The name column is a fixed 260px because that is what the longest
-        //  name in the four libraries needs: 52 characters, 257px at this font
-        //  (measured over all 7916 entries; p99 is 183px). Everything else goes
-        //  to the folder, which is where the long text actually is - a median of
-        //  40 characters and a maximum of 122, and the column used to be 190px,
-        //  so more than half of them were cut off. What is left is ~466px, which
-        //  fits 97% of them whole; hovering a row shows the rest in full.
-        static constexpr int kNameW    = 260;
+        //  The name column is a fixed 230px.  It was 260 when this page ran at
+        //  10px; the two columns on the right (size, date) are what that 30px
+        //  plus the old slack in the folder column paid for.  p99 of the names
+        //  across all 7916 entries is 183px at this font, so nothing that used
+        //  to fit whole stops fitting.  The folder column keeps what is left -
+        //  a median of 40 characters, a 122-character worst case, and hovering
+        //  a row still spells the whole path on the foot line.
+        static constexpr int kNameW    = 230;
 
         // ---- the left rail ---------------------------------------------------
         //  The folders the current filter can offer, as a flat list of paths
@@ -161,6 +163,8 @@ namespace osui
         static void columnsOf (juce::Rectangle<int> strip,
                                juce::Rectangle<int>& nameCell,
                                juce::Rectangle<int>& folderCell,
+                               juce::Rectangle<int>& sizeCell,
+                               juce::Rectangle<int>& dateCell,
                                juce::Rectangle<int>& libCell);
 
         // ---- text helpers ----------------------------------------------------
@@ -170,6 +174,11 @@ namespace osui
         //  the two-hop include above is meant to avoid.
         static juce::String leafName (const juce::String& displayName);
         static juce::String folderOf (const juce::String& relPath);
+        //  Both collapse "nothing known" to an empty string rather than "0 B" or
+        //  "1970-01-01": a row for a file that vanished mid-scan should show a
+        //  gap, not a wrong number.
+        static juce::String sizeText (juce::int64 bytes);
+        static juce::String dateText (juce::int64 ms);
 
         ErraSynthAudioProcessor& proc_;
 
@@ -238,12 +247,37 @@ namespace osui
         return slash < 0 ? juce::String() : relPath.substring (0, slash);
     }
 
+    //  One decimal for megabytes, none for kilobytes: these are presets, and a
+    //  ".5" on a 900 KB file would be noise in a column that exists to answer
+    //  "is this the heavyweight one".
+    //
+    //  ★ juce::String (double, 0) does NOT mean "no decimals" - 0 is the
+    //  sentinel for "use the default", which is four, and that is how this
+    //  column first read "10.4688 KB". Round to an integer and hand JUCE an int.
+    inline juce::String PresetBrowserPage::sizeText (juce::int64 bytes)
+    {
+        if (bytes <= 0)
+            return {};
+
+        if (bytes < 1024)
+            return juce::String (bytes) + " B";
+        if (bytes < 1024 * 1024)
+            return juce::String (juce::roundToInt (bytes / 1024.0)) + " KB";
+
+        return juce::String (bytes / (1024.0 * 1024.0), 1) + " MB";
+    }
+
+    inline juce::String PresetBrowserPage::dateText (juce::int64 ms)
+    {
+        return ms > 0 ? juce::Time (ms).formatted ("%Y-%m-%d") : juce::String();
+    }
+
     inline PresetBrowserPage::PresetBrowserPage (ErraSynthAudioProcessor& p)
         : proc_ (p)
     {
         addAndMakeVisible (search_);
         search_.setTextToShowWhenEmpty ("search", kOffText);
-        search_.setFont (labelFont (metrics::kFontCaption));
+        search_.setFont (labelFont (metrics::kFontTitle));
         search_.onTextChange = [this]
         {
             query_ = search_.getText().trim();
@@ -318,7 +352,7 @@ namespace osui
         search_.setColour (juce::TextEditor::outlineColourId,    kBorder);
         search_.setColour (juce::TextEditor::textColourId,       kBodyText);
         status_.setColour (juce::Label::textColourId,            kOffText);
-        status_.setFont (labelFont (metrics::kFontCaption));
+        status_.setFont (labelFont (metrics::kFontTitle));
         repaint();
     }
 
@@ -439,11 +473,16 @@ namespace osui
                 continue;
 
             const auto folder = folderOf (e.relPath);
-            if (folderFilter_.isNotEmpty() && folder != folderFilter_)
-                continue;
 
+            //  The rail is built from the library and the search alone, never
+            //  from the folder that happens to be selected. Built after the
+            //  folder test it would collapse to that one row as soon as a folder
+            //  was picked, leaving no way back except the ALL FOLDERS row.
             if (rail_ != nullptr && folder.isNotEmpty() && ! folders_.contains (folder))
                 folders_.add (folder);
+
+            if (folderFilter_.isNotEmpty() && folder != folderFilter_)
+                continue;
 
             shown_.push_back (i);
         }
@@ -454,8 +493,16 @@ namespace osui
 
         //  The folder the selection pointed at can have been filtered away by a
         //  library change; fall back to every folder rather than showing none.
+        //  Clearing the filter is not enough on its own: every entry above was
+        //  already skipped by the folder test, so shown_ is empty and the list
+        //  would sit on "no preset matches" until the user clicked the same chip
+        //  a second time. Re-run with the filter gone and let that pass fill in.
         if (folderFilter_.isNotEmpty() && ! folders_.contains (folderFilter_))
+        {
             folderFilter_.clear();
+            refilter();
+            return;
+        }
 
         //  The foot line, not a corner of the tool row: it has to be able to
         //  spell out a whole path, which is what hovering a row puts there.
@@ -519,10 +566,19 @@ namespace osui
     inline void PresetBrowserPage::columnsOf (juce::Rectangle<int> strip,
                                               juce::Rectangle<int>& nameCell,
                                               juce::Rectangle<int>& folderCell,
+                                              juce::Rectangle<int>& sizeCell,
+                                              juce::Rectangle<int>& dateCell,
                                               juce::Rectangle<int>& libCell)
     {
         auto cells = strip.reduced (8, 0);
-        libCell = cells.removeFromRight (kLibW);
+        libCell  = cells.removeFromRight (kLibW);
+        //  Size and date sit between the folder and the library, right-aligned
+        //  like the library: they are numbers, and a column of numbers reads as
+        //  a magnitude only when the digits line up.  Taking them off the right
+        //  is what keeps the folder column anchored - it is the one that has to
+        //  absorb whatever width is left over.
+        dateCell = cells.removeFromRight (kDateW);
+        sizeCell = cells.removeFromRight (kSizeW);
         //  The name is fixed and the folder takes the rest, which is the way
         //  round that matches the content: names are short and bounded, folders
         //  are long and the interesting part of them is at the end.
@@ -632,13 +688,15 @@ namespace osui
         //  whose content is 40 characters at the median and 122 at the worst.
         if (! headerArea_.isEmpty())
         {
-            juce::Rectangle<int> nameCell, folderCell, libCell;
-            columnsOf (headerArea_, nameCell, folderCell, libCell);
+            juce::Rectangle<int> nameCell, folderCell, sizeCell, dateCell, libCell;
+            columnsOf (headerArea_, nameCell, folderCell, sizeCell, dateCell, libCell);
 
-            g.setFont (labelFont (metrics::kFontCaption));
+            g.setFont (labelFont (metrics::kFontTitle));
             g.setColour (kOffText.withAlpha (0.65f));
             g.drawText ("NAME",    nameCell,   juce::Justification::centredLeft,  false);
             g.drawText ("FOLDER",  folderCell, juce::Justification::centredLeft,  false);
+            g.drawText ("SIZE",    sizeCell,   juce::Justification::centredRight, false);
+            g.drawText ("DATE",    dateCell,   juce::Justification::centredRight, false);
             g.drawText ("LIBRARY", libCell,    juce::Justification::centredRight, false);
         }
 
@@ -708,7 +766,7 @@ namespace osui
     {
         ostheme::SectionScope sectionScope (*this);
 
-        g.setFont (labelFont (metrics::kFontCaption));
+        g.setFont (labelFont (metrics::kFontTitle));
 
         const int count = rows();
         for (int i = 0; i < count; ++i)
@@ -806,7 +864,7 @@ namespace osui
         const int count = rows();
         if (count == 0)
         {
-            g.setFont (labelFont (metrics::kFontCaption));
+            g.setFont (labelFont (metrics::kFontTitle));
             g.setColour (kOffText);
             g.drawText (owner_.scanned_ ? "no preset matches" : "opening the library...",
                         getLocalBounds(), juce::Justification::centred, false);
@@ -841,18 +899,23 @@ namespace osui
                 g.fillRect (juce::Rectangle<int> (0, i * kRowH, 2, kRowH));
             }
 
-            auto cells = row.reduced (8, 0);
-            juce::Rectangle<int> nameCell, folderCell, libCell;
-            columnsOf (row, nameCell, folderCell, libCell);
+            juce::Rectangle<int> nameCell, folderCell, sizeCell, dateCell, libCell;
+            columnsOf (row, nameCell, folderCell, sizeCell, dateCell, libCell);
 
-            g.setFont (labelFont (metrics::kFontCaption));
+            g.setFont (labelFont (metrics::kFontTitle));
             g.setColour (kOffText);
             g.drawText (e.library, libCell, juce::Justification::centredRight, true);
             g.drawText (folderOf (e.relPath), folderCell, juce::Justification::centredLeft, true);
+            //  Size and date carry the "which of these two hundred do I actually
+            //  want" question the folder column cannot: a 12 KB preset is a
+            //  table, a 4 MB one has samples in it, and a date says whether the
+            //  user made it or it shipped.
+            g.drawText (dateText (e.modifiedMs), dateCell, juce::Justification::centredRight, true);
+            g.drawText (sizeText (e.size), sizeCell, juce::Justification::centredRight, true);
 
             g.setColour (loaded ? kBodyText : kBodyText.withAlpha (0.82f));
-            g.setFont (loaded ? valueFont (metrics::kFontCaption)
-                              : labelFont (metrics::kFontCaption));
+            g.setFont (loaded ? valueFont (metrics::kFontTitle)
+                              : labelFont (metrics::kFontTitle));
             g.drawText (leafName (e.name), nameCell, juce::Justification::centredLeft, true);
         }
     }
