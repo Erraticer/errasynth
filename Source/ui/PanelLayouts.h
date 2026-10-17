@@ -657,18 +657,19 @@ namespace osui
     inline Layout compressorLayout()
     {
         const std::string p = "compressor_";
-        // A three-band compressor: every band carries the same five controls.
+        //  vital's own split of this effect (compressor_section.cpp:26-63):
+        //  the twelve numbers that have a *place* on the picture - a threshold
+        //  is a height, a ratio is a slope - are edited on the picture and have
+        //  no dial, and the grid keeps the six that have nowhere to be drawn.
+        //  That is what makes this pedal's band six cells instead of eighteen,
+        //  and the six are what pay for the 426px the picture needs.
+        //
+        //  The twelve are reached by dragging in FxCompressorView; they are not
+        //  in this table on purpose, and a test that counts cells here should
+        //  count six.
         return {
             { "GLOBAL", withPrefix (p, { "enabled_bands", "attack", "release" }), 3 },
-            { "LOW",    withPrefix (p, { "low_lower_threshold", "low_lower_ratio",
-                                         "low_upper_threshold", "low_upper_ratio",
-                                         "low_gain" }), 5 },
-            { "MID",    withPrefix (p, { "band_lower_threshold", "band_lower_ratio",
-                                         "band_upper_threshold", "band_upper_ratio",
-                                         "band_gain" }), 5 },
-            { "HIGH",   withPrefix (p, { "high_lower_threshold", "high_lower_ratio",
-                                         "high_upper_threshold", "high_upper_ratio",
-                                         "high_gain" }), 5 },
+            { "GAIN",   withPrefix (p, { "low_gain", "band_gain", "high_gain" }), 3 },
         };
     }
 
