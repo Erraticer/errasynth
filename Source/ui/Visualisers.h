@@ -536,6 +536,17 @@ namespace osui
             repaint();
         }
 
+        //  Show the state as a dot instead of as a plate colour. The plate form
+        //  needs the whole strip; a column shares its strip with the name.
+        void setModuleDotVisible (bool on)
+        {
+            if (on == moduleDot_)
+                return;
+            moduleDot_ = on;
+            resized();
+            repaint();
+        }
+
         // The zone map's way in. It used to be a fourth bar button labelled
         // "Z", which nobody could read: a letter says nothing about key ranges,
         // and its tooltip only helped after a hover. It is now a small lit dot
@@ -793,8 +804,32 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
+            //  The oscillator page's form of this bar: there the strip shares its
+            //  row with the module name, so there is no plate to wash and no room
+            //  for a whole-bar switch. A small dot at the left of the name carries
+            //  the on/off state, and it is what the click lands on.
             if (! wholeBar_)
+            {
+                if (moduleDot_ && ! dotArea_.isEmpty())
+                {
+                    const auto dot = dotArea_.toFloat().withSizeKeepingCentre (7.0f, 7.0f);
+
+                    if (moduleOn_)
+                    {
+                        g.setColour (accent_);
+                        g.fillEllipse (dot);
+                    }
+                    else
+                    {
+                        //  Off reads as a hollow ring in body ink. A 45% accent
+                        //  ring was invisible on a light page - the dot looked
+                        //  missing rather than off.
+                        g.setColour (osui::kBodyText.withAlpha (0.55f));
+                        g.drawEllipse (dot.reduced (0.5f), 1.5f);
+                    }
+                }
                 return;
+            }
 
             auto r = getLocalBounds().toFloat();
             g.setColour (osui::kWidgetBg);
@@ -821,11 +856,16 @@ namespace osui
             g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
         }
 
-        void mouseDown (const juce::MouseEvent&) override
+        void mouseDown (const juce::MouseEvent& e) override
         {
             //  Only reaches here when no zone was hit - in this mode the name
             //  zone is text-sized, so most of the plate is bare.
             if (wholeBar_ && onToggleModule != nullptr)
+                onToggleModule();
+            //  With a dot, the dot is the target and the rest of the strip is
+            //  not: the row already belongs to the name there.
+            else if (moduleDot_ && dotArea_.contains (e.getPosition())
+                     && onToggleModule != nullptr)
                 onToggleModule();
         }
 
@@ -871,6 +911,14 @@ namespace osui
             }
             else
             {
+                //  The arrow glyph paints a couple of pixels past its own 15px
+                //  slice, so the dot starts after a small gap - otherwise the
+                //  chevron sits on top of it.
+                if (moduleDot_)
+                    r.removeFromLeft (7);
+
+                dotArea_ = moduleDot_ ? r.removeFromLeft (14)
+                                      : juce::Rectangle<int>();
                 name_->setBounds (r.reduced (1, 0));
             }
         }
@@ -1294,6 +1342,8 @@ namespace osui
         //  a counter, a zone slot and two edit glyphs - is untouched.
         bool wholeBar_ = false;
         bool moduleOn_ = true;
+        bool moduleDot_ = false;              // column mode: dot instead of plate
+        juce::Rectangle<int> dotArea_;        // where that dot is, for the hit test
         Zone* zoneSlot_ = nullptr;
         Zone* reset_ = nullptr;
         Zone* export_ = nullptr;

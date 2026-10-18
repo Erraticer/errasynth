@@ -3224,6 +3224,22 @@ namespace osui
                         bar->setBounds (1, 1, w - 3, kTrainNameH - 2);
                         chipW = 0;
                         s->setVisible (false);
+
+                        //  The strip carries the module switch as a dot, because
+                        //  on this row it shares the width with the wavetable's
+                        //  name - there is no plate left to click.
+                        ModuleColumn* column = columns_[(size_t) i].get();
+                        bar->setModuleDotVisible (true);
+                        bar->onToggleModule = [this, column]
+                        {
+                            ControlSwitch* sw = column->onSwitch();
+                            if (sw == nullptr)
+                                return;
+
+                            const std::string param = sw->paramName();
+                            proc_.setControlValue (
+                                param, engineRawValue (proc_, param) >= 0.5f ? 0.0f : 1.0f);
+                        };
                     }
 
                     stripChips_[i]->setBounds (x + 2 + d + 3, area.getY() + 1,
