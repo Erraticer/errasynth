@@ -1449,7 +1449,9 @@ namespace osui
         diagState_.setFont (osui::labelFont (10.0f));
         diagState_.setJustificationType (juce::Justification::centredLeft);
         ostheme::skinColour (diagState_, juce::Label::textColourId, osui::kBodyText, 0.5f);
-        diagState_.setText (osui::diagnostics::buildLine(), juce::dontSendNotification);
+        diagState_.setText (osui::diagnostics::buildLine() + "   ·   "
+                                + osui::diagnostics::scalingLine(),
+                            juce::dontSendNotification);
         addAndMakeVisible (diagState_);
 
         for (auto* b : { &openLogs_, &saveDiag_ })
@@ -1584,6 +1586,13 @@ namespace osui
     // exact failure this row exists to expose.  Hence: the typed value is
     // compared against what was actually resolved, and a mismatch is the one
     // thing that reads as wrong even though a count is available.
+    void SettingsOverlay::refreshDiagnosticsLine()
+    {
+        diagState_.setText (osui::diagnostics::buildLine() + "   ·   "
+                                + osui::diagnostics::scalingLine(),
+                            juce::dontSendNotification);
+    }
+
     void SettingsOverlay::updateLibraryState()
     {
         const auto roots = ErraSynthAudioProcessor::presetRoots();
@@ -4798,6 +4807,35 @@ void ErraSynthEditor::applyUiScale()
     repaint();
 }
 
+void ErraSynthEditor::setScaleFactor (float newScale)
+{
+    //  Recorded, not acted on. The base class turns this into the editor's own
+    //  transform, and JUCE's note in editorResized (juce_AudioProcessorEditor
+    //  .cpp:165) is explicit that nothing else may write that transform - which
+    //  is also why our own scale lives on body_ instead.
+    //
+    //  What is worth keeping is the number: a host that never calls this is a
+    //  host that will stretch whatever window it was given, and the interface
+    //  then looks soft at exactly the right size - a report that reads like our
+    //  rendering is broken. The summary prints this next to the window's
+    //  physical size, and the pair tells the two apart.
+    osui::diagnostics::windowScaling().hostScale.store (newScale);
+    juce::AudioProcessorEditor::setScaleFactor (newScale);
+    noteWindowScaling();
+}
+
+//  The three sizes the DIAGNOSTICS line reports: what we lay out in, what the
+//  window actually is in the host's pixels, and (in setScaleFactor above) what
+//  the host said. Written where they change rather than read where they are
+//  wanted, because the peer is only valid on the message thread - and the
+//  summary is asked for from a socket.
+void ErraSynthEditor::noteWindowScaling()
+{
+    auto& w = osui::diagnostics::windowScaling();
+    w.editorW.store (getWidth());
+    w.editorH.store (getHeight());
+}
+
 void ErraSynthEditor::resized()
 {
     // The body is the layout's own size no matter how big the window is: the
@@ -4994,6 +5032,11 @@ void ErraSynthEditor::openSettings()
     // depends on folders another program owns, and a library someone installed
     // while this window was closed should not still read "missing".
     settingsPanel_->updateLibraryState();
+    //  Same rule for the scaling line, and here it is also the only moment the
+    //  numbers are correct: the window's size in the host's pixels cannot be
+    //  asked for before this editor has a peer, which is after construction.
+    noteWindowScaling();
+    settingsPanel_->refreshDiagnosticsLine();
     repaint();
 }
 

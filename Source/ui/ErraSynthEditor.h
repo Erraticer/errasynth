@@ -430,6 +430,11 @@ namespace osui
         // scan cache, and a scan is ~750 ms.
         void updateLibraryState();
 
+        // Re-reads the scaling line under DIAGNOSTICS. Separate from the text
+        // set at construction because that runs before a peer exists - and the
+        // window's size in the host's pixels is the number that line is for.
+        void refreshDiagnosticsLine();
+
         std::function<void()> onClose;
 
         void paint (juce::Graphics&) override;
@@ -855,6 +860,14 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    // The host's answer to "how big is a point here". Recorded rather than
+    // acted on: the base class already turns it into the editor's transform,
+    // and JUCE's own note in editorResized says not to touch that. What we keep
+    // is the number itself, because "the interface looks soft in host X" is only
+    // answerable once the summary can say whether X ever asked (see
+    // osui::diagnostics::hostScaleAsked).
+    void setScaleFactor (float) override;
+
     // Draws the whole editor at `s` times its layout, and remembers the choice.
     // Anything that is not a step of osui::kUiScales snaps to the nearest one.
     // Public because the bar's SIZE button calls into it, and because a probe
@@ -875,6 +888,11 @@ private:
     // window and the picture of it cannot disagree. Called on construction and
     // on every change of uiScale_.
     void applyUiScale();
+
+    // Records the sizes the DIAGNOSTICS line reports (ours, and the window's in
+    // the host's pixels). Called from resized() and setScaleFactor(), the two
+    // moments either can change.
+    void noteWindowScaling();
 
     // The tab changed, and the bottom of the window depends on which one it is.
     void changeListenerCallback (juce::ChangeBroadcaster*) override;

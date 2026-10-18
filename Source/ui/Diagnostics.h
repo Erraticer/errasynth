@@ -45,6 +45,8 @@
 #include "erra_build_stamp.h"
 #include "synth_parameters.h"
 
+#include <atomic>
+
 namespace osui
 {
 namespace diagnostics
@@ -64,6 +66,66 @@ namespace diagnostics
     inline juce::String buildLine()
     {
         return "commit " + commit() + (builtDirty() ? "+dirty" : "") + "  built " + buildStamp();
+    }
+
+    //  What the host told this editor about scaling, and what the window
+    //  actually got: written by ErraSynthEditor (setScaleFactor / resized), read
+    //  by the summary and by the line under the DIAGNOSTICS row.
+    //
+    //  One number here answers a question no screenshot can: did the host ever
+    //  say "you are on a 150% display", or is it drawing us at 100% and
+    //  stretching the window? A host that does the latter produces text that is
+    //  the right size and still soft - indistinguishable from "our rendering is
+    //  broken" until this says which of the two it is.
+    struct WindowScaling
+    {
+        std::atomic<float> hostScale { -1.0f };   // negative: never asked
+        std::atomic<int>   editorW { 0 }, editorH { 0 };
+    };
+
+    inline WindowScaling& windowScaling()
+    {
+        static WindowScaling s;
+        return s;
+    }
+
+    /** The display's own scale.
+
+        `Desktop::getGlobalScaleFactor()` looks like the obvious answer and is
+        the wrong one: it is JUCE's global override, 1.0 unless something called
+        setGlobalScaleFactor, and on Windows the real HiDPI factor lives on the
+        display. Reading the display is what makes this line a fact about the
+        machine rather than about our own settings.
+    */
+    inline float displayScale()
+    {
+        if (const auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+            return (float) d->scale;
+
+        return 1.0f;
+    }
+
+    /** The same three numbers on one line, for the SETUP page.
+
+        The summary only exists inside a bundle, and asking a user to write an
+        archive before they can tell whether the host ever reported a scale is
+        the wrong way round - so the line that decides it sits under the build
+        stamp, where it is readable the moment the overlay opens.
+    */
+    inline juce::String scalingLine()
+    {
+        const auto& w = windowScaling();
+        const float asked = w.hostScale.load();
+
+        juce::String s = asked < 0.0f ? juce::String ("host scale: never asked")
+                                      : "host scale " + juce::String (asked, 3);
+
+        s << "   display " << juce::String (displayScale(), 3);
+
+        if (w.editorW.load() > 0)
+            s << "   window " << w.editorW.load() << " x " << w.editorH.load();
+
+        return s;
     }
 
     //  The folder every trace file is written to. Delegated to ErraTrace so that
@@ -324,7 +386,22 @@ namespace diagnostics
         if (! juce::MessageManager::existsAndIsCurrentThread())
             s << field ("window", "(not read - asked off the message thread)");
         else if (auto* ed = proc.getActiveEditor())
+        {
             s << field ("window", juce::String (ed->getWidth()) + " x " + juce::String (ed->getHeight()));
+
+            //  The scale the host asked for, next to the one the display
+            //  reports. "Never asked" is the answer that matters: a host that
+            //  does not report a scale is a host that will stretch whatever
+            //  window it was given, and the interface then looks soft at
+            //  exactly the right size - which reads like our rendering being
+            //  broken and is not.
+            const auto& w = windowScaling();
+            const float asked = w.hostScale.load();
+            s << field ("host scale", asked < 0.0f
+                                        ? juce::String ("(never asked - the host scales the window itself)")
+                                        : juce::String (asked, 3));
+            s << field ("display scale", juce::String (displayScale(), 3));
+        }
         else
             s << field ("window", "(no editor open)");
         s << field ("record limit", juce::String (UiSettings::get().recLimitSeconds()) + " s");
