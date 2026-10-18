@@ -549,8 +549,13 @@ namespace osui
                         // control.
                         const auto lamp = juce::Rectangle<int> (d, d).withCentre (
                             { row.getX() + 2 + d / 2, row.getCentreY() });
-                        ControlSwitch::paintLamp (g, lamp.toFloat(), on_[(size_t) i],
-                                                  accent_, i == hover_);
+                        //  The same 8px disc the oscillator's name row draws
+                        //  (WavetableBar::paintDot) - one lamp shape for one
+                        //  meaning. This used to be ControlSwitch::paintLamp,
+                        //  a 15px socket-and-bulb, and next to the oscillators'
+                        //  disc it read as a different control entirely.
+                        WavetableBar::paintDot (g, lamp.toFloat(), on_[(size_t) i],
+                                                accent_, i == hover_);
 
                         // The label, centred in what the lamp has left of the
                         // half - the same inset the name chip next door gives
