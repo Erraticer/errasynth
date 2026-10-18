@@ -355,6 +355,80 @@ namespace osui
             std::unique_ptr<ControlKnob> knob_;
         };
 
+        // ---- the LFO's interpolation switch ------------------------------------
+        //  A shape property rather than a parameter: it selects the interpolation
+        //  LineGenerator renders with, and it travels in the preset's "smooth"
+        //  field. It used to live in an 11px caption row inside the LFO curve -
+        //  which cost the plot exactly that height, on the one block whose plot
+        //  was already the shortest of the three (61 against the envelope's 72),
+        //  and left the three curves starting at three different heights. Vital
+        //  puts it on a button in the panel's own title bar; this is that
+        //  position, in the row the family's name and tabs already share.
+        //
+        //  The glyph is the interpolation it selects: straight segments when off,
+        //  the raised cosine the engine applies when on. Eleven pixels is all a
+        //  label can be here, so the shape is the label.
+        class SmoothButton : public juce::Component,
+                             public juce::SettableTooltipClient
+        {
+        public:
+            explicit SmoothButton (juce::Colour accent) : accent_ (accent)
+            {
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+                setTooltip ("Interpolation: straight segments, or the engine's smooth curve");
+            }
+
+            std::function<bool()> isOn;
+            std::function<void (bool)> setOn;
+            std::function<void()> onChanged;
+
+            void paint (juce::Graphics& g) override
+            {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+                const bool on = isOn != nullptr && isOn();
+                auto box = getLocalBounds().toFloat().reduced (1.0f, 2.0f);
+
+                g.setColour (on ? accent_.withAlpha (0.20f) : osui::kTextBg);
+                g.fillRoundedRectangle (box, 2.5f);
+                g.setColour ((on ? accent_ : juce::Colour (osui::kBody))
+                                 .withAlpha (on ? 0.95f : (hover_ ? 0.60f : 0.42f)));
+                g.drawRoundedRectangle (box, 2.5f, 1.0f);
+
+                const auto curve = box.reduced (4.0f, 2.5f);
+                constexpr int kSteps = 18;
+                juce::Path p;
+                for (int i = 0; i <= kSteps; ++i)
+                {
+                    const float t = (float) i / (float) kSteps;
+                    const float y = on ? 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * t)
+                                       : t;
+                    const juce::Point<float> at (curve.getX() + curve.getWidth() * t,
+                                                 curve.getBottom() - curve.getHeight() * y);
+                    if (i == 0) p.startNewSubPath (at);
+                    else        p.lineTo (at);
+                }
+                g.strokePath (p, juce::PathStrokeType (1.2f));
+            }
+
+            void mouseEnter (const juce::MouseEvent&) override { hover_ = true;  repaint(); }
+            void mouseExit  (const juce::MouseEvent&) override { hover_ = false; repaint(); }
+
+            void mouseUp (const juce::MouseEvent& e) override
+            {
+                if (setOn == nullptr || ! contains (e.getPosition()))
+                    return;
+
+                setOn (! (isOn != nullptr && isOn()));
+                if (onChanged != nullptr)
+                    onChanged();
+                repaint();
+            }
+
+        private:
+            juce::Colour accent_;
+            bool hover_ = false;
+        };
+
         // ---- one family, with one of its members on screen ---------------------
         //  A block owns its own tab strip, so clicking a tab is a local affair:
         //  the dock is told afterwards, for the trace dump and for nothing else.
@@ -375,6 +449,11 @@ namespace osui
             juce::Rectangle<int> titleScreenBounds() const;
             int panelCount() const { return panels_.size(); }
             juce::Rectangle<int> panelScreenBounds (int index) const;
+            // The LFO's interpolation switch, empty on the other two blocks. It is
+            // a component of the header row, so the dock publishes it here rather
+            // than from inside the curve editor it used to belong to.
+            juce::Rectangle<int> smoothScreenBounds() const;
+            bool smoothIsOn() const;
 
             void syncFromEngine();
             void setDropHintVisible (bool on);
@@ -395,6 +474,7 @@ namespace osui
             int selected_ = 0;
 
             juce::OwnedArray<MemberTab> tabs_;
+            std::unique_ptr<SmoothButton> smoothBtn_;
             std::unique_ptr<EngineView> curve_;
             juce::OwnedArray<ParamPanel> panels_;
             // Kept as well as forwarded, because the panels are rebuilt every time

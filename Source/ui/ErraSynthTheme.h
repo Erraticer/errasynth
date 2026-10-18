@@ -211,23 +211,29 @@ namespace osui
         //  on every frame. The header is gone, so the constant is gone with it -
         //  leaving it behind as an unused 14 would be a number the next reader
         //  has to prove is dead. The money argument above still governs what is
-        //  left: kDockHeight is 14 smaller than it was, and those 14px go back
-        //  to the pages.
+        //  left: kDockHeight is smaller than it was by everything that has been
+        //  taken out of it, and every one of those pixels went back to the pages
+        //  (kPageHeight above). The header row's 15 came off the same way.
         constexpr int kDockPad         = 6;
         constexpr int kDockGap         = 5;
 
         constexpr int kDockBlocks      = 3;    // ENV | LFO | RND
         constexpr int kDockBlockPad    = 4;
         constexpr int kDockBlockGap    = 4;    // between the blocks and the chips
-        constexpr int kDockBlockTitleH = 15;   // "ENVELOPES" over the tab strip
-        constexpr int kDockBlockTabH   = 18;   // one tab per member
-        constexpr int kDockBlockTabGap = 3;
+        //  One header row, not two. It used to be a 15px title over an 18px tab
+        //  strip, with the selected member's full name repeated a third time at
+        //  the right - three statements of "which LFO" for one 344px card, and
+        //  36px of the block's 218. The name and the tabs share the row now, and
+        //  the member is whichever tab is lit.
+        constexpr int kDockBlockHeaderH = 18;  // family name + its member tabs
+        constexpr int kDockNameW        = 44;  // the name column, same in all three
+        constexpr int kDockBlockTabGap  = 3;
         constexpr int kDockBlockCurveH = 78;   // the visible curve
         constexpr int kDockBlockMainH  = 56;   // six full knob cells
         constexpr int kDockDimGap      = 2;
         constexpr int kDockBlockDimH   = 34;   // six dim knob cells, caption included
 
-        constexpr int kDockBlockH  = kDockBlockPad + kDockBlockTitleH + kDockBlockTabH
+        constexpr int kDockBlockH  = kDockBlockPad + kDockBlockHeaderH
                                    + kDockBlockTabGap + kDockBlockCurveH + kDockBlockGap
                                    + kDockBlockMainH + kDockDimGap + kDockBlockDimH
                                    + kDockBlockPad;
@@ -401,18 +407,25 @@ namespace osui
         //  310.5 -> 714.5 -> 714. The three pages' own natural heights are the
         //  second line of defence - they scroll inside what they are given, and
         //  a page that asks for less than this simply has margin at its bottom.
-        constexpr int kPageHeight    = 311;
+        constexpr int kPageHeight    = 326;
 
         // Total editor size. The width is set by the wavetable row: four pictures
         // across it plus the panel margins is what makes a waveform read as a
         // shape. The height is bar + tabs + page + dock + keyboard.
         //
         // Arithmetic, so a change here can be checked rather than tried:
-        //   height = bar 34 + tabs 24 + page 311 + dock 270 + keyboard 76 = 714
+        //   height = bar 34 + tabs 24 + page 326 + dock 241 + keyboard 76 = 701
         //   page   = kPageHeight (see above)
-        //   dock   = pad 4 + header 14 + block 218 + gap 4 + chips 26 + pad 4
-        //   block  = pad 4 + title 15 + tabs 18 + gap 3 + curve 78 + gap 4
-        //            + main 56 + gap 2 + dim 34 + pad 4 = 218
+        //   dock   = pad 4 + block 203 + gap 4 + chips 26 + pad 4
+        //   block  = pad 4 + header 18 + gap 3 + curve 78 + gap 4
+        //            + main 56 + gap 2 + dim 34 + pad 4 = 203
+        //
+        //  The header is one row now (see kDockBlockHeaderH): the 15px the title
+        //  line used to cost came off the dock, and the page took it - the same
+        //  trade the dock's own header made when it was removed. kHeight is
+        //  unchanged at 701, so nothing outside this band moves; the wavetable
+        //  editor's timeline is a remainder of kHeight and would have lost the
+        //  15 if the page had not taken them.
         //
         // The page is a Viewport on every tab, so a page that has outgrown its
         // height scrolls rather than clipping - the cost of the dock's third band

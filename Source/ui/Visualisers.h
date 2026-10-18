@@ -5011,67 +5011,32 @@ namespace osui
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
             setTooltip ("Drag a handle to reshape this LFO - double-click the line to add "
                         "one, right-click a handle to remove it or flip the shape. "
-                        "The curve in the top right switches the interpolation between a "
+                        "The switch beside the tabs swaps the interpolation between a "
                         "straight line and the engine's smooth curve");
-            // The caption row belongs to this view rather than to the base class. It
-            // carries the smooth switch, and the only place this view is used is a
-            // dock tile that turns the base caption off for every curve it shows -
-            // so the row is drawn here, and stays reachable whatever the tile
-            // decides about captions.
+            //  No caption row. The only place this view is used turns the base
+            //  class's caption off anyway, and what that row carried - the point
+            //  count and the interpolation switch - is now split: the count is
+            //  gone (it is a number you can see), the switch is in the block's
+            //  header row. See resized().
             captionVisible_ = false;
             syncFromEngine();
         }
 
-        // The row the switch lives in comes out of the plot rather than being drawn
-        // over it. For a saw the last point sits in the top right corner - exactly
-        // where an overlay would have to go - and a handle that cannot be grabbed is
-        // a shape that can no longer be edited. Eleven pixels off a 61px plot costs
-        // less than a dead corner.
+        //  The whole view is the plot, and the 11px caption row that used to be
+        //  taken off its top is gone. That row carried the point count and the
+        //  interpolation switch; the count is not worth 11px on the block with
+        //  the least of it (this plot was 61px against the envelope's 72, so the
+        //  three curves did not even start level), and the switch moved up to
+        //  the block's header row - see ModSourceDock::SmoothButton.
         void resized() override
         {
             plot_ = getLocalBounds().toFloat().reduced (3.0f);
-            captionArea_ = plot_.removeFromTop (kCaptionH);
         }
 
         void paint (juce::Graphics& g) override
         {
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             EngineView::paint (g);
-
-            // What the shape is made of on the left, how it is interpolated on the
-            // right - the second half of the sentence is the part the base class had
-            // no room for.
-            g.setColour (accent_.base.withAlpha (0.9f));
-            g.setFont (osui::uifont::font (osui::metrics::kFontTiny, true));
-            g.drawText (captionText(), captionArea_.reduced (5.0f, 0.0f).withTrimmedRight (kSwitchW),
-                        juce::Justification::centredLeft, false);
-
-            const auto box = smoothSwitchRect().reduced (1.5f, 1.5f);
-            const bool on = line_ != nullptr && line_->smooth();
-
-            g.setColour (on ? accent_.base.withAlpha (0.20f) : osui::kTextBg);
-            g.fillRoundedRectangle (box, 2.5f);
-            g.setColour ((on ? accent_.base : osui::kBody).withAlpha (on ? 0.95f : 0.45f));
-            g.drawRoundedRectangle (box, 2.5f, 1.0f);
-
-            // The icon is the interpolation the switch selects: a straight line when
-            // it is off, and the raised cosine the engine applies when it is on
-            // (LineGenerator::smoothTransition). A glyph that answers "what does this
-            // do" is the only kind of label that fits in eleven pixels.
-            const auto curve = box.reduced (4.0f, 2.5f);
-            constexpr int kSteps = 20;
-            juce::Path p;
-            for (int i = 0; i <= kSteps; ++i)
-            {
-                const float t = (float) i / (float) kSteps;
-                const float y = on ? 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * t)
-                                   : t;
-                const juce::Point<float> at (curve.getX() + curve.getWidth() * t,
-                                             curve.getBottom() - curve.getHeight() * y);
-                if (i == 0) p.startNewSubPath (at);
-                else        p.lineTo (at);
-            }
-            g.strokePath (p, juce::PathStrokeType (1.2f));
         }
 
         void syncFromEngine() override
@@ -5160,19 +5125,10 @@ namespace osui
                             + "  drawn " + juce::String ((int) points_.size())
                             + "  renders " + juce::String (line_->getRenderCount()));
 
-            // The switch, for the same reason the handles are published: it is a
-            // control inside this view, and a caller that only has the plot
-            // rectangle cannot work out where the caption row put it. The state
-            // travels with the rectangle so a test reads the engine's answer and
-            // not the one it was hoping for.
-            const auto sw = smoothSwitchRect().translated (origin.x, origin.y);
-            moddrag::trace ("curveswitch screen "
-                            + juce::String (juce::roundToInt (sw.getX())) + " "
-                            + juce::String (juce::roundToInt (sw.getY())) + " "
-                            + juce::String (juce::roundToInt (sw.getWidth())) + " "
-                            + juce::String (juce::roundToInt (sw.getHeight()))
-                            + "  smooth " + (line_->smooth() ? "1" : "0")
-                            + "  renders " + juce::String (line_->getRenderCount()));
+            // The switch used to be published here, because it was a control
+            // inside this view and its rectangle could not be derived from the
+            // plot. It is a component of the block's header row now, so it
+            // publishes itself in the dock's layout dump.
 
             auto dump = [&] (const juce::String& kind, int index, juce::Point<float> centre,
                              const juce::String& engine)
@@ -5282,16 +5238,6 @@ namespace osui
 
             const auto pos = e.position;
             gestureScreen_ = e.getScreenPosition();
-
-            // The smooth switch lives in the caption row, above the plot, so it
-            // cannot collide with a handle - checked before the plot logic all the
-            // same, because a press there is a press on a control and not an
-            // attempt to reshape anything.
-            if (! e.mods.isPopupMenu() && smoothSwitchRect().contains (pos))
-            {
-                toggleSmooth();
-                return;
-            }
 
             // The second press of a double-click must not arm anything. A power
             // handle sits on the line at the middle of its segment, and the
@@ -5449,8 +5395,7 @@ namespace osui
             if (line_ == nullptr || points_.empty())
                 return;
 
-            const int hover = smoothSwitchRect().contains (e.position)
-                                  || hitPoint (e.position) >= 0
+            const int hover = hitPoint (e.position) >= 0
                                   || hitPower (e.position) >= 0 ? 1 : 0;
             if (hover != hover_)
             {
@@ -5488,21 +5433,13 @@ namespace osui
             }
         }
 
-        // The switch is a shape property rather than a parameter: it selects the
-        // interpolation LineGenerator renders with - the same smoothTransition the
-        // engine applies to a value - and it travels in the preset's "smooth"
-        // field. Vital puts it on a button in the panel's own title bar; this view
-        // has no title bar of its own, so it sits in the caption row.
-        void toggleSmooth()
-        {
-            if (line_ == nullptr)
-                return;
-
-            // setSmooth() re-renders, so this gesture costs one render rather than
-            // the two a render() inside commit() would make of it.
-            line_->setSmooth (! line_->smooth());
-            afterEdit ("smooth");
-        }
+        // The interpolation switch is a shape property rather than a parameter:
+        // it selects the interpolation LineGenerator renders with - the same
+        // smoothTransition the engine applies to a value - and it travels in the
+        // preset's "smooth" field. It is not this view's control any more; the
+        // block's header row owns it (ModSourceDock::SmoothButton), which is
+        // where Vital puts it too. Its edits still land here through the same
+        // LineGenerator, and onChanged repaints this view.
 
         void commit()
         {
@@ -5687,15 +5624,11 @@ namespace osui
                    + (line_ != nullptr && line_->smooth() ? "  SMOOTH" : "");
         }
 
-        // The click target is the whole caption row's right end, not the drawn box
-        // inside it: an 11px row is already the smallest thing on this panel and
-        // there is no reason to make its control smaller than the row that holds
-        // it. The drawn box is this rect reduced, in paint().
-        juce::Rectangle<float> smoothSwitchRect() const
-        {
-            auto row = captionArea_;
-            return row.removeFromRight (kSwitchW);
-        }
+        // The click target is the whole header-row slot, not the drawn box
+        // inside it: the glyph is the smallest thing on the panel and there is
+        // no reason to make its control smaller than the slot that holds it.
+        // (The button lives in the dock's block header - see
+        // ModSourceDock::SmoothButton.)
 
         LineGenerator* line_ = nullptr;
         int lfo_ = 0;
@@ -5712,11 +5645,6 @@ namespace osui
         int activePoint_ = -1;
         int activePower_ = -1;
         int hover_ = 0;
-        // The caption row the switch lives in, and its width at the right end of
-        // that row. Empty until the first resized(), which is why the switch rect
-        // is asked for rather than computed from the bounds each time.
-        juce::Rectangle<float> captionArea_;
-        static constexpr float kSwitchW = 30.0f;
         juce::Point<float> powerDragStart_;
         float powerDragStartPower_ = 0.0f;
     };

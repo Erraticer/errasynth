@@ -105,6 +105,35 @@ namespace osui
             { "formant_resonance",  "PEAK"       },
             { "formant_spread",     "SPREAD"     },
         };
+        //  The LFO's three rate controls carry Vital's internal names, and two of
+        //  them say "sync" for things that are not sync at all:
+        //    sync_type = WHEN the shape restarts (Trigger / Sync / Envelope /
+        //                Sustain Envelope / Loop Point / Loop Hold) - six trigger
+        //                modes, nothing to do with the rate;
+        //    sync      = WHERE the rate comes from (Seconds / Tempo / Tempo
+        //                Dotted / Tempo Triplets / Keytrack) - this is the rate
+        //                source, and it is the one that was captioned "SYNC";
+        //    tempo     = the division that source is read in (1/2, 1/4 ...).
+        //  Three cells in one 34px band, two of them captioned with the same
+        //  word, so the row read as three restatements of "rate". It is a trigger
+        //  mode, a source and a division; TRIGGER / SOURCE / DIV says that.
+        //
+        //  Prefix-limited to `lfo_` because the same suffixes mean something else
+        //  elsewhere: `delay_sync` / `phaser_sync` / `chorus_sync` are a
+        //  tempo-sync state, and the random LFO's `sync_type` is a two-value
+        //  on/off rather than these six modes.
+        if (full.startsWith ("lfo_"))
+        {
+            static const std::pair<const char*, const char*> kLfoRateNames[] = {
+                { "sync_type", "TRIGGER" },
+                { "sync",      "SOURCE"  },
+                { "tempo",     "DIV"     },
+            };
+            for (const auto& e : kLfoRateNames)
+                if (full.endsWith (e.first))
+                    return juce::String (e.second);
+        }
+
         for (const auto& e : kFitOverrides)
             if (full.endsWith (e.first))
                 return juce::String (e.second);
