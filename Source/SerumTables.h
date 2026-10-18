@@ -1310,7 +1310,7 @@ namespace serum_tables
     // for that parameter; a name Vital does not know is dropped.  This mirrors
     // serum2vital's Conversion.set() and keeps out-of-range writes from
     // producing presets Vital would sanitise differently.
-    constexpr int kNumVitalParams = 789;
+    constexpr int kNumVitalParams = 790;
     struct VitalRange { const char* name; float lo, hi, def; };
     inline const VitalRange kVitalRanges[] = {
         { "beats_per_minute", 0.333333333f, 5.0f, 2.0f },
@@ -1443,6 +1443,9 @@ namespace serum_tables
         { "eq_low_gain", -15.0f, 15.0f, 0.0f },
         { "eq_low_mode", 0.0f, 1.0f, 0.0f },
         { "eq_low_resonance", 0.0f, 1.0f, 0.3163f },
+        //  OpenSynth fork parameter: the equalizer's dry/wet, which vital
+        //  upstream does not have. See patches/vital-errasynth.patch.
+        { "eq_mix", 0.0f, 1.0f, 1.0f },
         { "eq_on", 0.0f, 1.0f, 0.0f },
         { "filter_1_blend", 0.0f, 2.0f, 0.0f },
         { "filter_1_blend_transpose", 0.0f, 84.0f, 42.0f },

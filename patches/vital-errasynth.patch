@@ -437,6 +437,26 @@
    };
  
    const ValueDetails ValueDetailsLookup::env_parameter_list[] = {
+--- a/src/common/synth_parameters.cpp
++++ b/src/common/synth_parameters.cpp
+@@ -306,6 +306,17 @@
+       ValueDetails::kIndexed, false, "", "Compressor Unused", nullptr },
+     { "eq_on", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
+       ValueDetails::kIndexed, false, "", "EQ Switch", strings::kOffOnNames },
++    //  OpenSynth fork patch.  The equalizer had no dry/wet: upstream's view is
++    //  that the three band gains *are* the mix, which leaves parallel EQ and
++    //  "how much of this curve is on" unexpressible.
++    //
++    //  0x000903 is the next value in the fork band, per the rule stated above
++    //  this table - the list is sorted by (version_added, name), so a high
++    //  number appends instead of shifting the index of anything that already
++    //  exists, and host automation points at indices.  Never reuse a value
++    //  already used here.
++    { "eq_mix", 0x000903, 0.0, 1.0, 1.0, 0.0, 100.0,
++      ValueDetails::kLinear, false, "%", "EQ Mix", nullptr },
+     { "eq_low_mode", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
+       ValueDetails::kIndexed, false, "", "EQ Low Mode", strings::kEqLowModeNames },
+     { "eq_low_cutoff", 0x000000, 8.0, 136.0, 40.0, 0.0, 1.0,
 --- a/src/interface/editor_components/equalizer_response.cpp
 +++ b/src/interface/editor_components/equalizer_response.cpp
 @@ -162,7 +162,7 @@
@@ -3385,6 +3405,31 @@
  
  namespace vital {
    class DigitalSvf;
+--- a/src/synthesis/modules/equalizer_module.h
++++ b/src/synthesis/modules/equalizer_module.h
+@@ -41,6 +41,12 @@
+       Value* band_mode_;
+       Value* high_mode_;
+ 
++      //  OpenSynth fork patch.  The dry/wet control, the one thing vital's
++      //  equalizer never had: upstream treats the three band gains as "the
++      //  mix" and gives the module no fourth control.  See the interpolation
++      //  at the end of processWithInput for how it is applied.
++      Output* mix_control_;
++
+       DigitalSvf* high_pass_;
+       DigitalSvf* low_shelf_;
+       DigitalSvf* notch_;
+@@ -50,6 +56,9 @@
+ 
+       std::shared_ptr<StereoMemory> audio_memory_;
+ 
++      //  Smoothed across a block rather than stepped: a mix jump is a click.
++      poly_float mix_;
++
+       JUCE_LEAK_DETECTOR(EqualizerModule) 
+   };
+ } // namespace vital
 --- /dev/null
 +++ b/src/synthesis/modules/frequency_shifter_module.cpp
 @@ -0,0 +1,157 @@
@@ -5531,3 +5576,62 @@
  #include "flanger_section.cpp"
  #include "macro_knob_section.cpp"
  #include "effects_interface.cpp"
+--- a/src/synthesis/modules/equalizer_module.cpp
++++ b/src/synthesis/modules/equalizer_module.cpp
+@@ -17,6 +17,7 @@
+ #include "equalizer_module.h"
+ 
+ #include "digital_svf.h"
++#include "utils.h"
+ #include "value.h"
+ 
+ namespace vital {
+@@ -24,9 +25,10 @@
+   EqualizerModule::EqualizerModule() :
+       SynthModule(0, 1),
+       low_mode_(nullptr), band_mode_(nullptr), high_mode_(nullptr),
++      mix_control_(nullptr),
+       high_pass_(nullptr), low_shelf_(nullptr),
+       notch_(nullptr), band_shelf_(nullptr),
+-      low_pass_(nullptr), high_shelf_(nullptr) {
++      low_pass_(nullptr), high_shelf_(nullptr), mix_(1.0f) {
+     audio_memory_ = std::make_shared<vital::StereoMemory>(vital::kAudioMemorySamples);
+   }
+ 
+@@ -62,6 +64,11 @@
+     band_mode_ = createBaseControl("eq_band_mode");
+     high_mode_ = createBaseControl("eq_high_mode");
+ 
++    //  OpenSynth fork patch.  A mono modulation control, exactly as
++    //  DistortionModule takes its mix, so it can be modulated and host
++    //  automation can reach it.
++    mix_control_ = createMonoModControl("eq_mix");
++
+     Output* low_cutoff_midi = createMonoModControl("eq_low_cutoff", true, true);
+     Output* band_cutoff_midi = createMonoModControl("eq_band_cutoff", true, true);
+     Output* high_cutoff_midi = createMonoModControl("eq_high_cutoff", true, true);
+@@ -152,8 +159,22 @@
+     band_processor->processWithInput(low_processor->output()->buffer, num_samples);
+     high_processor->processWithInput(band_processor->output()->buffer, num_samples);
+ 
++    //  OpenSynth fork patch.  Dry/wet across the whole three-band chain, the
++    //  same shape DistortionModule uses: audio_in still holds the unprocessed
++    //  input when the wet result is already sitting in output(), because the
++    //  filters write straight into it (useOutput above).  Ramped over the block
++    //  so that a moving mix does not click.
+     const poly_float* output_buffer = high_processor->output()->buffer;
+-    for (int i = 0; i < num_samples; ++i)
+-      audio_memory_->push(output_buffer[i]);
++    poly_float* audio_out = output()->buffer;
++
++    poly_float current_mix = mix_;
++    mix_ = utils::clamp(mix_control_->buffer[0], 0.0f, 1.0f);
++    poly_float delta_mix = (mix_ - current_mix) * (1.0f / num_samples);
++
++    for (int i = 0; i < num_samples; ++i) {
++      current_mix += delta_mix;
++      audio_out[i] = utils::interpolate(audio_in[i], output_buffer[i], current_mix);
++      audio_memory_->push(audio_out[i]);
++    }
+   }
+ } // namespace vital

@@ -217,14 +217,16 @@ namespace fxpedals
             { "COMP",  "compressor",        "compressor_",        kAccentComp,    compressorLayout,
               "compressor_mix",
               PedalView::compressor },
-            // No mix parameter: an equalizer's three band gains *are* its mix,
-            // and vital gives the module no fourth thing to put here. It still
-            // gets a bar - a fixed one at 100% - because a face that is cut
-            // differently from the other nine is a face that reads as a
-            // different kind of card. The 124px the picture used to have went
-            // with it; both of them are 84 now.
+            //  The equalizer's mix was fixed at 100% for as long as the engine
+            //  had no dry/wet for it - vital's position is that the three band
+            //  gains *are* the mix, which leaves parallel EQ unexpressible. It
+            //  has one now: patches/vital-errasynth.patch adds eq_mix and
+            //  blends the whole three-band chain against the module's input,
+            //  so this bar is a control like the other nine rather than a
+            //  reading. See FxMixBar's fixed constructor for what "no mix"
+            //  looks like if another pedal ever needs it.
             { "EQ",    "eq",                "eq_",                kAccentEq,      equalizerLayout,
-              nullptr,
+              "eq_mix",
               PedalView::sections },
             { "DELAY", "delay",             "delay_",             kAccentDelay,   delayLayout,
               "delay_dry_wet",
@@ -471,22 +473,26 @@ namespace fxpedals
             syncFromEngine();
         }
 
-        // The fixed bar: the equalizer's. It has no mix parameter - an
-        // equalizer's three band gains *are* its mix, and vital gives the
-        // module no fourth thing to put here - so this bar is a reading, not a
-        // control, and says so three ways.
+        // The fixed bar: for a face whose effect has no mix parameter at all.
+        // No pedal needs it any more - the equalizer's eq_mix arrived with the
+        // engine's dry/wet - but PedalSpec::mix stays nullable on purpose, and
+        // the cut this bar produces is what keeps the ten faces lining up: an
+        // effect without a bar runs its picture the full 124px of the well and
+        // reads as a different kind of card.
         //
-        // The number is true: 100% wet is what an equalizer is, since there is
-        // nothing to blend the bands against. Only its *editability* would be
-        // the lie, and that is answered by taking the gesture away rather than
-        // by asking the reader to try it - interception off, so no press
-        // reaches the bar and the pedal's own click-to-select passes through it
-        // to the strip, exactly as it does through the picture above.
+        // A fixed bar is a reading, not a control, and says so three ways. The
+        // number is true - 100% wet is what the effect is, since there is
+        // nothing to blend against. Only its *editability* would be the lie,
+        // and that is answered by taking the gesture away rather than by
+        // asking the reader to try it: interception off, so no press reaches
+        // the bar and the pedal's own click-to-select passes through it,
+        // exactly as it does through the picture above. The tooltip states the
+        // difference. Drawn at full strength rather than muted, also on
+        // purpose: the only faint bar on the page reads as *disabled*, and
+        // this one is not disabled - it is simply not an input.
         //
-        // Drawn at full strength rather than muted, which is deliberate: a bar
-        // that is the only faint one on the page reads as a bar that is
-        // *disabled*, and this one is not disabled - it is simply not an
-        // input. The tooltip is where the difference is stated.
+        // The tooltip text below is the equalizer's because that was the only
+        // caller; a second user should take the string as a parameter.
         FxMixBar (ErraSynthAudioProcessor& p, ostheme::ThemeColour accent)
             : moddrag::ModDropTarget (p, *this, std::string(), accent),
               proc_ (p), accent_ (accent)
