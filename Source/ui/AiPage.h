@@ -3956,6 +3956,24 @@ private:
 
     static Json tool (const char* name, const char* desc, Json props, Json required = Json::array())
     {
+        // A provider rejects the whole request if any tool schema is malformed, and
+        // the failure names the one function, so a single bad entry costs the user
+        // every reply until it is found. "required" is the easy one to get wrong:
+        // it is an array of names, and an empty object there ({} instead of [])
+        // reads as valid JSON but fails the schema check with "{} is not of type
+        // array". Measured: one bad measure() call refused 400 on every turn.
+        if (! required.is_array())
+        {
+            jassertfalse;                    // debug: catch it at the call site
+            required = Json::array();        // ship: degrade to "all optional"
+        }
+
+        if (! props.is_object())
+        {
+            jassertfalse;
+            props = Json::object();
+        }
+
         return {
             { "type", "function" },
             { "function",
@@ -4081,8 +4099,7 @@ private:
                              "'moved a little'.",
                   Json { { "note", pNum ("midi note to measure, default 60") },
                          { "seconds", pNum ("how much to render, 0.05 to 30, default 2 - shorter is noisier") },
-                         { "velocity", pNum ("0 to 1, default 0.8") } },
-                  Json::object()),
+                         { "velocity", pNum ("0 to 1, default 0.8") } }),
             // The two reads that answer "why is this control not what I set" and
             // "what is already in the piano roll". Both existed on the control
             // server and neither was reachable from here.
