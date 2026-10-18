@@ -297,7 +297,10 @@ namespace osui
             if (on != compact_)
             {
                 compact_ = on;
-                setMouseCursor (on ? juce::MouseCursor::UpDownResizeCursor
+                //  The cursor is decided per zone in mouseMove: up/down over the
+                //  number, left/right everywhere else. Setting UpDown on the
+                //  whole cell was what made the band look like a vertical drag.
+                setMouseCursor (on ? juce::MouseCursor::LeftRightResizeCursor
                                    : juce::MouseCursor::NormalCursor);
                 resized();
 
@@ -328,6 +331,16 @@ namespace osui
         //  0.5, not 180.0) without touching the parameter's range - which it
         //  must not, because phase is 0..1 and an interval of 1 would leave
         //  only 0 and 1.
+        //  Unit shown after the value at 7pt ("°", "%", "st", "ct"). Empty by
+        //  default: a parameter without one should not get a stray glyph.
+        void setUnit (juce::String unit)
+        {
+            if (unit == unit_)
+                return;
+            unit_ = std::move (unit);
+            repaint();
+        }
+
         void setReadoutDecimals (int decimals)
         {
             if (decimals == readoutDecimals_)
@@ -585,19 +598,40 @@ namespace osui
                 g.fillRect (lineX - 1.0f, box.getBottom() - 9.0f, 2.0f, 6.0f);
             }
 
-            auto inner = getLocalBounds().reduced (6, 0);
+            auto inner = getLocalBounds().reduced (5, 0);
+            //  Five twelfths at 8pt rather than six at 8.5: CENT fits at this
+            //  size, and the value needs the width back now that it carries a
+            //  unit ("-100ct" is five characters in a 60px cell).
             auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
 
             g.setColour (osui::kBodyText.withAlpha (0.80f));
-            g.setFont (osui::labelFont (8.5f));
+            g.setFont (osui::labelFont (8.0f));
             g.drawText (compactLabel_.isNotEmpty() ? compactLabel_ : caption_.getText(),
                         labelPart, juce::Justification::centredLeft, false);
 
             const auto value = formattedReadout();
 
+            //  The unit rides at a smaller size and in body ink, so it reads as
+            //  a suffix rather than part of the number.
+            const int unitW = unit_.isNotEmpty()
+                            ? (int) std::ceil (osui::labelFont (6.5f).getStringWidthFloat (unit_)) + 1
+                            : 0;
+            auto valuePart = inner;
+            auto unitPart  = valuePart.removeFromRight (unitW);
+
+            //  9pt for the number, 6.5 for the unit. At 10pt "-100ct" did not
+            //  fit its 35px and the leading minus was what went first - which is
+            //  exactly the value a cent control spends half its travel at.
             g.setColour (osui::kHeadingText);
-            g.setFont (osui::labelFont (10.5f));
-            g.drawText (value, inner, juce::Justification::centredRight, false);
+            g.setFont (osui::labelFont (9.0f));
+            g.drawText (value, valuePart, juce::Justification::centredRight, false);
+
+            if (unitW > 0)
+            {
+                g.setColour (osui::kBodyText.withAlpha (0.75f));
+                g.setFont (osui::labelFont (6.5f));
+                g.drawText (unit_, unitPart, juce::Justification::centredRight, false);
+            }
 
             //  The modulation band is an interval on the bar's own axis: it runs
             //  from where the value is now to where the connection pulls it, and
@@ -756,7 +790,23 @@ namespace osui
         //   than asked of isMouseOver - which is false exactly when the number
         //   matters most.
         void mouseEnter (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseEnter (e); }
-        void mouseMove  (const juce::MouseEvent& e) override { updateReadoutBubble(); juce::Component::mouseMove (e); }
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            //  The cursor answers "what will a drag here do": up/down over the
+            //  number, left/right over the rest of the strip. The cell used to
+            //  announce UpDown for its whole width, which is what made the
+            //  modulation band look like a vertical control.
+            if (compact_)
+            {
+                const bool overNumber = e.getPosition().x >= getWidth() - 30
+                                     && e.getPosition().y < getHeight() - 9;
+                setMouseCursor (overNumber ? juce::MouseCursor::UpDownResizeCursor
+                                           : juce::MouseCursor::LeftRightResizeCursor);
+            }
+
+            updateReadoutBubble();
+            juce::Component::mouseMove (e);
+        }
         void mouseDrag (const juce::MouseEvent& e) override
         {
             //  The readout bar's own drag: vertical, 140px for the whole range -
@@ -1184,6 +1234,7 @@ namespace osui
         //  SEM where the engine says transpose and tune, and a 60px bar has room
         //  for the shorter word only.
         juce::String compactLabel_;
+        juce::String unit_;
         int readoutDecimals_ = -1;
         int zone_ = 0;                        // 0 rest, 1 number (vertical), 2 band (amount)
         int amountSlot_ = -1;                 // >= 0 while the band is being dragged

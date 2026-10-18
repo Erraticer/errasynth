@@ -1175,15 +1175,32 @@ namespace osui
             //  Four bars, quarter of a column each: OCT and SEM are semitones
             //  (whole numbers), PHS and RND are where in the cycle the wavetable
             //  is read from (continuous, so no integer step).
-            //  SEMI and CENT: transpose is counted in semitones, tune in cents.
-            //  "OCT"/"SEM" read as octave/semitone to anyone who skims them, and
-            //  had the two swapped.
-            static const char* labels[] = { "SEMI", "CENT", "PHS", "RND" };
+            //  SEM (semi, i.e. semitones) and CEN (cents): transpose is counted
+            //  in semitones, tune in cents. The earlier OCT/SEM pair had the two
+            //  swapped (OCT read as octave, SEM as semitone).
+            static const char* labels[] = { "SEM", "CEN", "PHS", "RND" };
+            //  Only the two where a bare number is ambiguous: ° degrees, % of the
+            //  random-phase range. Semitones and cents are already named by
+            //  SEM/CEN, so a suffix there would just be repeated.
+            //  Built through fromUTF8: a const char* handed to juce::String went
+            //  through the local code page and printed the degree sign as "Â°".
+            static const juce::String units[] = {
+                {}, {}, juce::String::fromUTF8 ("\xc2\xb0"), juce::String ("%")
+            };
             for (size_t i = 0; i < primary_.cells.size() && i < 4; ++i)
                 if (auto* knob = dynamic_cast<KnobCell*> (primary_.cells[i].comp))
                 {
                     knob->setReadoutBar (true, labels[i]);
-                    if (i < 2)
+                    knob->setUnit (units[i]);
+
+                    //  Only transpose takes an integer interval. Its engine range
+                    //  is already -48..48 semitones, so interval 1 is the unit it
+                    //  is counted in. tune's range is -1..1 with a x100 display
+                    //  multiplier: interval 1 there leaves exactly -1, 0 and 1,
+                    //  which is what "up gives 100, down gives -100, nothing in
+                    //  between" was. Rounding for display is done in
+                    //  formattedReadout(), not by moving the slider's range.
+                    if (i == 0)
                         knob->setIntegerStep (true);
                     //  Whole numbers on all four: the engine prints transpose as
                     //  36.00 and phase as 180.0, and none of OCT / SEM / PHS / RND
