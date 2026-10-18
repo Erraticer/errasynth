@@ -10,6 +10,7 @@
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 #include "ValueBubble.h"
+#include "synth_constants.h"          // vital::constants::kFormant - one of the dead rules
 
 // ============================================================================
 //  Control cells.
@@ -209,6 +210,93 @@ namespace osui
         if (text.isEmpty())
             text = juce::String (name);
         return text.toUpperCase();
+    }
+
+    // ---- controls that another control switches off -------------------------
+    //  Some parameters are only read while a *sibling* parameter says so, and
+    //  the engine has no way to say that in the parameter table. Two families in
+    //  this editor are like that, and both were found by reading the engine
+    //  rather than the UI:
+    //
+    //    LFO rate. TempoChooser::process (vital-src/src/synthesis/framework/
+    //    operators.cpp:316-344) reads ONE of `frequency`, `tempo` and the
+    //    keytrack pair, selected by the value of `sync`; the other two outputs
+    //    are computed and then discarded. The random LFO and the four tempo-
+    //    synced FX (chorus / delay / flanger / phaser) build the same chooser
+    //    from createTempoSyncSwitch, so they carry the same rule.
+    //
+    //    Filter under the formant model. FilterModule::init plugs the formant
+    //    filter the audio, `blend` and `filter_style` and nothing else
+    //    (filter_module.cpp:60-125), so cutoff / resonance / drive / keytrack
+    //    are unread in that model - while the dials above them still turn.
+    //
+    //  A dial nobody reads is not a broken control: it still turns, still takes
+    //  a modulation drop, still writes its parameter, and the mode above it may
+    //  switch it back on in a click. What is wrong is the panel saying "this
+    //  does something now". So they are dimmed rather than hidden or disabled -
+    //  the same half-alpha this editor already uses for a source's second tier
+    //  (ParamPanel::applyAlpha), because it is the same statement: still
+    //  reachable, not the half you are working in.
+    //
+    //  `deadWhen` is a bit per driver value, so a set of values costs one word
+    //  and the rule stays readable: 0b10001 is "dead at 0 and at 4".
+    struct DeadRule
+    {
+        const char* cellSuffix;     // the control this is about
+        const char* driverSuffix;   // the sibling that decides it
+        unsigned deadWhen;          // bit N set = dead while the driver reads N
+    };
+
+    inline const DeadRule* deadRuleFor (const std::string& param)
+    {
+        //  Rate sources in SynthLfo::kFrequencySyncNames order:
+        //  0 Seconds, 1 Tempo, 2 Tempo Dotted, 3 Tempo Triplets, 4 Keytrack.
+        static const DeadRule rules[] = {
+            { "frequency",          "sync",  0b11110u },   // live only on Seconds
+            { "tempo",              "sync",  0b10001u },   // live on 1..3
+            { "keytrack_transpose", "sync",  0b01111u },   // live only on Keytrack
+            { "keytrack_tune",      "sync",  0b01111u },
+            { "cutoff",             "model", 1u << vital::constants::kFormant },
+            { "resonance",          "model", 1u << vital::constants::kFormant },
+            { "drive",              "model", 1u << vital::constants::kFormant },
+            { "keytrack",           "model", 1u << vital::constants::kFormant },
+        };
+
+        for (const auto& rule : rules)
+            if (juce::String (param).endsWith (rule.cellSuffix))
+                return &rule;
+
+        return nullptr;
+    }
+
+    //  Is the engine reading this control right now? When the rule's driver does
+    //  not exist for this parameter there is nothing to ask - `filter_1_model`
+    //  is a filter's, `filter_1_formant_resonance` is not covered by a rule just
+    //  because its name happens to end in "resonance".
+    inline bool controlIsDead (ErraSynthAudioProcessor& proc, const std::string& param)
+    {
+        const DeadRule* rule = deadRuleFor (param);
+        if (rule == nullptr)
+            return false;
+
+        const std::string suffix (rule->cellSuffix);
+        if (param.size() <= suffix.size())
+            return false;
+
+        //  The driver is the same parameter name with the cell's last word
+        //  swapped: lfo_3_frequency -> lfo_3_sync, filter_1_cutoff ->
+        //  filter_1_model. Derived rather than tabulated, so nothing has to be
+        //  written per module or per member.
+        const std::string driver = param.substr (0, param.size() - suffix.size())
+                                 + rule->driverSuffix;
+        if (proc.engine().getControls().count (driver) == 0)
+            return false;
+
+        const auto value = juce::roundToInt (engineRawValue (proc, driver));
+        if (value < 0 || value > 31)
+            return false;
+
+        return (rule->deadWhen & (1u << value)) != 0;
     }
 
     // ---- one knob with a caption underneath ---------------------------------

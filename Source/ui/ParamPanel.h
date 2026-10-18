@@ -124,6 +124,7 @@ namespace osui
 
                     addAndMakeVisible (*comp);
                     cells_.add (comp);
+                    cellNames_.push_back (name);
                     row.comps.push_back (comp);
                     row.syncs.push_back (sync);
                     row.ideal.push_back (ideal);
@@ -199,9 +200,15 @@ namespace osui
             if (on != moduleOn_)
             {
                 moduleOn_ = on;
-                applyAlpha();
                 repaint();
             }
+
+            //  Every poll, not only when the module switch moves: a control also
+            //  goes dead when a *sibling* changes - the LFO's SOURCE, the filter's
+            //  model - and that arrives down this same pipe. setAlpha() early-outs
+            //  on an unchanged value, so the common frame costs a loop and no
+            //  repaint.
+            applyAlpha();
 
             // Once, after the panel is on screen, so a test can find a drop
             // target by reading its rectangle rather than by deriving the layout
@@ -620,12 +627,26 @@ namespace osui
         // not a set-once footnote, it is half of what the frequency dial says.
         void applyAlpha()
         {
-            for (auto* c : cells_)
+            for (int i = 0; i < cells_.size(); ++i)
             {
+                auto* c = cells_.getUnchecked (i);
                 const bool mode = dynamic_cast<SwitchCell*> (c) != nullptr
                                || dynamic_cast<ChoiceCell*> (c) != nullptr;
-                c->setAlpha (dimmed_ ? (mode ? 1.0f : 0.5f)
-                                     : (moduleOn_ ? 1.0f : 0.42f));
+
+                float a = dimmed_ ? (mode ? 1.0f : 0.5f)
+                                  : (moduleOn_ ? 1.0f : 0.42f);
+
+                //  A control nothing is reading right now (see controlIsDead):
+                //  half of whatever it would otherwise be. It stays reachable -
+                //  the mode above it may switch it back on - but it stops
+                //  looking like a control that will do something. This is the
+                //  third use of one alpha language, and the same one: "not the
+                //  half you are working in".
+                if (i < (int) cellNames_.size()
+                    && controlIsDead (proc_, cellNames_[(size_t) i]))
+                    a *= 0.5f;
+
+                c->setAlpha (a);
             }
         }
 
@@ -729,6 +750,11 @@ namespace osui
         std::vector<Row> rows_;
         std::vector<int> dividers_;               // y of each group's bottom edge
         juce::OwnedArray<juce::Component> cells_;
+        // Which parameter each of those cells edits, in the same order. The alpha
+        // pass needs it: "is anything reading this control right now" is a
+        // question about a parameter, and the cells themselves are four
+        // different classes with their names private.
+        std::vector<std::string> cellNames_;
         juce::OwnedArray<juce::Label> labels_;
         std::set<std::string> claimed_;
         std::unique_ptr<ControlSwitch> onSwitch_;
