@@ -2920,24 +2920,10 @@ namespace osui
         const char* const kBlockOrder[] = { "ENV", "LFO", "RND" };
         const char* const kChipOrder[]  = { "MACRO", "PERF" };
 
-        // "ENV" is not a caption either. The engine's family names are keys, and
-        // these are what the block's title strip says.
-        juce::String familyCaption (const juce::String& family)
-        {
-            static const std::pair<const char*, const char*> names[] = {
-                { "ENV",   "ENVELOPES"   },
-                { "LFO",   "LFOs"        },
-                { "RND",   "RANDOMS"     },
-                { "MACRO", "MACROS"      },
-                { "PERF",  "PERFORMANCE" },
-            };
-
-            for (const auto& entry : names)
-                if (family == juce::String (entry.first))
-                    return juce::String (entry.second);
-
-            return family;
-        }
+        // "ENV" is not a caption either - but the caption it used to spell out
+        // ("ENVELOPES", 66px) is now on the same row as the member tabs, in a
+        // 44px column, so the block says the family's own key and lets the tabs
+        // and the coloured dot say the rest. See Block::paint.
 
         // Which member of a family a tab is. A number, because eight tabs across
         // 340px have no room for the family's name eight times over and the block
@@ -3001,6 +2987,16 @@ namespace osui
             return juce::Rectangle<int>();
 
         return panels_[index]->getScreenBounds();
+    }
+
+    juce::Rectangle<int> ModSourceDock::Block::smoothScreenBounds() const
+    {
+        return smoothBtn_ != nullptr ? smoothBtn_->getScreenBounds() : juce::Rectangle<int>();
+    }
+
+    bool ModSourceDock::Block::smoothIsOn() const
+    {
+        return smoothBtn_ != nullptr && smoothBtn_->isOn != nullptr && smoothBtn_->isOn();
     }
 
     // The curve editor the dock publishes handles for. Found by asking rather
@@ -3203,6 +3199,27 @@ namespace osui
 
         const Accent accent = osui::accentForName (source);
 
+        //  The LFO's interpolation switch lives in the header row now, beside the
+        //  tab strip, instead of in an 11px caption row inside the curve. The
+        //  curve had been reserving that row for it, which is 11px of plot the
+        //  block could not spare - the LFO's drawing area was 61px against the
+        //  envelope's 72, and the three curves therefore did not start level.
+        //  Vital puts the same switch on a button in its panel's title bar.
+        smoothBtn_.reset();
+        if (kind == "LFO" && index > 0 && ! osui::viewsDisabled())
+        {
+            auto* line = proc_.engine().getLfoSource (index - 1);
+            smoothBtn_ = std::make_unique<SmoothButton> (accent.base);
+            smoothBtn_->isOn = [line] { return line != nullptr && line->smooth(); };
+            smoothBtn_->setOn = [line] (bool on)
+            {
+                if (line != nullptr)
+                    line->setSmooth (on);
+            };
+            smoothBtn_->onChanged = [this] { if (curve_ != nullptr) curve_->repaint(); };
+            addAndMakeVisible (*smoothBtn_);
+        }
+
         // The main tier is the continuous controls. A block's cell is 56px across
         // and a dropdown in one shows the first letter of whatever it contains -
         // measured: "Tempo" comes out as "T..." - so a choice or a switch in the
@@ -3279,10 +3296,30 @@ namespace osui
 
     void ModSourceDock::Block::resized()
     {
+        //  The interpolation switch's slot in the header row: wide enough for the
+        //  glyph to read as a line, narrow enough that eight LFO tabs still fit.
+        static constexpr int kSmoothW = 26;
+
         auto r = getLocalBounds().reduced (3, osui::metrics::kDockBlockPad);
 
-        titleArea_ = r.removeFromTop (osui::metrics::kDockBlockTitleH);
-        tabArea_   = r.removeFromTop (osui::metrics::kDockBlockTabH);
+        //  One row for the family's name and its member tabs - see
+        //  kDockBlockHeaderH. The name column is a fixed width in all three
+        //  blocks, so the three tab strips start on the same x and read as one
+        //  row across the dock rather than as three separate strips.
+        auto header = r.removeFromTop (osui::metrics::kDockBlockHeaderH);
+        titleArea_ = header.withWidth (osui::metrics::kDockNameW);
+
+        auto tabStrip = header.withTrimmedLeft (osui::metrics::kDockNameW);
+        if (smoothBtn_ != nullptr)
+        {
+            smoothBtn_->setBounds (tabStrip.removeFromRight (kSmoothW).reduced (0, 3));
+            //  A gap, because the last tab and the switch are two different
+            //  controls on one line: touching, they read as one pill split in
+            //  two. Eight LFO tabs leave about 2px of slack on their own.
+            tabStrip.removeFromRight (4);
+        }
+        tabArea_ = tabStrip;
+
         r.removeFromTop (osui::metrics::kDockBlockTabGap);
 
         const int tabCount = tabs_.size();
@@ -3363,23 +3400,22 @@ namespace osui
             g.drawRoundedRectangle (full, 5.0f, 1.0f);
         }
 
-        // Left: which family this is. Right: which member of it is on screen, in
-        // full - the tab strip is numbers, and a number is only unambiguous once
-        // something says what it is a number of.
+        // Left: which family this is, on the same row as its member tabs. The
+        // selected member used to be repeated at the right in full - "the tab
+        // strip is numbers, and a number is only unambiguous once something says
+        // what it is a number of" - but the name is now right beside the tabs,
+        // so one word does both jobs and the row is 15px shorter.
+        //
+        // The caption is the family's own key ("ENV", "LFO", "RND") rather than
+        // the plural it used to spell out. "ENVELOPES" is 66px at this weight,
+        // and the column is 44: the plural would run into the tab strip. The
+        // coloured dot and the member count carry the rest.
         g.setColour (family_.colour);
         g.setFont (osui::uifont::font (osui::metrics::kFontCaption, true));
-        g.drawText (familyCaption (family_.title),
-                    neuOn ? titleArea_.withTrimmedLeft (14) : titleArea_.withTrimmedLeft (3),
+        g.drawText (family_.title,
+                    titleArea_.withWidth (osui::metrics::kDockNameW)
+                             .withTrimmedLeft (neuOn ? 14 : 3),
                     juce::Justification::centredLeft, false);
-
-        const std::string source = selectedSource();
-        if (! source.empty())
-        {
-            g.setColour (osui::kBodyText.withAlpha (0.62f));
-            g.setFont (osui::labelFont (9.0f));
-            g.drawText (moddrag::sourceLabel (source), titleArea_.withTrimmedRight (3),
-                        juce::Justification::centredRight, false);
-        }
     }
 
     // ---- ModSourceDock ----------------------------------------------------
@@ -3511,6 +3547,15 @@ namespace osui
                 moddrag::trace ("rail " + block->familyTitle() + "  screen "
                                 + block->titleScreenBounds().toString()
                                 + (i == showing_ ? "  SELECTED" : ""));
+
+                // The LFO's interpolation switch, on the LFO block only. Published
+                // with its state for the same reason the handles are: a rectangle
+                // alone says where to aim, not what the engine will do when it is
+                // hit.
+                if (auto sw = block->smoothScreenBounds(); sw.getWidth() > 0)
+                    moddrag::trace ("curveswitch " + block->familyTitle() + "  screen "
+                                    + sw.toString()
+                                    + "  smooth " + juce::String (block->smoothIsOn() ? 1 : 0));
 
                 // `tab` carries its family as well as its label, and that is not
                 // decoration: the labels are member numbers, every family has a
@@ -4711,11 +4756,10 @@ bool ErraSynthEditor::dockAppliesToCurrentPage() const
     // sitting on the one page whose entire content is a list that wants the
     // height. 256px of instrument nobody can act on is not worth a scrollbar.
     //
-    // (256 is the dock's real height, not the number the old comment carried:
-    // kDockBlockH is 218 and kDockHeight is 4 + 218 + 4 + 26 + 4 = 256 once the
-    // 14px header that was deleted came off. The arithmetic is in
-    // ErraSynthTheme.h; the "270" in the kHeight comment there still counts the
-    // deleted header and is stale.)
+    // (241 is the dock's real height: kDockBlockH is 203 and kDockHeight is
+    // 4 + 203 + 4 + 26 + 4 = 241. The arithmetic is in ErraSynthTheme.h, which
+    // is also where the page's 326 came from - the dock's rows are paid for by
+    // the page, so a pixel taken out of one has to arrive in the other.)
     //
     // The ROLL page asks for the same treatment for a different reason: its
     // content is a grid of rows, the page already scrolls, and the height the
