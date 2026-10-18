@@ -1160,6 +1160,18 @@ namespace osui
                 // stripe (see kCompactH and buildCompactRow).
                 buildCompactRow();
             }
+            else if (auto* fr = dynamic_cast<FilterResponseView*> (view_.get()))
+            {
+                //  The filter fills the same stripe with its model strip
+                //  instead of four readouts: it has no pitch to read out, and
+                //  the strip was costing the picture 17px of curve plus an 11px
+                //  caption line under it. The strip itself is unchanged - it
+                //  still steps models with its arrows and opens the list on its
+                //  name; only where it lives moved.
+                fr->handOffNameBar (*this);
+                nameBar_ = &fr->nameBar();
+                nameBarInStripe_ = true;
+            }
 
             selectedGroup_ = firstNonEmptyGroup();
             refreshChips();
@@ -1397,7 +1409,15 @@ namespace osui
             //  strip and the name row already follow.
             {
                 auto compact = r.removeFromTop (kCompactH);
-                if (compactRow_ && ! primary_.cells.empty())
+                if (nameBarInStripe_ && nameBar_ != nullptr)
+                {
+                    //  The filter's model strip takes this row (see the
+                    //  FilterResponseView branch in the constructor). 1px top
+                    //  and bottom keeps it off the row's edges, the way the
+                    //  readout capsules below keep their own inset.
+                    nameBar_->setBounds (compact.reduced (0, 1));
+                }
+                else if (compactRow_ && ! primary_.cells.empty())
                 {
                     //  Quarter of a column each. 60px holds a three-letter label
                     //  and a value; the two that need it keep the wider half only
@@ -2719,6 +2739,13 @@ namespace osui
         // member of the view. The view is destroyed before this column's own
         // members (view_ is declared above it), so the pointer is never stale.
         WavetableBar* nameBar_ = nullptr;
+        //  True when nameBar_ belongs on the stripe under the name row rather
+        //  than on the name row itself: an oscillator's strip IS its name row,
+        //  a filter's is the model selector that fills the stripe the readout
+        //  bars use on the oscillators. layoutStrip() only places the former
+        //  (through onSwitch(), which is null on a paired column), so the
+        //  stripe case is laid out in resized().
+        bool nameBarInStripe_ = false;
         Accent accent_;
         std::unique_ptr<ControlSwitch> onSwitch_;
 
