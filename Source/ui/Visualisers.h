@@ -1656,7 +1656,7 @@ namespace osui
             g.fillRoundedRectangle (juce::Rectangle<float> (
                 cx - hw * 0.5f, track.getY() - 1.0f, hw, track.getHeight() + 2.0f), 2.0f);
 
-            g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            g.setFont (osui::uifont::font (11.0f));
             const auto textArea = full.reduced (8.0f, 0.0f);
             g.setColour (osui::kBody.withAlpha (0.80f));
             g.drawText (label_, textArea, juce::Justification::centredLeft, false);
