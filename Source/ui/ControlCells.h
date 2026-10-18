@@ -351,7 +351,15 @@ namespace osui
             if (numeric.isEmpty())
                 return value;
 
-            return juce::String (numeric.getDoubleValue(), readoutDecimals_);
+            const double number = numeric.getDoubleValue();
+
+            //  Whole numbers go through roundToInt and String(int). The
+            //  String(double, 0) form looked right and printed 188.4 anyway, so
+            //  the integer path is used instead of trusting the formatter.
+            if (readoutDecimals_ <= 0)
+                return juce::String (juce::roundToInt (number));
+
+            return juce::String (number, readoutDecimals_);
         }
 
         //  Whole numbers only. OCT and SEM are counted in semitones and cents;
@@ -690,6 +698,18 @@ namespace osui
                 {
                     dragY_ = e.getPosition().y;
                     dragV_ = knob_.getValue();
+
+                    //  The band along the bottom is the modulation's, not the
+                    //  value's: a press there retunes the connection. This is the
+                    //  bar's answer to the dial's collar - same job, the only
+                    //  strip of the cell that is not already the reading.
+                    amountSlot_ = -1;
+                    if (! pending_.empty() && e.getPosition().y >= getHeight() - 9)
+                    {
+                        amountSlot_ = pending_.front().slot;
+                        amountStart_ = pending_.front().amount;
+                        amountNow_ = amountStart_;
+                    }
                 }
 
                 pressed_ = true;
@@ -725,6 +745,17 @@ namespace osui
         {
             //  The readout bar's own drag: vertical, 140px for the whole range -
             //  the travel a dial's own drag uses, so the two feel alike.
+            if (amountSlot_ >= 0 && e.mods.isLeftButtonDown())
+            {
+                //  One full unit of amount per 100px, the same sensitivity the
+                //  dial's collar uses, so the hand does not learn two speeds.
+                amountNow_ = juce::jlimit (-1.0, 1.0,
+                                           amountStart_ + e.getDistanceFromDragStartX() / 100.0);
+                setAmount (amountSlot_, amountNow_, false);
+                repaint();
+                return;
+            }
+
             if (compact_ && e.mods.isLeftButtonDown())
             {
                 const double span = knob_.getMaximum() - knob_.getMinimum();
@@ -769,6 +800,14 @@ namespace osui
 
         void mouseUp (const juce::MouseEvent& e) override
         {
+            //  The band's drag settles here, on the way out, the same way the
+            //  dial's collar does - see ModDropTarget::setAmount.
+            if (amountSlot_ >= 0)
+            {
+                setAmount (amountSlot_, amountNow_, true);
+                amountSlot_ = -1;
+            }
+
             if (pressed_)
             {
                 pressed_ = false;
@@ -1126,6 +1165,9 @@ namespace osui
         //  for the shorter word only.
         juce::String compactLabel_;
         int readoutDecimals_ = -1;
+        int amountSlot_ = -1;                 // >= 0 while the band is being dragged
+        double amountStart_ = 0.0;
+        double amountNow_ = 0.0;
         std::vector<Pending> pending_;
         int collarHover_ = -1;       // the band a press would take hold of
 
