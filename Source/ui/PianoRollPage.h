@@ -3144,14 +3144,25 @@ namespace osui
             return;
         }
 
-        // Everything else scrolls the view vertically.
+        // Everything else scrolls the view vertically, three rows per notch.
         //
-        // Component::mouseWheelMove does NOT bubble up to the parent - the default
-        // implementation is empty - so "let the viewport have it" has to be an
-        // explicit call. Before this, a wheel over the grid did nothing at all,
-        // which is what "the wheel should move the right-hand bar" was reporting.
-        auto& vp = owner_.viewport_;
-        vp.mouseWheelMove (e.getEventRelativeTo (&vp), wheel);
+        // Handled here rather than handed to the Viewport. Two things made "let the
+        // viewport have it" produce nothing at all: Component::mouseWheelMove does
+        // not bubble to the parent, and Viewport::useMouseWheelMoveIfNeeded() also
+        // refuses a wheel when its scrollbars are hidden. This is the same idiom
+        // SampleZoneOverlay uses: read the sign, move by a fixed step, let
+        // setViewPosition clamp.
+        {
+            const float delta = wheel.deltaY != 0.0f ? wheel.deltaY : -wheel.deltaX;
+
+            if (delta != 0.0f)
+            {
+                auto pos = owner_.viewport_.getViewPosition();
+                const int step = juce::jmax (8, owner_.grid_->rowHeight() * 3);
+                pos.y += delta > 0.0f ? -step : step;
+                owner_.viewport_.setViewPosition (pos);   // clamps, and refreshes the bar
+            }
+        }
     }
 
     inline void PianoRollPage::Grid::mouseDoubleClick (const juce::MouseEvent& e)
