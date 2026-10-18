@@ -228,7 +228,19 @@ namespace osui
         constexpr int kDockBlockHeaderH = 18;  // family name + its member tabs
         constexpr int kDockNameW        = 44;  // the name column, same in all three
         constexpr int kDockBlockTabGap  = 3;
-        constexpr int kDockBlockCurveH = 78;   // the visible curve
+        //  78 -> 93, and the 15 came from the page.
+        //
+        //  When the dock's header became one row the dock lost 15px, and the
+        //  page took them so that kHeight could stay where it was. Measured on
+        //  the OSC page afterwards, those 15 bought nothing: a train column
+        //  stacks from the top with its picture capped, so every pixel the page
+        //  has over its content lands *under* the last knob row - a band of
+        //  nothing that reads as a page which stopped early, while the columns
+        //  beside it on other tabs end at their own heights. A curve is looked
+        //  at every time a source is shaped; a margin under a knob row is looked
+        //  at once. So the 15 is here, and the page is back to the 311 its
+        //  arithmetic was written for.
+        constexpr int kDockBlockCurveH = 93;   // the visible curve
         constexpr int kDockBlockMainH  = 56;   // six full knob cells
         constexpr int kDockDimGap      = 2;
         constexpr int kDockBlockDimH   = 34;   // six dim knob cells, caption included
@@ -407,25 +419,32 @@ namespace osui
         //  310.5 -> 714.5 -> 714. The three pages' own natural heights are the
         //  second line of defence - they scroll inside what they are given, and
         //  a page that asks for less than this simply has margin at its bottom.
-        constexpr int kPageHeight    = 326;
+        constexpr int kPageHeight    = 311;
+
+        //  311 rather than 326, for the reason written at kDockBlockCurveH: the
+        //  15 the dock gave up was parked here for a while and did nothing on
+        //  this side of the line - on the OSC page it is a band of nothing under
+        //  the last knob row, and the pages that end higher just end 15 lower.
+        //  It is in the dock's curves now, and this is back to the number the
+        //  arithmetic above was written for.
 
         // Total editor size. The width is set by the wavetable row: four pictures
         // across it plus the panel margins is what makes a waveform read as a
         // shape. The height is bar + tabs + page + dock + keyboard.
         //
         // Arithmetic, so a change here can be checked rather than tried:
-        //   height = bar 34 + tabs 24 + page 326 + dock 241 + keyboard 76 = 701
+        //   height = bar 34 + tabs 24 + page 311 + dock 256 + keyboard 76 = 701
         //   page   = kPageHeight (see above)
-        //   dock   = pad 4 + block 203 + gap 4 + chips 26 + pad 4
-        //   block  = pad 4 + header 18 + gap 3 + curve 78 + gap 4
-        //            + main 56 + gap 2 + dim 34 + pad 4 = 203
+        //   dock   = pad 4 + block 218 + gap 4 + chips 26 + pad 4
+        //   block  = pad 4 + header 18 + gap 3 + curve 93 + gap 4
+        //            + main 56 + gap 2 + dim 34 + pad 4 = 218
         //
-        //  The header is one row now (see kDockBlockHeaderH): the 15px the title
-        //  line used to cost came off the dock, and the page took it - the same
-        //  trade the dock's own header made when it was removed. kHeight is
-        //  unchanged at 701, so nothing outside this band moves; the wavetable
-        //  editor's timeline is a remainder of kHeight and would have lost the
-        //  15 if the page had not taken them.
+        //  The dock's header is one row (see kDockBlockHeaderH), which freed 15px
+        //  inside the dock. Those 15 were tried on the page first and came back:
+        //  they are in the curves. The two bands still add up to the same 701, so
+        //  nothing outside them moves - and the wavetable editor's timeline is a
+        //  remainder of kHeight rather than of the page, so it is untouched by
+        //  the trade in either direction.
         //
         // The page is a Viewport on every tab, so a page that has outgrown its
         // height scrolls rather than clipping - the cost of the dock's third band

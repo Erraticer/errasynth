@@ -37,13 +37,16 @@
 | `kTrainChipH` | **20** | 2818 |
 | `kFrameBarH` | **18** | 2829 |
 | `kTrainSecondaryH` | 49 | 2787 |
-| 页面高 | **326**（10-18 从 311 涨上来，dock 让的） | — |
+| 页面高 | **311**（15px 试过给页面，又还给 dock 曲线了 —— 见 §8） | — |
 | 列宽 | 246 × 3 + 266 | `PanelLayouts` 431 |
 
 ⚠ 这一节原来还有一行"账面 260 / 剩 51"的加法，**已作废**：那 260 把一段早已
-删除的 dock header 也算了进去（真实是 256，10-18 之后 241）。页面又高了 15、
-`kTrainHeaderH` 从 30 改成 27（名字行间距 6→3），所以列底那段约 45px 的空当
-**至今没人重算过**。要查就从 `ModuleColumn::resized` 逐行减一遍，别拿旧数字当依据。
+删除的 dock header 也算了进去（真实是 256）。`kTrainHeaderH` 也从 30 改成了 27
+（名字行间距 6→3），所以列底那段约 34px 的空当**至今没人重算过**。要查就从
+`ModuleColumn::resized` 逐行减一遍，别拿旧数字当依据。
+
+（10-18 试过把这 15px 停在页面上，结果就是这段空当涨到 49px —— 因为 train 的列
+堆不到那么高，多出来的全在最后一排旋钮底下。见 §8。）
 
 ## 4 今天踩过的坑（全部已验证过）
 
@@ -125,7 +128,9 @@ cp .../VST3/.../ErraSynth.vst3 D:/errasynth/  +  %LOCALAPPDATA%/Programs/Common/
   （非 formant 模型时那格放 CUTOFF）。
 - `formant_resonance` 改名 **PEAK**（这一列已经有一个 RESO，而 formant 模型下
   那个 RESO 根本没接线）。
-- **未查**：列底那段空当。页面高度已从 311 涨到 326（见下），旧账要重算。
+- **已决定**：列底那段空当不再想办法填。页面高度试过 326（空当 49px，看着像页面
+  没长满），10-18 把 15px 还给 dock 曲线后回到 311（空当约 34px），这是可接受的
+  余量 —— 它防的是密集页出滚动条（见 §8）。
 
 ## 8 高度是一本账（改 dock 前必读）
 
@@ -133,9 +138,29 @@ cp .../VST3/.../ErraSynth.vst3 D:/errasynth/  +  %LOCALAPPDATA%/Programs/Common/
 `WavetableEditorPage.h:201` 有 `static_assert (kTimelineH >= 132)`，
 `kTimelineH = kHeight - 564` —— 时间轴是**余数**。
 
-**所以：dock 省下的像素必须原样加到 `kPageHeight`，`kHeight` 保持不变。**
-10-18 把调制块的标题行并进页签行（省 15px），直接减 dock 就撞了这条 assert；
-正确做法是 `kPageHeight 311 → 326`、`kDockHeight 256 → 241`，窗口高度不动。
+**规则：动 dock 的高度，必须成对动 `kPageHeight`，`kHeight` 保持 701。**
+10-18 把调制块的标题行并进页签行（省 15px），直接减 dock 就撞了这条 assert。
+
+但**这 15 最终给了曲线，不是页面**（`kPageHeight` 回到 311、`kDockBlockCurveH`
+78 → 93）。原因是实测出来的：train 的列是**自上而下堆、图片有上限**，所以页面
+多高都变成最后一排旋钮**底下的空带** —— 在 OSC 页看得最清楚（列早早结束，下面
+一条什么都没有）。曲线是每次塑形都要看的东西，那条空带只看一次。所以：
+
+| 值 | 数 | 备注 |
+|---|---|---|
+| bar + tabs | 34 + 24 | |
+| `kPageHeight` | **311** | 回到它算术写定时的值 |
+| `kDockHeight` | **256** | 4 + block 218 + 4 + chips 26 + 4 |
+| `kDockBlockH` | **218** | 4 + header 18 + 3 + **curve 93** + 4 + main 56 + 2 + dim 34 + 4 |
+| keyboard | 76 | |
+
+实测（`ERRA_SYNTH_TRACE_DRAG=1` 的 dump）：三块 block 都是 346×218，
+`main` 行 y=662（340×56）、`dim` 行 y=720（340×34）**加高前后一个像素都没动**，
+曲线 72 → 87。也就是说这 15px 全落在曲线上，没有任何一行旋钮被挪动 —— 这是验
+收这类的正确判据，比看截图可靠。
+
+⚠ `docs/` 里的 dump 只印 dock；页面侧（train 的列底余量）没有埋点，只能靠
+`kPageHeight` 的算术推。要给页面也加 trace，得在 `ModuleTrain` 里补。
 
 ## 9 这条线还在的长尾
 

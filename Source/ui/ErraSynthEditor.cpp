@@ -4861,10 +4861,13 @@ bool ErraSynthEditor::dockAppliesToCurrentPage() const
     // sitting on the one page whose entire content is a list that wants the
     // height. 256px of instrument nobody can act on is not worth a scrollbar.
     //
-    // (241 is the dock's real height: kDockBlockH is 203 and kDockHeight is
-    // 4 + 203 + 4 + 26 + 4 = 241. The arithmetic is in ErraSynthTheme.h, which
-    // is also where the page's 326 came from - the dock's rows are paid for by
-    // the page, so a pixel taken out of one has to arrive in the other.)
+    // (256 is the dock's real height: kDockBlockH is 218 and kDockHeight is
+    // 4 + 218 + 4 + 26 + 4 = 256. The arithmetic is in ErraSynthTheme.h, which
+    // is also where the page's 311 came from - the dock's rows are paid for by
+    // the page, so a pixel taken out of one has to arrive in the other. What is
+    // inside the dock does not have to: its 15px of curve and the page's 15px of
+    // margin were traded back and forth, and the dock's height is the same
+    // either way.)
     //
     // The ROLL page asks for the same treatment for a different reason: its
     // content is a grid of rows, the page already scrolls, and the height the
