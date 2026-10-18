@@ -1708,7 +1708,10 @@ namespace osui
 
             g.setFont (juce::Font (juce::FontOptions (11.0f)));
             const auto textArea = full.reduced (8.0f, 0.0f);
-            g.setColour (osui::kBody.withAlpha (0.80f));
+            //  The label has to survive sitting on a modulation band: it is the
+            //  one place a coloured wash passes under text, and 0.80 of body ink
+            //  was picked when the only thing under it was the bar's own tint.
+            g.setColour (osui::kHeadingText.withAlpha (0.90f));
             g.drawText (label_, textArea, juce::Justification::centredLeft, false);
             g.setColour (osui::kBody.withAlpha (0.95f));
             g.drawText (readout(), textArea, juce::Justification::centredRight, false);
