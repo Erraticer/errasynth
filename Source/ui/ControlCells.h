@@ -118,21 +118,20 @@ namespace osui
         //  word, so the row read as three restatements of "rate". It is a trigger
         //  mode, a source and a division; TRIGGER / SOURCE / DIV says that.
         //
-        //  Prefix-limited to `lfo_` because the same suffixes mean something else
+        //  Prefix-limited because the same suffixes mean something else
         //  elsewhere: `delay_sync` / `phaser_sync` / `chorus_sync` are a
-        //  tempo-sync state, and the random LFO's `sync_type` is a two-value
-        //  on/off rather than these six modes.
-        if (full.startsWith ("lfo_"))
+        //  tempo-sync state. The random LFO has the same two rate controls -
+        //  its `sync` is the same five sources and its `tempo` the same
+        //  divisions - so it takes the same two names; its `sync_type` is an
+        //  off/on rather than one of the six trigger modes, so that one stays.
+        if (full.startsWith ("lfo_") || full.startsWith ("random_"))
         {
-            static const std::pair<const char*, const char*> kLfoRateNames[] = {
-                { "sync_type", "TRIGGER" },
-                { "sync",      "SOURCE"  },
-                { "tempo",     "DIV"     },
-            };
-            for (const auto& e : kLfoRateNames)
-                if (full.endsWith (e.first))
-                    return juce::String (e.second);
+            if (full.endsWith ("sync"))  return "SOURCE";
+            if (full.endsWith ("tempo")) return "DIV";
         }
+
+        if (full.startsWith ("lfo_") && full.endsWith ("sync_type"))
+            return "TRIGGER";
 
         for (const auto& e : kFitOverrides)
             if (full.endsWith (e.first))
