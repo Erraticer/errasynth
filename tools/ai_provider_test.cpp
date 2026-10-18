@@ -885,7 +885,7 @@ static void testUndoSnapshots()
                             "preset", "preset_list", "settings",
                             "library_list", "library_wavetables",
                             "library_preset_read", "note_on", "note_off",
-                            "note_chord", "sound_off", "pattern_export", "save",
+                            "note_chord", "sound_off", "measure", "pattern_export", "save",
                             "not_a_tool" };
     for (const char* t : reads)
         ok (! osai::toolMutates (t), std::string ("undo: ") + t + " changes nothing");
@@ -1664,7 +1664,7 @@ static void testLoadSkillWiring()
                                     "library_list", "library_wavetables",
                                     "library_preset_read", "load_skill", "read_note",
                                     "note_on", "note_off", "note_chord", "sound_off",
-                                    "pattern_export", "save" };
+                                    "measure", "pattern_export", "save" };
     for (const char* name : reading)
         ok (! osai::toolMutates (name), std::string ("toolMutates: ") + name + " only reads");
 
