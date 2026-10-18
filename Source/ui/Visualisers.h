@@ -2072,7 +2072,15 @@ namespace osui
             //  What is driving the frame, as a wide band inside the track: the
             //  interval the modulator pulls it through, drawn under the handle.
             //  Nothing at all when nothing is connected - see paintModBands.
-            moddrag::paintModBands (g, track, connections_, (double) t);
+            //
+            //  Anchored on the dialled frame, not on where the modulator has it
+            //  this instant. `t` is the live position, and a band measured from
+            //  it slides along with the modulator - the range stays right, the
+            //  whole strip crawls, which is the one thing a range readout must
+            //  not do. The dial's collar has always been anchored this way
+            //  (KnobCell::paintOverChildren); the cutoff bar was given the same
+            //  rule, and this bar was the one still following the live value.
+            moddrag::paintModBands (g, track, connections_, (double) bandAnchor());
 
             g.setColour (hover_ || dragging_ ? kAccentOsc.base.brighter (0.25f)
                                              : kAccentOsc.base);
@@ -2213,7 +2221,11 @@ namespace osui
                 return -1;
 
             const float at = juce::jlimit (0.0f, 1.0f, (p.x - track.getX()) / travel);
-            const float t  = juce::jlimit (0.0f, 1.0f, (float) frame_ / (float) juce::jmax (1, frames_ - 1));
+
+            //  The same anchor the band is drawn from: a press has to land on
+            //  the pixels the band occupies, and those are the dialled frame's,
+            //  not the live one's.
+            const double anchor = (double) bandAnchor();
 
             for (int i = 0; i < (int) connections_.size(); ++i)
             {
@@ -2221,7 +2233,7 @@ namespace osui
                 if (c.bypassed)
                     continue;
 
-                const auto ring = moddrag::makeModRing (c.colour, (double) t,
+                const auto ring = moddrag::makeModRing (c.colour, anchor,
                                                         c.amount, c.bipolar, false);
                 if (at >= juce::jmin (ring.from, ring.to) - 0.02f
                     && at <= juce::jmax (ring.from, ring.to) + 0.02f)
@@ -2263,6 +2275,24 @@ namespace osui
         }
 
     private:
+        //  Where a connection's band starts: the frame the user dialled, not the
+        //  one a modulator has moved it to this instant.
+        //
+        //  The parameter holds the frame index directly (applyPosition writes it
+        //  as a whole number, and the table's count says how many there are), so
+        //  the raw value divides by the same travel the handle does. A band
+        //  measured from the live frame slides along with the modulator - the
+        //  range is right, the strip crawls, and a range that moves is not a
+        //  range. The cutoff bar and the dial collars have always been anchored
+        //  on the base value; this was the one left out.
+        float bandAnchor() const
+        {
+            if (frames_ <= 1)
+                return 0.0f;
+            return juce::jlimit (0.0f, 1.0f,
+                                 engineRawValue (proc_, param_) / (float) (frames_ - 1));
+        }
+
         void applyPosition (juce::Point<float> p)
         {
             if (frames_ <= 0)
