@@ -429,11 +429,24 @@ namespace osui
             // pushes its first group past the fold. That is how the GLOBAL panel
             // came to draw nothing at all - it shared a row with a seven-row
             // MORE, its two groups landed 380px down, and the page only ever
-            // showed its title bar. So a small leftover is centred and a large
-            // one gets one caption of air at the top, with the rest falling
-            // under the last group where scrolling already reaches it.
+            // showed its title bar. So a big leftover keeps one caption of air at
+            // the top and the rest falls under the last group.
+            //
+            //  "Big" was one caption's worth of half - i.e. it only ever split
+            //  when the leftover was under 24px, which is not the case anyone
+            //  sees. The leftover on a real page is 40-60px (the SAMPLE page: its
+            //  last dial row ended at 483 while the page ended at 536), and the
+            //  old rule parked all of it under the last row - the page then reads
+            //  as one that stopped early, and it was the one thing the pages
+            //  looked unalike in: the OSC train ends within a dozen pixels of its
+            //  page, these left 53. The split is now allowed up to six captions
+            //  (72px), which covers every page's slack and still refuses the
+            //  stretched-neighbour case by a wide margin.
             const int air = juce::jmax (0, content.getHeight() - planned);
-            int y = content.getY() + juce::jmin (air / 2, osui::metrics::kGroupCaption);
+            const int lead = air <= 6 * osui::metrics::kGroupCaption
+                                 ? air / 2
+                                 : osui::metrics::kGroupCaption;
+            int y = content.getY() + lead;
             for (size_t i = 0; i < rows_.size(); ++i)
             {
                 auto& row = rows_[i];
