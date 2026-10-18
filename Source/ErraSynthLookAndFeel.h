@@ -323,9 +323,15 @@ public:
             return;
         }
 
-        constexpr int kArrowW = 17;      // our arrow lives in the right ~15px
-        label.setBounds (3, 1,
-                         juce::jmax (14, box.getWidth() - 3 - kArrowW),
+        //  14, not 17: the arrow was moved in from width-11 to width-9 (see
+        //  drawComboBox), so the strip it needs is 9 on the right rather than
+        //  12 - the extra three go to the word, which is what was being
+        //  ellipsised. The left inset is 6, not 3, so that a centred value is
+        //  centred in the box the reader sees and not in a label that starts
+        //  three pixels from the rim and ends fourteen from it.
+        constexpr int kArrowW = 14;
+        label.setBounds (6, 1,
+                         juce::jmax (14, box.getWidth() - 6 - kArrowW),
                          box.getHeight() - 2);
         label.setFont (osui::uifont::font (10.0f));
     }
@@ -476,10 +482,13 @@ public:
             g.drawRoundedRectangle (r, 5.0f, 1.0f);
         }
 
-        const float cx = (float) width - 11.0f;
+        //  Nine from the right edge, not eleven. At eleven the triangle had a
+        //  measurable gap of its own to the rim, which made the box look wider
+        //  than it is - the same reason the text inset went to 6.
+        const float cx = (float) width - 9.0f;
         const float cy = (float) height * 0.5f;
         juce::Path arrow;
-        arrow.addTriangle (cx - 4.0f, cy - 2.2f, cx + 4.0f, cy - 2.2f, cx, cy + 2.6f);
+        arrow.addTriangle (cx - 3.5f, cy - 2.0f, cx + 3.5f, cy - 2.0f, cx, cy + 2.4f);
         g.setColour (box.findColour (juce::ComboBox::arrowColourId)
                         .withAlpha (box.isEnabled() ? 0.9f : 0.35f));
         g.fillPath (arrow);
