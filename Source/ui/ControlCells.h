@@ -599,10 +599,11 @@ namespace osui
             }
 
             auto inner = getLocalBounds().reduced (5, 0);
-            //  Five twelfths at 8pt rather than six at 8.5: CENT fits at this
-            //  size, and the value needs the width back now that it carries a
-            //  unit ("-100ct" is five characters in a 60px cell).
-            auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
+            //  Four twelfths, not five: "-100" at 9pt needs about 22px and five
+            //  twelfths left it 35px minus the cell's padding - the trailing zero
+            //  was what got clipped, so -1.0 read as "-10". "CEN" still fits in
+            //  20px at 8pt.
+            auto labelPart = inner.removeFromLeft (inner.getWidth() * 4 / 12);
 
             g.setColour (osui::kBodyText.withAlpha (0.80f));
             g.setFont (osui::labelFont (8.0f));
