@@ -307,36 +307,32 @@ namespace osui
     inline ColumnSpec filterPairColumn()
     {
         return { "FILTER", "filter_1_on",
-            // Five dials, not six. `filter_input` used to sit at the end of this
-            // row, and it does not belong there for two reasons. It is a switch
-            // (0..1 with a string lookup - vital draws it as a SynthButton), so
-            // a control row of dials drew it as a sixth grey disc that read as a
-            // knob which had failed to load. And a sixth cell in a 200px column
-            // is 33px, which is where "100...." came from: the row was one
-            // parameter too wide for its labels to be read.
+            //  Six cells, and the order is the grid's reading order: slot 0 is
+            //  the first, slot 1 the second, and so on across two rows of three
+            //  (see ModuleColumn::layoutFlipGrid).
             //
-            // It moves to the TYPE group, which is where a routing choice
-            // belongs anyway - it says which of the three sources the filter
-            // takes, the same kind of decision as `blend_transpose` next to it.
-            //  Four dials, not five: CUTOFF left the grid for the bar on the
-            //  strip band (ModuleColumn builds a ParamBarCell for it). A cutoff
-            //  inside 8..136 is a range you sweep, not a value you nudge, and a
-            //  bar on the picture's floor says that in one glance - the same
-            //  trade the wavetable's frame axis already made one column over.
+            //  `filter_input` used to sit at the end of this row, and it does not
+            //  belong there for two reasons. It is a switch (0..1 with a string
+            //  lookup - vital draws it as a SynthButton), so a control row of
+            //  dials drew it as a sixth grey disc that read as a knob which had
+            //  failed to load. And a sixth cell in a 200px column is 33px, which
+            //  is where "100...." came from: the row was one parameter too wide
+            //  for its labels to be read.
             //
-            //  KEYTRACK moved up into this row, so it is five again. It says
-            //  how much the cutoff follows the note - a property of any filter -
-            //  and Vital keeps it in the same row as DRIVE and MIX
+            //  CUTOFF keeps its bar on the strip band (ModuleColumn builds a
+            //  ParamBarCell for it) AND a dial here, in slot 1. The bar is the
+            //  sweep - a cutoff inside 8..136 is a range you move through, not a
+            //  value you nudge, and the bar sits on the same line as the
+            //  wavetable's frame axis one column over. The dial is the fine
+            //  control and, more to the point, the thing that fills slot 1 on
+            //  the models that have no formant branch: without it that cell is a
+            //  hole in the middle of the grid. It steps aside when the FORMANT
+            //  switch takes the slot.
+            //
+            //  KEYTRACK sits with DRIVE and MIX, as Vital keeps them
             //  (filter_section.cpp:354). It used to hang off a TYPE group of its
             //  own, which cost the column a strip and a click to reach one dial.
-            //
-            //  Five dials and a switch make six cells: three across, two down,
-            //  and the switch is fixed in slot 1 - the second cell of the top
-            //  row, so the five dials sit in the same slots whichever page is
-            //  up. That is also the cell an oscillator puts QUANT in, which is
-            //  what keeps the two columns' grids reading as one (see
-            //  ModuleColumn::layoutFlipGrid).
-            { "resonance", "mix", "blend", "drive", "keytrack" },
+            { "resonance", "cutoff", "blend", "drive", "keytrack", "mix" },
             {
                 //  One group, and it is not a group any more - it is the second
                 //  page of the dial grid, reached through the FORMANT switch in

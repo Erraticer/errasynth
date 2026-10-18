@@ -1823,8 +1823,15 @@ namespace osui
                     //  an oscillator dial (88px here, 66 at four). The row is
                     //  laid out by slot rather than by cell index because of the
                     //  hole; layoutRow cannot express that.
-                    layoutFlipGrid (formantPage_ ? group : primary_,
-                                    secondary, kTrainSecondaryH);
+                    //  Two shapes, and the model decides between them: six dials
+                    //  (no formant branch, CUTOFF in slot 1) or five dials plus
+                    //  the switch (slot 1 taken, CUTOFF absent from this page).
+                    const bool onFormantPage = formantPage_;
+                    layoutFlipGrid (onFormantPage ? group : primary_,
+                                    secondary, kTrainSecondaryH,
+                                    /*slot1IsDial=*/ ! onFormantPage && ! formantOffered_,
+                                    /*skipCell=*/ (onFormantPage || ! formantOffered_)
+                                                      ? -1 : (int) cutoffCell_);
                 }
                 else
                 {
@@ -1899,12 +1906,14 @@ namespace osui
                 }
             }
 
-            //  The filter's own five show only while the switch is off them.
-            //  Every other column's primary row is either the compact stripe
-            //  (oscillators) or nothing, so this is the filter's alone.
+            //  The filter's own row shows only while the switch is off it, and
+            //  its cutoff dial also stands down while the switch is holding
+            //  slot 1. Every other column's primary row is either the compact
+            //  stripe (oscillators) or nothing, so this is the filter's alone.
             if (cutoffBar_ != nullptr)
-                for (auto& c : primary_.cells)
-                    c.comp->setVisible (! formantPage_);
+                for (size_t i = 0; i < primary_.cells.size(); ++i)
+                    primary_.cells[i].comp->setVisible (
+                        ! formantPage_ && ! (i == cutoffCell_ && formantOffered_));
         }
 
         void paint (juce::Graphics& g) override
@@ -2133,6 +2142,15 @@ namespace osui
                 onSwitch_ = std::make_unique<ControlSwitch> (proc_, prefix + "on", accent_.base);
 
             buildRow (withPrefix (prefix, spec_.primary), primary_);
+
+            //  Which primary cell is CUTOFF. It owns slot 1 and steps aside for
+            //  the FORMANT switch, so both the layout and the visibility pass
+            //  have to name it rather than count to one - the spec is a list and
+            //  this is the only place that knows what is in it.
+            cutoffCell_ = (size_t) -1;
+            for (size_t i = 0; i < primary_.cells.size(); ++i)
+                if (juce::String (primary_.cells[i].name).endsWith ("_cutoff"))
+                    cutoffCell_ = i;
 
             for (const auto& group : spec_.secondary)
             {
@@ -2706,24 +2724,23 @@ namespace osui
                     area.getX() + (i % cols) * w, area.getY() + (i / cols) * h, w, h);
         }
 
-        //  The filter's dial area, as six fixed slots (3 x 2) with the FORMANT
-        //  switch in slot 1.
+        //  The filter's dial area, as six fixed slots (3 x 2). Slot 1 - the
+        //  second cell of the top row, the one an oscillator puts QUANT in - is
+        //  either the FORMANT switch or the cutoff dial, never a hole.
         //
-        //  A slot grid rather than layoutRow, for one reason: the hole. The
-        //  switch is not a cell - no parameter, so no Cell, so the row's cell
-        //  count does not include it - and every layout path in this class
-        //  indexes cells from zero. Laying the five dials out by cell index
-        //  would put the first one in the switch's slot and the hole at the
-        //  end, which is the one arrangement that breaks the alignment with the
-        //  oscillator column's QUANT.
+        //  A slot grid rather than layoutRow because slot 1 is not always a
+        //  cell: the switch has no parameter, so no Cell, so the row's cell
+        //  count cannot express it, and laying out by cell index would put the
+        //  switch after the last dial.
         //
-        //  The hole is left on models that have no formant branch too. Closing
-        //  it would slide every dial one slot to the left for as long as that
-        //  model is up and back again when it is not, so the row would re-shuffle
-        //  under a model change - the filter model is switched from the strip
-        //  directly above these dials, and the row beneath it must not move
-        //  while the eye is on that strip.
-        void layoutFlipGrid (const Row& row, juce::Rectangle<int> area, int cellH)
+        //  Two shapes, and they are the two the model decides between:
+        //   - six dials (no formant branch): one per slot, CUTOFF is cell 1 and
+        //     the row reads straight through;
+        //   - five dials + the switch: slot 1 is the switch's, the five skip it
+        //     and keep slots 0 and 2..5, so a dial never moves when the model
+        //     changes - the switch appears beside the same five.
+        void layoutFlipGrid (const Row& row, juce::Rectangle<int> area, int cellH,
+                             bool slot1IsDial, int skipCell)
         {
             constexpr int kCols = 3;
             constexpr int kRows = 2;
@@ -2736,16 +2753,26 @@ namespace osui
                                              area.getY() + (i / kCols) * h, w, h);
             };
 
-            if (formantFlip_ != nullptr && formantOffered_)
+            if (! slot1IsDial && formantFlip_ != nullptr && formantOffered_)
                 formantFlip_->setBounds (slot (1));
 
-            int i = 0;
-            for (int s = 0; s < kCols * kRows && i < (int) row.cells.size(); ++s)
+            //  Which slot each placed dial goes to, in reading order. Slot 1 is
+            //  the switch's whenever the switch exists, so it drops out of the
+            //  list and a dial never moves when the model changes.
+            static constexpr int kWithSlot1[6] = { 0, 1, 2, 3, 4, 5 };
+            static constexpr int kWithoutSlot1[5] = { 0, 2, 3, 4, 5 };
+            const int* order = slot1IsDial ? kWithSlot1 : kWithoutSlot1;
+            const int slots = slot1IsDial ? 6 : 5;
+
+            //  skipCell is the CUTOFF dial on a model whose switch has taken its
+            //  slot: the cell exists (it is in the spec) but not on this page.
+            int placed = 0;
+            for (int i = 0; i < (int) row.cells.size() && placed < slots; ++i)
             {
-                if (s == 1)
-                    continue;                 // the switch's slot, never a dial
-                row.cells[(size_t) i].comp->setBounds (slot (s));
-                ++i;
+                if (i == skipCell)
+                    continue;
+                row.cells[(size_t) i].comp->setBounds (slot (order[placed]));
+                ++placed;
             }
         }
 
@@ -3031,6 +3058,9 @@ namespace osui
         //  this column the group is always the formant one when it exists, and
         //  what changes is whether it is the page on screen.
         bool formantPage_ = false;
+        //  Index of the CUTOFF cell inside `primary_` (see buildRows). It is the
+        //  one dial that leaves the row when the FORMANT switch needs its slot.
+        size_t cutoffCell_ = (size_t) -1;
 
         //  True once this column's first row became readout bars (see
         //  buildCompactRow). The stripe is reserved either way; this is what
