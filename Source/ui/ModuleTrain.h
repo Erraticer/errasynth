@@ -1403,10 +1403,24 @@ namespace osui
                     //  and a value; the two that need it keep the wider half only
                     //  when there are two, so this divides by what is there.
                     const int n = (int) primary_.cells.size();
-                    const int cw = compact.getWidth() / n;
+                    //  Exact quarters, with the rounding remainder folded into
+                    //  the last cell. Integer division used to drop it outside
+                    //  the stripe: the four capsules agreed in width, but the
+                    //  last one stopped 1-2px short of the content edge, which
+                    //  at 150% reads as a row that does not end where the
+                    //  picture above it ends.
+                    const int total = compact.getWidth();
+                    int left = 0;
                     for (int i = 0; i < n; ++i)
+                    {
+                        const int next = juce::roundToInt ((double) total * (double) (i + 1)
+                                                           / (double) n);
                         primary_.cells[(size_t) i].comp->setBounds (
-                            compact.removeFromLeft (cw).reduced (1, 0));
+                            juce::Rectangle<int> (compact.getX() + left, compact.getY(),
+                                                  next - left, compact.getHeight())
+                                .reduced (1, 0));
+                        left = next;
+                    }
                 }
                 r.removeFromTop (kTrainGap);
             }
@@ -2887,7 +2901,13 @@ namespace osui
         // that lays the name row out, and reaching across for them from here is
         // what produced the mismatched constants this file has been bitten by
         // before. Both are stated as numbers the two classes agree on.
-        static constexpr int kTrainHeaderH = 26 + 4;
+        //
+        // The second term is now 1, not 4: the name row and the readout stripe
+        // under it were the only two rows on this column that did not share a
+        // gap (6px against 3px everywhere else), and kTrainGap could not simply
+        // be lowered because it doubles as the horizontal spacing between the
+        // four columns. Separating the two is what lets this read as 3 / 3.
+        static constexpr int kTrainHeaderH = 26 + 1;
 
         // Clear space between the input chips and the group chip when they
         // share the filter's routing row. Wider than kChipPad on purpose: the
@@ -3067,7 +3087,12 @@ namespace osui
             // stays in the call because layoutStrip still takes it - see the
             // ignoreUnused there - but nothing is laid out in it.
             auto strip = r.removeFromTop (kTrainNameH);
-            r.removeFromTop (kTrainGap);
+            //  1, not kTrainGap: this gap is vertical (name row -> the next
+            //  row) while kTrainGap is horizontal (column to column). Sharing
+            //  one constant made the column read 6px above the stripe and 3px
+            //  below it. ModuleColumn::resized agrees with this number - see
+            //  kTrainHeaderH there.
+            r.removeFromTop (1);
             auto groupRow = r.removeFromTop (0);
 
             // The columns get the whole page, not what is left under the
@@ -3220,7 +3245,8 @@ namespace osui
                 // therefore column-local y=1, and the strip fills it, sized the
                 // same way the name chip above is so the two line up.
                 if (auto* strip = columns_[(size_t) i]->nameRowStrip())
-                    strip->setBounds (0, 1, w - 2, kTrainNameH - 2);
+                    strip->setBounds (osui::metrics::kPageEdgeX, 1,
+                                      w - 2 * osui::metrics::kPageEdgeX, kTrainNameH - 2);
 
                 // Everything else the column keeps up here is nothing: the group
                 // strips all moved under the picture. headerStrip() still
@@ -3254,7 +3280,13 @@ namespace osui
                     //  of the page, which is why its y is 1 here.
                     if (auto* bar = columns_[(size_t) i]->nameBar())
                     {
-                        bar->setBounds (1, 1, w - 3, kTrainNameH - 2);
+                        //  Same horizontal inset as everything under it (see
+                        //  ModuleColumn::resized, which reduces by kPageEdgeX).
+                        //  It used to start at column x=1 while the readout
+                        //  stripes below started at x=8, so the bar read as a
+                        //  lid wider than the column it capped.
+                        bar->setBounds (osui::metrics::kPageEdgeX, 1,
+                                        w - 2 * osui::metrics::kPageEdgeX, kTrainNameH - 2);
                         chipW = 0;
                         s->setVisible (false);
 
