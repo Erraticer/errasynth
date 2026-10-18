@@ -1571,12 +1571,19 @@ namespace osui
     // *driven* value back the same way the picture does - so a modulator on
     // osc_N_wave_frame moves the handle as well as the waveform.
     class WaveFrameBar : public juce::Component,
+                         public SyncCell,
+                         public moddrag::ModDropTarget,
                          public juce::SettableTooltipClient
     {
     public:
         WaveFrameBar (ErraSynthAudioProcessor& p, std::string param)
-            : proc_ (p), param_ (std::move (param))
+            : moddrag::ModDropTarget (p, *this, param, kAccentOsc.base),
+              proc_ (p), param_ (std::move (param))
         {
+            //  A drop target like every dial on the page: the frame parameter is
+            //  a modulation destination in the engine, and the bar is the only
+            //  thing on screen that shows it. Not being one is why a source
+            //  dropped on the wavetable had nowhere to land.
             setInterceptsMouseClicks (true, false);
             setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
             setTooltip ("Wavetable position - drag to pick a frame");
@@ -1606,6 +1613,34 @@ namespace osui
                 return;
             frames_ = frames;
             frame_ = frame;
+            repaint();
+        }
+
+        void syncFromEngine() override
+        {
+            //  The frame itself arrives through setState() from the picture that
+            //  owns it; what this poll adds is the connections.
+            syncConnections();
+        }
+
+        void syncConnections()
+        {
+            std::vector<moddrag::ModConnection> now;
+            for (const auto& link : proc_.modulationLinks())
+            {
+                if (link.destination != param_)
+                    continue;
+                now.push_back ({ link.slot, link.source,
+                                 moddrag::colourForSource (link.source), link.amount,
+                                 link.bipolar, link.bypassed });
+            }
+
+            if (now == connections_)
+                return;
+
+            connections_ = std::move (now);
+            if (grabIndex_ >= (int) connections_.size())
+                grabIndex_ = -1;
             repaint();
         }
 
@@ -1662,6 +1697,33 @@ namespace osui
                     track.getX() - 1.0f, cy - hh * 0.5f,
                     track.getWidth() + 2.0f, hh), 2.0f);
             }
+
+            //  What is driving the frame, drawn along the foot of the track the
+            //  way FxMixBar draws it under its own: the groove is the value, the
+            //  strip below is the lane the value does not use. One band per
+            //  connection, from where the frame is to where that connection
+            //  pulls it - makeModRing decides the interval, so the direction
+            //  comes from the sign of amount and nothing else.
+            if (! connections_.empty() && horizontal_)
+            {
+                const float laneY = track.getBottom() - 1.5f;
+                for (int i = 0; i < (int) connections_.size(); ++i)
+                {
+                    const auto& c = connections_[(size_t) i];
+                    if (c.bypassed)
+                        continue;
+
+                    const auto ring = moddrag::makeModRing (c.colour, (double) t,
+                                                            c.amount, c.bipolar, false);
+                    const float x0 = track.getX() + ring.from * track.getWidth();
+                    const float x1 = track.getX() + ring.to   * track.getWidth();
+
+                    g.setColour (c.colour.withAlpha (i == grabIndex_ ? 1.0f : 0.85f));
+                    g.fillRect (juce::Rectangle<float> (
+                        juce::jmin (x0, x1), laneY - 2.0f,
+                        juce::jmax (2.0f, std::abs (x1 - x0)), 3.5f));
+                }
+            }
         }
 
         // The frame the drag is on. The bar's own rectangle is the travel: a
@@ -1669,19 +1731,90 @@ namespace osui
         // pointer - the behaviour every position bar has.
         void mouseDown (const juce::MouseEvent& e) override
         {
+            //  The foot of the bar is the connection's lane, not the frame's:
+            //  a press there retunes the band it landed on. FxMixBar's gesture,
+            //  on a control whose axis is vertical in one orientation only - so
+            //  the horizontal bar is the one with a lane.
+            grabIndex_ = -1;
+            if (horizontal_ && ! connections_.empty()
+                && e.position.y >= getHeight() - 9)
+            {
+                grabIndex_ = bandAt (e.position);
+                if (grabIndex_ >= 0)
+                {
+                    grabStart_  = connections_[(size_t) grabIndex_].amount;
+                    grabAmount_ = grabStart_;
+                    repaint();
+                    return;
+                }
+            }
+
             dragging_ = true;
             applyPosition (e.position);
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
+            if (grabIndex_ >= 0)
+            {
+                //  Up is deeper; 100px is one whole unit of amount, the dial
+                //  collar's own sensitivity.
+                const double amount = juce::jlimit (-1.0, 1.0, grabStart_
+                                                    - e.getDistanceFromDragStartY() / 100.0);
+                if (std::abs (amount - grabAmount_) > 1.0e-4)
+                {
+                    grabAmount_ = amount;
+                    connections_[(size_t) grabIndex_].amount = amount;
+                    setAmount (connections_[(size_t) grabIndex_].slot, amount, false);
+                    repaint();
+                }
+                return;
+            }
+
             applyPosition (e.position);
         }
 
         void mouseUp (const juce::MouseEvent&) override
         {
+            if (grabIndex_ >= 0)
+            {
+                setAmount (connections_[(size_t) grabIndex_].slot, grabAmount_, true);
+                grabIndex_ = -1;
+            }
+
             dragging_ = false;
             repaint();
+        }
+
+        //  Which band a press takes hold of: by where it falls along the travel,
+        //  since a lane is a pixel tall. The collar asks the same question by
+        //  angle, for the same reason.
+        int bandAt (juce::Point<float> p) const
+        {
+            auto full = getLocalBounds().toFloat().reduced (0.5f);
+            auto track = horizontal_ ? full.reduced (4.0f, 3.0f)
+                                     : full.reduced (3.0f, 4.0f);
+            const float travel = track.getWidth();
+            if (travel <= 2.0f)
+                return -1;
+
+            const float at = juce::jlimit (0.0f, 1.0f, (p.x - track.getX()) / travel);
+            const float t  = juce::jlimit (0.0f, 1.0f, (float) frame_ / (float) juce::jmax (1, frames_ - 1));
+
+            for (int i = 0; i < (int) connections_.size(); ++i)
+            {
+                const auto& c = connections_[(size_t) i];
+                if (c.bypassed)
+                    continue;
+
+                const auto ring = moddrag::makeModRing (c.colour, (double) t,
+                                                        c.amount, c.bipolar, false);
+                if (at >= juce::jmin (ring.from, ring.to) - 0.02f
+                    && at <= juce::jmax (ring.from, ring.to) + 0.02f)
+                    return i;
+            }
+
+            return -1;
         }
 
         void mouseEnter (const juce::MouseEvent&) override { hover_ = true; repaint(); }
@@ -1747,6 +1880,13 @@ namespace osui
         bool hover_ = false;
         bool dragging_ = false;
         bool horizontal_ = false;
+
+        //  The connections driving this frame, and which one a drag has hold of
+        //  (-1 = none, in which case the drag is the frame's own).
+        std::vector<moddrag::ModConnection> connections_;
+        int grabIndex_ = -1;
+        double grabStart_ = 0.0;
+        double grabAmount_ = 0.0;
     };
 
     // ========================================================================
