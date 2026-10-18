@@ -1242,6 +1242,12 @@ namespace osui
             {
                 frameBar_->setState (waveView_->frameCount(),
                                      waveView_->currentFrame());
+
+                //  The connections too. Without this the bar's SyncCell hook is
+                //  never called, so its connection list stays empty and the
+                //  modulation band is never drawn - a drop still landed, it just
+                //  had nothing to show for itself.
+                frameBar_->syncFromEngine();
                 frameBar_->publishRect();
             }
 

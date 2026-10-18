@@ -599,11 +599,12 @@ namespace osui
             }
 
             auto inner = getLocalBounds().reduced (5, 0);
-            //  Five twelfths at 7pt, seven for the value at 8.5pt. Both halves
-            //  are a size smaller than they want to be: 60px has to hold a
-            //  three-letter label and "-100" at once, and 4/12 at 8pt cut the
-            //  labels to two letters while 5/12 at that size cut the number.
-            auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
+            //  Four twelfths for the label, eight for the number. The cell is
+            //  60px but `inner` is 50 (5px inset each side) - at 5/12 the value
+            //  half was only 29px, which is what "-100" needs *before* the right
+            //  alignment's own slack. 7pt keeps "CEN" inside its 17px share
+            //  (about 14px), so nothing is cut on either side.
+            auto labelPart = inner.removeFromLeft (inner.getWidth() * 4 / 12);
 
             g.setColour (osui::kBodyText.withAlpha (0.80f));
             g.setFont (osui::labelFont (7.0f));

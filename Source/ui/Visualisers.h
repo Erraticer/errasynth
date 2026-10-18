@@ -1724,6 +1724,11 @@ namespace osui
                         juce::jmax (2.0f, std::abs (x1 - x0)), 3.5f));
                 }
             }
+
+            //  "You can drop here": the mark ModDropTarget offers, which every
+            //  dial paints and this bar did not - so a source dragged over it
+            //  landed while looking like it would not.
+            moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
         }
 
         // The frame the drag is on. The bar's own rectangle is the travel: a
