@@ -8681,58 +8681,47 @@ namespace osui
         //  before it, and every view that can be switched off calls it.
         //
         //  Sized from the box because the box is two sizes: 89x84 on the card and
-        //  up to 988x98 in the detail band. The word is eight capitals, so its
+        //  up to 988x98 in the detail band. The word is six capitals, so its
         //  width is the term that leads; the height is the ceiling for a box that
         //  is wide but short.
         //
         //  ⚠ Pass the *whole* plotting rectangle. The size is derived from the
         //  box, so a box that has already been through removeFrom* is smaller
         //  than it reads: SHIFT's 89x84 card is 11px wide by the time its 78px
-        //  readout column has been taken off, and eight bold capitals in an 11px
-        //  box are invisible rather than merely cramped. That was a real
+        //  readout column has been taken off, and a word in an 11px box spills
+        //  over the readout instead of reading as a word. That was a real
         //  regression; the copy it needs is kept in FxShiftView::drawPlot.
         inline void drawBypassed (juce::Graphics& g, juce::Rectangle<float> r)
         {
-            //  A chip in the corner, not a word across the middle.
+            //  Across the middle, not a chip in the corner.
             //
-            //  The picture answers "what does this effect do"; the word answers
-            //  "is it on". Printed across the middle it answered the second
-            //  question by spending the pixels of the first - and the default
-            //  preset has all ten effects off, so the FX page opened on ten
-            //  watermarks and read as a wall of the word BYPASSED rather than
-            //  as a board of pedals. Corner-sized, it still says which state
-            //  the picture is in, and the shape survives.
-            //
-            //  Guarded rather than clamped: on a rect too small to hold the
-            //  chip (SHIFT's plot is 11px wide once its readout column is
-            //  taken off) the right answer is nothing - the card's lamp and
-            //  name plate already carry the state.
-            const float size = 9.0f;
+            //  A corner badge was tried on 2026-10-17 (87e99b8), on the argument
+            //  that ten pedals switched off read as ten watermarks. erra's call
+            //  is the other way: the state belongs where the eye already is -
+            //  on the picture - and what made the old version heavy was the
+            //  word, not the position. BYPASSED was eight capitals in an 84px
+            //  box; BYPASS is six at the same size, and the drawing shows
+            //  through around it.
+            const float size = juce::jlimit (9.0f, 15.0f,
+                                             juce::jmin (r.getWidth()  * 0.125f,
+                                                         r.getHeight() * 0.20f));
 
-            //  This badge is a graphic with a fixed box, not a piece of text
-            //  that grows with the interface. Its 43 x 14 pill is measured
-            //  against the plot it sits on, and the guard below drops the badge
-            //  entirely when it would cover more than half the picture - so
-            //  undoing the family correction here is not an oversight but the
-            //  condition for the badge existing at all. Left scaled, MiSans
-            //  made the word 19% wider than the pill and every pedal lost its
-            //  badge; the state is still legible from the lamp and the name
-            //  plate, which is why this fails quietly rather than loudly.
+            //  The size above is asked for by the box, not by the interface's
+            //  type scale, so the family correction does not apply: undone here,
+            //  the word stays the size this box was measured for in any family
+            //  (uifont::font multiplies every height it is handed). Left scaled,
+            //  MiSans grew it 19% and it stopped matching the plots it sits on.
             const auto label = osui::uifont::font (size / osui::uifont::currentScale(), true);
 
-            const float w = size * 4.8f;
-            const float h = size + 5.0f;
-            const auto chip = juce::Rectangle<float> (w, h)
-                                  .withPosition (r.getRight() - w - 2.0f, r.getY() + 2.0f);
-
-            if (chip.getWidth() > r.getWidth() * 0.55f || chip.getHeight() > r.getHeight() * 0.5f)
+            //  Six bold capitals run about 3.8 sizes wide. A rect narrower than
+            //  that gets nothing rather than a word with its ends outside it -
+            //  SHIFT's plot is the case, and drawText does not shrink.
+            if (r.getWidth() < size * 3.8f)
                 return;
 
-            g.setColour (osui::kOffText.withAlpha (0.12f));
-            g.fillRoundedRectangle (chip, h * 0.5f);
-            g.setColour (osui::kOffText.withAlpha (0.80f));
+            g.setColour (osui::kOffText.withAlpha (0.60f));
             g.setFont (label);
-            g.drawText ("BYPASS", chip, juce::Justification::centred, false);
+            g.drawText ("BYPASS", r, juce::Justification::centred, false);
         }
 
         inline float liveValue (ErraSynthAudioProcessor& proc, const std::string& gatePrefix,
