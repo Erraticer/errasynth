@@ -1373,10 +1373,19 @@ namespace osui
             // that is now a full width wide would otherwise give each one 500px
             // of box to hold the word "Analog", and the pair would read as two
             // empty bars instead of two choices.
+            //
+            // Inset rather than filled edge to edge. A 96px band cell used to
+            // spend 92 of it on the box and leave 2 either side, while the dial
+            // beside it is 49 with 23 either side - one cell touching its walls
+            // on a row where everything else floats. Seven a side puts the box
+            // on the same footing, and 82 still holds the longest value on the
+            // FX page ("Notch Blend" measures ~58 at the 10pt face).
             constexpr int kChoiceMaxW = 240;
-            choice_.setBounds (r.reduced (2, 0)
-                                .withHeight (juce::jmin (22, r.getHeight()))
-                                .withWidth (juce::jmin (kChoiceMaxW, r.getWidth() - 4)));
+            constexpr int kChoiceInset = 7;
+            const int boxW = juce::jmin (kChoiceMaxW,
+                                         juce::jmax (60, r.getWidth() - 2 * kChoiceInset));
+            choice_.setBounds (r.withSizeKeepingCentre (boxW,
+                                                        juce::jmin (22, r.getHeight())));
 
             moddrag::traceFit (caption_, juce::String (destination()));
         }

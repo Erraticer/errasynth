@@ -814,6 +814,14 @@ namespace osui
             ostheme::skinColour (*this, juce::ComboBox::textColourId, osui::kBodyText);
             ostheme::skinColour (*this, juce::ComboBox::arrowColourId, accent);
 
+            //  Centred, not left. A dropdown holds one short word - "Tempo",
+            //  "4/1", "Shelf" - and the stock left justification pinned it to
+            //  the box's left edge while the arrow sat at the right one, so a
+            //  92px box read as a label with a 39px hole after it. Centred, the
+            //  word sits where the eye looks for a value and the arrow is the
+            //  only thing at the edge.
+            setJustificationType (juce::Justification::centred);
+
             onChange = [this]
             {
                 if (syncing_ || details_ == nullptr)
