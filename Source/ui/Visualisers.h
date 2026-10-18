@@ -549,10 +549,11 @@ namespace osui
 
         // The zone map's way in. It used to be a fourth bar button labelled
         // "Z", which nobody could read: a letter says nothing about key ranges,
-        // and its tooltip only helped after a hover. It is now a small lit dot
-        // inlaid at the left end of the name pill - drawn, hit-tested and
-        // published by one geometry function (Zone::dotRect), and only on the
-        // page that has zones (setZonesVisible, below).
+        // and its tooltip only helped after a hover. It became a dot inlaid in
+        // the name pill, which was worse - in the pill's corner it was both
+        // tiny and sitting on the pill's own click. It is now a ZONES chip in
+        // its own slot at the left end of the strip, and only on the page that
+        // has zones (setZonesVisible, below).
         std::function<void()> onZones;
 
         // The zone list's way in: the [n/m] pill beside the name. Kept apart
@@ -581,22 +582,41 @@ namespace osui
 
         explicit WavetableBar (ostheme::ThemeColour accent) : accent_ (accent)
         {
+            //  The zone map's way in, and the first thing on the strip.
+            //
+            //  It has now been four things, and the first three failed the same
+            //  way: a "Z" button, a 6px disc, a 10px four-cell square, then the
+            //  same four-cell square inlaid in the name pill. Every time the
+            //  answer was one more pixel of ink, and ink was never the problem.
+            //  An icon has to be *recognised* before it can be pressed, and a
+            //  map of key ranges has no shape a musician already knows. A word
+            //  does not need recognising. So it says ZONES, it owns its own
+            //  slot at the left end of the strip, and the four cells survive as
+            //  its left mark rather than as the whole control.
+            //
+            //  It also has its own slot rather than a corner of the pill, which
+            //  is what lets it be pressed without the pill's "open the sample
+            //  list" click being one pixel away.
+            auto* zbtn = new Zone (*this, juce::String(), false);
+            zbtn->glyph = Zone::zonesGlyph;
+            zbtn->setTooltip ("Zone map");
+            zbtn->onClick = [this] { if (onZones) onZones(); };
+            zonesBtn_ = zbtn;
+            zones_.add (zbtn);
+
             auto* prev = new Zone (*this, "<", false);
             prev->setTooltip ("Previous wavetable");
             prev->onClick = [this] { if (onPrev) onPrev(); };
+            prev_ = prev;
             name_ = new Zone (*this, juce::String(), true);
             name_->setTooltip ("Wavetable list");
             name_->onClick = [this] { if (onBrowse) onBrowse(); };
-
-            // The dot lives in the name pill's own left end, so its callback is
-            // the same onZones the fourth button used to carry - the editor
-            // cannot tell how the way in was drawn, and should not care.
-            name_->onDot = [this] { if (onZones) onZones(); };
             zones_.add (prev);
             zones_.add (name_);
             auto* next = new Zone (*this, ">", false);
             next->setTooltip ("Next wavetable");
             next->onClick = [this] { if (onNext) onNext(); };
+            next_ = next;
             zones_.add (next);
 
             // Last, which is the position the [n/m] counter has always held:
@@ -641,7 +661,7 @@ namespace osui
             //  with its cursor, the way it did when it lived on the picture.
             export_->setMouseCursor (juce::MouseCursor::DraggingHandCursor);
 
-            zones_[3]->setVisible (false);
+            zonesBtn_->setVisible (false);
             rst->setVisible (false);
             exp->setVisible (false);
         }
@@ -662,30 +682,35 @@ namespace osui
         void setZoneTooltips (const juce::String& prev, const juce::String& name,
                               const juce::String& next)
         {
-            zones_[0]->setTooltip (prev);
+            if (prev_ != nullptr) prev_->setTooltip (prev);
             name_->setTooltip (name);
-            zones_[2]->setTooltip (next);
-            // The pill's tooltip switches to "Zone map" while the pointer is
-            // over its dot; this is what it falls back to everywhere else.
-            name_->baseTooltip = name;
+            if (next_ != nullptr) next_->setTooltip (next);
         }
 
         void setName (juce::String text) { setWavetableName (std::move (text)); }
 
-        // Turns the name pill's zone dot on for the one page that has zones.
-        // Off is the default because the bar is also the filter's model strip
-        // and the wavetable's list strip, and neither has a key map behind it.
-        // Layout is untouched - the dot is inlaid in space the pill already
-        // owns - so this is a repaint, not a resize.
+        // Turns the ZONES chip on for the one page that has zones. Off is the
+        // default because the bar is also the filter's model strip and the
+        // wavetable's list strip, and neither has a key map behind it.
+        //
+        // This is a relayout, not just a repaint: the chip owns a slot of its
+        // own, so a page that has no zones gets those pixels back for the name
+        // instead of leaving a gap where a button used to be.
         void setZonesVisible (bool shouldShow)
         {
             if (zonesVisible_ == shouldShow)
                 return;
+
             zonesVisible_ = shouldShow;
-            name_->repaint();
+
+            if (zonesBtn_ != nullptr)
+                zonesBtn_->setVisible (shouldShow);
+
+            resized();
+            repaint();
         }
 
-        //  Whether the dot reads as lit. Kept separate from setZonesVisible()
+        //  Whether the chip reads as lit. Kept separate from setZonesVisible()
         //  because they are two questions that were one bool until now: that one
         //  says "this page has a zone table behind it" - the REC page's take name
         //  has none - and this one says "the table is the face the picture is
@@ -697,10 +722,10 @@ namespace osui
 
             zoneDotOn_ = on;
 
-            if (name_ != nullptr)
+            if (zonesBtn_ != nullptr)
             {
-                name_->dotOn = on;
-                name_->repaint();
+                zonesBtn_->lit = on;
+                zonesBtn_->repaint();
             }
         }
 
@@ -804,32 +829,31 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
-            //  The oscillator page's form of this bar: there the strip shares its
-            //  row with the module name, so there is no plate to wash and no room
-            //  for a whole-bar switch. A small dot at the left of the name carries
-            //  the on/off state, and it is what the click lands on.
-            if (! wholeBar_)
+            //  The dot is drawn first and regardless of the plate mode. It began
+            //  inside the "not wholeBar_" branch, on the assumption that a column
+            //  would not be in plate mode - it is (the plate is what paints the
+            //  light wash behind the name), so the dot never ran.
+            if (moduleDot_ && ! dotArea_.isEmpty())
             {
-                if (moduleDot_ && ! dotArea_.isEmpty())
-                {
-                    const auto dot = dotArea_.toFloat().withSizeKeepingCentre (7.0f, 7.0f);
+                const auto dot = dotArea_.toFloat().withSizeKeepingCentre (7.0f, 7.0f);
 
-                    if (moduleOn_)
-                    {
-                        g.setColour (accent_);
-                        g.fillEllipse (dot);
-                    }
-                    else
-                    {
-                        //  Off reads as a hollow ring in body ink. A 45% accent
-                        //  ring was invisible on a light page - the dot looked
-                        //  missing rather than off.
-                        g.setColour (osui::kBodyText.withAlpha (0.55f));
-                        g.drawEllipse (dot.reduced (0.5f), 1.5f);
-                    }
+                if (moduleOn_)
+                {
+                    g.setColour (accent_);
+                    g.fillEllipse (dot);
                 }
-                return;
+                else
+                {
+                    //  Off reads as a hollow ring in body ink. A 45% accent ring
+                    //  was invisible on a light page - the dot looked missing
+                    //  rather than off.
+                    g.setColour (osui::kBodyText.withAlpha (0.55f));
+                    g.drawEllipse (dot.reduced (0.5f), 1.5f);
+                }
             }
+
+            if (! wholeBar_)
+                return;
 
             auto r = getLocalBounds().toFloat();
             g.setColour (osui::kWidgetBg);
@@ -873,7 +897,22 @@ namespace osui
         {
             auto r = getLocalBounds();
             const int arrow = 15;
-            zones_[0]->setBounds (r.removeFromLeft (arrow));
+
+            //  Left to right, which is the order the user asked for:
+            //
+            //      [ZONES] [reset?] [<] name [>] [n/m] [export?]
+            //
+            //  It was `< [reset] name [n/m] [export] >` - the arrows were the
+            //  outermost things on the strip, so the two controls that bracket
+            //  the name read as the strip's own edges and the two edit glyphs
+            //  sat in the middle of it, between the name and the counter. On the
+            //  page that read as five unrelated things in a row. Now the arrows
+            //  touch the name they move through and the strip ends on the two
+            //  things that are not "which clip": the counter and the drag.
+            const int chipW = juce::roundToInt (Zone::zonesChipWidth());
+            if (zonesBtn_ != nullptr)
+                zonesBtn_->setBounds (zonesBtn_->isVisible() ? r.removeFromLeft (chipW)
+                                                             : juce::Rectangle<int>());
 
             //  A control that is not on screen gives its width back instead of
             //  holding a hole open. The reset glyph is hidden whenever there is
@@ -886,17 +925,39 @@ namespace osui
             //  sets and the flag the painter reads: there is one answer to "is
             //  the reset glyph on screen" and this is a reader of it rather than
             //  a second opinion.
+            if (zonesBtn_ != nullptr && zonesBtn_->isVisible())
+                r.removeFromLeft (4);       // the chip's own right margin
+
             if (reset_ != nullptr)
                 reset_->setBounds (reset_->isVisible() ? r.removeFromLeft (kActionW)
                                                        : juce::Rectangle<int>());
 
-            zones_[2]->setBounds (r.removeFromRight (arrow));
+            if (prev_ != nullptr)
+                prev_->setBounds (r.removeFromLeft (arrow));
+
             if (export_ != nullptr)
                 export_->setBounds (export_->isVisible() ? r.removeFromRight (kActionW)
                                                          : juce::Rectangle<int>());
 
-            if (zoneSlotVisible_ && zoneSlot_ != nullptr)
-                zoneSlot_->setBounds (r.removeFromRight (kZoneSlotW));
+            if (zoneSlot_ != nullptr)
+                zoneSlot_->setBounds (zoneSlotVisible_ ? r.removeFromRight (kZoneSlotW)
+                                                       : juce::Rectangle<int>());
+
+            if (next_ != nullptr)
+                next_->setBounds (r.removeFromRight (arrow));
+
+            //  The dot takes its slice before either layout rule runs: it has to
+            //  be placed in BOTH modes, and the plate branch below is the one a
+            //  column actually takes - giving it the slice only in the else
+            //  branch is what left dotArea_ empty and the dot unpainted.
+            //
+            //  The arrow glyph paints a couple of pixels past its own 15px slice,
+            //  so the dot starts after a small gap - otherwise the chevron sits
+            //  on top of it.
+            if (moduleDot_)
+                r.removeFromLeft (7);
+
+            dotArea_ = moduleDot_ ? r.removeFromLeft (14) : juce::Rectangle<int>();
 
             if (wholeBar_)
             {
@@ -911,14 +972,6 @@ namespace osui
             }
             else
             {
-                //  The arrow glyph paints a couple of pixels past its own 15px
-                //  slice, so the dot starts after a small gap - otherwise the
-                //  chevron sits on top of it.
-                if (moduleDot_)
-                    r.removeFromLeft (7);
-
-                dotArea_ = moduleDot_ ? r.removeFromLeft (14)
-                                      : juce::Rectangle<int>();
                 name_->setBounds (r.reduced (1, 0));
             }
         }
@@ -931,12 +984,16 @@ namespace osui
             if (moddrag::traceEnabled() && isShowing() && name_->isShowing())
                 moddrag::trace ("wtname  screen " + name_->getScreenBounds().toString());
 
-            //  The dot publishes with them: a probe that proves "the drawn dot
-            //  is where the click lands" wants its rectangle from the function
-            //  the painter reads, not from pixels.
-            if (moddrag::traceEnabled() && isShowing() && name_->isShowing()
-                && name_->hasDot())
-                moddrag::trace ("wtdot   screen " + name_->dotRectScreen().toString());
+            //  The zone entry publishes with them: a probe that proves "the
+            //  drawn chip is where the click lands" wants its rectangle from the
+            //  component that both paints it and receives the press, not from
+            //  pixels. The token is still `wtdot` - it has moved from the pill's
+            //  inlaid dot to a slot of its own, but it is still "the control
+            //  that opens the zone map", and renaming it would break the probes
+            //  that already exist without telling them anything new.
+            if (moddrag::traceEnabled() && isShowing()
+                && zonesBtn_ != nullptr && zonesBtn_->isShowing())
+                moddrag::trace ("wtdot   screen " + zonesBtn_->getScreenBounds().toString());
 
             //  The slot travels with the name for the same reason and by the
             //  same door: the picker is anchored to it, so a test that cannot
@@ -1000,7 +1057,7 @@ namespace osui
             //  Which of the two drawn shapes this slot is. A letter would be a
             //  letter standing in for an arrow, and this strip already has two
             //  literal `<` `>` whose meaning is a different one.
-            enum Glyph { noGlyph, resetGlyph, exportGlyph };
+            enum Glyph { noGlyph, resetGlyph, exportGlyph, zonesGlyph };
 
             std::function<void()> onClick;
 
@@ -1009,15 +1066,7 @@ namespace osui
             //  click and cannot be spelled as one.
             std::function<void()> onDragOut;
 
-            // The name pill's inlaid zone-map dot. Empty means "no dot", which
-            // is every page but the sample's; where it is non-empty the owner's
-            // zonesVisible_ still gates whether it is drawn or hit, because the
-            // REC page hands the bar a take name and has no map behind it.
-            std::function<void()> onDot;
             juce::String text;
-            // What the tooltip reads everywhere except over the dot; the dot's
-            // own label is fixed, so only this part varies per page.
-            juce::String baseTooltip;
             bool isName = false;
             bool hover_ = false;
             Glyph glyph = noGlyph;
@@ -1034,56 +1083,41 @@ namespace osui
             bool dragFired_ = false;
 
             //  Lit or dark. This is the page's state rather than this
-            //  component's: the dot flips the picture above over to the zone
+            //  component's: the chip flips the picture above over to the zone
             //  table, and which way that flip went is something only the strip
             //  can say - both faces fill the same rectangle, so nothing else on
             //  the page distinguishes them.
-            bool dotOn = false;
+            bool lit = false;
 
-            // The zone entry's geometry, in this component's coordinates. Paint,
-            // hit testing and the trace all read this one function - the version
-            // of this class that drew one rectangle and hit-tested another
-            // shipped a control that swallowed clicks a user could see land.
+            //  The zone entry's width, and the one place it is decided. Three
+            //  numbers have to agree on it - the padding the painter draws, the
+            //  slice resized() gives this component, and the text it has to fit
+            //  - so it is computed from those three and read by both.
             //
-            //  It has been three things: a "Z" button (a letter that says
-            //  nothing about key ranges), a 6px disc at accent 0.22 (quieter
-            //  than the pill's own border), and a 10px four-cell square. Each
-            //  time the user said the way into the zone map could not be found,
-            //  and each time the answer was one more pixel of ink - which is the
-            //  wrong axis. An icon has to be *recognised* before it can be
-            //  pressed; a word does not. So the third version is a chip that
-            //  says what it opens, with the four cells kept as its left glyph
-            //  because they are still the map's own shape.
-            //  What the chip says. A word, not a glyph: the three earlier
-            //  versions all had to be recognised before they could be pressed.
+            //  It has been four things: a "Z" button (a letter that says nothing
+            //  about key ranges), a 6px disc at accent 0.22 (quieter than the
+            //  pill's own border), a 10px four-cell square, and then that same
+            //  square inlaid in the name pill's corner. Each time the answer was
+            //  one more pixel of ink, which was the wrong axis - an icon has to
+            //  be *recognised* before it can be pressed, and a table of key
+            //  ranges has no shape a musician already knows. A word does not
+            //  need recognising. So the fourth version says ZONES, in a slot of
+            //  its own, with the four cells kept as its left mark.
             static constexpr const char* kEntryText = "ZONES";
 
-            float entryWidth() const
-            {
-                static constexpr float kPad = 8.0f;
-                static constexpr float kGlyph = 9.0f;
-                static constexpr float kGap = 4.0f;
-                const float text = osui::labelFont (9.0f)
-                                       .getStringWidthFloat (kEntryText);
-                return kPad + kGlyph + kGap + text + kPad;
-            }
+            //  9, not 8: after the chip is inset by 1px on each side (see
+            //  paintGlyph, which uses the same inset the arrow slots do) an
+            //  8px pad leaves the word 2px of slack, and "ZONES" is drawn with
+            //  ellipsis when it does not fit.
+            static constexpr float kEntryPad = 9.0f;
+            static constexpr float kEntryGlyph = 9.0f;
+            static constexpr float kEntryGap = 4.0f;
 
-            juce::Rectangle<float> dotRect() const
+            static float zonesChipWidth()
             {
-                const auto r = getLocalBounds().toFloat();
-                const float h = juce::jmin (r.getHeight() - 2.0f, 15.0f);
-                return { r.getX() + 3.0f, r.getCentreY() - h * 0.5f,
-                         entryWidth(), h };
-            }
-
-            // The same rectangle on screen, for the trace. Local (0,0) sits at
-            // getScreenBounds().getPosition(), so the offset is exactly that.
-            juce::Rectangle<int> dotRectScreen() const
-            {
-                const auto d = dotRect();
-                const auto origin = getScreenBounds().getPosition();
-                return { juce::Point<int> ((int) d.getX(), (int) d.getY()) + origin,
-                         juce::Point<int> ((int) d.getRight(), (int) d.getBottom()) + origin };
+                return kEntryPad + kEntryGlyph + kEntryGap
+                       + osui::labelFont (9.0f).getStringWidthFloat (kEntryText)
+                       + kEntryPad;
             }
 
             void paint (juce::Graphics& g) override
@@ -1103,70 +1137,14 @@ namespace osui
                         g.drawRoundedRectangle (r, 3.0f, 1.0f);
                     }
 
-                    //  The zone-map dot: lit when the picture above is showing
-                    //  the zone table, dark when it is showing the waveform.
-                    //
-                    //  It used to be an indicator rather than a switch, and the
-                    //  note here said why - the map was a sheet that closed
-                    //  itself with ESC and an x, so nothing on the page could
-                    //  claim to know its state. That is no longer true: the dot
-                    //  is now the thing that flips the rectangle, so the page
-                    //  tells it which way the flip went, and a lit dot and a
-                    //  table on screen are one fact rather than two.
-                    auto label = r;
-                    if (hasDot())
-                    {
-                        //  A chip with a word in it, not a dot with a shape in
-                        //  it. Off is an outline plus accent text; on is the
-                        //  accent fill with the word knocked out in the pill's
-                        //  own colour, so "the map is open" and "this chip is
-                        //  lit" stay one fact.
-                        const auto chip = dotRect();
-                        const float a = dotOn ? 1.0f : (hover_ ? 1.0f : 0.85f);
-
-                        if (dotOn)
-                        {
-                            g.setColour (owner.accent_);
-                            g.fillRoundedRectangle (chip, 3.0f);
-                        }
-                        else
-                        {
-                            g.setColour (owner.accent_.withAlpha (hover_ ? 0.22f : 0.13f));
-                            g.fillRoundedRectangle (chip, 3.0f);
-                            g.setColour (owner.accent_.withAlpha (hover_ ? 0.95f : 0.72f));
-                            g.drawRoundedRectangle (chip.reduced (0.5f), 2.8f, 1.0f);
-                        }
-
-                        const auto ink = dotOn ? osui::kWidgetBg
-                                               : owner.accent_.withAlpha (a);
-
-                        //  Four cells, kept from the version that was only a
-                        //  glyph: the map above is a table of key ranges, and
-                        //  four squares is that table at icon size. Now it is
-                        //  the chip's left mark rather than the whole control.
-                        static constexpr float kGlyph = 9.0f;
-                        const auto origin = juce::Rectangle<float> (kGlyph, kGlyph)
-                                                .withCentre ({ chip.getX() + 8.0f + kGlyph * 0.5f,
-                                                               chip.getCentreY() });
-                        g.setColour (ink);
-                        for (int i = 0; i < 4; ++i)
-                            g.fillRect (juce::Rectangle<float> (2.2f, 2.2f)
-                                          .withCentre ({ origin.getCentreX()
-                                                             + (i % 2 == 0 ? -1.8f : 1.8f),
-                                                         origin.getCentreY()
-                                                             + (i < 2 ? -1.8f : 1.8f) }));
-
-                        auto word = chip.withTrimmedLeft (8.0f + kGlyph + 4.0f)
-                                        .withTrimmedRight (6.0f);
-                        g.setColour (ink);
-                        g.setFont (osui::labelFont (9.0f));
-                        g.drawText (kEntryText, word, juce::Justification::centredLeft, true);
-
-                        label = r.withTrimmedLeft (chip.getRight() - r.getX() + 8.0f);
-                    }
+                    //  The pill is the name and nothing else, again. The zone
+                    //  entry sat in its left corner for one version and had to
+                    //  go: a 51px chip sharing a 200px pill with the file name
+                    //  is a pill with two controls in it, and the smaller one
+                    //  was the one nobody found.
                     g.setColour (hover_ ? osui::kHeadingText : osui::kBodyText);
                     g.setFont (osui::labelFont (10.0f));
-                    g.drawText (text, label, juce::Justification::centred, true);
+                    g.drawText (text, r, juce::Justification::centred, true);
                     return;
                 }
 
@@ -1218,6 +1196,66 @@ namespace osui
             void paintGlyph (juce::Graphics& g, juce::Rectangle<float> r)
             {
                 const auto c = r.getCentre();
+
+                if (glyph == zonesGlyph)
+                {
+                    //  The chip fills the slot resized() gave it, so what is
+                    //  drawn and what is pressable are the same rectangle by
+                    //  construction rather than by two calculations that have to
+                    //  stay equal.
+                    //
+                    //  Off is an outline plus accent ink; on is the accent fill
+                    //  with the word knocked out in the widget background, so
+                    //  "the map is open" and "this chip is lit" stay one fact.
+                    //
+                    //  The inset is the arrows' own (1, 2.5): the two sit side
+                    //  by side, and a chip 2px taller than the button next to it
+                    //  reads as a different class of thing rather than as the
+                    //  first of the same row.
+                    const auto chip = r.reduced (1.0f, 2.5f);
+
+                    if (lit)
+                    {
+                        g.setColour (owner.accent_);
+                        g.fillRoundedRectangle (chip, 3.0f);
+                    }
+                    else
+                    {
+                        g.setColour (owner.accent_.withAlpha (hover_ ? 0.22f : 0.13f));
+                        g.fillRoundedRectangle (chip, 3.0f);
+                        g.setColour (owner.accent_.withAlpha (hover_ ? 0.95f : 0.72f));
+                        g.drawRoundedRectangle (chip.reduced (0.5f), 2.5f, 1.0f);
+                    }
+
+                    const auto ink = lit ? osui::kWidgetBg
+                                         : owner.accent_.withAlpha (hover_ ? 1.0f : 0.85f);
+
+                    //  Four cells, kept from the three versions that were only
+                    //  a glyph: the map above is a table of key ranges, and four
+                    //  squares is that table at icon size. Now it is the chip's
+                    //  left mark rather than the whole control - which is the
+                    //  point. The word carries the meaning; the cells carry the
+                    //  family resemblance.
+                    const auto origin = juce::Rectangle<float> (kEntryGlyph, kEntryGlyph)
+                                            .withCentre ({ chip.getX() + kEntryPad
+                                                               + kEntryGlyph * 0.5f,
+                                                           chip.getCentreY() });
+                    g.setColour (ink);
+                    for (int i = 0; i < 4; ++i)
+                        g.fillRect (juce::Rectangle<float> (2.2f, 2.2f)
+                                        .withCentre ({ origin.getCentreX()
+                                                           + (i % 2 == 0 ? -1.8f : 1.8f),
+                                                       origin.getCentreY()
+                                                           + (i < 2 ? -1.8f : 1.8f) }));
+
+                    g.setColour (ink);
+                    g.setFont (osui::labelFont (9.0f));
+                    g.drawText (kEntryText,
+                                chip.withTrimmedLeft (kEntryPad + kEntryGlyph + kEntryGap)
+                                    .withTrimmedRight (kEntryPad * 0.5f),
+                                juce::Justification::centredLeft, true);
+                    return;
+                }
 
                 if (glyph == resetGlyph)
                 {
@@ -1284,50 +1322,25 @@ namespace osui
                 onDragOut();
             }
 
-            void mouseEnter (const juce::MouseEvent& e) override
-            {
-                hover_ = true;
-                // Over the dot the pill is a different control and says so;
-                // everywhere else it reads as the page's own list.
-                if (overDot (e))
-                    setTooltip ("Zone map");
-                else if (baseTooltip.isNotEmpty())
-                    setTooltip (baseTooltip);
-                repaint();
-            }
+            void mouseEnter (const juce::MouseEvent&) override { hover_ = true; repaint(); }
             void mouseExit (const juce::MouseEvent&) override { hover_ = false; repaint(); }
             void mouseUp (const juce::MouseEvent& e) override
             {
                 if (! e.mouseWasClicked())
                     return;
-                if (overDot (e))
-                {
-                    //  Published because "the dot did nothing" has two very
-                    //  different causes - the press never arrived, or it arrived
-                    //  and the page refused - and a screenshot cannot tell them
-                    //  apart: both leave the same picture on screen. This line
-                    //  is the half that says the click reached the control.
-                    if (moddrag::traceEnabled())
-                        moddrag::trace ("zonedot press at " + e.position.toString());
-                    onDot();
-                }
-                else if (onClick)
-                {
-                    //  The other half: a press that landed on the pill but not
-                    //  on the dot opens the sample list instead, which is a
-                    //  window of its own - and that window owns the mouse until
-                    //  it is dismissed. A probe that only counted "did the map
-                    //  change" reads that as "the dot is dead".
-                    if (moddrag::traceEnabled())
-                        moddrag::trace ("zonename press at " + e.position.toString());
-                    onClick();
-                }
-            }
 
-            bool hasDot() const { return onDot != nullptr && owner.zonesVisible_; }
-            bool overDot (const juce::MouseEvent& e) const
-            {
-                return hasDot() && dotRect().contains (e.position);
+                //  Published because "the zone map's button did nothing" has two
+                //  very different causes - the press never arrived, or it arrived
+                //  and the page refused - and a screenshot cannot tell them
+                //  apart: both leave the same picture on screen. This line is
+                //  the half that says the click reached the control. It keeps
+                //  the `zonedot` token it has always had, because the control
+                //  moved but the question the probe asks did not.
+                if (glyph == zonesGlyph && moddrag::traceEnabled())
+                    moddrag::trace ("zonedot press at " + e.position.toString());
+
+                if (onClick)
+                    onClick();
             }
 
             WavetableBar& owner;
@@ -1336,6 +1349,14 @@ namespace osui
         ostheme::ThemeColour accent_;
         juce::OwnedArray<Zone> zones_;
         Zone* name_ = nullptr;
+
+        //  Named rather than reached through zones_[i]: the strip has seven
+        //  slots now and four of them are optional, so an index is a number that
+        //  means something else the moment a slot is added - which is exactly
+        //  what adding the ZONES chip did to the three indices that were here.
+        Zone* zonesBtn_ = nullptr;
+        Zone* prev_ = nullptr;
+        Zone* next_ = nullptr;
 
         //  See setWholeBar: the strip draws its own plate and the plate is the
         //  module's state. Off by default, so the sample page's bar - which has
