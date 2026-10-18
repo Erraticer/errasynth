@@ -879,7 +879,7 @@ namespace osui
             if (! moduleDot_ || dotArea_.isEmpty())
                 return;
 
-            const auto dot = dotArea_.toFloat().withSizeKeepingCentre (7.0f, 7.0f);
+            const auto dot = dotArea_.toFloat().withSizeKeepingCentre (8.0f, 8.0f);
 
             if (moduleOn_)
             {
@@ -888,11 +888,14 @@ namespace osui
             }
             else
             {
-                //  Off reads as a hollow ring in body ink. A 45% accent ring
-                //  was invisible on a light page - the dot looked missing
-                //  rather than off.
-                g.setColour (osui::kBodyText.withAlpha (0.55f));
-                g.drawEllipse (dot.reduced (0.5f), 1.5f);
+                //  Off is a solid grey disc, not a hollow ring. The ring was
+                //  1.5px of 55% ink at 7px across - zoomed 10x it is legible,
+                //  at normal distance it reads as nothing at all, which is the
+                //  same complaint the plate-over-dot bug produced. A filled
+                //  disc keeps the dot's shape (so on/off differ by brightness,
+                //  not by presence) and survives a light page at 32%.
+                g.setColour (osui::kBodyText.withAlpha (0.32f));
+                g.fillEllipse (dot);
             }
         }
 
