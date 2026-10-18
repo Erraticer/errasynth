@@ -1678,12 +1678,18 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.20f));
             g.fillRoundedRectangle (track, 1.5f);
 
-            //  The lit part says "passes up to here" - the same statement the
-            //  curve above makes. It is not a progress bar.
             const float t = normalised();
-            g.setColour (accent_.withAlpha (0.25f));
-            g.fillRoundedRectangle (track.withWidth (juce::jmax (2.0f, track.getWidth() * t)),
-                                    1.5f);
+
+            //  The lit "passes up to here" fill is gone, and it is worth saying
+            //  why rather than leaving its absence to be rediscovered: the track
+            //  now carries the modulation band, and a lit fill from the left
+            //  edge to the handle is a second translucent wash on the same six
+            //  pixels. Two washes, one meaning "the value" and one "the range",
+            //  is exactly the reading the band needs to be unambiguous about -
+            //  and the curve directly above already says what passes.
+            //
+            //  What is left is what a bar needs: a track, where the value sits
+            //  (the handle), and what is pulling it (the band).
 
             //  What is driving the cutoff: a wide band inside the track, from
             //  the dialled value to where the modulator pulls it - the same
