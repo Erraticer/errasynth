@@ -541,6 +541,19 @@ namespace osui
             g.setColour (knob_.accent().withAlpha (isMouseOver() ? 0.60f : 0.34f));
             g.drawRoundedRectangle (r, 3.0f, 1.0f);
 
+            //  Where the value sits on the strip, drawn before the text so the
+            //  reading stays legible over it. One pixel line, full height minus
+            //  the rounded corners: the strip is the range, the line is the
+            //  setting on it.
+            {
+                const auto box = getLocalBounds().toFloat();
+                const float lineX = box.getX() + 7.0f
+                                  + (box.getWidth() - 14.0f) * (float) basePosition();
+
+                g.setColour (knob_.accent().withAlpha (0.55f));
+                g.fillRect (lineX - 1.0f, box.getY() + 3.0f, 2.0f, box.getHeight() - 6.0f);
+            }
+
             auto inner = getLocalBounds().reduced (6, 0);
             auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
 
@@ -715,11 +728,26 @@ namespace osui
             if (compact_ && e.mods.isLeftButtonDown())
             {
                 const double span = knob_.getMaximum() - knob_.getMinimum();
+
+                //  Across, not up. The strip is the parameter's whole range laid
+                //  on its side, so the pointer travels the way the line travels;
+                //  a vertical drag on a horizontal control is the mismatch that
+                //  made this feel wrong next to the FX band's MIX bar.
+                const float w = juce::jmax (1.0f, (float) getWidth() - 14.0f);
+
                 if (span > 0.0)
+                {
                     knob_.setValue (juce::jlimit (knob_.getMinimum(), knob_.getMaximum(),
-                                                  dragV_ + (dragY_ - e.getPosition().y)
-                                                           / 140.0 * span),
+                                                  dragV_ + (e.getDistanceFromDragStartX() / w)
+                                                           * span),
                                     juce::sendNotificationSync);
+
+                    //  The bar has no dial to repaint itself, and syncFromEngine
+                    //  only fires when the value it reads *changes* - after this
+                    //  write the engine already holds it, so without this line
+                    //  the number stayed on the previous frame for the whole drag.
+                    repaint();
+                }
             }
 
             updateReadoutBubble();
