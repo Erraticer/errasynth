@@ -15,7 +15,7 @@
 | 构建树 | `C:/osb`（= main 的树）。`D:\osb-ws_fx-ui` 是 fx-ui 线的树，**两者不可混用** |
 | 安装落点 | `D:/errasynth/ErraSynth.exe`、`D:/errasynth/ErraSynth.dll`、`D:/errasynth/ErraSynth.vst3`，加 `%LOCALAPPDATA%\Programs\Common\VST3\ErraSynth.vst3\` |
 | 装机点 | 读 `D:/errasynth/INSTALLED.json` 的 `head` 字段，别猜 |
-| 本文件写于 | `HEAD = deaadc6`（之后 `ws/fx-ui` 又合了两笔 FILTER 调整） |
+| 本文件写于 | `HEAD = 117d14b`；**装机点 `deaadc6`**（落后 HEAD 三笔：`ws/fx-ui` 两笔 FILTER 调整 + 本轮字体补丁） |
 
 **开工第一件事：拉新。** `main` 之外可能还有 `ws/*` 的独有提交，量法见第 5 节。
 
