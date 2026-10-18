@@ -2826,7 +2826,11 @@ namespace osui
         // it is what leaves the 2px of air that keeps the control off the group
         // strip. Naming the two separately also means a chip drawn here and a
         // bar drawn here can never be asked for different heights.
-        static constexpr int kFrameBarH   = 14;
+        //  22, not 14: the modulation lane lives below the bar rather than
+        //  inside it. At 14 the band had to share the control's own rectangle
+        //  and read as a piece of chrome laid over it; 14 for the bar + 8 for
+        //  the lane is the version that stops competing with the thumb.
+        static constexpr int kFrameBarH   = 22;
         static constexpr int kFrameBarGap = 2;
         // The group strip's row, under the picture.
         //

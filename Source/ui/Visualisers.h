@@ -1653,9 +1653,16 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.45f));
             g.drawRoundedRectangle (full, 2.5f, 1.0f);
 
-            auto track = full.reduced (3.0f, 4.0f);
+            //  The bar itself is 14px and the modulation lane sits in the 8px
+            //  under it, so the two never share a rectangle (see kFrameBarH).
+            //  Always 14: the lane's 8px stays reserved whether or not anything
+            //  is driving the bar, so a connection appearing does not shrink the
+            //  control under the pointer.
+            auto barArea = horizontal_ ? full.removeFromTop (14.0f) : full;
+
+            auto track = barArea.reduced (3.0f, 4.0f);
             if (horizontal_)
-                track = full.reduced (4.0f, 3.0f);
+                track = barArea.reduced (4.0f, 3.0f);
 
             // A one-frame table is the case this guards: the bar has a table
             // and room, but nothing to say - a fixed handle parked at the top
@@ -1706,7 +1713,10 @@ namespace osui
             //  comes from the sign of amount and nothing else.
             if (! connections_.empty() && horizontal_)
             {
-                const float laneY = track.getBottom() - 1.5f;
+                //  In the strip under the bar, not on it: 14 + 8 splits cleanly,
+                //  and a band that is not inside the control cannot look like a
+                //  piece of it.
+                const float laneY = barArea.getBottom() + 3.0f;
                 for (int i = 0; i < (int) connections_.size(); ++i)
                 {
                     const auto& c = connections_[(size_t) i];
@@ -1718,10 +1728,10 @@ namespace osui
                     const float x0 = track.getX() + ring.from * track.getWidth();
                     const float x1 = track.getX() + ring.to   * track.getWidth();
 
-                    g.setColour (c.colour.withAlpha (i == grabIndex_ ? 1.0f : 0.85f));
+                    g.setColour (c.colour);
                     g.fillRect (juce::Rectangle<float> (
-                        juce::jmin (x0, x1), laneY - 2.0f,
-                        juce::jmax (2.0f, std::abs (x1 - x0)), 3.5f));
+                        juce::jmin (x0, x1), laneY - 1.0f,
+                        juce::jmax (2.0f, std::abs (x1 - x0)), 4.0f));
                 }
             }
 
@@ -1741,8 +1751,8 @@ namespace osui
             //  on a control whose axis is vertical in one orientation only - so
             //  the horizontal bar is the one with a lane.
             grabIndex_ = -1;
-            if (horizontal_ && ! connections_.empty()
-                && e.position.y >= getHeight() - 9)
+            //  y >= 14 is the lane under the bar (kFrameBarH is 22 = 14 + 8).
+            if (horizontal_ && ! connections_.empty() && e.position.y >= 14.0f)
             {
                 grabIndex_ = bandAt (e.position);
                 if (grabIndex_ >= 0)
@@ -1797,6 +1807,9 @@ namespace osui
         int bandAt (juce::Point<float> p) const
         {
             auto full = getLocalBounds().toFloat().reduced (0.5f);
+            if (horizontal_)
+                full = full.removeFromTop (14.0f);
+
             auto track = horizontal_ ? full.reduced (4.0f, 3.0f)
                                      : full.reduced (3.0f, 4.0f);
             const float travel = track.getWidth();
@@ -1832,7 +1845,7 @@ namespace osui
         //  the whole bar said "drag sideways" over the one strip that does not.
         void updateCursor (juce::Point<float> p)
         {
-            if (horizontal_ && ! connections_.empty() && p.y >= getHeight() - 9)
+            if (horizontal_ && ! connections_.empty() && p.y >= 14.0f)
                 setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
             else
                 setMouseCursor (horizontal_ ? juce::MouseCursor::LeftRightResizeCursor
