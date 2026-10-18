@@ -549,17 +549,44 @@ namespace osui
             g.setColour (knob_.accent().withAlpha (isMouseOver() ? 0.60f : 0.34f));
             g.drawRoundedRectangle (r, 3.0f, 1.0f);
 
+            //  The first live connection, if any. Read here because the tick's
+            //  shape depends on it, and the band below needs the same number.
+            double amount = 0.0;
+            juce::Colour bandColour = knob_.accent();
+            bool haveColour = false;
+
+            for (const auto& p : pending_)
+            {
+                if (p.bypassed)
+                    continue;
+
+                amount = p.amount;
+                if (! haveColour)
+                {
+                    bandColour = p.colour;
+                    haveColour = true;
+                }
+                break;
+            }
+
+            const bool modulated = std::abs (amount) > 0.005;
+
             //  Where the value sits on the strip, drawn before the text so the
-            //  reading stays legible over it. One pixel line, full height minus
-            //  the rounded corners: the strip is the range, the line is the
-            //  setting on it.
+            //  reading stays legible over it. Two forms: with a connection the
+            //  line runs the full height (it is the origin the band is measured
+            //  from); without one it is a stub at the foot - a full-height line
+            //  over an unmodulated parameter reads as "this is modulated", and
+            //  it also crowds the number.
             {
                 const auto box = getLocalBounds().toFloat();
                 const float lineX = box.getX() + 7.0f
                                   + (box.getWidth() - 14.0f) * (float) basePosition();
 
-                g.setColour (knob_.accent().withAlpha (0.55f));
-                g.fillRect (lineX - 1.0f, box.getY() + 3.0f, 2.0f, box.getHeight() - 6.0f);
+                const float top    = modulated ? box.getY() + 3.0f : box.getBottom() - 9.0f;
+                const float bottom = box.getBottom() - 3.0f;
+
+                g.setColour (knob_.accent().withAlpha (modulated ? 0.80f : 0.70f));
+                g.fillRect (lineX - 1.0f, top, 2.0f, bottom - top);
             }
 
             auto inner = getLocalBounds().reduced (6, 0);
@@ -585,25 +612,7 @@ namespace osui
             //  two-sided band here would put a second, differently-behaved amount
             //  on the same stripe, and the drag that changes one cannot be told
             //  from the drag that changes the other.
-            double amount = 0.0;
-            juce::Colour bandColour = knob_.accent();
-            bool haveColour = false;
-
-            for (const auto& p : pending_)
-            {
-                if (p.bypassed)
-                    continue;
-
-                amount = p.amount;          // the first live connection
-                if (! haveColour)
-                {
-                    bandColour = p.colour;
-                    haveColour = true;
-                }
-                break;
-            }
-
-            if (std::abs (amount) > 0.005)
+            if (modulated)
             {
                 const auto box = getLocalBounds();
                 const float ax = 5.0f;
@@ -620,6 +629,17 @@ namespace osui
                 g.setColour (bandColour.withAlpha (0.85f));
                 g.fillRect (ax + usable * lo, by,
                             juce::jmax (2.0f, usable * (hi - lo)), 2.5f);
+
+                //  Which way it pulls: a small wedge at the far end. Without it
+                //  a band from 40 to 70 and one from 70 to 40 look the same.
+                const float tipX = ax + usable * (amount > 0.0 ? hi : lo);
+                const float dir  = amount > 0.0 ? 1.0f : -1.0f;
+                juce::Path wedge;
+                wedge.addTriangle (tipX, by + 1.25f,
+                                   tipX - 4.5f * dir, by - 3.5f,
+                                   tipX - 4.5f * dir, by + 6.0f);
+                g.setColour (bandColour);
+                g.fillPath (wedge);
 
                 //  The value end of the band, drawn harder than the far end so
                 //  the direction reads at a glance.
@@ -704,11 +724,22 @@ namespace osui
                     //  bar's answer to the dial's collar - same job, the only
                     //  strip of the cell that is not already the reading.
                     amountSlot_ = -1;
+                    zone_ = 0;
+
+                    //  Two zones that answer different questions. The foot of
+                    //  the bar belongs to the connection (drag across = amount);
+                    //  the number's 30px belongs to the value (drag up/down).
+                    //  Everything else stays on the old horizontal value drag.
                     if (! pending_.empty() && e.getPosition().y >= getHeight() - 9)
                     {
                         amountSlot_ = pending_.front().slot;
                         amountStart_ = pending_.front().amount;
                         amountNow_ = amountStart_;
+                        zone_ = 2;
+                    }
+                    else if (e.getPosition().x >= getWidth() - 30)
+                    {
+                        zone_ = 1;
                     }
                 }
 
@@ -759,18 +790,22 @@ namespace osui
             if (compact_ && e.mods.isLeftButtonDown())
             {
                 const double span = knob_.getMaximum() - knob_.getMinimum();
-
-                //  Across, not up. The strip is the parameter's whole range laid
-                //  on its side, so the pointer travels the way the line travels;
-                //  a vertical drag on a horizontal control is the mismatch that
-                //  made this feel wrong next to the FX band's MIX bar.
-                const float w = juce::jmax (1.0f, (float) getWidth() - 14.0f);
-
                 if (span > 0.0)
                 {
+                    //  Over the number: up and down. Anywhere else: across. The
+                    //  vertical one keeps the dial's 140px travel rather than the
+                    //  cell's 18px height, which would make a pixel worth a
+                    //  third of the range.
+                    const bool vertical = zone_ == 1;
+                    const float travel = vertical
+                                       ? 140.0f
+                                       : juce::jmax (1.0f, (float) getWidth() - 14.0f);
+                    const float delta  = vertical
+                                       ? -(float) e.getDistanceFromDragStartY()
+                                       :  (float) e.getDistanceFromDragStartX();
+
                     knob_.setValue (juce::jlimit (knob_.getMinimum(), knob_.getMaximum(),
-                                                  dragV_ + (e.getDistanceFromDragStartX() / w)
-                                                           * span),
+                                                  dragV_ + delta / travel * span),
                                     juce::sendNotificationSync);
 
                     //  The bar has no dial to repaint itself, and syncFromEngine
@@ -1165,6 +1200,7 @@ namespace osui
         //  for the shorter word only.
         juce::String compactLabel_;
         int readoutDecimals_ = -1;
+        int zone_ = 0;                        // 0 rest, 1 number (vertical), 2 band (amount)
         int amountSlot_ = -1;                 // >= 0 while the band is being dragged
         double amountStart_ = 0.0;
         double amountNow_ = 0.0;
