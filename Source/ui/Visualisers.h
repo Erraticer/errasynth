@@ -9347,6 +9347,35 @@ namespace osui
 
         int activeFilter() const { return prefix_ == "filter_1_" ? 1 : 2; }
 
+        //  ---- the model strip belongs to the column, not to the picture ----
+        //  The merged FILTER column fills the row under its name with nothing
+        //  (the oscillator fills it with four readouts), while the strip and
+        //  the caption line under it were eating 17 + 11 px out of the curve.
+        //  Handing the strip to the column puts it on that empty row and gives
+        //  the picture its height back - the same trade WaveView::handOffNameBar
+        //  makes for the wavetable name, on the same row.
+        WavetableBar& nameBar() { return bar_; }
+
+        void handOffNameBar (juce::Component& host)
+        {
+            if (barHandedOff_)
+                return;
+
+            removeChildComponent (&bar_);
+            host.addAndMakeVisible (bar_);
+            barHandedOff_ = true;
+
+            //  Nothing left up here to reserve: no strip, and no caption line
+            //  (the readout it carried - model, Hz, Q, on/off - is on the strip
+            //  itself and on the knobs below).
+            topInset_ = 0;
+            setCaptionVisible (false);
+            resized();
+            repaint();
+        }
+
+        bool nameBarHandedOff() const { return barHandedOff_; }
+
         // A lone filter (a dock tile, say) has no pair to compare against, so
         // the background curve is switched off rather than drawn against
         // itself.
@@ -9842,6 +9871,9 @@ namespace osui
         // default has to be one the engine knows.
         std::string secondParam_ = "resonance";
         WavetableBar bar_;
+        //  True once the model strip has been handed to a column (see
+        //  handOffNameBar): the picture must not reserve a strip line after it.
+        bool barHandedOff_ = false;
         static constexpr int kBarH = 17;
     };
 
