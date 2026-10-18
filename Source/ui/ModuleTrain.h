@@ -2815,7 +2815,10 @@ namespace osui
         // measured from its own box (see kChipLadderInset), so a shorter band
         // reads as the same two controls drawn tighter, not as two controls
         // squashed into a row too small for them.
-        static constexpr int kTrainChipH = 16;
+        //  20, not 16: the frame bar's band has to be bar(18) + gap(2). At 16
+        //  with kFrameBarH raised to 22 the bar asked for more height than the
+        //  band had and was laid out at zero - "the bottom bar disappeared".
+        static constexpr int kTrainChipH = 20;
         // What the band's bottom row is: the frame bar on an oscillator, the
         // routing chips on the filter. Both are laid to this height so the two
         // halves of the train sit on one line, and both are lifted by
@@ -2830,7 +2833,7 @@ namespace osui
         //  inside it. At 14 the band had to share the control's own rectangle
         //  and read as a piece of chrome laid over it; 14 for the bar + 8 for
         //  the lane is the version that stops competing with the thumb.
-        static constexpr int kFrameBarH   = 22;
+        static constexpr int kFrameBarH   = 18;
         static constexpr int kFrameBarGap = 2;
         // The group strip's row, under the picture.
         //
