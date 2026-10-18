@@ -599,14 +599,14 @@ namespace osui
             }
 
             auto inner = getLocalBounds().reduced (5, 0);
-            //  Four twelfths, not five: "-100" at 9pt needs about 22px and five
-            //  twelfths left it 35px minus the cell's padding - the trailing zero
-            //  was what got clipped, so -1.0 read as "-10". "CEN" still fits in
-            //  20px at 8pt.
-            auto labelPart = inner.removeFromLeft (inner.getWidth() * 4 / 12);
+            //  Five twelfths at 7pt, seven for the value at 8.5pt. Both halves
+            //  are a size smaller than they want to be: 60px has to hold a
+            //  three-letter label and "-100" at once, and 4/12 at 8pt cut the
+            //  labels to two letters while 5/12 at that size cut the number.
+            auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
 
             g.setColour (osui::kBodyText.withAlpha (0.80f));
-            g.setFont (osui::labelFont (8.0f));
+            g.setFont (osui::labelFont (7.0f));
             g.drawText (compactLabel_.isNotEmpty() ? compactLabel_ : caption_.getText(),
                         labelPart, juce::Justification::centredLeft, false);
 
@@ -615,22 +615,19 @@ namespace osui
             //  The unit rides at a smaller size and in body ink, so it reads as
             //  a suffix rather than part of the number.
             const int unitW = unit_.isNotEmpty()
-                            ? (int) std::ceil (osui::labelFont (6.5f).getStringWidthFloat (unit_)) + 1
+                            ? (int) std::ceil (osui::labelFont (6.0f).getStringWidthFloat (unit_)) + 1
                             : 0;
             auto valuePart = inner;
             auto unitPart  = valuePart.removeFromRight (unitW);
 
-            //  9pt for the number, 6.5 for the unit. At 10pt "-100ct" did not
-            //  fit its 35px and the leading minus was what went first - which is
-            //  exactly the value a cent control spends half its travel at.
             g.setColour (osui::kHeadingText);
-            g.setFont (osui::labelFont (9.0f));
+            g.setFont (osui::labelFont (8.5f));
             g.drawText (value, valuePart, juce::Justification::centredRight, false);
 
             if (unitW > 0)
             {
                 g.setColour (osui::kBodyText.withAlpha (0.75f));
-                g.setFont (osui::labelFont (6.5f));
+                g.setFont (osui::labelFont (6.0f));
                 g.drawText (unit_, unitPart, juce::Justification::centredRight, false);
             }
 
@@ -648,7 +645,9 @@ namespace osui
                 const auto box = getLocalBounds();
                 const float ax = 5.0f;
                 const float usable = (float) box.getWidth() - 2.0f * ax;
-                const float by = (float) box.getBottom() - 3.0f;
+                //  Sits inside the rounded corner: 4px tall, bottom edge 1.5px
+                //  above the cell's own edge so the fill does not spill.
+                const float by = (float) box.getBottom() - 4.5f;
 
                 const float base = (float) basePosition();
                 //  amount is a fraction of the whole range; half of it is what
@@ -657,9 +656,13 @@ namespace osui
                 const float lo = juce::jmin (base, end);
                 const float hi = juce::jmax (base, end);
 
-                g.setColour (bandColour.withAlpha (0.85f));
-                g.fillRect (ax + usable * lo, by,
-                            juce::jmax (2.0f, usable * (hi - lo)), 2.5f);
+                //  4px and solid. At 2.5px and 85% it was 1.9px on a 75% page
+                //  and disappeared into the light track - the one thing on this
+                //  bar that says "something is driving it" was the faintest
+                //  mark on it.
+                g.setColour (bandColour);
+                g.fillRect (ax + usable * lo, by - 1.5f,
+                            juce::jmax (2.0f, usable * (hi - lo)), 4.0f);
 
                 //  The value end of the band, drawn harder than the far end so
                 //  the direction reads at a glance.
