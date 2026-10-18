@@ -1419,9 +1419,13 @@ namespace osui
             if (on != moduleOn_)
             {
                 moduleOn_ = on;
-                applyAlpha();
                 repaint();
             }
+
+            //  Every poll: a cell also goes dead when a sibling moves - the
+            //  filter's model under the formant rule - and that is not a module
+            //  switch change. setAlpha() early-outs on an unchanged value.
+            applyAlpha();
             syncTabState();
 
             syncInputChips();
@@ -3014,12 +3018,29 @@ namespace osui
 
         void applyAlpha()
         {
-            const float a = moduleOn_ ? 1.0f : 0.42f;
+            //  Two reasons a cell can be quiet: the module is switched off, or
+            //  nothing is reading that particular control (see controlIsDead -
+            //  the filter's cutoff/resonance/drive/keytrack under the formant
+            //  model). They multiply, because they are independent statements.
+            auto alphaFor = [this] (const Cell& c)
+            {
+                float a = moduleOn_ ? 1.0f : 0.42f;
+                if (controlIsDead (proc_, c.name))
+                    a *= 0.5f;
+                return a;
+            };
+
             for (auto& c : primary_.cells)
-                c.comp->setAlpha (a);
+                c.comp->setAlpha (alphaFor (c));
             for (auto& group : secondary_)
                 for (auto& c : group.row.cells)
-                    c.comp->setAlpha (a);
+                    c.comp->setAlpha (alphaFor (c));
+
+            //  The cutoff strip is the same parameter as the CUTOFF dial, so it
+            //  cannot read live while the dial reads dead.
+            if (cutoffBar_ != nullptr)
+                cutoffBar_->setAlpha (controlIsDead (proc_, activePrefix() + "cutoff")
+                                          ? 0.45f : 1.0f);
         }
 
         ErraSynthAudioProcessor& proc_;
