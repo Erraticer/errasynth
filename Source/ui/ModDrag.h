@@ -658,6 +658,13 @@ namespace moddrag
         ostheme::ThemeColour dropAccent() const { return accent_; }
         const std::string& destination() const { return paramName_; }
 
+        //  A control whose parameter follows a tab (the merged FILTER column's
+        //  cutoff: filter_1_cutoff on one tab, filter_2_cutoff on the other) is
+        //  one target with two destinations, not two controls taking turns -
+        //  the destination has to move where the value does. Without this the
+        //  bar kept accepting drops for the filter it was no longer editing.
+        void setDestination (std::string name) { paramName_ = std::move (name); }
+
         // What a source currently in the air over this control would land as.
         // Only meaningful while the drag is over it - the cell uses it to draw
         // the connection that has not been made yet, which is the only way the
@@ -1018,6 +1025,77 @@ namespace moddrag
         }
         return ring;
     }
+
+    // ---- the band a connection is drawn as on a bar -------------------------
+    //  A bar is one axis, so the interval a modulator pulls it through is a
+    //  length on that axis rather than an arc: drawn as a wide block across the
+    //  full height of the track.
+    //
+    //  Under the handle, not over it: the handle is where the value *is*, the
+    //  band is where it could go, and the one place the two overlap has to say
+    //  which is which.
+    //
+    //  Nothing is drawn at all when there is no connection. That matters: this
+    //  is the only thing on the control that comes and goes, so a quiet empty
+    //  band left behind would read as a connection that had been switched off.
+    inline void paintModBands (juce::Graphics& g, juce::Rectangle<float> track,
+                               const std::vector<ModConnection>& connections,
+                               double anchor01)
+    {
+        for (const auto& c : connections)
+        {
+            if (c.bypassed)
+                continue;
+
+            const auto ring = makeModRing (c.colour, anchor01, c.amount, c.bipolar, false);
+            const float x0 = track.getX() + ring.from * track.getWidth();
+            const float x1 = track.getX() + ring.to   * track.getWidth();
+
+            g.setColour (c.colour.withAlpha (0.30f));
+            g.fillRoundedRectangle (juce::Rectangle<float> (
+                juce::jmin (x0, x1), track.getY(),
+                juce::jmax (2.0f, std::abs (x1 - x0)), track.getHeight()), 1.5f);
+        }
+    }
+
+    // ---- a press that may mean two things -----------------------------------
+    //  A bar carries a value along its own axis and, once a connection exists, a
+    //  depth on the other one. Both live in the same pixels, so which one the
+    //  hand means cannot be read from the press - it is the axis of the first
+    //  movement. Held until then, which is also what makes a press with no
+    //  movement a click rather than a one-pixel drag.
+    struct BarPress
+    {
+        enum class Intent { pending, value, amount };
+
+        Intent intent = Intent::pending;
+        juce::Point<float> origin;
+
+        void begin (juce::Point<float> p)
+        {
+            intent = Intent::pending;
+            origin = p;
+        }
+
+        //  Vertical has to be strictly the larger of the two: a diagonal is a
+        //  value drag. That is the axis the bar had before any connection
+        //  existed, and the one a hand is more likely to mean.
+        Intent resolve (juce::Point<float> p)
+        {
+            if (intent != Intent::pending)
+                return intent;
+
+            const float dx = std::abs (p.x - origin.x);
+            const float dy = std::abs (p.y - origin.y);
+            if (dx < kSlop && dy < kSlop)
+                return intent;
+
+            intent = dy > dx ? Intent::amount : Intent::value;
+            return intent;
+        }
+
+        static constexpr float kSlop = 2.5f;
+    };
 
     // Draws one arc per connection in the collar of the dial, just inside its
     // rim.
