@@ -428,6 +428,10 @@ namespace osui
         // at every call site.
         juce::String readoutText() { return getTextFromValue (getValue()); }
 
+        //  For hosts that draw the reading themselves in a box of their own: the
+        //  text has to be budgeted against that box, not against this slider's.
+        juce::String readoutTextFor (int widthPx) { return displayText (getValue(), widthPx); }
+
         // ---- the collar: retuning a connection on the control itself ---------
         //  A connection can already be *seen* on the dial - that is what the
         //  collar is for - but seeing it is not the same as being able to change
@@ -595,10 +599,15 @@ namespace osui
             updateText();
         }
 
-        juce::String displayText (double raw) const
+        //  `widthPx` is the box this text has to live in. The default (-1) asks
+        //  the slider, which is right everywhere except a readout bar: there the
+        //  dial is hidden, its width is 0, and charsFitting(0) budgets three
+        //  characters - so "-100" came out as "-10".
+        juce::String displayText (double raw, int widthPx = -1) const
         {
             if (details_ == nullptr)
                 return formatNumber (raw);
+            const int ownWidth = widthPx > 0 ? widthPx : juce::jmax (0, getWidth());
 
             const juce::String units = shortenUnits (juce::String (details_->display_units));
             auto shown = toDisplayed (raw, *details_);
@@ -619,7 +628,7 @@ namespace osui
             if (units == "%")
             {
                 const int percentBudget =
-                    charsFitting (juce::jmin (kReadoutBoxWidth, juce::jmax (0, getWidth())));
+                    charsFitting (juce::jmin (kReadoutBoxWidth, ownWidth));
                 const juce::String withDecimal (shown, 1);
                 if (withDecimal.length() + 1 <= percentBudget)
                     return withDecimal + "%";
@@ -637,7 +646,7 @@ namespace osui
             // the budget has to be worked out from that rather than from the 62
             // that was requested. getWidth() is the right source: it is the
             // slider's width, which is exactly what the clamp uses.
-            const int boxWidth = juce::jmin (kReadoutBoxWidth, juce::jmax (0, getWidth()));
+            const int boxWidth = juce::jmin (kReadoutBoxWidth, ownWidth);
             const juce::String fitted = fitToCell (shown, units, charsFitting (boxWidth));
             return fitted;
         }

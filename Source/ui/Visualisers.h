@@ -1822,8 +1822,22 @@ namespace osui
             return -1;
         }
 
-        void mouseEnter (const juce::MouseEvent&) override { hover_ = true; repaint(); }
+        void mouseEnter (const juce::MouseEvent& e) override { hover_ = true; repaint(); updateCursor (e.position); }
         void mouseExit (const juce::MouseEvent&) override { hover_ = false; repaint(); }
+
+        void mouseMove (const juce::MouseEvent& e) override { updateCursor (e.position); }
+
+        //  What a drag here will do, in the cursor: the frame is horizontal, the
+        //  modulation band at the foot is vertical (up = deeper). One arrow for
+        //  the whole bar said "drag sideways" over the one strip that does not.
+        void updateCursor (juce::Point<float> p)
+        {
+            if (horizontal_ && ! connections_.empty() && p.y >= getHeight() - 9)
+                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+            else
+                setMouseCursor (horizontal_ ? juce::MouseCursor::LeftRightResizeCursor
+                                            : juce::MouseCursor::UpDownResizeCursor);
+        }
 
         // Aiming source for the drag tests, and published on every sync rather
         // than from resized() for the reason the name rect is: resized() runs

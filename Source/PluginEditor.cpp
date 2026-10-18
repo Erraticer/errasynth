@@ -180,12 +180,27 @@ ErraSynthAudioProcessorEditor::ErraSynthAudioProcessorEditor (ErraSynthAudioProc
     // not tell which page it had actually opened.
     if (const char* wanted = std::getenv ("ERRA_SYNTH_TAB"))
     {
-        static const char* const kTabNames[] = { "VOICE", "SAMPLE", "EFFECTS", "MATRIX", "ADVANCED" };
-        for (int i = 0; i < 5; ++i)
+        //  Current tab strip: AI | OSC | SAMPLE | FX | MODULES | MATRIX | ROLL |
+        //  REC | PRESETS. The old names (VOICE/SAMPLE/EFFECTS/MATRIX/ADVANCED)
+        //  were five tabs and matched by index, so every name in this list
+        //  pointed at the wrong page after the strip grew - and "OSC", the one
+        //  name a test actually asks for, was not in the list at all, which made
+        //  ERRA_SYNTH_TAB=OSC silently do nothing.
+        static const char* const kTabNames[] = {
+            "AI", "OSC", "SAMPLE", "FX", "MODULES", "MATRIX", "ROLL", "REC", "PRESETS",
+            //  Old spellings, kept so existing scripts keep working.
+            "VOICE", "EFFECTS", "ADVANCED"
+        };
+        static const int kTabIndex[] = {
+            0, 1, 2, 3, 4, 5, 6, 7, 8,
+            0, 3, 5
+        };
+        const int count = (int) (sizeof (kTabNames) / sizeof (kTabNames[0]));
+        for (int i = 0; i < count; ++i)
         {
             if (juce::String (kTabNames[i]).equalsIgnoreCase (wanted))
             {
-                gui_->selectTab (i);
+                gui_->selectTab (kTabIndex[i]);
                 break;
             }
         }

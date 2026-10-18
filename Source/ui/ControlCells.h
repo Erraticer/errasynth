@@ -356,7 +356,9 @@ namespace osui
         //  numbers, so those decimals are noise.
         juce::String formattedReadout()
         {
-            auto value = knob_.readoutText();
+            //  Budgeted against the bar, not against the (hidden, zero-width)
+            //  dial: readoutText() asks the slider for its width.
+            auto value = knob_.readoutTextFor (juce::jmax (12, getWidth() * 7 / 12));
             if (readoutDecimals_ < 0)
                 return value;
 
@@ -599,12 +601,12 @@ namespace osui
             }
 
             auto inner = getLocalBounds().reduced (5, 0);
-            //  Four twelfths for the label, eight for the number. The cell is
-            //  60px but `inner` is 50 (5px inset each side) - at 5/12 the value
-            //  half was only 29px, which is what "-100" needs *before* the right
-            //  alignment's own slack. 7pt keeps "CEN" inside its 17px share
-            //  (about 14px), so nothing is cut on either side.
-            auto labelPart = inner.removeFromLeft (inner.getWidth() * 4 / 12);
+            //  Five twelfths for the label, seven for the number. Measured, not
+            //  guessed: "CEN" is 18px at 7pt and "-100" is 26px at 8.5pt bold,
+            //  while `inner` is 50px - so 5/12 (20.8) and 7/12 (29.2) are the
+            //  smallest pair that holds both. At 4/12 the label had 16.7px and
+            //  was cut to "CE".
+            auto labelPart = inner.removeFromLeft (inner.getWidth() * 5 / 12);
 
             g.setColour (osui::kBodyText.withAlpha (0.80f));
             g.setFont (osui::labelFont (7.0f));
@@ -622,7 +624,7 @@ namespace osui
             auto unitPart  = valuePart.removeFromRight (unitW);
 
             g.setColour (osui::kHeadingText);
-            g.setFont (osui::labelFont (8.5f));
+            g.setFont (osui::labelFont (8.0f));
             g.drawText (value, valuePart, juce::Justification::centredRight, false);
 
             if (unitW > 0)
@@ -832,13 +834,17 @@ namespace osui
                 const double span = knob_.getMaximum() - knob_.getMinimum();
                 if (span > 0.0)
                 {
-                    //  Over the number: up and down. Anywhere else: across. The
-                    //  vertical one keeps the dial's 140px travel rather than the
-                    //  cell's 18px height, which would make a pixel worth a
-                    //  third of the range.
+                    //  Over the number: up and down. Anywhere else: across.
+                    //
+                    //  60px, not the dial's 140: this cell sits near the bottom
+                    //  of the page, so a 140px vertical drag runs into the window
+                    //  edge about a tenth of the way and the value can never
+                    //  reach its own minimum - which is exactly the "-100 stops
+                    //  at -10" report. The cell's 18px height would be the other
+                    //  extreme (one pixel = a third of the range).
                     const bool vertical = zone_ == 1;
                     const float travel = vertical
-                                       ? 140.0f
+                                       ? 60.0f
                                        : juce::jmax (1.0f, (float) getWidth() - 14.0f);
                     const float delta  = vertical
                                        ? -(float) e.getDistanceFromDragStartY()
