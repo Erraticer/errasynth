@@ -3203,14 +3203,9 @@ namespace osui
             addAndMakeVisible (*curve_);
         }
 
-        const Layout layout = dockLayoutFor (source);
-        if (layout.empty())
-        {
-            resized();
-            repaint();
-            return;
-        }
-
+        //  Which bands this source gets is buildTiers' business - it is the one
+        //  that has to know, because it rebuilds them on its own when the rate
+        //  cell changes meaning.
         const Accent accent = osui::accentForName (source);
 
         //  The LFO's interpolation switch lives in the header row now, beside the
@@ -3234,6 +3229,71 @@ namespace osui
             addAndMakeVisible (*smoothBtn_);
         }
 
+        buildTiers (source, kind, accent);
+    }
+
+    //  The two bands, built from one source's layout. Split out of buildDetail
+    //  because it is also rebuilt on its own: the LFO's and random's rate cell is
+    //  bound to whichever of the three rate parameters `sync` selects, so a
+    //  change of `sync` re-lays these two rows without touching the curve above
+    //  them - a new LfoCurveEditor would reset its sweep trail for what is a
+    //  parameter change.
+    void ModSourceDock::Block::buildTiers (const std::string& source,
+                                           const juce::String& kind,
+                                           const Accent& accent)
+    {
+        panels_.clear();
+        mainTier_ = false;
+        mainRows_ = 0;
+        dimRows_ = 0;
+        rateSeen_ = -1;
+
+        Layout layout = dockLayoutFor (source);
+        if (layout.empty())
+        {
+            resized();
+            repaint();
+            return;
+        }
+
+        //  Which of the three rate parameters is the live one. Read here rather
+        //  than inside the layout file because it is engine state: `sync` decides
+        //  whether the cell beside it is Hz, a division, or a keytrack offset
+        //  (TempoChooser::process). The two it does not select are dropped
+        //  outright - see withLiveRate.
+        if (kind == "LFO")
+        {
+            const std::string syncName = source + "_sync";
+            if (proc_.engine().getControls().count (syncName) > 0)
+                rateSeen_ = juce::roundToInt (engineRawValue (proc_, syncName));
+
+            if (rateSeen_ >= 0)
+            {
+                layout = withLiveRate (layout, rateSeen_);
+
+                //  The rate cell keeps the first slot whichever of the three is
+                //  in it. The whole point of the merge is that the control does
+                //  not move when the source does - and keytrack_transpose lives
+                //  in the last group, so without this the cell would jump to the
+                //  end of the row on Keytrack and back again.
+                Layout reordered;
+                reordered.push_back ({ juce::String(),
+                                       { source + "_" + osui::liveRateTail (rateSeen_) }, 1 });
+
+                for (auto& group : layout)
+                {
+                    auto& params = group.params;
+                    params.erase (std::remove (params.begin(), params.end(),
+                                               reordered.front().params.front()),
+                                  params.end());
+                    if (! params.empty())
+                        reordered.push_back (group);
+                }
+
+                layout = std::move (reordered);
+            }
+        }
+
         // The main tier is the continuous controls. A block's cell is 56px across
         // and a dropdown in one shows the first letter of whatever it contains -
         // measured: "Tempo" comes out as "T..." - so a choice or a switch in the
@@ -3241,16 +3301,28 @@ namespace osui
         // secondary parameters, and that reads as a rule rather than as a loss:
         // the dials are the things you turn, and the modes decide what the dials
         // mean, so they sit together underneath them.
-        auto isContinuous = [] (const std::string& name)
+        //  The rate cell is a dial even when the live parameter behind it is a
+        //  beat division: same control, same slot, whatever the source says. A
+        //  pill here would be the one thing that moved when the source did.
+        const std::string rateParam = rateSeen_ >= 0
+                                        ? source + "_" + osui::liveRateTail (rateSeen_)
+                                        : std::string();
+
+        auto isContinuous = [&rateParam] (const std::string& name)
         {
+            if (! rateParam.empty() && name == rateParam)
+                return true;
+
             const auto* d = detailsFor (name);
             return d != nullptr && ! isChoice (*d) && ! isSwitch (*d);
         };
 
-        const Layout main = splitSourceTier (source, kind, layout, true, isContinuous);
+        const int mainCols = osui::dockMainColumns (kind);
+
+        const Layout main = splitSourceTier (source, kind, layout, true, isContinuous, mainCols);
         // The same veto on the dim pass, so a name the main row refused lands
         // here instead of falling off both tiers - see splitSourceTier.
-        const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous);
+        const Layout rest = splitSourceTier (source, kind, layout, false, isContinuous, mainCols);
 
         // fitColumns is off and an explicit column count is supplied instead. The
         // block's width is fixed at a third of the dock, so there is nothing for
@@ -3263,7 +3335,7 @@ namespace osui
                 return;
 
             auto* panel = new ParamPanel (proc_, juce::String(), tier, accent,
-                                          std::string(), osui::kDockMainColumns,
+                                          std::string(), dim ? osui::kDockDimColumns : mainCols,
                                           false, false, dim);
             panel->setShowInMatrixHandler (matrixHandler_);
             panel->setDimmed (dim);
@@ -3276,7 +3348,7 @@ namespace osui
 
         addTier (main, false);
         mainTier_ = mainCount > 0;
-        mainRows_ = mainTier_ ? juce::jmax (1, tierRows (mainCount, osui::kDockMainColumns)) : 0;
+        mainRows_ = mainTier_ ? juce::jmax (1, tierRows (mainCount, mainCols)) : 0;
 
         addTier (rest, true);
         dimRows_ = tierRows (dimCount, osui::kDockDimColumns);
@@ -3290,6 +3362,25 @@ namespace osui
     {
         if (curve_ != nullptr)
             curve_->syncFromEngine();
+
+        //  The rate cell is bound to whichever of the three rate parameters
+        //  `sync` selects, so a change of `sync` re-lays the two bands. The bands
+        //  and not the curve: the shape above did not change, and a fresh
+        //  LfoCurveEditor would drop its sweep trail for what is a parameter
+        //  move. rateSeen_ is -1 on the envelope, which has no rate cell.
+        if (rateSeen_ >= 0)
+        {
+            const std::string source = selectedSource();
+            const std::string syncName = source + "_sync";
+
+            if (proc_.engine().getControls().count (syncName) > 0
+                && juce::roundToInt (engineRawValue (proc_, syncName)) != rateSeen_)
+            {
+                buildTiers (source, juce::String (moddrag::familyOf (source)),
+                            osui::accentForName (source));
+                return;
+            }
+        }
 
         for (auto* panel : panels_)
             panel->syncFromEngine();

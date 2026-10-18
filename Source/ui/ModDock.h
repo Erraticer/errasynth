@@ -468,6 +468,13 @@ namespace osui
         private:
             void buildTabs();
             void buildDetail();
+            //  The two bands under the curve, built from one source's layout.
+            //  Separate from buildDetail because they are also rebuilt on their
+            //  own: the rate cell is bound to whichever of the three rate
+            //  parameters `sync` selects, and that can change while the block is
+            //  on screen.
+            void buildTiers (const std::string& source, const juce::String& kind,
+                             const Accent& accent);
 
             ErraSynthAudioProcessor& proc_;
             Family family_;
@@ -484,6 +491,11 @@ namespace osui
             bool mainTier_ = false;
             int mainRows_ = 1;
             int dimRows_ = 0;
+            //  The `sync` value the bands were last built for, or -1 for a family
+            //  that has no rate cell. When the engine's value stops matching, the
+            //  cell beside it is bound to a different parameter and the bands are
+            //  rebuilt - see syncFromEngine.
+            int rateSeen_ = -1;
 
             juce::Rectangle<int> titleArea_, tabArea_, curveArea_, mainArea_, dimArea_;
         };

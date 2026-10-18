@@ -1,7 +1,9 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
+#include <algorithm>
 #include <initializer_list>
+#include <set>
 #include <string>
 #include <vector>
 #include "synth_constants.h"          // vital::constants::kFormant - the FORMANT group's gate
@@ -575,13 +577,26 @@ namespace osui
     //  free-versus-synced toggle therefore sits in the dim band next to the other
     //  mode switches, which is where a mode belongs anyway: it decides what the
     //  rate knob beside it means, and the rate knob is the one you turn.
+    // How many full knob cells a block has room for, and how many dim ones.
+    // The block's two rows are built from these, so a family that grows a
+    // seventh parameter gets a second dim row rather than a clipped one.
+    constexpr int kDockMainColumns = 6;
+    constexpr int kDockDimColumns  = 6;
+
     inline const std::vector<std::string>& primaryTails (const juce::String& family)
     {
         static const std::vector<std::string> env { "delay", "attack", "hold",
                                                     "decay", "sustain", "release" };
-        static const std::vector<std::string> lfo { "frequency", "tempo", "phase",
+        //  The three rate parameters are mutually exclusive and only one of them
+        //  survives withLiveRate() - which one is decided by `sync`, so all three
+        //  are listed here and the filter drops the two the engine is not
+        //  reading. keytrack_tune is deliberately absent: it is the fine half of
+        //  the keytrack rate, it rides in the dim band, and putting it here would
+        //  cost the main row a sixth cell on the one setting that has six.
+        static const std::vector<std::string> lfo { "frequency", "tempo",
+                                                    "keytrack_transpose", "phase",
                                                     "smooth_time", "delay_time",
-                                                    "fade_time", "keytrack_tune" };
+                                                    "fade_time" };
         static const std::vector<std::string> rnd { "tempo", "frequency", "style",
                                                     "stereo", "keytrack_transpose",
                                                     "keytrack_tune" };
@@ -593,11 +608,84 @@ namespace osui
         return none;
     }
 
-    // How many full knob cells a block has room for, and how many dim ones.
-    // The block's two rows are built from these, so a family that grows a
-    // seventh parameter gets a second dim row rather than a clipped one.
-    constexpr int kDockMainColumns = 6;
-    constexpr int kDockDimColumns  = 6;
+    // ---- one rate cell, three meanings --------------------------------------
+    //  LFO and random both own three mutually exclusive rate parameters, and
+    //  SynthLfo reads exactly one of them, chosen by `sync`: `frequency` in Hz
+    //  when the source is Seconds, `tempo` as a beat division when it is Tempo /
+    //  Dotted / Triplets, and the keytrack pair when it is Keytrack
+    //  (TempoChooser::process, vital-src/src/synthesis/framework/operators.cpp
+    //  :316-344). Showing all three - which is what this dock used to do - made
+    //  the row read as three restatements of "rate", and the one that *is* the
+    //  rate source was the one captioned SYNC.
+    //
+    //  So the row carries one cell whose parameter, caption and unit follow
+    //  `sync`. It is the same 56px in the same slot; what changes is what it is
+    //  bound to. Vital does the same thing with the same three by hiding the
+    //  sliders its mode does not use (tempo_selector.cpp:56).
+    //
+    //  `syncValue` is the value of `sync` in SynthLfo::kFrequencySyncNames
+    //  order: 0 Seconds, 1 Tempo, 2 Tempo Dotted, 3 Tempo Triplets, 4 Keytrack.
+    inline const char* liveRateTail (int syncValue)
+    {
+        if (syncValue == 0)  return "frequency";
+        if (syncValue == 4)  return "keytrack_transpose";
+        return "tempo";
+    }
+
+    //  Drops every rate parameter the current source is not reading, so the two
+    //  bands never carry a control nothing reads - and the keytrack pair only
+    //  appears while the source *is* Keytrack. keytrack_tune is dropped with its
+    //  coarse half even though it is not the live rate cell: fine tune under any
+    //  other source is a dead knob.
+    inline Layout withLiveRate (const Layout& layout, int syncValue)
+    {
+        const juce::String keep (liveRateTail (syncValue));
+        const bool keytrack = (syncValue == 4);
+
+        Layout out;
+        out.reserve (layout.size());
+
+        for (const auto& group : layout)
+        {
+            GroupSpec filtered = group;
+            filtered.params.clear();
+            filtered.params.reserve (group.params.size());
+
+            for (const auto& name : group.params)
+            {
+                const juce::String full (name);
+                const bool isRate = full.endsWith ("_frequency") || full.endsWith ("_tempo")
+                                 || full.endsWith ("_keytrack_transpose")
+                                 || full.endsWith ("_keytrack_tune");
+
+                //  Under Keytrack both halves stay: the coarse one is the rate
+                //  cell, the fine one is what makes it usable.
+                if (isRate && ! full.endsWith (juce::String ("_") + keep)
+                    && ! (keytrack && full.endsWith ("_keytrack_tune")))
+                    continue;
+
+                filtered.params.push_back (name);
+            }
+
+            out.push_back (std::move (filtered));
+        }
+        return out;
+    }
+
+    //  How many full cells a family's main row uses. Five for the two rate
+    //  families, because the rate merge left them five and one - and a fixed
+    //  count rather than "however many there are" keeps the knobs the same size
+    //  on the block beside them, even on the source where random has only three
+    //  to show.
+    inline int dockMainColumns (const juce::String& family)
+    {
+        //  LFO only. The merge is worth five cells there because it replaced two
+        //  of six; random has one continuous parameter in total, and taking its
+        //  two keytrack dials away leaves a row with a single knob in it - which
+        //  is what this was measured to look like, not a guess.
+        return family == "LFO" ? 5 : kDockMainColumns;
+    }
+
 
     // One source's parameters, in the order its own layout reads, as the six
     // that get a full knob and the rest. Anything the layout names that is not
@@ -621,23 +709,70 @@ namespace osui
     // be absent") did not actually cover.
     inline Layout splitSourceTier (const std::string& source, const juce::String& family,
                                    const Layout& layout, bool primary,
-                                   const std::function<bool (const std::string&)>& accepts = {})
+                                   const std::function<bool (const std::string&)>& accepts = {},
+                                   int mainCols = kDockMainColumns)
     {
         const auto& tails = primaryTails (family);
-        const int limit = primary ? kDockMainColumns : (1 << 20);
+        const int limit = primary ? mainCols : (1 << 20);
+
+        auto tailOf = [] (const std::string& param, const std::string& owner)
+        {
+            if (param.compare (0, owner.size(), owner) != 0
+                || param.size() <= owner.size() + 1
+                || param[owner.size()] != '_')
+                return juce::String();
+            return juce::String (param.substr (owner.size() + 1));
+        };
+        auto onTails = [&] (const juce::String& tail)
+        {
+            for (const auto& t : tails)
+                if (juce::String (t) == tail)
+                    return true;
+            return false;
+        };
+
+        //  What the main pass takes, worked out again here so this pass can take
+        //  the *rest* of the tails list instead of assuming the main row vetoed
+        //  it. Without this a list longer than the row - which is now the normal
+        //  case for the LFO's rate parameters - would see its overflow vanish
+        //  from both tiers: refused by the main row for want of a slot, then
+        //  refused here for being on the list.
+        std::set<std::string> mainTook;
+        if (! primary)
+        {
+            int n = 0;
+            for (const auto& group : layout)
+            {
+                for (const auto& name : group.params)
+                {
+                    if (n >= mainCols)
+                        break;
+                    if (! onTails (tailOf (name, source)))
+                        continue;
+                    if (accepts != nullptr && ! accepts (name))
+                        continue;
+                    mainTook.insert (name);
+                    ++n;
+                }
+                if (n >= mainCols)
+                    break;
+            }
+        }
 
         std::vector<std::string> picked;
         auto wanted = [&] (const std::string& param)
         {
-            if (param.compare (0, source.size(), source) != 0
-                || param.size() <= source.size() + 1
-                || param[source.size()] != '_')
+            const auto tail = tailOf (param, source);
+            if (tail.isEmpty())
                 return false;
-            const std::string tail = param.substr (source.size() + 1);
-            for (const auto& t : tails)
-                if (t == tail)
-                    return primary || (accepts != nullptr && ! accepts (param));
-            return ! primary;
+
+            if (! onTails (tail))
+                return ! primary;                 // not on the list: the dim band's
+
+            if (primary)
+                return true;
+
+            return mainTook.count (param) == 0;   // on the list, but no room up there
         };
 
         for (const auto& group : layout)
@@ -653,7 +788,7 @@ namespace osui
         if (picked.empty())
             return {};
 
-        return { { juce::String(), picked, primary ? kDockMainColumns : kDockDimColumns } };
+        return { { juce::String(), picked, primary ? mainCols : kDockDimColumns } };
     }
 
     // ---- effects ------------------------------------------------------------

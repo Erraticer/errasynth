@@ -125,10 +125,17 @@ namespace osui
         //  its `sync` is the same five sources and its `tempo` the same
         //  divisions - so it takes the same two names; its `sync_type` is an
         //  off/on rather than one of the six trigger modes, so that one stays.
+        //  And the rate cell itself: whichever of the three parameters is in it,
+        //  it is the rate, so it says RATE rather than naming which of the three
+        //  happens to be behind it this second (see withLiveRate). The keytrack
+        //  tune beside it is the fine half, and only appears under Keytrack.
         if (full.startsWith ("lfo_") || full.startsWith ("random_"))
         {
-            if (full.endsWith ("sync"))  return "SOURCE";
-            if (full.endsWith ("tempo")) return "DIV";
+            if (full.endsWith ("sync"))      return "SOURCE";
+            if (full.endsWith ("tempo"))     return "RATE";
+            if (full.endsWith ("frequency")) return "RATE";
+            if (full.endsWith ("keytrack_transpose")) return "RATE";
+            if (full.endsWith ("keytrack_tune"))      return "FINE";
         }
 
         if (full.startsWith ("lfo_") && full.endsWith ("sync_type"))
@@ -256,6 +263,7 @@ namespace osui
             { "tempo",              "sync",  0b10001u },   // live on 1..3
             { "keytrack_transpose", "sync",  0b01111u },   // live only on Keytrack
             { "keytrack_tune",      "sync",  0b01111u },
+            { "smooth_time",        "smooth_mode", 0b1u },  // live while SMOOTH MODE is on
             { "cutoff",             "model", 1u << vital::constants::kFormant },
             { "resonance",          "model", 1u << vital::constants::kFormant },
             { "drive",              "model", 1u << vital::constants::kFormant },
