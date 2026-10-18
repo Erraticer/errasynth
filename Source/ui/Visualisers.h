@@ -1605,12 +1605,14 @@ namespace osui
     //  parameter's own range.
     class ParamBarCell : public juce::Component,
                          public SyncCell,
+                         public moddrag::ModDropTarget,
                          public juce::SettableTooltipClient
     {
     public:
         ParamBarCell (ErraSynthAudioProcessor& p, std::string param,
                       ostheme::ThemeColour accent, juce::String label)
-            : proc_ (p), param_ (std::move (param)),
+            : moddrag::ModDropTarget (p, *this, param, accent),
+              proc_ (p), param_ (std::move (param)),
               accent_ (accent), label_ (std::move (label))
         {
             setInterceptsMouseClicks (true, false);
@@ -1618,16 +1620,49 @@ namespace osui
             setTooltip (label_ + " - drag to sweep the range");
         }
 
-        void syncFromEngine() override { repaint(); }
+        void syncFromEngine() override
+        {
+            //  The value follows the engine by repaint alone (paint reads it),
+            //  but the connections have to be fetched: they arrive from a drop,
+            //  from a preset, from the matrix, and from the knob's own menu, and
+            //  none of those tell this bar.
+            syncConnections();
+            repaint();
+        }
+
+        void syncConnections()
+        {
+            std::vector<moddrag::ModConnection> now;
+            for (const auto& link : proc_.modulationLinks())
+            {
+                if (link.destination != param_)
+                    continue;
+                now.push_back ({ link.slot, link.source,
+                                 moddrag::colourForSource (link.source), link.amount,
+                                 link.bipolar, link.bypassed });
+            }
+
+            if (now == connections_)
+                return;
+
+            connections_ = std::move (now);
+            if (grabIndex_ >= (int) connections_.size())
+                grabIndex_ = -1;
+            repaint();
+        }
 
         //  The merged FILTER column swaps its tab between filter 1 and filter 2,
         //  and both of them have a cutoff - so the bar is one control whose
-        //  parameter moves with the tab, not two controls taking turns.
+        //  parameter moves with the tab, not two controls taking turns. The drop
+        //  target has to move with it, or a modulator dropped here lands on the
+        //  filter that is no longer on screen.
         void setParam (std::string p)
         {
             if (p == param_)
                 return;
             param_ = std::move (p);
+            setDestination (param_);
+            syncConnections();
             repaint();
         }
 
@@ -1650,9 +1685,18 @@ namespace osui
             g.fillRoundedRectangle (track.withWidth (juce::jmax (2.0f, track.getWidth() * t)),
                                     1.5f);
 
+            //  What is driving the cutoff: a wide band inside the track, from
+            //  the dialled value to where the modulator pulls it - the same
+            //  drawing the wavetable's frame bar makes one column over, so the
+            //  row's two bars speak one language.
+            moddrag::paintModBands (g, track, connections_, (double) normalisedBase());
+
             const float hw = 9.0f;
             const float cx = track.getX() + t * track.getWidth();
-            g.setColour (accent_);
+            juce::Colour ink = accent_;
+            if (isMouseOver() || dragging_)
+                ink = ink.brighter (0.18f);
+            g.setColour (ink);
             g.fillRoundedRectangle (juce::Rectangle<float> (
                 cx - hw * 0.5f, track.getY() - 1.0f, hw, track.getHeight() + 2.0f), 2.0f);
 
@@ -1662,10 +1706,140 @@ namespace osui
             g.drawText (label_, textArea, juce::Justification::centredLeft, false);
             g.setColour (osui::kBody.withAlpha (0.95f));
             g.drawText (readout(), textArea, juce::Justification::centredRight, false);
+
+            //  "You can drop here", the mark every dial paints: a bar that
+            //  accepts a modulator has to look like it does while the source is
+            //  in the air over it.
+            moddrag::paintDropMark (g, getLocalBounds(), dropHot(), dropHint(), dropAccent());
         }
 
-        void mouseDown (const juce::MouseEvent& e) override { apply (e.position); }
-        void mouseDrag (const juce::MouseEvent& e) override { apply (e.position); }
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            grabIndex_ = -1;
+            press_.begin (e.position);
+
+            //  On a band the gesture is ambiguous - horizontal is the cutoff,
+            //  vertical is how deep the modulator is - so nothing is written
+            //  until the hand moves (see moddrag::BarPress). A press that never
+            //  moves is a click, and a click sets the cutoff.
+            if (bandAt (e.position) >= 0)
+            {
+                pendingBand_ = true;
+                repaint();
+                return;
+            }
+
+            pendingBand_ = false;
+            dragging_ = true;
+            apply (e.position);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (pendingBand_)
+            {
+                const auto intent = press_.resolve (e.position);
+                if (intent == moddrag::BarPress::Intent::pending)
+                    return;
+
+                pendingBand_ = false;
+                if (intent == moddrag::BarPress::Intent::amount)
+                {
+                    grabIndex_ = bandAt (press_.origin);
+                    if (grabIndex_ >= 0)
+                    {
+                        grabStart_  = connections_[(size_t) grabIndex_].amount;
+                        grabAmount_ = grabStart_;
+                    }
+                }
+                else
+                {
+                    dragging_ = true;
+                    apply (press_.origin);
+                }
+            }
+
+            if (grabIndex_ >= 0)
+            {
+                //  Up is deeper; 100px is one whole unit of amount, the dial
+                //  collar's own sensitivity.
+                const double amount = juce::jlimit (-1.0, 1.0, grabStart_
+                                                    - e.getDistanceFromDragStartY() / 100.0);
+                if (std::abs (amount - grabAmount_) > 1.0e-4)
+                {
+                    grabAmount_ = amount;
+                    connections_[(size_t) grabIndex_].amount = amount;
+                    setAmount (connections_[(size_t) grabIndex_].slot, amount, false);
+                    repaint();
+                }
+                return;
+            }
+
+            apply (e.position);
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (pendingBand_)
+            {
+                pendingBand_ = false;
+                apply (e.position);
+            }
+
+            if (grabIndex_ >= 0)
+            {
+                setAmount (connections_[(size_t) grabIndex_].slot, grabAmount_, true);
+                grabIndex_ = -1;
+            }
+
+            dragging_ = false;
+            repaint();
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override { updateCursor (e.position); }
+        void mouseEnter (const juce::MouseEvent& e) override { updateCursor (e.position); repaint(); }
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+            repaint();
+        }
+
+        //  Which band a press takes hold of, or -1. The band is a range on the
+        //  only axis this bar has, so a press is aimed at it by where it falls
+        //  along the travel.
+        int bandAt (juce::Point<float> p) const
+        {
+            if (connections_.empty())
+                return -1;
+
+            auto track = getLocalBounds().toFloat().reduced (0.5f).reduced (4.0f, 3.0f);
+            if (! track.contains (p) || track.getWidth() <= 2.0f)
+                return -1;
+
+            const float at = juce::jlimit (0.0f, 1.0f, (p.x - track.getX()) / track.getWidth());
+            const float anchor = normalisedBase();
+
+            for (int i = 0; i < (int) connections_.size(); ++i)
+            {
+                const auto& c = connections_[(size_t) i];
+                if (c.bypassed)
+                    continue;
+
+                const auto ring = moddrag::makeModRing (c.colour, (double) anchor,
+                                                        c.amount, c.bipolar, false);
+                if (at >= juce::jmin (ring.from, ring.to) - 0.02f
+                    && at <= juce::jmax (ring.from, ring.to) + 0.02f)
+                    return i;
+            }
+
+            return -1;
+        }
+
+        void updateCursor (juce::Point<float> p)
+        {
+            setMouseCursor (bandAt (p) >= 0 ? juce::MouseCursor::UpDownResizeCursor
+                                            : juce::MouseCursor::LeftRightResizeCursor);
+        }
 
     private:
         struct Range { float lo = 0.0f, hi = 1.0f; };
@@ -1687,6 +1861,17 @@ namespace osui
         {
             const auto r = range();
             return juce::jlimit (0.0f, 1.0f, (shownValue() - r.lo) / (r.hi - r.lo));
+        }
+
+        //  Where a connection's band starts: the value the user dialled, not
+        //  where a modulator has pushed it this instant. A band measured from
+        //  the moving value would chase itself along the bar - the same rule the
+        //  dial's collar follows (KnobCell::paintOverChildren).
+        float normalisedBase() const
+        {
+            const auto r = range();
+            return juce::jlimit (0.0f, 1.0f,
+                                 (engineRawValue (proc_, param_) - r.lo) / (r.hi - r.lo));
         }
 
         //  What the bar is showing: the parameter plus whatever is moving it -
@@ -1744,6 +1929,18 @@ namespace osui
         std::string param_;
         ostheme::ThemeColour accent_;
         juce::String label_;
+
+        //  The connections on this cutoff, and the one a drag has hold of.
+        std::vector<moddrag::ModConnection> connections_;
+        int grabIndex_ = -1;
+        double grabStart_ = 0.0;
+        double grabAmount_ = 0.0;
+
+        //  A press that landed on a band, held until the hand says which axis it
+        //  means (see moddrag::BarPress).
+        moddrag::BarPress press_;
+        bool pendingBand_ = false;
+        bool dragging_ = false;
     };
 
     class WaveFrameBar : public juce::Component,
@@ -1829,16 +2026,15 @@ namespace osui
             g.setColour (osui::kBody.withAlpha (0.45f));
             g.drawRoundedRectangle (full, 2.5f, 1.0f);
 
-            //  The bar itself is 14px and the modulation lane sits in the 8px
-            //  under it, so the two never share a rectangle (see kFrameBarH).
-            //  Always 14: the lane's 8px stays reserved whether or not anything
-            //  is driving the bar, so a connection appearing does not shrink the
-            //  control under the pointer.
-            auto barArea = horizontal_ ? full.removeFromTop (14.0f) : full;
-
-            auto track = barArea.reduced (3.0f, 4.0f);
-            if (horizontal_)
-                track = barArea.reduced (4.0f, 3.0f);
+            //  One track, the whole height of the bar, on the same inset the
+            //  cutoff bar uses - so the two read as one control in two colours.
+            //
+            //  It used to be 14px of bar plus an 8px "modulation lane" beneath
+            //  it, for a 22px component. When kFrameBarH became 18 the lane was
+            //  left outside the bounds and the band was clipped to a 2px rule
+            //  under the bar; that thin line was the leftover of an old
+            //  geometry, not a decision about how a modulation should look.
+            auto track = horizontal_ ? full.reduced (4.0f, 3.0f) : full.reduced (3.0f, 4.0f);
 
             // A one-frame table is the case this guards: the bar has a table
             // and room, but nothing to say - a fixed handle parked at the top
@@ -1863,11 +2059,21 @@ namespace osui
             // than the top frame plus half a handle. frames_ >= 2 is guaranteed
             // by the guard above.
             const float t = juce::jlimit (0.0f, 1.0f, (float) frame_ / (float) (frames_ - 1));
+
+            //  What is driving the frame, as a wide band inside the track: the
+            //  interval the modulator pulls it through, drawn under the handle.
+            //  Nothing at all when nothing is connected - see paintModBands.
+            moddrag::paintModBands (g, track, connections_, (double) t);
+
             g.setColour (hover_ || dragging_ ? kAccentOsc.base.brighter (0.25f)
                                              : kAccentOsc.base);
             if (horizontal_)
             {
-                const float hw = juce::jlimit (7.0f, 14.0f, track.getWidth() * 0.10f);
+                //  The cutoff bar's handle, to the pixel: 9 wide, two px past
+                //  the track at each end, 2px corners. Two bars on one row of
+                //  the train are the same control in two colours, so they had
+                //  better hold the same handle.
+                constexpr float hw = 9.0f;
                 const float cx = track.getX() + t * track.getWidth();
                 g.fillRoundedRectangle (juce::Rectangle<float> (
                     cx - hw * 0.5f, track.getY() - 1.0f, hw, track.getHeight() + 2.0f), 2.0f);
@@ -1881,36 +2087,6 @@ namespace osui
                     track.getWidth() + 2.0f, hh), 2.0f);
             }
 
-            //  What is driving the frame, drawn along the foot of the track the
-            //  way FxMixBar draws it under its own: the groove is the value, the
-            //  strip below is the lane the value does not use. One band per
-            //  connection, from where the frame is to where that connection
-            //  pulls it - makeModRing decides the interval, so the direction
-            //  comes from the sign of amount and nothing else.
-            if (! connections_.empty() && horizontal_)
-            {
-                //  In the strip under the bar, not on it: 14 + 8 splits cleanly,
-                //  and a band that is not inside the control cannot look like a
-                //  piece of it.
-                const float laneY = barArea.getBottom() + 3.0f;
-                for (int i = 0; i < (int) connections_.size(); ++i)
-                {
-                    const auto& c = connections_[(size_t) i];
-                    if (c.bypassed)
-                        continue;
-
-                    const auto ring = moddrag::makeModRing (c.colour, (double) t,
-                                                            c.amount, c.bipolar, false);
-                    const float x0 = track.getX() + ring.from * track.getWidth();
-                    const float x1 = track.getX() + ring.to   * track.getWidth();
-
-                    g.setColour (c.colour);
-                    g.fillRect (juce::Rectangle<float> (
-                        juce::jmin (x0, x1), laneY - 1.0f,
-                        juce::jmax (2.0f, std::abs (x1 - x0)), 4.0f));
-                }
-            }
-
             //  "You can drop here": the mark ModDropTarget offers, which every
             //  dial paints and this bar did not - so a source dragged over it
             //  landed while looking like it would not.
@@ -1922,30 +2098,53 @@ namespace osui
         // pointer - the behaviour every position bar has.
         void mouseDown (const juce::MouseEvent& e) override
         {
-            //  The foot of the bar is the connection's lane, not the frame's:
-            //  a press there retunes the band it landed on. FxMixBar's gesture,
-            //  on a control whose axis is vertical in one orientation only - so
-            //  the horizontal bar is the one with a lane.
+            //  A press on a band might be the depth gesture (vertical) or the
+            //  frame (horizontal), and the same pixel answers both. Nothing is
+            //  written here when a band is under the pointer - see mouseDrag -
+            //  and a press that never moves is a click, which sets the frame.
             grabIndex_ = -1;
-            //  y >= 14 is the lane under the bar (kFrameBarH is 22 = 14 + 8).
-            if (horizontal_ && ! connections_.empty() && e.position.y >= 14.0f)
+            press_.begin (e.position);
+
+            if (bandAt (e.position) >= 0)
             {
-                grabIndex_ = bandAt (e.position);
-                if (grabIndex_ >= 0)
-                {
-                    grabStart_  = connections_[(size_t) grabIndex_].amount;
-                    grabAmount_ = grabStart_;
-                    repaint();
-                    return;
-                }
+                pendingBand_ = true;
+                repaint();
+                return;
             }
 
+            pendingBand_ = false;
             dragging_ = true;
             applyPosition (e.position);
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
+            if (pendingBand_)
+            {
+                const auto intent = press_.resolve (e.position);
+                if (intent == moddrag::BarPress::Intent::pending)
+                    return;
+
+                pendingBand_ = false;
+                if (intent == moddrag::BarPress::Intent::amount)
+                {
+                    grabIndex_ = bandAt (press_.origin);
+                    if (grabIndex_ >= 0)
+                    {
+                        grabStart_  = connections_[(size_t) grabIndex_].amount;
+                        grabAmount_ = grabStart_;
+                    }
+                }
+                else
+                {
+                    //  The hand already travelled far enough to mean the frame:
+                    //  start from where it pressed, not from where it is, so the
+                    //  handle does not jump by the slop distance.
+                    dragging_ = true;
+                    applyPosition (press_.origin);
+                }
+            }
+
             if (grabIndex_ >= 0)
             {
                 //  Up is deeper; 100px is one whole unit of amount, the dial
@@ -1965,8 +2164,18 @@ namespace osui
             applyPosition (e.position);
         }
 
-        void mouseUp (const juce::MouseEvent&) override
+        void mouseUp (const juce::MouseEvent& e) override
         {
+            if (pendingBand_)
+            {
+                //  A press on a band that never moved is a click on the bar, and
+                //  a click on the bar sets the frame - the band sits where the
+                //  value already is most of the time, so this is the common
+                //  case rather than an edge one.
+                pendingBand_ = false;
+                applyPosition (e.position);
+            }
+
             if (grabIndex_ >= 0)
             {
                 setAmount (connections_[(size_t) grabIndex_].slot, grabAmount_, true);
@@ -1978,16 +2187,18 @@ namespace osui
         }
 
         //  Which band a press takes hold of: by where it falls along the travel,
-        //  since a lane is a pixel tall. The collar asks the same question by
-        //  angle, for the same reason.
+        //  since a band is a range on that axis and the only thing a hand can
+        //  aim at. The collar asks the same question by angle, for the same
+        //  reason.
         int bandAt (juce::Point<float> p) const
         {
-            auto full = getLocalBounds().toFloat().reduced (0.5f);
-            if (horizontal_)
-                full = full.removeFromTop (14.0f);
+            if (! horizontal_ || connections_.empty())
+                return -1;
 
-            auto track = horizontal_ ? full.reduced (4.0f, 3.0f)
-                                     : full.reduced (3.0f, 4.0f);
+            auto track = getLocalBounds().toFloat().reduced (0.5f).reduced (4.0f, 3.0f);
+            if (! track.contains (p))
+                return -1;
+
             const float travel = track.getWidth();
             if (travel <= 2.0f)
                 return -1;
@@ -2021,7 +2232,7 @@ namespace osui
         //  the whole bar said "drag sideways" over the one strip that does not.
         void updateCursor (juce::Point<float> p)
         {
-            if (horizontal_ && ! connections_.empty() && p.y >= 14.0f)
+            if (bandAt (p) >= 0)
                 setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
             else
                 setMouseCursor (horizontal_ ? juce::MouseCursor::LeftRightResizeCursor
@@ -2095,6 +2306,11 @@ namespace osui
         int grabIndex_ = -1;
         double grabStart_ = 0.0;
         double grabAmount_ = 0.0;
+
+        //  A press that landed on a band: held until the hand says which axis it
+        //  means (see moddrag::BarPress).
+        moddrag::BarPress press_;
+        bool pendingBand_ = false;
     };
 
     // ========================================================================
