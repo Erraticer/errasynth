@@ -146,7 +146,7 @@ namespace osui
         // editor calls it after it has changed the size, for the same reason
         // updateMascotButton is called by the editor: a button that reads a
         // preference instead can disagree with the thing it is reporting on.
-        void updateSizeButton();
+        void updateSizeButton (float inForce = -1.0f);
 
         // Puts the current skin's name on its button. Same reason the SIZE
         // button prints the step it is on: the bar should say what is in force

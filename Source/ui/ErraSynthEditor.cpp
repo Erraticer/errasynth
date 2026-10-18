@@ -1162,10 +1162,15 @@ namespace osui
         });
     }
 
-    void PresetBar::updateSizeButton()
+    void PresetBar::updateSizeButton (float inForce)
     {
-        const int pct = juce::roundToInt (osui::UiSettings::get().uiScale() * 100.0f);
-        size_.setButtonText ("SIZE " + juce::String (pct) + "%");
+        // Two answers, and they are not always the same number: the step the
+        // user chose (the setting) and the scale actually on screen, which a
+        // host can have changed by resizing the view. The button reports what is
+        // in force, because that is what it is next to - a readout that said
+        // 100% over a window drawn at 155% would be the one wrong number here.
+        const float s = inForce >= 0.0f ? inForce : osui::UiSettings::get().uiScale();
+        size_.setButtonText ("SIZE " + juce::String (juce::roundToInt (s * 100.0f)) + "%");
     }
 
     void PresetBar::updateSkinButton()
@@ -4768,14 +4773,22 @@ void ErraSynthEditor::setUiScale (float s)
 {
     s = osui::snapUiScale (s);
 
+    // The choice is written even when it changes nothing on screen: a host may
+    // have resized the window to some size of its own, and picking the step that
+    // size happens to equal must still be remembered as "this is the step I
+    // want".
+    osui::UiSettings::get().setUiScale (s);
+
     // The step is the state, so a request for the step already in force is not a
     // change - re-running applyUiScale for it would only resize a window that is
     // already the right size and make it flicker.
     if (juce::approximatelyEqual (s, uiScale_))
+    {
+        bar_.updateSizeButton();
         return;
+    }
 
     uiScale_ = s;
-    osui::UiSettings::get().setUiScale (s);
     applyUiScale();
 
     // The button's text is the readout, so it is refreshed from the value that
@@ -4796,12 +4809,29 @@ void ErraSynthEditor::applyUiScale()
     const int w = juce::roundToInt ((float) osui::metrics::kWidth  * uiScale_);
     const int h = juce::roundToInt ((float) osui::metrics::kHeight * uiScale_);
 
-    // Limits and then size, both to the same number. The editor says how big it
-    // wants to be and then refuses to be anything else, which is the lock
-    // construction has always set - it just moves with the step now, so the size
-    // a user cannot drag their way to is 1060 x 701 at 100% and 2120 x 1402 at
-    // 200%.
-    setResizeLimits (w, h, w, h);
+    // A range, not a lock, and that is the difference a host scaling us by
+    // resizing the view needs: with min == max we tell every host "you cannot
+    // change my size", and the ones that zoom by resizing fall back to
+    // stretching a bitmap - which is the softness this whole exercise is about.
+    // Inside the range the window is ours to redraw at whatever size it is
+    // given (see resized()), which is vector work and stays sharp.
+    const auto scaled = [] (int v, float f) { return juce::roundToInt ((float) v * f); };
+    setResizeLimits (scaled (osui::metrics::kWidth,  osui::kUiScales.front()),
+                     scaled (osui::metrics::kHeight, osui::kUiScales.front()),
+                     scaled (osui::metrics::kWidth,  osui::kUiScales.back()),
+                     scaled (osui::metrics::kHeight, osui::kUiScales.back()));
+
+    // The layout is one fixed picture, so a host is only ever allowed to change
+    // its size by a factor - not its shape. The constrainer is the object that
+    // carries that, and it exists already because setResizeLimits made it.
+    if (auto* c = getConstrainer())
+        c->setFixedAspectRatio ((double) osui::metrics::kWidth / (double) osui::metrics::kHeight);
+
+    //  Said to the host through IPlugView::canResize. The corner resizer is
+    //  deliberately off: the window is resized by the SIZE step or by the host,
+    //  never by dragging a grip in the corner of a plugin.
+    setResizable (true, false);
+
     setSize (w, h);
 
     repaint();
@@ -4839,11 +4869,34 @@ void ErraSynthEditor::noteWindowScaling()
 void ErraSynthEditor::resized()
 {
     // The body is the layout's own size no matter how big the window is: the
-    // scale is a transform on it (see applyUiScale), not a size. So a window a
-    // host has stretched - or one that is simply not the size we asked for -
-    // shows the picture at the size it was designed for rather than stretching
-    // it, and every number below stays the number it has always been.
+    // scale is a transform on it (see applyUiScale), not a size. So every number
+    // below stays the number it has always been, and the window size only ever
+    // decides one thing - the transform.
     body_.setBounds (0, 0, osui::metrics::kWidth, osui::metrics::kHeight);
+
+    // A size we did not ask for is the host scaling us by resizing the view, and
+    // taking it as the scale is the whole point of the range set in
+    // applyUiScale: we then redraw the layout at that size instead of showing
+    // the design-size picture in the corner of a bigger window. Redrawing is
+    // vector work, so the interface stays sharp at any scale a host picks -
+    // including the 1.5 a HiDPI host would otherwise reach by stretching a
+    // bitmap.
+    //
+    // Not persisted: this is the host's size, not the user's choice. The SIZE
+    // button still reads it back, because it reports the scale in force.
+    if (getWidth() > 0)
+    {
+        const float fromWindow = juce::jlimit (osui::kUiScales.front(), osui::kUiScales.back(),
+                                               juce::jmin ((float) getWidth()  / (float) osui::metrics::kWidth,
+                                                           (float) getHeight() / (float) osui::metrics::kHeight));
+
+        if (std::abs (fromWindow - uiScale_) > 0.001f)
+        {
+            uiScale_ = fromWindow;
+            body_.setTransform (juce::AffineTransform::scale (uiScale_));
+            bar_.updateSizeButton (uiScale_);
+        }
+    }
 
     // The page is not "whatever is left over" any more. Bar, tabs, dock and
     // keyboard come off first, and the remainder is already exactly
