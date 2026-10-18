@@ -1175,7 +1175,10 @@ namespace osui
             //  Four bars, quarter of a column each: OCT and SEM are semitones
             //  (whole numbers), PHS and RND are where in the cycle the wavetable
             //  is read from (continuous, so no integer step).
-            static const char* labels[] = { "OCT", "SEM", "PHS", "RND" };
+            //  SEMI and CENT: transpose is counted in semitones, tune in cents.
+            //  "OCT"/"SEM" read as octave/semitone to anyone who skims them, and
+            //  had the two swapped.
+            static const char* labels[] = { "SEMI", "CENT", "PHS", "RND" };
             for (size_t i = 0; i < primary_.cells.size() && i < 4; ++i)
                 if (auto* knob = dynamic_cast<KnobCell*> (primary_.cells[i].comp))
                 {

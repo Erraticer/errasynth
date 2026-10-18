@@ -571,22 +571,18 @@ namespace osui
 
             const bool modulated = std::abs (amount) > 0.005;
 
-            //  Where the value sits on the strip, drawn before the text so the
-            //  reading stays legible over it. Two forms: with a connection the
-            //  line runs the full height (it is the origin the band is measured
-            //  from); without one it is a stub at the foot - a full-height line
-            //  over an unmodulated parameter reads as "this is modulated", and
-            //  it also crowds the number.
+            //  The value's mark, and only when there is a connection to be
+            //  measured: a short stub at the foot, never a full-height line.
+            //  On an unmodulated bar it is drawn not at all - the number is the
+            //  reading, and a tick next to it is decoration.
+            if (modulated)
             {
                 const auto box = getLocalBounds().toFloat();
                 const float lineX = box.getX() + 7.0f
                                   + (box.getWidth() - 14.0f) * (float) basePosition();
 
-                const float top    = modulated ? box.getY() + 3.0f : box.getBottom() - 9.0f;
-                const float bottom = box.getBottom() - 3.0f;
-
-                g.setColour (knob_.accent().withAlpha (modulated ? 0.80f : 0.70f));
-                g.fillRect (lineX - 1.0f, top, 2.0f, bottom - top);
+                g.setColour (knob_.accent().withAlpha (0.80f));
+                g.fillRect (lineX - 1.0f, box.getBottom() - 9.0f, 2.0f, 6.0f);
             }
 
             auto inner = getLocalBounds().reduced (6, 0);
@@ -629,17 +625,6 @@ namespace osui
                 g.setColour (bandColour.withAlpha (0.85f));
                 g.fillRect (ax + usable * lo, by,
                             juce::jmax (2.0f, usable * (hi - lo)), 2.5f);
-
-                //  Which way it pulls: a small wedge at the far end. Without it
-                //  a band from 40 to 70 and one from 70 to 40 look the same.
-                const float tipX = ax + usable * (amount > 0.0 ? hi : lo);
-                const float dir  = amount > 0.0 ? 1.0f : -1.0f;
-                juce::Path wedge;
-                wedge.addTriangle (tipX, by + 1.25f,
-                                   tipX - 4.5f * dir, by - 3.5f,
-                                   tipX - 4.5f * dir, by + 6.0f);
-                g.setColour (bandColour);
-                g.fillPath (wedge);
 
                 //  The value end of the band, drawn harder than the far end so
                 //  the direction reads at a glance.
