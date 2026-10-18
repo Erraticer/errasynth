@@ -11,11 +11,12 @@
 
 | | |
 |---|---|
-| 源码树 | `C:/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/opensynth`（`main` 工作树，**唯一集散点**，仓库无 remote） |
+| 源码树 | `C:/Users/weixi/WorkBuddy/2026-09-23-20-46-20/serum-synth/opensynth`（`main` 工作树，**唯一集散点**） |
+| 远端 | **有**：`origin = git@github.com:Erraticer/errasynth.git`，走 SSH（`~/.ssh/config` 里 `github.com → ssh.github.com:443`），`git ls-remote` 实测可达。<br>※ 2026-10-18 21:38 更正：此处原先写「仓库无 remote」，**是错的**。当时 `main` 已领先 `origin/main`（`6f11483`，15:12）**34 笔**，整个下午的活儿只有本机一份 |
 | 构建树 | `C:/osb`（= main 的树）。`D:\osb-ws_fx-ui` 是 fx-ui 线的树，**两者不可混用** |
 | 安装落点 | `D:/errasynth/ErraSynth.exe`、`D:/errasynth/ErraSynth.dll`、`D:/errasynth/ErraSynth.vst3`，加 `%LOCALAPPDATA%\Programs\Common\VST3\ErraSynth.vst3\` |
 | 装机点 | 读 `D:/errasynth/INSTALLED.json` 的 `head` 字段，别猜 |
-| 本文件写于 | `HEAD = 117d14b`；**装机点 `deaadc6`**（落后 HEAD 三笔：`ws/fx-ui` 两笔 FILTER 调整 + 本轮字体补丁） |
+| 本文件写于 | 初稿（21:00）时 `HEAD = 117d14b`、装机点 `deaadc6`，且 `ws/fx-ui` 的合并提交被人 `reset --soft` 拆掉、**只以暂存状态**留在 main 的 index 里。<br>**21:43 已收干净：`HEAD` 与装机点都是 `0d14f8e`**，`-Configure` 重编过，二进制自报的 commit 与产物一致 |
 
 **开工第一件事：拉新。** `main` 之外可能还有 `ws/*` 的独有提交，量法见第 5 节。
 
@@ -154,10 +155,16 @@ call(9765, 'list')       # 850 个控件
 | 10 | 提交在制品要两步判定：`ls -la` 看 mtime、`ls .git/index.lock`。mtime 久远 + 无锁 + 内容自洽 ⇒ 可替它提交；mtime 就是此刻 ⇒ 不追、不动。 |
 | 11 | 只提交自己那几行时：`git diff -- <path>` 存补丁 → 只留自己的 hunk → `git apply --cached --recount` → `git commit -F`。**别用 `commit --only <path>`**（会夹带别人的改动）。 |
 | 12 | 本轮多次撞到"另一个会话正在同一个工作树里提交并装机"：动手前先 `git log --oneline -3` 看 HEAD 动没动，装完再核 `INSTALLED.json`。 |
+| 13 | **`INSTALLED.json` 会被绕过**。有人手动 `cp` 装机时不写它（21:36 那次就是），于是 `head` / `vst3_md5` / `installed_at` 全是上一代的。判"装的是哪份代码"只认一条：**`md5sum` 装机文件 vs 构建树产物**，两个相等才是同一份；`INSTALLED.json` 只当"谁占着槽"看。 |
+| 14 | 并行会话丢合并提交的形态就是**"工作区干净、index 里躺着结果"**。合并前先 `git diff --cached --stat`，只有 `git status` 的第一列（`M `）非空就是有人留了暂存。这类状态可以用树哈希一秒判死：`git write-tree` 与 `git merge-tree --write-tree main <branch>` 相等 ⇒ 暂存内容就是合并结果，补提交零风险。 |
 
 ---
 
 ## 5. 待办（按优先级）
+
+0. **推送 `origin`**。`main` 领先远端 39 笔（`origin/main` 停在 15:12 的 `6f11483`），
+   而 `origin` 是**唯一**的异地副本 —— 在这之前，整天的活儿只要盘坏了就没了。
+   `git push origin main` 一句，SSH 已通。**推之前跟 era 说一声**（往外发的动作）。
 
 1. **多宿主回归 `deaadc6` 的尺寸区间**。这条改动让插件对宿主声明"我可以被改尺寸"
    （`setResizable(true,false)`）。要验：**Cubase/Nuendo、Studio One、REAPER、FL Studio、Bitwig**
