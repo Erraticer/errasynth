@@ -1404,8 +1404,27 @@ namespace osui
             constexpr int kChoiceInset = 7;
             const int boxW = juce::jmin (kChoiceMaxW,
                                          juce::jmax (60, r.getWidth() - 2 * kChoiceInset));
-            choice_.setBounds (r.withSizeKeepingCentre (boxW,
-                                                        juce::jmin (22, r.getHeight())));
+
+            //  Sits on its caption, not centred in the space above it.
+            //
+            //  A knob's dial is 49 in a 49px well, so dial and caption touch:
+            //  gap 0. The box is smaller than the well by design, and centred it
+            //  split that shortfall top and bottom - 13.5 either side - which put
+            //  27px of nothing between the value and the word that names it. A
+            //  control and its label 4 apart read as one cell; 13.5 reads as two
+            //  elements that happen to share a box.
+            //
+            //  The surplus goes above instead. That lowers the box's top edge by
+            //  15 against the dial's, but the centred version already had it 13.5
+            //  lower - the alignment was never the thing to protect here. The
+            //  caption's own bounds are untouched, so its baseline still matches
+            //  every knob's in the row.
+            constexpr int kChoiceMaxH = 30;
+            constexpr int kChoiceGap = 4;
+            const int boxH = juce::jmax (16, juce::jmin (kChoiceMaxH, r.getHeight() - kChoiceGap));
+            choice_.setBounds (juce::Rectangle<int> (boxW, boxH)
+                                   .withCentre ({ r.getCentreX(),
+                                                  r.getBottom() - kChoiceGap - boxH / 2 }));
 
             moddrag::traceFit (caption_, juce::String (destination()));
         }
