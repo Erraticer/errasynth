@@ -3276,9 +3276,15 @@ namespace osui
                 // whole page and skip the header themselves). The name row is
                 // therefore column-local y=1, and the strip fills it, sized the
                 // same way the name chip above is so the two line up.
+                //  3px top and bottom, not 1. The row is 26 and the strip filled
+                //  it edge to edge at y=1/h=24, which left half a pixel of page
+                //  above the outline - at 150% the four headers read as clipped
+                //  by the page's top edge rather than as sitting under it.
+                //  Taking 2px off the strip buys that gap back; the label is
+                //  13px and still has 7px of slack around it.
                 if (auto* strip = columns_[(size_t) i]->nameRowStrip())
-                    strip->setBounds (osui::metrics::kPageEdgeX, 1,
-                                      w - 2 * osui::metrics::kPageEdgeX, kTrainNameH - 2);
+                    strip->setBounds (osui::metrics::kPageEdgeX, 3,
+                                      w - 2 * osui::metrics::kPageEdgeX, kTrainNameH - 6);
 
                 // Everything else the column keeps up here is nothing: the group
                 // strips all moved under the picture. headerStrip() still
@@ -3317,8 +3323,8 @@ namespace osui
                         //  It used to start at column x=1 while the readout
                         //  stripes below started at x=8, so the bar read as a
                         //  lid wider than the column it capped.
-                        bar->setBounds (osui::metrics::kPageEdgeX, 1,
-                                        w - 2 * osui::metrics::kPageEdgeX, kTrainNameH - 2);
+                        bar->setBounds (osui::metrics::kPageEdgeX, 3,
+                                        w - 2 * osui::metrics::kPageEdgeX, kTrainNameH - 6);
                         chipW = 0;
                         s->setVisible (false);
 
