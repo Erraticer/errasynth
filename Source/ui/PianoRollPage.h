@@ -1284,7 +1284,12 @@ namespace osui
         // The viewport's own scrollbars are off: the two RollBars above *are* the
         // scrollbars now, and drawing both would put two bars on each axis - which
         // is exactly what a reader of this page should not have to tell apart.
-        viewport_.setScrollBarsShown (false, false);
+        //
+        // The four-argument form is not a detail. The two-argument one carries the
+        // "allow" flags over from "show", so hiding the bars also made
+        // Viewport::useMouseWheelMoveIfNeeded() refuse every wheel - which is why
+        // the wheel over the grid did nothing at all.
+        viewport_.setScrollBarsShown (false, false, true, true);
 
         // The sizes the grips last left behind, or 0 for the defaults - the same
         // "0 means unset" that applyCellWidth() reads.
