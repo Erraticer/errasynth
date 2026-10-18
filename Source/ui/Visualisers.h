@@ -833,31 +833,17 @@ namespace osui
 
         void paint (juce::Graphics& g) override
         {
-            //  The dot is drawn first and regardless of the plate mode. It began
-            //  inside the "not wholeBar_" branch, on the assumption that a column
-            //  would not be in plate mode - it is (the plate is what paints the
-            //  light wash behind the name), so the dot never ran.
-            if (moduleDot_ && ! dotArea_.isEmpty())
-            {
-                const auto dot = dotArea_.toFloat().withSizeKeepingCentre (7.0f, 7.0f);
-
-                if (moduleOn_)
-                {
-                    g.setColour (accent_);
-                    g.fillEllipse (dot);
-                }
-                else
-                {
-                    //  Off reads as a hollow ring in body ink. A 45% accent ring
-                    //  was invisible on a light page - the dot looked missing
-                    //  rather than off.
-                    g.setColour (osui::kBodyText.withAlpha (0.55f));
-                    g.drawEllipse (dot.reduced (0.5f), 1.5f);
-                }
-            }
-
+            //  Order matters, and it was wrong: the plate below is an OPAQUE
+            //  fill of the whole bar (kWidgetBg, then the accent wash), so a
+            //  dot painted before it is erased on the very same frame. That is
+            //  why the oscillator row showed no dot at all while moduleDot_ was
+            //  true and dotArea_ carried a real rectangle - the plate covered
+            //  it every time. The dot now goes last, on both paths.
             if (! wholeBar_)
+            {
+                paintModuleDot (g);
                 return;
+            }
 
             auto r = getLocalBounds().toFloat();
             g.setColour (osui::kWidgetBg);
@@ -882,6 +868,32 @@ namespace osui
                 g.setColour (osui::kBody.withAlpha (0.45f));
             }
             g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+
+            paintModuleDot (g);
+        }
+
+        //  The module's on/off lamp. Split out of paint() so it can be called
+        //  after the plate instead of before it - see the note there.
+        void paintModuleDot (juce::Graphics& g)
+        {
+            if (! moduleDot_ || dotArea_.isEmpty())
+                return;
+
+            const auto dot = dotArea_.toFloat().withSizeKeepingCentre (7.0f, 7.0f);
+
+            if (moduleOn_)
+            {
+                g.setColour (accent_);
+                g.fillEllipse (dot);
+            }
+            else
+            {
+                //  Off reads as a hollow ring in body ink. A 45% accent ring
+                //  was invisible on a light page - the dot looked missing
+                //  rather than off.
+                g.setColour (osui::kBodyText.withAlpha (0.55f));
+                g.drawEllipse (dot.reduced (0.5f), 1.5f);
+            }
         }
 
         void mouseDown (const juce::MouseEvent& e) override
