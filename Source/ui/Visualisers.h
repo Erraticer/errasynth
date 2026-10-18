@@ -1686,14 +1686,36 @@ namespace osui
         float normalised() const
         {
             const auto r = range();
-            return juce::jlimit (0.0f, 1.0f,
-                                 (engineRawValue (proc_, param_) - r.lo) / (r.hi - r.lo));
+            return juce::jlimit (0.0f, 1.0f, (shownValue() - r.lo) / (r.hi - r.lo));
+        }
+
+        //  What the bar is showing: the parameter plus whatever is moving it -
+        //  the same number the CUTOFF dial below shows.
+        //
+        //  `engineRawValue` was the parameter alone. That is enough to follow a
+        //  hand on the bar and a preset load, and it is why dragging the bar
+        //  moved the dial but the dial never moved the bar: a modulator (or a
+        //  host automation taken in as one) changes what the control is *worth*
+        //  without changing the value stored in it, and the dial reads the worth
+        //  (ControlKnob::syncFromEngine, engineDrivenValue) while the bar read
+        //  the store. WaveFrameBar made the same move for the wavetable's frame
+        //  axis, for the same reason.
+        //
+        //  While a hand is on the bar the base value is shown: the user is
+        //  setting it, not watching it, and a bar that jumps back to the
+        //  modulated value under the finger cannot be aimed.
+        float shownValue() const
+        {
+            const float raw = engineRawValue (proc_, param_);
+            if (isMouseButtonDown())
+                return raw;
+            return engineDrivenValue (proc_, param_, raw);
         }
 
         juce::String readout() const
         {
             const auto r = range();
-            const float v = engineRawValue (proc_, param_);
+            const float v = shownValue();
             //  A cutoff is a MIDI note. Anything else this bar might be asked to
             //  show is 0..1, and a Hz reading on that would be a lie.
             if (r.hi <= 1.5f)

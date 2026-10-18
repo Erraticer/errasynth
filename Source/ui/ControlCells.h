@@ -95,7 +95,14 @@ namespace osui
             { "formant_x",          "X"          },
             { "formant_y",          "Y"          },
             { "formant_transpose",  "TRANS"      },
-            { "formant_resonance",  "RESO"       },
+            //  PEAK, not RESO. The column already has a RESO - the filter's own
+            //  resonance - and the two are different parameters: this one is the
+            //  formant peaks' resonance (FormantFilter::kResonance), and under
+            //  the formant model the other one is not wired to anything at all
+            //  (FilterModule::init never plugs `resonance` into
+            //  FormantModule). Two dials captioned RESO, one of them dead, is
+            //  exactly the reading this avoids.
+            { "formant_resonance",  "PEAK"       },
             { "formant_spread",     "SPREAD"     },
         };
         for (const auto& e : kFitOverrides)
