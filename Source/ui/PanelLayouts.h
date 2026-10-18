@@ -328,7 +328,29 @@ namespace osui
                 // where "FORMANT TRANSPOSE" needs 92px and came out as
                 // "FORMANT TR..". Here the group is three wide, 83px a cell, and
                 // the widest of the three uses 0.41 of it.
-                { "TYPE",    { "blend_transpose", "filter_input", "keytrack" } },
+                //  KEYTRACK alone now. The other two left the row for the same
+                //  reason, and it is worth writing down because both looked like
+                //  parameters and neither was a control:
+                //
+                //  `filter_input` is not a user parameter at all. Vital builds it
+                //  as `createBaseControl("filter_1_filter_input")` next to
+                //  `filter_1_->plug(filter_1_input_.get(), FilterModule::kAudio)`
+                //  (filters_module.cpp:29) - it is the filter's audio inlet, and
+                //  filter_section.cpp never draws a widget for it. We drew one,
+                //  and it came out as the empty grey square that read as a knob
+                //  that had failed to load. The parameter stays (a preset may
+                //  carry it, the matrix may modulate it); the square is gone.
+                //
+                //  `blend_transpose` is Vital's too, and Vital hides it
+                //  unconditionally: filter_section.cpp:188 is a bare
+                //  setVisible(false), not a model gate. Its real home is a
+                //  transpose handle on the response curve -
+                //  filter_response.cpp:156 registers its modulation outputs
+                //  there, which is why the knob never needed to be on screen.
+                //  We have no such handle yet, so hiding it loses the only way to
+                //  reach the parameter; that is a known gap, and the right fix is
+                //  the handle, not a permanent grey dial nobody can put a name to.
+                { "TYPE",    { "keytrack" } },
                 // Five, and only offered while the filter *is* a formant filter:
                 // these controls belong to that model and no other one reads them
                 // (see SecondarySpec's gate). The captions are short because the
