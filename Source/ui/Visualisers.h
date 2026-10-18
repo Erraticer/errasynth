@@ -879,24 +879,29 @@ namespace osui
             if (! moduleDot_ || dotArea_.isEmpty())
                 return;
 
-            const auto dot = dotArea_.toFloat().withSizeKeepingCentre (8.0f, 8.0f);
+            paintDot (g, dotArea_.toFloat(), moduleOn_, accent_);
+        }
 
-            if (moduleOn_)
-            {
-                g.setColour (accent_);
-                g.fillEllipse (dot);
-            }
-            else
-            {
-                //  Off is a solid grey disc, not a hollow ring. The ring was
-                //  1.5px of 55% ink at 7px across - zoomed 10x it is legible,
-                //  at normal distance it reads as nothing at all, which is the
-                //  same complaint the plate-over-dot bug produced. A filled
-                //  disc keeps the dot's shape (so on/off differ by brightness,
-                //  not by presence) and survives a light page at 32%.
-                g.setColour (osui::kBodyText.withAlpha (0.32f));
-                g.fillEllipse (dot);
-            }
+        //  Eight pixels of flat colour: the whole of "this module is on" on a
+        //  name row, and the same thing on the FILTER column's two tabs.
+        //
+        //  Static and taking its colour because that column's header is
+        //  paint-only (no Button behind it), which is also why it used to call
+        //  ControlSwitch::paintLamp. That lamp is a socket with a bulb in it -
+        //  recessed, raised, glowing - and at 15px next to this row's 8px disc
+        //  the two read as different controls for the same state. One shape,
+        //  written once, called from both.
+        static void paintDot (juce::Graphics& g, juce::Rectangle<float> area,
+                              bool on, juce::Colour accent, bool hot = false)
+        {
+            const auto dot = area.withSizeKeepingCentre (8.0f, 8.0f);
+
+            juce::Colour ink = on ? accent : osui::kBodyText.withAlpha (0.32f);
+            if (hot)
+                ink = on ? ink.brighter (0.25f) : ink.withAlpha (0.50f);
+
+            g.setColour (ink);
+            g.fillEllipse (dot);
         }
 
         void mouseDown (const juce::MouseEvent& e) override
