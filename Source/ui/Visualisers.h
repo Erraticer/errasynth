@@ -1590,6 +1590,140 @@ namespace osui
     // It writes through setControlValue(), the one write path, and reads the
     // *driven* value back the same way the picture does - so a modulator on
     // osc_N_wave_frame moves the handle as well as the waveform.
+    //  ---- a horizontal bar for a continuous parameter ----------------------
+    //
+    //  CUTOFF used to be a dial in a 66px cell over a range of 8..136 notes:
+    //  four turns of the wrist to cross it, and no way to see where in the range
+    //  you were. A bar shows the whole range and puts its handle at the value.
+    //  That is also what Vital does with this parameter (the response curve's
+    //  own horizontal drag), and what this page already does one column over for
+    //  the wavetable's frame.
+    //
+    //  The drawing follows WaveFrameBar so the two columns read as one widget in
+    //  two places. The value is continuous rather than a frame index, so there
+    //  is no frames/frame pair here - one normalised position, read from the
+    //  parameter's own range.
+    class ParamBarCell : public juce::Component,
+                         public SyncCell,
+                         public juce::SettableTooltipClient
+    {
+    public:
+        ParamBarCell (ErraSynthAudioProcessor& p, std::string param,
+                      ostheme::ThemeColour accent, juce::String label)
+            : proc_ (p), param_ (std::move (param)),
+              accent_ (accent), label_ (std::move (label))
+        {
+            setInterceptsMouseClicks (true, false);
+            setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+            setTooltip (label_ + " - drag to sweep the range");
+        }
+
+        void syncFromEngine() override { repaint(); }
+
+        //  The merged FILTER column swaps its tab between filter 1 and filter 2,
+        //  and both of them have a cutoff - so the bar is one control whose
+        //  parameter moves with the tab, not two controls taking turns.
+        void setParam (std::string p)
+        {
+            if (p == param_)
+                return;
+            param_ = std::move (p);
+            repaint();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto full = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (osui::kTextBg);
+            g.fillRoundedRectangle (full, 2.5f);
+            g.setColour (osui::kBody.withAlpha (0.45f));
+            g.drawRoundedRectangle (full, 2.5f, 1.0f);
+
+            auto track = full.reduced (4.0f, 3.0f);
+            g.setColour (osui::kBody.withAlpha (0.20f));
+            g.fillRoundedRectangle (track, 1.5f);
+
+            //  The lit part says "passes up to here" - the same statement the
+            //  curve above makes. It is not a progress bar.
+            const float t = normalised();
+            g.setColour (accent_.withAlpha (0.25f));
+            g.fillRoundedRectangle (track.withWidth (juce::jmax (2.0f, track.getWidth() * t)),
+                                    1.5f);
+
+            const float hw = 9.0f;
+            const float cx = track.getX() + t * track.getWidth();
+            g.setColour (accent_);
+            g.fillRoundedRectangle (juce::Rectangle<float> (
+                cx - hw * 0.5f, track.getY() - 1.0f, hw, track.getHeight() + 2.0f), 2.0f);
+
+            g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            const auto textArea = full.reduced (8.0f, 0.0f);
+            g.setColour (osui::kBody.withAlpha (0.80f));
+            g.drawText (label_, textArea, juce::Justification::centredLeft, false);
+            g.setColour (osui::kBody.withAlpha (0.95f));
+            g.drawText (readout(), textArea, juce::Justification::centredRight, false);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { apply (e.position); }
+        void mouseDrag (const juce::MouseEvent& e) override { apply (e.position); }
+
+    private:
+        struct Range { float lo = 0.0f, hi = 1.0f; };
+
+        Range range() const
+        {
+            Range r;
+            if (const auto* d = detailsFor (param_))
+            {
+                r.lo = (float) d->min;
+                r.hi = (float) d->max;
+            }
+            if (r.hi <= r.lo)
+                r.hi = r.lo + 1.0f;
+            return r;
+        }
+
+        float normalised() const
+        {
+            const auto r = range();
+            return juce::jlimit (0.0f, 1.0f,
+                                 (engineRawValue (proc_, param_) - r.lo) / (r.hi - r.lo));
+        }
+
+        juce::String readout() const
+        {
+            const auto r = range();
+            const float v = engineRawValue (proc_, param_);
+            //  A cutoff is a MIDI note. Anything else this bar might be asked to
+            //  show is 0..1, and a Hz reading on that would be a lie.
+            if (r.hi <= 1.5f)
+                return juce::String (juce::roundToInt (v * 100.0f)) + "%";
+
+            const float hz = 440.0f * std::pow (2.0f, (v - 69.0f) / 12.0f);
+            return hz >= 1000.0f ? juce::String (hz / 1000.0f, 2) + " kHz"
+                                 : juce::String (hz, 1) + " Hz";
+        }
+
+        void apply (juce::Point<float> p)
+        {
+            auto full = getLocalBounds().toFloat().reduced (0.5f);
+            auto track = full.reduced (4.0f, 3.0f);
+            if (track.getWidth() <= 2.0f)
+                return;
+
+            const float t = juce::jlimit (0.0f, 1.0f,
+                                          (p.x - track.getX()) / track.getWidth());
+            const auto r = range();
+            proc_.setControlValue (param_, r.lo + t * (r.hi - r.lo));
+            repaint();
+        }
+
+        ErraSynthAudioProcessor& proc_;
+        std::string param_;
+        ostheme::ThemeColour accent_;
+        juce::String label_;
+    };
+
     class WaveFrameBar : public juce::Component,
                          public SyncCell,
                          public moddrag::ModDropTarget,

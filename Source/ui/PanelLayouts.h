@@ -318,19 +318,40 @@ namespace osui
             // It moves to the TYPE group, which is where a routing choice
             // belongs anyway - it says which of the three sources the filter
             // takes, the same kind of decision as `blend_transpose` next to it.
-            { "cutoff", "resonance", "mix", "blend", "drive" },
+            //  Four dials, not five: CUTOFF left the grid for the bar on the
+            //  strip band (ModuleColumn builds a ParamBarCell for it). A cutoff
+            //  inside 8..136 is a range you sweep, not a value you nudge, and a
+            //  bar on the picture's floor says that in one glance - the same
+            //  trade the wavetable's frame axis already made one column over.
+            //
+            //  KEYTRACK moved up into this row, so it is five again. It says
+            //  how much the cutoff follows the note - a property of any filter -
+            //  and Vital keeps it in the same row as DRIVE and MIX
+            //  (filter_section.cpp:354). It used to hang off a TYPE group of its
+            //  own, which cost the column a strip and a click to reach one dial.
+            //
+            //  Five dials and a switch make six cells: three across, two down,
+            //  and the switch is fixed in slot 1 - the second cell of the top
+            //  row, so the five dials sit in the same slots whichever page is
+            //  up. That is also the cell an oscillator puts QUANT in, which is
+            //  what keeps the two columns' grids reading as one (see
+            //  ModuleColumn::layoutFlipGrid).
+            { "resonance", "mix", "blend", "drive", "keytrack" },
             {
-                // KEYTRACK belongs here, not with the formant five. It says how
-                // much the cutoff follows the note - a property of any filter -
-                // and Vital keeps it in the same row as DRIVE and MIX
-                // (filter_section.cpp:354). It sat in the FORMANT group, which
-                // made that group six cells wide: 40px each in a 266px column,
-                // where "FORMANT TRANSPOSE" needs 92px and came out as
-                // "FORMANT TR..". Here the group is three wide, 83px a cell, and
-                // the widest of the three uses 0.41 of it.
-                //  KEYTRACK alone now. The other two left the row for the same
-                //  reason, and it is worth writing down because both looked like
-                //  parameters and neither was a control:
+                //  One group, and it is not a group any more - it is the second
+                //  page of the dial grid, reached through the FORMANT switch in
+                //  slot 1 rather than through a chip strip. The column draws a
+                //  one-entry strip as nothing at all (buildGroupStrip), so
+                //  `secondary` here is how the gate and the row set are
+                //  expressed, not a menu a reader ever sees.
+                //
+                //  Still gated on the model, and for the same reason as before:
+                //  no other model reads any of these five, so a switch that
+                //  could only lead to five dead dials is not offered at all
+                //  (SecondarySpec's gate).
+                //
+                //  The two controls that left this column earlier, both of
+                //  which looked like parameters and neither of which was one:
                 //
                 //  `filter_input` is not a user parameter at all. Vital builds it
                 //  as `createBaseControl("filter_1_filter_input")` next to
@@ -350,13 +371,6 @@ namespace osui
                 //  We have no such handle yet, so hiding it loses the only way to
                 //  reach the parameter; that is a known gap, and the right fix is
                 //  the handle, not a permanent grey dial nobody can put a name to.
-                { "TYPE",    { "keytrack" } },
-                // Five, and only offered while the filter *is* a formant filter:
-                // these controls belong to that model and no other one reads them
-                // (see SecondarySpec's gate). The captions are short because the
-                // chip above the row already says FORMANT - pinned in
-                // ControlCells' kFitOverrides rather than left to the general
-                // abbreviation rule, which produced "FORMANT TRANS".
                 { "FORMANT", { "formant_x", "formant_y", "formant_transpose",
                                "formant_resonance", "formant_spread" },
                   0, "model", { vital::constants::kFormant } },

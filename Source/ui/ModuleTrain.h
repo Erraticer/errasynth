@@ -182,6 +182,106 @@ namespace osui
             static constexpr int kPillPadX = 8;
         };
 
+        //  The FILTER column's sixth cell: a switch that swaps the five dials
+        //  beside it between the filter's own controls and the formant model's
+        //  five.
+        //
+        //  It is NOT a parameter - there is no engine control behind it - so it
+        //  must not wear a knob, and it must not wear a chip either: the row it
+        //  sits in is a grid of dials, and a pill in that cell would read as a
+        //  menu belonging to the row rather than as one of its controls. It is
+        //  drawn as the smallest thing in the column that still says "switch":
+        //  a track and a knob, with a caption in the same 11px strip every dial
+        //  under it keeps for its own label, so the grid's rhythm holds.
+        //
+        //  What it switches is a page, not a value: six of the engine's filter
+        //  parameters are only read by the formant model, and a column that
+        //  offered all eleven at once would be ten dials at 40px. Vital solves
+        //  the same problem by hiding the five, which leaves the reader with a
+        //  dial that has quietly disappeared; a switch that says where it went
+        //  is the same space and one fewer question.
+        class FormantFlip : public juce::Component,
+                            public juce::SettableTooltipClient
+        {
+        public:
+            explicit FormantFlip (ostheme::ThemeColour accent) : accent_ (accent)
+            {
+                setInterceptsMouseClicks (true, false);
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+                setTooltip ("FORMANT - show the formant model's controls");
+            }
+
+            std::function<void()> onClick;
+
+            void setOn (bool on)
+            {
+                if (on == on_)
+                    return;
+                on_ = on;
+                setTooltip (on ? "Back to the filter's own controls"
+                               : "FORMANT - show the formant model's controls");
+                repaint();
+            }
+
+            bool isOn() const { return on_; }
+
+            void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+            void mouseExit (const juce::MouseEvent&) override { repaint(); }
+
+            void mouseUp (const juce::MouseEvent& e) override
+            {
+                if (e.mouseWasDraggedSinceMouseDown() || ! contains (e.getPosition()))
+                    return;
+                if (onClick)
+                    onClick();
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+                auto r = getLocalBounds();
+                auto caption = r.removeFromBottom (osui::metrics::kKnobLabel);
+
+                //  30x15 in a cell 83px wide and 49 tall: wide enough to hit,
+                //  small enough that it reads as a switch beside five dials
+                //  rather than as a sixth dial.
+                auto track = r.toFloat().withSizeKeepingCentre (30.0f, 15.0f);
+                const float radius = track.getHeight() * 0.5f;
+
+                neu::inset (g, track, radius, osui::kWidgetBg, 0.7f);
+
+                if (! neu::on())
+                {
+                    //  The recess is only a shape in the neumorphic skin; in the
+                    //  flat one the track needs its own tint or it is the
+                    //  column's own colour and the knob floats on nothing.
+                    g.setColour (on_ ? accent_.withAlpha (0.24f)
+                                     : osui::kBodyText.withAlpha (0.13f));
+                    g.fillRoundedRectangle (track.reduced (1.0f), radius - 1.0f);
+                }
+
+                const float d = track.getHeight() - 4.0f;
+                const auto knob = juce::Rectangle<float> (d, d).withCentre (
+                    { on_ ? track.getRight() - 2.0f - d * 0.5f
+                          : track.getX() + 2.0f + d * 0.5f,
+                      track.getCentreY() });
+
+                juce::Colour ink = on_ ? (juce::Colour) accent_
+                                       : osui::kBodyText.withAlpha (0.45f);
+                if (isMouseOver())
+                    ink = ink.brighter (0.12f);
+                neu::raisedDisc (g, knob, ink, 0.7f);
+
+                g.setColour (on_ ? osui::kHeadingText : osui::kBodyText.withAlpha (0.85f));
+                g.setFont (osui::labelFont (9.0f));
+                g.drawText ("FORMANT", caption, juce::Justification::centred, false);
+            }
+
+        private:
+            ostheme::ThemeColour accent_;
+            bool on_ = false;
+        };
+
         // The tab strip of a merged column (FILTER 1 | FILTER 2). Each tab is
         // half the strip: its label selects what the column edits, and the dot
         // on the right switches that module in and out - the two jobs the
@@ -1176,6 +1276,27 @@ namespace osui
                 fr->handOffNameBar (*this);
                 nameBar_ = &fr->nameBar();
                 nameBarInStripe_ = true;
+
+                //  CUTOFF leaves the dial grid for a bar on the strip band - the
+                //  row the oscillator spends on its frame axis. A filter's cutoff
+                //  and a wavetable's frame are the same question on two columns
+                //  ("where along this range am I"), so they sit on one line and
+                //  are drawn by the same kind of control.
+                cutoffBar_ = std::make_unique<ParamBarCell> (
+                    proc_, activePrefix() + "cutoff", kAccentFilter.base, "CUTOFF");
+                addAndMakeVisible (*cutoffBar_);
+
+                //  The dial grid's sixth cell: the FORMANT switch. Built here
+                //  rather than in buildRows because it is not a parameter and
+                //  does not exist twice per tab - it is one control that
+                //  survives a tab switch and is pointed at a different five
+                //  dials. buildRows decides whether it is offered at all (see
+                //  formantOffered_), which is a question about the model, and
+                //  the model is per tab.
+                formantFlip_ = std::make_unique<train::FormantFlip> (kAccentFilter.base);
+                formantFlip_->onClick = [this] { toggleFormantPage(); };
+                addChildComponent (*formantFlip_);
+                syncFormantFlip();
             }
 
             selectedGroup_ = firstNonEmptyGroup();
@@ -1267,6 +1388,9 @@ namespace osui
                 frameBar_->syncFromEngine();
                 frameBar_->publishRect();
             }
+
+            if (cutoffBar_ != nullptr)
+                cutoffBar_->syncFromEngine();
 
             if (onSwitch_ != nullptr)
             {
@@ -1577,68 +1701,15 @@ namespace osui
                 bar.removeFromBottom (kFrameBarGap);
                 frameBar_->setBounds (bar.removeFromBottom (kFrameBarH));
             }
-            else if (! inputChips_.isEmpty())
+            else if (cutoffBar_ != nullptr)
             {
-                // Inside this band, not on a row of its own. The chips keep the
-                // filter's own layout: the group chip reserves the right first
-                // (when there is one to share with), the routing chips divide
-                // what is left, so the two never overlap however wide the group
-                // name is. A tab strip takes the name row and is not placed
-                // here at all, so this is the plain-chip case only.
-                //
-                // The chips are laid along the band's bottom edge, on the same
-                // line as the bar on the oscillator column: a routing chip and
-                // a frame bar answer the same question - where in the module is
-                // this going - so they sit on the picture's floor together.
-                auto strip = chips;
-                strip.removeFromBottom (kFrameBarGap);
-                strip = strip.removeFromBottom (kFrameBarH);
-                const bool chipsShareInputRow = groupChip_ != nullptr;
-
-                if (chipsShareInputRow)
-                {
-                    const int gw = juce::jmin (strip.getWidth() / 2,
-                                               groupChip_->preferredWidth());
-                    groupChip_->setBounds (strip.getRight() - gw, strip.getY(),
-                                           gw, strip.getHeight());
-                    // More than a chip's own pad: these are two different
-                    // controls sharing a line, not two entries of one row, and
-                    // 3px ran them together at this column width.
-                    strip.removeFromRight (gw + kInputGroupGap);
-                }
-
-                // Widths are proportional to what each chip's label needs, not
-                // an equal split. An equal split gave every chip the same share
-                // and welded the outer two to the column's edges, which read as
-                // one long bar rather than as four buttons; in a 16px band the
-                // wasted width shows as four fat pills with their words lost in
-                // the middle. Asking each chip for its own width and handing out
-                // that ratio lets a short word like SMP take less than OSC1 and
-                // keeps the row reading as separate controls.
-                const int n = juce::jmax (1, inputChips_.size());
-                auto widthOf = [](juce::Component* c)
-                {
-                    return juce::jmax (1, static_cast<train::Chip*> (c)->preferredWidth());
-                };
-                int want = 0;
-                for (auto* c : inputChips_)
-                    want += widthOf (c);
-
-                const int avail = strip.getWidth() - (n - 1) * kChipGap;
-                int x = strip.getX();
-                for (int i = 0; i < n; ++i)
-                {
-                    // The last chip takes whatever is left, so rounding never
-                    // leaves a stray pixel at the right edge of the row.
-                    const int w = (i == n - 1)
-                                    ? (strip.getRight() - x)
-                                    : juce::roundToInt ((double) avail
-                                                        * (double) widthOf (inputChips_[i])
-                                                        / (double) want);
-                    inputChips_[i]->setBounds (x, strip.getY(), juce::jmax (1, w),
-                                               strip.getHeight());
-                    x += w + kChipGap;
-                }
+                //  The filter's band: the cutoff bar takes it, on the same line
+                //  and with the same geometry as an oscillator's frame bar, so
+                //  the two columns' bars are one horizontal band across the
+                //  train.
+                auto bar = chips;
+                bar.removeFromBottom (kFrameBarGap);
+                cutoffBar_->setBounds (bar.removeFromBottom (kFrameBarH));
             }
             else if (groupTabs_ == nullptr && groupChip_ != nullptr)
             {
@@ -1646,6 +1717,10 @@ namespace osui
                 // A column whose second axis is a tab strip has no plain chip -
                 // the strip takes the name row - and lays nothing here, but the
                 // band stays reserved so the grid holds.
+                //
+                // The filter's routing chips are NOT here: they moved down to
+                // the group row (see layoutInputChips), because this band is now
+                // where its CUTOFF bar goes.
                 layoutChips (chips);
             }
 
@@ -1666,10 +1741,18 @@ namespace osui
             // would stop reading as one grid. A blank row on the left, a strip
             // on the right, everything below still level.
             r.removeFromTop (kTrainGap);
-            if (auto* gs = externalGroupStrip())
-                gs->setBounds (r.removeFromTop (kTrainGroupH));
-            else
-                r.removeFromTop (kTrainGroupH);
+            auto groupRow = r.removeFromTop (kTrainGroupH);
+            if (! inputChips_.isEmpty())
+            {
+                // The filter's routing chips take this row instead of its group
+                // strip - the strip (TYPE|FORMANT) is gone, and what chooses
+                // between the two groups is now a switch in the dial grid.
+                layoutInputChips (groupRow);
+            }
+            else if (auto* gs = externalGroupStrip())
+            {
+                gs->setBounds (groupRow);
+            }
 
             // `group`, `groupSpec`, `wantedColumns` and `secondaryRows` were
             // settled at the top of this function: they are the same stack the
@@ -1726,11 +1809,30 @@ namespace osui
                     //  the group lays out as it comes.
                     layoutRow (group, secondary, kTrainSecondaryH, 3);
                 }
+                else if (cutoffBar_ != nullptr)
+                {
+                    //  The filter's grid: six slots, three across and two down.
+                    //  Five dials and the FORMANT switch, and the switch is
+                    //  pinned to slot 1 - the second cell of the top row. The
+                    //  five dials therefore sit in the same five slots on both
+                    //  pages, so flipping the switch swaps what is written on
+                    //  them rather than re-laying the row out.
+                    //
+                    //  Three columns, not four: it is the count the oscillators
+                    //  use, and it is what makes a filter dial the same width as
+                    //  an oscillator dial (88px here, 66 at four). The row is
+                    //  laid out by slot rather than by cell index because of the
+                    //  hole; layoutRow cannot express that.
+                    layoutFlipGrid (formantPage_ ? group : primary_,
+                                    secondary, kTrainSecondaryH);
+                }
                 else
                 {
-                    //  The filter's first row never moved: it has no stripe, so
-                    //  its five dials and the selected group's three share one
-                    //  grid of eight. Four columns is 4+4.
+                    //  Any other column without a stripe: its own row plus the
+                    //  selected group's, in one grid. The filter used to come
+                    //  through here too (five dials + three group cells across
+                    //  four columns, 4+4); it has its own slot grid now, one
+                    //  branch up, because of the hole the switch sits in.
                     Row both;
                     both.cells = primary_.cells;
                     for (const auto& c : group.cells)
@@ -1760,9 +1862,18 @@ namespace osui
             // selected one stayed visible underneath it. Two groups, two sets
             // of knobs stacked on the same pixels, and the one on top was
             // whatever happened to be added last.
+            //
+            //  On the filter the group's cells are not a row under the dials,
+            //  they are the same six slots, so they are only on screen while
+            //  the FORMANT switch is on the formant page. `selectedGroup_` says
+            //  which group the column would edit; `formantPage_` says whether
+            //  it is the one being shown, and the two are not the same question
+            //  here.
+            const bool groupOnScreen = cutoffBar_ == nullptr || formantPage_;
             for (auto& candidate : secondary_)
             {
-                const bool isCurrent = groupSpec != nullptr && &candidate == groupSpec;
+                const bool isCurrent = groupOnScreen && groupSpec != nullptr
+                                        && &candidate == groupSpec;
                 for (auto& c : candidate.row.cells)
                 {
                     c.comp->setVisible (isCurrent && cellShown (c));
@@ -1787,6 +1898,13 @@ namespace osui
                     }
                 }
             }
+
+            //  The filter's own five show only while the switch is off them.
+            //  Every other column's primary row is either the compact stripe
+            //  (oscillators) or nothing, so this is the filter's alone.
+            if (cutoffBar_ != nullptr)
+                for (auto& c : primary_.cells)
+                    c.comp->setVisible (! formantPage_);
         }
 
         void paint (juce::Graphics& g) override
@@ -2045,6 +2163,30 @@ namespace osui
                 secondary_.push_back (Group { group.title, Row(), group.columns });
                 buildRow (withPrefix (prefix, group.params), secondary_.back().row);
             }
+
+            //  Does this column's dial grid have a second page at all? Only the
+            //  filter builds one, and only for the one model that reads those
+            //  five - so the answer is "some gated group survived its gate".
+            //  When it did not, the switch is taken off screen and the page is
+            //  closed: leaving it on the formant five would show five dials for
+            //  a model that no longer reads them, which is the exact lie the
+            //  gate exists to prevent.
+            syncFormantFlip();
+        }
+
+        //  Puts the FORMANT switch in step with the rows that were just built.
+        //  Called from buildRows (the rows are what the answer is about) and
+        //  once from the constructor, where the switch is created after the
+        //  first buildRows has already run.
+        void syncFormantFlip()
+        {
+            if (formantFlip_ == nullptr)
+                return;
+            formantOffered_ = ! secondary_.empty();
+            if (! formantOffered_)
+                formantPage_ = false;
+            formantFlip_->setOn (formantPage_);
+            formantFlip_->setVisible (formantOffered_);
         }
 
         // The value a gate test is about: the named control, with whatever
@@ -2119,6 +2261,12 @@ namespace osui
             if (view_ != nullptr)
                 if (auto* fr = dynamic_cast<FilterResponseView*> (view_.get()))
                     fr->setActiveFilter (activeTab_ + 1);
+
+            //  CUTOFF is a column-level bar, not a cell in the rebuilt grid, so
+            //  it has to be pointed at the new tab's parameter by hand.
+            if (cutoffBar_ != nullptr)
+                cutoffBar_->setParam (activePrefix() + "cutoff");
+
             syncFromEngine();
             resized();
         }
@@ -2421,6 +2569,16 @@ namespace osui
             groupTabs_.reset();
             groupChip_.reset();
 
+            //  A column whose group row is spent on its routing chips has no
+            //  room for a group chip, and no use for one: the filter's second
+            //  page is the FORMANT switch in its dial grid, so a chip up here
+            //  reading "FORMANT" would be a third label for a choice that is
+            //  already made twice (the model strip above says the model, the
+            //  switch says which page) - and it would take 60px out of the four
+            //  routing chips to say it.
+            if (! inputChips_.isEmpty())
+                return;
+
             if (secondary_.size() > 1)
             {
                 juce::StringArray labels;
@@ -2548,6 +2706,65 @@ namespace osui
                     area.getX() + (i % cols) * w, area.getY() + (i / cols) * h, w, h);
         }
 
+        //  The filter's dial area, as six fixed slots (3 x 2) with the FORMANT
+        //  switch in slot 1.
+        //
+        //  A slot grid rather than layoutRow, for one reason: the hole. The
+        //  switch is not a cell - no parameter, so no Cell, so the row's cell
+        //  count does not include it - and every layout path in this class
+        //  indexes cells from zero. Laying the five dials out by cell index
+        //  would put the first one in the switch's slot and the hole at the
+        //  end, which is the one arrangement that breaks the alignment with the
+        //  oscillator column's QUANT.
+        //
+        //  The hole is left on models that have no formant branch too. Closing
+        //  it would slide every dial one slot to the left for as long as that
+        //  model is up and back again when it is not, so the row would re-shuffle
+        //  under a model change - the filter model is switched from the strip
+        //  directly above these dials, and the row beneath it must not move
+        //  while the eye is on that strip.
+        void layoutFlipGrid (const Row& row, juce::Rectangle<int> area, int cellH)
+        {
+            constexpr int kCols = 3;
+            constexpr int kRows = 2;
+            const int w = area.getWidth() / kCols;
+            const int h = juce::jmin (cellH, juce::jmax (1, area.getHeight() / kRows));
+
+            auto slot = [&] (int i)
+            {
+                return juce::Rectangle<int> (area.getX() + (i % kCols) * w,
+                                             area.getY() + (i / kCols) * h, w, h);
+            };
+
+            if (formantFlip_ != nullptr && formantOffered_)
+                formantFlip_->setBounds (slot (1));
+
+            int i = 0;
+            for (int s = 0; s < kCols * kRows && i < (int) row.cells.size(); ++s)
+            {
+                if (s == 1)
+                    continue;                 // the switch's slot, never a dial
+                row.cells[(size_t) i].comp->setBounds (slot (s));
+                ++i;
+            }
+        }
+
+        //  On to the formant five, or back. Not a rebuild: the cells already
+        //  exist on both sides, so this only decides which five are on screen -
+        //  which is also why it costs one re-layout and not a row construction.
+        void toggleFormantPage()
+        {
+            if (! formantOffered_ || formantFlip_ == nullptr)
+                return;
+            formantPage_ = ! formantPage_;
+            formantFlip_->setOn (formantPage_);
+            //  The cells under the pointer just changed identity, so every
+            //  rectangle publishDests() wrote for the old page is now the wrong
+            //  answer to "where does a modulator land".
+            invalidateDests();
+            resized();
+        }
+
         void layoutChips (juce::Rectangle<int> area)
         {
             // Nothing to lay out when the group selector is a tab strip: the
@@ -2573,6 +2790,60 @@ namespace osui
                                       groupChip_->preferredWidth());
             groupChip_->setBounds (area.getX() + kChipPad, area.getY(),
                                    juce::jmax (24, w), area.getHeight());
+        }
+
+        //  The filter's routing chips, on the row under the picture.
+        //
+        //  They used to sit in the band - the 20px strip an oscillator spends on
+        //  its frame bar - because both answer "where in the module is this
+        //  going". That band now holds the filter's own CUTOFF bar, so the chips
+        //  moved down one row, onto the line the oscillators use for their group
+        //  strip. That is the row the two columns actually have in common: an
+        //  oscillator puts TONE|SHAPE there, the filter puts OSC1..SMP.
+        void layoutInputChips (juce::Rectangle<int> strip)
+        {
+            const bool chipsShareInputRow = groupChip_ != nullptr;
+
+            if (chipsShareInputRow)
+            {
+                const int gw = juce::jmin (strip.getWidth() / 2,
+                                           groupChip_->preferredWidth());
+                groupChip_->setBounds (strip.getRight() - gw, strip.getY(),
+                                       gw, strip.getHeight());
+                // More than a chip's own pad: these are two different controls
+                // sharing a line, not two entries of one row, and 3px ran them
+                // together at this column width.
+                strip.removeFromRight (gw + kInputGroupGap);
+            }
+
+            // Widths are proportional to what each chip's label needs, not an
+            // equal split. An equal split gave every chip the same share and
+            // welded the outer two to the column's edges, which read as one long
+            // bar rather than as four buttons.
+            const int n = juce::jmax (1, inputChips_.size());
+            auto widthOf = [] (juce::Component* c)
+            {
+                return juce::jmax (1, static_cast<train::Chip*> (c)->preferredWidth());
+            };
+            int want = 0;
+            for (auto* c : inputChips_)
+                want += widthOf (c);
+
+            const int avail = strip.getWidth() - (n - 1) * kChipGap;
+            int x = strip.getX();
+            for (int i = 0; i < n; ++i)
+            {
+                // The last chip takes whatever is left, so rounding never leaves
+                // a stray pixel at the right edge of the row.
+                const int w = (i == n - 1)
+                                ? (strip.getRight() - x)
+                                : juce::roundToInt ((double) avail
+                                                    * (double) widthOf (inputChips_[i])
+                                                    / (double) want);
+                inputChips_[i]->setBounds (x, strip.getY(), juce::jmax (1, w),
+                                           strip.getHeight());
+                x += w + kChipGap;
+            }
         }
 
         static void hint (juce::Component* comp, bool on)
@@ -2698,8 +2969,14 @@ namespace osui
         // it - the same reason every other cell in the row reads itself here.
         void syncDistortionPhase()
         {
+            //  On the filter the "current group" is the grid's second page, and
+            //  its cells are only on screen while the FORMANT switch is on them.
+            //  Without this the poll - which runs after every model and every
+            //  frame - would put the five formant dials back on top of the
+            //  filter's own five, one frame after the switch took them away.
+            const bool showGroup = cutoffBar_ == nullptr || formantPage_;
             for (auto& c : currentGroup().cells)
-                c.comp->setVisible (cellShown (c));
+                c.comp->setVisible (showGroup && cellShown (c));
         }
 
         static void matrix (juce::Component* comp, const std::function<void()>& fn)
@@ -2732,6 +3009,28 @@ namespace osui
         // not picture furniture - see the constructor. Null on every column
         // without an oscillator picture.
         std::unique_ptr<WaveFrameBar> frameBar_;
+
+        //  The filter's cutoff, as a bar rather than a dial (see the constructor
+        //  and ParamBarCell). Owned here for the same reason frameBar_ is: it is
+        //  a column-level row, not picture furniture, and it has to sit on the
+        //  band the oscillator's frame axis uses.
+        std::unique_ptr<ParamBarCell> cutoffBar_;
+
+        //  The dial grid's sixth cell on the filter column: the switch between
+        //  the filter's own five and the formant model's five. Null everywhere
+        //  else - it is not a parameter and has no Cell, so it is owned and
+        //  placed by hand (layoutFlipGrid).
+        std::unique_ptr<train::FormantFlip> formantFlip_;
+        //  Whether the current model offers that second page, i.e. whether the
+        //  gated FORMANT group survived buildRows. False keeps the switch off
+        //  screen and - more importantly - keeps its slot empty rather than
+        //  letting the dials close up and re-shuffle on a model change.
+        bool formantOffered_ = false;
+        //  Which of the two pages the five dial slots are showing. Separate from
+        //  selectedGroup_, which says which group the column *would* edit: on
+        //  this column the group is always the formant one when it exists, and
+        //  what changes is whether it is the page on screen.
+        bool formantPage_ = false;
 
         //  True once this column's first row became readout bars (see
         //  buildCompactRow). The stripe is reserved either way; this is what
