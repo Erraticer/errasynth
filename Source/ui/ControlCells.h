@@ -1342,7 +1342,16 @@ namespace osui
             choice_.addMouseListener (this, false);
             setChangeHandler ([this] { syncFromEngine(); repaint(); });
             caption_.setText (shortParamName (name), juce::dontSendNotification);
-            caption_.setJustificationType (juce::Justification::centredLeft);
+            //  Centred, like every other caption on the page. KnobCell,
+            //  SwitchCell and QuantizeCell all set centred (ControlCells.h:217,
+            //  :2019, :1877); this one was the only left-aligned holdout, from
+            //  the first pass that wrote every control at once, and it showed
+            //  the moment the box itself became centred: in a 96px cell the box
+            //  centres at 48 and a short caption like "SYNC" (28px) started at
+            //  0, so the name sat 34px off its own control's axis. Long ones
+            //  ("FILTER ORDER", ~85px) hid it - 3px - which is why this read as
+            //  inconsistent rather than broken.
+            caption_.setJustificationType (juce::Justification::centred);
             ostheme::skinColour (caption_, juce::Label::textColourId, osui::kBodyText);
             caption_.setFont (osui::labelFont (10.0f));
             caption_.setMinimumHorizontalScale (0.5f);
