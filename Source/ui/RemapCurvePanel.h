@@ -623,6 +623,7 @@ namespace osui
 
             juce::Component::SafePointer<RemapCurvePanel> safe (this);
             const int slot = slot_;
+            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
             menu.showMenuAsync (
                 juce::PopupMenu::Options().withTargetScreenArea (
                     localAreaToGlobal (juce::Rectangle<int> (where.x, where.y, 1, 1))),

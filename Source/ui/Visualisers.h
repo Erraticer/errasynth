@@ -488,6 +488,10 @@ namespace osui
                              OnChosen onChosen)
     {
         juce::Component::SafePointer<Owner> safe (owner);
+        //  From the bar: a menu is its own window and would otherwise resolve
+        //  the desktop LookAndFeel rather than this one. One line here covers
+        //  every bar that opens a menu through this helper.
+        menu.setLookAndFeel (&bar.getLookAndFeel());
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar),
                             [safe, onChosen] (int result)
                             {
@@ -5048,6 +5052,7 @@ namespace osui
             menu.addSeparator();
             menu.addItem (4, "Reset every power");
 
+            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
                                 [this, point] (int result)
                                 {
@@ -7179,6 +7184,7 @@ namespace osui
             // with it.
             const auto origin = getScreenBounds().getPosition();
             const auto c = fadeCentre (isIn);
+            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (
                                     juce::Rectangle<int> (origin.getX() + (int) c.x - 24,
                                                           origin.getY() + (int) c.y - 8, 48, 16)),

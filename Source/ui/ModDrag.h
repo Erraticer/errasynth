@@ -634,7 +634,12 @@ namespace moddrag
 
             juce::PopupMenu::Options options;
             if (safeAnchor != nullptr)
+            {
                 options = options.withTargetComponent (safeAnchor);
+                //  A menu is its own window and would otherwise resolve the
+                //  desktop LookAndFeel - see ErraSynthLookAndFeel.h.
+                root.setLookAndFeel (&safeAnchor->getLookAndFeel());
+            }
 
             root.showMenuAsync (options, [actions] (int result)
             {

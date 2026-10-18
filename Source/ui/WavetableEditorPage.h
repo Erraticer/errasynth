@@ -1207,6 +1207,7 @@ namespace osui
             menu.addSeparator();
             menu.addItem (3, "What can be done here");
 
+            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
                                 [this, cell] (int result)
                                 {
@@ -2021,6 +2022,7 @@ namespace osui
             menu.addItem (5, "Clear Even");
             menu.addItem (6, "Randomize");
 
+            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
                                 [this, phase] (int result)
                                 {
@@ -2087,6 +2089,7 @@ namespace osui
             menu.addSeparator();
             menu.addItem (4, "What can be drawn here");
 
+            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
                                 [this] (int result)
                                 {

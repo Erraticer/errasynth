@@ -387,6 +387,7 @@ namespace osui
         // through a SafePointer - the same two rules the OSC page's menus
         // follow (showBarMenu, Visualisers.h).
         juce::Component::SafePointer<WavetableEditorOverlay> self (this);
+        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
         menu.showMenuAsync (op, [self, ids, callback, cancel] (int result)
         {
             // writeProbeLog is static on purpose: this is the one line here

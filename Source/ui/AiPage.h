@@ -1524,6 +1524,7 @@ private:
             juce::PopupMenu menu;
             menu.addItem (1, "Copy");
 
+            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
                                 [payload] (int choice)
             {
@@ -2271,6 +2272,7 @@ private:
         // The address is captured by value and the component by SafePointer:
         // the menu outlives this call, and an entry list that changed while it
         // was open would make a positional id point at the wrong row.
+        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&box_),
                             [safe = juce::Component::SafePointer<PresetRow> (this), urls] (int choice)
         {
@@ -3363,6 +3365,7 @@ public:
             urls.add (c.baseUrl);
         }
 
+        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&genBox_),
                             [safe = juce::Component::SafePointer<AiPage> (this), urls] (int choice)
         {

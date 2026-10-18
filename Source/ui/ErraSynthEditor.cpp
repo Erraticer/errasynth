@@ -359,6 +359,7 @@ namespace osui
             menu.addItem (2, "Hide the mascot");
 
             juce::Component::SafePointer<MascotBody> safe (this);
+            menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
                                 [safe, names] (int result)
                                 {
@@ -668,6 +669,7 @@ namespace osui
         menu.addItem (1, "Vital preset  (.vital)");
         menu.addItem (2, "ErraSynth preset  (.errasynth, plain JSON)");
         menu.addItem (3, "Serum preset  (.fxp, Serum 1)");
+        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&save_),
                             [safe = juce::Component::SafePointer (this)] (int choice)
         {
@@ -920,6 +922,7 @@ namespace osui
         menu.addSeparator();
         menu.addItem (kLibrarySettingsItem, "Library settings...");
 
+        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&preset_),
                             [safe = juce::Component::SafePointer (this), list] (int id)
         {
@@ -1142,6 +1145,7 @@ namespace osui
                           true, juce::approximatelyEqual (s, current));
         }
 
+        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&size_),
                             [safe = juce::Component::SafePointer (this)] (int choice)
         {
@@ -1209,6 +1213,7 @@ namespace osui
         menu.addItem (kSkinMenuOpenDesigner, "Open skin designer");
         menu.addItem (kSkinMenuOpenFolder,   "Open skin folder");
 
+        menu.setLookAndFeel (&getLookAndFeel());    // its own window: see ErraSynthLookAndFeel.h
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&skin_),
                             [safe = juce::Component::SafePointer (this)] (int choice)
         {
@@ -2450,7 +2455,14 @@ namespace osui
             juce::Component::SafePointer<juce::Component> safeAnchor (anchor);
             juce::PopupMenu::Options options;
             if (safeAnchor != nullptr)
+            {
                 options = options.withTargetComponent (safeAnchor);
+                //  From the anchor, not from a member: this is a free function
+                //  and the anchor is the only component in reach. Its
+                //  LookAndFeel is the editor's, inherited - see
+                //  ErraSynthLookAndFeel.h for why a menu needs telling.
+                menu.setLookAndFeel (&safeAnchor->getLookAndFeel());
+            }
 
             menu.showMenuAsync (options, [actions] (int result)
             {
@@ -5032,11 +5044,19 @@ void ErraSynthEditor::closeSkinDesigner()
 //      ErraSynthLookAndFeel::refresh ever writes them. Its own comment has
 //      claimed since it was written that "the editor calls it once a skin has
 //      been read" and nothing ever did, until this round. It is kept for the
-//      colours no component owns: PopupMenu and TooltipWindow are desktop
-//      windows that take every colour from this LookAndFeel at the moment they
-//      are shown, so without it the SKIN menu opens in the skin before last.
-//      No client-area screenshot can see that - measured cost on a NeuLight ->
-//      Default switch: 1222 of 1741149 px - so an absent line here is not free.
+//      colours no component owns: a PopupMenu takes every colour from the
+//      LookAndFeel it was handed at the moment it is shown, and a TooltipWindow
+//      from the one it inherits, so without this the SKIN menu opens in the
+//      skin before last. No client-area screenshot can see that - measured cost
+//      on a NeuLight -> Default switch: 1222 of 1741149 px - so an absent line
+//      here is not free.
+//
+//      (A menu used to take *nothing* from this LookAndFeel: its window is
+//      top-level, so it resolved the desktop one and opened dark and in Arial.
+//      It is the per-call menu.setLookAndFeel line that made the sentence above
+//      true - see ErraSynthLookAndFeel.h. Deleting those lines would silently
+//      bring the dark menu back and this refresh would go back to doing nothing
+//      for menus.)
 //
 //   3. sendLookAndFeelChange() - **deliberately not called**, and that is the
 //      second wrong guess. It reads as the obvious partner of (2) and it is not:

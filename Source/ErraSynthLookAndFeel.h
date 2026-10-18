@@ -335,6 +335,59 @@ public:
         return osui::uifont::font (juce::jmin (12.5f, (float) buttonHeight * 0.52f), true);
     }
 
+    // ------------------------------------------------------------------
+    //  The three surfaces JUCE draws in windows of its own.
+    //
+    //  A menu, an alert and a tooltip's text are not painted by any of our
+    //  components, so none of the call sites that go through uifont::font
+    //  reaches them - and what they fell back to was not merely another family,
+    //  it was another design: FontOptions(17) with no family name for a menu,
+    //  FontOptions(13, bold) for a tooltip, and LookAndFeel_V4's dark colour
+    //  scheme underneath both. Measured on the SKIN menu before this existed:
+    //  a #2f3438 plate in 17px Arial, opened over a #e9edf3 interface.
+    //
+    //  A PopupMenu is still MADE of this: its window is a top-level component
+    //  and resolves the *desktop* LookAndFeel rather than the editor's, so the
+    //  font below is only half the answer - every call site also hands its menu
+    //  this LookAndFeel (menu.setLookAndFeel (&getLookAndFeel()), one line at
+    //  each of the 18 showMenuAsync calls; two of them are helpers - showBarMenu
+    //  and runMenu - and take it from the component they were handed).
+    juce::Font getPopupMenuFont() override
+    {
+        return osui::uifont::font (11.5f);
+    }
+
+    juce::Font getAlertWindowFont() override
+    {
+        return osui::uifont::font (12.0f);
+    }
+
+    //  drawTooltip rather than a font getter, because JUCE has no
+    //  getTooltipFont() hook: LookAndFeel_V2::drawTooltip builds its own
+    //  FontOptions(13, bold) through detail::LookAndFeelHelpers, so laying the
+    //  text out here is the only place the family can be named. The colours
+    //  already came from the skin - a TooltipWindow is a *child* of the editor,
+    //  so it does inherit this LookAndFeel, which is why only the font was off.
+    //
+    //  getTooltipBounds keeps sizing the window from JUCE's 13px, so an 11px
+    //  face leaves a little air at the edges rather than needing its own
+    //  measurement.
+    void drawTooltip (juce::Graphics& g, const juce::String& text,
+                      int width, int height) override
+    {
+        g.fillAll (findColour (juce::TooltipWindow::backgroundColourId));
+
+       #if ! JUCE_MAC
+        g.setColour (findColour (juce::TooltipWindow::outlineColourId));
+        g.drawRect (0, 0, width, height, 1);
+       #endif
+
+        g.setColour (findColour (juce::TooltipWindow::textColourId));
+        g.setFont (osui::uifont::font (11.0f));
+        g.drawFittedText (text, juce::Rectangle<int> (4, 3, width - 8, height - 6),
+                          juce::Justification::centred, 4, 1.0f);
+    }
+
     void drawButtonBackground (juce::Graphics& g, juce::Button& button,
                                const juce::Colour& backgroundColour,
                                bool shouldDrawButtonAsHighlighted,
