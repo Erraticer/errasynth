@@ -56,6 +56,12 @@ tools/mpe_probe.txt
 tools/mpe_probe_build.txt
 tools/mpe_probe_obj/
 
+# tools/vst3_cc_probe: the only test that loads the .vst3 the way a DAW does and
+# then measures the audio. The sources and the build script are tracked; the
+# CMake build tree it creates (a couple of GB, mostly JUCE objects) is not.
+tools/vst3_cc_probe/build/
+tools/vst3_cc_probe/build.txt
+
 # ---- editor / OS cruft ----
 .DS_Store
 Thumbs.db
