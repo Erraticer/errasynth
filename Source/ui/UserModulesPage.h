@@ -1157,6 +1157,12 @@ namespace osui
                 // One flag per parameter: whether its slot had a modulation
                 // connection as of the last timer tick.  See syncFromEngine().
                 slotWasConnected_.assign (knobs_.size(), false);
+
+                // Last, and only when the module ships one: a canvas maps
+                // parameter names to cells, so every cell has to exist first.
+                // No `<name>.ui.json` = this returns immediately and the card
+                // is the card it was built as.
+                loadCanvasLayout();
             }
 
             // ---- the frame --------------------------------------------------------
@@ -1232,16 +1238,35 @@ namespace osui
                 // than at the top with a hole underneath it.
                 const int gridY   = area.getY() + (cardRows() - gridRows()) * kCellH / 2;
 
+                // A module with a `<name>.ui.json` places its own dials.  The
+                // grid above is what everything without one uses, and it is
+                // unchanged to the pixel.
+                if (canvasActive_)
+                    rebuildCanvasCells (area);
+
                 for (int c = 0; c < cells; ++c)
                 {
                     auto cell = juce::Rectangle<int> (gridX + (c % kGridCols) * kCellW,
                                                       gridY + (c / kGridCols) * kCellH,
                                                       kCellW, kCellH);
 
+                    // A canvas rect wins where it exists.  A cell the sidecar
+                    // does not mention keeps its grid position, so a module may
+                    // declare two dials out of five and still lay out - it just
+                    // reads as "two moved, three did not", which is a typo the
+                    // author can see rather than a card that half-loads.
+                    if (canvasActive_ && c < (int) canvasCells_.size()
+                        && ! canvasCells_[(size_t) c].isEmpty())
+                        cell = canvasCells_[(size_t) c];
+
                     // The dial takes the cell less its caption line.  The
                     // caption keeps the full cell width, so a long parameter
-                    // name still centres under the dial it belongs to.
-                    knobs_[(size_t) c]->setBounds (cell.removeFromTop (kCellH - kCaptionH)
+                    // name still centres under the dial it belongs to - and it
+                    // keeps kCaptionH whatever the cell's height is, because a
+                    // canvas may hand a dial a taller cell and the name must
+                    // not grow with it.
+                    const int capH = juce::jmin (kCaptionH, juce::jmax (0, cell.getHeight() - 8));
+                    knobs_[(size_t) c]->setBounds (cell.removeFromTop (cell.getHeight() - capH)
                                                        .reduced (kCellPad, 2));
                     captions_[(size_t) c]->setBounds (cell);
                 }
@@ -1485,6 +1510,21 @@ namespace osui
                                        : juce::String ("none"))
                                 + "  scrim " + juce::String (kScrim, 2)
                                 + "  slot " + (art_.isVisible() ? "on" : "off"));
+
+                // The canvas line is the only place the fractions a sidecar
+                // wrote and the pixels they became can be read side by side -
+                // which is the whole of what "the layout did what I asked"
+                // means. Printed only when a canvas is in play.
+                if (canvasActive_)
+                {
+                    juce::String line = "canvas      " + tag + "  rows " + juce::String (canvasRows_)
+                                          + "  h " + juce::String (getCardHeight());
+                    for (size_t c = 0; c < canvasCells_.size(); ++c)
+                        if (! canvasCells_[c].isEmpty())
+                            line += "  c" + juce::String ((int) c) + " "
+                                      + canvasCells_[c].toString();
+                    moddrag::trace (line);
+                }
             }
 
             int moduleId() const { return id_; }
@@ -1555,6 +1595,168 @@ namespace osui
             // whatever the window is.  The card's own width is not part of
             // that promise and never was.
 
+            // ---- free canvas -----------------------------------------------------
+            //  A module may ship a `<name>.ui.json` beside its .wasm saying
+            //  where its dials go, instead of taking the 8-cell grid.  The grid
+            //  stays the default - no file, no change - because it is what
+            //  makes two modules readable against each other (cell 0 is the
+            //  top-left corner of every card, and "the third dial" is a place a
+            //  modulator can be aimed at without counting).  A module that
+            //  ships a canvas is opting out of that promise; the file is the
+            //  only place the promise can be re-made, which is why it exists at
+            //  all rather than being folded into the dial count.
+            //
+            //  Why a sidecar and not a key in the Faust JSON: that file is
+            //  regenerated on every `build.mjs` run, so anything hand-written
+            //  into it is lost at the next compile.  A separate file also
+            //  leaves the loader's JSON contract untouched - a build that has
+            //  never heard of `canvas` reads a module that has one exactly as
+            //  it always did.
+            //
+            //  Coordinates are 0..1 of the card's content rect, not pixels: the
+            //  card is as wide as the page hands it, the editor scales as a
+            //  whole (1.5028 at 150%), and a layout pinned to pixels would
+            //  break on both.  A minimum is enforced when the rects are turned
+            //  into pixels, because a dial given 2% of a narrow window is a
+            //  dial nobody can grab - and the collar has its own floor below
+            //  that (moddrag::kCollarMinDialSize).
+            struct CanvasItem
+            {
+                int                   cell = -1;   // index into knobs_ / cellParams_
+                juce::Rectangle<float> rect;       // 0..1 of the content area
+            };
+
+            void loadCanvasLayout()
+            {
+                const juce::File file = juce::File (juce::String (host_.sourcePath()))
+                                            .withFileExtension ("ui.json");
+                if (! file.existsAsFile())
+                    return;
+
+                juce::var root;
+                const auto err = juce::JSON::parse (file.loadFileAsString(), root);
+                if (err.failed())
+                {
+                    moddrag::trace ("canvas      " + file.getFileName()
+                                        + " parse failed: " + err.getErrorMessage());
+                    return;
+                }
+
+                const auto canvasVar = root.getProperty ("canvas", juce::var());
+                if (! canvasVar.isObject())
+                    return;
+
+                const int  rowsWanted = (int) canvasVar.getProperty ("rows", 0);
+                const auto itemsVar   = canvasVar.getProperty ("items", juce::var());
+                if (! itemsVar.isArray())
+                    return;
+
+                for (const auto& itemVar : *itemsVar.getArray())
+                {
+                    if (! itemVar.isObject())
+                        continue;
+
+                    const juce::String want =
+                        itemVar.getProperty ("param", juce::var()).toString().trim();
+                    const auto rectVar = itemVar.getProperty ("rect", juce::var());
+                    if (want.isEmpty() || ! rectVar.isArray() || rectVar.size() < 4)
+                        continue;
+
+                    const int c = cellForParam (want);
+                    if (c < 0)
+                    {
+                        // A layout that names a parameter the module does not
+                        // have is a typo, not a feature: say so and drop the
+                        // item rather than silently parking a dial at 0,0.
+                        moddrag::trace ("canvas      " + file.getFileName()
+                                            + " no such param: " + want);
+                        continue;
+                    }
+
+                    CanvasItem it;
+                    it.cell = c;
+                    it.rect = { (float) (double) rectVar[0], (float) (double) rectVar[1],
+                                (float) (double) rectVar[2], (float) (double) rectVar[3] };
+                    canvasItems_.push_back (it);
+                }
+
+                if (canvasItems_.empty())
+                    return;
+
+                canvasActive_ = true;
+                canvasRows_   = juce::jlimit (1, 4, rowsWanted > 0 ? rowsWanted : cardRows());
+
+                // The slot reserves a fixed 334px of the card's width and a
+                // free canvas is the one layout that cannot spare it: an item
+                // declared at 0.67..1.00 would land underneath the picture.
+                // A module that wants its face back puts it in the canvas as an
+                // `image` item - which is the same file, drawn where it was
+                // asked for.
+                art_.setVisible (false);
+            }
+
+            //  Which cell drives the parameter called `want`.  Matched against
+            //  the names a .dsp author actually writes - the label first, then
+            //  the address, then its last path segment (`/user_fx/drive` ->
+            //  `drive`), then the shortname - because a canvas written by hand
+            //  will not always spell it the way the JSON does, and a layout
+            //  that silently fails to load is worse than one that does not
+            //  exist.
+            int cellForParam (const juce::String& want) const
+            {
+                const auto normalise = [] (juce::String s)
+                {
+                    return s.trim().toLowerCase().replaceCharacter (' ', '_');
+                };
+                const auto w = normalise (want);
+
+                for (int c = 0; c < (int) cellParams_.size(); ++c)
+                {
+                    const auto& p = host_.parameterInfo (cellParams_[(size_t) c]);
+                    const juce::String label     (p.label);
+                    const juce::String address   (p.address);
+                    const juce::String shortname (p.shortname);
+                    const juce::String tail = address.fromLastOccurrenceOf ("/", false, false);
+
+                    if (normalise (label) == w || normalise (address) == w
+                        || normalise (tail) == w || normalise (shortname) == w)
+                        return c;
+                }
+                return -1;
+            }
+
+            //  Fractions become pixels here, and only here: `area` is the card's
+            //  content rect and it does not exist until resized() runs, so the
+            //  conversion cannot happen at load time.
+            void rebuildCanvasCells (juce::Rectangle<int> area)
+            {
+                canvasCells_.assign (cellParams_.size(), {});
+
+                //  A declared rect is grown to a usable minimum rather than
+                //  honoured into unusability, then kept inside the card.  Half a
+                //  cell is the floor because that is where the caption still
+                //  fits under the dial and the collar still has room to be
+                //  grabbed.
+                const int minW = kCellW / 2;
+                const int minH = kCellH / 2;
+
+                for (const auto& it : canvasItems_)
+                {
+                    if (it.cell < 0 || (size_t) it.cell >= canvasCells_.size())
+                        continue;
+
+                    auto r = juce::Rectangle<int> (
+                        area.getX() + juce::roundToInt (it.rect.getX() * (float) area.getWidth()),
+                        area.getY() + juce::roundToInt (it.rect.getY() * (float) area.getHeight()),
+                        juce::roundToInt (it.rect.getWidth()  * (float) area.getWidth()),
+                        juce::roundToInt (it.rect.getHeight() * (float) area.getHeight()));
+
+                    r = r.withWidth  (juce::jmax (minW, r.getWidth()))
+                         .withHeight (juce::jmax (minH, r.getHeight()));
+                    canvasCells_[(size_t) it.cell] = r.constrainedWithin (area);
+                }
+            }
+
             int cellCount() const { return (int) cellParams_.size(); }
 
             // How many rows this module's dials actually need: one for up to
@@ -1578,10 +1780,16 @@ namespace osui
             // Arithmetic rather than a constant, read from cardRows() so one
             // place decides the height.  What varies between cards is the
             // dials; the frame they sit in does not.
+            //
+            // A canvas may ask for a taller card than its dial count needs (a
+            // picture, a meter strip, room to breathe) - `rows` in the sidecar.
+            // Still arithmetic: a clamped declared number, never a rectangle
+            // read back from a live layout (see the ★ above).
             int getCardHeight() const
             {
+                const int rows = canvasActive_ ? canvasRows_ : cardRows();
                 return osui::metrics::kPageEdgeY * 2 + kHeaderH + kHeaderGap
-                     + cardRows() * kCellH
+                     + rows * kCellH
                      + (hasWarnings_ ? kWarnGap + kWarnH : 0);
             }
 
@@ -1639,6 +1847,13 @@ namespace osui
             std::vector<std::unique_ptr<juce::Slider>> knobs_;
             std::vector<std::unique_ptr<juce::Label>>  captions_;
             std::vector<int> cellParams_;     // grid cell -> parameter index
+
+            //  <name>.ui.json, if the module ships one. Empty = the grid above,
+            //  which is the case for every module written before this existed.
+            std::vector<CanvasItem>           canvasItems_;
+            std::vector<juce::Rectangle<int>> canvasCells_;   // rebuilt on every resized()
+            bool                              canvasActive_ = false;
+            int                               canvasRows_   = 0;
         };
 
         // ---- one module the project wanted and did not get ---------------------
