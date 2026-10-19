@@ -185,6 +185,12 @@ namespace osui
         {
             auto area = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
                                                   osui::metrics::kPageEdgeY);
+            // Bottom inset dropped to zero, as on the FX and REC pages: the
+            // rack is the last thing on the page, so the 6px the page kept
+            // under it was 6px of flat background between the last card and
+            // the dock's own card. The dock starts on the page's bottom edge
+            // and keeps 4px of padding of its own, so nothing touches.
+            area.setBottom (getLocalBounds().getBottom());
 
             auto top = area.removeFromTop (26);
             loadButton_.setBounds (top.removeFromLeft (110).reduced (0, 2));

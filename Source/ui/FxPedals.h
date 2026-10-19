@@ -2070,7 +2070,7 @@ namespace fxpedals
             setInterceptsMouseClicks (false, true);
         }
 
-        // Two rows is what 125px affords at dial 37, and it is the default. A
+        // Two rows is what 131px affords at dial 40, and it is the default. A
         // pedal may ask for one: the compressor's grid drops to six cells when
         // its twelve geometric parameters move onto the picture, and six cells
         // that each keep a row to themselves buy the picture its 426px.
@@ -2098,7 +2098,7 @@ namespace fxpedals
         int cellMaxW_ = kCellMaxW;
 
         // Where narrowing a cell stops being free. A dial is
-        // min (cell width, row height - 11 - 12) and the row is 60, so a cell
+        // min (cell width, row height - 11 - 12) and the row is 63, so a cell
         // down to 37 still draws the same dial it did at 96 - which is why the
         // compressor's eleven columns can give up 8px each to buy its picture
         // without losing a pixel of any knob. Below the floor the cells would
@@ -2288,11 +2288,11 @@ namespace fxpedals
             seams_.clear();
             groupRects_.clear();
             header_ = juce::Rectangle<int>();
-            // No vertical inset. Two rows need 2 * 60 + 4 = 124 of the 125, so
-            // an inset of even 1px drops the row to 59 and the dial to 36 -
-            // and the point of the band is that its knobs are the same size as
-            // the faces' (dial 37 = 60 - 11 - 12). Horizontally there is room
-            // to inset; vertically there is not.
+            // No vertical inset. Two rows need 2 * 63 + 4 = 130 of the 131, so
+            // an inset of even 1px drops the row to 62 and the dial to 39 -
+            // and the point of the band is that its knobs near enough match the
+            // faces' (dial 37). Horizontally there is room to inset; vertically
+            // there is not.
             auto r = getLocalBounds();
             plate_ = r.removeFromLeft (kPlateW);
             auto area = r.reduced (2, 0);
@@ -2304,8 +2304,8 @@ namespace fxpedals
                 return;
 
             //  The header row is paid for out of the two rows, which is the only
-            //  place it can come from: 11 + 2 * 55 + 4 = 125 exactly, and 55 - 11
-            //  (caption) - 8 (the dial's inset) leaves a 36px dial where it was
+            //  place it can come from: 11 + 2 * 58 + 4 = 131 exactly, and 58 - 11
+            //  (caption) - 8 (the dial's inset) leaves a 39px dial where it was
             //  41. That is the trade, stated: eleven pixels of group names for
             //  five pixels off every dial on the four-group pedals.
             header_ = headers_ ? area.removeFromTop (kHeaderH) : juce::Rectangle<int>();
@@ -2849,25 +2849,27 @@ namespace fxpedals
 
         static constexpr int kPedalW      = 80;   // the equal-width face
 
-        // The strip's vertical budget. The page hands it 299px (kPageHeight 311
-        // less its own 6px top and bottom inset) and it is cut in three:
+        // The strip's vertical budget. The page hands it 305px (kPageHeight 311
+        // less its own 6px *top* inset only - see FxPage::resized for why the
+        // bottom one is gone) and it is cut in three:
         //
         //      +---------------------------------+
         //      |  pedals        168              |  picture + mix, 124px well
         //      +---------------------------------+
         //      |  gutter          6              |
         //      +---------------------------------+
-        //      |  detail        125              |  selected pedal's Layout, 2x11
+        //      |  detail        131              |  selected pedal's Layout, 2x11
         //      +---------------------------------+
         //
-        //  168 + 6 + 125 = 299, so the page height does not move. The pedal band
-        //  is 20 (LED) + 124 (well) + 24 (name plate); the well is 84 (picture)
-        //  + 6 + 34 (mix bar); and the detail band lands on the same 37px dial
-        //  the faces used to, which is why this is a rearrangement rather than a
-        //  trade: nothing gets smaller and nothing gets hidden.
+        //  168 + 6 + 131 = 305, so the pedal band does not move and the six
+        //  pixels the page gave back went to the detail band, not to the faces.
+        //  Two rows of 63 leave a 40px dial where the faces draw 37 - three
+        //  pixels louder than the pedal above it, which is the whole price of
+        //  closing the band under the cards. The strip is 20 (LED) + 124 (well)
+        //  + 24 (name plate); the well is 84 (picture) + 6 + 34 (mix bar).
         static constexpr int kPedalBandH  = 168;
         static constexpr int kDetailGapH  = 6;
-        static constexpr int kDetailBandH = 125;
+        static constexpr int kDetailBandH = 131;
 
         ErraSynthAudioProcessor& proc_;
         std::function<void (int)> onSelect_;
@@ -2912,8 +2914,18 @@ namespace fxpedals
 
         void resized() override
         {
-            strip_->setBounds (getLocalBounds().reduced (osui::metrics::kPageEdgeX,
-                                                         osui::metrics::kPageEdgeY));
+            // Bottom inset dropped to zero on this page. The strip already ends
+            // on the last pixel of the detail band, so the page's 6px bottom
+            // inset was the whole of the light band between the band's card and
+            // the dock's card - 12px of gap where the oscillator page reads as
+            // continuous. Nothing is clipped by taking it: the dock starts at
+            // the page's bottom edge and keeps 4px of its own padding, so the
+            // cards still do not touch. See kDetailBandH for where the six
+            // pixels went - they did not go on the pedals.
+            auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
+                                               osui::metrics::kPageEdgeY);
+            r.setBottom (getLocalBounds().getBottom());
+            strip_->setBounds (r);
         }
 
         void paint (juce::Graphics& g) override { g.fillAll (osui::kPageBg); }

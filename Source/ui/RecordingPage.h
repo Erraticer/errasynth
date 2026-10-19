@@ -322,6 +322,12 @@ namespace osui
         {
             auto r = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
                                                osui::metrics::kPageEdgeY);
+            // Bottom inset dropped to zero, as on the FX and MODULES pages: the
+            // waveform is the last thing on the page and it grows, so the 6px
+            // the page kept under it was a flat band of background between the
+            // plot's card and the dock's. The dock starts on the page's bottom
+            // edge and keeps 4px of padding of its own, so nothing touches.
+            r.setBottom (getLocalBounds().getBottom());
 
             auto bar = r.removeFromTop (kBarH);
             r.removeFromTop (kGap);
