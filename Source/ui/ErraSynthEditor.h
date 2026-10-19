@@ -367,6 +367,24 @@ namespace osui
         // not using.
         void setFillHeight (bool on) { fillHeight_ = on; resized(); }
 
+        int panelCount() const { return (int) entries_.size(); }
+
+        // Paging, for a page whose panels do not fit the height it is given.
+        //
+        // `groupOfPanel` is a partition of the panels in add order - panel i
+        // belongs to page groupOfPanel[i]. Only the active group is laid out
+        // and only its panels are visible, so the grid, the row heights and
+        // the scroll extent are all computed over the surviving subset rather
+        // than over everything with a filter applied afterwards.
+        //
+        // An empty vector, or one whose length does not match the panel count,
+        // means "one page, show everything". That is deliberately the failure
+        // mode: a caller that adds a panel after grouping cannot silently lose
+        // it off the bottom of a page nobody thought to look at.
+        void setPanelGroups (std::vector<int> groupOfPanel);
+        void setActiveGroup (int group);
+        int groupCount() const { return groupCount_; }
+
         void syncFromEngine();
         void resized() override;
         void paint (juce::Graphics&) override;
@@ -390,6 +408,11 @@ namespace osui
         std::vector<ParamPanel*> entries_;
         int gridCols_ = 1;
         bool fillHeight_ = false;
+
+        // Empty unless setPanelGroups() was given a list that matches entries_.
+        std::vector<int> group_;
+        int activeGroup_ = 0;
+        int groupCount_ = 1;
     };
 
     // ---- the SETUP overlay ----------------------------------------------------
@@ -415,6 +438,13 @@ namespace osui
         // page has claimed its parameters - the overlay cannot know what is
         // left over on its own.
         ParamPage& page() { return page_; }
+
+        // Splits the page into the three tab strips and shows the first one.
+        // Called by the editor once it has finished appending panels, because
+        // until then the panel count - and so the partition - is not final.
+        // See ParamPage::setPanelGroups for why a stale partition falls back
+        // to "show everything" rather than hiding what it does not know about.
+        void applyPaging();
 
         // Both views read the engine's own output history, and both have to be
         // driven from the editor's timer. This runs only while the overlay is on
@@ -461,6 +491,14 @@ namespace osui
         ParamPage page_;
         juce::TextButton close_ { "CLOSE" };
         juce::Rectangle<int> card_, header_;
+
+        //  The page's own tab strip. Ten panels three across is four rows, and
+        //  the tallest of them (VOICE) is taller than the whole page area, so
+        //  one column of everything was a 3000px scroll in a 522px window -
+        //  which is what "a very long strip with a lot of knobs in it" was.
+        //  Three pages of three or four put each one inside the height it is
+        //  given, and the strip says which three you are looking at.
+        osui::SubTabStrip setupTabs_;
 
         // The rules above the two bottom rows, remembered rather than recomputed
         // in paint(): they are a function of the layout, and the layout is

@@ -1364,6 +1364,40 @@ namespace osui
         page_.addPanel ("ROUTING",    osui::mixLayout(),        osui::kAccentVoice);
         page_.setGridColumns (3);
 
+        //  Ten panels three across is four rows, and the numbers measured at the
+        //  width this card actually gives the page (cw 210) are: voice 263,
+        //  portamento 105, wheels 105, global 184, display 158, routing 114,
+        //  osc adv 330 each, and the MORE catch-all 1040. Three across that is
+        //  1841px of panels in a 494px page, so five sixths of SETUP sat below
+        //  the fold and the whole thing read as one long strip of knobs.
+        //
+        //  Split by what the panels are for, not by height: the grouping then
+        //  survives a panel growing, where a height-driven split would have to
+        //  be re-derived every time one did. The first three pages now fit
+        //  without scrolling. MORE is the leftovers bin and still scrolls,
+        //  which is the right place for the scrolling to be - it is the one
+        //  page nobody reads top to bottom.
+        setupTabs_.addTab ("VOICE & GLIDE",    osui::kAccentVoice.base);
+        setupTabs_.addTab ("OUTPUT & ROUTING", osui::kAccentVoice.base);
+        setupTabs_.addTab ("OSC ADV",          osui::kAccentOsc.base);
+        setupTabs_.addTab ("MORE",             osui::kAccentVoice.base);
+        //  A build with no leftover parameters has no MORE panel, so there is
+        //  no fourth page. The strip keeps its four labels - it cannot drop
+        //  one - so the switch is put back rather than leaving a highlighted
+        //  tab over an empty page.
+        setupTabs_.onChange = [this] (int index)
+        {
+            const int pages = juce::jmax (1, page_.groupCount());
+            if (index >= pages)
+            {
+                setupTabs_.setCurrentIndex (pages - 1, false);
+                index = pages - 1;
+            }
+
+            page_.setActiveGroup (index);
+        };
+        addAndMakeVisible (setupTabs_);
+
         // The ANALYSIS pair. The engine has been filling both buffers since the
         // fork began - SynthBase::pushOscilloscopeMemory and its stereo
         // counterpart run on every block - and the wrapper already exposes
@@ -1580,6 +1614,35 @@ namespace osui
         addAndMakeVisible (close_);
     }
 
+    //  Which page each panel belongs to, in the order they were added: the
+    //  overlay states the first six itself (VOICE, PORTAMENTO, WHEELS, GLOBAL,
+    //  DISPLAY, ROUTING) and the editor appends OSC 1/2/3 ADV and MORE, so this
+    //  cannot run until the editor is done adding. Anything past the table -
+    //  a panel a future change appends - lands on the last page rather than
+    //  nowhere.
+    void SettingsOverlay::applyPaging()
+    {
+        static constexpr int kPageOfPanel[] = { 0, 0, 0,    // voice, portamento, wheels
+                                                1, 1, 1,    // global, display, routing
+                                                2, 2, 2,    // osc 1/2/3 advanced
+                                                3 };         // the MORE catch-all
+
+        constexpr int kTableSize = 10;
+        constexpr int kLastPage = 3;
+
+        static_assert (sizeof (kPageOfPanel) / sizeof (kPageOfPanel[0]) == kTableSize,
+                       "the page table and its length have to stay in step");
+
+        const int n = page_.panelCount();
+        std::vector<int> group ((size_t) n, kLastPage);
+
+        for (int i = 0; i < juce::jmin (n, kTableSize); ++i)
+            group[(size_t) i] = kPageOfPanel[i];
+
+        page_.setPanelGroups (std::move (group));
+        page_.setActiveGroup (juce::jlimit (0, kLastPage, setupTabs_.currentIndex()));
+    }
+
     // SkinAware. Only the buttons are computed here; everything else in the
     // overlay is a named slot and comes back from the table on its own.
     void SettingsOverlay::refreshSkinColours()
@@ -1674,7 +1737,12 @@ namespace osui
 
         g.setFont (osui::valueFont (12.5f));
         g.setColour (osui::kHeadingText);
-        g.drawText (bundleMode_ ? "EXPORT" : "SETUP", header_.removeFromLeft (80),
+        //  withWidth, not removeFromLeft: this is paint, and the rectangle is a
+        //  member. Carving 80 off it here shortened header_ on every repaint, so
+        //  the title walked rightwards across the card the longer the overlay
+        //  stayed open - measured at x=318 in a 1060-wide window, where a single
+        //  paint puts it at 34.
+        g.drawText (bundleMode_ ? "EXPORT" : "SETUP", header_.withWidth (80),
                     juce::Justification::centredLeft, false);
         g.setFont (osui::labelFont (10.5f));
         g.setColour (osui::kBodyText.withAlpha (0.6f));
@@ -1764,6 +1832,13 @@ namespace osui
         auto scopeRow = analysis.removeFromTop (analysis.getHeight() / 2);
         scope_.setBounds (scopeRow.reduced (0, 2));
         spectrum_.setBounds (analysis.reduced (0, 2));
+
+        //  The strip spans the page column only, not the whole card: the
+        //  analysis pair beside it is not paged, and a strip running under it
+        //  would offer to switch something that does not switch.
+        auto tabRow = body.removeFromTop (22);
+        body.removeFromTop (osui::metrics::kGapRow);
+        setupTabs_.setBounds (tabRow);
 
         page_.setBounds (body);
 
@@ -1879,7 +1954,8 @@ namespace osui
                          (juce::Component*) &vitalState_,  (juce::Component*) &serumState_,
                          (juce::Component*) &serum2State_, (juce::Component*) &diagTitle_,
                          (juce::Component*) &logDir_,      (juce::Component*) &diagState_,
-                         (juce::Component*) &openLogs_,    (juce::Component*) &saveDiag_ })
+                         (juce::Component*) &openLogs_,    (juce::Component*) &saveDiag_,
+                         (juce::Component*) &setupTabs_ })
             c->setVisible (! on);
 
         for (auto* c : { (juce::Component*) &bundleTitle_, (juce::Component*) &planView_,
@@ -2021,13 +2097,75 @@ namespace osui
             p->setShowInMatrixHandler (fn);
     }
 
+    void ParamPage::setPanelGroups (std::vector<int> groupOfPanel)
+    {
+        group_ = std::move (groupOfPanel);
+
+        if (group_.size() != entries_.size())
+        {
+            // Grouped before the last panel was added - the editor appends the
+            // oscillator's ADVANCED panels and the MORE catch-all after the
+            // overlay has built itself. Showing everything is the safe answer:
+            // a stale partition that hid a panel would be a parameter with no
+            // home and nothing on screen saying so.
+            group_.clear();
+            groupCount_ = 1;
+            activeGroup_ = 0;
+        }
+        else
+        {
+            groupCount_ = 1;
+            for (const int g : group_)
+                groupCount_ = juce::jmax (groupCount_, g + 1);
+
+            activeGroup_ = juce::jlimit (0, groupCount_ - 1, activeGroup_);
+        }
+
+        resized();
+    }
+
+    void ParamPage::setActiveGroup (int group)
+    {
+        const int clamped = juce::jlimit (0, juce::jmax (0, groupCount_ - 1), group);
+        if (clamped == activeGroup_)
+            return;
+
+        activeGroup_ = clamped;
+        resized();
+
+        // The scroll offset was measured against the page that just left the
+        // screen. Keeping it would open every tab part-scrolled for no reason
+        // the user can see.
+        viewport_.setViewPosition (0, 0);
+    }
+
     void ParamPage::resized()
     {
         viewport_.setBounds (getLocalBounds());
 
-        const int n = (int) entries_.size();
+        //  Paging is a filter in front of the grid rather than a second layout.
+        //  Only the active group's panels are visible and only they count
+        //  towards the row heights, so a page of three is one row of three
+        //  whether or not the same component also holds the seven panels behind
+        //  the other tabs.
+        std::vector<ParamPanel*> shown;
+        shown.reserve (entries_.size());
+
+        for (size_t i = 0; i < entries_.size(); ++i)
+        {
+            const bool on = group_.empty() || group_[i] == activeGroup_;
+            entries_[i]->setVisible (on);
+
+            if (on)
+                shown.push_back (entries_[i]);
+        }
+
+        const int n = (int) shown.size();
         if (n == 0)
+        {
+            content_.setSize (juce::jmax (200, viewport_.getMaximumVisibleWidth()), 1);
             return;
+        }
 
         const int gap = osui::metrics::kPanelGap;
         // The visible width rather than the content width: content_ is sized from
@@ -2046,7 +2184,7 @@ namespace osui
         for (int i = 0; i < n; ++i)
         {
             const size_t row = (size_t) (i / cols);
-            rowH[row] = juce::jmax (rowH[row], entries_[(size_t) i]->naturalHeight (cw));
+            rowH[row] = juce::jmax (rowH[row], shown[(size_t) i]->naturalHeight (cw));
         }
 
         int totalH = gap;
@@ -2076,7 +2214,7 @@ namespace osui
                 const int i = row * cols + col;
                 if (i >= n)
                     break;
-                entries_[(size_t) i]->setBounds (gap + col * (cw + gap), y, cw, rowH[(size_t) row]);
+                shown[(size_t) i]->setBounds (gap + col * (cw + gap), y, cw, rowH[(size_t) row]);
             }
             y += rowH[(size_t) row] + gap;
         }
@@ -4677,13 +4815,29 @@ void ErraSynthEditor::buildPages()
         if (! leftover.empty())
         {
             osui::Layout more;
-            more.push_back ({ "MORE", leftover, 0 });
+            //  Explicit columns, unlike every other group here. The auto rule
+            //  (ParamPanel::columnsFor) caps the knob at 36px however wide the
+            //  cell is, so every candidate scores the same and one column wins
+            //  on the tie-break - right for a group sharing a 210px panel with
+            //  two others, wrong for this one, which has a page to itself: one
+            //  column of full-width captions measured 1040px in a 494px page.
+            //
+            //  Four because the set is sixteen controls - twelve of the
+            //  multiband compressor and four filter controls no layout named -
+            //  and 16/4 is the only even split. At the page's full width that
+            //  is a 158px cell, wide enough for "BAND LOWER THRESHOLD".
+            more.push_back ({ "MORE", leftover, 4 });
             settingsPanel_->page().addPanel ("MORE", more, osui::kAccentVoice);
         }
 
         // The editor's sync/drag loops walk pages_; the overlay's page rides
         // along so its knobs keep tracking the engine while it is open.
         pages_.push_back (&settingsPanel_->page());
+
+        // Now that every panel is on the page, the overlay can say which tab
+        // each one sits behind. Before this point the partition would be short
+        // by the panels added above (see ParamPage::setPanelGroups).
+        settingsPanel_->applyPaging();
     }
 
     // ---- the SKIN designer --------------------------------------------------
