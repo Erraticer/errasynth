@@ -129,6 +129,18 @@ namespace osui
         // together.
         std::function<void()> onOpenDesigner;
 
+        // Choosing a skin from the SKIN menu, put on the window that is already
+        // on screen. The name is handed up rather than loaded down here: the
+        // thing a skin change has to be re-applied to is the editor's body and
+        // the LookAndFeel, and neither belongs to this bar.
+        //
+        // Returns an empty string when the window is now wearing it, or the
+        // reason it is not. The reason is returned instead of shown because the
+        // menu is a popup: by the time the load has been attempted the menu is
+        // gone, and a bar that alerted on its own would be reporting on a click
+        // it did not handle.
+        std::function<juce::String (const juce::String&)> onSkinChosen;
+
         // Picks the editor's own size. It is on the bar because it is about the
         // window rather than about the patch, and it is a button rather than a
         // menu entry somewhere deeper because it is the one control a user
@@ -919,6 +931,18 @@ private:
     // split between its two halves and the size of what it does *not* reach.
     void applySkinChange();
 
+    // Choosing a skin while the window is up: load the file, then the same
+    // applySkinChange the designer's every edit goes through.
+    //
+    // Returns "" when the window is wearing it, or the reason it is not. The
+    // reason is a value rather than an alert because this is also reachable
+    // without a user (ERRA_SYNTH_SKIN_SWITCH), and a test that pops a modal
+    // dialog is a test that hangs. Nothing here is a second renderer: the file
+    // goes through the same applyByName a launch does, and the window is fixed
+    // up by the same call the designer makes on every colour - which is what
+    // makes "live" and "started on it" comparable at all.
+    juce::String switchSkin (const juce::String& name);
+
     // ERRA_SYNTH_SKIN_EDIT, applied at the end of the constructor: the
     // machine-reachable form of "the designer changed a slot", which is what
     // makes the designer testable without a mouse (see the .cpp for the shape of
@@ -1091,6 +1115,20 @@ private:
     // someone has to remember.
     std::unique_ptr<osui::MascotWindow> mascot_;
     bool draggingOver_ = false;
+
+    // ERRA_SYNTH_SKIN_SWITCH, held until a later timer tick rather than applied
+    // where it is read. The delay is not politeness: a switch performed during
+    // construction is applied before the first paint and before the host has set
+    // a size, so anything that caches a colour in resized() or while drawing its
+    // first frame would be cached *after* the switch and would look clean. Two
+    // ticks means the window has been laid out and drawn, which is the state a
+    // user changes a skin from. See switchSkin.
+    juce::String pendingSkinSwitch_;
+    int switchSkinCountdown_ = 0;
+    // ERRA_SYNTH_SKIN_PROBE: how many ticks to wait before naming the components
+    // under a point, so the answer is read after the switch's repaint and not
+    // before it. See dumpSkinProbe.
+    int skinProbeCountdown_ = 0;
     // One of osui::kUiScales. The window is kWidth / kHeight times this, and it
     // is read from the settings file before the first setSize so the editor is
     // never briefly the wrong size on a launch.

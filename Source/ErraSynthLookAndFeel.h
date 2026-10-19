@@ -36,6 +36,12 @@ namespace oslaf
     inline const ostheme::ThemeColour kHand         { ostheme::ColorId::hand         };  // "Rotary Hand"
     inline const ostheme::ThemeColour kArcUnselect  { ostheme::ColorId::arcUnselect  };  // "Rotary Arc Unselected"
 
+    // The page behind the module panels. It is an *editor* slot rather than one
+    // of vital's, and the mirror is spelled here because this header cannot
+    // include ui/ErraSynthTheme.h - that one includes this one. Same handle,
+    // same slot: the value cannot drift, only the spelling.
+    inline const ostheme::ThemeColour kPageBg       { ostheme::ColorId::pageBg       };
+
     // ---- module accents ("Widget Primary 1" per section) ----
     inline const ostheme::ThemeColour kOsc     { ostheme::ColorId::accentOsc    };  // Oscillator
     inline const ostheme::ThemeColour kEnv     { ostheme::ColorId::accentEnv    };  // Envelope
@@ -93,13 +99,61 @@ public:
         setColour (juce::TooltipWindow::textColourId,        oslaf::kBodyText);
         setColour (juce::TooltipWindow::outlineColourId,     oslaf::kBody.withAlpha (0.9f));
 
+        // ---- the containers -------------------------------------------------
+        //  Everything above is a widget with a slot of its own. These are
+        //  containers, and `refresh()` simply never named them, so they kept
+        //  LookAndFeel_V4's own scheme and were the one part of the window that
+        //  no skin could reach - at launch or after a change, equally.
+        //
+        //  `backgroundColourId` is what a TabbedComponent fills *behind* the tab
+        //  bar and around the content box. It is **not** the page: the content
+        //  area is filled a second time, on top, out of the colour stored per
+        //  tab (juce_TabbedComponent.cpp:256), which is where the page
+        //  background actually comes from and where the live-update fix for it
+        //  lives (ErraSynthEditor::applySkinChange). Getting these two confused
+        //  costs a build cycle: setting this one alone moved the total on a
+        //  NeuLight -> stock switch from 33 527 px to 29 652 px and stopped,
+        //  because the remaining gutters were being painted by the other fill.
+        setColour (juce::TabbedComponent::backgroundColourId, oslaf::kPageBg);
+        setColour (juce::TabbedComponent::outlineColourId,    juce::Colours::transparentBlack);
+
+        // Same omission, same class of failure: a ScrollBar is drawn entirely by
+        // the scheme, so under a skin that has a scrollbar on screen it was
+        // wearing the other one. Both of these are read through findColour, so
+        // setting them here is enough for the next paint to use them.
+        setColour (juce::ScrollBar::backgroundColourId,      juce::Colours::transparentBlack);
+        setColour (juce::ScrollBar::thumbColourId,           oslaf::kBody.withAlpha (0.55f));
+
+        // The window's own backdrop: what the standalone fills around the editor
+        // and what any juce::DocumentWindow fills before its content exists.
+        setColour (juce::ResizableWindow::backgroundColourId, oslaf::kBackground);
+
         // A raised button on a light card has to *be* the card's colour, or the
         // lighting reads as a dark brick lying on a surface rather than as the
         // surface rising. Only neu takes this over: flat has always used V4's
         // own button scheme, and changing that would move the stock look.
+        //
+        // Written as a choice and not as `if (neu) { setColour (...) }`, which
+        // is what it was. A gate that only writes on the way in never writes on
+        // the way out, so every TextButton kept the last skin's surface after a
+        // switch away from neu - visibly a light pill on a dark page, and the
+        // only one of these that could not heal itself: the text colours and the
+        // ComboBox outline above are re-set unconditionally first, so leaving
+        // neu restores them, while `buttonColourId` had no flat-side value at
+        // all. Measured on NeuLight -> stock: 21 828 px on MODULES and 18 832 on
+        // PRESETS, all of it LOAD .WASM / REFRESH.
+        //
+        // The flat side reads the colour scheme rather than repeating a number,
+        // because V4's constructor is where these come from in the first place
+        // (juce_LookAndFeel_V4.cpp:1345) - a literal here would be a second copy
+        // of a table that already exists, and the first one to drift.
+        setColour (juce::TextButton::buttonColourId,
+                   ostheme::style().neu
+                       ? juce::Colour (oslaf::kWidgetBg)
+                       : getCurrentColourScheme().getUIColour (ColourScheme::widgetBackground));
+
         if (ostheme::style().neu)
         {
-            setColour (juce::TextButton::buttonColourId,     oslaf::kWidgetBg);
             setColour (juce::TextButton::textColourOffId,    oslaf::kBodyText);
             setColour (juce::TextButton::textColourOnId,     oslaf::kBodyText);
             setColour (juce::ComboBox::outlineColourId,      juce::Colours::transparentBlack);

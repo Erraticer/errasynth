@@ -602,8 +602,16 @@ namespace osui
         // they do, and the field is what they act on.
         for (auto* b : { &prev_, &next_ })
         {
-            b->setColour (juce::TextButton::textColourOffId,
-                          osui::kHeadingText.withAlpha (0.85f));
+            //  skinColour, not setColour: these two draw a chevron in their text
+            //  colour and nothing else, so a frozen one is a frozen arrow. It was
+            //  a raw setColour until the live path was measured - everything else
+            //  on this bar already went through skinColour or through
+            //  applyButtonFaces, which is why the two arrows were the only pixels
+            //  left over on OSC, SAMPLE and FX: 100 px, both ends of the preset
+            //  field, at #394251 (the old skin's heading text) where the new one
+            //  wants #c7c8c8.
+            ostheme::skinColour (*b, juce::TextButton::textColourOffId,
+                                 osui::kHeadingText, 0.85f);
             addAndMakeVisible (*b);
         }
         prev_.onClick = [this] { stepPreset (-1); };
@@ -1183,10 +1191,9 @@ namespace osui
         // and there is 60px to print it in, so any name long enough to be worth
         // reading is a name that would run out of its own button - and a clipped
         // word is worse than no word. What the button is *for* is the part that
-        // has to fit; which skin is in force is answered by the window itself the
-        // moment you reopen it, and is in the tooltip in the meantime.
+        // has to fit; which skin is in force is answered by the window itself.
         skin_.setButtonText ("SKIN");
-        skin_.setTooltip ("Skin: " + name + "   (changing it takes effect when you reopen this window)");
+        skin_.setTooltip ("Skin: " + name + "   (click to change it)");
     }
 
     // ---- the SKIN menu's two non-skin entries -------------------------------
@@ -1249,22 +1256,26 @@ namespace osui
                 return;
 
             const auto chosen = list[(std::size_t) (choice - 1)];
-            osui::UiSettings::get().setThemeName (chosen);
-            safe->updateSkinButton();
 
-            // The one thing this cannot do is show you the skin. It is read as
-            // the window is built, and saying so is better than repainting what
-            // happens to be on screen and leaving the rest of the window - the
-            // bar, the LookAndFeel, every cell that cached a colour - wearing the
-            // old one.
-            const juce::String message =
-                ostheme::canonicalSkinName (chosen) == ostheme::kStockSkinName
-                    ? juce::String ("The stock look is selected. Reopen this window to see it.")
-                    : juce::String ("Reopen this window to see it.");
+            // Loaded and applied to the window that is up, not written down for
+            // the next launch. The bar cannot do this itself - what has to be
+            // put right is the editor's body and the LookAndFeel - so it asks,
+            // and gets back either "" or the reason it did not happen.
+            //
+            // A failure is the only thing that speaks here. The window itself is
+            // the confirmation that a switch worked: every pixel of it moved.
+            // Popping "skin applied" over a window that has just repainted would
+            // be a dialog about something the user is already looking at.
+            const auto problem = safe->onSkinChosen != nullptr
+                                    ? safe->onSkinChosen (chosen)
+                                    : juce::String ("no handler for skin changes");
 
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+            if (problem.isEmpty())
+                return;
+
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
                                                     "Skin: " + chosen,
-                                                    message, "OK",
+                                                    problem, "OK",
                                                     safe.getComponent());
         });
     }
@@ -2096,7 +2107,14 @@ namespace osui
         {
             auto* l = columnHeaders_.add (new juce::Label (juce::String(), columns[i]));
             l->setFont (osui::labelFont (9.0f));
-            l->setColour (juce::Label::textColourId, osui::kOffText);
+            //  Recorded, not just set. This row is eight labels whose only colour
+            //  is their text, so a frozen one is eight frozen words - and they
+            //  were: 1 846 px on MATRIX after a NeuLight -> stock switch, spread
+            //  over 68 fragments along one line of 9pt text, the old skin's
+            //  kOffText still under the new skin's glyphs. It read as a subpixel
+            //  shift until the fragments were counted, because a wrong grey at
+            //  9pt is a wrong grey everywhere in the word at once.
+            ostheme::skinColour (*l, juce::Label::textColourId, osui::kOffText);
             l->setJustificationType (juce::Justification::centredLeft);
             l->setMinimumHorizontalScale (0.6f);
             addAndMakeVisible (l);
@@ -4111,6 +4129,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     bar_.onReport = [this] { openReport(); };
     bar_.onSetup = [this] { openSettings(); };
     bar_.onOpenDesigner = [this] { openSkinDesigner(); };
+    bar_.onSkinChosen   = [this] (const juce::String& n) { return switchSkin (n); };
     bar_.onScale = [this] (float s) { setUiScale (s); };
 
     // The report is a child of this editor and is added invisible, so it costs
@@ -4275,6 +4294,29 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // skin a launch wears is fixed before the first widget is built, because a
     // later change cannot reach every cached colour (measured: 90.14%).
     applySkinOverridesFromEnvironment();
+
+    // ERRA_SYNTH_SKIN_SWITCH=<name>: a skin change with no menu and no mouse -
+    // the same `switchSkin` the SKIN menu calls, performed on a later timer tick
+    // rather than here. Both halves of that matter:
+    //
+    //  - Same entry point, for the reason ERRA_SYNTH_SKIN_EDIT is the
+    //    designer's onChanged verbatim: a test that takes a different path tests
+    //    a different thing.
+    //  - Later, because at this point in the launch the window has no size and
+    //    has never been painted. A colour cached by resized() or by the first
+    //    paint would be read *after* a switch made here, so the flag would
+    //    report a clean window whatever the truth was. A user changes a skin
+    //    from a window that is laid out and on screen; so does this.
+    //
+    // Its purpose is the comparison it makes possible: launch A starts on that
+    // skin (ERRA_SYNTH_SKIN), launch B starts on a different one and switches to
+    // it here. The difference between the two pictures is exactly the list of
+    // everything a live switch does not reach.
+    if (const char* want = std::getenv ("ERRA_SYNTH_SKIN_SWITCH"))
+    {
+        pendingSkinSwitch_ = juce::String (want);
+        switchSkinCountdown_ = 6;   // 200 ms at the 30 Hz below
+    }
 
     // ERRA_SYNTH_SKIN_DESIGNER=1 lands with the designer open, the same way
     // ERRA_SYNTH_SETUP opens the setup overlay - both are overlays, and an
@@ -4722,6 +4764,14 @@ void ErraSynthEditor::buildPages()
     //  addTab() is what hands a page to the bar, so this is also where the bar
     //  takes ownership of it (the `true`); nothing else may touch these
     //  pointers after this point.
+    //
+    //  `osui::kPageBg` here is read *once*. juce::TabbedComponent keeps the
+    //  colour per tab and paints it over the whole content area
+    //  (juce_TabbedComponent.cpp:256), so this argument is the page background
+    //  and it is a snapshot - `applySkinChange` has to write it again on every
+    //  skin, which it does. Anything added here that is not a page should still
+    //  pass a colour that the live update loop covers, or it will carry the
+    //  launch skin forever.
     {
         auto place = [this] (const char* name, juce::Component* page)
         {
@@ -4778,8 +4828,84 @@ void ErraSynthEditor::buildPages()
     body_.sendLookAndFeelChange();
 }
 
+// ERRA_SYNTH_SKIN_PROBE="x,y" - which components are at that point, after a
+// live switch. A pixel that kept the old skin's colour is a component that
+// either was not repainted or painted a colour it captured earlier, and those
+// two are told apart by knowing *what is there*: the point is editor-local, so
+// it is the same pair of numbers a crop of the screenshot gives.
+//
+// Each line is depth, class-or-name, bounds in screen space, and opaque. Opaque
+// matters: an opaque child is the one thing that can keep a region from ever
+// being painted by its parent.
+static void dumpSkinProbe (juce::Component& root, juce::Point<int> local)
+{
+    const auto screen = root.localPointToGlobal (local);
+    juce::String out;
+    out << "skinprobe " << local.x << "," << local.y
+        << "  screen " << screen.x << "," << screen.y
+        << "  root " << root.getScreenBounds().toString() << "\n";
+
+    // Every visible child down to a fixed depth, with a * on the ones whose
+    // screen rectangle contains the point. The whole level rather than only the
+    // chain, because the useful fact is often which component is *not* there:
+    // a region that keeps the old skin is a region somebody else paints.
+    std::function<void (juce::Component&, int)> walk = [&] (juce::Component& c, int depth)
+    {
+        if (depth > 3)
+            return;
+
+        for (auto* child : c.getChildren())
+        {
+            if (! child->isVisible())
+                continue;
+
+            const auto b = child->getScreenBounds();
+            // The C++ type, mangled. Names are mostly unset on this tree, and
+            // the mangled form still carries the class name in plain letters -
+            // which is the one thing needed to go and read the paint that owns
+            // a region.
+            out << juce::String::repeatedString ("  ", depth)
+                << juce::String (typeid (*child).name())
+                << (child->getName().isNotEmpty() ? " '" + child->getName() + "'" : juce::String())
+                << "  local " << child->getBounds().toString()
+                << "  screen " << b.toString()
+                << (child->isOpaque() ? "  opaque" : "")
+                << (b.contains (screen) ? "  *" : "")
+                << "\n";
+
+            walk (*child, depth + 1);
+        }
+    };
+
+    walk (root, 0);
+    osui::moddrag::trace (out.trimEnd());
+}
+
 void ErraSynthEditor::timerCallback()
 {
+    // ERRA_SYNTH_SKIN_SWITCH. Counted down rather than fired on the first tick:
+    // one tick can still land before the host has set a size, and the point of
+    // the flag is a window that is laid out and already drawn (see the ctor).
+    if (pendingSkinSwitch_.isNotEmpty() && --switchSkinCountdown_ <= 0)
+    {
+        const auto name = pendingSkinSwitch_;
+        pendingSkinSwitch_.clear();
+        switchSkin (name);
+
+        // The probe reads the tree *after* the repaint the switch asked for, so
+        // it is scheduled rather than run here (see dumpSkinProbe).
+        if (juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_SKIN_PROBE", {}).isNotEmpty())
+            skinProbeCountdown_ = 15;
+    }
+
+    if (skinProbeCountdown_ > 0 && --skinProbeCountdown_ == 0)
+    {
+        auto spec = juce::StringArray::fromTokens (
+            juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_SKIN_PROBE", {}), ",", "");
+        if (spec.size() >= 2)
+            dumpSkinProbe (body_, { spec[0].getIntValue(), spec[1].getIntValue() });
+    }
+
     for (auto* p : pages_)
         p->syncFromEngine();
 
@@ -5316,11 +5442,114 @@ void ErraSynthEditor::closeSkinDesigner()
 // Order follows from (1): the LAF is rewritten first so anything that reads it
 // later gets the new values; the tree walk follows; the repaint asks for the
 // frame.
+// Choosing a skin from the SKIN menu, on the window that is already up.
+//
+// Two steps and the order is the whole of it: the file replaces the table, then
+// the window is put right by `applySkinChange` - the same call every designer
+// edit goes through. What this deliberately is *not* is a second way to render
+// a skin. The file is read by the same `applyByName` a launch uses, so "the
+// skin you picked" and "the skin this window started on" have one reader, one
+// table and one applier between them; the C5 judgement ("the same table,
+// reached the other way, has to render the same") is what says they agree,
+// rather than the argument that they should.
+//
+// Failure is undone, not reported against a broken window. `applyByName`
+// validates a file before it touches anything, so the four ordinary failures
+// (missing, not JSON, not an erratheme, written for a newer version) leave the
+// table exactly as it was. But a file that parses and then names nothing usable
+// would leave the window on the stock table while the settings file still asked
+// for the skin that used to be there. Reading the previous name again is one
+// call and puts the two back in agreement - and the tree is walked either way,
+// because a partial load has already moved colours by then.
+juce::String ErraSynthEditor::switchSkin (const juce::String& name)
+{
+    const auto& skinsDir = ErraSynthAudioProcessor::erraSynthSkinsDir();
+    const auto previous = osui::UiSettings::get().themeName();
+
+    const auto r = ostheme::applyByName (name, skinsDir);
+
+    if (! r.ok)
+    {
+        const auto back = ostheme::applyByName (previous, skinsDir);
+        applySkinChange();
+
+        auto problem = r.detail;
+        if (! back.ok)
+            problem << "  (and \"" << previous << "\" could not be reloaded either: "
+                    << back.detail << ")";
+
+        osui::moddrag::trace ("skinswitch  refused \"" + name + "\"  " + problem
+                              + "  wearing=\"" + ostheme::loadedName() + "\"");
+        return problem;
+    }
+
+    // Written down only after the load succeeded, so a settings file never names
+    // a skin this build refused. Canonical, because the menu's list already is:
+    // the stock table must not become a file name nothing can load.
+    osui::UiSettings::get().setThemeName (ostheme::canonicalSkinName (name));
+    bar_.updateSkinButton();
+
+    applySkinChange();
+    return {};
+}
+
 void ErraSynthEditor::applySkinChange()
 {
     laf_.refresh();
+
+    // The one paint in the window that a table write cannot reach.
+    //
+    // `TabbedComponent::paint` fills the content area twice (juce_TabbedComponent.cpp:249
+    // then :256): first with `findColour (backgroundColourId)`, which follows the
+    // LookAndFeel and is therefore live, and *then* - clipped to the content, so
+    // on top - with `tabs->getTabBackgroundColour (current)`. That second colour
+    // is a plain `juce::Colour` stored per tab, and it was handed over as
+    // `addTab (name, osui::kPageBg, page, true)` below: a handle read once, at
+    // construction, against whatever table the launch had loaded.
+    //
+    // So the page background was the single value in the window that could not
+    // change after startup, and the only place it shows is where the widgets are
+    // not - the 9px margin left of the train, the gutters between four columns of
+    // panels, and the hairlines above and below them. Measured on NeuLight ->
+    // stock: 29 652 px of the old page left on screen, every one of them a gap
+    // between things. That it was a *stored value* rather than a missed repaint
+    // is what `ERRA_SYNTH_SKIN_EDIT=pageBg=#ff00ff` proved - the margins did not
+    // turn magenta while the welcome strip, which reads the slot at paint time,
+    // did.
+    for (int i = 0; i < tabs_.getNumTabs(); ++i)
+        tabs_.setTabBackgroundColour (i, juce::Colour (osui::kPageBg));
+
     const int reached = ostheme::refreshSkinTree (body_);
+
+    // Three repaints, and each has a measured reason to be here.
+    //
+    // `body_` is the tree every widget lives in, and it is what the designer's
+    // edits have always repainted. But it is not the whole window: the editor
+    // paints `kBackground` behind it, and the slivers of that background which
+    // are not covered - the margin beside the current page, the seams between
+    // the page's panels - belong to the *editor*, not to the body. Repainting
+    // only the body left them at the previous skin: on a live switch from
+    // NeuLight to the stock look those slivers were 30 000 px of the old
+    // background, and they are what made a complete switch look like a
+    // rendering artifact.
+    //
+    // The top-level is the host's window in a DAW and our own in the standalone,
+    // and `Component::repaint` on it is the one call that cannot be narrowed by
+    // anything above us; it costs one invalidated rectangle.
     body_.repaint();
+    repaint();
+
+    if (auto* top = getTopLevelComponent())
+        if (top != this)
+            top->repaint();
+
+    // The mascot is a top-level window of its own (MascotWindow), so it is not
+    // under body_ and the walk above cannot reach it - and it is on screen at
+    // the same time as this one, which is exactly when a stale skin is
+    // conspicuous. It reads the table at paint time (`kWidgetBg` and friends are
+    // handles, not copies), so a repaint is all it needs.
+    if (mascot_ != nullptr)
+        mascot_->repaint();
 
     // Which skin the window ended up wearing, after the change rather than
     // before it - the bootstrap's own `skin "..."` line reports the startup

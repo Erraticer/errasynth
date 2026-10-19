@@ -2089,8 +2089,14 @@ namespace osui
     {
         b.setClickingTogglesState (false);
         b.setWantsKeyboardFocus (false);
-        b.setColour (juce::TextButton::buttonColourId,  on ? kHeadingBg : kWidgetBg.withAlpha (0.9f));
-        b.setColour (juce::TextButton::textColourOffId, on ? kHeadingText : kOffText);
+        //  The same pair RecordingPage::dress had, and the same failure: raw
+        //  setColour leaves no record, so the row keeps the skin it was dressed
+        //  under. Fixed here before it was measured on ROLL because the code is
+        //  the same code - see RecordingPage.h for the numbers from REC.
+        ostheme::skinColour (b, juce::TextButton::buttonColourId,
+                             on ? kHeadingBg : kWidgetBg, on ? -1.0f : 0.9f);
+        ostheme::skinColour (b, juce::TextButton::textColourOffId,
+                             on ? kHeadingText : kOffText);
     }
 
     // ---- the toolbar dropdown ------------------------------------------------

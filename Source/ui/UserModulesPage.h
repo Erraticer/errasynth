@@ -1148,7 +1148,15 @@ namespace osui
                     auto caption = std::make_unique<juce::Label>();
                     caption->setText (juce::String (p.label.empty() ? p.address : p.label), juce::dontSendNotification);
                     caption->setFont (osui::labelFont (9.5f));
-                    caption->setColour (juce::Label::textColourId, osui::kBodyText.withAlpha (0.8f));
+                    //  Recorded, not set. This card is rebuilt whenever the user
+                    //  picks a module, and a raw setColour freezes the caption at
+                    //  the skin that was loaded when the card was built - which
+                    //  is why the whole knob row went dim on a live NeuLight ->
+                    //  stock switch (2 402 px on MODULES, every one of them a
+                    //  caption glyph under a knob that had already re-coloured
+                    //  correctly).
+                    ostheme::skinColour (*caption, juce::Label::textColourId,
+                                         osui::kBodyText, 0.8f);
                     caption->setJustificationType (juce::Justification::centred);
                     addAndMakeVisible (*caption);
                     captions_.push_back (std::move (caption));

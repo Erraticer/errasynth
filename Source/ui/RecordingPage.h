@@ -630,8 +630,18 @@ namespace osui
         {
             b.setClickingTogglesState (false);
             b.setWantsKeyboardFocus (false);
-            b.setColour (juce::TextButton::buttonColourId,  on ? kHeadingBg : kWidgetBg.withAlpha (0.9f));
-            b.setColour (juce::TextButton::textColourOffId, on ? kHeadingText : kOffText);
+            //  Through skinColour, not setColour. `dress` runs from the
+            //  constructor and again whenever the state it shows changes, and a
+            //  raw setColour leaves no record of which slot the value came from -
+            //  so a live skin change walked straight past these and the row kept
+            //  the skin it was dressed under. Measured on NeuLight -> stock:
+            //  REC and TO SAMPLE stayed #e8ecf4@90% over a dark page, which is
+            //  the old skin's kWidgetBg and the only two buttons on the row that
+            //  `dress` touches from their own state callbacks.
+            ostheme::skinColour (b, juce::TextButton::buttonColourId,
+                                 on ? kHeadingBg : kWidgetBg, on ? -1.0f : 0.9f);
+            ostheme::skinColour (b, juce::TextButton::textColourOffId,
+                                 on ? kHeadingText : kOffText);
         }
 
         ErraSynthAudioProcessor& proc_;

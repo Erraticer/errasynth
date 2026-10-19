@@ -434,6 +434,14 @@ namespace osui
         search_.setColour (juce::TextEditor::backgroundColourId, kFieldBg);
         search_.setColour (juce::TextEditor::outlineColourId,    kBorder);
         search_.setColour (juce::TextEditor::textColourId,       kBodyText);
+        //  The placeholder colour is not a colour *property* - it is an argument
+        //  to setTextToShowWhenEmpty, taken by value - so skinColour has no key
+        //  to record it under and the tree walk cannot put it back. Same
+        //  reasoning as the setFont next to it, and the same fix: say it again.
+        //  Without this the word "search" kept the previous skin's kOffText
+        //  (266 px on a NeuLight -> stock switch, and the only thing left on the
+        //  page).
+        search_.setTextToShowWhenEmpty ("search", (juce::Colour) kOffText);
         status_.setColour (juce::Label::textColourId,            kOffText);
         status_.setFont (labelFont (metrics::kFontTitle));
         repaint();

@@ -696,15 +696,26 @@ namespace ostheme
     // next to the setColour calls it is counting.
     inline int refreshSkinTree (juce::Component& c)
     {
-        int reached = reapplySkinColours (c);
+        // Children first, then this node. The order is not cosmetic: a
+        // SkinAware component is allowed to recompute colours *onto its own
+        // children* - PresetBar::refreshSkinColours calls updateMascotButton,
+        // which paints the mascot lamp from a runtime flag - and a child's
+        // recorded slot would overwrite exactly that if the walk had already
+        // been through it. Measured on the MASCOT label: slots-first left it
+        // drawn in kHeadingText while the window was off, which reads as the
+        // lamp being lit when it is not (538 px of the OSC page, and the whole
+        // of the difference between a launch on Classic and a live switch to
+        // it that was not a shape change).
+        int reached = 0;
+        for (auto* child : c.getChildren())
+            reached += refreshSkinTree (*child);
+
+        reached += reapplySkinColours (c);
         if (auto* aware = dynamic_cast<SkinAware*> (&c))
         {
             aware->refreshSkinColours();
             ++reached;              // asked to recompute rather than given a slot
         }
-
-        for (auto* child : c.getChildren())
-            reached += refreshSkinTree (*child);
 
         return reached;
     }

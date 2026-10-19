@@ -138,7 +138,14 @@ namespace osui
                     row.label = new juce::Label();
                     row.label->setText (row.title, juce::dontSendNotification);
                     row.label->setFont (osui::labelFont (10.0f));
-                    row.label->setColour (juce::Label::textColourId, accent.base.withAlpha (0.88f));
+                    //  Recorded, not set: the group heading wears the section's
+                    //  accent, and a raw setColour froze it at the launch skin's
+                    //  accent - so on SAMPLE the three headings stayed teal under
+                    //  a skin whose accent is blue (847 px on a NeuLight -> stock
+                    //  switch). The slot is per group rather than per panel, so
+                    //  each label records its own.
+                    ostheme::skinColour (*row.label, juce::Label::textColourId,
+                                         accent.base, 0.88f);
                     row.label->setJustificationType (juce::Justification::centredLeft);
                     row.label->setInterceptsMouseClicks (false, false);
                     addAndMakeVisible (*row.label);
