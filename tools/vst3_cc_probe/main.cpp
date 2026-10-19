@@ -288,9 +288,69 @@ int main (int argc, char** argv)
     render (20, nullptr);
     const double f2 = measureF0 (rec, sr);
 
+    // Same again, but the way a *host* actually drives it: a pitch-wheel MIDI
+    // message in the buffer. JUCE's VST3 host turns that into a parameter write
+    // through the mapping it stored by calling getMidiControllerAssignment - so
+    // this is the one scenario that fails when the mapping is missing, which is
+    // exactly the failure being chased.
+    rec.clear();
+    bend->setValueNotifyingHost (0.5f);
+    render (20, nullptr);
+
+    juce::MidiBuffer wheel;
+    wheel.addEvent (juce::MidiMessage::pitchWheel (1, 16383), 0);
+    rec.clear();
+    render (60, &wheel);
+    const double f3 = measureF0 (rec, sr);
+
+    juce::MidiBuffer wheelCentre;
+    wheelCentre.addEvent (juce::MidiMessage::pitchWheel (1, 8192), 0);
+    rec.clear();
+    render (20, &wheelCentre);
+    const double f4 = measureF0 (rec, sr);
+
+    const double wheelUp   = cents (f0, f3);
+    const double wheelBack = cents (f0, f4);
+
+    std::printf ("midi wheel in buffer: f0 %.2f Hz -> %.2f Hz (%+.1f cents) -> %.2f Hz (%+.1f)\n",
+                 f0, f3, wheelUp, f4, wheelBack);
+
+    const bool wheelOk = f0 > 1.0 && f3 > 1.0 && std::abs (wheelUp - 200.0) < 60.0
+                                                       && std::abs (wheelBack) < 30.0;
+
+    std::printf ("midi-wheel verdict: %s\n", wheelOk ? "PASS" : "FAIL");
+
     juce::MidiBuffer noteOff;
     noteOff.addEvent (juce::MidiMessage::noteOff (1, 48), 0);
     render (1, &noteOff);
+
+    // MPE member channel. Live's piano-roll MPE edits never use channel 1: each
+    // note gets its own member channel, so the bend arrives as channel 3..16.
+    // A mapping that only answers for channel 1 looks perfect until this test.
+    juce::MidiBuffer noteOn3;
+    noteOn3.addEvent (juce::MidiMessage::noteOn (3, 48, (juce::uint8) 100), 0);
+    rec.clear();
+    render (30, &noteOn3);
+    const double g0 = measureF0 (rec, sr);
+
+    juce::MidiBuffer wheel3;
+    wheel3.addEvent (juce::MidiMessage::pitchWheel (3, 16383), 0);
+    rec.clear();
+    render (60, &wheel3);
+    const double g1 = measureF0 (rec, sr);
+
+    const double memberUp = cents (g0, g1);
+
+    std::printf ("channel 3 (MPE member) bend: f0 %.2f Hz -> %.2f Hz (%+.1f cents)\n",
+                 g0, g1, memberUp);
+
+    const bool memberOk = g0 > 1.0 && g1 > 1.0 && memberUp > 75.0;
+
+    std::printf ("member-channel verdict: %s\n", memberOk ? "PASS" : "FAIL");
+
+    juce::MidiBuffer noteOff3;
+    noteOff3.addEvent (juce::MidiMessage::noteOff (3, 48), 0);
+    render (1, &noteOff3);
 
     const double up = cents (f0, f1);
     const double back = cents (f0, f2);
@@ -301,7 +361,7 @@ int main (int argc, char** argv)
     const bool bendOk = f0 > 1.0 && f1 > 1.0 && std::abs (up - 200.0) < 60.0 && std::abs (back) < 30.0;
 
     std::printf ("bend verdict: %s\n", bendOk ? "PASS" : "FAIL");
-    std::printf ("verdict: %s\n", (paramsOk && bendOk) ? "PASS" : "FAIL");
+    std::printf ("verdict: %s\n", (paramsOk && bendOk && wheelOk && memberOk) ? "PASS" : "FAIL");
 
-    return (paramsOk && bendOk) ? 0 : 5;
+    return (paramsOk && bendOk && wheelOk && memberOk) ? 0 : 5;
 }
