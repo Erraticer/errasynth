@@ -915,6 +915,56 @@ namespace osui
             juce::Image picture_;   // invalid while there is no artwork
         };
 
+        // ---- a picture placed by a canvas --------------------------------------
+        //
+        //  The artwork slot is one fixed rectangle on the right of every card.
+        //  A module that ships a `<name>.ui.json` gives that up (the slot would
+        //  land underneath whatever the sidecar put at 0.67..1.00), so the face
+        //  has to come back as something the layout can position: that is this.
+        //
+        //  Drawn cover, like the slot, so a logo keeps its proportions at any
+        //  card width instead of stretching with the rectangle.  Clipped to a
+        //  small radius of its own rather than the card's, because a picture
+        //  sitting in the middle of a card has no corner of the card to match.
+        //
+        //  Deliberately inert: a canvas image is decoration, and anything that
+        //  swallowed a click here would eat a modulator drag aimed at a dial
+        //  underneath it.  Cards put it behind the dials for the same reason.
+        class CanvasImage : public juce::Component
+        {
+        public:
+            CanvasImage()
+            {
+                setInterceptsMouseClicks (false, false);
+            }
+
+            void setImage (juce::Image image)
+            {
+                image_ = std::move (image);
+                repaint();
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                if (! image_.isValid())
+                    return;
+
+                const auto r = getLocalBounds().toFloat();
+                if (r.getWidth() < 2.0f || r.getHeight() < 2.0f)
+                    return;
+
+                juce::Path clip;
+                clip.addRoundedRectangle (r, 4.0f);
+
+                juce::Graphics::ScopedSaveState save (g);
+                g.reduceClipRegion (clip);
+                ArtSlot::drawCover (g, image_, r);
+            }
+
+        private:
+            juce::Image image_;
+        };
+
         // ---- one loaded module -------------------------------------------------
         class ModuleCard : public juce::Component
         {
@@ -1244,13 +1294,33 @@ namespace osui
                 // Vertically too: a one-row module sits in the middle of the two
                 // rows' worth of height the card keeps for its picture, rather
                 // than at the top with a hole underneath it.
-                const int gridY   = area.getY() + (cardRows() - gridRows()) * kCellH / 2;
+                //
+                // A canvas overrides that two-row floor, so the fallback cell
+                // this centres has to be measured against the height the card
+                // actually has - otherwise a rows:1 canvas that declares only
+                // some of its dials pushes the rest below the card's bottom
+                // edge, where they are clipped and look like missing dials.
+                // spare is floored at zero for the opposite case (rows fewer
+                // than the dial count needs): a fallback cell may then sit
+                // partly outside, but centring cannot push it further out.
+                const int spare = juce::jmax (0, (canvasActive_ ? canvasRows_ : cardRows()) - gridRows());
+                const int gridY   = area.getY() + spare * kCellH / 2;
 
                 // A module with a `<name>.ui.json` places its own dials.  The
                 // grid above is what everything without one uses, and it is
                 // unchanged to the pixel.
                 if (canvasActive_)
+                {
                     rebuildCanvasCells (area);
+
+                    //  Pictures take their rectangles from the same conversion
+                    //  the dials use, so a logo declared at 0.67..1.00 lines up
+                    //  with a dial declared at the same fractions.
+                    const auto count = juce::jmin (canvasImages_.size(),
+                                                   canvasImageRects_.size());
+                    for (size_t i = 0; i < count; ++i)
+                        canvasImages_[i]->setBounds (canvasRectOf (area, canvasImageRects_[i]));
+                }
 
                 for (int c = 0; c < cells; ++c)
                 {
@@ -1531,6 +1601,9 @@ namespace osui
                         if (! canvasCells_[c].isEmpty())
                             line += "  c" + juce::String ((int) c) + " "
                                       + canvasCells_[c].toString();
+                    for (size_t i = 0; i < canvasImages_.size(); ++i)
+                        line += "  img" + juce::String ((int) i) + " "
+                                  + canvasImages_[i]->getBounds().toString();
                     moddrag::trace (line);
                 }
             }
@@ -1664,10 +1737,67 @@ namespace osui
                     if (! itemVar.isObject())
                         continue;
 
+                    const auto rectVar = itemVar.getProperty ("rect", juce::var());
+                    if (! rectVar.isArray() || rectVar.size() < 4)
+                    {
+                        moddrag::trace ("canvas      " + file.getFileName()
+                                            + " item without a usable rect");
+                        continue;
+                    }
+
+                    const juce::Rectangle<float> frac { (float) (double) rectVar[0],
+                                                        (float) (double) rectVar[1],
+                                                        (float) (double) rectVar[2],
+                                                        (float) (double) rectVar[3] };
+
+                    //  `image` is answered before `param`: the two keys mean
+                    //  different things and an item carrying both is a mistake
+                    //  the picture wins, because a dial with no cell is a dial
+                    //  drawn somewhere the author did not ask for.
+                    if (itemVar.hasProperty ("image"))
+                    {
+                        const juce::String src =
+                            itemVar.getProperty ("image", juce::var()).toString().trim();
+
+                        //  Empty string = the same file the slot would have
+                        //  used, so re-adding a face to a canvas is one line
+                        //  and no path to get wrong.  Anything else is read
+                        //  relative to the module's own folder, which is where
+                        //  the .wasm, the .json and the .png already live.
+                        const juce::File moduleFile (juce::String (host_.sourcePath()));
+                        const juce::File imgFile =
+                            src.isEmpty() ? moduleFile.withFileExtension ("png")
+                                          : (juce::File::isAbsolutePath (src)
+                                                 ? juce::File (src)
+                                                 : moduleFile.getParentDirectory().getChildFile (src));
+
+                        if (! imgFile.existsAsFile())
+                        {
+                            moddrag::trace ("canvas      " + file.getFileName()
+                                                + " no such image: " + src);
+                            continue;
+                        }
+
+                        auto picture = juce::ImageFileFormat::loadFrom (imgFile);
+                        if (! picture.isValid())
+                        {
+                            moddrag::trace ("canvas      " + file.getFileName()
+                                                + " image not decodable: " + src);
+                            continue;
+                        }
+
+                        auto* image = canvasImages_.emplace_back (std::make_unique<CanvasImage>()).get();
+                        image->setImage (picture);
+                        addChildComponent (*image);
+                        image->setVisible (true);
+
+                        canvasImageRects_.push_back (frac);
+                        continue;
+                    }
+
                     const juce::String want =
                         itemVar.getProperty ("param", juce::var()).toString().trim();
-                    const auto rectVar = itemVar.getProperty ("rect", juce::var());
-                    if (want.isEmpty() || ! rectVar.isArray() || rectVar.size() < 4)
+                    if (want.isEmpty())
                         continue;
 
                     const int c = cellForParam (want);
@@ -1683,12 +1813,17 @@ namespace osui
 
                     CanvasItem it;
                     it.cell = c;
-                    it.rect = { (float) (double) rectVar[0], (float) (double) rectVar[1],
-                                (float) (double) rectVar[2], (float) (double) rectVar[3] };
+                    it.rect = frac;
                     canvasItems_.push_back (it);
                 }
 
-                if (canvasItems_.empty())
+                //  Later items sit on top of earlier ones.  toBack() reverses on
+                //  its own (the newest call wins the bottom), so the walk runs
+                //  backwards to leave the declaration order intact.
+                for (auto it = canvasImages_.rbegin(); it != canvasImages_.rend(); ++it)
+                    (*it)->toBack();
+
+                if (canvasItems_.empty() && canvasImageRects_.empty())
                     return;
 
                 canvasActive_ = true;
@@ -1734,8 +1869,25 @@ namespace osui
             }
 
             //  Fractions become pixels here, and only here: `area` is the card's
-            //  content rect and it does not exist until resized() runs, so the
-            //  conversion cannot happen at load time.
+            // content rect and it does not exist until resized() runs, so the
+            // conversion cannot happen at load time.
+            juce::Rectangle<int> canvasRectOf (juce::Rectangle<int> area,
+                                               juce::Rectangle<float> frac) const
+            {
+                const auto r = juce::Rectangle<int> (
+                    area.getX() + juce::roundToInt (frac.getX() * (float) area.getWidth()),
+                    area.getY() + juce::roundToInt (frac.getY() * (float) area.getHeight()),
+                    juce::roundToInt (frac.getWidth()  * (float) area.getWidth()),
+                    juce::roundToInt (frac.getHeight() * (float) area.getHeight()));
+
+                //  A rect that runs off the card is clamped rather than
+                //  rejected: half a dial is still a dial the author can grab,
+                //  and the alternative - a layout that loads on one window size
+                //  and not another - is the failure mode this format exists to
+                //  avoid.
+                return r.constrainedWithin (area);
+            }
+
             void rebuildCanvasCells (juce::Rectangle<int> area)
             {
                 canvasCells_.assign (cellParams_.size(), {});
@@ -1753,14 +1905,10 @@ namespace osui
                     if (it.cell < 0 || (size_t) it.cell >= canvasCells_.size())
                         continue;
 
-                    auto r = juce::Rectangle<int> (
-                        area.getX() + juce::roundToInt (it.rect.getX() * (float) area.getWidth()),
-                        area.getY() + juce::roundToInt (it.rect.getY() * (float) area.getHeight()),
-                        juce::roundToInt (it.rect.getWidth()  * (float) area.getWidth()),
-                        juce::roundToInt (it.rect.getHeight() * (float) area.getHeight()));
-
+                    auto r = canvasRectOf (area, it.rect);
                     r = r.withWidth  (juce::jmax (minW, r.getWidth()))
                          .withHeight (juce::jmax (minH, r.getHeight()));
+
                     canvasCells_[(size_t) it.cell] = r.constrainedWithin (area);
                 }
             }
@@ -1860,6 +2008,13 @@ namespace osui
             //  which is the case for every module written before this existed.
             std::vector<CanvasItem>           canvasItems_;
             std::vector<juce::Rectangle<int>> canvasCells_;   // rebuilt on every resized()
+
+            //  `image` items, in declaration order: one component each, plus the
+            //  fraction it was declared at (the pixels do not exist until
+            //  resized()).
+            std::vector<std::unique_ptr<CanvasImage>> canvasImages_;
+            std::vector<juce::Rectangle<float>>       canvasImageRects_;
+
             bool                              canvasActive_ = false;
             int                               canvasRows_   = 0;
         };
