@@ -778,10 +778,39 @@ float ErraSynthAudioProcessor::drivenControlValue (const std::string& name, floa
         return fallback;
 
     auto poly = polyModulationReadouts.find (name);
-    if (poly == polyModulationReadouts.end() || poly->second == nullptr
-        || poly->second->owner == nullptr || ! poly->second->owner->enabled())
-        return mono;
-    return mono + poly->second->buffer[0][0];
+    float driven = mono;
+    if (poly != polyModulationReadouts.end() && poly->second != nullptr
+        && poly->second->owner != nullptr && poly->second->owner->enabled())
+        driven += poly->second->buffer[0][0];
+
+    //  Clamped here, not at every readout, because this is the one place that
+    //  knows both the number and which parameter it belongs to.
+    //
+    //  Vital lets a modulation sum leave the parameter's range: the base value
+    //  is clamped where it is set, but `mono_total` is a plain VariableAdd of
+    //  base + every amount, and nothing downstream of it clips before the
+    //  value reaches the caller. Measured on this build: `chorus_dry_wet` at
+    //  base 1.0 with one source at +0.22 read back 1.22, and the FX page's mix
+    //  bar printed "122%" beside a track whose fill and band had both already
+    //  stopped at the right-hand end - one control, two answers.
+    //
+    //  The engine is safe without this. Every effect the modulation can reach
+    //  clips its own mix on the way in (chorus_module.cpp:132, delay.cpp:78,
+    //  phaser.cpp:85, reverb.cpp:110, compressor.cpp:132,
+    //  frequency_shifter.cpp:143, distortion_module.cpp:80,
+    //  equalizer_module.cpp:171), so 122% already *sounds* like 100%. What was
+    //  wrong was only what the readouts said, and every readout that goes
+    //  through juce::Slider was being clipped by its range anyway - the bar is
+    //  the one that draws its own number and so the one that leaked.
+    //
+    //  Clamping the sum rather than the display keeps those two from drifting:
+    //  the control server's `driven` field and every painter get the same
+    //  number the engine will actually use.
+    if (! vital::Parameters::isParameter (name))
+        return driven;
+
+    const vital::ValueDetails& details = vital::Parameters::getDetails (name);
+    return juce::jlimit (details.min, details.max, driven);
 }
 
 // ================= real-time playhead data =================
