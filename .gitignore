@@ -45,6 +45,17 @@ tools/zone_test_obj/
 # in the _zt_scratch/ that is already ignored below.
 tools/_zt_out/
 
+# tools/mpe_probe.ps1: the MPE switch's only evidence. The .c/.ps1 are tracked
+# because the switch used to be a control nothing read - a value the host could
+# automate that never reached MidiManager - and because no other test in this
+# repo injects per-channel MIDI. The exe, pdb, log and object directory it
+# produces are not.
+tools/mpe_probe.exe
+tools/mpe_probe.pdb
+tools/mpe_probe.txt
+tools/mpe_probe_build.txt
+tools/mpe_probe_obj/
+
 # ---- editor / OS cruft ----
 .DS_Store
 Thumbs.db

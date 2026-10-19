@@ -305,6 +305,13 @@ public:
     SynthGuiInterface* guiInterface();
     void refreshGui();                         // rebuild the interface from engine state
 
+    //  MPE is the one switch whose value lives in two places: the engine's
+    //  control (what the host automates, what a preset stores) and a plain bool
+    //  inside MidiManager (what the MIDI path actually reads). Only Vital's own
+    //  editor ever wrote the second one, so here every path that changes the
+    //  first has to push it across. See the definition.
+    void syncMpeFromControls();
+
     // ---- the single write path for a control ----
     // Clamps to the range the engine declares for the name, applies it to the
     // engine and hands a copy to the host. Both the editor and the control

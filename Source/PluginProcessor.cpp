@@ -208,8 +208,44 @@ SynthGuiInterface* ErraSynthAudioProcessor::guiInterface()
     return dynamic_cast<SynthGuiInterface*> (getActiveEditor());
 }
 
+//  MPE: a control value plus a copy that nobody syncs.
+//
+//  SynthBase::setMpeEnabled() is the only thing that writes the flag
+//  MidiManager checks (midi_manager.cpp:221/225). With it on, a zone's master
+//  channel broadcasts pitch bend / sustain / sostenuto / all-notes-off across
+//  its members, and a member channel's bend takes the per-note path; with it
+//  off, every one of those stays on the channel the message arrived on, so a
+//  controller's master channel does nothing to the voices on channels 2..16.
+//
+//  That flag has no parameter behind it - Vital's own editor calls
+//  setMpeEnabled() straight from its toggle. Here every write is a control
+//  value, so the value has to be pushed across from the three paths that can
+//  change it: host automation, the editor / control server, and a preset load.
+//  Without that the SYSTEM switch writes a number nothing reads.
+//
+//  Measured in a headless VST2 host (_ws/_mpe_probe.c): before this, master-
+//  channel bend and pedal moved nothing at all; after it, both cross the zone.
+void ErraSynthAudioProcessor::syncMpeFromControls()
+{
+    if (vital == nullptr)
+        return;
+
+    auto& controls = vital->getControls();
+    auto it = controls.find ("mpe_enabled");
+    if (it == controls.end() || it->second == nullptr)
+        return;
+
+    vital->setMpeEnabled (it->second->value() > 0.5f);
+}
+
 void ErraSynthAudioProcessor::refreshGui()
 {
+    //  A load writes controls directly - it never goes through
+    //  parameterChanged - so this is the only chance to let the MIDI layer know
+    //  a patch asked for MPE. Every load path ends here: project state, .fxp,
+    //  .SerumPreset, .vital, and a preset loaded by the control server.
+    syncMpeFromControls();
+
     // Only the official editor needs telling; the ErraSynth editor polls the
     // engine on a timer so it picks the change up on its own.
     if (auto* gui = guiInterface())
@@ -233,6 +269,10 @@ bool ErraSynthAudioProcessor::setControlValue (const std::string& name, vital::m
     }
 
     vital->valueChangedExternal (name, value);   // engine (and the official UI, if built)
+    //  The editor, the control server and the AI all write through here, so
+    //  this is one of the two places the MPE flag crosses into MidiManager.
+    if (name == "mpe_enabled")
+        syncMpeFromControls();
     queueHostNotification (name, value);         // the host, on the message thread
     return true;
 }
@@ -964,6 +1004,16 @@ void ErraSynthAudioProcessor::parameterChanged (std::string name, vital::mono_fl
     if (vital == nullptr || inPresetLoad)
         return;
     vital->valueChangedExternal (name, value);
+
+    //  The host wrote the switch - automation, a project being restored, or a
+    //  preset the DAW applied. valueChangedExternal only moves the control;
+    //  the MIDI layer keeps its own copy, which is the one that decides whether
+    //  a master channel's bend and pedal reach the zone.
+    //
+    //  Deliberately not inside valueChangedExternal: that is in the engine fork,
+    //  and this belongs to us.
+    if (name == "mpe_enabled")
+        syncMpeFromControls();
 }
 
 void ErraSynthAudioProcessor::ensureVitalReady (double sampleRate)
