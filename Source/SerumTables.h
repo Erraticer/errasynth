@@ -2487,6 +2487,13 @@ namespace serum_tables
         { "Env", "kParamDecay", "env_{n}_decay" },
         { "Env", "kParamRelease", "env_{n}_release" },
         { "Env", "kParamSustain", "env_{n}_sustain" },
+        // Serum 2's three envelope CURVE knobs land on Vital's three *_power
+        // knobs (see Serum2Converter.h envPower).  Negative scale, see the
+        // kS2AmountScales comment: the converter's slope is -kEnvCurveScale
+        // units of power per unit of curve.
+        { "Env", "kParamCurve1", "env_{n}_attack_power" },
+        { "Env", "kParamCurve2", "env_{n}_decay_power" },
+        { "Env", "kParamCurve3", "env_{n}_release_power" },
         // FXBode exists in neither the upstream Python tables nor the upstream
         // converter - it is an ErraSynth addition, and these entries were added
         // by hand alongside it.  84 of the factory presets route a modulation at
@@ -2517,20 +2524,102 @@ namespace serum_tables
         { "FXBode", "kParamRange", "frequency_shifter_range" },
         { "FXBode", "kParamShift", "frequency_shifter_shift" },
         { "FXBode", "kParamWet", "frequency_shifter_dry_wet" },
+        // ---- Serum 2 FX modulation destinations ----------------------------
+        // A row is only added here when all three hold, so that landing a
+        // modulation on the target cannot fight the base value:
+        //
+        //   1. the converter writes that Vital parameter unconditionally for
+        //      this module (not only for some filter types or some reverb
+        //      kinds, and not into a slot picked at run time);
+        //   2. the transform from the Serum knob to it is monotonic, so the
+        //      direction of the modulation is preserved; the one that inverts
+        //      (BW -> resonance) is listed here too and carries a negative
+        //      amount scale, as do the envelope curves further up.
+        //   3. the target exists in kVitalRanges, which convertModulations()
+        //      checks anyway - a bad name would turn a silent drop into a
+        //      different complaint rather than into sound.
+        //
+        // Deliberately absent, each for a reason that a table cannot express:
+        //   EQ (all six / gain / freq / reso) and HyperD (wet, DimE wet) -
+        //     the Vital slot depends on which module claimed it first, so the
+        //     destination is run-time state, not a constant string;
+        //   Comp thresh / ratio / makeup / ThreshUD - one Serum knob feeds the
+        //     low, band and high bands at once, which needs a fan-out row;
+        //   Utility WIDTH / PAN, VoiceFilter LEVEL, second warp slot, the two
+        //     FX buses and every non-wavetable oscillator engine - Vital has
+        //     no parameter for them at all.
+        //
+        // Amounts keep the default 1.0 reading (a Serum percentage spans the
+        // same travel as the Vital knob) because every target below is a
+        // percentage knob on the Serum side; the exceptions are the *_power
+        // targets, distortion BW and flanger feedback, which are scaled.
+        { "FXChorus", "kParamDelay", "chorus_delay_1" },
+        { "FXChorus", "kParamDelay2", "chorus_delay_2" },
+        { "FXChorus", "kParamDepth", "chorus_mod_depth" },
+        { "FXChorus", "kParamFeedback", "chorus_feedback" },
         { "FXChorus", "kParamWet", "chorus_dry_wet" },
+        { "FXComp", "kParamRelease", "compressor_release" },
+        { "FXComp", "kParamWet", "compressor_mix" },
+        // Convolve has no module of its own in Vital: the converter renders it
+        // with the algorithmic reverb, so its knobs land on the reverb's.
+        { "FXConv", "kParamDecay", "reverb_decay_time" },
+        { "FXConv", "kParamPredelay", "reverb_delay" },
+        { "FXConv", "kParamSize", "reverb_size" },
+        { "FXConv", "kParamWet", "reverb_dry_wet" },
+        { "FXDelay", "kParamBW", "delay_filter_spread" },
+        { "FXDelay", "kParamFeedback", "delay_feedback" },
+        { "FXDelay", "kParamFreq", "delay_filter_cutoff" },
         { "FXDelay", "kParamWet", "delay_dry_wet" },
+        // BW -> resonance is the one genuinely inverted mapping in the FX set
+        // (FxpVitalFx2.h distortion(): 1 - clamp01((bw - 0.075) / 7.5)), hence
+        // the -1.0 scale below.  LPHP -> filter_blend is monotonic and folds
+        // onto the 0..2 blend, so it keeps the default.
+        { "FXDistortion", "kParamBW", "distortion_filter_resonance" },
         { "FXDistortion", "kParamDrive", "distortion_drive" },
+        { "FXDistortion", "kParamFreq", "distortion_filter_cutoff" },
+        { "FXDistortion", "kParamLPHP", "distortion_filter_blend" },
         { "FXDistortion", "kParamWet", "distortion_mix" },
+        // VAR only reaches filter_fx_blend for filter types with a morph axis;
+        // for the others the converter writes a fixed blend and says so, so a
+        // modulation here would move a value that was not derived from VAR.
+        { "FXFilter", "kParamDrive", "filter_fx_drive" },
         { "FXFilter", "kParamFreq", "filter_fx_cutoff" },
         { "FXFilter", "kParamReso", "filter_fx_resonance" },
         { "FXFilter", "kParamWet", "filter_fx_mix" },
+        { "FXFlanger", "kParamDepth", "flanger_mod_depth" },
+        { "FXFlanger", "kParamFeedback", "flanger_feedback" },
+        { "FXFlanger", "kParamWet", "flanger_dry_wet" },
+        { "FXFlanger", "kParamWidth", "flanger_phase_offset" },
+        { "FXPhaser", "kParamDepth", "phaser_mod_depth" },
+        { "FXPhaser", "kParamFeedback", "phaser_feedback" },
+        { "FXPhaser", "kParamFreq", "phaser_center" },
+        { "FXPhaser", "kParamWet", "phaser_dry_wet" },
+        // Serum's reverb DELAY knob is not the pre-delay: the converter feeds
+        // it to reverbRt60() and lands on decay_time, while reverb_delay comes
+        // from kParamPreDelay.
+        { "FXReverb", "kParamDelay", "reverb_decay_time" },
+        { "FXReverb", "kParamSize", "reverb_size" },
         { "FXReverb", "kParamWet", "reverb_dry_wet" },
+        { "FXReverb", "kParamWidth", "reverb_stereo_width" },
         { "Global", "kParamMasterTuning", "voice_tune" },
         { "Global", "kParamMasterVolume", "volume" },
+        // "lfo_{n}_rate" is special-cased in convertModulations(): it expands to
+        // lfo_N_tempo or lfo_N_frequency depending on whether that LFO is in Hz
+        // mode.  These three are plain expansions - Serum calls the fade-in
+        // RISE, and Vital's smooth_time has no Serum counterpart at all (the
+        // converter never writes it), so SMOOTH stays unmapped on purpose.
+        { "LFO", "kParamDelay", "lfo_{n}_delay_time" },
+        { "LFO", "kParamPhase", "lfo_{n}_phase" },
+        { "LFO", "kParamRise", "lfo_{n}_fade_time" },
         { "LFO", "kParamRate", "lfo_{n}_rate" },
         { "Macro", "kParamValue", "macro_control_{n}" },
         { "Oscillator", "kParamCoarsePit", "osc_{n}_transpose" },
         { "Oscillator", "kParamDetune", "osc_{n}_unison_detune" },
+        // Serum's unison WIDTH knob is Vital's stereo spread, not its detune
+        // width - Serum2Converter.h writes kParamDetuneWid straight onto
+        // osc_N_stereo_spread.  (kParamUnisonStereo is a separate knob and the
+        // converter ignores it, so it must not be mapped here.)
+        { "Oscillator", "kParamDetuneWid", "osc_{n}_stereo_spread" },
         { "Oscillator", "kParamFine", "osc_{n}_tune" },
         { "Oscillator", "kParamOctave", "osc_{n}_transpose" },
         { "Oscillator", "kParamPan", "osc_{n}_pan" },
@@ -2555,8 +2644,28 @@ namespace serum_tables
     }
 
     // per-destination amount rescale (Serum 2 counts pitch in semitones)
+    //
+    // The default is 1.0, which reads a Serum amount as a percentage of the
+    // knob's travel - correct whenever both sides are percentage knobs on the
+    // same normalised scale.  A row is needed when that is not the case, and
+    // the sign matters: a negative value is how an inverted converter
+    // transform is undone, so the modulation still moves the way the preset
+    // intends instead of against the base value.
     struct S2Scale { const char* moduleType; const char* paramName; float scale; };
     inline const S2Scale kS2AmountScales[] = {
+        // envPower() is -kEnvCurveScale * (curve - 0.5), i.e. 17.5 units of
+        // *_power against the curve's travel, and the power knobs span 40
+        // (-20..20): 17.5 / 40, with the converter's minus sign kept.
+        { "Env", "kParamCurve1", -0.4375f },
+        { "Env", "kParamCurve2", -0.4375f },
+        { "Env", "kParamCurve3", -0.4375f },
+        // distortion() computes resonance = 1 - clamp01((bw - 0.075) / 7.5),
+        // so a full turn of BW is a full opposite turn of resonance.
+        { "FXDistortion", "kParamBW", -1.0f },
+        // Serum's flanger feedback is unipolar 0..100 and the converter writes
+        // clamp01(feedback / 100), which spans one half of flanger_feedback's
+        // -1..1 range - so the same percentage must not span the whole of it.
+        { "FXFlanger", "kParamFeedback", 0.5f },
         { "Oscillator", "kParamCoarsePit", 1.3333333333333333f },
         { "Oscillator", "kParamOctave", 1.0f },
         { "Oscillator", "kParamPitch", 0.25f },
