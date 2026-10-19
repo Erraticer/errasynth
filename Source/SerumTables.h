@@ -2643,6 +2643,44 @@ namespace serum_tables
         return nullptr;
     }
 
+    // key for the per-preset landing table in Ctx::destOverrides
+    //
+    // Serum addresses a modulation's target by module instance, not just by
+    // type and knob: `destModuleID` is rack * 100 + slot (checked against all
+    // 626 factory presets - 665 of 665 FX destinations resolve, 0 misses), so
+    // a preset with two EQ modules is unambiguous once the id is in the key.
+    inline std::string s2DestKey(const char* moduleType, int moduleId, const char* paramName)
+    {
+        return std::string(moduleType == nullptr ? "" : moduleType) + "@"
+             + std::to_string(moduleId) + "."
+             + (paramName == nullptr ? "" : paramName);
+    }
+
+    // One Serum knob that moves several Vital parameters at once.
+    //
+    // Vital's modulation entry is one source to one destination, so these can
+    // only be expressed by a fan-out (several entries sharing a source and an
+    // amount), and a fan-out needs each branch rescaled on its own: Serum's
+    // threshold is a table lookup into dB, its makeup is a linear gain against
+    // Vital's dB-per-band, its ratio is 1 - 1/x.  They are listed here so the
+    // import report says what is actually missing instead of "no equivalent",
+    // which reads as if Vital had nothing like a compressor threshold.
+    struct S2FanOut { const char* moduleType; const char* paramName; const char* why; };
+    inline const S2FanOut kS2FanOuts[] = {
+        { "FXComp", "kParamMakeup", "a linear gain into Vital's per-band dB trim" },
+        { "FXComp", "kParamRatio",  "one ratio into three band ratios" },
+        { "FXComp", "kParamThresh", "a table lookup into dB, into three band thresholds" },
+    };
+    inline const char* s2FanOut(const char* moduleType, const char* paramName)
+    {
+        if (moduleType == nullptr || paramName == nullptr) return nullptr;
+        for (const auto& e : kS2FanOuts)
+            if (std::strcmp(e.moduleType, moduleType) == 0
+                && std::strcmp(e.paramName, paramName) == 0)
+                return e.why;
+        return nullptr;
+    }
+
     // per-destination amount rescale (Serum 2 counts pitch in semitones)
     //
     // The default is 1.0, which reads a Serum amount as a percentage of the
@@ -2659,6 +2697,16 @@ namespace serum_tables
         { "Env", "kParamCurve1", -0.4375f },
         { "Env", "kParamCurve2", -0.4375f },
         { "Env", "kParamCurve3", -0.4375f },
+        // Serum's EQ gain runs -24..+24 dB and Vital's -15..+15, so a given
+        // percentage of the Serum knob is 15/24 of Vital's - without this a hot
+        // modulation clamps against the end of Vital's range and stops moving.
+        // Measured over the library: 855 EQ gain values, min -24, max +24.
+        { "FXEQ", "kParamGain1", 0.625f },
+        { "FXEQ", "kParamGain2", 0.625f },
+        // Freq is 21.5 Hz .. 20 kHz on Serum, which is 118.3 semitones from
+        // hzToNote()'s 69 + 12*log2(hz/440); Vital's cutoff is 8..136, i.e. 128.
+        { "FXEQ", "kParamFreq1", 0.924f },
+        { "FXEQ", "kParamFreq2", 0.924f },
         // distortion() computes resonance = 1 - clamp01((bw - 0.075) / 7.5),
         // so a full turn of BW is a full opposite turn of resonance.
         { "FXDistortion", "kParamBW", -1.0f },

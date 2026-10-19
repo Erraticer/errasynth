@@ -77,8 +77,13 @@ namespace serum2
         {
             json entry = json::object();
             int position = 0;
+            int rack = 0;
             std::string name;            // "FXDelay", ... (the dict key inside the entry)
             json params = json::object();   // plainParams when it is a map
+
+            /// How a modulation slot names this module: Serum stores
+            /// rack * 100 + slot in `destModuleID`.
+            int serumId() const { return rack * 100 + position; }
 
             float get(const char* key, float fallback = 0.0f) const
             {
@@ -120,6 +125,7 @@ namespace serum2
                 if (!entry.is_object()) continue;
                 Module mod;
                 mod.entry = entry;
+                mod.rack = rack;
                 mod.position = position++;
 
                 // the module body lives under its FX* key
@@ -239,6 +245,17 @@ namespace serum2
                     chain.push_back("eq");
                 }
                 return true;
+            }
+
+            /// Record where this module's knob actually landed.  Call it after
+            /// the write, never before: a band that could not be claimed wrote
+            /// nothing, and the modulation that names it must keep being
+            /// reported as unsupported instead of being aimed at another
+            /// module's band.
+            void dest(const Module& m, const char* paramName, const std::string& vital)
+            {
+                conv.destOverrides[serum_tables::s2DestKey(m.name.c_str(), m.serumId(),
+                                                           paramName)] = vital;
             }
         };
 
@@ -534,6 +551,19 @@ namespace serum2
 
             if (multiband)
             {
+                // Only in multiband mode does Serum read kParamGainN as a
+                // per-band trim, and the loop above only adds it to that band's
+                // gain in that same mode - so that is the only case where a
+                // modulation of it has something to move.  In single-band mode
+                // the knob is inert, and leaving it unregistered keeps its
+                // modulations reported instead of silently doing nothing.
+                for (int i = 0; i < 3; ++i)
+                    state.dest(m, (std::string("kParamGain") + suffixes[i]).c_str(),
+                               std::string("compressor_") + bands[i] + "_gain");
+            }
+
+            if (multiband)
+            {
                 if (m.has("kParamXoverLow") || m.has("kParamXoverHi"))
                     c.note("unsupported: compressor crossover frequencies dropped (Vital's bands are fixed)");
             }
@@ -613,6 +643,17 @@ namespace serum2
             const float q = clamp01(m.get(resoKey.c_str()) / 100.0f);
             const std::string label = std::string("EQ ") + side + " band (" + std::to_string(kind) + ")";
 
+            // Which Vital band this Serum band ended up in is decided below, so
+            // the modulation slots that name these three knobs can only be
+            // resolved after the fact - see Ctx::destOverrides.  Registered per
+            // branch, after the write, because the branch is the answer.
+            auto landed = [&](const std::string& prefix)
+            {
+                state.dest(m, freqKey.c_str(), prefix + "_cutoff");
+                state.dest(m, gainKey.c_str(),  prefix + "_gain");
+                state.dest(m, resoKey.c_str(),  prefix + "_resonance");
+            };
+
             if (kind == 1)                    // peak
             {
                 if (state.claimBand("band", label))
@@ -621,6 +662,7 @@ namespace serum2
                     c.set("eq_band_cutoff", hzToNote(hz));
                     c.set("eq_band_gain", std::max(-15.0f, std::min(15.0f, gain)));
                     c.set("eq_band_resonance", eqResonance(q, "peak"));
+                    landed("eq_band");
                 }
                 else if (state.claimBand(side, label))
                 {
@@ -631,6 +673,7 @@ namespace serum2
                     c.set(std::string("eq_") + side + "_resonance", 0.0f);
                     c.note("approximation: EQ " + std::string(side) +
                            " peak band rendered as a shelf (Vital's peak band was taken)");
+                    landed(std::string("eq_") + side);
                 }
                 else
                 {
@@ -647,6 +690,7 @@ namespace serum2
                       kind == 2 ? 0.0f : std::max(-15.0f, std::min(15.0f, gain)));
                 c.set(std::string("eq_") + side + "_resonance",
                       eqResonance(q, kind == 2 ? "pass" : "shelf"));
+                landed(std::string("eq_") + side);
             }
             if (std::abs(gain) > 15.0f && kind != 2)
                 c.notef("approximation: EQ gain %+.1f dB clamped to Vital's +/-15 dB", gain);

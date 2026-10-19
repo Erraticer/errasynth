@@ -601,38 +601,56 @@ namespace serum2
                                          ? mtIt->get<std::string>() : std::string();
             const std::string paramName  = (pnIt != slot.end() && pnIt->is_string())
                                          ? pnIt->get<std::string>() : std::string();
-            const char* tmpl = serum_tables::s2DestVital(moduleType.c_str(), paramName.c_str());
-            if (tmpl == nullptr)
-            {
-                c.note("unsupported: modulation destination " + moduleType + "." + paramName +
-                       " has no Vital equivalent");
-                continue;
-            }
-
             int moduleIndex = 0;
             auto miIt = slot.find("destModuleID");
             if (miIt != slot.end() && miIt->is_number()) moduleIndex = miIt->get<int>();
             const int n = moduleIndex + 1;
 
             std::string destination;
-            const std::string t = tmpl;
-            if (moduleType == "Oscillator" && (n == 4 || n == 5))
+            // Some targets only know where they went once the rack is converted:
+            // a Serum EQ band lands on whichever Vital band was still free, so
+            // `FXEQ@2.kParamGain1` is not answerable from a static table.  The
+            // rack runs before this function now and records every write that
+            // actually happened; a miss falls through to the table.
+            const auto overrideIt = c.destOverrides.find(
+                serum_tables::s2DestKey(moduleType.c_str(), moduleIndex, paramName.c_str()));
+            if (overrideIt != c.destOverrides.end())
             {
-                // Serum 2 slot 4 is the noise oscillator, slot 5 the sub.
-                const size_t first = t.find('_');
-                const std::string leaf = (first == std::string::npos) ? t : t.substr(t.find('_', first + 1) + 1);
-                destination = (n == 4 ? "sample_" : "osc_3_") + leaf;
-            }
-            else if (t == "lfo_{n}_rate")
-            {
-                const bool hz = (n >= 1 && n <= 8) && c.lfoHzMode[(size_t)(n - 1)];
-                destination = "lfo_" + std::to_string(n) + (hz ? "_frequency" : "_tempo");
+                destination = overrideIt->second;      // already a final Vital name
             }
             else
             {
-                destination = t;
-                const size_t pos = destination.find("{n}");
-                if (pos != std::string::npos) destination.replace(pos, 3, std::to_string(n));
+                const char* tmpl = serum_tables::s2DestVital(moduleType.c_str(), paramName.c_str());
+                if (tmpl == nullptr)
+                {
+                    if (const char* why = serum_tables::s2FanOut(moduleType.c_str(), paramName.c_str()))
+                        c.note("unsupported: modulation destination " + moduleType + "." + paramName +
+                               " drives three bands at once (" + why + "); no fan-out yet");
+                    else
+                        c.note("unsupported: modulation destination " + moduleType + "." + paramName +
+                               " has no Vital equivalent");
+                    continue;
+                }
+
+                const std::string t = tmpl;
+                if (moduleType == "Oscillator" && (n == 4 || n == 5))
+                {
+                    // Serum 2 slot 4 is the noise oscillator, slot 5 the sub.
+                    const size_t first = t.find('_');
+                    const std::string leaf = (first == std::string::npos) ? t : t.substr(t.find('_', first + 1) + 1);
+                    destination = (n == 4 ? "sample_" : "osc_3_") + leaf;
+                }
+                else if (t == "lfo_{n}_rate")
+                {
+                    const bool hz = (n >= 1 && n <= 8) && c.lfoHzMode[(size_t)(n - 1)];
+                    destination = "lfo_" + std::to_string(n) + (hz ? "_frequency" : "_tempo");
+                }
+                else
+                {
+                    destination = t;
+                    const size_t pos = destination.find("{n}");
+                    if (pos != std::string::npos) destination.replace(pos, 3, std::to_string(n));
+                }
             }
 
             if (serum_tables::vitalRange(destination.c_str()) == nullptr)
@@ -759,9 +777,15 @@ namespace serum2
         convertFilter(c, patch, 1, 2);
         convertLfos(c, patch);
         convertMacrosAndGlobal(c, patch);
-        convertModulations(c, patch);
-        // FX racks come last, matching the reference's module order
+        // The racks run before the modulations, not after.  Which Vital band a
+        // Serum EQ band occupies is decided while the rack is converted (a peak
+        // takes the middle band when it is free and falls back to a shelf when
+        // it is not), so the slots that name `FXEQ.kParamGain1` can only be
+        // resolved from what the rack actually wrote - see Ctx::destOverrides.
+        // Nothing in the rack conversion reads modulation state, and settings is
+        // a key-sorted object, so only the order of the notes changes.
         s2fx::convertFxRacks(patch, c);
+        convertModulations(c, patch);
 
         c.settings["lfos"] = c.lfos;
 
