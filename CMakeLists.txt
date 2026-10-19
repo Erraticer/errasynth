@@ -780,14 +780,34 @@ target_compile_definitions(ErraSynth PUBLIC
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_MODAL_LOOPS_PERMITTED=1
-    # JUCE defaults this to 1, which publishes 16 x 130 = 2080 bogus
-    # "MIDI CC ch|cc" automation parameters on top of our 14.  Measured in a
-    # host: 2095 parameters, only 15 of them automatable - that makes the DAW's
-    # automation list unusable.  MIDI CC still reaches the engine through the
-    # normal MIDI input path, so the parameter emulation buys us nothing.
+    # VST3 has no "pitch bend" event: the wheel, channel pressure, the sustain
+    # pedal and every CC can only reach a plugin as a mapped parameter, through
+    # IMidiMapping.  This used to be 0 here, on the reasoning that "MIDI CC still
+    # arrives through the normal MIDI input path" - that reasoning is wrong for
+    # VST3 (it holds for VST2, which is why FL always worked).  With 0, Live's
+    # log showed "parameter count is 851" and not one CC: pitch bend and all
+    # expression were silently discarded, MPE included.
+    #
+    # Turning it to 1 unconditionally is the other extreme - JUCE then publishes
+    # 16 x 130 = 2080 "MIDI CC ch|cc" parameters nobody can navigate (measured
+    # earlier in a host: 2095 parameters, 15 automatable).  So the JUCE fork
+    # takes a whitelist (fork patch "VST3 MIDI CC whitelist"): only the
+    # controllers an expressive synth actually needs.  16 x 9 = 144 parameters,
+    # total ~995.
+    #
+    #   129 kPitchBend       per-note / master pitch wheel (MPE member bend)
+    #   128 kAfterTouch      channel pressure - MPE per-note pressure
+    #    74 CC74             MPE per-note slide (also GM "brightness")
+    #    64 CC64             sustain pedal
+    #    65 CC65             portamento on/off
+    #     1 CC1              mod wheel
+    #     7 CC7              channel volume
+    #    11 CC11             expression
+    #   123 CC123            all notes off (host panic / stop)
     # PUBLIC, not PRIVATE: juce_audio_plugin_client_VST3.cpp is compiled into
     # the per-format target (ErraSynth_VST3), which only inherits PUBLIC flags.
-    JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0)
+    JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=1
+    JUCE_VST3_EMULATE_MIDI_CC_WHITELIST=129,128,74,64,65,1,7,11,123)
 
 target_link_libraries(ErraSynth
     PRIVATE ErraSynthEngine
