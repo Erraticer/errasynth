@@ -4858,6 +4858,11 @@ void ErraSynthEditor::buildPages()
             ErraSynthAudioProcessor::erraSynthSkinsDir());
         skinDesigner_->onClose = [this] { closeSkinDesigner(); };
         skinDesigner_->onChanged = [this] { applySkinChange(); };
+        //  The body is the thing the preview photographs, and this is the only
+        //  place that knows it: the designer must not walk up to its own parent
+        //  to find the window it is standing on (that would be a child reaching
+        //  for a layout decision that is not its own).
+        skinDesigner_->previewRoot = [this] { return (juce::Component*) &body_; };
         body_.addChildComponent (*skinDesigner_);
     }
 
@@ -5532,6 +5537,12 @@ void ErraSynthEditor::openSkinDesigner()
     closeSettings();
     skinDesigner_->setVisible (true);
     skinDesigner_->toFront (true);
+
+    //  After the overlay is up, not before: the first snapshot has to be of a
+    //  laid-out window, and the A baseline has to be the state the window is
+    //  actually in when the user starts editing. Doing this in the constructor
+    //  would photograph a body with no bounds yet.
+    skinDesigner_->onShown();
     repaint();
 }
 

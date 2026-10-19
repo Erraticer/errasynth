@@ -166,6 +166,7 @@ ROLL 的播放头**不设白名单**：它是一条 4px 竖线，形状一眼可
 | 文件 | 干什么 |
 |---|---|
 | `_ws/_skin_shot.py` | 拍一张（`PrintWindow`，必在同进程里拍） |
+| `_ws/_skin_drive.py` | **真点**设计器并断言结果（25 次点击，见 §7.4） |
 | `_ws/_skin_live_sweep.py` | 多页 A/B/C 三拍巡检，出上表；`SWEEP_TABS / SWEEP_FROM / SWEEP_TO / SWEEP_TOL` 可配，非零退出码即判失败 |
 | `_ws/_skin_diff_report.py` | 两张图的差异 → 矩形 + 两侧实际颜色（先看形状再猜代码） |
 | `_ws/_skin_cache_scan.py` | 静态列出所有 `setColour`，区分"每次都跑"和"只在构造跑" |
@@ -173,6 +174,68 @@ ROLL 的播放头**不设白名单**：它是一条 4px 竖线，形状一眼可
 ⚠ 抓图会偶发 `window went back to (0,0)` / 抓到早期 0×0 窗口（standalone 启动期换
 top-level 的老毛病）。遇到就重跑那一次，**别当成代码缺陷**——这次为此白查了两轮 ROLL。
 巡检里面已经加了"6 次重试 + settle 后重解析窗口"。
+
+---
+
+## 7. 设计器改版（873 → 2480 行）
+
+### 7.1 结构：三栏 + 底部条带
+
+```
+┌ SKIN DESIGNER   NeuLight · 59 slots · 3 changed      ┌──────────────┐
+│ ┌────┬──────────────────────────────┬────────────────┤ 大色块 + hex  │
+│ │ 01 │  按用途分组的卡片 / 区域列表  │ WHOLE│SECTION  │ 作用 + 计数   │
+│ │PAL │  （可滚动）                   │ 色域 + 色相 + 滑块 │ 复制/粘贴/回出厂│
+│ │ACC │                              │                │               │
+│ └────┴──────────────────────────────┴────────────────┘
+│ PREVIEW  [缩略图 + A/B 对比线]   变更清单（列优先）
+└ 名字输入 · SAVE · SAVE AS · REVERT · OPEN FOLDER · CLOSE
+```
+
+五个视图（`View`）：`PALETTE`（按用途 7 张卡）/ `ACCENTS`（17 对，一卡一对）/
+`SECTIONS`（15 行覆盖度）/ `SHAPE`（三张全宽卡）/ `ALL 59`（6 列平铺）。
+
+**卡片分组按"用途"而不是按文件里的 section** —— 同一个 section 的颜色在界面上
+并不相邻使用，按用途分组才对应"我想改面板底色"这种真实问题。
+
+### 7.2 两个写入口，契约写在按钮上
+
+| 作用域 | 写到哪 | `RESET` 的含义 |
+|---|---|---|
+| `WHOLE` | `ostheme::table()[slot]` | 出厂值（`defaultTable()`） |
+| `SECTION` | `sections()[s].colours[slot]` | **`0` = 继承**，不是把全局值抄进去 |
+
+后者写错不会立刻看出来：值一样、图也对，但那个区域从此不再跟随全局。这条
+`Theme.h` 的 `SectionOverride` 注释里本来就写着，界面改成两个按钮之后它变成了
+一个**能被点出来的**契约，所以 §7.4 的测试专门盯它。
+
+### 7.3 缩略图的归属表不是手写的
+
+`capturePreview()` 拍 `body_` 的同时遍历子树，读 `skinColour` 写进去的
+`erraSkin.<slot>` 属性 —— 实测 808 个组件。点图选色的"最内层命中"规则就在这张
+表上，不需要第二份"哪个控件用什么颜色"的清单（那种清单一定会烂）。
+拍照前临时 `setVisible(false)` 且中间不 repaint，屏幕上不闪。
+
+### 7.4 交互怎么验（`_ws/_skin_drive.py`）
+
+截图只能证明画出来了。**点一个色块会不会真的选中它、SECTION 写的是不是区域那一
+层、RESET 写的是 0 还是全局值 —— 三件事在图上都看不见。**
+
+`ERRA_SYNTH_SKIN_DESIGNER_DEBUG=1` 时设计器写两个文件到 `%TEMP%`：
+
+- `skindesigner_rects.json`：每个可点控件的位置（**客户端像素**）+ 缩略图命中图
+  + 快照尺寸；
+- `skindesigner_state.json`：每次编辑后的状态，**直接读 `ostheme`**，所以
+  `tableHex` / `overrideA` 两层并排可见。
+
+脚本瞄前者、断后者。`DRIVE_ONLY=copy_paste_layers` 可只跑一段。
+
+> ⚠ **坐标系踩了四次**，别再走：① 覆盖层的**父级没有** UI 缩放（读到 1.0 而窗口
+> 按 1.5 画）；② `localPointToGlobal` 给的是 JUCE 全局坐标，和 `ScreenToClient`
+> 不是一回事；③ 拿 `getTopLevelComponent()` 当锚点**不稳定**（有时是 body、有时
+> 是窗口，两次运行映射就变了）；④ 连 `peer->globalToLocal()` 出来的也是**逻辑**
+> 像素，还要乘 `peer->getPlatformScaleFactor()`。现在由设计器自己算完再发布，
+> 脚本不做任何换算。
 
 ---
 
