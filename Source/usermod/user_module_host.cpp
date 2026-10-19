@@ -104,12 +104,14 @@ void walkUi(const minijson::Value& node,
     params.push_back(std::move(p));
   } else {
     UserMeterInfo m;
-    m.address   = node.strOr("address", "");
-    m.label     = node.strOr("label", "");
-    m.shortname = node.strOr("shortname", m.label);
-    m.index     = index;
-    m.min       = static_cast<float>(node.numOr("min", 0.0));
-    m.max       = static_cast<float>(node.numOr("max", 1.0));
+    m.address     = node.strOr("address", "");
+    m.label       = node.strOr("label", "");
+    m.shortname   = node.strOr("shortname", m.label);
+    m.index       = index;
+    m.min         = static_cast<float>(node.numOr("min", 0.0));
+    m.max         = static_cast<float>(node.numOr("max", 1.0));
+    m.unit        = node.strOr("unit", "");
+    m.is_vertical = (type == "vbargraph");
     meters.push_back(std::move(m));
   }
 }
@@ -274,6 +276,18 @@ bool UserModuleHost::loadFromBytes(const uint8_t* wasm, size_t size, const std::
   param_values_.reset(new std::atomic<float>[static_cast<size_t>(std::max(np, 1))]);
   for (int i = 0; i < np; ++i)
     param_values_[i].store(params_[i].init, std::memory_order_relaxed);
+
+  // 表头缓存同样在这里建：GUI 可能在任何时刻读，包括 prepare 之前。
+  // 初值取 min（一个"什么都没进"的表头应该贴近底，而不是半格）。
+  const int nm = static_cast<int>(meters_.size());
+  if (nm > 0) {
+    meter_values_.reset(new std::atomic<float>[static_cast<size_t>(nm)]);
+    for (int i = 0; i < nm; ++i)
+      meter_values_[i].store(meters_[i].min, std::memory_order_relaxed);
+  } else {
+    meter_values_.reset();
+  }
+  meter_blocks_ = kMeterBlockStride;
 
   return true;
 }
@@ -588,6 +602,15 @@ int UserModuleHost::findParameter(const std::string& name) const {
   return -1;
 }
 
+int UserModuleHost::findMeter(const std::string& name) const {
+  for (size_t i = 0; i < meters_.size(); ++i) {
+    const UserMeterInfo& m = meters_[i];
+    if (m.address == name || m.label == name || m.shortname == name)
+      return static_cast<int>(i);
+  }
+  return -1;
+}
+
 void UserModuleHost::setParameter(int i, float value) {
   if (i < 0 || i >= numParameters()) return;
   if (!param_values_) return;   // 尚未 load 完成 —— 不该发生，但别让它崩
@@ -624,6 +647,50 @@ void UserModuleHost::pushParameterToDsp(int ch_index, int param, float value) {
   if (tp) { wasm_trap_delete(tp); }
 }
 
+// ★ 反向读取：getParamValue(dsp, 字节偏移) -> f32。表头（bargraph）与普通参数
+// 走的是同一个导出函数 —— Faust 把它们放在同一块 DSP 结构体里，只是 bargraph
+// 没有 setter。所以"读表头"不需要新的 wasm 能力，只需要有人去读。
+bool UserModuleHost::readParamFromDsp(Channel& c, int dsp_index, float* out) const {
+  if (!c.hGet || dsp_index < 0) return false;
+
+  wasmtime_val_t a[2];
+  a[0].kind = WASMTIME_I32; a[0].of.i32 = c.dsp;
+  a[1].kind = WASMTIME_I32; a[1].of.i32 = dsp_index;
+
+  wasmtime_val_t r[1];
+  wasm_trap_t* tp = nullptr;
+  wasmtime_error_t* e = wasmtime_func_call(c.ctx, &c.fGet, a, 2, r, 1, &tp);
+  if (e) { wasmtime_error_delete(e); }
+  if (tp) { wasm_trap_delete(tp); return false; }
+  if (r[0].kind != WASMTIME_F32) return false;
+  *out = r[0].of.f32;
+  return true;
+}
+
+// 表头读数 → 原子缓存。只在音频线程调用（compute 之后）。
+// 多实例（2/2 立体声有两个）时取**最大值**：一条表头显示的是"这个模块有多响"，
+// 取左声道会让右声道的信号在表上看不见。
+void UserModuleHost::updateMeterCache() {
+  if (!meter_values_) return;
+
+  const int nm = static_cast<int>(meters_.size());
+  for (int i = 0; i < nm; ++i) {
+    float best = 0.f;
+    bool got = false;
+    for (auto& chp : channels_) {
+      float v = 0.f;
+      if (readParamFromDsp(*chp, meters_[static_cast<size_t>(i)].index, &v)) {
+        // 首次直接取到值，之后才比较 —— 拿 min 当种子会把 dB 表头（min=-70）
+        // 的负读数按"比 0 小"丢掉，表头永远读 0。
+        if (!got) { best = v; got = true; }
+        else if (v > best) best = v;
+      }
+    }
+    if (got)
+      meter_values_[i].store(best, std::memory_order_relaxed);
+  }
+}
+
 void UserModuleHost::applyParameterChanges() {
   if (channels_.empty()) return;
   const int np = numParameters();
@@ -654,6 +721,14 @@ void UserModuleHost::process(const float* const* in, float* const* out, int num_
 
   // 完全静音且目标静音 ⇒ 纯直通（省掉 wasm 调用，也是旁通路径）
   if (current_gain_ <= 0.f && tgt <= 0.f) {
+    // 这一块没有 compute，也就没有新读数。表头若停在最后一个值上，一个已被
+    // bypass/正在拆除的模块会一直"有信号"—— 那是屏幕在说谎。按到底。
+    if (meter_values_) {
+      const int nm = static_cast<int>(meters_.size());
+      for (int i = 0; i < nm; ++i)
+        meter_values_[i].store(meters_[static_cast<size_t>(i)].min,
+                               std::memory_order_relaxed);
+    }
     for (int c = 0; c < num_channels_; ++c)
       if (out[c] != in[c]) std::memcpy(out[c], in[c], static_cast<size_t>(num_samples) * sizeof(float));
     return;
@@ -693,6 +768,14 @@ void UserModuleHost::process(const float* const* in, float* const* out, int num_
                   data + c.pBufOut + static_cast<size_t>(k) * max_block_size_ * sizeof(float),
                   block_bytes);
     }
+  }
+
+  // ---- 1.5) 表头读数 ----
+  // 位置在 compute 之后：bargraph 的值是这一块算出来的，先读会差一块。
+  // 节流见 kMeterBlockStride —— UI 只有 12 Hz，没必要每块都跨一次 wasm 调用。
+  if (meter_values_ && --meter_blocks_ <= 0) {
+    meter_blocks_ = kMeterBlockStride;
+    updateMeterCache();
   }
 
   // ---- 2) 干湿混合（带斜坡）----

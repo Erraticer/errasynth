@@ -965,6 +965,216 @@ namespace osui
             juce::Image image_;
         };
 
+        // ---- a bargraph the module itself drives -------------------------------
+        //
+        //  This is the half of "visualisation" that costs the module author
+        //  nothing: Faust already emits `hbargraph` / `vbargraph` as readable
+        //  fields in the DSP struct, the loader already parses them into
+        //  meters_, and `getParamValue` is the same export the host uses for
+        //  dials.  Nothing new crosses the ABI - the host was simply never
+        //  reading it.
+        //
+        //  ★ A meter does not use a modulation slot.  The engine's 8x8 matrix
+        //    only covers params_, so a module can expose a level meter, a
+        //    gain-reduction meter and eight spectrum bands *and still keep all
+        //    eight of its dials*.  That is why this is the cheap path to a
+        //    module that looks alive.
+        //
+        //  Inert to the mouse, like CanvasImage: a meter is a readout, and a
+        //  readout that swallowed a click would eat a modulator drag aimed at
+        //  a dial underneath it.
+        class MeterWidget : public juce::Component
+        {
+        public:
+            MeterWidget (errasynth::UserModuleHost& host, int meterIndex)
+                : host_ (host), index_ (meterIndex)
+            {
+                setInterceptsMouseClicks (false, false);
+            }
+
+            int meterIndex() const { return index_; }
+
+            // Called on the page's 12 Hz tick.
+            //
+            // ★ Ballistics: rise instantly, fall slowly.  A bargraph is
+            //   passthrough, so what it reads is the signal **at the instant the
+            //   audio block ran** - on a waveform that alternates every few
+            //   samples, the raw value at 12 Hz is a random sample of the wave,
+            //   and drawn straight it reads as flicker. Peak-hold turns the same
+            //   data into something a person can read: the loudest moment since
+            //   the last tick, decaying. That is also why the release lives
+            //   here and not in the .dsp - it is a property of the display, and
+            //   the audio path must stay bit-identical.
+            void sync()
+            {
+                const float v = host_.meterValue (index_);
+                const float next = (v >= shown_) ? v
+                                                 : shown_ + (v - shown_) * kRelease;
+
+                if (std::abs (next - shown_) > 0.002f)
+                {
+                    shown_ = next;
+                    repaint();
+                }
+
+                //  A handful of readings, not a stream.  A number in the trace
+                //  is the only evidence that separates "the bar is drawn" from
+                //  "the bar is drawn at zero", and 12 Hz x N meters would drown
+                //  the layout lines this file exists for - so: six changes, and
+                //  only ones big enough to be a signal rather than a wobble.
+                if (traced_ < kTraceBudget && moddrag::traceEnabled()
+                    && std::abs (v - tracedValue_) > 0.05f)
+                {
+                    tracedValue_ = v;
+                    ++traced_;
+                    moddrag::trace ("meter       " + juce::String (host_.info().name)
+                                        + "  " + juce::String (host_.meters()[(size_t) index_].label)
+                                        + "  " + juce::String (v, 3)
+                                        + "  raw " + juce::String (host_.meterReadout (index_), 2)
+                                        + (host_.meters()[(size_t) index_].unit.empty()
+                                               ? juce::String()
+                                               : " " + juce::String (host_.meters()[(size_t) index_].unit)));
+                }
+            }
+
+            void paint (juce::Graphics& g) override
+            {
+                ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
+
+                const int mi = index_;
+                if (mi < 0 || mi >= (int) host_.meters().size())
+                    return;
+
+                const auto& m = host_.meters()[(size_t) mi];
+                auto r = getLocalBounds().toFloat();
+                if (r.getWidth() < 6.0f || r.getHeight() < 6.0f)
+                    return;
+
+                // The reading, not the bar, decides what the bar shows - a
+                // repaint that arrives between ticks must not go backwards.
+                const float t = juce::jlimit (0.0f, 1.0f, shown_);
+
+                g.setColour (osui::kFieldBgDeep);
+                g.fillRoundedRectangle (r, 3.0f);
+
+                if (m.is_vertical)
+                    paintVertical (g, r, m, t);
+                else
+                    paintHorizontal (g, r, m, t);
+
+                g.setColour (osui::kBody.withAlpha (0.18f));
+                g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+            }
+
+        private:
+            // A horizontal meter reads left to right, with its name at the left
+            // and its number at the right: the bar in the middle is the part
+            // that changes, so it gets the room.
+            void paintHorizontal (juce::Graphics& g, juce::Rectangle<float> r,
+                                  const errasynth::UserMeterInfo& m, float t)
+            {
+                const float nameW = juce::jmin (r.getWidth() * 0.34f,
+                                                juce::jmax (44.0f, 92.0f));
+                const float numW  = juce::jmin (r.getWidth() * 0.22f, 68.0f);
+
+                auto area     = r;
+                auto nameArea = area.removeFromLeft (nameW).reduced (7.0f, 0.0f);
+                auto numArea  = area.removeFromRight (numW);
+                auto bar      = area.reduced (2.0f, 6.0f);
+
+                if (nameArea.getWidth() > 12.0f)
+                {
+                    g.setColour (osui::kBodyText.withAlpha (0.55f));
+                    g.setFont (osui::labelFont (9.5f));
+                    g.drawText (juce::String (m.label).toUpperCase(), nameArea.toNearestInt(),
+                                juce::Justification::centredLeft, false);
+                }
+
+                if (bar.getWidth() > 3.0f)
+                {
+                    const auto fill = bar.withWidth (juce::jmax (2.0f, bar.getWidth() * t));
+                    const auto base = (juce::Colour) osui::kAccentVoice.base;
+                    const auto tip  = (juce::Colour) osui::kAccentVoice.tip;
+                    g.setGradientFill (juce::ColourGradient (base, bar.getX(), bar.getCentreY(),
+                                                             tip, bar.getRight(), bar.getCentreY(),
+                                                             false));
+                    g.fillRoundedRectangle (fill, 2.0f);
+                }
+
+                if (numArea.getWidth() > 24.0f)
+                {
+                    g.setColour (osui::kBodyText.withAlpha (0.7f));
+                    g.setFont (osui::valueFont (10.0f));
+                    g.drawText (readoutText (m), numArea.toNearestInt(),
+                                juce::Justification::centredRight, false);
+                }
+            }
+
+            // Vertical meters fill from the bottom up.  The name goes on top and
+            // the number underneath, both only while there is room: at a narrow
+            // column a label would either clip or shrink the bar to nothing, and
+            // an unlabelled bar is worse than a bar with no name at all.
+            void paintVertical (juce::Graphics& g, juce::Rectangle<float> r,
+                                const errasynth::UserMeterInfo& m, float t)
+            {
+                auto bar = r.reduced (4.0f, 4.0f);
+
+                if (bar.getHeight() > 40.0f && bar.getWidth() > 26.0f)
+                {
+                    auto nameRow = bar.removeFromTop (11.0f);
+                    g.setColour (osui::kBodyText.withAlpha (0.55f));
+                    g.setFont (osui::labelFont (8.5f));
+                    g.drawText (juce::String (m.label).toUpperCase(), nameRow.toNearestInt(),
+                                juce::Justification::centred, false);
+                    bar.removeFromTop (2.0f);
+                }
+
+                if (bar.getHeight() > 18.0f)
+                {
+                    auto numRow = bar.removeFromBottom (12.0f);
+                    g.setColour (osui::kBodyText.withAlpha (0.7f));
+                    g.setFont (osui::valueFont (9.0f));
+                    g.drawText (readoutText (m), numRow.toNearestInt(),
+                                juce::Justification::centred, false);
+                }
+
+                if (bar.getWidth() < 2.0f || bar.getHeight() < 4.0f)
+                    return;
+
+                const float h = bar.getHeight() * t;
+                const auto fill = bar.withTop (bar.getBottom() - juce::jmax (1.0f, h));
+                const auto base = (juce::Colour) osui::kAccentVoice.base;
+                const auto tip  = (juce::Colour) osui::kAccentVoice.tip;
+                g.setGradientFill (juce::ColourGradient (base, bar.getCentreX(), bar.getBottom(),
+                                                         tip, bar.getCentreX(), bar.getY(),
+                                                         false));
+                g.fillRoundedRectangle (fill, 2.0f);
+            }
+
+            // One decimal is enough to read a level and cheap enough to draw at
+            // 12 Hz; a whole-number format would hide everything below 1 dB.
+            juce::String readoutText (const errasynth::UserMeterInfo& m) const
+            {
+                const float v = host_.meterReadout (index_);
+                juce::String s = juce::String (v, std::abs (v) >= 100.0f ? 0 : 1);
+                if (! m.unit.empty())
+                    s += " " + juce::String (m.unit);
+                return s;
+            }
+
+            errasynth::UserModuleHost& host_;
+            int   index_  = -1;
+            float shown_  = 0.0f;
+
+            //  Per tick of the 12 Hz timer: ~4 ticks to fall two thirds of the
+            //  way, which reads as a decay rather than as a snap.
+            static constexpr float kRelease = 0.32f;
+
+            static constexpr int kTraceBudget = 6;
+            int   traced_      = 0;
+            float tracedValue_ = -1.0f;
+        };
+
         // ---- one loaded module -------------------------------------------------
         class ModuleCard : public juce::Component
         {
@@ -1216,6 +1426,29 @@ namespace osui
                 // connection as of the last timer tick.  See syncFromEngine().
                 slotWasConnected_.assign (knobs_.size(), false);
 
+                // ---- the module's own bargraphs ----
+                //  One per meter the module declares, whether or not the layout
+                //  places it: the band at the bottom is the default, and a
+                //  sidecar that names a meter only moves it.  Built here rather
+                //  than in loadCanvasLayout() because a module with meters and
+                //  no sidecar must still show them - otherwise adding a
+                //  `vbargraph` to a .dsp would change nothing on screen, which
+                //  is exactly the surprise this feature exists to remove.
+                {
+                    const int meterCount = (int) host_.meters().size();
+                    meterWidgets_.reserve ((size_t) meterCount);
+                    for (int i = 0; i < meterCount; ++i)
+                    {
+                        auto w = std::make_unique<MeterWidget> (host_, i);
+                        addAndMakeVisible (*w);
+                        meterWidgets_.push_back (std::move (w));
+                    }
+                    //  One slot per meter, empty until a sidecar fills it in.
+                    //  Assigning rather than push_back keeps the vector indexed
+                    //  by meter number, which is how the sidecar names them.
+                    canvasMeterRects_.assign (meterWidgets_.size(), {});
+                }
+
                 // Last, and only when the module ships one: a canvas maps
                 // parameter names to cells, so every cell has to exist first.
                 // No `<name>.ui.json` = this returns immediately and the card
@@ -1268,6 +1501,18 @@ namespace osui
                 }
 
                 area.removeFromTop (kHeaderGap);
+
+                // ★ The meter band comes off the bottom of the content area
+                //   *before* anything else is laid out, so the dials and the
+                //   canvas share one coordinate system either way: with the
+                //   band present it is "the content area above the band", with
+                //   it absent it is the whole content area.  Zero rows whenever
+                //   the sidecar placed every meter itself - which is why a
+                //   canvas that does declare its meters lays out exactly as it
+                //   did before this existed.
+                juce::Rectangle<int> meterBand;
+                if (const int br = meterBandRows(); br > 0)
+                    meterBand = area.removeFromBottom (br * kCellH).reduced (kCellPad, 3);
 
                 // The dials sit in the middle of the full grid rather than hard
                 // against its left edge, so a two-dial module reads as a
@@ -1364,6 +1609,64 @@ namespace osui
                 art_.setBounds (juce::Rectangle<int> (artX, area.getY(),
                                                       juce::jmax (0, area.getRight() - artX),
                                                       area.getHeight()));
+
+                placeMeters (area, meterBand);
+            }
+
+            //  Meters: the ones the sidecar placed go exactly where it said, the
+            //  rest share the band two to a row.  Both paths end in setBounds on
+            //  the same component, so a meter moved by editing the sidecar and a
+            //  meter left on the band are the same widget with a different
+            //  rectangle - there is no second implementation to keep in step.
+            void placeMeters (juce::Rectangle<int> contentArea, juce::Rectangle<int> band)
+            {
+                if (meterWidgets_.empty())
+                    return;
+
+                auto isPlaced = [this] (size_t i)
+                {
+                    //  No sidecar at all leaves every slot empty, so this needs
+                    //  no `canvasActive_` guard - "empty" already means "not
+                    //  placed", on every card.
+                    return i < canvasMeterRects_.size() && ! canvasMeterRects_[i].isEmpty();
+                };
+
+                std::vector<int> onBand;
+                for (size_t i = 0; i < meterWidgets_.size(); ++i)
+                {
+                    if (isPlaced (i))
+                    {
+                        meterWidgets_[i]->setVisible (true);
+                        meterWidgets_[i]->setBounds (
+                            canvasRectOf (contentArea, canvasMeterRects_[i]));
+                    }
+                    else
+                    {
+                        onBand.push_back ((int) i);
+                    }
+                }
+
+                if (band.isEmpty() || onBand.empty())
+                {
+                    for (int i : onBand)
+                        meterWidgets_[(size_t) i]->setVisible (false);
+                    return;
+                }
+
+                const int cols = juce::jmin (kMeterCols, (int) onBand.size());
+                const int rows = ((int) onBand.size() + cols - 1) / cols;
+                const int cellW = band.getWidth() / juce::jmax (1, cols);
+                const int cellH = band.getHeight() / juce::jmax (1, rows);
+
+                for (int k = 0; k < (int) onBand.size(); ++k)
+                {
+                    auto cell = juce::Rectangle<int> (band.getX() + (k % cols) * cellW,
+                                                      band.getY() + (k / cols) * cellH,
+                                                      cellW, cellH)
+                                    .reduced (3, 2);
+                    meterWidgets_[(size_t) onBand[(size_t) k]]->setVisible (true);
+                    meterWidgets_[(size_t) onBand[(size_t) k]]->setBounds (cell);
+                }
             }
 
             //  The module's own picture, over whatever fill the card drew first -
@@ -1518,6 +1821,13 @@ namespace osui
 
                     slotWasConnected_[(size_t) i] = live;
                 }
+
+                // The meters, on the same tick as the dials: a level that
+                // updates at a different rate from the knob it sits beside
+                // reads as lag, even when both are correct.
+                for (auto& m : meterWidgets_)
+                    if (m->isVisible())
+                        m->sync();
             }
 
             // The dump every other page that owns drop targets already does, for
@@ -1604,6 +1914,25 @@ namespace osui
                     for (size_t i = 0; i < canvasImages_.size(); ++i)
                         line += "  img" + juce::String ((int) i) + " "
                                   + canvasImages_[i]->getBounds().toString();
+                    for (size_t i = 0; i < meterWidgets_.size(); ++i)
+                        if (meterWidgets_[i]->isVisible())
+                            line += "  m" + juce::String ((int) i) + " "
+                                      + meterWidgets_[i]->getBounds().toString();
+                    moddrag::trace (line);
+                }
+                else if (! meterWidgets_.empty())
+                {
+                    // No sidecar, but the module ships meters: they are on the
+                    // band, and the card is one row taller than its dials alone
+                    // would make it.  Both numbers are here so "why is this card
+                    // the wrong height" has an answer that is not a guess.
+                    juce::String line = "meterband   " + tag
+                                          + "  band " + juce::String (meterBandRows())
+                                          + "  h " + juce::String (getCardHeight());
+                    for (size_t i = 0; i < meterWidgets_.size(); ++i)
+                        if (meterWidgets_[i]->isVisible())
+                            line += "  m" + juce::String ((int) i) + " "
+                                      + meterWidgets_[i]->getBounds().toString();
                     moddrag::trace (line);
                 }
             }
@@ -1650,6 +1979,12 @@ namespace osui
             static constexpr int kWarnH      = 13;
             static constexpr int kWarnGap    = 2;
             static constexpr int kArtGap     = 10;   // grid | artwork slot
+
+            //  Meters that the sidecar did not place go on a band at the bottom
+            //  of the card, two to a row.  Two rather than eight (which is how
+            //  many dials fit) because a meter carries a name and a number, and
+            //  at a ninth of 1032px it would be a coloured sliver with neither.
+            static constexpr int kMeterCols  = 2;
 
             //  How much of the page colour lies between a card's backdrop and
             //  everything drawn on it.  See paint(): a readable dial and a
@@ -1795,6 +2130,30 @@ namespace osui
                         continue;
                     }
 
+                    //  ---- a bargraph the module declares ----
+                    //  Named like every other item: by the .dsp author's own
+                    //  spelling.  Matched against meters_, not params_ - the two
+                    //  tables are separate and a name that exists in one is not
+                    //  valid in the other.
+                    if (itemVar.hasProperty ("meter"))
+                    {
+                        const juce::String want =
+                            itemVar.getProperty ("meter", juce::var()).toString().trim();
+                        if (want.isEmpty())
+                            continue;
+
+                        const int mi = host_.findMeter (want.toStdString());
+                        if (mi < 0)
+                        {
+                            moddrag::trace ("canvas      " + file.getFileName()
+                                                + " no such meter: " + want);
+                            continue;
+                        }
+
+                        canvasMeterRects_[(size_t) mi] = frac;
+                        continue;
+                    }
+
                     const juce::String want =
                         itemVar.getProperty ("param", juce::var()).toString().trim();
                     if (want.isEmpty())
@@ -1823,7 +2182,18 @@ namespace osui
                 for (auto it = canvasImages_.rbegin(); it != canvasImages_.rend(); ++it)
                     (*it)->toBack();
 
-                if (canvasItems_.empty() && canvasImageRects_.empty())
+                //  A sidecar that only places meters is still a sidecar: it has
+                //  nothing to put in the dial grid, but "canvas is active" is
+                //  what makes the artwork slot give up its 334px - and a meter
+                //  declared at 0.67..1.00 would otherwise land underneath the
+                //  picture.  So the test is "did this file place anything",
+                //  not "did it place any dials".
+                const bool placedAnyMeter = std::any_of (canvasMeterRects_.begin(),
+                                                         canvasMeterRects_.end(),
+                                                         [] (const juce::Rectangle<float>& r)
+                                                         { return ! r.isEmpty(); });
+
+                if (canvasItems_.empty() && canvasImageRects_.empty() && ! placedAnyMeter)
                     return;
 
                 canvasActive_ = true;
@@ -1933,6 +2303,26 @@ namespace osui
             // which is the one thing the frame exists to hold still.
             int cardRows() const { return juce::jmax (2, gridRows()); }
 
+            //  How many extra rows the meters need. Zero unless the module ships
+            //  bargraphs AND the sidecar left them unplaced: a meter the layout
+            //  positioned already has its rectangle, so it costs the card no
+            //  height at all.
+            //
+            //  ★ Still arithmetic, still the only source of height - a band of
+            //    rows on top of cardRows(), never a rectangle read back.
+            int meterBandRows() const
+            {
+                int undeclared = 0;
+                for (size_t i = 0; i < meterWidgets_.size(); ++i)
+                    if (i >= canvasMeterRects_.size() || canvasMeterRects_[i].isEmpty())
+                        ++undeclared;
+
+                if (undeclared == 0)
+                    return 0;
+
+                return (undeclared + kMeterCols - 1) / kMeterCols;
+            }
+
             // Arithmetic rather than a constant, read from cardRows() so one
             // place decides the height.  What varies between cards is the
             // dials; the frame they sit in does not.
@@ -1946,6 +2336,7 @@ namespace osui
                 const int rows = canvasActive_ ? canvasRows_ : cardRows();
                 return osui::metrics::kPageEdgeY * 2 + kHeaderH + kHeaderGap
                      + rows * kCellH
+                     + meterBandRows() * kCellH
                      + (hasWarnings_ ? kWarnGap + kWarnH : 0);
             }
 
@@ -2014,6 +2405,12 @@ namespace osui
             //  resized()).
             std::vector<std::unique_ptr<CanvasImage>> canvasImages_;
             std::vector<juce::Rectangle<float>>       canvasImageRects_;
+
+            //  One MeterWidget per bargraph the module declares. Built for every
+            //  meter at construction, but only the ones the layout places are
+            //  visible - see placeMeters().
+            std::vector<std::unique_ptr<MeterWidget>> meterWidgets_;
+            std::vector<juce::Rectangle<float>>       canvasMeterRects_;   // empty = this meter is on the band
 
             bool                              canvasActive_ = false;
             int                               canvasRows_   = 0;
