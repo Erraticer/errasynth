@@ -113,6 +113,30 @@ powershell ... -File tools\vst3_cc_probe\build.ps1 -Bundle "C:\osb\ErraSynth_art
 
 `+200 音分` 就是音色里 `pitch_bend_range` 的默认 2 个半音。
 
+## 真机证据：Ableton Live 12.3.8（2026-10-20）
+
+探针只能证明"插件答得对"，证明不了"宿主问得全" —— 上面那个 `kResultFalse` 的坑
+正是这么漏掉的。所以最后是在插件侧加了个一次性抓包（`ERRA_VST3_DUMP` 环境变量或
+`D:/errasynth/vst3_dump.enable` 标记文件开启，日常构建不带），用 Live 实跑一次取证。
+
+Live 实跑得到的日志（9731 行）里有四条关键记录：
+
+| 记录 | 内容 | 说明 |
+|---|---|---|
+| `CCQ` 共 2080 条 | `ch=0..15 cc=74/128/129 -> param …` | 16 个通道的 slide / 压力 / 弯音**全被问到**，没有在第一个 false 处停 |
+| `EV` | `NoteOn ch=2 / ch=3 / ch=4` | 音符落到成员通道 —— Live 的 Enable MPE Mode 确实生效了 |
+| `PC` | `param=1835232529 value=0.50003 -> ch2 cc129` | 弯音以参数变化的形式下发 |
+| `MB` | `PitchWheel ch=2: 8192 → 8189 → 8186 → 8183 → 8180` | 逐音弯音**真的进了引擎**，不是到参数就断了 |
+
+**Live 侧还有一个必做步骤**：VST3 插件的 MPE 模式要手动开（设备链里点插件标题栏
+右侧 `…` → Enable MPE Mode，标题栏会显示 `MPE`）。Ableton 官方文档写明：没开 MPE 的
+插件，per-note slide / 弯音会被**宿主自己过滤掉**，一个字节都到不了插件；而 VST3 API
+没有让插件自报"我支持 MPE"的途径，所以这一步没法自动完成。
+
+另外 Live **只扫** `C:\Program Files\Common Files\VST3`（global）和 `D:\errasynth`
+（custom，见 `Preferences\PluginScanner.txt`）。`%LOCALAPPDATA%\Programs\Common\VST3`
+是 FL 的路径，往那里拷文件 Live 永远看不见。
+
 ### 要加一个控制器
 
 只改 `CMakeLists.txt` 那一行，值按 `Vst::CtrlNumber` 填（`pluginterfaces/vst/ivstmidicontrollers.h`），
