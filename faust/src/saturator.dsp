@@ -25,5 +25,21 @@ tone_lp(f, x) = fi.lowpass(1, f, x);
 
 cutoff = 200.0 + tone * tone * 8000.0;              // 二次映射，低频段更细腻
 
-process(x) = (x * (1.0 - bypass)) : sat(drive) : tone_lp(cutoff) : *(level)
+process(x) = sig(x) : outMeter
+with {
+    sig(x) = (x * (1.0 - bypass)) : sat(drive) : tone_lp(cutoff) : *(level)
            + x * bypass;
+
+    // 表头。★ Faust 的 bargraph 是**透传**的（1 进 1 出，输出=输入），所以它
+    // 摆在输出路径上不改一个采样值，只是"顺路"把流经它的信号显示出来。
+    //
+    // ★★ 这就决定了它能显示什么：**只能是流经它的音频本身**。想显示一个
+    //    "旁听"的包络/频谱是做不到的——Faust 会把没有连到输出的支路当死代码
+    //    删掉（实测：`(x,x):(_, tap:!)` 编译后 metadata 里连 vbargraph 都没有）。
+    //    所以表头读的是瞬时值：正半周冲上去，负半周被 min=0 钳住。宿主侧的
+    //    表头是"快起慢落"的弹道，于是它的观感就是一张峰值表。
+    //
+    // 表头不占调制槽：宿主把 bargraph 解析进另一张表（meters_），引擎的 8 个
+    // user_mod_*_param_* 只对应 hslider/checkbox，所以这张表是白拿的。
+    outMeter = vbargraph("out", 0.0, 1.0);
+};

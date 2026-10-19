@@ -63,7 +63,9 @@ struct UserParamInfo {
   }
 };
 
-// bargraph（只读表头，S1 只解析不使用，留给后续做 UI 表头）
+// bargraph —— 只读表头。★ 它**不占调制槽**：meters_ 与 params_ 是两张表，
+// 引擎的 64 个 user_mod_*_param_* 只认 params_。所以一个模块可以有任意多个
+// 表头，而不挤掉那 8 个可调参数 —— 这是作者做可视化最便宜的通道。
 struct UserMeterInfo {
   std::string address;
   std::string label;
@@ -71,6 +73,8 @@ struct UserMeterInfo {
   int32_t     index = -1;
   float       min = 0.f;
   float       max = 1.f;
+  std::string unit;        // Faust `[unit:dB]` 之类；空 = 无单位
+  bool        is_vertical = false;   // vbargraph
 };
 
 struct UserModuleInfo {
@@ -119,6 +123,25 @@ class UserModuleHost {
   const UserParamInfo& parameterInfo(int i) const { return params_[i]; }
   const std::vector<UserParamInfo>& parameters() const { return params_; }
   const std::vector<UserMeterInfo>& meters() const { return meters_; }
+
+  // 表头读数（0..1 already mapped through min/max）。Only the audio thread
+  // writes these - the wasm instance belongs to it - so the UI reads a copy.
+  // A meter with no reading yet (nothing has played) is 0, not NaN.
+  float meterValue(int i) const {
+    if (!meter_values_ || i < 0 || i >= static_cast<int>(meters_.size())) return 0.f;
+    const float v = meter_values_[i].load(std::memory_order_relaxed);
+    const auto& m = meters_[static_cast<size_t>(i)];
+    const float span = m.max - m.min;
+    if (span <= 1e-12f) return 0.f;
+    const float t = (v - m.min) / span;
+    return t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
+  }
+  // Same reading in the module's own units, for the number beside the bar.
+  float meterReadout(int i) const {
+    if (!meter_values_ || i < 0 || i >= static_cast<int>(meters_.size())) return 0.f;
+    return meter_values_[i].load(std::memory_order_relaxed);
+  }
+  int findMeter(const std::string& address_or_label) const;
 
   // 按 address（"/user_fx/drive"）或 label（"drive"）或 varname 找参数序号；找不到 -1
   int findParameter(const std::string& address_or_label) const;
@@ -204,6 +227,8 @@ class UserModuleHost {
   bool buildChannels(std::string* error);
   void destroyChannels();
   void pushParameterToDsp(int ch_index, int param, float value);
+  bool readParamFromDsp(Channel& c, int dsp_index, float* out) const;
+  void updateMeterCache();
   void applyParameterChanges();
   void preheat(int times);
 
@@ -229,6 +254,16 @@ class UserModuleHost {
   // vector<atomic<T>> 的 resize/赋值在 MSVC 上过不了编译。
   std::unique_ptr<std::atomic<float>[]> param_values_;
   std::vector<float>                    param_applied_;   // 仅音频线程访问
+
+  // ---- 表头读数（音频写 / GUI 读）----
+  // ★ 为什么必须由音频线程读：`getParamValue` 动的是 wasm 实例的内部状态，
+  //   而实例归音频线程独占。UI 线程直接调就是与 compute() 抢同一个 store。
+  //   所以音频线程在 compute 之后顺手抄一份到原子数组，GUI 只读这份副本。
+  // ★ 为什么节流：一次 getParamValue 是一次 wasmtime_func_call。表头再多也
+  //   不必每块都读 —— UI 只有 12 Hz，块率在 96k/256 下是 375 Hz。
+  std::unique_ptr<std::atomic<float>[]> meter_values_;
+  static constexpr int kMeterBlockStride = 8;   // ~47 Hz @ 96k/256
+  int meter_blocks_ = kMeterBlockStride;        // 初值 = 立刻读第一块
   std::vector<float>                    gain_curve_;      // 仅音频线程访问
   std::vector<int>                      changed_;         // 仅音频线程访问（已 reserve）
   std::vector<const float*>             wet_ptrs_;        // 宿主通道 → 湿信号缓冲
