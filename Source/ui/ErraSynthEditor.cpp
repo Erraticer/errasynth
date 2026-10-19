@@ -5516,6 +5516,11 @@ void ErraSynthEditor::applySkinChange()
     // is what `ERRA_SYNTH_SKIN_EDIT=pageBg=#ff00ff` proved - the margins did not
     // turn magenta while the welcome strip, which reads the slot at paint time,
     // did.
+    //
+    // Setting `TabbedComponent::backgroundColourId` in the LookAndFeel does *not*
+    // cover this, and finding that out cost a build cycle: it moved a NeuLight ->
+    // stock switch from 33 527 px to 29 652 px and stopped, because the fill above
+    // paints over it inside the content box.
     for (int i = 0; i < tabs_.getNumTabs(); ++i)
         tabs_.setTabBackgroundColour (i, juce::Colour (osui::kPageBg));
 

@@ -717,6 +717,33 @@ namespace ostheme
             ++reached;              // asked to recompute rather than given a slot
         }
 
+        // A ComboBox keeps a Label of its own to print the chosen item, and
+        // `ComboBox::colourChanged()` copies `ComboBox::textColourId` into it
+        // (juce_ComboBox.cpp:405). `colourChanged()` only runs when the combo's
+        // *own* colour changes, and writing the LookAndFeel's map is not that -
+        // so the text stayed in the previous skin while the box around it, which
+        // asks `findColour` at paint time, followed. Measured on MODULES: 1 494 px
+        // of "Available modules (7)" and nothing else, under a background and an
+        // outline that were already correct.
+        //
+        // Pushing the LookAndFeel's current value *onto the combo* is what runs
+        // `colourChanged()`: setColour fires it whenever the value really moved,
+        // and stays a no-op when it did not. Reading `getLookAndFeel()` rather
+        // than `findColour()` is deliberate - after the first push the combo has
+        // an explicit value of its own, and findColour would then keep handing
+        // that stale copy back to itself forever.
+        //
+        // Deliberately not `sendLookAndFeelChange()` on the whole tree, which is
+        // the obvious version of this and is measurably wrong here: it re-applies
+        // `getSliderTextBoxFont()` to every dial's readout
+        // (Slider::lookAndFeelChanged), which puts those readouts in a different
+        // font from the same skin loaded at launch - 4896 px of glyph weight, see
+        // the note above applySkinChange. A colour change must not smuggle in a
+        // font change, so the repair is this narrow.
+        if (auto* box = dynamic_cast<juce::ComboBox*> (&c))
+            box->setColour (juce::ComboBox::textColourId,
+                            box->getLookAndFeel().findColour (juce::ComboBox::textColourId));
+
         return reached;
     }
 
