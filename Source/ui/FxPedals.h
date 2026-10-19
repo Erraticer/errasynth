@@ -1123,10 +1123,20 @@ namespace fxpedals
             if (fixed_)
                 return "100%";
 
-            if (details_ == nullptr)
-                return formatNumber (value_);
+            //  This bar draws its own number instead of going through a
+            //  juce::Slider, so the parameter's range does not clip the text for
+            //  it the way it clips every dial's readout. Clamped here as well as
+            //  in drivenControlValue() rather than instead of it: that one stops
+            //  a modulation sum from printing past the end, this one stops any
+            //  other path - a host write, a preset landing mid-load, the
+            //  parameter's own value arriving before the engine has one - from
+            //  drawing "122%" over a track that already stopped at the edge.
+            const double within = juce::jlimit (min_, max_, (double) value_);
 
-            double shown = toDisplayed (value_, *details_);
+            if (details_ == nullptr)
+                return formatNumber (within);
+
+            double shown = toDisplayed (within, *details_);
             const juce::String units (details_->display_units);
             if (units.isEmpty())
                 return juce::String (juce::roundToInt (shown * 100.0)) + "%";
