@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Render every `site/*.template.html` to the matching `site/*.html`.
 
+A template whose name starts with `_` is kept but not rendered -- that is how a
+layout is parked without deleting it.
+
 Every number on the site comes through here, and every number here is either
 
   * computed at build time  (the packaged commit, installer size, installer
@@ -178,10 +181,16 @@ def build(check_only):
         "INSTALLER_MD5": inst["md5"],
     }
 
-    # Every *.template.html in site/ renders to the matching *.html.  One layout
-    # can be restyled without touching the other, and both are still fed by the
-    # same `vals` -- so a style variant can never quietly disagree on a number.
-    tpls = sorted(n for n in os.listdir(SITE) if n.endswith(".template.html"))
+    # Every *.template.html in site/ renders to the matching *.html, and all of
+    # them are fed by the same `vals` -- so a style variant can never quietly
+    # disagree on a number.
+    #
+    # A leading underscore means "kept, not built".  That is how a layout is
+    # parked without deleting it: `_dark.template.html` is the flat-skin page the
+    # light one replaced, still here to be diffed or switched back to, but not
+    # published, so a visitor cannot land on a half-updated third page.
+    tpls = sorted(n for n in os.listdir(SITE)
+                  if n.endswith(".template.html") and not n.startswith("_"))
     if not tpls:
         print("FAIL: no *.template.html found in " + SITE, file=sys.stderr)
         return 1

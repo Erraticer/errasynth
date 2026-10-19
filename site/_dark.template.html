@@ -1,15 +1,9 @@
 <!DOCTYPE html>
 <!-- ===========================================================================
-     STYLE VARIANT -- light / minimal.
-     Same content and same computed facts as index.template.html; only the skin
-     differs.  Reference points, both of which are light-ground:
-       * unreal-ui.zimomo.fun  -- neumorphism: panel and page share one colour,
-         depth comes from a pale shadow upper-left + a grey one lower-right,
-         never from a border.
-       * arturia.com -- almost pure #000 on #fafafa with #e5e5e5 hairlines; the
-         accent colour is spent only where the product is, never on chrome.
-     Keep the palette derived from Source/ErraSynthLookAndFeel.h so the editor
-     screenshot on this page still reads as the same product.
+     STYLE VARIANT -- dark.  The original skin.
+     Palette comes from the product itself -- Source/ErraSynthLookAndFeel.h,
+     namespace oslaf.  Do not invent colours here: a site that does not match the
+     editor screenshot sitting on it reads as a different product.
 
      BILINGUAL: English is the document as written; Chinese is carried next to
      each string in a `data-zh` attribute.  That keeps one file per layout and
@@ -24,148 +18,146 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{PRODUCT}} — a free synthesizer an AI agent can play</title>
 <meta name="description" content="{{PRODUCT}} is a free, open-source ({{LICENCE}}) synthesizer built on a fork of vital's engine. All {{CONTROLS}} of its controls are addressable over a local socket, so a script or an agent can set parameters, wire modulation, load presets and play notes over JSON." data-zh-content="{{PRODUCT}} 是一款免费开源的合成器（{{LICENCE}}），基于 vital 引擎的一个 fork。它的 {{CONTROLS}} 个控制项全部可以通过本地 socket 寻址，所以脚本或 agent 能用 JSON 设置参数、连接调制、加载 preset、演奏音符。">
-<meta name="color-scheme" content="light">
+<meta name="color-scheme" content="dark">
 <link rel="icon" href="assets/icon.png">
 <style>
+/* ---------------------------------------------------------------------------
+   Palette comes from the product itself -- Source/ErraSynthLookAndFeel.h,
+   namespace oslaf.  Do not invent colours here: a site that does not match the
+   editor screenshot sitting on it reads as a different product.
+       kBackground  #262a2d      kTextBg  #2c3033
+       kOsc         #1de9b6      kOsc2    #40c4ff
+   --------------------------------------------------------------------------- */
 :root{
-  /* ---- surface ladder --------------------------------------------------
-     Neumorphism wants the panel and the page to be nearly the same colour:
-     depth comes from a pale shadow upper-left plus a grey one lower-right,
-     not from a border. So the ladder stays shallow and contrast is carried
-     by type. The dark theme's editor screenshot still sits on this page, so
-     nothing here may drift away from the product's own palette. */
-  --bg:#eef0f3;
-  --surface:#f6f7f9;
-  --edge:#e1e4e9;
-  --well:#e8eaee;          /* sunk areas: code, inline code */
-
-  /* ---- ink -------------------------------------------------------------
-     One accent, spent only where the product is.  #1de9b6 is a display
-     colour -- it fails contrast as text on a light ground, so the text cut
-     is a darker member of the same hue. */
-  --ink:#14171a;
-  --ink-2:#5b636a;
-  --ink-3:#878f96;
-  --mint:#0e9b77;
-  --mint-bright:#1de9b6;   /* graphics and dots only, never text */
-  --blue:#2b93cc;
-
-  --sh-raise:5px 5px 13px rgba(160,167,178,.42),-5px -5px 13px rgba(255,255,255,.95);
-  --sh-sink:inset 4px 4px 9px rgba(160,167,178,.38),inset -4px -4px 9px rgba(255,255,255,.95);
-  --sh-float:11px 13px 30px rgba(160,167,178,.48),-7px -7px 20px rgba(255,255,255,.9);
-
-  --ui:"Inter","Segoe UI Variable Text",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --bg:#1b1e20;
+  --panel:#262a2d;
+  --panel2:#2c3033;
+  --line:#3a4045;
+  --text:#e9ecee;
+  --muted:#98a2a9;
+  --mint:#1de9b6;
+  --blue:#40c4ff;
+  --ui:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   --mono:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,SFMono-Regular,Menlo,monospace;
-  --rad:10px;
+  --rad:14px;
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--ui);
-  font-size:17px;line-height:1.7;-webkit-font-smoothing:antialiased}
-a{color:var(--mint)}
+body{
+  margin:0;background:var(--bg);color:var(--text);font-family:var(--ui);
+  font-size:17px;line-height:1.65;-webkit-font-smoothing:antialiased;
+}
+a{color:var(--mint);text-decoration:none}
 a:hover{text-decoration:underline}
-.wrap{max-width:1020px;margin:0 auto;padding:0 28px}
-section{padding:clamp(76px,9vw,124px) 0}
+.wrap{max-width:1060px;margin:0 auto;padding:0 24px}
+section{padding:84px 0;border-top:1px solid var(--line)}
+section:first-of-type{border-top:0}
 
-/* ---- header: no rule, just a hairline shadow --------------------------- */
-header{position:sticky;top:0;z-index:9;background:rgba(238,240,243,.84);
-  backdrop-filter:blur(14px);box-shadow:0 1px 0 rgba(20,23,26,.055)}
-.bar{display:flex;align-items:center;gap:14px;height:66px}
-.brand{display:flex;align-items:center;gap:11px;color:var(--ink);font-weight:600;
-  font-size:18px;letter-spacing:-.02em}
+/* ---- header ---- */
+header{position:sticky;top:0;z-index:9;background:rgba(27,30,32,.88);
+  backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.bar{display:flex;align-items:center;gap:16px;height:62px}
+.brand{display:flex;align-items:center;gap:10px;color:var(--text);font-weight:650;
+  letter-spacing:-.01em;font-size:19px}
 .brand:hover{text-decoration:none}
 .brand svg{display:block;flex:none}
-nav{margin-left:auto;display:flex;gap:28px;font-size:14.5px}
-nav a{color:var(--ink-3)}
-nav a:hover{color:var(--ink);text-decoration:none}
-/* ---- language switch: a pair of sunk/raised keys, same depth language --- */
-.lang{display:flex;align-items:center;gap:3px;font-family:var(--mono);font-size:12px;
-  letter-spacing:.05em}
-.lang button{background:none;border:0;font:inherit;color:var(--ink-3);cursor:pointer;
-  padding:5px 9px;border-radius:7px;line-height:1;transition:color .15s,box-shadow .15s}
-.lang button:hover{color:var(--ink)}
-.lang button[aria-pressed="true"]{color:var(--ink);background:var(--well);
-  box-shadow:var(--sh-sink)}
+nav{margin-left:auto;display:flex;gap:26px;font-size:15px}
+nav a{color:var(--muted)}
+nav a:hover{color:var(--text);text-decoration:none}
+/* ---- language switch: the active key takes the product's own mint --------- */
+.lang{display:flex;align-items:center;gap:3px;font-family:var(--mono);font-size:12.5px}
+.lang button{background:none;border:1px solid transparent;font:inherit;color:var(--muted);
+  cursor:pointer;padding:4px 9px;border-radius:8px;line-height:1;transition:.15s}
+.lang button:hover{color:var(--text)}
+.lang button[aria-pressed="true"]{color:#0d1a17;border-color:transparent;
+  background:linear-gradient(180deg,#22f0bd,#15c79b)}
 @media(max-width:720px){nav{display:none}.lang{margin-left:auto}}
 
-/* ---- hero -------------------------------------------------------------- */
-.hero{padding-top:clamp(64px,9vw,116px);padding-bottom:clamp(48px,6vw,84px)}
-.eyebrow{font-family:var(--mono);font-size:12.5px;letter-spacing:.07em;color:var(--ink-3);
-  text-transform:uppercase;margin:0 0 26px}
-h1{font-size:clamp(32px,6vw,64px);line-height:1.07;letter-spacing:-.035em;margin:0 0 26px;
-  font-weight:600}
-.sub{font-size:19px;color:var(--ink-2);max-width:60ch;margin:0 0 42px;line-height:1.72}
-.cta-row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+/* ---- hero ---- */
+/* NOTE: this element also carries .wrap, whose `padding:0 24px` is a shorthand --
+   so .hero must set only padding-block, or it wipes out the side gutters and the
+   hero text ends up flush against the window edge. */
+.hero{padding-top:92px;padding-bottom:68px;position:relative;overflow:hidden}
+.hero::before{content:"";position:absolute;left:50%;top:-260px;width:900px;height:600px;
+  transform:translateX(-50%);pointer-events:none;
+  background:radial-gradient(ellipse at center,rgba(29,233,182,.16),rgba(64,196,255,.07) 42%,transparent 70%)}
+.hero>*{position:relative}
+.eyebrow{font-family:var(--mono);font-size:13px;letter-spacing:.04em;color:var(--mint);
+  text-transform:uppercase;margin:0 0 20px}
+/* Deliberately no max-width. The headline is a single thought and should be free
+   to take one line on a wide screen; any ch-limit narrow enough to look tidy at
+   1060px also breaks it into a stub plus an orphan on a laptop. */
+h1{font-size:clamp(34px,5.4vw,58px);line-height:1.1;letter-spacing:-.025em;margin:0 0 22px;
+  font-weight:700}
+h1 .dim{color:var(--muted)}
+.sub{font-size:20px;color:#c3cad0;max-width:63ch;margin:0 0 34px}
+.cta-row{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.btn{display:inline-flex;align-items:center;gap:9px;padding:13px 24px;border-radius:10px;
+  font-weight:620;font-size:16px;border:1px solid var(--line);color:var(--text);
+  background:var(--panel);transition:.15s}
+.btn:hover{border-color:#4b5257;text-decoration:none;transform:translateY(-1px)}
+.btn.primary{background:linear-gradient(180deg,#22f0bd,#15c79b);border-color:transparent;
+  color:#0d1a17}
+.btn.primary:hover{filter:brightness(1.06)}
 
-/* ---- buttons: raised by default, pressed in on :active ----------------- */
-.btn{display:inline-flex;align-items:center;gap:9px;padding:14px 26px;border-radius:var(--rad);
-  font-weight:550;font-size:15.5px;border:0;color:var(--ink);background:var(--bg);
-  box-shadow:var(--sh-raise);transition:box-shadow .18s,transform .18s,background .18s}
-.btn:hover{text-decoration:none;transform:translateY(-1px);
-  box-shadow:7px 8px 18px rgba(160,167,178,.5),-6px -6px 16px rgba(255,255,255,.95)}
-.btn:active{transform:translateY(0);box-shadow:var(--sh-sink)}
-.btn.primary{background:var(--mint);color:#fff;
-  box-shadow:5px 6px 15px rgba(14,155,119,.33),-4px -4px 12px rgba(255,255,255,.85)}
-.btn.primary:hover{background:#0c8a6a;
-  box-shadow:7px 8px 20px rgba(14,155,119,.4),-4px -4px 12px rgba(255,255,255,.85)}
+/* ---- screenshot in a window frame ---- */
+.shot{margin-top:56px}
+.frame{border:1px solid var(--line);border-radius:var(--rad);overflow:hidden;
+  background:var(--panel);box-shadow:0 30px 70px -30px rgba(0,0,0,.85),
+  0 0 0 1px rgba(29,233,182,.06)}
+.frame .bar{height:34px;background:var(--panel2);border-bottom:1px solid var(--line);
+  display:flex;align-items:center;gap:8px;padding:0 14px}
+.dot{width:10px;height:10px;border-radius:50%;background:#454b50}
+.frame img{display:block;width:100%;height:auto}
+.cap{font-family:var(--mono);font-size:13px;color:var(--muted);margin:14px 2px 0}
 
-/* ---- screenshots: dark captures on a light ground, lifted by shadow ---- */
-.shot{margin-top:clamp(40px,6vw,72px)}
-.frame{background:#20242a;border-radius:14px;padding:9px;box-shadow:var(--sh-float)}
-.frame img{display:block;width:100%;height:auto;border-radius:7px}
-.cap{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:16px 2px 0}
-.cap code{background:none;box-shadow:none;padding:0;color:var(--ink-2)}
-
-/* ---- generic ----------------------------------------------------------- */
-h2{font-size:clamp(25px,3.6vw,38px);letter-spacing:-.03em;margin:0 0 18px;font-weight:600}
-.lead{color:var(--ink-2);font-size:18px;max-width:62ch;margin:0 0 clamp(36px,5vw,56px)}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:clamp(22px,3vw,34px)}
+/* ---- generic blocks ---- */
+h2{font-size:clamp(26px,3.4vw,36px);letter-spacing:-.02em;margin:0 0 16px;font-weight:680}
+.lead{color:#c3cad0;font-size:18px;max-width:66ch;margin:0 0 40px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:22px}
 @media(max-width:820px){.grid2{grid-template-columns:1fr}}
-.card{background:var(--surface);border-radius:var(--rad);padding:clamp(24px,3vw,34px);
-  box-shadow:var(--sh-raise)}
-.card h3{margin:0 0 14px;font-size:19px;letter-spacing:-.015em;font-weight:600}
-.card p{margin:0 0 18px;color:var(--ink-2);font-size:15.5px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--rad);padding:28px}
+.card h3{margin:0 0 12px;font-size:21px;letter-spacing:-.01em}
+.card p{margin:0 0 18px;color:#c3cad0;font-size:16px}
 .card p:last-child{margin-bottom:0}
-.tag{display:inline-block;font-family:var(--mono);font-size:11.5px;letter-spacing:.07em;
-  text-transform:uppercase;color:var(--mint);margin-bottom:16px}
-pre{background:var(--well);border-radius:var(--rad);padding:22px 24px;overflow-x:auto;
-  font-family:var(--mono);font-size:13px;line-height:1.8;margin:0;color:#3c4348;
-  box-shadow:var(--sh-sink)}
-pre .c{color:#949ba2}
-pre .k{color:var(--mint)}
-pre .b{color:var(--blue)}
-code{font-family:var(--mono);font-size:.9em;background:var(--well);border-radius:5px;
-  padding:2px 7px;color:#3c4348}
-ul.ticks{list-style:none;padding:0;margin:0 0 18px;color:var(--ink-2);font-size:15.5px}
+.tag{display:inline-block;font-family:var(--mono);font-size:12px;color:var(--mint);
+  border:1px solid rgba(29,233,182,.3);border-radius:999px;padding:3px 10px;margin-bottom:14px}
+pre{background:#15181a;border:1px solid var(--line);border-radius:10px;padding:16px 18px;
+  overflow-x:auto;font-family:var(--mono);font-size:13.5px;line-height:1.75;margin:0;
+  color:#cfd6da}
+pre .c{color:#6f797f}   /* comment */
+pre .k{color:var(--mint)} /* mint */
+pre .b{color:var(--blue)} /* blue */
+code{font-family:var(--mono);font-size:.93em;background:#15181a;border:1px solid var(--line);
+  border-radius:5px;padding:1px 6px}
+ul.ticks{list-style:none;padding:0;margin:0 0 18px;color:#c3cad0;font-size:16px}
 ul.ticks:last-child{margin-bottom:0}
-ul.ticks li{padding-left:24px;position:relative;margin-bottom:10px}
-ul.ticks li::before{content:"";position:absolute;left:2px;top:.68em;width:8px;height:8px;
-  border-radius:2px;background:var(--mint-bright)}
+ul.ticks li{padding-left:26px;position:relative;margin-bottom:9px}
+ul.ticks li::before{content:"";position:absolute;left:4px;top:.62em;width:9px;height:9px;
+  border-radius:2px;background:var(--mint);opacity:.85}
 
-/* ---- download ---------------------------------------------------------- */
-.dl{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(24px,3.4vw,40px)}
+/* ---- download ---- */
+.dl{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:26px}
 @media(max-width:880px){.dl{grid-template-columns:1fr}}
-.dl-main{background:var(--surface);border-radius:var(--rad);padding:clamp(26px,3vw,36px);
-  box-shadow:var(--sh-raise)}
-.dl-main .name{font-family:var(--mono);font-size:14.5px;color:var(--ink);word-break:break-all;
-  margin:0 0 7px}
-.dl-main .meta{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:0 0 24px}
+.dl-main{background:var(--panel);border:1px solid var(--line);border-radius:var(--rad);padding:30px}
+.dl-main .name{font-family:var(--mono);font-size:15px;color:var(--text);word-break:break-all;
+  margin:0 0 6px}
+.dl-main .meta{font-family:var(--mono);font-size:13px;color:var(--muted);margin:0 0 22px}
 table{width:100%;border-collapse:collapse;font-size:15.5px}
-th,td{text-align:left;vertical-align:top;padding:13px 0;border-bottom:1px solid var(--edge)}
-th{color:var(--ink-3);font-weight:500;width:38%}
-td{color:var(--ink)}
+th,td{text-align:left;vertical-align:top;padding:11px 0;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:500;width:38%}
+td{color:#dfe4e7}
 td code{word-break:break-all}
-.note{background:var(--surface);border-radius:var(--rad);padding:18px 22px;color:var(--ink-2);
-  font-size:15px;margin:26px 0 0;box-shadow:var(--sh-raise)}
-.note b{color:var(--ink)}
+.note{background:#20262a;border:1px solid var(--line);border-left:3px solid var(--blue);
+  border-radius:8px;padding:14px 18px;color:#c3cad0;font-size:15.5px;margin:24px 0 0}
+.note b{color:var(--text)}
 
-/* ---- footer ------------------------------------------------------------ */
-footer{padding:clamp(48px,6vw,72px) 0 clamp(64px,8vw,96px);border-top:1px solid var(--edge);
-  color:var(--ink-3);font-size:14.5px}
+/* ---- footer ---- */
+footer{border-top:1px solid var(--line);padding:44px 0 60px;color:var(--muted);font-size:15px}
 footer .row{display:flex;flex-wrap:wrap;gap:12px 30px;align-items:center}
-footer a{color:var(--ink-3)}
-footer a:hover{color:var(--ink)}
-.legal{margin-top:26px;font-size:13.5px;line-height:1.78;max-width:80ch;color:#9aa1a8}
+footer a{color:var(--muted)}
+footer a:hover{color:var(--text)}
+.legal{margin-top:22px;font-size:14px;line-height:1.7;max-width:80ch;color:#7d878d}
 </style>
 </head>
 <body>
@@ -173,13 +165,13 @@ footer a:hover{color:var(--ink)}
 <header>
   <div class="wrap bar">
     <a class="brand" href="#top">
-      <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
         <defs>
           <linearGradient id="wg" x1="0" y1="0" x2="1" y2="0">
             <stop offset="0" stop-color="#1de9b6"/><stop offset="1" stop-color="#40c4ff"/>
           </linearGradient>
         </defs>
-        <rect x="0.5" y="0.5" width="31" height="31" rx="8" fill="#23272b"/>
+        <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="#262a2d" stroke="#3a4045"/>
         <path d="M5 16 C 6.8 16 7.2 9.4 9 9.4 C 10.8 9.4 11.2 22.6 13 22.6
                  C 14.8 22.6 15.2 9.4 17 9.4 C 18.8 9.4 19.2 22.6 21 22.6
                  C 22.8 22.6 23.2 16 25 16"
@@ -219,6 +211,7 @@ footer a:hover{color:var(--ink)}
 
   <div class="shot">
     <div class="frame">
+      <div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
       <!-- Real capture of the built editor (OSC page). Regenerate with
            tools/shoot_ui.py -- see site/README.md. -->
       <img src="assets/editor-osc.png"
@@ -268,7 +261,7 @@ positional arguments:
   watch               stream control changes as they happen
   raw                 send a raw request object, e.g. raw '{"cmd":"ping"}'</pre>
 
-  <div class="grid2" style="margin-top:clamp(26px,3.4vw,38px)">
+  <div class="grid2" style="margin-top:26px">
     <div class="card">
       <span class="tag">cli</span>
       <h3 data-zh="零依赖的客户端">A client with no dependencies</h3>
@@ -330,8 +323,9 @@ positional arguments:
     </div>
   </div>
 
-  <div class="shot" style="margin-top:clamp(32px,4vw,52px)">
+  <div class="shot" style="margin-top:34px">
     <div class="frame">
+      <div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
       <img src="assets/editor-sample.png"
            data-zh-alt="{{PRODUCT}} 编辑器在 SAMPLE 页面：一个已加载采样的波形视图，带播放模式、音高和输出控制。"
            alt="{{PRODUCT}}'s editor on the SAMPLE page: a waveform view of a loaded sample with playback mode, pitch and output controls.">
@@ -382,7 +376,7 @@ positional arguments:
       <p class="name">{{INSTALLER_NAME}}</p>
       <p class="meta">{{INSTALLER_SIZE}} · {{INSTALLER_BYTES}} bytes · md5 {{INSTALLER_MD5}}</p>
       <a class="btn primary" href="#" data-zh="下载安装程序">Download installer</a>
-      <p class="cap" style="margin-top:18px" data-zh="这版草稿里，下载链接还没有接好。">
+      <p class="cap" style="margin-top:16px" data-zh="这版草稿里，下载链接还没有接好。">
         <!-- TODO: point this at the real artefact once it is hosted (the installer is
              20.4 MB, which is over some share limits -- see site/README.md). -->
         The download link is not wired up yet in this draft.
@@ -391,12 +385,12 @@ positional arguments:
 
     <div>
       <table>
-        <tr><th data-zh="版本">Version</th><td>{{VERSION}} <span style="color:var(--ink-3)">({{COMMIT}})</span></td></tr>
+        <tr><th data-zh="版本">Version</th><td>{{VERSION}} <span style="color:var(--muted)">({{COMMIT}})</span></td></tr>
         <tr><th data-zh="格式">Formats</th><td>{{FORMATS}}</td></tr>
         <tr><th data-zh="平台">Platform</th><td>{{PLATFORMS}}</td></tr>
         <tr><th data-zh="许可证">Licence</th><td>{{LICENCE}}</td></tr>
         <tr><th data-zh="控制项">Controls</th><td>{{CONTROLS}} <span data-zh="个（运行时）">at runtime</span><br>
-            <span style="color:var(--ink-3)">{{CONTROLS_BASE}} <span data-zh="个引擎控制项 + {{MODULE_SLOTS}} 个模块槽位">engine controls + {{MODULE_SLOTS}} module slots</span></span></td></tr>
+            <span style="color:var(--muted)">{{CONTROLS_BASE}} <span data-zh="个引擎控制项 + {{MODULE_SLOTS}} 个模块槽位">engine controls + {{MODULE_SLOTS}} module slots</span></span></td></tr>
         <tr><th data-zh="Preset 往返">Preset round-trip</th><td>{{FXP_CHECKS}}/{{FXP_CHECKS}} <span data-zh="项检查通过">checks pass</span></td></tr>
       </table>
     </div>
@@ -407,12 +401,12 @@ positional arguments:
     "Windows protected your PC". Choose <b>More info → Run anyway</b>. Signing is planned; it is
     not there yet, and this note will disappear when it is.
   </div>
-  <div class="note" data-zh="<b>目前只有一个平台。</b>{{PLATFORMS_UNAVAILABLE}} 的构建尚未发布 —— 本次发布仅限 Windows；在情况改变之前，页面会一直照实说明，而不是含糊地暗示相反。">
+  <div class="note" style="border-left-color:var(--line)" data-zh="<b>目前只有一个平台。</b>{{PLATFORMS_UNAVAILABLE}} 的构建尚未发布 —— 本次发布仅限 Windows；在情况改变之前，页面会一直照实说明，而不是含糊地暗示相反。">
     <b>One platform for now.</b> {{PLATFORMS_UNAVAILABLE}} builds are not published yet — this
     release is Windows only, and the page will say so until that changes rather than quietly
     implying otherwise.
   </div>
-  <div class="note" data-zh="<b>Serum 是 Xfer Records 的商标。</b>{{PRODUCT}} 与 Xfer Records 没有关联，也未获其背书，且不附带任何 Xfer 的代码或内容。Preset 导入是一项独立的互操作性功能；preset 仍归其作者所有。">
+  <div class="note" style="border-left-color:var(--line)" data-zh="<b>Serum 是 Xfer Records 的商标。</b>{{PRODUCT}} 与 Xfer Records 没有关联，也未获其背书，且不附带任何 Xfer 的代码或内容。Preset 导入是一项独立的互操作性功能；preset 仍归其作者所有。">
     <b>Serum is a trademark of Xfer Records.</b> {{PRODUCT}} is not affiliated with or endorsed by
     Xfer Records, and ships no Xfer code or content. Preset import is an independent
     interoperability feature; presets remain the property of their authors.

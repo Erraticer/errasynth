@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<!-- ===========================================================================
+     ErraSynth -- the in-development page.
+
+     This is the page to put in front of people WHILE THE PRODUCT IS NOT
+     RELEASED.  The landing page (`index.template.html`) is written for the day
+     there is something to download: it carries the installer name, its size and
+     its md5.  Until that day is real, that page would be describing a download
+     nobody can make.
+
+     So this page is the honest one, and it says so plainly:
+
+       * the status is stated, not implied -- a table of what already runs and
+         what has not started;
+       * there is no download, no waiting list and no date, because none of
+         those exist yet;
+       * every screenshot on it is a real capture of the current build, and the
+         only numbers on it are the ones the build can prove (see facts.json
+         and build.py -- the same discipline as the landing page, same `vals`,
+         so the two pages cannot disagree about a figure).
+
+     Both pages are rendered by `site/build.py` from the same computed values;
+     this file exists so that "not released yet" is a page we can actually
+     publish, instead of a landing page with a dead download button on it.
+
+     PALETTE: identical to the landing page -- the product's own NeuLight skin
+     (resources/skins/NeuLight.erratheme), including the two documented
+     contrast corrections.  Bilingual: English is the document, Chinese rides
+     along in `data-zh`.  Neither of those is restated here; see the landing
+     template's header comment for the derivation.
+     =========================================================================== -->
+<html lang="en" data-title-zh="{{PRODUCT}} — 研制中">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{PRODUCT}} — in development</title>
+<meta name="description" content="{{PRODUCT}} is a free, open-source synthesizer whose {{CONTROLS}} controls sit on a local socket, so a script or an agent can play it. It is in development and not released yet — this page will carry the download when it is." data-zh-content="{{PRODUCT}} 是一款免费开源的合成器，{{CONTROLS}} 个控制项挂在本地 socket 上，脚本或 agent 可以演奏它。它目前仍在研制中，尚未发布 —— 发布之后这一页会放上下载。">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="assets/icon.png">
+<style>
+:root{
+  --bg:#e0e6ef;          /* palette.background  */
+  --surface:#e8ecf4;     /* palette.widgetBg    */
+  --well:#dce2ec;        /* palette.textBg      */
+  --edge:rgba(56,66,83,.13);
+
+  --ink:#384253;         /* palette.headingText */
+  --ink-2:#556072;       /* palette.bodyText    */
+  --ink-3:#5d6879;       /* editor.offText, darkened to pass AA */
+  --accent:#4c8df6;      /* accents.osc[0] -- graphics only */
+  --accent-2:#6fa8ff;    /* accents.osc[1] -- graphics only */
+  --accent-ink:#2b5fc0;  /* the text cut of the same hue */
+
+  --sh-raise:7px 7px 15px rgba(170,184,204,.85),-7px -7px 15px rgba(255,255,255,.95);
+  --sh-sink:inset 4px 4px 10px rgba(170,184,204,.8),inset -4px -4px 10px rgba(255,255,255,.95);
+  --sh-float:11px 14px 32px rgba(170,184,204,.7),-8px -8px 22px rgba(255,255,255,.95);
+
+  --ui:"Inter","Segoe UI Variable Text",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,SFMono-Regular,Menlo,monospace;
+  --rad:11px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--ui);
+  font-size:17px;line-height:1.7;-webkit-font-smoothing:antialiased}
+a{color:var(--accent-ink)}
+a:hover{text-decoration:underline}
+.wrap{max-width:1020px;margin:0 auto;padding:0 28px}
+section{padding:clamp(70px,8vw,108px) 0}
+
+header{position:sticky;top:0;z-index:9;background:rgba(224,230,239,.84);
+  backdrop-filter:blur(14px);box-shadow:0 1px 0 rgba(56,66,83,.07)}
+.bar{display:flex;align-items:center;gap:14px;height:66px}
+.brand{display:flex;align-items:center;gap:11px;color:var(--ink);font-weight:600;
+  font-size:18px;letter-spacing:-.02em}
+.brand:hover{text-decoration:none}
+.brand svg{display:block;flex:none}
+nav{margin-left:auto;display:flex;gap:26px;font-size:14.5px}
+nav a{color:var(--ink-3)}
+nav a:hover{color:var(--ink);text-decoration:none}
+.lang{display:flex;align-items:center;gap:3px;font-family:var(--mono);font-size:12px;
+  letter-spacing:.05em}
+.lang button{background:none;border:0;font:inherit;color:var(--ink-3);cursor:pointer;
+  padding:5px 9px;border-radius:7px;line-height:1;transition:color .15s,box-shadow .15s}
+.lang button:hover{color:var(--ink)}
+.lang button[aria-pressed="true"]{color:var(--ink);background:var(--well);
+  box-shadow:var(--sh-sink)}
+@media(max-width:760px){nav{display:none}.lang{margin-left:auto}}
+
+/* ---- hero -------------------------------------------------------------- */
+.hero{padding-top:clamp(56px,8vw,100px);padding-bottom:clamp(40px,5vw,68px)}
+/* the development state, stated as a chip before anything else is read */
+.chip{display:inline-flex;align-items:center;gap:9px;font-family:var(--mono);font-size:12px;
+  letter-spacing:.09em;text-transform:uppercase;color:var(--accent-ink);background:var(--surface);
+  border-radius:999px;padding:7px 15px;box-shadow:var(--sh-raise);margin:0 0 30px}
+.chip i{width:7px;height:7px;border-radius:50%;background:var(--accent);display:block;flex:none}
+h1{font-size:clamp(32px,6vw,62px);line-height:1.07;letter-spacing:-.035em;margin:0 0 26px;
+  font-weight:600}
+.sub{font-size:19px;color:var(--ink-2);max-width:62ch;margin:0 0 40px;line-height:1.72}
+.cta-row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+
+.btn{display:inline-flex;align-items:center;gap:9px;padding:14px 26px;border-radius:var(--rad);
+  font-weight:550;font-size:15.5px;border:0;color:var(--ink);background:var(--bg);
+  box-shadow:var(--sh-raise);transition:box-shadow .18s,transform .18s,background .18s}
+.btn:hover{text-decoration:none;transform:translateY(-1px);
+  box-shadow:9px 10px 20px rgba(170,184,204,.9),-6px -6px 16px rgba(255,255,255,.95)}
+.btn:active{transform:translateY(0);box-shadow:var(--sh-sink)}
+.btn.primary{background:var(--accent-ink);color:#fff;
+  box-shadow:5px 6px 16px rgba(43,95,192,.34),-4px -4px 12px rgba(255,255,255,.85)}
+.btn.primary:hover{background:#24559f;
+  box-shadow:7px 9px 22px rgba(43,95,192,.42),-4px -4px 12px rgba(255,255,255,.85)}
+
+.shot{margin-top:clamp(38px,5vw,66px)}
+.frame{background:var(--surface);border-radius:14px;padding:9px;box-shadow:var(--sh-float)}
+.frame img{display:block;width:100%;height:auto;border-radius:7px}
+.cap{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:16px 2px 0}
+.cap code{background:none;box-shadow:none;padding:0;color:var(--ink-2)}
+
+/* ---- generic ----------------------------------------------------------- */
+h2{font-size:clamp(25px,3.6vw,38px);letter-spacing:-.03em;margin:0 0 18px;font-weight:600}
+h3{font-size:19px;letter-spacing:-.015em;font-weight:600;margin:0 0 14px}
+.lead{color:var(--ink-2);font-size:18px;max-width:62ch;margin:0 0 clamp(34px,4.4vw,50px)}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:clamp(20px,2.6vw,30px)}
+@media(max-width:900px){.grid3{grid-template-columns:1fr}}
+.card{background:var(--surface);border-radius:var(--rad);padding:clamp(24px,3vw,32px);
+  box-shadow:var(--sh-raise)}
+.card h3{margin:0 0 12px;font-size:18px;letter-spacing:-.015em}
+.card p{margin:0;color:var(--ink-2);font-size:15.5px}
+.tag{display:inline-block;font-family:var(--mono);font-size:11.5px;letter-spacing:.07em;
+  text-transform:uppercase;color:var(--accent-ink);margin-bottom:14px}
+code{font-family:var(--mono);font-size:.9em;background:var(--well);border-radius:5px;
+  padding:2px 7px;color:#4a5464}
+ul.ticks{list-style:none;padding:0;margin:0;color:var(--ink-2);font-size:15.5px}
+ul.ticks li{padding-left:24px;position:relative;margin-bottom:11px}
+ul.ticks li:last-child{margin-bottom:0}
+ul.ticks li::before{content:"";position:absolute;left:2px;top:.68em;width:8px;height:8px;
+  border-radius:2px;background:var(--accent)}
+
+/* ---- status board ------------------------------------------------------
+   State is carried by depth and ink weight, never by a new colour: the page
+   is wearing the product's own palette and README says not to invent in it. */
+table{width:100%;border-collapse:collapse;font-size:15.5px}
+th,td{text-align:left;vertical-align:middle;padding:14px 0;border-bottom:1px solid var(--edge)}
+th{color:var(--ink);font-weight:500;width:60%}
+td{text-align:right;white-space:nowrap}
+.pill{display:inline-block;font-family:var(--mono);font-size:11.5px;letter-spacing:.05em;
+  padding:5px 12px;border-radius:999px;white-space:nowrap}
+.pill.on{background:var(--surface);color:var(--accent-ink);box-shadow:var(--sh-raise)}
+.pill.mid{background:var(--well);color:var(--ink-2);box-shadow:var(--sh-sink)}
+.pill.off{color:var(--ink-3);box-shadow:inset 0 0 0 1px var(--edge)}
+tr.final th{color:var(--ink);font-weight:600}
+@media(max-width:560px){
+  th,td{padding:12px 0;font-size:15px}
+  th{width:auto}
+}
+
+.note{background:var(--surface);border-radius:var(--rad);padding:18px 22px;color:var(--ink-2);
+  font-size:15px;margin:26px 0 0;box-shadow:var(--sh-raise)}
+.note b{color:var(--ink)}
+
+/* ---- two captures side by side ---------------------------------------- */
+.ab{display:grid;grid-template-columns:1fr 1fr;gap:clamp(16px,2.4vw,26px);
+  margin-top:clamp(32px,4vw,48px)}
+@media(max-width:680px){.ab{grid-template-columns:1fr}}
+.ab figure{margin:0}
+.ab .frame{padding:7px;border-radius:12px}
+.ab figcaption{font-family:var(--mono);font-size:12px;color:var(--ink-3);margin:12px 2px 0;
+  letter-spacing:.04em}
+
+footer{padding:clamp(48px,6vw,72px) 0 clamp(64px,8vw,96px);border-top:1px solid var(--edge);
+  color:var(--ink-3);font-size:14.5px}
+footer .row{display:flex;flex-wrap:wrap;gap:12px 30px;align-items:center}
+footer a{color:var(--ink-3)}
+footer a:hover{color:var(--ink)}
+.legal{margin-top:26px;font-size:13.5px;line-height:1.78;max-width:80ch;color:var(--ink-3)}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="#top">
+      <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
+        <defs>
+          <linearGradient id="wg" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stop-color="#1de9b6"/><stop offset="1" stop-color="#40c4ff"/>
+          </linearGradient>
+        </defs>
+        <rect width="32" height="32" rx="7.2" fill="#262a2d"/>
+        <path d="M5.0 16.3 C 6.3 11.9 8.5 9.7 10.7 9.7 C 13.1 9.7 14.5 12.4 15.9 15.5
+                 C 17.3 18.6 18.7 21.7 21.2 21.7 C 23.4 21.7 25.4 19.2 27.0 15.7"
+              fill="none" stroke="url(#wg)" stroke-width="2.4" stroke-linecap="round"/>
+      </svg>
+      {{PRODUCT}}
+    </a>
+    <nav>
+      <a href="#status" data-zh="状态">Status</a>
+      <a href="#what" data-zh="已经能跑的部分">What works</a>
+      <a href="#licence" data-zh="许可证">Licence</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language / 语言">
+      <button type="button" data-lang="en" aria-pressed="true">EN</button>
+      <button type="button" data-lang="zh" aria-pressed="false">中文</button>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+
+<!-- ============================ HERO ============================ -->
+<div class="wrap hero">
+  <p class="chip"><i></i><span data-zh="研制中 · {{PLATFORMS}} · {{LICENCE}}">In development · {{PLATFORMS}} · {{LICENCE}}</span></p>
+  <h1 data-zh="{{PRODUCT}} 还在研制中。">{{PRODUCT}} is still being built.</h1>
+  <p class="sub" data-zh="一款免费开源的合成器：全部 {{CONTROLS}} 个控制项都挂在本地 socket 上，所以脚本或 agent 可以用纯 JSON 设置参数、连接调制、加载 preset、演奏音符。它今天就能跑 —— 只是还没有发布，所以这一页上暂时没有东西可下载。">
+    A free, open-source synthesizer whose {{CONTROLS}} controls all sit on a local socket, so a
+    script or an agent can set parameters, wire modulation, load presets and play notes over
+    plain JSON. It runs today — it is just not released yet, so there is nothing to download
+    from this page.
+  </p>
+  <div class="cta-row">
+    <a class="btn primary" href="#what" data-zh="看看已经在跑的部分">See what already works</a>
+    <a class="btn" href="#status" data-zh="当前状态">Where it stands</a>
+  </div>
+
+  <div class="shot">
+    <div class="frame">
+      <!-- A real capture of the current build, OSC page, in the NeuLight skin
+           -- the same skin this page is wearing.  Regenerate with
+           _ws/_skin_shot.py; the location of every capture is tabulated in
+           site/README.md. -->
+      <img src="assets/shot-osc.png"
+           data-zh-alt="{{PRODUCT}} 编辑器当前状态的真实抓图，OSC 页面：三个振荡器带 wavetable 显示、滤波器、包络、LFO、随机源、调制槽和一个 MIDI 键盘。"
+           alt="{{PRODUCT}}'s editor as it stands today, on the OSC page: three oscillators with wavetable displays, filters, envelopes, LFOs, random sources, modulation slots and a MIDI keyboard.">
+    </div>
+    <p class="cap" data-zh="编辑器当前的样子。这一页上没有一张图是示意图 —— 每一张都是正在跑的构建的真实抓图。">
+      The editor as it stands. Nothing on this page is a mock-up — every image is a real capture
+      of a running build.</p>
+  </div>
+</div>
+
+<!-- ============================ STATUS ============================ -->
+<section id="status"><div class="wrap">
+  <h2 data-zh="当前状态">Where it stands</h2>
+  <p class="lead" data-zh="下面每一项都在我们每天用的那个构建里跑着。这不是路线图 —— 是已经写在代码里的东西，而且仍然在密集改动。">
+    Every line below runs in the build we use every day. This is not a roadmap — it is what is
+    already in the source, which is still changing most days.
+  </p>
+
+  <table>
+    <tr>
+      <th data-zh="合成引擎（vital 引擎的一个 fork）">Synthesis engine (a fork of vital's)</th>
+      <td><span class="pill on" data-zh="已能跑">working</span></td>
+    </tr>
+    <tr>
+      <th data-zh="自研编辑器 —— 七个页面">Editor of its own — seven pages</th>
+      <td><span class="pill on" data-zh="已能跑">working</span></td>
+    </tr>
+    <tr>
+      <th data-zh="AI 页面（填自己的 key）">AI page — your own key</th>
+      <td><span class="pill on" data-zh="已能跑">working</span></td>
+    </tr>
+    <tr>
+      <th data-zh="REC 页面 —— 录音、裁剪、送进 SAMPLE">REC page — record, trim, into SAMPLE</th>
+      <td><span class="pill on" data-zh="已能跑">working</span></td>
+    </tr>
+    <tr>
+      <th data-zh="皮肤系统 —— 两套随装，格式写在文档里">Skin system — two ship with it, format documented</th>
+      <td><span class="pill on" data-zh="已能跑">working</span></td>
+    </tr>
+    <tr>
+      <th data-zh="用户模块 —— 写一个 wasm 文件就出现在机架里">User modules — a wasm file shows up in the rack</th>
+      <td><span class="pill on" data-zh="已能跑">working</span></td>
+    </tr>
+    <tr>
+      <th data-zh="Preset 导入 —— Serum 1 / Serum 2 / vital">Preset import — Serum 1, Serum 2, vital</th>
+      <td><span class="pill on" data-zh="已能跑">working</span></td>
+    </tr>
+    <tr>
+      <th data-zh="Windows 安装程序">Windows installer</th>
+      <td><span class="pill mid" data-zh="本地能出包">builds locally</span></td>
+    </tr>
+    <tr>
+      <th data-zh="代码签名">Code signing</th>
+      <td><span class="pill off" data-zh="还没做">not yet</span></td>
+    </tr>
+    <tr>
+      <th data-zh="macOS / Linux 构建">macOS / Linux builds</th>
+      <td><span class="pill off" data-zh="未验证">untested</span></td>
+    </tr>
+    <tr class="final">
+      <th data-zh="公开发布">Public release</th>
+      <td><span class="pill off" data-zh="尚未开始">not started</span></td>
+    </tr>
+  </table>
+
+  <div class="note" data-zh="<b>为什么这一页没有下载。</b>这里没有排队名单，也没有藏着的门 —— 只是这个构建还没有做完。等它做完了，安装包会带着体积和校验值出现在这一页，源码也按 GPLv3 §6 的要求一并发出。">
+    <b>Why there is no download here.</b> There is no waiting list and nothing hidden behind a
+    door — the build simply is not finished. When it is, the installer lands on this page with
+    its size and its checksum, and the source goes out beside it, as GPLv3 §6 requires.
+  </div>
+
+  <div class="note" data-zh="<b>关于别处的下载。</b>在发布之前，别处没有 {{PRODUCT}} 的安装包。任何声称提供的东西都不是我们发的。">
+    <b>About downloads elsewhere.</b> Until the release, {{PRODUCT}} is not available from
+    anywhere. Anything that claims to offer it is not ours.
+  </div>
+</div></section>
+
+<!-- ============================ WHAT WORKS ============================ -->
+<section id="what"><div class="wrap">
+  <h2 data-zh="已经在跑的部分">What already works</h2>
+  <p class="lead" data-zh="把做完的部分过一遍。剩下的等发布时再讲。">
+    A short pass over the parts that are done. The rest waits for the release.
+  </p>
+
+  <div class="grid3">
+    <div class="card">
+      <span class="tag">control</span>
+      <h3 data-zh="用代码驱动它">Driven from code</h3>
+      <p data-zh="全部 {{CONTROLS}} 个控制项都在本地 socket 上，背后是一套有文档的命令集。脚本、或者通过 MCP 接入的 agent，可以打开 preset、调整平衡、接上 LFO、弹一个音并听到结果 —— 全程不用碰鼠标。">
+        All {{CONTROLS}} controls are addressable over a local socket behind a documented command
+        set. A script — or an agent through MCP — can open a preset, balance it, wire an LFO, play
+        a note and hear the result, without touching a mouse.
+      </p>
+    </div>
+    <div class="card">
+      <span class="tag">editor</span>
+      <h3 data-zh="自己的编辑器">An editor of its own</h3>
+      <p data-zh="七个页面 —— AI、OSC、SAMPLE、FX、MATRIX、MODULES、REC —— 是为这个合成器写的，不是继承来的。每个页面都从引擎自己的参数表绘制，所以没有控件是硬编码的，也就不会有控件丢失。">
+        Seven pages — AI, OSC, SAMPLE, FX, MATRIX, MODULES and REC — written for this synth rather
+        than inherited with the engine. Each page draws from the engine's own parameter table, so
+        no control is hard-coded and none can go missing.
+      </p>
+    </div>
+    <div class="card">
+      <span class="tag">engine</span>
+      <h3 data-zh="底下一套完整引擎">A full engine underneath</h3>
+      <p data-zh="三个振荡器、两个滤波器、六个包络、八个 LFO、四个随机源、一个调制矩阵，外加九个效果器串成的链 —— 建立在 vital 引擎的一个 fork 上。许可证是 GPLv3，正是因为这一点，而不是一个选择。">
+        Three oscillators, two filters, six envelopes, eight LFOs, four random sources, a
+        modulation matrix and a chain of nine effects — on a fork of vital's engine. That is why
+        the licence is GPLv3 rather than a choice.
+      </p>
+    </div>
+  </div>
+
+  <div class="ab">
+    <figure>
+      <div class="frame">
+        <img src="assets/shot-ai.png"
+             data-zh-alt="{{PRODUCT}} 的 AI 页面：provider、base URL、模型与 API key 的配置行，下面是对话区和输入框。"
+             alt="{{PRODUCT}}'s AI page: configuration rows for provider, base URL, model and API key, above a conversation area and a prompt box.">
+      </div>
+      <figcaption data-zh="AI 页面 —— 打开时的那行字是「我可以读取并修改任意参数，并连接调制矩阵。」">
+        The AI page — it opens by saying it can read and change any parameter and wire the modulation matrix.
+      </figcaption>
+    </figure>
+    <figure>
+      <div class="frame">
+        <img src="assets/shot-rec.png"
+             data-zh-alt="{{PRODUCT}} 编辑器在 REC 页面：一段已录取波形的显示区、录音长度档位和一个 TO SAMPLE 按钮。"
+             alt="{{PRODUCT}}'s editor on the REC page: a captured waveform with an overview strip, length presets and a TO SAMPLE button.">
+      </div>
+      <figcaption data-zh="REC 页面 —— 录下合成器正在播的声音、裁剪、拖进 SAMPLE。">
+        The REC page — capture what the synth is playing, trim it, drop it into SAMPLE.
+      </figcaption>
+    </figure>
+  </div>
+
+  <p class="cap" data-zh="AI 页面用你自己的 OpenAI 兼容端点与 key —— 没有内置账号，也没有中间服务。">
+    The AI page takes your own OpenAI-compatible endpoint and key — there is no bundled account
+    and no service in the middle.</p>
+</div></section>
+
+<!-- ============================ LICENCE ============================ -->
+<section id="licence"><div class="wrap">
+  <h2 data-zh="免费，而且会一直免费">Free, and staying free</h2>
+  <p class="lead" data-zh="{{PRODUCT}} 将以 GNU 通用公共许可证第 3 版的自由软件形式发布 —— 这是从它内嵌的引擎继承来的，不是一种策略选择。">
+    {{PRODUCT}} will be released as free software under the GNU General Public License, version 3
+    — inherited from the engine it embeds, not chosen as a strategy.
+  </p>
+  <div class="card">
+    <ul class="ticks">
+      <li data-zh="这个插件编译进的是 <b>vital</b> 合成引擎的一个 fork（© Matt Tytel 及 vital 贡献者），它本身是 GPLv3。把 GPLv3 代码链接进同一个分发产品，整个作品就都必须在同一许可证下。">
+        The plugin compiles in a fork of <b>vital</b>'s synthesis engine (© Matt Tytel and the
+        vital contributors), which is GPLv3. A work that links GPLv3 code into one distributed
+        product has to be under the same licence as a whole.
+      </li>
+      <li data-zh="发布时，你可以使用、研究、修改并再分发它 —— 任何把二进制交到你手上的人，都欠你对应的源码。">
+        On release you will be able to use it, study it, modify it and redistribute it, and anyone
+        who hands you a binary owes you the corresponding source.
+      </li>
+      <li data-zh="界面和引擎<b>归我们改</b>，也归你改。每个发布包都会带有其中第三方组件的完整许可证文本，署名在 <code>NOTICE.md</code> 里。">
+        The interface and the engine are <b>ours to change</b>, and yours to change too. Every
+        release package carries the full licence texts for its third-party components, with
+        attribution in <code>NOTICE.md</code>.
+      </li>
+    </ul>
+  </div>
+
+  <div class="note" data-zh="<b>目前只有一个平台。</b>{{PLATFORMS_UNAVAILABLE}} 的构建尚未验证 —— 发布时也只有 Windows，页面会一直照实说明，而不是含糊地暗示相反。">
+    <b>One platform for now.</b> {{PLATFORMS_UNAVAILABLE}} builds are not verified yet — the
+    release will be Windows only, and the page will say so rather than quietly implying
+    otherwise.
+  </div>
+</div></section>
+
+<!-- ============================ NEXT ============================ -->
+<section id="next"><div class="wrap">
+  <h2 data-zh="接下来">What happens next</h2>
+  <div class="card">
+    <ul class="ticks">
+      <li data-zh="构建做完之后，Windows 安装包会出现在这一页：免费、不需要账号、没有排队名单。">
+        When the build is finished, the Windows installer appears on this page: free, no account,
+        no waiting list.
+      </li>
+      <li data-zh="源码会随包一并发出，以 GPLv3 授权。">
+        The source goes out with it, under GPLv3.
+      </li>
+      <li data-zh="在此之前，这一页就是当前的公开信息。">
+        Until then, this page is the current public information.
+      </li>
+    </ul>
+  </div>
+  <p class="cap" data-zh="{{PRODUCT}} {{VERSION}} · 研制中 · 本页构建于 {{BUILD_DATE}}">
+    {{PRODUCT}} {{VERSION}} · in development · this page built {{BUILD_DATE}}</p>
+</div></section>
+
+</main>
+
+<footer><div class="wrap">
+  <div class="row">
+    <span data-zh="{{PRODUCT}} {{VERSION}} · 研制中 · {{COMMIT}}">{{PRODUCT}} {{VERSION}} · in development · {{COMMIT}}</span>
+    <a href="#status" data-zh="状态">Status</a>
+    <a href="#licence" data-zh="许可证">Licence</a>
+  </div>
+  <p class="legal" data-zh="Serum 是 Xfer Records 的商标。{{PRODUCT}} 与 Xfer Records 没有关联，也未获其背书，且不附带任何 Xfer 的代码或内容。Serum preset 导入是一项独立的互操作性功能；preset 仍归其作者所有。<br>本合成器内嵌 <b>vital</b> 合成引擎的一个 fork，以 GPLv3 授权（© Matt Tytel 及 vital 贡献者），并使用 JUCE，以 AGPLv3 授权。每个捆绑组件的完整署名都在项目的 <code>NOTICE.md</code> 里，随每次发布附带。">
+    Serum is a trademark of Xfer Records. {{PRODUCT}} is not affiliated with or endorsed by Xfer
+    Records, and ships no Xfer code or content. Serum preset import is an independent
+    interoperability feature; presets remain the property of their authors.
+    <br>
+    This synthesizer embeds a fork of the <b>vital</b> synthesis engine, licensed GPLv3
+    (© Matt Tytel and the vital contributors), and uses JUCE, licensed AGPLv3. Full attribution for
+    every bundled component is in the project's <code>NOTICE.md</code>, which ships with each release.
+  </p>
+</div></footer>
+
+<script>
+/* Language switch -- identical mechanism to the landing page, deliberately: it is
+   the same 40 lines, so the two pages cannot drift apart in behaviour.
+
+   English is the document as authored; the Chinese is carried beside it in
+   `data-zh` (and `data-zh-alt` for alt text, `data-zh-content` for the meta
+   description).  No translation is baked into a second file, so build.py still
+   injects each computed number exactly once and the two languages can never
+   disagree about a figure.
+
+   The English source is captured into `data-en` on load, so switching back
+   restores the exact original, inline markup included. */
+(function () {
+  var texts = document.querySelectorAll('[data-zh]');
+  var alts = document.querySelectorAll('[data-zh-alt]');
+  var i;
+  for (i = 0; i < texts.length; i++) {
+    texts[i].setAttribute('data-en', texts[i].innerHTML);
+  }
+  for (i = 0; i < alts.length; i++) {
+    alts[i].setAttribute('data-en-alt', alts[i].getAttribute('alt') || '');
+  }
+  var root = document.documentElement;
+  var title = document.title;
+  var titleZh = root.getAttribute('data-title-zh') || title;
+  var meta = document.querySelector('meta[name="description"]');
+  var desc = meta ? meta.getAttribute('content') : '';
+  var descZh = meta ? (meta.getAttribute('data-zh-content') || desc) : '';
+
+  function apply(lang) {
+    var zh = lang === 'zh';
+    root.setAttribute('lang', zh ? 'zh-Hans' : 'en');
+    for (var j = 0; j < texts.length; j++) {
+      texts[j].innerHTML = texts[j].getAttribute(zh ? 'data-zh' : 'data-en');
+    }
+    for (var k = 0; k < alts.length; k++) {
+      alts[k].setAttribute('alt', alts[k].getAttribute(zh ? 'data-zh-alt' : 'data-en-alt'));
+    }
+    document.title = zh ? titleZh : title;
+    if (meta) { meta.setAttribute('content', zh ? descZh : desc); }
+    var btns = document.querySelectorAll('[data-lang]');
+    for (var n = 0; n < btns.length; n++) {
+      btns[n].setAttribute('aria-pressed',
+        btns[n].getAttribute('data-lang') === (zh ? 'zh' : 'en') ? 'true' : 'false');
+    }
+  }
+
+  var saved;
+  try { saved = localStorage.getItem('errasynth.lang'); } catch (e) {}
+  if (saved !== 'zh' && saved !== 'en') {
+    saved = (navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+  }
+  apply(saved);
+
+  document.addEventListener('click', function (ev) {
+    var t = ev.target;
+    while (t && t.getAttribute) {
+      if (t.hasAttribute('data-lang')) {
+        var lang = t.getAttribute('data-lang');
+        try { localStorage.setItem('errasynth.lang', lang); } catch (e) {}
+        apply(lang);
+        return;
+      }
+      t = t.parentNode;
+    }
+  });
+})();
+</script>
+
+</body>
+</html>
