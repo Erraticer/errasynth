@@ -367,9 +367,19 @@
      { "eq_low_mode", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
        ValueDetails::kIndexed, false, "", "EQ Low Mode", strings::kEqLowModeNames },
      { "eq_low_cutoff", 0x000000, 8.0, 136.0, 40.0, 0.0, 1.0,
-@@ -344,8 +408,164 @@
+@@ -342,10 +406,173 @@
+       ValueDetails::kLinear, false, "", "Pitch Wheel", nullptr },
+     { "mod_wheel", 0x000400, 0.0, 1.0, 0.0, 0.0, 1.0,
        ValueDetails::kLinear, false, "", "Mod Wheel", nullptr },
-     { "mpe_enabled", 0x000501, 0.0, 1.0, 0.0, 0.0, 1.0,
+-    { "mpe_enabled", 0x000501, 0.0, 1.0, 0.0, 0.0, 1.0,
++    //  OpenSynth fork patch: on by default. The flag only decides how a bend is
++    //  *interpreted*, and "MPE" is the interpretation a per-note host expects.
++    //  A single-channel keyboard / an MPE-disabled DAW still lands on channel 1,
++    //  which is the lower zone's master channel, so it keeps the plain
++    //  `pitch_bend_range` path unchanged. Defaulting to off only meant every new
++    //  instance silently fell back to the 2-semitone zoned path - which reads as
++    //  "MPE does nothing" until someone finds the switch.
++    { "mpe_enabled", 0x000501, 0.0, 1.0, 1.0, 0.0, 1.0,
        ValueDetails::kIndexed, false, "", "MPE Enabled", strings::kOffOnNames },
 +    //  OpenSynth fork patch: MPE members bend by up to this many semitones each
 +    //  (48 is the spec's own default), while `pitch_bend_range` above still
@@ -3507,7 +3517,23 @@
        static constexpr mono_float kLocalPitchBendRange = 48.0f;
  
        enum {
-@@ -342,6 +347,25 @@
+@@ -328,8 +333,14 @@
+       force_inline void setPitchWheel(mono_float value, int channel = 0) {
+         VITAL_ASSERT(channel < kNumMidiChannels && channel >= 0);
+         pitch_wheel_values_[channel] = value;
++        //  OpenSynth fork patch: a member channel's bend belongs to the channel,
++        //  not to whichever voices happen to be `held()` at that instant. Gating
++        //  on held() dropped two ordinary cases in an MPE piano roll:
++        //    - a bend in the same block as its note-on, while the voice is still
++        //      kTriggering (it becomes kHeld only on the next block);
++        //    - every released tail still ringing under the bend.
+         for (Voice* voice : active_voices_) {
+-          if (voice->state().channel == channel && voice->held())
++          if (voice->state().channel == channel)
+             voice->setLocalPitchBend(value);
+         }
+       }
+@@ -342,6 +353,25 @@
            zoned_pitch_wheel_values_[i] = value;
        }
  
@@ -3533,7 +3559,7 @@
        force_inline Output* voice_event() { return &voice_event_; }
        force_inline Output* retrigger() { return &retrigger_; }
        force_inline Output* reset() { return &reset_; }
-@@ -466,6 +490,8 @@
+@@ -466,6 +496,8 @@
        mono_float mod_wheel_values_[kNumMidiChannels];
        mono_float pitch_wheel_values_[kNumMidiChannels];
        mono_float zoned_pitch_wheel_values_[kNumMidiChannels];

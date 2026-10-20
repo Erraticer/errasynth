@@ -1089,6 +1089,15 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int)
         lastRate = sampleRate;
     }
 
+    //  The engine's MIDI layer keeps its own copy of the MPE flags, and both
+    //  paths that set them - a host restoring a project, and a brand new
+    //  instance - write parameter values without ever reaching
+    //  parameterChanged. This is the one point every one of them passes
+    //  through. Miss it and a reopened project comes back with MPE off, which
+    //  sounds exactly like "the bend range is wrong": the member channel falls
+    //  back to the 2-semitone zoned path.
+    syncMpeFromControls();
+
     // Idempotent, and not the first branch's job alone: a host calls
     // prepareToPlay() again after releaseResources(), and the chain has to be
     // re-attached then too.  setChain() re-prepares only on an actual change.

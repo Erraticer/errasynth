@@ -1942,7 +1942,7 @@ namespace serum_tables
         { "modulation_9_power", -10.0f, 10.0f, 0.0f },
         { "modulation_9_stereo", 0.0f, 1.0f, 0.0f },
         { "mpe_bend_range", 1.0f, 96.0f, 48.0f },
-        { "mpe_enabled", 0.0f, 1.0f, 0.0f },
+        { "mpe_enabled", 0.0f, 1.0f, 1.0f },
         { "osc_1_destination", 0.0f, 14.0f, 0.0f },
         { "osc_1_detune_power", -5.0f, 5.0f, 1.5f },
         { "osc_1_detune_range", 0.0f, 48.0f, 2.0f },

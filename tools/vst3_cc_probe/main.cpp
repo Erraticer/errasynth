@@ -244,6 +244,20 @@ int main (int argc, char** argv)
         return 6;
     }
 
+    // ---- default state: the switch has to be ON out of the box -------------
+    // Read it before anything writes it. A host that never touches the switch
+    // used to fall back to the 2-semitone zoned path, which at the keyboard is
+    // indistinguishable from "MPE is broken".
+    float mpeAtLoad = -1.0f;
+
+    for (auto* p : *params)
+        if (p->getName (128).trim() == "MPE Enabled")
+            mpeAtLoad = p->getValue();
+
+    std::printf ("\nMPE Enabled at load: %.2f (want 1.00)\n", mpeAtLoad);
+    const bool mpeDefaultOk = mpeAtLoad > 0.9f;
+    std::printf ("mpe-default verdict: %s\n", mpeDefaultOk ? "PASS" : "FAIL");
+
     const double sr = 48000.0;
     const int blockSize = 512;
 
@@ -270,6 +284,36 @@ int main (int argc, char** argv)
             rec.insert (rec.end(), ch, ch + blockSize);
         }
     };
+
+    // ---- a fresh instance, with nothing touched ----------------------------
+    // prepareToPlay() is the only point a host restoring a project and a brand
+    // new instance both pass through, and it is where the engine's MIDI layer
+    // learns the MPE flags. Without that call the parameter reads 1 while the
+    // engine still believes MPE is off, so channel 16 would bend by 2 semitones -
+    // exactly what a fresh plugin in a DAW used to do. Channel 16 is used here
+    // only because nothing else in this probe touches it.
+    juce::MidiBuffer freshNote;
+    freshNote.addEvent (juce::MidiMessage::noteOn (16, 48, (juce::uint8) 100), 0);
+    rec.clear();
+    render (30, &freshNote);
+    const double fresh0 = measureF0 (rec, sr, 3000.0);
+
+    juce::MidiBuffer freshBend;
+    freshBend.addEvent (juce::MidiMessage::pitchWheel (16, 16383), 0);
+    rec.clear();
+    render (60, &freshBend);
+    const double fresh1 = measureF0 (rec, sr, 3000.0);
+
+    juce::MidiBuffer freshSilence;
+    freshSilence.addEvent (juce::MidiMessage::noteOff (16, 48), 0);
+    freshSilence.addEvent (juce::MidiMessage::allNotesOff (16), 0);
+    freshSilence.addEvent (juce::MidiMessage::pitchWheel (16, 8192), 0);
+    render (60, &freshSilence);
+
+    const double freshCents = cents (fresh0, fresh1);
+    const bool freshOk = fresh0 > 1.0 && fresh1 > 1.0 && std::abs (freshCents - 4800.0) < 480.0;
+    std::printf ("fresh instance, ch16 bend untouched: %+.1f cents (want +4800)\n", freshCents);
+    std::printf ("fresh-instance verdict: %s\n", freshOk ? "PASS" : "FAIL");
 
     juce::MidiBuffer noteOn;
     noteOn.addEvent (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100), 0);
@@ -327,6 +371,14 @@ int main (int argc, char** argv)
     // MPE member channel. Live's piano-roll MPE edits never use channel 1: each
     // note gets its own member channel, so the bend arrives as channel 3..16.
     // A mapping that only answers for channel 1 looks perfect until this test.
+    //
+    // MPE is on by default now, so switch it off first: this case is about the
+    // plain zoned path (2 semitones), and the member range gets its own section
+    // below.
+    for (auto* p : *params)
+        if (p->getName (128).trim() == "MPE Enabled")
+            p->setValueNotifyingHost (0.0f);
+
     juce::MidiBuffer noteOn3;
     noteOn3.addEvent (juce::MidiMessage::noteOn (3, 48, (juce::uint8) 100), 0);
     rec.clear();
@@ -421,6 +473,52 @@ int main (int argc, char** argv)
 
     std::printf ("mpe bend-range verdict: %s\n", mpeOk ? "PASS" : "FAIL");
 
+    // ---- regression: a bend sharing its block with the note-on --------------
+    // A piano roll emits both inside one processing block. The voice is still
+    // kTriggering at that point - not `held()` yet - so gating the member bend
+    // on held() dropped it silently, and a drawn MPE curve could look dead even
+    // with the range correct. One block of delay was all it took to change the
+    // answer, which is exactly why this only ever reproduced in a real DAW.
+    std::printf ("\n--- MPE: bend in the same block as its note-on ---\n");
+
+    mpeOn->setValueNotifyingHost (1.0f);
+    mpeRange->setValueNotifyingHost ((48.0f - 1.0f) / (96.0f - 1.0f));
+
+    juce::MidiBuffer centre3;
+    centre3.addEvent (juce::MidiMessage::pitchWheel (3, 8192), 0);
+    render (2, &centre3);
+
+    juce::MidiBuffer onlyNote;
+    onlyNote.addEvent (juce::MidiMessage::noteOn (3, 48, (juce::uint8) 100), 0);
+    rec.clear();
+    render (30, &onlyNote);
+    const double j0 = measureF0 (rec, sr, 3000.0);
+
+    // Centre again, then fire note-on and bend in the same block, bend second -
+    // the order a host uses when the curve starts on the note's own frame.
+    juce::MidiBuffer centreAgain;
+    centreAgain.addEvent (juce::MidiMessage::pitchWheel (3, 8192), 0);
+    render (2, &centreAgain);
+
+    juce::MidiBuffer noteAndBend;
+    noteAndBend.addEvent (juce::MidiMessage::noteOn (3, 48, (juce::uint8) 100), 0);
+    noteAndBend.addEvent (juce::MidiMessage::pitchWheel (3, 16383), 0);
+    rec.clear();
+    render (60, &noteAndBend);
+    const double j1 = measureF0 (rec, sr, 3000.0);
+
+    const double sameBlock = cents (j0, j1);
+    std::printf ("same-block note-on + bend: f0 %.2f Hz -> %.2f Hz (%+.1f cents, want +4800)\n",
+                 j0, j1, sameBlock);
+
+    const bool sameBlockOk = j0 > 1.0 && j1 > 1.0 && std::abs (sameBlock - 4800.0) < 480.0;
+    std::printf ("same-block verdict: %s\n", sameBlockOk ? "PASS" : "FAIL");
+
+    juce::MidiBuffer quiet;
+    quiet.addEvent (juce::MidiMessage::allNotesOff (3), 0);
+    quiet.addEvent (juce::MidiMessage::pitchWheel (3, 8192), 0);
+    render (40, &quiet);
+
     const double up = cents (f0, f1);
     const double back = cents (f0, f2);
 
@@ -430,7 +528,8 @@ int main (int argc, char** argv)
     const bool bendOk = f0 > 1.0 && f1 > 1.0 && std::abs (up - 200.0) < 60.0 && std::abs (back) < 30.0;
 
     std::printf ("bend verdict: %s\n", bendOk ? "PASS" : "FAIL");
-    const bool allOk = paramsOk && bendOk && wheelOk && memberOk && mpeOk;
+    const bool allOk = paramsOk && bendOk && wheelOk && memberOk && mpeOk
+                       && mpeDefaultOk && sameBlockOk && freshOk;
     std::printf ("verdict: %s\n", allOk ? "PASS" : "FAIL");
 
     return allOk ? 0 : 5;
