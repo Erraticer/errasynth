@@ -926,7 +926,12 @@ namespace osui
     {
         return {
             { "VOICES",   { "polyphony", "velocity_track", "voice_priority", "voice_override" }, 4 },
-            { "TUNING",   { "voice_transpose", "voice_tune", "voice_amplitude", "pitch_bend_range" }, 4 },
+            //  MPE BEND sits next to BEND because the two are the same gesture
+            //  split by mode, and the pair is the only place the 24x difference
+            //  is visible: BEND scales the master channel / non-MPE path, MPE
+            //  BEND scales a member channel's per-note bend.
+            { "TUNING",   { "voice_transpose", "voice_tune", "voice_amplitude",
+                            "pitch_bend_range", "mpe_bend_range" }, 5 },
             { "STEREO",   { "stereo_mode", "stereo_routing" }, 2 },
         };
     }

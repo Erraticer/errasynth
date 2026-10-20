@@ -225,17 +225,28 @@ SynthGuiInterface* ErraSynthAudioProcessor::guiInterface()
 //
 //  Measured in a headless VST2 host (_ws/_mpe_probe.c): before this, master-
 //  channel bend and pedal moved nothing at all; after it, both cross the zone.
+//
+//  The bend SIZE comes across the same way and for the same reason. It is a
+//  value the engine's voice handler holds and the panel's BEND knob cannot
+//  reach: `pitch_bend_range` scales the zoned path (master channel and the
+//  non-MPE case), while a member channel's bend has always been a hardwired
+//  48 semitones. Fine for a controller that sends the full MPE range, wrong by
+//  4x for one that sends ±12 - measured at +4800 cents where the master saw
+//  +200. `mpe_bend_range` is that hardwired number, exposed.
 void ErraSynthAudioProcessor::syncMpeFromControls()
 {
     if (vital == nullptr)
         return;
 
     auto& controls = vital->getControls();
-    auto it = controls.find ("mpe_enabled");
-    if (it == controls.end() || it->second == nullptr)
-        return;
 
-    vital->setMpeEnabled (it->second->value() > 0.5f);
+    auto it = controls.find ("mpe_enabled");
+    if (it != controls.end() && it->second != nullptr)
+        vital->setMpeEnabled (it->second->value() > 0.5f);
+
+    auto range = controls.find ("mpe_bend_range");
+    if (range != controls.end() && range->second != nullptr)
+        vital->setMpeBendRange (range->second->value());
 }
 
 void ErraSynthAudioProcessor::refreshGui()
@@ -271,7 +282,7 @@ bool ErraSynthAudioProcessor::setControlValue (const std::string& name, vital::m
     vital->valueChangedExternal (name, value);   // engine (and the official UI, if built)
     //  The editor, the control server and the AI all write through here, so
     //  this is one of the two places the MPE flag crosses into MidiManager.
-    if (name == "mpe_enabled")
+    if (name == "mpe_enabled" || name == "mpe_bend_range")
         syncMpeFromControls();
     queueHostNotification (name, value);         // the host, on the message thread
     return true;
@@ -1041,7 +1052,7 @@ void ErraSynthAudioProcessor::parameterChanged (std::string name, vital::mono_fl
     //
     //  Deliberately not inside valueChangedExternal: that is in the engine fork,
     //  and this belongs to us.
-    if (name == "mpe_enabled")
+    if (name == "mpe_enabled" || name == "mpe_bend_range")
         syncMpeFromControls();
 }
 

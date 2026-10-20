@@ -1310,7 +1310,7 @@ namespace serum_tables
     // for that parameter; a name Vital does not know is dropped.  This mirrors
     // serum2vital's Conversion.set() and keeps out-of-range writes from
     // producing presets Vital would sanitise differently.
-    constexpr int kNumVitalParams = 790;
+    constexpr int kNumVitalParams = 791;
     struct VitalRange { const char* name; float lo, hi, def; };
     inline const VitalRange kVitalRanges[] = {
         { "beats_per_minute", 0.333333333f, 5.0f, 2.0f },
@@ -1941,6 +1941,7 @@ namespace serum_tables
         { "modulation_9_bypass", 0.0f, 1.0f, 0.0f },
         { "modulation_9_power", -10.0f, 10.0f, 0.0f },
         { "modulation_9_stereo", 0.0f, 1.0f, 0.0f },
+        { "mpe_bend_range", 1.0f, 96.0f, 48.0f },
         { "mpe_enabled", 0.0f, 1.0f, 0.0f },
         { "osc_1_destination", 0.0f, 14.0f, 0.0f },
         { "osc_1_detune_power", -5.0f, 5.0f, 1.5f },

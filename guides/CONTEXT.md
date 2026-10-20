@@ -222,6 +222,12 @@ if (! leftover.empty())
 
 ### 3.2 参数表 ≠ 控件表（"幽灵参数"）
 
+> ⚠ **下表是 0.4.0 那天的基数。** S4.1/S4.2 的 64 个用户模块槽、`eq_mix`
+> 和 2026-10-20 的 `mpe_bend_range` 之后，权威数字是
+> **`scripts/_acceptance.py` 里的 `WANT_CONTROLS` / `WANT_ENGINE_PARAMS`**
+> （目前 852 / 874）。下面的 808/786 只用来看*差值*（22 个幽灵参数），
+> 数量本身别再用。
+
 | 数字 | 来源 | 含义 |
 |---|---|---|
 | **808** | 运行期 `vital::Parameters::getNumParameters()`（`Source/ControlServer_Introspect.cpp:52`） | 引擎参数表大小 |

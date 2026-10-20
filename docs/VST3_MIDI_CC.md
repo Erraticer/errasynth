@@ -109,9 +109,15 @@ powershell ... -File tools\vst3_cc_probe\build.ps1 -Bundle "C:\osb\ErraSynth_art
 | 弯音参数 | 根本不存在 | `MIDI CC 0\|129` | 同左 |
 | 写参数 → 音高 | — | +200.0 音分 | **+200.0 音分**，回中 +0.0 |
 | MIDI `pitchWheel` 进 buffer（真宿主路径） | — | +200.0 音分 | **+200.0 音分** |
-| 成员通道（ch3）弯音 —— Live 钢琴窗 MPE 走这条 | — | — | **+200.0 音分** |
+| 成员通道（ch3）弯音 —— Live 钢琴窗 MPE 走这条 | — | — | **+200（MPE 关）/ +4800（MPE 开）** |
 
 `+200 音分` 就是音色里 `pitch_bend_range` 的默认 2 个半音。
+
+> ⚠ 上面「成员通道」那一格在 2026-10-19 记的是 `+200`，**那个数字是错的**：
+> 当时的探针从不设置 `mpe_enabled`，ch3 的弯音走的是普通 zoned 路径，压根没进
+> MPE 分支。2026-10-20 补上开关后复测，同一支弯音在 MPE 下是 `+4800`。
+> 教训：探针判据太松（`> 75 音分` 就算 PASS）时，两种结果都会 PASS，
+> 一个 PASS 什么也没证明。
 
 ## 真机证据：Ableton Live 12.3.8（2026-10-20）
 
@@ -142,8 +148,32 @@ Live 实跑得到的日志（9731 行）里有四条关键记录：
 只改 `CMakeLists.txt` 那一行，值按 `Vst::CtrlNumber` 填（`pluginterfaces/vst/ivstmidicontrollers.h`），
 **不需要再动 JUCE**。加完重编，参数总数 = 996 + 16 × 新增个数。
 
-## 仍然没解决的（与本文无关，但相关）
+## MPE 弯音范围：两条路，各乘自己的（2026-10-20 已修）
 
-MPE 打开后**成员通道**弯音满量程是 ±48 半音（MPE 规范默认值），而**主通道**广播
-仍乘音色里的 `pitch_bend_range`（默认 ±2）。这是 vital 引擎的语义，要统一得改
-`D:/vital` 的 `midi_manager.cpp`，属于另一次改动。
+打开 MPE 后弯音走两条路，范围各是各的：
+
+| 路径 | 引擎调用 | 乘什么 | 面板上的旋钮 |
+|---|---|---|---|
+| 主通道 / 非 MPE | `setZonedPitchWheel` | `pitch_bend_range`，默认 2 半音 | TUNING → **BEND** |
+| MPE 成员通道 | `setPitchWheel` | `mpe_bend_range`，默认 48 半音（MPE 规范值） | TUNING → **MPE BEND** |
+
+以前成员那条乘的是 `voice_handler.h` 里的常量 `kLocalPitchBendRange = 48.0f`，
+面板上的 BEND 对它毫无作用 —— 同一条弯音，非 MPE 是 +200 音分，MPE 是 +4800，
+**差 24 倍**。发 ±12 的控制器因此会得到整整一个八度。
+
+48 现在只是 `mpe_bend_range` 的默认值：范围 1..96 半音，能自动化、能进预设。
+引擎侧把 `kLocalPitchBendRange` 换成了 `VoiceHandler::local_pitch_bend_range_`
+（`setLocalPitchBendRange()` 写，`prepareVoiceValues` 读），
+`SynthBase::setMpeBendRange()` → `SoundEngine` → `VoiceHandler` 一路传下去；
+ErraSynth 侧在 `syncMpeFromControls()` 里推，和 `mpe_enabled` 同一个时机。
+
+### 顺带修掉的：切模式时的弯音残留
+
+两套弯音各存一个数组（`pitch_wheel_values_` / `zoned_pitch_wheel_values_`），
+而 `prepareVoiceValues` **只读 zoned 那套**去喂 `pitch_wheel()`。切到 MPE 之后
+zoned 那套再没人写，可它还在参与运算 —— 新音符就带着上一段普通弯音的偏移起音。
+实测基准音高从 130.82 Hz 漂到 146.86 Hz，正好 +2 半音。
+
+`MidiManager::setMpeEnabled()` 现在只在**状态真的改变**时调
+`VoiceHandler::resetPitchWheelState()`，把两套数组清零，并让所有按住的音放下
+`local_pitch_bend`。只在变化时清，是因为这个函数每次参数写入和每次 GUI 刷新都会被调。

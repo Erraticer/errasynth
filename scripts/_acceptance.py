@@ -20,7 +20,7 @@ worktree**：tools/ 与本线 `_build.txt` 都取自本线，不会误用主 che
     ERRA_BUILD_LOG  构建日志                       (默认 <repo>/_build.txt)
 
 三件套 = 本项目验收铁律，缺一不可（每步改完构建都要跑）:
-  检1 引擎完整性   hello.controls == 851  且  hello.engineParams == 873
+  检1 引擎完整性   hello.controls == 852  且  hello.engineParams == 874
   检2 预设往返     _fxp_save_test.py 输出 RESULT: PASS（22/22）
   检3 构建洁净     _build.txt 末行含 exit=0；全文 0 个 error C / error LNK；
                    且（出现过 Linking **或** ninja 报 no work to do）—— 见 check_build() 注释
@@ -33,11 +33,12 @@ worktree**：tools/ 与本线 `_build.txt` 都取自本线，不会误用主 che
   osc_* / sample_* / sub_* 全族 102 个控件**从未被创建**。构建日志一切正常，
   只有运行期活控件数掉了 —— 没有任何报错指向它。
   （那次事故发生在基数 786 的时代，当年的日志记的是 786 -> 684。）
-  ⇒ 851 = 运行期活控件 map 的大小（786 + S4.2 的 64 个模块参数槽 + eq_mix）；
-    873 = 静态参数表的大小（808 + S4.1 的 64 槽 + eq_mix）。
+  ⇒ 852 = 运行期活控件 map 的大小（786 + S4.2 的 64 个模块参数槽 + eq_mix
+     + 2026-10-20 的 mpe_bend_range）；
+    874 = 静态参数表的大小（808 + S4.1 的 64 槽 + eq_mix + mpe_bend_range）。
     **两个数都不能少**：controls 变小 = 引擎功能性回归（控件/槽没建出来）；
     engineParams 变小 = 参数表被改小。
-  ⇒ 本项目铁律：**构建成功 ≠ 功能完整**，必须跑这一关。851/873 任一不符立刻回滚该步。
+  ⇒ 本项目铁律：**构建成功 ≠ 功能完整**，必须跑这一关。852/874 任一不符立刻回滚该步。
 
 ★ --exe 说明
   只影响检1 的被测二进制。检2 由 `_fxp_save_test.py` 自己按它内部的 EXE 常量启动实例
@@ -88,7 +89,7 @@ DEFAULT_EXE = os.environ.get("ERRA_EXE") or _pick_exe()
 FXPTEST = os.path.join(HERE, "_fxp_save_test.py")
 BUILDLOG = os.environ.get("ERRA_BUILD_LOG") or os.path.join(REPO, "_build.txt")
 
-# 权威数字（0.4.0 + WS-E S4.1 + S4.2 + EQ dry/wet）。851 = 运行期活控件；873 = 静态参数表。
+# 权威数字（0.4.0 + WS-E S4.1 + S4.2 + EQ dry/wet + mpe_bend_range）。852 = 运行期活控件；874 = 静态参数表。
 #
 # 873 的来源：S4.1 往 parameter_list 末尾追加了 8 个链位 x 8 个参数 = 64 个
 # 用户模块参数槽（user_mod_<k>_param_<j>，synth_parameters.cpp），供调制系统
@@ -101,8 +102,13 @@ BUILDLOG = os.environ.get("ERRA_BUILD_LOG") or os.path.join(REPO, "_build.txt")
 # （user_module_rack.cpp:buildParameterSlots），每个槽因此多出一个 control
 # （cr::Value 基础值）—— 786 + 64 = 850，再加 eq_mix 那 1 个 = 851。
 # 同一批槽也进了调制目的地表，mono destinations 441 -> 505。
-WANT_CONTROLS = 851
-WANT_ENGINE_PARAMS = 873
+#
+# 2026-10-20：`mpe_bend_range`（MPE 成员通道弯音半音数，默认 48）进了
+# synth_parameters.cpp，两数各 +1 ⇒ 852 / 874。它同时是一个 control
+# （VitalEngine 自己建），所以 controls 与 engineParams 同涨。873 -> 874、
+# 851 -> 852 不是回归，是这张表多了一条。
+WANT_CONTROLS = 852
+WANT_ENGINE_PARAMS = 874
 
 # _fxp_save_test.py 的 CHECKS 项数。改了该脚本的 CHECKS 就要同步改这里。
 EXPECTED_FXP_CHECKS = 22

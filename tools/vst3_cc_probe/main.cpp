@@ -213,7 +213,7 @@ int main (int argc, char** argv)
 
     std::printf ("total controllers seen: %d\n", (int) perController.size());
 
-    const bool paramsOk = total > 851
+    const bool paramsOk = total > 852
                             && perController.count (129) == 1
                             && perController.count (128) == 1
                             && perController.count (74)  == 1
@@ -352,6 +352,75 @@ int main (int argc, char** argv)
     noteOff3.addEvent (juce::MidiMessage::noteOff (3, 48), 0);
     render (1, &noteOff3);
 
+    // ---- MPE: the member bend SIZE is its own parameter --------------------
+    // The case above runs with MPE off, so channel 3 takes the zoned path and
+    // bends by `pitch_bend_range` (2 semitones). With MPE on the same message
+    // takes the per-note path, which used to be a hardwired 48 semitones - a
+    // 24x jump the panel's BEND knob could not touch. `mpe_bend_range` is that
+    // number; this measures two different settings of it.
+    std::printf ("\n--- MPE: member bend range parameter -> audio ---\n");
+
+    auto findParam = [&] (const juce::String& wanted) -> juce::AudioProcessorParameter*
+    {
+        for (auto* p : *params)
+            if (p->getName (128).trim() == wanted)
+                return p;
+        return nullptr;
+    };
+
+    auto* mpeOn    = findParam ("MPE Enabled");
+    auto* mpeRange = findParam ("MPE Bend Range");
+
+    if (mpeOn == nullptr || mpeRange == nullptr)
+    {
+        std::printf ("FAILED: 'MPE Enabled' / 'MPE Bend Range' parameter missing (enabled=%d range=%d)\n",
+                     mpeOn != nullptr, mpeRange != nullptr);
+        return 7;
+    }
+
+    // The range is 1..96 semitones (synth_parameters.cpp) and a host only speaks
+    // normalised values, so map by hand.
+    auto measureMemberBend = [&] (float semitones) -> double
+    {
+        mpeRange->setValueNotifyingHost ((semitones - 1.0f) / (96.0f - 1.0f));
+        mpeOn->setValueNotifyingHost (1.0f);
+
+        // Centre first: the case above left a full-scale bend on channel 3, and
+        // a stale bend is exactly what the mode-switch reset now prevents.
+        juce::MidiBuffer centre;
+        centre.addEvent (juce::MidiMessage::pitchWheel (3, 8192), 0);
+        render (2, &centre);
+
+        juce::MidiBuffer on;
+        on.addEvent (juce::MidiMessage::noteOn (3, 48, (juce::uint8) 100), 0);
+        rec.clear();
+        render (30, &on);
+        const double c0 = measureF0 (rec, sr, 3000.0);
+
+        juce::MidiBuffer up;
+        up.addEvent (juce::MidiMessage::pitchWheel (3, 16383), 0);
+        rec.clear();
+        render (60, &up);
+        const double c1 = measureF0 (rec, sr, 3000.0);
+
+        juce::MidiBuffer off;
+        off.addEvent (juce::MidiMessage::noteOff (3, 48), 0);
+        render (1, &off);
+
+        return cents (c0, c1);
+    };
+
+    const double cents12 = measureMemberBend (12.0f);
+    const double cents48 = measureMemberBend (48.0f);
+
+    std::printf ("member bend @ mpe_bend_range=12: %+.1f cents (want +1200)\n", cents12);
+    std::printf ("member bend @ mpe_bend_range=48: %+.1f cents (want +4800)\n", cents48);
+
+    const bool mpeOk = std::abs (cents12 - 1200.0) < 120.0
+                    && std::abs (cents48 - 4800.0) < 480.0;
+
+    std::printf ("mpe bend-range verdict: %s\n", mpeOk ? "PASS" : "FAIL");
+
     const double up = cents (f0, f1);
     const double back = cents (f0, f2);
 
@@ -361,7 +430,8 @@ int main (int argc, char** argv)
     const bool bendOk = f0 > 1.0 && f1 > 1.0 && std::abs (up - 200.0) < 60.0 && std::abs (back) < 30.0;
 
     std::printf ("bend verdict: %s\n", bendOk ? "PASS" : "FAIL");
-    std::printf ("verdict: %s\n", (paramsOk && bendOk && wheelOk && memberOk) ? "PASS" : "FAIL");
+    const bool allOk = paramsOk && bendOk && wheelOk && memberOk && mpeOk;
+    std::printf ("verdict: %s\n", allOk ? "PASS" : "FAIL");
 
-    return (paramsOk && bendOk && wheelOk && memberOk) ? 0 : 5;
+    return allOk ? 0 : 5;
 }
