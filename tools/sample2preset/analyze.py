@@ -91,8 +91,9 @@ class Analysis:
 
     rms_db: float = -200.0          # from the settled region, like analyze
     rms_db_full: float = -200.0     # the whole trimmed file
-    peak_db: float = -200.0
-    crest_db: float = 0.0
+    peak_db: float = -200.0         # settled, so it pairs with rms_db
+    peak_db_full: float = -200.0    # the whole trimmed file
+    crest_db: float = 0.0           # peak_db - rms_db, both settled
 
     centroid_hz: float = 0.0
     bands_db: list = field(default_factory=lambda: [-200.0] * K_BANDS)
@@ -145,31 +146,41 @@ def resample(x: np.ndarray, sr: int, target: int = SR) -> np.ndarray:
 # ---------------------------------------------------------------------------
 #  Trim and level
 # ---------------------------------------------------------------------------
-def trim_silence(x: np.ndarray, sr: int, floor_db: float = K_TRIM_DB) -> tuple[np.ndarray, int]:
+def trim_silence(x: np.ndarray, sr: int,
+                 floor_db: float = K_TRIM_DB) -> tuple[np.ndarray, int, int]:
     """Cut head and tail silence, keeping `K_TRIM_MARGIN_S` of it on each end.
 
     A window gate rather than a sample gate: one sample above the threshold in
     a noisy take is not the start of the sound, and picking it would leave the
     whole tail in place.
+
+    Returns (trimmed, trim_start, onset). `onset` is where the sound actually
+    begins *inside* the returned array - the margin kept on the front is there
+    so a table cut does not start mid-attack, and it must not leak into the
+    attack reading. Measured before it was separated: a 330 Hz hit behind
+    300 ms of silence reported 50.88 ms of attack, which is exactly the margin
+    and not the attack at all.
     """
     if len(x) == 0:
-        return x, 0
+        return x, 0, 0
 
     hop = max(1, int(round(sr * 0.010)))
     frames = len(x) // hop
     if frames < 2:
-        return x, 0
+        return x, 0, 0
 
     rms = np.sqrt(np.mean(x[: frames * hop].reshape(frames, hop) ** 2, axis=1))
     gate = 10.0 ** (floor_db / 20.0)
     above = np.nonzero(rms >= gate)[0]
 
     if len(above) == 0:
-        return x, 0
+        return x, 0, 0
 
-    start = max(0, int(above[0]) * hop - int(sr * K_TRIM_MARGIN_S))
-    end = min(len(x), (int(above[-1]) + 1) * hop + int(sr * K_TRIM_MARGIN_S))
-    return x[start:end], start
+    first = int(above[0]) * hop
+    margin = int(sr * K_TRIM_MARGIN_S)
+    start = max(0, first - margin)
+    end = min(len(x), (int(above[-1]) + 1) * hop + margin)
+    return x[start:end], start, first - start
 
 
 def normalize(x: np.ndarray) -> tuple[np.ndarray, float]:
@@ -403,21 +414,27 @@ def analyze_wav(path: str) -> Analysis:
     seconds_in = len(x) / float(sr_in) if sr_in else 0.0
 
     x = resample(x, sr_in)
-    x, trim_start = trim_silence(x, SR)
+    x, trim_start, onset = trim_silence(x, SR)
     x, gain_db = normalize(x)
 
     settled = int(min(len(x) // 4, round(SR * K_SETTLE_FRACTION)))
     tail = x[settled:] if len(x) > settled else x
     rms = float(np.sqrt(np.mean(tail ** 2))) if len(tail) else 0.0
     rms_full = float(np.sqrt(np.mean(x ** 2))) if len(x) else 0.0
-    peak = float(np.max(np.abs(x))) if len(x) else 0.0
+    #  Settled peak, matching the C++ analyser and the `analyze` command, which
+    #  both report level over the same window as rms. The whole-file peak is kept
+    #  as its own field: for a decaying hit the two differ by several dB, and a
+    #  crest factor computed from mismatched windows is not a crest factor.
+    peak = float(np.max(np.abs(tail))) if len(tail) else 0.0
+    peak_full = float(np.max(np.abs(x))) if len(x) else 0.0
 
     def db(v: float) -> float:
         return 20.0 * math.log10(v) if v > 1e-9 else -200.0
 
     f0, periodicity = estimate_f0(x, SR)
     centroid, bands = spectrum(x, SR)
-    env = envelope_stats(x, SR)
+    #  Attack is measured from the sound, not from the margin kept in front of it.
+    env = envelope_stats(x[onset:] if onset < len(x) else x, SR)
 
     return Analysis(
         path=str(path),
@@ -440,6 +457,7 @@ def analyze_wav(path: str) -> Analysis:
         rms_db=round(db(rms), 2),
         rms_db_full=round(db(rms_full), 2),
         peak_db=round(db(peak), 2),
+        peak_db_full=round(db(peak_full), 2),
         crest_db=round(db(peak) - db(rms), 2),
         centroid_hz=round(centroid, 1),
         bands_db=[round(b, 2) for b in bands],

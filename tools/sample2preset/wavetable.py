@@ -418,7 +418,7 @@ def main(argv: list) -> int:
     info = analyze_wav(args.wav)
     x, sr, _ = load_mono(args.wav)
     x = resample(x, sr)
-    x, _ = trim_silence(x, info.sr)
+    x, _, _ = trim_silence(x, info.sr)
     x, _ = normalize(x)
 
     table = build(x, info.sr, args.f0, args.frames)
