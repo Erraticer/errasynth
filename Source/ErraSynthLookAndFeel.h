@@ -64,6 +64,13 @@ namespace oslaf
 class ErraSynthLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
+    //  The tab strip's two numbers. kTabLabelHeight is the height a tab label is
+    //  measured at - see getTabButtonBestWidth, which measures before the bar
+    //  has laid anything out. kTabMaxWidth is the widest a single cell may grow
+    //  when there are only a few tabs to share the bar.
+    static constexpr float kTabLabelHeight = 11.5f;
+    static constexpr int   kTabMaxWidth    = 140;
+
     ErraSynthLookAndFeel()
     {
         refresh();
@@ -552,12 +559,51 @@ public:
 
     juce::Font getTabButtonFont (juce::TabBarButton&, float height) override
     {
-        return osui::uifont::font (juce::jmin (11.5f, height * 0.52f), true);
+        return osui::uifont::font (juce::jmin (kTabLabelHeight, height * 0.52f), true);
     }
 
-    int getTabButtonBestWidth (juce::TabBarButton&, int tabDepth) override
+    int getTabButtonBestWidth (juce::TabBarButton& button, int tabDepth) override
     {
-        return juce::jmax (64, tabDepth * 3);   // the stock padding is chunkier
+        //  A tab takes its equal share of the bar, and the label is a floor on
+        //  that share rather than the thing the share is derived from.
+        //
+        //  The previous shape asked for a fixed base (depth * 3, then 2.7) and
+        //  let the label raise it. Measured on the tenth tab: every cell came
+        //  out 64 wide - the base was 64 and only MODULES, whose label needed
+        //  66, asked for more - so ten tabs occupied 650 of the bar's 1060 and
+        //  left 410 of empty strip on the right. Nine tabs before the MATCH tab
+        //  went in filled the bar; the tenth changed the strip from "spread
+        //  across" to "parked on the left", and no label was the reason.
+        //
+        //  Equal shares are also what the old nine-tab strip really was, only
+        //  by accident: 1060 / 9 asked ~117 and the base never bound. So this
+        //  keeps the look that was there and makes it hold for any count: the
+        //  share shrinks as tabs arrive, instead of the strip growing a tail.
+        //
+        //  Two clamps, in this order. The label floor is what keeps a word
+        //  whole - MODULES needs 66 at this font, and a share below that would
+        //  ellipsize it, which is how a strip gains a tab and loses a word.
+        //  The ceiling keeps a three-tab bar from asking 353 each.
+        //
+        //  The font comes from a stated height, not from button.getHeight():
+        //  the bar asks for widths while it is laying out, and a height that is
+        //  still zero there would collapse the font and make every label
+        //  measure as nothing.
+        const auto tabFont = getTabButtonFont (button, (float) kTabLabelHeight);
+        const int labelWidth = tabFont.getStringWidth (button.getButtonText().toUpperCase()) + 16;
+
+        if (auto* bar = dynamic_cast<juce::TabbedButtonBar*> (button.getParentComponent()))
+        {
+            const int tabs = juce::jmax (1, bar->getNumTabs());
+            const int width = bar->getWidth();
+
+            //  Width is 0 while the tabs are being added, which is why the
+            //  fallback below has to be sane on its own.
+            if (width > 0)
+                return juce::jlimit (juce::jmax (64, labelWidth), kTabMaxWidth, width / tabs);
+        }
+
+        return juce::jmax (96, labelWidth);
     }
 
     void drawComboBox (juce::Graphics& g, int width, int height, bool,

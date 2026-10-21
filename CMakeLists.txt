@@ -93,6 +93,10 @@ target_sources(ErraSynth PRIVATE
     Source/ControlServer_Mod.cpp
     Source/ControlServer_Preset.cpp
     Source/ControlServer_Analyze.cpp
+    # measures a *file* rather than a render: the numbers the MATCH page shows
+    # before there is a patch to analyse (see SampleAnalyzer.h)
+    Source/ControlServer_Sample.cpp
+    Source/SampleAnalyzer.cpp
     Source/ControlServer_Library.cpp
     Source/ControlServer_Generate.cpp
     Source/ControlServer_Note.cpp

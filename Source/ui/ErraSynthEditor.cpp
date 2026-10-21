@@ -9,6 +9,7 @@
 #include "RecordingPage.h"          // the REC tab: the synth's own output, captured and edited
 #include "PianoRollPage.h"          // the ROLL tab: the step grid that plays the pattern
 #include "PresetBrowserPage.h"      // the PRESETS tab: the library every other tab loads from
+#include "MatchPage.h"              // the MATCH tab: a piece of audio in, a patch out
 #include "UserModulesPage.h"
 #include "WavetableEditorOverlay.h"   // ERRA_SYNTH_WT_EDIT=1, see its banner
 #include "WavetableEditorPage.h"      // O-1d: the page a double click opens
@@ -4953,6 +4954,16 @@ void ErraSynthEditor::buildPages()
     presetsPage_ = new osui::PresetBrowserPage (proc_);
     ostheme::tagSection ((*presetsPage_), ostheme::SectionId::presets);
 
+    // ---- MATCH --------------------------------------------------------------
+    //  Audio in, patch out: the page where a recorded sound is measured and
+    //  turned into something the synth can play. It sits just before PRESETS
+    //  because those two are the pair about *where a patch comes from* — one
+    //  finds an existing one, this one makes a new one — while everything to
+    //  the left is about the patch that is already loaded. See the banner in
+    //  MatchPage.h for why it is a page and not a button.
+    matchPage_ = new osui::MatchPage (proc_);
+    ostheme::tagSection ((*matchPage_), ostheme::SectionId::match);
+
     // ---- the strip -----------------------------------------------------------
     //  The order the pages appear in, written out in one place. It used to be
     //  whatever order the pages happened to be built in, which was fine while
@@ -4996,6 +5007,7 @@ void ErraSynthEditor::buildPages()
         place ("MATRIX",  matrixPage_);
         place ("ROLL",    rollPage_);
         place ("REC",     recPage_);
+        place ("MATCH",   matchPage_);
         place ("PRESETS", presetsPage_);
     }
 
@@ -5174,6 +5186,12 @@ void ErraSynthEditor::timerCallback()
     if (presetsPage_ != nullptr)
         presetsPage_->syncFromEngine();
 
+    // The MATCH page reads the same fact for its foot line, and nothing else:
+    // the source it was handed and the bands it compares are things the user
+    // drove, so they change on a click rather than on a tick.
+    if (matchPage_ != nullptr)
+        matchPage_->syncFromEngine();
+
     bar_.refresh();
 
     // The import that wrote the report may have come from anywhere - the
@@ -5214,9 +5232,16 @@ bool ErraSynthEditor::dockAppliesToCurrentPage() const
     // nobody can drag anything onto. The page has 24 rows at 567 high against 13
     // at 311, which is the difference between scrolling and not.
     //
+    // MATCH is the fourth, and for the two reasons at once: it is a page of
+    // readouts and plots carved out of the page's own height, and where it does
+    // carry a control the control is a button rather than a knob to drop a
+    // curve onto. The 256px go to the bands, which is the panel that decides
+    // whether the feature worked.
+    //
     // The keyboard is a separate decision - see keyboardAppliesToCurrentPage().
     const auto* current = tabs_.getCurrentContentComponent();
-    return current != aiPage_ && current != rollPage_ && current != presetsPage_;
+    return current != aiPage_ && current != rollPage_ && current != presetsPage_
+        && current != matchPage_;
 }
 
 bool ErraSynthEditor::keyboardAppliesToCurrentPage() const

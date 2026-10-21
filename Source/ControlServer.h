@@ -91,6 +91,10 @@ private:
     juce::String handleMod (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handlePreset (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleAnalyze (const nlohmann::json& request, const nlohmann::json& envelope);
+    //  A file rather than a render: what the MATCH page reads before there is a
+    //  patch to analyse. Shares the descriptor definitions with handleAnalyze
+    //  (see SampleAnalyzer.h) so the two cannot disagree.
+    juce::String handleSample (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleLibrary (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleGenerate (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleNote (const nlohmann::json& request, Client& client, const nlohmann::json& envelope);

@@ -190,6 +190,13 @@ namespace ostheme
         dock,       // the standing modulation-source dock
         keyboard,   // the MIDI keyboard
         plots,       // the plot layer: every EngineView plate, wherever it sits
+        //  Appended rather than slotted in beside `presets`, where it belongs on
+        //  screen. The order of this enum is a wire format: a skin file and the
+        //  per-section colour overrides both name a section by its value, so
+        //  inserting one in the middle would silently move dock / keyboard /
+        //  plots onto the wrong slots in every skin already written. Tab order
+        //  is decided in ErraSynthEditor's place() list, not here.
+        match,       // the MATCH page: audio in, patch out
         count
     };
 
@@ -217,6 +224,7 @@ namespace ostheme
             { "dock",     SectionId::dock     },
             { "keyboard", SectionId::keyboard },
             { "plots",    SectionId::plots    },
+            { "match",    SectionId::match    },
         };
         countOut = (int) (sizeof (kKeys) / sizeof (kKeys[0]));
         return kKeys;
