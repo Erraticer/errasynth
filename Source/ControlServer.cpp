@@ -581,6 +581,9 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     if (auto r = handleMod        (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handlePreset     (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleAnalyze    (request, envelope); r.isNotEmpty()) return r;
+    //  Right after analyze: both answer "what does this measure", and the docs
+    //  that describe one are the docs a reader checks the other against.
+    if (auto r = handleSample     (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleLibrary    (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleGenerate   (request, envelope); r.isNotEmpty()) return r;
     // Last of the positional families, and the only one that takes no client
