@@ -4858,11 +4858,61 @@ void ErraSynthEditor::buildPages()
             ErraSynthAudioProcessor::erraSynthSkinsDir());
         skinDesigner_->onClose = [this] { closeSkinDesigner(); };
         skinDesigner_->onChanged = [this] { applySkinChange(); };
-        //  The body is the thing the preview photographs, and this is the only
-        //  place that knows it: the designer must not walk up to its own parent
-        //  to find the window it is standing on (that would be a child reaching
-        //  for a layout decision that is not its own).
-        skinDesigner_->previewRoot = [this] { return (juce::Component*) &body_; };
+        //  The regions the designer can show, in the order the window stacks
+        //  them. Built here because this is the only place that knows what the
+        //  tab strip is holding this launch - the AI page is absent when there
+        //  is no control server, and a list assembled anywhere else would have
+        //  to guess.
+        //
+        //  Only the components are named here. Which SectionId each one belongs
+        //  to is already recorded on the component itself (`tagSection`, and
+        //  every EngineView carries `plots`), so the designer reads it back
+        //  instead of being told a second time - and a plot on the OSC page
+        //  correctly reports `plots` rather than `osc`.
+        skinDesigner_->pageRoots = [this]
+        {
+            std::vector<osui::SkinPageEntry> v;
+            v.push_back ({ "BAR",  &bar_,  false });
+            //  The *bar*, not the TabbedComponent: that one is as tall as the tab
+            //  strip plus the page in front of it, so photographing it returned
+            //  the current page a second time under the name TABS (243 hit
+            //  rectangles, the same number as OSC).
+            v.push_back ({ "TABS", &tabs_.getTabbedButtonBar(), false });
+
+            const auto names = tabs_.getTabNames();
+            const int now = tabs_.getCurrentTabIndex();
+            for (int i = 0; i < tabs_.getNumTabs(); ++i)
+                if (auto* page = tabs_.getTabContentComponent (i))
+                    v.push_back ({ names[i].toUpperCase(), page, i == now });
+
+            v.push_back ({ "DOCK", &dock_, false });
+            v.push_back ({ "KEYS", &keyboard_, false });
+            return v;
+        };
+
+        skinDesigner_->pageHeight = [this] (juce::Component* c) -> int
+        {
+            //  Only the tab strip's pages move with the band at the bottom. The
+            //  bar, the tab strip itself, the dock and the keys are laid out by
+            //  the editor and already have the size they should have - telling
+            //  them a different one made the tab strip 311 tall instead of 335,
+            //  and its snapshot came back as the top of a squashed window.
+            bool isPage = false;
+            for (int i = 0; i < tabs_.getNumTabs() && ! isPage; ++i)
+                isPage = (tabs_.getTabContentComponent (i) == c);
+
+            if (! isPage)
+                return c != nullptr ? c->getHeight() : 0;
+
+            const bool dockHere = c != aiPage_ && c != rollPage_ && c != presetsPage_;
+            const bool keysHere = c != rollPage_;
+
+            return osui::metrics::kHeight
+                 - osui::metrics::kBarHeight
+                 - osui::metrics::kTabHeight
+                 - (dockHere ? osui::metrics::kDockHeight     : 0)
+                 - (keysHere ? osui::metrics::kKeyboardHeight : 0);
+        };
         body_.addChildComponent (*skinDesigner_);
     }
 

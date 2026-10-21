@@ -177,26 +177,38 @@ top-level 的老毛病）。遇到就重跑那一次，**别当成代码缺陷**
 
 ---
 
-## 7. 设计器改版（873 → 2480 行）
+## 7. 设计器 · 以页面为主导（10-21 重做）
 
-### 7.1 结构：三栏 + 底部条带
+旧版是「按数据分组」：7 张用途卡 + 59 个色槽，底部一条 245×162 的缩略图。问题是
+**单位错了** —— 皮肤不是 59 个颜色，是 13 个会被看见的画面。「一个颜色在一页里有
+81 处在用」这种事实，分组卡片里无处可写。
+
+### 7.1 结构：页签 + 整页图（1:1）+ 底部色槽条
 
 ```
-┌ SKIN DESIGNER   NeuLight · 59 slots · 3 changed      ┌──────────────┐
-│ ┌────┬──────────────────────────────┬────────────────┤ 大色块 + hex  │
-│ │ 01 │  按用途分组的卡片 / 区域列表  │ WHOLE│SECTION  │ 作用 + 计数   │
-│ │PAL │  （可滚动）                   │ 色域 + 色相 + 滑块 │ 复制/粘贴/回出厂│
-│ │ACC │                              │                │               │
-│ └────┴──────────────────────────────┴────────────────┘
-│ PREVIEW  [缩略图 + A/B 对比线]   变更清单（列优先）
-└ 名字输入 · SAVE · SAVE AS · REVERT · OPEN FOLDER · CLOSE
+┌ SKIN DESIGNER  NeuLight                          ALL 59 ┐
+│ BAR  TABS  AI  OSC  SAMPLE  FX  …  PRESETS  DOCK  KEYS  │ ← 13 个画面，不是 13 个 tab
+├────────────────────────────────────────────────────────┤
+│            整页图（真实页面组件拍的，1:1）              │
+│            点控件 = 选它的色槽；点空白 = pageBg         │
+├────────────────────────────────────────────────────────┤
+│ osc · 81 places here        ┌─────────┐  hex / 色域     │
+│ [■ 4C8DF6  osc      81]     │ 色域图  │  色相 / RGBA    │
+│ CHANGES  ─ ─ ─              └─────────┘                │
+│ WHOLE SECTION  COPY PASTE RESET                         │
+└ 名字 · SAVE · SAVE AS · REVERT · OPEN FOLDER · CLOSE ───┘
 ```
 
-五个视图（`View`）：`PALETTE`（按用途 7 张卡）/ `ACCENTS`（17 对，一卡一对）/
-`SECTIONS`（15 行覆盖度）/ `SHAPE`（三张全宽卡）/ `ALL 59`（6 列平铺）。
-
-**卡片分组按"用途"而不是按文件里的 section** —— 同一个 section 的颜色在界面上
-并不相邻使用，按用途分组才对应"我想改面板底色"这种真实问题。
+- **图片是真的**：`pageRoots` 由编辑器给（`bar_`、`tabs_.getTabbedButtonBar()`、
+  每个 tab 的内容组件、`dock_`、`keyboard_`），设计器把每一个拍成一张图。13 个
+  画面的实测尺寸：BAR 34 / TABS 24 / OSC·SAMPLE·FX·MODULES·MATRIX·REC 311 /
+  AI·PRESETS 566 / ROLL 643 / DOCK 256 / KEYS 76（逻辑像素）。
+- **高的一页缩放进带子**：ROLL 643 画 0.50x、AI 与 PRESETS 566 画 0.57x，右下角
+  标出倍数；311 的六页是 1.00x 不标 —— 1:1 才是常态，因为页面宽正好 1060。
+- **点空白 = `pageBg`**：空处不返回「没选中」。一个页面永远有底色，dock 里空着
+  会被读成「这窗口坏了」。
+- **整页改，不是改一处**：色槽上标着它在这页用了多少处（OSC 的 accent 是 81），
+  `SECTION` 写区域层，一次改完这一页的全部 81 处。
 
 ### 7.2 两个写入口，契约写在按钮上
 
@@ -205,37 +217,54 @@ top-level 的老毛病）。遇到就重跑那一次，**别当成代码缺陷**
 | `WHOLE` | `ostheme::table()[slot]` | 出厂值（`defaultTable()`） |
 | `SECTION` | `sections()[s].colours[slot]` | **`0` = 继承**，不是把全局值抄进去 |
 
-后者写错不会立刻看出来：值一样、图也对，但那个区域从此不再跟随全局。这条
-`Theme.h` 的 `SectionOverride` 注释里本来就写着，界面改成两个按钮之后它变成了
-一个**能被点出来的**契约，所以 §7.4 的测试专门盯它。
+切页签即切 `SECTION` 的含义（`range_ = sectionOfPage(page_)`）——否则「这个
+SECTION」和「我看的这一页」会变成两个要同步的控件。
 
-### 7.3 缩略图的归属表不是手写的
+### 7.3 这一版踩的四个坑（都量过，别再走）
 
-`capturePreview()` 拍 `body_` 的同时遍历子树，读 `skinColour` 写进去的
-`erraSkin.<slot>` 属性 —— 实测 808 个组件。点图选色的"最内层命中"规则就在这张
-表上，不需要第二份"哪个控件用什么颜色"的清单（那种清单一定会烂）。
-拍照前临时 `setVisible(false)` 且中间不 repaint，屏幕上不闪。
+1. **`drawImage` 会乘当前填充色的 alpha。** `RenderingHelpers::renderImage` 里
+   `alpha = fillType.colour.getAlpha()`，而图片上方的分隔线是用
+   `line.withAlpha(0.5f)` 画的 —— 于是整张图按 50% 画上去。症状**不像**透明度：
+   填充只差 4 个色阶（232,236,244 → 228,233,241），文字核心却从 56 掉到 155，
+   看起来就是「这页面发白」。**凡是画图前先 `g.setOpacity(1.0f)`。**
+2. **快照要按屏幕密度拍。** 1x 快照在 150% 屏上被拉 1.5 倍；密度用
+   `peer->getPlatformScaleFactor()`，不要用
+   `getApproximateScaleFactorForComponent`（那个乘的是**用户**缩放，实测给 1.0）。
+3. **缩放系数只作用在目标矩形上。** 先用 `imageSize / px` 建矩形、忘了乘 `k`，
+   ROLL 与 AI/PRESETS 就会以原尺寸画出去、钻到 dock 底下。
+4. **`tabs_` 不是标签条。** 它和前面的页一样高，拍它等于把当前页又拍一遍
+   （243 个命中框，和 OSC 一模一样）。标签条是 `tabs_.getTabbedButtonBar()`。
 
-### 7.4 交互怎么验（`_ws/_skin_drive.py`）
+另外：隐藏的 tab 页 `isVisible()==false`，拍前要临时 `setVisible(true)`；未选中
+的页沿用前景页的 bounds（ROLL 会只剩前 311px），拍前按 `pageHeight()` 临时改高、
+拍完还原；页面自己不画底色（`TabbedComponent` 铺 `backgroundColourId`），所以
+在同一个 Graphics 上先 `fillAll(kPageBg)` 再 `paintEntireComponent`。
 
-截图只能证明画出来了。**点一个色块会不会真的选中它、SECTION 写的是不是区域那一
-层、RESET 写的是 0 还是全局值 —— 三件事在图上都看不见。**
+### 7.4 交互怎么验（`_ws/_designer_drive.py`）
+
+截图只能证明画出来了。**点控件会不会选中它、点空白是不是 `pageBg`、`SECTION`
+写的是不是区域那一层、切页签是不是连图带作用域一起换 —— 图上都看不见。**
 
 `ERRA_SYNTH_SKIN_DESIGNER_DEBUG=1` 时设计器写两个文件到 `%TEMP%`：
 
-- `skindesigner_rects.json`：每个可点控件的位置（**客户端像素**）+ 缩略图命中图
-  + 快照尺寸；
+- `skindesigner_rects.json`：图片矩形 / 缩放倍数 / 每个可点控件的命中框（**客户端
+  像素**，含深度）/ 按钮与页签位置；
 - `skindesigner_state.json`：每次编辑后的状态，**直接读 `ostheme`**，所以
-  `tableHex` / `overrideA` 两层并排可见。
+  `picked` / `activeName` / `countHere` / `range` 两层并排可见。
 
-脚本瞄前者、断后者。`DRIVE_ONLY=copy_paste_layers` 可只跑一段。
+`ERRA_SYNTH_SKIN_DESIGNER_DUMP=1` 额外把拍到的图写成 `pgimage_<页名>.png`，用来
+分辨「图本身淡」和「画上去变淡」—— 上面第 1 条坑就是靠它定位的。
+
+13 个画面的尺寸巡检：`_ws/_sweep_pages.py`（一次进程一个画面，逐个报
+`image` / `hot` / `drew` / `scale`）。实测：TABS 24、ROLL 964=643×1.5、KEYS 114=76×1.5，
+MATRIX 的命中框到 2197（它在 Viewport 里滚，图是滚到顶的那一屏），PRESETS 与 KEYS
+当前 0 命中（PRESETS 空库、KEYS 自己画键盘，两者除底色外暂无可改项）。
 
 > ⚠ **坐标系踩了四次**，别再走：① 覆盖层的**父级没有** UI 缩放（读到 1.0 而窗口
 > 按 1.5 画）；② `localPointToGlobal` 给的是 JUCE 全局坐标，和 `ScreenToClient`
-> 不是一回事；③ 拿 `getTopLevelComponent()` 当锚点**不稳定**（有时是 body、有时
-> 是窗口，两次运行映射就变了）；④ 连 `peer->globalToLocal()` 出来的也是**逻辑**
-> 像素，还要乘 `peer->getPlatformScaleFactor()`。现在由设计器自己算完再发布，
-> 脚本不做任何换算。
+> 不是一回事；③ 拿 `getTopLevelComponent()` 当锚点**不稳定**；④ 连
+> `peer->globalToLocal()` 出来的也是**逻辑**像素，还要乘
+> `peer->getPlatformScaleFactor()`。现在由设计器自己算完再发布，脚本不做换算。
 
 ---
 
