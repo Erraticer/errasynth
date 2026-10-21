@@ -99,6 +99,66 @@ sample action=info path=...   -> 逐素材读数
 滑音的 15.5% 周期漂移是**预期**：它证明逐帧跟踪在跟，而不是把整段套成第一个
 周期。
 
+## 怎么用（S1 阶段可用范围）
+
+一句话：**数字能从两条命令行通道拿到，鼠标还点不通。** S2 之前 MATCH 页只画波形，
+读数面板是空的、`BUILD`/`SAVE` 是灰的——不是坏了，是还没接线。
+
+### 一、页面怎么进
+
+`MATCH` 在标签栏第 10 位（`REC` 与 `PRESETS` 之间）。`OPEN WAV` 或把音频拖到页面上，
+会解码前 30 s 并把波形和目标频响画出来。仅此。想让页面一打开就带着某个文件：
+
+```bash
+ERRA_SYNTH_MATCH_WAV="D:/samples/rhodes_C3.wav" D:/errasynth/ErraSynth.exe
+```
+
+### 二、拿数字：离线参考实现（最快，不启动插件）
+
+```bash
+# 需要带 numpy 的解释器，系统 python 没装
+"C:/Users/weixi/.workbuddy/binaries/python/envs/default/Scripts/python.exe" \
+  tools/sample2preset/analyze.py "D:/samples/rhodes_C3.wav"
+
+# 自检（55/110/220/440/640/880/1k + 白噪声 + 包络 + 频段）
+.../python.exe tools/sample2preset/analyze.py --selftest
+```
+
+输出是 JSON：`f0_hz` `periodicity` `midi_note` `attack_ms` `decay_db_per_s`
+`crest_db` `centroid_hz` `bands_db[8]` `branch`（`L1` / `L1-weak` / `L0`）。
+
+### 三、拿数字：应用内分析器（C++，和插件同一份代码）
+
+插件/独立版启动后控制口自动开（端口从 9765 起递增），命令是 `sample`：
+
+```python
+import errasynth_client as osx          # tools/errasynth_client.py
+with osx.connect(pid=<pid>) as synth:   # 必须绑 pid，见下节
+    synth.raw({"cmd": "sample", "action": "selftest"})
+    synth.raw({"cmd": "sample", "action": "info", "path": r"D:\samples\rhodes_C3.wav"})
+```
+
+返回 `sample` 对象：`f0Hz` `periodicity` `midiNote` `attackMs` `crestDb`
+`centroidHz` `targetDb[8]` `branch` `frames` `periodDriftPercent`。
+
+### 四、两条通道的差别（别拿它们的数字互查）
+
+| | Python `analyze.py` | 应用内 `sample info` |
+|---|---|---|
+| 源 | 重采样到 44100 + 归一化 + 去静音 | 原始文件，不动 |
+| 频段 | 归一化后的相对电平 | 文件原始电平 |
+
+人工合成信号（44.1 kHz、无静音）上两者一致到 0.047 Hz / 0.004 dB；换成 22.05 kHz
+的语音就分别读 1079 Hz 和 1074 Hz——0.5% 的差来自重采样，不是算法分歧。
+
+### 五、分支判定怎么读
+
+| branch | 条件（`SampleAnalyzer.cpp:596`） | 该走的路 |
+|---|---|---|
+| `L1 WAVETABLE` | periodicity ≥ 0.45 | 切表，`WavetableCreator` 有现成路径 |
+| `L1 WEAK` | 0.30 ≤ periodicity < 0.45 | 可切表但音高会漂，人耳要复核 |
+| `L0 SAMPLER` | periodicity < 0.30，或稳定帧数不足 | 别切表，直接当采样播 |
+
 ## 踩到的环境坑
 
 `%APPDATA%/ErraSynth/instances` 在这台机器上堆了 200+ 个陈旧的 discovery 卡片，
