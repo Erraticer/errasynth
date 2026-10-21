@@ -104,3 +104,28 @@ sample action=info path=...   -> 逐素材读数
 `%APPDATA%/ErraSynth/instances` 在这台机器上堆了 200+ 个陈旧的 discovery 卡片，
 `connect()` 按"最新"挑会连到别的构建（表现为 `unknown cmd: sample`）。验收脚本
 一律用 `connect(pid=<刚启动的 pid>)` 绑定。
+
+## 已装机（2026-10-22 01:10）
+
+`ws/sample2preset` 五笔以 `--no-ff` 合进 main（merge commit `9f1d3ad`），从 main
+全量重建 `C:/osb`，三个目标 `exit=0`，四件套验收 4/4 全过（`controls=852
+engineParams=874`、预设往返 22/22、构建洁净、控制口就绪）。
+
+装机落点与校验：
+
+| 落点 | md5 |
+|---|---|
+| `.../Common/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3` | `6d0ddbe1084d` |
+| `D:/errasynth/ErraSynth.vst3` | `6d0ddbe1084d`（同源，一致） |
+| `D:/errasynth/ErraSynth.dll` | `406a99589425` |
+| `D:/errasynth/ErraSynth.exe` | `9c2f230f7f48` |
+
+`INSTALLED.json` 现在记 `line: main @ 9f1d3ad, took_over_from: ws/fx-ui`。接管是
+安全的：`main..ws/fx-ui` 独有 0 笔，fx-ui 装的 `8f019d4` 本身就在 main 的祖先链
+上，所以新装的是它的超集，没有丢掉任何东西。
+
+旧文件除脚本自己的 archive（`D:/errasynth-archive/installed-backups/20261022-010856`，
+6 个文件）外，另在 `D:/errasynth` 留了 `.bak-0108` 三份加公共 VST3 一份。
+
+`factory_modules` 从 4 涨到 7 —— 不是异常：`faust/out` 现在有 7 个模块
+（module-api 那三笔带来的），装机按目录实际数量拷。
