@@ -11626,6 +11626,40 @@ namespace osui
             syncFromEngine();
         }
 
+        //  Editable from the two numbers the comb is solved out of. Across is
+        //  `flanger_center`: flanger_module.cpp turns it into a delay with
+        //  `1/midiNoteToFrequency(center)` and then publishes `1/delay`, which
+        //  is the frequency this picture is drawn against - so one unit of the
+        //  knob is one unit of tooth movement. Down is `flanger_feedback`, the
+        //  one that sets how deep the notches cut.
+        //
+        //  Neither is the rate. `flanger_frequency` is the LFO's speed in
+        //  seconds (flanger_module.cpp:41-42 folds it into the tempo sync), it
+        //  does not appear in the comb at all, and the sync switch therefore
+        //  cannot take this gesture away - which is why the shift view needs a
+        //  gate and this one does not.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Drag across for the centre frequency, up and down for the feedback",
+                               "The comb the flanger makes, from its own feedback and delay frequency");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
+                return;
+
+            const fxdrag::Axes ax { "flanger_center", "flanger_feedback" };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
+                return;
+
+            syncFromEngine();
+        }
+
         void syncFromEngine() override
         {
             const Settings s = read();
@@ -11732,6 +11766,7 @@ namespace osui
         }
 
         Settings shown_;
+        fxdrag::Pull pull_;
     };
 
     // The phaser's picture is the other way round: its four shaping numbers all
@@ -11747,6 +11782,35 @@ namespace osui
         {
             setCaptionVisible (false);
             setTooltip ("The all-pass notches the phaser makes, from its own frequency and feedback");
+            syncFromEngine();
+        }
+
+        //  Draggable from the same two numbers the curves are drawn from, and
+        //  no third: `phaser_center` is where the notches sit across (the
+        //  engine's cutoff status is a midi note, and center is the parameter
+        //  that writes it), `phaser_feedback` is how deep they cut. The rate is
+        //  the RATE group above and appears nowhere in this picture, so unlike
+        //  the shift view there is no gate to read - the curve is a shape, not a
+        //  value, and a bypassed phaser still has these two numbers.
+        void setEditable (bool on) override
+        {
+            pull_.setEditable (*this, on,
+                               "Drag across for the centre frequency, up and down for the feedback",
+                               "The all-pass notches the phaser makes, from its own frequency and feedback");
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { pull_.begin (e); }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            juce::Point<int> delta;
+            if (! pull_.travel (e, delta))
+                return;
+
+            const fxdrag::Axes ax { "phaser_center", "phaser_feedback" };
+            if (! fxdrag::apply (ax, delta, plot_, proc_))
+                return;
+
             syncFromEngine();
         }
 
@@ -11846,6 +11910,7 @@ namespace osui
         }
 
         Settings shown_;
+        fxdrag::Pull pull_;
     };
 
     // ---- SHIFT: the two channels' offsets -----------------------------------
