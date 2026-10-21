@@ -32,6 +32,7 @@ class FxPedalsPage;   // defined in FxPedals.h, owned by the tabs
 class RecordingPage;   // defined in RecordingPage.h, owned by the tabs
 class PianoRollPage;   // defined in PianoRollPage.h, owned by the tabs
 class PresetBrowserPage;   // defined in PresetBrowserPage.h, owned by the tabs
+class MatchPage;   // defined in MatchPage.h, owned by the tabs
 class UserModulesPage;   // defined in UserModulesPage.h, owned by the tabs
 class WavetableEditorOverlay;   // see WavetableEditorOverlay.h
 class SampleZoneOverlay;        // see SampleZoneOverlay.h
@@ -1098,6 +1099,11 @@ private:
     // anything else on purpose: the scan it paints from is 750 ms, so it is paid
     // when the page is opened instead. See the banner in PresetBrowserPage.h.
     osui::PresetBrowserPage* presetsPage_ = nullptr;   // owned by the tabs
+    // The MATCH page: a piece of audio goes in, a patch comes out. Polled for
+    // the same single thing the preset browser is - the loaded patch's name,
+    // which a load from anywhere can move under it. Everything else on the page
+    // changes when the user acts on the page, so nothing else is on the timer.
+    osui::MatchPage* matchPage_ = nullptr;   // owned by the tabs
     // The mapping report is an overlay inside the editor's own bounds rather
     // than a window of its own - see the note in ImportReportPanel.h.
     std::unique_ptr<osui::ImportReportPanel> reportPanel_;
