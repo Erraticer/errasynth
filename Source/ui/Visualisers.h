@@ -24,6 +24,7 @@
 #include "FxpVitalConverter.h"      // fxp2vital::wavetableToJson: .wav -> engine JSON
 #include "SapiSpeech.h"             // O-3: the system voice, behind a no-JUCE seam
 #include "SampleEdit.h"             // the sample editor's model: trim, fades, level, bake
+#include "../WavetableImport.h"    // oswt::applyAudioFile: shared with MATCH's BUILD
 
 // ============================================================================
 //  Engine views.
@@ -2850,39 +2851,15 @@ namespace osui
                                 + "  samples " + juce::String (numSamples));
         }
 
-        // Hand a reader's samples to the engine's own table generator. Shared by
-        // the drop gesture above and by O-3's text synthesis below, which differ
-        // only in where the samples come from and which conversion they ask for;
-        // a second copy of this is how the "kFreqInterpolate because there is no
-        // metadata" reasoning ends up true in one place and stale in the other.
+        // Hand a reader's samples to the engine's own table generator. The
+        // reading and the initFromAudioFile() call itself live in
+        // Source/WavetableImport.h, because MATCH's BUILD does the same thing
+        // from a different reason; what stays here is only the view's own
+        // bookkeeping, which is the part MATCH has no business knowing about.
         int applySamples (WavetableCreator& creator, juce::AudioFormatReader& reader,
                           WavetableCreator::AudioFileLoadStyle style, const juce::String& name)
         {
-            // One channel, because one is all initFromAudioFile takes: vital reads
-            // every channel and then hands over getReadPointer(0)
-            // (WavetableEditSection::loadAudioAsWavetable, wavetable_edit_section
-            // .cpp:670). The cap is a guard on a very long file - the generator
-            // slices the buffer into 2048-sample frames, and doing that to a
-            // half-hour recording would block the message thread.
-            const int numSamples = (int) juce::jmin<juce::int64> (
-                reader.lengthInSamples, (juce::int64) (1 << 24));
-
-            std::vector<float> buffer ((size_t) numSamples, 0.0f);
-            float* channel[1] = { buffer.data() };
-            // Four arguments: this JUCE's AudioFormatReader::read() has no
-            // fillLeftoverChannelsWithCopies, which is why FxpVitalConverter's
-            // own read is spelled the same way (FxpVitalConverter.h:199).
-            reader.read (&channel[0], 1, 0, numSamples);
-
-            creator.clear();
-            // kFreqInterpolate is what vital hands a plain audio file. The other
-            // fade styles only arrive with the metadata a .vitaltable carries,
-            // and a dropped wav has none (getFadeStyleFromWavetableString,
-            // wavetable_edit_section.cpp:53).
-            creator.initFromAudioFile (buffer.data(), numSamples, (int) reader.sampleRate,
-                                       style, FileSource::kFreqInterpolate);
-            creator.setName (name.toStdString());
-            creator.render();
+            const int numSamples = oswt::applyAudioFile (creator, reader, style, name);
 
             shownVersion_ = -1;
             shownName_ = juce::String();

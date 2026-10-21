@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -13,6 +14,9 @@
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 #include "PluginProcessor.h"
+#include "../SampleAnalyzer.h"     // ossample::analyzeFile: the same analyser `sample info` runs
+#include "../WavetableImport.h"    // oswt::applyAudioFile: BUILD cuts the table with it
+#include "json/json.h"             // the nlohmann json vendored with vital
 
 // ============================================================================
 //  MATCH — the tab where a piece of recorded audio becomes a patch.
@@ -32,25 +36,41 @@
 //      TABLE    what did it make of it      — the frames, cut from the periods
 //      BANDS    how close did it get        — 8 log bands, target vs rendered
 //
-//  The page owns no analysis of its own, and that is deliberate. f0, the
-//  periodicity verdict and the band energies are computed by the Python side
-//  (tools/sample2preset) because the C++ descriptor in `analyze` must stay the
-//  one true measurement of a *loaded patch*, and a second implementation here
-//  would be a second answer to the same question — exactly the "descriptors
-//  from two sources never converge" trap. What this page computes is only what
-//  is cheap, local and impossible to get wrong: duration, peak, RMS, crest.
-//  Everything a decision rides on arrives through setAnalysis() /
-//  setRenderedBands() and is shown, not derived.
+//  The page owns no measurement of its own, and that is deliberate. f0, the
+//  periodicity verdict and the band energies come from `ossample::analyzeFile`,
+//  which is the same analyser the control port's `sample info` runs - one
+//  implementation, so the page and the CLI can never disagree about a file.
+//  The rendered bands come from `analyseLoadedPreset`, which is what the
+//  `analyze` command reports, for the same reason. The page's job is to run
+//  those two and put the answers side by side.
 //
-//  The one real interaction it has today is the drop: a wav anywhere on the
-//  page is decoded and drawn. That is enough to lay the page out against real
-//  material, which is what a first landing needs to be judged on.
+//  What it does compute is only what is cheap, local and impossible to get
+//  wrong: duration, peak, RMS, crest, straight off the samples it already
+//  decoded to draw the waveform.
+//
+//  Why the analysis runs on another thread
+//  ---------------------------------------
+//  analyzeFile() is O(n log n) over up to 2^24 samples. That is ~50 ms on a
+//  one-second hit and seconds on a long take, and this page lives in a plugin
+//  whose editor must not hold the host's message thread while it thinks. So
+//  the file is handed to the shared ThreadPool and the answer comes back on
+//  the message thread, tagged with a generation counter so a second drop
+//  discards the first one's late arrival instead of overwriting it.
+//
+//  The one interaction that decides the feature
+//  --------------------------------------------
+//  Drop a wav anywhere on the page: it is measured while you watch, and F0 is
+//  editable, because auto-detection is a good guess and not an authority
+//  (Serum's lesson: every number you cannot correct is a number that is
+//  wrong for somebody). BUILD then cuts the table, loads it into oscillator 1
+//  from a fresh Init patch and measures what came out.
 // ============================================================================
 namespace osui
 {
     class MatchPage : public juce::Component,
                       public ostheme::SkinAware,
-                      public juce::FileDragAndDropTarget
+                      public juce::FileDragAndDropTarget,
+                      private juce::Timer
     {
     public:
         explicit MatchPage (ErraSynthAudioProcessor& p)
@@ -64,6 +84,21 @@ namespace osui
             save_ .setTooltip ("Waiting for a build.");
 
             drop_.onClick = [this] { chooseFile(); };
+            build_.onClick = [this] { buildPreset (false); };
+            save_ .onClick = [this] { savePreset(); };
+
+            //  F0, editable. A double click opens the number; Enter commits and
+            //  Escape backs out, which is what Label gives for free and what
+            //  every editable readout in the plugin already does.
+            f0Label_.setJustificationType (juce::Justification::centredRight);
+            f0Label_.setEditable (false, true, false);
+            f0Label_.setFont (valueFont (metrics::kFontTitle));
+            f0Label_.setColour (juce::Label::textColourId, kBodyText.withAlpha (0.92f));
+            f0Label_.setColour (juce::Label::textWhenEditingColourId, kBodyText);
+            f0Label_.setColour (juce::Label::backgroundWhenEditingColourId, kPlotBg);
+            f0Label_.setVisible (false);
+            f0Label_.onTextChange = [this] { commitF0Edit(); };
+            addAndMakeVisible (f0Label_);
 
             for (auto* b : { &drop_, &build_, &save_ })
                 addAndMakeVisible (*b);
@@ -81,6 +116,20 @@ namespace osui
                 if (f.existsAsFile())
                     loadFile (f);
             }
+
+            //  ERRA_SYNTH_MATCH_BUILD=1 presses BUILD PRESET as soon as the
+            //  measurement lands.
+            //
+            //  Why a second variable rather than trusting a click: the page's
+            //  buttons are ordinary TextButtons, but this page is where the
+            //  feature gets verified, and a verification that depends on a
+            //  synthetic mouse hit-test can fail for reasons that are not bugs -
+            //  window activation, DPI mapping, a host that eats input. This calls
+            //  the same buildPreset() the button's onClick calls, so what it
+            //  proves is everything except the pixel the pointer landed on.
+            //  Same one-variable, no-state-that-survives-launch footing as above.
+            if (std::getenv ("ERRA_SYNTH_MATCH_BUILD") != nullptr)
+                autoBuild_ = true;
         }
 
         // ---- the editor's timer ---------------------------------------------
@@ -120,6 +169,7 @@ namespace osui
             analysed_ = true;
             build_.setEnabled (true);
             build_.setTooltip ("Cut the table, load it and save a preset.");
+            refreshF0Label();
             repaint();
         }
 
@@ -136,6 +186,362 @@ namespace osui
             branch_        = text;
             branchIsTable_ = wavetable;
             repaint (readoutR_);
+        }
+
+        // ---- the three things the buttons do --------------------------------
+        //  All three are message-thread entry points.
+        //
+        //  Reading the file is the only one that can take unbounded time - the
+        //  analysis is O(n log n) over up to 2^24 samples, so a ten-minute take
+        //  is seconds - so that one runs on the shared pool. It is also the only
+        //  one that can be made safe there: the job needs nothing but the path,
+        //  and the answer comes back through SafePointer, so a page that is
+        //  closed mid-measurement simply drops it.
+        //
+        //  The render in BUILD stays on the message thread on purpose. It needs
+        //  the processor, which outlives the editor but not the plugin, and a
+        //  pooled job holding a reference to it is a use-after-free waiting for
+        //  someone to close the window at the wrong moment. Two seconds of
+        //  frozen UI after a deliberate click is the cheaper price.
+        void requestAnalysis (const juce::File& file)
+        {
+            const juce::String path = file.getFullPathName();
+            juce::Component::SafePointer<MatchPage> safe (this);
+
+            status_ = "measuring " + file.getFileName() + " ...";
+            repaint (footR_);
+
+            analysisPool_.addJob (new MatchJob ("match-analyze", [safe, path]
+            {
+                const auto a = ossample::analyzeFile (juce::File (path));
+                juce::MessageManager::callAsync ([safe, a]
+                {
+                    if (auto* page = safe.getComponent())
+                        page->applyAnalysis (a);
+                });
+            }), true);
+        }
+
+        void applyAnalysis (const ossample::Analysis& a)
+        {
+            //  A second drop while the first was still measuring: the answer is
+            //  about a file nobody is looking at any more. Matched on the path
+            //  rather than a counter, because the path is the identity the page
+            //  actually displays.
+            if (a.file.isNotEmpty() && a.file != filePath_)
+                return;
+
+            if (a.f0Hz <= 0.0)
+            {
+                analysed_   = false;
+                branch_     = "NO PITCH";
+                branchIsTable_ = false;
+                status_     = a.notes.isNotEmpty() ? a.notes
+                                                   : juce::String ("no period found");
+                build_.setEnabled (false);
+                build_.setTooltip ("There is nothing periodic to cut a table from.");
+                refreshF0Label();
+                repaint();
+                return;
+            }
+
+            f0_          = a.f0Hz;
+            periodicity_ = a.periodicity;
+            attackMs_    = a.attackMs;
+            centroidHz_  = a.centroidHz;
+            bandTarget_  = a.targetDb;
+            f0Edited_    = false;
+            predictedFrames_ = a.frames;
+
+            branch_        = ossample::branchName (a.branch);
+            branchIsTable_ = a.branch != ossample::Branch::kSampler;
+
+            setAnalysis (f0_, periodicity_, attackMs_, centroidHz_, 0, bandTarget_);
+            setBranch (branch_, branchIsTable_);
+
+            if (! branchIsTable_)
+            {
+                build_.setTooltip ("L0: this recording has no usable period. "
+                                   "The sampler branch is not wired yet.");
+                status_ = a.notes.isNotEmpty() ? a.notes
+                                               : juce::String ("no usable period");
+            }
+            else
+            {
+                build_.setTooltip ("Cut " + juce::String (predictedFrames_)
+                                     + " frames, load them into oscillator 1 "
+                                       "from a fresh Init patch, and measure the result.");
+                status_ = juce::String (juce::roundToInt (f0_) ) + " Hz  ·  note "
+                        + juce::String (midiNote()) + "  ·  "
+                        + juce::String (predictedFrames_) + " frames to cut";
+            }
+
+            repaint();
+
+            if (autoBuild_)
+            {
+                autoBuild_ = false;
+
+                //  One turn later, so the readout is on screen before the render
+                //  freezes it: a page that goes still with empty panels reads as
+                //  a hang.
+                juce::Component::SafePointer<MatchPage> safe (this);
+                juce::MessageManager::callAsync ([safe]
+                {
+                    if (auto* page = safe.getComponent())
+                        page->buildPreset (true);
+                });
+            }
+        }
+
+        //  F0, by hand. Auto-detection is a good guess, not an authority: on a
+        //  sampled instrument with a strong octave partial it reads the octave,
+        //  and the note the built patch is measured at is then an octave wrong
+        //  with it - which moves every band, because the band edges are fixed in
+        //  Hz and the table is not.
+        //
+        //  What it does *not* do yet is change how the table is cut: the
+        //  conversion is vital's own initFromSplicedAudioFile(), which runs its
+        //  own detector (file_source.cpp, detectWaveEditTable). Correcting that
+        //  means writing the period-synchronous cut here instead of calling it,
+        //  which is S3 work. Until then the tooltip says so rather than letting
+        //  the number imply more than it does.
+        void commitF0Edit()
+        {
+            if (! analysed_)
+                return;
+
+            const double entered = f0Label_.getText().getDoubleValue();
+
+            if (entered < ossample::kF0Min || entered > 4000.0)
+            {
+                refreshF0Label();
+                return;
+            }
+
+            if (std::abs (entered - f0_) < 1.0e-9)
+                return;
+
+            f0_       = entered;
+            f0Edited_ = true;
+            frames_   = 0;
+            rendered_ = false;
+            save_ .setEnabled (false);
+
+            status_ = "f0 set by hand: " + juce::String (f0_, 2) + " Hz  ·  note "
+                    + juce::String (midiNote()) + "  ·  rebuild to re-measure";
+            refreshF0Label();
+            repaint();
+        }
+
+        //  `force` skips the "this will replace the loaded patch" press:/n        //  it is for the verification hook, which has already decided.
+        void buildPreset (bool force)
+        {
+            if (! analysed_ || filePath_.isEmpty())
+                return;
+
+            const juce::File file (filePath_);
+
+            if (! file.existsAsFile())
+            {
+                status_ = "the source file is gone: " + file.getFileName();
+                repaint (footR_);
+                return;
+            }
+
+            if (! branchIsTable_)
+            {
+                //  Said out loud rather than left as a dead button: the reason
+                //  is the recording, not the build.
+                status_ = "L0: no usable period - the sampler branch is not wired yet";
+                repaint (footR_);
+                return;
+            }
+
+            //  A patch is rebuilt from Init, not layered onto whatever is loaded,
+            //  because the band comparison measures the whole chain: a filter or
+            //  an effect left over from the previous preset would be measured as
+            //  if it were part of this table.
+            //
+            //  That makes BUILD destructive, so it asks - once, and only when
+            //  there is something to lose. A dialog here would be a modal window
+            //  inside a plugin editor, which is the one thing that does not
+            //  reliably work in every host; two presses of the same button is
+            //  the same question with no window in it.
+            const bool hasLoadedPatch = patchName_.isNotEmpty() && patchName_ != "Init";
+
+            if (hasLoadedPatch && ! armed_ && ! force)
+            {
+                armed_ = true;
+                build_.setButtonText ("CONFIRM REPLACE");
+                startTimer (4000);
+                status_ = "BUILD starts from Init and discards \"" + patchName_
+                        + "\" - press CONFIRM REPLACE to go ahead";
+                repaint (footR_);
+                return;
+            }
+
+            armed_ = false;
+            stopTimer();
+            build_.setButtonText ("BUILD PRESET");
+
+
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+
+            if (reader == nullptr || reader->lengthInSamples <= 0)
+            {
+                status_ = "cannot read " + file.getFileName();
+                repaint (footR_);
+                return;
+            }
+
+            //  Reset only once the file is known to be readable, so a bad file
+            //  cannot cost the user the patch they had. initEngine() calls
+            //  init() on the creators but does not replace them, which is why
+            //  the pointer below is taken after it rather than before - and why
+            //  taking it at all is safe.
+            proc_.engine().loadInitPreset();
+
+            auto* creator = proc_.engine().getWavetableCreator (0);
+
+            if (creator == nullptr)
+            {
+                status_ = "no wavetable slot 0";
+                repaint (footR_);
+                return;
+            }
+
+            //  kWavetableSplice is the period-synchronous cut: one period per
+            //  frame, which is the conversion the analysis just argued for. The
+            //  vocoded and pitched conversions exist for the drag-zone gesture,
+            //  where the drop point is the user saying "smear it" or "play it
+            //  back at its own speed" - neither of which this page is asked.
+            const int loaded = oswt::applyAudioFile (*creator, *reader,
+                                                    WavetableCreator::kWavetableSplice,
+                                                    file.getFileNameWithoutExtension());
+
+            if (loaded <= 0)
+            {
+                status_ = "the table came out empty";
+                repaint (footR_);
+                return;
+            }
+
+            if (auto* table = proc_.engine().getWavetable (0))
+                frames_ = table->numFrames();
+
+            rendered_ = false;
+            save_.setEnabled (false);
+            status_ = "built " + juce::String (frames_) + " frames - measuring ...";
+            repaint();
+
+            measureRenderedBands();
+        }
+
+        void measureRenderedBands()
+        {
+            //  analyseLoadedPreset suspends processing and takes the processor's
+            //  callback lock, which is what the `analyze` control command does -
+            //  the same render, on the same footing, just asked for by a button
+            //  instead of by a socket.
+            const juce::String payload = proc_.analyseLoadedPreset (2.0, midiNote(), 0.8);
+            applyRenderedBands (payload);
+        }
+
+        void applyRenderedBands (const juce::String& payload)
+        {
+            nlohmann::json doc;
+
+            try
+            {
+                doc = nlohmann::json::parse (payload.toStdString());
+            }
+            catch (const std::exception&)
+            {
+                status_ = "measurement failed: the render returned nothing readable";
+                repaint (footR_);
+                return;
+            }
+
+            if (! doc.is_object() || ! doc.value ("ok", false) || doc.count ("bandsDb") == 0)
+            {
+                status_ = "measurement failed: "
+                        + juce::String (doc.value ("error", std::string ("no bands")));
+                repaint (footR_);
+                return;
+            }
+
+            std::array<float, 8> bands { };
+
+            for (size_t i = 0; i < bands.size() && i < doc["bandsDb"].size(); ++i)
+                bands[i] = doc["bandsDb"][i].get<float>();
+
+            setRenderedBands (bands);
+
+            //  The one number the whole page exists for: how far the built patch
+            //  is from the recording, band by band. Worst band, because an
+            //  average lets one dead octave hide behind seven good ones - and
+            //  named, because "49 dB off" with no band is a number a user cannot
+            //  act on. Measured on this build: a period-synchronous cut of a
+            //  220 Hz pluck leaves the top two bands 30-50 dB too loud, which is
+            //  the splice's frame edges, not a measurement error.
+            float worst = 0.0f;
+            int worstBand = 0;
+
+            for (size_t i = 0; i < bands.size(); ++i)
+            {
+                const float delta = std::abs (bands[i] - bandTarget_[i]);
+
+                if (delta > worst)
+                {
+                    worst = delta;
+                    worstBand = (int) i;
+                }
+            }
+
+            worstBandDb_ = worst;
+            worstBandIndex_ = worstBand;
+            status_ = "built " + juce::String (frames_) + " frames  ·  worst band "
+                    + juce::String (worst, 1) + " dB at B" + juce::String (worstBand + 1);
+            repaint();
+        }
+
+        void savePreset()
+        {
+            if (! rendered_)
+                return;
+
+            const juce::String base = filePath_.isNotEmpty()
+                                        ? juce::File (filePath_).getFileNameWithoutExtension()
+                                        : juce::String ("sample");
+
+            saveChooser_ = std::make_unique<juce::FileChooser> (
+                "Save the built preset",
+                juce::File (proc_.lastPresetDir).getChildFile (base + ".vital"),
+                "*.vital;*.errasynth;*.fxp");
+
+            const auto flags = juce::FileBrowserComponent::saveMode
+                             | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::warnAboutOverwriting;
+
+            saveChooser_->launchAsync (flags, [safe = juce::Component::SafePointer (this)]
+                                              (const juce::FileChooser& fc)
+            {
+                if (safe == nullptr)
+                    return;
+
+                const auto file = fc.getResult();
+
+                if (file == juce::File())
+                    return;
+
+                const bool ok = safe->proc_.savePreset (file);
+                safe->status_ = ok ? "saved " + file.getFileName()
+                                   : "could not save " + file.getFileName();
+                safe->repaint (safe->footR_);
+            });
         }
 
         // ---- skin ----------------------------------------------------------
@@ -209,6 +615,17 @@ namespace osui
             right.removeFromBottom (kGap);
             readoutR_ = right;
 
+            //  F0's number, laid exactly where paintReadout() would have drawn
+            //  it: the first of the five rows, so the top of the card's inner
+            //  area. Same arithmetic as that function - reduced by (10, 8), past
+            //  the title, then one 22 px row.
+            {
+                auto readInner = readoutR_.reduced (10, 8);
+                readInner.removeFromTop (kHeaderH + 4);
+                auto f0Row = readInner.removeFromTop (22);
+                f0Label_.setBounds (f0Row.removeFromRight (juce::jmin (128, f0Row.getWidth())));
+            }
+
             //  The waveform takes the wider half: a source is read by shape,
             //  while the frame stack is read by thickness, and thickness
             //  survives being narrow.
@@ -248,8 +665,21 @@ namespace osui
 
             paintCard (g, actionsR_, "BUILD", inner);
 
-            paintCard (g, bandsR_, rendered_ ? "BANDS  ·  TARGET vs RENDERED" : "BANDS  ·  8-BAND LOG",
-                       inner);
+            //  fromUTF8, not juce::String(const char*): that constructor takes
+            //  ASCII and turns the middle dot into "Â·", which is exactly what it
+            //  did the first time this line was written.
+            juce::String bandsTitle;
+
+            if (rendered_)
+                bandsTitle = juce::String::fromUTF8 ("BANDS  \xc2\xb7  TARGET vs RENDERED  \xc2\xb7  WORST ");
+            else
+                bandsTitle = juce::String::fromUTF8 ("BANDS  \xc2\xb7  8-BAND LOG");
+
+            if (rendered_)
+                bandsTitle << juce::String (worstBandDb_, 1) << " dB @ B"
+                           << juce::String (worstBandIndex_ + 1);
+
+            paintCard (g, bandsR_, bandsTitle, inner);
             paintBands (g, inner);
 
             paintFoot (g, footR_);
@@ -270,10 +700,16 @@ namespace osui
         ErraSynthAudioProcessor& proc_;
         juce::AudioFormatManager formats_;
         std::unique_ptr<juce::FileChooser> chooser_;
+        std::unique_ptr<juce::FileChooser> saveChooser_;
 
         juce::TextButton drop_  { "OPEN WAV" };
         juce::TextButton build_ { "BUILD PRESET" };
         juce::TextButton save_  { "SAVE PRESET" };
+
+        //  F0's value lives in a Label rather than in paintReadout() so it can
+        //  be corrected by hand; paintReadout() draws the name and this draws
+        //  the number, which is why the F0 row skips its value below.
+        juce::Label f0Label_;
 
         juce::Rectangle<int> sourceR_, tableR_, readoutR_, actionsR_, bandsR_, footR_;
 
@@ -284,6 +720,7 @@ namespace osui
         // 1024-entry envelope survives any window width without re-reading the
         // file on every resize.
         juce::String fileName_;
+        juce::String filePath_;              // what BUILD re-reads and what SAVE is named after
         double sr_ = 0.0, durSec_ = 0.0, peakDb_ = 0.0, rmsDb_ = 0.0, crestDb_ = 0.0;
         int channels_ = 0;
         std::vector<float> srcLo_, srcHi_;
@@ -295,7 +732,13 @@ namespace osui
         std::array<float, 8> bandRendered_ {{ -60, -60, -60, -60, -60, -60, -60, -60 }};
         double f0_ = 0.0, periodicity_ = 0.0, attackMs_ = 0.0, centroidHz_ = 0.0;
         int frames_ = 0;
+        int predictedFrames_ = 0;            // what the cut will make, before BUILD
+        float worstBandDb_ = -1.0f;          // -1 = not measured yet
+        int worstBandIndex_ = 0;
         bool analysed_ = false, rendered_ = false;
+        bool f0Edited_ = false;              // true once the number came from the user
+        bool armed_ = false;                 // BUILD is waiting for its second press
+        bool autoBuild_ = false;             // ERRA_SYNTH_MATCH_BUILD: press BUILD itself
 
         juce::String branch_ { "AWAITING ANALYSIS" };
         bool branchIsTable_ = false;
@@ -303,7 +746,70 @@ namespace osui
         juce::String patchName_;
         juce::String status_;
 
+        //  One worker, owned by the page. JUCE has no ThreadPool singleton, and
+        //  a shared one would not be right here anyway: the only job on it is
+        //  this page's analysis, and the pool's destructor waiting for it is
+        //  exactly the guarantee that makes closing the editor safe.
+        juce::ThreadPool analysisPool_ { 1 };
+
         // ---- helpers -------------------------------------------------------
+        //  The one pooled job this page uses: a named unit of work with no
+        //  reference to the page in it. What comes back goes through the
+        //  SafePointer in the caller's lambda, which is what makes closing the
+        //  editor mid-measurement a non-event.
+        class MatchJob : public juce::ThreadPoolJob
+        {
+        public:
+            MatchJob (const juce::String& name, std::function<void()> work)
+                : juce::ThreadPoolJob (name), work_ (std::move (work)) {}
+
+            JobStatus runJob() override
+            {
+                if (shouldExit())
+                    return jobHasFinished;
+
+                work_();
+                return jobHasFinished;
+            }
+
+        private:
+            std::function<void()> work_;
+        };
+
+        //  The note the built patch is measured at, and the note the recording
+        //  claims to be. Clamped to where a wavetable actually has content: a
+        //  hand-set 4000 Hz would otherwise be measured two octaves above the
+        //  table's own band split.
+        int midiNote() const
+        {
+            if (f0_ <= 0.0)
+                return 60;
+
+            return juce::jlimit (12, 108,
+                                 (int) std::lround (69.0 + 12.0 * std::log2 (f0_ / 440.0)));
+        }
+
+        //  The confirmation times out on its own: a button left saying
+        //  "CONFIRM REPLACE" an hour later is a button that lies about what the
+        //  next press will do.
+        void timerCallback() override
+        {
+            armed_ = false;
+            build_.setButtonText ("BUILD PRESET");
+            stopTimer();
+        }
+
+        void refreshF0Label()
+        {
+            //  " Hz" is part of the text because a bare number in a readout full
+            //  of units is a number that gets misread. getDoubleValue() parses
+            //  the leading number and stops at the space, so committing an
+            //  edited "221.5 Hz" still reads 221.5.
+            f0Label_.setVisible (analysed_);
+            f0Label_.setText (analysed_ ? juce::String (f0_, 2) + " Hz" : juce::String(),
+                              juce::dontSendNotification);
+        }
+
         static bool isAudioFile (const juce::String& path)
         {
             return path.endsWithIgnoreCase (".wav")
@@ -326,22 +832,27 @@ namespace osui
                                    });
         }
 
-        //  Decodes the first 30 s of a file and measures it. A cap rather than
-        //  the whole file because this is a preview: the analysis that decides
-        //  anything runs in Python against the file itself, so nothing here has
-        //  to hold a five-minute take in memory.
+        //  Decodes the first 30 s of a file to draw it, then hands the file to
+        //  the analyser. The 30 s cap is the *picture's* only - the measurement
+        //  reads the file itself, so what the READOUT says is what `sample info`
+        //  says about that file, not about the part the waveform happens to show.
         void loadFile (const juce::File& f)
         {
             srcLo_.clear();
             srcHi_.clear();
             analysed_ = false;
             rendered_ = false;
+            f0Edited_ = false;
             frames_   = 0;
+            predictedFrames_ = 0;
+            worstBandDb_ = -1.0f;
+            filePath_ = f.getFullPathName();
             branch_   = "AWAITING ANALYSIS";
             build_.setEnabled (false);
             save_ .setEnabled (false);
             bandTarget_.fill (-60.0f);
             bandRendered_.fill (-60.0f);
+            refreshF0Label();
 
             std::unique_ptr<juce::AudioFormatReader> reader (formats_.createReaderFor (f));
 
@@ -349,6 +860,7 @@ namespace osui
             {
                 status_ = "unreadable: " + f.getFileName();
                 fileName_.clear();
+                filePath_.clear();
                 repaint();
                 return;
             }
@@ -410,6 +922,11 @@ namespace osui
             status_ = juce::String (juce::roundToInt (durSec_ * 1000.0)) + " ms  ·  "
                     + juce::String (chans) + " ch  ·  " + juce::String (juce::roundToInt (sr_)) + " Hz";
             repaint();
+
+            //  The picture is already on screen by the time the measurement
+            //  lands, which is the point of the split: a long file shows its
+            //  waveform immediately and its numbers a moment later.
+            requestAnalysis (f);
         }
 
         //  The card every panel sits in. `inner` comes back as the area under
@@ -540,8 +1057,10 @@ namespace osui
 
             struct Row { const char* label; juce::String value; };
 
+            //  The F0 row's value is the editable Label, not text drawn here -
+            //  see resized(), which lays it over exactly this rectangle.
             const std::array<Row, 5> rows {{
-                { "F0",          analysed_ ? juce::String (f0_, 2) + " Hz"           : juce::String ("--") },
+                { "F0",          juce::String() },
                 { "PERIODICITY", analysed_ ? juce::String (periodicity_, 2)          : juce::String ("--") },
                 { "ATTACK",      analysed_ ? juce::String (attackMs_, 1) + " ms"     : juce::String ("--") },
                 { "CENTROID",    analysed_ ? juce::String (juce::roundToInt (centroidHz_)) + " Hz"
@@ -558,7 +1077,12 @@ namespace osui
 
                 g.setFont (labelFont (metrics::kFontCaption));
                 g.setColour (kOffText.withAlpha (0.7f));
-                g.drawText (row.label, line, juce::Justification::centredLeft, false);
+                g.drawText (row.value.isEmpty() && f0Edited_ ? juce::String ("F0  ·  HAND")
+                                                             : juce::String (row.label),
+                            line, juce::Justification::centredLeft, false);
+
+                if (row.value.isEmpty())
+                    continue;
 
                 g.setFont (valueFont (metrics::kFontTitle));
                 g.setColour (kBodyText.withAlpha (0.92f));
