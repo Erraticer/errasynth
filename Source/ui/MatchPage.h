@@ -253,6 +253,12 @@ namespace osui
             f0Edited_    = false;
             predictedFrames_ = a.frames;
 
+            //  What BUILD cuts at. The tracker's own periods are per-frame, and a
+            //  FileSource holds one window for the whole table, so the cut uses
+            //  their median - the same number `frames` was predicted from.
+            periodSamples_ = medianPeriod (a.periods);
+            analysedRate_  = a.sampleRate;
+
             branch_        = ossample::branchName (a.branch);
             branchIsTable_ = a.branch != ossample::Branch::kSampler;
 
@@ -413,14 +419,21 @@ namespace osui
                 return;
             }
 
-            //  kWavetableSplice is the period-synchronous cut: one period per
-            //  frame, which is the conversion the analysis just argued for. The
-            //  vocoded and pitched conversions exist for the drag-zone gesture,
-            //  where the drop point is the user saying "smear it" or "play it
-            //  back at its own speed" - neither of which this page is asked.
+            //  kWavetableSplice, cut at the period the analysis measured. The
+            //  style alone does NOT give a period-synchronous cut - vital's
+            //  splice path leaves FileSource's window at 2048 samples and never
+            //  calls detectPitch (see the banner in WavetableImport.h), so the
+            //  period has to be passed in or a 220 Hz pluck comes out about 10x
+            //  too high. An edited F0 wins over the measured period: the user
+            //  changing the number is the user saying which pitch to cut at.
+            const double periodSamples = f0Edited_ && f0_ > 0.0 && analysedRate_ > 0.0
+                                       ? analysedRate_ / f0_
+                                       : periodSamples_;
+
             const int loaded = oswt::applyAudioFile (*creator, *reader,
                                                     WavetableCreator::kWavetableSplice,
-                                                    file.getFileNameWithoutExtension());
+                                                    file.getFileNameWithoutExtension(),
+                                                    periodSamples);
 
             if (loaded <= 0)
             {
@@ -434,7 +447,8 @@ namespace osui
 
             rendered_ = false;
             save_.setEnabled (false);
-            status_ = "built " + juce::String (frames_) + " frames - measuring ...";
+            status_ = "built " + juce::String (frames_) + " frames at "
+                    + juce::String (periodSamples, 1) + " smp/frame - measuring ...";
             repaint();
 
             measureRenderedBands();
@@ -731,6 +745,10 @@ namespace osui
         std::array<float, 8> bandTarget_ {{ -60, -60, -60, -60, -60, -60, -60, -60 }};
         std::array<float, 8> bandRendered_ {{ -60, -60, -60, -60, -60, -60, -60, -60 }};
         double f0_ = 0.0, periodicity_ = 0.0, attackMs_ = 0.0, centroidHz_ = 0.0;
+        //  What BUILD cuts at, in samples at the file's own rate. Taken from the
+        //  analysis (`periods`), or recomputed from f0_ once the user edits it.
+        double periodSamples_ = 0.0;
+        double analysedRate_ = 44100.0;
         int frames_ = 0;
         int predictedFrames_ = 0;            // what the cut will make, before BUILD
         float worstBandDb_ = -1.0f;          // -1 = not measured yet
@@ -753,6 +771,19 @@ namespace osui
         juce::ThreadPool analysisPool_ { 1 };
 
         // ---- helpers -------------------------------------------------------
+        //  The cut's window, from the tracker's per-frame periods. Median rather
+        //  than mean: one bad frame at the attack should not decide the window
+        //  for the other 256.
+        static double medianPeriod (const std::vector<float>& periods)
+        {
+            if (periods.empty())
+                return 0.0;
+
+            std::vector<float> sorted (periods);
+            std::sort (sorted.begin(), sorted.end());
+            return (double) sorted[sorted.size() / 2];
+        }
+
         //  The one pooled job this page uses: a named unit of work with no
         //  reference to the page in it. What comes back goes through the
         //  SafePointer in the caller's lambda, which is what makes closing the
@@ -845,6 +876,7 @@ namespace osui
             f0Edited_ = false;
             frames_   = 0;
             predictedFrames_ = 0;
+            periodSamples_   = 0.0;
             worstBandDb_ = -1.0f;
             filePath_ = f.getFullPathName();
             branch_   = "AWAITING ANALYSIS";
