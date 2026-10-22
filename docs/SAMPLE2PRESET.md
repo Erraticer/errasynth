@@ -57,6 +57,20 @@ start=23761  win=8096  →  period=400.90  →  f0=110.00 Hz
 要还原：把 `constexpr float kMinLength = 32.0f;` 改回 `300.0f` 即可，只有这一处。
 **但不要还原**——它连 `analyze` 之外的 `PITCH` 拖放路径一起修好了。
 
+> **2026-10-22 补记：这一条此前只存在于 `D:/vital`，不在 patch 里。**
+> `patches/vital-errasynth.patch` 是 `D:/vital` 唯一的版本载体（`scripts/setup-vital.sh`
+> 用「`vital-src` 快照 + patch」重建它），而 `pitch_detector.cpp` 这段改动一直没被
+> 写进 patch —— 也就是说任何一次从快照重建都会**悄悄退回 147 Hz 的上限**，波表再低
+> 一个八度，而所有文档仍然写着"已修"。本轮已把它补进 patch（
+> `scripts/regen-vital-patch.sh` 生成后单独核对，`setup-vital.sh --check` 61 文件全部
+> 可应用）。
+>
+> 同一棵树里还有一处**不属于本分支**的未收录改动：`compressor_module.cpp` 的
+> `createBaseControl → createMonoModControl`（band ratio / threshold，注释写的是
+> "Serum 2 presets modulate exactly these knobs"），那是 `ws/serum-import` 线的。
+> 所以本轮**没有**整份重生成 patch，只收了自己这一处 —— 整份重生成会把它一并吞进来。
+> 谁收尾那条线时记得补上。
+
 ## 两份实现必须给出同一批数字
 
 `Source/SampleAnalyzer.cpp` 是基准，`tools/sample2preset/analyze.py` 是它的另一种
@@ -934,11 +948,15 @@ name.match.json       21 个基因 + 读数 + 距离 + 素材指纹
 `spectral_morph_amount`（0.5 → 0 反而从 29.2 变 31.1 dB）、`distortion_amount`、
 `random_phase`（只影响 3.4 节那部分，不影响倾斜）、`frame_spread`、unison。
 
-剩下的嫌疑集中在一处：**表里存的 1..16 次谐波被读成了别的位置**——
-Vital 的幅度表按 bin 索引，而我们的表一帧 = 一个周期、周期长度不是 2048，
-所以"第 n 次谐波"在表里是第 `n × 2048/period` 个 bin。若读的是第 n 个 bin，
-得到的幅度会随 n 系统性地错，且**错法正是按谐波序号而不是按频率**。
-这正是第 2 条观察的样子。
+~~剩下的嫌疑集中在一处：表里存的 1..16 次谐波被读成了别的位置（"bin 索引错位"）。~~
+
+> **2026-10-22 更正：这条假设是错的，倾斜也不在 match 路径上。** 倾斜的根因是
+> **用户模块链（`UserModuleRack`）在处理整条输出**，工程状态里残留着 `ColorMotion`
+> 与 `saturator` 两个 wasm 模块；把 rack 关掉后 h8/h1 = **−0.00 dB**。幅度表本身
+> 257 帧全扫干净。详见 **15.5 P0-A**。
+>
+> 另外本节及 15.5 早期出现的所有"−10 dB/oct 倾斜"数字，都是在一个非整数周期上做
+> FFT 时的**泄漏伪影**，不是真实响应 —— 尺子换了，那些数不再引用。
 
 ## 13.7 修订：P0 拆成两半，一半已经好了
 
@@ -1178,93 +1196,104 @@ tooltip 是 "The sampler branch is not wired yet"。用户拖一段噪声或人�
 
 ## 15.5 方案：四件事，按顺序
 
-### P0-A 修 H(2) = −14.3（阻断效果，也阻断 SAVE 的意义）
+### P0-A 修 H(2) = −14.3 —— **已结案：不是 match 路径的缺陷（2026-10-22）**
 
-**结论已经改写：原来的"bin 索引错位"假设是错的，别再按它动手。**
+**根因：渲染被用户模块链污染，波表和振荡器从头到尾都是干净的。**
 
-那一版推断是"幅度表按 bin 索引，一帧只有一个周期所以第 n 次谐波落在第 `n×2048/period`
-个 bin"。实测把这条否掉了：
+`vital::UserModuleRack` 站在整条输出的最后一级（`sound_engine.cpp`，位置 B2：
+`output_total_` → `user_rack` → `decimator_`）。ErraSynth 在
+`attachUserModuleChain()` 里总会挂一个 `WasmModuleChain`；空链是逐位 `memcpy`，
+但**工程状态里存着模块时它会真的处理整条输出**。这台机器的
+`%APPDATA%/ErraSynth/ErraSynth.settings` 里就存着两个：
 
-- `frequency_amplitudes` 是**按帧**索引，不是按 bin。`passthroughMorph`
-  拿的是 `frequency_amplitudes[table_index]`，`table_index` 就是帧号
-  （`spectral_morph.h:56`、`synth_oscillator.cpp:828`）。
-- `last_harmonic = 2048 · 2^(−bin_shift)`，在 A3 上 `bin = 7.769`、
-  `bin_shift = kFrequencyBins(11) + 1 − 7.769 = 4.231` ⇒ **109**。切在 109 次，
-  跟 h16 差着数量级，不是限制点。
-- flat16 渲染里 h17 起掉到 −80 dB —— 那是**素材自己只有 16 次谐波**，不是被切掉。
+```
+module id=0 name=ColorMotion
+module id=1 name=saturator
+```
 
-**真正的形状**：第 k 次谐波被衰减，且与基频有关。**但下面这张表只有 220 / 440 / 880 三行可信**，
-110 Hz 那一行要打掉 —— 该音高的渲染包络本身在慢速起伏（50 ms 块 rms 在 0.035 ↔ 0.045 之间
-摆，1.4 s 处还凹到 0.0038），同一个音高上 h8 在 −22.8 / −16.3 / −1.5 dB 之间跳，
-读数不可复现：
+它们在启动时随工程状态恢复（`userModulesFromJson()`），于是每一次 MATCH 渲染
+都被这两个模块处理过。这也解释了为什么之前所有"按控制项排除"的实验全部无效 ——
+它们查的根本不是这条链。
 
-| | h2 | h4 | h8 | h16 |
-|---|---|---|---|---|
-| 110 Hz（**不可信**，包络在摆） | +7.7 | −2.3 | −11.3 | −20.8 |
-| 220 Hz | −11.7 | −20.5 | −30.3 | −41.5 |
-| 440 Hz | −8.8 | −18.5 | −31.8 | −42.2 |
-| 880 Hz | −9.6 | −20.9 | −33.3 | −48.2 |
+**A/B（同一素材 `h1h8.wav`、note 69 = 440 Hz、绝对幅度）**：
 
-**在 220 Hz 上，两个双谐波素材给出的数是稳的**（t=0.25/0.5/0.75 三个点一致）：
-`h1h2` ⇒ h2 = −8.1 … −12.5 dB；`h1h8` ⇒ h8 = −29.5 … −31.0 dB。**这两个数可以当判据用。**
-
-| 观测点 | h1 | h8 | 结论 |
+| 条件 | h1 | h8 (3520 Hz) | h8/h1 |
 |---|---|---|---|
-| 素材（`h1h8.wav`，按构造等幅） | 0 dB | **0 dB** | 基准 |
-| `wave_data`（表时域帧） | 0.0 dB | 0.0 dB | ✓ |
-| `frequency_amplitudes`（幅度表） | 581.8 | 581.8 | ✓ |
-| `wave_buffers_[0]`（振荡器读的缓冲） | 0.0 dB | 0.0 dB | ✓ |
-| **振荡器自身输出流**（`ERRA_OSC_DUMP_OUT`） | 110 Hz @ 0 dB | **880 Hz @ 0.0 dB** | ✓ |
-| 最终渲染（note 57） | 0 dB | **−29.5 / −31.0 / −29.7 dB** | ✗ |
+| 用户 rack **关**（`ERRA_NO_USER_RACK=1`） | 0.12636 | 0.12635 | **−0.00 dB** |
+| 用户 rack **开**（工程原样） | 0.03202 | 0.00108 | **−29.44 dB** |
 
-**读数要打一个折扣**：这一路 `ERRA_OSC_DUMP_OUT` 抓到的其实是**波表预览**，不是音符演奏 ——
-它满幅（peak 1.0000）、恒定、从第 0 个样本起就在、跨 16 秒不间断，f0 = 110 Hz，
-rms 0.505（正是 h1+h8 等幅归一化到 peak 1.0 的理论值 0.54）。所以它证明的是
-**"读表 + 重合成这条通路本身能给出平直的谱"**，**不能**直接证明音符通路也干净。
+关掉 rack 后整条序列是平的，其余谐波全部落在 −78.8 dB 底噪上（素材本身只有 h1+h8）：
 
-**所以目前只能说**：衰减是**按谐波号**、`10·log2(k)` dB 的，出现在渲染端；
-而能独立读到的一段（预览通路）是干净的。音符通路的振荡器输出还没有被同一次演奏里读到过。
+```
+h1 0.252725 (+0.00 dB) … h8 0.252710 (-0.00 dB)     h2..h16 全在 -78.7 … -78.8 dB
+```
 
-**衰减律是精确的**：`atten(k) = 10·log2(k) dB`，即幅度 ∝ `k^-1.66`。两个独立判据：
+**逐级读数**（同一次渲染、同一时间窗、比绝对幅度；A4，96 kHz 域按真实速率读）：
 
-- `h1h2` 素材（源 h2/h1 = 0 dB）⇒ 渲染 h2 = −8.1 … −12.5 dB（预测 −10）
-- `h1h8` 素材（源 h8/h1 = 0 dB）⇒ 渲染 h8 = −29.5 … −31.0 dB（预测 −30）
+| 观测点 | h1 | h8 | 判读 |
+|---|---|---|---|
+| 素材 `h1h8.wav` | 等幅 | 等幅 | 基准 |
+| `wave_data` 表时域帧（frame 0/128/256） | ✓ | ✓ | 干净，crest 恒 1.98 |
+| `frequency_amplitudes` 幅度表（257 帧全扫） | ✓ | ✓ | 干净，`h8/h1 < −1 dB` 的帧数为 **0** |
+| 振荡器 `kRaw` / `kLevelled` | 1.0096 / 0.5054 | 1.0095 / 0.5054 | **−0.00 dB** |
+| `UserModuleRack` 入口 `in_l` | 0.50541 | 0.50539 | **−0.00 dB** |
+| `UserModuleRack` 出口 `out_l` | 0.06118 | 0.00202 | **−29.61 dB** ← 就是这里 |
+| 引擎 `output(0)` / 渲染 wav | 0.02962 | 0.00098 | −29.62 dB |
 
-**它按谐波号走、与基频无关**（四八度同一条曲线），所以**不是任何按 Hz 的线性低通**
-（110 Hz 的 h16 = 1760 Hz 只掉 20.8，880 Hz 的 h2 = 1760 Hz 掉 9.6 —— 按 Hz 就矛盾了）。
-这也排掉了"滤波器没关干净"这一类解释。
+**四条要记住的教训**：
 
-**下一个查点是振荡器之后、渲染之前的那一段**：voice 混音 → `osc_1_destination` →
-amp 包络 → 效果 → master。已经确认这条路上只有 `osc_1_on` 一个开关、效果全关，
-所以问题更可能在**渲染/分析路径**（`analyseLoadedPreset`）而不是音色链本身 ——
-注意振荡器输出流是 110 Hz 而渲染是 220 Hz，两者不是同一次演奏。
+1. **旧尺子是错的。** 在"一个非整数周期"（48000/220 = 218.18 点）上做 FFT，泄漏会把
+   每个分音抹到邻居上，凭空造出 −10 dB/oct 的斜率。现在的 `harm.py` 用长稳态段 +
+   Hann 窗 + 精确谐波频率上的 DFT，自检过三种已知答案（纯正弦 → −188 dB 以下、
+   等幅 h1+h8 → −0.0 dB、人工 −10 dB/oct → 完全吻合）。
+2. **比值不能单独看，必须同时看绝对幅度。** 一度把两个 −80 dB 的泄漏底噪相除，
+   得到"h8 = −0.1 dB，平坦"，差点得出与事实相反的结论。
+3. **抽头要打在真实电线上。** Vital 用 `useOutput()` 把直通处理器折叠掉：
+   `output_total_->output(0)->buffer` 与 `rack->input(kAudio)->source->buffer` 读到的
+   都是上游同一块 buffer（内容等于振荡器原样）。可信的点只有 `UserModuleRack` 内部的
+   `in_l` / `out_l`，和 `decimator_` 之后的链尾。
+4. **采样率要问清楚。** 振荡器跑在 **2× 域（96 kHz）**，按 48 kHz 读会让整条谱低一个
+   八度 —— 一个平坦的流会被读成"220 Hz 基频 + 1760 Hz"，看起来像倾斜。
 
-**下一步（按信息量排序）**：
+**判据**（`ERRA_NO_USER_RACK=1` 下）：flat16 素材 BUILD 后 H(2)…H(16) 全部落在 **±3 dB**。
 
-1. 让渲染停在 110 Hz（note 45）和 220 Hz（note 57）各渲一次 kRaw 与 wav，**同一次演奏**
-   里比 —— 现在的 110 vs 220 不是同一次，这是当前最大的解释漏洞。
-2. 若同一次演奏里 kRaw 干净而 wav 脏 ⇒ 查 `analyseLoadedPreset` 的离线渲染
-   （是否在离线路径上多了重采样 / 窗口）。
-3. 若同一次里两边都脏 ⇒ 查 voice 混音到 master 那一段。
+**处理方式（2026-10-22 定）**：`analyze` 的离线渲染**默认绕开用户模块链**，MATCH 页
+在 band 标题里标出绕过了几个模块。理由是诊断量必须描述合成器本身 —— 否则"波表平不平"
+这个问题的答案取决于用户昨天装了什么效果器。回放不受影响：只有量的时候绕，听的时候照旧。
 
-**已经排除的旁支**（别重复查）：
+实现三处：
 
-- `window_size_` 是 `double`（`file_source.h:82`），周期切分是精确的，
-  218.18 点不会被截成 218 ⇒ 接缝没有折角，P0-B 也不是它。
-- `passThroughWindow` 恒返 1.0；`kWavetableFadeTime = 0.007s`（336 样本），
-  淡入早就结束了，不是缓冲交叉淡化的残留。
-- 链上只有 `osc_1_on`：`distortion_type=0`(None)、`spectral_morph_type=0`(None)、
-  滤波全关、效果全关、unison=1、`wave_frame` 恒 0。
-- 测量口径已自证：合成正弦走同一条管线读回 −180 dB，f0 偏 0.02 Hz 也只漏到 −78 dB。
+| 位置 | 改动 |
+|---|---|
+| vital `UserModuleRack` | 新增 `setBypassed()` / `isBypassed()`，一个 acquire 读的原子标志，`processWithInput()` 里直通 |
+| `Source/PluginProcessor.cpp` | `analyseLoadedPreset()` 里一个 RAII 守卫，渲染全程 `setBypassed(true)`，函数任何出口都复位 |
+| `Source/ui/MatchPage.h` | band 标题追加 `· N USER MODULES BYPASSED`，只在链里真有模块时出现，BUILD 之前就显示 |
 
-**下一步（按信息量排序）**：
+用标志而不是 `setChain(nullptr)` 再恢复：恢复会重新 `prepare()` 每个模块（每模块一次实例化，
+还会丢掉滤波器和延迟线状态），而诊断本身没有任何理由去拆一条不归它管的链。
 
-1. 在 `processChunk` 里就地算"读出的一个周期"的谐波，和 `wave_buffers_[0]` 比 ——
-   把范围压到 `interpolateBuffers` 那两行之内，或者证明它无辜。
-2. 若 `interpolateBuffers` 无辜 ⇒ 查 `transformRealInverse` 的半复数打包偏移
-   （`wave_start = dest + 1` 与读指针 `+ poly_float::kSize - 1` 差一个 float）。
+**验收**（`_ws/scratch/np11.py`，工程原样 = 链里有 2 个模块）：
 
-**判据**：flat16 素材（1..16 次等幅）BUILD 后 H(2)…H(16) 全部落在 **±3 dB**。
+| 条件 | h1 | h8 (3520 Hz) | h8/h1 | h3/h1 |
+|---|---|---|---|---|
+| rack **live**（默认） | 0.25272 | 0.25271 | **−0.00 dB** | −78.73 dB |
+| rack **wire**（`ERRA_NO_USER_RACK=1`） | 0.25272 | 0.25271 | **−0.00 dB** | −78.73 dB |
+| 差值 | | | **+0.00 dB** | |
+
+即：用户模块还在工程里、回放照旧经过它们，但 MATCH 的数字不再受它们影响。
+改动前同一素材、同一 note 是 −29.34 dB。
+
+`ERRA_NO_USER_RACK=1` 保留（整条运行期直通），作为以后复核时的干净对照条件，
+不设时行为与之前完全一致。
+
+### P0-B 修 −34 dB 奇次失真 —— **已结案：与 P0-A 同一个原因**
+
+rack 关掉后，`h1h8` 素材在 A4 / A3 上 h3 = **−78.73 dB**（纯底噪）；rack 开着时
+h3 = **−57.85 dB**、h6 = −73.06 dB。那些数是 `saturator` 造出来的，不是波表路径的
+静态非线性 —— 旧文档里"对称非线性 + 频谱重合成相位全置 0"的推断是基于被污染测量的
+误判，作废。
+
+**判据**：rack 关、纯正弦素材 BUILD 后 h3 < **−70 dB**。现状 **−78.7 dB，达标**。
 
 ### P0-B 修 −34 dB 奇次失真
 
