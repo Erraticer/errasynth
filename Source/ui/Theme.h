@@ -646,6 +646,35 @@ namespace ostheme
         c.getProperties().set (juce::String (kSkinColourPropPrefix) + juce::String (colourId), rec);
     }
 
+    //  The same record, for a component that paints the colour *itself*.
+    //
+    //  A control that hands its colour to juce (`Slider::rotarySliderFillColourId`)
+    //  needs `skinColour`: the walk puts the value back through setColour. A
+    //  component that instead does `g.setColour (kWidgetBg)` in its own paint()
+    //  has no such id - and used to have no way to say what it was painting, so
+    //  the designer's hit table listed it as an empty gap and offered the panel
+    //  behind it. On the FX page that was every pedal card: ten 99x168
+    //  rectangles, all resolving to pageBg, which is why the page felt like it
+    //  had almost no colours and why clicking a pedal recoloured the whole page.
+    //
+    //  Recording without setting is the point. setColour here would write a
+    //  value nothing reads, and the next paint would overwrite the reading with
+    //  the real one anyway - paint reads the slot directly, so it follows a skin
+    //  change by itself. The walk may still put a value back under this id; it
+    //  is inert.
+    //
+    //  `which` orders several slots on one component. The designer shows all of
+    //  them at the same rectangle and makes the first one active, so pass the
+    //  most characteristic colour first.
+    inline constexpr int kSkinPaintSlotId = 0x7E5C0000;
+
+    inline void skinSlot (juce::Component& c, const ThemeColour& tc, int which = 0)
+    {
+        c.getProperties().set (juce::String (kSkinColourPropPrefix)
+                                   + juce::String (kSkinPaintSlotId + which),
+                               juce::String ((int) tc.id));
+    }
+
     // Puts one component's recorded colours back. Collects the keys first:
     // setColour rewrites the same names rather than adding any, but reading the
     // set while writing to it is the kind of coupling that breaks silently the

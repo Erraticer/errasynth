@@ -309,6 +309,11 @@ namespace fxpedals
         {
             if (const auto* d = detailsFor (name_))
                 setTooltip (juce::String (d->display_name));
+
+            //  The lamp is the pedal's accent in its purest form, and it is the
+            //  one place on the card a click lands on the lamp and nothing else.
+            //  Without this the LED's own rectangle answered `pageBg` too.
+            ostheme::skinSlot (*this, accent_, 0);
         }
 
         bool isOn() const { return on_; }
@@ -1430,6 +1435,25 @@ namespace fxpedals
             // never laid out - so building all of them up front costs nothing.
             for (auto& cell : fullCells_)
                 cell.comp->setVisible (false);
+
+            //  What this card is made of, said out loud for the designer.
+            //
+            //  Everything above paints from `spec_.accent` and from the palette
+            //  straight into paint(), so none of it passed through `skinColour`
+            //  and none of it reached the hit table. The designer therefore saw
+            //  ten 99x168 gaps and answered `pageBg` for every one of them -
+            //  which is both why this page felt like it had almost no colours
+            //  and why clicking a pedal recoloured the whole page behind it.
+            //
+            //  Order is the designer's priority: the first slot is the one the
+            //  picker opens on, and a pedal's accent is what "change this
+            //  pedal's colour" means. The two surfaces it is built from follow,
+            //  so the card's face and its well are still reachable from the
+            //  same click rather than only from the gaps between pedals.
+            ostheme::skinSlot (*this, spec_.accent.base, 0);
+            ostheme::skinSlot (*this, spec_.accent.tip,  1);
+            ostheme::skinSlot (*this, osui::kWidgetBg,   2);
+            ostheme::skinSlot (*this, osui::kPageBg,     3);
         }
 
         int effectIndex() const { return fxpedals::chainEffectIndex (spec_.vitalName); }
@@ -2168,6 +2192,20 @@ namespace fxpedals
             all_ = std::move (cells);
             title_ = title;
             accent_ = accent;
+
+            //  The band is the selected pedal's panel, and the two things it is
+            //  made of are its accent (the name plate down the left) and the
+            //  palette's widget surface. Neither went through `skinColour`, so
+            //  the whole 1036x131 rectangle used to answer `pageBg` - the same
+            //  bug as the cards, one level down, and worse here: the band is
+            //  where a selected pedal's identity is spelled out.
+            //
+            //  Re-recorded on every show(), because the accent follows the
+            //  selection. A stale record would offer the previous pedal's colour
+            //  on the new pedal's band, which is a wrong answer rather than a
+            //  missing one.
+            ostheme::skinSlot (*this, accent_, 0);
+            ostheme::skinSlot (*this, osui::kWidgetBg, 1);
 
             // The picture changes hands the way the knobs do: the pedal keeps
             // the ownership and the polling, the band only gives it a rectangle.
