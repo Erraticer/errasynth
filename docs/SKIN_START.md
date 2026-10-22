@@ -550,4 +550,76 @@ FX 修完，用户说「过一遍吧」。于是把 7.10 的问法做成量具�
 
 ---
 
+### 7.12 59 个色槽开放给 AI —— `skin` 命令族（10-22 深夜）
+
+用户问：「皮肤系统有没有开放接口给 AI，我希望 AI 也可以调控颜色，内置 AI 也是。」
+
+**答案本来是没有**，只有两个窄口子：
+
+| 口子 | 能做什么 | 为什么不够 |
+|---|---|---|
+| `settings.themeName` | 整套切换皮肤 | 换不了单个颜色 |
+| `ERRA_SYNTH_SKIN_EDIT="name=#aarrggbb,…"` | 逐槽改色 | **启动时一次性**，运行中改不了 |
+| 手改 `.erratheme` | 什么都能改 | 要重启才看得见；而且写的人得先在头文件里找到那 59 个名字 |
+
+所以缺的不是「文件能不能写」，是**「现在生效」和「我允许写哪些名字」**。这两件事
+只有编辑器知道，所以命令族做在端口层、动作落在编辑器上。
+
+**命令（`Source/ControlServer_Skin.cpp`）**
+
+| action | 干什么 |
+|---|---|
+| `list` | 59 个槽：`name` / `id` / `group` / `use` / `value`，加 `skin`、`file`、`dir`、`skins`、`windowOpen` |
+| `get` | 同上按名字取；`names` 收数组也收单个字符串 |
+| `set` / `setMany` | 写一个 / 写一批，一次 apply。颜色收 `#aarrggbb`、`#rrggbb`、`[r,g,b]`、`0xAARRGGBB` |
+| `reset` | 回出厂表（不是回某个皮肤文件 —— 那用 `load`） |
+| `save` | `ostheme::writeFile` 落盘 + 之后窗口穿它；拒绝 `Classic` 这个名字（loader 从不读那个文件） |
+| `load` | 复用 `switchSkin`，和 SKIN 菜单同一条路 |
+
+**为什么不是让 AI 直接改文件**：改文件是「下次启动的答案」，而用户说的是「我希望
+AI 也可以调控」。调控意味着看得见现在。所以 `set` 只动内存表、`save` 才落盘，
+中间那一步由 undo 兜住。
+
+**写入路径只有一条**：`ErraSynthEditor::applySkinColours` → 写 `ostheme::table()`
++ `applySkinChange()`。这就是设计器 `onChanged` 调的那一对，顺序也一样。端口在
+socket 线程，所以 `ControlServer_Skin.cpp` 用 `callAsync` + `WaitableEvent` 编组到
+消息线程（和 `ControlServer_Pattern.cpp` 同一个理由：`refreshSkinTree` 走的是活的
+组件）。**无窗口时**（宿主里实例还在、窗口关了）写表照样生效，回复里
+`windowOpen:false` 说明「落地了但没人看」。
+
+**内置 AI 四个工具**：`skin_list` / `skin_set` / `skin_save` / `skin_load`，
+走 `dispatchLocal`，和外部 MCP 的 `list_skin_colours` / `set_skin_colours` /
+`load_skin` 是同一套命令。undo 快照加了第四类状态（颜色表）：`takeSnapshot` 多读
+一次 `skin get`，`restorePlan` 生成 `skin setMany`，按钮会写「12 controls, 3 colours」。
+`skin_load` 标 `partial` —— 快照里没有皮肤名，undo 能把颜色还原，还原不了菜单上那
+个勾。
+
+**知识侧**：`Source/ai/skills/reference/skin.md`（59 个名字、各画什么、对比度规则、
+shape 不在这个口子），`system.md` 加一节 The window（只在用户要求时改、只在认可后
+save），manifest 登记。`list` 之所以把 `use`（main 上给设计器加的「四五个字说这槽
+画什么」）一起发，就是让模型不必先读文档也知道 `pageBg` 是最大那块面。
+
+**实测**（`_ws/_skin_probe2.py`，Standalone + 真 JSON 端口，逐条打表）
+
+| 断言 | 结果 |
+|---|---|
+| 59 个槽、值全是 `#aarrggbb`、`osc2`/`shift2` 都在 | ok |
+| `pageBg` → `#ff00ff00`，**像素** | 0 → 400 987 / 1 742 742 px（**23.0%**） |
+| `setMany` 两个槽一次 apply | `applied:2` |
+| 一部分写不进去 | `ok:false` + `applied:1` + `unknown:["nosuchslot"]` + `rejected:{bodyText:…}` |
+| `save AIProbe` | 文件落盘、进 `skins`、`skin` 变成它、`file` 指它 |
+| `load Classic` | 回 stock（`bodyText` 回到 `#ffd3d6d6`） |
+| `reset` | `reset:59` |
+
+**顺手修的一处拼写**：`ostheme::hexOf` 原来走 `toDisplayString`，这个 JUCE 构建
+给的是 `FFE0E6EF`（无井号、大写）。读写都通（`normaliseHex` 会去井号、补 ff），
+但**程序存的文件和 `resources/skins/` 里手写的示例文件长得不一样**，而 D6 那条
+契约是「设计器写的文件和人手写的一样」。现在统一 `#aarrggbb` 小写带井号。
+
+**没做，留给下一档**：shape（圆角、neu 明暗、光向）和 `sections` 分区覆盖没有工具。
+它们不是颜色槽，硬塞进 `set` 会让「59 个名字」这个契约破掉。`skin.md` 里写明了
+「shape 不在这个口子」，让模型改了不该改的之前先说话。
+
+---
+
 **给新会话的第一句**：「读 `docs/SKIN_START.md`，然后我们开始优化皮肤系统。先告诉我今天它长什么样。」
