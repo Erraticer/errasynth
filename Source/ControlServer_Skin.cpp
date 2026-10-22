@@ -14,7 +14,8 @@
 // So the family is exposed at the level the *editor* works at, not the level a
 // file works at:
 //
-//   list    every slot: its short name, its group, and the colour it holds now
+//   list    every slot: its short name, its group, what it paints, and the
+//           colour it holds now - plus the skins this build can wear
 //   get     the same, for names the caller already has
 //   set     write one slot and put the window right, live
 //   setMany write a map of them (one apply, not one per colour)
@@ -24,25 +25,29 @@
 //
 // The names are osui::skinSlotItems() - the same ones the designer's grid and
 // ERRA_SYNTH_SKIN_EDIT use, through the same lookup (skinSlotIndex), so there is
-// exactly one spelling of "which slot is osc2" in the codebase.
+// exactly one spelling of "which slot is osc2" in the codebase. `use` rides along
+// because it is the one field that turns a name from a guess into a decision: a
+// model told to darken the window has no other way to know that pageBg is the
+// biggest surface and bodyText is what the words are drawn in.
 //
 // THREADING
 //
 // The table is global and a write to it is a four-byte store, but *applying* it
 // is not: ErraSynthEditor::applySkinChange walks live components on the message
-// thread. This handler therefore runs on the socket thread (or the AI page's
-// worker) and marshals every write onto the message thread, waiting for it -
-// the same shape ControlServer_Pattern.cpp uses for the piano roll, and for the
-// same reason. Reads go straight through: only the message thread reads the
-// table, and a concurrent read of an atomic-sized value is not a race worth a
-// round trip.
+// thread. This handler runs on the socket thread (or the AI page's worker),
+// which is why every write goes through errasynth_control::onMessageThread - the
+// same helper ControlServer_Match.cpp and ControlServer_Pattern.cpp use, with the
+// same timeout. Reads go straight through: only the message thread writes, and a
+// concurrent read of an atomic-sized value is not a race worth a round trip.
 //
 // NO WINDOW, STILL A TABLE
 //
-// A host can hold an instance with no editor on screen. In that case the colours
-// still land in the table - it is what the next window (and the next launch's
-// "unsaved skin" state) will paint - and the reply says appliedToWindow false so
-// a caller can tell "it is on screen" from "it will be".
+// A host can hold an instance with no editor on screen. `set` then writes the
+// table - it is what the next window will paint - and the reply says
+// windowOpen:false, so a caller can tell "it is on screen" from "it will be".
+// `save` and `load` have no such fallback: both belong to an editor (the save
+// moves the loader's name and the menu; the load re-colours a tree), so they
+// refuse with a reason instead of half-working.
 
 #include "ControlServer.h"
 #include "ControlServerInternal.h"
@@ -58,36 +63,6 @@ using namespace errasynth_control;
 
 namespace
 {
-    ErraSynthEditor* editorOf (ErraSynthAudioProcessor& p)
-    {
-        return dynamic_cast<ErraSynthEditor*> (p.getActiveEditor());
-    }
-
-    // Runs `fn` on the message thread, from wherever this is, and does not return
-    // until it has run.
-    //
-    // The caller check is not defensive decoration: this handler is reached from
-    // the socket thread and from the AI page's worker, but a probe or a future
-    // command could reach it from the message thread itself, and callAsync plus
-    // wait would then deadlock on the queue it is standing in.
-    template <typename Fn>
-    void onMessageThread (Fn&& fn)
-    {
-        if (juce::MessageManager::existsAndIsCurrentThread())
-        {
-            fn();
-            return;
-        }
-
-        juce::WaitableEvent done;
-        juce::MessageManager::callAsync ([&fn, &done]() mutable
-        {
-            fn();
-            done.signal();
-        });
-        done.wait();
-    }
-
     // What a colour may look like on the wire, in one place so `set` and
     // `setMany` cannot accept different spellings.
     //
@@ -154,11 +129,7 @@ namespace
     //
     // `id` is the table index, which is also the ColorId - they are the same
     // number by construction (SkinDesigner.h), and printing it lets a caller use
-    // it as a stable handle if it prefers one. `use` is the designer's own one
-    // line about what the slot paints, and it rides along because it is the one
-    // thing that turns "pageBg" from a guess into a decision: a model told to
-    // darken the window has no way to know that pageBg is the biggest surface and
-    // bodyText is what the words are drawn in.
+    // it as a stable handle if it prefers one.
     Json slotView (const osui::SkinSlotItem& item)
     {
         const auto c = ostheme::table()[(std::size_t) item.slot];
@@ -179,14 +150,15 @@ juce::String ControlServer::handleSkin (const Json& request, const Json& envelop
 
     const std::string action = request.value ("action", std::string ("list"));
     const auto& skinsDir = ErraSynthAudioProcessor::erraSynthSkinsDir();
-    auto* editor = editorOf (processor);
+    auto* editor = dynamic_cast<ErraSynthEditor*> (processor.getActiveEditor());
 
     // ---- list ---------------------------------------------------------------
     //
     // Everything a caller needs to write a skin without opening a header: the 59
-    // names, what each holds now, which skin they came from, where the folder is,
-    // and which names exist. One round trip on purpose - a generator that has to
-    // ask three times is a generator that will guess at least once.
+    // names, what each paints, what it holds now, which skin they came from, where
+    // the folder is, and which names exist. One round trip on purpose - a
+    // generator that has to ask three times is a generator that will guess at
+    // least once.
     if (action == "list")
     {
         Json slots = Json::array();
@@ -216,8 +188,9 @@ juce::String ControlServer::handleSkin (const Json& request, const Json& envelop
     }
 
     // ---- get ----------------------------------------------------------------
-    // `names` accepts a string as well as an array, because a model that wants one
-    // value writes the obvious thing and should not be told to wrap it.
+    // `name` accepts a string as well as `names` accepting an array, because a
+    // model that wants one value writes the obvious thing and should not be told
+    // to wrap it.
     if (action == "get")
     {
         juce::StringArray wanted;
@@ -248,7 +221,7 @@ juce::String ControlServer::handleSkin (const Json& request, const Json& envelop
                     continue;
                 }
                 values[name.toStdString()] =
-                        ostheme::hexOf (ostheme::table()[(std::size_t) slot]).toStdString();
+                    ostheme::hexOf (ostheme::table()[(std::size_t) slot]).toStdString();
             }
         }
 
@@ -318,7 +291,9 @@ juce::String ControlServer::handleSkin (const Json& request, const Json& envelop
                 // repaints. This is the designer's onChanged, reached from a
                 // socket.
                 juce::String problem;
-                onMessageThread ([&] { problem = editor->applySkinColours (names, colours); });
+                if (! onMessageThread ([&] { problem = editor->applySkinColours (names, colours); }))
+                    return fail ("the editor did not answer in time");
+
                 applied = problem.isEmpty() ? names.size() : 0;
             }
             else
@@ -368,10 +343,16 @@ juce::String ControlServer::handleSkin (const Json& request, const Json& envelop
         }
 
         const int before = (int) osui::skinSlotItems().size();
+
         if (editor != nullptr)
-            onMessageThread ([&] { ostheme::resetToDefaults(); editor->reapplySkin(); });
+        {
+            if (! onMessageThread ([&] { ostheme::resetToDefaults(); editor->reapplySkin(); }))
+                return fail ("the editor did not answer in time");
+        }
         else
+        {
             ostheme::resetToDefaults();
+        }
 
         Json b;
         b["reset"] = before;
@@ -389,6 +370,10 @@ juce::String ControlServer::handleSkin (const Json& request, const Json& envelop
         if (! request.count ("name") || ! request["name"].is_string())
             return fail ("save needs a 'name' - the name the SKIN menu will list");
 
+        if (editor == nullptr)
+            return fail ("no editor window: saving a skin also makes it the one this "
+                         "window wears, which needs a window");
+
         const auto name = juce::String (request["name"].get<std::string>());
         const auto author = request.count ("author") && request["author"].is_string()
                                 ? juce::String (request["author"].get<std::string>())
@@ -397,9 +382,9 @@ juce::String ControlServer::handleSkin (const Json& request, const Json& envelop
                                      ? juce::String (request["description"].get<std::string>())
                                      : juce::String();
 
-        juce::String problem = "the window is closed, so there is nothing to save";
-        if (editor != nullptr)
-            onMessageThread ([&] { problem = editor->saveSkinAs (name, author, description); });
+        juce::String problem;
+        if (! onMessageThread ([&] { problem = editor->saveSkinAs (name, author, description); }))
+            return fail ("the editor did not answer in time");
 
         if (problem.isNotEmpty())
             return fail (problem);
@@ -420,11 +405,14 @@ juce::String ControlServer::handleSkin (const Json& request, const Json& envelop
         if (! request.count ("name") || ! request["name"].is_string())
             return fail ("load needs a 'name' (see action=list for the names this build can see)");
 
+        if (editor == nullptr)
+            return fail ("no editor window: a skin is only applied to a window");
+
         const auto name = juce::String (request["name"].get<std::string>());
 
-        juce::String problem = "the window is closed, so no skin can be applied";
-        if (editor != nullptr)
-            onMessageThread ([&] { problem = editor->selectSkin (name); });
+        juce::String problem;
+        if (! onMessageThread ([&] { problem = editor->selectSkin (name); }))
+            return fail ("the editor did not answer in time");
 
         if (problem.isNotEmpty())
             return fail (problem);
