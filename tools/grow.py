@@ -46,10 +46,11 @@ STRANDS = int(sys.argv[3]) if len(sys.argv) > 3 else 4
 NODES = int(sys.argv[4]) if len(sys.argv) > 4 else 5
 PORT = int(os.environ.get('ERRA_GROW_PORT', '9820'))
 SECONDS = 2.0
-SCATTER = int(os.environ.get('ERRA_GROW_SCATTER', '16'))
 RADIUS = 0.35
-BOX = int(os.environ.get('ERRA_GROW_BOX', '32'))
-PRIMES = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+#  Thirteen genes need more of the box: at 32 points the sample was dense enough
+#  for nine dimensions and would leave the four new ones barely touched.
+BOX = int(os.environ.get('ERRA_GROW_BOX', '56'))
+PRIMES = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53]
 
 #  ---- what a genome looks like -------------------------------------------------
 #
@@ -65,21 +66,46 @@ GENES = [
     #  name                      control                          low     high   scale
     ('frame',   'osc_1_wave_frame',              0.0,   256.0, 'lin'),
     ('depth',   'modulation_1_amount',           0.0,     1.0, 'lin'),
-    ('atk',     'env_2_attack',                  0.010,   2.4, 'log'),
+    ('atk',     'env_2_attack',                  0.010,   2.378, 'log'),
     ('atkp',    'env_2_attack_power',          -20.0,    20.0, 'lin'),
     ('morph',   'osc_1_spectral_morph_amount',   0.0,     1.0, 'lin'),
     ('dist',    'osc_1_distortion_amount',       0.0,     0.5, 'lin'),
-    ('adec',    'env_1_decay',                   0.050,   2.5, 'log'),
+    ('adec',    'env_1_decay',                   0.050,   2.378, 'log'),
     ('asus',    'env_1_sustain',                 0.0,     1.0, 'lin'),
-    ('arel',    'env_1_release',                 0.050,   2.0, 'log'),
+    ('arel',    'env_1_release',                 0.050,   2.378, 'log'),
+    #  ---- four more, because nine genes only held five or six dimensions ----
+    #
+    #  Measured: with the nine above, strand ends 2 and 3 came out 1.51 dB
+    #  apart as heard. `osc_1_wave_frame` and `osc_1_spectral_morph_amount` both
+    #  move brightness, so they are one dimension wearing two names.
+    #
+    #  `cutoff` is included knowing it overlaps `morph` on purpose: two genes
+    #  that can compensate for each other turn the optimum from a point into a
+    #  line, and a line is the only thing a strand can run along. The other
+    #  three are meant to be independent - resonance changes the shape of the
+    #  peaks, filter drive changes how hard they are pushed, unison detune
+    #  changes how wide each partial is.
+    ('cutoff',  'filter_1_cutoff',              40.0,   130.0, 'log'),
+    ('res',     'filter_1_resonance',            0.0,     0.75, 'lin'),
+    ('fdrv',    'filter_1_drive',                0.0,    20.0, 'lin'),
+    ('apow',    'env_1_attack_power',         -20.0,    20.0, 'lin'),
 ]
 
-#  The frame envelope is pinned, not searched: it exists to walk the table once
-#  and stay there. With sustain below 1 it walks up and then back down, which is
-#  the opposite of what a plucked source does (bright then dark), and leaving it
-#  at whatever the project happened to hold is how the first two runs managed to
-#  reduce depth instead of using it.
-PINNED = {'env_2_sustain': 1.0, 'env_2_decay': 0.0, 'env_2_release': 0.0}
+#  Pinned, not searched. The first three make the frame envelope walk the table
+#  once and stay there: with sustain below 1 it walks up and then back down,
+#  which is the opposite of a plucked source, and leaving it at whatever the
+#  project happened to hold is how the first two runs managed to reduce depth
+#  instead of using it.
+#
+#  The last four exist because three of the new genes were dead controls.
+#  Measured on a fresh instance: filter_1_on = 0 and osc_1_unison_voices = 1, so
+#  cutoff, resonance, drive and detune all did nothing no matter what the search
+#  wrote into them. A gene that cannot be heard is worse than no gene at all -
+#  it dilutes every distance the PCA is built from.
+PINNED = {
+    'env_2_sustain': 1.0, 'env_2_decay': 0.0, 'env_2_release': 0.0,
+    'filter_1_on': 1.0, 'filter_1_model': 0.0, 'filter_1_mix': 1.0,
+}
 
 #  ---- the feature: 2 s of spectrum over time, plus its loudness ----------------
 #
@@ -191,62 +217,31 @@ def from_real(values):
     return vec
 
 
-#  ---- which way a strand grows ------------------------------------------------
+#  ---- how a strand gets chosen ------------------------------------------------
 #
 #  A strand only deserves the name if walking it changes the sound along *one*
 #  direction. The first version drew `direction = rng.normal(...)`, which made
 #  four strands four unrelated samples: nothing for the ear to learn, and no
 #  reason to prefer one over another.
 #
-#  Synplant's strands grow out of the candidate field, not out of the RNG. We can
-#  do that with the points the scatter step has already rendered, by weighting
-#  them by how good they are and taking the eigenvectors of that weighted cloud:
+#  The second version built a weighted principal-axis basis out of the scattered
+#  candidates. It worked at nine genes (strand ends 1.51 dB apart as heard) and
+#  broke at thirteen (0.39 dB), for two reasons that are worth keeping written
+#  down because both are easy to walk back into:
 #
-#    - a large eigenvalue means the distance barely moves along that axis, so the
-#      axis is a way to get a *different* sound at the same quality;
-#    - the smallest eigenvalue is the steepest axis, the one that heads at the
-#      source.
+#    1. 24 isotropic points cannot span anything in 13 dimensions, so the axes
+#       they imply are noise. The sample size has to grow with the dimension, and
+#       for a search that renders every point, it cannot grow fast enough.
 #
-#  Three "different but as good" strands plus one "closer" strand is the point.
-#  Four strands all aimed at the target collapse into a single strand.
-
-
-def strand_directions(points, count):
-    """Unit directions for `count` strands, derived from the candidate cloud."""
-    d = np.array([p[0] for p in points])
-    x = np.array([p[1] for p in points])
-
-    #  Softmax over distance, 1 dB wide: a point one decibel worse than the best
-    #  still speaks, a point ten decibels worse is ignored.
-    w = np.exp(-(d - d.min()) / 1.0)
-    w /= w.sum()
-
-    centred = x - (w @ x)
-    cov = (centred * w[:, None]).T @ centred
-
-    vals, vecs = np.linalg.eigh(cov)            # ascending
-    vecs = vecs[:, np.argsort(vals)[::-1]]      # descending
-
-    dirs = []
-
-    #  ---- the flat axes: same quality, different sound ----
-    for k in range(count - 1):
-        u = vecs[:, k].copy()
-        #  Sign: grow toward the thinner side of the cloud. The dense side has
-        #  already been sampled, so a node spent there is a node wasted.
-        if float(w @ (centred @ u) ** 3) > 0.0:
-            u = -u
-        dirs.append(u / np.linalg.norm(u))
-
-    #  ---- the steep axis: toward the source ----
-    #  Its sign is not a choice here - the local gradient says which way is down.
-    a = np.hstack([np.ones((len(x), 1)), centred])
-    coef, *_ = np.linalg.lstsq(a * np.sqrt(w)[:, None], d * np.sqrt(w), rcond=None)
-    u = vecs[:, -1].copy()
-    if float(coef[1:] @ u) > 0.0:
-        u = -u
-    dirs.append(u / np.linalg.norm(u))
-    return dirs
+#    2. "Flat distance" has two causes that look identical to a covariance: the
+#       sound changed for free (an equi-value surface, which is what a strand
+#       wants) and the gene does nothing at all (which is what a dead control
+#       looks like). Nine genes happened to put the mistake on audible axes;
+#       thirteen put it on silent ones.
+#
+#  So the field is measured instead of guessed: every gene is probed both ways,
+#  and a gene earns a strand by spread-per-cost. That also names the strand -
+#  "this one grows the release" - which a principal axis can never do.
 
 
 #  ---- driving the app ----------------------------------------------------------
@@ -301,8 +296,12 @@ def wire_frame(c):
     for i, conn in enumerate(c.call(cmd='mod', action='list').get('connections', [])):
         if conn.get('source') == 'env_2' and conn.get('destination') == 'osc_1_wave_frame':
             slot = i + 1
-            GENES[1] = ('depth', 'modulation_%d_amount' % slot,
-                        GENES[1][2], GENES[1][3], GENES[1][4])
+            #  By name, not by index: the gene table grows, and a hard-coded
+            #  GENES[1] would quietly start writing the depth into something else
+            #  the day a gene is inserted above it.
+            for k, g in enumerate(GENES):
+                if g[0] == 'depth':
+                    GENES[k] = ('depth', 'modulation_%d_amount' % slot, g[2], g[3], g[4])
             return slot
     raise SystemExit('the frame connection did not appear')
 
@@ -404,36 +403,102 @@ def main():
                                   (1.0, 0.5, 0.25), 'desc')
         print('   %.2f dB after %d renders' % (best_d, r.n))
 
-        #  ---- 2. local scatter -------------------------------------------------
-        sigma = 0.18
+        #  ---- 2. one probe each way along every gene ---------------------------
+        #
+        #  This replaced an isotropic scatter, and the reason is dimensional: 24
+        #  random directions in 13 dimensions cover almost nothing, so the
+        #  principal axes they imply are noise. Twenty-six axis probes cost the
+        #  same and say something exact - how loud one gene is, and what it
+        #  charges for the change.
+        #
+        #  It also answers a question the scatter could not: which genes are dead
+        #  weight. A gene whose probes come back with no spread is not a strand
+        #  waiting to happen, it is a parameter this engine ignores.
         print()
-        print('scatter %d around it (sigma %.2f)' % (SCATTER, sigma))
-        scatter = [(best_d, best_vec)]
-        for i in range(SCATTER):
-            v = np.clip(best_vec + rng.normal(scale=sigma, size=len(GENES)), -1.0, 1.0)
-            scatter.append((r.evaluate(v, 'scatter%d' % i), v))
-        scatter.sort(key=lambda t: t[0])
-        print('   ' + ' '.join('%6.2f' % d for d, _ in scatter[:8]))
-        if scatter[0][0] < best_d:
-            best_d, best_vec = scatter[0]
+        print('probe each gene, %d x 2 = %d renders' % (len(GENES), 2 * len(GENES)))
+
+        #  Re-rendered on purpose: `r.last` is whatever the descent probed last,
+        #  not the root, and measuring spread against the wrong patch would make
+        #  every gene look equally new.
+        r.evaluate(best_vec, 'root')
+        root_feat = r.last
+        root_d, root_vec = best_d, best_vec
+
+        probes = {}       # gene index -> {sign: (match distance, heard spread)}
+        for i in range(len(GENES)):
+            for sign in (+1.0, -1.0):
+                v = root_vec.copy()
+                v[i] = float(np.clip(v[i] + sign * RADIUS, -1.0, 1.0))
+                dm = r.evaluate(v, 'probe:%s%+d' % (GENES[i][0], int(sign)))
+                probes.setdefault(i, {})[sign] = (dm, distance(root_feat, r.last))
+
+        #  Gain: decibels of new sound per decibel of match given up. The 0.3 is a
+        #  soft floor, so a gene that costs nothing divides by something instead
+        #  of by zero.
+        gains = {}
+        for i, two in probes.items():
+            best = None
+            for sign, (dm, spread) in two.items():
+                cost = max(0.0, dm - root_d)
+                g = spread / (0.3 + cost)
+                if best is None or g > best[0]:
+                    best = (g, sign, spread, cost)
+            gains[i] = best
+
+        order = sorted(gains, key=lambda i: gains[i][0], reverse=True)
+        for rank, i in enumerate(order):
+            g, sign, spread, cost = gains[i]
+            print('  %-6s %s  spread %5.2f  costs %5.2f dB  gain %5.2f%s'
+                  % (GENES[i][0], '+' if sign > 0 else '-', spread, cost, g,
+                     '   <- strand' if rank < STRANDS - 1 else ''))
 
         #  ---- 3. strands -------------------------------------------------------
         #
         #  Every strand is rooted at the same node and differs only in direction,
         #  so "further along a strand" means "more of that one thing". That is
         #  what lets an ear learn a strand instead of memorising a list.
+        #
+        #  A strand is one gene, picked by gain. A diagonal direction would look
+        #  more clever on paper, but "go further and the release gets longer" is
+        #  something a player can predict, and "go further and nine parameters
+        #  move" is not.
         fracs = np.linspace(0.2, 1.0, NODES)
         print()
         print('grow %d strands x %d nodes, all rooted at the best node' % (STRANDS, NODES))
 
-        dirs = strand_directions(scatter, STRANDS)
+        dirs = []
+        for i in order[:STRANDS - 1]:
+            u = np.zeros(len(GENES))
+            u[i] = gains[i][1]
+            dirs.append(u)
+
+        #  The last strand walks the gradient - the direction that buys the most
+        #  match per step. It is rarely a single gene, so it has to be pushed off
+        #  the axes the first three already cover: measured, the raw gradient
+        #  pointed 0.87 along `cutoff`, which *is* strand 2, and the fourth strand
+        #  came out 0.81 dB apart from it as heard.
+        grad = np.zeros(len(GENES))
+        for i, two in probes.items():
+            grad[i] = two[+1.0][0] - two[-1.0][0]
+
+        u = -grad
+        for v in dirs:
+            u = u - float(u @ v) * v
+        if np.linalg.norm(u) < 1e-6:
+            #  Nothing left once the chosen axes are removed. Take the best gene
+            #  that has not already got a strand, rather than a duplicate.
+            taken = {int(np.argmax(np.abs(d))) for d in dirs}
+            rest = [i for i in order if i not in taken] or [order[0]]
+            u = np.zeros(len(GENES))
+            u[rest[0]] = gains[rest[0]][1]
+        dirs.append(u / np.linalg.norm(u))
+
         for i, u in enumerate(dirs):
             j = int(np.argmax(np.abs(u)))
             kind = 'closer' if i == STRANDS - 1 else 'different'
             print('  strand %d  %-9s  mostly %-6s %+.2f'
                   % (i + 1, kind, GENES[j][0], u[j]))
 
-        root_d, root_vec = best_d, best_vec
         heads, ends = [], []
         for s_i, direction in enumerate(dirs):
             row = []
@@ -479,8 +544,8 @@ def main():
         #
         #  Only the genes the good candidates disagreed on: a gene every candidate
         #  agrees on is not where the answer is hiding.
-        top = sorted(heads)[:4] + scatter[:4]
-        spread_by_gene = np.std(np.array([v for _, v in top]), axis=0)
+        top = sorted(heads)
+        spread_by_gene = np.std(np.array([t[1] for t in top]), axis=0)
         order = list(np.argsort(spread_by_gene)[::-1][:6])
         print()
         print('refine on', ', '.join(GENES[i][0] for i in order))
