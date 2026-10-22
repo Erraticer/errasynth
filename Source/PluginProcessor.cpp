@@ -33,6 +33,7 @@
 #include <set>
 
 #include <juce_dsp/juce_dsp.h>
+#include <juce_audio_formats/juce_audio_formats.h>   // analyseLoadedPreset's optional dump
 
 // erraSynthFactoryModulesDir() asks the OS which file this plugin was loaded
 // from.  juce::File::getSpecialLocation (currentApplicationFile) cannot answer
@@ -3003,7 +3004,8 @@ namespace
     }
 }
 
-juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int note, float velocity)
+juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int note, float velocity,
+                                                          const juce::File& dumpTo)
 {
     using Json = nlohmann::json;
     Json failure = Json::object();
@@ -3101,6 +3103,25 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
         // The rendered note never got a note-off (it would eat the very tail the
         // measurement wants), so silence it here or it keeps sounding in the host.
         vital->getEngine()->allNotesOff (wanted);
+
+        //  The audio the numbers above describe.  Written here rather than by a
+        //  second render elsewhere: identical arguments give identical numbers
+        //  (that was the whole point of correctToTime(0) above), but a second
+        //  call is a second chance to differ, and then the wav and the JSON no
+        //  longer describe the same sound.
+        if (dumpTo != juce::File())
+        {
+            dumpTo.deleteFile();
+            dumpTo.getParentDirectory().createDirectory();
+
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> writer (
+                wav.createWriterFor (new juce::FileOutputStream (dumpTo),
+                                     rate, (unsigned int) numChannels, 24, {}, 0));
+
+            if (writer != nullptr)
+                writer->writeFromAudioSampleBuffer (scratch, 0, scratch.getNumSamples());
+        }
 
         result = analysisToJson (scratch, rate, seconds, note, velocity);
     }

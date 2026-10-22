@@ -443,7 +443,10 @@ namespace osui
             }
 
             if (auto* table = proc_.engine().getWavetable (0))
+            {
                 frames_ = table->numFrames();
+                dumpTable (*table);
+            }
 
             rendered_ = false;
             save_.setEnabled (false);
@@ -452,6 +455,70 @@ namespace osui
             repaint();
 
             measureRenderedBands();
+        }
+
+        //  ERRA_SYNTH_MATCH_DUMP=<wav path>: write the frames the engine will
+        //  actually read, all of them, one after another.
+        //
+        //  This exists because "the table is wrong" and "the playback is wrong"
+        //  produce the same band numbers and are not the same bug. The saved
+        //  .vital only records the *source* - window size, keyframe starts - so
+        //  it can say what was asked for and never what came out. The runtime
+        //  buffer is the only place the two can be compared, and measuring the
+        //  render alone cannot separate them.
+        //
+        //  Env-guarded like the auto-BUILD hook: a debugging channel, not a
+        //  control, and nothing in the product reads the file back.
+        void dumpTable (vital::Wavetable& table)
+        {
+            const char* path = std::getenv ("ERRA_SYNTH_MATCH_DUMP");
+            if (path == nullptr || *path == 0)
+                return;
+
+            const int frames = table.numFrames();
+            const int size   = vital::WaveFrame::kWaveformSize;
+
+            //  Two channels: the frame the oscillator would read, and the
+            //  harmonic amplitudes the oscillator *does* read.  The oscillator
+            //  resynthesises from the amplitude table, not from these samples,
+            //  so the two disagreeing is a bug the sound cannot describe -
+            //  both channels look like "a wavetable" from outside.
+            juce::AudioBuffer<float> all (2, frames * size);
+            all.clear();
+
+            for (int f = 0; f < frames; ++f)
+            {
+                juce::FloatVectorOperations::copy (all.getWritePointer (0, f * size),
+                                                   table.getBuffer (f), size);
+
+                const float* amps = reinterpret_cast<const float*> (table.getFrequencyAmplitudes (f));
+                auto* dest = all.getWritePointer (1, f * size);
+
+                //  kNumHarmonics = 1025, not 2048: the amplitude table holds one
+                //  entry per harmonic of a 2048-point frame, two lanes each.
+                //  Reading it to 2048 is an out-of-bounds read that takes the
+                //  whole app down on the next write (`0xC0000005`).
+                const int harmonics = juce::jmin (size, vital::Wavetable::kNumHarmonics);
+
+                for (int i = 0; i < size; ++i)
+                    dest[i] = i < harmonics ? amps[2 * i] : 0.0f;
+            }
+
+            const juce::File out (juce::String::fromUTF8 (path));
+            out.deleteFile();
+
+            juce::WavAudioFormat wav;
+            if (auto stream = std::unique_ptr<juce::OutputStream> (out.createOutputStream()))
+            {
+                std::unique_ptr<juce::AudioFormatWriter> writer (
+                    wav.createWriterFor (stream.get(), 44100.0, 2, 32, {}, 0));
+
+                if (writer != nullptr)
+                {
+                    stream.release();          // the writer owns it now
+                    writer->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+                }
+            }
         }
 
         void measureRenderedBands()

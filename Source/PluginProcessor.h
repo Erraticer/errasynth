@@ -193,7 +193,13 @@ public:
     // none of which the parameter dump can see.  Same build + same preset + same
     // arguments always give the same numbers, so a converter change that alters
     // the sound is caught by diffing numbers instead of by ear.
-    juce::String analyseLoadedPreset (double seconds, int note, float velocity);
+    //
+    //  `dumpTo` writes the very buffer those numbers came from.  Measuring the
+    //  render twice - once for numbers, once for a file - would be two renders,
+    //  and two renders of the same note are what this function was fixed to stop
+    //  disagreeing with itself.  Empty file = measure without keeping the audio.
+    juce::String analyseLoadedPreset (double seconds, int note, float velocity,
+                                      const juce::File& dumpTo = {});
 
     // Empty until something has actually happened. It used to start at "Init",
     // which is the very word the preset field falls back to when the engine has

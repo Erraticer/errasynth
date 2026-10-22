@@ -19,6 +19,12 @@
 //   usable - but it is not free, and the guidance in the agent documents says to
 //   measure once per idea rather than once per set.
 //
+//   `analyze/render wav=<path>` also writes the rendered audio.  Same render,
+//   kept: the numbers describe a sound, and a sound is what a converter change
+//   has to be judged on once the eight bands say "close enough".  It is a
+//   debugging channel, not part of the measurement contract - nothing in the
+//   product reads it back.
+//
 //   `preset action=scan` is NOT here: it is handlePreset's, and it does not
 //   render - it imports patches and diffs their parameters. Its position in the
 //   router is unrelated to this file.
@@ -83,7 +89,14 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
     const int    note     = juce::jlimit (0, 127, (int) std::lround (request.value ("note", 60.0)));
     const float  velocity = (float) juce::jlimit (0.0, 1.0, request.value ("velocity", 0.8));
 
-    const juce::String payload = processor.analyseLoadedPreset (seconds, note, velocity);
+    //  `wav=<path>` keeps the render that produced the measurements.  A `path`
+    //  argument cannot carry this: that one means "import this preset first" and
+    //  is refused above, so the dump needs a name of its own.
+    juce::File dump;
+    if (request.count ("wav") && request["wav"].is_string())
+        dump = juce::File (juce::String (request["wav"].get<std::string>()).unquoted());
+
+    const juce::String payload = processor.analyseLoadedPreset (seconds, note, velocity, dump);
 
     Json analysis;
     try
@@ -97,6 +110,17 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
 
     if (! analysis.is_object())
         return fail ("analysis failed: the render returned no measurements");
+
+    //  Report the dump only if it is really there.  A caller that asked for audio
+    //  and got numbers back must not go on to compare against a stale file from
+    //  the previous call.
+    if (dump != juce::File())
+    {
+        if (! dump.existsAsFile())
+            return fail ("analysis ran but the wav was not written: " + dump.getFullPathName());
+
+        analysis["wav"] = dump.getFullPathName().toStdString();
+    }
 
     return reply (analysis, envelope);
 }
