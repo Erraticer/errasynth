@@ -191,6 +191,64 @@ def from_real(values):
     return vec
 
 
+#  ---- which way a strand grows ------------------------------------------------
+#
+#  A strand only deserves the name if walking it changes the sound along *one*
+#  direction. The first version drew `direction = rng.normal(...)`, which made
+#  four strands four unrelated samples: nothing for the ear to learn, and no
+#  reason to prefer one over another.
+#
+#  Synplant's strands grow out of the candidate field, not out of the RNG. We can
+#  do that with the points the scatter step has already rendered, by weighting
+#  them by how good they are and taking the eigenvectors of that weighted cloud:
+#
+#    - a large eigenvalue means the distance barely moves along that axis, so the
+#      axis is a way to get a *different* sound at the same quality;
+#    - the smallest eigenvalue is the steepest axis, the one that heads at the
+#      source.
+#
+#  Three "different but as good" strands plus one "closer" strand is the point.
+#  Four strands all aimed at the target collapse into a single strand.
+
+
+def strand_directions(points, count):
+    """Unit directions for `count` strands, derived from the candidate cloud."""
+    d = np.array([p[0] for p in points])
+    x = np.array([p[1] for p in points])
+
+    #  Softmax over distance, 1 dB wide: a point one decibel worse than the best
+    #  still speaks, a point ten decibels worse is ignored.
+    w = np.exp(-(d - d.min()) / 1.0)
+    w /= w.sum()
+
+    centred = x - (w @ x)
+    cov = (centred * w[:, None]).T @ centred
+
+    vals, vecs = np.linalg.eigh(cov)            # ascending
+    vecs = vecs[:, np.argsort(vals)[::-1]]      # descending
+
+    dirs = []
+
+    #  ---- the flat axes: same quality, different sound ----
+    for k in range(count - 1):
+        u = vecs[:, k].copy()
+        #  Sign: grow toward the thinner side of the cloud. The dense side has
+        #  already been sampled, so a node spent there is a node wasted.
+        if float(w @ (centred @ u) ** 3) > 0.0:
+            u = -u
+        dirs.append(u / np.linalg.norm(u))
+
+    #  ---- the steep axis: toward the source ----
+    #  Its sign is not a choice here - the local gradient says which way is down.
+    a = np.hstack([np.ones((len(x), 1)), centred])
+    coef, *_ = np.linalg.lstsq(a * np.sqrt(w)[:, None], d * np.sqrt(w), rcond=None)
+    u = vecs[:, -1].copy()
+    if float(coef[1:] @ u) > 0.0:
+        u = -u
+    dirs.append(u / np.linalg.norm(u))
+    return dirs
+
+
 #  ---- driving the app ----------------------------------------------------------
 
 
@@ -267,7 +325,11 @@ class Runner:
         path = os.path.join(OUT, 'grow_tmp.wav')
         self.c.call(cmd='render', seconds=SECONDS, note=NOTE, velocity=0.8, wav=path)
         y, sr = read_wav_mono(path)
-        d = distance(self.target, features(y, sr))
+        #  Once, not twice: features() is a hundred FFTs, and at a tenth of a
+        #  second per candidate it was paying for the same spectrum again just to
+        #  keep a copy for the strand comparison.
+        self.last = features(y, sr)
+        d = distance(self.target, self.last)
         self.n += 1
         self.history.append({'label': label, 'vec': list(map(float, vec)),
                              'values': values, 'distance': d})
@@ -357,30 +419,61 @@ def main():
 
         #  ---- 3. strands -------------------------------------------------------
         #
-        #  One direction per head, walked outward. Further along the same
-        #  direction means more different, which is the property that makes a
-        #  strand learnable by ear rather than a list of unrelated patches.
+        #  Every strand is rooted at the same node and differs only in direction,
+        #  so "further along a strand" means "more of that one thing". That is
+        #  what lets an ear learn a strand instead of memorising a list.
         fracs = np.linspace(0.2, 1.0, NODES)
         print()
-        print('grow %d strands x %d nodes' % (STRANDS, NODES))
-        heads = []
-        for s_i in range(STRANDS):
-            head_d, head = scatter[s_i]
-            direction = rng.normal(size=len(GENES))
-            direction /= np.linalg.norm(direction)
+        print('grow %d strands x %d nodes, all rooted at the best node' % (STRANDS, NODES))
+
+        dirs = strand_directions(scatter, STRANDS)
+        for i, u in enumerate(dirs):
+            j = int(np.argmax(np.abs(u)))
+            kind = 'closer' if i == STRANDS - 1 else 'different'
+            print('  strand %d  %-9s  mostly %-6s %+.2f'
+                  % (i + 1, kind, GENES[j][0], u[j]))
+
+        root_d, root_vec = best_d, best_vec
+        heads, ends = [], []
+        for s_i, direction in enumerate(dirs):
             row = []
-            best_here = (head_d, head)
+            best_here = (root_d, root_vec)
             for t in fracs:
-                node = np.clip(head + direction * RADIUS * t, -1.0, 1.0)
+                node = np.clip(root_vec + direction * RADIUS * t, -1.0, 1.0)
                 d = r.evaluate(node, 's%d@%.2f' % (s_i + 1, t))
                 row.append(d)
                 if d < best_here[0]:
                     best_here = (d, node)
+            ends.append((node, r.last))
             heads.append(best_here)
             if best_here[0] < best_d:
                 best_d, best_vec = best_here
-            print('  strand %d  from %6.2f  %s   best %6.2f'
-                  % (s_i + 1, head_d, ' '.join('%6.2f' % d for d in row), best_here[0]))
+            print('  strand %d         from %6.2f  %s   best %6.2f'
+                  % (s_i + 1, root_d, ' '.join('%6.2f' % d for d in row), best_here[0]))
+
+        #  Two questions, and the second is the one that decides whether strands
+        #  are worth drawing at all.
+        #
+        #  - How far apart are the ends in gene space? Four strands sharing a
+        #    corner are one strand drawn four times.
+        #  - How far apart are they *as heard*? A strand pair that renders to the
+        #    same spectrum is the same patch with a different label, no matter
+        #    how many parameters separate them. This is measured with the same
+        #    distance the search uses, so 0 would mean indistinguishable.
+        if len(ends) > 1:
+            vecs = [e[0] for e in ends]
+            gap = [float(np.linalg.norm(a - b))
+                   for i, a in enumerate(vecs) for b in vecs[i + 1:]]
+            print('  strand ends: %.2f..%.2f apart in gene space (mean %.2f)'
+                  % (min(gap), max(gap), float(np.mean(gap))))
+
+            print('  strand ends as heard:')
+            for i in range(len(ends)):
+                row = []
+                for j in range(len(ends)):
+                    row.append('  --  ' if i == j
+                               else '%5.2f ' % distance(ends[i][1], ends[j][1]))
+                print('    %d %s' % (i + 1, ' '.join(row)))
 
         #  ---- 4. refine --------------------------------------------------------
         #
