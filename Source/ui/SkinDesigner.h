@@ -604,15 +604,27 @@ namespace osui
                 g.drawRect (s, 2);
             }
 
-            // how much it is being scaled, in the corner. 1:1 is the normal
-            // case and says nothing; anything else has to say so, because a
-            // scaled picture stops being evidence about stroke weights.
+            //  How this picture stands relative to the real page, in the corner.
+            //  1:1 on a full page is the normal case and says nothing; a scaled
+            //  picture has to say so, because a scaled picture stops being
+            //  evidence about stroke weights. A very short region gives its
+            //  size instead: the tab strip is 24 px in a 337 px band, and
+            //  without a number that reads as "this page failed to load".
+            juce::String tag;
             if (k < 0.995f)
+                tag = juce::String (k, 2) + "x";
+            else if (ih < 120.0f)
+                tag << juce::String (juce::roundToInt (iw)) << " x " << juce::String (juce::roundToInt (ih));
+
+            if (tag.isNotEmpty())
             {
-                const juce::String tag (juce::String (k, 2) + "x");
                 const auto f = osui::valueFont().withHeight (9.0f);
                 const int tw = juce::roundToInt (f.getStringWidthFloat (tag)) + 12;
-                juce::Rectangle<int> box (p.drew.getRight() - tw - 6, p.drew.getBottom() - 20, tw, 14);
+                //  Below a short picture, inside a full one: at 24 px tall there
+                //  is no "inside the corner" that is not on top of the labels.
+                const int by = (ih < 60.0f) ? p.drew.getBottom() + 2
+                                            : p.drew.getBottom() - 20;
+                juce::Rectangle<int> box (p.drew.getRight() - tw - 6, by, tw, 14);
                 g.setColour ((juce::Colour) osui::kFieldBg.withAlpha (0.9f));
                 g.fillRoundedRectangle (box.toFloat(), 3.0f);
                 g.setColour ((juce::Colour) osui::kOffText);
