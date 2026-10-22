@@ -3580,6 +3580,49 @@
  #include "common.h"
  #include "line_generator.h"
  #include "synth_constants.h"
+--- a/src/synthesis/modules/compressor_module.cpp
++++ b/src/synthesis/modules/compressor_module.cpp
+@@ -44,19 +44,28 @@
+ 
+     Value* compressor_enabled_bands = createBaseControl("compressor_enabled_bands");
+ 
+-    Value* compressor_low_upper_ratio = createBaseControl("compressor_low_upper_ratio");
+-    Value* compressor_band_upper_ratio = createBaseControl("compressor_band_upper_ratio");
+-    Value* compressor_high_upper_ratio = createBaseControl("compressor_high_upper_ratio");
+-    Value* compressor_low_lower_ratio = createBaseControl("compressor_low_lower_ratio");
+-    Value* compressor_band_lower_ratio = createBaseControl("compressor_band_lower_ratio");
+-    Value* compressor_high_lower_ratio = createBaseControl("compressor_high_lower_ratio");
++    // OpenSynth fork patch: the band ratios and thresholds used to be
++    // createBaseControl, which kept them out of mono_mod_destinations, so a
++    // saved modulation aimed at one of them was silently dropped by
++    // load_save.cpp (amount kept, source and destination blanked).  Serum 2
++    // presets modulate exactly these knobs, so they are mono-mod controls now.
++    // Every one of them is a kLinear parameter, so the value the compressor
++    // sees is unchanged, and ValueSwitch stays on the base value until a
++    // modulation is actually connected - no behaviour change for a patch that
++    // does not modulate them.
++    Output* compressor_low_upper_ratio = createMonoModControl("compressor_low_upper_ratio");
++    Output* compressor_band_upper_ratio = createMonoModControl("compressor_band_upper_ratio");
++    Output* compressor_high_upper_ratio = createMonoModControl("compressor_high_upper_ratio");
++    Output* compressor_low_lower_ratio = createMonoModControl("compressor_low_lower_ratio");
++    Output* compressor_band_lower_ratio = createMonoModControl("compressor_band_lower_ratio");
++    Output* compressor_high_lower_ratio = createMonoModControl("compressor_high_lower_ratio");
+ 
+-    Value* compressor_low_upper_threshold = createBaseControl("compressor_low_upper_threshold");
+-    Value* compressor_band_upper_threshold = createBaseControl("compressor_band_upper_threshold");
+-    Value* compressor_high_upper_threshold = createBaseControl("compressor_high_upper_threshold");
+-    Value* compressor_low_lower_threshold = createBaseControl("compressor_low_lower_threshold");
+-    Value* compressor_band_lower_threshold = createBaseControl("compressor_band_lower_threshold");
+-    Value* compressor_high_lower_threshold = createBaseControl("compressor_high_lower_threshold");
++    Output* compressor_low_upper_threshold = createMonoModControl("compressor_low_upper_threshold");
++    Output* compressor_band_upper_threshold = createMonoModControl("compressor_band_upper_threshold");
++    Output* compressor_high_upper_threshold = createMonoModControl("compressor_high_upper_threshold");
++    Output* compressor_low_lower_threshold = createMonoModControl("compressor_low_lower_threshold");
++    Output* compressor_band_lower_threshold = createMonoModControl("compressor_band_lower_threshold");
++    Output* compressor_high_lower_threshold = createMonoModControl("compressor_high_lower_threshold");
+ 
+     Output* compressor_mix = createMonoModControl("compressor_mix");
+ 
 --- a/src/synthesis/modules/delay_module.cpp
 +++ b/src/synthesis/modules/delay_module.cpp
 @@ -41,6 +41,11 @@

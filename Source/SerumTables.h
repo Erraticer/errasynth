@@ -2564,6 +2564,16 @@ namespace serum_tables
         { "FXChorus", "kParamWet", "chorus_dry_wet" },
         { "FXComp", "kParamRelease", "compressor_release" },
         { "FXComp", "kParamWet", "compressor_mix" },
+        // The per-band ratio knobs.  Serum's multiband compressor has an above
+        // and a below ratio per band; Vital calls them upper and lower.  These
+        // only became routable once the twelve band controls stopped being
+        // createBaseControl - see the retired-table note further down.
+        { "FXComp", "kParamRatio0", "compressor_low_upper_ratio" },
+        { "FXComp", "kParamRatio1", "compressor_band_upper_ratio" },
+        { "FXComp", "kParamRatio2", "compressor_high_upper_ratio" },
+        { "FXComp", "kParamRatioBelow0", "compressor_low_lower_ratio" },
+        { "FXComp", "kParamRatioBelow1", "compressor_band_lower_ratio" },
+        { "FXComp", "kParamRatioBelow2", "compressor_high_lower_ratio" },
         // Convolve has no module of its own in Vital: the converter renders it
         // with the algorithmic reverb, so its knobs land on the reverb's.
         { "FXConv", "kParamDecay", "reverb_decay_time" },
@@ -2670,7 +2680,10 @@ namespace serum_tables
     // equivalent", which reads as if Vital had no makeup at all.
     //
     // The prerequisite is that every branch is a modulation destination, which
-    // is why Thresh and Ratio are not in this list any more - see kS2StaticOnly.
+    // is what the 2026-10 engine patch established: the twelve band ratios and
+    // thresholds are createMonoModControl now, so a fan-out onto them survives
+    // the load.  Before that patch this list could only hold makeup, because a
+    // routing to any of the others came back with a blank destination.
     struct S2FanOut
     {
         const char* moduleType;
@@ -2686,8 +2699,26 @@ namespace serum_tables
     inline const char* const kFanCompMakeup[] = {
         "compressor_low_gain", "compressor_band_gain", "compressor_high_gain", nullptr
     };
+    // Thresh, Ratio and RatioBelow are single knobs in single-band mode and the
+    // shared base for the per-band knobs in multiband mode; compressor() writes
+    // all three bands from them either way, so all three move together.
+    inline const char* const kFanCompUpperThreshold[] = {
+        "compressor_low_upper_threshold", "compressor_band_upper_threshold",
+        "compressor_high_upper_threshold", nullptr
+    };
+    inline const char* const kFanCompUpperRatio[] = {
+        "compressor_low_upper_ratio", "compressor_band_upper_ratio",
+        "compressor_high_upper_ratio", nullptr
+    };
+    inline const char* const kFanCompLowerRatio[] = {
+        "compressor_low_lower_ratio", "compressor_band_lower_ratio",
+        "compressor_high_lower_ratio", nullptr
+    };
     inline const S2FanOut kS2FanOuts[] = {
         { "FXComp", "kParamMakeup", kFanCompMakeup, "a linear gain into Vital's per-band dB trim" },
+        { "FXComp", "kParamThresh", kFanCompUpperThreshold, "one knob driving all three band thresholds" },
+        { "FXComp", "kParamRatio", kFanCompUpperRatio, "one knob driving all three band ratios" },
+        { "FXComp", "kParamRatioBelow", kFanCompLowerRatio, "one knob driving all three lower ratios" },
     };
     inline const S2FanOut* s2FanOutEntry(const char* moduleType, const char* paramName)
     {
@@ -2704,43 +2735,25 @@ namespace serum_tables
         return e == nullptr ? nullptr : e->why;
     }
 
-    // Knobs that exist on both sides but that a modulation cannot reach.
+    // Retired: kS2StaticOnly.
     //
-    // Vital builds its compressor's band ratios, band thresholds and the
-    // enabled-band mask with createBaseControl (D:/vital
-    // src/synthesis/modules/compressor_module.cpp:41-63); only mix, attack,
-    // release and the three per-band gains are createMonoModControl.  A routing
-    // aimed at one of the others is not refused at import - it is dropped while
-    // the preset loads, and what it leaves behind is an amount with a blank
-    // source and destination.  Measured on the built binary rather than assumed:
-    // BA - INST Palm Mute Pluck's 100 % kParamRatioBelow2 becomes modulation_5
-    // amount 0.5 with both names blanked, while FX - Creepy CB Radio Chatter's
-    // kParamGain2 lands on compressor_high_gain as -0.2489 and stays.
+    // Until 2026-10 this table listed the nine FXComp knobs (kParamRatio,
+    // kParamRatio0-2, kParamRatioBelow, kParamRatioBelow0-2, kParamThresh)
+    // whose modulations had nowhere to go, because Vital built the band ratios
+    // and thresholds with createBaseControl.  A routing aimed at one of them
+    // was not refused at import - it was dropped while the preset loaded, and
+    // what it left behind was an amount with a blank source and destination.
+    // Measured on the built binary rather than assumed: BA - INST Palm Mute
+    // Pluck's 100 % kParamRatioBelow2 became modulation_5 amount 0.5 with both
+    // names blanked, while FX - Creepy CB Radio Chatter's kParamGain2 landed on
+    // compressor_high_gain as -0.2489 and stayed.
     //
-    // So this is not "no equivalent" and not "no fan-out yet": the parameters
-    // are there, the modulation path is not.  Saying which one it is keeps the
-    // report honest and stops the next person from re-deriving it.
-    struct S2StaticOnly { const char* moduleType; const char* paramName; const char* why; };
-    inline const S2StaticOnly kS2StaticOnly[] = {
-        { "FXComp", "kParamRatio",       "band ratios are static controls in Vital, not modulation destinations" },
-        { "FXComp", "kParamRatio0",      "band ratios are static controls in Vital, not modulation destinations" },
-        { "FXComp", "kParamRatio1",      "band ratios are static controls in Vital, not modulation destinations" },
-        { "FXComp", "kParamRatio2",      "band ratios are static controls in Vital, not modulation destinations" },
-        { "FXComp", "kParamRatioBelow",  "band ratios are static controls in Vital, not modulation destinations" },
-        { "FXComp", "kParamRatioBelow0", "band ratios are static controls in Vital, not modulation destinations" },
-        { "FXComp", "kParamRatioBelow1", "band ratios are static controls in Vital, not modulation destinations" },
-        { "FXComp", "kParamRatioBelow2", "band ratios are static controls in Vital, not modulation destinations" },
-        { "FXComp", "kParamThresh",      "band thresholds are static controls in Vital, not modulation destinations" },
-    };
-    inline const char* s2StaticOnly(const char* moduleType, const char* paramName)
-    {
-        if (moduleType == nullptr || paramName == nullptr) return nullptr;
-        for (const auto& e : kS2StaticOnly)
-            if (std::strcmp(e.moduleType, moduleType) == 0
-                && std::strcmp(e.paramName, paramName) == 0)
-                return e.why;
-        return nullptr;
-    }
+    // D:/vital/src/synthesis/modules/compressor_module.cpp now creates all
+    // twelve of them as createMonoModControl, so the whole list resolved into
+    // ordinary mappings: the six per-band knobs got direct rows further up, and
+    // the three single knobs got fan-outs (kS2FanOuts).  Nothing is left to
+    // report here, which is why the table is gone instead of emptied - an empty
+    // table reads like an oversight, a comment reads like a decision.
 
     // per-destination amount rescale (Serum 2 counts pitch in semitones)
     //
@@ -2782,6 +2795,15 @@ namespace serum_tables
         // reads ~2 dB high at the top of the range, which is the direction that
         // keeps a pumping modulation audible.
         { "FXComp", "kParamMakeup", 0.5f },
+        // RatioBelow is unipolar 0..100 on the Serum side and the converter
+        // writes clamp01(below / 100), which spans half of Vital's
+        // compressor_*_lower_ratio range of -1..1 - the same case as flanger
+        // feedback above, so the same 0.5.  The upper ratios need no row:
+        // compressor_*_upper_ratio is 0..1, one full travel either side.
+        { "FXComp", "kParamRatioBelow", 0.5f },
+        { "FXComp", "kParamRatioBelow0", 0.5f },
+        { "FXComp", "kParamRatioBelow1", 0.5f },
+        { "FXComp", "kParamRatioBelow2", 0.5f },
         { "Oscillator", "kParamCoarsePit", 1.3333333333333333f },
         { "Oscillator", "kParamOctave", 1.0f },
         { "Oscillator", "kParamPitch", 0.25f },

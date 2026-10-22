@@ -632,12 +632,8 @@ namespace serum2
                 const char* tmpl = serum_tables::s2DestVital(moduleType.c_str(), paramName.c_str());
                 if (tmpl == nullptr)
                 {
-                    if (const char* why = serum_tables::s2StaticOnly(moduleType.c_str(), paramName.c_str()))
-                        c.note("unsupported: modulation destination " + moduleType + "." + paramName +
-                               " has no modulation path: " + why);
-                    else
-                        c.note("unsupported: modulation destination " + moduleType + "." + paramName +
-                               " has no Vital equivalent");
+                    c.note("unsupported: modulation destination " + moduleType + "." + paramName +
+                           " has no Vital equivalent");
                     continue;
                 }
 
