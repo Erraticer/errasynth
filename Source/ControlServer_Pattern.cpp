@@ -66,17 +66,6 @@ namespace
         return b;
     }
 
-    // Run `fn` on the message thread and wait for it. Copied, not referenced,
-    // so a timeout leaves nothing dangling: the queued callable owns its own
-    // copy of the work.
-    template <typename Fn>
-    bool onMessageThread (Fn fn, int timeoutMs = 15000)
-    {
-        juce::WaitableEvent done;
-        juce::MessageManager::callAsync ([fn, &done]() mutable { fn(); done.signal(); });
-        return done.wait (timeoutMs);
-    }
-
     // Build a pattern from the request without touching the processor - it is a
     // pure value until the marshalled assign below, which is what lets all the
     // clamping happen here rather than inside a message-thread lambda.

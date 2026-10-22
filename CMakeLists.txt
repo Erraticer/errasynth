@@ -100,6 +100,10 @@ target_sources(ErraSynth PRIVATE
     Source/ControlServer_Library.cpp
     Source/ControlServer_Generate.cpp
     Source/ControlServer_Note.cpp
+    # drives the MATCH page: load a recording, press its button, read back what
+    # the page says. The only family that needs an editor window, because the
+    # page is the editor's - see the banner in ControlServer_Match.cpp.
+    Source/ControlServer_Match.cpp
     # the piano roll's note pattern over the port: get / set / clear / load /
     # export. Its own translation unit like the rest, and the only family that
     # marshals every write to the message thread - the pattern is the editor's

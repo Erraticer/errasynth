@@ -1143,6 +1143,17 @@ void ErraSynthAudioProcessor::attachUserModuleChain()
     if (userChain == nullptr)
         userChain = std::make_unique<errasynth::WasmModuleChain>();
 
+    //  ERRA_NO_USER_RACK=1: leave the rack a wire for this run.  The rack sits
+    //  on the whole output, so a project that carries user modules makes every
+    //  render a measurement of those modules rather than of the synth.  This
+    //  switches that off without touching the saved project or the module files,
+    //  which is what makes it usable as a control in an A/B run.
+    if (std::getenv ("ERRA_NO_USER_RACK"))
+    {
+        rack->setChain (nullptr);
+        return;
+    }
+
     rack->setChain (userChain.get());
 }
 
@@ -3031,6 +3042,35 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
     // of the old table" spins - there is nothing to let go of.
     const bool wasSuspended = isSuspended();
     suspendProcessing (true);
+
+    //  A measurement of the synth has to be a measurement of the synth.  The
+    //  user module rack sits on the whole output, so a project that carries
+    //  modules makes every number below a number about those modules: two
+    //  persistent ones (ColorMotion, saturator) turned a flat wavetable into a
+    //  -29 dB tilt at the eighth harmonic, and that tilt was chased through the
+    //  match path twice before it was attributed to something outside it.
+    //
+    //  Bypassed here and nowhere else: playing the patch back still goes through
+    //  the chain, which is what a render should do.  Only the diagnostic looks
+    //  past it, and the MATCH page says so.
+    struct RackBypass
+    {
+        explicit RackBypass (vital::UserModuleRack* r) : rack (r)
+        {
+            if (rack != nullptr)
+                rack->setBypassed (true);
+        }
+
+        ~RackBypass()
+        {
+            if (rack != nullptr)
+                rack->setBypassed (false);
+        }
+
+        vital::UserModuleRack* rack;
+    };
+
+    const RackBypass rackBypass (vital::findUserModuleRack (vital->getEngine()));
 
     juce::String result;
     {

@@ -542,6 +542,39 @@
    };
  
    const ValueDetails ValueDetailsLookup::env_parameter_list[] = {
+--- a/src/common/wavetable/pitch_detector.cpp
++++ b/src/common/wavetable/pitch_detector.cpp
+@@ -71,7 +71,29 @@
+ }
+ 
+ float PitchDetector::findYinPeriod(int max_period) {
+-  constexpr float kMinLength = 300.0f;
++  //  32, not 300.
++  //
++  //  At 300 samples the loop's shortest candidate was 147 Hz at 44100 - below
++  //  the fundamental of any melodic sample - so every period it *could* reach
++  //  was a multiple of the real one and the result was always flat. Measured
++  //  on a 220 Hz sawtooth: period 400.90 was chosen against a true 200.45,
++  //  exactly 2x, and the wavetable came out an octave low. Anything from
++  //  violin G string up had the same failure, including the 220/440/640 Hz
++  //  tones used for speaker measurement.
++  //
++  //  At 32 the ceiling is 1378 Hz at 44100 and 1500 Hz at 48000, and the
++  //  measured coverage is 200 / 300 / 440 / 640 / 800 / 1000 Hz correct on
++  //  both sawtooth and sine (worst case 1004.56 at 1000, 0.46%), where before
++  //  only 55 and 110 Hz were right.
++  //
++  //  It cannot go much lower, and the limit is in getPeriodError(), not here:
++  //  that function divides kNumPoints by the number of whole waves that fit,
++  //  so a short period buys few samples per wave - 10 per wave at 32 - and the
++  //  minimum drifts. A 1200 Hz sawtooth still locks to its fourth subharmonic
++  //  at this setting while a 1200 Hz sine is fine. That is the difference
++  //  method's own resolution limit; ErraSynth's sample analyser does not share
++  //  it because it correlates by FFT and keeps its resolution at any lag.
++  constexpr float kMinLength = 32.0f;
+ 
+   float max_length = std::min<float>(size_ / 2.0f, max_period);
+ 
 --- a/src/interface/editor_components/equalizer_response.cpp
 +++ b/src/interface/editor_components/equalizer_response.cpp
 @@ -162,7 +162,7 @@
@@ -4074,7 +4107,7 @@
      addSubmodule(producers_);
 --- /dev/null
 +++ b/src/synthesis/modules/user_module_rack.cpp
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,335 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -4281,6 +4314,14 @@
 +      return;
 +    }
 +
++    // Diagnostic bypass: see setBypassed() in the header.  Ahead of the chain
++    // test so it covers a project that does carry modules -- that is the only
++    // case it exists for.
++    if (bypassed_.load(std::memory_order_acquire)) {
++      utils::copyBuffer(audio_out, audio_in, num_samples);
++      return;
++    }
++
 +    if (num_samples > stride_.load(std::memory_order_acquire)) {
 +      // Only reachable if something upstream bypassed setOversampleAmount.  Copy
 +      // through rather than write past the planar buffers.
@@ -4404,7 +4445,7 @@
 +} // namespace vital
 --- /dev/null
 +++ b/src/synthesis/modules/user_module_rack.h
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,266 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -4569,6 +4610,24 @@
 +      }
 +      UserModuleChain* chain() const { return chain_.load(std::memory_order_acquire); }
 +
++      // Diagnostic bypass (ErraSynth).  A measurement of the synth has to be a
++      // measurement of the synth, and this rack sits on the whole output: with
++      // modules loaded, every number MATCH reports is a number about those
++      // modules.  That is not hypothetical -- two persistent modules turned a
++      // flat wavetable into a -29 dB tilt at the eighth harmonic and took two
++      // rounds of investigation to attribute to something outside the match
++      // path entirely.
++      //
++      // A flag rather than setChain(nullptr) and restore, for two reasons: the
++      // restore re-prepares every module (an instantiation each, plus it throws
++      // away filter and delay state), and detaching a chain this rack does not
++      // own is a lifetime hazard the diagnostic has no business taking.  This
++      // costs one acquire load per block and leaves the modules untouched.
++      //
++      // Message thread for diagnostics; the audio thread only reads it.
++      void setBypassed(bool bypassed) { bypassed_.store(bypassed, std::memory_order_release); }
++      bool isBypassed() const { return bypassed_.load(std::memory_order_acquire); }
++
 +      void process(int num_samples) override;
 +      void processWithInput(const poly_float* audio_in, int num_samples) override;
 +      void setOversampleAmount(int oversampling) override;
@@ -4594,6 +4653,10 @@
 +      // message thread in setChain(), hence atomic on both.
 +      std::atomic<UserModuleChain*> chain_;
 +      std::atomic<int> stride_;
++
++      // See setBypassed().  Written by whichever thread runs a diagnostic, read
++      // by the audio thread every block, hence atomic on both.
++      std::atomic<bool> bypassed_{ false };
 +
 +      // One per slot, in the same (position, parameter) order the names use:
 +      // entry [m][p] drives user_mod_<m+1>_param_<p+1> and chain position m.

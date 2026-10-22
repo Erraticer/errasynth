@@ -925,6 +925,15 @@ public:
     // wants to drive it without going through a popup menu.
     void setUiScale (float s);
 
+    // The MATCH page, for the control port. A page whose whole content arrives
+    // through a gesture is a page nothing can verify by clicking: a synthetic
+    // click that misses looks exactly like a feature that does not work. This is
+    // the same reason the page's own setSource/setAnalysis seam exists - they
+    // were written to be driven, and this is the door they were missing.
+    //
+    // Null when the editor has not built its pages yet; every caller checks.
+    osui::MatchPage* matchPage() const { return matchPage_; }
+
     // dropping a preset anywhere on the window loads it
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void fileDragEnter (const juce::StringArray& files, int x, int y) override;

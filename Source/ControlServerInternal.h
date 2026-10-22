@@ -67,4 +67,22 @@ namespace errasynth_control
     // An import records what it had to approximate as strings; several replies
     // (import, analyze, library's preset_read) want them as a JSON array.
     Json stringArrayJson (const std::vector<juce::String>& v);
+
+    // Run `fn` on the message thread and wait for it. Copied, not referenced,
+    // so a timeout leaves nothing dangling: the queued callable owns its own
+    // copy of the work.
+    //
+    // The service loop runs on its own thread and every editor component lives
+    // on the message thread, so anything that touches a page - reading its
+    // labels, pressing its buttons - has to be marshalled through here. It
+    // started life in ControlServer_Pattern.cpp and moved here when `match`
+    // needed the same thing; one copy, because two would eventually disagree
+    // about what a timeout means.
+    template <typename Fn>
+    bool onMessageThread (Fn fn, int timeoutMs = 15000)
+    {
+        juce::WaitableEvent done;
+        juce::MessageManager::callAsync ([fn, &done]() mutable { fn(); done.signal(); });
+        return done.wait (timeoutMs);
+    }
 }
