@@ -222,6 +222,21 @@ namespace osui
         return {};
     }
 
+    // The slot a short name addresses, or -1. One author for the lookup, so the
+    // designer's grid, the launch flag (ERRA_SYNTH_SKIN_EDIT) and the control
+    // port cannot end up with three spellings of "which slot is 'osc2'".
+    //
+    // Returns the *table index*, which is the same number as the item's `slot`
+    // field by construction (see the note above), so a caller can write
+    // ostheme::table()[index] with what it gets back.
+    inline int skinSlotIndex (const juce::String& name)
+    {
+        for (const auto& item : skinSlotItems())
+            if (item.name == name)
+                return item.slot;
+        return -1;
+    }
+
     //  Which region a component belongs to, by walking up until a `tagSection`
     //  is found. This is the only correct answer for a component that is not a
     //  region root itself - a plot on the OSC page carries `plots`, not `osc`,

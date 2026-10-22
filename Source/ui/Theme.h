@@ -1127,7 +1127,20 @@ namespace ostheme
     //  hand-editor could have written (docs/SKIN_ECOSYSTEM.md D6). There is no
     //  designer-only field, and nothing here knows that a designer exists.
     // ------------------------------------------------------------------------
-    inline juce::String hexOf (juce::Colour c) { return c.toDisplayString (true); }
+    // The file's own spelling: "#aarrggbb", hash included, lower case.
+    //
+    // Spelled out rather than taken from Colour::toDisplayString, which this JUCE
+    // build answers as "FFE0E6EF" - no hash, upper case. Both load, because
+    // normaliseHex strips a hash and pads a six-digit value to eight, so the
+    // round trip was never broken. What was broken is the one thing this format
+    // is most careful about: a file the designer saved and the shipped example in
+    // resources/skins/ looked different for no reason a reader could act on.
+    // Same number, one spelling, and it is the spelling a hand-editor writes.
+    inline juce::String hexOf (juce::Colour c)
+    {
+        return "#" + juce::String::toHexString ((juce::int64) c.getARGB())
+                         .paddedLeft ('0', 8).toLowerCase();
+    }
 
     // A fresh object as a var. `var` takes a reference (it does not adopt), so
     // the var is the owner from here on and there is no raw pointer to leak.

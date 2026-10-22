@@ -324,6 +324,23 @@ class Client:
         """
         return self.call(cmd="settings", **values)
 
+    def skin(self, action: str = "list", **rest) -> dict:
+        """The editor's 59 colour slots.
+
+        list   every slot's name, group and current colour, plus the skins this
+               build can wear
+        get    the same for names you already have
+        set    one slot; setMany writes a map with a single apply
+        reset  the stock table
+        save   write the table out as a .erratheme and wear it
+        load   wear an existing skin (the SKIN menu's pick)
+
+        Colours are '#aarrggbb', '#rrggbb', [r, g, b] or 0xAARRGGBB. Writes are
+        live and are not written to disk unless action='save' - the plugin's
+        undo button takes them back, which is why this is safe to try.
+        """
+        return self.call(cmd="skin", action=action, **rest)
+
     def import_preset(self, path: str) -> dict:
         return self.call(cmd="import", path=path)
 

@@ -112,6 +112,11 @@ target_sources(ErraSynth PRIVATE
     # plan / collect / open a diagnostics bundle over the port, through the same
     # osui::diagnostics collector the SETUP page's button uses
     Source/ControlServer_Diagnostics.cpp
+    # the editor's 59 colour slots over the port: list / get / set / setMany /
+    # reset / save / load. The only family whose writes are not engine controls -
+    # they are the skin table - so its writes go through ErraSynthEditor, which
+    # is also what keeps them on the message thread (ControlServer_Skin.cpp).
+    Source/ControlServer_Skin.cpp
     # the ErraSynth editor: every control on it is generated from the engine's
     # parameter table, so no parameter can be left without one
     Source/ui/ErraSynthEditor.cpp

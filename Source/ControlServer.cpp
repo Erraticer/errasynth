@@ -547,6 +547,9 @@ juce::String ControlServer::reply (Json b, const Json& envelope) const
 //   handleNote        note, watch
 //   handlePattern     pattern (the piano roll's notes: get / set / clear / load / export)
 //   handleDiagnostics diagnostics (plan / collect / open)
+//   handleSkin        skin (the 59 colour slots: list / get / set / setMany /
+//                     reset / save / load - the only family that writes the
+//                     editor's colour table rather than an engine control)
 //
 // A handler returns an empty string when the request is not one of its own, so
 // the order of the calls below decides who sees what. No family claims
@@ -593,6 +596,7 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     // Last of the positional families, and the only one that takes no client
     // state: it neither pushes watch events nor depends on who is asking.
     if (auto r = handleDiagnostics (request, envelope); r.isNotEmpty()) return r;
+    if (auto r = handleSkin        (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleNote       (request, client, envelope); r.isNotEmpty()) return r;
     // `pattern` is claimed by no other family (its cmd is not one of theirs), so
     // its position is free; it sits here because that is where the piano roll

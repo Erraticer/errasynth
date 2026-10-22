@@ -113,3 +113,9 @@ vital and errasynth, never serum2, whose importer is unfinished. Serum 2's
 wavetables are a separate matter and still load. The errasynth listing
 matches *.wav too, so load only a .vitaltable or something under Wavetables/ -
 a sample is not 2048 frames.
+
+## The window
+
+The 59 editor colours are yours too: `skin_list`, `skin_set`, `skin_save`.
+`load_skill` skin first - it has the names and the contrast rule. Try a colour
+when asked, save only when they say keep it; undo takes it back.

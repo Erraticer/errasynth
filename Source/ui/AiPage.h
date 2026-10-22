@@ -4202,6 +4202,53 @@ private:
                                                      "value: themeName, flagImportGaps, "
                                                      "aiSettingsOpen, genMaxSeconds, "
                                                      "serumDir, serum2Dir, vitalDir" } } } }),
+            // ---- the skin ---------------------------------------------------
+            //
+            // Four tools over the editor's colour table. The table is the one part
+            // of this instrument a user can see without hearing, and until these
+            // existed "make it darker" had no answer from here at all: the theme
+            // name was reachable through `settings`, which swaps a whole skin, and
+            // the slots themselves were reachable only by a hand editing a
+            // .erratheme and restarting.
+            //
+            // They are tools rather than one generic "skin" passthrough for the
+            // same reason every other family is: a model that has to remember the
+            // wire spelling of seven actions will use four of them.
+            tool ("skin_list", "List every colour slot the editor paints with - its "
+                               "short name, which group it belongs to, and the colour it "
+                               "holds now - plus the skins this build can wear. Read "
+                               "this before setting a colour: those names are the whole "
+                               "vocabulary, and one you invent is refused by name.",
+                  Json::object()),
+            tool ("skin_set", "Set one or more colour slots and apply them at once. Give "
+                              "`values` as a map of slot name to colour, where a colour is "
+                              "'#aarrggbb', '#rrggbb', or [r, g, b] with 0..255 channels. "
+                              "The change is live and is NOT written to disk - the undo "
+                              "button takes it back - so use this to show the user a "
+                              "direction, and skin_save only once they want to keep it. "
+                              "Read the slot names from skin_list rather than guessing: "
+                              "pageBg is the page behind everything, bodyText is what the "
+                              "labels are drawn in, widgetBg is the surface controls sit "
+                              "on.",
+                  Json { { "values", { { "type", "object" },
+                                       { "description", "slot name -> colour, e.g. "
+                                                        "{\"pageBg\": \"#ff101014\"}" } } } },
+                  Json { "values" }),
+            tool ("skin_save", "Write the colours as they are now to disk as a skin and "
+                               "wear it - the name becomes the one in the SKIN menu and "
+                               "the one the next launch opens with. Call it after the user "
+                               "has seen the result and said to keep it: a skin saved "
+                               "without their agreement is a file they find in their menu "
+                               "later with no memory of asking for it.",
+                  Json { { "name", pStr ("the name the SKIN menu will list") },
+                         { "author", pStr ("optional") },
+                         { "description", pStr ("optional, one line") } },
+                  Json { "name" }),
+            tool ("skin_load", "Wear an existing skin by name; the names come from "
+                               "skin_list's skins. This is the SKIN menu's pick, so it "
+                               "also becomes the skin the next launch wears.",
+                  Json { { "name", pStr ("a name from skin_list") } },
+                  Json { "name" }),
             tool ("library_list", "List folders and files in one of the user's preset "
                                   "libraries (serum | serum2 | vital | errasynth). "
                                   "Explore here before loading anything.",
@@ -4289,6 +4336,7 @@ private:
         std::size_t controls = 0;   // counts of what this step will write back,
         std::size_t links = 0;      // as measured when the turn ended
         std::size_t patterns = 0;   // 0 or 1: the notes go back whole or not at all
+        std::size_t colours = 0;    // skin slots: these do go back one at a time
         bool partial = false;       // the turn also left something no control names
     };
 
@@ -4312,6 +4360,16 @@ private:
             const Json pattern = Json::parse (
                 server_.dispatchLocal ("{\"cmd\":\"pattern\",\"action\":\"get\"}").toStdString());
             osai::attachPattern (out, pattern);
+
+            // And the colours. Read on every step rather than only when the turn
+            // named a skin tool: the snapshot is taken *before* the first tool
+            // that mutates, so what the turn will go on to do is not known yet.
+            // It costs one local dispatch - no socket, no model - and it is what
+            // makes "undo" true for a colour the model changed as its fourth
+            // call after three parameter writes.
+            const Json skin = Json::parse (
+                server_.dispatchLocal ("{\"cmd\":\"skin\",\"action\":\"get\"}").toStdString());
+            osai::attachSkin (out, skin);
         }
         catch (const std::exception&)
         {
@@ -4352,13 +4410,14 @@ private:
         const std::size_t controls = plan.controls;
         const std::size_t links = plan.links;
         const std::size_t patterns = plan.patterns;
-        if (osai::undoCounts (controls, links, patterns).empty())
+        const std::size_t colours = plan.colours;
+        if (osai::undoCounts (controls, links, patterns, colours).empty())
             return;             // the turn changed nothing worth a button
 
         {
             const juce::ScopedLock sl (undoLock_);
             undoStack_.push_back ({ std::move (pending_), controls, links, patterns,
-                                    pendingPartial_ });
+                                    colours, pendingPartial_ });
             while ((int) undoStack_.size() > kMaxUndoSteps)
                 undoStack_.erase (undoStack_.begin());
         }
@@ -4380,7 +4439,8 @@ private:
             if (! undoStack_.empty())
             {
                 const UndoStep& top = undoStack_.back();
-                label = osai::undoLabel (top.controls, top.links, top.partial, top.patterns);
+                label = osai::undoLabel (top.controls, top.links, top.partial,
+                                         top.patterns, top.colours);
             }
         }
 
@@ -4406,6 +4466,7 @@ private:
         const std::size_t controls = undoStack_.back().controls;
         const std::size_t links = undoStack_.back().links;
         const std::size_t patterns = undoStack_.back().patterns;
+        const std::size_t colours = undoStack_.back().colours;
         const bool partial = undoStack_.back().partial;
 
         osai::UndoSnapshot now;
@@ -4445,7 +4506,7 @@ private:
 
         if (refused == 0)
             push (AiLog::Kind::note,
-                  "undone: " + juce::String (osai::undoCounts (controls, links, patterns)));
+                  "undone: " + juce::String (osai::undoCounts (controls, links, patterns, colours)));
         else
             push (AiLog::Kind::error,
                   "undo: the engine refused " + juce::String (refused) + " of "
@@ -4764,6 +4825,16 @@ private:
             return juce::String (result["applied"].get<int>()) + " applied";
         if (hasKey (result, "reset"))
             return juce::String (result["reset"].get<int>()) + " reset";
+        // The skin's own three answers. Order matters: a `skin set` reply carries
+        // both `applied` and `skin`, and the count above is the more useful half
+        // of it - "wearing Classic" would hide how many colours moved.
+        if (hasKey (result, "slots") && result["slots"].is_array())
+            return juce::String ((int) result["slots"].size()) + " colours, wearing "
+                 + juce::String (result.value ("skin", std::string()));
+        if (hasKey (result, "file") && hasKey (result, "name"))
+            return "saved " + juce::String (result.value ("name", std::string()));
+        if (hasKey (result, "skin"))
+            return "wearing " + juce::String (result.value ("skin", std::string()));
         // The name lists have no single value to print and the list *is* what
         // was asked for, so the card counts them rather than saying "ok".
         if (hasKey (result, "sources") && result["sources"].is_array())
@@ -5112,6 +5183,38 @@ private:
                 for (const char* key : writable)
                     if (args["set"].count (key) != 0)
                         req[key] = args["set"][key];
+            }
+        }
+        else if (name == "skin_list" || name == "skin_set"
+                 || name == "skin_save" || name == "skin_load")
+        {
+            // One branch for the four, because they are one command family and
+            // differ only in which fields they carry - the server decides what a
+            // missing field means. `values` is handed over untouched: it is the
+            // map the model built, and re-keying it here would be a second
+            // spelling of the slot names that the server's lookup never sees.
+            if (name == "skin_list")
+            {
+                req = { { "cmd", "skin" }, { "action", "list" } };
+            }
+            else if (name == "skin_set")
+            {
+                req = { { "cmd", "skin" }, { "action", "setMany" },
+                        { "values", args["values"] } };
+            }
+            else if (name == "skin_save")
+            {
+                req = { { "cmd", "skin" }, { "action", "save" },
+                        { "name", osai::requireStringArg (args, "name", "skin_save") } };
+                if (opt ("author"))
+                    req["author"] = osai::requireStringArg (args, "author", "skin_save");
+                if (opt ("description"))
+                    req["description"] = osai::requireStringArg (args, "description", "skin_save");
+            }
+            else
+            {
+                req = { { "cmd", "skin" }, { "action", "load" },
+                        { "name", osai::requireStringArg (args, "name", "skin_load") } };
             }
         }
         else if (name == "library_list")

@@ -224,6 +224,34 @@ def tool_editor_settings(args: dict) -> str:
     return _as_text(get_client().settings(**values))
 
 
+def tool_list_skin_colours(args: dict) -> str:
+    # No arguments on purpose. A caller that has to name a prefix before it can
+    # find out what the names are is a caller that will guess one.
+    return _as_text(get_client().skin("list"))
+
+
+def tool_set_skin_colours(args: dict) -> str:
+    values = _require(args, "values")
+    if not isinstance(values, dict) or not values:
+        raise ValueError("values must be a non-empty object of slot name -> colour")
+
+    client = get_client()
+    result = client.skin("setMany", values=values)
+
+    # Saving is the second verb rather than a second tool: "apply these and keep
+    # them" is one intention, and splitting it would let a model do the first
+    # half and forget the second.
+    if args.get("save"):
+        result = dict(result)
+        result["saved"] = client.skin("save", name=args["save"],
+                                      description=args.get("description", ""))
+    return _as_text(result)
+
+
+def tool_load_skin(args: dict) -> str:
+    return _as_text(get_client().skin("load", name=_require(args, "name")))
+
+
 def tool_play_note(args: dict) -> str:
     client = get_client()
     note = int(_require(args, "note"))
@@ -582,6 +610,55 @@ TOOLS = [
             "additionalProperties": False,
         },
         "handler": tool_editor_settings,
+    },
+    {
+        "name": "list_skin_colours",
+        "description": "List the editor's 59 colour slots: the short name of each, its group "
+                       "(palette / editor / accents), and the colour it holds now - plus the "
+                       "skins this build can wear and the folder they live in. Read this "
+                       "before setting a colour: those names are the whole vocabulary, and "
+                       "one you invent comes back refused by name. pageBg is the page behind "
+                       "everything, bodyText is what labels are drawn in, widgetBg is the "
+                       "surface controls sit on; the accent pairs (osc/osc2, reverb/reverb2) "
+                       "are the module colour and the far stop of its gradient.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "handler": tool_list_skin_colours,
+    },
+    {
+        "name": "set_skin_colours",
+        "description": "Set one or more colour slots and apply them live. Colours are "
+                       "'#aarrggbb', '#rrggbb' or [r, g, b] with 0..255 channels. The change "
+                       "is NOT written to disk unless you pass `save` - the plugin's undo "
+                       "button takes a live change back, so this is the safe way to show a "
+                       "user a direction before they commit to it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "values": {"type": "object",
+                           "description": "slot name -> colour, e.g. {\"pageBg\": \"#ff101014\"}"},
+                "save": {"type": "string",
+                         "description": "also write the result as a skin with this name; it "
+                                        "becomes the skin the next launch opens with"},
+                "description": {"type": "string",
+                                "description": "one line stored beside the saved skin"},
+            },
+            "required": ["values"],
+            "additionalProperties": False,
+        },
+        "handler": tool_set_skin_colours,
+    },
+    {
+        "name": "load_skin",
+        "description": "Wear an existing skin by name (the names come from list_skin_colours). "
+                       "This is the SKIN menu's pick, so it also becomes the skin the next "
+                       "launch opens with.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "description": "a name from list_skin_colours"}},
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        "handler": tool_load_skin,
     },
     {
         "name": "play_note",

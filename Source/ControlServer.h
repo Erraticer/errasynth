@@ -114,6 +114,12 @@ private:
     // list the user would have seen.
     juce::String handleDiagnostics (const nlohmann::json& request, const nlohmann::json& envelope);
 
+    // The skin: list / get / set / setMany / reset / save / load. The one family
+    // whose writes are not engine controls - they are the editor's colour table,
+    // which is why nothing here goes through writeControl and why every write is
+    // marshalled to the message thread. See ControlServer_Skin.cpp.
+    juce::String handleSkin (const nlohmann::json& request, const nlohmann::json& envelope);
+
     void send (Client& client, const juce::String& line);
     void closeClient (Client& client);
 
