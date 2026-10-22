@@ -5794,7 +5794,20 @@ void ErraSynthEditor::applySkinChange()
     for (int i = 0; i < tabs_.getNumTabs(); ++i)
         tabs_.setTabBackgroundColour (i, juce::Colour (osui::kPageBg));
 
-    const int reached = ostheme::refreshSkinTree (body_);
+    //  The walk starts at the editor, not at `body_`.
+    //
+    //  `body_` is where every *page* lives, and for a long time that was taken
+    //  to mean it was where every widget lives. It is not: the keyboard, the AI
+    //  panel and the tab strip are siblings of `body_`, not children of it, so a
+    //  skin change walked past everything they own. Two things were measurably
+    //  left on the old skin - the AI composer, a TextEditor dressed with
+    //  `kCardBg`, kept 828x27 px of the previous card, and the keyboard's two
+    //  end margins kept 18 px each - and neither page is reachable from a click
+    //  in the designer either, because a component that was never re-coloured is
+    //  a component whose slot record was never read. Starting at the editor
+    //  costs one extra hop and closes the class: the walk now covers everything
+    //  this window draws.
+    const int reached = ostheme::refreshSkinTree (*this);
 
     // Three repaints, and each has a measured reason to be here.
     //

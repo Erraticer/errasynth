@@ -1166,12 +1166,38 @@ namespace osui
             p.image = juce::Image (juce::Image::ARGB,
                                    juce::roundToInt ((float) iw * p.px),
                                    juce::roundToInt ((float) ih * p.px), true);
+
+            //  Lend the page this designer's LookAndFeel for the duration of the
+            //  offscreen pass, then give it back.
+            //
+            //  Measured, and it is the reason half of "this little thing will
+            //  not change" was unfixable: the offscreen paint did not resolve
+            //  the same LookAndFeel the on-screen one does. Every TextButton,
+            //  ComboBox and ScrollBar inside a page came back drawn by V4's own
+            //  dark scheme - LOAD .WASM and REFRESH as dark grey, the module
+            //  picker as a dark field - while the same controls in the live
+            //  window were the skin's widgetBg. So the picture the designer
+            //  showed was a picture of a window that does not exist, and aiming
+            //  at a control in it landed on whatever the page inherits, which
+            //  is `pageBg`. Proof: the same build, one launch with the designer
+            //  and one without, at the same tab.
+            //
+            //  Restoring by value rather than unconditionally clearing: a page
+            //  could own one, and `setLookAndFeel (nullptr)` would then delete
+            //  a decision that was not ours.
+            auto& lafBefore = p.comp->getLookAndFeel();
+            auto* lafBeforePtr = &lafBefore;
+            p.comp->setLookAndFeel (&getLookAndFeel());
+
             {
                 juce::Graphics ig (p.image);
                 ig.addTransform (juce::AffineTransform::scale (p.px));
                 ig.fillAll ((juce::Colour) osui::kPageBg);
                 p.comp->paintEntireComponent (ig, true);
             }
+
+            p.comp->setLookAndFeel (lafBeforePtr == &juce::LookAndFeel::getDefaultLookAndFeel()
+                                        ? nullptr : lafBeforePtr);
 
             if (p.comp->getBounds() != wasBounds)
                 p.comp->setBounds (wasBounds);
