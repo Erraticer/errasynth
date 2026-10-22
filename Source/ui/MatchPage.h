@@ -1015,6 +1015,20 @@ namespace osui
                 bandsTitle << juce::String (worstBandDb_, 1) << " dB @ B"
                            << juce::String (worstBandIndex_ + 1);
 
+            //  Say it out loud when there was something to leave out.  The
+            //  measurement runs with the user module rack bypassed (see
+            //  analyseLoadedPreset): that is the only way the numbers describe
+            //  the synth instead of the user's FX, but it also means the bands
+            //  on this page are not the bands a user hears playing the same
+            //  patch.  A page that keeps quiet about that gets argued with.
+            //  Shown before BUILD as well as after - the warning is worth more
+            //  arriving before the number than after it.
+            if (const auto* chain = proc_.getUserModuleChain())
+                if (const int modules = chain->activeModuleCount(); modules > 0)
+                    bandsTitle << juce::String::fromUTF8 ("  \xc2\xb7  ")
+                               << juce::String (modules) << " USER MODULE"
+                               << (modules == 1 ? "" : "S") << " BYPASSED";
+
             paintCard (g, bandsR_, bandsTitle, inner);
             paintBands (g, inner);
 
