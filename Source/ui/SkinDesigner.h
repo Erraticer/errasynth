@@ -119,6 +119,11 @@ namespace osui
         //  keys are showing too, so "first visible region" opens the designer
         //  on the toolbar.
         bool              current = false;
+        //  Photograph only the top N logical pixels. For a component that owns
+        //  more space than it draws in - the tab strip's button bar is 334 tall
+        //  and its labels 24 - cropping is the only way to get a picture of the
+        //  thing rather than a picture of the empty space below it. 0 = whole.
+        int               cropHeight = 0;
     };
 
     // ------------------------------------------------------------------------
@@ -999,6 +1004,7 @@ namespace osui
             juce::Rectangle<int> r;
             int slot = 0;
             int depth = 0;     // for "innermost wins"
+            bool inherited = false;   // true => this box has no slot of its own
         };
 
         struct Page
@@ -1013,6 +1019,8 @@ namespace osui
             juce::Rectangle<int>     drew;
             float                    scale = 1.0f;   //  logical, for hit-testing
             float                    px = 1.0f;      //  snapshot pixels per logical px
+            int                      crop = 0;       //  0 = whole; else top N logical px
+            std::uint64_t            shape = 0;      //  child tree signature
         };
 
         void buildPages()
@@ -1028,8 +1036,33 @@ namespace osui
                 p.comp = e.comp;
                 p.section = sectionOf (e.comp);
                 p.current = e.current;
+                p.crop = e.cropHeight;
                 pages_.push_back (std::move (p));
             }
+        }
+
+        //  A cheap signature of the subtree: how many children, and where each
+        //  one sits. Used to notice that a page has rearranged itself - a sub
+        //  tab was clicked, a preset was loaded, the window was resized - none
+        //  of which broadcast a change the designer could listen to, and all of
+        //  which leave the photograph showing a page that no longer exists.
+        //
+        //  Bounds and count only: including colours would make every picker
+        //  drag dirty twice, once for the colour and once for the shape, and the
+        //  picture is already rebuilt for the colour.
+        static std::uint64_t shapeOf (juce::Component& c)
+        {
+            std::uint64_t h = 1469598103934665603ull;
+            std::function<void (juce::Component&)> walk = [&] (juce::Component& n)
+            {
+                h = (h ^ (std::uint64_t) n.getNumChildComponents()) * 1099511628211ull;
+                h = (h ^ (std::uint64_t) (n.getWidth() * 131 + n.getHeight() * 17
+                                          + n.getX() * 7 + n.getY())) * 1099511628211ull;
+                for (auto* ch : n.getChildren())
+                    walk (*ch);
+            };
+            walk (c);
+            return h;
         }
 
         //  Capture one region and rebuild its hit map.
@@ -1137,6 +1170,26 @@ namespace osui
             if (! p.image.isValid())
                 return;
 
+            //  Cut to the part that is actually this region. The tab strip's
+            //  button bar is laid out 334 px tall while its labels occupy the
+            //  top 24, so photographing it whole gave a 502 px picture of which
+            //  480 was empty page - which is why TABS measured 0 hits and read
+            //  as a blank page.
+            if (p.crop > 0)
+            {
+                const int wantH = juce::roundToInt ((float) p.crop * p.px);
+                if (wantH > 0 && wantH < p.image.getHeight())
+                {
+                    juce::Image cut (juce::Image::ARGB, p.image.getWidth(), wantH, true);
+                    {
+                        juce::Graphics cg (cut);
+                        cg.setOpacity (1.0f);
+                        cg.drawImageAt (p.image, 0, 0);
+                    }
+                    p.image = cut;
+                }
+            }
+
             if (std::getenv ("ERRA_SYNTH_SKIN_DESIGNER_DUMP") != nullptr)
             {
                 juce::PNGImageFormat png;
@@ -1146,29 +1199,90 @@ namespace osui
                     png.writeImageToStream (p.image, *stream);
             }
 
-            collect (*p.comp, { 0, 0 }, 0, p.hits);
+            collect (*p.comp, { 0, 0 }, 0, p.hits, (int) ostheme::ColorId::pageBg);
+
+            if (p.crop > 0)
+                p.hits.erase (std::remove_if (p.hits.begin(), p.hits.end(),
+                                              [&] (const Hit& h) { return h.r.getY() >= p.crop; }),
+                              p.hits.end());
+
+            p.shape = shapeOf (*p.comp);
         }
 
-        void collect (juce::Component& c, juce::Point<int> origin, int depth, std::vector<Hit>& out)
+        //  Every visible child becomes a hit box, not only the ones that went
+        //  through ostheme::skinColour.
+        //
+        //  Coverage measured over the 13 regions with the old rule: ROLL 4%,
+        //  MATRIX 8%, FX 15%, PRESETS/KEYS/TABS 0%. The reason is that a lot of
+        //  what you see is drawn, not composed - the piano roll is one
+        //  component painting a grid, the keyboard paints its own keys, a
+        //  SubTabStrip paints its own labels - so there is nothing carrying an
+        //  `erraSkin.*` property at the place the mouse lands. A designer where
+        //  96% of a page silently does nothing is a designer that "cannot be
+        //  clicked", which is exactly the complaint.
+        //
+        //  So the box is inherited: a component without a slot of its own
+        //  answers with the nearest ancestor that has one, and a page's root
+        //  falls back to pageBg. The inheritance is flagged, because "this
+        //  control is the accent" and "this gap belongs to the panel behind it"
+        //  are different answers and the picking rule below prefers the former.
+        //  Slots recorded on one component, at one rectangle.
+        int pushSlots (juce::Component& c, juce::Rectangle<int> r, int depth,
+                       std::vector<Hit>& out)
         {
+            const auto& props = c.getProperties();
+            int own = -1;
+
+            for (int i = 0; i < props.size(); ++i)
+            {
+                const auto key = props.getName (i).toString();
+                if (! key.startsWith (ostheme::kSkinColourPropPrefix))
+                    continue;
+
+                const int slot = props.getValueAt (i).toString()
+                                     .upToFirstOccurrenceOf (":", false, false).getIntValue();
+                if (slot >= 0 && slot < (int) ostheme::ColorId::count)
+                {
+                    out.push_back ({ r, slot, depth, false });
+                    if (own < 0)
+                        own = slot;
+                }
+            }
+            return own;
+        }
+
+        void collect (juce::Component& c, juce::Point<int> origin, int depth,
+                      std::vector<Hit>& out, int inherited)
+        {
+            //  The region root is a control in its own right more often than it
+            //  looks: the keyboard is one component that paints every key, and
+            //  all six of its slots sit on the root. Walking only children left
+            //  KEYS 2% clickable with six unused slots one line above the walk.
+            if (depth == 0)
+            {
+                const juce::Rectangle<int> r (origin.getX(), origin.getY(),
+                                              c.getWidth(), c.getHeight());
+                const int own = pushSlots (c, r, 0, out);
+                if (own >= 0)
+                    inherited = own;
+            }
+
             for (auto* child : c.getChildren())
             {
+                if (! child->isVisible())
+                    continue;
+
                 const auto r = child->getBounds() + origin;
-                const auto& props = child->getProperties();
+                if (r.getWidth() <= 0 || r.getHeight() <= 0)
+                    continue;
 
-                for (int i = 0; i < props.size(); ++i)
-                {
-                    const auto key = props.getName (i).toString();
-                    if (! key.startsWith (ostheme::kSkinColourPropPrefix))
-                        continue;
+                const int own = pushSlots (*child, r, depth, out);
 
-                    const int slot = props.getValueAt (i).toString()
-                                         .upToFirstOccurrenceOf (":", false, false).getIntValue();
-                    if (slot >= 0 && slot < (int) ostheme::ColorId::count)
-                        out.push_back ({ r, slot, depth });
-                }
+                if (own < 0 && inherited >= 0)
+                    out.push_back ({ r, inherited, depth, true });
 
-                collect (*child, r.getTopLeft(), depth + 1, out);
+                collect (*child, r.getTopLeft(), depth + 1, out,
+                         own >= 0 ? own : inherited);
             }
         }
 
@@ -1224,12 +1338,23 @@ namespace osui
             //  as broken rather than as empty.
             picked_.clear();
             selectedRect_ = {};
+            pickedInherited_ = false;
             picked_.push_back ((int) ostheme::ColorId::pageBg);
             active_ = (int) ostheme::ColorId::pageBg;
             picker_.setCurrentColour (valueOf (active_), juce::dontSendNotification);
             resized();
             refreshSkinColours();
             repaint();
+
+            //  The rect dump has to be refreshed with the page: `drew` and
+            //  `scale` only exist after a paint, and a stale dump makes every
+            //  page look like the one that was open before it - which is how a
+            //  regression script ends up asserting the picture of OSC fourteen
+            //  times in a row and reporting success.
+            testDumps_ = 3;
+            if (! isTimerRunning())
+                startTimer (kShotDelayMs);
+
             dumpTestState();
         }
 
@@ -1238,6 +1363,7 @@ namespace osui
             allMode_ = on;
             picked_.clear();
             selectedRect_ = {};
+            pickedInherited_ = false;
             resized();
             repaint();
             dumpTestState();
@@ -1262,22 +1388,51 @@ namespace osui
             //  snapshot is taken at p.px pixels per logical pixel, and a hit
             //  test against the pixel size would accept clicks in the margin
             //  beside a scaled-down page.
+            //  A click in the band but outside the picture - the margin above and
+            //  below a short region like the keyboard, which is 76 px in a 337 px
+            //  band - used to return silently, and silence is what "cannot be
+            //  clicked" feels like. It is not the picture, so there is no control
+            //  under it; answering pageBg at least says "I heard you, this is
+            //  paper".
             if (! page.drew.contains (p))
+            {
+                picked_.assign (1, (int) ostheme::ColorId::pageBg);
+                active_ = (int) ostheme::ColorId::pageBg;
+                pickedInherited_ = false;
+                selectedRect_ = {};
+                picker_.setCurrentColour (valueOf (active_), juce::dontSendNotification);
+                refreshSkinColours();
+                resized();
+                repaint();
+                dumpTestState();
                 return;
+            }
 
             const auto pt = juce::Point<int> (juce::roundToInt ((p.getX() - page.drew.getX()) / page.scale),
                                               juce::roundToInt ((p.getY() - page.drew.getY()) / page.scale));
 
+            //  Two passes on purpose. A control that names its own colour always
+            //  wins over a gap that merely belongs to the panel behind it,
+            //  even when the gap's box is deeper - otherwise the empty strip
+            //  between two knobs would answer for the knob's neighbour. Only
+            //  when nothing own-slot contains the point does inheritance answer,
+            //  and then the innermost gap wins.
             const Hit* best = nullptr;
-            for (const auto& h : page.hits)
-                if (h.r.contains (pt))
+            for (int pass = 0; pass < 2 && best == nullptr; ++pass)
+                for (const auto& h : page.hits)
+                {
+                    if (h.inherited != (pass == 1) || ! h.r.contains (pt))
+                        continue;
+
                     if (best == nullptr || h.depth > best->depth
                         || (h.depth == best->depth && h.r.getWidth() * h.r.getHeight()
                                                       < best->r.getWidth() * best->r.getHeight()))
                         best = &h;
+                }
 
             picked_.clear();
             selectedRect_ = {};
+            pickedInherited_ = false;
 
             if (best == nullptr)
             {
@@ -1291,10 +1446,12 @@ namespace osui
             {
                 active_ = best->slot;
                 selectedRect_ = best->r;
+                pickedInherited_ = best->inherited;
 
                 const auto same = best->r;
                 for (const auto& h : page.hits)
-                    if (h.r == same && std::find (picked_.begin(), picked_.end(), h.slot) == picked_.end())
+                    if (! h.inherited && h.r == same
+                        && std::find (picked_.begin(), picked_.end(), h.slot) == picked_.end())
                         picked_.push_back (h.slot);
 
                 // the active one first, so "the thing you aimed at" is the chip
@@ -1386,7 +1543,16 @@ namespace osui
                 return "click anywhere on the picture above";
             const auto use = skinSlotUse (active_);
             const int n = countOnPage (active_);
-            juce::String s = use;
+            juce::String s;
+            if (pickedInherited_)
+                s << (active_ == (int) ostheme::ColorId::pageBg
+                          // Most plots and cards draw no floor of their own - they
+                          // show the page through a groove. Saying "page
+                          // background" flat sounds like a miss; saying this
+                          // makes it the answer.
+                          ? "this spot shows the page through  ·  "
+                          : "this spot has no colour of its own  ·  inherits ");
+            s << use;
             if (n > 0)
                 s << "  ·  " << n << (n == 1 ? " place here" : " places here");
             if (range_ != ostheme::SectionId::none)
@@ -1532,8 +1698,37 @@ namespace osui
                 }
             }
 
-            if (pendingShot_ || testDumps_ > 0)
-                startTimer (kShotDelayMs);
+            watchShape();
+
+            startTimer (pendingShot_ || testDumps_ > 0 ? kShotDelayMs : kWatchMs);
+        }
+
+        //  A page rearranges itself without broadcasting anything the designer
+        //  could listen to. Clicking the sub tab strip on OSC swaps the whole
+        //  knob row; picking a different effect on FX swaps the detail area
+        //  below the rack; loading a preset fills PRESETS; switching a module
+        //  changes MODULES. None of those go through `edited()` - they are not
+        //  skin edits - so the photograph stayed on the page that used to be
+        //  there, and the complaint was "the sub pages do not show".
+        //
+        //  Comparing the child tree is enough and needs no cooperation from the
+        //  pages: if the count or any bounds moved, the picture is stale.
+        void watchShape()
+        {
+            if (allMode_ || page_ < 0 || page_ >= (int) pages_.size() || ! isShowing())
+                return;
+
+            auto& p = pages_[(std::size_t) page_];
+            if (p.comp == nullptr)
+                return;
+
+            if (shapeOf (*p.comp) == p.shape || p.shape == 0)
+                return;
+
+            p.dirty = true;
+            shoot (p);
+            repaint (picture_);
+            dumpTestRects();
         }
 
         // --------------------------------------------------------------------
@@ -1719,6 +1914,7 @@ namespace osui
             j << "],\n";
             j << "  \"active\": " << activeSlot() << ",\n";
             j << "  \"activeName\": \"" << skinSlotName (activeSlot()) << "\",\n";
+            j << "  \"inherited\": " << (pickedInherited_ ? "true" : "false") << ",\n";
             j << "  \"activeHex\": \"" << ostheme::hexOf (valueOf (activeSlot())) << "\",\n";
             j << "  \"factoryHex\": \"" << ostheme::hexOf (ostheme::defaultTable()[(std::size_t) activeSlot()]) << "\",\n";
             j << "  \"countHere\": " << countOnPage (activeSlot()) << ",\n";
@@ -1768,7 +1964,12 @@ namespace osui
             };
 
             juce::String j;
-            j << "{\n  \"self\": " << rect (getLocalBounds()) << ",\n";
+            j << "{\n  \"page\": " << page_ << ",\n";
+            j << "  \"all\": " << (allMode_ ? "true" : "false") << ",\n";
+            j << "  \"pageName\": \""
+              << (page_ >= 0 && page_ < (int) pages_.size()
+                      ? pages_[(std::size_t) page_].name : juce::String ("-")) << "\",\n";
+            j << "  \"self\": " << rect (getLocalBounds()) << ",\n";
             j << "  \"client\": " << raw ({ 0, 0, getWidth(), getHeight() }) << ",\n";
             j << "  \"picture\": " << rect (picture_) << ",\n";
             j << "  \"dock\": " << rect (dock_) << ",\n";
@@ -1800,13 +2001,15 @@ namespace osui
                 j << "  \"drew\": " << rect (p.drew) << ",\n";
                 j << "  \"scale\": " << juce::String (p.scale, 4) << ",\n";
                 j << "  \"px\": " << juce::String (p.px, 4) << ",\n";
+                j << "  \"crop\": " << p.crop << ",\n";
                 j << "  \"dpi\": " << juce::String (ps, 4) << ",\n";
 
                 const auto& hits = p.hits;
                 j << "  \"hot\": [";
                 for (std::size_t i = 0; i < hits.size(); ++i)
                     j << (i ? "," : "") << "{\"r\":" << raw (hits[i].r)
-                      << ",\"slot\":" << hits[i].slot << ",\"d\":" << hits[i].depth << "}";
+                      << ",\"slot\":" << hits[i].slot << ",\"d\":" << hits[i].depth
+                      << ",\"i\":" << (hits[i].inherited ? 1 : 0) << "}";
                 j << "],\n";
             }
 
@@ -1824,6 +2027,11 @@ namespace osui
         //  State
         // --------------------------------------------------------------------
         static constexpr int kShotDelayMs = 110;
+        //  How often a page is checked for having rearranged itself. Fast enough
+        //  that clicking a sub tab and looking down feels immediate, slow enough
+        //  that the walk costs nothing: a hundred pointer reads every 0.4 s
+        //  against a 1060x311 re-render, which is the thing worth avoiding.
+        static constexpr int kWatchMs = 400;
 
         juce::Rectangle<int> head_, tabBar_, picture_, dock_, foot_, dockLeft_,
                              pickedRow_, changeStrip_, allButton_;
@@ -1839,6 +2047,11 @@ namespace osui
 
         std::vector<int>      picked_;
         int                   active_ = 0;
+        //  True when the box under the cursor has no colour of its own and is
+        //  answering with the panel behind it. Worth saying out loud in the
+        //  dock: "you clicked a gap" and "you clicked this control" look the
+        //  same otherwise, and only one of them is what you meant.
+        bool                  pickedInherited_ = false;
         juce::Rectangle<int>  selectedRect_;
         ostheme::SectionId    range_ = ostheme::SectionId::none;
         int                   hotTab_ = -1;

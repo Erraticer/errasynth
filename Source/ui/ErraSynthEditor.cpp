@@ -4322,6 +4322,8 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     tabs_.setTabBarDepth (osui::metrics::kTabHeight);    tabs_.setOutline (0);
     ostheme::skinColour (tabs_, juce::TabbedComponent::backgroundColourId, osui::kPageBg);
     tabs_.setColour (juce::TabbedComponent::outlineColourId, juce::Colours::transparentBlack);
+
+    //  The labels are recorded per button, further down: they do not exist yet.
     body_.addAndMakeVisible (tabs_);
 
     // Registered before the pages exist, because selecting one of them is what
@@ -4878,7 +4880,13 @@ void ErraSynthEditor::buildPages()
             //  strip plus the page in front of it, so photographing it returned
             //  the current page a second time under the name TABS (243 hit
             //  rectangles, the same number as OSC).
-            v.push_back ({ "TABS", &tabs_.getTabbedButtonBar(), false });
+            //
+            //  And cropped, because the bar itself is laid out 334 px tall while
+            //  its labels occupy the top 24 - photographed whole, TABS was a
+            //  502 px picture that was 96% empty page and had no hit boxes at
+            //  all, which read as "this region cannot be clicked".
+            v.push_back ({ "TABS", &tabs_.getTabbedButtonBar(), false,
+                           osui::metrics::kTabHeight });
 
             const auto names = tabs_.getTabNames();
             const int now = tabs_.getCurrentTabIndex();
@@ -5009,6 +5017,28 @@ void ErraSynthEditor::buildPages()
         place ("REC",     recPage_);
         place ("MATCH",   matchPage_);
         place ("PRESETS", presetsPage_);
+    }
+
+    //  The tab labels, one colour record per button.
+    //
+    //  On the buttons and not on the bar, because LookAndFeel_V2 asks
+    //  `button.isColourSpecified(...)` - a component-local question that does
+    //  not walk up to its parent - and falls back to a contrast colour when the
+    //  answer is no. A record on the bar was measured to change nothing.
+    //
+    //  This is also what makes TABS clickable: the strip has no child controls
+    //  of its own beyond these buttons, so before this every click on it came
+    //  back pageBg and the page read as broken.
+    {
+        auto& bar = tabs_.getTabbedButtonBar();
+        for (int i = 0; i < bar.getNumTabs(); ++i)
+            if (auto* b = bar.getTabButton (i))
+            {
+                ostheme::skinColour (*b, juce::TabbedButtonBar::tabTextColourId,
+                                     osui::kBodyText);
+                ostheme::skinColour (*b, juce::TabbedButtonBar::frontTextColourId,
+                                     osui::kHeadingText);
+            }
     }
 
     // ---- one LookAndFeel pass over the finished tree ------------------------

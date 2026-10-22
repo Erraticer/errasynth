@@ -830,6 +830,22 @@ namespace osui
         {
             ostheme::SectionScope sectionScope (*this);
 
+            //  Three colours on the page root, because this page is five drawn
+            //  cards and no child components.
+            //
+            //  The skin designer can only offer a colour where some component
+            //  recorded one, and a card painted straight into the page records
+            //  nothing: measured, this region came out 4% clickable - the
+            //  entire surface was a picture of a control rather than a control.
+            //  The three ids below are the page's real surfaces, one each, so a
+            //  click anywhere on it lands on the thing that is actually there:
+            //  the cards, the waveform/band plot, the readout strips. Finer
+            //  than that would need real child components, which is a bigger
+            //  change than this page needs.
+            ostheme::skinColour (*this, juce::ResizableWindow::backgroundColourId, kCardBg);
+            ostheme::skinColour (*this, juce::Slider::backgroundColourId,          kPlotBg);
+            ostheme::skinColour (*this, juce::TextEditor::backgroundColourId,      kFieldBg);
+
             g.fillAll (kPageBg);
 
             juce::Rectangle<int> inner;
