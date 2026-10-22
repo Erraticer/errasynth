@@ -21,9 +21,13 @@
 //
 //   `analyze/render wav=<path>` also writes the rendered audio.  Same render,
 //   kept: the numbers describe a sound, and a sound is what a converter change
-//   has to be judged on once the eight bands say "close enough".  It is a
-//   debugging channel, not part of the measurement contract - nothing in the
-//   product reads it back.
+//   has to be judged on once the eight bands say "close enough".
+//
+//   `export` is that idea as a product output rather than a debugging channel:
+//   one render, three files - the wav, the preset the render came from, and a
+//   sidecar naming both plus the genome that found them.  It is the only command
+//   in this family that writes files the user is meant to keep, which is why it
+//   is also the only one that refuses to overwrite without being told.
 //
 //   `preset action=scan` is NOT here: it is handlePreset's, and it does not
 //   render - it imports patches and diffs their parameters. Its position in the
@@ -68,7 +72,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
 {
     const std::string cmd = request.value ("cmd", std::string());
 
-    if (cmd != "analyze" && cmd != "render")
+    if (cmd != "analyze" && cmd != "render" && cmd != "export")
         return {};
 
     // A `path` used to import a preset first, on the message thread. It is gone
@@ -92,6 +96,130 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
     //  `wav=<path>` keeps the render that produced the measurements.  A `path`
     //  argument cannot carry this: that one means "import this preset first" and
     //  is refused above, so the dump needs a name of its own.
+    //  `export` is the product end of this family, not a second render path.
+    //  It writes the three files that make one match result portable - the
+    //  audio, the patch, and a sidecar naming both - out of a single render.
+    //  The `wav=` dump below already makes that argument for the audio; this
+    //  extends it to the patch, because a wav and a preset produced by two
+    //  separate calls are two chances to differ, and then the delivered pair is
+    //  not the pair that was measured.
+    //
+    //  The patch goes out through the same message-thread marshalling as `save`,
+    //  for the same reason: a save reads engine state the editor also reads.
+    //  The three files are not atomic - a failure after the render leaves a wav
+    //  behind - so the reply names each path and clears `ok` unless all three
+    //  landed.
+    if (cmd == "export")
+    {
+        auto pathArg = [&request] (const char* key)
+        {
+            if (! request.count (key) || ! request[key].is_string())
+                return juce::File();
+
+            return juce::File (juce::String (request[key].get<std::string>()).unquoted());
+        };
+
+        juce::File wavFile = pathArg ("wav");
+        if (wavFile == juce::File())
+            return fail ("export needs 'wav': it is the anchor the other two files are named after");
+
+        if (wavFile.getFileExtension().isEmpty())
+            wavFile = wavFile.withFileExtension ("wav");
+
+        //  The other two default to the wav's own name: a caller that only wants
+        //  the result on disk should not have to invent three paths.
+        juce::File presetFile = pathArg ("preset");
+        if (presetFile == juce::File())
+            presetFile = wavFile.withFileExtension ("vital");
+
+        juce::File jsonFile = pathArg ("json");
+        if (jsonFile == juce::File())
+            jsonFile = wavFile.getSiblingFile (wavFile.getFileNameWithoutExtension()
+                                                 + ".match.json");
+
+        bool overwrite = false;
+        if (request.count ("overwrite"))
+        {
+            const Json& v = request["overwrite"];
+            overwrite = v.is_boolean() ? v.get<bool>()
+                                       : (v.is_number() && v.get<float>() != 0.0f);
+        }
+
+        //  Refuse before rendering, not after: the render is the expensive half,
+        //  and discovering the collision at the end throws it away.
+        for (auto* f : { &wavFile, &presetFile, &jsonFile })
+            if (f->existsAsFile() && ! overwrite)
+                return fail ("'" + f->getFullPathName()
+                             + "' already exists; pass overwrite:true to replace it");
+
+        wavFile.getParentDirectory().createDirectory();
+
+        const juce::String payload = processor.analyseLoadedPreset (seconds, note, velocity, wavFile);
+
+        Json analysis;
+        try
+        {
+            analysis = Json::parse (payload.toStdString());
+        }
+        catch (const std::exception& e)
+        {
+            return fail (juce::String ("export rendered but the analysis failed: ") + e.what());
+        }
+
+        if (! wavFile.existsAsFile())
+            return fail ("export rendered but the wav was not written: "
+                         + wavFile.getFullPathName());
+
+        bool okSave = false;
+        {
+            juce::WaitableEvent done;
+            juce::MessageManager::callAsync ([this, &presetFile, &okSave, &done]
+            {
+                okSave = processor.savePreset (presetFile);
+                done.signal();
+            });
+
+            if (! done.wait (30000))
+                return fail ("export wrote the wav but the preset save timed out: "
+                             + presetFile.getFullPathName());
+        }
+
+        Json sidecar;
+        sidecar["wav"]      = wavFile.getFullPathName().toStdString();
+        sidecar["preset"]   = okSave ? presetFile.getFullPathName().toStdString()
+                                     : std::string();
+        sidecar["json"]     = jsonFile.getFullPathName().toStdString();
+        sidecar["seconds"]  = seconds;
+        sidecar["note"]     = note;
+        sidecar["velocity"] = velocity;
+        sidecar["saved"]    = okSave;
+
+        if (processor.lastImportMessage.isNotEmpty())
+            sidecar["preset_message"] = processor.lastImportMessage.toStdString();
+
+        //  The genome travels with the result when the caller has one: it is the
+        //  only part of a match that cannot be recovered from the other two
+        //  files, since the preset stores parameters but not which search found
+        //  them.
+        if (request.count ("genome") && request["genome"].is_object())
+            sidecar["genome"] = request["genome"];
+
+        analysis["export"] = sidecar;
+
+        //  The sidecar is written last and is the only file whose failure is
+        //  reported after the other two landed - hence the explicit path in the
+        //  message. Losing the sidecar is not losing the result; losing the
+        //  knowledge that it exists is what this reply prevents.
+        if (! jsonFile.replaceWithText (juce::String (analysis.dump (2))))
+            return fail ("export wrote the wav and the preset, but the sidecar failed: "
+                         + jsonFile.getFullPathName());
+
+        if (! okSave)
+            analysis["ok"] = false;
+
+        return reply (analysis, envelope);
+    }
+
     juce::File dump;
     if (request.count ("wav") && request["wav"].is_string())
         dump = juce::File (juce::String (request["wav"].get<std::string>()).unquoted());

@@ -81,7 +81,7 @@ namespace osui
             build_.setEnabled (false);
             save_ .setEnabled (false);
             build_.setTooltip ("Waiting for an analysis.");
-            save_ .setTooltip ("Waiting for a build.");
+            save_ .setTooltip ("Writes the preset, its wav and a match report.");
 
             drop_.onClick = [this] { chooseFile(); };
             build_.onClick = [this] { buildPreset (false); };
@@ -179,6 +179,29 @@ namespace osui
             rendered_ = true;
             save_.setEnabled (true);
             repaint (bandsR_);
+
+            //  ERRA_SYNTH_MATCH_SAVE=<path>: press SAVE itself, for the same
+            //  reason ERRA_SYNTH_MATCH_BUILD presses BUILD - the chooser is a
+            //  modal-native window and no synthetic click reaches it. Same
+            //  one-variable footing: it calls writeBundle(), which is what the
+            //  button's callback calls.
+            if (const char* saveTo = std::getenv ("ERRA_SYNTH_MATCH_SAVE");
+                saveTo != nullptr && *saveTo != 0 && ! autoSaved_)
+            {
+                autoSaved_ = true;
+
+                juce::Component::SafePointer<MatchPage> safe (this);
+                const juce::File target (juce::String::fromUTF8 (saveTo));
+
+                juce::MessageManager::callAsync ([safe, target]
+                {
+                    if (auto* page = safe.getComponent())
+                    {
+                        target.getParentDirectory().createDirectory();
+                        page->writeBundle (target);
+                    }
+                });
+            }
         }
 
         void setBranch (const juce::String& text, bool wavetable)
@@ -527,12 +550,34 @@ namespace osui
             //  callback lock, which is what the `analyze` control command does -
             //  the same render, on the same footing, just asked for by a button
             //  instead of by a socket.
-            const juce::String payload = proc_.analyseLoadedPreset (2.0, midiNote(), 0.8);
+            //
+            //  The dump is asked for here rather than at SAVE because this is the
+            //  render the band numbers come from: keeping it means the wav, the
+            //  preset and the numbers in the sidecar are one render, and SAVE
+            //  costs nothing. A second render at SAVE time would be a second
+            //  chance to differ, and then the delivered wav would not be the
+            //  sound the bands describe.
+            if (renderWav_ != juce::File())
+                renderWav_.deleteFile();
+
+            renderWav_ = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("errasynth-match-"
+                                            + juce::String (juce::Random::getSystemRandom()
+                                                                .nextInt (1 << 30))
+                                            + ".wav");
+
+            const juce::String payload = proc_.analyseLoadedPreset (2.0, midiNote(), 0.8,
+                                                                   renderWav_);
             applyRenderedBands (payload);
         }
 
         void applyRenderedBands (const juce::String& payload)
         {
+            //  Kept verbatim: the sidecar written at SAVE is this reply plus the
+            //  three paths, so the numbers on disk are the numbers this page
+            //  displayed rather than a second measurement of the same patch.
+            renderPayload_ = payload;
+
             nlohmann::json doc;
 
             try
@@ -618,11 +663,66 @@ namespace osui
                 if (file == juce::File())
                     return;
 
-                const bool ok = safe->proc_.savePreset (file);
-                safe->status_ = ok ? "saved " + file.getFileName()
-                                   : "could not save " + file.getFileName();
-                safe->repaint (safe->footR_);
+                safe->writeBundle (file);
             });
+        }
+
+        //  One result, three files. A method rather than inline in the chooser
+        //  callback because the env-guarded auto-save calls the same path, and a
+        //  second copy of this would be a second thing to keep in step.
+        void writeBundle (const juce::File& file)
+        {
+            if (! proc_.savePreset (file))
+            {
+                status_ = "could not save " + file.getFileName();
+                repaint (footR_);
+                return;
+            }
+
+            //  The other two files take the preset's name, so the result is one
+            //  thing on disk: x.vital, x.wav, x.match.json. The wav is the render
+            //  BUILD measured, copied rather than re-rendered - see
+            //  measureRenderedBands() for why that matters.
+            const juce::File wavOut  = file.withFileExtension ("wav");
+            const juce::File jsonOut = file.withFileExtension ("match.json");
+
+            bool haveWav = false;
+            if (renderWav_ != juce::File() && renderWav_.existsAsFile())
+            {
+                wavOut.deleteFile();
+                haveWav = renderWav_.copyFileTo (wavOut);
+            }
+
+            nlohmann::json doc = nlohmann::json::object();
+
+            try
+            {
+                doc = nlohmann::json::parse (renderPayload_.toStdString());
+            }
+            catch (const std::exception&)
+            {
+                doc = nlohmann::json::object();
+            }
+
+            if (! doc.is_object())
+                doc = nlohmann::json::object();
+
+            nlohmann::json ex;
+            ex["wav"]      = wavOut.getFullPathName().toStdString();
+            ex["preset"]   = file.getFullPathName().toStdString();
+            ex["json"]     = jsonOut.getFullPathName().toStdString();
+            ex["source"]   = filePath_.toStdString();
+            ex["frames"]   = frames_;
+            ex["saved"]    = true;
+            ex["wav_kept"] = haveWav;
+            doc["export"]  = ex;
+
+            jsonOut.replaceWithText (juce::String (doc.dump (2)));
+
+            status_ = haveWav
+                ? "saved " + file.getFileName() + " + .wav + .match.json"
+                : "saved " + file.getFileName() + " - no wav, press BUILD again";
+            repaint (footR_);
         }
 
         // ---- skin ----------------------------------------------------------
@@ -802,6 +902,12 @@ namespace osui
         // file on every resize.
         juce::String fileName_;
         juce::String filePath_;              // what BUILD re-reads and what SAVE is named after
+
+        //  The render BUILD measured, kept so SAVE can deliver it. `renderPayload_`
+        //  is the analysis reply verbatim, and the sidecar is that reply plus the
+        //  three paths - the numbers on disk are the ones this page displayed.
+        juce::File renderWav_;
+        juce::String renderPayload_;
         double sr_ = 0.0, durSec_ = 0.0, peakDb_ = 0.0, rmsDb_ = 0.0, crestDb_ = 0.0;
         int channels_ = 0;
         std::vector<float> srcLo_, srcHi_;
@@ -824,6 +930,7 @@ namespace osui
         bool f0Edited_ = false;              // true once the number came from the user
         bool armed_ = false;                 // BUILD is waiting for its second press
         bool autoBuild_ = false;             // ERRA_SYNTH_MATCH_BUILD: press BUILD itself
+        bool autoSaved_ = false;             // ERRA_SYNTH_MATCH_SAVE: press SAVE itself
 
         juce::String branch_ { "AWAITING ANALYSIS" };
         bool branchIsTable_ = false;

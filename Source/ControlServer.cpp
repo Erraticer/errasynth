@@ -540,7 +540,8 @@ juce::String ControlServer::reply (Json b, const Json& envelope) const
 //   handleWrite       set, setMany, reset
 //   handleMod         the modulation matrix
 //   handlePreset      import, save, preset
-//   handleAnalyze     analyze/render - measurements of the loaded patch
+//   handleAnalyze     analyze/render/export - measurements of the loaded patch,
+//                     and the wav + preset + sidecar set built from one render
 //   handleLibrary     the four on-disk sample libraries
 //   handleGenerate    generate, settings
 //   handleNote        note, watch
