@@ -1036,6 +1036,16 @@ B0 那条要解释清楚：B0 是 40 Hz 以下的次声带，基频在 B1。那 
 那 0.34 dB 是 sidecar 的 `rms` 与整段 wav 的统计口径差（前者按中声道/有效段算），
 不是两次渲染的差 —— 两次渲染的散布是 1 dB 量级，而这里小于它，且 `midRms` 对得上。
 
+**拒绝分支**（`_ws/scratch/export_guard.py`）—— 一个会写三个文件的命令，
+必须不能悄悄替换三个文件：
+
+| 请求 | 结果 |
+|---|---|
+| 缺 `wav` | `ok=false`, "export needs 'wav': it is the anchor…" |
+| 首次写 | `ok=true`，三文件齐 |
+| 再写，不带 flag | `ok=false`, "'…/g.wav' already exists; pass overwrite:true to replace it" |
+| 再写，带 `overwrite:true` | `ok=true`，三文件全部替换 |
+
 ## 14.5 这条路上还剩什么
 
 | 事项 | 状态 |
