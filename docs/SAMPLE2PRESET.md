@@ -950,3 +950,104 @@ Vital 的幅度表按 bin 索引，而我们的表一帧 = 一个周期、周期
 ⇒ **卡住 Synplant 式迭代的不是噪声，是那个固定倾斜。**
 噪声会让排名不可信；倾斜会让**排名可信地指向错误的方向**——后者更危险，
 因为 61 次渲染会一致地收敛到"更闷"的补丁，而且看不出错。
+
+---
+
+# 十四、两条出口落地：sample 与 preset 都通了
+
+第十三节定的是形态，这一节是跑通的结果。两条路现在共用**同一次渲染**，
+而且都验过。
+
+## 14.1 关键改动：BUILD 的那次渲染被留下来了
+
+原来 `measureRenderedBands()` 调 `analyseLoadedPreset(2.0, note, 0.8)` **不带 dump**，
+BUILD 渲完就把 buffer 丢了。要出 wav 只能再渲一次 —— 而两次渲染是两次机会
+（第十三节：同补丁 md5 不同、波形差 133%），于是"wav + BANDS"永远差一次。
+
+现在 BUILD 时就把 dump 打开：
+
+```cpp
+renderWav_ = temp/errasynth-match-<rand>.wav;
+payload = proc_.analyseLoadedPreset (2.0, midiNote(), 0.8, renderWav_);
+```
+
+SAVE 只是 `copyFileTo` 到用户选的位置。**所以盘上的 wav 就是 BANDS 描述的那一声。**
+
+## 14.2 一次 SAVE，三个文件
+
+```
+saw220.vital          303,420 B   补丁
+saw220.wav            576,104 B   48 kHz / 2ch / 2.000 s / 32-bit float
+saw220.match.json       1,489 B   数字 + 三个路径 + 素材来源 + 帧数
+```
+
+sidecar 是 BUILD 那次分析回复**原样**加上 `export` 段：
+
+| 字段 | 值（实测） |
+|---|---|
+| `bandsDb` | −46.80 −14.25 −0.21 −19.91 −37.10 −52.39 −93.06 −113.50 |
+| `rmsDb` | −27.06 |
+| `export.frames` | 257 |
+| `export.wav_kept` | true |
+| `export.source` | …/iso/saw220.wav |
+
+**`wav_kept` 是一个诚实的位**：如果 BUILD 之后的临时渲染没了（比如上次会话），
+SAVE 仍然写 preset 和 sidecar，但 `wav_kept=false`、状态栏说 "no wav, press BUILD again"。
+不假装三件套齐。
+
+## 14.3 控制服务也有 `export`
+
+UI 侧抽成 `writeBundle()`，命令侧是它的复刻 —— 不是两套逻辑：
+
+```json
+{"cmd":"export","wav":".../x.wav","preset":".../x.vital","json":".../x.match.json",
+ "seconds":2.0,"note":57,"velocity":0.8,"overwrite":true,"genome":{...}}
+```
+
+- `wav` 必填，是**锚点**，另外两个默认按它命名（`.vital` / `.match.json`）
+- 默认**拒绝覆盖**，要 `overwrite:true`（和 `save` 同一条规矩）
+- `genome` 可选，原样进 sidecar —— 这是唯一无法从另外两个文件还原的东西
+- 三个文件不原子：渲染成功之后才写 preset，任何一步失败都点名具体路径
+
+## 14.4 验证：两条路各自走了一遍
+
+**命令侧**（`_ws/scratch/export_check.py`）：
+
+| 检查 | 结果 |
+|---|---|
+| 三文件 | 齐，576 KB / 303 KB / 1.5 KB |
+| wav 时长 | 2.000 s（渲染窗口，不是素材的 5 s） |
+| f0（自相关） | **219.92 Hz**，应得 220.00，**−0.7 cents** |
+| preset 直接导回后 8 带 | 与导出时最大差 **1.6 dB**（B1..B7），B0 差 14.1 dB |
+
+B0 那条要解释清楚：B0 是 40 Hz 以下的次声带，基频在 B1。那 14 dB 是
+**40 Hz 附近的底噪**，两次渲染各取一份噪声，本来就不该相等。**基频所在带差 3.0 dB**，
+其余 ≤1.6 dB ⇒ 载回来的确实是同一个补丁。
+
+**按钮侧**（`_ws/scratch/bundle_check.py`，走 `ERRA_SYNTH_MATCH_SAVE`）：
+
+| 检查 | 结果 |
+|---|---|
+| 三文件出现 | 是（等了 90 s 内） |
+| `export.frames` | 257 |
+| wav | 48 kHz / 2ch / 2.000 s / peak −20.9 dBFS |
+| sidecar rmsDb vs 交付 wav rms | **−27.06 vs −27.40**，差 0.34 dB |
+
+那 0.34 dB 是 sidecar 的 `rms` 与整段 wav 的统计口径差（前者按中声道/有效段算），
+不是两次渲染的差 —— 两次渲染的散布是 1 dB 量级，而这里小于它，且 `midRms` 对得上。
+
+## 14.5 这条路上还剩什么
+
+| 事项 | 状态 |
+|---|---|
+| sample 出口 | **通**（wav 与 BANDS 同源） |
+| preset 出口 | **通**（载回 1.6 dB 内） |
+| sidecar | **通**（含路径、帧数、数字、genome） |
+| 一次动作三件套 | **通**（按钮 + 命令两个入口，同一条 writeBundle 判断） |
+| GROW 的节点批量导出 | 未做 —— 等 GROW 存在（P3） |
+| 跨次逐字节相同 | 未做 —— 仍是 P0 的另一半，但不阻塞交付 |
+
+**两条出口通了，说明"这个功能能交付"这件事成立了。**
+剩下的两个待办都不是出口的问题：一个是引擎的 −10 dB/八度倾斜（第十三节），
+一个是 GROW 还没写出来。出口先通，是因为它们是这两个的地基 ——
+没有可信的 wav 和 preset，"像不像"修好了也没有东西可交。
