@@ -1302,6 +1302,24 @@ namespace osui
             selectedGroup_ = firstNonEmptyGroup();
             refreshChips();
             syncTabState();
+
+            //  A column is a card, and the card was invisible to the skin
+            //  designer. paint() fills it with widgetBg and outlines it with the
+            //  module's accent, but neither colour was ever recorded - so the
+            //  hit table answered `pageBg` for all four columns and a click on a
+            //  module recoloured the page behind it while the card stayed put.
+            //  That was 71% of the OSC page, the largest lie in the whole
+            //  interface.
+            //
+            //  Face first, accent second: the face is what covers the pixels, so
+            //  a click that lands on the card should name the colour that
+            //  actually moves it. The accent is still one slot down the list and
+            //  it is the per-module half of the answer.
+            ostheme::skinSlot (*this, osui::kWidgetBg,    0);
+            ostheme::skinSlot (*this, accent_.base,       1);
+            //  Not the pair's second stop: paint() only uses base here, and
+            //  offering a slot the card does not read is the "I changed it and
+            //  nothing happened" this whole exercise is about.
         }
 
         //  The four parameters of an oscillator's first row, as readout bars on

@@ -122,6 +122,15 @@ namespace osui
                 // focus. It takes it on any press (see mouseDown) - a plugin's
                 // window does not hand keys to a child unless the child asks.
                 setWantsKeyboardFocus (true);
+
+                //  The grid is one component painting the whole canvas - 95% of
+                //  the page - and it paints it with plotBg, not pageBg. Nothing
+                //  recorded that, so the designer answered `pageBg` for the
+                //  entire roll: a click on the canvas recoloured the page and
+                //  the canvas itself stayed exactly where it was. The notes and
+                //  the key lane are drawn from this same rectangle, so they come
+                //  along with the one click instead of needing three.
+                ostheme::skinSlot (*this, osui::kPlotBg, 0);
             }
 
             void refresh();                    // re-size from the pattern, repaint

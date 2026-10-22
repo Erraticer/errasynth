@@ -539,6 +539,14 @@ namespace osui
 
     PresetBar::PresetBar (ErraSynthAudioProcessor& proc) : proc_ (proc)
     {
+        //  The bar's own two surfaces. paint() fills the strip with widgetBg and
+        //  the preset field with headingBg, and neither was recorded - so the hit
+        //  table gave the strip whatever the widest child happened to name
+        //  (headingText, a *text* colour, over 41% of it), and changing the bar's
+        //  background was not something the designer could ask for at all.
+        ostheme::skinSlot (*this, osui::kWidgetBg,  0);
+        ostheme::skinSlot (*this, osui::kHeadingBg, 1);
+
         ostheme::skinColour (import_, juce::TextButton::textColourOffId, osui::kHeadingText);
         import_.onClick = [this] { if (onImport != nullptr) onImport(); };
         addAndMakeVisible (import_);
@@ -3137,6 +3145,14 @@ namespace osui
         : proc_ (proc), family_ (family)
     {
         buildTabs();
+
+        //  A block is a card, and like the module columns it is a card the skin
+        //  designer could not see: paint() fills it with widgetBg and puts the
+        //  family's colour on the disc beside the title, and neither was
+        //  recorded, so the dock's three big blocks answered `pageBg` and a
+        //  click on ENV/LFO/RND recoloured the dock behind them.
+        ostheme::skinSlot (*this, osui::kWidgetBg,    0);
+        ostheme::skinSlot (*this, family_.colour,     1);
     }
 
     std::string ModSourceDock::Block::selectedSource() const

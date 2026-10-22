@@ -146,7 +146,17 @@ namespace osui
 
             viewport_.setViewedComponent (&content_, false);
             viewport_.setScrollBarsShown (true, false);
-            ostheme::skinColour (viewport_, juce::ScrollBar::thumbColourId, osui::kBody, 0.4f);
+
+            //  On the bar, not on the viewport. The record is what the designer
+            //  reads to answer "which colour is under this pixel", and the
+            //  viewport's rectangle is the entire list - 56% of the page. Naming
+            //  the thumb colour there meant every gap between two module cards
+            //  answered `body` (the unfilled-slider colour) and a click on empty
+            //  space recoloured the scrollbar thumb. juce asks the scrollbar for
+            //  this id anyway, so the record belongs where the colour is used.
+            ostheme::skinColour (viewport_.getVerticalScrollBar(),
+                                 juce::ScrollBar::thumbColourId, osui::kBody, 0.4f);
+
             addAndMakeVisible (viewport_);
 
             scanModulesDir();   // fill the folder picker before the first paint

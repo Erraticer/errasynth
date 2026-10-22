@@ -1798,6 +1798,13 @@ private:
     {
         static constexpr int kChipCount = 3;
 
+        //  The transcript's ground is frosted::base(), which is fieldBg - not the
+        //  page. Nothing recorded that, so the whole 85% of the AI page answered
+        //  `pageBg`: clicking the log recoloured the page behind it and the log
+        //  itself did not move. One slot, because the grain and the ruled lines
+        //  are derived from this colour rather than being colours of their own.
+        Backdrop() { ostheme::skinSlot (*this, osui::kFieldBg, 0); }
+
         static const char* chipText (int i)
         {
             switch (i)
