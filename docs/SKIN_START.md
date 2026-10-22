@@ -422,6 +422,59 @@ PRESETS 的控制件还没构造过，洋红自然推不动它们 —— 读到 
 发丝线（合计 0.4~1.9%，改动皮肤后边线颜色只动 6~34 级）；`ROLL` 的 `noise` 是
 0.44%，因为音滚页有播放头在动，它**不能**和别的页用同一个阈值判。
 
+### 7.10 FX 页「能改的颜色很少」—— hit 表里只有 6 个槽（10-22 晚）
+
+用户的原话是「FX 页面的颜色可改的好少」。这句不是印象，**可以直接数**：设计器
+自己发布 hit 表（`ERRA_SYNTH_SKIN_DESIGNER_DEBUG=1` 写出
+`%TEMP%\skindesigner_rects.json`，每项是 `{r, slot, d, i}`），按槽汇总就是这一页
+向用户开放的全部颜色。
+
+修前 FX 页一共 **6 个槽**：
+
+| 槽 | 面积占比 | 是什么 |
+|---|---|---|
+| 12 `pageBg` | 115%（含嵌套） | 十张卡 + 整页 + 细节带，全是 **inherited** |
+| 45/46 `accentDistort` | 5.9% / 2.3% | 只有下方细节带里的旋钮 |
+| 5 `headingText`、4 `bodyText`、7 `textBg` | 1.5% / 4.8% / 1.1% | 文字 |
+
+十张踏板卡片（每张 99×168）**没有一张有自己的槽**，全部继承 `pageBg`。所以
+「点踏板 → 改的是整页背景」，而且十个踏板各自的识别色（chorus 的绿、distort
+的粉…）在设计器里根本不存在可点的地方。
+
+**根因**在 `SkinDesigner::collect()`：它只认组件 properties 里 `skinColour()` 写下的
+记录。而 `FxPedal` / `FxLed` / `FxDetail` 的颜色全是在 `paint()` 里
+`g.setColour (spec_.accent.base)` 直接画的 —— 没有交给 juce 的 colourId，也没有
+登记过，于是命中表看到的是十个空矩形。
+
+**修法**是补一个 `ostheme::skinSlot (component, slot, which)`：只记槽、不设色。
+不 setColour 是刻意的 —— paint 是当场读表的，皮肤一变自然跟着变；设了反而会往一个
+没人读的 id 里写值。登记四处：
+
+| 组件 | 登记 | 为什么 |
+|---|---|---|
+| `FxPedal`（整卡） | `accent.base`（第 0）、`accent.tip`、`widgetBg`、`pageBg` | 点开就是这张卡自己的色；两个面跟在后面，同一次点击里都能选 |
+| `FxLed` | 自己的 `accent` | 灯是 accent 最纯的一处，且 rect 小、命中最准 |
+| `FxDetail`（细节带） | `accent` + `widgetBg`，**每次 `show()` 重记** | accent 跟着选中的踏板走，记一次会在换踏板后给出**上一个**踏板的颜色——错答案比没答案更坏 |
+
+**复验（三层，缺一层都不算修完）**：
+
+1. **hit 表**：6 槽 → **25 槽**。十个踏板各自的 accent 全在（29/30 filter、
+   31/32 fx、33/34 reverb、35/36 delay、45/46 distort、47/48 eq、49/50 comp、
+   51/52 chorus、53/54 phaser、55/56 shift）。
+2. **真实鼠标点**（`_ws/_fx_click.py`）：10/10 落到各自 accent，`pageBg` 一次都没出现。
+   每张卡的 `picked` 是 `[accent, widgetBg, pageBg, base, tip]`，工具栏 2 列 × 最多
+   3 行正好放得下。
+3. **端到端改色**（`_ws/_fx_recolor.py`）：把 `chorus` 这个槽推成 `#ffff00ff`，逐像素
+   对比两次启动 —— 只有第 0 列（CHOR）变了 1085 px，其余 9 列 **0 px**。截图里
+   绿色 MIX 条变洋红，旁边 DIST 的卡片一点没动。
+
+洋红对照的 dead 仍是 0.9%，唯一 blob 还是右侧那 3 px 边框 —— 因为 `skinSlot`
+只影响「能不能点到」，不影响「像素跟不跟」。这两件事必须分开测，合起来看会得出
+「改了没变化」的错误结论。
+
+**这条方法论比修复本身更值得记**：问「这页能改哪些颜色」，不要看截图，去读 hit 表。
+截图只能回答「现在长什么样」，hit 表回答「点得着什么」，而用户的抱怨永远是后者。
+
 ---
 
 **给新会话的第一句**：「读 `docs/SKIN_START.md`，然后我们开始优化皮肤系统。先告诉我今天它长什么样。」
