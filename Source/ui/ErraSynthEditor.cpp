@@ -5870,6 +5870,101 @@ void ErraSynthEditor::applySkinChange()
                           + "  reached=" + juce::String (reached));
 }
 
+// ---- the skin, reached without a mouse ---------------------------------
+//
+// Three small actions rather than a skin subsystem inside the control port. The
+// port owns the wire format (ControlServer_Skin.cpp); everything that has to
+// happen *in this window* - write the table, walk the tree, repaint, move the
+// loader's name, tell the bar - already lives here, and is what the designer
+// calls. A port that did its own table write and its own repaint would be the
+// second renderer this codebase has spent three rounds deleting.
+//
+// The table itself is global (ostheme::table()), which is why these are members
+// of the editor at all: the *write* is harmless from any thread, but the apply is
+// not - refreshSkinTree walks live components, and the port runs on its own
+// socket thread. ControlServer_Skin.cpp marshals every call onto the message
+// thread; nothing here repeats that guard, because a second one would only make
+// these look safe to call from anywhere.
+juce::String ErraSynthEditor::applySkinColours (const juce::StringArray& names,
+                                               const juce::Array<juce::Colour>& colours)
+{
+    const int n = juce::jmin (names.size(), colours.size());
+    juce::StringArray refused;
+    int applied = 0;
+
+    for (int i = 0; i < n; ++i)
+    {
+        const auto slot = osui::skinSlotIndex (names[i]);
+        if (slot < 0 || slot >= (int) ostheme::kColorCount)
+        {
+            // The name back, not "unknown colour": a batch of six with one typo
+            // is five right answers and one thing to correct, and the correction
+            // is a spelling only the caller still has.
+            refused.add (names[i]);
+            continue;
+        }
+
+        ostheme::table()[(std::size_t) slot] = colours[i];
+        ++applied;
+    }
+
+    // Only when something landed. A batch that was all typos has not moved the
+    // table, and walking the tree to find nothing to put right costs more than
+    // the reply that says why.
+    if (applied > 0)
+        applySkinChange();
+
+    if (refused.isEmpty())
+        return {};
+
+    return "no such colour: " + refused.joinIntoString (", ");
+}
+
+juce::String ErraSynthEditor::saveSkinAs (const juce::String& name,
+                                          const juce::String& author,
+                                          const juce::String& description)
+{
+    auto clean = name.trim();
+    if (clean.isEmpty())
+        return "a skin needs a name";
+
+    // The two refusals the designer makes, in the same order and for the same
+    // reasons (SkinDesigner::save). Writing over the stock name would produce a
+    // file the loader never reads: applyByName answers that name from the table
+    // and never opens one.
+    if (ostheme::canonicalSkinName (clean) == ostheme::kStockSkinName)
+        return "\"" + clean + "\" is the stock table's name; pick another one "
+                              "(the loader answers that name without opening a file)";
+
+    clean = juce::File::createLegalFileName (clean);
+    if (clean.isEmpty())
+        return "that name has no characters a file name can hold";
+
+    auto dir = ErraSynthAudioProcessor::erraSynthSkinsDir();
+    dir.createDirectory();
+
+    juce::String detail;
+    const auto file = dir.getChildFile (ostheme::skinFileName (clean));
+    if (! ostheme::writeFile (file, clean, author, description, detail))
+        return detail;
+
+    // The window is now wearing this file, so the loader's name moves with the
+    // save - otherwise the SKIN menu would tick whatever was loaded before this
+    // one existed, and the next launch would open the wrong skin.
+    osui::UiSettings::get().setThemeName (clean);
+    ostheme::loadedName_() = clean;
+    bar_.updateSkinButton();
+    applySkinChange();
+
+    osui::moddrag::trace ("skinsave    \"" + clean + "\"  " + file.getFullPathName());
+    return {};
+}
+
+juce::String ErraSynthEditor::selectSkin (const juce::String& name)
+{
+    return switchSkin (name);
+}
+
 // The designer, reached without a mouse. What matters here is that it does
 // nothing the designer does not do - the same table write, the same "the table
 // moved" call, in the same order.

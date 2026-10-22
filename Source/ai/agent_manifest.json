@@ -63,6 +63,12 @@
       "scope": []
     },
     {
+      "id": "skin",
+      "file": "skills/reference/skin.md",
+      "type": "reference",
+      "scope": ["skin"]
+    },
+    {
       "id": "route_sample",
       "file": "skills/howto/route_sample.md",
       "type": "howto",

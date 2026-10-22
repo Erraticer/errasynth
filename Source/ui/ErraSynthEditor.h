@@ -940,6 +940,49 @@ public:
     void fileDragExit (const juce::StringArray& files) override;
     void filesDropped (const juce::StringArray& files, int x, int y) override;
 
+    // ---- the skin, reached without a mouse ------------------------------
+    //
+    // The control port's way in (ControlServer_Skin.cpp) and, through it, the AI
+    // page's. Public here for the reason setUiScale is: the caller that needs it
+    // is a port, and a port cannot click a swatch.
+    //
+    // One method rather than "write the table" plus "apply it" as two commands.
+    // The designer's onChanged is that pair in that order, the launch flag is
+    // that pair again, and a third caller assembling the two itself is how the
+    // three would eventually disagree about which comes first - the same argument
+    // that made ERRA_SYNTH_SKIN_EDIT call applySkinChange instead of repainting
+    // its own way.
+    //
+    // Returns "" when every name landed, otherwise one line per name that did
+    // not, spelled the way it was given: that spelling is the thing the caller
+    // has to correct, and it is not recoverable from "unknown colour".
+    juce::String applySkinColours (const juce::StringArray& names,
+                                   const juce::Array<juce::Colour>& colours);
+
+    // SAVE AS without the dialog: the same ostheme::writeFile the designer
+    // calls, obeying the same two rules (a legal file name, and the stock name
+    // refused rather than written - the loader answers that name from the table
+    // and would never open the file). On success the window is *wearing* the
+    // file, which is what the designer's save does too: settings.json names it
+    // and the loader's own name moves with it, or REVERT and the SKIN menu would
+    // still point at whatever was loaded before.
+    //
+    // Returns "" or the reason it could not be written.
+    juce::String saveSkinAs (const juce::String& name, const juce::String& author,
+                             const juce::String& description);
+
+    // The SKIN menu's pick, callable from the port. The body is switchSkin,
+    // unchanged - an agent's switch and a click are one path rather than two
+    // renderers that have to be kept in agreement.
+    juce::String selectSkin (const juce::String& name);
+
+    // "The table changed somewhere else - put the window right." For a caller
+    // that wrote ostheme::table() itself and now needs the same apply every
+    // designer edit ends in. The control port's reset is the one user: it
+    // restores the stock values wholesale, which is not a list of colours
+    // applySkinColours could carry.
+    void reapplySkin() { applySkinChange(); }
+
 private:
     void timerCallback() override;
     void buildPages();
