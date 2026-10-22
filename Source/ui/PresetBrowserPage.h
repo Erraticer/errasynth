@@ -431,9 +431,20 @@ namespace osui
         //  over the finished tree has already coloured it (buildPages, the
         //  "one LookAndFeel pass" block), which is why the page is added before
         //  that pass and not after.
-        search_.setColour (juce::TextEditor::backgroundColourId, kFieldBg);
-        search_.setColour (juce::TextEditor::outlineColourId,    kBorder);
-        search_.setColour (juce::TextEditor::textColourId,       kBodyText);
+        //  `skinColour` and not `setColour`, which is what these three were.
+        //
+        //  The difference is not bookkeeping. `setColour` writes a value and
+        //  nothing else, so the field was whatever the table said at the moment
+        //  this page was built - and, worse, the designer had no record to read
+        //  back: a click on the search box resolved to the page behind it and
+        //  offered `pageBg`. Measured off the running build, that box was
+        //  291x27 px that did not move when its own slot was pushed to magenta,
+        //  and it was the largest patch on the whole window in that state.
+        //  `skinColour` writes the same value *and* records the slot, so the
+        //  tree walk puts it back and a click in the designer opens `fieldBg`.
+        ostheme::skinColour (search_, juce::TextEditor::backgroundColourId, kFieldBg);
+        ostheme::skinColour (search_, juce::TextEditor::outlineColourId,    kBorder);
+        ostheme::skinColour (search_, juce::TextEditor::textColourId,       kBodyText);
         //  The placeholder colour is not a colour *property* - it is an argument
         //  to setTextToShowWhenEmpty, taken by value - so skinColour has no key
         //  to record it under and the tree walk cannot put it back. Same
@@ -442,7 +453,39 @@ namespace osui
         //  (266 px on a NeuLight -> stock switch, and the only thing left on the
         //  page).
         search_.setTextToShowWhenEmpty ("search", (juce::Colour) kOffText);
-        status_.setColour (juce::Label::textColourId,            kOffText);
+        ostheme::skinColour (status_, juce::Label::textColourId, kOffText);
+
+        //  The toggled chips. A TextButton in the on state is drawn from
+        //  `buttonOnColourId` (juce_TextButton.cpp:60), and nothing in this page
+        //  ever named that id - so the selected chip was painted from whichever
+        //  colour LookAndFeel_V4 happened to be born with. Off chips followed
+        //  the skin and the selected one did not, which is the exact shape of
+        //  "everything works except this one little thing": measured on the
+        //  page, 72x15 px of pill that stayed put while its five neighbours all
+        //  moved. RecordingPage's REC button and the designer's own buttons
+        //  already name it (kDanger, kAccentOsc); this is the same fix on the
+        //  same id.
+        //
+        //  The face is `headingText` and not `headingBg`, and that pair is the
+        //  point. A selected chip has to out-shout its neighbours, which means
+        //  inverting: the face takes the colour this palette reserves for text
+        //  on a heading, and the label takes the heading's own ground. Both are
+        //  dark-on-light or light-on-dark *by construction*, so the pair stays
+        //  readable on every skin without a contrast test. `headingBg` as the
+        //  face was the first try and was measurably wrong: on the light skin
+        //  the selected chip came out 10 levels from the unselected ones and the
+        //  state disappeared.
+        for (auto* b : { &hideDups_, &showSerum2_ })
+        {
+            ostheme::skinColour (*b, juce::TextButton::buttonOnColourId, kHeadingText);
+            ostheme::skinColour (*b, juce::TextButton::textColourOnId, kHeadingBg);
+        }
+
+        for (auto& chip : chips_)
+        {
+            ostheme::skinColour (chip, juce::TextButton::buttonOnColourId, kHeadingText);
+            ostheme::skinColour (chip, juce::TextButton::textColourOnId, kHeadingBg);
+        }
         status_.setFont (labelFont (metrics::kFontTitle));
         repaint();
     }

@@ -59,6 +59,24 @@ namespace osui
         ostheme::skinColour (k, juce::MidiKeyboardComponent::keyDownOverlayColourId, kAccentOsc.base, 0.75f);
         ostheme::skinColour (k, juce::MidiKeyboardComponent::textLabelColourId, kKeyLabel);
 
+        // The two octave buttons at the ends are not MidiKeyboardComponent
+        // colours: they belong to KeyboardComponentBase, the class this one
+        // derives from, and their ids are a different pair entirely. Missing
+        // them is invisible in code - the six above look like the whole set -
+        // and very visible on screen: they fall back to LookAndFeel_V4's
+        // 0xffd3d3d3, which on this skin is a light-grey stub on each end of a
+        // dark keybed. Measured off the running build, that stub is the last
+        // part of the keyboard the skin could not reach.
+        //
+        // The ground takes the same furniture grey as the separator above, so
+        // the strip reads as the keybed continuing rather than as two tabs
+        // bolted on; the arrow takes the muted text colour, which is the
+        // palette's word for "present but not the point".
+        ostheme::skinColour (k, juce::KeyboardComponentBase::upDownButtonBackgroundColourId,
+                             oslaf::kTextBg);
+        ostheme::skinColour (k, juce::KeyboardComponentBase::upDownButtonArrowColourId,
+                             kOffText);
+
         k.setKeyWidth (23.0f);
     }
 
