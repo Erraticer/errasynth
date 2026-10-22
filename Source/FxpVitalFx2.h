@@ -547,6 +547,16 @@ namespace serum2
                 c.set(p + "_upper_ratio", bandRatio);
                 c.set(p + "_lower_ratio", lowerRatio);
                 c.set(p + "_gain", std::max(-30.0f, std::min(30.0f, gain)));
+                // No landing for kParamRatioBelowN here on purpose.  lower_ratio
+                // is written above, but Vital creates it with createBaseControl
+                // (D:/vital compressor_module.cpp:50-55), so it is not a
+                // modulation destination: a routing aimed at it is dropped by
+                // load_save.cpp - the amount is kept, source and destination are
+                // blanked - which is a silent loss, not a mapping.  The same
+                // preset's kParamGain modulation does survive, on
+                // compressor_high_gain, because the per-band gains ARE mono-mod
+                // controls.  SerumTables.h carries the static-control list that
+                // turns this back into a reported gap.
             }
 
             if (multiband)

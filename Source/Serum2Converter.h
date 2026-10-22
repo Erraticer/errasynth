@@ -606,7 +606,10 @@ namespace serum2
             if (miIt != slot.end() && miIt->is_number()) moduleIndex = miIt->get<int>();
             const int n = moduleIndex + 1;
 
-            std::string destination;
+            // A target is normally one Vital parameter, but some Serum knobs are
+            // read by several of them at once (the compressor's makeup is added
+            // to all three band gains), so this is a list.
+            std::vector<std::string> destinations;
             // Some targets only know where they went once the rack is converted:
             // a Serum EQ band lands on whichever Vital band was still free, so
             // `FXEQ@2.kParamGain1` is not answerable from a static table.  The
@@ -616,22 +619,29 @@ namespace serum2
                 serum_tables::s2DestKey(moduleType.c_str(), moduleIndex, paramName.c_str()));
             if (overrideIt != c.destOverrides.end())
             {
-                destination = overrideIt->second;      // already a final Vital name
+                destinations.push_back(overrideIt->second);   // already a final Vital name
+            }
+            else if (const auto* fan = serum_tables::s2FanOutEntry(moduleType.c_str(),
+                                                                  paramName.c_str()))
+            {
+                for (const char* const* d = fan->vital; d != nullptr && *d != nullptr; ++d)
+                    destinations.push_back(*d);
             }
             else
             {
                 const char* tmpl = serum_tables::s2DestVital(moduleType.c_str(), paramName.c_str());
                 if (tmpl == nullptr)
                 {
-                    if (const char* why = serum_tables::s2FanOut(moduleType.c_str(), paramName.c_str()))
+                    if (const char* why = serum_tables::s2StaticOnly(moduleType.c_str(), paramName.c_str()))
                         c.note("unsupported: modulation destination " + moduleType + "." + paramName +
-                               " drives three bands at once (" + why + "); no fan-out yet");
+                               " has no modulation path: " + why);
                     else
                         c.note("unsupported: modulation destination " + moduleType + "." + paramName +
                                " has no Vital equivalent");
                     continue;
                 }
 
+                std::string destination;
                 const std::string t = tmpl;
                 if (moduleType == "Oscillator" && (n == 4 || n == 5))
                 {
@@ -651,14 +661,19 @@ namespace serum2
                     const size_t pos = destination.find("{n}");
                     if (pos != std::string::npos) destination.replace(pos, 3, std::to_string(n));
                 }
+                destinations.push_back(destination);
             }
 
-            if (serum_tables::vitalRange(destination.c_str()) == nullptr)
+            bool anyValid = false;
+            for (const auto& d : destinations)
             {
-                c.note("unsupported: modulation destination '" + destination +
-                       "' is outside Vital's parameter set");
-                continue;
+                if (serum_tables::vitalRange(d.c_str()) == nullptr)
+                    c.note("unsupported: modulation destination '" + d +
+                           "' is outside Vital's parameter set");
+                else
+                    anyValid = true;
             }
+            if (!anyValid) continue;
 
             json params = json::object();
             auto ppIt = slot.find("plainParams");
@@ -701,19 +716,23 @@ namespace serum2
                            "' has no Vital counterpart; routing applied without it");
             }
 
-            if (!vitalAux.empty())
+            for (const auto& destination : destinations)
             {
-                // Serum multiplies source by aux; Vital can modulate a routing's
-                // own amount, so the primary amount starts at zero and the aux
-                // drives it (an amount spans -1..1, hence the halving).
-                const int index = addModulation(vitalSrc, destination, 0.0f, bipolar);
-                if (index >= 0)
-                    addModulation(vitalAux, "modulation_" + std::to_string(index) + "_amount",
-                                  amount / 200.0f, false);
-            }
-            else
-            {
-                addModulation(vitalSrc, destination, amount / 100.0f, bipolar);
+                if (!vitalAux.empty())
+                {
+                    // Serum multiplies source by aux; Vital can modulate a
+                    // routing's own amount, so the primary amount starts at zero
+                    // and the aux drives it (an amount spans -1..1, hence the
+                    // halving).  Each branch carries its own aux routing.
+                    const int index = addModulation(vitalSrc, destination, 0.0f, bipolar);
+                    if (index >= 0)
+                        addModulation(vitalAux, "modulation_" + std::to_string(index) + "_amount",
+                                      amount / 200.0f, false);
+                }
+                else
+                {
+                    addModulation(vitalSrc, destination, amount / 100.0f, bipolar);
+                }
             }
         }
 

@@ -2544,6 +2544,9 @@ namespace serum_tables
         //   EQ (all six / gain / freq / reso) and HyperD (wet, DimE wet) -
         //     the Vital slot depends on which module claimed it first, so the
         //     destination is run-time state, not a constant string;
+        //   Comp thresh / ratio / RatioBelow - the parameters exist, but Vital
+        //     builds them as static controls, so no modulation can reach them
+        //     (kS2StaticOnly below carries the evidence);
         //   Comp thresh / ratio / makeup / ThreshUD - one Serum knob feeds the
         //     low, band and high bands at once, which needs a fan-out row;
         //   Utility WIDTH / PAN, VoiceFilter LEVEL, second warp slot, the two
@@ -2662,20 +2665,77 @@ namespace serum_tables
     // Vital's modulation entry is one source to one destination, so these can
     // only be expressed by a fan-out (several entries sharing a source and an
     // amount), and a fan-out needs each branch rescaled on its own: Serum's
-    // threshold is a table lookup into dB, its makeup is a linear gain against
-    // Vital's dB-per-band, its ratio is 1 - 1/x.  They are listed here so the
-    // import report says what is actually missing instead of "no equivalent",
-    // which reads as if Vital had nothing like a compressor threshold.
-    struct S2FanOut { const char* moduleType; const char* paramName; const char* why; };
-    inline const S2FanOut kS2FanOuts[] = {
-        { "FXComp", "kParamMakeup", "a linear gain into Vital's per-band dB trim" },
-        { "FXComp", "kParamRatio",  "one ratio into three band ratios" },
-        { "FXComp", "kParamThresh", "a table lookup into dB, into three band thresholds" },
+    // makeup is a linear gain against Vital's dB-per-band trim.  Listed here so
+    // the import report says what is actually missing instead of "no
+    // equivalent", which reads as if Vital had no makeup at all.
+    //
+    // The prerequisite is that every branch is a modulation destination, which
+    // is why Thresh and Ratio are not in this list any more - see kS2StaticOnly.
+    struct S2FanOut
+    {
+        const char* moduleType;
+        const char* paramName;
+        const char* const* vital;      // null terminated
+        const char* why;
     };
-    inline const char* s2FanOut(const char* moduleType, const char* paramName)
+    // Serum's makeup is added to every band's gain in dB, so all three band
+    // gains move by the same amount - one fan-out, one scale, no per-branch
+    // conversion.  That is what makes this one worth having even though the
+    // knob is a linear gain on the Serum side: the branch it lands on
+    // (compressor_*_gain) is a mono-mod control, so the routing survives.
+    inline const char* const kFanCompMakeup[] = {
+        "compressor_low_gain", "compressor_band_gain", "compressor_high_gain", nullptr
+    };
+    inline const S2FanOut kS2FanOuts[] = {
+        { "FXComp", "kParamMakeup", kFanCompMakeup, "a linear gain into Vital's per-band dB trim" },
+    };
+    inline const S2FanOut* s2FanOutEntry(const char* moduleType, const char* paramName)
     {
         if (moduleType == nullptr || paramName == nullptr) return nullptr;
         for (const auto& e : kS2FanOuts)
+            if (std::strcmp(e.moduleType, moduleType) == 0
+                && std::strcmp(e.paramName, paramName) == 0)
+                return &e;
+        return nullptr;
+    }
+    inline const char* s2FanOut(const char* moduleType, const char* paramName)
+    {
+        const S2FanOut* e = s2FanOutEntry(moduleType, paramName);
+        return e == nullptr ? nullptr : e->why;
+    }
+
+    // Knobs that exist on both sides but that a modulation cannot reach.
+    //
+    // Vital builds its compressor's band ratios, band thresholds and the
+    // enabled-band mask with createBaseControl (D:/vital
+    // src/synthesis/modules/compressor_module.cpp:41-63); only mix, attack,
+    // release and the three per-band gains are createMonoModControl.  A routing
+    // aimed at one of the others is not refused at import - it is dropped while
+    // the preset loads, and what it leaves behind is an amount with a blank
+    // source and destination.  Measured on the built binary rather than assumed:
+    // BA - INST Palm Mute Pluck's 100 % kParamRatioBelow2 becomes modulation_5
+    // amount 0.5 with both names blanked, while FX - Creepy CB Radio Chatter's
+    // kParamGain2 lands on compressor_high_gain as -0.2489 and stays.
+    //
+    // So this is not "no equivalent" and not "no fan-out yet": the parameters
+    // are there, the modulation path is not.  Saying which one it is keeps the
+    // report honest and stops the next person from re-deriving it.
+    struct S2StaticOnly { const char* moduleType; const char* paramName; const char* why; };
+    inline const S2StaticOnly kS2StaticOnly[] = {
+        { "FXComp", "kParamRatio",       "band ratios are static controls in Vital, not modulation destinations" },
+        { "FXComp", "kParamRatio0",      "band ratios are static controls in Vital, not modulation destinations" },
+        { "FXComp", "kParamRatio1",      "band ratios are static controls in Vital, not modulation destinations" },
+        { "FXComp", "kParamRatio2",      "band ratios are static controls in Vital, not modulation destinations" },
+        { "FXComp", "kParamRatioBelow",  "band ratios are static controls in Vital, not modulation destinations" },
+        { "FXComp", "kParamRatioBelow0", "band ratios are static controls in Vital, not modulation destinations" },
+        { "FXComp", "kParamRatioBelow1", "band ratios are static controls in Vital, not modulation destinations" },
+        { "FXComp", "kParamRatioBelow2", "band ratios are static controls in Vital, not modulation destinations" },
+        { "FXComp", "kParamThresh",      "band thresholds are static controls in Vital, not modulation destinations" },
+    };
+    inline const char* s2StaticOnly(const char* moduleType, const char* paramName)
+    {
+        if (moduleType == nullptr || paramName == nullptr) return nullptr;
+        for (const auto& e : kS2StaticOnly)
             if (std::strcmp(e.moduleType, moduleType) == 0
                 && std::strcmp(e.paramName, paramName) == 0)
                 return e.why;
@@ -2715,6 +2775,13 @@ namespace serum_tables
         // clamp01(feedback / 100), which spans one half of flanger_feedback's
         // -1..1 range - so the same percentage must not span the whole of it.
         { "FXFlanger", "kParamFeedback", 0.5f },
+        // Makeup is a linear gain (unity 1.0; the library runs 1.001 .. 31, i.e.
+        // 0 .. +30 dB), so a full turn of the knob is about +30 dB of gain, and
+        // Vital's per-band trim spans -30..+30.  The conversion is a log, so no
+        // single number is exact at every base - this one is exact at unity and
+        // reads ~2 dB high at the top of the range, which is the direction that
+        // keeps a pumping modulation audible.
+        { "FXComp", "kParamMakeup", 0.5f },
         { "Oscillator", "kParamCoarsePit", 1.3333333333333333f },
         { "Oscillator", "kParamOctave", 1.0f },
         { "Oscillator", "kParamPitch", 0.25f },
