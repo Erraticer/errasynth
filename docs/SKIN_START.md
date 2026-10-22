@@ -477,4 +477,77 @@ PRESETS 的控制件还没构造过，洋红自然推不动它们 —— 读到 
 
 ---
 
+### 7.11 其余 13 页全扫 —— 十个「表面在画、槽没记」（10-22 深夜）
+
+FX 修完，用户说「过一遍吧」。于是把 7.10 的问法做成量具：`_ws/_page_slots.py`
+逐页启动设计器，读 hit 表，再**按最内层优先把整页光栅化成一张槽地图** ——
+每个像素只属于一个槽，百分比加起来 100。两件事分开报：
+
+* `owned` = 组件**自己**登记的槽数（这一页的词汇量）；
+* 表面归属 = 光栅化后谁占了最大面积（这一页的**真相**）。
+
+**修前 14 页（排序即问题大小）**
+
+| 页 | 盒子 | owned/59 | 最大面积槽 | 判定 |
+|---|---|---|---|---|
+| AI | 19 | 6 | `pageBg` 85% | **谎报**：日志底是 `fieldBg` |
+| OSC | 183 | 6 | `pageBg` 72% | **谎报**：四列卡片是 `widgetBg` |
+| SAMPLE | 49 | 4 | `pageBg` 80% | 诚实（`ParamPage::paint` 就是 `fillAll(kPageBg)`），只是词汇少 |
+| FX | 122 | 25 | `distort` 42% | 7.10 已修 |
+| MODULES | 76 | 5 | **`body` 56%** | **挂错组件**：滚动条拇指的色记在视口上 |
+| MATRIX | 202 | 4 | `pageBg` 92% | 诚实（`paint` 只有一句 `fillAll(kPageBg)`） |
+| ROLL | 22 | 3 | `pageBg` 95% | **谎报**：网格是 `plotBg` |
+| REC | 22 | 5 | `pageBg` 73% | 诚实，空页 |
+| MATCH | 7 | 3 | `cardBg` 100% | 诚实，整页一张卡 |
+| PRESETS | 30 | 6 | `pageBg` 88% | 诚实（列表底就是页面） |
+| BAR | 12 | 3 | `headingText` 41% | **谎报**：顶栏是 `widgetBg`，41% 被最宽的那个 **文字** 槽顶掉了 |
+| TABS | 21 | 2 | `pageBg` 90% | 诚实（`TabbedComponent` 的页底就是 `pageBg`） |
+| DOCK | 211 | 10 | `pageBg` 65% | **谎报**：ENV/LFO/RND 三块是 `widgetBg` |
+| KEYS | 10 | 6 | `keyWhite` 100% | 诚实 |
+
+**判据**：`bg%` 高本身不是 bug —— 一页的底本来就该是 `pageBg`。bug 是
+**用别的颜色画面、却登记成 pageBg**：点上去像成功了，改的是背后那一层，
+面前这块一动不动。这就是用户说的「改不了颜色」。
+
+**修的六处**（全部是 `skinSlot`，只记槽不设色）
+
+| 文件 | 组件 | 登记 | 说明 |
+|---|---|---|---|
+| `ModuleTrain.h` | `ModuleColumn` | `widgetBg`(0)、`accent_.base`(1) | OSC 四列卡片；**不记 `accent_.tip`** —— paint 只读 base，给了就是「改了没反应」 |
+| `PianoRollPage.h` | `Grid` | `plotBg`(0) | ROLL 网格 90% |
+| `AiPage.h` | `Backdrop` | `fieldBg`(0) | AI 日志底 81%（`frosted::base()` 就是 `kFieldBg`） |
+| `ErraSynthEditor.cpp` | `ModSourceDock::Block` | `widgetBg`(0)、`family_.colour`(1) | DOCK 三块 |
+| `ErraSynthEditor.cpp` | `PresetBar` | `widgetBg`(0)、`headingBg`(1) | BAR 顶栏 + 预设框 |
+| `UserModulesPage.h` | **滚动条** | `ScrollBar::thumbColourId` 从 `viewport_` 移到 `getVerticalScrollBar()` | MODULES 的 `body` 56% → 1% |
+
+**复验（三层）**
+
+1. **hit 表复测**（同一构建）：OSC `pageBg 71.5% → widgetBg 71.5%`、DOCK
+   `pageBg 65% → widgetBg 56%`、ROLL `95% → plotBg 90%`、AI `85% → fieldBg 81%`、
+   BAR `headingText 41% → widgetBg 48%`、MODULES `body 56% → pageBg 59% / body 1%`。
+   六页的 `bg` 全部落到 0~9%。
+2. **真鼠标**（`_ws/_page_click.py`，只点「没被更深控件盖住」的裸表面）：
+   AI 6/6、MODULES 4/4、DOCK 6/6、ROLL 的网格裸点拿到 `plotBg`、OSC 三列裸点
+   拿到 `widgetBg`。BAR 因为整页只有 34 px 高，自动化点不进去，只靠表与下面第 3 层。
+3. **改槽 → 看像素**（`_ws/_page_recolor.py`）：
+
+| 页 / 槽 | 变化面积 | 含义 |
+|---|---|---|
+| OSC / `pageBg` | **4.6%** | 只剩缝隙 —— 修前它宣称占 72% |
+| OSC / `widgetBg` | **65.4%** | 四张卡片跟着动，链路闭合 |
+| ROLL / `plotBg` | **71.6%** | 整块画布（表说 90%，差的是工具栏与琴键栏） |
+
+**量具的三个坑**
+
+1. **同一矩形允许多个槽**：accent 是成对的（base / 第二色），一张卡还记面与色。
+   点选只可能拿到第一个 —— 「want `filter2` / got `filter`」不是 bug，判据要放宽到
+   「属于这个矩形或它内部的盒子」。
+2. **矩形会超出可见区**：钢琴网格是 `2030×1920` 对一页 `1060×311`，从矩形里取的
+   自由点可能在页面外面，点上去永远回 `pageBg`。取点必须夹在 `image/px` 之内。
+3. **鼠标 harness 会静默失灵**：同一页两次运行，一次全对一次整页回 `pageBg` ——
+   那是点没落上，不是代码坏了。每次点击前重新 `foreground`，否则会得出相反的结论。
+   **AI 页还完全抓不到截图**（PrintWindow 失败 20 次），所以那页只做表 + 点击两层。
+
+---
+
 **给新会话的第一句**：「读 `docs/SKIN_START.md`，然后我们开始优化皮肤系统。先告诉我今天它长什么样。」
