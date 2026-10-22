@@ -9,12 +9,13 @@
   "licence": "GPLv3",
 
   "controls": {
-    "_comment": "runtime/engine_params 是运行期真值（=_acceptance.py 的 WANT_*）；*_base 是引擎本体基数，各 + module_slots 才是真值。",
-    "runtime": 850,
-    "engine_params": 872,
+    "_comment": "runtime/engine_params 是运行期真值（=_acceptance.py 的 WANT_*）。engine_base 是引擎本体基数，另有 module_slots 个用户模块槽与 extra_controls 个零散控制；三者相加才是真值。把零散控制折进 base 会让「引擎自己多了一堆参数」和「多了一个功能自己的控制」看起来一样，所以分开记。",
+    "runtime": 852,
+    "engine_params": 874,
     "engine_base": 786,
     "engine_params_base": 808,
     "module_slots": 64,
+    "extra_controls": 2,
     "fxp_roundtrip_checks": 22
   }
 }

@@ -2,9 +2,15 @@
 <!-- ===========================================================================
      ErraSynth landing page.
 
-     THE PALETTE IS THE PRODUCT'S OWN LIGHT SKIN, not an interpretation of it.
-     Every value below is read out of `resources/skins/NeuLight.erratheme`, the
-     skin the installer puts in `Documents/ErraSynth/Skins/`:
+     THE MARK IS THE PRODUCT'S OWN ICON — the hand-drawn cat head from
+     `resources/branding/ErraSynth.png`, cropped to its ink and served as PNG.
+     An SVG trace used to live here; it is gone because redrawing someone's
+     hand-drawn line as a curve is how a brand ends up with two logos that
+     almost match. The file the installer uses is the file this page uses.
+
+     THE PALETTE IS THE PRODUCT'S LIGHT SKIN, compiled from
+     `resources/skins/NeuLight.erratheme` (installed to
+     `Documents/ErraSynth/Skins/`):
 
        palette.background         #e0e6ef   ->  --bg
        palette.widgetBg           #e8ecf4   ->  --surface
@@ -15,42 +21,35 @@
        accents.osc  ["#4c8df6","#6fa8ff"]   ->  --accent / --accent-2
        style.radius 11 · shadow 7 · light #ffffff · dark #aab8cc  ->  --rad / --sh-*
 
-     Read the other way round: a capture of the editor dropped on this page has
-     nothing to clash with, because the page is wearing the same skin as the
-     screenshot.  That is the whole reason for deriving rather than eyeballing.
+     Two of those are NOT usable as given, and both are contrast problems rather
+     than taste ones:
 
-     Two of those values are NOT usable as given, and both are a contrast
-     problem rather than a taste one:
-
-       * `accents.osc` is a display colour lifted off a dark ground.  On
-         #e0e6ef it measures 2.60:1 -- fine as a fill or a rule, unreadable as
-         text.  Text cuts to #2b5fc0, the same hue darkened to 4.78:1.
-       * `editor.offText` (#939dae) measures 2.18:1 on this ground.  A tertiary
+       * `accents.osc` is a display colour lifted off a dark ground. On #e0e6ef
+         it measures 2.60:1 -- fine as a fill or a rule, unreadable as text.
+         Text cuts to #2b5fc0, the same hue darkened to 4.78:1.
+       * `editor.offText` (#939dae) measures 2.18:1 on this ground. A tertiary
          ink is needed for captions, so it becomes #5d6879 (4.50:1 on --bg,
          4.77:1 on --surface).
 
      Measured, not guessed; re-run the arithmetic if any of them change.
 
      BILINGUAL: English is the document as written; Chinese is carried next to
-     each string in a `data-zh` attribute.  That keeps one file per layout and
-     means the build's computed numbers are injected exactly once.  The script
-     at the bottom switches between them and remembers the choice.  Anything
+     each string in a `data-zh` attribute. That keeps one file per layout and
+     means the build's computed numbers are injected exactly once. The script
+     at the bottom switches between them and remembers the choice. Anything
      without a `data-zh` (the CLI --help block, file names, the commit hash) is
      deliberately left alone -- it is tool output, not prose.
-
-     The star mark is the product's own icon, traced: one S-shaped wave on a
-     dark rounded tile, at the proportion the .ico uses.  It used to be a
-     four-cycle wave invented for this page, which meant the site and the
-     installed app showed two different logos for the same thing.
      =========================================================================== -->
 <html lang="en" data-title-zh="ErraSynth — 一台 AI agent 能演奏的免费合成器">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ErraSynth — a free synthesizer an AI agent can play</title>
-<meta name="description" content="ErraSynth is a free, open-source (GPLv3) synthesizer built on a fork of vital's engine. All 850 of its controls are addressable over a local socket, so a script or an agent can set parameters, wire modulation, load presets and play notes over JSON." data-zh-content="ErraSynth 是一款免费开源的合成器（GPLv3），基于 vital 引擎的一个 fork。它的 850 个控制项全部可以通过本地 socket 寻址，所以脚本或 agent 能用 JSON 设置参数、连接调制、加载 preset、演奏音符。">
+<meta name="description" content="ErraSynth is a free, open-source (GPLv3) synthesizer built on a fork of vital's engine. All 852 of its controls are addressable over a local socket, so a script or an agent can set parameters, wire modulation, load presets, draw a piano roll and play notes over JSON." data-zh-content="ErraSynth 是一款免费开源的合成器（GPLv3），基于 vital 引擎的一个 fork。它的 852 个控制项全部可以通过本地 socket 寻址，所以脚本或 agent 能用 JSON 设置参数、连接调制、加载 preset、画钢琴卷帘、演奏音符。">
 <meta name="color-scheme" content="light">
-<link rel="icon" href="assets/icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/icon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="assets/icon-16.png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
 <style>
 :root{
   /* ---- surface ladder --------------------------------------------------
@@ -70,6 +69,7 @@
   --accent:#4c8df6;      /* accents.osc[0] -- graphics only */
   --accent-2:#6fa8ff;    /* accents.osc[1] -- graphics only */
   --accent-ink:#2b5fc0;  /* the text cut of the same hue */
+  --cat:#1c1c1c;         /* the ink of the hand-drawn mark */
 
   /* style.light / style.dark / style.shadow, at the skin's own 7px offset */
   --sh-raise:7px 7px 15px rgba(170,184,204,.85),-7px -7px 15px rgba(255,255,255,.95);
@@ -92,12 +92,14 @@ section{padding:clamp(76px,9vw,124px) 0}
 /* ---- header: no rule, just a hairline shadow --------------------------- */
 header{position:sticky;top:0;z-index:9;background:rgba(224,230,239,.84);
   backdrop-filter:blur(14px);box-shadow:0 1px 0 rgba(56,66,83,.07)}
-.bar{display:flex;align-items:center;gap:14px;height:66px}
-.brand{display:flex;align-items:center;gap:11px;color:var(--ink);font-weight:600;
+.bar{display:flex;align-items:center;gap:14px;height:70px}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:600;
   font-size:18px;letter-spacing:-.02em}
 .brand:hover{text-decoration:none}
-.brand svg{display:block;flex:none}
-nav{margin-left:auto;display:flex;gap:28px;font-size:14.5px}
+/* The mark keeps the drawing's own 1.89:1 proportions -- squashing a hand-drawn
+   face into a square is the one thing that makes it stop looking drawn. */
+.brand .mark{height:32px;width:auto;display:block;flex:none}
+nav{margin-left:auto;display:flex;gap:26px;font-size:14.5px}
 nav a{color:var(--ink-3)}
 nav a:hover{color:var(--ink);text-decoration:none}
 /* ---- language switch: a pair of sunk/raised keys, same depth language --- */
@@ -111,76 +113,95 @@ nav a:hover{color:var(--ink);text-decoration:none}
 @media(max-width:720px){nav{display:none}.lang{margin-left:auto}}
 
 /* ---- hero -------------------------------------------------------------- */
-.hero{padding-top:clamp(64px,9vw,116px);padding-bottom:clamp(48px,6vw,84px)}
+.hero{padding-top:clamp(56px,7vw,92px);padding-bottom:clamp(48px,6vw,84px)}
 .eyebrow{font-family:var(--mono);font-size:12.5px;letter-spacing:.07em;color:var(--ink-3);
-  text-transform:uppercase;margin:0 0 26px}
+  text-transform:uppercase;margin:0 0 24px}
 h1{font-size:clamp(32px,6vw,64px);line-height:1.07;letter-spacing:-.035em;margin:0 0 26px;
   font-weight:600}
-.sub{font-size:19px;color:var(--ink-2);max-width:60ch;margin:0 0 42px;line-height:1.72}
+.sub{font-size:19px;color:var(--ink-2);max-width:61ch;margin:0 0 40px;line-height:1.72}
 .cta-row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
 
-/* ---- buttons: raised by default, pressed in on :active ----------------- */
-.btn{display:inline-flex;align-items:center;gap:9px;padding:14px 26px;border-radius:var(--rad);
-  font-weight:550;font-size:15.5px;border:0;color:var(--ink);background:var(--bg);
-  box-shadow:var(--sh-raise);transition:box-shadow .18s,transform .18s,background .18s}
-.btn:hover{text-decoration:none;transform:translateY(-1px);
-  box-shadow:9px 10px 20px rgba(170,184,204,.9),-6px -6px 16px rgba(255,255,255,.95)}
-.btn:active{transform:translateY(0);box-shadow:var(--sh-sink)}
+/* ---- buttons ----------------------------------------------------------- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;
+  padding:13px 24px;border-radius:9px;font-size:15.5px;font-weight:500;
+  text-decoration:none;color:var(--ink);background:var(--surface);
+  box-shadow:var(--sh-raise);transition:box-shadow .15s,transform .15s}
+.btn:hover{text-decoration:none;transform:translateY(-1px)}
+.btn:active{box-shadow:var(--sh-sink);transform:none}
 .btn.primary{background:var(--accent-ink);color:#fff;
-  box-shadow:5px 6px 16px rgba(43,95,192,.34),-4px -4px 12px rgba(255,255,255,.85)}
-.btn.primary:hover{background:#24559f;
-  box-shadow:7px 9px 22px rgba(43,95,192,.42),-4px -4px 12px rgba(255,255,255,.85)}
+  box-shadow:5px 6px 14px rgba(43,95,192,.34),-5px -5px 13px rgba(255,255,255,.9)}
+.btn.primary:hover{box-shadow:7px 8px 18px rgba(43,95,192,.4),-6px -6px 15px rgba(255,255,255,.95)}
 
-/* ---- screenshots: the capture wears the page's skin, so the frame only
-        has to lift it, not reconcile it ---------------------------------- */
-.shot{margin-top:clamp(40px,6vw,72px)}
-.frame{background:var(--surface);border-radius:14px;padding:9px;box-shadow:var(--sh-float)}
+/* ---- screenshots ------------------------------------------------------- */
+.shot{margin:clamp(38px,5.2vw,62px) 0 0}
+.frame{background:var(--surface);border-radius:12px;padding:7px;box-shadow:var(--sh-float)}
 .frame img{display:block;width:100%;height:auto;border-radius:7px}
-.cap{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:16px 2px 0}
-.cap code{background:none;box-shadow:none;padding:0;color:var(--ink-2)}
+.cap{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:14px 2px 0;
+  letter-spacing:.02em;line-height:1.65}
 
-/* ---- generic ----------------------------------------------------------- */
-h2{font-size:clamp(25px,3.6vw,38px);letter-spacing:-.03em;margin:0 0 18px;font-weight:600}
-h3{font-size:19px;letter-spacing:-.015em;font-weight:600;margin:0 0 14px}
-.lead{color:var(--ink-2);font-size:18px;max-width:62ch;margin:0 0 clamp(36px,5vw,56px)}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:clamp(22px,3vw,34px)}
-@media(max-width:820px){.grid2{grid-template-columns:1fr}}
-.card{background:var(--surface);border-radius:var(--rad);padding:clamp(24px,3vw,34px);
+/* ---- type scale -------------------------------------------------------- */
+h2{font-size:clamp(26px,3.6vw,38px);line-height:1.16;letter-spacing:-.028em;
+  margin:0 0 20px;font-weight:600}
+/* A drawn rule under every section head. Same hand, same wobble as the mark:
+   two cubic segments that never quite sit level, so it reads as a pen stroke
+   rather than a border. */
+h2::after{content:"";display:block;width:56px;height:7px;margin-top:15px;
+  background:no-repeat center/100% 100% url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 7'%3E%3Cpath d='M1.4 4.6C9.5 2.2 18 5.8 27 3.6 35.5 1.5 46 4.2 54.6 2.8' fill='none' stroke='%234c8df6' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E")}
+h3{font-size:18.5px;margin:0 0 10px;letter-spacing:-.012em;font-weight:600}
+.lead{font-size:17.5px;color:var(--ink-2);max-width:66ch;margin:0 0 34px;line-height:1.72}
+.lead b{color:var(--ink);font-weight:600}
+
+/* ---- cards ------------------------------------------------------------- */
+/* `min(...)` rather than a bare 300px: a 320px phone leaves 264px of content,
+   and a flat 300px minimum would overflow it by 8px. */
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));
+  gap:clamp(18px,2.6vw,28px)}
+.card{background:var(--surface);border-radius:var(--rad);padding:clamp(22px,2.6vw,30px);
   box-shadow:var(--sh-raise)}
-.card h3{margin:0 0 14px;font-size:19px;letter-spacing:-.015em}
-.card p{margin:0 0 18px;color:var(--ink-2);font-size:15.5px}
-.card p:last-child{margin-bottom:0}
-.tag{display:inline-block;font-family:var(--mono);font-size:11.5px;letter-spacing:.07em;
-  text-transform:uppercase;color:var(--accent-ink);margin-bottom:16px}
-pre{background:var(--well);border-radius:var(--rad);padding:22px 24px;overflow-x:auto;
-  font-family:var(--mono);font-size:13px;line-height:1.8;margin:0;color:#4a5464;
-  box-shadow:var(--sh-sink)}
+.card p{margin:0;color:var(--ink-2);font-size:15.8px;line-height:1.72}
+.card p + p{margin-top:14px}
+.tag{display:inline-block;font-family:var(--mono);font-size:11px;letter-spacing:.09em;
+  text-transform:uppercase;color:var(--accent-ink);background:var(--well);
+  padding:4px 9px;border-radius:5px;margin-bottom:13px}
+.ticks{list-style:none;padding:0;margin:0}
+.ticks li{position:relative;padding-left:22px;margin:11px 0;color:var(--ink-2);
+  font-size:15.7px;line-height:1.65}
+.ticks li::before{content:"";position:absolute;left:2px;top:.62em;width:8px;height:8px;
+  border-radius:2px;background:var(--accent);opacity:.85}
+.ticks b{color:var(--ink);font-weight:600}
+
+/* ---- the ten pages ----------------------------------------------------- */
+/* Ten tiles, and ten only divides evenly at five and two. `auto-fit` at 168px
+   lands on five across the 964px content width, so the grid is 5 + 5 -- even,
+   and no orphan row of two. Narrower viewports fall back to fewer columns,
+   where the ragged last row is the right answer instead of a squeeze. */
+.pages{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));
+  gap:13px;margin-top:clamp(24px,3.2vw,36px)}
+.pg{background:var(--surface);border-radius:9px;padding:17px 18px;box-shadow:var(--sh-raise)}
+.pg .k{display:block;font-family:var(--mono);font-size:11.5px;letter-spacing:.1em;
+  color:var(--accent-ink);margin-bottom:8px}
+.pg h3{font-size:15.5px;margin:0 0 6px}
+.pg p{margin:0;font-size:14px;color:var(--ink-3);line-height:1.6}
+/* The first tile is the one the whole page is about; give it the treatment.
+   Named `pick`, not `lead`: `.lead` is the section-intro paragraph class and
+   borrowing it here would drag a max-width and a 34px margin into a tile. */
+.pg.pick{background:linear-gradient(150deg,#eef2f9,#e2e8f2);
+  box-shadow:var(--sh-raise),inset 0 0 0 1.5px rgba(76,141,246,.34)}
+.pg.pick .k{color:var(--accent-ink)}
+
+/* ---- code -------------------------------------------------------------- */
+pre{background:var(--well);border-radius:10px;padding:20px 22px;overflow-x:auto;
+  font-family:var(--mono);font-size:13px;line-height:1.72;color:var(--ink);
+  box-shadow:var(--sh-sink);margin:0}
 pre .c{color:var(--ink-3)}
-pre .k{color:var(--accent-ink)}
-pre .b{color:#4a5464}
-code{font-family:var(--mono);font-size:.9em;background:var(--well);border-radius:5px;
-  padding:2px 7px;color:#4a5464}
-ul.ticks{list-style:none;padding:0;margin:0 0 18px;color:var(--ink-2);font-size:15.5px}
-ul.ticks:last-child{margin-bottom:0}
-ul.ticks li{padding-left:24px;position:relative;margin-bottom:10px}
-ul.ticks li::before{content:"";position:absolute;left:2px;top:.68em;width:8px;height:8px;
-  border-radius:2px;background:var(--accent)}
-
-/* ---- a line of the product speaking for itself ------------------------- */
-.quote{margin:clamp(26px,3.4vw,38px) 0 0;padding:2px 0 2px 22px;
-  border-left:3px solid var(--accent);font-size:19px;line-height:1.6;color:var(--ink)}
-.quote cite{display:block;font-family:var(--mono);font-style:normal;font-size:12.5px;
-  color:var(--ink-3);margin-top:12px;letter-spacing:.03em}
-
-/* ---- the same page in both skins --------------------------------------- */
-h3.sect{margin:clamp(46px,5.6vw,68px) 0 14px;font-size:23px;letter-spacing:-.02em}
-.ab{display:grid;grid-template-columns:1fr 1fr;gap:clamp(16px,2.4vw,26px);
-  margin-top:clamp(22px,3vw,32px)}
-@media(max-width:680px){.ab{grid-template-columns:1fr}}
-.ab figure{margin:0}
-.ab .frame{padding:7px;border-radius:12px}
-.ab figcaption{font-family:var(--mono);font-size:12px;color:var(--ink-3);margin:12px 2px 0;
-  letter-spacing:.04em}
+code{font-family:var(--mono);font-size:.92em;background:var(--well);padding:1px 5px;
+  border-radius:4px}
+pre code{background:none;padding:0}
+blockquote.quote{margin:clamp(30px,4vw,44px) 0 0;padding:22px 26px;background:var(--surface);
+  border-radius:var(--rad);box-shadow:var(--sh-raise);font-size:17.5px;color:var(--ink);
+  line-height:1.62;font-style:italic}
+blockquote.quote cite{display:block;margin-top:11px;font-style:normal;font-size:13px;
+  font-family:var(--mono);color:var(--ink-3);letter-spacing:.02em}
 
 /* ---- download ---------------------------------------------------------- */
 .dl{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(24px,3.4vw,40px)}
@@ -189,7 +210,8 @@ h3.sect{margin:clamp(46px,5.6vw,68px) 0 14px;font-size:23px;letter-spacing:-.02e
   box-shadow:var(--sh-raise)}
 .dl-main .name{font-family:var(--mono);font-size:14.5px;color:var(--ink);word-break:break-all;
   margin:0 0 7px}
-.dl-main .meta{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:0 0 24px}
+.dl-main .meta{font-family:var(--mono);font-size:12.5px;color:var(--ink-3);margin:0 0 24px;
+  word-break:break-all}
 table{width:100%;border-collapse:collapse;font-size:15.5px}
 th,td{text-align:left;vertical-align:top;padding:13px 0;border-bottom:1px solid var(--edge)}
 th{color:var(--ink-3);font-weight:500;width:38%}
@@ -203,7 +225,8 @@ td code{word-break:break-all}
 /* ---- footer ------------------------------------------------------------ */
 footer{padding:clamp(48px,6vw,72px) 0 clamp(64px,8vw,96px);border-top:1px solid var(--edge);
   color:var(--ink-3);font-size:14.5px}
-footer .row{display:flex;flex-wrap:wrap;gap:12px 30px;align-items:center}
+footer .row{display:flex;flex-wrap:wrap;gap:14px 28px;align-items:center}
+footer .footmark{height:30px;width:auto;display:block;opacity:.8}
 footer a{color:var(--ink-3)}
 footer a:hover{color:var(--ink)}
 .legal{margin-top:26px;font-size:13.5px;line-height:1.78;max-width:80ch;color:var(--ink-3)}
@@ -214,25 +237,14 @@ footer a:hover{color:var(--ink)}
 <header>
   <div class="wrap bar">
     <a class="brand" href="#top">
-      <!-- The product's own icon, traced: one S-wave, mint into cyan, on the
-           dark tile the .ico uses.  Stroke is a touch heavier than the icon's
-           6.8% so it still reads at 28px -- an optical correction for size,
-           not a second logo. -->
-      <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
-        <defs>
-          <linearGradient id="wg" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0" stop-color="#1de9b6"/><stop offset="1" stop-color="#40c4ff"/>
-          </linearGradient>
-        </defs>
-        <rect width="32" height="32" rx="7.2" fill="#262a2d"/>
-        <path d="M5.0 16.3 C 6.3 11.9 8.5 9.7 10.7 9.7 C 13.1 9.7 14.5 12.4 15.9 15.5
-                 C 17.3 18.6 18.7 21.7 21.2 21.7 C 23.4 21.7 25.4 19.2 27.0 15.7"
-              fill="none" stroke="url(#wg)" stroke-width="2.4" stroke-linecap="round"/>
-      </svg>
+      <!-- The product's own hand-drawn cat, cropped to its ink. Same file the
+           .ico and the editor window use -- see the comment at the top. -->
+      <img class="mark" src="assets/logo.png" width="61" height="32" alt="">
       ErraSynth
     </a>
     <nav>
-      <a href="#control" data-zh="控制接口">Control interface</a>
+      <a href="#pages" data-zh="十个页面">Pages</a>
+      <a href="#control" data-zh="控制接口">Control</a>
       <a href="#inside" data-zh="内部">Inside</a>
       <a href="#licence" data-zh="许可证">Licence</a>
       <a href="#download" data-zh="下载">Download</a>
@@ -250,11 +262,11 @@ footer a:hover{color:var(--ink)}
 <div class="wrap hero">
   <p class="eyebrow" data-zh="免费 · 开源 · GPLv3 · Windows 10 / 11 (64-bit)">Free · open source · GPLv3 · Windows 10 / 11 (64-bit)</p>
   <h1 data-zh="一台 AI agent 能演奏的合成器。">A synthesizer an AI agent can play.</h1>
-  <p class="sub" data-zh="ErraSynth 免费且开源，基于 vital 合成引擎的一个 fork。它的全部 850 个控制项都挂在本地 socket 上 —— 于是脚本或 agent 可以设置参数、接上调制、加载 preset、演奏音符，全程走纯 JSON，不用碰鼠标。">
+  <p class="sub" data-zh="ErraSynth 免费且开源，基于 vital 合成引擎的一个 fork。它的全部 852 个控制项都挂在本地 socket 上 —— 于是脚本或 agent 可以设置参数、接上调制、加载 preset、画钢琴卷帘、演奏音符，全程走纯 JSON，不用碰鼠标。">
     ErraSynth is free and open source, built on a fork of vital's synthesis engine. All
-    850 of its controls sit on a local socket — so a script or an agent can set
-    parameters, wire up modulation, load presets and play notes over plain JSON, without
-    touching a mouse.
+    852 of its controls sit on a local socket — so a script or an agent can set
+    parameters, wire up modulation, load presets, draw a piano roll and play notes over plain
+    JSON, without touching a mouse.
   </p>
   <div class="cta-row">
     <a class="btn primary" href="#download" data-zh="下载 Windows 版">Download for Windows</a>
@@ -263,21 +275,84 @@ footer a:hover{color:var(--ink)}
 
   <div class="shot">
     <div class="frame">
-      <!-- Real capture of the built editor, OSC page, in the NeuLight skin --
-           i.e. the skin this page is wearing.  Regenerate with
-           _ws/_skin_shot.py; see site/README.md for the exact invocation. -->
+      <!-- Real capture of the built editor, OSC page, NeuLight skin -- the skin
+           this page is wearing. Regenerate with tools/shoot_tabs.py; see
+           site/README.md. -->
       <img src="assets/shot-osc.png"
-           data-zh-alt="ErraSynth 编辑器在 OSC 页面：三个振荡器带 wavetable 显示、滤波器、包络、LFO、随机源、调制槽和一个 MIDI 键盘。"
-           alt="ErraSynth's editor on the OSC page: three oscillators with wavetable displays, a filter, envelopes, LFOs, random sources, modulation slots and a MIDI keyboard.">
+           data-zh-alt="ErraSynth 编辑器在 OSC 页面：三个振荡器带 wavetable 显示、双滤波器、六个包络、八个 LFO、四个随机源、调制槽和一个 MIDI 键盘。"
+           alt="ErraSynth's editor on the OSC page: three oscillators with wavetable displays, two filters, six envelopes, eight LFOs, four random sources, modulation slots and a MIDI keyboard.">
     </div>
     <!-- Do NOT hard-code a port number here. The server binds the first free port
          from kDefaultPort (9765) upwards, so the number depends on how many
-         instances are already running -- the two captures on this page say :9765
-         and :9766 only because of what happened to be running when each was shot. -->
+         instances are already running. -->
     <p class="cap" data-zh="编辑器。右上角显示的端口就是控制 socket —— 下一节讲的正是它。">The editor. The port shown top right is the control socket — which is what the
       next section is about.</p>
   </div>
 </div>
+
+<!-- ============================ PAGES ============================ -->
+<section id="pages"><div class="wrap">
+  <h2 data-zh="十个页面，都是自己画的">Ten pages, all its own</h2>
+  <p class="lead" data-zh="不是 vital 的界面。每一页都从引擎自己的参数表绘制，所以没有控件是硬编码的，也就不会有控件凭空消失。">
+    Not vital's interface. Every page is drawn from the engine's own parameter table, so no
+    control is hard-coded — and none can go missing.
+  </p>
+
+  <div class="pages">
+    <div class="pg pick">
+      <span class="k">01 · AI</span>
+      <h3 data-zh="说人话，它改参数">Say it in words</h3>
+      <p data-zh="接上你自己的模型，它就能读参数、改参数、连调制、改皮肤配色。">Point it at your own model: it reads and changes parameters, wires the matrix, and repaints the skin.</p>
+    </div>
+    <div class="pg">
+      <span class="k">02 · OSC</span>
+      <h3 data-zh="三个振荡器">Three oscillators</h3>
+      <p data-zh="各自带 wavetable 显示、morph、unison 与自己的滤波器路由。">Each with its own wavetable display, morph, unison and filter routing.</p>
+    </div>
+    <div class="pg">
+      <span class="k">03 · SAMPLE</span>
+      <h3 data-zh="采样回放">Sample playback</h3>
+      <p data-zh="带波形视图的采样层，和三个振荡器并列。">A sample layer with a waveform view, sitting alongside the oscillators.</p>
+    </div>
+    <div class="pg">
+      <span class="k">04 · FX</span>
+      <h3 data-zh="十块踏板">Ten pedals</h3>
+      <p data-zh="chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift。">Chorus, compressor, delay, distortion, EQ, filter, flanger, phaser, reverb, shift.</p>
+    </div>
+    <div class="pg">
+      <span class="k">05 · MODULES</span>
+      <h3 data-zh="自己写的模块">Modules you write</h3>
+      <p data-zh="把 DSP 写成一个 wasm 文件，它就会出现在模块机架的 64 个槽里。">Write a DSP module as a wasm file and it appears in one of the rack's 64 slots.</p>
+    </div>
+    <div class="pg">
+      <span class="k">06 · MATRIX</span>
+      <h3 data-zh="调制矩阵">Modulation matrix</h3>
+      <p data-zh="按名字连接，每条都带曲线与深度。">Wire by name, each connection with its own curve and depth.</p>
+    </div>
+    <div class="pg">
+      <span class="k">07 · ROLL</span>
+      <h3 data-zh="钢琴卷帘">Piano roll</h3>
+      <p data-zh="GRID、SNAP、STAMP、SCALE —— 音符也能从控制口整段读写。">Grid, snap, stamp and scale — and the whole pattern reads and writes over the control port.</p>
+    </div>
+    <div class="pg">
+      <span class="k">08 · REC</span>
+      <h3 data-zh="录下正在发声的东西">Capture what it plays</h3>
+      <p data-zh="录一段、裁好、拖进 SAMPLE。">Record a phrase, trim it, drop it into SAMPLE.</p>
+    </div>
+    <div class="pg">
+      <span class="k">09 · MATCH</span>
+      <h3 data-zh="拖一个 wav 进来">Drop a wav in</h3>
+      <p data-zh="分析一个音频文件，反推出一套能靠近它的合成器设置。">Analyse an audio file and work back toward a patch that approaches it.</p>
+    </div>
+    <div class="pg">
+      <span class="k">10 · PRESETS</span>
+      <h3 data-zh="预设浏览">Presets</h3>
+      <p data-zh="浏览 —— 可读 Serum 1、Serum 2 和 vital 的 preset 文件，解析成真实的引擎状态。">Browse — and read Serum 1, Serum 2 and vital preset files, parsed into real engine state.</p>
+    </div>
+  </div>
+
+  <p class="cap" data-zh="这十页是标签栏里的全部。AI 排在最前，因为它是这个项目存在的理由。">Those ten are the whole tab bar. AI sits first because it is the reason this project exists.</p>
+</div></section>
 
 <!-- ======================= DRIVE IT FROM CODE ======================= -->
 <section id="control"><div class="wrap">
@@ -300,14 +375,14 @@ footer a:hover{color:var(--ink)}
   </div>
 
   <blockquote class="quote" data-zh="我可以读取并修改任意参数，并连接调制矩阵。<cite>ErraSynth 的 AI 页面，打开时的那行字</cite>">
-    I can read and change any parameter and wire the modulation matrix.
+    I can read and change any parameter, and wire the modulation matrix.
     <cite>ErraSynth's AI page, the line it opens with</cite>
   </blockquote>
 
   <pre style="margin-top:clamp(30px,4vw,44px)"><span class="c">$ errasynth.py --help</span>
 usage: errasynth.py [-h] [--port PORT] [--pid PID] [--index INDEX] [--human]
                     [--timeout TIMEOUT]
-                    {instances,info,preset,help,list,get,set,setmany,reset,mod,import,settings,note,allnotesoff,watch,raw} ...
+                    {instances,info,preset,help,list,get,set,setmany,reset,mod,import,settings,note,allnotesoff,pattern,diagnostics,watch,raw} ...
 
 Control a running ErraSynth from the command line.
 
@@ -326,6 +401,9 @@ positional arguments:
   settings            read (or set) the editor preferences in settings.json
   note                play a note so you can hear the result
   allnotesoff         panic
+  pattern             the piano roll's note pattern: get / set / clear /
+                      load / export
+  diagnostics         plan, write or open the plugin's diagnostics bundle
   watch               stream control changes as they happen
   raw                 send a raw request object, e.g. raw '{"cmd":"ping"}'</pre>
 
@@ -362,8 +440,8 @@ positional arguments:
 <!-- ============================ INSIDE ============================ -->
 <section id="inside"><div class="wrap">
   <h2 data-zh="里面有什么">What's inside</h2>
-  <p class="lead" data-zh="一套完整的合成引擎、ErraSynth 自绘的七个页面、可换的皮肤，还有一个用来放你自己写的模块的机架。">
-    A full synthesis engine, seven pages of its own editor, swappable skins, and a rack for
+  <p class="lead" data-zh="一套完整的合成引擎、ErraSynth 自绘的十个页面、能换的皮肤，还有一个用来放你自己写的模块的机架。">
+    A full synthesis engine, ten pages of its own editor, swappable skins, and a rack for
     modules you write yourself.
   </p>
 
@@ -381,13 +459,14 @@ positional arguments:
     <div class="card">
       <h3 data-zh="周边">Around it</h3>
       <ul class="ticks">
-        <li data-zh="<b>自己的编辑器</b> —— 七个页面，不是 vital 的 UI：AI、OSC、SAMPLE、FX、MATRIX、MODULES、REC"><b>Its own editor</b> — seven pages, not vital's UI: AI, OSC, SAMPLE, FX, MATRIX, MODULES and REC</li>
+        <li data-zh="<b>自己的编辑器</b> —— 十个页面，不是 vital 的 UI：AI、OSC、SAMPLE、FX、MODULES、MATRIX、ROLL、REC、MATCH、PRESETS"><b>Its own editor</b> — ten pages, not vital's UI: AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, MATCH and PRESETS</li>
         <li data-zh="<b>AI 页面</b> —— 填自己的 key 指向任意 OpenAI 兼容端点，它会读取并修改任意参数、连接调制矩阵"><b>An AI page</b> — point it at an OpenAI-compatible endpoint with your own key, and it reads and changes any parameter and wires the modulation matrix</li>
+        <li data-zh="<b>ROLL</b> —— 钢琴卷帘，整个 pattern 也能从控制口读写"><b>ROLL</b> — a piano roll, and the whole pattern reads and writes over the control port</li>
+        <li data-zh="<b>MATCH</b> —— 拖入一个 wav，分析后反推一套靠近它的设置"><b>MATCH</b> — drop in a wav, and work back toward a patch that approaches it</li>
         <li data-zh="<b>REC</b> —— 录下合成器正在播放的声音，裁剪后把片段拖进 SAMPLE"><b>REC</b> — capture what the synth is playing, trim the clip, drag it into SAMPLE</li>
         <li data-zh="<b>用户模块</b> —— 把 DSP 模块写成一个 wasm 文件，它就会出现在模块机架里"><b>User modules</b> — write a DSP module as a wasm file and it appears in the module rack</li>
-        <li data-zh="<b>皮肤</b> —— 一份 41 条的文本文件就能重铺全部 58 个颜色槽；SKIN 菜单每次打开都重读目录，新皮肤塞进去就出现"><b>Skins</b> — a 41-entry text file recolours all 58 colour slots, and the SKIN menu re-reads the folder each time it opens, so a new one shows up without a restart</li>
         <li data-zh="<b>界面缩放</b> —— 五档，100% 到 200%，整个窗口生效"><b>UI scaling</b> — five steps from 100% to 200%, applied to the whole window</li>
-        <li data-zh="<b>运行时 850 个控制项</b>，每一个都能从外部寻址"><b>850 controls at runtime</b>, every one of them addressable from outside</li>
+        <li data-zh="<b>运行时 852 个控制项</b>，每一个都能从外部寻址"><b>852 controls at runtime</b>, every one of them addressable from outside</li>
         <li data-zh="可读 <b>Serum 1、Serum 2 和 vital preset</b> —— 解析成真实的引擎状态，不采样、不近似">Reads <b>Serum 1, Serum 2 and vital presets</b> — parsed into real engine state, not sampled and not approximated</li>
       </ul>
     </div>
@@ -395,41 +474,28 @@ positional arguments:
 
   <div class="shot" style="margin-top:clamp(32px,4vw,52px)">
     <div class="frame">
-      <img src="assets/shot-rec.png"
-           data-zh-alt="ErraSynth 编辑器在 REC 页面：一段已录取波形的显示区、录音长度档位和一个 TO SAMPLE 按钮。"
-           alt="ErraSynth's editor on the REC page: a captured waveform with an overview strip, length presets and a TO SAMPLE button.">
+      <img src="assets/shot-fx.png"
+           data-zh-alt="ErraSynth 编辑器在 FX 页面：十块踏板，distortion 展开成详情面板，下面是包络、LFO、随机源和键盘。"
+           alt="ErraSynth's editor on the FX page: ten pedals, distortion expanded into a detail panel, with envelopes, LFOs, random sources and the keyboard below.">
     </div>
-    <p class="cap" data-zh="REC 页面 —— 录下声音、裁剪、拖进 SAMPLE。每个页面都从引擎自己的参数表绘制，没有任何控件是硬编码的，所以不会有控件丢失。">
-      The REC page — capture, trim, drop into SAMPLE. Each page is drawn from the engine's own
-      parameter table, so no control is hard-coded and none can go missing.</p>
+    <p class="cap" data-zh="FX 页面 —— 十块踏板，点任意一块展开它的面板。每个页面都从引擎自己的参数表绘制，所以不会有控件丢失。">
+      The FX page — ten pedals, any one of them expanding into its own panel. Each page is drawn
+      from the engine's own parameter table, so no control can go missing.</p>
   </div>
 
-  <h3 class="sect" data-zh="两套皮肤，和用来做更多套的格式">Two skins, and a format for making more</h3>
-  <p class="lede" data-zh="ErraSynth 随装带一套浅色的新拟态皮肤 —— 本页用的就是它的配色；原始深色外观作为内置款保留。下面两张是同一个页面、同一个 preset，只有皮肤不同。皮肤是一份纯文本文件，所以你可以自己写。">
-    ErraSynth ships with a light neumorphic skin — this page is wearing its palette — and keeps the
-    original dark look as the stock one. Below is one page, one preset, two skins. A skin is a plain
-    text file, so you can write your own.</p>
-  <div class="ab">
-    <figure>
-      <div class="frame">
-        <img src="assets/shot-osc-flat.png"
-             data-zh-alt="flat 皮肤下的 OSC 页面：深色底，薄荷到青色的强调色。"
-             alt="The OSC page in the flat skin: dark ground, mint-to-cyan accents.">
-      </div>
-      <figcaption data-zh="flat —— 内置">flat — stock</figcaption>
-    </figure>
-    <figure>
-      <div class="frame">
-        <img src="assets/shot-osc.png"
-             data-zh-alt="同一张 OSC 页面在 NeuLight 皮肤下：浅色新拟态底，抬亮的蓝色强调色。"
-             alt="The same OSC page in the NeuLight skin: light neumorphic ground, lifted blue accents.">
-      </div>
-      <figcaption data-zh="NeuLight —— 随装附带">NeuLight — ships with it</figcaption>
-    </figure>
+  <h3 class="sect" style="margin-top:clamp(40px,5vw,60px)" data-zh="皮肤，也可以交给 AI 改">Skins, and an AI can repaint them</h3>
+  <p class="lede" data-zh="ErraSynth 随装带一套浅色的新拟态皮肤 —— 本页用的就是它的配色；原始深色外观作为内置款保留。一份皮肤是纯文本的 <code>.erratheme</code> 文件，覆盖 <b>59 个颜色槽</b>。">
+    ErraSynth ships with a light neumorphic skin — this page is wearing its palette — and keeps
+    the original dark look as the stock one. A skin is a plain-text
+    <code>.erratheme</code> file covering <b>59 colour slots</b>.
+  </p>
+  <div class="note" style="margin-top:22px" data-zh="<b>这 59 个槽也开给了 AI。</b>控制口有 <code>skin</code> 命令族，AI 页面拿到了四个工具 —— <code>skin_list</code>、<code>skin_set</code>、<code>skin_save</code>、<code>skin_load</code>。所以「把它改成暖一点」是一句可执行的话，不是一句愿望；改坏了还有 undo。">
+    <b>Those 59 slots are open to the AI too.</b> The control port carries a <code>skin</code>
+    command family, and the AI page gets four tools — <code>skin_list</code>,
+    <code>skin_set</code>, <code>skin_save</code> and <code>skin_load</code>. So "make it
+    warmer" is something it can actually do, not a wish; and there is an undo when it goes
+    wrong.
   </div>
-  <p class="cap" data-zh="同一个页面、同一个 preset。皮肤文件是 <code>.erratheme</code>：41 条条目覆盖 58 个颜色槽，格式写在 <code>docs/SKIN_FORMAT.md</code> 里。">
-    One page, one preset. A skin file is <code>.erratheme</code>: 41 entries covering 58 colour
-    slots, specified in <code>docs/SKIN_FORMAT.md</code>.</p>
 </div></section>
 
 <!-- ============================ LICENCE ============================ -->
@@ -470,8 +536,8 @@ positional arguments:
 
   <div class="dl">
     <div class="dl-main">
-      <p class="name">ErraSynth_Setup_v0.4.0_4618476.exe</p>
-      <p class="meta">20.0 MB · 20,969,144 bytes · md5 55f2c86b2d322e25487f2b55badcd0bc</p>
+      <p class="name">ErraSynth_Setup_v0.4.0_6af499a.exe</p>
+      <p class="meta">22.5 MB · 23,604,872 bytes · md5 111b4265e11e019ff836740de0739b29</p>
       <a class="btn primary" href="#" data-zh="下载安装程序">Download installer</a>
       <p class="cap" style="margin-top:18px" data-zh="这版草稿里，下载链接还没有接好。">
         <!-- TODO: point this at the hosted artefact. Distribution is settled (a
@@ -484,12 +550,12 @@ positional arguments:
 
     <div>
       <table>
-        <tr><th data-zh="版本">Version</th><td>0.4.0 <span style="color:var(--ink-3)">(4618476)</span></td></tr>
+        <tr><th data-zh="版本">Version</th><td>0.4.0 <span style="color:var(--ink-3)">(6af499a)</span></td></tr>
         <tr><th data-zh="格式">Formats</th><td>Standalone / VST3 / VST2</td></tr>
         <tr><th data-zh="平台">Platform</th><td>Windows 10 / 11 (64-bit)</td></tr>
         <tr><th data-zh="许可证">Licence</th><td>GPLv3</td></tr>
-        <tr><th data-zh="控制项">Controls</th><td>850 <span data-zh="个（运行时）">at runtime</span><br>
-            <span style="color:var(--ink-3)">786 <span data-zh="个引擎控制项 + 64 个模块槽位">engine controls + 64 module slots</span></span></td></tr>
+        <tr><th data-zh="控制项">Controls</th><td>852 <span data-zh="个（运行时）">at runtime</span><br>
+            <span style="color:var(--ink-3)">786 <span data-zh="个引擎控制项 + 64 个模块槽 + 2 个独立控制项">engine controls + 64 module slots + 2 standalone</span></span></td></tr>
         <tr><th data-zh="Preset 往返">Preset round-trip</th><td>22/22 <span data-zh="项检查通过">checks pass</span></td></tr>
       </table>
     </div>
@@ -516,7 +582,8 @@ positional arguments:
 
 <footer><div class="wrap">
   <div class="row">
-    <span data-zh="ErraSynth 0.4.0 · 构建于 2026-10-10 · 4618476">ErraSynth 0.4.0 · built 2026-10-10 · 4618476</span>
+    <img class="footmark" src="assets/logo.png" width="57" height="30" alt="">
+    <span data-zh="ErraSynth 0.4.0 · 构建于 2026-10-23 · 6af499a">ErraSynth 0.4.0 · built 2026-10-23 · 6af499a</span>
     <a href="#licence" data-zh="许可证">Licence</a>
     <a href="#control" data-zh="控制接口">Control interface</a>
     <a href="#download" data-zh="下载">Download</a>

@@ -34,7 +34,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ErraSynth — in development</title>
-<meta name="description" content="ErraSynth is a free, open-source synthesizer whose 850 controls sit on a local socket, so a script or an agent can play it. It is in development and not released yet — this page will carry the download when it is." data-zh-content="ErraSynth 是一款免费开源的合成器，850 个控制项挂在本地 socket 上，脚本或 agent 可以演奏它。它目前仍在研制中，尚未发布 —— 发布之后这一页会放上下载。">
+<meta name="description" content="ErraSynth is a free, open-source synthesizer whose 852 controls sit on a local socket, so a script or an agent can play it. It is in development and not released yet — this page will carry the download when it is." data-zh-content="ErraSynth 是一款免费开源的合成器，852 个控制项挂在本地 socket 上，脚本或 agent 可以演奏它。它目前仍在研制中，尚未发布 —— 发布之后这一页会放上下载。">
 <meta name="color-scheme" content="light">
 <link rel="icon" href="assets/icon.png">
 <style>
@@ -74,7 +74,7 @@ header{position:sticky;top:0;z-index:9;background:rgba(224,230,239,.84);
 .brand{display:flex;align-items:center;gap:11px;color:var(--ink);font-weight:600;
   font-size:18px;letter-spacing:-.02em}
 .brand:hover{text-decoration:none}
-.brand svg{display:block;flex:none}
+.brand .mark{height:32px;width:auto;display:block;flex:none}
 nav{margin-left:auto;display:flex;gap:26px;font-size:14.5px}
 nav a{color:var(--ink-3)}
 nav a:hover{color:var(--ink);text-decoration:none}
@@ -180,17 +180,9 @@ footer a:hover{color:var(--ink)}
 <header>
   <div class="wrap bar">
     <a class="brand" href="#top">
-      <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
-        <defs>
-          <linearGradient id="wg" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0" stop-color="#1de9b6"/><stop offset="1" stop-color="#40c4ff"/>
-          </linearGradient>
-        </defs>
-        <rect width="32" height="32" rx="7.2" fill="#262a2d"/>
-        <path d="M5.0 16.3 C 6.3 11.9 8.5 9.7 10.7 9.7 C 13.1 9.7 14.5 12.4 15.9 15.5
-                 C 17.3 18.6 18.7 21.7 21.2 21.7 C 23.4 21.7 25.4 19.2 27.0 15.7"
-              fill="none" stroke="url(#wg)" stroke-width="2.4" stroke-linecap="round"/>
-      </svg>
+      <!-- The product's own hand-drawn cat, not a redrawn wave. Kept in step
+           with index.template.html: one product, one mark. -->
+      <img class="mark" src="assets/logo.png" width="61" height="32" alt="">
       ErraSynth
     </a>
     <nav>
@@ -211,8 +203,8 @@ footer a:hover{color:var(--ink)}
 <div class="wrap hero">
   <p class="chip"><i></i><span data-zh="研制中 · Windows 10 / 11 (64-bit) · GPLv3">In development · Windows 10 / 11 (64-bit) · GPLv3</span></p>
   <h1 data-zh="ErraSynth 还在研制中。">ErraSynth is still being built.</h1>
-  <p class="sub" data-zh="一款免费开源的合成器：全部 850 个控制项都挂在本地 socket 上，所以脚本或 agent 可以用纯 JSON 设置参数、连接调制、加载 preset、演奏音符。它今天就能跑 —— 只是还没有发布，所以这一页上暂时没有东西可下载。">
-    A free, open-source synthesizer whose 850 controls all sit on a local socket, so a
+  <p class="sub" data-zh="一款免费开源的合成器：全部 852 个控制项都挂在本地 socket 上，所以脚本或 agent 可以用纯 JSON 设置参数、连接调制、加载 preset、演奏音符。它今天就能跑 —— 只是还没有发布，所以这一页上暂时没有东西可下载。">
+    A free, open-source synthesizer whose 852 controls all sit on a local socket, so a
     script or an agent can set parameters, wire modulation, load presets and play notes over
     plain JSON. It runs today — it is just not released yet, so there is nothing to download
     from this page.
@@ -316,8 +308,8 @@ footer a:hover{color:var(--ink)}
     <div class="card">
       <span class="tag">control</span>
       <h3 data-zh="用代码驱动它">Driven from code</h3>
-      <p data-zh="全部 850 个控制项都在本地 socket 上，背后是一套有文档的命令集。脚本、或者通过 MCP 接入的 agent，可以打开 preset、调整平衡、接上 LFO、弹一个音并听到结果 —— 全程不用碰鼠标。">
-        All 850 controls are addressable over a local socket behind a documented command
+      <p data-zh="全部 852 个控制项都在本地 socket 上，背后是一套有文档的命令集。脚本、或者通过 MCP 接入的 agent，可以打开 preset、调整平衡、接上 LFO、弹一个音并听到结果 —— 全程不用碰鼠标。">
+        All 852 controls are addressable over a local socket behind a documented command
         set. A script — or an agent through MCP — can open a preset, balance it, wire an LFO, play
         a note and hear the result, without touching a mouse.
       </p>
@@ -420,15 +412,15 @@ footer a:hover{color:var(--ink)}
       </li>
     </ul>
   </div>
-  <p class="cap" data-zh="ErraSynth 0.4.0 · 研制中 · 本页构建于 2026-10-10">
-    ErraSynth 0.4.0 · in development · this page built 2026-10-10</p>
+  <p class="cap" data-zh="ErraSynth 0.4.0 · 研制中 · 本页构建于 2026-10-23">
+    ErraSynth 0.4.0 · in development · this page built 2026-10-23</p>
 </div></section>
 
 </main>
 
 <footer><div class="wrap">
   <div class="row">
-    <span data-zh="ErraSynth 0.4.0 · 研制中 · 4618476">ErraSynth 0.4.0 · in development · 4618476</span>
+    <span data-zh="ErraSynth 0.4.0 · 研制中 · 6af499a">ErraSynth 0.4.0 · in development · 6af499a</span>
     <a href="#status" data-zh="状态">Status</a>
     <a href="#licence" data-zh="许可证">Licence</a>
   </div>

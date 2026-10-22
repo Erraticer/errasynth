@@ -1,5 +1,20 @@
 # site/ — 产品网站
 
+> **2026-10-23 重做**（产品 10-22 换了手绘猫头图标之后）：
+> - **品牌标记换成产品自己的猫头 PNG**（`assets/logo.png`，从
+>   `resources/branding/ErraSynth_alpha.png` 裁到墨迹边缘）。页头**不再有自绘 SVG 波形** ——
+>   之前那个是"照着图标描"的第二版 logo，现在直接用安装器用的那份文件。
+> - **`#pages` 新节**：十个页签（AI / OSC / SAMPLE / FX / MODULES / MATRIX / ROLL / REC /
+>   MATCH / PRESETS），5 + 5 网格。
+> - **控制数 850/872 → 852/874**（10-20 的 `mpe_bend_range`）。`facts.json` 新增
+>   `extra_controls: 2`，因为 786 + 64 已经解释不了 852 —— 见下文「数字纪律」。
+> - **色槽 58 → 59**（`SkinDesigner.h:130` 与 UI 上的 `ALL 59` 是硬证；`docs/SKIN_FORMAT.md`
+>   里还写着 58，属过时文档）。
+> - **截图全部重抓**：`tools/shoot_tabs.py`，`C:/osb` 的 10-22 构建，NeuLight 皮肤。
+> - **修了一个真溢出的 bug**：`.grid2` 的 `minmax(300px,1fr)` 在 320px 屏上溢出 8px，
+>   改成 `minmax(min(300px,100%),1fr)`。
+> - **375px 验收判据终于实测通过**（做法见「响应式实测」）。
+
 ErraSynth 的**两个**页面，由同一次构建产出：
 
 | 产物 | 什么时候用 |
@@ -22,7 +37,7 @@ ErraSynth 的**两个**页面，由同一次构建产出：
 **为什么 WIP 页不能复用落地页改改字：** 落地页的全部说服力来自那三个数字（包名 / 体积 /
 md5）。产品没发布时这三个数字没有对应的公开产物，页面就只剩一个死掉的下载按钮。
 所以 WIP 页换的不是文案，是**主张**：从"这就是你要下载的东西"换成"这是正在做的东西，
-以及它现在到哪一步"。它上面唯一的数字是 850 / 872 / 22 这类**能自证的引擎事实**，
+以及它现在到哪一步"。它上面唯一的数字是 852 / 874 / 22 这类**能自证的引擎事实**，
 以及版本号与 commit —— 全部仍由 `build.py` 交叉核对。
 
 原来的深色稿**没有删，只是不再构建**：`_dark.template.html`（`_` 前缀 = 保留但不发布，
@@ -63,9 +78,13 @@ python site/build.py --check    # 只校验不落盘
 | `_dark.template.html` | 上一版的深色平皮肤稿，**保留但不构建** |
 | `facts.json` | 站点上出现的每个数字。语义层（哪些数是什么口径）写在这 |
 | `build.py` | 渲染 + 校验。**加一个不带 `_` 前缀的模板就会被自动构建，不用改脚本** |
-| `assets/shot-*.png` | 被两页共用的真机截图（`shot-osc` / `shot-ai` / `shot-rec` / `shot-osc-flat`） |
-| `assets/icon.png` | favicon，与 `resources/branding/ErraSynth.png` 同源 |
-| `assets/editor-osc.png`、`editor-sample.png` | ⚠️ **陈旧、已无引用** —— 是 10-07 那版 UI 的深色抓图（没有 REC 页、AI 不在最左）。留着是为了不误删历史资产，下一轮可以直接删 |
+| `assets/shot-*.png` | 被两页共用的真机截图（`shot-osc` / `shot-ai` / `shot-fx` / `shot-rec`） |
+| `assets/logo.png` | 页头 / 页脚的猫头，从 `ErraSynth_alpha.png` 裁到墨迹（977×518，1.89:1） |
+| `assets/icon.png` | 方形 favicon 512×512，与 `resources/branding/ErraSynth.png` 同源 |
+| `assets/icon-16/32/48.png`、`apple-touch-icon.png` | 各尺寸 favicon 与 iOS 桌面图标 |
+| `assets/editor-osc.png`、`editor-sample.png` | ⚠️ **对线上两页已无引用** —— 10-07 那版 UI 的深色抓图（没有 ROLL/MATCH/PRESETS）。只有 `_dark.template.html` 还在用，可以删，git 里有历史 |
+| `assets/shot-osc-flat.png` | ⚠️ **孤儿** —— 给旧版双皮肤 A/B 对照用的，10-23 改版后没有页面引用 |
+| `assets/icon-48.png` | 只在重生 `.ico` 的流程里用，页面不引用（保留与否随意） |
 
 ## `wip.html` — 发布前（当前该对外的那一页）
 
@@ -100,16 +119,22 @@ python site/build.py --check    # 只校验不落盘
 |---|---|---|
 | — | Hero | 「A synthesizer an AI agent can play.」+ Download / Control interface + OSC 真机图 |
 | 1 | `#control` | **主角**：Drive it from code —— AI 页真机图 + 产品自己的那句「read and change any parameter」 + 真实 `--help` + CLI/MCP 两个客户端 + 为什么用 socket |
-| 2 | `#inside` | 引擎内部 + 周边（七个页面 / REC / 皮肤 / 缩放 / 850 控制项 / preset 导入）；REC 真机图；**两套皮肤的 A/B 对比** |
+| 2 | `#inside` | 引擎内部 + 周边（十个页面 / ROLL / MATCH / REC / 59 色槽皮肤 / 缩放 / 852 控制项 / preset 导入）；FX 真机图；皮肤那节讲 59 槽怎么开给 AI（`skin_list` / `skin_set` / `skin_save` / `skin_load`） |
 | 3 | `#licence` | 为什么必须是 GPLv3（继承自 vital），源码在哪 |
 | 4 | `#download` | 版本/commit/体积/md5 + 三种格式 + SmartScreen 提示 + 平台范围 + Xfer 声明 |
 | — | footer | 双份声明：Xfer 非关联 + vital/JUCE 署名 |
 
-### 「两套皮肤」那一块怎么来的
+### `#pages` 那十块怎么来的
 
-`flat_v5.png` 与 `neu11_osc.png` 是**同一个页面、同一个 preset（Cursed Steps）**，只有皮肤不同，
-尺寸都是 1593×1093 —— 并排放在一起就是皮肤功能的实证，不是示意。两张图的端口标注不同
-（`:9765` / `:9766`），那是端口动态分配的正常结果，所以**页面上任何地方都不写端口数字**。
+十个页面不靠截图讲，靠**一页一句说清它是干什么的**：AI / OSC / SAMPLE / FX / MODULES /
+MATRIX / ROLL / REC / MATCH / PRESETS，编号 01–10 与产品里 tab 的顺序一致。
+`MODULES` 那块里的槽位数走 `{{MODULE_SLOTS}}` 占位，不手写 —— 引擎加槽它自己会变。
+
+`AI` 那块是 `.pg.pick`（唯一的强调卡），因为整站的主论点就是"AI 能驱动"。
+
+> 早先这节是**双皮肤 A/B 对照**（`flat_v5.png` vs `neu11_osc.png`，同页同 preset，
+> 只差皮肤，用来实证 59 色槽）。10-23 改版撤掉了 —— 首屏已经讲了这件事，
+> 放两张几乎一样的图在正文里只会拖慢阅读。`shot-osc-flat.png` 因此成了孤儿（见欠账）。
 
 ## 中英文切换
 
@@ -149,7 +174,7 @@ NODE_PATH=$PWD/node_modules <node>  <scratch>/i18n_test.js  <repo>/site
   与那句产品引用；WIP 页查 `#status`/`#what`/`#next`、状态表第 1 行与第 11 行的 `<th>`、
   以及**两条反向断言** —— 页面上**不得**出现 `ErraSynth_Setup` 或 `md5 `。
 
-**2026-10-10 实测：两页共 64 项全过**（`index` 30 项 / 70 挂点 / 5 alt；`wip` 34 项 / 61 挂点 / 3 alt）。
+**2026-10-23 实测：两页共 65 项全过**（`index` 31 项 / 93 挂点 / 3 alt；`wip` 34 项 / 61 挂点 / 3 alt）。
 
 ## 数字纪律（这个站最重要的一条）
 
@@ -159,7 +184,14 @@ NODE_PATH=$PWD/node_modules <node>  <scratch>/i18n_test.js  <repo>/site
    **不手打**。
 2. **交叉核对**：把 `facts.json` 里的控制数与 `scripts/_acceptance.py` 里实际生效的
    `WANT_CONTROLS` / `WANT_ENGINE_PARAMS` / `EXPECTED_FXP_CHECKS` 比对，
-   并验证 `engine_base + module_slots == runtime`。**对不上就构建失败。**
+   并验证 `engine_base + module_slots + extra_controls == runtime`。**对不上就构建失败。**
+
+> **2026-10-23 加 `extra_controls` 的理由。** 这个月引擎加了两个"自己建控制"的功能
+> （更早的 `eq_mix`、10-20 的 `mpe_bend_range`），852 − 786 − 64 = 2 解释不了。有两种改法：
+> 把 786 改成 788，或者单开一项。选了后者 —— 因为把零散控制折进 base，会让
+> 「引擎自己突然多了一堆参数」和「多了一个功能自己的控制」看起来一模一样，
+> 而这两件事在排查时含义完全不同。页面上也照实写成
+> `786 engine + 64 module slots + 2 standalone`。
 
 ⚠️ **锚点是"产物"，不是 HEAD。** 这条踩过一次：原先锚 HEAD，`e9eff42` 一提交就让下载区块
 全空（HEAD 没有对应安装包）。下载页该描述的是**访客能下到什么**，所以锚 `releases/` 里最新的包。
@@ -169,8 +201,9 @@ HEAD 与包不一致时打提示、不报错；产物缺失时**直接构建失�
 它既不是 786 也不是 850，而且没有任何东西发现它错了。改成构建期断言之后，
 漂移会变成一次 FAIL 而不是首页上一句错话。
 
-**口径**：786 / 808 是「引擎本体」基数，各加 64 个模块参数槽才是运行期真值
-（850 / 872）。页面上给用户看的是运行期的数，并在下面用小字注明构成。
+**口径**：786 / 808 是「引擎本体」基数，加 64 个模块参数槽、再加 2 个零散控制
+（`eq_mix`、`mpe_bend_range`）才是运行期真值（**852 / 874**）。页面上给用户看的是运行期的数，
+并在下面用小字写明三项构成 —— 只写「786 + 64」会得到 850，和页面上方的 852 自相矛盾。
 
 ## 配色
 
@@ -200,32 +233,70 @@ HEAD 与包不一致时打提示、不报错；产物缺失时**直接构建失�
 
 ## 素材怎么再生成
 
-**当前这四张**来自皮肤工作用的工具（不抢焦点、一页一个进程，理由是**页签是个 Button，
-posted mouse message 驱不动它**，所以靠 `ERRA_SYNTH_TAB` 按名字开页）：
+**当前这三张产品图**用 `tools/shoot_tabs.py`（一页一个进程、不抢焦点；理由是页签是个 Button，
+posted mouse message 驱不动它，所以靠 `ERRA_SYNTH_TAB` 按名字开页）：
 
 ```bash
-SHOT_TABS=OSC,AI,REC SHOT_TAG=neu  SKIN_EXE=<path to ErraSynth.exe>  python _ws/_skin_shot.py
+cd <somewhere-writable>
+python <repo>/tools/shoot_tabs.py OSC FX AI          # -> tab_OSC.png / tab_FX.png / tab_AI.png
 ```
 
-产出的图在 `_ws/shots_skin/`，再按下面的对应关系拷进 `assets/`：
+它默认打 `C:\osb\ErraSynth_artefacts\Release\Standalone\ErraSynth.exe`，
+产出 1593×1094。2026-10-23 这轮就是这么来的（10-22 22:44 的构建，NeuLight 皮肤）。
 
-| 站点素材 | 取自 | 皮肤 | 备注 |
-|---|---|---|---|
-| `shot-osc.png` | `neu11_osc.png` | NeuLight | 选它而不是更新的 `neu12_osc.png`：后者带鼠标悬停高亮（WAVETABLE / TYPE 被点亮） |
-| `shot-ai.png` | `neu9_ai.png` | NeuLight | AI 页；**密钥字段是全星号遮掩的，已逐字放大核过，无泄漏** |
-| `shot-rec.png` | `neu11_rec.png` | NeuLight | REC 页 |
-| `shot-osc-flat.png` | `flat_v5.png` | flat（内置） | A/B 对照用，与 `neu11_osc` 同页同 preset |
+| 站点素材 | 取自 | 备注 |
+|---|---|---|
+| `shot-osc.png` | `tab_OSC.png` | 首屏。预设 `SEQ - Fifth Dmension` |
+| `shot-fx.png` | `tab_FX.png` | 十块踏板 + DIST 展开详情 |
+| `shot-ai.png` | `tab_AI.png` | AI 页；**密钥字段全星号遮掩，已逐字放大核过**。⚠️ 端点名可见（`api.deepseek.com` / `openspeech.bytedance.com`），等于公开说用什么供应商 |
+| `shot-rec.png` | `neu11_rec.png`（10-09） | ⚠️ **旧 UI**（七页签时代），只有 `wip.html` 还在用 |
+
+⚠️ **ROLL 和 MATCH 抓出来是空的**（没音符、没加载 wav），所以没上页 —— 空的界面看起来像没做完。
+要用它们得先准备好素材（预设里带 pattern / 一个测试 wav）。
 
 ⚠️ 抓图工具**要求桌面处于解锁可见状态** —— 锁屏/切走时 DWM 不给窗口帧，会失败并报
 `no window frame after 20s (visible=0 iconic=0)`。动手前先确认没有别的东西正在用这个 exe
-（工具会 `taskkill`）。旧工具 `tools/shoot_ui.py` 仍在，但皮肤工作走上面这个。
+（工具会按路径 kill，不是 `taskkill /IM`）。
 
-**页头那个标记**是**内联 SVG**，按 `resources/branding/ErraSynth.png`（产品图标）描的：
-**单个 S 形波**、mint→cyan 渐变、深色圆角方底，圆角半径 `7.2/32` 与 .ico 一致。
-线宽比图标的 6.8% 略粗一点，是为了 28px 下还能看清 —— 这是尺寸上的光学补偿，不是第二个 logo。
-（上一版是**页头自己画了个四周期波**，与产品图标不是一个形，同一页上出现两种品牌波；已修。）
+**页头那个标记是产品自己的 PNG，不是描出来的 SVG。**
+`resources/branding/ErraSynth_alpha.png` 是 10-22 换上的**手绘猫头**（1 MiB 原稿
+`ErraSynth_source.png` 的透明版），裁到墨迹 bbox 得 977×518（1.89:1），
+`assets/logo.png` 是它的 256 宽版本；`assets/icon*.png` 是补成方形后的 favicon。
+
+> 上一版是**页头自己照图标描了个单波 SVG**，再上一版是自己画了个四周期波 —— 两版都属于
+> "把别人的手绘线重画成曲线"，结果就是站点和安装好的程序显示两个很像但不相同的 logo。
+> 现在页头直接吃 PNG，产品换图标时重跑一次裁切脚本即可，不会再分叉。
 
 图标本身的正源是 `_ws/_make_icon.py` → `resources/branding/ErraSynth.png` / `.ico`。
+
+## 响应式实测（375px 那条验收判据）
+
+**问题**：Chrome headless 的 `--window-size` 最小只能到 **512** 宽（`--force-device-scale-factor`
+也不改 CSS 视口），所以直接截 375 宽的图会被画布裁掉右边，**看起来像溢出，其实是假的**。
+
+**做法**：起一个本地 HTTP 服务，把页面装进一个 375px 宽的 iframe（同源才能读 `contentWindow`），
+在 iframe 里量 `documentElement.scrollWidth` 与每个元素的 `getBoundingClientRect().right`。
+
+```bash
+# 把 site/ 和探针页放进临时目录，python -m http.server，然后 chrome --dump-dom 读 <title>
+```
+
+**2026-10-23 实测结果**：
+
+| 视口 | IW | SW | 溢出元素 |
+|---|---|---|---|
+| 320 | 320 | 320 | 0 |
+| 375 | 375 | 375 | 0 |
+| 414 | 414 | 414 | 0 |
+| 768 | 768 | 768 | 0 |
+
+修之前 320px 是 `SW=328`，4 个 `div.card` 各溢出 8px —— `.grid2` 的
+`minmax(300px,1fr)`，而 320px 屏只剩 264px 内容宽。改成
+`minmax(min(300px,100%),1fr)` 后归零。
+
+> ⚠️ 那次探针还顺手证明了一件事：**之前"375px 有横向溢出"的判断是错的**。
+> 512 视口下 `SW=497 < IW=512`，从来没有溢出过；被裁的是截图，不是页面。
+> 结论要靠测量，不能靠看一张被裁过的图。
 
 ## ⚠️ 不能放上站的东西
 
@@ -237,8 +308,8 @@ SHOT_TABS=OSC,AI,REC SHOT_TAG=neu  SKIN_EXE=<path to ErraSynth.exe>  python _ws/
   否则同样受 NOTICE.md 那条约束。
 - 任何"支持 macOS / Linux"的字样 —— 目前只有 Windows 构建被验证过。
 - ⚠️ **`errasynth.py --help` 的末尾描述段里写着 "~770 parameters"** —— 这是**错的**
-  （真实运行期控制数是 **850**，见 `facts.json`）。站点上只贴它的 **usage + 子命令列表**，
-  **不要贴描述段**，否则页面上会同时出现 850 和 ~770 两个互相矛盾的说法。
+  （真实运行期控制数是 **852**，见 `facts.json`）。站点上只贴它的 **usage + 子命令列表**，
+  **不要贴描述段**，否则页面上会同时出现 852 和 ~770 两个互相矛盾的说法。
   （这是 `README.md` 那个 `772` 漂移的第二个实例，藏在 `tools/errasynth.py` 的
   description 字符串里。产品侧要不要修由作者定。）
 - ⚠️ **端口号不要写死**。控制 server 从 `kDefaultPort`（9765）起找第一个空闲口
@@ -252,8 +323,10 @@ SHOT_TABS=OSC,AI,REC SHOT_TAG=neu  SKIN_EXE=<path to ErraSynth.exe>  python _ws/
    先备份走）；② 保持两页并存，让托管把 `/` 指到 `wip.html`。
    ⚠️ **`index.html` 会随 `site/` 一起被部署** —— 它带着安装包名与 md5，发布前不该让访客
    落在上面。所以如果选 ②，要么把 `index` 也加上 `_` 前缀暂缓构建，要么在托管层不发布它。
-1. **下载链接没接**（只影响 `index.html`）。安装器 `4618476` = **20,969,144 B**（19.9977 MiB）
-   —— **体积不构成约束**：分发已定为**网站直链 + GitHub Releases**（2 GB/文件，无总量与带宽限制）。
+1. **下载链接没接**（只影响 `index.html`）。当前锚的安装器是 `6af499a`
+   （10-22 21:56，**23,604,872 B = 22.5 MB**，md5 `111b4265…`）—— 构建每次去 `releases/`
+   找**最新的非 `_dirty`** 包，所以这个数字会随产品迭代自己变，不用手改。
+   **体积仍不构成约束**：分发已定为**网站直链 + GitHub Releases**（2 GB/文件，无总量与带宽限制）。
    `d19e80d` 已经把这个结论写进 Brief 与优化清单。要做的只是把按钮指向托管能取到的文件；
    接好之后落地页才适合对外，而那时 `wip.html` 就退休（或改成"已发布"的横幅）。
 2. **公开仓库 URL 还没有**。页面上没有编造链接：源码指向 `#licence` 一节（讲 GPLv3 §6）。
@@ -262,13 +335,15 @@ SHOT_TABS=OSC,AI,REC SHOT_TAG=neu  SKIN_EXE=<path to ErraSynth.exe>  python _ws/
    控制口 CLI **没有 record/render/export 命令**，但**产品自己新增了 REC 页**
    （`ffab521`，`Source/ui/RecordingPage.h`）：录下合成器正在播的声音、裁剪、拖进 SAMPLE。
    出 demo 的路子因此变宽了 —— 用 REC 页录，或用外部回环录制。
-4. **favicon 规范还缺**：现在只有一行 `<link rel="icon" href="assets/icon.png">`，直接塞 1024px 原图；
-   没有 apple-touch-icon、没有 og:image、也没有 16/32/48 小尺寸档。
-   （图标本身的重新设计是另一件待定的事 —— 现有 `ErraSynth.ico` 的波线宽是 `0.090×S`，
-   缩到 16px 只剩 **1.4 像素**，必然糊。）
-5. **375px 不横向滚动的验收还没真跑过** —— 需要真实浏览器布局（jsdom 不做布局）。
+4. **`og:image` 仍然没有**（favicon 那一档 10-23 补齐了：`icon-16/32` + `apple-touch-icon`，
+   够用了）。缺的只是分享卡：微信 / X / Discord 抓链接时没有 1200×630 的图。
+   要做就新截一张，别拿 `shot-osc.png` 直接缩 —— 1593×1094 是 1.46:1，裁成 1.91:1 会切掉面板。
+5. **`assets/shot-osc-flat.png` 已无引用**（10-23 改版把双皮肤 A/B 那段撤了），
+   `assets/editor-osc.png` / `editor-sample.png` 只剩 `_dark.template.html` 在用 ——
+   而 `_dark` 带 `_` 前缀、不参与构建，所以对线上两页来说也是孤儿。
+   三个文件都可以删，git 里有历史。`icon-48.png` 同理：只在重生 `.ico` 时才需要，
+   页面从不引用它。
 6. **平台的真实支持范围**要确认（是否只有 Windows），确认后同步 `facts.json`。
-7. **`assets/editor-osc.png` / `editor-sample.png` 已无引用**，是旧 UI 的深色抓图，可以删。
 
 ## 将来搬去正式域名
 

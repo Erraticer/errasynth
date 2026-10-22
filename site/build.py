@@ -122,14 +122,22 @@ def build(check_only):
         problems.append(
             f"controls.engine_params={c['engine_params']} but _acceptance.py asserts "
             f"WANT_ENGINE_PARAMS={want['WANT_ENGINE_PARAMS']}")
-    if c["engine_base"] + c["module_slots"] != c["runtime"]:
+    # engine_base is the engine's own count.  Two further groups sit outside it:
+    # the 64 user-module slots, and a handful of loose controls that each engine
+    # feature creates for itself (eq_mix, mpe_bend_range).  Keeping them separate
+    # is what lets this file explain a jump: the base did not move, the loose
+    # group grew.  Folding them into the base would make every such addition look
+    # like the engine itself suddenly had more parameters.
+    extra = c.get("extra_controls", 0)
+    if c["engine_base"] + c["module_slots"] + extra != c["runtime"]:
         problems.append(
             f"engine_base({c['engine_base']}) + module_slots({c['module_slots']}) "
-            f"!= runtime({c['runtime']})")
-    if c["engine_params_base"] + c["module_slots"] != c["engine_params"]:
+            f"+ extra_controls({extra}) != runtime({c['runtime']})")
+    if c["engine_params_base"] + c["module_slots"] + extra != c["engine_params"]:
         problems.append(
             f"engine_params_base({c['engine_params_base']}) + module_slots"
-            f"({c['module_slots']}) != engine_params({c['engine_params']})")
+            f"({c['module_slots']}) + extra_controls({extra}) "
+            f"!= engine_params({c['engine_params']})")
     if c["fxp_roundtrip_checks"] != want["EXPECTED_FXP_CHECKS"]:
         problems.append(
             f"fxp_roundtrip_checks={c['fxp_roundtrip_checks']} but _acceptance.py "
@@ -174,6 +182,7 @@ def build(check_only):
         "CONTROLS_BASE": f"{c['engine_base']:,}",
         "ENGINE_PARAMS_BASE": f"{c['engine_params_base']:,}",
         "MODULE_SLOTS": f"{c['module_slots']:,}",
+        "EXTRA_CONTROLS": f"{c.get('extra_controls', 0):,}",
         "FXP_CHECKS": str(c["fxp_roundtrip_checks"]),
         "INSTALLER_NAME": inst["name"],
         "INSTALLER_SIZE": inst["size"],
