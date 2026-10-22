@@ -585,6 +585,9 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     //  Right after analyze: both answer "what does this measure", and the docs
     //  that describe one are the docs a reader checks the other against.
     if (auto r = handleSample     (request, envelope); r.isNotEmpty()) return r;
+    //  `match` sits beside `sample` because it is the same recording seen from
+    //  the other end: sample measures a file, match turns one into a patch.
+    if (auto r = handleMatch      (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleLibrary    (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleGenerate   (request, envelope); r.isNotEmpty()) return r;
     // Last of the positional families, and the only one that takes no client

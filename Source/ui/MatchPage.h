@@ -169,6 +169,7 @@ namespace osui
             analysed_ = true;
             build_.setEnabled (true);
             build_.setTooltip ("Cut the table, load it and save a preset.");
+            refreshBuildButtonText();
             refreshF0Label();
             repaint();
         }
@@ -208,7 +209,55 @@ namespace osui
         {
             branch_        = text;
             branchIsTable_ = wavetable;
+            refreshBuildButtonText();
             repaint (readoutR_);
+        }
+
+        //  One button, two destinations, and the label is the only place the
+        //  difference is said. L1 has a period and gets cut into a wavetable;
+        //  L0 has none and gets played as a sample. Before this, both said
+        //  "BUILD PRESET" and the L0 press answered with a sentence in the
+        //  status line - a button whose label lies about what it does.
+        void refreshBuildButtonText()
+        {
+            //  "Waiting for an analysis" is its own state: the label says BUILD
+            //  PRESET before there is anything to build, because a button that
+            //  announces a branch the page has not decided yet is a guess.
+            build_.setButtonText (armed_ ? "CONFIRM REPLACE"
+                                        : (! analysed_ ? "BUILD PRESET"
+                                                       : (branchIsTable_ ? "BUILD PRESET"
+                                                                         : "LOAD AS SAMPLE")));
+        }
+
+        // ---- what the control port reads back -------------------------------
+        //  One snapshot rather than a getter per field, because the fields are
+        //  only meaningful together: a button saying LOAD AS SAMPLE with no
+        //  source is a different state from the same label with one, and
+        //  "armed" means nothing without the label it changed.
+        //
+        //  This is the read half of the seam setSource/setAnalysis were written
+        //  for. Without it a verification can only be done by clicking, and a
+        //  synthetic click that misses is indistinguishable from a feature that
+        //  does not work.
+        nlohmann::json describe() const
+        {
+            nlohmann::json b = nlohmann::json::object();
+
+            b["source"]      = filePath_.toStdString();
+            b["analysed"]    = analysed_;
+            b["branch"]      = branch_.toStdString();
+            b["wavetable"]   = branchIsTable_;
+            b["f0"]          = f0_;
+            b["periodicity"] = periodicity_;
+            b["frames"]      = frames_;
+            b["rendered"]    = rendered_;
+            b["armed"]       = armed_;
+            b["button"]      = build_.getButtonText().toStdString();
+            b["status"]      = status_.toStdString();
+            b["builtFrom"]   = builtFrom_.toStdString();
+            b["patch"]       = patchName_.toStdString();
+            b["worstBandDb"] = worstBandDb_;
+            return b;
         }
 
         // ---- the three things the buttons do --------------------------------
@@ -259,6 +308,7 @@ namespace osui
                 analysed_   = false;
                 branch_     = "NO PITCH";
                 branchIsTable_ = false;
+                refreshBuildButtonText();
                 status_     = a.notes.isNotEmpty() ? a.notes
                                                    : juce::String ("no period found");
                 build_.setEnabled (false);
@@ -290,10 +340,12 @@ namespace osui
 
             if (! branchIsTable_)
             {
-                build_.setTooltip ("L0: this recording has no usable period. "
-                                   "The sampler branch is not wired yet.");
+                build_.setTooltip ("No usable period, so there is no table to cut. "
+                                   "This loads the recording into the sampler instead, "
+                                   "from a fresh Init patch.");
                 status_ = a.notes.isNotEmpty() ? a.notes
-                                               : juce::String ("no usable period");
+                                               : juce::String ("no usable period - "
+                                                                "sample branch");
             }
             else
             {
@@ -378,15 +430,6 @@ namespace osui
                 return;
             }
 
-            if (! branchIsTable_)
-            {
-                //  Said out loud rather than left as a dead button: the reason
-                //  is the recording, not the build.
-                status_ = "L0: no usable period - the sampler branch is not wired yet";
-                repaint (footR_);
-                return;
-            }
-
             //  A patch is rebuilt from Init, not layered onto whatever is loaded,
             //  because the band comparison measures the whole chain: a filter or
             //  an effect left over from the previous preset would be measured as
@@ -397,12 +440,10 @@ namespace osui
             //  inside a plugin editor, which is the one thing that does not
             //  reliably work in every host; two presses of the same button is
             //  the same question with no window in it.
-            const bool hasLoadedPatch = patchName_.isNotEmpty() && patchName_ != "Init";
-
-            if (hasLoadedPatch && ! armed_ && ! force)
+            if (hasSomethingToLose() && ! armed_ && ! force)
             {
                 armed_ = true;
-                build_.setButtonText ("CONFIRM REPLACE");
+                refreshBuildButtonText();
                 startTimer (4000);
                 status_ = "BUILD starts from Init and discards \"" + patchName_
                         + "\" - press CONFIRM REPLACE to go ahead";
@@ -412,7 +453,7 @@ namespace osui
 
             armed_ = false;
             stopTimer();
-            build_.setButtonText ("BUILD PRESET");
+            refreshBuildButtonText();
 
 
             juce::AudioFormatManager fm;
@@ -432,6 +473,12 @@ namespace osui
             //  the pointer below is taken after it rather than before - and why
             //  taking it at all is safe.
             proc_.engine().loadInitPreset();
+
+            if (! branchIsTable_)
+            {
+                loadAsSample();
+                return;
+            }
 
             auto* creator = proc_.engine().getWavetableCreator (0);
 
@@ -471,6 +518,16 @@ namespace osui
                 dumpTable (*table);
             }
 
+            //  What the engine holds from here on is this page's own output, and
+            //  the preset name was reset to empty by loadInitPreset - so the pair
+            //  (source path, name at build time) is what "nothing to lose" means.
+            //  Read into patchName_ as well, because the editor's tick may not
+            //  have run since the reset and a second press inside that window
+            //  would otherwise compare against the discarded name.
+            builtFrom_      = filePath_;
+            builtPatchName_ = proc_.engine().getPresetName();
+            patchName_      = builtPatchName_;
+
             rendered_ = false;
             save_.setEnabled (false);
             status_ = "built " + juce::String (frames_) + " frames at "
@@ -478,6 +535,80 @@ namespace osui
             repaint();
 
             measureRenderedBands();
+        }
+
+        //  L0's exit: the recording has no usable period, so no table exists to
+        //  cut - but the sampler plays a recording as it is, which is the honest
+        //  answer for a drum hit, a breath or a spoken word. It runs after
+        //  loadInitPreset for the same reason the table path does: the band
+        //  comparison must measure this recording and nothing left over from a
+        //  previous patch.
+        void loadAsSample()
+        {
+            const juce::File file (filePath_);
+            const juce::String name = file.getFileNameWithoutExtension();
+
+            //  loadSampleFile already opens the sampler, gives it the engine's
+            //  own default level and names the routing - the three things that
+            //  stand between a decoded file and the speakers. What it does not
+            //  do is turn anything else off, and it should not: a load may add
+            //  its own source, it may not reach over and switch off a module.
+            const juce::String error = proc_.loadSampleFile (file, name);
+
+            if (error.isNotEmpty())
+            {
+                status_ = "could not load it as a sample: " + error;
+                repaint (footR_);
+                return;
+            }
+
+            //  Here the page owns the whole patch, so it does switch the
+            //  oscillator off. A sine from Init plus the recording would be two
+            //  sounds, and the bands below would describe neither of them.
+            proc_.setControlValue ("osc_1_on", 0.0f);
+
+            frames_         = 0;
+            builtFrom_      = filePath_;
+            builtPatchName_ = proc_.engine().getPresetName();
+            patchName_      = builtPatchName_;
+
+            rendered_ = false;
+            save_.setEnabled (false);
+            status_ = "loaded as a sample - no usable period, so this plays the "
+                      "recording itself, not a synth patch";
+            repaint();
+
+            measureRenderedBands();
+        }
+
+        //  Whether a build would discard something the user cannot get back.
+        //
+        //  The old test was "the loaded patch has a name that is not Init" - a
+        //  test about a name, not about ownership. It cannot tell this page's own
+        //  output (which has no name at all, because every build starts from
+        //  Init) from an unnamed state the host restored. The test is now about
+        //  ownership, which is what actually decides whether pressing again
+        //  costs anything.
+        //
+        //  Rebuilding over this page's own output costs nothing - it exists only
+        //  here, and a build is how it is made - so it does not ask, which is
+        //  what makes the button usable twice. Anything else in the engine is
+        //  somebody's work: a preset the user loaded, a project the host
+        //  restored, or this page's own output after the user replaced it.
+        bool hasSomethingToLose() const
+        {
+            if (patchName_.isEmpty() && builtFrom_.isEmpty())
+                return false;               // a fresh Init patch: nothing to lose
+
+            //  Deliberately not "the same source file": a build is how a patch
+            //  is made here, and trying a second recording is the same gesture
+            //  as trying the first. What matters is whether the name the build
+            //  left behind is still the name in the engine - if it is, nothing
+            //  but this page's own output is loaded, and rebuilding costs
+            //  nothing but the render.
+            const bool engineHoldsThisPagesWork = builtFrom_.isNotEmpty()
+                                               && patchName_ == builtPatchName_;
+            return ! engineHoldsThisPagesWork;
         }
 
         //  ERRA_SYNTH_MATCH_DUMP=<wav path>: write the frames the engine will
@@ -629,8 +760,16 @@ namespace osui
 
             worstBandDb_ = worst;
             worstBandIndex_ = worstBand;
-            status_ = "built " + juce::String (frames_) + " frames  ·  worst band "
-                    + juce::String (worst, 1) + " dB at B" + juce::String (worstBand + 1);
+
+            //  The band number is the same measurement on both branches; the
+            //  sentence around it is not. L0 built no frames, and "built 0
+            //  frames" would be a report of a build that never happened.
+            status_ = branchIsTable_
+                        ? ("built " + juce::String (frames_) + " frames  ·  worst band "
+                           + juce::String (worst, 1) + " dB at B" + juce::String (worstBand + 1))
+                        : ("sample branch  ·  worst band " + juce::String (worst, 1)
+                           + " dB at B" + juce::String (worstBand + 1)
+                           + "  ·  the recording played back, not a wavetable");
             repaint();
         }
 
@@ -954,6 +1093,16 @@ namespace osui
         juce::String patchName_;
         juce::String status_;
 
+        //  What this page last put into the engine, and what the engine called
+        //  itself immediately afterwards. Together they answer one question:
+        //  is what is loaded now this page's own output? See hasSomethingToLose.
+        //
+        //  patchName_ is kept current by ErraSynthEditor's tick, which calls
+        //  syncFromEngine - so a preset loaded through the browser, the top bar
+        //  or a host project reaches this page without it polling anything.
+        juce::String builtFrom_;             // source path of the last build here
+        juce::String builtPatchName_;        // preset name the build left behind
+
         //  One worker, owned by the page. JUCE has no ThreadPool singleton, and
         //  a shared one would not be right here anyway: the only job on it is
         //  this page's analysis, and the pool's destructor waiting for it is
@@ -1016,7 +1165,7 @@ namespace osui
         void timerCallback() override
         {
             armed_ = false;
-            build_.setButtonText ("BUILD PRESET");
+            refreshBuildButtonText();
             stopTimer();
         }
 

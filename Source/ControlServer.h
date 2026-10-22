@@ -97,6 +97,10 @@ private:
     juce::String handleSample (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleLibrary (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleGenerate (const nlohmann::json& request, const nlohmann::json& envelope);
+    //  Driving the MATCH page: load a file, press its button, read back what it
+    //  says. The page is the editor's, so this is the one family that needs a
+    //  window and fails when there is none - see ControlServer_Match.cpp.
+    juce::String handleMatch (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleNote (const nlohmann::json& request, Client& client, const nlohmann::json& envelope);
 
     // The piano roll's note pattern: get / set / clear / load / export (a .mid).
