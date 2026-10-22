@@ -696,3 +696,104 @@ patch 的 1.600 s 是渲染窗口（真正的行为是包络决定，理论上�
 
 **没变的是方向**：判据、分支、操作五步、不做清单都还站得住。变的是——
 **这个功能现在一个"像不像"的数字都还不可信，因为播放链路丢了一半的谐波。**
+
+---
+
+# 十二、再看 `diontimmer/audio-diffusion-gradio`：能用的只有两行
+
+第九节说 Vextra 是"sample-diffusion 的 GUI"，这一节是同一个人的另一个仓库。
+结论直接写：**不能拿过来当工具，也不能当方案；里面只有 `model.encode(x)` 那两行
+对 MATCH 有用，而那两行现在还不该用。** 下面是依据。
+
+## 12.1 它实际是什么（实测仓库，不是概述）
+
+| 项 | 实测 |
+|---|---|
+| 规模 | `gradio_extended.py` **2205 行 / 84 KB**，单文件；全仓 125 KB、23 个条目 |
+| 底座 | `stable-audio-tools`（钉在 `sskalnik` fork 的 `4c038a7`，0.19.0） |
+| 能力 | ① t2a 生成，带 **init audio + init noise level**（= 变体/续写）② **VAE 编解码**（tiled encode/decode）③ 训练/微调 ④ unwrap 任意 checkpoint |
+| 扩展 | `Demucs`（分轨）、`Matchering`（参考驱动的主控/频谱匹配） |
+| 活跃度 | 40 ★ / 6 fork / 2 open issue；建于 2023-09，最后一次 push 2025-10 是合并别人的 fork PR |
+| 许可证 | **无**。GitHub API `license: null`、`/license` 返回 404 |
+
+README 里作者自己写着：`(alpha)`、`⚠️ WIP and alot of functionality could have bugs ⚠️`、
+"Im a touring artist and sadly enough do not have too much dev time"。
+`tyler.py` 的 TODO 第一条："fix tyler.py functions to include proper overlapping
+instead of **hard cuts**" —— 它的分块处理是硬切拼接。
+
+## 12.2 三条判断
+
+**一、当工具跑：我们的机器上跑不通，而且不是改两行的事。**
+
+`2025_Sept_20_requirements.txt` 钉死的是
+
+```
+torch==2.8.0+cu129          torchaudio==2.8.0+cu129
+flash-attn-2.8.0.post2+cu129torch2.8.0cxx11abiTRUE-cp311-cp311-win_amd64.whl
+gradio==3.48.0              numba==0.58.0 / llvmlite==0.41.1
+```
+
+三个不匹配同时存在：**CUDA 12.9 → 我们是 ROCm 7.14（RDNA4）**、
+**cp311 wheel → 我们的 Python 是 3.13**、flash-attn 在 ROCm 上没有预编译。
+gradio 还钉在 3.x（<4.0，因为上游 breaking change），已经 EOL。
+⇒ 装这个 GUI 等于把"用别人的工具"变成"移植别人的 WIP"。**不做。**
+
+（一个例外值得记：**只抽 VAE 的话不需要 flash-attn**，也不需要 gradio。
+`autoencoder_process` 里真正干活的就一行 `self.current_loaded_model.encode(audio)`，
+配一个 `stable-audio-tools` 的 autoencoder ckpt 就够。成本差一个数量级。）
+
+**二、当方案：它不解反问题，而且它最擅长的那条路是我们明确不走的。**
+
+它最核心的交互是"给一段 init audio + noise level，生成变体"。**输出还是音频。**
+MATCH 要的是"这段素材该设哪 21 个基因"。这和第九节对 Vextra 的结论同因：
+两者是同一个底座（sample-diffusion / stable-audio-tools）的两个壳。
+
+**三、当零件：只有 VAE latent 能借，而现在借它是错的。**
+
+用 VAE 隐空间当距离（第九节提到的"弱借一条"）这件事，这个仓库证明它**实现上很便宜**
+（encode 一行）。但对我们当前的状态，它是**有害的**：
+
+我们的缺陷是 **h4 之后塌 24 dB、h8 之后塌 65 dB**（11.2）。VAE 的优化目标是
+"重建出听起来像的音频"，它带着一块**重建误差预算**——一个掉了高次谐波的锯齿，
+它重建出来仍然是"一个锯齿"。所以它对我们最痛的那个 bug **近乎瞎**。
+
+这条不用信我，可以量，判据一句话：
+
+```
+dist(源, 我们的渲染)  应该  显著大于  dist(源, 源+轻微噪声)
+```
+
+如果不显著 ⇒ 它对频谱截断没分辨力，退回 32 带；如果显著 ⇒ 它可以当**次要项**。
+（这正是第九节写的"只能次要权重"，现在有了验它的具体办法。）
+
+## 12.3 一个必须点出来的陷阱：Matchering
+
+`extensions/Matchering` 是参考驱动的**主控/频谱匹配**——拿源当参考，
+把它套在输出上，8 带差会立刻变好看。
+
+**但它 EQ 的是输出音频，不是补丁。** 一旦放进链路，我们的尺子测到的是 Matchering
+的表现，不是 MATCH 的表现：一个错的补丁 + 一个对的匹配器 = 满分的"像"。
+这直接违反第十节"不做自动混音 / 自动 EQ"，而且比不做更糟——
+它让**唯一能判对错的数字失效**。
+
+⇒ 明确写进不做清单：**测量链路上不允许出现任何参考驱动的后处理。**
+
+## 12.4 许可证
+
+仓库**没有 LICENSE**。GitHub API 返回 `license: null`，`GET /license` 404。
+没有许可证 = 默认版权保留，**代码不能拷进 ErraSynth**（我们是要交付的产品）。
+能做的只有"读它的实现、理解思路、自己写"。
+
+## 12.5 结论与建议
+
+| 问题 | 答案 |
+|---|---|
+| 装它、跑它？ | **不装**。依赖钉在 cu129/cp311，我们是 ROCm + Py3.13 |
+| 当方案？ | **不**。输出音频不是参数，不解反问题 |
+| 拷代码？ | **不能**。无 LICENSE |
+| 借思路？ | 一条：VAE latent 当距离。**实现成本很低，但现在不该用** |
+| 借 Matchering？ | **绝对不**，它会污染唯一的判据 |
+
+**动作**：什么都不做。现在该干的是 11.3 那条——`SynthOscillator` 的 h4 截断。
+VAE 距离这个实验等 P0 修好、32 带尺子可信之后再跑，那时它才有意义：
+它的用途是"32 带说像、人耳说不像"时去查是尺子的问题还是音色的问题。
