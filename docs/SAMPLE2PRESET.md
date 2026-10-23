@@ -2746,6 +2746,32 @@ ATK 与 DEPTH 被绑在一起）。这不是"维度多"，是 9 对坐标被铐�
 它解释了为什么上一轮的 LFO、对齐、box、starts 全都没能把 3.2 dB 推动：
 每一次都是在 2 dB 的噪声里读 0.2 dB。
 
+### 18.11.7 还有一个没解决的：同一个 exe，换个目录差 2.9 dB
+
+装机后用 `D:/errasynth/ErraSynth.exe` 复验新基线（box 300 + starts 3, pluck16）：
+
+| exe 路径 | md5 | best |
+|---|---|---|
+| `D:/errasynth/ErraSynth.exe` | `d3919b56…` | **7.9940**（重跑 7.9941） |
+| `C:/osb/ErraSynth_artefacts/Release/Standalone/ErraSynth.exe` | `d3919b56…` | **5.1006** |
+| `D:/osb-ws_sample2preset/…/Standalone/ErraSynth.exe` | 另一棵树 | 5.0990 |
+
+**三个文件里前两个是同一个文件**（装机就是拷贝），md5 逐位相同，同一个源、同一条
+命令、同一个 seed（18.0087），差 2.9 dB。
+
+`growBoxScores` 把范围划死了：**300 个 box 点的分数没有一个是相同的**，最大差
+0.88 dB，但最小值出现在同一个位置（i=285，11.607 对 11.612）。这不是精修跑偏，
+是**渲染本身**在不同目录下给出不同的值。
+
+两个构建树之间的一致性反而很好（5.0990 对 5.1006，差 0.0016），所以这不是
+"编译器浮点轨迹"能解释的 —— 它只发生在 `D:/errasynth` 这个位置上。那个目录里
+除了 exe 还有 `ErraSynth.dll`、`ErraSynth.vst3` 和一堆 `.bak-*`，都和 standalone
+不该有关系。
+
+**没查清。** 在查清之前：**任何 dB 数字都必须带完整的 exe 路径**，
+"装机版复验一致"这条纪律从 md5 比对应改成"同一路径同一数字"。
+
+
 
 
 
