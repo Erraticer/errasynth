@@ -184,6 +184,14 @@ namespace osui
             if (const char* starts = std::getenv ("ERRA_SYNTH_MATCH_STARTS"))
                 growStarts_ = juce::jlimit (1, 8, juce::String (starts).getIntValue());
 
+            //  ERRA_SYNTH_MATCH_TOL=<dB> is how much better a step has to be
+            //  before descent takes it. 0 restores the old every-improvement
+            //  behaviour, which is what every number before 18.12 was measured
+            //  with; the default is the drift floor found in 18.12.
+            if (const char* tol = std::getenv ("ERRA_SYNTH_MATCH_TOL"))
+                growTolerance_ = juce::jlimit (0.0f, 1.0f,
+                                               (float) juce::String (tol).getDoubleValue());
+
             //  ERRA_SYNTH_MATCH_GENES=CUTOFF,RES,DECAY,SUS keeps only those
             //  genes and drops the rest from the genome.
             //
@@ -1308,6 +1316,7 @@ namespace osui
             settings.alignFrames = growAlign_;
             settings.box = juce::jlimit (16, 512, growBox_);
             settings.starts = juce::jlimit (1, 8, growStarts_);
+            settings.tolerance = growTolerance_;
 
             strandsUi_.clear();
             pickedStrand_ = pickedNode_ = -1;
@@ -2226,6 +2235,12 @@ namespace osui
         //  the only knob on the page that cannot make a tree worse - the old
         //  single start is still one of the starts.
         int growStarts_ = 1;
+
+        //  The drift floor: how much better a step has to be before descent
+        //  takes it, in dB. Kept next to the other search knobs because it is
+        //  one - ERRA_SYNTH_MATCH_TOL overrides it, 0 restores the old
+        //  every-improvement rule.
+        float growTolerance_ = osgrow::Settings{}.tolerance;
 
         //  Gene names to keep, empty meaning "all of them". ERRA_SYNTH_MATCH_GENES.
         juce::StringArray growGeneFilter_;

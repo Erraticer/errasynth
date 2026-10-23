@@ -690,6 +690,21 @@ namespace osgrow
         //  search as it always ran. Raising it is the only change on this list
         //  that cannot make the result worse.
         int starts = 1;
+
+        //  How much better a candidate must be before descent takes the step,
+        //  in dB. Zero is the search as it has always run: every improvement,
+        //  however small, wins the step.
+        //
+        //  That is not free, and the price was measured. The same genome
+        //  renders to ~1e-7 inside one process but moves by 0.003-0.01 dB when
+        //  the process's memory layout changes, and nine of three hundred box
+        //  points jump 0.2-0.9 dB where the grader's discrete choices land near
+        //  a tie. A step won by 0.004 dB is won by that drift, and the walk
+        //  then goes wherever the drift pointed: the same exe run from four
+        //  directories gave 5.09, 5.10, 5.10 and 7.99 on one seed - two basins
+        //  2.9 dB apart. 0.05 dB is below what a listener hears and above every
+        //  drift measured so far.
+        float tolerance = 0.05f;
     };
 
     //  Which ruler a Settings asks for, and the frame offset the last call
@@ -776,9 +791,22 @@ namespace osgrow
 
         //  One prime per dimension: independent uniforms clump in thirteen
         //  dimensions, and a clumped box is a box with corners nobody looked in.
+        //
+        //  Forty-eight bases, not sixteen. The list used to stop at 53 and the
+        //  fill asked for it modulo its own length, so the moment the genome
+        //  passed sixteen genes every later dimension was handed a base that
+        //  was already in use - at 25 genes nine pairs walked in lockstep
+        //  (FRAME with UNISON, ATK with DEPTH, ...) and the box never covered
+        //  half of its own grid. The first sixteen entries are unchanged, so a
+        //  seed of sixteen genes or fewer keeps its exact points; from the
+        //  seventeenth on, every base is new and has to be re-measured.
         inline const std::vector<int>& primes()
         {
-            static const std::vector<int> p { 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53 };
+            static const std::vector<int> p {
+                2,   3,   5,   7,   11,  13,  17,  19,  23,  29,  31,  37,
+                41,  43,  47,  53,  59,  61,  67,  71,  73,  79,  83,  89,
+                97,  101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151,
+                157, 163, 167, 173, 179, 181, 191, 193, 197, 199, 211, 223 };
             return p;
         }
     }
@@ -918,7 +946,7 @@ namespace osgrow
                                                          node[(size_t) i] + sign * set.radius * step);
                         const float d = judge.eval (node);
 
-                        if (d < bd)
+                        if (d < bd - set.tolerance)
                         {
                             bd = d;
                             bv = node;
@@ -1148,7 +1176,7 @@ namespace osgrow
                 n.vec = node;
                 strand.nodes.push_back (n);
 
-                if (d < bestHereDb)
+                if (d < bestHereDb - set.tolerance)
                 {
                     bestHereDb = d;
                     bestHereVec = node;
@@ -1163,7 +1191,7 @@ namespace osgrow
             }
 
             //  Settled after the walk, not before it: see the note above.
-            strand.closer = strand.closer && bestHereDb < rootDb - 0.05f;
+            strand.closer = strand.closer && bestHereDb < rootDb - juce::jmax (0.05f, set.tolerance);
 
             headVecs.push_back (bestHereVec);
             endFeats.push_back (judge.last);
