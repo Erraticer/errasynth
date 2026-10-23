@@ -152,14 +152,15 @@ namespace osgrow
     //  shape. Each is a knob with a name in the UI, and unlike the four above
     //  each can be turned afterwards without the patch falling apart - which is
     //  the property that makes a grown node a patch rather than a re-render.
-    inline std::vector<Gene> synthGenes (const std::string& depthControl)
+    inline std::vector<Gene> synthGenes (const std::string& depthControl,
+                                        const std::string& lfoAmountControl = {})
     {
         //  Eight, from vital::FilterModel: analog, dirty, ladder, digital,
         //  diode, formant, comb, phase. Spelled out because this file
         //  deliberately knows nothing about vital - see the note at the top.
         constexpr int kFilterModels = 8;
 
-        return {
+        std::vector<Gene> g {
             //  Movement first, and this is the correction that mattered: an
             //  eighteen-gene table without these three stalled at 8.2 dB, and
             //  the probes said so plainly - from the root, not one of the
@@ -192,6 +193,34 @@ namespace osgrow
             { "SUS",     "env_1_sustain",                0.0f,       1.0f, false,  0 },
             { "REL",     "env_1_release",             0.0500f,     2.378f, true,   0 },
         };
+
+        //  The second way to make the table move, and the one a synth player
+        //  would reach for. The frame envelope walks once and stops: it can
+        //  follow a swell, not a vibrato. An LFO repeats, and - this is the
+        //  part that matters for "is the result a patch" - its rate, phase and
+        //  fade are knobs with names on the front panel, so a node that leans
+        //  on them can be read and edited by somebody who was not here.
+        //
+        //  Both wires land on osc_1_wave_frame and their amounts add. That is
+        //  deliberate: how much of the movement is the one-shot sweep and how
+        //  much is the repeating one is a property of the recording, so the
+        //  search decides it instead of me. Fixing the split by hand would be a
+        //  guess, and the four-source measurement in docs 17.8 says the guess
+        //  would be wrong for at least one of them.
+        //
+        //  lfo_1_frequency is kExponential with 2^v Hz, so -1.5..2 is 0.35 Hz
+        //  to 4 Hz - one sweep per three seconds up to one per 250 ms, which is
+        //  the range that covers both "slow filter-ish drift" and "audible
+        //  wobble" inside a two-second window.
+        if (! lfoAmountControl.empty())
+        {
+            g.push_back ({ "L-RATE",  "lfo_1_frequency",    -1.5f,     2.0f, false, 0 });
+            g.push_back ({ "L-AMT",   lfoAmountControl,      0.0f,     1.0f, false, 0 });
+            g.push_back ({ "L-PHASE", "lfo_1_phase",         0.0f,     1.0f, false, 0 });
+            g.push_back ({ "L-FADE",  "lfo_1_fade_time",     0.0f,     8.0f, false, 0 });
+        }
+
+        return g;
     }
 
     //  What has to be true before any of the genes can be heard: the second
@@ -210,6 +239,13 @@ namespace osgrow
             { "filter_1_sample_input", 0.0f },
             { "env_2_sustain", 1.0f }, { "env_2_decay", 0.0f }, { "env_2_release", 0.0f },
             { "env_1_delay", 0.0f }, { "env_1_hold", 0.0f },
+
+            //  L-RATE is meaningless against the host's tempo: an offline render
+            //  has no transport, so a synced LFO either free-runs at whatever the
+            //  last tempo was or stops. Sync = 0 is "Seconds", the free rate, and
+            //  the one setting that makes the gene mean the same thing on every
+            //  machine and in every render.
+            { "lfo_1_sync", 0.0f },
         };
         return p;
     }
@@ -364,6 +400,112 @@ namespace osgrow
         return (float) (dShape / (n * kBands) + 0.5 * dEnv / n);
     }
 
+    //  One offset, fixed by the data rather than chosen by the search.
+    //
+    //  This replaces an earlier version that took the *smallest* distance over
+    //  every offset in range. That one was measured and thrown away: the offset
+    //  becomes a free parameter the search can spend, and it spends it. On the
+    //  strong-attack source it walked the offset to the edge of the range
+    //  (-6 frames, the limit) and paid for it with 2.1 dB of real accuracy
+    //  (3.19 -> 5.28). A search that is offered a discount will take it.
+    //
+    //  What is left is a single offset per candidate, decided by the correlation
+    //  of the two envelopes. It corrects a rigid slip between "the recording
+    //  starts here" and "this patch starts here" without handing the search a
+    //  knob. The offset is still a function of the candidate, so it is not
+    //  perfectly inert - but it is not optimised, which was the whole problem.
+    inline int envelopeShift (const Features& target, const Features& candidate, int maxShift)
+    {
+        if (! target.valid() || ! candidate.valid())
+            return 0;
+
+        const int n = juce::jmin (target.frames, candidate.frames);
+        const int lim = juce::jmin (maxShift, n / 4);
+
+        int best = 0;
+        double bestScore = -1.0e30;
+
+        for (int s = -lim; s <= lim; ++s)
+        {
+            const int lo = juce::jmax (0, -s);
+            const int hi = juce::jmin (n, n - s);
+            const int m = hi - lo;
+
+            if (m < n - n / 4)
+                continue;
+
+            double dot = 0.0, ta = 0.0, cb = 0.0;
+
+            for (int f = lo; f < hi; ++f)
+            {
+                const double a = target.env[(size_t) f];
+                const double b = candidate.env[(size_t) (f + s)];
+
+                dot += a * b;
+                ta += a * a;
+                cb += b * b;
+            }
+
+            const double score = dot / std::sqrt (juce::jmax (ta * cb, 1.0e-12));
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = s;
+            }
+        }
+
+        return best;
+    }
+
+    //  The distance at one given offset. Split out so the aligned ruler and any
+    //  diagnostic use the same arithmetic as distance().
+    inline float distanceAt (const Features& target, const Features& candidate, int shift)
+    {
+        if (! target.valid() || ! candidate.valid())
+            return 1.0e9f;
+
+        if (shift == 0)
+            return distance (target, candidate);
+
+        const int n = juce::jmin (target.frames, candidate.frames);
+        const int lo = juce::jmax (0, -shift);
+        const int hi = juce::jmin (n, n - shift);
+
+        if (hi - lo < n / 2)
+            return distance (target, candidate);
+
+        double dShape = 0.0, dEnv = 0.0;
+
+        for (int f = lo; f < hi; ++f)
+        {
+            const size_t ti = (size_t) f * kBands;
+            const size_t ci = (size_t) (f + shift) * kBands;
+
+            for (int b = 0; b < kBands; ++b)
+                dShape += std::abs ((double) target.shape[ti + (size_t) b]
+                                    - (double) candidate.shape[ci + (size_t) b]);
+
+            dEnv += std::abs ((double) target.env[(size_t) f]
+                              - (double) candidate.env[(size_t) (f + shift)]);
+        }
+
+        const int m = hi - lo;
+
+        return (float) (dShape / (m * kBands) + 0.5 * dEnv / m);
+    }
+
+    inline float distanceAligned (const Features& target, const Features& candidate,
+                                 int maxShift, int* shiftOut = nullptr)
+    {
+        const int s = envelopeShift (target, candidate, maxShift);
+
+        if (shiftOut != nullptr)
+            *shiftOut = s;
+
+        return distanceAt (target, candidate, s);
+    }
+
     // ---- gene space ---------------------------------------------------------
     //
     //  Everything inside the loop is normalised to [-1, 1], because that is the
@@ -448,6 +590,14 @@ namespace osgrow
         std::vector<float> bestVec;     // the winner
         float seedDb = 0.0f, rootDb = 0.0f, bestDb = 0.0f;
 
+        //  The winner measured twice: with the ruler the search used, and with
+        //  the strict one. Kept because an aligned search reports a smaller
+        //  number than a strict search by construction - the offset is a free
+        //  parameter it may spend - so a comparison across modes that only
+        //  quotes bestDb would be comparing two different rulers.
+        float bestStrictDb = 0.0f;
+        int   bestShift = 0;            // frames the winner sits late (negative: early)
+
         //  How far apart the strand ends are *as heard* - the same distance
         //  function, so zero would mean two strands render to the same sound.
         //  Measured because it is the number that decides whether a tree is worth
@@ -486,7 +636,93 @@ namespace osgrow
         float radius = 0.35f;           // how far one full step moves, in [-1,1] units
         int refineGenes = 6;
         double seconds = 2.0;
+
+        //  How far a candidate is allowed to slide in time before it is
+        //  compared, in frames (50 a second). Zero is the strict ruler this
+        //  search has always used: frame f of the candidate against frame f of
+        //  the recording, so a patch that arrives 80 ms late is wrong for the
+        //  whole two seconds even if every frame of it sounds right.
+        //
+        //  That is a real bias, not a detail. A recording's first transient
+        //  lands where the player played it; a candidate's lands where the
+        //  oscillator's attack and the filter's settle put it. Measured on a
+        //  speech source, the best tree sat at 100 ms of slip and could never
+        //  spend it - which is what a ruler that measures alignment as timbre
+        //  looks like.
+        int alignFrames = 0;
+
+        //  How many of the box's best points get their own descent. 1 is the
+        //  search as it always ran. Raising it is the only change on this list
+        //  that cannot make the result worse.
+        int starts = 1;
     };
+
+    //  Which ruler a Settings asks for, and the frame offset the last call
+    //  settled on. One place, so the grader and the report cannot disagree.
+    inline float grade (const Features& target, const Features& candidate,
+                        const Settings& set, int* shiftOut = nullptr)
+    {
+        if (set.alignFrames <= 0)
+        {
+            if (shiftOut != nullptr)
+                *shiftOut = 0;
+
+            return distance (target, candidate);
+        }
+
+        return distanceAligned (target, candidate, set.alignFrames, shiftOut);
+    }
+
+    //  Move the target's time zero to where the sound actually starts.
+    //
+    //  This is not the same thing as the sliding ruler above, and the difference
+    //  was measured rather than argued. A candidate is rendered from the moment
+    //  the note is sent: its first frame is already loud. A recording starts
+    //  wherever the recorder was running - on the speech source used here, the
+    //  first 80 ms are room noise. A ruler that compares frame 0 against frame 0
+    //  charges the patch for that silence, every frame, for the whole window.
+    //
+    //  Measured on huihui_zh.wav: root 39.25 dB strict vs 14.79 with the ruler
+    //  sliding 4 frames. The 24 dB was not the patch being wrong, it was the
+    //  recording's lead-in. Trimming it once, on the target, is a correction;
+    //  letting the search choose an offset is a free parameter it can spend, and
+    //  on the strong-attack source that cost 2.1 dB of real accuracy (3.19 ->
+    //  5.28). Both are in docs 17.8.4.
+    //
+    //  -25 dB below the target's own peak is deliberate: a wide gate lets a
+    //  breath through as the start, a narrow one trims the attack.
+    inline int trimLead (Features& f, float belowDb = 25.0f)
+    {
+        if (! f.valid())
+            return 0;
+
+        float peak = -1.0e9f;
+
+        for (float e : f.env)
+            peak = juce::jmax (peak, e);
+
+        int first = 0;
+
+        for (; first < f.frames; ++first)
+            if (f.env[(size_t) first] > peak - belowDb)
+                break;
+
+        //  Nothing worth cutting, and never cut the whole window: a target that
+        //  is silent throughout is a target the search should still be allowed
+        //  to fail against.
+        if (first < 2 || first > f.frames / 2)
+            return 0;
+
+        const int left = f.frames - first;
+        const auto cutShape = (std::vector<float>::difference_type) first * kBands;
+        const auto cutEnv   = (std::vector<float>::difference_type) first;
+
+        f.shape.erase (f.shape.begin(), f.shape.begin() + cutShape);
+        f.env.erase (f.env.begin(), f.env.begin() + cutEnv);
+        f.frames = left;
+
+        return first;
+    }
 
     namespace detail
     {
@@ -536,7 +772,8 @@ namespace osgrow
         Tree tree;
         tree.seedVec = seedVec;
 
-        const int total = 1 + set.box + 3 * D * 2 + 1 + 2 * D
+        const int total = 1 + set.box + (set.starts > 1 ? (set.starts - 1) * 3 * D * 2 : 0)
+                        + 3 * D * 2 + 1 + 2 * D
                         + set.strands * set.nodes + 3 * set.refineGenes * 2;
 
         struct Judge
@@ -548,6 +785,7 @@ namespace osgrow
             int n = 0;
             bool stopped = false;
             Features last;
+            int lastShift = 0;              // frames the last candidate had to slide
 
             float eval (const std::vector<float>& vec)
             {
@@ -587,11 +825,11 @@ namespace osgrow
                 if (field.progress && (n % 4) == 0)
                     field.progress (n, total);
 
-                return distance (target, last);
+                return grade (target, last, set, &lastShift);
             }
         };
 
-        Judge judge { field, target, set, total, 0, false, {} };
+        Judge judge { field, target, set, total, 0, false, {}, 0 };
 
         float seedDb = judge.eval (seedVec);
         tree.seedDb = seedDb;
@@ -662,9 +900,31 @@ namespace osgrow
 
         if (! judge.stopped)
         {
-            auto r = descend (bestVec, bestDb, all, { 1.0f, 0.5f, 0.25f });
-            bestVec = r.first;
-            bestDb = r.second;
+            //  Descent is not monotone in its start, and the measurement says so
+            //  louder than any argument: raising the box from 56 to 160 points
+            //  gives a better best point and a **worse** tree on three of four
+            //  sources (saw 3.27 -> 4.23, det 3.19 -> 5.27, zh 21.49 -> 21.45).
+            //  A better starting point walked into a worse valley.
+            //
+            //  What is monotone is descending from the top K and keeping the best
+            //  ending: the one start this search has always used is inside that
+            //  set, so more starts can only add. `starts` is 1 by default, which
+            //  is bit-for-bit the old behaviour.
+            const int k = juce::jlimit (1, juce::jmax (1, (int) box.size()), set.starts);
+
+            for (int s = 0; s < k && ! judge.stopped; ++s)
+            {
+                std::vector<float> startVec = s == 0 ? bestVec : box[(size_t) s].second;
+                const float startDb = s == 0 ? bestDb : box[(size_t) s].first;
+
+                auto r = descend (startVec, startDb, all, { 1.0f, 0.5f, 0.25f });
+
+                if (r.second < bestDb)
+                {
+                    bestVec = r.first;
+                    bestDb = r.second;
+                }
+            }
         }
 
         //  ---- 2. one probe each way along every gene -------------------------
@@ -930,7 +1190,20 @@ namespace osgrow
 
         tree.bestVec = bestVec;
         tree.bestDb = bestDb;
+        tree.bestStrictDb = bestDb;
         tree.renders = judge.n;
+
+        //  One more render, and only when the ruler could slide. The offset the
+        //  winner settled on is not something the descent carries around, and
+        //  the number a strict ruler gives for the same patch is the only
+        //  honest way to say what the alignment bought - the two figures are the
+        //  same render through two rulers, not two searches.
+        if (set.alignFrames > 0 && ! judge.stopped)
+        {
+            tree.bestDb       = judge.eval (bestVec);
+            tree.bestStrictDb = distance (target, judge.last);
+            tree.bestShift    = judge.lastShift;
+        }
 
         if (field.progress)
             field.progress (judge.n, juce::jmax (judge.n, total));

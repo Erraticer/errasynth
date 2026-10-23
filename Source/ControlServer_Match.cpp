@@ -169,6 +169,21 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
         payload["source"] = which;
     }
 
+    //  `align` is the ruler, in frames: how far a candidate may slide in time
+    //  before it is compared. 0 is the strict frame-by-frame distance the search
+    //  was built on; anything else is a different measurement of the same patch,
+    //  not a better one, which is why `snapshot` reports both growBestDb (the
+    //  ruler that ran) and growBestStrictDb (the old ruler on the same render).
+    if (request.count ("align"))
+    {
+        const int frames = juce::jlimit (0, 25, request.value ("align", 0));
+
+        if (! onMessageThread ([&] { page->setGrowAlign (frames); }))
+            return fail ("the editor did not answer in time");
+
+        payload["align"] = frames;
+    }
+
     if (request.value ("grow", false))
     {
         if (! onMessageThread ([&] { page->startGrow(); }))

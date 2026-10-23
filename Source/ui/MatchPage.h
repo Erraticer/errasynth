@@ -156,6 +156,33 @@ namespace osui
             //  its control in exactly the thing being compared.
             if (const char* growSource = std::getenv ("ERRA_SYNTH_MATCH_GROW_SOURCE"))
                 growSource_ = sourceFromName (growSource);
+
+            //  ERRA_SYNTH_MATCH_ALIGN=<frames> lets a candidate slide in time
+            //  before it is graded; 0 (or absent) is the strict ruler. Same
+            //  footing again, and it has to be, because the whole point of the
+            //  comparison is one difference at a time.
+            if (const char* align = std::getenv ("ERRA_SYNTH_MATCH_ALIGN"))
+                growAlign_ = juce::jlimit (0, 25, juce::String (align).getIntValue());
+
+            //  ERRA_SYNTH_MATCH_TRIM=1 compares from the recording's first
+            //  audible frame instead of from frame zero.
+            if (const char* trim = std::getenv ("ERRA_SYNTH_MATCH_TRIM"))
+                growTrimLead_ = juce::String (trim) == "1";
+
+            //  ERRA_SYNTH_MATCH_LFO=0 drops the four LFO genes from the synth
+            //  genome - the control for "did the LFO help, or did four more
+            //  dimensions just move the box".
+            if (const char* lfo = std::getenv ("ERRA_SYNTH_MATCH_LFO"))
+                growLfo_ = juce::String (lfo) != "0";
+
+            //  ERRA_SYNTH_MATCH_BOX=<n> changes how many points fill the box.
+            if (const char* box = std::getenv ("ERRA_SYNTH_MATCH_BOX"))
+                growBox_ = juce::jlimit (16, 512, juce::String (box).getIntValue());
+
+            //  ERRA_SYNTH_MATCH_STARTS=<k> descends from the k best points of
+            //  the box and keeps the best ending.
+            if (const char* starts = std::getenv ("ERRA_SYNTH_MATCH_STARTS"))
+                growStarts_ = juce::jlimit (1, 8, juce::String (starts).getIntValue());
         }
 
         // ---- the editor's timer ---------------------------------------------
@@ -286,6 +313,17 @@ namespace osui
                  : growSource_ == GrowSource::synth  ? "synth" : "sample";
         }
 
+        //  How many frames a candidate may slide before being graded. 0 is the
+        //  strict ruler. Clamped rather than trusted: a caller asking for a
+        //  second of slack is asking for a different measurement, not a bigger
+        //  number, and the guard inside distanceShifted caps it at a quarter of
+        //  the window anyway.
+        void setGrowAlign (int frames)
+        {
+            growAlign_ = juce::jlimit (0, 25, frames);
+            repaint (growR_);
+        }
+
         //  One button, two destinations, and the label is the only place the
         //  difference is said. L1 has a period and gets cut into a wavetable;
         //  L0 has none and gets played as a sample. Before this, both said
@@ -342,6 +380,8 @@ namespace osui
                            : growState_ == GrowState::done    ? "done"
                            : growState_ == GrowState::failed  ? "failed" : "idle";
             b["growSource"]  = growSourceName().toStdString();
+            b["growAlign"]   = growAlign_;
+            b["growTrimFrames"] = growTrimFrames_;
             b["growDone"]    = growDone_;
             b["growTotal"]   = growTotal_;
             b["growRenders"] = growRenders_;
@@ -349,6 +389,8 @@ namespace osui
             b["growSeedDb"]  = growSeedDb_;
             b["growRootDb"]  = growRootDb_;
             b["growBestDb"]  = growBestDb_;
+            b["growBestStrictDb"] = growBestStrictDb_;
+            b["growBestShift"]    = growBestShift_;
             b["growMinHeard"]  = growMinHeard_;
             b["growMeanHeard"] = growMeanHeard_;
             b["picked"]      = pickedStrand_ >= 0 && pickedStrand_ < (int) strandsUi_.size()
@@ -1099,13 +1141,20 @@ namespace osui
                 return;
             }
 
-            const auto target = osgrow::featuresOf (mono.data(), (int) mono.size(), rate, 2.0);
+            auto target = osgrow::featuresOf (mono.data(), (int) mono.size(), rate, 2.0);
 
             if (! target.valid())
             {
                 refuse ("the recording is shorter than two seconds - too short to grow against");
                 return;
             }
+
+            //  A candidate starts the instant the note is sent; a recording
+            //  starts wherever the recorder was running. Comparing the two from
+            //  frame zero charges the patch for the recording's lead-in - on the
+            //  speech source that was 24 dB, all of it silence. See
+            //  osgrow::trimLead.
+            growTrimFrames_ = growTrimLead_ ? osgrow::trimLead (target) : 0;
 
             //  The shapes branch: replace slot 0's frames with the engine's own
             //  wave shapes before anything is rendered. Done here rather than in
@@ -1136,19 +1185,31 @@ namespace osui
             //  thing.
             if (growSource_ == GrowSource::synth)
             {
-                //  The movement genes need the same wire the sample branch uses:
-                //  DEPTH is that modulation slot's amount, and without it the
-                //  genome has no way to make the table walk - measured, that cost
-                //  5 dB against the shapes branch.
-                const int slot = proc_.connectModulation ("env_2", "osc_1_wave_frame");
+                //  Two wires to the same destination, and the genome carries the
+                //  amount of each: DEPTH is the one-shot frame envelope, L-AMT is
+                //  the repeating LFO. Both slots exist before the genome does,
+                //  because a "gene" here is a modulation slot's amount and there
+                //  is no name for it until the connection has one.
+                const int slot    = proc_.connectModulation ("env_2", "osc_1_wave_frame");
+                const int lfoSlot = proc_.connectModulation ("lfo_1", "osc_1_wave_frame");
 
-                if (slot <= 0)
+                if (slot <= 0 || lfoSlot <= 0)
                 {
-                    refuse ("could not wire the frame envelope to the table position");
+                    refuse ("could not wire the frame envelope and the LFO to the table position");
                     return;
                 }
 
-                growGenes_ = osgrow::synthGenes ("modulation_" + std::to_string (slot) + "_amount");
+                const std::string depthAmount = "modulation_" + std::to_string (slot) + "_amount";
+                const std::string lfoAmount   = "modulation_" + std::to_string (lfoSlot) + "_amount";
+
+                growGenes_ = growLfo_ ? osgrow::synthGenes (depthAmount, lfoAmount)
+                                      : osgrow::synthGenes (depthAmount);
+
+                //  With the LFO out of the genome its slot still exists, and a
+                //  modulation slot left at whatever amount it had is a wire
+                //  nobody is steering. Zero it, so "no LFO genes" means no LFO.
+                if (! growLfo_)
+                    proc_.setControlValue (lfoAmount, 0.0f);
 
                 for (const auto& p : osgrow::pinnedSynth())
                     proc_.setControlValue (p.first, p.second);
@@ -1185,7 +1246,10 @@ namespace osui
                 growSeedVec_ = osgrow::fromReal (seedValues, growGenes_);
             }
 
-            const osgrow::Settings settings;
+            osgrow::Settings settings;
+            settings.alignFrames = growAlign_;
+            settings.box = juce::jlimit (16, 512, growBox_);
+            settings.starts = juce::jlimit (1, 8, growStarts_);
 
             strandsUi_.clear();
             pickedStrand_ = pickedNode_ = -1;
@@ -1216,14 +1280,25 @@ namespace osui
             //  it posts back.
             osgrow::Field field;
 
-            field.apply = [&proc = proc_, genes] (const std::vector<float>& unit)
+            //  The pins belong to the genome, not to the branch the page happens
+            //  to be showing. This line used to read osgrow::pinned()
+            //  unconditionally, and pinned() carries `filter_1_model = 0` - so
+            //  every candidate the search rendered had its FMODEL gene erased
+            //  one call after it was written. The page's own applyGenome() had
+            //  already been fixed for this; the search path had not, which is why
+            //  a genome measured through the button and a genome measured through
+            //  the search could disagree.
+            const auto pins = growSource_ == GrowSource::synth ? osgrow::pinnedSynth()
+                                                               : osgrow::pinned();
+
+            field.apply = [&proc = proc_, genes, pins] (const std::vector<float>& unit)
             {
                 const auto real = osgrow::toReal (unit, genes);
 
                 for (size_t i = 0; i < genes.size() && i < real.size(); ++i)
                     proc.setControlValue (genes[i].control, real[i]);
 
-                for (const auto& p : osgrow::pinned())
+                for (const auto& p : pins)
                     proc.setControlValue (p.first, p.second);
             };
 
@@ -1295,6 +1370,8 @@ namespace osui
             growSeedDb_  = tree.seedDb;
             growRootDb_  = tree.rootDb;
             growBestDb_  = tree.bestDb;
+            growBestStrictDb_ = tree.bestStrictDb;
+            growBestShift_    = tree.bestShift;
             growMinHeard_  = tree.minHeard;
             growMeanHeard_ = tree.meanHeard;
             growProbeDb_   = tree.probeDb;
@@ -1569,6 +1646,9 @@ namespace osui
             g.drawText ("SEED " + juce::String (growSeedDb_, 1)
                             + juce::String::fromUTF8 ("  \xe2\x86\x92  BEST ")
                             + juce::String (growBestDb_, 1) + " dB"
+                            + (growAlign_ > 0
+                                 ? " (slide " + juce::String (growBestShift_) + "f)"
+                                 : "")
                             + "   ·   " + juce::String (growRenders_) + " renders"
                             + "   ·   " + juce::String (growSeconds_, 1) + " s",
                         juce::Rectangle<int> (plot.getX() + 2, (int) baseY + 1,
@@ -2022,6 +2102,12 @@ namespace osui
         std::vector<float> growBestVec_;        // the winner, in genome space
         std::shared_ptr<std::atomic<bool>> growCancel_;
         float growSeedDb_ = 0.0f, growRootDb_ = 0.0f, growBestDb_ = 0.0f;
+
+        //  The winner through the strict ruler, and the offset it needed. Equal
+        //  to growBestDb_ when the alignment is off; smaller-than-nothing
+        //  evidence that the ruler was doing something when it is on.
+        float growBestStrictDb_ = 0.0f;
+        int   growBestShift_ = 0;
         float growWorstDb_ = 0.0f;              // the plot's colour scale
         float growMinHeard_ = 0.0f, growMeanHeard_ = 0.0f;   // strand ends, as heard
         std::vector<std::array<float, 2>> growProbeDb_;      // per gene: +1 / -1 step cost
@@ -2041,6 +2127,42 @@ namespace osui
         //  to agree, and two booleans can disagree. Declared near the top with
         //  sourceFromName; the meaning of each value is written there.
         GrowSource growSource_ = GrowSource::sample;
+
+        //  Frames a candidate may slide before it is graded - the alignment
+        //  mode, in frames at 50 a second. Zero is the strict ruler the search
+        //  was born with. Set from the control port and from
+        //  ERRA_SYNTH_MATCH_ALIGN while the four-source comparison runs; the
+        //  number that matters is in docs 17.8, and it is not small.
+        int growAlign_ = 0;
+
+        //  Cut the recording's lead-in before measuring, so frame 0 means "the
+        //  sound starts here" on both sides. Off by default: it was built to
+        //  explain the speech source's 24 dB and did not (see docs 17.8.5) -
+        //  trimming 3 frames left the distance where it was, which says the slip
+        //  is not lead-in silence but the patch's own slower attack. Kept as an
+        //  option because it costs nothing and says where the difference is not.
+        bool growTrimLead_ = false;
+        int  growTrimFrames_ = 0;        // frames actually cut, for the report
+
+        //  Whether the synth genome carries the four LFO genes. On by default;
+        //  ERRA_SYNTH_MATCH_LFO=0 drops them, which is the control the 3.27 dB
+        //  on saw220 is judged against - four extra dimensions change where the
+        //  Halton box lands, so "it got better" is not by itself evidence that
+        //  the LFO was used. docs 17.8.3.
+        bool growLfo_ = true;
+
+        //  How many Halton points fill the box. Fifty-six is what every number
+        //  before docs 17.8.6 was measured with; the control that matters is that
+        //  the search descends from exactly one point (the best of them), so this
+        //  number is really "how lucky was the sample". ERRA_SYNTH_MATCH_BOX
+        //  raises it for the experiment.
+        int growBox_ = 56;
+
+        //  How many of the box's best points get their own descent. 1 is the
+        //  search as it always ran; ERRA_SYNTH_MATCH_STARTS raises it. This is
+        //  the only knob on the page that cannot make a tree worse - the old
+        //  single start is still one of the starts.
+        int growStarts_ = 1;
 
         juce::String patchName_;
         juce::String status_;
