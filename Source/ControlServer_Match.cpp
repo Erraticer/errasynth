@@ -119,6 +119,53 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
         payload["forced"] = force;
     }
 
+    // ---- grow the field ---------------------------------------------------
+    //  Same footing as `build`: this calls the button's own startGrow(), and the
+    //  only difference is that it waits. A tree is 218 renders - half a minute
+    //  at 0.14 s each - so a caller that came back immediately would be told
+    //  "growing" and could not tell that apart from a search that never
+    //  finished. The wait is capped because the caller's own timeout is longer
+    //  than the longest tree this has ever grown.
+    if (request.value ("grow", false))
+    {
+        if (! onMessageThread ([&] { page->startGrow(); }))
+            return fail ("the editor did not answer in time");
+
+        const double waitGrow = juce::jlimit (0.0, 180.0, request.value ("growWait", 120.0));
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + waitGrow * 1000.0;
+        bool running = true;
+
+        while (running && juce::Time::getMillisecondCounterHiRes() < deadline)
+        {
+            if (! onMessageThread ([&] { running = page->describe().value ("growState", std::string())
+                                                        == "running"; }))
+                return fail ("the editor did not answer in time");
+
+            if (running)
+                juce::Thread::sleep (250);
+        }
+
+        payload["grew"]     = true;
+        payload["timedOut"] = running;
+    }
+
+    // ---- audition one node ------------------------------------------------
+    //  The click, minus the mouse. `pickStrand` / `pickNode` are the same
+    //  handler a click lands in - the node is applied, the patch is re-measured,
+    //  the bands and the wav move to it - so a check of "does picking a node
+    //  change the sound" is a check of the path the user takes.
+    if (request.count ("pickStrand") && request.count ("pickNode"))
+    {
+        const int strand = request.value ("pickStrand", 0);
+        const int node   = request.value ("pickNode", 0);
+
+        if (! onMessageThread ([&] { page->pickNode (strand, node); }))
+            return fail ("the editor did not answer in time");
+
+        payload["picked"] = true;
+        payload["pick"] = std::to_string (strand) + ":" + std::to_string (node);
+    }
+
     // ---- what the page says now ----
     Json snapshot;
 
