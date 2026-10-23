@@ -208,6 +208,46 @@ namespace osui
                     growKronecker_ = true;
             }
 
+            //  ERRA_SYNTH_MATCH_TABLE=shapes|sample|splice decides what slot 0's
+            //  frames are built out of before a GROW starts.
+            //
+            //  `shapes` is the historical behaviour and stays the default: six
+            //  static single-cycle waves, blended along the frame axis. It is
+            //  also what every number before 18.16 was measured on.
+            //
+            //  `sample` builds the table out of the recording's own cycles
+            //  (installSampleTable, one cycle per frame). The reason to want it:
+            //  the worst band of every shapes-grown tree landed at B6/B7
+            //  (2137-10492 Hz) at 12-24 dB - the tree with the best mean of all
+            //  still carried 12.35 dB there - and six harmonic textbook waves
+            //  have nothing in that region to match a plucked string's attack
+            //  noise against. The hole is in the palette, not in the search.
+            //
+            //  `splice` builds it out of consecutive 2048-sample windows with no
+            //  pitch detection. That is the only one of the three that can carry
+            //  material which is not pitched at all - a granular texture, a
+            //  comb-filtered buzz, a noise pad. Asking `sample` to describe those
+            //  is asking for a period that does not exist; detectPitch returns a
+            //  number anyway, and the table ends up a slice of noise.
+            if (const char* table = std::getenv ("ERRA_SYNTH_MATCH_TABLE"))
+            {
+                const auto name = juce::String (table).trim().toLowerCase();
+
+                if (name.startsWith ("splice") || name.startsWith ("abstract")
+                    || name.startsWith ("texture"))
+                    growTableMode_ = 2;
+                else if (name.startsWith ("sample") || name.startsWith ("rec"))
+                    growTableMode_ = 1;
+                else if (name.startsWith ("shape"))
+                    growTableMode_ = 0;
+            }
+
+            //  ERRA_SYNTH_MATCH_NOTE=<Hz> pins the playback note of a recording
+            //  table. Only useful for measuring the note heuristic; 0 (or unset)
+            //  leaves it to tablePlayF0().
+            if (const char* note = std::getenv ("ERRA_SYNTH_MATCH_NOTE"))
+                forcedTableF0_ = juce::jlimit (20.0, 4000.0, juce::String (note).getDoubleValue());
+
             //  ERRA_SYNTH_MATCH_GENES=CUTOFF,RES,DECAY,SUS keeps only those
             //  genes and drops the rest from the genome.
             //
@@ -1242,9 +1282,31 @@ namespace osui
             {
                 juce::String why;
 
-                if (! proc_.installPredefinedTable (0, why))
+                //  The note, decided before the table: a frame is one cycle, so
+                //  the note is the lowest frequency the table can carry. Zero
+                //  means "shapes", where the pitch stays the analysed f0.
+                playF0_ = growTableMode_ != 0 ? tablePlayF0() : 0.0;
+
+                //  Three palettes, two branches. `shapes` is the engine's six
+                //  static waves; `sample` is the recording's own cycles; `splice`
+                //  is consecutive grains with no pitch detection. Both recording
+                //  palettes get playF0_ as their window divisor. They swap here
+                //  rather than in the worker for the same reason a preset load
+                //  does: a table swap belongs on the message thread.
+                const double tableF0 = playF0_ > 0.0 ? playF0_ : f0_;
+                const bool built = growTableMode_ == 0
+                                     ? proc_.installPredefinedTable (0, why)
+                                     : proc_.installSampleTable (juce::File (filePath_), tableF0,
+                                                                 growTableMode_ == 2, why);
+
+                if (! built)
                 {
-                    refuse ("could not put the engine's shapes in slot 0: " + why);
+                    refuse (juce::String (growTableMode_ == 2
+                                              ? "could not splice the recording into slot 0: "
+                                              : growTableMode_ == 1
+                                                    ? "could not build the table from the recording: "
+                                                    : "could not put the engine's shapes in slot 0: ")
+                            + why);
                     return;
                 }
             }
@@ -1350,9 +1412,18 @@ namespace osui
             //  osgrow::genes(), none of which touches the waveform's harmonics.
             growFoldIndex_ = -1;
 
-            for (size_t i = 0; i < growGenes_.size(); ++i)
-                if (growGenes_[i].control.empty())
-                    growFoldIndex_ = (int) i;
+            //  A sample table's frames cannot be rebuilt by installShapedTable -
+            //  that function's base is initPredefinedWaves(), so a fold rebuild
+            //  would quietly turn the recording back into six textbook waves and
+            //  the A/B would be measuring the old palette in half its renders.
+            //  So with a sample table the fold gene is dropped rather than
+            //  answered wrongly. Making it survive means caching the FileSource
+            //  state and replaying it per candidate; that is a separate change
+            //  with its own measurement, not a side effect of this one.
+            if (growTableMode_ == 0)
+                for (size_t i = 0; i < growGenes_.size(); ++i)
+                    if (growGenes_[i].control.empty())
+                        growFoldIndex_ = (int) i;
 
             //  The seed is whatever BUILD left loaded: Synplant's Alt+Restart
             //  behaviour, "grow from where I am". The Halton box inside the search
@@ -2251,6 +2322,16 @@ namespace osui
         std::array<float, 8> bandTarget_ {{ -60, -60, -60, -60, -60, -60, -60, -60 }};
         std::array<float, 8> bandRendered_ {{ -60, -60, -60, -60, -60, -60, -60, -60 }};
         double f0_ = 0.0, periodicity_ = 0.0, attackMs_ = 0.0, centroidHz_ = 0.0;
+
+        //  The note a recording table is played at (0 = not a recording table, use
+        //  f0_). Set once per GROW from tablePlayF0(); it is also the frame length
+        //  installSampleTable is given, so note and table cannot disagree.
+        double playF0_ = 0.0;
+
+        //  ERRA_SYNTH_MATCH_NOTE=<Hz> overrides the automatic choice. It exists
+        //  to measure the choice itself: the note is not a cosmetic setting on a
+        //  recording table, it is the ceiling on what the table can represent.
+        double forcedTableF0_ = 0.0;
         //  What BUILD cuts at, in samples at the file's own rate. Taken from the
         //  analysis (`periods`), or recomputed from f0_ once the user edits it.
         double periodSamples_ = 0.0;
@@ -2388,6 +2469,22 @@ namespace osui
         //  Gene names to keep, empty meaning "all of them". ERRA_SYNTH_MATCH_GENES.
         juce::StringArray growGeneFilter_;
 
+        //  What slot 0 is built from before a GROW starts.
+        //  ERRA_SYNTH_MATCH_TABLE = shapes | sample | splice.
+        //
+        //  `shapes` (default) is the engine's six static waves - what every
+        //  number up to docs 18.15 was measured on, so it stays the default: a
+        //  default that changes the sound of a measurement invalidates the
+        //  record.
+        //
+        //  `sample` is the recording's own spectrum laid out as one-cycle
+        //  frames; it needs a real f0 and misreads abstract material.
+        //
+        //  `splice` is consecutive windows of the recording with no pitch
+        //  detection at all - the only path that can carry a texture that has
+        //  no period. See the env block above.
+        int growTableMode_ = 0;   // 0 shapes, 1 one cycle, 2 splice
+
         juce::String patchName_;
         juce::String status_;
 
@@ -2450,11 +2547,61 @@ namespace osui
         //  table's own band split.
         int midiNote() const
         {
-            if (f0_ <= 0.0)
+            //  playF0_ is set for a recording table and overrides the analysed
+            //  pitch. A table frame is ONE cycle, so a frame cannot hold a
+            //  component below its own fundamental: play a 1574 Hz note and the
+            //  whole region under 1574 Hz is unavailable, no matter what the
+            //  search does. The analysed f0 is a fine note when the recording is
+            //  pitched; it is not a note at all when it is the spacing of a comb
+            //  filter or the period of noise. See tablePlayF0().
+            const double f = playF0_ > 0.0 ? playF0_ : f0_;
+
+            if (f <= 0.0)
                 return 60;
 
             return juce::jlimit (12, 108,
-                                 (int) std::lround (69.0 + 12.0 * std::log2 (f0_ / 440.0)));
+                                 (int) std::lround (69.0 + 12.0 * std::log2 (f / 440.0)));
+        }
+
+        //  The note a recording table is played at. It also decides the table's
+        //  frame length (installSampleTable pins window = sampleRate / f), which
+        //  is what makes the two numbers impossible to disagree.
+        //
+        //  Auto: the lowest of the eight target bands that carries anything
+        //  within 20 dB of the loudest one sets the ceiling, and a detected f0
+        //  that already sits at or below that band's upper edge is kept as-is.
+        //  pluck16: f0 220 Hz inside B2 (193-426) -> 220, unchanged. comb: f0
+        //  1574 Hz while everything under 88 Hz is the loud part -> 40 Hz, which
+        //  is MIDI 27 and playable. spark: noise, f0 899 -> 88 Hz.
+        double tablePlayF0() const
+        {
+            if (forcedTableF0_ > 0.0)
+                return forcedTableF0_;
+
+            constexpr double kLo = 40.0;
+            constexpr double kRatio = 22050.0 / 40.0;
+
+            float loudest = -200.0f;
+
+            for (float v : bandTarget_)
+                loudest = juce::jmax (loudest, v);
+
+            int lo = 0;
+
+            for (int i = 0; i < (int) bandTarget_.size(); ++i)
+                if (bandTarget_[(size_t) i] > loudest - 20.0f)
+                {
+                    lo = i;
+                    break;
+                }
+
+            const double loEdge = kLo * std::pow (kRatio, lo / 8.0);
+            const double hiEdge = kLo * std::pow (kRatio, (lo + 1) / 8.0);
+
+            if (f0_ > 0.0 && f0_ <= hiEdge)
+                return juce::jlimit (25.0, 2000.0, f0_);
+
+            return juce::jlimit (25.0, 2000.0, loEdge);
         }
 
         //  The confirmation times out on its own: a button left saying

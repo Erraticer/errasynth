@@ -273,6 +273,35 @@ public:
     bool installShapedTable (float warpH, float warpV, float fold, bool smooth,
                              juce::String& error);
 
+    //  Slot 0's frames, built out of the recording instead of the six shapes.
+    //
+    //  Why this exists: the shapes table is six static single-cycle waves
+    //  (sin / saturated sin / triangle / square / pulse / saw, see
+    //  `PredefinedWaveFrames::kNumShapes`), and every frame between them is a
+    //  blend of two of those. Measured over 39 grow runs, the worst band sat at
+    //  B6/B7 (2137-10492 Hz) in essentially every one of them at 12-24 dB, and
+    //  the best run of all (3.7069 mean) still carried 12.35 dB there. A mean of
+    //  3.7 dB assembled from seven good bands and one 12 dB hole is a number
+    //  about the search, not about the sound; the ear hears the hole. The hole
+    //  is not a search failure - a stack of six harmonic textbook waves has
+    //  nothing at 2-10 kHz to offer a plucked string's attack noise or its
+    //  inharmonic partials, so no genome could ever fill it.
+    //
+    //  `initFromAudioFile(kPitched)` is the engine's own answer and it was
+    //  already sitting on the creator this file had in hand: it detects the
+    //  recording's period, then lays 257 frames of the recording itself - each
+    //  frame one cycle, phase-aligned - along the frame axis. The frame axis
+    //  therefore becomes *time through the recording*, which is what makes the
+    //  existing FRAME / DEPTH / F-ATK / F-POW / L-AMT genes meaningful against a
+    //  moving spectrum instead of against six shelves.
+    //
+    //  Built once per GROW, on the message thread, before the search starts -
+    //  not per candidate. Rebuilding a 257-frame table out of an audio file
+    //  inside every render would cost far more than the 46 ms the shapes
+    //  rebuild costs, and the search cannot pay it 858 times.
+    bool installSampleTable (const juce::File& wav, double f0Hz, bool splice,
+                             juce::String& error);
+
     //  What a shape gene would cost. GROW currently renders a candidate in 36 ms;
     //  if moving a wave modifier's keyframe costs more than that, then a genome
     //  that includes waveform shape cannot be searched the way the 13 continuous
