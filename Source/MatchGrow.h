@@ -231,6 +231,31 @@ namespace osgrow
             g.push_back ({ "L-FADE",  "lfo_1_fade_time",     0.0f,     8.0f, false, 0 });
         }
 
+        //  The one gene that is not an engine control, and the reason the
+        //  genome stops at twenty-five for a different reason than it used to.
+        //
+        //  FOLD is a wave modifier, not a knob: it changes *which harmonics the
+        //  table holds*, which is the axis every gene above misses. Doc 18.10
+        //  measured three waveform axes one at a time on a finished tree and
+        //  found warpH and warpV both strictly best at zero - but fold at 0.5
+        //  read 3.7067 against 3.9600 at fold 0, three repeats inside 0.0002.
+        //  That is a real axis with a real valley, and freezing it at a
+        //  hand-picked 0.5 would make the number unearnable: a genome measured
+        //  at 3.9601 and the same genome folded to 3.7067 are the same preset
+        //  unless fold is part of the genome.
+        //
+        //  `control` is empty on purpose. The search's write path skips it and
+        //  the render's prepare hook reads it instead, because a fold is a
+        //  wavetable rebuild inside the measurement window, not a control
+        //  write - see renderLoadedNote's prepare parameter and
+        //  installShapedTable. Empty is the marker: no engine control can have
+        //  an empty name, so the two are never confused.
+        //
+        //  Range 0..1, not 0..3. Fold repeats with period 1.0 - measured, the
+        //  sweep read 3.9600 at both 0.0 and 1.0 - so 1.0 is the far edge of
+        //  one period and anything past it is a second lap over the same waves.
+        g.push_back ({ "FOLD", "", 0.0f, 1.0f, false, 0 });
+
         return g;
     }
 

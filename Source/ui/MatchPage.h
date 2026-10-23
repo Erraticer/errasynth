@@ -1131,7 +1131,16 @@ namespace osui
             const auto real = osgrow::toReal (unit, growGenes_);
 
             for (size_t i = 0; i < growGenes_.size() && i < real.size(); ++i)
+            {
+                //  A gene with no control name is not a control. setControlValue
+                //  on an empty name fails silently on this engine, and a silent
+                //  write is exactly the failure mode that made three dead genes
+                //  look like three flat axes in docs 18.10.
+                if (growGenes_[i].control.empty())
+                    continue;
+
                 proc_.setControlValue (growGenes_[i].control, real[i]);
+            }
 
             //  The pins have to match the genome. pinned() carries
             //  `filter_1_model = 0` so the sample branch's cutoff stays
@@ -1144,6 +1153,25 @@ namespace osui
 
             for (const auto& p : pins)
                 proc_.setControlValue (p.first, p.second);
+
+            //  The table modifier last, and outside the control loop, because it
+            //  is a rebuild rather than a write. Doing it here is what makes a
+            //  grown node a patch: the wavetable in the engine ends up holding
+            //  the folded harmonics, the preset save serialises that table, and
+            //  the number stops depending on whichever candidate happened to
+            //  render last. Without this line a genome is 3.9601 in the tree and
+            //  3.7067 when clicked, because only the search's own render path
+            //  knew about fold.
+            if (growFoldIndex_ >= 0 && growFoldIndex_ < (int) real.size())
+            {
+                const float fold = real[(size_t) growFoldIndex_];
+                growFoldNow_->store (fold);
+
+                juce::String why;
+
+                if (! proc_.installShapedTable (0.0f, 0.0f, fold, false, why))
+                    status_ = "the table could not be rebuilt: " + why;
+            }
         }
 
         void startGrow()
@@ -1316,6 +1344,16 @@ namespace osui
                 growGenes_ = kept;
             }
 
+            //  Which gene, if any, is a table modifier rather than a control.
+            //  Recomputed on every GROW because the sample and shapes branches
+            //  have no fold gene: their genomes are the thirteen or so names in
+            //  osgrow::genes(), none of which touches the waveform's harmonics.
+            growFoldIndex_ = -1;
+
+            for (size_t i = 0; i < growGenes_.size(); ++i)
+                if (growGenes_[i].control.empty())
+                    growFoldIndex_ = (int) i;
+
             //  The seed is whatever BUILD left loaded: Synplant's Alt+Restart
             //  behaviour, "grow from where I am". The Halton box inside the search
             //  is the default start; the seed is only where the strands are rooted.
@@ -1327,6 +1365,16 @@ namespace osui
 
                 growSeedVec_ = osgrow::fromReal (seedValues, growGenes_);
             }
+
+            //  The seed's fold is zero: whatever is loaded now has an unfolded
+            //  table, so "your settings" means the table as it sits. readControl
+            //  would have answered 0 for the empty name anyway and fromReal puts
+            //  that at the bottom of 0..1, but saying it here keeps seedDb
+            //  readable as "your patch, unfolded" rather than as an accident.
+            if (growFoldIndex_ >= 0 && growFoldIndex_ < (int) growSeedVec_.size())
+                growSeedVec_[(size_t) growFoldIndex_] = -1.0f;
+
+            growFoldNow_->store (0.0f);
 
             osgrow::Settings settings;
             settings.alignFrames = growAlign_;
@@ -1375,20 +1423,61 @@ namespace osui
             const auto pins = growSource_ == GrowSource::synth ? osgrow::pinnedSynth()
                                                                : osgrow::pinned();
 
-            field.apply = [&proc = proc_, genes, pins] (const std::vector<float>& unit)
+            //  The table rebuild bookkeeping, captured by value: which gene is
+            //  the modifier (-1 = none) and where to park its current value.
+            const int foldIndex = growFoldIndex_;
+            const auto foldNow = growFoldNow_;
+
+            field.apply = [&proc = proc_, genes, pins, foldIndex, foldNow] (const std::vector<float>& unit)
             {
                 const auto real = osgrow::toReal (unit, genes);
 
                 for (size_t i = 0; i < genes.size() && i < real.size(); ++i)
+                {
+                    //  Empty control name = a table modifier, not a control.
+                    if (genes[i].control.empty())
+                        continue;
+
                     proc.setControlValue (genes[i].control, real[i]);
+                }
 
                 for (const auto& p : pins)
                     proc.setControlValue (p.first, p.second);
+
+                //  Parked, not applied: a table rebuild has to happen inside the
+                //  render's own pause window - see the prepare hook below and
+                //  docs 18.15. Writing it here would rebuild on a live audio
+                //  thread, and the rebuild is the one thing this search does
+                //  that the engine cannot do under a playing oscillator.
+                if (foldIndex >= 0 && foldIndex < (int) real.size())
+                    foldNow->store (real[(size_t) foldIndex]);
             };
 
-            field.render = [&proc = proc_, note = midiNote()] (juce::AudioBuffer<float>& out, double& sr)
+            field.render = [&proc = proc_, note = midiNote(), foldIndex, foldNow] (
+                               juce::AudioBuffer<float>& out, double& sr)
             {
-                if (! proc.renderLoadedNote (2.0, note, 0.8f, {}, out))
+                //  With a fold gene the render rebuilds slot 0 out of the
+                //  engine's shapes, folded by the current candidate, inside the
+                //  measurement window. fold 0 rebuilds an unfolded table, which
+                //  is what the page already had - measured 3.9600 against the
+                //  3.9601 the tree reported, so the rebuild itself is not a
+                //  change in the sound.
+                //
+                //  46 ms per candidate is the price (installShapedTable's own
+                //  number). On the 858-render configuration that is 40 seconds
+                //  on top of the 59 the search already takes.
+                std::function<bool ()> prepare;
+
+                if (foldIndex >= 0)
+                {
+                    prepare = [&proc, foldNow]
+                    {
+                        juce::String ignored;
+                        return proc.installShapedTable (0.0f, 0.0f, foldNow->load(), false, ignored);
+                    };
+                }
+
+                if (! proc.renderLoadedNote (2.0, note, 0.8f, {}, out, prepare))
                     return false;
 
                 sr = proc.getSampleRate() > 0.0 ? proc.getSampleRate() : 44100.0;
@@ -2186,6 +2275,23 @@ namespace osui
         std::vector<float> growSeedVec_;
         std::vector<float> growBestVec_;        // the winner, in genome space
         std::shared_ptr<std::atomic<bool>> growCancel_;
+
+        //  FOLD is a wavetable rebuild, not a control write, so it cannot travel
+        //  through applyGenome's setControlValue loop. The search's write path
+        //  parks the current candidate's fold here and the render's prepare hook
+        //  reads it; both run on the same pool thread, and atomic makes the
+        //  message-thread apply path safe as well. -1 means the genome has no
+        //  fold gene (sample and shapes branches) and renders leave the table
+        //  alone, which is the behaviour every number before 18.15 was taken at.
+        //
+        //  Shared rather than a plain member: the search's lambdas deliberately
+        //  hold no pointer to this page (a background tree must survive the
+        //  window closing), so the one thing they share with it is a counted
+        //  box instead of `this`.
+        int growFoldIndex_ = -1;
+        std::shared_ptr<std::atomic<float>> growFoldNow_
+            = std::make_shared<std::atomic<float>> (0.0f);
+
         float growSeedDb_ = 0.0f, growRootDb_ = 0.0f, growBestDb_ = 0.0f;
 
         //  The winner through the strict ruler, and the offset it needed. Equal
