@@ -630,6 +630,16 @@ namespace osgrow
         //  times, no matter how far apart their genomes are.
         float minHeard = 0.0f, meanHeard = 0.0f;
 
+        //  Every box point's score, in the order it was rendered.
+        //
+        //  The box is where the answer comes from - descent buys 0.07 to 0.70 dB
+        //  on these sources - so "box 300 came out 2.2 dB worse than box 56" is
+        //  only explicable if a point scores differently depending on the run it
+        //  is part of. The 56 points of that run are the first 56 of this one, so
+        //  with both lists on the record the claim can be checked instead of
+        //  argued about.
+        std::vector<float> boxScores;
+
         //  What one step along each gene costs and buys, from the root: [0] is
         //  +1 step, [1] is -1. Kept because it is the only record of whether the
         //  search had anywhere to go. A strand that walks five nodes without
@@ -875,6 +885,7 @@ namespace osgrow
                               * 2.0f - 1.0f;
 
             box.emplace_back (judge.eval (v), v);
+            tree.boxScores.push_back (box.back().first);
         }
 
         std::sort (box.begin(), box.end(),

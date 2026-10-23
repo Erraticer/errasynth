@@ -183,6 +183,24 @@ namespace osui
             //  the box and keeps the best ending.
             if (const char* starts = std::getenv ("ERRA_SYNTH_MATCH_STARTS"))
                 growStarts_ = juce::jlimit (1, 8, juce::String (starts).getIntValue());
+
+            //  ERRA_SYNTH_MATCH_GENES=CUTOFF,RES,DECAY,SUS keeps only those
+            //  genes and drops the rest from the genome.
+            //
+            //  This is the counter-experiment to adding dimensions. A one-step
+            //  probe on a settled tree said only five of the twenty-six could be
+            //  heard at all (docs 18.10.5), and if that is true then the other
+            //  twenty-one are not "extra reach", they are directions the Halton
+            //  box has to spread its points across in order to reach the five
+            //  that matter. Same box, same starts, same seed, fewer axes: if the
+            //  short genome ties or wins, the long one was diluting itself.
+            if (const char* only = std::getenv ("ERRA_SYNTH_MATCH_GENES"))
+            {
+                growGeneFilter_ = juce::StringArray::fromTokens (juce::String (only), ",", "");
+
+                for (auto& token : growGeneFilter_)
+                    token = token.trim();
+            }
         }
 
         // ---- the editor's timer ---------------------------------------------
@@ -389,6 +407,7 @@ namespace osui
             b["growSeedDb"]  = growSeedDb_;
             b["growRootDb"]  = growRootDb_;
             b["growBestDb"]  = growBestDb_;
+            b["growBoxScores"] = growBoxScores_;
             b["growBestStrictDb"] = growBestStrictDb_;
             b["growBestShift"]    = growBestShift_;
             b["growMinHeard"]  = growMinHeard_;
@@ -1234,6 +1253,45 @@ namespace osui
                     proc_.setControlValue (p.first, p.second);
             }
 
+            //  A reduced genome, if one was asked for. Applied after both
+            //  branches so the filter means the same thing on either, and before
+            //  the seed is read so the seed carries only the genes that survived.
+            if (! growGeneFilter_.isEmpty())
+            {
+                std::vector<osgrow::Gene> kept;
+
+                for (const auto& g : growGenes_)
+                    if (growGeneFilter_.contains (juce::String (g.name.c_str())))
+                        kept.push_back (g);
+
+                if (kept.empty())
+                {
+                    refuse ("that gene list matched none of the genome");
+                    return;
+                }
+
+                //  A modulation slot whose amount is not a gene any more is a
+                //  wire nobody steers: it holds whatever the last GROW left in
+                //  it. Zero it, so a reduced genome is reduced and not "reduced
+                //  plus one leftover sweep".
+                for (const auto& g : growGenes_)
+                {
+                    if (std::string (g.control).rfind ("modulation_", 0) != 0)
+                        continue;
+
+                    bool stillSearched = false;
+
+                    for (const auto& k : kept)
+                        if (k.control == g.control)
+                            stillSearched = true;
+
+                    if (! stillSearched)
+                        proc_.setControlValue (g.control, 0.0f);
+                }
+
+                growGenes_ = kept;
+            }
+
             //  The seed is whatever BUILD left loaded: Synplant's Alt+Restart
             //  behaviour, "grow from where I am". The Halton box inside the search
             //  is the default start; the seed is only where the strands are rooted.
@@ -1375,6 +1433,7 @@ namespace osui
             growMinHeard_  = tree.minHeard;
             growMeanHeard_ = tree.meanHeard;
             growProbeDb_   = tree.probeDb;
+            growBoxScores_ = tree.boxScores;
 
             strandsUi_.clear();
             float worst = tree.bestDb;
@@ -2111,6 +2170,10 @@ namespace osui
         float growWorstDb_ = 0.0f;              // the plot's colour scale
         float growMinHeard_ = 0.0f, growMeanHeard_ = 0.0f;   // strand ends, as heard
         std::vector<std::array<float, 2>> growProbeDb_;      // per gene: +1 / -1 step cost
+
+        //  Every box point's score in render order - the evidence for whether a
+        //  point scores the same in a 56-point run and in a 300-point one.
+        std::vector<float> growBoxScores_;
         int growDone_ = 0, growTotal_ = 0, growRenders_ = 0;
         double growSeconds_ = 0.0;
         int pickedStrand_ = -1, pickedNode_ = -1;
@@ -2163,6 +2226,9 @@ namespace osui
         //  the only knob on the page that cannot make a tree worse - the old
         //  single start is still one of the starts.
         int growStarts_ = 1;
+
+        //  Gene names to keep, empty meaning "all of them". ERRA_SYNTH_MATCH_GENES.
+        juce::StringArray growGeneFilter_;
 
         juce::String patchName_;
         juce::String status_;
