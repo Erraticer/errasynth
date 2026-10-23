@@ -768,7 +768,8 @@ namespace serum2
                        std::vector<std::string>* missing = nullptr)
     {
         Ctx c;
-        const fxp2vital::RefResolver refs(roots, { "S2 Tables/" });
+        const fxp2vital::RefResolver refs(roots,
+                                          fxp2vital::Prefixes::tablesOnly({ "S2 Tables/" }));
 
         // ---- master volume ----
         // The knob is a trim around the shipped library's own norm, so a typical

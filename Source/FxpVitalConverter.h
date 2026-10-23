@@ -311,23 +311,40 @@ namespace fxp2vital
     //   5. the bare file name in the *other* library, in case the reference points
     //      at the wrong one (users drop tables into Noises and vice versa)
     //
-    // `subfolders` is tried between 1 and 2. Serum 2 keeps its newer tables in a
-    // "S2 Tables" folder inside the same Tables root, but writes the reference
-    // without that prefix ("/Analog/Basic Mg.wav"), so the prefix has to be put
-    // back before the rest of the ladder applies.
-    /// The four wav roots a preset library is resolved against: where it keeps its
-    /// own tables and samples, and the sibling library to fall back on when it does
+    // The two libraries prefix their references differently, so the prefix list is
+    // per-library rather than shared.  Measured over the Serum 2 pack (1313 table
+    // refs, 531 noise refs): 958 table refs carry their own "S2 Tables/" segment
+    // and the rest are relative to Tables/ directly, while noise refs start with
+    // their own subfolder ("S2 Noises/", "Organics/", "Analog/") and never with a
+    // table prefix.  Trying "S2 Tables/" on a noise reference could only ever
+    // match a table file, which is the wrong library.
+    /// Per-library folder prefixes, tried between rung 1 and rung 2 of the ladder.
+    struct Prefixes
+    {
+        juce::StringArray tables, noises;
+        static Prefixes tablesOnly(juce::StringArray p)
+        {
+            Prefixes r; r.tables = std::move(p); return r;
+        }
+    };
+
+    /// The wav roots a preset library is resolved against: where it keeps its own
+    /// tables and samples, and the sibling library to fall back on when it does
     /// not ship the file.
     ///
     /// Serum 2 is why the fallback exists.  Its noise samples are not under a
-    /// `Noises` folder at all - they live in `Samples/`, as .flac (661 of them,
-    /// plus 167 .wav and 20 .aif) - and the Serum 1 library holds the ones it does
-    /// not ship.  So the Serum 2 import points `noises` at `Samples` and
+    /// `Noises` folder at the pack root - they sit in
+    /// `Samples/Factory Non-Tonal/Noises`, as .flac, and the Serum 1 library holds
+    /// the ones it does not ship.  So the Serum 2 import points `noises` there and
     /// `fallbackNoises` at the Serum 1 `Noises` folder.
     struct LibraryRoots
     {
         juce::File tables, noises;
         juce::File fallbackTables, fallbackNoises;
+        /// Upper bound for a reference that walks upwards with "..".  Empty means
+        /// "never step above the root itself", which is what the Serum 1 path
+        /// wants: its references are already library-relative.
+        juce::File boundary;
     };
 
     class RefResolver
@@ -336,12 +353,18 @@ namespace fxp2vital
         /// `fallbackTables` / `fallbackNoises` are a second pair of roots searched
         /// by basename once this library's own ladder is exhausted.  A missing root
         /// is simply not indexed, so passing {} costs nothing.
+        ///
+        /// `boundary` caps how far a ".." in a reference may climb.  Empty means
+        /// the root itself is the cap.
         RefResolver(const juce::File& tablesRoot, const juce::File& noisesRoot,
-                    juce::StringArray subfolders = {},
+                    Prefixes subfolders = {},
                     const juce::File& fallbackTables = {},
-                    const juce::File& fallbackNoises = {})
-            : tables(tablesRoot), noises(noisesRoot), prefixes(std::move(subfolders)),
-              fbTables(fallbackTables), fbNoises(fallbackNoises)
+                    const juce::File& fallbackNoises = {},
+                    const juce::File& boundary = {})
+            : tables(tablesRoot), noises(noisesRoot),
+              prefixTables(std::move(subfolders.tables)),
+              prefixNoises(std::move(subfolders.noises)),
+              fbTables(fallbackTables), fbNoises(fallbackNoises), limit(boundary)
         {
             index(tables, tablesByName);
             index(noises, noisesByName);
@@ -349,17 +372,22 @@ namespace fxp2vital
             index(fbNoises, fbNoisesByName);
         }
 
-        RefResolver(const LibraryRoots& roots, juce::StringArray subfolders = {})
+        RefResolver(const LibraryRoots& roots, Prefixes subfolders = {})
             : RefResolver(roots.tables, roots.noises, std::move(subfolders),
-                          roots.fallbackTables, roots.fallbackNoises)
+                          roots.fallbackTables, roots.fallbackNoises, roots.boundary)
         {
         }
 
         juce::File find(const juce::String& ref, bool wantNoise) const
         {
             const juce::File& root = wantNoise ? noises : tables;
-            const juce::String rel = normalise(ref);
+            const juce::String rel = normalise(ref);   // ".." kept, "." dropped
             if (rel.isEmpty()) return {};
+
+            // The pre-".." reading of the same reference: segments deleted rather
+            // than walked. Serum 1 references were written by hand and always
+            // resolved this way, so it stays as a rung instead of being replaced.
+            const juce::String flat = flatten(rel);
 
             // the basename, in its original case, for the indexed rungs
             const juce::String base = rel.fromLastOccurrenceOf("/", false, false);
@@ -367,28 +395,44 @@ namespace fxp2vital
 
             if (root.isDirectory())
             {
-                juce::File f = root.getChildFile(rel);
-                if (f.existsAsFile()) return f;
-
-                for (const auto& pfx : prefixes)
+                // 1. the reference taken literally, ".." walking one level at a
+                //    time and stopping at the library boundary. Serum 2's noise
+                //    references are relative to the noise browser's own root, so
+                //    "../Drum/Snare/x.flac" has to climb before it descends.
                 {
-                    f = root.getChildFile(pfx + rel);
+                    const juce::File f = walk(root, rel, limit);
+                    if (f != juce::File() && f.existsAsFile()) return f;
+                }
+
+                // 2. the same reference with its ".." segments removed
+                if (flat != rel && flat.isNotEmpty())
+                {
+                    const juce::File f = root.getChildFile(flat);
                     if (f.existsAsFile()) return f;
                 }
 
+                // 3. the library's own subfolder put back in front
+                for (const auto& pfx : (wantNoise ? prefixNoises : prefixTables))
+                {
+                    const juce::File f = root.getChildFile(pfx + flat);
+                    if (f.existsAsFile()) return f;
+                }
+
+                // 4. the tail after the library's own folder name
                 const juce::String marker = wantNoise ? "noises/" : "tables/";
-                const int mk = rel.toLowerCase().indexOf(marker);
+                const int mk = flat.toLowerCase().indexOf(marker);
                 if (mk >= 0)
                 {
-                    f = root.getChildFile(rel.substring(mk + marker.length()));
+                    const juce::File f = root.getChildFile(flat.substring(mk + marker.length()));
                     if (f.existsAsFile()) return f;
                 }
 
-                const int slash = rel.lastIndexOfChar('/');
+                // 5. the trailing "category/name.wav"
+                const int slash = flat.lastIndexOfChar('/');
                 if (slash > 0)
                 {
-                    const int prev = rel.substring(0, slash).lastIndexOfChar('/');
-                    f = root.getChildFile(rel.substring(prev + 1));
+                    const int prev = flat.substring(0, slash).lastIndexOfChar('/');
+                    const juce::File f = root.getChildFile(flat.substring(prev + 1));
                     if (f.existsAsFile()) return f;
                 }
             }
@@ -407,7 +451,7 @@ namespace fxp2vital
             const juce::File& fbRoot = wantNoise ? fbNoises : fbTables;
             if (fbRoot.isDirectory())
             {
-                const juce::File direct = fbRoot.getChildFile(rel);
+                const juce::File direct = fbRoot.getChildFile(flat);
                 if (direct.existsAsFile()) return direct;
             }
             const auto& fbOwn = wantNoise ? fbNoisesByName : fbTablesByName;
@@ -419,20 +463,70 @@ namespace fxp2vital
             return it != fbOther.end() ? it->second : juce::File();
         }
 
+        /// Backslashes to slashes, drive letter dropped, empty and "." segments
+        /// gone. ".." is *kept*: Serum 2's noise references are relative to the
+        /// noise browser root and climb out of it ("../Drum/Snare/x.flac"), so
+        /// deleting them pointed every such reference at the wrong file.
         static juce::String normalise(const juce::String& ref)
         {
             juce::String r = ref.replaceCharacter('\\', '/').trim();
             if (r.length() > 1 && r[1] == ':') r = r.substring(2);        // strip "C:"
 
-            // drop "" / "." / ".." segments, so a hand-made reference cannot walk
-            // out of the library folder
             juce::StringArray parts;
             parts.addTokens(r.trimCharactersAtStart("/ "), "/", "");
             parts.removeEmptyStrings();
-            for (int i = parts.size(); --i >= 0;)
-                if (parts[i] == "." || parts[i] == "..")
-                    parts.remove(i);
+            parts.removeString(".");
             return parts.joinIntoString("/");
+        }
+
+        /// The reference with every ".." segment deleted - how Serum 1 references
+        /// were always read, kept as its own rung.
+        static juce::String flatten(const juce::String& rel)
+        {
+            juce::StringArray parts;
+            parts.addTokens(rel, "/", "");
+            parts.removeEmptyStrings();
+            parts.removeString("..");
+            parts.removeString(".");
+            return parts.joinIntoString("/");
+        }
+
+        /// Walks `rel` down from `base`, applying each ".." as one level up. Stops
+        /// the moment that would leave `limit` (or, with no limit, the root), so a
+        /// hand-written reference can never read a file outside the library.
+        /// Returns {} when the walk is refused.
+        static juce::File walk(const juce::File& base, const juce::String& rel,
+                               const juce::File& limit)
+        {
+            const juce::File cap = limit == juce::File() ? base : limit;
+            juce::File cur = base;
+
+            for (const auto& seg : juce::StringArray::fromTokens(rel, "/", ""))
+            {
+                if (seg.isEmpty() || seg == ".") continue;
+
+                if (seg == "..")
+                {
+                    const juce::File up = cur.getParentDirectory();
+                    if (up == cur || ! isWithin(up, cap)) return {};
+                    cur = up;
+                    continue;
+                }
+                cur = cur.getChildFile(seg);
+            }
+            return cur;
+        }
+
+        static bool isWithin(const juce::File& f, const juce::File& scope)
+        {
+            if (scope == juce::File()) return true;
+            // getFullPathName() is backslash-separated on Windows, so both sides
+            // are folded to '/' before the prefix test - comparing a forward-slash
+            // prefix against a backslash path silently refused every "..".
+            const juce::String s = scope.getFullPathName().replaceCharacter('\\', '/');
+            const juce::String p = f.getFullPathName().replaceCharacter('\\', '/');
+            if (p.equalsIgnoreCase(s)) return true;
+            return p.startsWithIgnoreCase(s.endsWithChar('/') ? s : s + "/");
         }
 
     private:
@@ -448,8 +542,8 @@ namespace fxp2vital
                 into.emplace(e.getFile().getFileName().toLowerCase(), e.getFile());
         }
 
-        juce::File tables, noises, fbTables, fbNoises;
-        juce::StringArray prefixes;
+        juce::File tables, noises, fbTables, fbNoises, limit;
+        juce::StringArray prefixTables, prefixNoises;
         std::map<juce::String, juce::File> tablesByName, noisesByName,
                                           fbTablesByName, fbNoisesByName;
     };
