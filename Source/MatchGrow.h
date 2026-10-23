@@ -128,6 +128,17 @@ namespace osgrow
         static const std::vector<std::pair<std::string, float>> p {
             { "env_2_sustain", 1.0f }, { "env_2_decay", 0.0f }, { "env_2_release", 0.0f },
             { "filter_1_on",   1.0f }, { "filter_1_model", 0.0f }, { "filter_1_mix", 1.0f },
+
+            //  Every one of these defaults to 1.0, which means a different
+            //  oscillator phase on every note-on. For a search that is fatal in a
+            //  way that is easy to miss: measured on one genome, three renders
+            //  spread 0.329 dB with the lottery on and 0.002 dB with it off, so
+            //  every tree was hill-climbing a score that jittered by a third of a
+            //  decibel per call. The best of 218 such samples came out 0.37 dB
+            //  below what the same genome renders deterministically - the
+            //  search was partly reporting its luck.
+            { "osc_1_random_phase", 0.0f }, { "osc_2_random_phase", 0.0f },
+            { "osc_3_random_phase", 0.0f }, { "sample_random_phase", 0.0f },
         };
         return p;
     }
@@ -235,8 +246,16 @@ namespace osgrow
             { "osc_1_on", 1.0f }, { "osc_1_level", 0.70710678f },
             { "osc_2_on", 1.0f },
             { "filter_1_on", 1.0f }, { "filter_1_mix", 1.0f },
-            { "filter_1_osc1_input", 1.0f }, { "filter_1_osc2_input", 1.0f },
-            { "filter_1_sample_input", 0.0f },
+
+            //  Three names used to be here - filter_1_osc1_input,
+            //  filter_1_osc2_input, filter_1_sample_input - and none of them
+            //  exists. `list prefix=filter_1` returns sixteen controls and the
+            //  routing ones are not among them, so those three writes went
+            //  nowhere and the entry read like a pin that was holding something.
+            //  A write to an unknown name is silent on this port, which is why it
+            //  survived: the only symptom of a no-op pin is a gene that looks
+            //  dead, and CUTOFF measured +0.25 dB on a single step, so the filter
+            //  was already receiving the oscillator through `osc_1_destination`.
             { "env_2_sustain", 1.0f }, { "env_2_decay", 0.0f }, { "env_2_release", 0.0f },
             { "env_1_delay", 0.0f }, { "env_1_hold", 0.0f },
 
@@ -246,6 +265,12 @@ namespace osgrow
             //  the one setting that makes the gene mean the same thing on every
             //  machine and in every render.
             { "lfo_1_sync", 0.0f },
+
+            //  See pinned(): the random-phase lottery. Pinned here for the same
+            //  reason and measured the same way - 0.329 dB of spread per render
+            //  against a 0.002 dB floor.
+            { "osc_1_random_phase", 0.0f }, { "osc_2_random_phase", 0.0f },
+            { "osc_3_random_phase", 0.0f }, { "sample_random_phase", 0.0f },
         };
         return p;
     }

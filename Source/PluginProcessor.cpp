@@ -3062,6 +3062,109 @@ bool ErraSynthAudioProcessor::installPredefinedTable (int slot, juce::String& er
     return true;
 }
 
+//  The shapes, warped. See the declaration for what each knob does and why the
+//  caller has to have parked the audio thread first.
+bool ErraSynthAudioProcessor::installShapedTable (float warpH, float warpV, float fold,
+                                                  bool smooth, juce::String& error)
+{
+    if (vital == nullptr || ! vitalInitialised)
+    {
+        error = "engine not ready";
+        return false;
+    }
+
+    auto* creator = vital->getWavetableCreator (0);
+
+    if (creator == nullptr)
+    {
+        error = "no wavetable slot 0";
+        return false;
+    }
+
+    //  Normally already parked by renderLoadedNote's prepare hook, which is the
+    //  only caller that may rebuild mid-measurement. Suspending again when it is
+    //  not keeps the standalone `table` command honest.
+    const bool wasSuspended = isSuspended();
+
+    if (! wasSuspended)
+        suspendProcessing (true);
+
+    //  Everything in the group goes, modifiers included - so a genome that turns
+    //  folding off really does hear an unfolded wave rather than inheriting the
+    //  fold of whichever candidate rendered before it.
+    creator->initPredefinedWaves();
+    creator->setName ("ErraSynth Shaped");
+
+    warpH = juce::jlimit (-1.0f, 1.0f, warpH);
+    warpV = juce::jlimit (-1.0f, 1.0f, warpV);
+    fold  = juce::jlimit (0.0f, 3.0f, fold);
+
+    auto* group = creator->getGroup (0);
+
+    if (group == nullptr)
+    {
+        if (! wasSuspended)
+            suspendProcessing (false);
+
+        error = "no wavetable group in slot 0";
+        return false;
+    }
+
+    //  A power below the engine's own 0.01 cutoff is a no-op, so zero means "do
+    //  not add the component at all" - an added modifier renders the whole table
+    //  through it for nothing, and 46 ms per candidate is not free.
+    const bool wantsWarp = std::abs (warpH) > 0.01f || std::abs (warpV) > 0.01f;
+    const bool wantsFold = fold > 0.01f;
+
+    //  Six shapes into 257 frames, smoothly. `initPredefinedWaves` asks for kNone,
+    //  which makes the frame axis six shelves wide: measured, a 17-point sweep of
+    //  0..256 returned six plateaus and a step every 48 frames, and FRAME, DEPTH,
+    //  F-ATK, F-POW and L-AMT - five of the genome's genes - all landed under
+    //  0.01 dB because they were moving inside one of those plateaus.
+    //
+    //  The component is first in the group because initPredefinedWaves() adds
+    //  the WaveSource before anything else, and the two modifiers below are
+    //  appended after it.
+    if (smooth)
+        if (auto* source = group->getComponent (0))
+            source->setInterpolationStyle (WavetableComponent::kLinear);
+
+    if (wantsWarp)
+    {
+        auto* warp = new WaveWarpModifier();
+        group->addComponent (warp);
+
+        auto* key = static_cast<WaveWarpModifier::WaveWarpModifierKeyframe*>
+                        (warp->insertNewKeyframe (0));
+
+        key->setHorizontalPower (warpH);
+        key->setVerticalPower (warpV);
+    }
+
+    if (wantsFold)
+    {
+        auto* foldMod = new WaveFoldModifier();
+        group->addComponent (foldMod);
+
+        auto* key = static_cast<WaveFoldModifier::WaveFoldModifierKeyframe*>
+                        (foldMod->insertNewKeyframe (0));
+
+        key->setWaveFoldBoost (fold);
+    }
+
+    //  initPredefinedWaves() already rendered the six shapes, so with no
+    //  modifier and no interpolation change the table is current and this costs
+    //  nothing. Changing the style does need a render: the frames between two
+    //  shapes are different frames under kLinear.
+    if (wantsWarp || wantsFold || smooth)
+        creator->render();
+
+    if (! wasSuspended)
+        suspendProcessing (false);
+
+    return true;
+}
+
 juce::String ErraSynthAudioProcessor::probeShapeRebuild (int rounds)
 {
     if (vital == nullptr || ! vitalInitialised)
@@ -3169,7 +3272,8 @@ juce::String ErraSynthAudioProcessor::probeShapeRebuild (int rounds)
 
 bool ErraSynthAudioProcessor::renderLoadedNote (double seconds, int note, float velocity,
                                                 const juce::File& dumpTo,
-                                                juce::AudioBuffer<float>& out)
+                                                juce::AudioBuffer<float>& out,
+                                                const std::function<bool ()>& prepare)
 {
     if (vital == nullptr || ! vitalInitialised)
         return false;
@@ -3217,6 +3321,17 @@ bool ErraSynthAudioProcessor::renderLoadedNote (double seconds, int note, float 
     };
 
     const RackBypass rackBypass (vital::findUserModuleRack (vital->getEngine()));
+
+    //  The one window where a wavetable may be rebuilt during a measurement.
+    //  Parked above, unlocked below: rebuilding earlier races the audio thread's
+    //  read of the frames, rebuilding inside the lock deadlocks on the engine's
+    //  hand-over spin. Restoring the suspension on the way out matters - an
+    //  abandoned render must not leave the instance parked.
+    if (prepare != nullptr && ! prepare())
+    {
+        suspendProcessing (wasSuspended);
+        return false;
+    }
 
     {
         const juce::ScopedLock lock (getCallbackLock());
@@ -3314,7 +3429,8 @@ bool ErraSynthAudioProcessor::renderLoadedNote (double seconds, int note, float 
 }
 
 juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int note, float velocity,
-                                                          const juce::File& dumpTo)
+                                                          const juce::File& dumpTo,
+                                                          const std::function<bool ()>& prepare)
 {
     using Json = nlohmann::json;
     Json failure = Json::object();
@@ -3322,7 +3438,7 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
 
     juce::AudioBuffer<float> scratch;
 
-    if (! renderLoadedNote (seconds, note, velocity, dumpTo, scratch))
+    if (! renderLoadedNote (seconds, note, velocity, dumpTo, scratch, prepare))
     {
         failure["error"] = "engine not ready";
         return juce::String (Json (failure).dump());

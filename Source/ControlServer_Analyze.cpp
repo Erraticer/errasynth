@@ -224,7 +224,38 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
     if (request.count ("wav") && request["wav"].is_string())
         dump = juce::File (juce::String (request["wav"].get<std::string>()).unquoted());
 
-    const juce::String payload = processor.analyseLoadedPreset (seconds, note, velocity, dump);
+    //  `warpH` / `warpV` / `fold` rebuild slot 0 out of the engine's own shapes
+    //  before this render, so the measurement is of a waveform that is built
+    //  from harmonics rather than played back from a recording. Absent, the
+    //  table is left alone and this is the plain render it always was.
+    //
+    //  Rebuilt inside the render's own pause window rather than by a second
+    //  command: a `table` command followed by a `render` command leaves the
+    //  audio thread live in between, and a rebuild there is a table swap under
+    //  a playing oscillator.
+    const bool wantsShaped = request.count ("warpH") || request.count ("warpV")
+                          || request.count ("fold") || request.count ("smooth");
+
+    std::function<bool ()> prepare;
+
+    if (wantsShaped)
+    {
+        const float warpH = (float) juce::jlimit (-1.0, 1.0, request.value ("warpH", 0.0));
+        const float warpV = (float) juce::jlimit (-1.0, 1.0, request.value ("warpV", 0.0));
+        const float fold  = (float) juce::jlimit (0.0, 3.0, request.value ("fold", 0.0));
+        const bool  smooth = request.value ("smooth", 0.0) != 0.0;
+
+        ErraSynthAudioProcessor* const target = &processor;
+
+        prepare = [target, warpH, warpV, fold, smooth]
+        {
+            juce::String ignored;
+            return target->installShapedTable (warpH, warpV, fold, smooth, ignored);
+        };
+    }
+
+    const juce::String payload = processor.analyseLoadedPreset (seconds, note, velocity, dump,
+                                                                prepare);
 
     Json analysis;
     try

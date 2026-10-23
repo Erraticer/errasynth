@@ -2,6 +2,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <utility>
@@ -199,7 +200,8 @@ public:
     //  and two renders of the same note are what this function was fixed to stop
     //  disagreeing with itself.  Empty file = measure without keeping the audio.
     juce::String analyseLoadedPreset (double seconds, int note, float velocity,
-                                      const juce::File& dumpTo = {});
+                                      const juce::File& dumpTo = {},
+                                      const std::function<bool ()>& prepare = {});
 
     //  The render above, without the numbers taken off it.
     //
@@ -211,10 +213,20 @@ public:
     //  both are looking at the same render, and two render paths would drift the
     //  day one of the quiet-flush or time-zero details is touched.
     //
+    //  `prepare` runs inside the measurement window: after the audio thread is
+    //  parked and before the callback lock is taken. That is the only place a
+    //  wavetable may be rebuilt during a render. Rebuilding anywhere earlier
+    //  lets the audio thread read a table that is being rewritten, and anywhere
+    //  later - inside the lock - deadlocks on the engine's own "wait for the
+    //  audio thread to let go of the old table" spin, which is the trap the
+    //  comment about preset loads warns about. Returning false abandons the
+    //  render, so `renderLoadedNote` returns false with `out` untouched.
+    //
     //  False means the engine is not ready; `out` is then untouched.
     bool renderLoadedNote (double seconds, int note, float velocity,
                            const juce::File& dumpTo,
-                           juce::AudioBuffer<float>& out);
+                           juce::AudioBuffer<float>& out,
+                           const std::function<bool ()>& prepare = {});
 
     //  Put the engine's own wave shapes into a wavetable slot, replacing whatever
     //  the slot held (a sample cut from a wav, usually).
@@ -228,6 +240,38 @@ public:
     //
     //  False means nothing was changed: `error` then says why.
     bool installPredefinedTable (int slot, juce::String& error);
+
+    //  The same shapes, pushed through the wave modifiers - so the table holds a
+    //  waveform that does not exist anywhere in the engine's presets, built from
+    //  harmonics rather than played back from a recording.
+    //
+    //  Three knobs, each a continuous coordinate a search can walk:
+    //    `warpH`  WaveWarpModifier horizontal power, -1..1. Bends the phase axis,
+    //             which moves where the harmonics sit rather than how loud.
+    //    `warpV`  vertical power, -1..1. Vertical warp redistributes amplitude
+    //             across the cycle - the axis that turns a saw into something
+    //             with a different harmonic slope.
+    //    `fold`   WaveFoldModifier boost, 0..1. Folding reflects the wave back on
+    //             itself, so it *adds* harmonics above what the shape had.
+    //
+    //  Cost is 46 ms for the whole table (docs 17.6), which is why this is a
+    //  per-candidate step and not a per-parameter one: at 0.22 ms a frame the
+    //  rebuild only pays for itself once the frames to be read are known.
+    //
+    //  Must be called with the audio thread parked. renderLoadedNote's `prepare`
+    //  hook exists to be that place.
+    //
+    //  `smooth` is the difference between six waveforms and 257. The engine's
+    //  own `initPredefinedWaves()` lays six shapes at frames 0/42/85/128/171/214
+    //  and then sets the interpolation style to kNone, so every position between
+    //  two shapes sounds exactly like the shape before it - measured: 17 points
+    //  across 0..256 came back as six flat shelves, and five genes that exist to
+    //  move the frame (FRAME, DEPTH, F-ATK, F-POW, L-AMT) all read under 0.01 dB
+    //  of effect because they share that one six-valued axis. With kLinear the
+    //  same sweep is a ramp, and the frame axis becomes what its 0..256 range
+    //  claims.
+    bool installShapedTable (float warpH, float warpV, float fold, bool smooth,
+                             juce::String& error);
 
     //  What a shape gene would cost. GROW currently renders a candidate in 36 ms;
     //  if moving a wave modifier's keyframe costs more than that, then a genome
