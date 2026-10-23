@@ -1453,7 +1453,19 @@ namespace osui
                     foldNow->store (real[(size_t) foldIndex]);
             };
 
-            field.render = [&proc = proc_, note = midiNote(), foldIndex, foldNow] (
+            //  Which fold is in the table right now. -1 is not a legal fold, so
+            //  the first render always rebuilds; after that a candidate whose
+            //  fold matches the one already installed skips the rebuild.
+            //
+            //  This is not a micro-optimisation, it is what makes the box stage
+            //  cost the same as it did before fold existed. The box holds its
+            //  fold at 0 for every one of its 300 points (MatchGrow.h step 1),
+            //  so without this line the search pays 46 ms three hundred times to
+            //  rebuild the same unfolded table - measured, 86 s against 56 s for
+            //  the identical 25-gene run.
+            const auto foldDone = std::make_shared<std::atomic<float>> (-1.0f);
+
+            field.render = [&proc = proc_, note = midiNote(), foldIndex, foldNow, foldDone] (
                                juce::AudioBuffer<float>& out, double& sr)
             {
                 //  With a fold gene the render rebuilds slot 0 out of the
@@ -1462,18 +1474,24 @@ namespace osui
                 //  is what the page already had - measured 3.9600 against the
                 //  3.9601 the tree reported, so the rebuild itself is not a
                 //  change in the sound.
-                //
-                //  46 ms per candidate is the price (installShapedTable's own
-                //  number). On the 858-render configuration that is 40 seconds
-                //  on top of the 59 the search already takes.
                 std::function<bool ()> prepare;
 
                 if (foldIndex >= 0)
                 {
-                    prepare = [&proc, foldNow]
+                    prepare = [&proc, foldNow, foldDone]
                     {
+                        const float fold = foldNow->load();
+
+                        if (fold == foldDone->load())
+                            return true;
+
                         juce::String ignored;
-                        return proc.installShapedTable (0.0f, 0.0f, foldNow->load(), false, ignored);
+
+                        if (! proc.installShapedTable (0.0f, 0.0f, fold, false, ignored))
+                            return false;
+
+                        foldDone->store (fold);
+                        return true;
                     };
                 }
 
