@@ -4,6 +4,7 @@
 #include <juce_dsp/juce_dsp.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <string>
@@ -63,6 +64,15 @@ namespace osgrow
         std::string control;
         float lo = 0.0f, hi = 1.0f;
         bool log = false;
+
+        //  0 for a continuous control, otherwise how many values it really has.
+        //  `unison_voices` is the reason this field exists: it lives on 1..16,
+        //  so a normalised step of 0.25 moves it by a thirtieth of a voice - a
+        //  descent spends the whole search between 4.2 and 4.3 voices and never
+        //  hears what four voices sound like. Indexed controls stay continuous
+        //  coordinates inside the search (so the walk, the probes and the
+        //  Gram-Schmidt all still work) and are rounded on the way out.
+        int steps = 0;
     };
 
     //  The thirteen, and why they are these thirteen.
@@ -118,6 +128,88 @@ namespace osgrow
         static const std::vector<std::pair<std::string, float>> p {
             { "env_2_sustain", 1.0f }, { "env_2_decay", 0.0f }, { "env_2_release", 0.0f },
             { "filter_1_on",   1.0f }, { "filter_1_model", 0.0f }, { "filter_1_mix", 1.0f },
+        };
+        return p;
+    }
+
+    //  The synthesizer's own parameters, on top of the four that make a table
+    //  move.
+    //
+    //  Why not genes() with more names on it
+    //  ------------------------------------
+    //  genes() was written when slot 0 held a sliced recording, and it describes
+    //  a playback: frame, how far an envelope walks it, how fast. Those four are
+    //  kept here - the first measured attempt to drop them stalled at 8.2 dB, and
+    //  the axis probes said why: not one of the eighteen directions away from the
+    //  root bought more than 0.06 dB. A stack of static waveforms and a filter
+    //  cannot follow a spectrum that moves, and the recording being grown against
+    //  moves over its two seconds.
+    //
+    //  What is new is everything a synthesizer adds on top of a waveform: the
+    //  oscillator's stack (unison voices, detune, stereo spread, phase), its
+    //  phase-distortion and spectral-morph amounts, a second oscillator layer,
+    //  the filter's model as well as its cutoff, and the amplitude envelope's
+    //  shape. Each is a knob with a name in the UI, and unlike the four above
+    //  each can be turned afterwards without the patch falling apart - which is
+    //  the property that makes a grown node a patch rather than a re-render.
+    inline std::vector<Gene> synthGenes (const std::string& depthControl)
+    {
+        //  Eight, from vital::FilterModel: analog, dirty, ladder, digital,
+        //  diode, formant, comb, phase. Spelled out because this file
+        //  deliberately knows nothing about vital - see the note at the top.
+        constexpr int kFilterModels = 8;
+
+        return {
+            //  Movement first, and this is the correction that mattered: an
+            //  eighteen-gene table without these three stalled at 8.2 dB, and
+            //  the probes said so plainly - from the root, not one of the
+            //  eighteen directions bought more than 0.06 dB. The recording the
+            //  tree is grown against changes over its two seconds, and a stack of
+            //  static waveforms plus a filter cannot follow a spectrum that
+            //  moves. These three are what let the table walk.
+            { "FRAME",   "osc_1_wave_frame",             0.0f,     256.0f, false,  0 },
+            { "DEPTH",   depthControl,                   0.0f,       1.0f, false,  0 },
+            { "F-ATK",   "env_2_attack",              0.0100f,     2.378f, true,   0 },
+            { "F-POW",   "env_2_attack_power",        -20.0f,      20.0f, false,  0 },
+
+            //  Then the synthesizer's own parameters.
+            { "UNISON",  "osc_1_unison_voices",          1.0f,      16.0f, false, 16 },
+            { "DETUNE",  "osc_1_unison_detune",          0.0f,      10.0f, false,  0 },
+            { "SPREAD",  "osc_1_stereo_spread",          0.0f,       1.0f, false,  0 },
+            { "PHASE",   "osc_1_phase",                  0.0f,       1.0f, false,  0 },
+            { "PD-AMT",  "osc_1_distortion_amount",      0.0f,       1.0f, false,  0 },
+            { "MORPH",   "osc_1_spectral_morph_amount",  0.0f,       1.0f, false,  0 },
+            { "SUB-LV",  "osc_2_level",                  0.0f,       1.0f, false,  0 },
+            { "SUB-TR",  "osc_2_transpose",            -24.0f,      24.0f, false, 49 },
+            { "SUB-SH",  "osc_2_wave_frame",             0.0f,     256.0f, false,  0 },
+            { "CUTOFF",  "filter_1_cutoff",             40.0f,     130.0f, true,   0 },
+            { "RES",     "filter_1_resonance",           0.0f,      0.75f, false,  0 },
+            { "DRIVE",   "filter_1_drive",               0.0f,      20.0f, false,  0 },
+            { "FMODEL",  "filter_1_model",               0.0f, (float) (kFilterModels - 1),
+                                                                          false, kFilterModels },
+            { "ATK",     "env_1_attack",              0.0010f,     2.378f, true,   0 },
+            { "DECAY",   "env_1_decay",               0.0500f,     2.378f, true,   0 },
+            { "SUS",     "env_1_sustain",                0.0f,       1.0f, false,  0 },
+            { "REL",     "env_1_release",             0.0500f,     2.378f, true,   0 },
+        };
+    }
+
+    //  What has to be true before any of the genes can be heard: the second
+    //  oscillator has to be on and routed into the filter, or SUB-LV, SUB-TR and
+    //  SUB-SH are three dead controls - the same trap genes() documents with
+    //  filter_1_on. The frame envelope is pinned the way genes() pins it: it has
+    //  to walk the table once and stay, or a plucked source walks up and back
+    //  down.
+    inline const std::vector<std::pair<std::string, float>>& pinnedSynth()
+    {
+        static const std::vector<std::pair<std::string, float>> p {
+            { "osc_1_on", 1.0f }, { "osc_1_level", 0.70710678f },
+            { "osc_2_on", 1.0f },
+            { "filter_1_on", 1.0f }, { "filter_1_mix", 1.0f },
+            { "filter_1_osc1_input", 1.0f }, { "filter_1_osc2_input", 1.0f },
+            { "filter_1_sample_input", 0.0f },
+            { "env_2_sustain", 1.0f }, { "env_2_decay", 0.0f }, { "env_2_release", 0.0f },
+            { "env_1_delay", 0.0f }, { "env_1_hold", 0.0f },
         };
         return p;
     }
@@ -286,7 +378,13 @@ namespace osgrow
             const auto& g = table[i];
             const float u = juce::jlimit (-1.0f, 1.0f, unit[i]);
 
-            if (g.log && g.lo > 0.0f && g.hi > g.lo)
+            if (g.steps > 1)
+            {
+                const float span = (float) (g.steps - 1);
+                const float k = std::round ((u + 1.0f) * 0.5f * span);
+                out[i] = g.lo + k / span * (g.hi - g.lo);
+            }
+            else if (g.log && g.lo > 0.0f && g.hi > g.lo)
             {
                 const float mid = std::sqrt (g.lo * g.hi);
                 out[i] = juce::jlimit (g.lo, g.hi,
@@ -356,6 +454,15 @@ namespace osgrow
         //  drawing: four strands that sound alike are one strand drawn four
         //  times, no matter how far apart their genomes are.
         float minHeard = 0.0f, meanHeard = 0.0f;
+
+        //  What one step along each gene costs and buys, from the root: [0] is
+        //  +1 step, [1] is -1. Kept because it is the only record of whether the
+        //  search had anywhere to go. A strand that walks five nodes without
+        //  moving is ambiguous on its own - is the gene dead, or is the root a
+        //  local optimum in that direction? These two numbers tell them apart,
+        //  and they are what the genome list is read against.
+        std::vector<std::array<float, 2>> probeDb;
+        std::vector<std::array<float, 2>> probeSpread;
 
         int renders = 0;
         double elapsedSeconds = 0.0;
@@ -697,6 +804,8 @@ namespace osgrow
 
         tree.rootVec = rootVec;
         tree.rootDb = rootDb;
+        tree.probeDb = probeDb;
+        tree.probeSpread = probeSpread;
 
         std::vector<std::vector<float>> headVecs;
         std::vector<Features> endFeats;

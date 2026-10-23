@@ -151,21 +151,22 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
     //  `source` picks the oscillator every candidate is built on: "sample" (the
     //  default) grows inside the table cut from the recording, "shapes" puts the
     //  engine's own wave shapes in slot 0 first and grows against the recording
-    //  instead. The two are the same search over the same thirteen genes, so the
-    //  pair of bestDb numbers is the only honest way to say what the sample is
-    //  buying.
+    //  instead - same thirteen genes, different table, so the pair of bestDb
+    //  numbers says what the sample is buying. "synth" keeps the shapes table
+    //  and swaps the genome for the synthesizer's own eighteen parameters, which
+    //  is not the same experiment at all: that one asks whether a patch made of
+    //  unison / phase distortion / a filter model can reach the recording.
     if (request.count ("source"))
     {
         const std::string which = request.value ("source", std::string());
-        const bool fromShapes = which == "shapes" || which == "synth";
 
-        if (which != "sample" && ! fromShapes)
-            return fail ("source must be \"sample\" or \"shapes\"");
+        if (which != "sample" && which != "shapes" && which != "synth")
+            return fail ("source must be \"sample\", \"shapes\" or \"synth\"");
 
-        if (! onMessageThread ([&] { page->setGrowSource (fromShapes); }))
+        if (! onMessageThread ([&] { page->setGrowSource (juce::String (which)); }))
             return fail ("the editor did not answer in time");
 
-        payload["source"] = fromShapes ? "shapes" : "sample";
+        payload["source"] = which;
     }
 
     if (request.value ("grow", false))

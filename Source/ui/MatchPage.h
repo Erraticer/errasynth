@@ -149,12 +149,13 @@ namespace osui
                 autoGrow_ = true;
 
             //  ERRA_SYNTH_MATCH_GROW_SOURCE=shapes grows that tree against the
-            //  engine's own wave shapes instead of against the recording. Same
-            //  footing as the three above: one variable, no state that survives
-            //  a launch, so a comparison run differs from its control in exactly
-            //  the thing being compared.
+            //  engine's own wave shapes instead of against the recording;
+            //  `synth` keeps that table and swaps the genome for the
+            //  synthesizer's own. Same footing as the three above: one variable,
+            //  no state that survives a launch, so a comparison run differs from
+            //  its control in exactly the thing being compared.
             if (const char* growSource = std::getenv ("ERRA_SYNTH_MATCH_GROW_SOURCE"))
-                growFromShapes_ = juce::String (growSource).equalsIgnoreCase ("shapes");
+                growSource_ = sourceFromName (growSource);
         }
 
         // ---- the editor's timer ---------------------------------------------
@@ -249,16 +250,41 @@ namespace osui
         }
 
         //  Which oscillator the next GROW starts from. Set from the control port
-        //  while the two branches are being compared; the button that flips it by
-        //  hand arrives with the genome that makes the shapes branch worth the
+        //  while the branches are being compared; the button that flips it by
+        //  hand arrives with the genome that makes the synth branch worth the
         //  name (see docs/SAMPLE2PRESET.md 17).
-        void setGrowSource (bool fromShapes)
+        //
+        //  sample: the recording cut into slot 0's frames, genome = the table's
+        //  playback controls - every node is a way of playing the recording.
+        //
+        //  shapes: the engine's own wave shapes in slot 0, same genome - the
+        //  recording is only the target, but a node is still described in terms
+        //  of where an envelope walks a table.
+        //
+        //  synth: the engine's own wave shapes, and the synthesizer's own genome
+        //  (unison, phase distortion, a second oscillator, filter model,
+        //  envelope shape). This is the one where a node is a patch somebody can
+        //  read, keep and edit afterwards.
+        enum class GrowSource { sample, shapes, synth };
+
+        static GrowSource sourceFromName (const juce::String& name)
         {
-            growFromShapes_ = fromShapes;
+            return name.equalsIgnoreCase ("shapes") ? GrowSource::shapes
+                 : name.equalsIgnoreCase ("synth")  ? GrowSource::synth
+                                                    : GrowSource::sample;
+        }
+
+        void setGrowSource (const juce::String& name)
+        {
+            growSource_ = sourceFromName (name);
             repaint (growR_);
         }
 
-        bool growSourceIsShapes() const { return growFromShapes_; }
+        juce::String growSourceName() const
+        {
+            return growSource_ == GrowSource::shapes ? "shapes"
+                 : growSource_ == GrowSource::synth  ? "synth" : "sample";
+        }
 
         //  One button, two destinations, and the label is the only place the
         //  difference is said. L1 has a period and gets cut into a wavetable;
@@ -315,7 +341,7 @@ namespace osui
             b["growState"] = growState_ == GrowState::running ? "running"
                            : growState_ == GrowState::done    ? "done"
                            : growState_ == GrowState::failed  ? "failed" : "idle";
-            b["growSource"]  = growFromShapes_ ? "shapes" : "sample";
+            b["growSource"]  = growSourceName().toStdString();
             b["growDone"]    = growDone_;
             b["growTotal"]   = growTotal_;
             b["growRenders"] = growRenders_;
@@ -329,6 +355,55 @@ namespace osui
                                  ? (juce::String (strandsUi_[(size_t) pickedStrand_].gene)
                                        + " " + juce::String (pickedNode_ + 1)).toStdString()
                                  : std::string();
+
+            //  The two genomes in engine units, side by side. Without this the
+            //  page can only say how far it got, not what it turned: a tree that
+            //  ends 0.1 dB below its seed and one that ends 8 dB below look the
+            //  same in a screenshot once the strand labels are the only clue, and
+            //  "which knob did it actually turn" is the first question anyone
+            //  asks of a grown patch.
+            {
+                const auto seedReal = osgrow::toReal (growSeedVec_, growGenes_);
+                const auto bestReal = osgrow::toReal (growBestVec_, growGenes_);
+
+                nlohmann::json seed = nlohmann::json::object();
+                nlohmann::json best = nlohmann::json::object();
+
+                for (size_t i = 0; i < growGenes_.size(); ++i)
+                {
+                    if (i < seedReal.size())
+                        seed[growGenes_[i].name] = seedReal[i];
+                    if (i < bestReal.size())
+                        best[growGenes_[i].name] = bestReal[i];
+                }
+
+                b["growSeedGenome"] = seed;
+                b["growBestGenome"] = best;
+            }
+
+            //  What one step along each gene costs, from the root. A strand of
+            //  five flat nodes is ambiguous: the gene may be dead, or the root
+            //  may be a local optimum in that direction. These two numbers per
+            //  gene are the difference.
+            {
+                nlohmann::json probes = nlohmann::json::array();
+
+                for (size_t i = 0; i < growGenes_.size(); ++i)
+                {
+                    nlohmann::json p = nlohmann::json::object();
+                    p["gene"] = growGenes_[i].name;
+
+                    if (i < growProbeDb_.size())
+                    {
+                        p["plus"]  = growProbeDb_[i][0];
+                        p["minus"] = growProbeDb_[i][1];
+                    }
+
+                    probes.push_back (p);
+                }
+
+                b["growProbes"] = probes;
+            }
             {
                 nlohmann::json strands = nlohmann::json::array();
 
@@ -973,7 +1048,16 @@ namespace osui
             for (size_t i = 0; i < growGenes_.size() && i < real.size(); ++i)
                 proc_.setControlValue (growGenes_[i].control, real[i]);
 
-            for (const auto& p : osgrow::pinned())
+            //  The pins have to match the genome. pinned() carries
+            //  `filter_1_model = 0` so the sample branch's cutoff stays
+            //  predictable, and that one line silently erased the synth genome's
+            //  FMODEL gene on every candidate: the search wrote a model and then
+            //  overwrote it three lines later. Measured - FMODEL came out at 0
+            //  for all 258 renders of a run whose genome said it was a gene.
+            const auto& pins = growSource_ == GrowSource::synth ? osgrow::pinnedSynth()
+                                                                : osgrow::pinned();
+
+            for (const auto& p : pins)
                 proc_.setControlValue (p.first, p.second);
         }
 
@@ -997,9 +1081,9 @@ namespace osui
 
             //  A recording with no period was loaded as a sample: there is no
             //  table, so there is no frame axis for a strand to run along. The
-            //  shapes branch is the exception - it brings its own table, so it
-            //  needs a target to measure against and nothing else.
-            if (! branchIsTable_ && ! growFromShapes_)
+            //  shapes and synth branches are the exception - they bring their own
+            //  table, so they need a target to measure against and nothing else.
+            if (! branchIsTable_ && growSource_ == GrowSource::sample)
             {
                 refuse ("no table to grow from - this recording plays as a sample");
                 return;
@@ -1034,7 +1118,7 @@ namespace osui
             //  control values that are loaded now, unchanged, so seedDb becomes
             //  "your settings, on a synth oscillator" - the number the strands
             //  have to beat for the tree to be worth anything.
-            if (growFromShapes_)
+            if (growSource_ != GrowSource::sample)
             {
                 juce::String why;
 
@@ -1045,22 +1129,49 @@ namespace osui
                 }
             }
 
-            //  The depth gene is a modulation slot's amount, so the slot has to
-            //  exist before the genome has a name for it. connectModulation is
-            //  idempotent: a second GROW reuses the connection rather than making
-            //  a second one.
-            const int slot = proc_.connectModulation ("env_2", "osc_1_wave_frame");
-
-            if (slot <= 0)
+            //  Two genomes, and which one is the whole point of the branch.
+            //  `synth` keeps the same six shapes in slot 0 but asks the
+            //  synthesizer's own parameters instead of the table's playback
+            //  controls - see osgrow::synthGenes for why those are not the same
+            //  thing.
+            if (growSource_ == GrowSource::synth)
             {
-                refuse ("could not wire the frame envelope to the table position");
-                return;
+                //  The movement genes need the same wire the sample branch uses:
+                //  DEPTH is that modulation slot's amount, and without it the
+                //  genome has no way to make the table walk - measured, that cost
+                //  5 dB against the shapes branch.
+                const int slot = proc_.connectModulation ("env_2", "osc_1_wave_frame");
+
+                if (slot <= 0)
+                {
+                    refuse ("could not wire the frame envelope to the table position");
+                    return;
+                }
+
+                growGenes_ = osgrow::synthGenes ("modulation_" + std::to_string (slot) + "_amount");
+
+                for (const auto& p : osgrow::pinnedSynth())
+                    proc_.setControlValue (p.first, p.second);
             }
+            else
+            {
+                //  The depth gene is a modulation slot's amount, so the slot has
+                //  to exist before the genome has a name for it. connectModulation
+                //  is idempotent: a second GROW reuses the connection rather than
+                //  making a second one.
+                const int slot = proc_.connectModulation ("env_2", "osc_1_wave_frame");
 
-            growGenes_ = osgrow::genes ("modulation_" + std::to_string (slot) + "_amount");
+                if (slot <= 0)
+                {
+                    refuse ("could not wire the frame envelope to the table position");
+                    return;
+                }
 
-            for (const auto& p : osgrow::pinned())
-                proc_.setControlValue (p.first, p.second);
+                growGenes_ = osgrow::genes ("modulation_" + std::to_string (slot) + "_amount");
+
+                for (const auto& p : osgrow::pinned())
+                    proc_.setControlValue (p.first, p.second);
+            }
 
             //  The seed is whatever BUILD left loaded: Synplant's Alt+Restart
             //  behaviour, "grow from where I am". The Halton box inside the search
@@ -1180,11 +1291,13 @@ namespace osui
         {
             growRenders_ = tree.renders;
             growSeconds_ = elapsed;
+            growBestVec_ = tree.bestVec;
             growSeedDb_  = tree.seedDb;
             growRootDb_  = tree.rootDb;
             growBestDb_  = tree.bestDb;
             growMinHeard_  = tree.minHeard;
             growMeanHeard_ = tree.meanHeard;
+            growProbeDb_   = tree.probeDb;
 
             strandsUi_.clear();
             float worst = tree.bestDb;
@@ -1906,10 +2019,12 @@ namespace osui
         std::vector<GrowStrand> strandsUi_;
         std::vector<osgrow::Gene> growGenes_;   // filled at GROW: the depth gene's slot is not fixed
         std::vector<float> growSeedVec_;
+        std::vector<float> growBestVec_;        // the winner, in genome space
         std::shared_ptr<std::atomic<bool>> growCancel_;
         float growSeedDb_ = 0.0f, growRootDb_ = 0.0f, growBestDb_ = 0.0f;
         float growWorstDb_ = 0.0f;              // the plot's colour scale
         float growMinHeard_ = 0.0f, growMeanHeard_ = 0.0f;   // strand ends, as heard
+        std::vector<std::array<float, 2>> growProbeDb_;      // per gene: +1 / -1 step cost
         int growDone_ = 0, growTotal_ = 0, growRenders_ = 0;
         double growSeconds_ = 0.0;
         int pickedStrand_ = -1, pickedNode_ = -1;
@@ -1921,13 +2036,11 @@ namespace osui
         juce::String branch_ { "AWAITING ANALYSIS" };
         bool branchIsTable_ = false;
 
-        //  Where a candidate's oscillator comes from.
-        //
-        //  false: the sample cut into slot 0's frames - every node is a way of
-        //  playing the recording. true: the engine's own wave shapes in slot 0 -
-        //  the recording is only the target, and what comes out is a synth patch
-        //  that does not need its wav to be carried along.
-        bool growFromShapes_ = false;
+        //  Where a candidate's oscillator comes from, and what a genome is made
+        //  of. One enum rather than two flags: the table and the gene list have
+        //  to agree, and two booleans can disagree. Declared near the top with
+        //  sourceFromName; the meaning of each value is written there.
+        GrowSource growSource_ = GrowSource::sample;
 
         juce::String patchName_;
         juce::String status_;
