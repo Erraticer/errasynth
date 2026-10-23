@@ -36,12 +36,25 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <set>
 
 #include <juce_dsp/juce_dsp.h>
 #include <juce_audio_formats/juce_audio_formats.h>   // analyseLoadedPreset's optional dump
+
+//  MXCSR: the x86 control word that decides, among other things, whether
+//  denormals are flushed to zero.  A wasm runtime is entitled to set it - wasm
+//  requires IEEE 754 semantics, and a JIT that wants those cheaply on hardware
+//  configured for FTZ/DAZ has to switch them off and back on around guest code.
+//  This engine was written assuming the host's setting, and a denormal that
+//  tails off at -140 dBFS is exactly the kind of thing that moves a spectrum by
+//  0.03 dB without failing any test.  Read it, never write it here.
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+ #include <xmmintrin.h>
+ #define ERRA_HAVE_MXCSR 1
+#endif
 
 // erraSynthFactoryModulesDir() asks the OS which file this plugin was loaded
 // from.  juce::File::getSpecialLocation (currentApplicationFile) cannot answer
@@ -127,9 +140,19 @@ bool VitalEngine::loadStateFromString (const juce::String& text)
 }
 
 // ================= ErraSynthAudioProcessor =================
+#if ERRA_HAVE_MXCSR
+//  Captured before anything in this process can touch it: the value the engine
+//  was written against, and the one a measurement has to be taken under.
+static unsigned int erraBootMxcsr() { static const unsigned int v = _mm_getcsr(); return v; }
+#endif
+
 ErraSynthAudioProcessor::ErraSynthAudioProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
+#if ERRA_HAVE_MXCSR
+    erraBootMxcsr();
+#endif
+
     // no file IO in the constructor: host scanners instantiate plugins in a sandbox
     // and any exception here silently kills the scan (learned the hard way).
     vital = std::make_unique<VitalEngine> (*this);
@@ -1156,7 +1179,23 @@ void ErraSynthAudioProcessor::attachUserModuleChain()
     //  render a measurement of those modules rather than of the synth.  This
     //  switches that off without touching the saved project or the module files,
     //  which is what makes it usable as a control in an A/B run.
-    if (std::getenv ("ERRA_NO_USER_RACK"))
+    //
+    //  ERRA_SYNTH_MATCH_CLEAN=1 is the same thing under the name the MATCH
+    //  scripts use, and it is the one that has to exist.  Bypassing the rack at
+    //  render time (RackBypass below) is not enough, and that was measured
+    //  rather than assumed: with seven real modules beside the exe and the
+    //  bypass confirmed to hit on the audio thread, swell16 still read 5.9600
+    //  while the same exe with no modules read 5.1540.  Deleting the modules
+    //  from the directory, or replacing them with seven files of random bytes
+    //  that fail to parse, brings 5.1540 back.  So the 0.81 dB is not the rack
+    //  processing the audio - it is the engine having had a module instantiated
+    //  inside it, which a per-render flag cannot undo.  The only state that is
+    //  provably clean is a chain that was never attached, which is this branch.
+    //  See docs 18.13.8.
+    const bool cleanEngine = std::getenv ("ERRA_NO_USER_RACK") != nullptr
+                          || std::getenv ("ERRA_SYNTH_MATCH_CLEAN") != nullptr;
+
+    if (cleanEngine)
     {
         rack->setChain (nullptr);
         return;
@@ -3309,6 +3348,29 @@ bool ErraSynthAudioProcessor::renderLoadedNote (double seconds, int note, float 
         {
             if (rack != nullptr)
                 rack->setBypassed (true);
+
+            //  ERRA_RACK_DIAG=<path>: say which rack the diagnostic found and
+            //  whether it is the one carrying a chain. A render that ignores the
+            //  bypass can only mean the message thread flagged an object the
+            //  audio path does not run.
+            if (const char* path = std::getenv ("ERRA_RACK_DIAG"))
+            {
+                if (FILE* f = std::fopen (path, "a"))
+                {
+#if ERRA_HAVE_MXCSR
+                    const unsigned int now = _mm_getcsr();
+                    const unsigned int boot = erraBootMxcsr();
+                    std::fprintf (f, "rack_bypass rack=%p chain=%p bypassed=%d mxcsr=%08x boot=%08x\n",
+                                  (void*) rack, (void*) (rack != nullptr ? rack->chain() : nullptr),
+                                  rack != nullptr ? 1 : 0, now, boot);
+#else
+                    std::fprintf (f, "rack_bypass rack=%p chain=%p bypassed=%d\n",
+                                  (void*) rack, (void*) (rack != nullptr ? rack->chain() : nullptr),
+                                  rack != nullptr ? 1 : 0);
+#endif
+                    std::fclose (f);
+                }
+            }
         }
 
         ~RackBypass()
