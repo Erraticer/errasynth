@@ -21,6 +21,7 @@
 
 #include "FxpImporter.h"             // the library command reads foreign presets
 #include "FxpVitalConverter.h"       // .wav -> vital wavetable JSON for loads
+#include "WavetableFileFormat.h"     // .errawt envelope: save shape + load unwrap
 #include "FxBridge.h"                // the generate command's HTTP worker
 #include "ui/AiPage.h"               // withDurationClause: one author for the wording
 #include "Serum2Importer.h"          // serum 2's fxp shell
@@ -117,8 +118,12 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 if (base.getFullPathName().isEmpty() || ! base.isDirectory())
                     return fail ("no such folder in library");
             }
+            // errasynth lists its own tables (.errawt, plus the .vitaltable files
+            // from before the envelope existed), the Vital library's, and the
+            // .wav one-shots that load like a table - the three things
+            // wavetable_load accepts back.
             const char* pattern = (library == "vital")      ? "*.vitaltable"
-                                 : (library == "errasynth") ? "*.vitaltable;*.wav"
+                                 : (library == "errasynth") ? "*.errawt;*.vitaltable;*.wav"
                                  : "*.wav";
             juce::Array<juce::File> found;
             base.findChildFiles (found, juce::File::findFiles, true, pattern);
@@ -161,12 +166,16 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 juce::MessageManager::callAsync ([this, file, slot, &okLoad, &err, &name, &done]
                 {
                     json wt;
-                    if (file.hasFileExtension (".vitaltable"))
+                    if (errawt::isJsonTableExtension (file))
                     {
-                        try { wt = json::parse (file.loadFileAsString().toStdString()); }
-                        catch (const std::exception&) { wt = json(); }
-                        if (! wt.is_object() || wt.count ("groups") == 0)
-                            err = "not a valid .vitaltable";
+                        json doc;
+                        try { doc = json::parse (file.loadFileAsString().toStdString()); }
+                        catch (const std::exception&) { doc = json(); }
+                        if (! errawt::unwrapOnLoad (doc, wt))
+                            err = (juce::String ("not a valid wavetable file (")
+                                   + file.getFileExtension()
+                                   + "): expected a groups array or an "
+                                     "errasynth.wavetable envelope").toStdString();
                     }
                     else
                     {
@@ -198,6 +207,68 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
             b["slot"] = slot;
             b["name"] = name;
             b["file"] = file.getFileName().toStdString();
+            return reply (b, envelope);
+        }
+
+        if (action == "wavetable_save")
+        {
+            // The counterpart to wavetable_load, and the only way a headless or
+            // scripted session can put a table into the library - the editor's
+            // right-click menu was the only writer before this.
+            //
+            // Writes through the same errawt::writeTable the UI uses, so the
+            // no-overwrite rule and the envelope cannot diverge.  'name' wins
+            // over whatever the table is currently called, because that is the
+            // reason to pass it; omit it and the engine's own name is used.
+            int slot = 0;
+            if (request.count ("slot") && request["slot"].is_number())
+                slot = std::clamp (request["slot"].get<int>(), 0, 2);
+
+            juce::String wanted;
+            if (request.count ("name") && request["name"].is_string())
+                wanted = juce::String (request["name"].get<std::string>()).trim();
+
+            juce::File written;
+            juce::String tableName;
+            std::string err;
+            {
+                juce::WaitableEvent done;
+                juce::MessageManager::callAsync ([&]
+                {
+                    auto* creator = processor.engine().getWavetableCreator (slot);
+                    if (creator == nullptr)
+                    {
+                        err = "no wavetable slot " + std::to_string (slot);
+                        done.signal();
+                        return;
+                    }
+
+                    json state = creator->stateToJson();
+                    tableName = wanted.isNotEmpty()
+                                    ? wanted
+                                    : juce::String (state.value ("name", std::string()));
+                    if (wanted.isNotEmpty())
+                        state["name"] = wanted.toStdString();
+
+                    written = errawt::writeTable (
+                        ErraSynthAudioProcessor::erraSynthWavetablesDir(),
+                        tableName, state);
+                    done.signal();
+                });
+                if (! done.wait (15000))
+                    return fail ("wavetable save timed out");
+            }
+            if (! err.empty())
+                return fail (err);
+            if (written.getFullPathName().isEmpty())
+                return fail ("could not write the wavetable");
+
+            Json b;
+            b["saved"] = true;
+            b["slot"] = slot;
+            b["name"] = tableName.toStdString();
+            b["file"] = written.getFileName().toStdString();
+            b["path"] = written.getFullPathName().toStdString();
             return reply (b, envelope);
         }
 
@@ -306,7 +377,8 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                          + " as a serum 1 fxp, serum 2 fxp or vital preset");
         }
 
-        return fail ("unknown library action (list | wavetables | wavetable_load | preset_read)");
+        return fail ("unknown library action (list | wavetables | wavetable_load | "
+                     "wavetable_save | preset_read)");
     }
 
     return {};

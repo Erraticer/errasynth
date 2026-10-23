@@ -111,8 +111,8 @@ Samples/. `library_list` and `library_wavetables` to browse,
 `library_preset_read` to study a patch without loading it - serum (Serum 1),
 vital and errasynth, never serum2, whose importer is unfinished. Serum 2's
 wavetables are a separate matter and still load. The errasynth listing
-matches *.wav too, so load only a .vitaltable or something under Wavetables/ -
-a sample is not 2048 frames.
+matches *.wav, so load a .errawt or .vitaltable, or something under
+Wavetables/. A sample is not 2048 frames.
 
 ## The window
 

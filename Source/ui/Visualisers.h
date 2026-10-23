@@ -25,6 +25,7 @@
 #include "SapiSpeech.h"             // O-3: the system voice, behind a no-JUCE seam
 #include "SampleEdit.h"             // the sample editor's model: trim, fades, level, bake
 #include "../WavetableImport.h"    // oswt::applyAudioFile: shared with MATCH's BUILD
+#include "../WavetableFileFormat.h" // errawt:: : the .errawt envelope around a saved table
 
 // ============================================================================
 //  Engine views.
@@ -439,26 +440,13 @@ namespace osui
         // The library's own folder, because that is what the arrows, the name
         // menu and the browser all read: a table saved anywhere else would be
         // saved out of reach.
-        auto dir = ErraSynthAudioProcessor::erraSynthWavetablesDir();
-        if (! dir.isDirectory())
-            dir.createDirectory();
-
-        juce::String stem = tableName.trim();
-        if (stem.isEmpty())
-            stem = "Untitled";
-        // The name is also what the library shows and the frame bar prints, so
-        // it may not be able to name a folder or a sibling.
-        stem = juce::File::createLegalFileName (stem);
-
-        juce::File file = dir.getChildFile (stem).withFileExtension (".vitaltable");
-        for (int n = 2; file.existsAsFile() && n < 1000; ++n)
-            file = dir.getChildFile (stem + " " + juce::String (n))
-                       .withFileExtension (".vitaltable");
-
-        if (! file.replaceWithText (juce::String (creator->stateToJson().dump())))
-            return {};
-
-        return file;
+        //
+        // The naming rule (never overwrite, take the next suffix) and the
+        // .errawt envelope both live in errawt::writeTable - the control port
+        // saves through the same function, and two copies of "never overwrite"
+        // is exactly the kind of rule that gets fixed in one of them.
+        return errawt::writeTable (ErraSynthAudioProcessor::erraSynthWavetablesDir(),
+                                   tableName, creator->stateToJson());
     }
 
     // ---- the `< name >` strips' shared menu plumbing -----------------------
@@ -2763,10 +2751,11 @@ namespace osui
 
         bool isInterestedInFileDrag (const juce::StringArray& files) override
         {
-            // Only what initFromAudioFile can read as samples. A .vitaltable is
-            // deliberately not accepted here even though loadTable() reads one:
-            // this gesture is vital's, and vital hands the file straight to the
-            // audio-file path, which would find no samples in a JSON document.
+            // Only what initFromAudioFile can read as samples. The JSON table
+            // formats (.errawt, .vitaltable) are deliberately not accepted here
+            // even though loadTable() reads them: this gesture is vital's, and
+            // vital hands the file straight to the audio-file path, which would
+            // find no samples in a JSON document.
             for (const auto& f : files)
                 if (f.endsWithIgnoreCase (".wav") || f.endsWithIgnoreCase (".aif")
                     || f.endsWithIgnoreCase (".aiff") || f.endsWithIgnoreCase (".flac")
@@ -3396,7 +3385,7 @@ namespace osui
             juce::Array<juce::File> found;
             auto root = ErraSynthAudioProcessor::erraSynthWavetablesDir();
             if (root.isDirectory())
-                root.findChildFiles (found, juce::File::findFiles, true, "*.wav;*.vitaltable");
+                root.findChildFiles (found, juce::File::findFiles, true, errawt::pickerPattern());
             for (auto& f : found)
                 tables_.push_back (f);
             std::sort (tables_.begin(), tables_.end(),
@@ -3499,11 +3488,14 @@ namespace osui
         void loadTable (const juce::File& file)
         {
             nlohmann::json wt;
-            if (file.hasFileExtension (".vitaltable"))
+            if (errawt::isJsonTableExtension (file))
             {
-                try { wt = nlohmann::json::parse (file.loadFileAsString().toStdString()); }
-                catch (const std::exception&) { wt = nlohmann::json(); }
-                if (! wt.is_object() || wt.count ("groups") == 0)
+                // Envelope or bare vital table - unwrapOnLoad takes both and
+                // hands back the engine's object either way.
+                nlohmann::json doc;
+                try { doc = nlohmann::json::parse (file.loadFileAsString().toStdString()); }
+                catch (const std::exception&) { doc = nlohmann::json(); }
+                if (! errawt::unwrapOnLoad (doc, wt))
                     return;
             }
             else
@@ -3593,13 +3585,14 @@ namespace osui
 
         void chooseTableFile()
         {
-            // A .vitaltable is the library's own format and a .wav is what
-            // almost every third-party table ships as - the two loadTable()
-            // already knows how to read, so the picker offers exactly those.
+            // A .errawt is what this build writes and a .vitaltable is what every
+            // earlier build (and the Vital library) writes; a .wav is what almost
+            // every third-party table ships as. loadTable() reads all three, so
+            // the picker offers exactly those.
             chooser_ = std::make_unique<juce::FileChooser> (
                 "Load a wavetable",
                 ErraSynthAudioProcessor::erraSynthWavetablesDir(),
-                "*.wav;*.vitaltable");
+                errawt::pickerPattern());
 
             juce::Component::SafePointer<WaveView> safe (this);
             chooser_->launchAsync (juce::FileBrowserComponent::openMode
