@@ -32,12 +32,22 @@
 //  visual before it is audible: the waveform they handed over, the table that
 //  was cut from it, and where the spectrum of the built patch sits against the
 //  spectrum of the source. A button that closes a dialog and leaves a new file
-//  in a list shows none of that, so this page answers three questions in three
-//  panels:
+//  in a list shows none of that, so this page puts the evidence on screen:
 //
 //      SOURCE   what did I give it          — the waveform, and its numbers
+//      CONVERT  what happened, and what now — one sentence, three ranked buttons
 //      TABLE    what did it make of it      — the frames, cut from the periods
 //      BANDS    how close did it get        — 8 log bands, target vs rendered
+//      GROW     is there anything closer    — the candidate tree, folded to a bar
+//
+//  The two halves are at different ranks, and that is the layout's whole point.
+//  The everyday path is one gesture: drop a file and by the time the user looks
+//  back there is a preset named after it, saved in Presets/Match and playing -
+//  so CONVERT is at the top of the column with the sentence that says so, and
+//  the tree is a single folded bar until it is asked for. It used to open at
+//  30% of the page with "press GROW" written in the middle of it, while the
+//  sentence explaining the conversion was one 10px line at the very bottom:
+//  the page was shaped like its author's bench rather than its user's task.
 //
 //  The page owns no measurement of its own, and that is deliberate. f0, the
 //  periodicity verdict and the band energies come from `ossample::analyzeFile`,
@@ -85,6 +95,22 @@ namespace osui
             save_ .setEnabled (false);
             build_.setTooltip ("Waiting for an analysis.");
             save_ .setTooltip ("Writes the preset, its wav and a match report.");
+
+            //  One action per rank, and only one of them is filled.
+            //
+            //  The page's promise is "drop a wav, get a patch", and OPEN WAV is
+            //  the only control that starts it - so it is the only control with
+            //  the accent behind it. The other two are a copy-out and a re-run;
+            //  three buttons of equal weight is a page with no primary action,
+            //  which is what this card was before. Heights say the same thing
+            //  again in resized(), so the hierarchy survives a skin that has no
+            //  accent colour worth filling with.
+            ostheme::skinColour (drop_,  juce::TextButton::buttonColourId,    kAccentOsc.base, 0.90f);
+            ostheme::skinColour (drop_,  juce::TextButton::textColourOffId,   kHeadingText);
+            ostheme::skinColour (save_,  juce::TextButton::buttonColourId,    kFieldBg);
+            ostheme::skinColour (save_,  juce::TextButton::textColourOffId,   kBodyText);
+            ostheme::skinColour (build_, juce::TextButton::buttonColourId,    kPlotBg);
+            ostheme::skinColour (build_, juce::TextButton::textColourOffId,   kOffText);
 
             drop_.onClick = [this] { chooseFile(); };
             build_.onClick = [this] { buildPreset (false); };
@@ -160,7 +186,13 @@ namespace osui
             //  twice, because the click has to happen before the screenshot and
             //  the screenshot has to wait for the last node.
             if (std::getenv ("ERRA_SYNTH_MATCH_GROW") != nullptr)
+            {
                 autoGrow_ = true;
+                //  A run that presses GROW itself has to be able to see the
+                //  tree it grew: the collapsed bar would hide the very thing
+                //  the run exists to photograph.
+                growOpen_ = true;
+            }
 
             //  ERRA_SYNTH_MATCH_GROW_SOURCE=shapes grows that tree against the
             //  engine's own wave shapes instead of against the recording;
@@ -327,7 +359,7 @@ namespace osui
                 return;
 
             patchName_ = now;
-            repaint (footR_);
+            repaint (footR_); repaint (statusR_);
         }
 
         // ---- the seam the CLI drives ----------------------------------------
@@ -701,7 +733,7 @@ namespace osui
             juce::Component::SafePointer<MatchPage> safe (this);
 
             status_ = "measuring " + file.getFileName() + " ...";
-            repaint (footR_);
+            repaint (footR_); repaint (statusR_);
 
             analysisPool_.addJob (new MatchJob ("match-analyze", [safe, path]
             {
@@ -851,7 +883,7 @@ namespace osui
             if (! file.existsAsFile())
             {
                 status_ = "the source file is gone: " + file.getFileName();
-                repaint (footR_);
+                repaint (footR_); repaint (statusR_);
                 return;
             }
 
@@ -872,7 +904,7 @@ namespace osui
                 startTimer (4000);
                 status_ = "BUILD starts from Init and discards \"" + patchName_
                         + "\" - press CONFIRM REPLACE to go ahead";
-                repaint (footR_);
+                repaint (footR_); repaint (statusR_);
                 return;
             }
 
@@ -904,7 +936,7 @@ namespace osui
             if (reader == nullptr || reader->lengthInSamples <= 0)
             {
                 status_ = "cannot read " + file.getFileName();
-                repaint (footR_);
+                repaint (footR_); repaint (statusR_);
                 return;
             }
 
@@ -926,7 +958,7 @@ namespace osui
             if (creator == nullptr)
             {
                 status_ = "no wavetable slot 0";
-                repaint (footR_);
+                repaint (footR_); repaint (statusR_);
                 return;
             }
 
@@ -957,7 +989,7 @@ namespace osui
             if (loaded <= 0)
             {
                 status_ = "the table came out empty";
-                repaint (footR_);
+                repaint (footR_); repaint (statusR_);
                 return;
             }
 
@@ -1007,7 +1039,7 @@ namespace osui
             if (error.isNotEmpty())
             {
                 status_ = "could not load it as a sample: " + error;
-                repaint (footR_);
+                repaint (footR_); repaint (statusR_);
                 return;
             }
 
@@ -1167,7 +1199,7 @@ namespace osui
             catch (const std::exception&)
             {
                 status_ = "measurement failed: the render returned nothing readable";
-                repaint (footR_);
+                repaint (footR_); repaint (statusR_);
                 return;
             }
 
@@ -1175,7 +1207,7 @@ namespace osui
             {
                 status_ = "measurement failed: "
                         + juce::String (doc.value ("error", std::string ("no bands")));
-                repaint (footR_);
+                repaint (footR_); repaint (statusR_);
                 return;
             }
 
@@ -2070,9 +2102,42 @@ namespace osui
                         juce::Justification::centredLeft, false);
         }
 
+        void setGrowOpen (bool open)
+        {
+            if (open == growOpen_)
+                return;
+
+            //  A running search cannot be folded away: STOP lives in that
+            //  header, and a page that hides its own stop button while it works
+            //  is a page you have to sit and wait for. Folding is for reading,
+            //  not for abandoning.
+            if (! open && growState_ == GrowState::running)
+                return;
+
+            growOpen_  = open;
+            growBarHot_ = false;
+
+            //  A relayout, not a repaint of two rectangles: the fold moves the
+            //  bands from the full page width to 46% of a strip, which is most
+            //  of the page anyway - and the plan strip appears or disappears
+            //  inside the TABLE card with it.
+            resized();
+            repaint();
+        }
+
         void mouseDown (const juce::MouseEvent& e) override
         {
-            //  The plan strip first: it is a row of targets inside the TABLE
+            //  The fold first, and before anything else: while the tree is shut
+            //  the whole bar is the target and nothing can be under it, and
+            //  while it is open the chevron sits where no node is drawn.
+            if (growFoldRect().contains (e.getPosition())
+                 || (! growOpen_ && growBarR_.contains (e.getPosition())))
+            {
+                setGrowOpen (! growOpen_);
+                return;
+            }
+
+            //  The plan strip next: it is a row of targets inside the TABLE
             //  card, and a click on it is a click on the strip even if a node's
             //  hit box from a previous tree happens to overlap the card.
             if (const int plan = tablePaletteHit (e.getPosition()); plan >= 0)
@@ -2089,9 +2154,18 @@ namespace osui
 
         void mouseMove (const juce::MouseEvent& e) override
         {
+            const bool overFold = growFoldRect().contains (e.getPosition())
+                                   || (! growOpen_ && growBarR_.contains (e.getPosition()));
+
+            if (overFold != growBarHot_)
+            {
+                growBarHot_ = overFold;
+                repaint (growOpen_ ? growR_ : growBarR_);
+            }
+
             int s = -1, k = -1;
 
-            setMouseCursor (tablePaletteHit (e.getPosition()) >= 0
+            setMouseCursor (overFold || tablePaletteHit (e.getPosition()) >= 0
                               || pickNodeAt (e.getPosition(), s, k)
                                 ? juce::MouseCursor::PointingHandCursor
                                 : juce::MouseCursor::NormalCursor);
@@ -2099,6 +2173,12 @@ namespace osui
 
         void mouseExit (const juce::MouseEvent&) override
         {
+            if (growBarHot_)
+            {
+                growBarHot_ = false;
+                repaint (growOpen_ ? growR_ : growBarR_);
+            }
+
             setMouseCursor (juce::MouseCursor::NormalCursor);
         }
 
@@ -2148,7 +2228,7 @@ namespace osui
             if (! proc_.savePreset (file))
             {
                 status_ = "could not save " + file.getFileName();
-                repaint (footR_);
+                repaint (footR_); repaint (statusR_);
                 return;
             }
 
@@ -2220,15 +2300,19 @@ namespace osui
             if (loadAfter)
             {
                 if (proc_.importPreset (file))
+                    //  The path, not just the name: this is the sentence a user
+                    //  reads to find the file again, and "Presets/Match" is the
+                    //  only part of it they need to remember.
                     status_ = "converted " + juce::String (juce::roundToInt (durSec_ * 1000.0))
-                            + " ms of audio  →  \"" + file.getFileNameWithoutExtension()
-                            + "\"  ·  saved and now playing";
+                            + " ms  →  \"" + file.getFileNameWithoutExtension()
+                            + "\"  ·  saved in " + file.getParentDirectory().getFileName()
+                            + "  ·  now playing";
                 else
                     status_ += "  ·  but the synth could not load it back: "
                              + proc_.lastImportMessage;
             }
 
-            repaint (footR_);
+            repaint (footR_); repaint (statusR_);
         }
 
         // ---- skin ----------------------------------------------------------
@@ -2279,33 +2363,42 @@ namespace osui
         {
             auto r = getLocalBounds().reduced (kEdge);
 
-            //  The two fixed rows scale with the page before they clamp. The
-            //  editor's page is 776 high at its design size and this page has no
-            //  scrollbar, so on a window shorter than that the bands and the
-            //  buttons are what has to give - they are read at a glance, while
-            //  the waveform is read at length.
+            //  The right column is a card of actions on top and a card of
+            //  numbers under it, and it is measured from the top: what just
+            //  happened and what to do next is the first thing read after a
+            //  drop, while PERIODICITY and CENTROID are the footnote.
             //
-            //  The bottom row is two cards now, and it is taller than the band
-            //  strip was: this page is 534 logical pixels high in the window this
-            //  was measured in (the keyboard takes a fifth of it), and at
-            //  height * 0.235 the tree got 104 - five nodes over 39 pixels, which
-            //  is a smear rather than a ladder. The tree is what the page is for
-            //  now, so it takes a bigger share of the height the page has.
-            const int bottomH  = juce::jlimit (126, kBottomH, (int) (getHeight() * 0.30f));
-            //  112 is the floor a button can be pressed at: 16 of card padding,
-            //  22 of title, 12 of gaps, then three buttons of 20.
-            const int actionsH = juce::jlimit (112, kActionsH, (int) (getHeight() * 0.21f));
+            //  The height is whatever three ranked buttons leave over. It is
+            //  computed, not picked, because the sentence in the CONVERT card
+            //  wraps and the buttons do not - a fixed status height would either
+            //  clip a long message or leave a hole under a short one.
+            const int actionsH = juce::jlimit (kActionsMin, kActionsH, (int) (getHeight() * 0.34f));
 
             footR_ = r.removeFromBottom (kFootH);
             r.removeFromBottom (2);
 
-            //  The tree takes the wider share: four strands need horizontal room,
-            //  while eight rails read fine when narrow.
+            //  The bottom of the page is one decision now: is the tree showing.
+            //  Open, it takes the wider share of a 30% strip, because four
+            //  strands need horizontal room and eight rails read fine when
+            //  narrow. Collapsed, the bands take the whole width and the tree
+            //  is kGrowBarH tall - the same trade the page always made, made
+            //  explicit instead of hidden behind a card that starts empty.
+            if (growOpen_)
             {
+                const int bottomH = juce::jlimit (126, kBottomH, (int) (getHeight() * 0.30f));
                 auto bottom = r.removeFromBottom (bottomH);
                 growR_ = bottom.removeFromLeft ((int) (bottom.getWidth() * 0.54f));
                 bottom.removeFromLeft (kGap);
                 bandsR_ = bottom;
+                growBarR_ = {};
+            }
+            else
+            {
+                growBarR_ = r.removeFromBottom (kGrowBarH);
+                r.removeFromBottom (kGap);
+                bandsR_ = r.removeFromBottom (juce::jlimit (kBandMinH, kBandMaxH,
+                                                           (int) (getHeight() * 0.22f)));
+                growR_ = {};
             }
 
             r.removeFromBottom (kGap);
@@ -2313,8 +2406,8 @@ namespace osui
             auto right = r.removeFromRight (kRightW);
             r.removeFromRight (kGap);
 
-            actionsR_ = right.removeFromBottom (actionsH);
-            right.removeFromBottom (kGap);
+            actionsR_ = right.removeFromTop (actionsH);
+            right.removeFromTop (kGap);
             readoutR_ = right;
 
             //  F0's number, laid exactly where paintReadout() would have drawn
@@ -2336,22 +2429,40 @@ namespace osui
             tableR_ = r;
 
             //  Under the card's own title, not over it: the three buttons are
-            //  the card's content and the title is the card's name.
-            auto a = actionsR_.reduced (10, 8);
-            a.removeFromTop (kHeaderH + 4);
+            //  the card's content and the title is the card's name. The status
+            //  block goes above them for the same reason the card moved to the
+            //  top of the column - a search's result is read before the next
+            //  action, and a result read after three buttons reads as a tooltip.
+            {
+                auto a = actionsR_.reduced (10, 8);
+                a.removeFromTop (kHeaderH + 4);
 
-            const int h = (a.getHeight() - 2 * 6) / 3;
-            drop_ .setBounds (a.removeFromTop (h));  a.removeFromTop (6);
-            build_.setBounds (a.removeFromTop (h));  a.removeFromTop (6);
-            save_ .setBounds (a);
+                const int statusH = juce::jmax (0, a.getHeight()
+                                                     - (kPrimaryH + kSecondaryH + kTertiaryH + 3 * 6));
 
-            //  GROW is not a fourth button in the BUILD card: it is the tree's
+                statusR_ = a.removeFromTop (statusH);
+                a.removeFromTop (6);
+                drop_ .setBounds (a.removeFromTop (kPrimaryH));   a.removeFromTop (6);
+                save_ .setBounds (a.removeFromTop (kSecondaryH)); a.removeFromTop (6);
+                build_.setBounds (a.removeFromTop (kTertiaryH));
+            }
+
+            //  GROW is not a fourth button in the CONVERT card: it is the tree's
             //  own control, so it sits in the tree's own header, where pressing
-            //  it is the only thing near the picture it changes.
+            //  it is the only thing near the picture it changes. Collapsed, the
+            //  control is the bar itself and the button has nowhere to be.
+            growBtn_.setVisible (growOpen_);
+
+            if (growOpen_)
             {
                 auto head = growR_.reduced (10, 8).removeFromTop (kHeaderH);
+                head.removeFromRight (18);          // the fold chevron's slot
                 growBtn_.setBounds (head.removeFromRight (juce::jmin (74, head.getWidth()))
                                         .expanded (0, 2));
+            }
+            else
+            {
+                growBtn_.setBounds ({});
             }
 
             layoutGrow();
@@ -2392,45 +2503,59 @@ namespace osui
             //  read by thickness and its row height is derived from whatever
             //  area it is given, so 22 px off the bottom makes it denser rather
             //  than broken - which is the reason the strip can live here at all.
+            //
+            //  The strip is GROW's source picker, so it only exists while GROW
+            //  does; collapsed, the stack keeps the 22 px instead of leaving a
+            //  gap for a row that is not there.
             {
                 auto stack = inner;
 
-                if (stack.getHeight() > kPaletteH + 8)
+                if (growOpen_ && stack.getHeight() > kPaletteH + 8)
                     stack = stack.withTrimmedBottom (kPaletteH + 4);
 
                 paintStack (g, stack);
             }
 
-            paintTablePalette (g, inner);
+            if (growOpen_)
+                paintTablePalette (g, inner);
+
+            paintCard (g, actionsR_, "CONVERT", inner);
+            paintStatus (g, statusR_);
 
             paintCard (g, readoutR_, "READOUT", inner);
             paintReadout (g, inner);
-
-            paintCard (g, actionsR_, "BUILD", inner);
 
             //  The tree's title says the two things the picture cannot: whether
             //  it is still growing, and what it grew. The decibel numbers are
             //  drawn inside the plot, small, under the strands - they are
             //  evidence, not the point.
-            juce::String growTitle = "GROW";
+            if (growOpen_)
+            {
+                juce::String growTitle = "GROW";
 
-            if (growState_ == GrowState::running)
-                growTitle << juce::String::fromUTF8 ("  \xc2\xb7  GROWING ")
-                          << juce::String (growDone_) << "/" << juce::String (growTotal_);
-            else if (growState_ == GrowState::done)
-                growTitle << juce::String::fromUTF8 ("  \xc2\xb7  ")
-                          << juce::String ((int) strandsUi_.size())
-                          << (strandsUi_.size() == 1 ? " STRAND" : " STRANDS");
-            else if (growState_ == GrowState::failed)
-                growTitle << juce::String::fromUTF8 ("  \xc2\xb7  NO TREE");
+                if (growState_ == GrowState::running)
+                    growTitle << juce::String::fromUTF8 ("  \xc2\xb7  GROWING ")
+                              << juce::String (growDone_) << "/" << juce::String (growTotal_);
+                else if (growState_ == GrowState::done)
+                    growTitle << juce::String::fromUTF8 ("  \xc2\xb7  ")
+                              << juce::String ((int) strandsUi_.size())
+                              << (strandsUi_.size() == 1 ? " STRAND" : " STRANDS");
+                else if (growState_ == GrowState::failed)
+                    growTitle << juce::String::fromUTF8 ("  \xc2\xb7  NO TREE");
 
-            if (pickedStrand_ >= 0 && pickedStrand_ < (int) strandsUi_.size())
-                growTitle << juce::String::fromUTF8 ("  \xc2\xb7  HEARING ")
-                          << strandsUi_[(size_t) pickedStrand_].gene
-                          << " " << juce::String (pickedNode_ + 1);
+                if (pickedStrand_ >= 0 && pickedStrand_ < (int) strandsUi_.size())
+                    growTitle << juce::String::fromUTF8 ("  \xc2\xb7  HEARING ")
+                              << strandsUi_[(size_t) pickedStrand_].gene
+                              << " " << juce::String (pickedNode_ + 1);
 
-            paintCard (g, growR_, growTitle, inner);
-            paintGrow (g, inner);
+                paintCard (g, growR_, growTitle, inner);
+                paintGrow (g, inner);
+                paintFold (g, growFoldRect(), true);
+            }
+            else
+            {
+                paintGrowBar (g, growBarR_);
+            }
 
             //  fromUTF8, not juce::String(const char*): that constructor takes
             //  ASCII and turns the middle dot into "Â·", which is exactly what it
@@ -2472,10 +2597,29 @@ namespace osui
         static constexpr int kGap      = 8;
         static constexpr int kRightW   = 208;
         static constexpr int kBottomH  = 196;
-        static constexpr int kActionsH = 130;
         static constexpr int kHeaderH  = 18;
         static constexpr int kFootH    = 16;
         static constexpr int kPeakCols = 1024;
+
+        //  The CONVERT card: a status block and three ranked buttons.
+        //
+        //  196 is the height at which the card holds a three-line sentence and
+        //  still leaves 32/26/22 for the buttons; 176 is the floor, where the
+        //  sentence drops to two lines. The three button heights are the ranks -
+        //  32 is a primary action under a finger, 26 a real button, 22 a row
+        //  that happens to be pressable - and they are constants rather than a
+        //  division because dividing one box three ways is what made the three
+        //  of them look equally important.
+        static constexpr int kActionsH     = 196;
+        static constexpr int kActionsMin   = 176;
+        static constexpr int kPrimaryH     = 32;
+        static constexpr int kSecondaryH   = 26;
+        static constexpr int kTertiaryH    = 22;
+
+        //  The tree collapsed to one line, and what the bands get when it is.
+        static constexpr int kGrowBarH = 24;
+        static constexpr int kBandMinH = 96;
+        static constexpr int kBandMaxH = 150;
 
         //  Height of the TABLE card's plan strip. Eighteen is what a 10 px
         //  caption needs to be a target twice over - and what the card can give
@@ -2490,7 +2634,11 @@ namespace osui
 
         juce::TextButton drop_  { "OPEN WAV" };
         juce::TextButton build_ { "BUILD PRESET" };
-        juce::TextButton save_  { "SAVE PRESET" };
+        //  "AS", because by the time this is pressable the quick path has
+        //  already written the default copy - what this button does is choose a
+        //  second destination, and a button that says SAVE when the thing is
+        //  saved makes a user press it twice.
+        juce::TextButton save_  { "SAVE AS..." };
 
         //  F0's value lives in a Label rather than in paintReadout() so it can
         //  be corrected by hand; paintReadout() draws the name and this draws
@@ -2498,8 +2646,18 @@ namespace osui
         juce::Label f0Label_;
 
         juce::Rectangle<int> sourceR_, tableR_, readoutR_, actionsR_, bandsR_, footR_;
+        //  Where the status sentence is laid inside the CONVERT card. Measured
+        //  in resized(), drawn in paintStatus() - it is the one block on the
+        //  page whose height is whatever the three buttons leave over, because
+        //  the sentence wraps and the buttons do not.
+        juce::Rectangle<int> statusR_;
+        //  The candidate tree collapsed to one line. Empty when the tree is open.
+        juce::Rectangle<int> growBarR_;
 
         bool dragHot_ = false;
+        //  Hover over the folded tree, so the bar reads as pressable before it
+        //  is pressed - the only affordance a one-line disclosure has.
+        bool growBarHot_ = false;
 
         // What the drop decoded. `srcLo_`/`srcHi_` are per-column min/max over
         // 1024 buckets, not the samples: the picture is the only consumer and a
@@ -2612,6 +2770,17 @@ namespace osui
         int pickedStrand_ = -1, pickedNode_ = -1;
         bool autoGrow_ = false;                 // ERRA_SYNTH_MATCH_GROW: press GROW itself
         bool autoGrew_ = false;                 // ...once, not on every re-measurement
+
+        //  Is the candidate tree showing? Collapsed is how the page opens.
+        //
+        //  The tree is the second half of the feature and it is the first thing
+        //  a new user does not need: open by default it took 30% of the page to
+        //  say "press GROW", while the sentence that explains the whole page -
+        //  what just got converted and where it went - was one 10px line at the
+        //  very bottom. Collapsed, the bands get the full width, the tree is a
+        //  single bar that says how many strands it has, and the page answers
+        //  the only question a first-time user is asking.
+        bool growOpen_ = false;
         juce::Rectangle<int> growR_, growPlotR_;
         juce::TextButton growBtn_ { "GROW" };
 
@@ -2805,7 +2974,7 @@ namespace osui
                          : juce::String());
 
             repaint (tableR_);
-            repaint (footR_);
+            repaint (footR_); repaint (statusR_);
         }
 
         //  The same five states by name, for the environment and the control
@@ -3171,17 +3340,50 @@ namespace osui
             g.fillRoundedRectangle (rf, 4.0f);
 
             const float mid = rf.getCentreY();
-            g.setColour (kBorder.withAlpha (0.45f));
-            g.fillRect (juce::Rectangle<float> (rf.getX(), mid, rf.getWidth(), 1.0f));
 
             if (srcLo_.empty())
             {
-                g.setFont (labelFont (metrics::kFontTitle));
-                g.setColour (kOffText.withAlpha (dragHot_ ? 0.95f : 0.42f));
+                //  A drop target has to look like one before the pointer is
+                //  over it. A dashed outline says "something goes here" without
+                //  a word, which is the only way an empty plot can, and the two
+                //  lines under it are the whole of this feature's instructions:
+                //  what to do, and what happens if you would rather click.
+                auto box = rf.reduced (10.0f);
+
+                juce::Path outline;
+                outline.addRoundedRectangle (box, 6.0f);
+
+                juce::Path dashed;
+                const float dashes[] { 5.0f, 4.0f };
+                juce::PathStrokeType (1.0f).createDashedStroke (dashed, outline, dashes, 2);
+
+                g.setColour (kAccentOsc.base.withAlpha (dragHot_ ? 0.85f : 0.30f));
+                g.fillPath (dashed);
+
+                //  The pair is centred as a pair: stacked around the middle of
+                //  the box, 34 apart, rather than hung off its top and bottom
+                //  edges - which read as two unrelated captions in a 300 px
+                //  tall box.
+                g.setFont (labelFont (metrics::kFontEmphasis));
+                g.setColour (kOffText.withAlpha (dragHot_ ? 0.98f : 0.55f));
                 g.drawText (dragHot_ ? "DROP IT" : "DROP A WAV",
-                            area, juce::Justification::centred, false);
+                            box.withSizeKeepingCentre (box.getWidth(), 28.0f)
+                               .translated (0.0f, -17.0f),
+                            juce::Justification::centred, false);
+
+                g.setFont (labelFont (metrics::kFontCaption));
+                g.setColour (kOffText.withAlpha (dragHot_ ? 0.78f : 0.38f));
+                g.drawText ("or press OPEN WAV",
+                            box.withSizeKeepingCentre (box.getWidth(), 18.0f)
+                               .translated (0.0f, 13.0f),
+                            juce::Justification::centred, false);
                 return;
             }
+
+            //  The zero line only exists once there is a waveform to sit
+            //  against; across an empty plot it reads as a divider.
+            g.setColour (kBorder.withAlpha (0.45f));
+            g.fillRect (juce::Rectangle<float> (rf.getX(), mid, rf.getWidth(), 1.0f));
 
             const int w = juce::jmax (1, area.getWidth());
             const float half = rf.getHeight() * 0.46f;
@@ -3267,7 +3469,10 @@ namespace osui
         //  produce, and after a GROW it is the frames it did produce.
         juce::Rectangle<int> tablePaletteStrip() const
         {
-            if (tableR_.isEmpty())
+            //  The strip is GROW's source picker, so it only exists while GROW
+            //  is open. A control for a panel that is not showing is a control
+            //  whose effect nobody can see.
+            if (tableR_.isEmpty() || ! growOpen_)
                 return {};
 
             auto r = tableR_.reduced (10, 8);
@@ -3421,24 +3626,33 @@ namespace osui
             //  and why. This is the one line that has to be unmissable, because
             //  "it chose the sample branch" is the explanation a user needs when
             //  the result is not what they hoped for.
-            auto pill = r.removeFromBottom (26).reduced (0, 3).toFloat();
-            if (pill.getHeight() <= 0.0f)
+            //
+            //  A tag, not a button. It was a filled rounded rectangle across the
+            //  card, which is the shape of every pressable thing on this page -
+            //  and nothing happens when it is pressed, because it is the
+            //  sentence that explains the analysis rather than a control.
+            auto pill = r.removeFromBottom (26).reduced (0, 3);
+            if (pill.getHeight() <= 0)
                 return;
 
             const auto tint = branchIsTable_ ? kAccentEngine.base : kAccentOsc.base;
-            g.setColour (tint.withAlpha (analysed_ ? 0.16f : 0.07f));
-            g.fillRoundedRectangle (pill, 4.0f);
-            g.setColour (tint.withAlpha (analysed_ ? 0.55f : 0.22f));
-            g.drawRoundedRectangle (pill.reduced (0.5f), 4.0f, 1.0f);
 
-            g.setFont (valueFont (metrics::kFontCaption));
+            g.setColour (tint.withAlpha (analysed_ ? 0.85f : 0.28f));
+            g.fillRoundedRectangle (pill.removeFromLeft (3).reduced (0, 2).toFloat(), 1.5f);
+
+            pill.removeFromLeft (7);
+            g.setFont (labelFont (metrics::kFontCaption));
             g.setColour (tint.withAlpha (analysed_ ? 0.95f : 0.45f));
-            g.drawText (branch_, pill.toNearestInt(), juce::Justification::centred, false);
+            g.drawText (branch_, pill, juce::Justification::centredLeft, false);
         }
 
-        //  One rail: filled from the bottom against a -60..0 dB scale, so a
-        //  shorter rail is a quieter band and the two are compared by length.
-        static void drawRail (juce::Graphics& g, juce::Rectangle<float> r, float db, juce::Colour c)
+        //  One rail. `filled` is the render and the outline is the target, and
+        //  the two are drawn differently on purpose: eight pairs of filled bars
+        //  in two blues say "two things happened here", while a line over a bar
+        //  says "this is the level you were aiming at" - which is the question
+        //  the card exists to answer, with no legend needed to ask it.
+        static void drawRail (juce::Graphics& g, juce::Rectangle<float> r, float db,
+                              juce::Colour c, bool filled)
         {
             if (r.getWidth() < 1.0f || r.getHeight() < 1.0f)
                 return;
@@ -3451,8 +3665,21 @@ namespace osui
                 return;
 
             const float h = r.getHeight() * t;
+            const auto  body = r.withHeight (h).withY (r.getBottom() - h);
+
+            if (filled)
+            {
+                g.setColour (c);
+                g.fillRoundedRectangle (body, 2.0f);
+                return;
+            }
+
+            //  The target: its own level as a line, plus the faintest body so a
+            //  band that is close to silent still shows where the line is.
+            g.setColour (c.withAlpha (0.16f));
+            g.fillRoundedRectangle (body, 2.0f);
             g.setColour (c);
-            g.fillRoundedRectangle (r.withHeight (h).withY (r.getBottom() - h), 2.0f);
+            g.fillRect (juce::Rectangle<float> (r.getX(), body.getY() - 1.0f, r.getWidth(), 2.0f));
         }
 
         void paintBands (juce::Graphics& g, juce::Rectangle<int> area) const
@@ -3463,6 +3690,18 @@ namespace osui
             const auto rf = area.toFloat();
             g.setColour (kPlotBg);
             g.fillRoundedRectangle (rf, 4.0f);
+
+            //  Before anything is measured, eight columns of two empty rails is
+            //  sixteen identical grey blocks - which reads as a chart that is
+            //  broken rather than one that is waiting. Say which it is.
+            if (! analysed_)
+            {
+                g.setFont (labelFont (metrics::kFontCaption));
+                g.setColour (kOffText.withAlpha (0.4f));
+                g.drawText ("drop a file to compare its eight bands",
+                            area, juce::Justification::centred, false);
+                return;
+            }
 
             const int n = (int) bandTarget_.size();
             const float colW = rf.getWidth() / (float) n;
@@ -3478,15 +3717,189 @@ namespace osui
                 auto left  = cell.removeFromLeft (cell.getWidth() * 0.5f).reduced (1.0f, 0.0f);
                 auto right = cell.reduced (1.0f, 0.0f);
 
-                drawRail (g, left,  bandTarget_[i],   kAccentEngine.base.withAlpha (0.7f));
-                drawRail (g, right, bandRendered_[i], kAccentOsc.base.withAlpha (0.9f));
+                drawRail (g, left,  bandTarget_[i],   kAccentEngine.base.withAlpha (0.75f), false);
+                drawRail (g, right, bandRendered_[i], kAccentOsc.base.withAlpha (0.9f),    true);
 
                 g.setFont (labelFont (metrics::kFontCaption));
-                g.setColour (kOffText.withAlpha (0.6f));
+                g.setColour (kOffText.withAlpha (rendered_
+                                                   ? (i == worstBandIndex_ ? 0.95f : 0.6f)
+                                                   : 0.6f));
                 g.drawText ("B" + juce::String (i + 1),
                             juce::Rectangle<float> (x, rf.getBottom() - 17.0f, colW, 14.0f).toNearestInt(),
                             juce::Justification::centred, false);
             }
+        }
+
+        // ---- the CONVERT card's status sentence ------------------------------
+        //  What just happened, in one sentence, in the card where the action is.
+        //
+        //  Every message this page writes already existed. They all landed in a
+        //  16 px strip along the bottom edge, which is where a status line goes
+        //  when the page is a tool for its author - and the sentence that says
+        //  "converted 2000 ms of audio -> "pluck16", saved and now playing" is
+        //  not a log line, it is the product. So it sits at the top of the
+        //  action column, at the emphasis size, coloured by what it says.
+        enum class Mood { idle, busy, ok, warn, bad };
+
+        //  Derived from the message rather than set beside each of the thirty
+        //  writes: a mood that has to be remembered at thirty call sites is a
+        //  mood that is wrong on the thirty-first. The prefixes below are this
+        //  page's own vocabulary (see every `status_ =` below); anything that
+        //  matches none of them reads as ordinary information, which is the
+        //  safe default for a message whose tone nobody classified.
+        static Mood moodOf (const juce::String& s)
+        {
+            if (s.isEmpty())
+                return Mood::idle;
+
+            const auto l = s.toLowerCase();
+
+            if (l.startsWith ("measuring") || l.startsWith ("growing") || l.startsWith ("building"))
+                return Mood::busy;
+
+            if (l.startsWith ("converted") || l.startsWith ("saved") || l.startsWith ("built")
+                 || l.startsWith ("grew") || l.startsWith ("hearing") || l.startsWith ("loaded as"))
+                return Mood::ok;
+
+            for (const char* phrase : { "cannot", "could not", "no wavetable", "came out empty",
+                                        "failed", "is gone", "refused", "not readable" })
+                if (l.contains (phrase))
+                    return Mood::bad;
+
+            return Mood::idle;
+        }
+
+        juce::Colour moodColour() const
+        {
+            //  armed_ outranks the message: the button under this sentence now
+            //  says CONFIRM REPLACE, so the sentence has to look like a question
+            //  rather than a result.
+            if (armed_)
+                return kMinor;
+
+            switch (moodOf (status_))
+            {
+                case Mood::busy: return kMinor;
+                case Mood::ok:   return kAccentOsc.base;
+                case Mood::bad:  return kDanger;
+                case Mood::warn: return kMinor;
+                case Mood::idle: break;
+            }
+
+            return kOffText;
+        }
+
+        void paintStatus (juce::Graphics& g, juce::Rectangle<int> area) const
+        {
+            if (area.isEmpty())
+                return;
+
+            const auto ink  = moodColour();
+            const bool idle = moodOf (status_) == Mood::idle;
+
+            auto r = area;
+
+            //  The dot belongs to the first line, not to the middle of the
+            //  block: this sentence is three lines when it is long, and a dot
+            //  floating at the vertical centre of a paragraph points at nothing.
+            g.setColour (ink.withAlpha (idle ? 0.45f : 0.95f));
+            g.fillEllipse (juce::Rectangle<float> (r.getX() + 1.0f, r.getY() + 5.0f, 5.0f, 5.0f));
+
+            r.removeFromLeft (10);
+            r.removeFromLeft (4);
+
+            g.setFont (labelFont (metrics::kFontEmphasis));
+            g.setColour ((idle ? kOffText : kBodyText).withAlpha (idle ? 0.72f : 0.96f));
+
+            //  The idle text is the whole instruction for the whole feature, so
+            //  it is written out rather than left to the button label: "OPEN WAV"
+            //  says how to open one, not that opening one is all there is to it.
+            g.drawFittedText (status_.isNotEmpty()
+                                ? status_
+                                : juce::String ("Drop a wav anywhere on this page - it becomes "
+                                                "a preset and starts playing."),
+                              r, juce::Justification::topLeft, 5, 1.0f);
+        }
+
+        // ---- the tree, folded ------------------------------------------------
+        //  Where the fold lives: the far right of the tree's header when it is
+        //  open, the far right of the bar when it is shut. Derived from the two
+        //  rectangles rather than cached, so a hit test cannot lag a relayout.
+        juce::Rectangle<int> growFoldRect() const
+        {
+            if (growOpen_)
+            {
+                if (growR_.isEmpty())
+                    return {};
+
+                auto head = growR_.reduced (10, 8).removeFromTop (kHeaderH);
+                return head.removeFromRight (18).expanded (2, 2);
+            }
+
+            if (growBarR_.isEmpty())
+                return {};
+
+            return growBarR_.reduced (10, 0).removeFromRight (18).expanded (2, 0);
+        }
+
+        void paintFold (juce::Graphics& g, juce::Rectangle<int> r, bool open) const
+        {
+            if (r.isEmpty())
+                return;
+
+            //  A triangle rather than a glyph: the two chevrons live in every
+            //  system font at a different weight, size and baseline, and this is
+            //  two triangles either way.
+            const auto c = r.toFloat().getCentre();
+            juce::Path p;
+
+            if (open)
+                p.addTriangle (c.x - 4.0f, c.y - 2.0f, c.x + 4.0f, c.y - 2.0f, c.x, c.y + 2.5f);
+            else
+                p.addTriangle (c.x - 2.0f, c.y - 4.0f, c.x - 2.0f, c.y + 4.0f, c.x + 2.5f, c.y);
+
+            g.setColour (kOffText.withAlpha (growBarHot_ ? 0.98f : 0.72f));
+            g.fillPath (p);
+        }
+
+        //  One line that says the tree exists, what it last grew, and that it
+        //  opens. The whole bar is the target, so finding it costs one click
+        //  anywhere on the line rather than one click on an 18 px chevron.
+        void paintGrowBar (juce::Graphics& g, juce::Rectangle<int> r) const
+        {
+            if (r.isEmpty())
+                return;
+
+            const auto rf = r.toFloat();
+            g.setColour (kCardBg);
+            g.fillRoundedRectangle (rf, 6.0f);
+            g.setColour (kBorder.withAlpha (growBarHot_ ? 0.85f : 0.5f));
+            g.drawRoundedRectangle (rf.reduced (0.5f), 6.0f, 1.0f);
+
+            auto inner = r.reduced (10, 0);
+
+            g.setFont (labelFont (metrics::kFontCaption));
+            const int nameW = (int) std::ceil (g.getCurrentFont().getStringWidthFloat ("GROW")) + 12;
+            g.setColour (kOffText.withAlpha (growBarHot_ ? 0.95f : 0.8f));
+            g.drawText ("GROW", inner.removeFromLeft (nameW),
+                        juce::Justification::centredLeft, false);
+
+            juce::String note;
+
+            if (growState_ == GrowState::running)
+                note = "growing " + juce::String (growDone_) + "/" + juce::String (growTotal_);
+            else if (growState_ == GrowState::done && ! strandsUi_.empty())
+                note = juce::String ((int) strandsUi_.size())
+                     + (strandsUi_.size() == 1 ? " strand  ·  best " : " strands  ·  best ")
+                     + juce::String (growBestDb_, 1) + " dB";
+            else
+                note = "searches around this patch for a closer one";
+
+            inner.removeFromRight (18);
+            g.setColour (kOffText.withAlpha (0.5f));
+            g.drawText (note, inner, juce::Justification::centredLeft, true);
+
+            paintFold (g, growFoldRect(), false);
         }
 
         void paintFoot (juce::Graphics& g, juce::Rectangle<int> area) const
@@ -3496,12 +3909,21 @@ namespace osui
 
             g.setFont (labelFont (metrics::kFontCaption));
 
-            juce::String left = status_.isNotEmpty()
-                                  ? status_
-                                  : (rendered_ ? juce::String ("bands compared")
-                                               : juce::String ("drop a wav anywhere on this page"));
+            //  Not the status sentence again: that now lives in the CONVERT
+            //  card, and printing it twice on one page makes the small one look
+            //  like the log of the big one. This row carries what a screenshot
+            //  or a bug report needs to identify the run - which file, from
+            //  where - and it keeps the sentence only when the card has no room
+            //  for it, which happens on a window shorter than the layout wants.
+            juce::String left;
 
-            g.setColour (kOffText.withAlpha (0.65f));
+            if (statusR_.isEmpty())
+                left = status_;
+            else if (filePath_.isNotEmpty())
+                left = juce::File (filePath_).getParentDirectory().getFileName()
+                     + " / " + juce::File (filePath_).getFileName();
+
+            g.setColour (kOffText.withAlpha (0.55f));
             g.drawText (left, area, juce::Justification::centredLeft, true);
 
             if (patchName_.isNotEmpty())
