@@ -3015,18 +3015,15 @@ namespace
     }
 }
 
-juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int note, float velocity,
-                                                          const juce::File& dumpTo)
+//  The render, separated from the numbers taken off it. See the declaration for
+//  why there are two callers; the split is mechanical and was checked by
+//  comparing the `analyze` reply before and after byte for byte.
+bool ErraSynthAudioProcessor::renderLoadedNote (double seconds, int note, float velocity,
+                                                const juce::File& dumpTo,
+                                                juce::AudioBuffer<float>& out)
 {
-    using Json = nlohmann::json;
-    Json failure = Json::object();
-    failure["ok"] = false;
-
     if (vital == nullptr || ! vitalInitialised)
-    {
-        failure["error"] = "engine not ready";
-        return juce::String (Json (failure).dump());
-    }
+        return false;
 
     const double rate = getSampleRate() > 0.0 ? getSampleRate() : 44100.0;
     const int wanted = juce::jlimit (1, (int) (rate * 30.0),
@@ -3072,14 +3069,13 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
 
     const RackBypass rackBypass (vital::findUserModuleRack (vital->getEngine()));
 
-    juce::String result;
     {
         const juce::ScopedLock lock (getCallbackLock());
 
-        juce::AudioBuffer<float> scratch (juce::jmax (1, getTotalNumOutputChannels()), wanted);
-        scratch.clear();
+        const int numChannels = juce::jmax (1, getTotalNumOutputChannels());
 
-        const int numChannels = scratch.getNumChannels();
+        out.setSize (numChannels, wanted);
+        out.clear();
 
         // Reach a state the next measurement can be compared against.
         //
@@ -3135,7 +3131,7 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
             const int numSamples = juce::jmin (wanted - offset, (int) vital::kMaxBufferSize);
             vital->getEngine()->correctToTime (lastSecondsTime);
             vital->processMidi (midi, offset, offset + numSamples);
-            vital->processAudio (&scratch, numChannels, numSamples, offset);
+            vital->processAudio (&out, numChannels, numSamples, offset);
             lastSecondsTime += numSamples * sampleTime;
             offset += numSamples;
         }
@@ -3160,15 +3156,32 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
                                      rate, (unsigned int) numChannels, 24, {}, 0));
 
             if (writer != nullptr)
-                writer->writeFromAudioSampleBuffer (scratch, 0, scratch.getNumSamples());
+                writer->writeFromAudioSampleBuffer (out, 0, out.getNumSamples());
         }
-
-        result = analysisToJson (scratch, rate, seconds, note, velocity);
     }
 
     suspendProcessing (wasSuspended);
+    return true;
+}
 
-    Json out = Json::parse (result.toStdString());
+juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int note, float velocity,
+                                                          const juce::File& dumpTo)
+{
+    using Json = nlohmann::json;
+    Json failure = Json::object();
+    failure["ok"] = false;
+
+    juce::AudioBuffer<float> scratch;
+
+    if (! renderLoadedNote (seconds, note, velocity, dumpTo, scratch))
+    {
+        failure["error"] = "engine not ready";
+        return juce::String (Json (failure).dump());
+    }
+
+    const double rate = getSampleRate() > 0.0 ? getSampleRate() : 44100.0;
+
+    Json out = Json::parse (analysisToJson (scratch, rate, seconds, note, velocity).toStdString());
     out["ok"] = true;
     out["preset"] = vital->getPresetName().toStdString();
     return juce::String (Json (out).dump());

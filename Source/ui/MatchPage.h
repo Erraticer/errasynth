@@ -4,16 +4,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "ControlWidgets.h"
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 #include "PluginProcessor.h"
+#include "../MatchGrow.h"          // the search behind the GROW tree
 #include "../SampleAnalyzer.h"     // ossample::analyzeFile: the same analyser `sample info` runs
 #include "../WavetableImport.h"    // oswt::applyAudioFile: BUILD cuts the table with it
 #include "json/json.h"             // the nlohmann json vendored with vital
@@ -86,6 +89,11 @@ namespace osui
             drop_.onClick = [this] { chooseFile(); };
             build_.onClick = [this] { buildPreset (false); };
             save_ .onClick = [this] { savePreset(); };
+            growBtn_.onClick = [this] { growState_ == GrowState::running ? cancelGrow() : startGrow(); };
+
+            growBtn_.setTooltip ("Searches four strands of candidates around the built patch, "
+                                 "each node a whole preset. Click a node to hear it.");
+            growBtn_.setEnabled (false);
 
             //  F0, editable. A double click opens the number; Enter commits and
             //  Escape backs out, which is what Label gives for free and what
@@ -100,7 +108,7 @@ namespace osui
             f0Label_.onTextChange = [this] { commitF0Edit(); };
             addAndMakeVisible (f0Label_);
 
-            for (auto* b : { &drop_, &build_, &save_ })
+            for (auto* b : { &drop_, &build_, &save_, &growBtn_ })
                 addAndMakeVisible (*b);
 
             //  ERRA_SYNTH_MATCH_WAV=<path> opens with that file already measured.
@@ -130,6 +138,15 @@ namespace osui
             //  Same one-variable, no-state-that-survives-launch footing as above.
             if (std::getenv ("ERRA_SYNTH_MATCH_BUILD") != nullptr)
                 autoBuild_ = true;
+
+            //  ERRA_SYNTH_MATCH_GROW=1 presses GROW as soon as BUILD's bands land.
+            //
+            //  Same footing again: a tree takes half a minute to grow and it is
+            //  the one thing on this page that cannot be photographed by clicking
+            //  twice, because the click has to happen before the screenshot and
+            //  the screenshot has to wait for the last node.
+            if (std::getenv ("ERRA_SYNTH_MATCH_GROW") != nullptr)
+                autoGrow_ = true;
         }
 
         // ---- the editor's timer ---------------------------------------------
@@ -169,6 +186,7 @@ namespace osui
             analysed_ = true;
             build_.setEnabled (true);
             build_.setTooltip ("Cut the table, load it and save a preset.");
+            growBtn_.setEnabled (true);
             refreshBuildButtonText();
             refreshF0Label();
             repaint();
@@ -203,6 +221,15 @@ namespace osui
                     }
                 });
             }
+        }
+
+        //  Audition a node by index. The click handler calls this, and so does the
+        //  control port: a hand on a mouse is not something a verification can
+        //  be built on, and "click node 3 of strand 1" is a thing an agent
+        //  driving this page will want to say too.
+        void pickNode (int strand, int node)
+        {
+            applyGrownNode (strand, node);
         }
 
         void setBranch (const juce::String& text, bool wavetable)
@@ -257,6 +284,55 @@ namespace osui
             b["builtFrom"]   = builtFrom_.toStdString();
             b["patch"]       = patchName_.toStdString();
             b["worstBandDb"] = worstBandDb_;
+            b["worstBand"]   = worstBandIndex_ + 1;
+
+            // ---- the GROW tree ----
+            //  Read back as a tree rather than as four strings because the
+            //  verification has to ask the same questions the picture does: how
+            //  many strands, how many nodes on each, what each node costs and
+            //  which organ it grows. Counting circles in a screenshot answers
+            //  none of them.
+            b["growState"] = growState_ == GrowState::running ? "running"
+                           : growState_ == GrowState::done    ? "done"
+                           : growState_ == GrowState::failed  ? "failed" : "idle";
+            b["growDone"]    = growDone_;
+            b["growTotal"]   = growTotal_;
+            b["growRenders"] = growRenders_;
+            b["growSeconds"] = growSeconds_;
+            b["growSeedDb"]  = growSeedDb_;
+            b["growRootDb"]  = growRootDb_;
+            b["growBestDb"]  = growBestDb_;
+            b["growMinHeard"]  = growMinHeard_;
+            b["growMeanHeard"] = growMeanHeard_;
+            b["picked"]      = pickedStrand_ >= 0 && pickedStrand_ < (int) strandsUi_.size()
+                                 ? (juce::String (strandsUi_[(size_t) pickedStrand_].gene)
+                                       + " " + juce::String (pickedNode_ + 1)).toStdString()
+                                 : std::string();
+            {
+                nlohmann::json strands = nlohmann::json::array();
+
+                for (const auto& st : strandsUi_)
+                {
+                    nlohmann::json s = nlohmann::json::object();
+                    s["gene"]   = st.gene.toStdString();
+                    s["closer"] = st.closer;
+                    s["nodes"]  = nlohmann::json::array();
+
+                    for (const auto& n : st.nodes)
+                    {
+                        nlohmann::json j = nlohmann::json::object();
+                        j["t"]  = n.t;
+                        j["db"] = n.db;
+                        j["best"] = n.best;
+                        s["nodes"].push_back (j);
+                    }
+
+                    strands.push_back (s);
+                }
+
+                b["strands"] = strands;
+            }
+
             return b;
         }
 
@@ -313,6 +389,7 @@ namespace osui
                                                    : juce::String ("no period found");
                 build_.setEnabled (false);
                 build_.setTooltip ("There is nothing periodic to cut a table from.");
+                growBtn_.setEnabled (false);
                 refreshF0Label();
                 repaint();
                 return;
@@ -741,15 +818,24 @@ namespace osui
             //  is from the recording, band by band. Worst band, because an
             //  average lets one dead octave hide behind seven good ones - and
             //  named, because "49 dB off" with no band is a number a user cannot
-            //  act on. Measured on this build: a period-synchronous cut of a
-            //  220 Hz pluck leaves the top two bands 30-50 dB too loud, which is
-            //  the splice's frame edges, not a measurement error.
+            //  act on. Both sides are floored at -60 dB first: without it a band
+            //  that is silent in both measurements reports the difference between
+            //  two readings of nothing, and the number stops describing the
+            //  sound (measured: a near-perfect match once read 98 dB).
             float worst = 0.0f;
             int worstBand = 0;
 
             for (size_t i = 0; i < bands.size(); ++i)
             {
-                const float delta = std::abs (bands[i] - bandTarget_[i]);
+                //  Floored at -60 dB on both sides before subtracting. A band
+                //  that is silent in both measurements used to report the
+                //  difference between two readings of "nothing" - 80 dB and up -
+                //  and outvote every band that carried the sound; a nearly
+                //  perfect match was reported as 98 dB worst. Same floor the
+                //  search uses, because it is the same question.
+                const float rendered = juce::jmax (bands[i], -60.0f);
+                const float target   = juce::jmax (bandTarget_[i], -60.0f);
+                const float delta = std::abs (rendered - target);
 
                 if (delta > worst)
                 {
@@ -771,6 +857,587 @@ namespace osui
                            + " dB at B" + juce::String (worstBand + 1)
                            + "  ·  the recording played back, not a wavetable");
             repaint();
+
+            //  ERRA_SYNTH_MATCH_GROW: press GROW itself, one turn later so the
+            //  bands land on screen first. A tree takes half a minute and a page
+            //  that goes still with one panel empty reads as a hang.
+            if (autoGrow_ && ! autoGrew_)
+            {
+                autoGrew_ = true;
+                juce::Component::SafePointer<MatchPage> safe (this);
+
+                juce::MessageManager::callAsync ([safe]
+                {
+                    if (auto* page = safe.getComponent())
+                        page->startGrow();
+                });
+            }
+        }
+
+        // ====================================================================
+        //  GROW — the field of candidates, Synplant 2 style.
+        //
+        //  The search is osgrow::grow (MatchGrow.h): a Halton fill of the box,
+        //  descent, one probe each way along every gene, three strands along the
+        //  highest gain-per-cost organs and one along the gradient, five nodes
+        //  each, then a refine on the genes the strand heads disagreed about.
+        //
+        //  What lives here is everything that makes it playable rather than
+        //  printable: the genome it writes, the tree it hands back, the hit boxes
+        //  a click lands in, and the one rule the page enforces - a node you can
+        //  click is a patch you can hear *now*, so the bands and the wav are
+        //  re-measured to match instead of describing the node before it.
+        //
+        //  Why the tree is vertical ladders rather than a branching organism:
+        //  the page is a measurement surface, and "further up this column" is
+        //  read the same way a rail is read. Four columns also fit the wide, short
+        //  strip the page has for them; an organic radial tree needs a square.
+        // ====================================================================
+
+        //  The recording's own feature vector is the target. Read here rather than
+        //  through ossample::analyzeFile because the search's distance is a
+        //  distance between these features, not between bands and numbers.
+        static bool readMonoFile (const juce::File& file, std::vector<float>& mono, double& rate)
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+
+            if (reader == nullptr || reader->lengthInSamples <= 0)
+                return false;
+
+            const auto limit = (juce::int64) (reader->sampleRate * 30.0);
+            const int n = (int) juce::jlimit ((juce::int64) 1, limit, reader->lengthInSamples);
+
+            juce::AudioBuffer<float> buffer ((int) juce::jmax (1u, reader->numChannels), n);
+            buffer.clear();
+            reader->read (&buffer, 0, n, 0, true, true);
+
+            const int channels = buffer.getNumChannels();
+            mono.assign ((size_t) n, 0.0f);
+
+            for (int ch = 0; ch < channels; ++ch)
+                for (int i = 0; i < n; ++i)
+                    mono[(size_t) i] += buffer.getSample (ch, i);
+
+            for (float& v : mono)
+                v /= (float) channels;
+
+            rate = reader->sampleRate;
+            return true;
+        }
+
+        float readControl (const std::string& name)
+        {
+            //  The engine's own map, not the plugin-domain bridge: a genome is
+            //  written in engine units (setControlValue clamps to the engine's
+            //  range) and reading it back in plugin units would put the seed in a
+            //  different space from every candidate.
+            auto& controls = proc_.engine().getControls();
+            auto it = controls.find (name);
+
+            return it != controls.end() && it->second != nullptr ? it->second->value()
+                                                                 : 0.0f;
+        }
+
+        //  One genome, written through the single write path. The pinned values go
+        //  with it every time: the frame envelope has to walk and stay, and the
+        //  filter has to be open, or three of the thirteen genes are silent and
+        //  the search is optimising noise.
+        void applyGenome (const std::vector<float>& unit)
+        {
+            const auto real = osgrow::toReal (unit, growGenes_);
+
+            for (size_t i = 0; i < growGenes_.size() && i < real.size(); ++i)
+                proc_.setControlValue (growGenes_[i].control, real[i]);
+
+            for (const auto& p : osgrow::pinned())
+                proc_.setControlValue (p.first, p.second);
+        }
+
+        void startGrow()
+        {
+            if (growState_ == GrowState::running)
+                return;
+
+            auto refuse = [this] (const juce::String& why)
+            {
+                growState_ = GrowState::failed;
+                status_ = why;
+                repaint();
+            };
+
+            if (! analysed_ || filePath_.isEmpty())
+            {
+                refuse ("load and build a recording first");
+                return;
+            }
+
+            //  A recording with no period was loaded as a sample: there is no
+            //  table, so there is no frame axis for a strand to run along.
+            if (! branchIsTable_)
+            {
+                refuse ("no table to grow from - this recording plays as a sample");
+                return;
+            }
+
+            std::vector<float> mono;
+            double rate = 0.0;
+
+            if (! readMonoFile (juce::File (filePath_), mono, rate)
+                || mono.size() < (size_t) osgrow::kFftSize)
+            {
+                refuse ("cannot measure " + juce::File (filePath_).getFileName());
+                return;
+            }
+
+            const auto target = osgrow::featuresOf (mono.data(), (int) mono.size(), rate, 2.0);
+
+            if (! target.valid())
+            {
+                refuse ("the recording is shorter than two seconds - too short to grow against");
+                return;
+            }
+
+            //  The depth gene is a modulation slot's amount, so the slot has to
+            //  exist before the genome has a name for it. connectModulation is
+            //  idempotent: a second GROW reuses the connection rather than making
+            //  a second one.
+            const int slot = proc_.connectModulation ("env_2", "osc_1_wave_frame");
+
+            if (slot <= 0)
+            {
+                refuse ("could not wire the frame envelope to the table position");
+                return;
+            }
+
+            growGenes_ = osgrow::genes ("modulation_" + std::to_string (slot) + "_amount");
+
+            for (const auto& p : osgrow::pinned())
+                proc_.setControlValue (p.first, p.second);
+
+            //  The seed is whatever BUILD left loaded: Synplant's Alt+Restart
+            //  behaviour, "grow from where I am". The Halton box inside the search
+            //  is the default start; the seed is only where the strands are rooted.
+            {
+                std::vector<float> seedValues;
+
+                for (const auto& g : growGenes_)
+                    seedValues.push_back (readControl (g.control));
+
+                growSeedVec_ = osgrow::fromReal (seedValues, growGenes_);
+            }
+
+            const osgrow::Settings settings;
+
+            strandsUi_.clear();
+            pickedStrand_ = pickedNode_ = -1;
+            growState_   = GrowState::running;
+            growDone_    = 0;
+            growTotal_   = 1 + settings.box + 3 * (int) growGenes_.size() * 2 + 1
+                         + 2 * (int) growGenes_.size() + settings.strands * settings.nodes
+                         + 3 * settings.refineGenes * 2;
+            growRenders_ = 0;
+            growSeconds_ = 0.0;
+            growBtn_.setButtonText ("STOP");
+            growBtn_.setTooltip ("Stop growing. A field that was not finished is not drawn.");
+            status_ = "growing " + juce::String (settings.strands) + " strands - every node is a render";
+            repaint();
+
+            auto cancel = std::make_shared<std::atomic<bool>> (false);
+            growCancel_ = cancel;
+
+            juce::Component::SafePointer<MatchPage> safe (this);
+            const auto genes = growGenes_;
+            const auto seedVec = growSeedVec_;
+
+            //  Copied captures only. The work runs on the pool thread and holds no
+            //  pointer to this page - if it did, closing the window mid-tree would
+            //  be a use-after-free. What it does hold is a reference to the
+            //  processor (which outlives the editor), the cancel flag (set from
+            //  here, read between renders), and a SafePointer for the one message
+            //  it posts back.
+            osgrow::Field field;
+
+            field.apply = [&proc = proc_, genes] (const std::vector<float>& unit)
+            {
+                const auto real = osgrow::toReal (unit, genes);
+
+                for (size_t i = 0; i < genes.size() && i < real.size(); ++i)
+                    proc.setControlValue (genes[i].control, real[i]);
+
+                for (const auto& p : osgrow::pinned())
+                    proc.setControlValue (p.first, p.second);
+            };
+
+            field.render = [&proc = proc_, note = midiNote()] (juce::AudioBuffer<float>& out, double& sr)
+            {
+                if (! proc.renderLoadedNote (2.0, note, 0.8f, {}, out))
+                    return false;
+
+                sr = proc.getSampleRate() > 0.0 ? proc.getSampleRate() : 44100.0;
+                return true;
+            };
+
+            field.cancelled = [cancel] { return cancel->load(); };
+
+            field.progress = [safe, cancel] (int done, int total)
+            {
+                juce::MessageManager::callAsync ([safe, cancel, done, total]
+                {
+                    if (cancel->load())
+                        return;
+
+                    if (auto* page = safe.getComponent())
+                    {
+                        page->growDone_  = done;
+                        page->growTotal_ = total;
+                        page->repaint (page->growR_);
+                    }
+                });
+            };
+
+            analysisPool_.addJob (new MatchJob ("match-grow",
+                [safe, field, target, seedVec, genes, settings, cancel]
+                {
+                    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                    const auto tree = osgrow::grow (field, target, seedVec, genes, settings);
+                    const double elapsed =
+                        (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
+
+                    juce::MessageManager::callAsync ([safe, tree, elapsed, cancel]
+                    {
+                        //  A tree that was stopped part-way is not drawn: half a
+                        //  field would look like a field with fewer strands, and
+                        //  the user pressed STOP, not "give me three".
+                        if (cancel->load())
+                            return;
+
+                        if (auto* page = safe.getComponent())
+                            page->applyTree (tree, elapsed);
+                    });
+                }), true);
+        }
+
+        void cancelGrow()
+        {
+            if (growCancel_ != nullptr)
+                growCancel_->store (true);
+
+            growState_ = GrowState::idle;
+            growBtn_.setButtonText ("GROW");
+            status_ = "stopped before the field was finished";
+            repaint();
+        }
+
+        void applyTree (const osgrow::Tree& tree, double elapsed)
+        {
+            growRenders_ = tree.renders;
+            growSeconds_ = elapsed;
+            growSeedDb_  = tree.seedDb;
+            growRootDb_  = tree.rootDb;
+            growBestDb_  = tree.bestDb;
+            growMinHeard_  = tree.minHeard;
+            growMeanHeard_ = tree.meanHeard;
+
+            strandsUi_.clear();
+            float worst = tree.bestDb;
+
+            for (const auto& st : tree.strands)
+            {
+                GrowStrand s;
+                s.gene   = juce::String (st.gene);
+                s.closer = st.closer;
+
+                for (size_t k = 0; k < st.nodes.size(); ++k)
+                {
+                    GrowNode n;
+                    n.t    = st.nodes[k].t;
+                    n.db   = st.nodes[k].db;
+                    n.best = (int) k == st.bestNode;
+                    n.vec  = st.nodes[k].vec;
+                    s.nodes.push_back (std::move (n));
+                    worst = juce::jmax (worst, st.nodes[k].db);
+                }
+
+                strandsUi_.push_back (std::move (s));
+            }
+
+            growWorstDb_ = worst;
+            growState_ = strandsUi_.empty() ? GrowState::failed : GrowState::done;
+            growBtn_.setButtonText ("GROW");
+            growBtn_.setTooltip ("Grow another field from the patch that is loaded now.");
+
+            if (growState_ == GrowState::failed)
+            {
+                status_ = "the search stopped before it had a strand";
+                repaint();
+                return;
+            }
+
+            //  The winner is loaded, because a tree whose best node exists and is
+            //  not what you hear is a picture of a patch you do not have. Then the
+            //  bands are re-measured on it, so the wav SAVE writes and the rails
+            //  beside them describe the sound the tree points at.
+            applyGenome (tree.bestVec);
+            measureRenderedBands();
+
+            status_ = "grew " + juce::String ((int) strandsUi_.size()) + " strands  ·  "
+                    + juce::String (growSeedDb_, 1) + juce::String::fromUTF8 (" \xe2\x86\x92 ")
+                    + juce::String (growBestDb_, 1) + " dB  ·  "
+                    + juce::String (growRenders_) + " renders in "
+                    + juce::String (growSeconds_, 1) + " s  ·  click a node to hear it";
+
+            layoutGrow();
+            repaint();
+        }
+
+        void applyGrownNode (int s, int k)
+        {
+            if (s < 0 || s >= (int) strandsUi_.size())
+                return;
+
+            auto& st = strandsUi_[(size_t) s];
+
+            if (k < 0 || k >= (int) st.nodes.size())
+                return;
+
+            applyGenome (st.nodes[(size_t) k].vec);
+            pickedStrand_ = s;
+            pickedNode_   = k;
+
+            //  One render, the same one BUILD makes: the bands and the wav on this
+            //  page have to describe what is playing now, not the node before it.
+            measureRenderedBands();
+
+            status_ = "hearing " + st.gene + " node " + juce::String (k + 1) + "  ·  "
+                    + juce::String (st.nodes[(size_t) k].db, 2) + " dB from the source";
+            repaint();
+        }
+
+        //  Geometry, once, where it can be shared by paint and by the hit test.
+        //  The columns are equal because the strands are equally important; the
+        //  baseline is shared because every strand grows from the same node - that
+        //  is the whole reason "further along" means "more of one thing".
+        void layoutGrow()
+        {
+            growPlotR_ = {};
+
+            if (growR_.isEmpty())
+                return;
+
+            auto inner = growR_.reduced (10, 8);
+            inner.removeFromTop (kHeaderH + 4);
+
+            if (inner.getWidth() <= 0 || inner.getHeight() <= 0)
+                return;
+
+            growPlotR_ = inner;
+            const auto rf = growPlotR_.toFloat();
+            const float labelH = 15.0f;
+            const float baseY  = rf.getBottom() - 12.0f;
+            const float usable = juce::jmax (8.0f, baseY - (rf.getY() + labelH));
+            const int n = (int) strandsUi_.size();
+
+            if (n <= 0)
+                return;
+
+            const float colW = rf.getWidth() / (float) n;
+
+            for (int i = 0; i < n; ++i)
+            {
+                auto& st = strandsUi_[(size_t) i];
+                const float cx = rf.getX() + colW * ((float) i + 0.5f);
+
+                for (auto& node : st.nodes)
+                {
+                    const float y = baseY - node.t * usable;
+                    node.centre = { cx, y };
+                    node.hit = juce::Rectangle<float> (cx - 11.0f, y - 11.0f, 22.0f, 22.0f);
+                }
+            }
+        }
+
+        bool pickNodeAt (juce::Point<int> position, int& outStrand, int& outNode) const
+        {
+            const auto p = position.toFloat();
+
+            for (int s = 0; s < (int) strandsUi_.size(); ++s)
+                for (int k = 0; k < (int) strandsUi_[(size_t) s].nodes.size(); ++k)
+                    if (strandsUi_[(size_t) s].nodes[(size_t) k].hit.contains (p))
+                    {
+                        outStrand = s;
+                        outNode   = k;
+                        return true;
+                    }
+
+            return false;
+        }
+
+        void paintGrow (juce::Graphics& g, juce::Rectangle<int> area) const
+        {
+            if (area.isEmpty())
+                return;
+
+            const auto rf = area.toFloat();
+            g.setColour (kPlotBg);
+            g.fillRoundedRectangle (rf, 4.0f);
+
+            const bool running = growState_ == GrowState::running;
+
+            //  ---- still growing ----
+            if (strandsUi_.empty())
+            {
+                g.setFont (labelFont (metrics::kFontCaption));
+
+                if (running)
+                {
+                    const float t = growTotal_ > 0
+                                      ? juce::jlimit (0.0f, 1.0f, (float) growDone_ / (float) growTotal_)
+                                      : 0.0f;
+
+                    g.setColour (kOffText.withAlpha (0.75f));
+                    g.drawText ("searching " + juce::String (growDone_) + " / "
+                                    + juce::String (growTotal_) + " renders",
+                                area, juce::Justification::centred, false);
+
+                    auto bar = rf.reduced (rf.getWidth() * 0.18f, 0.0f)
+                                 .withHeight (3.0f).withY (rf.getBottom() - 12.0f);
+                    g.setColour (kBorder.withAlpha (0.3f));
+                    g.fillRoundedRectangle (bar, 1.5f);
+                    g.setColour (kAccentEngine.base.withAlpha (0.85f));
+                    g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * t), 1.5f);
+                }
+                else
+                {
+                    g.setColour (kOffText.withAlpha (0.45f));
+                    g.drawText ("grow a field of candidates from this patch",
+                                area, juce::Justification::centred, false);
+                    g.setColour (kOffText.withAlpha (0.3f));
+                    g.drawText ("each node is a whole preset - click one to hear it",
+                                area.withTrimmedTop (area.getHeight() / 2 + 2)
+                                    .withHeight (14),
+                                juce::Justification::centredTop, false);
+                }
+
+                return;
+            }
+
+            const auto plot = growPlotR_.isEmpty() ? area : growPlotR_;
+            const auto pf = plot.toFloat();
+            const float labelH = 15.0f;
+            const float baseY  = pf.getBottom() - 12.0f;
+            const float usable = juce::jmax (8.0f, baseY - (pf.getY() + labelH));
+            const int n = (int) strandsUi_.size();
+            const float colW = pf.getWidth() / (float) n;
+
+            //  How a node's colour reads: brightness is "how close to the source",
+            //  and the scale is the range actually in front of the user rather
+            //  than 0..60 - otherwise four nodes within 2 dB of each other would
+            //  all be the same shade of dark.
+            const float span = juce::jmax (1.0f, growWorstDb_ - growBestDb_);
+
+            //  The shared root: one baseline, because all four strands grow from
+            //  the same node.
+            g.setColour (kBorder.withAlpha (0.45f));
+            g.fillRect (juce::Rectangle<float> (pf.getX() + 8.0f, baseY, pf.getWidth() - 16.0f, 1.0f));
+
+            for (int i = 0; i < n; ++i)
+            {
+                const auto& st = strandsUi_[(size_t) i];
+                const auto accent = st.closer ? kAccentOsc.base : kAccentEngine.base;
+                const float cx = pf.getX() + colW * ((float) i + 0.5f);
+
+                if (st.nodes.empty())
+                    continue;
+
+                //  The spine, from the root to the last node: the strand is one
+                //  direction, so it is one line.
+                g.setColour (accent.withAlpha (0.32f));
+                g.drawLine (cx, baseY, cx, st.nodes.back().centre.y, 1.4f);
+
+                //  The root itself, hollow: it is where the search stopped, not a
+                //  candidate - the nodes above it are.
+                g.setColour (accent.withAlpha (0.55f));
+                g.drawEllipse (cx - 2.5f, baseY - 2.5f, 5.0f, 5.0f, 1.0f);
+
+                for (int k = 0; k < (int) st.nodes.size(); ++k)
+                {
+                    const auto& node = st.nodes[(size_t) k];
+                    const float q = juce::jlimit (0.0f, 1.0f,
+                                                  1.0f - (node.db - growBestDb_) / span);
+                    const bool picked = pickedStrand_ == i && pickedNode_ == k;
+
+                    g.setColour (accent.withAlpha (0.30f + 0.60f * q));
+                    //  Size as well as brightness: on a pale skin a 0.3 alpha
+                    //  difference between two 8 px dots is not readable across
+                    //  four columns, and "which node is closest" is the one
+                    //  question this picture has to answer without a number.
+                    const float radius = 3.2f + 1.6f * q;
+                    g.fillEllipse (node.centre.x - radius, node.centre.y - radius,
+                                   radius * 2.0f, radius * 2.0f);
+
+                    if (node.best)
+                    {
+                        g.setColour (accent.withAlpha (0.85f));
+                        g.drawEllipse (node.centre.x - 7.2f, node.centre.y - 7.2f, 14.4f, 14.4f, 1.2f);
+                    }
+
+                    if (picked)
+                    {
+                        g.setColour (kBodyText.withAlpha (0.9f));
+                        g.drawEllipse (node.centre.x - 10.0f, node.centre.y - 10.0f, 20.0f, 20.0f, 1.4f);
+                    }
+                }
+
+                //  The organ this strand grows. Naming it is the one thing a
+                //  principal axis could never do, and the reason the search was
+                //  rewritten in terms of gene probes.
+                g.setFont (labelFont (metrics::kFontCaption));
+                g.setColour (accent.withAlpha (0.90f));
+                g.drawText (st.gene,
+                            juce::Rectangle<float> (pf.getX() + colW * (float) i,
+                                                    pf.getY(), colW, labelH).toNearestInt(),
+                            juce::Justification::centred, false);
+            }
+
+            //  The numbers, small and at the foot: what the search bought, and
+            //  what it cost. They are evidence, not a score - the point of the
+            //  picture above them is that a node 2 dB worse can be the one you
+            //  want, and a headline number cannot say that.
+            g.setFont (labelFont (metrics::kFontCaption));
+            g.setColour (kOffText.withAlpha (0.55f));
+            g.drawText ("SEED " + juce::String (growSeedDb_, 1)
+                            + juce::String::fromUTF8 ("  \xe2\x86\x92  BEST ")
+                            + juce::String (growBestDb_, 1) + " dB"
+                            + "   ·   " + juce::String (growRenders_) + " renders"
+                            + "   ·   " + juce::String (growSeconds_, 1) + " s",
+                        juce::Rectangle<int> (plot.getX() + 2, (int) baseY + 1,
+                                              plot.getWidth() - 4, 12),
+                        juce::Justification::centredLeft, false);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            int s = -1, k = -1;
+
+            if (pickNodeAt (e.getPosition(), s, k))
+                applyGrownNode (s, k);
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            int s = -1, k = -1;
+
+            setMouseCursor (pickNodeAt (e.getPosition(), s, k)
+                              ? juce::MouseCursor::PointingHandCursor
+                              : juce::MouseCursor::NormalCursor);
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            setMouseCursor (juce::MouseCursor::NormalCursor);
         }
 
         void savePreset()
@@ -917,7 +1584,14 @@ namespace osui
             //  scrollbar, so on a window shorter than that the bands and the
             //  buttons are what has to give - they are read at a glance, while
             //  the waveform is read at length.
-            const int bandsH   = juce::jlimit (84,  kBandsH,   (int) (getHeight() * 0.19f));
+            //
+            //  The bottom row is two cards now, and it is taller than the band
+            //  strip was: this page is 534 logical pixels high in the window this
+            //  was measured in (the keyboard takes a fifth of it), and at
+            //  height * 0.235 the tree got 104 - five nodes over 39 pixels, which
+            //  is a smear rather than a ladder. The tree is what the page is for
+            //  now, so it takes a bigger share of the height the page has.
+            const int bottomH  = juce::jlimit (126, kBottomH, (int) (getHeight() * 0.30f));
             //  112 is the floor a button can be pressed at: 16 of card padding,
             //  22 of title, 12 of gaps, then three buttons of 20.
             const int actionsH = juce::jlimit (112, kActionsH, (int) (getHeight() * 0.21f));
@@ -925,7 +1599,15 @@ namespace osui
             footR_ = r.removeFromBottom (kFootH);
             r.removeFromBottom (2);
 
-            bandsR_ = r.removeFromBottom (bandsH);
+            //  The tree takes the wider share: four strands need horizontal room,
+            //  while eight rails read fine when narrow.
+            {
+                auto bottom = r.removeFromBottom (bottomH);
+                growR_ = bottom.removeFromLeft ((int) (bottom.getWidth() * 0.54f));
+                bottom.removeFromLeft (kGap);
+                bandsR_ = bottom;
+            }
+
             r.removeFromBottom (kGap);
 
             auto right = r.removeFromRight (kRightW);
@@ -962,6 +1644,17 @@ namespace osui
             drop_ .setBounds (a.removeFromTop (h));  a.removeFromTop (6);
             build_.setBounds (a.removeFromTop (h));  a.removeFromTop (6);
             save_ .setBounds (a);
+
+            //  GROW is not a fourth button in the BUILD card: it is the tree's
+            //  own control, so it sits in the tree's own header, where pressing
+            //  it is the only thing near the picture it changes.
+            {
+                auto head = growR_.reduced (10, 8).removeFromTop (kHeaderH);
+                growBtn_.setBounds (head.removeFromRight (juce::jmin (74, head.getWidth()))
+                                        .expanded (0, 2));
+            }
+
+            layoutGrow();
         }
 
         // ---- paint ---------------------------------------------------------
@@ -1000,6 +1693,30 @@ namespace osui
             paintReadout (g, inner);
 
             paintCard (g, actionsR_, "BUILD", inner);
+
+            //  The tree's title says the two things the picture cannot: whether
+            //  it is still growing, and what it grew. The decibel numbers are
+            //  drawn inside the plot, small, under the strands - they are
+            //  evidence, not the point.
+            juce::String growTitle = "GROW";
+
+            if (growState_ == GrowState::running)
+                growTitle << juce::String::fromUTF8 ("  \xc2\xb7  GROWING ")
+                          << juce::String (growDone_) << "/" << juce::String (growTotal_);
+            else if (growState_ == GrowState::done)
+                growTitle << juce::String::fromUTF8 ("  \xc2\xb7  ")
+                          << juce::String ((int) strandsUi_.size())
+                          << (strandsUi_.size() == 1 ? " STRAND" : " STRANDS");
+            else if (growState_ == GrowState::failed)
+                growTitle << juce::String::fromUTF8 ("  \xc2\xb7  NO TREE");
+
+            if (pickedStrand_ >= 0 && pickedStrand_ < (int) strandsUi_.size())
+                growTitle << juce::String::fromUTF8 ("  \xc2\xb7  HEARING ")
+                          << strandsUi_[(size_t) pickedStrand_].gene
+                          << " " << juce::String (pickedNode_ + 1);
+
+            paintCard (g, growR_, growTitle, inner);
+            paintGrow (g, inner);
 
             //  fromUTF8, not juce::String(const char*): that constructor takes
             //  ASCII and turns the middle dot into "Â·", which is exactly what it
@@ -1040,7 +1757,7 @@ namespace osui
         static constexpr int kEdge     = 8;
         static constexpr int kGap      = 8;
         static constexpr int kRightW   = 208;
-        static constexpr int kBandsH   = 122;
+        static constexpr int kBottomH  = 196;
         static constexpr int kActionsH = 130;
         static constexpr int kHeaderH  = 18;
         static constexpr int kFootH    = 16;
@@ -1100,6 +1817,44 @@ namespace osui
         bool armed_ = false;                 // BUILD is waiting for its second press
         bool autoBuild_ = false;             // ERRA_SYNTH_MATCH_BUILD: press BUILD itself
         bool autoSaved_ = false;             // ERRA_SYNTH_MATCH_SAVE: press SAVE itself
+
+        // ---- the GROW tree ---------------------------------------------------
+        //  The search behind this is osgrow::grow (MatchGrow.h). What lives here
+        //  is the genome it writes, the tree it hands back, and the hit boxes a
+        //  click lands in.
+        enum class GrowState { idle, running, done, failed };
+
+        struct GrowNode
+        {
+            float t = 0.0f, db = 0.0f;
+            bool best = false;
+            std::vector<float> vec;             // normalised genome, [-1,1]
+            juce::Point<float> centre;          // where paint put it
+            juce::Rectangle<float> hit;         // and where a click lands
+        };
+
+        struct GrowStrand
+        {
+            juce::String gene;                  // the organ this strand grows
+            bool closer = false;                // the one that heads at the source
+            std::vector<GrowNode> nodes;
+        };
+
+        GrowState growState_ = GrowState::idle;
+        std::vector<GrowStrand> strandsUi_;
+        std::vector<osgrow::Gene> growGenes_;   // filled at GROW: the depth gene's slot is not fixed
+        std::vector<float> growSeedVec_;
+        std::shared_ptr<std::atomic<bool>> growCancel_;
+        float growSeedDb_ = 0.0f, growRootDb_ = 0.0f, growBestDb_ = 0.0f;
+        float growWorstDb_ = 0.0f;              // the plot's colour scale
+        float growMinHeard_ = 0.0f, growMeanHeard_ = 0.0f;   // strand ends, as heard
+        int growDone_ = 0, growTotal_ = 0, growRenders_ = 0;
+        double growSeconds_ = 0.0;
+        int pickedStrand_ = -1, pickedNode_ = -1;
+        bool autoGrow_ = false;                 // ERRA_SYNTH_MATCH_GROW: press GROW itself
+        bool autoGrew_ = false;                 // ...once, not on every re-measurement
+        juce::Rectangle<int> growR_, growPlotR_;
+        juce::TextButton growBtn_ { "GROW" };
 
         juce::String branch_ { "AWAITING ANALYSIS" };
         bool branchIsTable_ = false;

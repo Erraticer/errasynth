@@ -201,6 +201,21 @@ public:
     juce::String analyseLoadedPreset (double seconds, int note, float velocity,
                                       const juce::File& dumpTo = {});
 
+    //  The render above, without the numbers taken off it.
+    //
+    //  Two callers: analyseLoadedPreset (which wants the fingerprint) and the
+    //  MATCH page's GROW search (which wants the samples - it renders 218
+    //  candidates and would be paying for a JSON parse and a table of statistics
+    //  it never reads on every one of them). Split rather than copied, because
+    //  the search's distance is only comparable to the page's band numbers if
+    //  both are looking at the same render, and two render paths would drift the
+    //  day one of the quiet-flush or time-zero details is touched.
+    //
+    //  False means the engine is not ready; `out` is then untouched.
+    bool renderLoadedNote (double seconds, int note, float velocity,
+                           const juce::File& dumpTo,
+                           juce::AudioBuffer<float>& out);
+
     // Empty until something has actually happened. It used to start at "Init",
     // which is the very word the preset field falls back to when the engine has
     // no name - so a fresh launch already said it twice, in two places, before
