@@ -142,6 +142,24 @@ def build(check_only):
         problems.append(
             f"fxp_roundtrip_checks={c['fxp_roundtrip_checks']} but _acceptance.py "
             f"asserts EXPECTED_FXP_CHECKS={want['EXPECTED_FXP_CHECKS']}")
+
+    # The advertised beta channel is a group NUMBER that a visitor has to type
+    # into an app -- a typo there is a dead end that no amount of testing on our
+    # side would catch, so it is checked for shape here.
+    beta = facts.get("beta", {})
+    group = str(beta.get("group", ""))
+    if not re.fullmatch(r"\d{5,12}", group):
+        problems.append(
+            f"beta.group={group!r} is not a plain QQ group number (5-12 digits)")
+
+    # macOS ships VST3 + AU and deliberately no VST2 (README: "leaving it out
+    # also keeps Steinberg's headers out of the macOS bundle").  Advertising
+    # VST2 there would be a promise the build does not keep.
+    mac_formats = facts.get("formats_macos", [])
+    if any(f.strip().upper() == "VST2" for f in mac_formats):
+        problems.append(
+            "formats_macos lists VST2; the macOS build does not produce one "
+            "(see README -- VST3 + AU only)")
     if problems:
         for p in problems:
             print("FAIL: " + p, file=sys.stderr)
@@ -176,6 +194,9 @@ def build(check_only):
         "PLATFORMS": facts["platforms"],
         "PLATFORMS_UNAVAILABLE": facts["platforms_unavailable"],
         "FORMATS": " / ".join(facts["formats"]),
+        "FORMATS_MAC": " / ".join(facts.get("formats_macos", [])),
+        "BETA_CHANNEL": beta.get("channel", ""),
+        "QQ_GROUP": group,
         "LICENCE": facts["licence"],
         "CONTROLS": f"{c['runtime']:,}",
         "ENGINE_PARAMS": f"{c['engine_params']:,}",

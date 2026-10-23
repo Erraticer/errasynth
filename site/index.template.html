@@ -203,8 +203,28 @@ blockquote.quote{margin:clamp(30px,4vw,44px) 0 0;padding:22px 26px;background:va
 blockquote.quote cite{display:block;margin-top:11px;font-style:normal;font-size:13px;
   font-family:var(--mono);color:var(--ink-3);letter-spacing:.02em}
 
+/* ---- beta group --------------------------------------------------------
+   The package is not on this page yet -- it is in a QQ group -- so the group
+   number IS the call to action and has to be readable and copyable at a
+   glance. Monospace, large, selectable; the copy button is a nicety, the
+   number above it is the thing that works even if the clipboard API does
+   not. */
+.qq{background:var(--surface);border-radius:var(--rad);padding:clamp(24px,3vw,32px);
+  box-shadow:var(--sh-raise)}
+.qq .num{font-family:var(--mono);font-size:clamp(27px,4.4vw,35px);letter-spacing:.055em;
+  color:var(--ink);margin:12px 0 6px;line-height:1.1;-webkit-user-select:all;user-select:all}
+.qq .row{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:20px}
+.qq button{font-family:var(--ui);cursor:pointer}
+.qq .copied{font-family:var(--mono);font-size:12.5px;color:var(--accent-ink);
+  opacity:0;transition:opacity .18s}
+.qq .copied.on{opacity:1}
+
 /* ---- download ---------------------------------------------------------- */
-.dl{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(24px,3.4vw,40px)}
+/* `align-items:start` so the group card keeps its own height instead of being
+   stretched to match the fact table beside it -- a mostly-empty card reads as
+   a loading state. */
+.dl{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);
+  gap:clamp(24px,3.4vw,40px);align-items:start}
 @media(max-width:880px){.dl{grid-template-columns:1fr}}
 .dl-main{background:var(--surface);border-radius:var(--rad);padding:clamp(26px,3vw,36px);
   box-shadow:var(--sh-raise)}
@@ -216,7 +236,7 @@ table{width:100%;border-collapse:collapse;font-size:15.5px}
 th,td{text-align:left;vertical-align:top;padding:13px 0;border-bottom:1px solid var(--edge)}
 th{color:var(--ink-3);font-weight:500;width:38%}
 td{color:var(--ink)}
-td code{word-break:break-all}
+td code{word-break:break-all;font-size:12.5px}
 .note{background:var(--surface);border-radius:var(--rad);padding:18px 22px;color:var(--ink-2);
   font-size:15px;margin:26px 0 0;box-shadow:var(--sh-raise)}
 .note b{color:var(--ink)}
@@ -247,7 +267,7 @@ footer a:hover{color:var(--ink)}
       <a href="#control" data-zh="控制接口">Control</a>
       <a href="#inside" data-zh="内部">Inside</a>
       <a href="#licence" data-zh="许可证">Licence</a>
-      <a href="#download" data-zh="下载">Download</a>
+      <a href="#download" data-zh="内测">Beta</a>
     </nav>
     <div class="lang" role="group" aria-label="Language / 语言">
       <button type="button" data-lang="en" aria-pressed="true">EN</button>
@@ -269,7 +289,7 @@ footer a:hover{color:var(--ink)}
     JSON, without touching a mouse.
   </p>
   <div class="cta-row">
-    <a class="btn primary" href="#download" data-zh="下载 Windows 版">Download for Windows</a>
+    <a class="btn primary" href="#download" data-zh="加入内测 · QQ 群 {{QQ_GROUP}}">Join the beta · QQ {{QQ_GROUP}}</a>
     <a class="btn" href="#control" data-zh="控制接口">The control interface</a>
   </div>
 
@@ -292,10 +312,10 @@ footer a:hover{color:var(--ink)}
 
 <!-- ============================ PAGES ============================ -->
 <section id="pages"><div class="wrap">
-  <h2 data-zh="十个页面，都是自己画的">Ten pages, all its own</h2>
-  <p class="lead" data-zh="不是 vital 的界面。每一页都从引擎自己的参数表绘制，所以没有控件是硬编码的，也就不会有控件凭空消失。">
-    Not vital's interface. Every page is drawn from the engine's own parameter table, so no
-    control is hard-coded — and none can go missing.
+  <h2 data-zh="十页，各管一摊功能">Ten pages, ten jobs</h2>
+  <p class="lead" data-zh="标签栏里一共十页，每一页都是一件能用的功能，而不是一堆参数堆在那儿。下面按页过一遍。">
+    Ten tabs in the bar, and each one is a job the instrument can actually do — not a pile of
+    parameters parked in a grid. Here is what each of them does.
   </p>
 
   <div class="pages">
@@ -351,7 +371,9 @@ footer a:hover{color:var(--ink)}
     </div>
   </div>
 
-  <p class="cap" data-zh="这十页是标签栏里的全部。AI 排在最前，因为它是这个项目存在的理由。">Those ten are the whole tab bar. AI sits first because it is the reason this project exists.</p>
+  <p class="cap" data-zh="十页就是标签栏的全部，没有别的入口。AI 排第一，因为把乐器交给 agent 是这件事的起点。今天这十页上的每一项，也都能从控制口调到。">Those ten are the whole tab bar — there is no other door in. AI sits first because handing the
+    instrument to an agent is where this started. And every one of them is also reachable from
+    the control port today.</p>
 </div></section>
 
 <!-- ======================= DRIVE IT FROM CODE ======================= -->
@@ -440,9 +462,9 @@ positional arguments:
 <!-- ============================ INSIDE ============================ -->
 <section id="inside"><div class="wrap">
   <h2 data-zh="里面有什么">What's inside</h2>
-  <p class="lead" data-zh="一套完整的合成引擎、{{PRODUCT}} 自绘的十个页面、能换的皮肤，还有一个用来放你自己写的模块的机架。">
-    A full synthesis engine, ten pages of its own editor, swappable skins, and a rack for
-    modules you write yourself.
+  <p class="lead" data-zh="一套完整的合成引擎、十页能用的编辑器、能换的皮肤，还有一个用来放你自己写的模块的机架。">
+    A full synthesis engine, ten pages that each do a job, swappable skins, and a rack for modules
+    you write yourself.
   </p>
 
   <div class="grid2">
@@ -459,7 +481,7 @@ positional arguments:
     <div class="card">
       <h3 data-zh="周边">Around it</h3>
       <ul class="ticks">
-        <li data-zh="<b>自己的编辑器</b> —— 十个页面，不是 vital 的 UI：AI、OSC、SAMPLE、FX、MODULES、MATRIX、ROLL、REC、MATCH、PRESETS"><b>Its own editor</b> — ten pages, not vital's UI: AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, MATCH and PRESETS</li>
+        <li data-zh="<b>十页都在标签栏里</b> —— AI、OSC、SAMPLE、FX、MODULES、MATRIX、ROLL、REC、MATCH、PRESETS，点一下就到"><b>Ten pages in the tab bar</b> — AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, MATCH and PRESETS, one click apart</li>
         <li data-zh="<b>AI 页面</b> —— 填自己的 key 指向任意 OpenAI 兼容端点，它会读取并修改任意参数、连接调制矩阵"><b>An AI page</b> — point it at an OpenAI-compatible endpoint with your own key, and it reads and changes any parameter and wires the modulation matrix</li>
         <li data-zh="<b>ROLL</b> —— 钢琴卷帘，整个 pattern 也能从控制口读写"><b>ROLL</b> — a piano roll, and the whole pattern reads and writes over the control port</li>
         <li data-zh="<b>MATCH</b> —— 拖入一个 wav，分析后反推一套靠近它的设置"><b>MATCH</b> — drop in a wav, and work back toward a patch that approaches it</li>
@@ -478,9 +500,9 @@ positional arguments:
            data-zh-alt="{{PRODUCT}} 编辑器在 FX 页面：十块踏板，distortion 展开成详情面板，下面是包络、LFO、随机源和键盘。"
            alt="{{PRODUCT}}'s editor on the FX page: ten pedals, distortion expanded into a detail panel, with envelopes, LFOs, random sources and the keyboard below.">
     </div>
-    <p class="cap" data-zh="FX 页面 —— 十块踏板，点任意一块展开它的面板。每个页面都从引擎自己的参数表绘制，所以不会有控件丢失。">
-      The FX page — ten pedals, any one of them expanding into its own panel. Each page is drawn
-      from the engine's own parameter table, so no control can go missing.</p>
+    <p class="cap" data-zh="FX 页面 —— 十块踏板，点任意一块展开它自己的面板：chorus、compressor、delay、distortion、EQ、filter、flanger、phaser、reverb、shift。">
+      The FX page — ten pedals, any one of them expanding into its own panel: chorus, compressor,
+      delay, distortion, EQ, filter, flanger, phaser, reverb, shift.</p>
   </div>
 
   <h3 class="sect" style="margin-top:clamp(40px,5vw,60px)" data-zh="皮肤，也可以交给 AI 改">Skins, and an AI can repaint them</h3>
@@ -528,31 +550,36 @@ positional arguments:
 
 <!-- ============================ DOWNLOAD ============================ -->
 <section id="download"><div class="wrap">
-  <h2 data-zh="下载">Download</h2>
-  <p class="lead" data-zh="Windows 安装程序，当前版本。三种格式一起装上 —— 安装时任选组合。">
-    Windows installer, current release. The three formats go in together — pick any combination at
-    install time.
+  <h2 data-zh="内测">Beta</h2>
+  <p class="lead" data-zh="安装包现在还没挂在这一页上 —— Windows 的包发在 QQ 群里，macOS 由仓库里的一键脚本构建。公开发布之后这一块才会换成直链。">
+    The package is not served from this page yet — the Windows build goes out in a QQ group, and
+    macOS comes from the one-command script in the repo. This block becomes a direct link once the
+    public release happens.
   </p>
 
   <div class="dl">
-    <div class="dl-main">
-      <p class="name">{{INSTALLER_NAME}}</p>
-      <p class="meta">{{INSTALLER_SIZE}} · {{INSTALLER_BYTES}} bytes · md5 {{INSTALLER_MD5}}</p>
-      <a class="btn primary" href="#" data-zh="下载安装程序">Download installer</a>
-      <p class="cap" style="margin-top:18px" data-zh="这版草稿里，下载链接还没有接好。">
-        <!-- TODO: point this at the hosted artefact. Distribution is settled (a
-             direct link from this site, with GitHub Releases as the mirror) --
-             what is missing is the URL, because the file is not uploaded yet.
-             Size is not a constraint either way; see site/README.md. -->
-        The download link is not wired up yet in this draft.
-      </p>
+    <div class="qq">
+      <span class="tag" data-zh="内测渠道">closed beta</span>
+      <h3 style="margin:0 0 6px" data-zh="加 QQ 群取包">Join the group to get the build</h3>
+      <p class="num">{{QQ_GROUP}}</p>
+      <p class="cap" style="margin-top:0" data-zh="在 QQ 里搜这个号码加入。群文件里有 Windows 包和安装说明；macOS 的构建步骤也在群里。">
+        Search that number in QQ. The files carry the Windows build and how to install it; the
+        macOS build steps are in there too.</p>
+      <div class="row">
+        <button type="button" class="btn primary" data-copy="{{QQ_GROUP}}"
+                data-zh="复制群号">Copy group number</button>
+        <span class="copied" aria-live="polite" data-zh="已复制">Copied</span>
+      </div>
     </div>
 
     <div>
       <table>
         <tr><th data-zh="版本">Version</th><td>{{VERSION}} <span style="color:var(--ink-3)">({{COMMIT}})</span></td></tr>
-        <tr><th data-zh="格式">Formats</th><td>{{FORMATS}}</td></tr>
-        <tr><th data-zh="平台">Platform</th><td>{{PLATFORMS}}</td></tr>
+        <tr><th data-zh="Windows 包">Windows build</th><td><code>{{INSTALLER_NAME}}</code></td></tr>
+        <tr><th data-zh="体积 · md5">Size · md5</th><td>{{INSTALLER_SIZE}}<br><code>md5 {{INSTALLER_MD5}}</code></td></tr>
+        <tr><th data-zh="Windows 格式">Windows formats</th><td>{{FORMATS}}</td></tr>
+        <tr><th data-zh="macOS 格式">macOS formats</th><td>{{FORMATS_MAC}}</td></tr>
+        <tr><th data-zh="平台">Platforms</th><td>{{PLATFORMS}}</td></tr>
         <tr><th data-zh="许可证">Licence</th><td>{{LICENCE}}</td></tr>
         <tr><th data-zh="控制项">Controls</th><td>{{CONTROLS}} <span data-zh="个（运行时）">at runtime</span><br>
             <span style="color:var(--ink-3)">{{CONTROLS_BASE}} <span data-zh="个引擎控制项 + {{MODULE_SLOTS}} 个模块槽 + {{EXTRA_CONTROLS}} 个独立控制项">engine controls + {{MODULE_SLOTS}} module slots + {{EXTRA_CONTROLS}} standalone</span></span></td></tr>
@@ -561,15 +588,16 @@ positional arguments:
     </div>
   </div>
 
-  <div class="note" data-zh="<b>Windows 会警告你。</b>安装程序还没有代码签名，所以 SmartScreen 会显示“Windows protected your PC”。选择 <b>More info → Run anyway</b>。签名已在计划中，目前还没有；等做好后这条说明会消失。">
-    <b>Windows will warn you.</b> The installer is not code-signed yet, so SmartScreen shows
-    "Windows protected your PC". Choose <b>More info → Run anyway</b>. Signing is planned; it is
-    not there yet, and this note will disappear when it is.
+  <div class="note" data-zh="<b>两个平台都会警告你，因为包没有签名。</b>Windows：SmartScreen 会显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：第一次打开会被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>里点“仍要打开”。签名在计划里、还没做；做好之后这两条说明会消失。">
+    <b>Both platforms will warn you, because neither build is signed.</b> Windows: SmartScreen
+    shows "Windows protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper
+    blocks the first launch — allow it under <b>System Settings → Privacy &amp; Security</b> and
+    open anyway. Signing is planned, not done; both notes go away when it lands.
   </div>
-  <div class="note" data-zh="<b>目前只有一个平台。</b>{{PLATFORMS_UNAVAILABLE}} 的构建尚未发布 —— 本次发布仅限 Windows；在情况改变之前，页面会一直照实说明，而不是含糊地暗示相反。">
-    <b>One platform for now.</b> {{PLATFORMS_UNAVAILABLE}} builds are not published yet — this
-    release is Windows only, and the page will say so until that changes rather than quietly
-    implying otherwise.
+  <div class="note" data-zh="<b>群里拿到的包，对一下 md5。</b>上面那串就是当前这一版的值 —— 对不上说明文件没传完整，或者不是我们发的。{{PLATFORMS_UNAVAILABLE}} 目前没有构建。">
+    <b>Check the md5 of whatever the group hands you.</b> The string above is this build's value —
+    if it does not match, the file was truncated or did not come from us.
+    {{PLATFORMS_UNAVAILABLE}} has no build yet.
   </div>
   <div class="note" data-zh="<b>Serum 是 Xfer Records 的商标。</b>{{PRODUCT}} 与 Xfer Records 没有关联，也未获其背书，且不附带任何 Xfer 的代码或内容。Preset 导入是一项独立的互操作性功能；preset 仍归其作者所有。">
     <b>Serum is a trademark of Xfer Records.</b> {{PRODUCT}} is not affiliated with or endorsed by
@@ -586,7 +614,7 @@ positional arguments:
     <span data-zh="{{PRODUCT}} {{VERSION}} · 构建于 {{BUILD_DATE}} · {{COMMIT}}">{{PRODUCT}} {{VERSION}} · built {{BUILD_DATE}} · {{COMMIT}}</span>
     <a href="#licence" data-zh="许可证">Licence</a>
     <a href="#control" data-zh="控制接口">Control interface</a>
-    <a href="#download" data-zh="下载">Download</a>
+    <a href="#download" data-zh="内测">Beta</a>
   </div>
   <p class="legal" data-zh="Serum 是 Xfer Records 的商标。{{PRODUCT}} 与 Xfer Records 没有关联，也未获其背书，且不附带任何 Xfer 的代码或内容。Serum preset 导入是一项独立的互操作性功能；preset 仍归其作者所有。<br>本合成器内嵌 <b>vital</b> 合成引擎的一个 fork，以 GPLv3 授权（© Matt Tytel 及 vital 贡献者），并使用 JUCE，以 AGPLv3 授权。每个捆绑组件的完整署名都在项目的 <code>NOTICE.md</code> 里，随每次发布附带。">
     Serum is a trademark of Xfer Records. {{PRODUCT}} is not affiliated with or endorsed by Xfer
@@ -663,6 +691,43 @@ positional arguments:
         return;
       }
       t = t.parentNode;
+    }
+  });
+})();
+
+/* Copy the group number.
+
+   The number is selectable on its own (`user-select:all`), so this button is a
+   convenience, not the only way in: if the clipboard API is missing or refused,
+   fall back to selecting the digits -- which is what a person would do by hand.
+   Nothing here changes any text node carrying `data-zh`, so switching language
+   afterwards still restores every string byte-for-byte. */
+(function () {
+  var btn = document.querySelector('.qq [data-copy]');
+  if (!btn) return;
+  var numEl = document.querySelector('.qq .num');
+  var ok = document.querySelector('.qq .copied');
+
+  function flash() {
+    if (!ok) return;
+    ok.classList.add('on');
+    setTimeout(function () { ok.classList.remove('on'); }, 1600);
+  }
+  function selectNumber() {
+    if (!numEl || !window.getSelection || !document.createRange) return;
+    var r = document.createRange();
+    r.selectNodeContents(numEl);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
+  btn.addEventListener('click', function () {
+    var text = btn.getAttribute('data-copy') || '';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(flash, selectNumber);
+    } else {
+      selectNumber();
     }
   });
 })();

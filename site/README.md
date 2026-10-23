@@ -1,6 +1,23 @@
 # site/ — 产品网站
 
-> **2026-10-23 重做**（产品 10-22 换了手绘猫头图标之后）：
+> **2026-10-23 第二轮**（erra 定：**不强调"重画了 UI"，要凸显功能**；改走 QQ 群内测）：
+> - **主张从"UI 是我们自己画的"改成"它能做什么"**。`#pages` 标题由
+>   「十个页面，都是自己画的」→「十页，各管一摊功能」，导语里那句"不是 vital 的界面 /
+>   没有控件硬编码"删掉了；`#inside` 的「自己的编辑器 —— 不是 vital 的 UI」改成
+>   「十页都在标签栏里」。**重绘 UI 是许可证与工程上的事实，不是卖点**，卖点是那些功能。
+> - **分发改成 QQ 群内测**（群号 `1098376974`，存在 `facts.json` 的 `beta.group`）。
+>   两页都长出 `.qq` 区块：大号等宽群号 + `复制群号` 按钮（剪贴板不可用时退化为选中数字）。
+>   **`wip.html` 从"研制中、没有下载"改成"内测中"**：hero CTA 直接是「加入内测 · QQ 群 …」，
+>   新增 `#beta` 一节（群号 + 该反馈什么 + 未签名警告）。
+> - **平台从"只有 Windows"改成 Windows + macOS**。`facts.json` 拆出
+>   `formats_macos`（Standalone / VST3 / AU），`build.py` **挡住 macOS 出现 VST2**
+>   —— README 说过 Apple 端不出 VST2，也借此把 Steinberg 头文件挡在包外。
+>   ⚠️ **macOS 的措辞是"仓库里的一键脚本构建"，不是"群里发 mac 包"** —— 见「待补」第 1 条。
+> - **`shot-rec.png` 换掉了**：原来是 10-09 的七页签旧 UI，和"十页"直接打架；现在是与
+>   OSC/FX/AI 同一台构建、同一皮肤的 REC 页抓图。
+> - **`og:image` 仍然没有**，favicon 那一档已经够了。
+
+> **2026-10-23 第一轮**（产品 10-22 换了手绘猫头图标之后）：
 > - **品牌标记换成产品自己的猫头 PNG**（`assets/logo.png`，从
 >   `resources/branding/ErraSynth_alpha.png` 裁到墨迹边缘）。页头**不再有自绘 SVG 波形** ——
 >   之前那个是"照着图标描"的第二版 logo，现在直接用安装器用的那份文件。
@@ -19,26 +36,25 @@ ErraSynth 的**两个**页面，由同一次构建产出：
 
 | 产物 | 什么时候用 |
 |---|---|
-| `wip.html` | **发布之前**。姿态是「研制中」：状态表列清哪些已能跑、哪些没开始，明说没有下载，也不编造下载 |
-| `index.html` | **发布之后**的落地页。带安装包名、体积、md5 和一个真的下载按钮 |
+| `wip.html` | **现在对外挂这一页**。姿态是「内测中」：群号是 CTA、状态表列清哪些已能跑、哪些没开始；**不写包名也不写 md5** |
+| `index.html` | **公开发布之后**的落地页。带安装包名、体积、md5；内测阶段它的下载块也指向群，而不是一个死按钮 |
 
-产品目前**还没发布**（`releases/` 里只有内部包，没有对外托管），所以这一阶段该对外挂的是
-`wip.html`。`index.html` 先留在仓库里等它那一天 —— 它现在如果上公网，就是在描述一个访客
-取不到的下载。
+产品目前**还没公开发布**（`releases/` 里只有内部包，没有对外托管）。内测走 QQ 群，
+所以 `wip.html` 上没有任何安装器字段 —— 这是**刻意的**，`i18n_test.js` 有一条断言守着
+（`mustNotContain: ["ErraSynth_Setup", "md5 "]`）。
 
 **两页共用一套皮肤、一套数字：**
 
 - 皮肤逐条读 `resources/skins/NeuLight.erratheme`（安装器会把它放进
   `Documents/ErraSynth/Skins/`），截图是同皮肤真机抓图 —— 页面上没有一处"深色截图坐在
   浅色页面上"的割裂。
-- 数字由 `build.py` 注入**同一份 `vals`** —— 所以两页不可能在某个数字上打架；
-  且 `wip.html` 里**一个安装器字段都没有**（这是刻意的，见下）。
+- 数字由 `build.py` 注入**同一份 `vals`** —— 所以两页不可能在某个数字上打架。
 
-**为什么 WIP 页不能复用落地页改改字：** 落地页的全部说服力来自那三个数字（包名 / 体积 /
-md5）。产品没发布时这三个数字没有对应的公开产物，页面就只剩一个死掉的下载按钮。
-所以 WIP 页换的不是文案，是**主张**：从"这就是你要下载的东西"换成"这是正在做的东西，
-以及它现在到哪一步"。它上面唯一的数字是 852 / 874 / 22 这类**能自证的引擎事实**，
-以及版本号与 commit —— 全部仍由 `build.py` 交叉核对。
+**为什么 `wip.html` 不是落地页改几个字：** 落地页的说服力来自包名 / 体积 / md5 这三个数字。
+内测阶段没有对外托管，这三个数字对访客没有对应物 —— 所以 `wip.html` 换的不是文案，
+是**主张**：从"这就是你要下载的东西"换成"这是正在做的东西、到哪一步了、去哪拿"。
+它上面唯一的数字是 852 / 874 / 22 这类**能自证的引擎事实**、群号、版本号与 commit ——
+全部由 `build.py` 交叉核对。
 
 原来的深色稿**没有删，只是不再构建**：`_dark.template.html`（`_` 前缀 = 保留但不发布，
 见 `build.py`）。
@@ -86,20 +102,25 @@ python site/build.py --check    # 只校验不落盘
 | `assets/shot-osc-flat.png` | ⚠️ **孤儿** —— 给旧版双皮肤 A/B 对照用的，10-23 改版后没有页面引用 |
 | `assets/icon-48.png` | 只在重生 `.ico` 的流程里用，页面不引用（保留与否随意） |
 
-## `wip.html` — 发布前（当前该对外的那一页）
+## `wip.html` — 内测页（现在该对外挂这一页）
 
 | 顺序 | 小节 | 讲什么 |
 |---|---|---|
-| — | Hero | 「ErraSynth is still being built.」+ 「研制中」状态 chip + OSC 真机图 |
-| 1 | `#status` | **主角**：状态表（11 行）—— 引擎 / 编辑器 / AI / REC / 皮肤 / 用户模块 / preset 导入 = 已能跑；安装器 = 本地能出包；代码签名、macOS·Linux = 还没有；**公开发布 = 尚未开始** |
-| 2 | `#what` | 三个卡片（用代码驱动 / 自己的编辑器 / 完整引擎）+ AI 页与 REC 页真机图 |
-| 3 | `#licence` | 发布后是 GPLv3 自由软件，而且只有 Windows |
-| 4 | `#next` | 发布后会发生什么（安装包出现在这一页 / 源码随包 / 在那之前本页就是公开信息） |
+| — | Hero | 「ErraSynth is in closed beta.」+「内测中」chip + 主 CTA **「加入内测 · QQ 群 1098376974」** + OSC 真机图 |
+| 1 | `#beta` | **主角**：大号群号 + `复制群号` + 「回来告诉我们这些就够了」（装不上 / 宿主扫不到 / preset 不对 / AI 端点报错 / macOS Gatekeeper）+ 未签名警告 |
+| 2 | `#status` | 状态表 **12 行** —— 引擎 / 十页 / AI / REC / 皮肤 / 用户模块 / preset 导入 = 已能跑；Windows = 内测可装；macOS = 一键脚本；代码签名、Linux = 还没有；**公开发布 = 尚未开始** |
+| 3 | `#what` | 三个功能卡（用代码驱动 / 做音色的那套东西 / 把声音搬来搬去）+ AI 页与 REC 页真机图 |
+| 4 | `#licence` | 发布后是 GPLv3 自由软件；Windows + macOS，都不签名 |
+| 5 | `#next` | 内测跑一阵 → 稳定后公开发布（安装包与源码一起出现在正式下载页） |
 | — | footer | 与落地页同一份合规声明 |
 
-**这一页刻意没有的东西**：下载按钮、安装包名/体积/md5、发布日期、邮件订阅、任何外部链接。
-前四项是因为不存在；最后一项是因为**现在没有任何地方能下载到它**，编一个链接就等于
-把访客送走。测试里有一条断言专门守着这点（见下）。
+**这一页刻意没有的东西**：安装包名、体积、md5，发布日期，邮件订阅。
+包名与校验值只在**旁边有个能取到的文件**时才有意义，而文件在群里 —— 所以这一页只给群号。
+`i18n_test.js` 里有一条断言守着这点（`mustNotContain: ["ErraSynth_Setup", "md5 "]`）：
+**它一旦失败，就说明这一页已经漂移成一页贴着 beta 标签的发布页了。**
+
+> ⚠️ 那条断言是**按字面 grep 整个 HTML 文件**的，所以模板里的注释也不能出现这两个词 ——
+> 这轮就因此挂过一次（注释里写了 "md5"）。注释里请写 "checksum"。
 
 状态表的三档状态**只用** ink 层级与阴影深度区分（`.pill.on` / `.pill.mid` / `.pill.off`），
 不引入新颜色 —— "别在这里发明颜色"这条纪律对状态色同样成立：
@@ -111,17 +132,18 @@ python site/build.py --check    # 只校验不落盘
 | `.pill.off` | 三级字（`--ink-3`）+ hairline 描边 | **4.50:1** |
 
 （hero 那个 chip 上的小圆点用皮肤原色 `--accent` #4c8df6，在 surface 上是 2.75:1 ——
-它是**装饰**，旁边那行 `IN DEVELOPMENT` 文字才表意；与落地页 `ul.ticks` 的方块是同一处理。）
+它是**装饰**，旁边那行 `CLOSED BETA` 文字才表意；与落地页 `ul.ticks` 的方块是同一处理。）
 
 ## `index.html` — 发布后的落地页
 
 | 顺序 | 小节 | 讲什么 |
 |---|---|---|
-| — | Hero | 「A synthesizer an AI agent can play.」+ Download / Control interface + OSC 真机图 |
-| 1 | `#control` | **主角**：Drive it from code —— AI 页真机图 + 产品自己的那句「read and change any parameter」 + 真实 `--help` + CLI/MCP 两个客户端 + 为什么用 socket |
-| 2 | `#inside` | 引擎内部 + 周边（十个页面 / ROLL / MATCH / REC / 59 色槽皮肤 / 缩放 / 852 控制项 / preset 导入）；FX 真机图；皮肤那节讲 59 槽怎么开给 AI（`skin_list` / `skin_set` / `skin_save` / `skin_load`） |
-| 3 | `#licence` | 为什么必须是 GPLv3（继承自 vital），源码在哪 |
-| 4 | `#download` | 版本/commit/体积/md5 + 三种格式 + SmartScreen 提示 + 平台范围 + Xfer 声明 |
+| — | Hero | 「A synthesizer an AI agent can play.」+ **Join the beta · QQ …** / Control interface + OSC 真机图 |
+| 1 | `#pages` | 十页一人一块：`十页，各管一摊功能`（按功能讲，不讲"这 UI 是我们画的"） |
+| 2 | `#control` | **主角**：Drive it from code —— AI 页真机图 + 产品自己的那句「read and change any parameter」 + 真实 `--help` + CLI/MCP 两个客户端 + 为什么用 socket |
+| 3 | `#inside` | 引擎内部 + 周边（十页 / ROLL / MATCH / REC / 59 色槽皮肤 / 缩放 / 852 控制项 / preset 导入）；FX 真机图；皮肤那节讲 59 槽怎么开给 AI（`skin_list` / `skin_set` / `skin_save` / `skin_load`） |
+| 4 | `#licence` | 为什么必须是 GPLv3（继承自 vital），源码在哪 |
+| 5 | `#download` | **内测块**：群号 + 复制 + Windows 包名/体积/md5（供群文件核对）+ Windows/macOS 两行格式 + 平台 + 控制项 + SmartScreen 与 Gatekeeper 两条提示 + Xfer 声明 |
 | — | footer | 双份声明：Xfer 非关联 + vital/JUCE 署名 |
 
 ### `#pages` 那十块怎么来的
@@ -132,9 +154,17 @@ MATRIX / ROLL / REC / MATCH / PRESETS，编号 01–10 与产品里 tab 的顺�
 
 `AI` 那块是 `.pg.pick`（唯一的强调卡），因为整站的主论点就是"AI 能驱动"。
 
-> 早先这节是**双皮肤 A/B 对照**（`flat_v5.png` vs `neu11_osc.png`，同页同 preset，
-> 只差皮肤，用来实证 59 色槽）。10-23 改版撤掉了 —— 首屏已经讲了这件事，
-> 放两张几乎一样的图在正文里只会拖慢阅读。`shot-osc-flat.png` 因此成了孤儿（见欠账）。
+> **10-23 第二轮改了这节的姿态。** 标题原来是「十个页面，都是自己画的」，导语是
+> "不是 vital 的界面 / 没有控件是硬编码的" —— 那是**讲我们怎么实现的**，访客关心的是
+> **它能干什么**。现在标题是「十页，各管一摊功能」，导语换成"每一页都是一件能用的功能"，
+> 卡片文案原样保留（本来就是功能向的）。`#inside` 里那句「自己的编辑器 —— 不是 vital 的 UI」
+> 同样改成「十页都在标签栏里」。
+>
+> 重绘 UI 这件事没有消失，只是回到了它该在的位置：`#licence` 讲 GPLv3 时提"界面和引擎归
+> 我们改，也归你改"。**那是许可证事实，不是卖点。**
+>
+> 更早还撤过**双皮肤 A/B 对照**（`flat_v5.png` vs `neu11_osc.png`，同页同 preset 只差皮肤），
+> 因为首屏已经讲了 59 色槽，正文放两张几乎一样的图只拖慢阅读。`shot-osc-flat.png` 因此成孤儿。
 
 ## 中英文切换
 
@@ -186,6 +216,13 @@ NODE_PATH=$PWD/node_modules <node>  <scratch>/i18n_test.js  <repo>/site
    `WANT_CONTROLS` / `WANT_ENGINE_PARAMS` / `EXPECTED_FXP_CHECKS` 比对，
    并验证 `engine_base + module_slots + extra_controls == runtime`。**对不上就构建失败。**
 
+3. **形状检查**（10-23 加）：`beta.group` 必须是 **5–12 位纯数字**，`formats_macos`
+   **不许出现 VST2**。这两条不是洁癖：
+   - 群号是访客要**手打进 QQ** 的东西，多一个字符就是一次无声的失败，而且我们这边
+     任何测试都看不出来；
+   - macOS 不出 VST2（上游 `README.md` 写明，也借此把 Steinberg 的头文件挡在包外），
+     页面上写 VST2 就是在承诺一个构建里不存在的东西。
+
 > **2026-10-23 加 `extra_controls` 的理由。** 这个月引擎加了两个"自己建控制"的功能
 > （更早的 `eq_mix`、10-20 的 `mpe_bend_range`），852 − 786 − 64 = 2 解释不了。有两种改法：
 > 把 786 改成 788，或者单开一项。选了后者 —— 因为把零散控制折进 base，会让
@@ -233,30 +270,32 @@ HEAD 与包不一致时打提示、不报错；产物缺失时**直接构建失�
 
 ## 素材怎么再生成
 
-**当前这三张产品图**用 `tools/shoot_tabs.py`（一页一个进程、不抢焦点；理由是页签是个 Button，
+**当前这四张产品图**用 `tools/shoot_tabs.py`（一页一个进程、不抢焦点；理由是页签是个 Button，
 posted mouse message 驱不动它，所以靠 `ERRA_SYNTH_TAB` 按名字开页）：
 
 ```bash
 cd <somewhere-writable>
-python <repo>/tools/shoot_tabs.py OSC FX AI          # -> tab_OSC.png / tab_FX.png / tab_AI.png
+python <repo>/tools/shoot_tabs.py OSC FX AI REC   # -> tab_OSC.png / tab_FX.png / tab_AI.png / tab_REC.png
 ```
 
 它默认打 `C:\osb\ErraSynth_artefacts\Release\Standalone\ErraSynth.exe`，
-产出 1593×1094。2026-10-23 这轮就是这么来的（10-22 22:44 的构建，NeuLight 皮肤）。
+产出 1593×1094。2026-10-23 这轮就是这么来的（10-22 22:44 的构建，NeuLight 皮肤；
+REC 那张是同一天 20:09 补抓的）。
 
 | 站点素材 | 取自 | 备注 |
 |---|---|---|
 | `shot-osc.png` | `tab_OSC.png` | 首屏。预设 `SEQ - Fifth Dmension` |
 | `shot-fx.png` | `tab_FX.png` | 十块踏板 + DIST 展开详情 |
 | `shot-ai.png` | `tab_AI.png` | AI 页；**密钥字段全星号遮掩，已逐字放大核过**。⚠️ 端点名可见（`api.deepseek.com` / `openspeech.bytedance.com`），等于公开说用什么供应商 |
-| `shot-rec.png` | `neu11_rec.png`（10-09） | ⚠️ **旧 UI**（七页签时代），只有 `wip.html` 还在用 |
+| `shot-rec.png` | `tab_REC.png`（10-23 重抓） | REC 页：`REC / OUT / IN` 源选择、`3s / 5s / 10s`、`TO SAMPLE`，下面一段已录到的白噪声波形。**原来是 10-09 的七页签旧 UI，和"十页"直接打架，已换掉** |
 
 ⚠️ **ROLL 和 MATCH 抓出来是空的**（没音符、没加载 wav），所以没上页 —— 空的界面看起来像没做完。
 要用它们得先准备好素材（预设里带 pattern / 一个测试 wav）。
 
 ⚠️ 抓图工具**要求桌面处于解锁可见状态** —— 锁屏/切走时 DWM 不给窗口帧，会失败并报
 `no window frame after 20s (visible=0 iconic=0)`。动手前先确认没有别的东西正在用这个 exe
-（工具会按路径 kill，不是 `taskkill /IM`）。
+（工具会按路径 kill，不是 `taskkill /IM`）。**这条不是理论**：这轮第一次抓 REC 就是这个错，
+同一分钟内重跑一次就成功了 —— 所以失败先重试一次，别急着改代码。
 
 **页头那个标记是产品自己的 PNG，不是描出来的 SVG。**
 `resources/branding/ErraSynth_alpha.png` 是 10-22 换上的**手绘猫头**（1 MiB 原稿
@@ -306,7 +345,9 @@ python <repo>/tools/shoot_tabs.py OSC FX AI          # -> tab_OSC.png / tab_FX.p
 - `resources/icons/` 下**非** `vital_` 前缀的那批效果器图标（chorus/reverb/delay/…）
   **仍未使用**，因为它们的来源没核过。要用之前先确认是我们自己的，
   否则同样受 NOTICE.md 那条约束。
-- 任何"支持 macOS / Linux"的字样 —— 目前只有 Windows 构建被验证过。
+- **不要写"Linux 也有构建"**。Windows 与 macOS 都能构建（`build-macos.sh` 产
+  VST3 + AU + standalone），Linux 没有 —— 页面照实写 `untested`。
+  ⚠️ 但也**不要写"macOS 安装包已发布"**：仓库里没有任何 mac 产物，见「待补」第 1 条。
 - ⚠️ **`errasynth.py --help` 的末尾描述段里写着 "~770 parameters"** —— 这是**错的**
   （真实运行期控制数是 **852**，见 `facts.json`）。站点上只贴它的 **usage + 子命令列表**，
   **不要贴描述段**，否则页面上会同时出现 852 和 ~770 两个互相矛盾的说法。
@@ -318,32 +359,38 @@ python <repo>/tools/shoot_tabs.py OSC FX AI          # -> tab_OSC.png / tab_FX.p
 
 ## 待补（欠账清单）
 
-0. **决定对外挂哪一页。** 产品发布前该挂的是 `wip.html`。要让它成为站点根，两个做法：
-   ① 把 `wip.template.html` 直接改名成 `index.template.html`（同一份文件两用，`index.html`
-   先备份走）；② 保持两页并存，让托管把 `/` 指到 `wip.html`。
-   ⚠️ **`index.html` 会随 `site/` 一起被部署** —— 它带着安装包名与 md5，发布前不该让访客
-   落在上面。所以如果选 ②，要么把 `index` 也加上 `_` 前缀暂缓构建，要么在托管层不发布它。
-1. **下载链接没接**（只影响 `index.html`）。当前锚的安装器是 `6af499a`
-   （10-22 21:56，**23,604,872 B = 22.5 MB**，md5 `111b4265…`）—— 构建每次去 `releases/`
-   找**最新的非 `_dirty`** 包，所以这个数字会随产品迭代自己变，不用手改。
-   **体积仍不构成约束**：分发已定为**网站直链 + GitHub Releases**（2 GB/文件，无总量与带宽限制）。
-   `d19e80d` 已经把这个结论写进 Brief 与优化清单。要做的只是把按钮指向托管能取到的文件；
-   接好之后落地页才适合对外，而那时 `wip.html` 就退休（或改成"已发布"的横幅）。
-2. **公开仓库 URL 还没有**。页面上没有编造链接：源码指向 `#licence` 一节（讲 GPLv3 §6）。
+0. **对外挂 `wip.html`**（内测页）。它是现在唯一说得通的门面：群号 + 状态表 + 功能。
+   要让它成为站点根，两个做法：① 把 `wip.template.html` 改名成 `index.template.html`
+   （`index.html` 先备份走）；② 保持两页并存，让托管把 `/` 指到 `wip.html`。
+   ⚠️ **`index.html` 会随 `site/` 一起被部署** —— 它带着安装包名与 md5，内测阶段不该让
+   访客落在上面。选 ② 就把 `index` 也加上 `_` 前缀暂缓构建，或在托管层不发布它。
+1. **macOS 的措辞需要 erra 拍一下。** 页面现在写的是"macOS 由仓库里的一键脚本构建
+   （standalone / VST3 / AU）"，**不是**"群里发 mac 包"。理由：
+   `docs/MACOS_BUILD.md:9` 与 `MACOS_HANDOFF_FRIEND.md:126` 都写着"从未在真 Mac 上编译过"，
+   而 `releases/` 里一个 `.zip`/`.dmg` 都没有，`git log` 也没有"真机跑通"的记录。
+   如果实际上已经有可用的 mac 包（群里能发），把 `wip.html` 的 macOS 那一行 pill 从
+   `一键脚本` 改回 `内测可装`、并把两处 "one script" 文案换掉即可 —— 一处改动，五处文字。
+2. **直链要等公开发布**。`index.html` 的下载块现在指向群，不是死按钮；等有了托管地址，
+   把 `.qq` 卡片换回 `.dl-main`（模板里还留着 `.dl-main` 的样式），锚点自然跟着
+   `releases/` 里最新的非 `_dirty` 包走（当前 `b33fad9`，22.7 MB）。
+3. **公开仓库 URL 还没有**。页面上没有编造链接：源码指向 `#licence` 一节（讲 GPLv3 §6）。
    仓库公开后补上真实 URL。
-3. **音频 demo 没有**。合成器站没有声音是最大的窟窿 —— 优先补一段 15–30 秒试听。
+4. **音频 demo 没有**。合成器站没有声音是最大的窟窿 —— 优先补一段 15–30 秒试听。
    控制口 CLI **没有 record/render/export 命令**，但**产品自己新增了 REC 页**
-   （`ffab521`，`Source/ui/RecordingPage.h`）：录下合成器正在播的声音、裁剪、拖进 SAMPLE。
-   出 demo 的路子因此变宽了 —— 用 REC 页录，或用外部回环录制。
-4. **`og:image` 仍然没有**（favicon 那一档 10-23 补齐了：`icon-16/32` + `apple-touch-icon`，
+   （`ffab521`，`Source/ui/RecordingPage.h`，能录 OUT 也能录 IN）：录完直接用，
+   或用外部回环录制。
+5. **`og:image` 仍然没有**（favicon 那一档 10-23 补齐了：`icon-16/32` + `apple-touch-icon`，
    够用了）。缺的只是分享卡：微信 / X / Discord 抓链接时没有 1200×630 的图。
    要做就新截一张，别拿 `shot-osc.png` 直接缩 —— 1593×1094 是 1.46:1，裁成 1.91:1 会切掉面板。
-5. **`assets/shot-osc-flat.png` 已无引用**（10-23 改版把双皮肤 A/B 那段撤了），
-   `assets/editor-osc.png` / `editor-sample.png` 只剩 `_dark.template.html` 在用 ——
-   而 `_dark` 带 `_` 前缀、不参与构建，所以对线上两页来说也是孤儿。
-   三个文件都可以删，git 里有历史。`icon-48.png` 同理：只在重生 `.ico` 时才需要，
-   页面从不引用它。
-6. **平台的真实支持范围**要确认（是否只有 Windows），确认后同步 `facts.json`。
+6. **三个孤儿图**：`assets/shot-osc-flat.png`（双皮肤 A/B 撤了）、
+   `assets/editor-osc.png` / `editor-sample.png`（只剩 `_dark.template.html` 在用，
+   而 `_dark` 不参与构建）。都可以删，git 里有历史。`icon-48.png` 同理：只在重生 `.ico`
+   时才需要，页面从不引用它。
+7. **Linux 仍然没有构建**，页面照实写"untested"。等真有构建了改 `facts.json` 的
+   `platforms_unavailable`。
+8. **`wip.html` 的 `#status` 表随时会过期**：它是手写的 12 行，`build.py` 只校验数字、
+   不校验这些状态。产品每加一个大功能，这张表就该跟着改一次（这轮把"七个页面"改成
+   "十页"就是因为漏过一次）。
 
 ## 将来搬去正式域名
 

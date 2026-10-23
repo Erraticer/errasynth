@@ -1,27 +1,31 @@
 <!DOCTYPE html>
 <!-- ===========================================================================
-     ErraSynth -- the in-development page.
+     ErraSynth -- the closed-beta page.
 
-     This is the page to put in front of people WHILE THE PRODUCT IS NOT
-     RELEASED.  The landing page (`index.template.html`) is written for the day
-     there is something to download: it carries the installer name, its size and
-     its md5.  Until that day is real, that page would be describing a download
-     nobody can make.
+     This is the page to put in front of people WHILE THE PRODUCT IS STILL IN
+     TESTING.  The landing page (`index.template.html`) is written for the day
+     there is something to download from here: it carries the installer name,
+     its size and its checksum.  Until that day is real, that page would be
+     describing a download nobody can make from it.
 
      So this page is the honest one, and it says so plainly:
 
-       * the status is stated, not implied -- a table of what already runs and
-         what has not started;
-       * there is no download, no waiting list and no date, because none of
-         those exist yet;
-       * every screenshot on it is a real capture of the current build, and the
-         only numbers on it are the ones the build can prove (see facts.json
-         and build.py -- the same discipline as the landing page, same `vals`,
-         so the two pages cannot disagree about a figure).
+       * distribution is a QQ group, and the group number is the call to
+         action -- not a button that pretends to download;
+       * the status is stated as a table of what runs today and what has not
+         started, so nobody has to guess where the edges are;
+       * every screenshot is a real capture of the current build, and the only
+         numbers on it are the ones the build can prove (see facts.json and
+         build.py -- same `vals` as the landing page, so the two pages cannot
+         disagree about a figure).
 
-     Both pages are rendered by `site/build.py` from the same computed values;
-     this file exists so that "not released yet" is a page we can actually
-     publish, instead of a landing page with a dead download button on it.
+     The package name and its checksum are deliberately NOT on this page: it is
+     only useful next to a file somebody can fetch, and the file lives in the
+     group.  `i18n_test.js` asserts that this page still does not advertise
+     them -- if that assertion ever fails, this page has drifted into being a
+     release page with a beta label on it.
+
+     Both pages are rendered by `site/build.py` from the same computed values.
 
      PALETTE: identical to the landing page -- the product's own NeuLight skin
      (resources/skins/NeuLight.erratheme), including the two documented
@@ -29,12 +33,12 @@
      along in `data-zh`.  Neither of those is restated here; see the landing
      template's header comment for the derivation.
      =========================================================================== -->
-<html lang="en" data-title-zh="ErraSynth — 研制中">
+<html lang="en" data-title-zh="ErraSynth — 内测中">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ErraSynth — in development</title>
-<meta name="description" content="ErraSynth is a free, open-source synthesizer whose 852 controls sit on a local socket, so a script or an agent can play it. It is in development and not released yet — this page will carry the download when it is." data-zh-content="ErraSynth 是一款免费开源的合成器，852 个控制项挂在本地 socket 上，脚本或 agent 可以演奏它。它目前仍在研制中，尚未发布 —— 发布之后这一页会放上下载。">
+<title>ErraSynth — closed beta</title>
+<meta name="description" content="ErraSynth is a free, open-source synthesizer whose 852 controls sit on a local socket, so a script or an agent can play it. It is in closed beta: the Windows and macOS builds are handed out in a QQ group, not from this page." data-zh-content="ErraSynth 是一款免费开源的合成器，852 个控制项挂在本地 socket 上，脚本或 agent 可以演奏它。目前处于小范围内测：Windows 和 macOS 的包在 QQ 群里发，不在这一页上。">
 <meta name="color-scheme" content="light">
 <link rel="icon" href="assets/icon.png">
 <style>
@@ -167,6 +171,26 @@ tr.final th{color:var(--ink);font-weight:600}
 .ab figcaption{font-family:var(--mono);font-size:12px;color:var(--ink-3);margin:12px 2px 0;
   letter-spacing:.04em}
 
+/* ---- beta group --------------------------------------------------------
+   Same block as the landing page's: the group number is the call to action,
+   so it is large, monospaced and selectable on its own. The button is a
+   convenience -- if the clipboard API is unavailable it just selects the
+   digits, which is what a person would do by hand. */
+.qq{background:var(--surface);border-radius:var(--rad);padding:clamp(26px,3.4vw,36px);
+  box-shadow:var(--sh-float)}
+.qq .num{font-family:var(--mono);font-size:clamp(30px,5.2vw,42px);letter-spacing:.055em;
+  color:var(--ink);margin:14px 0 10px;line-height:1.08;-webkit-user-select:all;user-select:all}
+.qq .row{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-top:22px}
+.qq button{font-family:var(--ui);cursor:pointer}
+.qq .copied{font-family:var(--mono);font-size:12.5px;color:var(--accent-ink);
+  opacity:0;transition:opacity .18s}
+.qq .copied.on{opacity:1}
+/* what the group is for, beside the number on wide screens and under it on
+   narrow ones -- no second grid, so nothing to keep in sync */
+.beta-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.92fr);
+  gap:clamp(20px,2.8vw,32px);align-items:start}
+@media(max-width:820px){.beta-grid{grid-template-columns:1fr}}
+
 footer{padding:clamp(48px,6vw,72px) 0 clamp(64px,8vw,96px);border-top:1px solid var(--edge);
   color:var(--ink-3);font-size:14.5px}
 footer .row{display:flex;flex-wrap:wrap;gap:12px 30px;align-items:center}
@@ -186,8 +210,9 @@ footer a:hover{color:var(--ink)}
       ErraSynth
     </a>
     <nav>
-      <a href="#status" data-zh="状态">Status</a>
+      <a href="#beta" data-zh="内测">Beta</a>
       <a href="#what" data-zh="已经能跑的部分">What works</a>
+      <a href="#status" data-zh="状态">Status</a>
       <a href="#licence" data-zh="许可证">Licence</a>
     </nav>
     <div class="lang" role="group" aria-label="Language / 语言">
@@ -201,17 +226,18 @@ footer a:hover{color:var(--ink)}
 
 <!-- ============================ HERO ============================ -->
 <div class="wrap hero">
-  <p class="chip"><i></i><span data-zh="研制中 · Windows 10 / 11 (64-bit) · GPLv3">In development · Windows 10 / 11 (64-bit) · GPLv3</span></p>
-  <h1 data-zh="ErraSynth 还在研制中。">ErraSynth is still being built.</h1>
-  <p class="sub" data-zh="一款免费开源的合成器：全部 852 个控制项都挂在本地 socket 上，所以脚本或 agent 可以用纯 JSON 设置参数、连接调制、加载 preset、演奏音符。它今天就能跑 —— 只是还没有发布，所以这一页上暂时没有东西可下载。">
-    A free, open-source synthesizer whose 852 controls all sit on a local socket, so a
-    script or an agent can set parameters, wire modulation, load presets and play notes over
-    plain JSON. It runs today — it is just not released yet, so there is nothing to download
-    from this page.
+  <p class="chip"><i></i><span data-zh="内测中 · Windows 10 / 11 · macOS (Intel / Apple Silicon) · GPLv3">Closed beta · Windows 10 / 11 · macOS (Intel / Apple Silicon) · GPLv3</span></p>
+  <h1 data-zh="ErraSynth 正在小范围内测。">ErraSynth is in closed beta.</h1>
+  <p class="sub" data-zh="一台免费开源的合成器：三个振荡器、采样回放、十块踏板、一个调制矩阵、钢琴卷帘，还有 64 个槽位可以放你自己写的 wasm 模块。全部 852 个控制项挂在本地 socket 上，所以脚本或 agent 也能直接演奏它。Windows 的包已经在 QQ 群里发，macOS 用仓库里的一键脚本构建，公开发布还没开始。">
+    A free, open-source synthesizer: three oscillators, sample playback, ten pedals, a modulation
+    matrix, a piano roll, and 64 slots for wasm modules you write yourself. All
+    852 of its controls sit on a local socket, so a script or an agent can play it too.
+    The Windows build is going out in a QQ group right now, macOS comes from a one-command script
+    in the repo, and the public release has not happened yet.
   </p>
   <div class="cta-row">
-    <a class="btn primary" href="#what" data-zh="看看已经在跑的部分">See what already works</a>
-    <a class="btn" href="#status" data-zh="当前状态">Where it stands</a>
+    <a class="btn primary" href="#beta" data-zh="加入内测 · QQ 群 1098376974">Join the beta · QQ 1098376974</a>
+    <a class="btn" href="#what" data-zh="看看已经在跑的部分">See what already works</a>
   </div>
 
   <div class="shot">
@@ -230,6 +256,49 @@ footer a:hover{color:var(--ink)}
   </div>
 </div>
 
+<!-- ============================ BETA ============================ -->
+<section id="beta"><div class="wrap">
+  <h2 data-zh="内测在 QQ 群里">The beta lives in a QQ group</h2>
+  <p class="lead" data-zh="Windows 的包发在群里 —— 人少、能直接对话、出问题当场能问。macOS 走仓库里的一键构建脚本，要试的在群里说一声。">
+    The Windows build goes out in a group, because a small group can talk back. macOS is built
+    from one script in the repo — say so in the group if you want to try that path.
+  </p>
+
+  <div class="beta-grid">
+    <div class="qq">
+      <span class="tag" data-zh="内测渠道">closed beta</span>
+      <h3 style="margin:0" data-zh="QQ 群号">QQ group</h3>
+      <p class="num">1098376974</p>
+      <p class="cap" style="margin-top:0" data-zh="在 QQ 里搜这个号码加入。群文件里有 Windows 包和安装说明，macOS 的构建步骤也在群里，装之前先看群公告。">
+        Search that number in QQ. The group's files carry the Windows build and how to install it;
+        the macOS build steps are in there too. Read the pinned notice before installing.</p>
+      <div class="row">
+        <button type="button" class="btn primary" data-copy="1098376974"
+                data-zh="复制群号">Copy group number</button>
+        <span class="copied" aria-live="polite" data-zh="已复制">Copied</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 data-zh="回来告诉我们这些就够了">What is worth reporting</h3>
+      <ul class="ticks">
+        <li data-zh="装不上、闪退、打开后没有声音">It will not install, it crashes, or it opens and stays silent</li>
+        <li data-zh="DAW 里扫不到插件，或者扫到了但加载失败">The host does not see the plugin, or sees it and fails to load it</li>
+        <li data-zh="某个 preset 导入后听起来不对（附上文件名）">A preset imports and sounds wrong — say which file</li>
+        <li data-zh="AI 页面接自己的端点报错（附上端点与模型名，key 不要发）">The AI page errors against your endpoint — endpoint and model name, never the key</li>
+        <li data-zh="macOS：构建卡住、Gatekeeper 不让打开，或者 Intel 机器上起不来">macOS: the build stops, Gatekeeper will not let it through, or it will not start on Intel</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="note" data-zh="<b>两个平台都会警告你，因为包没有签名。</b>Windows：SmartScreen 会显示“Windows protected your PC”，选 <b>More info → Run anyway</b>。macOS：第一次打开会被 Gatekeeper 拦下，到<b>系统设置 → 隐私与安全性</b>里点“仍要打开”。签名在计划里、还没做。">
+    <b>Both platforms will warn you, because neither build is signed.</b> Windows: SmartScreen
+    shows "Windows protected your PC" — choose <b>More info → Run anyway</b>. macOS: Gatekeeper
+    blocks the first launch — allow it under <b>System Settings → Privacy &amp; Security</b> and
+    open anyway. Signing is planned, not done.
+  </div>
+</div></section>
+
 <!-- ============================ STATUS ============================ -->
 <section id="status"><div class="wrap">
   <h2 data-zh="当前状态">Where it stands</h2>
@@ -244,7 +313,7 @@ footer a:hover{color:var(--ink)}
       <td><span class="pill on" data-zh="已能跑">working</span></td>
     </tr>
     <tr>
-      <th data-zh="自研编辑器 —— 七个页面">Editor of its own — seven pages</th>
+      <th data-zh="十个页面 —— AI、OSC、SAMPLE、FX、MODULES、MATRIX、ROLL、REC、MATCH、PRESETS">Ten pages — AI, OSC, SAMPLE, FX, MODULES, MATRIX, ROLL, REC, MATCH, PRESETS</th>
       <td><span class="pill on" data-zh="已能跑">working</span></td>
     </tr>
     <tr>
@@ -256,7 +325,7 @@ footer a:hover{color:var(--ink)}
       <td><span class="pill on" data-zh="已能跑">working</span></td>
     </tr>
     <tr>
-      <th data-zh="皮肤系统 —— 两套随装，格式写在文档里">Skin system — two ship with it, format documented</th>
+      <th data-zh="皮肤系统 —— 两套随装，59 个色槽也能交给 AI 改">Skin system — two ship with it, and the 59 colour slots are open to the AI</th>
       <td><span class="pill on" data-zh="已能跑">working</span></td>
     </tr>
     <tr>
@@ -268,15 +337,19 @@ footer a:hover{color:var(--ink)}
       <td><span class="pill on" data-zh="已能跑">working</span></td>
     </tr>
     <tr>
-      <th data-zh="Windows 安装程序">Windows installer</th>
-      <td><span class="pill mid" data-zh="本地能出包">builds locally</span></td>
+      <th data-zh="Windows 构建（Standalone / VST3 / VST2）">Windows build — standalone, VST3, VST2</th>
+      <td><span class="pill on" data-zh="内测可装">in the beta</span></td>
     </tr>
     <tr>
-      <th data-zh="代码签名">Code signing</th>
+      <th data-zh="macOS 构建（Standalone / VST3 / AU）">macOS build — standalone, VST3, AU</th>
+      <td><span class="pill mid" data-zh="一键脚本">one script</span></td>
+    </tr>
+    <tr>
+      <th data-zh="代码签名 / 公证">Code signing and notarisation</th>
       <td><span class="pill off" data-zh="还没做">not yet</span></td>
     </tr>
     <tr>
-      <th data-zh="macOS / Linux 构建">macOS / Linux builds</th>
+      <th data-zh="Linux 构建">Linux build</th>
       <td><span class="pill off" data-zh="未验证">untested</span></td>
     </tr>
     <tr class="final">
@@ -285,23 +358,25 @@ footer a:hover{color:var(--ink)}
     </tr>
   </table>
 
-  <div class="note" data-zh="<b>为什么这一页没有下载。</b>这里没有排队名单，也没有藏着的门 —— 只是这个构建还没有做完。等它做完了，安装包会带着体积和校验值出现在这一页，源码也按 GPLv3 §6 的要求一并发出。">
-    <b>Why there is no download here.</b> There is no waiting list and nothing hidden behind a
-    door — the build simply is not finished. When it is, the installer lands on this page with
-    its size and its checksum, and the source goes out beside it, as GPLv3 §6 requires.
+  <div class="note" data-zh="<b>为什么包在群里而不在这一页。</b>内测阶段要的是有人当场说“这里不对”，不是下载量。所以这一页只告诉你群号；等公开发布了，安装包会带着体积和校验值出现在这里，源码按 GPLv3 §6 一并发出。">
+    <b>Why the build is in a group and not on this page.</b> A beta is for people who will say
+    "this is wrong" while you can still answer, not for download counts. So this page carries the
+    group number only. On public release the installer lands here with its size and its checksum,
+    and the source goes out beside it, as GPLv3 §6 requires.
   </div>
 
-  <div class="note" data-zh="<b>关于别处的下载。</b>在发布之前，别处没有 ErraSynth 的安装包。任何声称提供的东西都不是我们发的。">
-    <b>About downloads elsewhere.</b> Until the release, ErraSynth is not available from
-    anywhere. Anything that claims to offer it is not ours.
+  <div class="note" data-zh="<b>别处没有我们的包。</b>除了上面这个群，我们没在任何地方发布过 ErraSynth。任何声称提供它的下载站都不是我们。">
+    <b>Nowhere else has our build.</b> Apart from that group, we have published ErraSynth
+    nowhere. Any download site claiming to carry it is not us.
   </div>
 </div></section>
 
 <!-- ============================ WHAT WORKS ============================ -->
 <section id="what"><div class="wrap">
-  <h2 data-zh="已经在跑的部分">What already works</h2>
-  <p class="lead" data-zh="把做完的部分过一遍。剩下的等发布时再讲。">
-    A short pass over the parts that are done. The rest waits for the release.
+  <h2 data-zh="功能，现在就能用">What it does today</h2>
+  <p class="lead" data-zh="按功能过一遍已经能用的部分。还没做的会写在上面那张状态表里，不混在这里。">
+    The parts that work, by what they do. What is not done lives in the status table above rather
+    than being blurred into this list.
   </p>
 
   <div class="grid3">
@@ -315,21 +390,21 @@ footer a:hover{color:var(--ink)}
       </p>
     </div>
     <div class="card">
-      <span class="tag">editor</span>
-      <h3 data-zh="自己的编辑器">An editor of its own</h3>
-      <p data-zh="七个页面 —— AI、OSC、SAMPLE、FX、MATRIX、MODULES、REC —— 是为这个合成器写的，不是继承来的。每个页面都从引擎自己的参数表绘制，所以没有控件是硬编码的，也就不会有控件丢失。">
-        Seven pages — AI, OSC, SAMPLE, FX, MATRIX, MODULES and REC — written for this synth rather
-        than inherited with the engine. Each page draws from the engine's own parameter table, so
-        no control is hard-coded and none can go missing.
+      <span class="tag">sound</span>
+      <h3 data-zh="做音色的那套东西">The sound-shaping kit</h3>
+      <p data-zh="三个振荡器、采样回放、两个滤波器、六个包络、八个 LFO、四个随机源、一个调制矩阵，外加十块踏板的效果器链。噪声、波表、unison、音高微调都在页面上直接可调。">
+        Three oscillators, sample playback, two filters, six envelopes, eight LFOs, four random
+        sources, a modulation matrix and a ten-pedal effect chain — noise, wavetables, unison and
+        fine tuning all reachable on the page rather than buried.
       </p>
     </div>
     <div class="card">
-      <span class="tag">engine</span>
-      <h3 data-zh="底下一套完整引擎">A full engine underneath</h3>
-      <p data-zh="三个振荡器、两个滤波器、六个包络、八个 LFO、四个随机源、一个调制矩阵，外加九个效果器串成的链 —— 建立在 vital 引擎的一个 fork 上。许可证是 GPLv3，正是因为这一点，而不是一个选择。">
-        Three oscillators, two filters, six envelopes, eight LFOs, four random sources, a
-        modulation matrix and a chain of nine effects — on a fork of vital's engine. That is why
-        the licence is GPLv3 rather than a choice.
+      <span class="tag">workflow</span>
+      <h3 data-zh="把声音搬来搬去">Moving sound around</h3>
+      <p data-zh="REC 录下正在响的声音、裁好直接进 SAMPLE；MATCH 拖一个 wav 进来，反推一套靠近它的设置；ROLL 里写 pattern，整段也能从控制口读写；PRESETS 能读 Serum 1、Serum 2 和 vital 的文件。">
+        REC captures what is sounding and drops the trimmed clip into SAMPLE; MATCH takes a wav and
+        works back toward a patch that approaches it; ROLL writes patterns that also read and
+        write over the control port; PRESETS reads Serum 1, Serum 2 and vital files.
       </p>
     </div>
   </div>
@@ -348,11 +423,12 @@ footer a:hover{color:var(--ink)}
     <figure>
       <div class="frame">
         <img src="assets/shot-rec.png"
-             data-zh-alt="ErraSynth 编辑器在 REC 页面：一段已录取波形的显示区、录音长度档位和一个 TO SAMPLE 按钮。"
-             alt="ErraSynth's editor on the REC page: a captured waveform with an overview strip, length presets and a TO SAMPLE button.">
+             data-zh-alt="ErraSynth 编辑器在 REC 页面：REC / OUT / IN 的源选择、3s / 5s / 10s 长度档、TO SAMPLE 按钮，下面是已录到的一段波形。"
+             alt="ErraSynth's editor on the REC page: source buttons for REC, OUT and IN, length picks of 3s, 5s and 10s, a TO SAMPLE button, and a captured waveform below.">
       </div>
-      <figcaption data-zh="REC 页面 —— 录下合成器正在播的声音、裁剪、拖进 SAMPLE。">
-        The REC page — capture what the synth is playing, trim it, drop it into SAMPLE.
+      <figcaption data-zh="REC 页面 —— 录 OUT（它正在响的声音）或 IN（外部输入），选好长度，裁完直接 TO SAMPLE。">
+        The REC page — record OUT, what the synth is playing, or IN, an external source; pick a
+        length, trim it, and send it straight to SAMPLE.
       </figcaption>
     </figure>
   </div>
@@ -388,10 +464,10 @@ footer a:hover{color:var(--ink)}
     </ul>
   </div>
 
-  <div class="note" data-zh="<b>目前只有一个平台。</b>macOS and Linux 的构建尚未验证 —— 发布时也只有 Windows，页面会一直照实说明，而不是含糊地暗示相反。">
-    <b>One platform for now.</b> macOS and Linux builds are not verified yet — the
-    release will be Windows only, and the page will say so rather than quietly implying
-    otherwise.
+  <div class="note" data-zh="<b>两个平台，都不是从商店来的。</b>Windows 的包在群里，macOS 由仓库里的一键脚本产 VST3 + AU + standalone；两边都还没签名 —— 页面照实说，而不是含糊地暗示相反。Linux 还没有构建。">
+    <b>Two platforms, neither from a store.</b> The Windows build comes from the group; macOS is
+    produced by the one script in the repo (VST3 + AU + standalone). Neither is signed — this page
+    says so rather than quietly implying otherwise. Linux has no build yet.
   </div>
 </div></section>
 
@@ -400,27 +476,29 @@ footer a:hover{color:var(--ink)}
   <h2 data-zh="接下来">What happens next</h2>
   <div class="card">
     <ul class="ticks">
-      <li data-zh="构建做完之后，Windows 安装包会出现在这一页：免费、不需要账号、没有排队名单。">
-        When the build is finished, the Windows installer appears on this page: free, no account,
-        no waiting list.
+      <li data-zh="内测先跑一阵：群里发现问题、我们改、再发一版新的。">
+        The beta runs for a while: problems come back from the group, we fix them, and another
+        build goes out.
       </li>
-      <li data-zh="源码会随包一并发出，以 GPLv3 授权。">
-        The source goes out with it, under GPLv3.
+      <li data-zh="等它稳到可以公开，安装包和源码会一起出现在正式的下载页上：免费、不需要账号、没有排队名单。">
+        Once it is steady enough to open up, the installer and the source appear together on the
+        real download page: free, no account, no waiting list.
       </li>
-      <li data-zh="在此之前，这一页就是当前的公开信息。">
-        Until then, this page is the current public information.
+      <li data-zh="在此之前，这一页加上那个群，就是当前的全部公开信息。">
+        Until then, this page and that group are the whole of the public information.
       </li>
     </ul>
   </div>
-  <p class="cap" data-zh="ErraSynth 0.4.0 · 研制中 · 本页构建于 2026-10-23">
-    ErraSynth 0.4.0 · in development · this page built 2026-10-23</p>
+  <p class="cap" data-zh="ErraSynth 0.4.0 · 内测中 · 本页构建于 2026-10-23">
+    ErraSynth 0.4.0 · closed beta · this page built 2026-10-23</p>
 </div></section>
 
 </main>
 
 <footer><div class="wrap">
   <div class="row">
-    <span data-zh="ErraSynth 0.4.0 · 研制中 · 6af499a">ErraSynth 0.4.0 · in development · 6af499a</span>
+    <span data-zh="ErraSynth 0.4.0 · 内测中 · b33fad9">ErraSynth 0.4.0 · closed beta · b33fad9</span>
+    <a href="#beta" data-zh="内测">Beta</a>
     <a href="#status" data-zh="状态">Status</a>
     <a href="#licence" data-zh="许可证">Licence</a>
   </div>
@@ -499,6 +577,39 @@ footer a:hover{color:var(--ink)}
         return;
       }
       t = t.parentNode;
+    }
+  });
+})();
+
+/* Copy the group number -- same 20 lines as the landing page, so the two
+   pages cannot behave differently. The number is selectable on its own, so a
+   blocked clipboard degrades to selecting the digits. */
+(function () {
+  var btn = document.querySelector('.qq [data-copy]');
+  if (!btn) return;
+  var numEl = document.querySelector('.qq .num');
+  var ok = document.querySelector('.qq .copied');
+
+  function flash() {
+    if (!ok) return;
+    ok.classList.add('on');
+    setTimeout(function () { ok.classList.remove('on'); }, 1600);
+  }
+  function selectNumber() {
+    if (!numEl || !window.getSelection || !document.createRange) return;
+    var r = document.createRange();
+    r.selectNodeContents(numEl);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
+  btn.addEventListener('click', function () {
+    var text = btn.getAttribute('data-copy') || '';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(flash, selectNumber);
+    } else {
+      selectNumber();
     }
   });
 })();

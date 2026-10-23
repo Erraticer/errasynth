@@ -3,10 +3,17 @@
 
   "product": "ErraSynth",
   "version": "0.4.0",
-  "platforms": "Windows 10 / 11 (64-bit)",
-  "platforms_unavailable": "macOS and Linux",
+  "platforms": "Windows 10 / 11 · macOS (Intel / Apple Silicon)",
+  "platforms_unavailable": "Linux",
   "formats": ["Standalone", "VST3", "VST2"],
+  "formats_macos": ["Standalone", "VST3", "AU"],
   "licence": "GPLv3",
+
+  "beta": {
+    "_comment": "内测渠道。包不发在网站上，发在这个群里 —— 所以 channel/group 是页面 CTA 的唯一来源。build.py 会挡住非数字群号，也会挡住 macOS 格式里出现 VST2（README：Apple 端走 VST3 + AU，同时也把 Steinberg 的头文件挡在包外）。",
+    "channel": "QQ",
+    "group": "1098376974"
+  },
 
   "controls": {
     "_comment": "runtime/engine_params 是运行期真值（=_acceptance.py 的 WANT_*）。engine_base 是引擎本体基数，另有 module_slots 个用户模块槽与 extra_controls 个零散控制；三者相加才是真值。把零散控制折进 base 会让「引擎自己多了一堆参数」和「多了一个功能自己的控制」看起来一样，所以分开记。",
