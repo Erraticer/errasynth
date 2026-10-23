@@ -66,23 +66,30 @@ python site/deploy.py --root release   # 根页 = 落地页（index.html）
 
 ### 方式 A：控制台拖拽（不需要 Node、不需要 token）
 
-⚠️ **入口在 2026 年改过名**：左栏已经**没有**「Workers & Pages」这一项了，它搬到了
-**Build → Compute** 下面。文档站上还写着旧名字，照旧名字找会找不到。
+⚠️ **后台在 2026 年改过两次**，网上教程和官方文档都落后：
+
+| 你以为的 | 实际是什么 |
+|---|---|
+| 左栏有「Workers & Pages」 | **没有**，搬到 **Build → Compute** 下面 |
+| Pages 是顶级入口 | 现在只有「Make something new」页**最底下**那行小字：`Need to use the legacy Pages workflow? Continue to Pages` |
+| 「Upload your static files」看着就像要的 | 那条是 **Workers Static Assets**，地址是 `名字.<子域>.workers.dev`，不是 `pages.dev` |
 
 1. 直达链接跳过左栏：<https://dash.cloudflare.com/?to=/:account/workers-and-pages>
-   （或左栏 **Compute** / 首页 **Create app**，三条路到同一页）
-2. **Create** → 顶部选 **Pages** 标签 → **Get started / Drag and drop your files**
-   （如果它先问你连 Git，找那行更小的「drag and drop」）
-3. 项目名填 `errasynth`（决定子域：`errasynth.pages.dev`）
-4. 拖 **`site/_dist.zip`**（`deploy.py` 自动打的包，733 KB）—— zip 里面
+   （或左栏 **Compute** / 首页 **Create app**）
+2. 点右上角 **Create application** → 进入 **Make something new** 页
+3. 底部点 **Continue to Pages**（⚠️ 不是中间那排 **Upload your static files** —— 那是
+   Workers Static Assets，能传，但地址会变成 `errasynth.<你的子域>.workers.dev`，
+   `og:image` 里写死的 `errasynth.pages.dev` 就对不上，得重打包再传一次）
+4. 项目名填 `errasynth`（决定子域：`errasynth.pages.dev`）
+5. 拖 **`site/_dist.zip`**（`deploy.py` 自动打的包，733 KB）—— zip 里面
    `index.html` 就在根，不会踩到路径坑
-5. Deploy → `https://errasynth.pages.dev`
+6. Deploy → `https://errasynth.pages.dev`
 
 拖文件夹那条路也能走，但要拖 **`_dist/` 里的东西**（`index.html`、`assets/`、`_headers`、
 `robots.txt`），⚠️ 不能拖 `_dist` 文件夹本身 —— 否则根路径会变成 `/_dist/`，`/` 打不开。
 用 zip 就没有这个歧义。
 
-以后每次更新重复 1–5（同一个项目，选 **Create new deployment**）。
+以后每次更新重复 1、4、5、6（同一个项目，选 **Create new deployment**）。
 
 ### 方式 B：命令行（可脚本化，适合以后接进发版流程）
 
