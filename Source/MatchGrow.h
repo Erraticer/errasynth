@@ -898,12 +898,36 @@ namespace osgrow
     {
         const int D = (int) table.size();
 
+        //  The waveform gene, if the genome has one.
+        //
+        //  It is in the table like every other gene - the caller's write path
+        //  skips it and its render rebuilds the table instead - but it is not
+        //  *searched*. Measured (docs 18.15): running the same 300-point
+        //  Kronecker box with fold as a twenty-sixth gene gave 4.3369 dB against
+        //  the 3.9601 the twenty-five-gene search reached on the same build,
+        //  one after the other. The box's first twenty-five coordinates are
+        //  identical in both runs (Kronecker is per-dimension), so nothing was
+        //  lost to a thinner grid: the extra coordinate changed each point's
+        //  score, which changed the top K, which changed where descent started.
+        //  A fold cannot open a new valley - it only reshapes the harmonics of
+        //  the wave the oscillator is already reading - so it has no business
+        //  steering the walk. It gets polished at the end instead.
+        int foldDim = -1;
+
+        for (int i = 0; i < D; ++i)
+            if (table[(size_t) i].control.empty())
+                foldDim = i;
+
+        //  Twelve points across one fold period, on top of everything else.
+        const int foldPoints = foldDim >= 0 ? 12 : 0;
+
         Tree tree;
         tree.seedVec = seedVec;
 
         const int total = 1 + set.box + (set.starts > 1 ? (set.starts - 1) * 3 * D * 2 : 0)
                         + 3 * D * 2 + 1 + 2 * D
-                        + set.strands * set.nodes + 3 * set.refineGenes * 2;
+                        + set.strands * set.nodes + 3 * set.refineGenes * 2
+                        + foldPoints;
 
         struct Judge
         {
@@ -980,6 +1004,14 @@ namespace osgrow
                                     : detail::halton (i + 1, detail::primes()[(size_t) (d % (int) detail::primes().size())]))
                               * 2.0f - 1.0f;
 
+            //  The waveform gene stays at its bottom while the box is being
+            //  filled, so these are the twenty-five-gene points with a column of
+            //  zeros beside them. Left at the Kronecker value instead, this loop
+            //  reproduces the 26-gene run exactly - the 4.3369 above - which is
+            //  the experiment this line exists to not repeat.
+            if (foldDim >= 0)
+                v[(size_t) foldDim] = -1.0f;
+
             box.emplace_back (judge.eval (v), v);
             tree.boxScores.push_back (box.back().first);
         }
@@ -1026,9 +1058,12 @@ namespace osgrow
             return std::pair<std::vector<float>, float> { bv, bd };
         };
 
-        std::vector<int> all ((size_t) D);
+        std::vector<int> all;
+        all.reserve ((size_t) D);
+
         for (int i = 0; i < D; ++i)
-            all[(size_t) i] = i;
+            if (i != foldDim)
+                all.push_back (i);
 
         if (! judge.stopped)
         {
@@ -1080,6 +1115,15 @@ namespace osgrow
         std::vector<std::array<float, 2>> probeSpread ((size_t) D);
 
         for (int i = 0; i < D; ++i)
+        {
+            //  Not probed: a probe is one step along one axis, and the waveform
+            //  axis is not searched. Leaving it unprobed also means its gain
+            //  stays zero, so it cannot be named as a strand or picked for the
+            //  refine pass - which is the whole point of keeping it out of the
+            //  walk.
+            if (i == foldDim)
+                continue;
+
             for (int s = 0; s < 2; ++s)
             {
                 const float sign = s == 0 ? 1.0f : -1.0f;
@@ -1091,6 +1135,7 @@ namespace osgrow
                 probeDb[(size_t) i][(size_t) s] = dm;
                 probeSpread[(size_t) i][(size_t) s] = distance (rootFeat, judge.last);
             }
+        }
 
         //  Gain: decibels of new sound per decibel of match given up. The 0.3 is
         //  a soft floor so a gene that costs nothing divides by something.
@@ -1296,6 +1341,9 @@ namespace osgrow
 
             for (int i = 0; i < D; ++i)
             {
+                if (i == foldDim)
+                    continue;
+
                 float mean = 0.0f;
                 for (auto& v : headVecs)
                     mean += v[(size_t) i];
@@ -1318,6 +1366,46 @@ namespace osgrow
             auto r = descend (bestVec, bestDb, refineOrder, { 0.5f, 0.25f, 0.125f });
             bestVec = r.first;
             bestDb = r.second;
+        }
+
+        //  ---- 5. the waveform polish -----------------------------------------
+        //
+        //  Twelve points across one fold period, at the genome the tree settled
+        //  on. This is where the 0.25 dB the axis is worth gets collected, and
+        //  it is deliberately the last thing that happens: every number above is
+        //  a twenty-five-gene number, so this stage can only improve on them,
+        //  never move them.
+        //
+        //  fold 0 is not swept. It is the incumbent - it is the table every
+        //  candidate above was rendered through - so measuring it again would be
+        //  a render spent to learn zero.
+        if (foldDim >= 0 && ! judge.stopped)
+        {
+            std::vector<float> foldBestVec = bestVec;
+            float foldBestDb = bestDb;
+
+            for (int k = 1; k <= foldPoints; ++k)
+            {
+                if (judge.stopped)
+                    break;
+
+                std::vector<float> v = bestVec;
+                v[(size_t) foldDim] = ((float) k / (float) foldPoints) * 2.0f - 1.0f;
+
+                const float d = judge.eval (v);
+
+                if (d < foldBestDb - set.tolerance)
+                {
+                    foldBestDb = d;
+                    foldBestVec = v;
+                }
+            }
+
+            if (foldBestDb < bestDb)
+            {
+                bestDb = foldBestDb;
+                bestVec = foldBestVec;
+            }
         }
 
         tree.bestVec = bestVec;
