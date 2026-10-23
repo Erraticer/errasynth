@@ -131,13 +131,41 @@ npx wrangler@latest pages deploy site/_dist --project-name errasynth   # 3. 上�
 
 ---
 
-## 发群之前还剩的三个坑
+## 分享卡（`og:image`）—— 发群前唯一必须补的东西
 
-1. **没有 `og:image`** —— 微信/QQ 里发链接抓出来是白板，内测邀请基本都在微信和 QQ 里传，
-   这张 1200×630 的图比什么都值。**这是发群前唯一值得先补的东西。**
-2. **`robots.txt` 现在是 `Disallow: /`** —— 内测阶段故意不让搜索引擎收录。
+微信 / QQ / X / Discord 抓链接时要一张 **1200×630** 的图，没有就渲染成白板。
+内测邀请几乎全在群里传，所以这张图就是广告本身。
+
+它不是画出来的，是从 `site/og.template.html` 截图来的 —— 配色、字体、阴影和两个页面同一套：
+
+```bash
+python site/build.py
+chrome --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
+       --window-size=1200,630 --screenshot=site/assets/og.png \
+       file:///<repo>/site/og.html
+```
+
+新标签页自己会带一张白边，所以 `--force-device-scale-factor=1` 和 `--hide-scrollbars` 都要给，
+否则出来的不是正好 1200×630。
+
+三条硬要求，都已在脚本里挡住：
+
+| 要求 | 为什么 | 谁在挡 |
+|---|---|---|
+| **绝对 URL** | 微信/QQ 不解析相对路径，写 `/assets/og.png` 就是白卡 | `build.py` 校验 `site_url` 必须是 https 裸域 |
+| **正好 1200×630** | 平台按 1.91:1 裁，尺寸不对会被切 | `deploy.py` 读 PNG 头核对 |
+| 图真的存在 | 404 的分享卡比没有更糟，它占着位置但空着 | `deploy.py` 从 `og:image` 反推路径来复制 |
+
+改 `facts.json` 的 `site_url` 一处，两个页面的 `og:url` / `og:image` 同时跟着变。
+
+⚠️ **抓取缓存**：微信对抓过的链接会缓存卡片，改完图重新发同一个 URL 可能还是旧的。
+要么等几小时，要么在群里发带查询串的链接（`.../?v=2`）让抓取器当成新链接。
+
+## 发群之前还剩的两件事
+
+1. **`robots.txt` 现在是 `Disallow: /`** —— 内测阶段故意不让搜索引擎收录。
    `deploy.py --root release` 会自动改成 `Allow: /`，不用手改。
-3. **群内分包 = 分发二进制** —— GPLv3 §6 要求随包给出对应源码或书面报价。
+2. **群内分包 = 分发二进制** —— GPLv3 §6 要求随包给出对应源码或书面报价。
    站点本身不放二进制，所以站点不触发这一条；**群里发安装包触发**。
 
 ---

@@ -160,6 +160,14 @@ def build(check_only):
         problems.append(
             "formats_macos lists VST2; the macOS build does not produce one "
             "(see README -- VST3 + AU only)")
+    # The share card needs an ABSOLUTE url.  WeChat and QQ do not resolve a
+    # relative og:image -- get this wrong and the link renders as a blank
+    # rectangle in exactly the place the beta spreads.
+    site_url = str(facts.get("site_url", "")).rstrip("/")
+    if not re.match(r"^https://[a-z0-9.-]+\.[a-z]{2,}$", site_url):
+        problems.append(
+            f"site_url={site_url!r} is not a bare https origin "
+            f"(expected something like https://errasynth.pages.dev)")
     if problems:
         for p in problems:
             print("FAIL: " + p, file=sys.stderr)
@@ -188,6 +196,7 @@ def build(check_only):
 
     vals = {
         "PRODUCT": facts["product"],
+        "SITE_URL": site_url,
         "VERSION": facts["version"],
         "COMMIT": commit,
         "BUILD_DATE": date.today().isoformat(),

@@ -44,6 +44,10 @@ ROOTS = {
 }
 
 REF_RE = re.compile(r'(?:src|href)="([^"#][^"]*)"')
+# og:image is an absolute URL (it has to be -- see facts.json), so it is not
+# picked up by REF_RE.  It still has to be uploaded, or every share in WeChat
+# and QQ shows a blank card.
+OG_RE = re.compile(r'property="og:image"\s+content="([^"]+)"')
 
 
 def fail(msg):
@@ -117,10 +121,24 @@ def stage(root):
          encoding="utf-8", newline="\n").write(html)
 
     # --- 3. assets, referenced ones only ------------------------------------
+    refs = set(REF_RE.findall(html))
+    refs = {r for r in refs if not re.match(r"^[a-z]+://", r)}
+
+    # og:image points at an absolute URL; take the path part and ship the file
+    # it names.  A share card that 404s is worse than no card at all, because
+    # it still occupies the space -- just with nothing in it.
+    og = OG_RE.search(html)
+    og_rel = None
+    if og:
+        url = og.group(1)
+        m = re.match(r"^https://[^/]+(/.*)$", url)
+        if not m:
+            return fail(f"og:image is not an absolute https url: {url!r}")
+        og_rel = m.group(1).lstrip("/")
+        refs.add(og_rel)
+
     copied = []
-    for ref in sorted(set(REF_RE.findall(html))):
-        if re.match(r"^[a-z]+://", ref):
-            continue
+    for ref in sorted(refs):
         path = os.path.join(SITE, ref.replace("/", os.sep))
         if not os.path.isfile(path):
             return fail(f"references a file that does not exist: {ref}")
@@ -128,6 +146,21 @@ def stage(root):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy2(path, dst)
         copied.append(ref)
+
+    # The share card is the one asset whose *dimensions* matter as much as its
+    # bytes: platforms crop to 1.91:1, so a card rendered at the wrong size
+    # gets chopped.  Reading the PNG header keeps this dependency-free.
+    if og_rel:
+        og_path = os.path.join(DIST, og_rel.replace("/", os.sep))
+        head = open(og_path, "rb").read(24)
+        if head[:8] != b"\x89PNG\r\n\x1a\n":
+            return fail(f"og:image is not a PNG: {og_rel}")
+        w = int.from_bytes(head[16:20], "big")
+        h = int.from_bytes(head[20:24], "big")
+        if (w, h) != (1200, 630):
+            return fail(
+                f"og:image is {w}x{h}, expected 1200x630 -- re-render it with "
+                f"`chrome --headless --window-size=1200,630 --screenshot`")
 
     # --- 6. host config ------------------------------------------------------
     # Cloudflare Pages reads these; other hosts ignore them harmlessly.

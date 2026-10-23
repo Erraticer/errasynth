@@ -50,6 +50,21 @@
 <link rel="icon" type="image/png" sizes="32x32" href="assets/icon-32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="assets/icon-16.png">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<!-- ---- share card ----------------------------------------------------
+     Frozen in Chinese for the same reason as the beta page: the crawler reads
+     one string, and that string is read by people in QQ and WeChat.  Once the
+     release makes this page the root, the numbers below are the ones worth
+     leading with. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="{{PRODUCT}}">
+<meta property="og:title" content="{{PRODUCT}} — AI 能演奏的合成器">
+<meta property="og:description" content="免费开源（{{LICENCE}}）的合成器，{{CONTROLS}} 个控制项全在本地 socket 上，脚本和 agent 都能直接演奏它。">
+<meta property="og:url" content="{{SITE_URL}}/">
+<meta property="og:image" content="{{SITE_URL}}/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{{PRODUCT}} 分享卡：AI 能演奏的合成器">
+<meta name="twitter:card" content="summary_large_image">
 <style>
 :root{
   /* ---- surface ladder --------------------------------------------------

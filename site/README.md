@@ -92,12 +92,16 @@ python site/build.py --check    # 只校验不落盘
 | `index.template.html` | **改这个**（发布后那一页）。同上 |
 | `index.html` | **生成物，不要手改** —— 每次构建覆盖 |
 | `_dark.template.html` | 上一版的深色平皮肤稿，**保留但不构建** |
+| `og.template.html` | 分享卡（1200×630）。**不给人看，是截成 `assets/og.png` 用的** |
 | `facts.json` | 站点上出现的每个数字。语义层（哪些数是什么口径）写在这 |
 | `build.py` | 渲染 + 校验。**加一个不带 `_` 前缀的模板就会被自动构建，不用改脚本** |
+| `deploy.py` | 把 `site/` 整理成可上传的 `_dist/`（选根页、只带被引用的图、写 `_headers`）。见 `DEPLOY.md` |
+| `DEPLOY.md` | 怎么发出去：托管 / 域名 / 备案 / 成本 / 分享卡 |
 | `assets/shot-*.png` | 被两页共用的真机截图（`shot-osc` / `shot-ai` / `shot-fx` / `shot-rec`） |
 | `assets/logo.png` | 页头 / 页脚的猫头，从 `ErraSynth_alpha.png` 裁到墨迹（977×518，1.89:1） |
 | `assets/icon.png` | 方形 favicon 512×512，与 `resources/branding/ErraSynth.png` 同源 |
 | `assets/icon-16/32/48.png`、`apple-touch-icon.png` | 各尺寸 favicon 与 iOS 桌面图标 |
+| `assets/og.png` | 分享卡 1200×630，由 `og.template.html` 截图而来（微信/QQ 抓链接时显示） |
 | `assets/editor-osc.png`、`editor-sample.png` | ⚠️ **对线上两页已无引用** —— 10-07 那版 UI 的深色抓图（没有 ROLL/MATCH/PRESETS）。只有 `_dark.template.html` 还在用，可以删，git 里有历史 |
 | `assets/shot-osc-flat.png` | ⚠️ **孤儿** —— 给旧版双皮肤 A/B 对照用的，10-23 改版后没有页面引用 |
 | `assets/icon-48.png` | 只在重生 `.ico` 的流程里用，页面不引用（保留与否随意） |

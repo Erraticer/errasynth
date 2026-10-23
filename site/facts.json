@@ -9,6 +9,9 @@
   "formats_macos": ["Standalone", "VST3", "AU"],
   "licence": "GPLv3",
 
+  "site_url": "https://errasynth.pages.dev",
+  "_site_url_comment": "站点对外的绝对地址。og:image / og:url 必须是绝对 URL —— 微信和 QQ 不解析相对路径，填错就是一张白卡。部署到别处或买了域名之后，改这一行，两页的分享卡同时跟着变。",
+
   "beta": {
     "_comment": "内测渠道。包不发在网站上，发在这个群里 —— 所以 channel/group 是页面 CTA 的唯一来源。build.py 会挡住非数字群号，也会挡住 macOS 格式里出现 VST2（README：Apple 端走 VST3 + AU，同时也把 Steinberg 的头文件挡在包外）。",
     "channel": "QQ",
