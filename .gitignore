@@ -114,3 +114,9 @@ faust/node_modules/
 # `*.lib` rule above already covers it.  Drop wasmtime.lib into
 # third_party/wasmtime/lib/ from the wasmtime release this tree was built
 # against before configuring.
+
+# ---- site staging ----
+# `site/deploy.py` writes site/_dist/ -- the directory that actually gets
+# uploaded.  It is derived (build.py renders it), so it is not committed; the
+# source of every byte in it is site/*.template.html plus site/assets/.
+site/_dist/
