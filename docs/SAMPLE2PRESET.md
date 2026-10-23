@@ -1598,3 +1598,89 @@ dB：一个**两边都静音**的带能报出 80 dB 以上的"差距"，然后�
 - **种子可存可分享**：一棵树现在只活在这次会话里，关掉就没了；
 - **悬停试听**：Synplant 拖过去就响，这里要点一下（一次点击 = 一次渲染 + 一次
   band 重测，0.15 s）。
+
+## 17 把采样从"来源"降成"目标"（2026-10-23）
+
+### 17.1 先认一句写错的话
+
+16 节里说过"preset 只存表名，表名解析不到就退化成 sine"。**这句是错的**，而
+且错得不小 —— 它是从 `.fxp` 导出器那一段注释（
+`PluginProcessor.cpp:2531`，Serum 格式只存路径）推及全部的，没有去读
+`FileSource::stateToJson`。
+
+读了才知道：
+
+```cpp
+// file_source.cpp:262
+int save_samples = max_position + 2 * window_size_ + kExtraSaveSamples;
+vital::utils::floatToPcmData (pcm_data.get(), getDataBuffer(), num_samples);
+data["audio_file"] = encoded.toStdString();      // base64 的 PCM
+```
+
+**切表用的那一段音频是 base64 进 preset 的**，整条 creator 组件链也是
+（`load_save.cpp:122` 把每个 creator 的 `stateToJson()` 写进
+`settings["wavetables"]`）。
+
+实测（`_ws/scratch/verify_preset_portable.py`，采样 `saw220.wav`）：
+
+| 步 | 事实 |
+|---|---|
+| P1 | BUILD 出 257 帧，导出 `port.vital` **303 412 B**，其中 `audio_file` 占 137 924 个字符（≈103 KB 的 int16 PCM） |
+| P3 | 把源 wav **改名移走**，preset 里记的那条路径已经不存在 |
+| P4 | 新实例按绝对路径载入，渲染同一个音 |
+| P5 | 八个带 **逐个 0.00 dB**，谐波剖面 0.0/−6.6/−10.5/−12.3… 逐项相同 |
+
+所以 `.vital` / `.errasynth` 本来就是自包含的，A 不需要"落盘"。真正不自包含的
+只有 `.fxp`，那也不是 bug 而是格式限制，现在 SAVE 会说出来：
+`a .fxp names its table, it does not carry it`，`match.json` 里多一个
+`table_carried` 字段。
+
+### 17.2 同一个搜索，换一个振荡器
+
+`installPredefinedTable(slot)` 把引擎自己的波形（`initPredefinedWaves()`：
+`PredefinedWaveFrames` 的形状，每个一组 keyframe）放进 slot 0。两条路的差别只
+在这一件事：
+
+| 源 | slot 0 里是什么 | 每个节点是什么 |
+|---|---|---|
+| `sample` | 采样按周期切出的 257 帧 | 这个采样的第 N 种弹法 |
+| `shapes` | 引擎自己的波形 | 一个对着采样长出来的合成 patch，**不带采样** |
+
+搜索本体、13 个基因、目标特征、218 次渲染，两者完全一样。
+
+### 17.3 数字（`saw220.wav`，同一台机器）
+
+| 源 | seed | root | **best** | renders | 用时 |
+|---|---|---|---|---|---|
+| sample | 13.42 | 2.00 | **1.96 dB** | 218 | 9.0 s |
+| shapes | 19.27 | 3.64 | **3.55 dB** | 218 | 8.9 s |
+
+结论比预想的好：**合成波形能到 3.55 dB**，而上一轮采样版在另一颗种子上的成绩是
+3.34–3.45 dB —— 同一量级。也就是说"拿引擎自己的波形对着采样长"这件事是成立
+的，采样确实可以从来源降成目标。
+
+两处要一起看，不然这数字会被读得比它实际好：
+
+1. **shapes 的种子更差**（19.27 vs 13.42）。BUILD 留下的控制值是照着采样表调
+   的，换到形状表上自然远；它仍然收敛到 3.55，说明搜索在起作用，不是种子运气。
+2. **shapes 的树很平**：四枝节点几乎都在 3.6 上下（`CUTOFF 3.84→7.19` 是唯一
+   真正爬升的一条）。只有 8 个内置形状 + 13 个基因时，landscape 太平，方向感
+   弱。这正是下一步要补的东西 —— Synplant 的基因里有"造波形"的那几个。
+
+### 17.4 顺带发现的两个问题
+
+- **`match grow=1` 会卡死**，而 `ERRA_SYNTH_MATCH_GROW=1` 不会。用装机版
+  （f6b10ac，改动前）复现了同样的卡死，所以不是这次引入的：走端口时
+  `onMessageThread` 进 `startGrow()` 之后请求永远不回，进程 CPU 掉到 0。
+  现在的测量都走 env 钩子（`grow_env.py`），端口那条路待查。
+- 页面上的 `SEED` 在 shapes 分支意味着"你现在的控制值，装在合成振荡器上"，
+  不再是"你现在听到的声音"。这句话得写在界面上，不然两个 SEED 会被当成一个。
+
+### 17.5 还剩的
+
+- **波形侧基因**：`WaveWarpModifier` / `WaveFoldModifier` /
+  `FrequencyFilterModifier` 的 keyframe 值都是数字，可以进基因组；难点是每个
+  候选都要 `creator->render()` 一次 257 帧，代价未测 —— 先测，再决定进不进
+  搜索主循环。
+- **unison / 第二振荡器**：现在 13 个基因全在单振荡器上，合成本身的多层还没用。
+- **界面**：`shapes` 现在只有 env/端口能选，按钮要等基因补齐再上。

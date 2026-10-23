@@ -216,6 +216,19 @@ public:
                            const juce::File& dumpTo,
                            juce::AudioBuffer<float>& out);
 
+    //  Put the engine's own wave shapes into a wavetable slot, replacing whatever
+    //  the slot held (a sample cut from a wav, usually).
+    //
+    //  This is the difference between the two things MATCH can do. With the
+    //  sample's frames in slot 0 every candidate is a way of playing the
+    //  recording; with these frames in slot 0 a candidate is a synth patch whose
+    //  oscillator is the engine's, and the recording is only a target to measure
+    //  against. The second is what Synplant's Genopatch produces, and the reason
+    //  a grown node can be carried into another project without its wav.
+    //
+    //  False means nothing was changed: `error` then says why.
+    bool installPredefinedTable (int slot, juce::String& error);
+
     // Empty until something has actually happened. It used to start at "Init",
     // which is the very word the preset field falls back to when the engine has
     // no name - so a fresh launch already said it twice, in two places, before

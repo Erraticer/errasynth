@@ -3018,6 +3018,42 @@ namespace
 //  The render, separated from the numbers taken off it. See the declaration for
 //  why there are two callers; the split is mechanical and was checked by
 //  comparing the `analyze` reply before and after byte for byte.
+bool ErraSynthAudioProcessor::installPredefinedTable (int slot, juce::String& error)
+{
+    if (vital == nullptr || ! vitalInitialised)
+    {
+        error = "engine not ready";
+        return false;
+    }
+
+    auto* creator = vital->getWavetableCreator (slot);
+
+    if (creator == nullptr)
+    {
+        error = "no wavetable slot " + juce::String (slot);
+        return false;
+    }
+
+    //  The audio thread may be reading slot 0's frames while this replaces them.
+    //  Suspended around the swap, and released again - the engine's own hand-over
+    //  waits for the audio thread to let go of the old table, so holding the
+    //  callback lock across it would be the deadlock a preset load avoids by
+    //  going through pauseProcessing.
+    const bool wasSuspended = isSuspended();
+    suspendProcessing (true);
+
+    //  initPredefinedWaves() clears the group, puts one WaveSource keyframe per
+    //  built-in shape into it and renders - so the slot ends up holding the
+    //  engine's own shapes, not anything that came from a file.
+    creator->initPredefinedWaves();
+    creator->setName ("ErraSynth Shapes");
+
+    if (! wasSuspended)
+        suspendProcessing (false);
+
+    return true;
+}
+
 bool ErraSynthAudioProcessor::renderLoadedNote (double seconds, int note, float velocity,
                                                 const juce::File& dumpTo,
                                                 juce::AudioBuffer<float>& out)

@@ -147,6 +147,14 @@ namespace osui
             //  the screenshot has to wait for the last node.
             if (std::getenv ("ERRA_SYNTH_MATCH_GROW") != nullptr)
                 autoGrow_ = true;
+
+            //  ERRA_SYNTH_MATCH_GROW_SOURCE=shapes grows that tree against the
+            //  engine's own wave shapes instead of against the recording. Same
+            //  footing as the three above: one variable, no state that survives
+            //  a launch, so a comparison run differs from its control in exactly
+            //  the thing being compared.
+            if (const char* growSource = std::getenv ("ERRA_SYNTH_MATCH_GROW_SOURCE"))
+                growFromShapes_ = juce::String (growSource).equalsIgnoreCase ("shapes");
         }
 
         // ---- the editor's timer ---------------------------------------------
@@ -240,6 +248,18 @@ namespace osui
             repaint (readoutR_);
         }
 
+        //  Which oscillator the next GROW starts from. Set from the control port
+        //  while the two branches are being compared; the button that flips it by
+        //  hand arrives with the genome that makes the shapes branch worth the
+        //  name (see docs/SAMPLE2PRESET.md 17).
+        void setGrowSource (bool fromShapes)
+        {
+            growFromShapes_ = fromShapes;
+            repaint (growR_);
+        }
+
+        bool growSourceIsShapes() const { return growFromShapes_; }
+
         //  One button, two destinations, and the label is the only place the
         //  difference is said. L1 has a period and gets cut into a wavetable;
         //  L0 has none and gets played as a sample. Before this, both said
@@ -295,6 +315,7 @@ namespace osui
             b["growState"] = growState_ == GrowState::running ? "running"
                            : growState_ == GrowState::done    ? "done"
                            : growState_ == GrowState::failed  ? "failed" : "idle";
+            b["growSource"]  = growFromShapes_ ? "shapes" : "sample";
             b["growDone"]    = growDone_;
             b["growTotal"]   = growTotal_;
             b["growRenders"] = growRenders_;
@@ -975,8 +996,10 @@ namespace osui
             }
 
             //  A recording with no period was loaded as a sample: there is no
-            //  table, so there is no frame axis for a strand to run along.
-            if (! branchIsTable_)
+            //  table, so there is no frame axis for a strand to run along. The
+            //  shapes branch is the exception - it brings its own table, so it
+            //  needs a target to measure against and nothing else.
+            if (! branchIsTable_ && ! growFromShapes_)
             {
                 refuse ("no table to grow from - this recording plays as a sample");
                 return;
@@ -998,6 +1021,28 @@ namespace osui
             {
                 refuse ("the recording is shorter than two seconds - too short to grow against");
                 return;
+            }
+
+            //  The shapes branch: replace slot 0's frames with the engine's own
+            //  wave shapes before anything is rendered. Done here rather than in
+            //  the worker because a table swap belongs on the message thread -
+            //  the same rule a preset load follows - and because a swap inside
+            //  the render loop would be a swap the audio thread could see half
+            //  finished.
+            //
+            //  It also moves what SEED means, on purpose: the seed vector is the
+            //  control values that are loaded now, unchanged, so seedDb becomes
+            //  "your settings, on a synth oscillator" - the number the strands
+            //  have to beat for the tree to be worth anything.
+            if (growFromShapes_)
+            {
+                juce::String why;
+
+                if (! proc_.installPredefinedTable (0, why))
+                {
+                    refuse ("could not put the engine's shapes in slot 0: " + why);
+                    return;
+                }
             }
 
             //  The depth gene is a modulation slot's amount, so the slot has to
@@ -1521,6 +1566,19 @@ namespace osui
             ex["frames"]   = frames_;
             ex["saved"]    = true;
             ex["wav_kept"] = haveWav;
+
+            //  One of the three formats cannot carry the table. A .vital and an
+            //  .errasynth both store the creator's state, and for a table cut
+            //  from audio that state includes the PCM (FileSource::stateToJson
+            //  base64s it) - measured, not assumed: a build whose source wav was
+            //  renamed away still reloads to the same eight bands, 0.00 dB apart.
+            //  A .fxp is Serum 1's format and keeps a wavetable *name*
+            //  (FxpExporter.h), so it always lands on the other machine as a
+            //  missing table. Saying that in the reply is cheaper than the bug
+            //  report it prevents.
+            const bool tableTravels = ! file.hasFileExtension ("fxp");
+            ex["table_carried"] = tableTravels;
+
             doc["export"]  = ex;
 
             jsonOut.replaceWithText (juce::String (doc.dump (2)));
@@ -1528,6 +1586,10 @@ namespace osui
             status_ = haveWav
                 ? "saved " + file.getFileName() + " + .wav + .match.json"
                 : "saved " + file.getFileName() + " - no wav, press BUILD again";
+
+            if (! tableTravels)
+                status_ += "  ·  a .fxp names its table, it does not carry it";
+
             repaint (footR_);
         }
 
@@ -1858,6 +1920,14 @@ namespace osui
 
         juce::String branch_ { "AWAITING ANALYSIS" };
         bool branchIsTable_ = false;
+
+        //  Where a candidate's oscillator comes from.
+        //
+        //  false: the sample cut into slot 0's frames - every node is a way of
+        //  playing the recording. true: the engine's own wave shapes in slot 0 -
+        //  the recording is only the target, and what comes out is a synth patch
+        //  that does not need its wav to be carried along.
+        bool growFromShapes_ = false;
 
         juce::String patchName_;
         juce::String status_;

@@ -126,6 +126,27 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
     //  "growing" and could not tell that apart from a search that never
     //  finished. The wait is capped because the caller's own timeout is longer
     //  than the longest tree this has ever grown.
+    //
+    //  `source` picks the oscillator every candidate is built on: "sample" (the
+    //  default) grows inside the table cut from the recording, "shapes" puts the
+    //  engine's own wave shapes in slot 0 first and grows against the recording
+    //  instead. The two are the same search over the same thirteen genes, so the
+    //  pair of bestDb numbers is the only honest way to say what the sample is
+    //  buying.
+    if (request.count ("source"))
+    {
+        const std::string which = request.value ("source", std::string());
+        const bool fromShapes = which == "shapes" || which == "synth";
+
+        if (which != "sample" && ! fromShapes)
+            return fail ("source must be \"sample\" or \"shapes\"");
+
+        if (! onMessageThread ([&] { page->setGrowSource (fromShapes); }))
+            return fail ("the editor did not answer in time");
+
+        payload["source"] = fromShapes ? "shapes" : "sample";
+    }
+
     if (request.value ("grow", false))
     {
         if (! onMessageThread ([&] { page->startGrow(); }))
