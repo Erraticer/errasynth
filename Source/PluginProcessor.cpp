@@ -1967,6 +1967,18 @@ static juce::String wavetableSummary (const nlohmann::json& settings)
     return slots.joinIntoString (", ");
 }
 
+// Where the Serum 2 pack keeps its noise samples. Not under a `Noises` folder at
+// the pack root - they sit in Samples/Factory Non-Tonal/Noises, as .flac. A
+// trimmed-down pack may not carry the non-tonal folder, so Samples/ is the
+// fallback: the basename index still finds whatever is actually there.
+static juce::File serum2NoiseRoot (const juce::File& s2root)
+{
+    const juce::File noises = s2root.getChildFile ("Samples")
+                                    .getChildFile ("Factory Non-Tonal")
+                                    .getChildFile ("Noises");
+    return noises.isDirectory() ? noises : s2root.getChildFile ("Samples");
+}
+
 // Serum 1 .fxp: VST2 preset with a zlib parameter block.
 bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
 {
@@ -1979,9 +1991,23 @@ bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
         return failImport ("not a readable .fxp");
 
     const juce::File& root = serumPresetsDir();
+    // The reverse of the fallback the Serum 2 import gets, and the reason it is
+    // here is the same one: a preset's reference is a path as the *authoring*
+    // machine saw it, and that machine's library layout is not necessarily ours.
+    // A Serum 1 pack authored after Serum 2 shipped can name its tables the way
+    // the Serum 2 library stores them ("/FM/Dinosaurs.wav" for a file that sits
+    // in "S2 Tables/Digital/"), and then nothing below Serum Presets/Tables
+    // matches even though the file is on this disk. Measured over this machine's
+    // 8657 Serum 1 refs: 15 of them, across 13 presets of one pack, resolve only
+    // out of the Serum 2 Tables tree - and each name is unique there, so the
+    // basename rung cannot land on the wrong table. The noise root comes along
+    // for symmetry; today it rescues nothing.
+    const juce::File& s2root = serum2PresetsDir();
     std::vector<std::string> missing, dropped;
     auto state = fxp2vital::convert (sp, root.getChildFile ("Tables"),
-                                     root.getChildFile ("Noises"), &dropped, &missing);
+                                     root.getChildFile ("Noises"), &dropped, &missing,
+                                     s2root.getChildFile ("Tables"),
+                                     serum2NoiseRoot (s2root));
     traceImport ("  tables " + wavetableSummary (state["settings"]));
     lastImportNotes.clear();
     lastImportDropped.clear();
@@ -2057,14 +2083,7 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     const juce::File& s1root = serumPresetsDir();
     fxp2vital::LibraryRoots roots;
     roots.tables = s2root.getChildFile ("Tables");
-    {
-        const juce::File noises = s2root.getChildFile ("Samples")
-                                        .getChildFile ("Factory Non-Tonal")
-                                        .getChildFile ("Noises");
-        // A trimmed-down pack may not carry the non-tonal folder; fall back to
-        // Samples/ so the basename index still finds whatever is there.
-        roots.noises = noises.isDirectory() ? noises : s2root.getChildFile ("Samples");
-    }
+    roots.noises = serum2NoiseRoot (s2root);
     roots.fallbackTables = s1root.getChildFile ("Tables");
     roots.fallbackNoises = s1root.getChildFile ("Noises");
     roots.boundary = s2root;
