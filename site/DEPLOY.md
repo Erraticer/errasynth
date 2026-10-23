@@ -80,16 +80,18 @@ python site/deploy.py --root release   # 根页 = 落地页（index.html）
 3. 底部点 **Continue to Pages**（⚠️ 不是中间那排 **Upload your static files** —— 那是
    Workers Static Assets，能传，但地址会变成 `errasynth.<你的子域>.workers.dev`，
    `og:image` 里写死的 `errasynth.pages.dev` 就对不上，得重打包再传一次）
-4. 项目名填 `errasynth`（决定子域：`errasynth.pages.dev`）
-5. 拖 **`site/_dist.zip`**（`deploy.py` 自动打的包，733 KB）—— zip 里面
+4. **Get started** 页两张卡，选下面那张 **Drag and drop your files** →
+   点它右边的 **Get started**（上面那张 Import an existing Git repository 别点，仓库是私有的）
+5. 项目名填 `errasynth`（决定子域：`errasynth.pages.dev`）
+6. 拖 **`site/_dist.zip`**（`deploy.py` 自动打的包，733 KB）—— zip 里面
    `index.html` 就在根，不会踩到路径坑
-6. Deploy → `https://errasynth.pages.dev`
+7. **Deploy site** → `https://errasynth.pages.dev`
 
 拖文件夹那条路也能走，但要拖 **`_dist/` 里的东西**（`index.html`、`assets/`、`_headers`、
 `robots.txt`），⚠️ 不能拖 `_dist` 文件夹本身 —— 否则根路径会变成 `/_dist/`，`/` 打不开。
 用 zip 就没有这个歧义。
 
-以后每次更新重复 1、4、5、6（同一个项目，选 **Create new deployment**）。
+以后每次更新重复 1、5、6、7（同一个项目，选 **Create new deployment**）。
 
 ### 方式 B：命令行（可脚本化，适合以后接进发版流程）
 
