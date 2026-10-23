@@ -139,6 +139,20 @@ namespace osui
             if (std::getenv ("ERRA_SYNTH_MATCH_BUILD") != nullptr)
                 autoBuild_ = true;
 
+            //  ERRA_SYNTH_MATCH_QUICK=0 turns the drop-to-preset behaviour off.
+            //
+            //  On by default because that IS the feature: drop a wav, and 0.3 s
+            //  later the synth is playing it and it is saved under its own name.
+            //  Off is for the other job this page also does - watching eight
+            //  bands and growing a tree - where an automatic save would write a
+            //  file every time a candidate was tried.
+            if (const char* quick = std::getenv ("ERRA_SYNTH_MATCH_QUICK"))
+            {
+                const juce::String q = juce::String::fromUTF8 (quick).trim().toLowerCase();
+                quickMode_ = ! (q == "0" || q.startsWith ("off") || q.startsWith ("no")
+                                || q.startsWith ("false"));
+            }
+
             //  ERRA_SYNTH_MATCH_GROW=1 presses GROW as soon as BUILD's bands land.
             //
             //  Same footing again: a tree takes half a minute to grow and it is
@@ -371,6 +385,46 @@ namespace osui
                     {
                         target.getParentDirectory().createDirectory();
                         page->writeBundle (target);
+                    }
+                });
+            }
+
+            //  QUICK: a dropped wav is a finished preset, not a measurement.
+            //
+            //  This is the whole point of the page for the everyday case: drop a
+            //  file, and by the time you look back the patch is already saved
+            //  under the recording's own name and is playing. No chooser, no
+            //  second press - the two things that made "load a wav" into a
+            //  three-click procedure on a feature that measures 0.3 s end to end.
+            //
+            //  It is only skipped when ERRA_SYNTH_MATCH_SAVE names a path, so a
+            //  verification run still writes exactly where it asked and cannot
+            //  also land in the user's library. ERRA_SYNTH_MATCH_QUICK=0 turns
+            //  the behaviour off outright for anyone who wants the old
+            //  press-every-button page.
+            if (quickMode_ && std::getenv ("ERRA_SYNTH_MATCH_SAVE") == nullptr && ! autoSaved_)
+            {
+                autoSaved_ = true;
+
+                const juce::String stem = filePath_.isNotEmpty()
+                                            ? juce::File (filePath_).getFileNameWithoutExtension()
+                                            : juce::String ("sample");
+
+                //  A folder of its own, not the preset root: these are made by
+                //  the page in bulk and would otherwise bury a user's own
+                //  patches among hundreds of one-off conversions.
+                const juce::File dir = ErraSynthAudioProcessor::erraSynthPresetsDir()
+                                          .getChildFile ("Match");
+                const juce::File target = dir.getChildFile (stem + ".vital");
+
+                juce::Component::SafePointer<MatchPage> safe (this);
+
+                juce::MessageManager::callAsync ([safe, target, dir]
+                {
+                    if (auto* page = safe.getComponent())
+                    {
+                        dir.createDirectory();
+                        page->writeBundle (target, true);
                     }
                 });
             }
@@ -726,13 +780,17 @@ namespace osui
 
             repaint();
 
-            if (autoBuild_)
+            if (autoBuild_ || quickMode_)
             {
                 autoBuild_ = false;
 
                 //  One turn later, so the readout is on screen before the render
                 //  freezes it: a page that goes still with empty panels reads as
                 //  a hang.
+                //
+                //  force = true: the CONFIRM REPLACE press exists to protect a
+                //  patch the user built by hand, and in quick mode there is no
+                //  hand in it - the file they just dropped is the whole intent.
                 juce::Component::SafePointer<MatchPage> safe (this);
                 juce::MessageManager::callAsync ([safe]
                 {
@@ -822,6 +880,22 @@ namespace osui
             stopTimer();
             refreshBuildButtonText();
 
+            //  The cut frequency and the playing note are ONE number, fixed here.
+            //
+            //  A table frame holds one cycle, so cutting at the detected f0 makes
+            //  the note's fundamental the lowest thing the table can carry. That
+            //  is right for a pitched recording and wrong for a comb-filtered hit
+            //  or a noise burst, where detectPitch reports a spacing rather than
+            //  a pitch: comb measures f0 1574 Hz while everything under 88 Hz is
+            //  the loud part, so the patch came out with -122 dB across B1-B4 -
+            //  58.9 dB worst band, a preset with no bass at all, saved without a
+            //  word of warning.
+            //
+            //  tablePlayF0() is the same answer GROW already used and the same
+            //  number the TABLE card prints, so the cut, the note and what the
+            //  page says cannot drift apart. An edited f0 wins over all of it:
+            //  the user typing a number is the user choosing the cut.
+            playF0_ = f0Edited_ && f0_ > 0.0 ? f0_ : tablePlayF0();
 
             juce::AudioFormatManager fm;
             fm.registerBasicFormats();
@@ -863,8 +937,16 @@ namespace osui
             //  period has to be passed in or a 220 Hz pluck comes out about 10x
             //  too high. An edited F0 wins over the measured period: the user
             //  changing the number is the user saying which pitch to cut at.
-            const double periodSamples = f0Edited_ && f0_ > 0.0 && analysedRate_ > 0.0
-                                       ? analysedRate_ / f0_
+            //
+            //  What is NOT passed in any more is the raw measured period. The
+            //  measured one describes the loudest periodic thing in the file,
+            //  which is the note only when the file has a note; playF0_ above is
+            //  the number this patch is played at, and a window shorter than
+            //  sampleRate / playF0_ cannot carry the fundamental. Deriving the
+            //  window from playF0_ is what makes "cut" and "play" the same
+            //  statement rather than two numbers that happen to agree on plucks.
+            const double periodSamples = (playF0_ > 0.0 && analysedRate_ > 0.0)
+                                       ? analysedRate_ / playF0_
                                        : periodSamples_;
 
             const int loaded = oswt::applyAudioFile (*creator, *reader,
@@ -2056,7 +2138,12 @@ namespace osui
         //  One result, three files. A method rather than inline in the chooser
         //  callback because the env-guarded auto-save calls the same path, and a
         //  second copy of this would be a second thing to keep in step.
-        void writeBundle (const juce::File& file)
+        //
+        //  loadAfter: the file just written becomes the sound the synth is
+        //  making. Without it the page would have saved a preset the engine is
+        //  not playing - which is what "generate a preset" meant before this,
+        //  and why the result had to be found in a browser and loaded by hand.
+        void writeBundle (const juce::File& file, bool loadAfter = false)
         {
             if (! proc_.savePreset (file))
             {
@@ -2124,6 +2211,22 @@ namespace osui
 
             if (! tableTravels)
                 status_ += "  ·  a .fxp names its table, it does not carry it";
+
+            //  Reload through the same path the preset browser uses, so what is
+            //  playing afterwards is the file on disk and not a second copy of
+            //  the state that happens to still be in memory. If the reload
+            //  fails, the page says so instead of claiming a preset it did not
+            //  actually install.
+            if (loadAfter)
+            {
+                if (proc_.importPreset (file))
+                    status_ = "converted " + juce::String (juce::roundToInt (durSec_ * 1000.0))
+                            + " ms of audio  →  \"" + file.getFileNameWithoutExtension()
+                            + "\"  ·  saved and now playing";
+                else
+                    status_ += "  ·  but the synth could not load it back: "
+                             + proc_.lastImportMessage;
+            }
 
             repaint (footR_);
         }
@@ -2443,6 +2546,7 @@ namespace osui
         bool armed_ = false;                 // BUILD is waiting for its second press
         bool autoBuild_ = false;             // ERRA_SYNTH_MATCH_BUILD: press BUILD itself
         bool autoSaved_ = false;             // ERRA_SYNTH_MATCH_SAVE: press SAVE itself
+        bool quickMode_ = true;              // drop-to-preset; ERRA_SYNTH_MATCH_QUICK=0 off
 
         // ---- the GROW tree ---------------------------------------------------
         //  The search behind this is osgrow::grow (MatchGrow.h). What lives here
@@ -2627,13 +2731,23 @@ namespace osui
             }
         }
 
-        //  The note the next GROW will play the table at, in Hz. Mirrors
-        //  startGrow exactly: a recording palette gets tablePlayF0() (the
-        //  band-derived ceiling), and every other plan plays at the analysed
-        //  f0 the way the page always has.
+        //  The note the table will actually be played at, in Hz.
+        //
+        //  Three cases, and they have to match startGrow/buildPreset or the
+        //  number on the card is a promise the patch does not keep:
+        //
+        //  - an edited f0 is what BUILD cuts at and what GROW keeps, so it wins;
+        //  - the `sample` plan keeps whatever table BUILD cut, so its note is
+        //    BUILD's note, which is tablePlayF0();
+        //  - REC and SPLICE cut the table themselves at tablePlayF0();
+        //  - SHAPES installs the engine's six waves, which have no cut at all,
+        //    so it plays at the analysed f0 the way the page always did.
         double previewNoteHz() const
         {
-            if (growSource_ != GrowSource::sample && growTableMode_ != 0)
+            if (f0Edited_ && f0_ > 0.0)
+                return f0_;
+
+            if (growSource_ == GrowSource::sample || growTableMode_ != 0)
                 return tablePlayF0();
 
             return f0_;
@@ -2807,12 +2921,27 @@ namespace osui
         //  frame length (installSampleTable pins window = sampleRate / f), which
         //  is what makes the two numbers impossible to disagree.
         //
-        //  Auto: the lowest of the eight target bands that carries anything
-        //  within 20 dB of the loudest one sets the ceiling, and a detected f0
-        //  that already sits at or below that band's upper edge is kept as-is.
-        //  pluck16: f0 220 Hz inside B2 (193-426) -> 220, unchanged. comb: f0
-        //  1574 Hz while everything under 88 Hz is the loud part -> 40 Hz, which
-        //  is MIDI 27 and playable. spark: noise, f0 899 -> 88 Hz.
+        //  Auto: three rules, in order.
+        //
+        //  1. No period at all (L0, the sampler branch): the analysed f0 is the
+        //     spacing of a noise grain, not a note. A shorter window of the same
+        //     noise carries less, so these use the band-derived floor.
+        //  2. f0 at or below that floor: nothing is being given up. Keep it.
+        //  3. f0 above the floor: keep it only if f0's own band carries energy
+        //     within 10 dB of the loudest band - the signature of a real note
+        //     sitting where the sound is. Otherwise the period detector locked
+        //     onto something other than the note, and the frame has to be longer
+        //     than f0, so the floor wins.
+        //
+        //  Measured on the three references (targetDb via `sample info`):
+        //
+        //    pluck16  f0 220   B3 -1.8 = loudest          -> 220  (B2 floor 88)
+        //    comb     f0 1574  B5 -17.5 vs loudest -1.1   -> 40   (16.4 dB off)
+        //    spark    f0 899   L0, no period             -> 194  (B3 floor)
+        //
+        //  Rule 3 is the reason a build stops coming out with -122 dB across
+        //  B1-B4: comb used to be cut at 1574 Hz, so a frame held one 1574 Hz
+        //  cycle and every band under it had nothing to play.
         double tablePlayF0() const
         {
             if (forcedTableF0_ > 0.0)
@@ -2836,9 +2965,25 @@ namespace osui
                 }
 
             const double loEdge = kLo * std::pow (kRatio, lo / 8.0);
-            const double hiEdge = kLo * std::pow (kRatio, (lo + 1) / 8.0);
 
-            if (f0_ > 0.0 && f0_ <= hiEdge)
+            if (f0_ <= 0.0)
+                return juce::jlimit (25.0, 2000.0, loEdge);
+
+            //  1. nothing periodic to speak of
+            if (! branchIsTable_)
+                return juce::jlimit (25.0, 2000.0, loEdge);
+
+            //  2. already low enough that no band is being starved
+            if (f0_ <= loEdge)
+                return juce::jlimit (25.0, 2000.0, f0_);
+
+            //  3. above the floor: is f0 where the sound is?
+            int band = 0;
+
+            while (band < 7 && f0_ >= kLo * std::pow (kRatio, (band + 1) / 8.0))
+                ++band;
+
+            if (bandTarget_[(size_t) band] > loudest - 10.0f)
                 return juce::jlimit (25.0, 2000.0, f0_);
 
             return juce::jlimit (25.0, 2000.0, loEdge);
@@ -2902,6 +3047,11 @@ namespace osui
             predictedFrames_ = 0;
             periodSamples_   = 0.0;
             worstBandDb_ = -1.0f;
+            //  A new file is a new conversion: autoSaved_ arms the next quick
+            //  save, and playF0_ is BUILD's decision to make again rather than
+            //  the previous recording's note leaking into the one just dropped.
+            autoSaved_ = false;
+            playF0_    = 0.0;
             filePath_ = f.getFullPathName();
             branch_   = "AWAITING ANALYSIS";
             build_.setEnabled (false);
