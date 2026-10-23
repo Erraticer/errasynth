@@ -229,6 +229,14 @@ public:
     //  False means nothing was changed: `error` then says why.
     bool installPredefinedTable (int slot, juce::String& error);
 
+    //  What a shape gene would cost. GROW currently renders a candidate in 36 ms;
+    //  if moving a wave modifier's keyframe costs more than that, then a genome
+    //  that includes waveform shape cannot be searched the way the 13 continuous
+    //  parameters are searched, and the architecture has to change before the
+    //  genes do. Measured rather than estimated, because the estimate ("257
+    //  frames of 2048 samples") leaves out normalisation and the table hand-over.
+    juce::String probeShapeRebuild (int rounds);
+
     // Empty until something has actually happened. It used to start at "Init",
     // which is the very word the preset field falls back to when the engine has
     // no name - so a fresh launch already said it twice, in two places, before

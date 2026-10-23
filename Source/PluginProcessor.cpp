@@ -24,6 +24,14 @@
 // modulationCurve()/setModulationCurve() and nothing else.
 #include "modulation_connection_processor.h"
 #include "mini_json.h"          // parsing the user module rack back out of a project
+
+//  The three wave modifiers probeShapeRebuild times. WavetableCreator reaches
+//  this file through load_save.h, but the modifier subclasses do not, and a
+//  forward declaration cannot call setHorizontalPower.
+#include "wavetable/wave_warp_modifier.h"
+#include "wavetable/wave_fold_modifier.h"
+#include "wavetable/frequency_filter_modifier.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -3052,6 +3060,111 @@ bool ErraSynthAudioProcessor::installPredefinedTable (int slot, juce::String& er
         suspendProcessing (false);
 
     return true;
+}
+
+juce::String ErraSynthAudioProcessor::probeShapeRebuild (int rounds)
+{
+    if (vital == nullptr || ! vitalInitialised)
+        return "{\"error\":\"engine not ready\"}";
+
+    auto* creator = vital->getWavetableCreator (0);
+
+    if (creator == nullptr)
+        return "{\"error\":\"no wavetable slot 0\"}";
+
+    rounds = juce::jlimit (1, 60, rounds);
+
+    const bool wasSuspended = isSuspended();
+    suspendProcessing (true);
+
+    const auto now = [] { return juce::Time::getMillisecondCounterHiRes(); };
+
+    nlohmann::json out = nlohmann::json::object();
+
+    //  What the shapes branch already pays once, before any gene moves.
+    double t = now();
+
+    for (int i = 0; i < rounds; ++i)
+        creator->initPredefinedWaves();
+
+    out["initShapesMs"] = (now() - t) / rounds;
+
+    auto* group = creator->getGroup (0);
+
+    if (group != nullptr)
+    {
+        out["frames"] = group->getLastKeyframePosition() + 1;
+
+        //  Modifiers are added in the order a genome would stack them, so each
+        //  figure is "the table with everything above it on" - a configuration
+        //  that actually occurs - rather than a sum of parts that never coexist.
+        auto* warp = new WaveWarpModifier();
+        group->addComponent (warp);
+        auto* warpKey = static_cast<WaveWarpModifier::WaveWarpModifierKeyframe*>
+                            (warp->insertNewKeyframe (0));
+
+        t = now();
+
+        for (int i = 0; i < rounds; ++i)
+        {
+            warpKey->setHorizontalPower (0.15f + 0.01f * (float) i);
+            warpKey->setVerticalPower (0.10f + 0.005f * (float) i);
+            creator->render();
+        }
+
+        out["warpMs"] = (now() - t) / rounds;
+
+        auto* fold = new WaveFoldModifier();
+        group->addComponent (fold);
+        auto* foldKey = static_cast<WaveFoldModifier::WaveFoldModifierKeyframe*>
+                            (fold->insertNewKeyframe (0));
+
+        t = now();
+
+        for (int i = 0; i < rounds; ++i)
+        {
+            foldKey->setWaveFoldBoost (0.55f + 0.01f * (float) i);
+            creator->render();
+        }
+
+        out["warpFoldMs"] = (now() - t) / rounds;
+
+        auto* filter = new FrequencyFilterModifier();
+        group->addComponent (filter);
+        auto* filterKey = static_cast<FrequencyFilterModifier::FrequencyFilterModifierKeyframe*>
+                              (filter->insertNewKeyframe (0));
+        filterKey->setStyle (FrequencyFilterModifier::kLowPass);
+
+        t = now();
+
+        for (int i = 0; i < rounds; ++i)
+        {
+            filterKey->setCutoff (2.0f + 0.05f * (float) i);
+            filterKey->setShape (0.3f + 0.01f * (float) i);
+            creator->render();
+        }
+
+        out["warpFoldFilterMs"] = (now() - t) / rounds;
+
+        //  The floor: one frame, which is what the oscillator actually reads
+        //  while a note sounds. Anything that only needs the frame under the
+        //  playhead could pay this instead of the whole table.
+        t = now();
+
+        for (int i = 0; i < rounds; ++i)
+            creator->render (64 + i);
+
+        out["singleFrameMs"] = (now() - t) / rounds;
+    }
+
+    //  A measurement, not an edit: slot 0 goes back to what it was.
+    creator->initPredefinedWaves();
+
+    if (! wasSuspended)
+        suspendProcessing (false);
+
+    out["rounds"] = rounds;
+    return juce::String (out.dump());
 }
 
 bool ErraSynthAudioProcessor::renderLoadedNote (double seconds, int note, float velocity,

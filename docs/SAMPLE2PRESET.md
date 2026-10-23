@@ -1684,3 +1684,54 @@ data["audio_file"] = encoded.toStdString();      // base64 的 PCM
   搜索主循环。
 - **unison / 第二振荡器**：现在 13 个基因全在单振荡器上，合成本身的多层还没用。
 - **界面**：`shapes` 现在只有 env/端口能选，按钮要等基因补齐再上。
+
+## 17.6 形状重建的代价：实测 46 ms（2026-10-23）
+
+上一节留的那个"代价未测"，这一节把它测掉。方法是一个只计时、不改 patch 的
+临时探针 `shapetest`（`ControlServer_Match.cpp` → `PluginProcessor::probeShapeRebuild`）：
+
+```
+initPredefinedWaves()                      × rounds   → 只有内置形状
++ WaveWarpModifier，改 H/V power 后 render  × rounds
++ WaveFoldModifier，改 boost 后 render      × rounds
++ FrequencyFilterModifier，改 cutoff/shape  × rounds
+creator->render(position)                   × rounds   → 单帧
+```
+
+`C:\osb` 构建，20 轮，215 帧（6 个内置形状落在 0/42/85/128/170/213）：
+
+| 项 | 每轮 | 每帧 |
+|---|---|---|
+| `initPredefinedWaves()`（只有形状，无修饰器） | **4.51 ms** | 0.021 ms |
+| 只有 `WaveWarpModifier` | **21.9 ms** | 0.102 ms |
+| `Warp + Fold` | **34.7 ms** | 0.161 ms |
+| `Warp + Fold + FrequencyFilter` | **46.1 ms** | 0.214 ms |
+| 单帧 `render(position)`（三个都在） | **0.22 ms** | — |
+
+8 轮与 20 轮的数字差在 3% 以内。
+
+### 三个从这张表里掉出来的事实
+
+**一、`initPredefinedWaves()` 便宜是因为它不重算。** 4.5 ms 对 215 帧意味着每帧
+0.02 ms —— `WaveSource::render` 只是把预先生成好的 `WaveFrame` 拷进去。真正的
+重算发生在修饰器里。所以"换一个内置波形"几乎免费，"把这个波形扭一下"才要钱。
+
+**二、46 ms 比一次候选渲染（36 ms）还大。** 每个候选都重建全表，一次候选就从
+36 ms 变成 82 ms，一棵 218 次渲染的树从 9 s 变成 **约 18 s**。翻倍，但没到
+不可接受。
+
+**三、单帧 0.22 ms，说明按帧区间重建几乎是免费的。** 215 × 0.214 = 46 ms，两条
+路自洽。振荡器在一次渲染里只读它扫描过的那段帧；只重建那段，成本按帧数线性
+下降，扫 20 帧就是 4.4 ms。
+
+### 由此定下的架构（不是"以后优化"）
+
+- 波形基因**进基因组**，但重建走**按帧区间**：由 `FRAME` 与 `F-ATK` 推出这次渲染
+  会读到的帧范围，只重建这一段。全表重建留作兜底与 BUILD 用。
+- 有一个必须同时解决的线程问题：现在 `Field::apply` 与 `Field::render` 是两次
+  调用，中间音频线程是活的 —— 在 `apply` 里重建 slot 0，就是让音频线程读一张
+  正在被改写的表。修法是给 `renderLoadedNote` 加一个"进暂停之后、开始渲染之前"
+  的回调，把重建塞进那个窗口，而不是靠在 `apply` 里碰运气。
+
+探针脚本 `_ws/scratch/shapetest.py`（不进库）。
+

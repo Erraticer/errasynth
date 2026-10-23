@@ -33,6 +33,27 @@ juce::String ControlServer::handleMatch (const Json& request, const Json& envelo
 {
     const std::string cmd = request.value ("cmd", std::string());
 
+    // ---- what a shape gene would cost -------------------------------------
+    //  Rides with `match` because it exists for one question: if moving a wave
+    //  modifier's keyframe and rebuilding slot 0 costs more than the 36 ms a
+    //  candidate render costs, then waveform shape cannot be a gene searched the
+    //  way the 13 continuous parameters are, and the architecture changes before
+    //  the gene list does. Unlike `match` it needs no editor: it times the
+    //  creator, not the page.
+    if (cmd == "shapetest")
+    {
+        const int rounds = juce::jlimit (1, 60, request.value ("rounds", 8));
+        const juce::String text = processor.probeShapeRebuild (rounds);
+        const std::string raw = text.toStdString();
+
+        if (! Json::accept (raw))
+            return fail ("the shape probe did not answer with json: " + text);
+
+        Json payload = Json::object();
+        payload["timing"] = Json::parse (raw);
+        return reply (payload, envelope);
+    }
+
     if (cmd != "match")
         return {};
 
