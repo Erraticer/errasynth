@@ -3408,3 +3408,127 @@ comb 那个 47.9 → 12.9 是这一节最硬的一个数：它不来自搜索变
   所以"给 B6 补内容"这个说法从一开始就没有对象。
 - 引用录音表的收益必须带素材类型：抽象 +5 dB，谐波 −5 dB。
 - 录音表的音符不是音色设置，是**上限**。改它等于改整个可达频段。
+
+## 18.17 调色板进界面：TABLE 卡片底部的五个格子（2026-10-23）
+
+18.16 把三条通路（shapes / sample / splice）做通了，但只有一个环境变量能选，
+界面上点不出来。这一节是把那三条通路做成用户能按的东西，以及按下去之后什么真的变了。
+
+### 18.17.1 位置：TABLE 卡片的底边
+
+一行五格，caption 是 `GROW FROM`：
+
+```
+TABLE                                  ┌ 207 FRAMES ┐
+ ┌──────────────────────────────────┐
+ │         帧堆叠（thickness）        │
+ │                                  │
+ └──────────────────────────────────┘
+  GROW FROM [BUILD][SHAPES][REC][SPLICE][SYNTH]   note 194 Hz
+```
+
+放这里不放在 GROW 卡片，理由是**这张卡片就是选择的结果**：上面的帧堆叠是这套计划
+会做出来的帧，GROW 之后就是它做出来的帧。GROW 卡片的标题行只剩一个按钮 —— 一个
+18 px 高的标题行塞五格加一个按钮，标题会被压成半句话。
+
+代价是帧堆叠让出 22 px（`kPaletteH + 4`）。堆叠的行高是按给到的区域算的
+（`dy = (h - 30) / shown`），少 22 px 只是更密，不会坏 —— 这也是它能放在这里的前提。
+
+### 18.17.2 五个状态，不是两个旋钮
+
+`growSource_`（sample / shapes / synth）和 `growTableMode_`（shapes / rec / splice）
+是两个旋钮，但从页面看它们是**一个决定**：
+
+| 格子 | growSource_ | growTableMode_ | 含义 |
+|---|---|---|---|
+| BUILD | sample | —（不起作用） | slot 0 留着 BUILD 自己切的那张表 |
+| SHAPES | shapes | 0 | 引擎的六个教科书波形 |
+| REC | shapes | 1 | 录音本身，一周期一帧 |
+| SPLICE | shapes | 2 | 录音的连续颗粒，不做音高检测 |
+| SYNTH | synth | 沿用 | 同一张表，换合成器自己的基因组 |
+
+**为什么必须成对**：`startGrow` 里 `if (growSource_ != GrowSource::sample)` 整个跳过
+装表。source 停在 `sample` 时 mode 是死的 —— 只给 mode 的界面会点亮一个格子却什么都不改。
+所以点格子会**同时**动 source：这是"点了就得生效"的结构保证，不是顺手。
+
+### 18.17.3 note 就是 18.16.4 那个天花板
+
+格子右边那三个字是这个条带真正的价值：**表一帧装一个周期，所以 note 以下的频段
+根本进不去表**。spark（噪声，检测 f0 899）显示 `note 194 Hz`，comb 显示 40 Hz。
+18.16.4 里 comb 那个 47.9 dB 就是 note 高了两个八度的代价，而它当时只能从 JSON 里看出来。
+
+`previewNoteHz()` 与 `startGrow` 的取法逐字一致（mode≠0 → `tablePlayF0()`，否则 f0），
+所以屏幕上那个数和下一次 GROW 用的数**不可能不一致**。
+
+### 18.17.4 环境变量的语义变了（一处，有意）
+
+`ERRA_SYNTH_MATCH_TABLE` 现在按**计划**的名字解析，不再只动 mode：
+
+- `build` → BUILD 格；`shapes` → SHAPES；`sample` → **REC**（沿用 18.16 的旧名字）；
+  `splice` → SPLICE；`synth` → SYNTH。
+- 它会顺带把 source 从 `sample` 抬到该计划需要的值 —— 否则这个变量在默认 source 下
+  是死的（见 18.17.2）。
+- **例外**：给了 `ERRA_SYNTH_MATCH_GROW_SOURCE` 就听它的。
+  `GROW_SOURCE=synth TABLE=splice` 是文档里的组合（合成器基因组 + 颗粒表），
+  不能被这条抬头规则悄悄改掉。
+
+### 18.17.5 控制口：`table` 参数 + 三个新读数
+
+```
+match table=build|shapes|sample|splice|synth     # 与点格子同一条路径
+```
+
+`describe()` 新增：
+
+| 键 | 例 | 含义 |
+|---|---|---|
+| `tablePlan` | `"rec"` | 点亮的格子 |
+| `tableMode` | `"sample"` | 底层 mode（BUILD/SYNTH 下仍是上次的值） |
+| `tableNote` | `193.819` | 下一次 GROW 的表播放音高 |
+
+`table` 排在 `source` 之前处理，所以 `table=sample&source=synth` = "录音周期 + 合成器
+基因组"。不认识的名字返回错，不做前缀兜底猜。
+
+### 18.17.6 实测（2026-10-23）
+
+**点得到**（真鼠标，`click_client.py`，design 坐标）：
+
+| 点 | design x | 结果 |
+|---|---|---|
+| SPLICE | 633 | build → **splice** |
+| SYNTH | 681 | splice → **synth** |
+| BUILD | 495 | synth → **build** |
+| REC | 588 | build → **rec** |
+
+4/4 命中。条带几何只有一份（`tablePaletteRects()`，从 `tableR_` 现算），画画和命中测试
+读的是同一个数组，所以"画在那里"和"点得中"是同一条算术。
+
+**计划真的到了 GROW**（spark，box 60 / 1 start，同一实例）：
+
+| 计划 | growState | seed | best |
+|---|---|---|---|
+| BUILD | **failed** | — | — |
+| SHAPES | done | 16.177 | 14.400 |
+| SPLICE | done | 8.984 | **8.543** |
+
+BUILD 那行是 `no table to grow from - this recording plays as a sample` —— spark 是
+L0 SAMPLER，BUILD 没给它切表，所以旧页面上这个源**按 GROW 只会得到一句拒绝**。
+换格子之后它就能长了，而且 SPLICE 的 seed 比 SHAPES 好 7.2 dB，和 18.16.2 的
+"抽象素材吃录音表"同向。
+
+**老路径一位没动**（pluck16，source=synth，不指定 table，默认 box 300 / 3 starts）：
+
+| | 18.16 基线 | 本节 |
+|---|---|---|
+| best | 3.7068607807159424 | 3.7068636417388916 |
+| renders | 870 | 870 |
+
+差 2.9e-6 dB，在 18.16.5 的噪声底之内。seed 从 18.0087 变成 18.0309（0.022 dB）——
+那是"你的设置"这一项随实例载入的预设而变，不是代码动了。
+
+### 18.17.7 纪律
+
+- 条带只改**下一次** GROW 的表；屏幕上已经长出来的树不清、不重测。树上的数是按它
+  当时的计划量的，清掉就把它唯一的记录删了 —— 页脚那行会写明 `grow from rec · note …`。
+- 一个源能不能长，取决于计划，不取决于源。BUILD 下不可长的素材，SHAPES/REC/SPLICE
+  下可能就是能长的那个 —— 判断"这个素材没法做"之前先把格子换一遍。
