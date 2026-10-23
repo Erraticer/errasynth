@@ -2041,17 +2041,31 @@ bool ErraSynthAudioProcessor::importSerum2 (const juce::File& f)
     if (! serum2::parse (f, patch))
         return failImport (patch.error.isNotEmpty() ? patch.error : juce::String ("not a readable .SerumPreset"));
 
-    // A preset names its wavetables and its noise sample.  Wavetables and the
-    // Serum 2 samples it ships live in the Serum 2 pack; the samples it does not
-    // ship are in the Serum 1 library, and neither pack's noise samples are under
-    // a folder called "Noises" - Serum 2's are under Samples/, as .flac.
+    // A preset names its wavetables and its noise sample.  Wavetables live under
+    // the pack's Tables/.  The noise samples do NOT live directly under Samples/:
+    // that folder is the whole sample browser (Factory/, Factory Non-Tonal/,
+    // User/), and pointing the noise root at it indexed 847 files where only 214
+    // are noises, so a reference resolved by file name could land on an
+    // instrument sample.  They sit in Samples/Factory Non-Tonal/Noises, and
+    // Serum 2's references are written relative to that folder - some of them
+    // climbing out of it with ".." - which is what LibraryRoots::boundary bounds.
+    // The samples a preset does not ship are in the Serum 1 library.
     const juce::File& s2root = serum2PresetsDir();
     const juce::File& s1root = serumPresetsDir();
     fxp2vital::LibraryRoots roots;
     roots.tables = s2root.getChildFile ("Tables");
-    roots.noises = s2root.getChildFile ("Samples");
+    {
+        const juce::File noises = s2root.getChildFile ("Samples")
+                                        .getChildFile ("Factory Non-Tonal")
+                                        .getChildFile ("Noises");
+        // A trimmed-down pack may not carry the non-tonal folder; fall back to
+        // Samples/ so the basename index still finds whatever is there.
+        roots.noises = noises.isDirectory() ? noises : s2root.getChildFile ("Samples");
+    }
     roots.fallbackTables = s1root.getChildFile ("Tables");
     roots.fallbackNoises = s1root.getChildFile ("Noises");
+    roots.boundary = s2root;
+    traceImport ("  noise root " + roots.noises.getFullPathName());
 
     std::vector<std::string> missing;
     serum2::Ctx ctx = serum2::convert (patch, roots, &missing);
